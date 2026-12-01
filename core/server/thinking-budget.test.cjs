@@ -277,3 +277,15 @@ test('cap cuts report their reason, and a normal or tool reply never retries at 
   await drain(tb.capReasoning(upstream([sse({ tool_calls: [{ index: 0, id: 'c', function: { name: 'f', arguments: '{}' } }] }), 'data: [DONE]\n\n']), { cap: 512, retry: async () => assert.fail('tool call') }));
   await drain(tb.capReasoning(upstream(['data: [DONE]\n\n']), { cap: 512, retry: async () => assert.fail('an empty reply with no reasoning is not this case') }));
 });
+
+test('#3570: a later round gets what the earlier rounds left of the cap, with a floor, never more than the cap', () => {
+  const chars = (tokens) => tokens * tb.CHARS_PER_TOKEN;
+  assert.equal(tb.remainingThinkingCap(512, 0), 512, 'the first round has the whole cap');
+  assert.equal(tb.remainingThinkingCap(512, chars(252)), 260);
+  assert.equal(tb.remainingThinkingCap(512, chars(504)), tb.MIN_ROUND_THINKING_TOKENS, 'nearly spent: the floor, not 8');
+  assert.equal(tb.remainingThinkingCap(512, chars(5000)), tb.MIN_ROUND_THINKING_TOKENS, 'overspent: the floor, never 0 or negative');
+  assert.equal(tb.remainingThinkingCap(40, chars(30)), 40, 'a cap below the floor stays at the cap');
+  assert.equal(tb.remainingThinkingCap(0, chars(10)), 0, '0 (no room to think) stays 0');
+  assert.equal(tb.remainingThinkingCap(null, chars(10)), null, 'no cap stays no cap');
+  assert.equal(tb.remainingThinkingCap(512, undefined), 512);
+});

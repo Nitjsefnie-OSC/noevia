@@ -2097,6 +2097,10 @@ function createChatHandler({
     if(body.compactOnly){send({type:'done',model});res.end();return;}
     // #1475/#1477: the local engine's thinking cap for this effort, leaving the answer its room (thinking-budget.cjs).
     const localThinkingCap = provider.id===DEFAULT_PROVIDER_ID && !fastThinkingOff ? require('./thinking-budget.cjs').thinkingCap(effort, prepared.maxTokens) : null;
+    // #3570: the thinking cap covers the whole reply: each model round asks for what the earlier rounds left
+    // (thinking-budget.cjs remainingThinkingCap), counted from the reasoning the exchange has streamed so far.
+    let thinkingSpentChars = 0;
+    const roundThinkingCap = () => require('./thinking-budget.cjs').remainingThinkingCap(localThinkingCap, thinkingSpentChars);
     const reportRevocation = () => {
       if (!skillRevocation || skillRevocationReported) return;
       skillRevocationReported = true;
@@ -2288,7 +2292,7 @@ function createChatHandler({
           method: 'POST', headers: upstreamHeaders, signal: roundSignal, redirect: 'error',
         }, {model,max_tokens:prepared.maxTokens,messages:roundMessages,stream:true,stream_options:{include_usage:true},
           ...sampling.params, ...thinkingOffFields,
-          ...(finalPass ? {} : { ...requestTools(), ...forceChoice(round) })}, provider, model, effort, send, localThinkingCap);
+          ...(finalPass ? {} : { ...requestTools(), ...forceChoice(round) })}, provider, model, effort, send, roundThinkingCap());
         // A server that rejects the named-function form of tool_choice gets the equivalent it does
         // accept: only that tool, and a call required.
         if (!finalPass && forceChoice(round).tool_choice && upstream.status >= 400 && upstream.status < 500 && /tool_choice/i.test((await readCappedText(upstream.clone(), PROVIDER_ERROR_BODY_CAP).catch(() => ({ text: '' }))).text)) {
@@ -2296,7 +2300,7 @@ function createChatHandler({
           upstream = await reasoningEffort.requestWithEffort(providerFetch, upstreamUrl, {
             method: 'POST', headers: upstreamHeaders, signal: roundSignal, redirect: 'error',
           }, {model,max_tokens:prepared.maxTokens,messages:roundMessages,stream:true,stream_options:{include_usage:true},
-            ...sampling.params,...thinkingOffFields, tools:activeTools.filter((t) => t.function?.name === forcedTool), tool_choice:'required'}, provider, model, effort, send, localThinkingCap);
+            ...sampling.params,...thinkingOffFields, tools:activeTools.filter((t) => t.function?.name === forcedTool), tool_choice:'required'}, provider, model, effort, send, roundThinkingCap());
         }
         // #1002: the engine refused the tools because of the model's chat template (llama.cpp could
         // not build a tool-call parser for it). Retry this round once without tools, and say so.
@@ -2310,7 +2314,7 @@ function createChatHandler({
             upstream = await reasoningEffort.requestWithEffort(providerFetch, upstreamUrl, {
               method: 'POST', headers: upstreamHeaders, signal: roundSignal, redirect: 'error',
             }, {model,max_tokens:prepared.maxTokens,messages:roundMessages,stream:true,stream_options:{include_usage:true},
-              ...sampling.params,...thinkingOffFields}, provider, model, effort, send, localThinkingCap);
+              ...sampling.params,...thinkingOffFields}, provider, model, effort, send, roundThinkingCap());
             // #1015: remembered only when dropping tools is what fixed it; a template that fails
             // either way is not marked, so the next chat still offers tools.
             if (upstream.ok) templateToolsGate.markUnsupported(model, templateScope);
@@ -2369,11 +2373,13 @@ function createChatHandler({
               if (delta.reasoning_content) {
                 sawAnything = true;
                 roundReasoning += delta.reasoning_content;
+                thinkingSpentChars += delta.reasoning_content.length;
                 send({ type: 'reasoning', text: delta.reasoning_content });
               }
               if (delta.reasoning) {
                 sawAnything = true;
                 roundReasoning += delta.reasoning;
+                thinkingSpentChars += delta.reasoning.length;
                 send({ type: 'reasoning', text: delta.reasoning });
               }
               if (delta.content) {
@@ -2447,13 +2453,13 @@ function createChatHandler({
           roundTimings = null;
           const response = await reasoningEffort.requestWithEffort(providerFetch, upstreamUrl, {
             method:'POST',headers:upstreamHeaders,signal:AbortSignal.any([chatSignal.signal,AbortSignal.timeout(300000)]),redirect:'error',
-          }, {model,max_tokens:prepared.maxTokens,messages:roundMessages,stream:false,...sampling.params,...thinkingOffFields,...requestTools(),...forceChoice(round)}, provider, model, effort, send, localThinkingCap);
+          }, {model,max_tokens:prepared.maxTokens,messages:roundMessages,stream:false,...sampling.params,...thinkingOffFields,...requestTools(),...forceChoice(round)}, provider, model, effort, send, roundThinkingCap());
           // Status first (#918): a 5xx HTML page is a provider failure, not a JSON parse error.
           if (!response.ok) { send({ type: 'error', text: await providerFailureText(response, chatgptProvider, shownText) }); throw FALLBACK_REPORTED; }
           const full = {ok:true,status:response.status,body:await readCappedJson(response,FALLBACK_REPLY_CAP)};
           const msg = full.body?.choices?.[0]?.message;
           if (msg?.reasoning_content || msg?.content || (Array.isArray(msg?.tool_calls) && msg.tool_calls.length)) markFirstOutput();
-          if (msg?.reasoning_content) { roundReasoning += msg.reasoning_content; send({ type: 'reasoning', text: msg.reasoning_content }); }
+          if (msg?.reasoning_content) { roundReasoning += msg.reasoning_content; thinkingSpentChars += msg.reasoning_content.length; send({ type: 'reasoning', text: msg.reasoning_content }); }
           if (msg?.content) { roundHasContent = true; shownText = true; roundContent += msg.content; send({ type: 'delta', text: msg.content }); }
           if (Array.isArray(msg?.tool_calls)) {
             for (const tc of msg.tool_calls) {

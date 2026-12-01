@@ -28,6 +28,21 @@ function isCutMark(chunk) {
 }
 const FORCED_ANSWER = 'Your thinking budget for this reply is used up. Write the final answer now, concisely and completely, without further reasoning. Do not call tools.';
 
+// #3570: the cap is for the whole reply, not for each model round. A reply with tool rounds is several
+// requests; each used to start again from the full cap, so three tool rounds could think three times
+// (a news question thought ~800 tokens over 3 rounds before its first word, 64 s). A later round gets
+// what the earlier rounds left, never less than this floor, which keeps it above 0 (a cap of 0 means "no
+// room to think", and with tools that leaves the request uncapped, see reasoning-effort.cjs).
+const MIN_ROUND_THINKING_TOKENS = 64;
+
+/** Thinking tokens a later round may still use: `cap` less what the reply's earlier rounds wrote (`spentChars`
+ *  of reasoning), at least MIN_ROUND_THINKING_TOKENS but never more than `cap`. null (no cap) and 0 stay as they are. */
+function remainingThinkingCap(cap, spentChars) {
+  if (cap === null || cap === undefined || cap === 0) return cap;
+  const spent = Math.ceil(Math.max(0, Number(spentChars) || 0) / CHARS_PER_TOKEN);
+  return Math.min(cap, Math.max(MIN_ROUND_THINKING_TOKENS, cap - spent));
+}
+
 /** Output budget (max_tokens) for a context of `limit` tokens: a quarter of it, at most 8,192. */
 function outputBudget(limit) {
   return Math.min(OUTPUT_CAP_MAX, Math.floor(limit * OUTPUT_CONTEXT_SHARE));
@@ -131,4 +146,4 @@ function capReasoning(response, { cap, retry, onCut = () => {} }) {
   return new Response(body, { status: response.status, headers: response.headers });
 }
 
-module.exports = { CUT_MARK, isCutMark, THINKING_CAP_TOKENS, MIN_ANSWER_TOKENS, OUTPUT_CAP_MAX, OUTPUT_CONTEXT_SHARE, CHARS_PER_TOKEN, FORCED_ANSWER, outputBudget, thinkingCap, capReasoning };
+module.exports = { CUT_MARK, isCutMark, THINKING_CAP_TOKENS, MIN_ANSWER_TOKENS, OUTPUT_CAP_MAX, OUTPUT_CONTEXT_SHARE, CHARS_PER_TOKEN, FORCED_ANSWER, outputBudget, thinkingCap, MIN_ROUND_THINKING_TOKENS, remainingThinkingCap, capReasoning };
