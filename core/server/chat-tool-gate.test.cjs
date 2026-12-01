@@ -140,6 +140,20 @@ test('require: a miss is retried once with tool_choice, then the chat continues 
   assert.ok(r2.events.some((e) => e.type === 'done'));
 });
 
+test('require: a call to another tool does not satisfy the required one (#3567): retried once, then gate.miss', async (t) => {
+  const g = fakeGate();
+  const r = await run(t, { message: 'Find the synthetic report in my Nextcloud folder', gate: g.gate,
+    replies: [call('get_current_time', {}), call('nc_webdav_search_files', { path: '/Synthetic' }), text('found it')] });
+  assert.ok(g.logs.some((e) => e.event === 'gate.retry'), 'a wrong-tool call still triggers the retry');
+  assert.ok(r.bodies[0].tool_choice && r.bodies[1].tool_choice, 'the retry forces the required tool again');
+  assert.deepEqual(r.executed, [{ name: 'nc_webdav_search_files', args: { path: '/Synthetic' } }], 'only the required tool ran');
+  const m = fakeGate();
+  const r2 = await run(t, { message: 'Find the synthetic report in my Nextcloud folder', gate: m.gate,
+    replies: [call('get_current_time', {}), call('get_current_time', {}), text('done')] });
+  assert.deepEqual(m.logs.filter((e) => e.event !== 'decision').map((e) => e.event).slice(0, 2), ['gate.retry', 'gate.miss']);
+  assert.ok(r2.events.some((e) => e.type === 'done'));
+});
+
 test('a server that rejects the named tool_choice gets the tool alone with tool_choice "required"', async (t) => {
   const { gate } = fakeGate();
   const rejected = () => { const r = { ok: false, status: 400, body: null, text: async () => '{"error":"Invalid tool_choice: object"}' }; r.clone = () => r; return r; };
