@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 # This global argument remains visible to the final production FROM.
-ARG RUNTIME_IMAGE=python:3.12-slim
+ARG RUNTIME_IMAGE=python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 FROM rust:1.99-slim-bookworm@sha256:2c3a22f0a5533ea2dd5a16627bc841228151faa2d4de2644ac9987e4a2f1f2fa AS native-builder
 ARG NOEVIA_RS_REF=e4d9ab873d38781e5acd7750154c6cb7aac64d6a
 ARG NOEVIA_RS_SHA256=5dc0b99b030b43d7fdaefe2846ce9c1582c21373b79d1536d315293f1721b8e1
@@ -20,7 +20,7 @@ COPY qualification/src /qualification/src
 RUN cargo build --release --locked --manifest-path /qualification/Cargo.toml --target-dir /probe
 
 # CI builds only these lightweight targets: no engine pip layer or model assets.
-FROM python:3.12-slim AS synthetic-base
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS synthetic-base
 WORKDIR /service
 COPY server.py /service/server.py
 COPY --from=native-builder /probe/release/laya-image-probe /usr/local/bin/laya-image-probe

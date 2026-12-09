@@ -13,13 +13,13 @@
 # snapshot below comes from this repo's own history, never from GitHub: deploy/tools/stage-rs-pins.sh
 # (assemble-release.sh runs it for every release tree) writes `git archive --prefix=noevia-rs-<ref>/ <ref>`
 # of each pinned commit to rs-pins/<ref>.tar in this build context. No token, secret or download.
-FROM node:22-bookworm-slim AS sandbox-bridge-src
+FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS sandbox-bridge-src
 COPY sandbox-bridge.lock /lock
 RUN --mount=type=bind,source=rs-pins,target=/pins set -e; eval "$(grep -E '^(NOEVIA_RS_REF|NOEVIA_RS_SHA256)=[0-9a-f]+$' /lock)"; \
     echo "$NOEVIA_RS_SHA256  /pins/$NOEVIA_RS_REF.tar" | sha256sum -c -; \
     mkdir /rs && tar -xf "/pins/$NOEVIA_RS_REF.tar" --strip-components=1 -C /rs
 
-FROM rust:1.99-slim-bookworm AS sandbox-bridge
+FROM rust:1.99-slim-bookworm@sha256:f2c004e3d2d8b547e8cf7ffbc29205385f4e71d23e53e4e383065db5e9f822cd AS sandbox-bridge
 ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never
 COPY --from=sandbox-bridge-src /rs /src
 COPY sandbox-bridge.lock /lock
@@ -31,7 +31,7 @@ RUN set -e; rustup target add wasm32-unknown-unknown; \
 # Draft native supervisor source pin (#1071). This is deliberately separate
 # from sandbox-bridge.lock until the reviewed native source and image qualify
 # together. A release must reconcile the two refs through the normal pin gate.
-FROM node:22-bookworm-slim AS native-supervisor-src
+FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS native-supervisor-src
 ARG NATIVE_SUPERVISOR_RS_REF=120533acc5362a81a2c24483320534873d402f9d
 ARG NATIVE_SUPERVISOR_RS_SHA256=cb46b3e15adcdd315ca4b42181db54ac56e9aa82a29563841c1254739d7911d6
 RUN --mount=type=bind,source=rs-pins,target=/pins set -eu; \
@@ -40,7 +40,7 @@ RUN --mount=type=bind,source=rs-pins,target=/pins set -eu; \
     echo "$NATIVE_SUPERVISOR_RS_SHA256  /pins/$NATIVE_SUPERVISOR_RS_REF.tar" | sha256sum -c -; \
     mkdir /native-rs && tar -xf "/pins/$NATIVE_SUPERVISOR_RS_REF.tar" --strip-components=1 -C /native-rs
 
-FROM rust:1.99-slim-bookworm AS native-supervisor
+FROM rust:1.99-slim-bookworm@sha256:f2c004e3d2d8b547e8cf7ffbc29205385f4e71d23e53e4e383065db5e9f822cd AS native-supervisor
 ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never
 COPY --from=native-supervisor-src /native-rs /src
 WORKDIR /src
@@ -51,13 +51,13 @@ RUN cargo build --locked --release -p code-sandbox-supervisor --bins \
 # The verifier source pin is a canonical Git-export content digest. It is
 # independent of tar owner/time and compression; the bounded validator checks every
 # path/type/executable bit/content of the staged rs-pins/<ref>.tar before extracting any build input.
-FROM python:3.12-slim-bookworm AS native-verifier-src
+FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS native-verifier-src
 ARG NATIVE_VERIFIER_RS_REF=e21b92a219c5266429d8d3cff1fe9df76003ce3c
 ARG NATIVE_VERIFIER_SOURCE_SHA256=a4dd45eb2e475a9762efbaf568c398b60bfe4fb1fa9ce5b6afae4385ad64ffe3
 COPY verify-native-source.py /verify-native-source.py
 RUN --mount=type=bind,source=rs-pins,target=/pins python3 /verify-native-source.py extract "/pins/$NATIVE_VERIFIER_RS_REF.tar" "noevia-rs-$NATIVE_VERIFIER_RS_REF" "$NATIVE_VERIFIER_SOURCE_SHA256" /verifier-rs
 
-FROM rust:1.99-slim-bookworm AS native-verifier
+FROM rust:1.99-slim-bookworm@sha256:f2c004e3d2d8b547e8cf7ffbc29205385f4e71d23e53e4e383065db5e9f822cd AS native-verifier
 ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never CARGO_BUILD_JOBS=2
 COPY --from=native-verifier-src /verifier-rs /src
 WORKDIR /src
@@ -74,7 +74,7 @@ FROM native-verifier AS native-verifier-fixtures
 COPY tests/native-verifier-clone.c /native-verifier-clone.c
 RUN cc -O2 -Wall -Wextra -Werror /native-verifier-clone.c -o /native-verifier-clone
 
-FROM node:22-bookworm-slim
+FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
 
 ARG HARNESS_PACKAGE=opencode-ai
 ARG HARNESS_VERSION=1.18.31

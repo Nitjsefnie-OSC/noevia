@@ -10,14 +10,14 @@
 # history: deploy/tools/assemble-release.sh checks it is an ancestor of the released commit and exports it with
 # git archive into the tree's rs-pins/<ref>/ (the tree's .dockerignore names every other snapshot, so only this one is in the context).
 # Nothing is downloaded and no read token or BuildKit secret is needed.
-FROM node:22-alpine AS dav-parse-src
+FROM node:22-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 AS dav-parse-src
 COPY core/server/dav-parse.lock /lock
 COPY rs-pins/ /pins/
 RUN set -e; eval "$(grep -E '^NOEVIA_RS_REF=[0-9a-f]{40}$' /lock)"; \
     test -f "/pins/$NOEVIA_RS_REF/Cargo.toml" || { echo "rs-pins/$NOEVIA_RS_REF is not in the assembled tree (deploy/tools/assemble-release.sh)" >&2; exit 1; }; \
     mv "/pins/$NOEVIA_RS_REF" /rs && rm -rf /pins
 
-FROM rust:1.99-slim-bookworm AS dav-parse
+FROM rust:1.99-slim-bookworm@sha256:f2c004e3d2d8b547e8cf7ffbc29205385f4e71d23e53e4e383065db5e9f822cd AS dav-parse
 ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never
 COPY --from=dav-parse-src /rs /src
 COPY core/server/dav-parse.lock /lock
@@ -29,7 +29,7 @@ RUN set -e; rustup target add wasm32-unknown-unknown; \
 # The Rust front (full-Rust migration M1): bins/noevia-server, from the tree's rs/ (this repo's rs/ at the
 # released commit, exported by assemble-release.sh). Used only with NOEVIA_FRONT=rust (build/web-supervisor.sh).
 # An rs/ without bins/noevia-server builds an image without it; NOEVIA_FRONT=rust then refuses to start.
-FROM rust:1.99-slim-bookworm AS front
+FROM rust:1.99-slim-bookworm@sha256:f2c004e3d2d8b547e8cf7ffbc29205385f4e71d23e53e4e383065db5e9f822cd AS front
 ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never
 COPY rs/ /src/
 WORKDIR /src
@@ -56,7 +56,7 @@ RUN set -e; mkdir -p /out; \
 # SHA256SUMS and built alone with its own lock). Installed under /opt/autoengine (binary + rules and the
 # production hardware document); the front's auto-tune runs it. An rs tree without it leaves the directory
 # empty and the front falls back to its own trial runner.
-FROM rust:1.99-slim-bookworm AS planner
+FROM rust:1.99-slim-bookworm@sha256:f2c004e3d2d8b547e8cf7ffbc29205385f4e71d23e53e4e383065db5e9f822cd AS planner
 ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never
 COPY rs/ /src/
 WORKDIR /src
@@ -68,7 +68,7 @@ RUN set -e; mkdir -p /opt/autoengine/share; \
       cp vendor/ae-plan/share/rules.json vendor/ae-plan/share/ms02-hw-gpu0.json /opt/autoengine/share/; \
     fi
 
-FROM node:22-alpine AS build
+FROM node:22-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 AS build
 WORKDIR /app
 # COWORK_VERSION stays the noevia (integration repo) sha; it must match the assembled tree's
 # release-refs NOEVIA_SHA. Optional here: the tree already names its sha.
@@ -101,12 +101,12 @@ RUN set -e; set -a; . ./release-refs; set +a; export STAMP_VERSION="$NOEVIA_SHA"
     node -e 'const fs=require("fs");const f="dist/version.json";const v=JSON.parse(fs.readFileSync(f,"utf8"));if(v.version!==process.env.STAMP_VERSION){console.error("version.json not stamped with "+process.env.STAMP_VERSION);process.exit(1)}fs.writeFileSync(f,JSON.stringify({version:v.version,web:process.env.NOEVIA_WEB_SHA,core:process.env.NOEVIA_CORE_SHA})+"\n")'
 
 # Sanitize source independently of the test stage, which may itself create runtime state.
-FROM node:22-alpine AS server-source
+FROM node:22-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 AS server-source
 COPY core/server /server
 RUN rm -rf /server/ui-data
 
 # Runtime (glibc for sqlite-vec / better-sqlite3).
-FROM node:22-bookworm
+FROM node:22-bookworm@sha256:452a97b71465cc1dfb61eddf8e5f3b6f156bab7de21f37d25d8a61eaccc24844
 WORKDIR /app
 # tini (Debian bookworm 0.19.0-1+b3, MIT; the init behind docker run --init): PID 1 for the native supervisor
 # only (NOEVIA_RUST_SUPERVISOR=1, build/web-supervisor.sh, sbstndalton/noevia#2702). The default start never runs it.

@@ -20,7 +20,7 @@ RUN --mount=type=bind,source=rs-pins,target=/pins \
  && cargo build --release --locked -p egress-proxy \
  && (./target/release/egress-proxy --help 2>&1 || true) | grep -q usage
 
-FROM debian:bookworm-slim AS runtime
+FROM debian:bookworm-slim@sha256:7c7b2c966bc9ee8cedfeef67e0e279108992c77681fa595db4a9d65c06ccc587 AS runtime
 COPY --from=build /src/target/release/egress-proxy /usr/local/bin/egress-proxy
 # No shell tools are needed at run time; the proxy runs unprivileged and reads only the grant key
 # file from its read-only mount.

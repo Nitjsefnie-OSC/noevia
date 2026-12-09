@@ -21,7 +21,7 @@ RUN rustc --edition=2021 /build/native_image.rs -o /out/native-image-probe
 
 # CI-only target: the native HTTP server and the actual worker with a synthetic engine. No model or
 # extraction dependencies are installed. This does not qualify the production engine.
-FROM python:3.12-slim-bookworm AS native-contract
+FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS native-contract
 WORKDIR /app
 COPY --from=native-docling /out/noevia-docling /usr/local/bin/noevia-docling
 COPY --from=native-docling /out/native-image-probe /usr/local/bin/native-image-probe
@@ -49,7 +49,7 @@ CMD ["noevia-docling"]
 FROM native-contract AS omission-contract
 COPY --from=native-docling /out/noevia-docling-omission /usr/local/bin/noevia-docling
 
-FROM python:3.12-slim-bookworm AS production
+FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS production
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       tesseract-ocr tesseract-ocr-eng tesseract-ocr-deu \
