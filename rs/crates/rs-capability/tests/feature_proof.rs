@@ -87,6 +87,36 @@ fn check(
     *count += 1;
 }
 
+const PIN: &str = "@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+fn derived(text: &str) -> Option<std::collections::BTreeSet<String>> {
+    derive_features(text, &cargo()).map(|s| s.into_iter().collect())
+}
+
+#[test]
+fn digest_pinned_front_and_runtime_bases_prove_the_same_features_as_unpinned() {
+    let plain = derived(&df(Df::default())).expect("unpinned proves");
+    let pinned_text = df(Df::default())
+        .replace("rust:1.99-slim-bookworm", &format!("rust:1.99-slim-bookworm{PIN}"))
+        .replace("node:22-bookworm AS", &format!("node:22-bookworm{PIN} AS"));
+    assert!(pinned_text.contains(PIN));
+    assert_eq!(derived(&pinned_text), Some(plain));
+}
+
+#[test]
+fn malformed_base_digests_are_refused_for_front_and_runtime() {
+    let short = &PIN[..PIN.len() - 1];
+    let long = format!("{PIN}0");
+    let upper = PIN.replace("abcdef", "ABCDEF");
+    let sha512 = PIN.replace("sha256", "sha512");
+    for bad in [short, long.as_str(), upper.as_str(), sha512.as_str(), "@sha256:"] {
+        let front = df(Df::default()).replace("rust:1.99-slim-bookworm", &format!("rust:1.99-slim-bookworm{bad}"));
+        assert!(derived(&front).is_none(), "front digest {bad}");
+        let runtime = df(Df::default()).replace("node:22-bookworm AS", &format!("node:22-bookworm{bad} AS"));
+        assert!(derived(&runtime).is_none(), "runtime digest {bad}");
+    }
+}
+
 #[test]
 fn shipped_binary_feature_proof() {
     let cargo = cargo();

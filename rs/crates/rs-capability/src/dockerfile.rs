@@ -88,6 +88,19 @@ struct Stage {
     index: usize,
 }
 
+/// A base image may carry one `@sha256:<64 lowercase hex>` pin; the base is compared without it. Any other digest
+/// text (wrong length, upper case, another algorithm) stays in the base and so fails every base check.
+fn strip_digest(base: &str) -> &str {
+    match base.rsplit_once("@sha256:") {
+        Some((image, hex))
+            if hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) =>
+        {
+            image
+        }
+        _ => base,
+    }
+}
+
 fn stages(text: &str) -> Result<Vec<Stage>, Fail> {
     let from = js_re!(r"^(?:--\S+\s+)*(\S+)(?:\s+[aA][sS]\s+(\S+))?\s*$")?;
     let mut list: Vec<Stage> = Vec::new();
@@ -104,7 +117,7 @@ fn stages(text: &str) -> Result<Vec<Stage>, Fail> {
             let Some(m) = from.captures(&ins.args) else {
                 return fail(format!("unreadable FROM {}", ins.args));
             };
-            let base = m.get(1).map_or("", |g| g.as_str()).to_string();
+            let base = strip_digest(m.get(1).map_or("", |g| g.as_str())).to_string();
             let name = m.get(2).map(|g| g.as_str().to_lowercase());
             let index = list.len();
             list.push(Stage {
@@ -811,6 +824,23 @@ mod tests {
         let ins = instructions("# RUN bogus\nRUN cargo \\\n# continued comment\n build")
             .unwrap_or_default();
         assert_eq!(ins.first().map(|i| i.args.as_str()), Some("cargo  build"));
+    }
+
+    #[test]
+    fn a_base_image_digest_pin_is_stripped_only_when_exactly_64_lowercase_hex() {
+        let hex = "0123456789abcdef".repeat(4);
+        assert_eq!(strip_digest(&format!("node:22-bookworm@sha256:{hex}")), "node:22-bookworm");
+        assert_eq!(strip_digest("node:22-bookworm"), "node:22-bookworm");
+        for bad in [
+            format!("node:22-bookworm@sha256:{}", &hex[..63]),
+            format!("node:22-bookworm@sha256:{hex}0"),
+            format!("node:22-bookworm@sha256:{}", hex.to_uppercase()),
+            format!("node:22-bookworm@sha512:{hex}"),
+            format!("node:22-bookworm@sha256:{}g", &hex[..63]),
+            "node:22-bookworm@sha256:".to_string(),
+        ] {
+            assert_eq!(strip_digest(&bad), bad, "{bad} must stay unstripped so it is refused");
+        }
     }
 
     #[test]

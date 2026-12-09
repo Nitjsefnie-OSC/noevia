@@ -91,14 +91,14 @@ test('Docker source pins the native archive and leaves verifier on explicit Node
   assert.match(dockerfile, /^COPY supervisor\.cjs pi-acp-bridge\.cjs \.\/$/m);
   assert.match(dockerfile, /CMD \["\/srv\/native-supervisor-entrypoint\.sh"\]/);
   assert.doesNotMatch(dockerfile, /^ENTRYPOINT\b/m);
-  assert.match(dockerfile, /FROM node:22-bookworm-slim\s*$/m);
+  assert.match(dockerfile, /FROM node:22-bookworm-slim(?:@sha256:[0-9a-f]{64})?\s*$/m);
   assert.match(dockerfile, /ARG HARNESS_VERSION=1\.18\.31/);
   assert.match(dockerfile, /^USER node$/m);
   assert.match(dockerfile, /^EXPOSE 8030$/m);
 });
 
 test('runtime stage installs Debian python3 without pip, venv or dev headers (#3498)', () => {
-  const runtime = dockerfile.slice(dockerfile.search(/^FROM node:22-bookworm-slim\s*$/m));
+  const runtime = dockerfile.slice(dockerfile.search(/^FROM node:22-bookworm-slim(?:@sha256:[0-9a-f]{64})?\s*$/m));
   const install = runtime.match(/apt-get install -y --no-install-recommends ([^\\\n]+)/);
   assert.ok(install, 'runtime stage apt-get install line');
   const packages = install[1].trim().split(/\s+/);

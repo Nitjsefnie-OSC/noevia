@@ -59,6 +59,10 @@ function instructions(text) {
   });
 }
 
+// A base image may carry one `@sha256:<64 lowercase hex>` pin; the base is compared without it. Any other
+// digest text (wrong length, upper case, another algorithm) stays in the base and so fails every base check.
+const stripDigest = (base) => base.replace(/@sha256:[0-9a-f]{64}$/, '');
+
 function stages(text) {
   const list = [];
   for (const ins of instructions(text)) {
@@ -66,7 +70,7 @@ function stages(text) {
     if (ins.kw === 'FROM') {
       const m = /^(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?\s*$/i.exec(ins.args);
       if (!m) fail(`unreadable FROM ${ins.args}`);
-      list.push({ base: m[1], name: m[2] ? m[2].toLowerCase() : null, ins: [] });
+      list.push({ base: stripDigest(m[1]), name: m[2] ? m[2].toLowerCase() : null, ins: [] });
     } else if (list.length) list[list.length - 1].ins.push(ins);
     else if (ins.kw !== 'ARG') fail(`${ins.kw} before the first FROM`);
   }

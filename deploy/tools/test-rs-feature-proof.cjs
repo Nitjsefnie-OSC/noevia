@@ -19,6 +19,12 @@ function check(name,text,expected,manifest=cargo) {
  count++;
 }
 check('plain literal build',df(),{yes:['rust-reasoning-settings','default-only']});
+const PIN='@sha256:'+'0123456789abcdef'.repeat(4);
+check('digest-pinned front and runtime bases are accepted',df().replace('rust:1.99-slim-bookworm','rust:1.99-slim-bookworm'+PIN).replace('node:22-bookworm AS','node:22-bookworm'+PIN+' AS'),{yes:['rust-reasoning-settings','default-only']});
+for(const bad of [PIN.slice(0,-1),PIN+'0',PIN.toUpperCase().replace('@SHA256','@sha256'),PIN.replace('sha256','sha512'),'@sha256:'])
+  check('malformed runtime digest is refused '+bad,df().replace('node:22-bookworm AS','node:22-bookworm'+bad+' AS'),null);
+for(const bad of [PIN.slice(0,-1),PIN+'0',PIN.replace('sha256','sha512')])
+  check('malformed front digest is refused '+bad,df().replace('rust:1.99-slim-bookworm','rust:1.99-slim-bookworm'+bad),null);
 check('active comment/continuation',df({build:'cargo  build --release \\\n # --features imaginary\n -p noevia-server \\\n --features rust-routing-mode'}),{yes:['rust-routing-mode','default-only'],no:['imaginary','rust-reasoning-settings']});
 check('no-feature build uses only defaults',df({build:'cargo build --release -p noevia-server'}),{yes:['default-only'],no:['rust-routing-mode']});
 check('no defaults uses only listed features',df({build:'cargo build --release --package=noevia-server --bin noevia-server -F noevia-server/rust-routing-mode --no-default-features'}),{yes:['rust-routing-mode'],no:['default','default-only','rust-reasoning-settings']});

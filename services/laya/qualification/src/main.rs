@@ -67,6 +67,17 @@ fn require(condition: bool, message: &str) -> Result<()> {
 fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
+/// `<head>` or `<head>@sha256:<64 lowercase hex>` followed by `<tail>`, and nothing else.
+fn pinned_or_plain(line: &str, head: &str, tail: &str) -> bool {
+    let Some(rest) = line.strip_prefix(head).and_then(|r| r.strip_suffix(tail)) else {
+        return false;
+    };
+    rest.is_empty()
+        || rest.strip_prefix("@sha256:").is_some_and(|hex| {
+            hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+}
+
 fn guard(directory: &Path) -> Result<()> {
     require(
         digest(&fs::read(directory.join("server.py"))?) == SERVER_HASH,
@@ -79,7 +90,7 @@ fn guard(directory: &Path) -> Result<()> {
     require(
         global
             .lines()
-            .filter(|line| *line == "ARG RUNTIME_IMAGE=python:3.12-slim")
+            .filter(|line| pinned_or_plain(line, "ARG RUNTIME_IMAGE=python:3.12-slim", ""))
             .count()
             == 1,
         "runtime ARG must remain global",
@@ -124,7 +135,9 @@ fn guard(directory: &Path) -> Result<()> {
         )?;
     }
     require(
-        docker.contains("FROM python:3.12-slim AS synthetic-base\n"),
+        docker
+            .lines()
+            .any(|line| pinned_or_plain(line, "FROM python:3.12-slim", " AS synthetic-base")),
         "synthetic base changed",
     )?;
     for (key, size) in [("NOEVIA_RS_REF", 40), ("NOEVIA_RS_SHA256", 64)] {

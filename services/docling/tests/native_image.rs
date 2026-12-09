@@ -277,7 +277,7 @@ mod tests {
     const DOCKER: &str = include_str!("../Dockerfile");
     #[test]
     fn frozen_engine_layers_and_fixed_entrypoint_are_preserved() {
-        let layers=DOCKER.split_once("FROM python:3.12-slim-bookworm AS production\n").and_then(|(_,s)|s.split_once("COPY --from=native-docling /out/noevia-docling /usr/local/bin/noevia-docling\n").map(|(s,_)|s.trim_start_matches('\n'))).expect("production stages");
+        let layers=DOCKER.split_once(concat!("FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64", " AS production\n")).and_then(|(_,s)|s.split_once("COPY --from=native-docling /out/noevia-docling /usr/local/bin/noevia-docling\n").map(|(s,_)|s.trim_start_matches('\n'))).expect("production stages");
         assert_eq!(
             layers.trim_end(),
             include_str!("fixtures/engine-layers.dockerfile").trim_end()
