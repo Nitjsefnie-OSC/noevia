@@ -111,7 +111,7 @@ test('1.2 (#248): Models tab keeps failed & unsupported (servable:false) chat mo
     if (p === '/api/models/installed') return models;
     if (p === '/api/auto-roles') return { configured: true, roles: { fast: 'alpha-27b', smart: 'alpha-27b' } };
     if (p === '/api/stats') return { up: true, tokensPerSecond: null, requestCount: 0, gpuPercent: null, vramGb: null, memoryGb: 9.7 };
-    if (p === '/api/models/machines') return { machines: [{ id: 'm1', builtIn: true, name: 'EngineBox', address: '10.69.0.133', services: ['chatSmart'] }], services: [{ id: 'chatSmart', mode: 'chat', machine: 'm1', host: 'm1' }] };
+    if (p === '/api/models/machines') return { machines: [{ id: 'm1', builtIn: true, name: 'EngineBox', address: '10.250.0.133', services: ['chatSmart'] }], services: [{ id: 'chatSmart', mode: 'chat', machine: 'm1', host: 'm1' }] };
     return undefined;
   };
   await withDom(server, { role: 'admin', hash: '#/engine', handler }, async (d) => {
@@ -187,11 +187,11 @@ test('1.3 (#249): deleted strings absent from all 9 languages, no false T3 comme
   const connSrc = read('src', 'v2', 'surfaces', 'EngineConnections.tsx');
   assert.doesNotMatch(connSrc, /T3 Code pattern/i, 'false T3 Code pattern comment removed');
 
-  // Duplicate merge test: built-in local machine + added EngineBox sharing address 10.69.0.133 -> SINGLE merged card
+  // Duplicate merge test: built-in local machine + added EngineBox sharing address 10.250.0.133 -> SINGLE merged card
   const dupMachines = {
     machines: [
-      { id: 'local', builtIn: true, name: null, address: '10.69.0.133', services: ['chatFast', 'chatSmart'] },
-      { id: 'm-eng', name: 'EngineBox', address: '10.69.0.133', services: ['embedding', 'decision'] },
+      { id: 'local', builtIn: true, name: null, address: '10.250.0.133', services: ['chatFast', 'chatSmart'] },
+      { id: 'm-eng', name: 'EngineBox', address: '10.250.0.133', services: ['embedding', 'decision'] },
     ],
     services: [
       { id: 'chatFast', mode: 'chat', machine: 'local', model: 'alpha-9b' },
@@ -238,12 +238,12 @@ test('1.3 (#249): deleted strings absent from all 9 languages, no false T3 comme
   // New server shape with explicit host/where on services
   const newMachines = {
     machines: [
-      { id: 'web', builtIn: true, name: 'WebHost', address: '10.69.0.10', roles: ['web'], services: ['reranker'] },
-      { id: 'engine', builtIn: true, name: 'GpuNode', address: '10.69.0.133', roles: ['engine'], services: ['chatSmart'] },
+      { id: 'web', builtIn: true, name: 'WebHost', address: '10.250.0.10', roles: ['web'], services: ['reranker'] },
+      { id: 'engine', builtIn: true, name: 'GpuNode', address: '10.250.0.133', roles: ['engine'], services: ['chatSmart'] },
     ],
     services: [
-      { id: 'chatSmart', mode: 'chat', machine: 'engine', host: 'engine', where: '10.69.0.133', model: 'alpha-27b' },
-      { id: 'reranker', mode: 'runtime', machine: 'web', host: 'web', where: '10.69.0.10', model: 'bge-reranker-v2' },
+      { id: 'chatSmart', mode: 'chat', machine: 'engine', host: 'engine', where: '10.250.0.133', model: 'alpha-27b' },
+      { id: 'reranker', mode: 'runtime', machine: 'web', host: 'web', where: '10.250.0.10', model: 'bge-reranker-v2' },
     ],
     health: { services: {}, machines: { web: 'up', engine: 'up' } },
   };
@@ -278,7 +278,7 @@ test('1.4 (#250): TelemetryStrip prefixes engine host from machines data, rename
     if (p === '/api/auto-roles') return { configured: true, roles: { fast: 'alpha-27b', smart: 'alpha-27b' } };
     if (p === '/api/stats') return { up: true, tokensPerSecond: null, timeToFirstToken: null, requestCount: 0, cpuPercent: null, gpuPercent: null, vramGb: null, memoryGb: 9.7 };
     if (p === '/api/models/machines') return {
-      machines: [{ id: 'm-gpu', builtIn: true, name: 'NodeBeta', address: '10.69.0.133', roles: ['engine'], services: ['chatSmart'] }],
+      machines: [{ id: 'm-gpu', builtIn: true, name: 'NodeBeta', address: '10.250.0.133', roles: ['engine'], services: ['chatSmart'] }],
       services: [{ id: 'chatSmart', mode: 'chat', machine: 'm-gpu', host: 'm-gpu' }],
     };
     return undefined;
@@ -306,7 +306,7 @@ test('1.5 (#251): WhoAnswers and Settings > Privacy warn when routed cloud model
   const providers = [{ id: 'p-gpt', label: 'ChatGPT', baseUrl: 'https://chatgpt.invalid', kind: 'chatgpt-oauth' }];
   const routing = { enabled: true, mode: 'hybrid', storedMode: 'hybrid', whenSensitive: 'ask', allowed: ['local', 'hybrid', 'cloud'], cloud: { providerId: 'p-gpt', fast: 'qa-gpt-a', smart: 'gpt-missing-model', code: '' } };
   const machines = {
-    machines: [{ id: 'engine', builtIn: true, name: 'NodeBeta', address: '10.69.0.133', roles: ['engine'], services: ['chatFast', 'chatSmart'] }],
+    machines: [{ id: 'engine', builtIn: true, name: 'NodeBeta', address: '10.250.0.133', roles: ['engine'], services: ['chatFast', 'chatSmart'] }],
     services: [
       { id: 'chatFast', mode: 'chat', machine: 'engine', host: 'engine', model: 'alpha-9b' },
       { id: 'chatSmart', mode: 'chat', machine: 'engine', host: 'engine', model: 'alpha-27b' },
@@ -388,7 +388,7 @@ test('R1 (#251): transient /api/providers/chatgpt/models failure leaves models u
   const providers = [{ id: 'p-gpt', label: 'ChatGPT', baseUrl: 'https://chatgpt.invalid', kind: 'chatgpt-oauth' }];
   const routing = { enabled: true, mode: 'hybrid', storedMode: 'hybrid', whenSensitive: 'ask', allowed: ['local', 'hybrid', 'cloud'], cloud: { providerId: 'p-gpt', fast: 'qa-gpt-a', smart: 'qa-gpt-b', code: '' } };
   const machines = {
-    machines: [{ id: 'engine', builtIn: true, name: 'NodeBeta', address: '10.69.0.133', roles: ['engine'], services: ['chatFast', 'chatSmart'] }],
+    machines: [{ id: 'engine', builtIn: true, name: 'NodeBeta', address: '10.250.0.133', roles: ['engine'], services: ['chatFast', 'chatSmart'] }],
     services: [
       { id: 'chatFast', mode: 'chat', machine: 'engine', host: 'engine', model: 'alpha-9b' },
       { id: 'chatSmart', mode: 'chat', machine: 'engine', host: 'engine', model: 'alpha-27b' },
@@ -444,8 +444,8 @@ test('R2 (#249): EngineLive merges duplicate built-in/added machines and names c
   ];
   const dupMachines = {
     machines: [
-      { id: 'local', builtIn: true, name: null, address: '10.69.0.133', services: ['chatSmart'] },
-      { id: 'm-gpu', name: 'GpuNode', address: '10.69.0.133', services: ['embedding'] },
+      { id: 'local', builtIn: true, name: null, address: '10.250.0.133', services: ['chatSmart'] },
+      { id: 'm-gpu', name: 'GpuNode', address: '10.250.0.133', services: ['embedding'] },
     ],
     services: [
       { id: 'chatSmart', mode: 'chat', machine: 'local', model: 'alpha-27b' },
@@ -480,7 +480,7 @@ test('R2 (#249): EngineLive merges duplicate built-in/added machines and names c
 
   // Unnamed built-in machine with an address uses host from address via machineDisplayName
   const addrOnly = {
-    machines: [{ id: 'local', builtIn: true, name: null, address: '10.69.0.133', services: ['chatSmart'] }],
+    machines: [{ id: 'local', builtIn: true, name: null, address: '10.250.0.133', services: ['chatSmart'] }],
     services: [{ id: 'chatSmart', mode: 'chat', machine: 'local', model: 'alpha-27b' }],
     health: { services: {}, machines: { local: 'up' } },
   };
@@ -492,6 +492,6 @@ test('R2 (#249): EngineLive merges duplicate built-in/added machines and names c
 
     const cards = d.qa('[data-machine]');
     assert.equal(cards.length, 1);
-    assert.match(cards[0].textContent, /10\.69\.0\.133/, 'MachineCard falls back to host from address via machineDisplayName');
+    assert.match(cards[0].textContent, /10\.250\.0\.133/, 'MachineCard falls back to host from address via machineDisplayName');
   });
 });

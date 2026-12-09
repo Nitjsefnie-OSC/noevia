@@ -485,7 +485,7 @@ test('#1871: a 90 MiB PDF read from storage and extracted peaks under 2x its siz
   console.log(`[#1871 memory] ${size.toFixed(0)} MiB PDF read from storage, 60 pages in 3 ranges: peak RSS growth ${growth.toFixed(0)} MiB (${(growth / size).toFixed(2)}x)`);
   assert.equal(out.state, 'ready');
   assert.equal(out.pageTexts.length, 60);
-  // Linux (DaServer, CI) maps an allocation this large fresh each time, so a range worker's full-length
+  // Linux (Apphost, CI) maps an allocation this large fresh each time, so a range worker's full-length
   // pdf.js buffer stays unresident except for the chunks it reads. macOS's allocator re-zeroes a cached
   // large block on reuse, which makes every range after the first touch it all; there the bound is looser.
   const bound = process.platform === 'linux' ? 2 : 3.5;

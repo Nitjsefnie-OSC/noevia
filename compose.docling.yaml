@@ -29,7 +29,7 @@ services:
     # ~100 kills every fork fails and documents are cached as permanently unreadable.
     init: true
     read_only: true
-    # MEASURED on DaServer, not guessed. 4g was the original guess and it is
+    # MEASURED on Apphost, not guessed. 4g was the original guess and it is
     # not enough: a 334-page PDF was OOM-killed (SIGKILL, exit 137) at 4g after
     # 520 s — exactly the "looks like a retryable worker failure" mode warned
     # about below. Observed peaks, 2 CPUs, CPU-only torch:

@@ -27,7 +27,7 @@ export interface MergedMachinesView extends MachinesView {
 }
 
 /** Merge a built-in machine record with an added machine record when they share the same normalised host/address
- *  (for example, the built-in local engine pointing at 10.69.0.133 and an added machine card for 10.69.0.133).
+ *  (for example, the built-in local engine pointing at 10.250.0.133 and an added machine card for 10.250.0.133).
  *  When the server already merged them (S1-BE), this is a clean pass-through. */
 export function mergeDuplicateMachines(view: MachinesView): MergedMachinesView {
   const idMap: Record<string, string> = {};

@@ -71,7 +71,7 @@ async function runPage(p, opts) {
   await p.goto(`${BASE}/ui-v2.html#/ai`);
   await p.reload({ waitUntil: 'domcontentloaded' });
   // The runner lives with the app, so its rows sit under the app's machine tab.
-  const appTab = p.locator('[data-device-tab="DaServer"]');
+  const appTab = p.locator('[data-device-tab="Apphost"]');
   await appTab.waitFor({ timeout: 15000 });
   await press(p, tap, appTab, '[data-cli-row="claude"]');
   const rows = await p.locator('[data-cli-row] [data-cli-title]').allInnerTexts();

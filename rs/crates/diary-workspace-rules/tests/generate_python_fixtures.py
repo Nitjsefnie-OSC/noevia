@@ -17,7 +17,7 @@ import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
-SERVICES = Path('/home/sebastian/noevia-work/noevia-services/diary/agent')
+SERVICES = Path('/home/user/noevia-work/noevia-services/diary/agent')
 OUT = Path(__file__).parent / 'fixtures' / 'python.json'
 
 def load_function(file, name, env):

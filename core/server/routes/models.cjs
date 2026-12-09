@@ -239,7 +239,7 @@ function createModelRoutes({ json, readBody, readJson, fetchJson, env, modelMana
       const rest=managerPath;
       const method=req.method||'GET';
       const body=['GET','HEAD','DELETE'].includes(method)?undefined:await readBody(req,1024*1024);
-      // The file scan reads every model header from disk (~2 s on daserver). Serve the last scan at
+      // The file scan reads every model header from disk (~2 s on apphost). Serve the last scan at
       // once and refresh it behind the response; any change through this API drops it.
       // The prompt suite is chat generation: refuse embedding, reranking and routing models here too,
       // so the picker is not the only gate (#206). An unreadable catalogue falls back to names.

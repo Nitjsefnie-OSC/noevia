@@ -8,7 +8,7 @@
 # falls back to cosine ranking.
 #
 # #1665: gte-multilingual-reranker-base, int8 ONNX, served by text-embeddings-inference (TEI) on
-# CPU, launched exactly as eval run 2 measured it on DaServer (2 CPUs, 2 GiB, 2048 batch tokens,
+# CPU, launched exactly as eval run 2 measured it on Apphost (2 CPUs, 2 GiB, 2048 batch tokens,
 # auto-truncate): top-1 14% -> 67% over embedding order at ~1.6 s p50 / 1.8 s p95 for 12 passages.
 # Web speaks TEI's `POST /rerank` (RERANK_BACKEND=tei). Rerank has a deadline
 # (RAG_RERANK_DEADLINE_MS, default 3000); a slower or failed answer falls back to embedding order,
@@ -19,7 +19,7 @@
 # move to another machine on this network later (#1755); it must stay on this network (#1760).
 services:
   rerank:
-    # TEI cpu-1.9, pinned by digest (the image the #1665 eval ran, on disk on DaServer).
+    # TEI cpu-1.9, pinned by digest (the image the #1665 eval ran, on disk on Apphost).
     image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.9@sha256:2538ea1c9640d3763b15af668039d24172d063b42337b0c27796fc2be180c78d
     restart: unless-stopped
     command:

@@ -10,7 +10,7 @@
 // Without --dry-run and without --approved-run the process exits with code 2 before building a backend.
 // Results go to experiments/framing-eval/results/ (gitignored): <run id>.json and <run id>.md.
 //
-//   node experiments/framing-eval/run.cjs --dry-run --host daserver --engine-url http://HOST:PORT \
+//   node experiments/framing-eval/run.cjs --dry-run --host apphost --engine-url http://HOST:PORT \
 //     --answer-model A --candidates B,C --reference C --memory-estimates estimates.json
 const fs = require('node:fs'), path = require('node:path');
 const lib = require('./lib.cjs');

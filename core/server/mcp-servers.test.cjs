@@ -154,7 +154,7 @@ test('an internal entry that is not loopback is dropped, never downgraded', () =
   for (const url of [
     'http://localhost:8022/mcp',        // a NAME, which can be made to resolve anywhere
     'http://noevia.example.com/mcp',
-    'http://10.69.0.130:8022/mcp',
+    'http://10.250.0.130:8022/mcp',
     'http://169.254.169.254/mcp',       // link-local metadata, the classic SSRF target
     'http://0.0.0.0:8022/mcp',
     'http://[::ffff:127.0.0.1]:8022/mcp', // v4-mapped: not a literal we accept

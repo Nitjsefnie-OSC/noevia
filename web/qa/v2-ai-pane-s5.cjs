@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Playwright verification + screenshots for the S5 AI pane "Get a model with fit" (plan 2026-12-02-single-pane-models-providers §2.3, §5 S5, A1, A3, A4, A5, A7):
 // the Models tab inside #/ai, a hub search through the server, a repository's quants with size, what is left and a Fits / Tight / Too big / unknown badge with
-// the reason for MS02, the approve dialog, the global downloads tray (real bytes, Cancel, kept across a reload, an indeterminate bar for an unknown size), the
+// the reason for MODELHOST, the approve dialog, the global downloads tray (real bytes, Cancel, kept across a reload, an indeterminate bar for an unknown size), the
 // auto-tune a finished download queues (the model card's values and a Start button; it does not start by itself), and the member's read-only view, in light and
 // dark at 1280, 768 and 390 px. #317: the open tray never covers the Available rows at 1280 (it is docked under the page: every Download button, scrolled
 // into view, is the element under its own centre, and the tray's box does not meet the page's scroll area); a pasted repository link opens that repository's
@@ -118,11 +118,11 @@ async function adminFlow(browser, base) {
   check(tab, 'the Models tab opens inside the AI pane');
   if (!tab) { await shot(p, 's5-missing-models-tab'); await ctx.close(); return; }
   check(new URL(p.url()).hash === '#/ai/models', `the address stays in the AI pane (${new URL(p.url()).hash})`);
-  check(/^On MS02 \(\d+\)$/.test(norm(await p.locator('[data-models-view="installed"]').innerText())), 'the installed view is named for MS02 with its count');
+  check(/^On MODELHOST \(\d+\)$/.test(norm(await p.locator('[data-models-view="installed"]').innerText())), 'the installed view is named for MODELHOST with its count');
 
   // Search, then expand a quant.
   check(await search(p), 'the search finds repositories through the server');
-  check(await p.locator('[data-hub-result="synthetic/Huge-GGUF"]').count() === 0, 'a repository too big for MS02 is hidden while "only fits" is on');
+  check(await p.locator('[data-hub-result="synthetic/Huge-GGUF"]').count() === 0, 'a repository too big for MODELHOST is hidden while "only fits" is on');
   check(await expand(p, 'synthetic/Big-GGUF', 'Q4_K_M'), 'a repository expands into its quants');
   // This stub has no placement routes: no choice is offered and the estimate counts both cards.
   check(await p.locator('[data-placement]').count() === 0, 'no placement picker without the server routes');
@@ -135,7 +135,7 @@ async function adminFlow(browser, base) {
   await p.click('[data-fit-only]');
   const f16Came = await came(p.waitForSelector('[data-hub-result="synthetic/Big-GGUF"] [data-quant-row="F16"] [data-fit="tooBig"]', { timeout: 5000 }));
   check(f16Came, 'with the switch off F16 shows as too big');
-  if (f16Came) check(/^Needs 82\.5 GB; MS02 has /.test((await fitOf(p, 'synthetic/Big-GGUF', 'F16'))[1]), 'too big says what it needs and what MS02 has');
+  if (f16Came) check(/^Needs 82\.5 GB; MODELHOST has /.test((await fitOf(p, 'synthetic/Big-GGUF', 'F16'))[1]), 'too big says what it needs and what MODELHOST has');
   check(await came(p.waitForSelector('[data-hub-result="synthetic/Huge-GGUF"]', { timeout: 5000 })), 'the too-big repository shows with the switch off');
   check(await expand(p, 'synthetic/Nosize-GGUF', 'Q4_K_M'), 'the repository without sizes expands');
   const ns = await fitOf(p, 'synthetic/Nosize-GGUF', 'Q4_K_M');
@@ -146,7 +146,7 @@ async function adminFlow(browser, base) {
   // Approve, then the tray shows progress, then a reload keeps it, then cancel.
   check(await approve(p, 'synthetic/Big-GGUF', 'Q4_K_M'), 'the approve dialog opens');
   const dlg = norm(await p.locator('[data-approve-download]').innerText());
-  check(/Size: 20\.0 GB/.test(dlg) && /Fits GPU0 \+ GPU1/.test(dlg) && /Goes to \/models on MS02/.test(dlg), `the dialog names size, fit and where (${dlg})`);
+  check(/Size: 20\.0 GB/.test(dlg) && /Fits GPU0 \+ GPU1/.test(dlg) && /Goes to \/models on MODELHOST/.test(dlg), `the dialog names size, fit and where (${dlg})`);
   // Wait for the dialog's open animation to finish so the shot shows it fully drawn, not mid fade-in.
   await p.waitForFunction(() => document.getAnimations().every((a) => a.playState !== 'running'), null, { timeout: 5000 }).catch(() => fail('the approve dialog finishes opening'));
   await shot(p, 's5-approve-1280-light');

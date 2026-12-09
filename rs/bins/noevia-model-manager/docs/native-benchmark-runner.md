@@ -48,7 +48,7 @@ The slot is claimed before the backend lookup (prompt suite) or the `models.ini`
 
 - A sweep mounts only the models mounts that hold the model. Python mounts every backend mount read-only.
 - The backend's GPU request is copied. Python asks for all GPUs whenever the backend has any request.
-- The backend's `Devices` and `GroupAdd` are copied (noevia#1947). Python's sweep copies neither. On an iGPU host like DaServer, the llama.cpp backend gets its GPU through compose `devices:` (render and card nodes, no `group_add` today) and has no `DeviceRequests`. So a Python sweep there runs llama-bench without the GPU. A native sweep gets the same device nodes as the backend.
+- The backend's `Devices` and `GroupAdd` are copied (noevia#1947). Python's sweep copies neither. On an iGPU host like Apphost, the llama.cpp backend gets its GPU through compose `devices:` (render and card nodes, no `group_add` today) and has no `DeviceRequests`. So a Python sweep there runs llama-bench without the GPU. A native sweep gets the same device nodes as the backend.
 - The sweep runs the backend's image id, not `tags[0]`. Python's refusal of an untagged image (`cannot determine backend image`) is kept.
 - Only effective backends are inspected for sweeps and endpoints. Python inspects any named container.
 - Docker calls have deadlines (see above). Python relies on docker-py's 60 s default.

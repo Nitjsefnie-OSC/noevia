@@ -160,7 +160,7 @@ mod tests {
         let ok = format!("{A} 10.70.0.2:18800\n");
         for (bad, why) in [
             (
-                format!("{B} 10.69.0.133:18801"),
+                format!("{B} 10.250.0.133:18801"),
                 UpstreamError::NotAllowed(2),
             ),
             (format!("{B} 8.8.8.8:80"), UpstreamError::NotAllowed(2)),

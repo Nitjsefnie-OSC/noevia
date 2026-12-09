@@ -603,7 +603,7 @@ mod tests {
         all.extend(kvs.iter().cloned());
         header(&all, infos)
     }
-    /// The layout of the real Qwen3-VL projectors on MS02 (`mmproj-BF16.gguf` of Qwen3.5-4B and its
+    /// The layout of the real Qwen3-VL projectors on MODELHOST (`mmproj-BF16.gguf` of Qwen3.5-4B and its
     /// siblings): `mm.0.*` and `mm.2.*` (no `mm.1.*`), a 27-element bool array of deepstack flags and,
     /// for each flagged layer, its `v.deepstack.<i>.*` tensors. `out` is the projector's output size.
     fn qwen_real(out: u64, deepstack_layers: &[usize]) -> Vec<u8> {
@@ -658,7 +658,7 @@ mod tests {
         Fit::Mismatch { text, projector }
     }
 
-    // ── the real #3551 pairs (the layout of the files on MS02) ───────────────────────────────────
+    // ── the real #3551 pairs (the layout of the files on MODELHOST) ───────────────────────────────────
 
     #[test]
     fn the_real_qwen_projector_does_not_fit_a_2560_qwen35_text_model() {

@@ -681,7 +681,7 @@ mod tests {
             Some(ModelKind::Reranker)
         );
 
-        // 4. DFlash drafter (real MS02 layout: dspark-Inkling-2-Mini / Qwen3.8-DFlash2)
+        // 4. DFlash drafter (real MODELHOST layout: dspark-Inkling-2-Mini / Qwen3.8-DFlash2)
         assert_eq!(
             read_fixture_kind(
                 &[
@@ -712,7 +712,7 @@ mod tests {
             Some(ModelKind::Drafter)
         );
 
-        // 6. Multimodal projector (real MS02 layout: clip + general.type=mmproj)
+        // 6. Multimodal projector (real MODELHOST layout: clip + general.type=mmproj)
         assert_eq!(
             read_fixture_kind(
                 &[
@@ -726,7 +726,7 @@ mod tests {
             Some(ModelKind::Projector)
         );
 
-        // 7. Control vector (real MS02 layout: controlvector)
+        // 7. Control vector (real MODELHOST layout: controlvector)
         assert_eq!(
             read_fixture_kind(
                 &[

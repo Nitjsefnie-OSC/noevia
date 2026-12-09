@@ -67,7 +67,7 @@ async function adminRun(browser, base) {
     check(came, `${scheme}: the engine Status block shows the engine health`);
     if (!came) { await shot(p, `s4-missing-1280-${scheme}`); await ctx.close(); continue; }
     const block = p.locator('[data-engine-health]');
-    check(norm(await block.locator('[data-engine-machine]').innerText()) === 'On MS02', `${scheme}: the engine machine is named MS02`);
+    check(norm(await block.locator('[data-engine-machine]').innerText()) === 'On MODELHOST', `${scheme}: the engine machine is named MODELHOST`);
     check(await block.locator('[data-engine-part="gpus"] [data-engine-gpu="gpu0"][data-gpu-role="inference"]').count() === 1, `${scheme}: the card that runs models is in its own part`);
     check(await block.locator('[data-engine-part="other-gpus"] [data-engine-gpu="gpu1"][data-gpu-role="other"]').count() === 1, `${scheme}: the other card is apart`);
     const a = norm(await block.locator('[data-engine-gpu="gpu0"]').innerText());
@@ -110,10 +110,10 @@ async function memberRun(browser, base) {
     check(came, `${scheme}: a member sees the engine health`);
     if (came) {
       const block = p.locator('[data-engine-health]');
-      check(norm(await block.locator('[data-engine-machine]').innerText()) === 'On MS02', `${scheme}: member: machine named from the devices answer`);
+      check(norm(await block.locator('[data-engine-machine]').innerText()) === 'On MODELHOST', `${scheme}: member: machine named from the devices answer`);
       check(await block.locator('[data-engine-budget]').count() === 0, `${scheme}: member: no budget line`);
       check(await block.locator('[data-gauge]').count() === 0, `${scheme}: member: no gauges outside the reduced answer`);
-      check(!/10\.69|http:\/\//.test(await p.locator('[data-provider-detail]').innerText()), `${scheme}: member: no machine address`);
+      check(!/10\.250|http:\/\//.test(await p.locator('[data-provider-detail]').innerText()), `${scheme}: member: no machine address`);
       check(!asked.includes('/api/models/inference-budget'), `${scheme}: member never asks for the budget`);
       await block.scrollIntoViewIfNeeded();
     }

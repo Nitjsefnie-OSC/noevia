@@ -4,7 +4,7 @@
 // guard test (tests/client/no-old-names.test.cjs) can allow them here and nowhere else.
 //
 // Server-side renames still to do are listed in the shared inventory
-// (ms02:~/noevia-work/agents/gate/rename-cowork/INVENTORY.md, "web needs server rename").
+// (modelhost:~/noevia-work/agents/gate/rename-cowork/INVENTORY.md, "web needs server rename").
 
 /** CSRF cookie the server sets today. The client reads CSRF_COOKIE first and falls back to this one. */
 export const LEGACY_CSRF_COOKIE = 'cowork_csrf';

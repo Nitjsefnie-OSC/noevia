@@ -6,7 +6,7 @@
 // call can never make two processes answer. They are the oracle here: the Rust side (crates/route-pins) proves the
 // front dispatches every recorded (method, path) natively, which makes the stub unreachable through the front.
 //
-// Usage (on the builder, never on MS02): node tools/gen-node-refusal-stubs.cjs <core checkout> <noevia checkout> > \
+// Usage (on the builder, never on MODELHOST): node tools/gen-node-refusal-stubs.cjs <core checkout> <noevia checkout> > \
 //   crates/route-pins/fixtures/node-refusal-stubs.json
 // The noevia checkout gives each stub's pairing references (build/web-supervisor.sh and deploy/tools/*.sh read the
 // stubs' markers and route sets), which a deletion has to change in the same step.

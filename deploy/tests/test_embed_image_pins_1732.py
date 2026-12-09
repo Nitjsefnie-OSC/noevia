@@ -2,7 +2,7 @@
 
 EmbeddingGemma 2 (#1636) needs llama.cpp #30054, and #30255/#30445 keep its memory small. b11580
 (the old `embed-next` default) lacks #30255. `embed`, `embed-next` and the live-override example
-must name one digest, the one `embed` and `llama` run on DaServer since 2026-10-14.
+must name one digest, the one `embed` and `llama` run on Apphost since 2026-10-14.
 """
 import re
 import unittest

@@ -3,7 +3,7 @@
 // so this pins the mechanism at class and CSS level: (1) the enlargement lives only under the `phone` variant, which is the same layout the shell
 // calls mobile (src/v2/lib/use-mobile.ts + public/layout-mode.js); (2) the shared primitives carry it; (3) the desktop class string of each
 // primitive is byte-for-byte what it was before (phone: tokens stripped); (4) `phone:` is used for nothing but making hit areas bigger.
-// The real measurement (390 x 844, every screen) is the Playwright walk kept on ms02 in agents/gate/web-touch-targets/.
+// The real measurement (390 x 844, every screen) is the Playwright walk kept on modelhost in agents/gate/web-touch-targets/.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

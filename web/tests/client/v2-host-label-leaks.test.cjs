@@ -1,7 +1,7 @@
 'use strict';
 // Regression tests for host/machine/provider label leaks when noevia-rs #806 splits "local" into
 // built-in web (kind: "server") + engine (kind: "engine", engineHost: true, merged or standalone)
-// with NOEVIA_ENGINE_ADDRESS=http://10.69.0.133:18000.
+// with NOEVIA_ENGINE_ADDRESS=http://10.250.0.133:18000.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { startServer, withDom, json } = require('./v2-dom-harness.cjs');
@@ -15,37 +15,37 @@ async function resetCaches(d) {
   (await d.ssr('/src/shared/model-reads.ts')).invalidateModelReads();
 }
 
-// (a) New server with NOEVIA_ENGINE_ADDRESS=http://10.69.0.133:18000 matching an added MS02 record.
+// (a) New server with NOEVIA_ENGINE_ADDRESS=http://10.250.0.133:18000 matching an added MODELHOST record.
 const PAYLOAD_A = () => ({
   machines: [
-    { id: 'web', builtIn: true, kind: 'server', name: 'DaServer', address: null, services: ['embedding', 'decision', 'sensitivity'] },
-    { id: 'ms02', builtIn: true, kind: 'engine', engineHost: true, name: 'MS02', address: 'http://10.69.0.133', hostname: 'ms02', services: ['chatFast', 'chatSmart', 'chatCode', 'chatCreative', 'vision', 'reranker', 'ocr', 'documents'] },
+    { id: 'web', builtIn: true, kind: 'server', name: 'Apphost', address: null, services: ['embedding', 'decision', 'sensitivity'] },
+    { id: 'modelhost', builtIn: true, kind: 'engine', engineHost: true, name: 'MODELHOST', address: 'http://10.250.0.133', hostname: 'modelhost', services: ['chatFast', 'chatSmart', 'chatCode', 'chatCreative', 'vision', 'reranker', 'ocr', 'documents'] },
   ],
   services: [
-    { id: 'chatFast', mode: 'chat', machine: 'ms02', host: 'ms02', where: '10.69.0.133', model: 'synth-chat-fast' },
-    { id: 'chatSmart', mode: 'chat', machine: 'ms02', host: 'ms02', where: '10.69.0.133', model: 'synth-chat-big' },
-    { id: 'chatCode', mode: 'chat', machine: 'ms02', host: 'ms02', where: '10.69.0.133', model: 'synth-chat-big' },
-    { id: 'chatCreative', mode: 'chat', machine: 'ms02', host: 'ms02', where: '10.69.0.133', model: 'synth-chat-big' },
-    { id: 'vision', mode: 'chat', machine: 'ms02', host: 'ms02', where: '10.69.0.133', model: 'synth-vision' },
+    { id: 'chatFast', mode: 'chat', machine: 'modelhost', host: 'modelhost', where: '10.250.0.133', model: 'synth-chat-fast' },
+    { id: 'chatSmart', mode: 'chat', machine: 'modelhost', host: 'modelhost', where: '10.250.0.133', model: 'synth-chat-big' },
+    { id: 'chatCode', mode: 'chat', machine: 'modelhost', host: 'modelhost', where: '10.250.0.133', model: 'synth-chat-big' },
+    { id: 'chatCreative', mode: 'chat', machine: 'modelhost', host: 'modelhost', where: '10.250.0.133', model: 'synth-chat-big' },
+    { id: 'vision', mode: 'chat', machine: 'modelhost', host: 'modelhost', where: '10.250.0.133', model: 'synth-vision' },
     { id: 'decision', mode: 'deployment', machine: 'web', host: 'web', where: null, model: 'synth-router' },
     { id: 'sensitivity', mode: 'deployment', machine: 'web', host: 'web', where: null, model: 'synth-router' },
     { id: 'embedding', mode: 'reindex', machine: 'web', host: 'web', where: null, model: 'synth-embed' },
-    { id: 'reranker', mode: 'deployment', machine: 'ms02', host: 'ms02', where: '10.69.0.133', model: 'synth-rerank' },
-    { id: 'ocr', mode: 'deployment', machine: 'ms02', host: 'ms02', where: '10.69.0.133', enabled: true },
-    { id: 'documents', mode: 'deployment', machine: 'ms02', host: 'ms02', where: '10.69.0.133', enabled: true },
+    { id: 'reranker', mode: 'deployment', machine: 'modelhost', host: 'modelhost', where: '10.250.0.133', model: 'synth-rerank' },
+    { id: 'ocr', mode: 'deployment', machine: 'modelhost', host: 'modelhost', where: '10.250.0.133', enabled: true },
+    { id: 'documents', mode: 'deployment', machine: 'modelhost', host: 'modelhost', where: '10.250.0.133', enabled: true },
   ],
-  health: { services: {}, machines: { web: 'up', ms02: 'up' } },
+  health: { services: {}, machines: { web: 'up', modelhost: 'up' } },
 });
 
-// (b) New server with NOEVIA_ENGINE_ADDRESS=http://10.69.0.133:18000 and NO added machine record.
+// (b) New server with NOEVIA_ENGINE_ADDRESS=http://10.250.0.133:18000 and NO added machine record.
 const PAYLOAD_B = () => ({
   machines: [
-    { id: 'web', builtIn: true, kind: 'server', name: 'DaServer', address: null, services: ['embedding', 'decision', 'sensitivity'] },
-    { id: 'engine', builtIn: true, kind: 'engine', engineHost: true, name: 'MS02', address: 'http://10.69.0.133:18000', hostname: 'ms02', services: ['chatFast', 'chatSmart', 'chatCode', 'chatCreative', 'vision', 'reranker', 'ocr', 'documents'] },
+    { id: 'web', builtIn: true, kind: 'server', name: 'Apphost', address: null, services: ['embedding', 'decision', 'sensitivity'] },
+    { id: 'engine', builtIn: true, kind: 'engine', engineHost: true, name: 'MODELHOST', address: 'http://10.250.0.133:18000', hostname: 'modelhost', services: ['chatFast', 'chatSmart', 'chatCode', 'chatCreative', 'vision', 'reranker', 'ocr', 'documents'] },
   ],
   services: [
-    { id: 'chatFast', mode: 'chat', machine: 'engine', host: 'engine', where: '10.69.0.133', model: 'synth-chat-fast' },
-    { id: 'chatSmart', mode: 'chat', machine: 'engine', host: 'engine', where: '10.69.0.133', model: 'synth-chat-big' },
+    { id: 'chatFast', mode: 'chat', machine: 'engine', host: 'engine', where: '10.250.0.133', model: 'synth-chat-fast' },
+    { id: 'chatSmart', mode: 'chat', machine: 'engine', host: 'engine', where: '10.250.0.133', model: 'synth-chat-big' },
     { id: 'decision', mode: 'deployment', machine: 'web', host: 'web', where: null, model: 'synth-router' },
     { id: 'embedding', mode: 'reindex', machine: 'web', host: 'web', where: null, model: 'synth-embed' },
   ],
@@ -90,7 +90,7 @@ function makeHandler(machinesPayload) {
     if (path === '/api/models/assignments') return { admin: true, services: [{ id: 'embedding', model: 'synth-embed', state: 'active', canChange: false }, { id: 'decision', model: 'synth-router', state: 'active', canChange: false }] };
     if (path === '/api/engine/devices') return DEVICES;
     if (path === '/api/engine/placement') return json({ error: 'off' }, 404);
-    if (path === '/api/providers') return { providers: [{ id: 'default', label: 'Local inference', baseUrl: 'http://10.69.0.133:18000/v1', isDefault: true, managed: true }, { id: 'openai', label: 'My OpenAI', baseUrl: 'https://api.openai.com/v1', defaultModel: 'gpt-x' }] };
+    if (path === '/api/providers') return { providers: [{ id: 'default', label: 'Local inference', baseUrl: 'http://10.250.0.133:18000/v1', isDefault: true, managed: true }, { id: 'openai', label: 'My OpenAI', baseUrl: 'https://api.openai.com/v1', defaultModel: 'gpt-x' }] };
     if (path === '/api/routing-mode') return { enabled: true, mode: 'local' };
     if (path === '/api/workspace') return { projects: [project], freeChats: [] };
     if (path === '/api/reasoning-settings') return { default: 'default', effort: 'default', mode: 'real', admin: true };
@@ -98,20 +98,20 @@ function makeHandler(machinesPayload) {
   };
 }
 
-test('machines-view: engineHostName resolves MS02 from kind=engine/engineHost=true even without chat services, and returns null on old server', async () => {
+test('machines-view: engineHostName resolves MODELHOST from kind=engine/engineHost=true even without chat services, and returns null on old server', async () => {
   const mv = await server.ssrLoadModule('/src/v2/lib/machines-view.ts');
   const aNoSvc = { ...PAYLOAD_A(), services: [] };
   const bNoSvc = { ...PAYLOAD_B(), services: [] };
-  assert.equal(mv.engineHostName(aNoSvc), 'MS02', '(a) resolves MS02 without needing chat services');
-  assert.equal(mv.engineHostName(bNoSvc), 'MS02', '(b) resolves MS02 without needing chat services');
+  assert.equal(mv.engineHostName(aNoSvc), 'MODELHOST', '(a) resolves MODELHOST without needing chat services');
+  assert.equal(mv.engineHostName(bNoSvc), 'MODELHOST', '(b) resolves MODELHOST without needing chat services');
   assert.equal(mv.engineHostName(PAYLOAD_C()), null, '(c) old server with null name returns null');
 });
 
 for (const [label, mkPayload, engineId] of [
-  ['(a) merged MS02', PAYLOAD_A, 'ms02'],
+  ['(a) merged MODELHOST', PAYLOAD_A, 'modelhost'],
   ['(b) standalone engine', PAYLOAD_B, 'engine'],
 ]) {
-  test(`EngineLive ${label}: MS02 owns resident models + memory bar, DaServer does not, ServerCard shows DaServer, no generic fallback leaks`, async () => {
+  test(`EngineLive ${label}: MODELHOST owns resident models + memory bar, Apphost does not, ServerCard shows Apphost, no generic fallback leaks`, async () => {
     await withDom(server, { role: 'admin', hash: '#/engine/live', handler: makeHandler(mkPayload) }, async (d) => {
       await resetCaches(d);
       d.w.location.hash = '#/engine/live';
@@ -126,20 +126,20 @@ for (const [label, mkPayload, engineId] of [
       assert.ok(engCard, `${engineId} card rendered`);
       assert.ok(srvCard, 'server device card rendered');
 
-      // Web card (DaServer) must NOT show MS02's resident chat model or engine memory bar.
-      assert.equal(webCard.querySelector('[data-model="synth-chat-big"]'), null, 'DaServer must not show resident chat models');
-      assert.equal(webCard.querySelector('[role="img"][aria-label^="Memory"]'), null, 'DaServer must not show engine memory bar');
-      assert.equal(webCard.querySelector('[data-slot="card-title"]').textContent, 'DaServer');
+      // Web card (Apphost) must NOT show MODELHOST's resident chat model or engine memory bar.
+      assert.equal(webCard.querySelector('[data-model="synth-chat-big"]'), null, 'Apphost must not show resident chat models');
+      assert.equal(webCard.querySelector('[role="img"][aria-label^="Memory"]'), null, 'Apphost must not show engine memory bar');
+      assert.equal(webCard.querySelector('[data-slot="card-title"]').textContent, 'Apphost');
 
-      // Engine card (MS02) MUST show resident chat model, memory bar, real name, and NOT primaryTip.
-      assert.ok(engCard.querySelector('[data-model="synth-chat-big"]'), 'MS02 must show resident chat model');
-      assert.ok(engCard.querySelector('[role="img"][aria-label^="Memory on MS02"]'), 'MS02 must show engine memory bar');
+      // Engine card (MODELHOST) MUST show resident chat model, memory bar, real name, and NOT primaryTip.
+      assert.ok(engCard.querySelector('[data-model="synth-chat-big"]'), 'MODELHOST must show resident chat model');
+      assert.ok(engCard.querySelector('[role="img"][aria-label^="Memory on MODELHOST"]'), 'MODELHOST must show engine memory bar');
       const engTitle = engCard.querySelector('[data-slot="card-title"]');
-      assert.equal(engTitle.textContent, 'MS02');
-      assert.notEqual(engTitle.getAttribute('title'), 'Primary — this app runs here', 'MS02 must not have primaryTip');
+      assert.equal(engTitle.textContent, 'MODELHOST');
+      assert.notEqual(engTitle.getAttribute('title'), 'Primary — this app runs here', 'MODELHOST must not have primaryTip');
 
-      // ServerCard must show DaServer, not "This server".
-      assert.equal(srvCard.querySelector('[data-slot="card-title"]').textContent, 'DaServer');
+      // ServerCard must show Apphost, not "This server".
+      assert.equal(srvCard.querySelector('[data-slot="card-title"]').textContent, 'Apphost');
       for (const titleEl of d.qa('[data-engine-live] [data-slot="card-title"]')) {
         assert.doesNotMatch(titleEl.textContent, /This server|This machine|Primary host/);
       }
@@ -147,7 +147,7 @@ for (const [label, mkPayload, engineId] of [
     });
   });
 
-  test(`Engine Connections & Machines ${label}: MS02 does not get primaryTip, TelemetryStrip shows MS02, no generic fallback leaks`, async () => {
+  test(`Engine Connections & Machines ${label}: MODELHOST does not get primaryTip, TelemetryStrip shows MODELHOST, no generic fallback leaks`, async () => {
     await withDom(server, { role: 'admin', hash: '#/engine/connections', handler: makeHandler(mkPayload) }, async (d) => {
       await resetCaches(d);
       d.w.location.hash = '#/engine/connections';
@@ -156,17 +156,17 @@ for (const [label, mkPayload, engineId] of [
       await d.settle(200);
 
       const text = d.text();
-      assert.match(text, /MS02 · Engine up/, 'TelemetryStrip shows MS02');
+      assert.match(text, /MODELHOST · Engine up/, 'TelemetryStrip shows MODELHOST');
       assert.doesNotMatch(text, /This server|This machine|Primary host/);
 
-      const ms02Heading = [...d.qa('span')].find((el) => el.textContent === 'MS02' && el.hasAttribute('title'));
+      const ms02Heading = [...d.qa('span')].find((el) => el.textContent === 'MODELHOST' && el.hasAttribute('title'));
       if (ms02Heading) {
-        assert.notEqual(ms02Heading.getAttribute('title'), 'Primary — this app runs here', 'MS02 must not have primaryTip');
+        assert.notEqual(ms02Heading.getAttribute('title'), 'Primary — this app runs here', 'MODELHOST must not have primaryTip');
       }
     });
   });
 
-  test(`ModelPicker ${label}: default provider shows MS02 instead of "This server"`, async () => {
+  test(`ModelPicker ${label}: default provider shows MODELHOST instead of "This server"`, async () => {
     await withDom(server, { role: 'admin', hash: '#/chat', handler: makeHandler(mkPayload) }, async (d) => {
       await resetCaches(d);
       const { ModelPicker } = await d.ssr('/src/v2/components/ModelPicker.tsx');
@@ -183,7 +183,7 @@ for (const [label, mkPayload, engineId] of [
       const select = d.q('select[aria-label="Where the model runs"]');
       assert.ok(select, 'provider select rendered');
       const options = [...select.options].map((o) => o.textContent);
-      assert.deepEqual(options, ['MS02', 'My OpenAI']);
+      assert.deepEqual(options, ['MODELHOST', 'My OpenAI']);
       assert.doesNotMatch(options.join(' '), /This server|This machine|Primary host/);
     });
   });

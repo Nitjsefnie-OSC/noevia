@@ -168,8 +168,8 @@ async function measureToolbar(p) {
       contentType: 'application/json',
       body: JSON.stringify({
         machines: [
-          { id: 'local', builtIn: true, name: null, address: '10.69.0.133', services: ['chatFast', 'chatSmart', 'chatCode'] },
-          { id: 'm-gpu', name: 'GpuNode', address: '10.69.0.133', services: ['embedding', 'decision'] },
+          { id: 'local', builtIn: true, name: null, address: '10.250.0.133', services: ['chatFast', 'chatSmart', 'chatCode'] },
+          { id: 'm-gpu', name: 'GpuNode', address: '10.250.0.133', services: ['embedding', 'decision'] },
         ],
         services: [
           { id: 'chatFast', mode: 'chat', machine: 'local', model: 'beta-9b-q4' },

@@ -18,7 +18,7 @@ capped at 4000 chars). `rerankWithDeadline` scores what production returns when 
 ```
 node chunk-eval.cjs gen <dir> --docs=3 --queries=5          # smoke set (seed 1866)
 node chunk-eval.cjs chunk <dir>/dataset.json <out>          # offline chunk stats + gold coverage
-W=<workdir> SRC=<dir with chunk-eval.cjs, run.sh, dataset.json> bash run.sh smoke|full|clean   # DaServer
+W=<workdir> SRC=<dir with chunk-eval.cjs, run.sh, dataset.json> bash run.sh smoke|full|clean   # Apphost
 ```
 
 `run.sh` gates on llama idle, GTT <= 1 GiB, MemAvailable >= 8 GiB, no autotune, no document work. It uses

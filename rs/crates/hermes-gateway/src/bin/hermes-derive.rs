@@ -1,7 +1,7 @@
 //! `hermes-derive`: writes one account's provisioning bundle (Hermes profile name, that profile's
 //! `API_SERVER_KEY`, its MCP user scope) with the same derivation the gateway uses.
 //!
-//! It runs where the two root secrets live (DaServer). Only the bundle goes to the Hermes host,
+//! It runs where the two root secrets live (Apphost). Only the bundle goes to the Hermes host,
 //! so that host never holds a secret that can name or key another account.
 //!
 //! ```text

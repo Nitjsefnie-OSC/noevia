@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Run this repo's CI (.github/workflows/ci.yml job "client", and with --browser the qa-browser.yml job) on DaPC, the
+# Run this repo's CI (.github/workflows/ci.yml job "client", and with --browser the qa-browser.yml job) on Buildhost, the
 # owner's desktop build host, through pcrun on MS02. GitHub Actions is not used. See docs/qa/ci-dapc.md.
 #
 #   qa/ci-dapc.sh <git-ref-or-branch> [--browser]
 #
-# The ref is fetched from GitHub (private repo, read-only token file on MS02), laid out in the same noevia-shaped
-# workspace the workflow builds, and the steps run on DaPC. Prints a PASS/FAIL/SKIP table; the full log goes to
-# scratch-v2-qa/ci-dapc/<ref>-<timestamp>.log. Exit: 0 all passed, 1 a step failed, 2 usage/setup error,
-# 75 DaPC refused (PC off, paused or low on memory): wait, or use n5run; this script never falls back to GitHub.
+# The ref is fetched from GitHub (private repo, read-only token file on MODELHOST), laid out in the same noevia-shaped
+# workspace the workflow builds, and the steps run on Buildhost. Prints a PASS/FAIL/SKIP table; the full log goes to
+# scratch-v2-qa/ci-buildhost/<ref>-<timestamp>.log. Exit: 0 all passed, 1 a step failed, 2 usage/setup error,
+# 75 Buildhost refused (PC off, paused or low on memory): wait, or use n5run; this script never falls back to GitHub.
 set -uo pipefail
 
 usage() { sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
@@ -28,7 +28,7 @@ ts=$(date -u +%Y%m%dT%H%M%SZ)
 logdir="$here/scratch-v2-qa/ci-dapc"; mkdir -p "$logdir"
 log="$logdir/${ref//\//_}-$ts.log"
 
-# ---- stage 1 + 2 + 3: runs on MS02 (layout there, steps on DaPC through pcrun) ---------------------------------------
+# ---- stage 1 + 2 + 3: runs on MODELHOST (layout there, steps on Buildhost through pcrun) ---------------------------------------
 read -r -d '' REMOTE <<'REMOTE_EOF'
 set -uo pipefail
 H=$HOME/noevia-work; D=$H/wt/noevia-web-ci; C=$H/ci-cache/noevia-web-ci; TOKF=$HOME/.config/noevia/github-read-token
@@ -95,7 +95,7 @@ echo "noevia $(git -C "$C/noevia" rev-parse HEAD), noevia-core $(git -C "$C/noev
 echo "@@SHA $(git -C "$C/noevia-web" rev-parse --short=9 HEAD)"
 mark "fetch + layout (MS02)" PASS $(( $(now) - t0 ))
 
-# --- the DaPC scripts -------------------------------------------------------------------------------------------------
+# --- the Buildhost scripts -------------------------------------------------------------------------------------------------
 read -r -d '' PRELUDE <<'P_EOF'
 export CI=true NO_COLOR=1
 step() { # name command... : runs the command in a subshell, prints one @@STEP line
@@ -140,10 +140,10 @@ step "browser: npm ci (app)" 'npm ci --no-fund --no-audit' || { skip "(rest of b
 step "browser: build client once" "STAMP_VERSION=qa-ci npm run build -- --outDir $Q/qa-dist" || { skip "(rest of browser QA)"; exit 1; }
 export QA_DIST=$Q/qa-dist QA_CHROME_PATH=$chrome QA_APP_ROOT=$Q/app QA_CORE_SERVER=$Q/core/server
 export PLAYWRIGHT_MODULE=$tools/node_modules/playwright QA_SHOTS_ROOT=$Q/qa-shots-ci QA_DEADLINE_S=720
-# DaPC has 16 CPUs and the scripts are bound by their own scheme x viewport matrices, not by the CPU: all 29 run at once
+# Buildhost has 16 CPUs and the scripts are bound by their own scheme x viewport matrices, not by the CPU: all 29 run at once
 # (was 4, which made the run the sum of the scripts divided by 4 instead of the longest script). Measured 2026-12-06: 195 s -> 111 s.
 export QA_JOBS=${QA_JOBS:-12}
-# ~190 qa scripts hard-code launch({channel:'chrome'}) = /opt/google/chrome/chrome, which GitHub's runner image has and DaPC
+# ~190 qa scripts hard-code launch({channel:'chrome'}) = /opt/google/chrome/chrome, which GitHub's runner image has and Buildhost
 # does not (no sudo to install Chrome). This preload (not a change to any qa script) points those launches at the pinned
 # headless shell, the browser the workflow's own QA_CHROME_PATH scripts already use.
 cat > $Q/chrome-shim.cjs <<'SHIM_EOF'
@@ -157,7 +157,7 @@ grep '^FAIL ' $Q/qa-run.out | sed 's/^/@@QAFAIL /'
 exit $rc
 B_EOF
 
-# --- Stage 2: the client job on DaPC ---------------------------------------------------------------------------------
+# --- Stage 2: the client job on Buildhost ---------------------------------------------------------------------------------
 overall=0
 runpc() { # dir timeout script
   ( cd "$1" && "$PCRUN" --timeout "$2" -- "$PRELUDE"$'\n'"$3" ); local rc=$?

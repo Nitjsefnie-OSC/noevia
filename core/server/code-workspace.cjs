@@ -18,7 +18,7 @@
 //   * `clone` — a `git clone --shared`, used when the harness runs as a DIFFERENT user in its own
 //     container. A worktree keeps its objects and refs in the source repository's `.git`, so a
 //     harness that cannot write there can read, edit and run tests but **cannot commit**; proven
-//     on DaServer, where `git commit` failed on a handed-over worktree. A shared clone gives the
+//     on Apphost, where `git commit` failed on a handed-over worktree. A shared clone gives the
 //     task a repository it fully owns, leaves the source read-only to it, and still copies no
 //     objects (120 KB for a clone of the scratch fixture). noevia fetches the branch back when
 //     the task is released, so the work survives and the source's history stays noevia's.

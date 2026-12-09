@@ -1,6 +1,6 @@
 """Generate committed CLI cases from the shipped CPython 3.12 corpus formatter.
 
-Run from MS02 via ~/bin/devrun python3 ... --source PATH/diary/agent/corpus.py.
+Run from MODELHOST via ~/bin/devrun python3 ... --source PATH/diary/agent/corpus.py.
 Locale headers/tokens are supplied as data; synthetic translations exercise the
 actual append function by overriding only canonical_day_header's strftime result.
 """

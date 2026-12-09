@@ -101,7 +101,7 @@ test('a summary survives whatever it is handed', () => {
 
 test('context occupancy is read as itself, never as token usage', () => {
   const { readContext } = require('./code-meta.cjs');
-  // The real payload, from OpenCode 1.18.31 on DaServer.
+  // The real payload, from OpenCode 1.18.31 on Apphost.
   const real = { sessionUpdate: 'usage_update', used: 8012, size: 24576, cost: { amount: 0, currency: 'USD' } };
   assert.deepEqual(readContext(real), { used: 8012, size: 24576, percent: 33 });
   // And it is emphatically not usage: reporting `used` as input tokens would be a plausible lie.

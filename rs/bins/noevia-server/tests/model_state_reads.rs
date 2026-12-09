@@ -754,7 +754,7 @@ mod gg {
         o.extend(0u64.to_le_bytes());
         o
     }
-    /// A Qwen3-VL projector producing `out` values per token, laid out as the real files on MS02 are:
+    /// A Qwen3-VL projector producing `out` values per token, laid out as the real files on MODELHOST are:
     /// `mm.0.*` and `mm.2.*` (no `mm.1.*`) and a 27-element bool array of deepstack flags, all false.
     pub fn projector(out: u64) -> Vec<u8> {
         let mut flags = s("clip.vision.is_deepstack_layers");

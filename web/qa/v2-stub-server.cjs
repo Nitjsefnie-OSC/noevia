@@ -36,12 +36,12 @@
 //   one signed out with a CLI login) and GET/PUT /api/code/policy (the §3.3 profile; Always for a write answers 400). A chat message containing 'cloud-answer' streams
 //   `answered_by` (kind cloud) and one containing 'busy-lane' streams an `overflow` event, so the chip and the notice can be seen.
 //   It also adds the free chat 'qa-disclosure' whose saved replies carry `answeredBy` and `overflow` (#291), so both show after a reload.
-//   QA_AI_PANE=1 (S3c) turns aiPane + aiProviders on with the AI pane's provider detail data: two named machines (DaServer runs the app, MS02 the engine), the
-//   engine's status with a version note, a chat model that failed to load and helper models, a LAN engine on MS02 with a colour, and PUT /api/providers/{id}
+//   QA_AI_PANE=1 (S3c) turns aiPane + aiProviders on with the AI pane's provider detail data: two named machines (Apphost runs the app, MODELHOST the engine), the
+//   engine's status with a version note, a chat model that failed to load and helper models, a LAN engine on MODELHOST with a colour, and PUT /api/providers/{id}
 //   that keeps every field left out. POST /api/providers/test fails for an address containing 'unreachable'. With QA_ENGINE_VIEW=1 as well (S4), GET /api/engine/devices adds
-//   MS02's readings (a card that runs models, one that does not, RAM) and the budget answer carries the automatic figure, for the engine Status block.
-//   QA_CATALOG=1 (S5) turns modelCatalog on (use with QA_AI_PANE=1 and QA_ENGINE_VIEW=1; both MS02 cards then run models): GET /api/model-manager/search finds four
-//   synthetic repositories (one that fits, one with a quant per fit state, one too big for MS02, one whose files carry no size); a download from them counts real
+//   MODELHOST's readings (a card that runs models, one that does not, RAM) and the budget answer carries the automatic figure, for the engine Status block.
+//   QA_CATALOG=1 (S5) turns modelCatalog on (use with QA_AI_PANE=1 and QA_ENGINE_VIEW=1; both MODELHOST cards then run models): GET /api/model-manager/search finds four
+//   synthetic repositories (one that fits, one with a quant per fit state, one too big for MODELHOST, one whose files carry no size); a download from them counts real
 //   bytes up (a 20 GB file over QA_CATALOG_DL_MS, default 12000 ms; smaller ones faster, at least 3 s), can be cancelled, and when it finishes queues an auto-tune (GET /api/models/autotune/queue) with what the
 //   model card said; it waits for POST /api/models/autotune/queue/{id}/start. GET /api/qa-catalog counts the starts; POST /api/qa-catalog {unknownJob:true}
 //   adds a running download whose size is not known.
@@ -434,7 +434,7 @@ const state = {
   ] },
   dlJobs: [],
   // QA_AI_PANE=1 (S4): the automatic figure of plan 2026-12-01-auto-memory-cap §3: VRAM 31.8 + min(RAM 61.5 − 8 − 10.5, engine limit 40) = 71.8 GiB.
-  inferenceBudget: { budgetGib: 24, source: 'deployment', defaultGib: 24, minGib: 4, maxGib: 96, ...(AI_PANE ? { auto: { gib: 71.8, vramGib: 31.8, ramTotalGib: 61.5, reserveGib: 8, otherServicesGib: 10.5, engineLimitGib: 40, machine: 'ms02' } } : {}) },
+  inferenceBudget: { budgetGib: 24, source: 'deployment', defaultGib: 24, minGib: 4, maxGib: 96, ...(AI_PANE ? { auto: { gib: 71.8, vramGib: 31.8, ramTotalGib: 61.5, reserveGib: 8, otherServicesGib: 10.5, engineLimitGib: 40, machine: 'modelhost' } } : {}) },
   idleUnload: { seconds: 900, source: 'default', fallbackSeconds: null, defaultSeconds: 900, minSeconds: 60, maxSeconds: 86400, applied: true },
   // G16 Backups and G15 Web address (administrator only; synthetic). State lives in memory, so Back up now, Check, Connect and the
   // address changes survive a reload. QA_FAIL_BACKUP=1 makes every backup action answer 500 so the failure wording can be seen.
@@ -458,9 +458,9 @@ const state = {
   ncPolls: 0,
   backupSlot: ['unclaimed', 'unreadable'].includes(process.env.QA_BACKUP_SLOT) ? process.env.QA_BACKUP_SLOT : null,
   providers: [
-    { id: 'qa-prov-default', label: 'Local engine', baseUrl: 'http://engine.qa.invalid:8080/v1', isDefault: true, ...(SLOTS || AI_PANE ? { driver: 'noevia-engine', enabled: true } : {}), ...(AI_PANE ? { machineId: 'ms02' } : {}) },
+    { id: 'qa-prov-default', label: 'Local engine', baseUrl: 'http://engine.qa.invalid:8080/v1', isDefault: true, ...(SLOTS || AI_PANE ? { driver: 'noevia-engine', enabled: true } : {}), ...(AI_PANE ? { machineId: 'modelhost' } : {}) },
     { id: 'qa-prov', label: 'QA OpenAI', baseUrl: 'https://api.openai.com/v1', apiKeyMasked: 'sk-…qa42', defaultModel: 'qa-model', ...(SLOTS || AI_PANE ? { driver: 'openai', enabled: true } : {}), ...(AI_PANE ? { machineId: 'web', accentColor: null } : {}) },
-    ...(AI_PANE ? [{ id: 'qa-prov-lan', label: 'QA LAN engine', baseUrl: 'http://10.0.0.42:8888/v1', apiKeyMasked: null, driver: 'openai-compatible', machineId: 'ms02', enabled: true, accentColor: 'ink' }] : []),
+    ...(AI_PANE ? [{ id: 'qa-prov-lan', label: 'QA LAN engine', baseUrl: 'http://10.0.0.42:8888/v1', apiKeyMasked: null, driver: 'openai-compatible', machineId: 'modelhost', enabled: true, accentColor: 'ink' }] : []),
     { id: 'qa-prov-shared', label: 'House service', baseUrl: 'http://house.qa.invalid:9/v1', shared: true },
   ],
   chatgpt: { state: 'disconnected', polls: 0 },
@@ -472,7 +472,7 @@ const state = {
   appPasswords: [{ id: 'qa-ap1', name: 'QA Obsidian on laptop', scope: 'lan', createdAt: now - 20 * 86400000, lastUsedAt: now - 3600000 }],
   sharing: { scope: process.env.QA_SHARING === 'lan' ? 'lan' : 'off' },
   nativeDevices: [
-    { id: 'qa-nd1', clientName: 'QA Noevia for Mac', createdAt: now - 9 * 86400000, lastUsedAt: now - 2 * 3600000, expiresAt: now + 80 * 86400000, ip: '10.69.0.50', userAgent: 'QA Mac app' },
+    { id: 'qa-nd1', clientName: 'QA Noevia for Mac', createdAt: now - 9 * 86400000, lastUsedAt: now - 2 * 3600000, expiresAt: now + 80 * 86400000, ip: '10.250.0.50', userAgent: 'QA Mac app' },
     { id: 'qa-nd2', clientName: 'QA Noevia for iPhone', createdAt: now - 3 * 86400000, lastUsedAt: now - 86400000, expiresAt: now + 80 * 86400000, ip: null, userAgent: 'QA iPhone app' },
   ],
   prefs: { notifications: { replyFinished: true, approvalNeeded: true }, sendKey: 'enter', locale: 'system', setupDone: [] },
@@ -1031,7 +1031,7 @@ http.createServer(async (req, res) => {
   if (p === '/api/auth/device/lookup' && req.method === 'POST') {
     if (process.env.QA_NATIVE !== '1') return json({ error: 'Not found.' }, 404);
     if (b.user_code !== 'BCDF-GHJK') return json({ error: 'No such code.' }, 404);
-    return json({ clientName: 'QA Noevia for Mac', userCode: 'BCDF-GHJK', requestedAt: now - 120000, expiresAt: now + 480000, ip: '10.69.0.50', userAgent: 'QA Mac app' });
+    return json({ clientName: 'QA Noevia for Mac', userCode: 'BCDF-GHJK', requestedAt: now - 120000, expiresAt: now + 480000, ip: '10.250.0.50', userAgent: 'QA Mac app' });
   }
   if (p === '/api/auth/device/approve' && req.method === 'POST') {
     if (process.env.QA_NATIVE !== '1') return json({ error: 'Not found.' }, 404);
@@ -1635,8 +1635,8 @@ http.createServer(async (req, res) => {
   if (p === '/api/models/machines' && req.method === 'GET') {
     if (USER.role !== 'admin') return json({ error: 'Administrator access is required.' }, 403);
     if (process.env.QA_ENGINE_MACHINES_FAIL === '1') return json({ error: 'boom' }, 500);
-    if (AI_PANE) return json({ machines: [{ id: 'web', builtIn: true, kind: 'server', name: 'DaServer', address: '127.0.0.1', services: ['reranker'] }, { id: 'ms02', engineHost: true, roles: ['engine'], name: 'MS02', address: 'http://10.69.0.133:18000', services: ['chatFast', 'chatSmart', 'embedding'] }],
-      services: [], health: { services: {}, machines: { web: 'up', ms02: 'up' } } });
+    if (AI_PANE) return json({ machines: [{ id: 'web', builtIn: true, kind: 'server', name: 'Apphost', address: '127.0.0.1', services: ['reranker'] }, { id: 'modelhost', engineHost: true, roles: ['engine'], name: 'MODELHOST', address: 'http://10.250.0.133:18000', services: ['chatFast', 'chatSmart', 'embedding'] }],
+      services: [], health: { services: {}, machines: { web: 'up', modelhost: 'up' } } });
     return json({ machines: [{ id: 'local', builtIn: true, name: null, address: null, services: [] }, { id: 'qa-m1', name: 'Garage box', address: '10.0.0.42', services: ['embedding'] }],
       services: [{ id: 'chatFast', mode: 'chat', machine: 'local' }, { id: 'chatSmart', mode: 'chat', machine: 'local' }, { id: 'vision', mode: 'chat', machine: 'local' }, { id: 'embedding', mode: 'reindex', machine: 'qa-m1', model: 'Synthetic-Embed' }, { id: 'reranker', mode: 'runtime', machine: 'local' }],
       health: { services: {}, machines: { local: 'up', 'qa-m1': 'up' } } });
@@ -1670,9 +1670,9 @@ http.createServer(async (req, res) => {
       { id: 'cpu', kind: 'cpu', name: 'CPU', utilPct: Math.round((12.5 + 4 * wave) * 10) / 10 },
     ];
     const reduced = (d) => ({ id: d.id, kind: d.kind, name: d.name, memTotalBytes: d.memTotalBytes ?? null, memUsedBytes: d.memUsedBytes ?? null, sharesMemoryWith: d.sharesMemoryWith ?? null, ...('inference' in d ? { inference: d.inference } : {}) });
-    // QA_AI_PANE=1 (S4): the engine machine MS02 has an exporter: two graphics cards, one that runs models (power and busy measured) and one that does not (its power
+    // QA_AI_PANE=1 (S4): the engine machine MODELHOST has an exporter: two graphics cards, one that runs models (power and busy measured) and one that does not (its power
     // not measured yet), and its RAM. `inference` says which card runs models (the field S4 asks the Backend for).
-    const ms02 = [
+    const modelhost = [
       { id: 'gpu0', kind: 'gpu', name: 'Synthetic GPU A', inference: true, memTotalBytes: Math.round(15.9 * GIB), memUsedBytes: Math.round((9.1 + 0.1 * wave) * GIB), utilPct: Math.round(63 + 5 * wave), powerW: 41, tempC: 58 },
       { id: 'gpu1', kind: 'gpu', name: 'Synthetic GPU B', inference: CATALOG, memTotalBytes: Math.round(15.9 * GIB), memUsedBytes: Math.round(0.4 * GIB), utilPct: 2, powerW: null, tempC: 40 },
       { id: 'ram', kind: 'ram', name: 'RAM', memTotalBytes: Math.round(61.5 * GIB), memUsedBytes: Math.round(22.3 * GIB) },
@@ -1691,7 +1691,7 @@ http.createServer(async (req, res) => {
         ? { machineId: 'local', name: 'Local engine', kind: 'engine', source: 'agent', reason: null, devices: [{ id: 'gpu0', kind: 'gpu', name: 'Synthetic GPU A', memTotalBytes: 17179869184, memUsedBytes: 12884901888 }, { id: 'gpu1', kind: 'gpu', name: 'Synthetic GPU B', memTotalBytes: 17179869184, memUsedBytes: 6442450944 }, { id: 'ram', kind: 'ram', name: 'RAM', memTotalBytes: 68719476736, memUsedBytes: 8589934592 }] }
         : { machineId: 'local', name: 'Local engine', kind: 'engine', source: 'none', reason: 'noExporter', devices: [] },
       { machineId: 'qa-m1', name: 'Garage box', kind: 'engine', source: 'none', reason: 'noExporter', devices: [] },
-      ...(AI_PANE ? [{ machineId: 'ms02', name: 'MS02', kind: 'engine', source: 'agent', reason: null, devices: admin ? ms02 : ms02.map(reduced) }] : []),
+      ...(AI_PANE ? [{ machineId: 'modelhost', name: 'MODELHOST', kind: 'engine', source: 'agent', reason: null, devices: admin ? modelhost : modelhost.map(reduced) }] : []),
     ] });
   }
   // Engine > Live layer strip (synthetic; GET /api/engine/placement, the Backend plan's #9, administrators only: a member gets 403). One resident model spread over two devices
@@ -1837,7 +1837,7 @@ http.createServer(async (req, res) => {
     return json({ ok: true });
   }
   if (AI_PANE && p === '/api/providers/drivers') return json({ drivers: [{ id: 'noevia-engine', label: 'Noevia engine', icon: 'cpu', featured: true, defaultBaseUrl: null, defaultPort: null, fields: [], keyRequired: false }, { id: 'openai', label: 'OpenAI', icon: 'cloud', featured: true, defaultBaseUrl: 'https://api.openai.com/v1', defaultPort: null, fields: [], keyRequired: true }, { id: 'openai-compatible', label: 'OpenAI-compatible address', icon: 'server', featured: true, defaultBaseUrl: null, defaultPort: 8000, fields: [], keyRequired: false }] });
-  if (AI_PANE && p === '/api/providers/status') return json({ providers: [{ id: 'qa-prov-default', status: 'ready', checkedAt: now, version: '5f60181', versionAdvisory: 'A newer engine build is available on MS02.', models: AI_PANE_ENGINE_MODELS }, { id: 'qa-prov', status: 'ready', checkedAt: now, models: [{ id: 'qa-cloud-chat', kind: 'chat' }] }, { id: 'qa-prov-lan', status: 'warning', checkedAt: now, error: 'Slow response from 10.0.0.42', models: [{ id: 'qa-lan-chat', kind: 'chat' }] }] });
+  if (AI_PANE && p === '/api/providers/status') return json({ providers: [{ id: 'qa-prov-default', status: 'ready', checkedAt: now, version: '5f60181', versionAdvisory: 'A newer engine build is available on MODELHOST.', models: AI_PANE_ENGINE_MODELS }, { id: 'qa-prov', status: 'ready', checkedAt: now, models: [{ id: 'qa-cloud-chat', kind: 'chat' }] }, { id: 'qa-prov-lan', status: 'warning', checkedAt: now, error: 'Slow response from 10.0.0.42', models: [{ id: 'qa-lan-chat', kind: 'chat' }] }] });
   if (SLOTS && p === '/api/providers/drivers') return json({ drivers: [{ id: 'noevia-engine', label: 'Noevia engine', icon: 'cpu', featured: true, defaultBaseUrl: null, defaultPort: null, fields: [], keyRequired: false }, { id: 'openai', label: 'OpenAI-compatible cloud', icon: 'cloud', featured: true, defaultBaseUrl: null, defaultPort: null, fields: [], keyRequired: true }] });
   if (SLOTS && p === '/api/providers/status') return json({ providers: [{ id: 'qa-prov-default', status: 'ready', checkedAt: now, models: SLOT_MODELS }, { id: 'qa-prov', status: 'ready', checkedAt: now, models: SLOT_CLOUD_MODELS }] });
   if (SLOTS && (p === '/api/providers/slots' || p.startsWith('/api/providers/slots/'))) {

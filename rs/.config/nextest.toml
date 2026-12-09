@@ -1,6 +1,6 @@
 # cargo-nextest settings for the fast gate (tools/gate-fast.sh).
 # nextest starts the tests in this order when slots are free; a long test that starts last decides the wall time.
-# So the slowest tests (seconds measured on DaPC, 16 cpus, 2026-12-06) are started first. Priority changes only
+# So the slowest tests (seconds measured on Buildhost, 16 cpus, 2026-12-06) are started first. Priority changes only
 # the order, never which tests run or what they assert.
 
 [profile.default]

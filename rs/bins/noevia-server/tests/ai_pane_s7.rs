@@ -528,7 +528,7 @@ async fn ai_machines_lists_names_only_for_signed_in_accounts() {
     let db = seed(dir.path());
     db.execute(
         "INSERT OR REPLACE INTO settings(key, value) VALUES('inference:machines', ?1)",
-        [r#"{"version":1,"machines":[{"id":"ms02","name":"MS02","address":"http://10.69.0.133:18000"},{"id":"box","name":"10.0.0.9","address":"http://10.0.0.9:8080"},{"id":"n1","name":"daserver.lan","address":"http://10.0.0.21"},{"id":"n2","name":"10.69.133","address":"http://10.0.0.22"},{"id":"n3","name":"167772161","address":"http://10.0.0.23"},{"id":"n4","name":"10.0.0.1.","address":"http://10.0.0.24"},{"id":"n5","name":"fe80::1%eth0","address":"http://10.0.0.25"},{"id":"10.0.0.26","name":"Spare","address":"http://10.0.0.26"},{"id":"fe80::2%eth1","name":"Other","address":"http://10.0.0.27"}],"assignments":{}}"#],
+        [r#"{"version":1,"machines":[{"id":"modelhost","name":"MODELHOST","address":"http://10.250.0.133:18000"},{"id":"box","name":"10.0.0.9","address":"http://10.0.0.9:8080"},{"id":"n1","name":"apphost.lan","address":"http://10.0.0.21"},{"id":"n2","name":"10.69.133","address":"http://10.0.0.22"},{"id":"n3","name":"167772161","address":"http://10.0.0.23"},{"id":"n4","name":"10.0.0.1.","address":"http://10.0.0.24"},{"id":"n5","name":"fe80::1%eth0","address":"http://10.0.0.25"},{"id":"10.0.0.26","name":"Spare","address":"http://10.0.0.26"},{"id":"fe80::2%eth1","name":"Other","address":"http://10.0.0.27"}],"assignments":{}}"#],
     )
     .unwrap();
     let f = front(dir.path(), true, false).await;
@@ -539,10 +539,10 @@ async fn ai_machines_lists_names_only_for_signed_in_accounts() {
         assert_eq!(st, 200, "{body}");
         let text = body.to_string();
         for leak in [
-            "10.69.0.133",
+            "10.250.0.133",
             "10.0.0.9",
             "10.0.0.",
-            "daserver",
+            "apphost",
             ".lan",
             "10.69.133",
             "167772161",
@@ -573,7 +573,7 @@ async fn ai_machines_lists_names_only_for_signed_in_accounts() {
             serde_json::json!({"machines": [
                 {"id": "web", "name": "synthetic-web", "roles": ["web"]},
                 {"id": "engine", "name": "Engine", "roles": ["engine"]},
-                {"id": "ms02", "name": "MS02", "roles": ["engine"]},
+                {"id": "modelhost", "name": "MODELHOST", "roles": ["engine"]},
                 {"id": "box", "name": "Machine", "roles": ["engine"]},
                 {"id": "n1", "name": "Machine", "roles": ["engine"]},
                 {"id": "n2", "name": "Machine", "roles": ["engine"]},

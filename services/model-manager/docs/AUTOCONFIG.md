@@ -46,7 +46,7 @@ agree exactly - every message, key and order. In every other case, including a m
 a timeout or a refusal, the recommendation is refused with an error naming
 `MODEL_AUTOCONFIG=rust`. An early refusal from Python's input prep is returned either way; a
 Rust disagreement there is only logged. A disagreement never buys a larger setting, because on
-DaServer the iGPU's memory is system RAM with no swap (#697). `MODEL_AUTOCONFIG_BIN` names the
+Apphost the iGPU's memory is system RAM with no swap (#697). `MODEL_AUTOCONFIG_BIN` names the
 binary (default `/usr/local/bin/model-autoconfig`, where the image installs it). The shared
 fixtures are `tests/fixtures/model-autoconfig.v1.json` (size core),
 `model-autoconfig-check.v1.json` (input prep and values) and `model-autoconfig-present.v1.json`

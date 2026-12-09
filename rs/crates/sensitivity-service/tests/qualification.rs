@@ -677,13 +677,13 @@ async fn real_http_allows_external_host_when_allowlist_unset_and_rejects_bad_hos
         String::from_utf8_lossy(&out).into_owned()
     };
 
-    let health = send(b"GET /health HTTP/1.1\r\nHost: 10.69.0.133:18040\r\n\r\n".to_vec()).await;
+    let health = send(b"GET /health HTTP/1.1\r\nHost: 10.250.0.133:18040\r\n\r\n".to_vec()).await;
     assert!(health.starts_with("HTTP/1.0 200 OK\r\n"), "{health}");
 
     for bad in [
         &b"GET /health HTTP/1.0\r\n\r\n"[..],
         &b"GET /health HTTP/1.1\r\nHost: \r\n\r\n"[..],
-        &b"GET /health HTTP/1.1\r\nHost: 10.69.0.133:18040\r\nHost: 127.0.0.1:8040\r\n\r\n"[..],
+        &b"GET /health HTTP/1.1\r\nHost: 10.250.0.133:18040\r\nHost: 127.0.0.1:8040\r\n\r\n"[..],
         &b"GET /health HTTP/1.1\r\nHost: bad/host:18040\r\n\r\n"[..],
     ] {
         let reply = send(bad.to_vec()).await;

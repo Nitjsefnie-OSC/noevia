@@ -109,7 +109,7 @@ mod tests {
             parse_agent_addrs("100.64.0.9, 10.70.0.2").map(|s| s.len()),
             Some(2)
         );
-        for bad in ["", "127.0.0.1", "0.0.0.0", "ms02", "100.64.0.9,"] {
+        for bad in ["", "127.0.0.1", "0.0.0.0", "modelhost", "100.64.0.9,"] {
             assert!(parse_agent_addrs(bad).is_none(), "{bad:?}");
         }
     }

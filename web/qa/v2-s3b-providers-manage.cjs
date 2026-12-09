@@ -52,11 +52,11 @@ const DRIVERS = {
 
 const MACHINES = {
   machines: [
-    { id: 'web', builtIn: true, kind: 'server', name: 'DaServer', host: 'daserver', address: '127.0.0.1', services: [] },
-    { id: 'ms02', builtIn: false, engineHost: true, name: 'MS02', host: '10.69.0.133', address: 'http://10.69.0.133:18000', roles: ['engine'], services: [] },
+    { id: 'web', builtIn: true, kind: 'server', name: 'Apphost', host: 'apphost', address: '127.0.0.1', services: [] },
+    { id: 'modelhost', builtIn: false, engineHost: true, name: 'MODELHOST', host: '10.250.0.133', address: 'http://10.250.0.133:18000', roles: ['engine'], services: [] },
   ],
   services: [],
-  health: { machines: { web: 'up', ms02: 'up' } },
+  health: { machines: { web: 'up', modelhost: 'up' } },
 };
 
 (async () => {
@@ -76,12 +76,12 @@ const MACHINES = {
     const p = await ctx.newPage();
 
     let providers = [
-      { id: 'prov-engine', label: 'Primary Engine', baseUrl: 'http://10.69.0.133:18000/v1', isDefault: true, driver: 'noevia-engine', machineId: 'ms02', enabled: true },
+      { id: 'prov-engine', label: 'Primary Engine', baseUrl: 'http://10.250.0.133:18000/v1', isDefault: true, driver: 'noevia-engine', machineId: 'modelhost', enabled: true },
       { id: 'prov-cloud', label: 'Team Cloud', baseUrl: 'https://api.example.test/v1', apiKeyMasked: 'sk-***8842', driver: 'cloud-gateway', machineId: 'web', enabled: true },
       { id: 'prov-not-approved', label: 'Member Endpoint', baseUrl: 'https://unapproved.example.test/v1', driver: 'cloud-gateway', machineId: 'web', enabled: true },
       { id: 'prov-invalid', label: 'Bad Address', baseUrl: 'not-a-valid-url', driver: 'local-runner', machineId: 'web', enabled: true },
       { id: 'prov-unauth', label: 'Keyed Endpoint', baseUrl: 'https://auth.example.test/v1', driver: 'cloud-gateway', machineId: 'web', enabled: true },
-      { id: 'prov-off', label: 'Archive Endpoint', baseUrl: 'http://10.69.0.55:8000/v1', driver: 'local-runner', machineId: 'ms02', enabled: false },
+      { id: 'prov-off', label: 'Archive Endpoint', baseUrl: 'http://10.250.0.55:8000/v1', driver: 'local-runner', machineId: 'modelhost', enabled: false },
     ];
     let statuses = [
       { id: 'prov-engine', status: 'ready', checkedAt: Date.now() - 60_000, version: '5f60181', models: [{ id: 'chat-model-a', kind: 'chat' }] },
@@ -108,13 +108,13 @@ const MACHINES = {
     await p.route('**/api/providers/status', (route) => route.fulfill({ json: { providers: statuses } }));
     await p.route('**/api/models/machines', (route) => route.fulfill({ json: MACHINES }));
     await p.route('**/api/providers/discover', (route) => route.fulfill({
-      json: [{ machineId: 'ms02', address: 'http://10.69.0.133', port: 11434, driverGuess: 'local-runner', models: [{ id: 'local-chat', kind: 'chat' }, { id: 'local-embed', kind: 'embedding' }] }],
+      json: [{ machineId: 'modelhost', address: 'http://10.250.0.133', port: 11434, driverGuess: 'local-runner', models: [{ id: 'local-chat', kind: 'chat' }, { id: 'local-embed', kind: 'embedding' }] }],
     }));
     await p.route('**/api/providers', (route) => {
       const req = route.request();
       if (req.method() === 'POST') {
         const body = req.postDataJSON();
-        const created = { id: 'prov-added', label: body.label, baseUrl: body.baseUrl, driver: body.driver, machineId: body.machineId ?? 'ms02', enabled: true };
+        const created = { id: 'prov-added', label: body.label, baseUrl: body.baseUrl, driver: body.driver, machineId: body.machineId ?? 'modelhost', enabled: true };
         providers = [...providers, created];
         statuses = [...statuses, { id: 'prov-added', status: 'ready', checkedAt: Date.now(), models: [{ id: 'local-chat', kind: 'chat' }] }];
         return route.fulfill({ json: { ...created, machineId: null } });
@@ -131,9 +131,9 @@ const MACHINES = {
     await p.waitForTimeout(300);
 
     // 1. Providers list with reasons (1280 & 768)
-    // S3c device tabs: MS02's rows first (the Off row runs there); the web host's rows under the DaServer tab.
+    // S3c device tabs: MODELHOST's rows first (the Off row runs there); the web host's rows under the Apphost tab.
     const ms02Text = await p.locator('.ai-providers-list').innerText();
-    await p.locator('[data-device-tab="DaServer"]').click();
+    await p.locator('[data-device-tab="Apphost"]').click();
     await p.waitForSelector('[data-provider-row="prov-not-approved"]');
     const listText = await p.locator('.ai-providers-list').innerText();
     check(listText.includes('Not approved') && listText.includes('Invalid URL') && ms02Text.includes('Off'), 'list shows reason labels and Off');
@@ -183,7 +183,7 @@ const MACHINES = {
     await p.locator('[data-discover-btn]').click();
     await p.waitForSelector('[data-discover-item="0"]');
     const discText = await p.locator('[data-discover-item="0"]').innerText();
-    check(discText.includes('MS02') && discText.includes('11434') && discText.includes('2 models'), 'discover shows machine, port, and model count');
+    check(discText.includes('MODELHOST') && discText.includes('11434') && discText.includes('2 models'), 'discover shows machine, port, and model count');
     await shot(p, 's3b-discover-results-1280');
     await p.setViewportSize({ width: 768, height: 900 });
     await p.waitForTimeout(200);

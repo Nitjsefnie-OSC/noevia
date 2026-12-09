@@ -1,4 +1,4 @@
-//! sbstndalton/noevia#1867 (#697: DaServer has no swap): a 90 MiB ranged /extract is streamed to the
+//! sbstndalton/noevia#1867 (#697: Apphost has no swap): a 90 MiB ranged /extract is streamed to the
 //! temp file, so the worker's own peak stays near its idle size and the engines' peak is one rendered
 //! page. Linux with the real engines only (CI's native-OCR job); elsewhere it says why it skips.
 #![cfg(feature = "native-ocr")]

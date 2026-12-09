@@ -165,6 +165,6 @@ test('#3096: LAYA_API_KEY is host-gated on sensitivity URLs and never overrides 
   assert.equal(localExplicit.auth, `Bearer ${sensKey}`, 'explicit sensitivity key wins on laya host too');
 
   // Same host as COWORK_DECISION_URL gets LAYA_API_KEY when sensitivity runs Laya.
-  const sameHost = await sensitivityAuth({ COWORK_DECISION_URL: 'http://10.69.0.133:11435', COWORK_DECISION_MODEL: 'kev-0.8b', COWORK_SENSITIVITY_DECISION_URL: 'http://10.69.0.133:18040', LAYA_API_KEY: layaKey });
+  const sameHost = await sensitivityAuth({ COWORK_DECISION_URL: 'http://10.250.0.133:11435', COWORK_DECISION_MODEL: 'kev-0.8b', COWORK_SENSITIVITY_DECISION_URL: 'http://10.250.0.133:18040', LAYA_API_KEY: layaKey });
   assert.equal(sameHost.auth, `Bearer ${layaKey}`, 'same host as COWORK_DECISION_URL receives LAYA_API_KEY');
 });

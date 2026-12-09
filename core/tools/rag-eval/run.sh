@@ -1,5 +1,5 @@
 #!/bin/bash
-# noevia#1866 chunker eval runner for DaServer. Throwaway containers only (rr3-*, --rm, exact names, <= 2 CPU / 2 GB).
+# noevia#1866 chunker eval runner for Apphost. Throwaway containers only (rr3-*, --rm, exact names, <= 2 CPU / 2 GB).
 #   W=<workdir> SRC=<dir with chunk-eval.cjs + dataset.json> run.sh [smoke|full|clean]
 # RESUME=1 keeps out/ and skips arms already embedded (same dataset only).
 # smoke: all arms, embed + gte rerank, hard deadline 15 min. full: same, deadline 3 h (the coordinator schedules it off-hours).

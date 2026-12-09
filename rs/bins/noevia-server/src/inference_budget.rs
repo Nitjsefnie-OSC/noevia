@@ -1039,7 +1039,7 @@ mod tests {
 
     // ── Auto (`NOEVIA_RUST_BUDGET_AUTO`) ──────────────────────────────────────────────────────
 
-    /// The model manager's answer for MS02 (2026-12-01): two 16303 MiB cards, 61.5 GiB, the engine
+    /// The model manager's answer for MODELHOST (2026-12-01): two 16303 MiB cards, 61.5 GiB, the engine
     /// container limited to 40 GiB, 10.5 GiB used by other services.
     fn ms02_json() -> serde_json::Value {
         serde_json::json!({
@@ -1102,7 +1102,7 @@ mod tests {
         )
     }
 
-    fn ms02() -> EngineHost {
+    fn modelhost() -> EngineHost {
         host_from_json(&ms02_json()).unwrap()
     }
 
@@ -1112,7 +1112,7 @@ mod tests {
 
     #[test]
     fn the_host_answer_is_read_as_engine_facts() {
-        let host = ms02();
+        let host = modelhost();
         assert_eq!(host.ram_total_gib, Some(61.5));
         assert_eq!(host.ram_available_gib, Some(44.0));
         assert_eq!(host.engine_limit_gib, Some(40.0));
@@ -1157,7 +1157,7 @@ mod tests {
 
     #[test]
     fn auto_off_is_todays_answer_and_never_asks_the_machine() {
-        let (r, asked, logs, _dir) = auto_reader(Switch::Off, Stored::Missing, vec![Some(ms02())]);
+        let (r, asked, logs, _dir) = auto_reader(Switch::Off, Stored::Missing, vec![Some(modelhost())]);
         let json = futures_block(r.get_json_async()).unwrap();
         let today = r.get().unwrap().to_json();
         assert_eq!(
@@ -1174,7 +1174,7 @@ mod tests {
     #[test]
     fn auto_shadow_exposes_the_figure_but_enforces_todays() {
         let (r, asked, logs, _dir) =
-            auto_reader(Switch::Shadow, Stored::Missing, vec![Some(ms02())]);
+            auto_reader(Switch::Shadow, Stored::Missing, vec![Some(modelhost())]);
         let json = futures_block(r.get_json_async()).unwrap();
         // Enforced: the deployment's 16, as today.
         assert_eq!(num(&json, "budgetGib"), Some(16.0));
@@ -1195,7 +1195,7 @@ mod tests {
 
     #[test]
     fn auto_on_enforces_69_8_and_an_admin_number_wins() {
-        let (r, _asked, logs, _dir) = auto_reader(Switch::On, Stored::Missing, vec![Some(ms02())]);
+        let (r, _asked, logs, _dir) = auto_reader(Switch::On, Stored::Missing, vec![Some(modelhost())]);
         let json = futures_block(r.get_json_async()).unwrap();
         assert_eq!(num(&json, "budgetGib"), Some(69.8));
         assert!(matches!(json.get("mode"), JValue::Str(s) if s == "auto"));
@@ -1210,7 +1210,7 @@ mod tests {
             let (r, _a, _l, _d) = auto_reader(
                 Switch::On,
                 text(&format!(r#"{{"budgetGib":{n}}}"#)),
-                vec![Some(ms02())],
+                vec![Some(modelhost())],
             );
             let json = futures_block(r.get_json_async()).unwrap();
             assert_eq!(num(&json, "budgetGib"), Some(n));
@@ -1223,7 +1223,7 @@ mod tests {
         let (r, _a, _l, _d) = auto_reader(
             Switch::On,
             text(r#"{"mode":"auto","budgetGib":60}"#),
-            vec![Some(ms02())],
+            vec![Some(modelhost())],
         );
         assert_eq!(futures_block(r.budget_gib()), Some(69.8));
     }
@@ -1241,13 +1241,13 @@ mod tests {
         );
         assert_eq!(futures_block(r.budget_gib()), Some(60.0));
         // Read once, then unreadable: the last good Auto stands.
-        let (r, asked, _l, _d) = auto_reader(Switch::On, Stored::Missing, vec![Some(ms02()), None]);
+        let (r, asked, _l, _d) = auto_reader(Switch::On, Stored::Missing, vec![Some(modelhost()), None]);
         assert_eq!(futures_block(r.budget_gib()), Some(69.8));
         r.auto.lock().unwrap().asked = None;
         assert_eq!(futures_block(r.budget_gib()), Some(69.8));
         assert_eq!(asked.load(Ordering::SeqCst), 2);
         // A host without GPU facts is unreadable for Auto.
-        let mut host = ms02();
+        let mut host = modelhost();
         host.gpus = None;
         let (r, _a, _l, _d) = auto_reader(Switch::On, Stored::Missing, vec![Some(host)]);
         assert_eq!(futures_block(r.budget_gib()), Some(16.0));
@@ -1255,7 +1255,7 @@ mod tests {
 
     #[test]
     fn the_machine_is_asked_once_a_minute_and_again_soon_after_a_failure() {
-        let (r, asked, _l, _d) = auto_reader(Switch::On, Stored::Missing, vec![Some(ms02())]);
+        let (r, asked, _l, _d) = auto_reader(Switch::On, Stored::Missing, vec![Some(modelhost())]);
         for _ in 0..5 {
             futures_block(r.get_async());
         }
@@ -1271,9 +1271,9 @@ mod tests {
         assert_eq!(asked.load(Ordering::SeqCst), 2);
     }
 
-    /// MS02 with no engine limit: the other services' memory moves the figure (72.8 at 10.5 GiB).
+    /// MODELHOST with no engine limit: the other services' memory moves the figure (72.8 at 10.5 GiB).
     fn drifting(others_gib: f64) -> EngineHost {
-        let mut host = ms02();
+        let mut host = modelhost();
         host.engine_limit_gib = None;
         host.other_services_gib = Some(others_gib);
         host
@@ -1309,7 +1309,7 @@ mod tests {
     #[test]
     fn unreadable_docker_facts_give_no_auto_not_the_raw_sum() {
         // GPUs and RAM are known, Docker was not read: 85.3 would be 13.5 GiB past the engine's limit.
-        let mut host = ms02();
+        let mut host = modelhost();
         host.docker_read = false;
         host.engine_limit_gib = None;
         host.other_services_gib = None;
@@ -1331,7 +1331,7 @@ mod tests {
     fn switching_from_on_to_off_with_an_automatic_row_reads_its_number_as_today_would() {
         // The row an administrator's "Automatic" saved: `{"mode":"auto","budgetGib":69.8}`.
         let row = r#"{"mode":"auto","budgetGib":69.8}"#;
-        let (r, asked, _l, _d) = auto_reader(Switch::Off, text(row), vec![Some(ms02())]);
+        let (r, asked, _l, _d) = auto_reader(Switch::Off, text(row), vec![Some(modelhost())]);
         let json = futures_block(r.get_json_async()).unwrap();
         // Off is today's bytes: the row's number is a saved number (the APPLY rollback restores
         // the row that was there before Automatic was chosen).
@@ -1340,7 +1340,7 @@ mod tests {
         assert!(matches!(json.get("mode"), JValue::Undefined));
         assert_eq!(asked.load(Ordering::SeqCst), 0);
         // Shadow reads it the same way and shows Auto beside it.
-        let (r, _a, _l, _d) = auto_reader(Switch::Shadow, text(row), vec![Some(ms02())]);
+        let (r, _a, _l, _d) = auto_reader(Switch::Shadow, text(row), vec![Some(modelhost())]);
         let json = futures_block(r.get_json_async()).unwrap();
         assert_eq!(num(&json, "budgetGib"), Some(69.8));
         assert!(matches!(json.get("mode"), JValue::Str(s) if s == "admin"));
@@ -1353,7 +1353,7 @@ mod tests {
             Box::pin(async move {
                 self.0.fetch_add(1, Ordering::SeqCst);
                 tokio::time::sleep(Duration::from_millis(150)).await;
-                Some(ms02())
+                Some(modelhost())
             })
         }
     }
@@ -1425,7 +1425,7 @@ mod tests {
     #[test]
     fn the_machines_free_memory_is_read_whatever_the_auto_switch_says() {
         for switch in [Switch::Off, Switch::Shadow, Switch::On] {
-            let (r, asked, _l, _d) = auto_reader(switch, Stored::Missing, vec![Some(ms02())]);
+            let (r, asked, _l, _d) = auto_reader(switch, Stored::Missing, vec![Some(modelhost())]);
             let machine = futures_block(r.machine_ram()).unwrap();
             assert_eq!(machine.available_gib, 44.0, "{switch:?}");
             assert_eq!(machine.floor_gib, 4.0, "{switch:?}");
@@ -1436,7 +1436,7 @@ mod tests {
 
     #[test]
     fn the_machine_reading_is_at_most_five_seconds_old() {
-        let (r, asked, _l, _d) = auto_reader(Switch::Off, Stored::Missing, vec![Some(ms02())]);
+        let (r, asked, _l, _d) = auto_reader(Switch::Off, Stored::Missing, vec![Some(modelhost())]);
         for _ in 0..4 {
             assert!(futures_block(r.machine_ram()).is_some());
         }
@@ -1457,17 +1457,17 @@ mod tests {
         let (r, _a, _l, _d) = auto_reader(Switch::Off, Stored::Missing, vec![None]);
         assert!(futures_block(r.machine_ram()).is_none());
         // Free memory not reported.
-        let mut host = ms02();
+        let mut host = modelhost();
         host.ram_available_gib = None;
         let (r, _a, _l, _d) = auto_reader(Switch::Off, Stored::Missing, vec![Some(host)]);
         assert!(futures_block(r.machine_ram()).is_none());
         // GPUs not reported: the RAM part of a footprint cannot be told.
-        let mut host = ms02();
+        let mut host = modelhost();
         host.gpus = None;
         let (r, _a, _l, _d) = auto_reader(Switch::Off, Stored::Missing, vec![Some(host)]);
         assert!(futures_block(r.machine_ram()).is_none());
         // A machine with no GPU is reported and counts as all RAM.
-        let mut host = ms02();
+        let mut host = modelhost();
         host.gpus = Some(Vec::new());
         let (r, _a, _l, _d) = auto_reader(Switch::Off, Stored::Missing, vec![Some(host)]);
         assert_eq!(futures_block(r.machine_ram()).unwrap().vram_gib, 0.0);
@@ -1501,7 +1501,7 @@ mod tests {
     }
 
     fn rows_written(switch: Switch, row: Stored) -> Vec<f64> {
-        let (r, _a, _l, _d) = auto_reader(switch, row, vec![Some(ms02())]);
+        let (r, _a, _l, _d) = auto_reader(switch, row, vec![Some(modelhost())]);
         let (sink, seen) = recording_sink(true);
         r.set_row_sink(sink);
         futures_block(r.budget_gib());
@@ -1532,7 +1532,7 @@ mod tests {
     #[test]
     fn a_failing_row_write_is_logged_and_retried_after_thirty_seconds() {
         let auto_row = r#"{"mode":"auto","budgetGib":60}"#;
-        let (r, _a, logs, _d) = auto_reader(Switch::On, text(auto_row), vec![Some(ms02())]);
+        let (r, _a, logs, _d) = auto_reader(Switch::On, text(auto_row), vec![Some(modelhost())]);
         let (sink, seen) = recording_sink(false);
         r.set_row_sink(sink);
         for _ in 0..3 {
@@ -1623,7 +1623,7 @@ mod tests {
 
     #[test]
     fn the_machine_reading_says_whether_it_enforces_and_whether_the_engine_evicts() {
-        let (r, _a, _l, _d) = auto_reader(Switch::Off, Stored::Missing, vec![Some(ms02())]);
+        let (r, _a, _l, _d) = auto_reader(Switch::Off, Stored::Missing, vec![Some(modelhost())]);
         let m = futures_block(r.machine_ram()).unwrap();
         // The default is shadow (it enforces nothing) and one resident model (the engine evicts it).
         assert!(!m.enforce && m.evicts_resident);
@@ -1632,7 +1632,7 @@ mod tests {
             Some(31.8)
         );
         let (r, _l, _d) = reader(vec![Stored::Missing], None, HOST_64);
-        let (host, _asked) = fake(vec![Some(ms02())]);
+        let (host, _asked) = fake(vec![Some(modelhost())]);
         let r = Arc::new(
             r.with_auto(Switch::Off, 8.0, Some(host))
                 .with_ram_check(RamCheck::On)
@@ -1644,7 +1644,7 @@ mod tests {
 
     #[test]
     fn a_refusal_can_ask_for_a_fresh_reading_and_a_failed_one_is_remembered_longer() {
-        let (r, asked, _l, _d) = auto_reader(Switch::Off, Stored::Missing, vec![Some(ms02())]);
+        let (r, asked, _l, _d) = auto_reader(Switch::Off, Stored::Missing, vec![Some(modelhost())]);
         futures_block(r.machine_ram());
         futures_block(r.machine_ram());
         assert_eq!(asked.load(Ordering::SeqCst), 1);
@@ -1702,7 +1702,7 @@ mod tests {
     #[test]
     fn a_footprint_that_fits_the_cards_needs_no_read_of_the_machine() {
         // Before any read the cards are unknown: the first big model reads the machine.
-        let (r, asked, _l, _d) = auto_reader(Switch::Off, Stored::Missing, vec![Some(ms02())]);
+        let (r, asked, _l, _d) = auto_reader(Switch::Off, Stored::Missing, vec![Some(modelhost())]);
         assert_eq!(r.known_vram_gib(), None);
         futures_block(r.machine_ram());
         assert_eq!(asked.load(Ordering::SeqCst), 1);
@@ -1719,7 +1719,7 @@ mod tests {
     #[test]
     fn the_row_rewrite_is_conditional_on_the_row_that_was_read() {
         let auto_row = r#"{"mode":"auto","budgetGib":60}"#;
-        let (r, _a, _l, _d) = auto_reader(Switch::On, text(auto_row), vec![Some(ms02())]);
+        let (r, _a, _l, _d) = auto_reader(Switch::On, text(auto_row), vec![Some(modelhost())]);
         let seen: Arc<Mutex<Vec<(String, f64)>>> = Arc::new(Mutex::new(Vec::new()));
         let log = Arc::clone(&seen);
         r.set_row_sink(Arc::new(move |was, gib| {

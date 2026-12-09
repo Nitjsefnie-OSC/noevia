@@ -25,7 +25,7 @@ async function codeTasks(d) {
 test('code tasks: the block is called "Code tasks" with an honest running count, and a failed read is one fixed sentence', async () => {
   const handler = (rel) => {
     if (rel === '/api/features') return { flags: { codeHarness: true } };
-    if (rel === '/api/code/active') return json({ error: 'ECONNREFUSED 10.69.0.130:8021 /api/code/active' }, 500);
+    if (rel === '/api/code/active') return json({ error: 'ECONNREFUSED 10.250.0.130:8021 /api/code/active' }, 500);
     return undefined;
   };
   await withDom(server, { role: 'admin', handler }, async (d) => {
@@ -36,7 +36,7 @@ test('code tasks: the block is called "Code tasks" with an honest running count,
     assert.match(block.textContent, /0 running/);
     assert.doesNotMatch(block.textContent, /active/);
     assert.match(block.textContent, /Code task status could not be loaded right now\./);
-    assert.doesNotMatch(block.textContent, /ECONNREFUSED|10\.69|\/api\//, 'no server words');
+    assert.doesNotMatch(block.textContent, /ECONNREFUSED|10\.250|\/api\//, 'no server words');
   });
 });
 

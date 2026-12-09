@@ -695,7 +695,7 @@ pub(crate) fn network_reason(ip: Option<std::net::IpAddr>) -> &'static str {
     }
 }
 
-// ── Built-in web + engine host identity and MS02 merge (noevia-rs#803 / plan 1.3-BE) ────────
+// ── Built-in web + engine host identity and MODELHOST merge (noevia-rs#803 / plan 1.3-BE) ────────
 
 /// Validates a host display label: trimmed, 1..=60 chars, no control characters, and never a bare
 /// 12-hex-character Docker container ID.
@@ -758,8 +758,8 @@ pub fn detect_web_hostname() -> String {
     )
 }
 
-/// Extracts `(scheme://host, lowercased_host)` from a URL or bare host/IP (e.g. `"10.69.0.133"`,
-/// `"http://10.69.0.133:18000/v1"`, `"http://llama:8080/v1"`).
+/// Extracts `(scheme://host, lowercased_host)` from a URL or bare host/IP (e.g. `"10.250.0.133"`,
+/// `"http://10.250.0.133:18000/v1"`, `"http://llama:8080/v1"`).
 pub fn normalize_host_address(raw: &str) -> Option<(String, String)> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -941,7 +941,7 @@ pub fn is_merged_engine_machine(
 }
 
 /// Splits `"local"` in `view` into built-in `web` (`kind:"server"`) and `engine` (`kind:"engine"`)
-/// hosts, merges `engine` into any matching added machine record (e.g. MS02), and attaches
+/// hosts, merges `engine` into any matching added machine record (e.g. MODELHOST), and attaches
 /// explicit `host` and `where` fields to every service row.
 ///
 /// Compatible with the engine-view backend addendum (`2026-12-01-engine-view-backend.md`):
@@ -995,7 +995,7 @@ pub fn apply_host_identity(mut view: Value, state: &Value, id: &HostIdentity) ->
         machines.push(eng);
     }
 
-    // 3. Added machine records (with the matched MS02 record merged as the engine host).
+    // 3. Added machine records (with the matched MODELHOST record merged as the engine host).
     let added_machines: Vec<Value> = state["machines"].as_array().cloned().unwrap_or_default();
     for m in &added_machines {
         let mut m = m.clone();
@@ -1111,7 +1111,7 @@ mod host_identity_tests {
         let mut s = json!({
             "version": 1,
             "machines": [
-                { "id": "m_ms02", "name": "MS02", "address": "http://10.69.0.133" }
+                { "id": "m_ms02", "name": "MODELHOST", "address": "http://10.250.0.133" }
             ],
             "assignments": {
                 "decision": { "machine": "m_ms02", "port": 11435 },
@@ -1120,38 +1120,38 @@ mod host_identity_tests {
         });
         let raw_view = view_with(
             &s,
-            &json!({"baseUrl": "http://10.69.0.133:18080/v1"}),
+            &json!({"baseUrl": "http://10.250.0.133:18080/v1"}),
             Some("http://embed:8080/v1"),
             [true, true],
         );
 
         let mut urls = HashMap::new();
-        urls.insert("decision".into(), Some("http://10.69.0.133:11435".into()));
+        urls.insert("decision".into(), Some("http://10.250.0.133:11435".into()));
         urls.insert(
             "sensitivity".into(),
-            Some("http://10.69.0.133:18040".into()),
+            Some("http://10.250.0.133:18040".into()),
         );
         urls.insert(
             "embedding".into(),
-            Some("http://10.69.0.133:18080/v1".into()),
+            Some("http://10.250.0.133:18080/v1".into()),
         );
-        // Real MS02 sidecar addresses vs DaServer-local container addresses:
-        urls.insert("reranker".into(), Some("http://10.69.0.133:18091".into()));
+        // Real MODELHOST sidecar addresses vs Apphost-local container addresses:
+        urls.insert("reranker".into(), Some("http://10.250.0.133:18091".into()));
         urls.insert("ocr".into(), Some("http://ocr:8030".into()));
         urls.insert("documents".into(), Some("http://docling:8031".into()));
 
         let id = HostIdentity {
-            web_name: "DaServer".into(),
+            web_name: "Apphost".into(),
             inference_base_url: Some("http://llama:8080/v1".into()),
-            engine_name_env: Some("MS02".into()),
-            engine_address_env: Some("10.69.0.133".into()),
-            loader_hostname: Some("ms02".into()),
+            engine_name_env: Some("MODELHOST".into()),
+            engine_address_env: Some("10.250.0.133".into()),
+            loader_hostname: Some("modelhost".into()),
             effective_urls: urls,
         };
 
         let out = apply_host_identity(raw_view, &s, &id);
         let machines = out["machines"].as_array().unwrap();
-        // Exactly two machines: built-in web (DaServer) + ONE merged MS02 (no duplicate "engine" or "local").
+        // Exactly two machines: built-in web (Apphost) + ONE merged MODELHOST (no duplicate "engine" or "local").
         assert_eq!(machines.len(), 2, "{out}");
         assert!(!machines.iter().any(|m| m["id"] == "local"));
         assert!(!machines.iter().any(|m| m["id"] == "engine"));
@@ -1160,15 +1160,15 @@ mod host_identity_tests {
         let servers: Vec<_> = machines.iter().filter(|m| m["kind"] == "server").collect();
         assert_eq!(servers.len(), 1);
         assert_eq!(servers[0]["id"], "web");
-        assert_eq!(servers[0]["name"], "DaServer");
+        assert_eq!(servers[0]["name"], "Apphost");
         assert_eq!(servers[0]["services"], json!(["ocr", "documents"]));
 
-        let ms02 = machines.iter().find(|m| m["id"] == "m_ms02").unwrap();
-        assert_eq!(ms02["name"], "MS02");
-        assert_eq!(ms02["kind"], "engine");
-        assert_eq!(ms02["engineHost"], true);
-        assert_eq!(ms02["hostname"], "ms02");
-        let ms02_svcs: Vec<&str> = ms02["services"]
+        let modelhost = machines.iter().find(|m| m["id"] == "m_ms02").unwrap();
+        assert_eq!(modelhost["name"], "MODELHOST");
+        assert_eq!(modelhost["kind"], "engine");
+        assert_eq!(modelhost["engineHost"], true);
+        assert_eq!(modelhost["hostname"], "modelhost");
+        let ms02_svcs: Vec<&str> = modelhost["services"]
             .as_array()
             .unwrap()
             .iter()
@@ -1185,7 +1185,7 @@ mod host_identity_tests {
             "embedding",
             "reranker",
         ] {
-            assert!(ms02_svcs.contains(&expected), "missing {expected}: {ms02}");
+            assert!(ms02_svcs.contains(&expected), "missing {expected}: {modelhost}");
         }
 
         let svc = |name: &str| {
@@ -1197,9 +1197,9 @@ mod host_identity_tests {
                 .unwrap()
         };
         assert_eq!(svc("chatCode")["host"], "m_ms02");
-        assert_eq!(svc("chatCode")["where"], "10.69.0.133");
+        assert_eq!(svc("chatCode")["where"], "10.250.0.133");
         assert_eq!(svc("reranker")["host"], "m_ms02");
-        assert_eq!(svc("reranker")["where"], "10.69.0.133");
+        assert_eq!(svc("reranker")["where"], "10.250.0.133");
         assert_eq!(svc("ocr")["host"], "web");
         assert_eq!(svc("ocr")["where"], "ocr");
         assert_eq!(svc("documents")["host"], "web");
@@ -1208,13 +1208,13 @@ mod host_identity_tests {
         // Editable web label via mutate(action:"update", id:"web")
         mutate(
             &mut s,
-            &json!({"action": "update", "id": "web", "name": "DaServer-Main"}),
+            &json!({"action": "update", "id": "web", "name": "Apphost-Main"}),
             "unused",
             false,
         )
         .unwrap();
         let renamed = apply_host_identity(view(&s), &s, &id);
-        assert_eq!(renamed["machines"][0]["name"], "DaServer-Main");
+        assert_eq!(renamed["machines"][0]["name"], "Apphost-Main");
     }
 
     #[test]
@@ -1227,11 +1227,11 @@ mod host_identity_tests {
             raw.clone(),
             &s,
             &HostIdentity {
-                web_name: "DaServer".into(),
+                web_name: "Apphost".into(),
                 inference_base_url: Some("http://llama:8080/v1".into()),
                 engine_name_env: Some("EnvName".into()),
-                engine_address_env: Some("10.69.0.133".into()),
-                loader_hostname: Some("ms02-from-loader".into()),
+                engine_address_env: Some("10.250.0.133".into()),
+                loader_hostname: Some("modelhost-from-loader".into()),
                 effective_urls: HashMap::new(),
             },
         );
@@ -1241,8 +1241,8 @@ mod host_identity_tests {
             .iter()
             .find(|m| m["id"] == "engine")
             .unwrap();
-        assert_eq!(eng["name"], "ms02-from-loader");
-        assert_eq!(eng["address"], "http://10.69.0.133");
+        assert_eq!(eng["name"], "modelhost-from-loader");
+        assert_eq!(eng["address"], "http://10.250.0.133");
         assert_eq!(eng["kind"], "engine");
 
         // 2. Without loader hostname, falls back to NOEVIA_ENGINE_NAME
@@ -1250,22 +1250,22 @@ mod host_identity_tests {
             raw.clone(),
             &s,
             &HostIdentity {
-                web_name: "DaServer".into(),
+                web_name: "Apphost".into(),
                 inference_base_url: Some("http://llama:8080/v1".into()),
-                engine_name_env: Some("MS02".into()),
-                engine_address_env: Some("10.69.0.133".into()),
+                engine_name_env: Some("MODELHOST".into()),
+                engine_address_env: Some("10.250.0.133".into()),
                 loader_hostname: None,
                 effective_urls: HashMap::new(),
             },
         );
-        assert_eq!(with_env["machines"][1]["name"], "MS02");
+        assert_eq!(with_env["machines"][1]["name"], "MODELHOST");
 
         // 3. Without either, falls back to address host
         let with_addr = apply_host_identity(
             raw,
             &s,
             &HostIdentity {
-                web_name: "DaServer".into(),
+                web_name: "Apphost".into(),
                 inference_base_url: Some("http://llama:8080/v1".into()),
                 engine_name_env: None,
                 engine_address_env: None,

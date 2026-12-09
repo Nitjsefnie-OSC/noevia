@@ -6,7 +6,7 @@ local_storage.py (LocalCorpusBackend), storage.py (create_backend), diary_migrat
 
   python3.12 tests/generate_fixtures.py --source <services>/diary/agent --out <file> [--check <committed>]
 
-Runs in CI (.github/workflows/diary-corpus-backend.yml), never on MS02. Every tenant, file and
+Runs in CI (.github/workflows/diary-corpus-backend.yml), never on MODELHOST. Every tenant, file and
 volume is synthetic and lives in a fresh temporary directory; no storage server, credential,
 network or real Diary data is used. Absolute temporary paths are written as "$TMP", the
 runner's uid as "$UID". `--check` exits 1 when the fresh recording differs from the committed one.

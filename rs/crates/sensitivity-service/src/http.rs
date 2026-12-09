@@ -447,7 +447,7 @@ mod tests {
         // When unset (rolling-upgrade opt-in), valid external Host headers pass, while missing,
         // empty, duplicate, and malformed Host headers are still rejected.
         assert!(host_allowed(
-            &make_headers(Some("10.69.0.133:18040"), false, None, false),
+            &make_headers(Some("10.250.0.133:18040"), false, None, false),
             None
         ));
         for bad_syntax in ["", "laya:0", "laya:70000", "laya/path", "user@laya:8040"] {
@@ -485,7 +485,7 @@ mod tests {
         for bad in [
             "evil.example",
             "evil.example:8040",
-            "10.69.0.133:18040",
+            "10.250.0.133:18040",
             "laya.evil.example:8040",
             "127.0.0.1.nip.io",
             "laya:0",

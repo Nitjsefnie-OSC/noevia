@@ -530,8 +530,8 @@ mod tests {
 
     #[test]
     fn hostname_sanitization_and_detection_precedence() {
-        assert_eq!(sanitize_hostname("  ms02 \n"), Some("ms02".into()));
-        assert_eq!(sanitize_hostname("MS02"), Some("MS02".into()));
+        assert_eq!(sanitize_hostname("  modelhost \n"), Some("modelhost".into()));
+        assert_eq!(sanitize_hostname("MODELHOST"), Some("MODELHOST".into()));
         assert_eq!(sanitize_hostname(""), None);
         assert_eq!(sanitize_hostname("4f8a9c1e2b3d"), None);
         assert_eq!(sanitize_hostname("bad\x00host"), None);
@@ -539,26 +539,26 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let proc_h = dir.path().join("hostname");
-        std::fs::write(&proc_h, "ms02-kernel\n").unwrap();
+        std::fs::write(&proc_h, "modelhost-kernel\n").unwrap();
 
         let none_env = |_: &str| None;
         assert_eq!(
             detect_hostname_from(&none_env, &proc_h),
-            Some("ms02-kernel".into())
+            Some("modelhost-kernel".into())
         );
-        let engine_env = |k: &str| (k == "NOEVIA_ENGINE_NAME").then(|| "MS02-Env".into());
+        let engine_env = |k: &str| (k == "NOEVIA_ENGINE_NAME").then(|| "MODELHOST-Env".into());
         assert_eq!(
             detect_hostname_from(&engine_env, &proc_h),
-            Some("MS02-Env".into())
+            Some("MODELHOST-Env".into())
         );
         let host_env = |k: &str| match k {
-            "NOEVIA_HOST_NAME" => Some("MS02-Host".into()),
-            "NOEVIA_ENGINE_NAME" => Some("MS02-Env".into()),
+            "NOEVIA_HOST_NAME" => Some("MODELHOST-Host".into()),
+            "NOEVIA_ENGINE_NAME" => Some("MODELHOST-Env".into()),
             _ => None,
         };
         assert_eq!(
             detect_hostname_from(&host_env, &proc_h),
-            Some("MS02-Host".into())
+            Some("MODELHOST-Host".into())
         );
 
         std::fs::write(&proc_h, "deadbeef1234\n").unwrap();
@@ -573,10 +573,10 @@ mod tests {
             .unwrap()
             .get("hostname")
             .is_none());
-        history.set_hostname(Some("ms02".into()));
+        history.set_hostname(Some("modelhost".into()));
         assert_eq!(
             serde_json::to_value(history.response()).unwrap()["hostname"],
-            "ms02"
+            "modelhost"
         );
     }
 }

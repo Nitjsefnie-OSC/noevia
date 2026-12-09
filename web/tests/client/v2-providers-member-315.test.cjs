@@ -18,12 +18,12 @@ const load = (rel) => {
 
 // What rs#946 sends a member: no address and no masked key on the default and the shared rows; the member's own row keeps both.
 const MEMBER_ROWS = [
-  { id: 'p-engine', label: 'Primary engine', isDefault: true, driver: 'noevia-engine', machineId: 'ms02', enabled: true },
+  { id: 'p-engine', label: 'Primary engine', isDefault: true, driver: 'noevia-engine', machineId: 'modelhost', enabled: true },
   { id: 'p-shared', label: 'Shared cloud', shared: true, driver: 'openai', enabled: true },
   { id: 'p-own', label: 'My cloud', baseUrl: 'https://api.openai.com/v1', apiKeyMasked: 'sk-…9876', driver: 'openai', enabled: true },
 ];
 const ADMIN_ROWS = [
-  { id: 'p-engine', label: 'Primary engine', baseUrl: 'http://10.69.0.133:18000/v1', isDefault: true, driver: 'noevia-engine', machineId: 'ms02', enabled: true },
+  { id: 'p-engine', label: 'Primary engine', baseUrl: 'http://10.250.0.133:18000/v1', isDefault: true, driver: 'noevia-engine', machineId: 'modelhost', enabled: true },
   { id: 'p-shared', label: 'Shared cloud', baseUrl: 'https://api.anthropic.com/v1/', apiKeyMasked: 'sk-…1234', shared: true, driver: 'openai', enabled: true },
 ];
 
@@ -105,7 +105,7 @@ test('admin: the AI pane still shows the address the server sends', async () => 
     if (rel === '/api/providers') return { providers: ADMIN_ROWS };
     if (rel.startsWith('/api/providers/status')) return { providers: ADMIN_ROWS.map((p) => ({ id: p.id, status: 'ready', checkedAt: Date.now(), models: [] })) };
     if (rel === '/api/providers/drivers') return { drivers: [] };
-    if (rel === '/api/models/machines') return { machines: [{ id: 'ms02', engineHost: true, roles: ['engine'], name: 'MS02', services: [] }], services: [], health: { machines: {} } };
+    if (rel === '/api/models/machines') return { machines: [{ id: 'modelhost', engineHost: true, roles: ['engine'], name: 'MODELHOST', services: [] }], services: [], health: { machines: {} } };
     return undefined;
   };
   await withDom(server, { role: 'admin', hash: '#/ai', handler }, async (d) => {
@@ -114,6 +114,6 @@ test('admin: the AI pane still shows the address the server sends', async () => 
     const { AiSurface } = await d.ssr('/src/v2/surfaces/Ai.tsx');
     await d.mount(d.React.createElement(TooltipProvider, null, d.React.createElement(AiSurface)));
     await d.waitFor(() => d.q('[data-provider-address]'), { timeout: 5000, what: 'admin address' }).catch(() => {});
-    assert.equal(d.q('[data-provider-address]')?.textContent, 'http://10.69.0.133:18000/v1');
+    assert.equal(d.q('[data-provider-address]')?.textContent, 'http://10.250.0.133:18000/v1');
   });
 });

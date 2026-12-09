@@ -1,4 +1,4 @@
-//! Table tests on synthetic hosts. The host and model numbers are the ladder's measured MS02
+//! Table tests on synthetic hosts. The host and model numbers are the ladder's measured MODELHOST
 //! figures (agents/newmodels2/ladder: XESTRATA-GATE.md, LADDER.md), numbers only.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
@@ -46,9 +46,9 @@ fn host(gpus: Vec<GpuFacts>) -> HardwareFacts {
     }
 }
 
-/// MS02 as job 0422ae saw it: GPU0 10.0 GiB free of 15.9 (production loaded), Gen4 x16;
+/// MODELHOST as job 0422ae saw it: GPU0 10.0 GiB free of 15.9 (production loaded), Gen4 x16;
 /// GPU1 15.1 GiB free, Gen4 x4 (6.9 GB/s measured against GPU0's 26.4).
-fn ms02() -> HardwareFacts {
+fn modelhost() -> HardwareFacts {
     host(vec![
         gpu(0, 16282, 10240, 4, 16),
         gpu(1, 16282, 15462, 4, 4),
@@ -255,8 +255,8 @@ fn small_vram_dense_offloads_layers() {
 
 #[test]
 fn pcie_x4_link_is_penalised_in_a_split() {
-    // MS02: the 27B Q4 holds on neither card alone, so both are used; main GPU is the x16 one.
-    let b = baseline(&ms02(), &dense_27b_q4(), None);
+    // MODELHOST: the 27B Q4 holds on neither card alone, so both are used; main GPU is the x16 one.
+    let b = baseline(&modelhost(), &dense_27b_q4(), None);
     assert!(b.fits, "{b:?}");
     let Split::Layer { main_gpu, .. } = &b.split else {
         panic!("{:?}", b.split)
@@ -344,7 +344,7 @@ fn card_context_hints_shape_the_context() {
 
 #[test]
 fn ms02_small_model_fits_one_card() {
-    let b = baseline(&ms02(), &dense_9b(), None);
+    let b = baseline(&modelhost(), &dense_9b(), None);
     assert!(b.fits, "{b:?}");
     assert!(matches!(b.split, Split::Single { .. }));
     assert!(why(&b, "offload").contains("no split"));
@@ -452,7 +452,7 @@ fn same_input_same_output() {
         ..CardContextHints::default()
     };
     for (h, m) in [
-        (ms02(), moe_35b()),
+        (modelhost(), moe_35b()),
         (one_big_gpu(), dense_9b()),
         (host(vec![]), dense_9b()),
     ] {

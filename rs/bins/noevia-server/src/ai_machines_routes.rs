@@ -6,7 +6,7 @@
 //! (`inference:machines`) and the deployment's host identity, and a name that reads as an address
 //! is replaced by a neutral one (`Web server`, `Engine`, `Machine`). A name reads as an address when
 //! it holds a `.` (any dotted name: an IPv4 address, short or trailing-dot forms such as `10.69.133`
-//! or `10.0.0.1.`, and every FQDN, internal ones like `daserver.lan` included), a `:` (IPv6,
+//! or `10.0.0.1.`, and every FQDN, internal ones like `apphost.lan` included), a `:` (IPv6,
 //! `host:port`, a URL), a `%` (a zone-scoped IPv6 such as `fe80::1%eth0`), a `/`, `@`, `[` or `]`,
 //! or when it is made of digits only (`167772161`) or is a `0x` number.
 //!
@@ -161,19 +161,19 @@ mod tests {
 
     #[test]
     fn a_name_that_reads_as_an_address_is_not_a_name() {
-        for name in ["MS02", "daserver", "Big box (spare)", "gpu-node_2"] {
+        for name in ["MODELHOST", "apphost", "Big box (spare)", "gpu-node_2"] {
             assert_eq!(plain_name(name).as_deref(), Some(name));
         }
         for addr in [
-            "10.69.0.133",
-            "10.69.0.133:18000",
+            "10.250.0.133",
+            "10.250.0.133:18000",
             "http://10.0.0.1",
             "fe80::1",
             "[::1]:80",
             "engine.lan:8080",
             // Review round 2 (noevia-rs#958): FQDNs, short, numeric and trailing-dot IPv4, and
             // zone-scoped IPv6.
-            "daserver.lan",
+            "apphost.lan",
             "box.local",
             "nas.home",
             "svc.internal",
@@ -193,7 +193,7 @@ mod tests {
 
     #[test]
     fn an_id_that_could_read_as_an_address_is_listed_opaque_and_stable() {
-        for id in ["web", "engine", "m_0123456789ab", "ms02", "box-2"] {
+        for id in ["web", "engine", "m_0123456789ab", "modelhost", "box-2"] {
             assert_eq!(public_machine_id(id), id);
         }
         for id in [
@@ -201,7 +201,7 @@ mod tests {
             "167772161",
             "0x0a000001",
             "fe80::1%eth0",
-            "daserver.lan",
+            "apphost.lan",
             "10.0.0.1.",
             "",
         ] {
@@ -216,20 +216,20 @@ mod tests {
     #[test]
     fn the_view_holds_ids_names_and_roles_only() {
         let state = json!({"machines": [
-            {"id": "ms02", "name": "MS02", "address": "http://10.69.0.133:18000"},
+            {"id": "modelhost", "name": "MODELHOST", "address": "http://10.250.0.133:18000"},
             {"id": "box", "name": "10.0.0.9", "address": "http://10.0.0.9"},
             {"id": "10.0.0.7", "name": "fe80::1%eth0", "address": "http://10.0.0.7"},
-            {"id": "167772161", "name": "daserver.lan", "address": "http://10.0.0.1"}
+            {"id": "167772161", "name": "apphost.lan", "address": "http://10.0.0.1"}
         ]});
         let id = HostIdentity {
-            web_name: "daserver".into(),
-            engine_address_env: Some("http://10.69.0.133:18000".into()),
+            web_name: "apphost".into(),
+            engine_address_env: Some("http://10.250.0.133:18000".into()),
             ..HostIdentity::default()
         };
         let v = machines_view(&state, &id);
         let text = v.to_string();
         for leak in [
-            "10.69.0.133",
+            "10.250.0.133",
             "10.0.0.9",
             "10.0.0.7",
             "167772161",
@@ -242,8 +242,8 @@ mod tests {
         assert_eq!(
             v,
             json!({"machines": [
-                {"id": "web", "name": "daserver", "roles": ["web"]},
-                {"id": "ms02", "name": "MS02", "roles": ["engine"]},
+                {"id": "web", "name": "apphost", "roles": ["web"]},
+                {"id": "modelhost", "name": "MODELHOST", "roles": ["engine"]},
                 {"id": "box", "name": "Machine", "roles": ["engine"]},
                 {"id": public_machine_id("10.0.0.7"), "name": "Machine", "roles": ["engine"]},
                 {"id": public_machine_id("167772161"), "name": "Machine", "roles": ["engine"]}

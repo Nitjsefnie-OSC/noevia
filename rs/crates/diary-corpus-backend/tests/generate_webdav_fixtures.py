@@ -2,7 +2,7 @@
 
   python3.12 tests/generate_webdav_fixtures.py --source <services>/diary/agent --out <file> [--check <committed>]
 
-Runs in CI with httpx at the services pin's constraints; never on MS02. The server is an in-memory
+Runs in CI with httpx at the services pin's constraints; never on MODELHOST. The server is an in-memory
 WebDAV stub behind httpx.MockTransport in two dialects: `classic` (honours If-None-Match and If-Match)
 and `space` (the second server type of track S1: a `/dav/spaces/<id>/` address that ignores
 If-None-Match: * on PUT, and answers 425 for a file still being processed). No network, synthetic QA

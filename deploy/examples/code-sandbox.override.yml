@@ -14,7 +14,7 @@
 #   CODE_HARNESS_USER=1000:1000                   # who the sandbox runs as
 #   CODE_HARNESS_NAME=opencode|pi|claude-code|qwen-code|deepseek  # web: the harness noevia pins config for
 #
-# Those last two are not optional, and staging this on DaServer is what proved it:
+# Those last two are not optional, and staging this on Apphost is what proved it:
 #   * noevia creates the worktree and sends its absolute path; the supervisor resolves that same
 #     path. They must therefore be the same path — one volume, one mount point, both containers.
 #     Without CODE_WORKSPACE_ROOT the worktrees sit in the tenant's own state directory, which

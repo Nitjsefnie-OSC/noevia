@@ -13,7 +13,7 @@ sign-in, deployment, push or pull request was performed. No server startup wirin
 was added. These are synthetic source tests; independent review and CI remain.
 
 All build/format/test commands below ran through devrun. Linux verification used
-the assigned scratch checkout and the supplied ms02-rs-verify.sh, bounded by
+the assigned scratch checkout and the supplied modelhost-rs-verify.sh, bounded by
 `timeout -k 15 4200`, with its serialized target lock and two Cargo jobs.
 
 | Command / operation | Result |
@@ -99,7 +99,7 @@ were bounded by timeout; canceled processes below were owned by this worker.
 The full successful verifier command (also used for final source) is:
 
 ```text
-timeout -k 15 4200 bash ms02-rs-verify.sh <assigned-scratch> \
+timeout -k 15 4200 bash modelhost-rs-verify.sh <assigned-scratch> \
   embedding-worker,noevia-server,engine-admission,gguf-memtest,prompt-framing \
   pkg:embedding-worker pkg:prompt-framing lib:engine-admission \
   test:noevia-server:embedding_background test:gguf-memtest:hostile
@@ -186,7 +186,7 @@ fixtures are not counted as separate defects or green evidence.
 Green checks use this command, foreground on the assigned Linux scratch checkout:
 
 ```text
-timeout -k 15 4200 bash ms02-rs-verify.sh <assigned-scratch> \
+timeout -k 15 4200 bash modelhost-rs-verify.sh <assigned-scratch> \
   embedding-worker,sqlite-vec-loader,noevia-server,engine-admission,prompt-framing,gguf-memtest \
   pkg:embedding-worker lib:sqlite-vec-loader lib:engine-admission pkg:prompt-framing \
   test:noevia-server:embedding_background test:gguf-memtest:hostile
@@ -265,10 +265,10 @@ G-1: front-core.ref now pins the Core worker's reported final N-1/N-2 head,
 The supervisor's bounded front-first shutdown and Core process-readiness repair
 are supplied by that separate worker. Native status remains retrieval health only.
 
-Verification command (foreground, serialized MS02 scratch, supplied verifier):
+Verification command (foreground, serialized MODELHOST scratch, supplied verifier):
 
 ```text
-timeout -k 15 4200 bash ms02-rs-verify.sh <assigned-scratch> \
+timeout -k 15 4200 bash modelhost-rs-verify.sh <assigned-scratch> \
   embedding-worker,sqlite-vec-loader,noevia-server,engine-admission,prompt-framing,gguf-memtest \
   pkg:embedding-worker lib:sqlite-vec-loader lib:engine-admission pkg:prompt-framing \
   test:noevia-server:embedding_background test:gguf-memtest:hostile

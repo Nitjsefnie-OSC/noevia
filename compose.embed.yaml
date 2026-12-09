@@ -31,7 +31,7 @@
 services:
   embed:
     # The live `embed` image: llama.cpp `server-vulkan-b11610`, the same digest as `llama` and as
-    # `embed-next` below (checked on DaServer 2026-10-14). `--device none` keeps it CPU-only.
+    # `embed-next` below (checked on Apphost 2026-10-14). `--device none` keeps it CPU-only.
     # #1668: EMBED_IMAGE moves the embedding service to another llama.cpp build (EmbeddingGemma 2
     # needs one with `gemma-embedding2`, #1636); the default is the digest recorded above.
     image: ${EMBED_IMAGE:-ghcr.io/ggml-org/llama.cpp:server-vulkan-b11610@sha256:d64043576ad8fb29170563c769a997dbc1b9928f0d4a127fb9e4a9706ccb475b} # live since 2026-10-14 (b11610, same digest as llama; docs/changelog.md)

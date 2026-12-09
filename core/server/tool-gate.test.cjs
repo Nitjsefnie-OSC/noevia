@@ -158,7 +158,7 @@ test('Stage 2 never prefetches a search, even for a short message', { skip: skip
 test('URL prefetch only for public http(s) hosts; private, loopback, link-local, .local and other schemes are require', { skip: skipWasm }, async () => {
   ran++;
   const { g } = gate({ decide: async () => ({ selected: 'none', scores: { none: 1 }, source: 'configured' }) });
-  for (const url of ['http://10.69.0.130/x', 'http://localhost:3000', 'http://169.254.1.1', 'http://foo.local', 'http://127.0.0.1/a', 'http://[::1]/a', 'http://192.168.1.4', 'http://laya:8040/', 'http://user:pw@example.invalid/']) {
+  for (const url of ['http://10.250.0.130/x', 'http://localhost:3000', 'http://169.254.1.1', 'http://foo.local', 'http://127.0.0.1/a', 'http://[::1]/a', 'http://192.168.1.4', 'http://laya:8040/', 'http://user:pw@example.invalid/']) {
     const r = await g.evaluate(`Summarise ${url}`, [TOOLS.extract]);
     assert.deepEqual(r.decision, { tool: 'tavily_extract', mode: 'require' }, url);
   }

@@ -61,8 +61,8 @@ async function adminRun(browser, base) {
     await openAi(p, base);
 
     const sentence = (await p.locator('[data-scope-sentence]').innerText()).replace(/\s+/g, ' ').trim();
-    check(sentence === 'Applying settings for All projects on MS02', `${scheme}: scope sentence names MS02 (${sentence})`);
-    check((await p.locator('[data-device-tab]').allInnerTexts()).join(',') === 'MS02,DaServer', `${scheme}: device tabs MS02, DaServer`);
+    check(sentence === 'Applying settings for All projects on MODELHOST', `${scheme}: scope sentence names MODELHOST (${sentence})`);
+    check((await p.locator('[data-device-tab]').allInnerTexts()).join(',') === 'MODELHOST,Apphost', `${scheme}: device tabs MODELHOST, Apphost`);
     const listBox = await p.locator('.ai-providers-list').boundingBox();
     check(listBox && Math.abs(listBox.width - 272) <= 2, `${scheme}: provider list is 17rem wide at 1280 (${listBox && listBox.width})`);
     check(await p.locator('[data-provider-advisory]').isVisible(), `${scheme}: engine advisory shown`);
@@ -101,18 +101,18 @@ async function adminRun(browser, base) {
     }
 
     // Cloud provider under the web host's tab.
-    await p.locator('[data-device-tab="DaServer"]').click();
-    await p.waitForSelector('[data-scope-machine]:has-text("DaServer")');
+    await p.locator('[data-device-tab="Apphost"]').click();
+    await p.waitForSelector('[data-scope-machine]:has-text("Apphost")');
     await p.waitForSelector('[data-provider-title]:has-text("QA OpenAI")');
-    check((await p.locator('[data-provider-machine]').innerText()) === 'DaServer', `${scheme}: cloud provider runs on DaServer`);
+    check((await p.locator('[data-provider-machine]').innerText()) === 'Apphost', `${scheme}: cloud provider runs on Apphost`);
     check(await p.locator('[data-provider-field="apiKey"]').getAttribute('type') === 'password', `${scheme}: key field is write-only`);
     check(!(await p.locator('body').innerText()).match(/This machine|This server/), `${scheme}: never "This machine"`);
     await shot(p, `s3c-cloud-detail-1280-${scheme}`);
 
     for (const [w, h] of [[768, 1000], [390, 844]]) {
       await p.setViewportSize({ width: w, height: h });
-      await p.locator('[data-device-tab="MS02"]').click();
-      await p.waitForSelector('[data-scope-machine]:has-text("MS02")');
+      await p.locator('[data-device-tab="MODELHOST"]').click();
+      await p.waitForSelector('[data-scope-machine]:has-text("MODELHOST")');
       const list = await p.locator('.ai-providers-list').boundingBox();
       const detail = await p.locator('[data-provider-detail]').boundingBox();
       const side = list && detail && detail.x > list.x + 100;

@@ -49,17 +49,17 @@ const DRIVERS_WITH_CHATGPT = {
 
 const MACHINES_PAYLOAD = {
   machines: [
-    { id: 'web', builtIn: true, kind: 'server', name: 'DaServer', host: 'daserver', address: '127.0.0.1', services: [] },
-    { id: 'ms02', builtIn: false, engineHost: true, name: 'MS02', host: '10.69.0.133', address: 'http://10.69.0.133:18000', roles: ['engine'], services: [] },
+    { id: 'web', builtIn: true, kind: 'server', name: 'Apphost', host: 'apphost', address: '127.0.0.1', services: [] },
+    { id: 'modelhost', builtIn: false, engineHost: true, name: 'MODELHOST', host: '10.250.0.133', address: 'http://10.250.0.133:18000', roles: ['engine'], services: [] },
   ],
   services: [],
-  health: { machines: { web: 'up', ms02: 'up' } },
+  health: { machines: { web: 'up', modelhost: 'up' } },
 };
 
 test('R1: AddProviderDialog clears apiKey and form values on Back, on close, and immediately after createProvider resolves', async () => {
   let failReloadOnce = false;
   let providersList = [
-    { id: 'p-default', label: 'Default Engine', baseUrl: 'http://10.69.0.133:18000/v1', isDefault: true, driver: 'noevia-engine', machineId: 'ms02', enabled: true },
+    { id: 'p-default', label: 'Default Engine', baseUrl: 'http://10.250.0.133:18000/v1', isDefault: true, driver: 'noevia-engine', machineId: 'modelhost', enabled: true },
   ];
   let getProvidersCount = 0;
 
@@ -133,13 +133,13 @@ test('R1: AddProviderDialog clears apiKey and form values on Back, on close, and
 test('R2: discover list formats cleanAddr without doubling port when address already has a port', async () => {
   const handler = (rel, method) => {
     if (rel === '/api/features') return { flags: { aiPane: true, aiProviders: true } };
-    if (rel === '/api/providers') return { providers: [{ id: 'p-default', label: 'Default Engine', baseUrl: 'http://10.69.0.133:18000/v1', isDefault: true, driver: 'noevia-engine', machineId: 'ms02', enabled: true }] };
+    if (rel === '/api/providers') return { providers: [{ id: 'p-default', label: 'Default Engine', baseUrl: 'http://10.250.0.133:18000/v1', isDefault: true, driver: 'noevia-engine', machineId: 'modelhost', enabled: true }] };
     if (rel === '/api/providers/drivers') return DRIVERS_WITH_CHATGPT;
     if (rel === '/api/providers/status') return { providers: [{ id: 'p-default', status: 'ready', checkedAt: Date.now(), models: [] }] };
     if (rel === '/api/models/machines') return MACHINES_PAYLOAD;
     if (rel === '/api/providers/discover' && method === 'POST') {
       return [
-        { machineId: 'ms02', address: 'http://10.69.0.133:18000', port: 11434, driverGuess: 'local-runner', models: [{ id: 'm1', kind: 'chat' }] },
+        { machineId: 'modelhost', address: 'http://10.250.0.133:18000', port: 11434, driverGuess: 'local-runner', models: [{ id: 'm1', kind: 'chat' }] },
       ];
     }
     return undefined;
@@ -155,7 +155,7 @@ test('R2: discover list formats cleanAddr without doubling port when address alr
     await click(q('[data-discover-btn]'));
     const item = await waitFor(() => q('[data-discover-item="0"]'));
     const shownAddr = item.querySelector('code').textContent;
-    assert.equal(shownAddr, 'http://10.69.0.133:11434', 'address label replaces existing port instead of doubling it');
+    assert.equal(shownAddr, 'http://10.250.0.133:11434', 'address label replaces existing port instead of doubling it');
 
     await click(q('[data-discover-add="0"]'));
     await waitFor(() => q('[data-wizard-field="baseUrl"]'));
@@ -211,7 +211,7 @@ test('R4a + R4c: no duplicate POST when onCreated throws, and shared flag is sen
   const postBodies = [];
   let failReloadOnce = true;
   let providersList = [
-    { id: 'p-default', label: 'Default Engine', baseUrl: 'http://10.69.0.133:18000/v1', isDefault: true, driver: 'noevia-engine', machineId: 'ms02', enabled: true },
+    { id: 'p-default', label: 'Default Engine', baseUrl: 'http://10.250.0.133:18000/v1', isDefault: true, driver: 'noevia-engine', machineId: 'modelhost', enabled: true },
   ];
   let getProvidersCount = 0;
 
@@ -421,7 +421,7 @@ test('#281 residual 2: machine Select is disabled while submitting or pendingCre
     if (rel === '/api/features') return { flags: { aiPane: true, aiProviders: true } };
     if (rel === '/api/providers' && method === 'POST') {
       return new Promise((resolve) => {
-        resolvePost = () => resolve(json({ id: 'p-mach-1', label: body.label, baseUrl: body.baseUrl, driver: body.driver, machineId: body.machineId ?? 'ms02', enabled: true }));
+        resolvePost = () => resolve(json({ id: 'p-mach-1', label: body.label, baseUrl: body.baseUrl, driver: body.driver, machineId: body.machineId ?? 'modelhost', enabled: true }));
       });
     }
     return undefined;
@@ -453,7 +453,7 @@ test('#281 residual 2: machine Select is disabled while submitting or pendingCre
     await waitFor(() => q('[data-wizard-field="machineId"]'));
 
     await setValue(q('[data-wizard-field="label"]'), 'My Runner');
-    await setValue(q('[data-wizard-field="baseUrl"]'), 'http://10.69.0.133:11434/v1');
+    await setValue(q('[data-wizard-field="baseUrl"]'), 'http://10.250.0.133:11434/v1');
 
     const machineTrigger = () => q('[data-wizard-field="machineId"]');
     assert.equal(machineTrigger().disabled, false, 'machine Select enabled before submit');

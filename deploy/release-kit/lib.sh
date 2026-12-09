@@ -574,7 +574,7 @@ kit_row_holds() { local k p s js
     kit_code_lines "$1/$p" "$js" | grep -F -- "$s" >/dev/null || return 1
   done <"$2"; return 0; }
 
-# kit_fwr <hook> <web> <list command...> (patch15/16, noevia#3116): up.sh's MS-02 hook empties the web allow-list before every
+# kit_fwr <hook> <web> <list command...> (patch15/16, noevia#3116): up.sh's MODELHOST hook empties the web allow-list before every
 # web recreate and refills it from the running web after (allow-web); an up that fails or is interrupted in between leaves it
 # empty. kit_fwv: the list (<list command>) holds exactly the running web's addresses (none = web not running = not
 # verified). kit_fwr: else the hook's allow-web (bounded), checked again; one line allow_list=verified|reconciled|NOT_RECONCILED.

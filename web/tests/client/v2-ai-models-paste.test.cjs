@@ -25,7 +25,7 @@ const ERRORS = {
   'gone/repo': '401 Client Error: Repository Not Found',
 };
 const DEVICES = { measuredAt: new Date().toISOString(), machines: [
-  { machineId: 'ms02', name: 'MS02', kind: 'engine', source: 'agent', reason: null, devices: [{ id: 'gpu0', kind: 'gpu', name: 'Synth card', inference: true, memTotalBytes: 16 * 1073741824, memUsedBytes: 0 }] },
+  { machineId: 'modelhost', name: 'MODELHOST', kind: 'engine', source: 'agent', reason: null, devices: [{ id: 'gpu0', kind: 'gpu', name: 'Synth card', inference: true, memTotalBytes: 16 * 1073741824, memUsedBytes: 0 }] },
 ] };
 
 function fixture({ free = 412e9, delays = {}, jobs = [], queue = [], unregistered = [], setUps = [] } = {}) {
@@ -38,7 +38,7 @@ function fixture({ free = 412e9, delays = {}, jobs = [], queue = [], unregistere
     if (p === '/api/providers' && method === 'GET') return { providers: [] };
     if (p === '/api/providers/drivers') return { drivers: [] };
     if (p === '/api/providers/status') return { providers: [] };
-    if (p === '/api/models/machines') return { machines: [{ id: 'ms02', engineHost: true, roles: ['engine'], name: 'MS02', address: 'http://10.0.0.2:18000', services: [] }], services: [], health: { machines: { ms02: 'up' } } };
+    if (p === '/api/models/machines') return { machines: [{ id: 'modelhost', engineHost: true, roles: ['engine'], name: 'MODELHOST', address: 'http://10.0.0.2:18000', services: [] }], services: [], health: { machines: { modelhost: 'up' } } };
     if (p === '/api/models/installed') return [];
     if (p === '/api/models/inference-budget') return { budgetGib: 24, auto: { gib: 24, vramGib: 16 } };
     if (p === '/api/engine/devices') return DEVICES;

@@ -24,9 +24,9 @@ fn gpu(id: &str, mib: f64) -> HostGpu {
     }
 }
 
-/// MS02 as measured 2026-12-01: two B50s of 16303 MiB, 61.5 GiB RAM, the engine container limited
+/// MODELHOST as measured 2026-12-01: two B50s of 16303 MiB, 61.5 GiB RAM, the engine container limited
 /// to 40 GiB, the other services using 10.5 GiB.
-fn ms02() -> EngineHost {
+fn modelhost() -> EngineHost {
     EngineHost {
         gpus: Some(vec![gpu("card0", 16303.0), gpu("card1", 16303.0)]),
         ram_total_gib: Some(61.5),
@@ -43,7 +43,7 @@ fn figure(host: &EngineHost) -> Option<AutoFigure> {
 
 #[test]
 fn ms02_is_69_8_gib() {
-    let a = figure(&ms02()).unwrap();
+    let a = figure(&modelhost()).unwrap();
     assert_eq!(a.gib, 69.8);
     assert_eq!(
         (a.vram_gib, a.ram_total_gib, a.reserve_gib),
@@ -61,9 +61,9 @@ fn ms02_is_69_8_gib() {
 #[test]
 fn the_engine_limit_and_the_free_machine_each_cap_the_ram_part() {
     // The limit (40) is below RAM - 8 - others (43): the limit binds.
-    assert_eq!(figure(&ms02()).unwrap().gib, 69.8);
+    assert_eq!(figure(&modelhost()).unwrap().gib, 69.8);
     // No limit: the machine's 43 binds.
-    let mut host = ms02();
+    let mut host = modelhost();
     host.engine_limit_gib = None;
     assert_eq!(figure(&host).unwrap().gib, 72.8);
     // A limit above the machine's share does not add memory that is not there.
@@ -71,18 +71,18 @@ fn the_engine_limit_and_the_free_machine_each_cap_the_ram_part() {
     assert_eq!(figure(&host).unwrap().gib, 72.8);
     // Other services unknown is unknown, never 0 (85.3 would be 13.5 GiB more than the engine's
     // 40 GiB container can hold): no figure.
-    let mut host = ms02();
+    let mut host = modelhost();
     host.other_services_gib = None;
     assert!(figure(&host).is_none());
     host.engine_limit_gib = None;
     assert!(figure(&host).is_none());
     // More services than the machine can hold leave only the VRAM, never less.
-    let mut host = ms02();
+    let mut host = modelhost();
     host.other_services_gib = Some(90.0);
     assert_eq!(figure(&host).unwrap().gib, 29.8);
     // The reserve is a setting.
-    assert_eq!(auto(&ms02(), 20.0, 1.0, "local", 0.0).unwrap().gib, 60.8);
-    assert_eq!(auto(&ms02(), 30.0, 1.0, "local", 0.0).unwrap().gib, 50.8);
+    assert_eq!(auto(&modelhost(), 20.0, 1.0, "local", 0.0).unwrap().gib, 60.8);
+    assert_eq!(auto(&modelhost(), 30.0, 1.0, "local", 0.0).unwrap().gib, 50.8);
 }
 
 #[test]
@@ -99,37 +99,37 @@ fn a_ram_only_box_is_its_ram_and_an_unknown_box_is_none() {
     assert_eq!(figure(&ram_only).unwrap().gib, 43.0);
     // Docker not read (GPUs and RAM known): the limit and the sum of other services are unknown,
     // not "no limit" and 0 (the 85.3 of a machine whose Docker could not be read): no figure.
-    let mut host = ms02();
+    let mut host = modelhost();
     host.docker_read = false;
     assert!(figure(&host).is_none());
     // The GPU list not reported, the RAM total not reported, or nothing: no figure.
-    let mut host = ms02();
+    let mut host = modelhost();
     host.gpus = None;
     assert!(figure(&host).is_none());
-    let mut host = ms02();
+    let mut host = modelhost();
     host.ram_total_gib = None;
     assert!(figure(&host).is_none());
     assert!(figure(&EngineHost::default()).is_none());
     // A nonsense reading is no reading.
-    let mut host = ms02();
+    let mut host = modelhost();
     host.ram_total_gib = Some(f64::NAN);
     assert!(figure(&host).is_none());
-    assert!(auto(&ms02(), f64::NAN, 1.0, "local", 0.0).is_none());
-    assert!(auto(&ms02(), -1.0, 1.0, "local", 0.0).is_none());
-    assert!(auto(&ms02(), 8.0, f64::NAN, "local", 0.0).is_none());
-    assert!(auto(&ms02(), 8.0, -1.0, "local", 0.0).is_none());
+    assert!(auto(&modelhost(), f64::NAN, 1.0, "local", 0.0).is_none());
+    assert!(auto(&modelhost(), -1.0, 1.0, "local", 0.0).is_none());
+    assert!(auto(&modelhost(), 8.0, f64::NAN, "local", 0.0).is_none());
+    assert!(auto(&modelhost(), 8.0, -1.0, "local", 0.0).is_none());
 }
 
 #[test]
 fn the_auto_object_has_the_planned_shape() {
-    let json = figure(&ms02()).unwrap().to_json();
+    let json = figure(&modelhost()).unwrap().to_json();
     let text = wtf16::stringify(&json).unwrap();
     assert_eq!(
         text,
         r#"{"gib":69.8,"vramGib":29.8,"vramTotalGib":31.8,"gpuReserveGib":1,"ramTotalGib":61.5,"reserveGib":8,"otherServicesGib":10.5,"engineLimitGib":40,"gpus":[{"id":"card0","vramGib":15.9,"source":"env"},{"id":"card1","vramGib":15.9,"source":"env"}],"machine":"local","measuredAt":1000}"#
     );
     // Read, and the engine has no limit: the limit is null in the answer.
-    let mut host = ms02();
+    let mut host = modelhost();
     host.engine_limit_gib = None;
     let json = figure(&host).unwrap().to_json();
     assert!(matches!(json.get("engineLimitGib"), JValue::Null));
@@ -166,7 +166,7 @@ fn the_reserve_is_8_unless_set_to_a_number() {
 /// What is enforced, per switch state and per saved row.
 #[test]
 fn switch_on_enforces_auto_and_an_admin_number_wins() {
-    let a = figure(&ms02()).unwrap();
+    let a = figure(&modelhost()).unwrap();
     // ON, no row: Auto.
     let c = choose(Switch::On, None, false, Some(&a), 16.0);
     assert_eq!((c.gib, c.mode), (69.8, MODE_AUTO));
@@ -190,7 +190,7 @@ fn switch_on_enforces_auto_and_an_admin_number_wins() {
 
 #[test]
 fn shadow_and_off_never_enforce_auto() {
-    let a = figure(&ms02()).unwrap();
+    let a = figure(&modelhost()).unwrap();
     for switch in [Switch::Shadow, Switch::Off] {
         // No row: the deployment's figure, though Auto is known (69.8 is only shown).
         let c = choose(switch, None, false, Some(&a), 16.0);
@@ -206,7 +206,7 @@ fn shadow_and_off_never_enforce_auto() {
 
 #[test]
 fn the_get_object_gains_mode_auto_and_above_machine() {
-    let a = figure(&ms02()).unwrap();
+    let a = figure(&modelhost()).unwrap();
     let base = JValue::obj([("budgetGib", JValue::Num(120.0))]);
     let c = choose(Switch::On, Some(120.0), false, Some(&a), 16.0);
     let body = extend(base.clone(), &c, Some(&a));
@@ -293,7 +293,7 @@ fn the_automatic_put_saves_the_auto_figure_and_says_it_is_not_an_admin_number() 
 
 #[test]
 fn the_log_line_has_numbers_only() {
-    let a = figure(&ms02()).unwrap();
+    let a = figure(&modelhost()).unwrap();
     let c = choose(Switch::Shadow, None, false, Some(&a), 16.0);
     assert_eq!(
         budget_auto::log_line(Switch::Shadow, Some(&a), &c),
@@ -326,13 +326,13 @@ fn the_gpu_reserve_is_per_card_and_never_below_zero() {
     assert_eq!(gpu_reserve_gib(Some("-1")), 1.0);
     assert_eq!(gpu_reserve_gib(Some("x")), 1.0);
     // 0: all the VRAM, the figure before noevia#3504.
-    let a = auto(&ms02(), 8.0, 0.0, "local", 0.0).unwrap();
+    let a = auto(&modelhost(), 8.0, 0.0, "local", 0.0).unwrap();
     assert_eq!((a.gib, a.vram_gib), (71.8, 31.8));
     // A reserve larger than a card leaves that card at zero, it never eats the RAM share.
-    let a = auto(&ms02(), 8.0, 100.0, "local", 0.0).unwrap();
+    let a = auto(&modelhost(), 8.0, 100.0, "local", 0.0).unwrap();
     assert_eq!((a.gib, a.vram_gib), (40.0, 0.0));
     // A card whose size could not be read adds nothing (never a guess).
-    let mut host = ms02();
+    let mut host = modelhost();
     host.gpus = Some(vec![gpu("card0", 16303.0), gpu("card1", f64::NAN)]);
     assert_eq!(figure(&host).unwrap().vram_gib, 14.9);
 }

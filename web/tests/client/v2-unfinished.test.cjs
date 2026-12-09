@@ -257,7 +257,7 @@ test('Projects: the Vault tab, its sample notes and the made-up proposed change 
 test('Engine: usage, downloads, auto-tune and machines read the server with the switch OFF and ON alike (no sample numbers anywhere)', async () => {
   await withV2(async ({ React, load, render }) => {
     const { Downloads, AutoTune, Machines, Usage } = await load('/src/v2/surfaces/Engine.tsx');
-    const sample = [/owner\/fast-9B-GGUF/, /owner\/chat-27B-GGUF/, /Search Hugging Face or paste a GGUF link/, /Cand 2/, /Start auto-tune/, /MS02/, /4,812/, /6\.1 M/, /88%/, /Preview/];
+    const sample = [/owner\/fast-9B-GGUF/, /owner\/chat-27B-GGUF/, /Search Hugging Face or paste a GGUF link/, /Cand 2/, /Start auto-tune/, /MODELHOST/, /4,812/, /6\.1 M/, /88%/, /Preview/];
     const tabs = [[Downloads, {}, /Reading downloads/], [AutoTune, { model: 'm' }, /Reading auto-tune status/], [Machines, {}, /Reading machines/], [Usage, {}, /Reading your usage/]];
     for (const [Tab, props, real] of tabs) {
       for (const unfinished of [false, true]) {

@@ -51,17 +51,17 @@ const DRIVERS_PAYLOAD = {
 
 const MACHINES_PAYLOAD = {
   machines: [
-    { id: 'web', builtIn: true, kind: 'server', name: 'DaServer', host: 'daserver', address: '127.0.0.1', services: [] },
-    { id: 'ms02', builtIn: false, engineHost: true, name: 'MS02', host: '10.69.0.133', address: 'http://10.69.0.133:18000', roles: ['engine'], services: [] },
+    { id: 'web', builtIn: true, kind: 'server', name: 'Apphost', host: 'apphost', address: '127.0.0.1', services: [] },
+    { id: 'modelhost', builtIn: false, engineHost: true, name: 'MODELHOST', host: '10.250.0.133', address: 'http://10.250.0.133:18000', roles: ['engine'], services: [] },
   ],
   services: [],
-  health: { machines: { web: 'up', ms02: 'up' } },
+  health: { machines: { web: 'up', modelhost: 'up' } },
 };
 
 function makeReasonProviders() {
   return {
     providers: [
-      { id: 'p-default', label: 'Default Engine', baseUrl: 'http://10.69.0.133:18000/v1', isDefault: true, driver: 'noevia-engine', machineId: 'ms02', enabled: true },
+      { id: 'p-default', label: 'Default Engine', baseUrl: 'http://10.250.0.133:18000/v1', isDefault: true, driver: 'noevia-engine', machineId: 'modelhost', enabled: true },
       { id: 'p-not-found', label: 'Missing Row', baseUrl: 'http://127.0.0.1:8000/v1', driver: 'local-runner', machineId: 'web', enabled: true },
       { id: 'p-unauth', label: 'Unauth Row', baseUrl: 'https://cloud.example.test/v1', driver: 'cloud-preset', machineId: 'web', enabled: true },
       { id: 'p-unavail', label: 'Down Row', baseUrl: 'http://127.0.0.1:9000/v1', driver: 'local-runner', machineId: 'web', enabled: true },
@@ -111,8 +111,8 @@ test('reason codes map to distinct labels and dots, disabled shows Off with no d
 
     await mount(React.createElement(TooltipProvider, null, React.createElement(AiSurface)));
     // S3c device tabs: these rows run on the web host, under its tab.
-    await waitFor(() => q('[data-device-tab="DaServer"]'), { what: 'device tabs' });
-    await click(q('[data-device-tab="DaServer"]'));
+    await waitFor(() => q('[data-device-tab="Apphost"]'), { what: 'device tabs' });
+    await click(q('[data-device-tab="Apphost"]'));
     await waitFor(() => q('[data-provider-row="p-not-found"]'), { what: 'reason rows' });
 
     const cases = [
@@ -145,7 +145,7 @@ test('reason codes map to distinct labels and dots, disabled shows Off with no d
 
 test('enable/disable switch sends PUT {enabled}, re-reads list + status, is hidden on default row and for members, and shows write errors inline', async () => {
   let providersList = [
-    { id: 'p-default', label: 'Default Engine', baseUrl: 'http://10.69.0.133:18000/v1', isDefault: true, driver: 'noevia-engine', machineId: 'ms02', enabled: true },
+    { id: 'p-default', label: 'Default Engine', baseUrl: 'http://10.250.0.133:18000/v1', isDefault: true, driver: 'noevia-engine', machineId: 'modelhost', enabled: true },
     { id: 'p-custom', label: 'Custom Endpoint', baseUrl: 'http://127.0.0.1:8000/v1', driver: 'local-runner', machineId: 'web', enabled: true },
   ];
   let statusList = [
@@ -192,7 +192,7 @@ test('enable/disable switch sends PUT {enabled}, re-reads list + status, is hidd
     assert.equal(q('[data-provider-toggle="p-default"]'), null, 'env default row has no switch');
 
     // Custom row gets a switch (S3c: it sits under its machine's device tab)
-    if (!q('[data-provider-row="p-custom"]')) await click(q('[data-device-tab="DaServer"]'));
+    if (!q('[data-provider-row="p-custom"]')) await click(q('[data-device-tab="Apphost"]'));
     await click(q('[data-provider-row="p-custom"]'));
     const toggle = await waitFor(() => q('[data-provider-toggle="p-custom"]'), { what: 'custom toggle' });
     assert.equal(toggle.getAttribute('aria-checked'), 'true');
@@ -226,7 +226,7 @@ test('enable/disable switch sends PUT {enabled}, re-reads list + status, is hidd
 
 test('add provider wizard: featured vs show-more, driver.fields + defaultPort prefill, POST body + re-read + select new row', async () => {
   let providersList = [
-    { id: 'p-default', label: 'Default Engine', baseUrl: 'http://10.69.0.133:18000/v1', isDefault: true, driver: 'noevia-engine', machineId: 'ms02', enabled: true },
+    { id: 'p-default', label: 'Default Engine', baseUrl: 'http://10.250.0.133:18000/v1', isDefault: true, driver: 'noevia-engine', machineId: 'modelhost', enabled: true },
   ];
   const postBodies = [];
   let listReads = 0;
@@ -241,7 +241,7 @@ test('add provider wizard: featured vs show-more, driver.fields + defaultPort pr
       const postBody = body ?? {};
       postBodies.push(postBody);
       const created = { id: 'p-new-1', label: postBody.label, baseUrl: postBody.baseUrl, driver: postBody.driver, machineId: null, enabled: true };
-      providersList = [...providersList, { ...created, machineId: postBody.machineId ?? 'ms02' }];
+      providersList = [...providersList, { ...created, machineId: postBody.machineId ?? 'modelhost' }];
       // POST echo returns unreliable machineId: null per contract; GET /api/providers has the real one
       return created;
     }
@@ -281,7 +281,7 @@ test('add provider wizard: featured vs show-more, driver.fields + defaultPort pr
     await waitFor(() => q('[data-wizard-form]'), { what: 'local-runner form' });
 
     await setValue(q('[data-wizard-field="label"]'), 'Studio Box');
-    await setValue(q('[data-wizard-field="baseUrl"]'), 'http://10.69.0.133:11434/v1');
+    await setValue(q('[data-wizard-field="baseUrl"]'), 'http://10.250.0.133:11434/v1');
 
     const beforeReads = listReads;
     await click(q('[data-wizard-submit]'));
@@ -289,12 +289,12 @@ test('add provider wizard: featured vs show-more, driver.fields + defaultPort pr
 
     assert.equal(postBodies.length, 1);
     assert.equal(postBodies[0].label, 'Studio Box');
-    assert.equal(postBodies[0].baseUrl, 'http://10.69.0.133:11434/v1');
+    assert.equal(postBodies[0].baseUrl, 'http://10.250.0.133:11434/v1');
     assert.equal(postBodies[0].driver, 'local-runner');
     assert.equal(postBodies[0].enabled, true);
     assert.ok(listReads > beforeReads, 're-reads GET /api/providers after POST');
     assert.equal(q('[data-provider-row="p-new-1"]').getAttribute('aria-pressed'), 'true', 'new row is selected');
-    assert.equal(q('[data-provider-machine]').textContent, 'MS02', 'uses re-read machineId rather than POST echo');
+    assert.equal(q('[data-provider-machine]').textContent, 'MODELHOST', 'uses re-read machineId rather than POST echo');
   });
 });
 
@@ -302,7 +302,7 @@ test('discover: results prefill wizard, empty state on [], and button hidden on 
   let discoverMode = 'results';
   const handler = (rel, method) => {
     if (rel === '/api/features') return { flags: { aiPane: true, aiProviders: true } };
-    if (rel === '/api/providers') return { providers: [{ id: 'p-default', label: 'Default Engine', baseUrl: 'http://10.69.0.133:18000/v1', isDefault: true, driver: 'noevia-engine', machineId: 'ms02', enabled: true }] };
+    if (rel === '/api/providers') return { providers: [{ id: 'p-default', label: 'Default Engine', baseUrl: 'http://10.250.0.133:18000/v1', isDefault: true, driver: 'noevia-engine', machineId: 'modelhost', enabled: true }] };
     if (rel === '/api/providers/drivers') return DRIVERS_PAYLOAD;
     if (rel === '/api/providers/status') return { providers: [{ id: 'p-default', status: 'ready', checkedAt: Date.now(), models: [] }] };
     if (rel === '/api/models/machines') return MACHINES_PAYLOAD;
@@ -312,8 +312,8 @@ test('discover: results prefill wizard, empty state on [], and button hidden on 
       if (discoverMode === '404') return json({ error: 'not found' }, 404);
       return [
         {
-          machineId: 'ms02',
-          address: 'http://10.69.0.133',
+          machineId: 'modelhost',
+          address: 'http://10.250.0.133',
           port: 11434,
           driverGuess: 'local-runner',
           models: [{ id: 'm-a', kind: 'chat' }, { id: 'm-b', kind: 'chat' }],
@@ -334,14 +334,14 @@ test('discover: results prefill wizard, empty state on [], and button hidden on 
     // Results -> prefill wizard
     await click(q('[data-discover-btn]'));
     const item = await waitFor(() => q('[data-discover-item="0"]'), { what: 'discover result' });
-    assert.match(item.textContent, /MS02/);
-    assert.match(item.textContent, /http:\/\/10\.69\.0\.133:11434/);
+    assert.match(item.textContent, /MODELHOST/);
+    assert.match(item.textContent, /http:\/\/10\.250\.0\.133:11434/);
     assert.match(item.textContent, /Local Runner/);
     assert.match(item.textContent, /2 models/);
 
     await click(q('[data-discover-add="0"]'));
     await waitFor(() => q('[data-wizard-form]'), { what: 'prefilled wizard' });
-    assert.equal(q('[data-wizard-field="baseUrl"]').value, 'http://10.69.0.133:11434/v1');
+    assert.equal(q('[data-wizard-field="baseUrl"]').value, 'http://10.250.0.133:11434/v1');
     await click(q('[data-wizard-form] button[type="button"]:not([data-wizard-back])'));
 
     // Empty state

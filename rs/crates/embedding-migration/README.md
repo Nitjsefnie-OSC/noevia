@@ -16,7 +16,7 @@ NOEVIA_CORE_CHECKOUT=<noevia-core checkout> \
   > crates/embedding-migration/tests/fixtures/node-embedding-migration.v1.json
 ```
 
-On MS02 run it on the builder:
+On MODELHOST run it on the builder:
 `~/bin/n5run --with <core checkout under wt/> --pull -- 'cd <this worktree> && NOEVIA_CORE_CHECKOUT=<core checkout> node crates/embedding-migration/tests/record.cjs > crates/embedding-migration/tests/fixtures/node-embedding-migration.v1.json'`.
 `tests/node_replay.rs` replays every case: answers, host calls in order and the saved file.
 

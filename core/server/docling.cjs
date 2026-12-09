@@ -100,7 +100,7 @@ async function extractDocument(name, bytes, options = {}) {
     headers: { 'Content-Type': 'application/octet-stream', 'X-Document-Name': headerSafeName(documentName(name)), ...auth, ...(figures ? { 'X-Document-Figures': '1' } : {}),
       ...(range ? { 'X-Document-Pages': `${range[0]}-${range[1]}` } : {}) },
     // #1885: a SAB-backed read goes as a sized stream (upload-body.cjs).
-    // Measured on DaServer (2 CPUs, CPU-only torch), not assumed:
+    // Measured on Apphost (2 CPUs, CPU-only torch), not assumed:
     //   scanned prose, OCR   3.4 s/page
     //   table-heavy native   10.9 s/page  <- TableFormer, not OCR, is the cost
     // The worker converts at most PAGE_CAP (300) pages, so the worst case this

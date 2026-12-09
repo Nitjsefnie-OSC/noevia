@@ -11,10 +11,10 @@ let server;
 test.before(async () => { server = await startServer(); });
 test.after(async () => { await server.close(); });
 
-const REQUEST = { clientName: 'Noevia for Mac', userCode: 'BCDF-GHJK', requestedAt: Date.UTC(2026, 10, 29, 12, 0), expiresAt: Date.UTC(2026, 10, 29, 12, 10), ip: '10.69.0.50', userAgent: 'QA Mac app' };
+const REQUEST = { clientName: 'Noevia for Mac', userCode: 'BCDF-GHJK', requestedAt: Date.UTC(2026, 10, 29, 12, 0), expiresAt: Date.UTC(2026, 10, 29, 12, 10), ip: '10.250.0.50', userAgent: 'QA Mac app' };
 
 function world(over = {}) {
-  const st = { native: true, flagsFail: false, lookup: { status: 200 }, approve: { status: 200 }, ip: '10.69.0.50', approved: undefined, ...over };
+  const st = { native: true, flagsFail: false, lookup: { status: 200 }, approve: { status: 200 }, ip: '10.250.0.50', approved: undefined, ...over };
   const handler = (rel, method, body) => {
     if (rel === '/api/features') return st.flagsFail ? json({}, 500) : { flags: { nativeClientAuth: st.native } };
     if (rel === '/api/auth/session') return { user: { id: 'u1', username: 'sam', displayName: 'Sam', role: 'member', disabled: false, diaryEnabled: true } };
@@ -80,7 +80,7 @@ test('a code from the link fills the box but is only looked up on Continue, neve
     const t = d.text();
     assert.match(t, /Sign in Noevia for Mac\?/);
     assert.match(d.q('output[aria-label="The code to compare"]').textContent, /BCDF-GHJK/);
-    assert.match(t, /Asked from 10\.69\.0\.50/);
+    assert.match(t, /Asked from 10\.250\.0\.50/);
     assert.match(t, /It will sign in as Sam \(sam\)/);
     assert.match(t, /Only approve this if you started the sign-in yourself/);
     assert.equal(st.approved, undefined);

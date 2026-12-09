@@ -316,7 +316,7 @@ fn total_bytes_read_is_capped_for_endless_empty_strings() {
     eprintln!("read-cap walk took {:?}", t0.elapsed());
 }
 
-/// Peak-heap budget for the worst shapes below; DaServer has no swap (noevia#697).
+/// Peak-heap budget for the worst shapes below; Apphost has no swap (noevia#697).
 const MB64: usize = 64 * 1024 * 1024;
 
 #[test]

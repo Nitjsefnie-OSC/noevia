@@ -7,7 +7,7 @@ services:
     restart: unless-stopped
     # #697: `--models-max 1` — one resident model. On a shared-memory GPU (AMD APU) weights and KV
     # live in GTT, system RAM this container's mem_limit does not count; two large models plus
-    # their prompt caches livelocked DaServer. Embeddings and the reranker run as their own CPU
+    # their prompt caches livelocked Apphost. Embeddings and the reranker run as their own CPU
     # sidecars (compose.embed.yaml, compose.rerank.yaml), never in this engine.
     command: ["--models-preset", "/config/models.ini", "--host", "0.0.0.0", "--port", "8080", "--models-max", "1", "--metrics"]
     devices:

@@ -520,7 +520,7 @@ def test_http_failure_on_a_turn_with_a_followup_is_fail_not_untested(fixture_dir
 
 @pytest.mark.parametrize("url,nomodel,ok", [
     ("http://127.0.0.1:18910", False, True), ("http://localhost:18911/", False, True), ("http://127.0.0.1:18911", True, True),
-    ("http://127.0.0.1:18910", True, False), ("http://10.69.0.131:18910", False, False), ("http://127.0.0.1:11435", False, False),
+    ("http://127.0.0.1:18910", True, False), ("http://10.250.0.131:18910", False, False), ("http://127.0.0.1:11435", False, False),
     ("https://127.0.0.1:18910", False, False), ("http://u:p@127.0.0.1:18910", False, False), ("http://127.0.0.1", False, False),
     ("http://127.0.0.1:18910/v1", False, False), ("http://127.0.0.1.example:18910", False, False), ("not a url", False, False)])
 def test_base_url_guard(url, nomodel, ok):

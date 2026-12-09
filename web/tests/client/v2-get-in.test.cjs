@@ -47,7 +47,7 @@ test('passkey support: needs the browser API and a real host name', async () => 
   assert.equal(passkeySupport({ hostname: 'noevia.example.com', hasCredentialApi: true }), 'ok');
   assert.equal(passkeySupport({ hostname: 'localhost', hasCredentialApi: true }), 'ok');
   assert.equal(passkeySupport({ hostname: 'noevia.example.com', hasCredentialApi: false }), 'no-browser');
-  assert.equal(passkeySupport({ hostname: '10.69.0.130', hasCredentialApi: true }), 'ip-address');
+  assert.equal(passkeySupport({ hostname: '10.250.0.130', hasCredentialApi: true }), 'ip-address');
   assert.equal(passkeySupport({ hostname: '[::1]', hasCredentialApi: true }), 'ip-address');
 });
 
@@ -424,7 +424,7 @@ test('Settings > Security: no passkey button on an IP address, with the reason',
     assert.equal(byText('button', 'Add a passkey'), undefined);
     assert.match(q('section').textContent, /Passkeys need Noevia.s web address/);
     assert.match(q('section').textContent, /No passkeys yet/);
-  }, { url: 'http://10.69.0.130/ui-v2.html' });
+  }, { url: 'http://10.250.0.130/ui-v2.html' });
 });
 
 test('v2 no longer sends sign-in, invitation, recovery or add-a-passkey to the classic page', () => {

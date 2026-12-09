@@ -100,7 +100,7 @@ function world(over = {}) {
       return st.providers.find((p) => p.id === m[1]);
     }
     if (rel === '/api/routing-mode') return st.routing;
-    if (rel.startsWith('/api/models/machines')) return { machines: [{ id: 'local', builtIn: true, name: null, address: null, services: ['chatFast', 'chatSmart', 'embedding'] }, { id: 'm2', name: 'MS02', address: '10.0.0.2', services: [] }], services: [{ id: 'chatFast', mode: 'chat', machine: 'local' }, { id: 'chatSmart', mode: 'chat', machine: 'local' }, { id: 'embedding', mode: 'reindex', machine: 'm2', model: 'embed-small' }], health: { services: {}, machines: { local: 'up', m2: 'up' } } };
+    if (rel.startsWith('/api/models/machines')) return { machines: [{ id: 'local', builtIn: true, name: null, address: null, services: ['chatFast', 'chatSmart', 'embedding'] }, { id: 'm2', name: 'MODELHOST', address: '10.0.0.2', services: [] }], services: [{ id: 'chatFast', mode: 'chat', machine: 'local' }, { id: 'chatSmart', mode: 'chat', machine: 'local' }, { id: 'embedding', mode: 'reindex', machine: 'm2', model: 'embed-small' }], health: { services: {}, machines: { local: 'up', m2: 'up' } } };
     return undefined;
   };
   return st;
@@ -649,7 +649,7 @@ test('Connections: another engine address is added through the service form (tes
     assert.deepEqual(d.requests.filter((r) => r.method === 'POST' && r.url.startsWith('/api/providers')).map((r) => r.url), ['/api/providers/test', '/api/providers']);
     assert.match(d.text(), /Second llama/);
     // Machines and who answers what are on the same page.
-    assert.match(d.text(), /MS02/);
+    assert.match(d.text(), /MODELHOST/);
     assert.match(d.text(), /Who answers what/);
     assert.match(d.text(), /embed-small/);
   });
@@ -920,7 +920,7 @@ test('Who answers what: a role cloud routing sends to an account says so with lo
     assert.match(row(d, 'chatSmart'), /claude-x[\s\S]*else: synth-27b on Primary host[\s\S]*Anthropic \(cloud\), local for private messages/);
     assert.match(row(d, 'chatFast'), /ghost-1b[\s\S]*Not on this server[\s\S]*Primary host/);
     assert.doesNotMatch(row(d, 'chatFast'), /This server/);
-    assert.match(row(d, 'embedding'), /embed-small[\s\S]*MS02/);
+    assert.match(row(d, 'embedding'), /embed-small[\s\S]*MODELHOST/);
     assert.doesNotMatch(row(d, 'embedding'), /Not on this server/, 'another machine\'s model is not checked against this list');
     assert.match(d.text(), /follow your cloud routing/);
   });

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Guarded overlay release for the live DaServer install. Run ON the server as root.
+# Guarded overlay release for the live Apphost install. Run ON the server as root.
 #
 # For releases where the web and server dependencies (noevia-web's package-lock.json, noevia-core's
 # server/package-lock.json) are unchanged since OLD: reuse OLD's
@@ -32,7 +32,7 @@
 #   3. Take the appdata backup:
 #      php /usr/local/emhttp/plugins/appdata.backup/scripts/backup.php
 # Usage: overlay-release.sh OLD NEW
-# Afterwards: record the release in docs/deployment.md and the DaServer changelog.
+# Afterwards: record the release in docs/deployment.md and the Apphost changelog.
 set -euo pipefail
 OLD=${1:?old release sha}; NEW=${2:?new release sha}
 # Both become path components, image tags and a sed replacement below: only a hex SHA is allowed.

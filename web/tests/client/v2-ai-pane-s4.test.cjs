@@ -18,10 +18,10 @@ const DRIVERS = { drivers: [
 ] };
 const MACHINES = {
   machines: [
-    { id: 'web', builtIn: true, kind: 'server', name: 'DaServer', address: '127.0.0.1', services: [] },
-    { id: 'ms02', engineHost: true, roles: ['engine'], name: 'MS02', address: 'http://10.69.0.133:18000', services: [] },
+    { id: 'web', builtIn: true, kind: 'server', name: 'Apphost', address: '127.0.0.1', services: [] },
+    { id: 'modelhost', engineHost: true, roles: ['engine'], name: 'MODELHOST', address: 'http://10.250.0.133:18000', services: [] },
   ],
-  services: [], health: { machines: { web: 'up', ms02: 'up' } },
+  services: [], health: { machines: { web: 'up', modelhost: 'up' } },
 };
 const GPU_A = { id: 'gpu0', kind: 'gpu', name: 'Synth card A', inference: true, memTotalBytes: 16 * GIB, memUsedBytes: 9 * GIB, utilPct: 63, powerW: 41, tempC: 58 };
 const GPU_B = { id: 'gpu1', kind: 'gpu', name: 'Synth card B', inference: false, memTotalBytes: 16 * GIB, memUsedBytes: 0.4 * GIB, utilPct: 2, powerW: null, tempC: 40 };
@@ -29,7 +29,7 @@ const RAM = { id: 'ram', kind: 'ram', name: 'RAM', memTotalBytes: 64 * GIB, memU
 const reduced = (d) => ({ id: d.id, kind: d.kind, name: d.name, memTotalBytes: d.memTotalBytes, memUsedBytes: d.memUsedBytes, sharesMemoryWith: null, inference: d.inference });
 const devicesAnswer = (member) => ({ measuredAt: new Date().toISOString(), machines: [
   { machineId: 'server', name: 'Web host', kind: 'server', source: 'local', reason: null, devices: [{ id: 'igpu0', kind: 'igpu', name: 'Synth web graphics', memTotalBytes: 8 * GIB, memUsedBytes: GIB }] },
-  { machineId: 'ms02', name: 'MS02', kind: 'engine', source: 'agent', reason: null, devices: member ? [GPU_A, GPU_B, RAM].map(reduced) : [GPU_A, GPU_B, RAM] },
+  { machineId: 'modelhost', name: 'MODELHOST', kind: 'engine', source: 'agent', reason: null, devices: member ? [GPU_A, GPU_B, RAM].map(reduced) : [GPU_A, GPU_B, RAM] },
 ] });
 const BUDGET = { budgetGib: 24, source: 'deployment', defaultGib: 24, minGib: 4, maxGib: 96, auto: { gib: 71.8, vramGib: 31.8, ramTotalGib: 61.5, reserveGib: 8, otherServicesGib: 10.5, engineLimitGib: 40 } };
 const INSTALLED = [
@@ -41,8 +41,8 @@ const INSTALLED = [
 function fixture({ role = 'admin', engineView = true, devices = 'full', budget = BUDGET } = {}) {
   const member = role !== 'admin';
   const providers = [
-    { id: 'p-engine', label: 'Primary engine', baseUrl: 'http://10.69.0.133:18000/v1', isDefault: true, driver: 'noevia-engine', machineId: 'ms02', enabled: true },
-    { id: 'p-lan', label: 'LAN engine', baseUrl: 'http://10.0.0.42:8888/v1', driver: 'openai-compatible', machineId: 'ms02', enabled: true },
+    { id: 'p-engine', label: 'Primary engine', baseUrl: 'http://10.250.0.133:18000/v1', isDefault: true, driver: 'noevia-engine', machineId: 'modelhost', enabled: true },
+    { id: 'p-lan', label: 'LAN engine', baseUrl: 'http://10.0.0.42:8888/v1', driver: 'openai-compatible', machineId: 'modelhost', enabled: true },
   ];
   return (rel, method) => {
     const p = rel.split('?')[0];
@@ -74,11 +74,11 @@ test('pure: the engine machine is the provider\'s own, never the web host; cards
     const { parseDevices } = await d.ssr('/src/v2/data/engine-devices-parse.ts');
     const { engineMachine, engineGpus, engineRam, autoBudget } = await d.ssr('/src/v2/data/engine-health.ts');
     const reading = parseDevices(devicesAnswer(false));
-    assert.equal(engineMachine(reading, 'ms02')?.id, 'ms02');
+    assert.equal(engineMachine(reading, 'modelhost')?.id, 'modelhost');
     assert.equal(engineMachine(reading, 'server'), null, 'the web host is never the engine');
-    assert.equal(engineMachine(reading, null)?.id, 'ms02', 'the only engine machine with readings');
-    assert.equal(engineMachine(null, 'ms02'), null);
-    const m = engineMachine(reading, 'ms02');
+    assert.equal(engineMachine(reading, null)?.id, 'modelhost', 'the only engine machine with readings');
+    assert.equal(engineMachine(null, 'modelhost'), null);
+    const m = engineMachine(reading, 'modelhost');
     const gpus = engineGpus(m);
     assert.equal(gpus.marked, true);
     assert.deepEqual(gpus.inference.map((g) => g.id), ['gpu0']);
@@ -97,12 +97,12 @@ test('pure: the engine machine is the provider\'s own, never the web host; cards
   });
 });
 
-test('admin: the engine Status block names MS02 and shows each card (bar, power, busy) with the model cards apart, RAM, loaded models and the budget line', async () => {
+test('admin: the engine Status block names MODELHOST and shows each card (bar, power, busy) with the model cards apart, RAM, loaded models and the budget line', async () => {
   await withDom(server, { role: 'admin', hash: '#/ai', handler: fixture() }, async (d) => {
     await open(d);
     assert.equal(await health(d), true, 'the engine Status block shows the engine health');
     const block = d.q('[data-engine-health]');
-    assert.equal(textOf(block.querySelector('[data-engine-machine]')), 'On MS02');
+    assert.equal(textOf(block.querySelector('[data-engine-machine]')), 'On MODELHOST');
     const models = block.querySelector('[data-engine-part="gpus"]');
     assert.match(textOf(models.querySelector('h5')), /^Graphics cards that run models$/);
     const a = models.querySelector('[data-engine-gpu="gpu0"]');
@@ -125,7 +125,7 @@ test('admin: the engine Status block names MS02 and shows each card (bar, power,
     assert.match(textOf(block.querySelector('[data-engine-part="ram"]')), /22 GiB of 64 GiB/);
     assert.equal(textOf(block.querySelector('[data-engine-part="loaded"] ul')), 'synth-chat-26b', 'only models holding their weights now');
     assert.equal(textOf(block.querySelector('[data-engine-budget]')), 'Memory for models: 71.8 GiB (VRAM 31.8 GiB + RAM 40 GiB)');
-    assert.doesNotMatch(textOf(block), /—|This machine|This server|Web host|Synth web graphics|10\.69/, 'no dash, no web host readings, no address');
+    assert.doesNotMatch(textOf(block), /—|This machine|This server|Web host|Synth web graphics|10\.250/, 'no dash, no web host readings, no address');
   });
 });
 
@@ -141,7 +141,7 @@ test('devices route missing (404): the block says "Not measured yet" for the car
     assert.equal(textOf(block.querySelector('[data-engine-part="gpus"] [data-not-measured]')), 'Not measured yet');
     assert.equal(textOf(block.querySelector('[data-engine-part="ram"] [data-not-measured]')), 'Not measured yet');
     assert.equal(block.querySelector('[data-engine-budget]') !== null, false);
-    assert.equal(textOf(block.querySelector('[data-engine-machine]')), 'On MS02', 'the registry name still names it');
+    assert.equal(textOf(block.querySelector('[data-engine-machine]')), 'On MODELHOST', 'the registry name still names it');
     await d.settle();
     assert.equal(requests.filter((p) => p === '/api/engine/devices').length, 1, 'a 404 is asked once, not polled');
   });
@@ -154,12 +154,12 @@ test('member: the same health with no address, no budget line and no budget requ
     await open(d);
     assert.equal(await health(d), true, 'a member sees the engine health');
     const block = d.q('[data-engine-health]');
-    assert.equal(textOf(block.querySelector('[data-engine-machine]')), 'On MS02', 'named from the devices answer (a member has no machines list)');
+    assert.equal(textOf(block.querySelector('[data-engine-machine]')), 'On MODELHOST', 'named from the devices answer (a member has no machines list)');
     assert.match(textOf(block.querySelector('[data-engine-gpu="gpu0"]')), /9 GiB of 16 GiB/);
     assert.equal(block.querySelector('[data-gauge]') !== null, false, 'no power or busy gauges in the reduced answer');
     assert.equal(block.querySelector('[data-engine-part="other-gpus"]') !== null, true, 'the cards are still split');
     assert.equal(block.querySelector('[data-engine-budget]') !== null, false);
-    assert.doesNotMatch(textOf(d.q('[data-provider-detail]')), /10\.69|http:\/\//, 'no address anywhere in the pane');
+    assert.doesNotMatch(textOf(d.q('[data-provider-detail]')), /10\.250|http:\/\//, 'no address anywhere in the pane');
     assert.equal(requests.includes('/api/models/inference-budget'), false, 'a member never asks for the budget');
   });
 });

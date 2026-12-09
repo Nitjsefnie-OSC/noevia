@@ -6,7 +6,7 @@
 # (noevia#1071 P0), and the Rust Diary server noevia-diary (D4-D5).
 # With a pin, every native binary inherited from the running image is removed first, so the candidate holds only
 # binaries built from the selected pin. Rolls back on any failure.
-# Usage (on DaServer, as root): bash diary-overlay.sh <SRC_SHA>. SRC_SHA is an unpacked release
+# Usage (on Apphost, as root): bash diary-overlay.sh <SRC_SHA>. SRC_SHA is an unpacked release
 # under releases/ whose services/diary/{agent,config,scripts} are shipped; it also becomes the new Diary tag
 # (cowork-diary:<SRC_SHA>) and DIARY_VERSION in .env. COWORK_VERSION and the web image are untouched.
 # agent/ is replaced whole: files the release no longer has are removed (#1624), and the candidate's /app/agent

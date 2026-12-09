@@ -3,7 +3,7 @@
   python3.12 tests/generate_s3_fixtures.py --source <services>/diary/agent --out <file> [--check <committed>]
 
 Runs in CI (.github/workflows/diary-corpus-backend.yml) with httpx installed at the services pin's
-constraints; never on MS02. The S3 server is an in-memory stub behind httpx.MockTransport (no network,
+constraints; never on MODELHOST. The S3 server is an in-memory stub behind httpx.MockTransport (no network,
 no real storage, synthetic QA keys and data). The clock, the probe id and the retry sleeps are fixed.
 Every request the backend sends (method, raw path, decoded query in wire order, the headers that
 matter, body digest) and every stub reply is recorded, so tests/s3.rs can replay the replies and

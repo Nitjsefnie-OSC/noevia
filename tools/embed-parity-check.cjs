@@ -4,7 +4,7 @@
 // that both servers produce the same vectors, so the Diary index built on the engine stays valid.
 // Embeds a varied synthetic sample (40 documents + 10 queries, no user data) through each endpoint and
 // checks two things:
-//   1. per-string cosine similarity: the minimum must be >= min (default 0.997). On DaServer (2026-10-01,
+//   1. per-string cosine similarity: the minimum must be >= min (default 0.997). On Apphost (2026-10-01,
 //      same nomic GGUF, engine on Vulkan vs sidecar on CPU) this sample measured min 0.99863, median
 //      0.99909: float noise, not a different model;
 //   2. retrieval agreement: for each query, the top-k documents (k=5) ranked by each embedder; the mean
@@ -12,7 +12,7 @@
 //
 //   node tools/embed-parity-check.cjs <engine-base> <engine-model> <sidecar-base> <sidecar-model> [min] [minOverlap]
 //
-// On DaServer the endpoints are internal; run it inside the web container, which reaches both:
+// On Apphost the endpoints are internal; run it inside the web container, which reaches both:
 //   docker exec -i cowork-web-1 node - http://llama:8080 nomic-embed-text-v1 \
 //     http://embed:8080 nomic-embed-text-v1 < tools/embed-parity-check.cjs
 //

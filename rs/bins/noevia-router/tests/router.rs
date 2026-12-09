@@ -1120,7 +1120,7 @@ async fn second_router_on_a_live_logdir_refuses_and_reaps_nothing() {
 
 /// noevia-rs#885: a router that dies before its stop sequence (here SIGKILLed mid-test; in a gate,
 /// a failed timing test) must not leave its backend behind once the harness is dropped. The
-/// leaked fake_backend.py ran on with PPID 1 and held the DaPC cargo slot lock it inherited.
+/// leaked fake_backend.py ran on with PPID 1 and held the Buildhost cargo slot lock it inherited.
 #[tokio::test(flavor = "multi_thread")]
 async fn dropped_harness_stops_the_backend_of_a_dead_router() {
     let mut h = Harness::start("", "").await;

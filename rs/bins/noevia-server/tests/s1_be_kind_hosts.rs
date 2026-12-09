@@ -3,7 +3,7 @@
 //!   and sidecar assignments (never names), derived `chatCapable = kind in {chat, vision}`, and
 //!   409 `chat_model_not_chat` refusal for unlabelled draft models (noevia#3569/#3571).
 //! - noevia-rs#803 (1.3-BE): splitting `"local"` into built-in `web` (`kind:"server"`) and
-//!   `engine` (`kind:"engine"`) hosts, merging `engine` with a matching added MS02 record,
+//!   `engine` (`kind:"engine"`) hosts, merging `engine` with a matching added MODELHOST record,
 //!   preferring model-loader self-reported hostname, editable `web` label, and explicit `host`
 //!   and `where` per service row.
 //!
@@ -596,12 +596,12 @@ async fn machines_split_local_into_web_and_engine_merge_ms02_and_emit_host_and_w
     let dir = tempfile::tempdir().unwrap();
     seed(dir.path());
 
-    // Seed an added MS02 machine record owning decision & sensitivity, plus embedding-config.json on MS02.
+    // Seed an added MODELHOST machine record owning decision & sensitivity, plus embedding-config.json on MODELHOST.
     let db = server_store::rusqlite::Connection::open(dir.path().join("cowork.db")).unwrap();
     let machines_row = json!({
         "version": 1,
         "machines": [
-            { "id": "m_ms02", "name": "MS02", "address": "http://10.69.0.133" }
+            { "id": "m_ms02", "name": "MODELHOST", "address": "http://10.250.0.133" }
         ],
         "assignments": {
             "decision": { "machine": "m_ms02", "port": 11435 },
@@ -620,7 +620,7 @@ async fn machines_split_local_into_web_and_engine_merge_ms02_and_emit_host_and_w
         json!({
             "version": 1,
             "active": {
-                "baseUrl": "http://10.69.0.133:18080/v1",
+                "baseUrl": "http://10.250.0.133:18080/v1",
                 "model": "embeddinggemma-2-Q8_0",
                 "profile": "embeddinggemma-2"
             },
@@ -637,7 +637,7 @@ async fn machines_split_local_into_web_and_engine_merge_ms02_and_emit_host_and_w
         if r.path == "/api/v1/host" {
             reply(
                 "200 OK",
-                r#"{"current":null,"history":[],"hostname":"ms02-loader"}"#,
+                r#"{"current":null,"history":[],"hostname":"modelhost-loader"}"#,
             )
         } else if r.path == "/api/v1/health" {
             reply("200 OK", r#"{"ok":true}"#)
@@ -661,14 +661,14 @@ async fn machines_split_local_into_web_and_engine_merge_ms02_and_emit_host_and_w
             ("NOEVIA_LEGACY_UPSTREAM", node.base()),
             ("NOEVIA_PROJECT_STORE_TOKEN", STORE_TOKEN.into()),
             ("NOEVIA_RUST_MACHINE_PROBES", "1".into()),
-            ("NOEVIA_WEB_NAME", "DaServer".into()),
+            ("NOEVIA_WEB_NAME", "Apphost".into()),
             ("INFERENCE_BASE_URL", "http://llama:8080/v1".into()),
-            ("NOEVIA_ENGINE_ADDRESS", "10.69.0.133".into()),
-            ("NOEVIA_ENGINE_NAME", "MS02-Env".into()),
+            ("NOEVIA_ENGINE_ADDRESS", "10.250.0.133".into()),
+            ("NOEVIA_ENGINE_NAME", "MODELHOST-Env".into()),
             ("MODEL_LOADER_URL", loader.base()),
             ("NOEVIA_FEATURE_RAG_RERANK", "1".into()),
             ("RERANK_BACKEND", "tei".into()),
-            ("RERANK_BASE_URL", "http://10.69.0.133:18091".into()),
+            ("RERANK_BASE_URL", "http://10.250.0.133:18091".into()),
             ("OCR_BASE_URL", "http://ocr:8030".into()),
             ("DOCLING_BASE_URL", "http://docling:8031".into()),
         ],
@@ -679,7 +679,7 @@ async fn machines_split_local_into_web_and_engine_merge_ms02_and_emit_host_and_w
     assert_eq!(status, 200, "{body}");
 
     let machines = body["machines"].as_array().unwrap();
-    // Merged: ONE web host (DaServer) + ONE MS02 machine. No "local" and no duplicate "engine".
+    // Merged: ONE web host (Apphost) + ONE MODELHOST machine. No "local" and no duplicate "engine".
     assert_eq!(machines.len(), 2, "{body}");
     assert!(!machines.iter().any(|m| m["id"] == "local"), "{body}");
     assert!(!machines.iter().any(|m| m["id"] == "engine"), "{body}");
@@ -688,15 +688,15 @@ async fn machines_split_local_into_web_and_engine_merge_ms02_and_emit_host_and_w
     let server_machines: Vec<&Value> = machines.iter().filter(|m| m["kind"] == "server").collect();
     assert_eq!(server_machines.len(), 1, "{body}");
     assert_eq!(server_machines[0]["id"], "web");
-    assert_eq!(server_machines[0]["name"], "DaServer");
+    assert_eq!(server_machines[0]["name"], "Apphost");
     assert_eq!(server_machines[0]["services"], json!(["ocr", "documents"]));
 
-    let ms02 = machines.iter().find(|m| m["id"] == "m_ms02").unwrap();
-    assert_eq!(ms02["name"], "MS02");
-    assert_eq!(ms02["kind"], "engine");
-    assert_eq!(ms02["engineHost"], true);
-    assert_eq!(ms02["hostname"], "ms02-loader");
-    let ms02_svcs: Vec<&str> = ms02["services"]
+    let modelhost = machines.iter().find(|m| m["id"] == "m_ms02").unwrap();
+    assert_eq!(modelhost["name"], "MODELHOST");
+    assert_eq!(modelhost["kind"], "engine");
+    assert_eq!(modelhost["engineHost"], true);
+    assert_eq!(modelhost["hostname"], "modelhost-loader");
+    let ms02_svcs: Vec<&str> = modelhost["services"]
         .as_array()
         .unwrap()
         .iter()
@@ -715,7 +715,7 @@ async fn machines_split_local_into_web_and_engine_merge_ms02_and_emit_host_and_w
     ] {
         assert!(
             ms02_svcs.contains(&expected),
-            "MS02 missing {expected}: {ms02}"
+            "MODELHOST missing {expected}: {modelhost}"
         );
     }
 
@@ -728,21 +728,21 @@ async fn machines_split_local_into_web_and_engine_merge_ms02_and_emit_host_and_w
             .unwrap()
     };
     assert_eq!(svc("chatFast")["host"], "m_ms02");
-    assert_eq!(svc("chatFast")["where"], "10.69.0.133");
+    assert_eq!(svc("chatFast")["where"], "10.250.0.133");
     assert_eq!(svc("chatCode")["host"], "m_ms02");
-    assert_eq!(svc("chatCode")["where"], "10.69.0.133");
+    assert_eq!(svc("chatCode")["where"], "10.250.0.133");
     assert_eq!(svc("decision")["host"], "m_ms02");
-    assert_eq!(svc("decision")["where"], "10.69.0.133");
+    assert_eq!(svc("decision")["where"], "10.250.0.133");
     assert_eq!(svc("embedding")["host"], "m_ms02");
-    assert_eq!(svc("embedding")["where"], "10.69.0.133");
+    assert_eq!(svc("embedding")["where"], "10.250.0.133");
     assert_eq!(svc("reranker")["host"], "m_ms02");
-    assert_eq!(svc("reranker")["where"], "10.69.0.133");
+    assert_eq!(svc("reranker")["where"], "10.250.0.133");
     assert_eq!(svc("ocr")["host"], "web");
     assert_eq!(svc("ocr")["where"], "ocr");
     assert_eq!(svc("documents")["host"], "web");
     assert_eq!(svc("documents")["where"], "docling");
 
-    // Merged MS02 machine cannot be removed while hosting services (409 inUse).
+    // Merged MODELHOST machine cannot be removed while hosting services (409 inUse).
     let (rm_status, rm_body) = write(
         front.addr,
         "POST",
@@ -760,14 +760,14 @@ async fn machines_split_local_into_web_and_engine_merge_ms02_and_emit_host_and_w
         "POST",
         "/api/models/machines",
         ADMIN,
-        r#"{"action":"update","id":"web","name":"DaServer-Primary"}"#,
+        r#"{"action":"update","id":"web","name":"Apphost-Primary"}"#,
     )
     .await;
     assert_eq!(upd_status, 200, "{upd_body}");
     assert_eq!(upd_body["machines"][0]["id"], "web");
-    assert_eq!(upd_body["machines"][0]["name"], "DaServer-Primary");
+    assert_eq!(upd_body["machines"][0]["name"], "Apphost-Primary");
 
-    // Without an added MS02 record, standalone built-in `engine` prefers model-loader hostname over env.
+    // Without an added MODELHOST record, standalone built-in `engine` prefers model-loader hostname over env.
     let dir2 = tempfile::tempdir().unwrap();
     seed(dir2.path());
     let front2 = front_env(
@@ -777,10 +777,10 @@ async fn machines_split_local_into_web_and_engine_merge_ms02_and_emit_host_and_w
             ("NOEVIA_LEGACY_UPSTREAM", node.base()),
             ("NOEVIA_PROJECT_STORE_TOKEN", STORE_TOKEN.into()),
             ("NOEVIA_RUST_MACHINE_PROBES", "1".into()),
-            ("NOEVIA_WEB_NAME", "DaServer".into()),
+            ("NOEVIA_WEB_NAME", "Apphost".into()),
             ("INFERENCE_BASE_URL", "http://llama:8080/v1".into()),
-            ("NOEVIA_ENGINE_ADDRESS", "10.69.0.133".into()),
-            ("NOEVIA_ENGINE_NAME", "MS02-Env-Fallback".into()),
+            ("NOEVIA_ENGINE_ADDRESS", "10.250.0.133".into()),
+            ("NOEVIA_ENGINE_NAME", "MODELHOST-Env-Fallback".into()),
             ("MODEL_LOADER_URL", loader.base()),
         ],
     )
@@ -793,7 +793,7 @@ async fn machines_split_local_into_web_and_engine_merge_ms02_and_emit_host_and_w
         .iter()
         .find(|m| m["id"] == "engine")
         .unwrap();
-    assert_eq!(eng["name"], "ms02-loader", "loader hostname must win: {b2}");
-    assert_eq!(eng["address"], "http://10.69.0.133");
+    assert_eq!(eng["name"], "modelhost-loader", "loader hostname must win: {b2}");
+    assert_eq!(eng["address"], "http://10.250.0.133");
     assert_eq!(eng["kind"], "engine");
 }

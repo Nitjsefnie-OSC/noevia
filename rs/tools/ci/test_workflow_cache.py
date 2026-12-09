@@ -1,6 +1,6 @@
 """Self-hosted jobs keep no cache steps: python3 -m unittest -v tools/ci/test_workflow_cache.py
 
-sbstndalton/noevia#3033: every job runs on the self-hosted DaPC runners, which still hold the platform's
+sbstndalton/noevia#3033: every job runs on the self-hosted Buildhost runners, which still hold the platform's
 default cache access. A cache step there (even one skipped by `if: runner.environment == 'github-hosted'`)
 is either dead or lets a self-hosted job, which runs pull-request code, write a cache another job
 restores. No job restores a GitHub cache any more, so a self-hosted job must not have a cache step at all.
@@ -265,7 +265,7 @@ class SelfHostedJobsHaveNoCache(unittest.TestCase):
             "  hosted_win:\n    runs-on: windows-2022\n    steps:\n      - uses: Swatinem/rust-cache@v2\n"
             "  hosted_mac:\n    runs-on: macos-14\n    steps:\n      - uses: actions/setup-go@v5\n"
             "  reusable:\n    uses: ./.github/workflows/changed-areas.yml\n"
-            "  self_hosted:\n    runs-on: [self-hosted, Linux, X64, dapc]\n    steps:\n"
+            "  self_hosted:\n    runs-on: [self-hosted, Linux, X64, buildhost]\n    steps:\n"
             "      - uses: actions/checkout@v4\n"
             "      - uses: actions/setup-node@v4\n        with:\n          node-version: 22\n"
             "      - uses: actions/setup-python@v5\n        with:\n          python-version: '3.12'\n"

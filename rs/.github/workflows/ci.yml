@@ -27,8 +27,8 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     name: Rust fmt, clippy, test
-    # All jobs run on self-hosted DaPC runners ($0 GitHub-hosted minutes); steps marked github-hosted only
-    # are skipped because the hardened DaPC runners preinstall Python 3.12, OCR tools and local sccache.
+    # All jobs run on self-hosted Buildhost runners ($0 GitHub-hosted minutes); steps marked github-hosted only
+    # are skipped because the hardened Buildhost runners preinstall Python 3.12, OCR tools and local sccache.
     runs-on: ["self-hosted", "Linux", "X64", "dapc"]
     env:
       CARGO_PROFILE_DEV_DEBUG: '0'

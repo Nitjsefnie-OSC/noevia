@@ -11,7 +11,7 @@
 # change. Long tests start first (.config/nextest.toml priorities).
 #
 # cargo-nextest is a developer tool, installed on the build host only (never in a product build or image):
-#   cargo install --locked --version 0.9.152 cargo-nextest --root /cache/tools/nextest   (DaPC; PATH is set below)
+#   cargo install --locked --version 0.9.152 cargo-nextest --root /cache/tools/nextest   (Buildhost; PATH is set below)
 # A test must not share anything a sibling process could touch: bind port 0 (or the free-port helper), use a
 # tempdir for files, and need no process-wide state set up by another test (one test per process here).
 set -euo pipefail

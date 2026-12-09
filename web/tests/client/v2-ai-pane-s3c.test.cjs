@@ -19,18 +19,18 @@ const DRIVERS = { drivers: [
 
 const MACHINES = {
   machines: [
-    { id: 'web', builtIn: true, kind: 'server', name: 'DaServer', address: '127.0.0.1', services: [] },
-    { id: 'ms02', engineHost: true, roles: ['engine'], name: 'MS02', address: 'http://10.69.0.133:18000', services: [] },
+    { id: 'web', builtIn: true, kind: 'server', name: 'Apphost', address: '127.0.0.1', services: [] },
+    { id: 'modelhost', engineHost: true, roles: ['engine'], name: 'MODELHOST', address: 'http://10.250.0.133:18000', services: [] },
   ],
   services: [],
-  health: { machines: { web: 'up', ms02: 'up' } },
+  health: { machines: { web: 'up', modelhost: 'up' } },
 };
 
 function fixture() {
   let providers = [
-    { id: 'p-engine', label: 'Primary engine', baseUrl: 'http://10.69.0.133:18000/v1', isDefault: true, driver: 'noevia-engine', machineId: 'ms02', enabled: true },
+    { id: 'p-engine', label: 'Primary engine', baseUrl: 'http://10.250.0.133:18000/v1', isDefault: true, driver: 'noevia-engine', machineId: 'modelhost', enabled: true },
     { id: 'p-cloud', label: 'Cloud account', baseUrl: 'https://api.example.test/v1', apiKeyMasked: 'sk-…1234', driver: 'openai', machineId: 'web', enabled: true },
-    { id: 'p-lan', label: 'LAN engine', baseUrl: 'http://10.0.0.42:8888/v1', driver: 'openai-compatible', machineId: 'ms02', enabled: true, accentColor: null },
+    { id: 'p-lan', label: 'LAN engine', baseUrl: 'http://10.0.0.42:8888/v1', driver: 'openai-compatible', machineId: 'modelhost', enabled: true, accentColor: null },
   ];
   const status = () => ({ providers: [
     { id: 'p-engine', status: 'ready', checkedAt: Date.now(), version: '5f60181', versionAdvisory: 'A newer engine build is available.', models: [
@@ -78,12 +78,12 @@ test('scope sentence names the real machine, device tabs split providers by mach
   await withDom(server, { role: 'admin', hash: '#/ai', handler: fixture().handler }, async (d) => {
     await open(d);
     const sentence = () => [...(d.q('[data-scope-sentence]')?.children ?? [])].map((n) => n.textContent).join(' ');
-    assert.equal(sentence(), 'Applying settings for All projects on MS02');
-    assert.deepEqual(d.qa('[data-device-tab]').map((b) => b.textContent), ['MS02', 'DaServer']);
+    assert.equal(sentence(), 'Applying settings for All projects on MODELHOST');
+    assert.deepEqual(d.qa('[data-device-tab]').map((b) => b.textContent), ['MODELHOST', 'Apphost']);
     assert.equal(d.q('#ai-devices-label')?.textContent, 'Machines', 'the machine switch is labelled, so it does not read as page tabs');
     assert.deepEqual(d.qa('[data-provider-row]').map((r) => r.getAttribute('data-provider-row')), ['p-engine', 'p-lan']);
-    await d.click(d.q('[data-device-tab="DaServer"]'));
-    await d.waitFor(() => sentence() === 'Applying settings for All projects on DaServer', { what: 'web host sentence' });
+    await d.click(d.q('[data-device-tab="Apphost"]'));
+    await d.waitFor(() => sentence() === 'Applying settings for All projects on Apphost', { what: 'web host sentence' });
     assert.deepEqual(d.qa('[data-provider-row]').map((r) => r.getAttribute('data-provider-row')), ['p-cloud'], 'a cloud provider sits under the web host');
     assert.equal(d.q('[data-provider-title]').textContent, 'Cloud account');
     assert.doesNotMatch(d.text(), /This machine|This server/);
@@ -98,7 +98,7 @@ test('default engine detail: version, advisory, read-only setup, no delete, chat
     assert.match(d.q('[data-provider-advisory]').textContent, /newer engine build/);
     assert.equal(d.q('[data-provider-field]'), null, 'the server refuses edits to the default row, so nothing is editable');
     assert.equal(d.q('[data-provider-delete]'), null);
-    assert.equal(d.q('[data-provider-address]').textContent, 'http://10.69.0.133:18000/v1');
+    assert.equal(d.q('[data-provider-address]').textContent, 'http://10.250.0.133:18000/v1');
     const chat = d.q('[data-models-group="chat"]');
     assert.deepEqual([...chat.querySelectorAll('[data-provider-model]')].map((li) => li.getAttribute('data-provider-model')), ['chat-26b', 'broken-8b']);
     const broken = d.q('[data-provider-model="broken-8b"]');
@@ -168,11 +168,11 @@ test('address saves on blur; Test connection reports the model count or the erro
 test('accent shows only when the server stores it; delete asks first and removes the row', async () => {
   await withDom(server, { role: 'admin', hash: '#/ai', handler: fixture().handler }, async (d) => {
     await open(d);
-    assert.ok(d.q('[data-device-tab="DaServer"]'), 'device tabs are drawn');
-    await d.click(d.q('[data-device-tab="DaServer"]'));
+    assert.ok(d.q('[data-device-tab="Apphost"]'), 'device tabs are drawn');
+    await d.click(d.q('[data-device-tab="Apphost"]'));
     await d.waitFor(() => d.q('[data-provider-field="label"]')?.value === 'Cloud account', { what: 'cloud detail' });
     assert.equal(d.q('[data-provider-accent]'), null, 'no accentColor on the row: the server cannot store it');
-    await d.click(d.q('[data-device-tab="MS02"]'));
+    await d.click(d.q('[data-device-tab="MODELHOST"]'));
     await d.click(d.q('[data-provider-row="p-lan"]'));
     await d.waitFor(() => d.q('[data-provider-accent="ink"]'), { what: 'accent swatches' }).catch(() => {});
     assert.deepEqual(d.qa('[data-provider-accent]').map((b) => b.getAttribute('data-provider-accent')), ['brand', 'ink', 'grey'], 'no status colours (green, amber, red) as list accents');
@@ -219,7 +219,7 @@ test('member: the AI pane is offered read-only with "Limited permissions" and no
     assert.equal(d.q('[data-provider-field]'), null);
     // A boolean, not the node: a failing assert would print the whole jsdom element and run the test process out of memory.
     assert.equal(d.q('[data-provider-address]') !== null, false, 'a member sees no provider address');
-    assert.doesNotMatch(d.text(), /10\.69\.0\.133|http:\/\//, 'no address text anywhere in the member view');
+    assert.doesNotMatch(d.text(), /10\.250\.0\.133|http:\/\//, 'no address text anywhere in the member view');
     assert.equal(d.requests.filter((r) => r.method !== 'GET').length, 0, 'a member sends no writes');
   });
 });

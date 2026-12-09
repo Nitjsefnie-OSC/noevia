@@ -307,7 +307,7 @@ async fn post_and_put_validate_driver_and_machine_id() {
     let db = seed(dir.path());
     db.execute(
         "INSERT OR REPLACE INTO settings(key, value) VALUES('inference:machines', ?1)",
-        [r#"{"version":1,"machines":[{"id":"gpu-box-1","name":"MS02","address":"http://10.0.0.2:18080"}],"assignments":{}}"#],
+        [r#"{"version":1,"machines":[{"id":"gpu-box-1","name":"MODELHOST","address":"http://10.0.0.2:18080"}],"assignments":{}}"#],
     )
     .unwrap();
     let f = front(dir.path(), true, false).await;

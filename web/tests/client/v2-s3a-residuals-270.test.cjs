@@ -29,7 +29,7 @@ test.after(async () => { await server.close(); });
 
 const MACHINES_PAYLOAD = {
   machines: [
-    { id: 'web', builtIn: true, kind: 'server', name: 'DaServer', host: 'daserver', address: '127.0.0.1', services: [] },
+    { id: 'web', builtIn: true, kind: 'server', name: 'Apphost', host: 'apphost', address: '127.0.0.1', services: [] },
   ],
   services: [],
   health: { machines: { web: 'up' } },

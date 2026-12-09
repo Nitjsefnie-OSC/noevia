@@ -19,7 +19,7 @@ into the model's context — which is the point.
 
 ## What it costs
 
-Measured on DaServer (Unraid, 2 CPUs allocated, CPU-only torch), 2026-09-20 —
+Measured on Apphost (Unraid, 2 CPUs allocated, CPU-only torch), 2026-09-20 —
 these are observations from this hardware, not vendor figures:
 
 | | |
@@ -62,11 +62,11 @@ Two things are deliberately **not** installed:
   `engine.py`, the memory limit in the compose overlay, and where the job
   queues.
 
-## Verified on DaServer, 2026-09-20
+## Verified on Apphost, 2026-09-20
 
 `extract.py` was written against Docling's documented API and not executed
 during development — the build environment could not reach HuggingFace for the
-models. It has since been **built and run on DaServer** against a table-heavy
+models. It has since been **built and run on Apphost** against a table-heavy
 native PDF, a scanned PDF, a scanned-printed PDF with known ground truth, a
 generated .xlsx, and a 334-page book, under the exact production constraints
 (`read_only`, non-root 65534, `cap_drop: ALL`, tmpfs, memory limit).

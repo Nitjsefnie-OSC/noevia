@@ -1,6 +1,6 @@
 //! Noevia auth gateway for upstream Hermes Agent API servers (Hermes P1).
 //!
-//! Spec: MS02 `~/noevia-work/agents/plans/2026-12-06-hermes-p1-auth-gateway.md`.
+//! Spec: MODELHOST `~/noevia-work/agents/plans/2026-12-06-hermes-p1-auth-gateway.md`.
 //!
 //! Hermes has no user accounts: one bearer key per profile, and `X-Hermes-Session-Key` names a
 //! conversation/memory scope that any key holder may set. Each Noevia account therefore gets its own

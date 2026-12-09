@@ -37,22 +37,22 @@ const DRIVERS_PAYLOAD = {
 
 const MACHINES_PAYLOAD = {
   machines: [
-    { id: 'web', builtIn: true, kind: 'server', name: 'DaServer', host: 'daserver', address: '127.0.0.1', services: ['reranker'] },
-    { id: 'ms02', builtIn: false, engineHost: true, name: 'MS02', host: '10.69.0.133', address: 'http://10.69.0.133:18000', roles: ['engine'], services: ['chatFast', 'chatSmart'] },
+    { id: 'web', builtIn: true, kind: 'server', name: 'Apphost', host: 'apphost', address: '127.0.0.1', services: ['reranker'] },
+    { id: 'modelhost', builtIn: false, engineHost: true, name: 'MODELHOST', host: '10.250.0.133', address: 'http://10.250.0.133:18000', roles: ['engine'], services: ['chatFast', 'chatSmart'] },
   ],
   services: [],
-  health: { machines: { web: 'up', ms02: 'up' } },
+  health: { machines: { web: 'up', modelhost: 'up' } },
 };
 
 const PROVIDERS_PAYLOAD = {
   providers: [
-    { id: 'prov-engine', label: 'Primary Engine', baseUrl: 'http://10.69.0.133:18000/v1', isDefault: true, driver: 'noevia-engine', machineId: 'ms02' },
+    { id: 'prov-engine', label: 'Primary Engine', baseUrl: 'http://10.250.0.133:18000/v1', isDefault: true, driver: 'noevia-engine', machineId: 'modelhost' },
     { id: 'prov-cloud', label: 'Cloud Gateway', baseUrl: 'https://api.example.test/v1', apiKeyMasked: 'sk-***1234', driver: 'openai-compatible', machineId: 'web' },
-    { id: 'prov-disabled', label: 'Backup Endpoint', baseUrl: 'http://10.69.0.50:8000/v1', driver: 'openai-compatible', machineId: 'ms02' },
-    { id: 'prov-warn', label: 'Staging Endpoint', baseUrl: 'http://10.69.0.51:8000/v1', driver: 'openai-compatible', machineId: 'ms02' },
+    { id: 'prov-disabled', label: 'Backup Endpoint', baseUrl: 'http://10.250.0.50:8000/v1', driver: 'openai-compatible', machineId: 'modelhost' },
+    { id: 'prov-warn', label: 'Staging Endpoint', baseUrl: 'http://10.250.0.51:8000/v1', driver: 'openai-compatible', machineId: 'modelhost' },
     { id: 'prov-unauth', label: 'Keyed Endpoint', baseUrl: 'https://auth.example.test/v1', driver: 'openai-compatible', machineId: 'web' },
     { id: 'prov-missing', label: 'Local Studio', baseUrl: 'http://127.0.0.1:8888/v1', driver: 'openai-compatible', machineId: 'web' },
-    { id: 'prov-down', label: 'Offline Endpoint', baseUrl: 'http://10.69.0.52:8000/v1', driver: 'openai-compatible', machineId: 'ms02' },
+    { id: 'prov-down', label: 'Offline Endpoint', baseUrl: 'http://10.250.0.52:8000/v1', driver: 'openai-compatible', machineId: 'modelhost' },
   ],
 };
 
@@ -201,13 +201,13 @@ test('status precedence, coloured dots only on warning/error, detail machine/mod
     assert.match(engineRow.textContent, /Available/);
     assert.equal(engineRow.querySelector('[data-status-dot]'), null, 'ready/available row has no coloured dot');
 
-    // S3c device tabs: MS02's providers first; the web host's (DaServer) under their own tab.
+    // S3c device tabs: MODELHOST's providers first; the web host's (Apphost) under their own tab.
     const ms02Rows = { warnRow: q('[data-provider-row="prov-warn"]'), disabledRow: q('[data-provider-row="prov-disabled"]'), downRow: q('[data-provider-row="prov-down"]') };
-    assert.equal(q('[data-provider-row="prov-cloud"]'), null, 'cloud rows sit under the DaServer tab');
+    assert.equal(q('[data-provider-row="prov-cloud"]'), null, 'cloud rows sit under the Apphost tab');
 
     // Detail pane for selected engine provider: machine name, address, chat models; helper models folded with S1 helper-kind badges
-    assert.equal(q('[data-provider-machine]').textContent, 'MS02');
-    assert.equal(q('[data-provider-address]').textContent, 'http://10.69.0.133:18000/v1');
+    assert.equal(q('[data-provider-machine]').textContent, 'MODELHOST');
+    assert.equal(q('[data-provider-address]').textContent, 'http://10.250.0.133:18000/v1');
     assert.deepEqual(qa('[data-models-group="chat"] li').map((el) => el.textContent), ['chat-model-aChat']);
     await click(q('[data-models-helpers-toggle]'));
     const modelItems = qa('[data-models-group="helpers"] li').map((el) => el.textContent);
@@ -216,8 +216,8 @@ test('status precedence, coloured dots only on warning/error, detail machine/mod
     assert.match(modelItems[1], /rerank-model-c.*Reranker/);
     assert.match(modelItems[2], /dspark-chat-model-a.*Speeds up chat-model-a/);
 
-    await click(q('[data-device-tab="DaServer"]'));
-    await waitFor(() => q('[data-provider-row="prov-cloud"]'), { what: 'DaServer tab rows' });
+    await click(q('[data-device-tab="Apphost"]'));
+    await waitFor(() => q('[data-provider-row="prov-cloud"]'), { what: 'Apphost tab rows' });
     const cloudRow = q('[data-provider-row="prov-cloud"]');
     assert.match(cloudRow.textContent, /Authenticated/);
     assert.equal(cloudRow.querySelector('[data-status-dot]'), null, 'authenticated row has no coloured dot');
@@ -240,16 +240,16 @@ test('status precedence, coloured dots only on warning/error, detail machine/mod
     assert.match(downRow.textContent, /Unavailable/);
     assert.equal(downRow.querySelector('[data-status-dot]')?.getAttribute('data-status-dot'), 'error');
 
-    // Selecting cloud row shows web host name (DaServer)
+    // Selecting cloud row shows web host name (Apphost)
     await click(cloudRow);
-    assert.equal(q('[data-provider-machine]').textContent, 'DaServer');
+    assert.equal(q('[data-provider-machine]').textContent, 'Apphost');
 
     // Checked relative time and Refresh button refetches /api/providers/status
     assert.match(q('[data-providers-checked]').textContent, /Checked 2 minutes ago/);
     const callsBefore = statusCalls;
     await click(q('button[aria-label="Refresh provider status"]'));
     await waitFor(() => statusCalls > callsBefore && /Checked just now/.test(q('[data-providers-checked]').textContent), { what: 'status refresh' });
-    await click(q('[data-device-tab="MS02"]'));
+    await click(q('[data-device-tab="MODELHOST"]'));
     await click(q('[data-provider-row="prov-engine"]'));
     assert.match(q('[data-provider-detail]').textContent, /v1\.2\.4/);
   });

@@ -16,7 +16,7 @@ container mounts the model read-only, sets the Hugging Face runtime offline, and
 uses an internal network shared only with web. No host port or GPU access.
 Compose profile `laya`: two CPUs, 6 GiB memory, 128 PIDs, non-root, read-only root.
 The optional Docker build arguments `RUNTIME_IMAGE` and `REUSE_CPU_RUNTIME=true`
-permit reusing an already-installed compatible CPU runtime; DaServer uses the existing
+permit reusing an already-installed compatible CPU runtime; Apphost uses the existing
 Docling image as a build base without modifying or restarting Docling.
 
 Set `COWORK_LAYA_MODEL_DIR` to the absolute model directory and
@@ -60,7 +60,7 @@ correctness probabilities. No quality or speed claims follow from the smoke test
 Verification: Python engine and framed-transport tests use synthetic model modules;
 Rust owns HTTP validation and its differential fixtures. Node tests use mocked
 HTTP responses and answering providers. The one authorized real synthetic smoke test
-on DaServer returned `continue` with scores 0.465 / 0.2975 / 0.2374. No benchmark,
+on Apphost returned `continue` with scores 0.465 / 0.2975 / 0.2374. No benchmark,
 training, paid endpoint call, or real Diary/personal source test was performed.
 As of 2026-09-22, Settings → Server → Experimental provides shared endpoint setup.
 Both System-One routing and Step supervision can use Laya. Saving configuration there

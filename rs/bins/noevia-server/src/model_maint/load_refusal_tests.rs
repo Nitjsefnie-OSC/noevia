@@ -1445,7 +1445,7 @@ async fn switched_on_with_no_budget_the_load_is_unchecked() {
 
 // ── The always-on real-free-RAM check ────────────────────────────────────────────────────────
 
-/// MS02 (2026-12-01): two 16 GiB cards, 44 GiB of RAM free, a 4 GiB floor.
+/// MODELHOST (2026-12-01): two 16 GiB cards, 44 GiB of RAM free, a 4 GiB floor.
 fn ms02_ram(available_gib: f64) -> MachineRam {
     MachineRam {
         available_gib,
@@ -2019,7 +2019,7 @@ fn sparse_gguf(path: &Path, arch: &str, numbers: &[(&str, u32)], bytes: u64) {
         .unwrap();
 }
 
-/// MS02 as the model manager reports it: two 16 GiB cards, 61.47 GiB RAM, the engine limited to
+/// MODELHOST as the model manager reports it: two 16 GiB cards, 61.47 GiB RAM, the engine limited to
 /// 40 GiB and `others` GiB used by the other services.
 fn ms02_auto_gib(others: f64) -> f64 {
     use model_writes::budget_auto::{auto, EngineHost, HostGpu};
@@ -2039,7 +2039,7 @@ fn ms02_auto_gib(others: f64) -> f64 {
     auto(&host, 8.0, 1.0, "local", T0).unwrap().gib
 }
 
-/// The live chat model's two shard sizes on MS02 (2026-12-07).
+/// The live chat model's two shard sizes on MODELHOST (2026-12-07).
 const SHARDS: [u64; 2] = [24_719_106_144, 11_520_258_240];
 
 /// The decision the front makes for a model with the live chat model's header values, projector and

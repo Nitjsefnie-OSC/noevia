@@ -52,20 +52,20 @@ const DRIVERS = {
 
 const MACHINES = {
   machines: [
-    { id: 'web', builtIn: true, kind: 'server', name: 'DaServer', host: 'daserver', address: '127.0.0.1', services: ['reranker'] },
-    { id: 'ms02', builtIn: false, engineHost: true, name: 'MS02', host: '10.69.0.133', address: 'http://10.69.0.133:18000', roles: ['engine'], services: ['chatFast', 'chatSmart'] },
+    { id: 'web', builtIn: true, kind: 'server', name: 'Apphost', host: 'apphost', address: '127.0.0.1', services: ['reranker'] },
+    { id: 'modelhost', builtIn: false, engineHost: true, name: 'MODELHOST', host: '10.250.0.133', address: 'http://10.250.0.133:18000', roles: ['engine'], services: ['chatFast', 'chatSmart'] },
   ],
   services: [],
-  health: { machines: { web: 'up', ms02: 'up' } },
+  health: { machines: { web: 'up', modelhost: 'up' } },
 };
 
 const PROVIDERS = {
   providers: [
-    { id: 'prov-engine', label: 'Primary Engine', baseUrl: 'http://10.69.0.133:18000/v1', isDefault: true, driver: 'noevia-engine', machineId: 'ms02' },
+    { id: 'prov-engine', label: 'Primary Engine', baseUrl: 'http://10.250.0.133:18000/v1', isDefault: true, driver: 'noevia-engine', machineId: 'modelhost' },
     { id: 'prov-cloud', label: 'Team Cloud', baseUrl: 'https://api.example.test/v1', apiKeyMasked: 'sk-***8842', driver: 'cloud-gateway', machineId: 'web' },
-    { id: 'prov-warn', label: 'Lab Endpoint', baseUrl: 'http://10.69.0.51:8000/v1', driver: 'openai-compatible', machineId: 'ms02' },
+    { id: 'prov-warn', label: 'Lab Endpoint', baseUrl: 'http://10.250.0.51:8000/v1', driver: 'openai-compatible', machineId: 'modelhost' },
     { id: 'prov-err', label: 'Local Studio', baseUrl: 'http://127.0.0.1:8888/v1', driver: 'openai-compatible', machineId: 'web' },
-    { id: 'prov-off', label: 'Archive Endpoint', baseUrl: 'http://10.69.0.55:8000/v1', driver: 'openai-compatible', machineId: 'ms02' },
+    { id: 'prov-off', label: 'Archive Endpoint', baseUrl: 'http://10.250.0.55:8000/v1', driver: 'openai-compatible', machineId: 'modelhost' },
   ],
 };
 
@@ -139,7 +139,7 @@ const PROVIDERS = {
     });
     check(layout1280.sideBySide && layout1280.listW >= 268 && layout1280.listW <= 276, `1280px side-by-side 17rem list (${layout1280.listW}px)`);
     check(!layout1280.overflow, '1280px no horizontal overflow');
-    check(layout1280.machine === 'MS02', `detail shows MS02 (${layout1280.machine})`);
+    check(layout1280.machine === 'MODELHOST', `detail shows MODELHOST (${layout1280.machine})`);
     check(/Checked 2 minutes ago/.test(layout1280.checked || ''), `shows Checked 2 minutes ago (${layout1280.checked})`);
     await shot(p, 's3a-ai-providers-1280');
 

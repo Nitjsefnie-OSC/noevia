@@ -180,7 +180,7 @@ async fn bad_phone_settings_stop_the_start() {
         ("NOEVIA_HERMES_TAILSCALE_ADDR", "tailnet"),
         ("NOEVIA_HERMES_AGENT_ADDRS", ""),
         ("NOEVIA_HERMES_AGENT_ADDRS", "127.0.0.1"),
-        ("NOEVIA_HERMES_AGENT_ADDRS", "ms02"),
+        ("NOEVIA_HERMES_AGENT_ADDRS", "modelhost"),
         ("NOEVIA_HERMES_APP_KEY_PEPPER_FILE", ""),
         ("NOEVIA_HERMES_APP_KEY_PEPPER_FILE", "/nonexistent"),
         ("NOEVIA_HERMES_APP_KEY_PEPPER_FILE", loose.to_str().unwrap()),

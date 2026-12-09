@@ -221,7 +221,7 @@ enum Loader {
     DockerUnread,
 }
 
-/// MS02 as measured 2026-12-01 (the model manager's `GET /api/v1/host`).
+/// MODELHOST as measured 2026-12-01 (the model manager's `GET /api/v1/host`).
 fn ms02_host(loader: Loader) -> String {
     let mut body = json!({
         "current": {"ts": 1.0, "cpu_pct": 1.0, "mem_used_gb": 17.5, "mem_total_gb": 61.5, "mem_available_gb": 44.0},

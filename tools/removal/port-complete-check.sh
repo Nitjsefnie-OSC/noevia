@@ -8,7 +8,7 @@
 #       [--ps-file FILE] [--fallback-json FILE]
 #     --census       agents/bin/port-census.py; its Node and Python totals are cross-checked (check 2b, 3b)
 #     --census-root  directory that holds the five clones (default: parent of --noevia)
-#     --ps-file      output of `docker ps` / `docker top`, captured BY AN OPERATOR on the N5 or MS02
+#     --ps-file      output of `docker ps` / `docker top`, captured BY AN OPERATOR on the N5 or MODELHOST
 #     --fallback-json {"legacy_fallback_total": N, "window_days": D} exported by the front's counter
 # Exit 0 only if every check that ran passes. A SKIP is not a pass: the script exits 1 when any check is skipped
 # unless --allow-skip is given (CI default is strict; operator runs pass --ps-file and --fallback-json).

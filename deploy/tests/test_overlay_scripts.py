@@ -303,7 +303,7 @@ done
 exec "@REAL_GZIP@" "$@"
 """
 
-    # The script's `sed -i EXPR FILE` is GNU syntax (DaServer, CI). BSD sed (macOS) needs `-i ''`, so the
+    # The script's `sed -i EXPR FILE` is GNU syntax (Apphost, CI). BSD sed (macOS) needs `-i ''`, so the
     # test shim adds it only when the real sed is BSD; the script text is never changed for the test.
     SED_STUB = r"""
 if [ "$1" = -i ] && ! "@REAL_SED@" --version >/dev/null 2>&1; then shift; exec "@REAL_SED@" -i '' "$@"; fi
@@ -1110,7 +1110,7 @@ class RsStage(unittest.TestCase):
         self.assertRegex(df, r'(?m)^FROM rust:1\.99-slim-bookworm@sha256:[0-9a-f]{64} AS tenant-assertion$')
         self.assertNotRegex(df, r'(?m)^FROM rust:[^@\n]* AS')
         self.assertIn('COPY --from=tenant-assertion /out/ /usr/local/bin/', df)
-        # P3-2: two cargo jobs on DaServer, and no build tree or registry left in the builder layer.
+        # P3-2: two cargo jobs on Apphost, and no build tree or registry left in the builder layer.
         self.assertIn('ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never CARGO_BUILD_JOBS=2\n', df)
         self.assertTrue(self.rust_run(df).rstrip().endswith('&& rm -rf /src/target /usr/local/cargo/registry'), df)
         # noevia#982: workspace-restore-verify is built and self-tested only when the pinned
@@ -1897,7 +1897,7 @@ class DirectoryManifest(unittest.TestCase):
         try:
             os.symlink(raw, os.fsencode(root) + b'/raw-\xff')
             raw_names = True
-        except OSError:   # APFS refuses names that are not UTF-8; Linux (CI, DaServer) takes them
+        except OSError:   # APFS refuses names that are not UTF-8; Linux (CI, Apphost) takes them
             raw_names = False
         for shell in self.SHELLS:
             with self.subTest(shell=shell):

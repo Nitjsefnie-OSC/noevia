@@ -1596,7 +1596,7 @@ mod tests {
 
         // When allow-list is unset (rolling-upgrade opt-in), valid external Host headers pass,
         // while missing, empty, duplicate, and malformed Host headers are still rejected.
-        let ext = parsed("GET /health HTTP/1.1\r\nHost: 10.69.0.133:18031\r\n\r\n")
+        let ext = parsed("GET /health HTTP/1.1\r\nHost: 10.250.0.133:18031\r\n\r\n")
             .unwrap_or_else(|()| unreachable!("valid headers"));
         assert!(host_allowed(&ext, None));
         for bad_syntax in [
@@ -1648,7 +1648,7 @@ mod tests {
         for bad in [
             "evil.example",
             "evil.example:8031",
-            "10.69.0.133:18031",
+            "10.250.0.133:18031",
             "docling.evil.example:8031",
             "127.0.0.1.nip.io:8031",
             "docling:0",
@@ -1809,13 +1809,13 @@ mod tests {
         };
 
         let remote_ok =
-            send("GET /health HTTP/1.1\r\nHost: 10.69.0.133:18031\r\n\r\n".into()).await;
+            send("GET /health HTTP/1.1\r\nHost: 10.250.0.133:18031\r\n\r\n".into()).await;
         assert!(remote_ok.starts_with("HTTP/1.0 200 OK\r\n"), "{remote_ok}");
 
         for bad in [
             "GET /health HTTP/1.0\r\n\r\n",
             "GET /health HTTP/1.1\r\nHost: \r\n\r\n",
-            "GET /health HTTP/1.1\r\nHost: 10.69.0.133:18031\r\nHost: 127.0.0.1:8031\r\n\r\n",
+            "GET /health HTTP/1.1\r\nHost: 10.250.0.133:18031\r\nHost: 127.0.0.1:8031\r\n\r\n",
             "GET /health HTTP/1.1\r\nHost: bad/host:18031\r\n\r\n",
         ] {
             let reply = send(bad.into()).await;

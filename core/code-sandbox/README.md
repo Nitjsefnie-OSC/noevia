@@ -101,7 +101,7 @@ network gives the same isolation and adds no such power.
 
 ## Two things staging this proved
 
-Both were found by building the image on DaServer and running the escape probes against it,
+Both were found by building the image on Apphost and running the escape probes against it,
 before any harness run:
 
 - **The worktrees must be on the shared volume**, not in the tenant's state directory. noevia
