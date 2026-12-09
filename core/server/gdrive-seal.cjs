@@ -8,19 +8,29 @@
 const nodeFs = require('node:fs');
 const crypto = require('node:crypto');
 
+// The envelope is iv(12) | tag(16) | body. Every length is checked here, and the GCM tag length is pinned, so a
+// malformed input is refused by this code whatever the Node/OpenSSL version does with a short or odd tag.
+const IV_BYTES = 12;
+const TAG_BYTES = 16;
+
 function sealer(backupKey) {
   const key = Buffer.from(crypto.hkdfSync('sha256', backupKey, Buffer.alloc(0), 'noevia google token v1', 32));
   return {
     seal(obj) {
-      const iv = crypto.randomBytes(12), c = crypto.createCipheriv('aes-256-gcm', key, iv);
+      const iv = crypto.randomBytes(12), c = crypto.createCipheriv('aes-256-gcm', key, iv, { authTagLength: TAG_BYTES });
       const body = Buffer.concat([c.update(JSON.stringify(obj)), c.final()]);
       return Buffer.concat([iv, c.getAuthTag(), body]).toString('base64');
     },
     open(text) {
-      const raw = Buffer.from(text, 'base64');
-      const d = crypto.createDecipheriv('aes-256-gcm', key, raw.subarray(0, 12));
-      d.setAuthTag(raw.subarray(12, 28));
-      return JSON.parse(Buffer.concat([d.update(raw.subarray(28)), d.final()]).toString('utf8'));
+      if (typeof text !== 'string' || !text.trim()) throw new Error('sealed token is empty');
+      const b64 = text.trim();
+      // base64 of either alphabet, padding only at the end; anything else is not an envelope
+      if (!/^[A-Za-z0-9+/_-]+={0,2}$/.test(b64)) throw new Error('sealed token is not base64');
+      const raw = Buffer.from(b64, 'base64');
+      if (raw.length < IV_BYTES + TAG_BYTES) throw new Error('sealed token is shorter than iv and tag');
+      const d = crypto.createDecipheriv('aes-256-gcm', key, raw.subarray(0, IV_BYTES), { authTagLength: TAG_BYTES });
+      d.setAuthTag(raw.subarray(IV_BYTES, IV_BYTES + TAG_BYTES));
+      return JSON.parse(Buffer.concat([d.update(raw.subarray(IV_BYTES + TAG_BYTES)), d.final()]).toString('utf8'));
     },
   };
 }

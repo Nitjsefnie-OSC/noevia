@@ -501,4 +501,86 @@ mod tests {
         assert_eq!(seal(&k, &[0; 11], b"a", None).unwrap_err(), Error::Input);
         assert_eq!(seal(&k[..31], &n, b"a", None).unwrap_err(), Error::Input);
     }
+
+    fn raw_of(envelope: &str) -> Vec<u8> {
+        decode_base64_node(&u(envelope)[7..])
+    }
+
+    fn v1_of(raw: &[u8]) -> Vec<u16> {
+        u(&format!("enc:v1:{}", encode_base64url(raw)))
+    }
+
+    #[test]
+    fn a_text_without_an_exact_enc_v1_or_v2_prefix_is_never_decrypted() {
+        let k = [7u8; 32];
+        for text in ["enc:v3:AAAA", "enc:v0:AAAA", "enc:v1", "ENC:V1:AAAA", " enc:v1:AAAA", "enc:v:AAAA", "enc::AAAA", ""] {
+            let (used, plain) = open(&k, None, &u(text), Some(b"u")).unwrap();
+            assert_eq!(used, KeyUsed::None, "{text:?}");
+            assert!(plain.is_empty(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn an_envelope_with_an_empty_body_is_refused_for_both_versions() {
+        let k = [7u8; 32];
+        assert_eq!(open(&k, None, &u("enc:v1:"), None).unwrap_err(), Error::Unopenable);
+        assert_eq!(open(&k, None, &u("enc:v2:"), Some(b"u")).unwrap_err(), Error::Unopenable);
+    }
+
+    #[test]
+    fn a_27_byte_raw_envelope_is_refused_even_when_it_is_a_valid_one_cut_short() {
+        let k = [7u8; 32];
+        let good = seal(&k, &[1u8; 12], b"", None).unwrap();
+        let raw = raw_of(&good);
+        assert_eq!(raw.len(), 28, "an empty plaintext seals to exactly iv + tag");
+        assert!(open(&k, None, &u(&good), None).is_ok(), "the 28-byte boundary opens");
+        assert_eq!(open(&k, None, &v1_of(&raw[..27]), None).unwrap_err(), Error::Unopenable);
+        assert_eq!(open(&k, None, &v1_of(&[0u8; 27]), None).unwrap_err(), Error::Unopenable);
+        assert_eq!(open(&k, None, &v1_of(&raw[..12]), None).unwrap_err(), Error::Unopenable);
+    }
+
+    #[test]
+    fn a_28_byte_raw_envelope_with_a_wrong_tag_is_refused() {
+        let k = [7u8; 32];
+        let mut raw = raw_of(&seal(&k, &[1u8; 12], b"", None).unwrap());
+        raw[12] ^= 1;
+        assert_eq!(open(&k, None, &v1_of(&raw), None).unwrap_err(), Error::Unopenable);
+        assert_eq!(open(&k, None, &v1_of(&[0u8; 28]), None).unwrap_err(), Error::Unopenable);
+    }
+
+    #[test]
+    fn a_tampered_body_or_a_wrong_tag_on_a_longer_envelope_is_refused() {
+        let k = [7u8; 32];
+        let good = raw_of(&seal(&k, &[1u8; 12], b"hello world", Some(b"u")).unwrap());
+        for at in [0, 12, 28, good.len() - 1] {
+            let mut raw = good.clone();
+            raw[at] ^= 0x80;
+            let text = u(&format!("enc:v2:{}", encode_base64url(&raw)));
+            assert_eq!(open(&k, None, &text, Some(b"u")).unwrap_err(), Error::Unopenable, "byte {at}");
+        }
+    }
+
+    #[test]
+    fn an_envelope_over_the_size_cap_is_refused_as_too_large() {
+        let k = [7u8; 32];
+        let mut units = u("enc:v1:");
+        units.resize(MAX_ENVELOPE_UNITS + 1, u16::from(b'A'));
+        assert_eq!(open(&k, None, &units, None).unwrap_err(), Error::TooLarge);
+    }
+
+    #[test]
+    fn an_envelope_whose_body_is_not_base64_is_refused() {
+        let k = [7u8; 32];
+        for text in ["enc:v1:!!!!!!!!", "enc:v1:====", "enc:v1:  \n ", "enc:v2:\u{1F512}\u{1F512}"] {
+            assert_eq!(open(&k, None, &u(text), Some(b"u")).unwrap_err(), Error::Unopenable, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_key_of_the_wrong_length_is_refused_before_any_envelope_is_read() {
+        let good = seal(&[7u8; 32], &[1u8; 12], b"x", None).unwrap();
+        assert_eq!(open(&[7u8; 31], None, &u(&good), None).unwrap_err(), Error::Input);
+        assert_eq!(open(&[7u8; 33], None, &u(&good), None).unwrap_err(), Error::Input);
+        assert_eq!(open(&[7u8; 32], Some(&[7u8; 16]), &u(&good), None).unwrap_err(), Error::Input);
+    }
 }
