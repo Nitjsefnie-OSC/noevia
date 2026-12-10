@@ -2,6 +2,7 @@
 // Shared by the v2 admin and approvals tests: jsdom rendered through Vite's SSR pipeline with a fetch stub that
 // records every request. jsdom is not a real browser: layout, focus rings and real network timing are not covered.
 const path = require('node:path');
+const { Worker } = require('node:worker_threads');
 const ROOT = path.join(__dirname, '..', '..');
 
 async function startServer() {
@@ -9,18 +10,42 @@ async function startServer() {
   return createServer({ configFile: false, root: ROOT, server: { middlewareMode: true }, appType: 'custom', plugins: [(await import('@vitejs/plugin-react')).default()] });
 }
 
-// Hard guards so a runaway test can never take the host down: a memory cap for the whole test process (checked every second, unref'd so it never keeps the process alive)
+// Hard guards so a runaway test can never take the host down: a memory cap for the whole test process (checked every second on both the main loop and an unstarvable watchdog thread, both unref'd so they never keep the process alive)
 // and a deadline for each withDom body (shorter than the runner's 120 s --test-timeout, so the DOM is unmounted and timers cleared before the runner gives up).
 const RSS_CAP_MB = Number(process.env.NOEVIA_TEST_RSS_MB) || 3072;
 const BODY_DEADLINE_MS = Number(process.env.NOEVIA_TEST_BODY_MS) || 100000;
+const MAX_REQUESTS = Number(process.env.NOEVIA_TEST_MAX_REQUESTS) || 5000;
 let guard = null;
+let guardWorker = null;
+const running = new Set();
+const WATCHDOG_SRC = `'use strict';
+const { workerData } = require('node:worker_threads');
+const fs = require('node:fs');
+setInterval(() => {
+  const mb = Math.round(process.memoryUsage().rss / 1048576);
+  if (mb > workerData.capMb) {
+    try { fs.writeSync(2, \`test memory guard (watchdog thread): \${mb} MB resident is over the \${workerData.capMb} MB cap; killing pid \${workerData.pid}\\n\`); } catch {}
+    process.kill(workerData.pid, 'SIGKILL');
+  }
+}, 1000);
+`;
 function startMemoryGuard() {
   if (guard) return;
   guard = setInterval(() => {
     const mb = Math.round(process.memoryUsage().rss / 1048576);
-    if (mb > RSS_CAP_MB) { process.stderr.write(`test memory guard: ${mb} MB resident is over the ${RSS_CAP_MB} MB cap; stopping this test process\n`); process.exit(1); }
+    if (mb > RSS_CAP_MB) {
+      const what = [...running].map((r) => `${r.where} (${r.requests.length} requests, ${Math.round((Date.now() - r.at) / 1000)} s open)`).join('; ') || 'no DOM open';
+      process.stderr.write(`test memory guard: ${mb} MB resident is over the ${RSS_CAP_MB} MB cap; open: ${what}; stopping this test process\n`);
+      process.exit(1);
+    }
   }, 1000);
   guard.unref();
+  if (!guardWorker) {
+    try {
+      guardWorker = new Worker(WATCHDOG_SRC, { eval: true, execArgv: [], workerData: { capMb: RSS_CAP_MB, pid: process.pid } });
+      guardWorker.unref();
+    } catch { /* fall back to main-thread interval if worker creation is unavailable */ }
+  }
 }
 
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -39,10 +64,11 @@ async function withDom(server, { role = 'admin', hash = '#/chat', search = '', h
   w.HTMLElement.prototype.hasPointerCapture = () => false;
   w.HTMLElement.prototype.releasePointerCapture = () => {};
   const saved = {};
+  const rafIds = new Set();
   const domNames = Object.getOwnPropertyNames(w).filter((k) => /^(HTML|SVG)\w*Element$|^(Element|Node|Event|MouseEvent|KeyboardEvent|MutationObserver|DocumentFragment|CustomEvent|FocusEvent|StorageEvent|HashChangeEvent|PointerEvent|File|FileReader|NodeFilter)$/.test(k));
   const names = ['window', 'document', 'localStorage', 'sessionStorage', 'navigator', 'fetch', 'Headers', 'ResizeObserver', 'IS_REACT_ACT_ENVIRONMENT', 'getComputedStyle', 'CSS', 'requestAnimationFrame', 'cancelAnimationFrame', ...domNames];
   for (const k of names) saved[k] = Object.getOwnPropertyDescriptor(global, k);
-  Object.assign(global, { CSS: w.CSS || { escape: (v) => String(v).replace(/["\\]/g, '\\$&'), supports: () => true }, window: w, document: w.document, localStorage: w.localStorage, sessionStorage: w.sessionStorage, Headers: w.Headers, ResizeObserver: class { observe() {} unobserve() {} disconnect() {} }, IS_REACT_ACT_ENVIRONMENT: true, getComputedStyle: w.getComputedStyle.bind(w), requestAnimationFrame: (f) => setTimeout(f, 0), cancelAnimationFrame: clearTimeout });
+  Object.assign(global, { CSS: w.CSS || { escape: (v) => String(v).replace(/["\\]/g, '\\$&'), supports: () => true }, window: w, document: w.document, localStorage: w.localStorage, sessionStorage: w.sessionStorage, Headers: w.Headers, ResizeObserver: class { observe() {} unobserve() {} disconnect() {} }, IS_REACT_ACT_ENVIRONMENT: true, getComputedStyle: w.getComputedStyle.bind(w), requestAnimationFrame: (f) => { const id = setTimeout(() => { rafIds.delete(id); f(performance.now()); }, 16); rafIds.add(id); return id; }, cancelAnimationFrame: (id) => { rafIds.delete(id); clearTimeout(id); } });
   Object.defineProperty(global, 'navigator', { value: w.navigator, configurable: true, writable: true });
   for (const k of domNames) Object.defineProperty(global, k, { value: w[k], configurable: true, writable: true });
   const requests = [];
@@ -51,6 +77,7 @@ async function withDom(server, { role = 'admin', hash = '#/chat', search = '', h
     const method = (init.method || 'GET').toUpperCase();
     let body;
     try { body = init.body ? JSON.parse(init.body) : undefined; } catch { body = init.body; }
+    if (requests.length >= MAX_REQUESTS) throw new Error(`withDom fetch exceeded ${MAX_REQUESTS} requests (last: ${method} ${rel}); possible runaway poll`);
     requests.push({ url: rel, method, body });
     const out = await handler(rel, method, body, requests);
     if (out instanceof Response) return out;
@@ -94,16 +121,31 @@ async function withDom(server, { role = 'admin', hash = '#/chat', search = '', h
     Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value);
     el.dispatchEvent(new w.Event('input', { bubbles: true }));
   });
+  const entry = { where: (new Error().stack.split('\n').find((l, i) => i > 1 && !l.includes('v2-dom-harness')) || '').trim(), requests, at: Date.now() };
+  running.add(entry);
   let deadline;
   try {
     const stop = new Promise((_, reject) => { deadline = setTimeout(() => reject(new Error(`withDom body ran longer than ${BODY_DEADLINE_MS} ms`)), BODY_DEADLINE_MS); });
     return await Promise.race([fn({ React, ssr, mount, settle, waitFor, q, qa, byText, click, setValue, text: () => w.document.body.textContent, requests, w, act }), stop]);
   } finally {
     clearTimeout(deadline);
-    await act(async () => { root.unmount(); });
+    running.delete(entry);
+    for (const id of rafIds) clearTimeout(id);
+    rafIds.clear();
+    let unmountTimer;
+    try {
+      await Promise.race([
+        act(async () => { root.unmount(); }),
+        new Promise((resolve) => { unmountTimer = setTimeout(resolve, 5000); }),
+      ]);
+    } catch { /* proceed to window teardown so timers and DOM cannot leak */ } finally {
+      clearTimeout(unmountTimer);
+    }
+    for (const id of rafIds) clearTimeout(id);
+    rafIds.clear();
     for (const [k, d] of Object.entries(saved)) { if (d) Object.defineProperty(global, k, d); else delete global[k]; }
     dom.window.close();
   }
 }
 
-module.exports = { startServer, withDom, json, RSS_CAP_MB, BODY_DEADLINE_MS };
+module.exports = { startServer, withDom, json, RSS_CAP_MB, BODY_DEADLINE_MS, MAX_REQUESTS };

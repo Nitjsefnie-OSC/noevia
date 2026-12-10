@@ -3747,7 +3747,8 @@ const GRAPH_CANARY: &str = "QA-GRAPH-CANARY-4417";
 
 #[test]
 fn the_chat_graph_switch_drives_a_whole_turn() {
-    for on in [false, true] {
+    // (graph switch, Brain v2 switch): off; on with the flat v1 graph; on with per-project folders.
+    for (on, v2) in [(false, false), (true, false), (true, true)] {
         let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
         cmd.args([
             "--ignored",
@@ -3761,16 +3762,24 @@ fn the_chat_graph_switch_drives_a_whole_turn() {
         } else {
             cmd.env_remove("NOEVIA_FEATURE_BRAIN_CONTEXT");
         }
+        if v2 {
+            cmd.env("NOEVIA_MEMORY_V2", "1");
+        } else {
+            cmd.env_remove("NOEVIA_MEMORY_V2");
+        }
         let out = cmd.output().unwrap();
         let text = format!(
             "{}\n{}",
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
-        assert!(out.status.success(), "phase on={on} failed:\n{text}");
+        assert!(
+            out.status.success(),
+            "phase on={on} v2={v2} failed:\n{text}"
+        );
         assert!(
             text.contains("1 passed"),
-            "phase on={on} ran nothing:\n{text}"
+            "phase on={on} v2={v2} ran nothing:\n{text}"
         );
     }
 }
@@ -3909,6 +3918,7 @@ async fn chat_graph_whole_turn_inner() {
         .ok()
         .as_deref()
         == Some("true");
+    let v2 = std::env::var("NOEVIA_MEMORY_V2").ok().as_deref() == Some("1");
     engine_admission::authority::global()
         .node_session("qa-chat-graph-boot", 1)
         .unwrap();
@@ -3925,7 +3935,11 @@ async fn chat_graph_whole_turn_inner() {
     let engine = listen(move |r| engine_service(Arc::clone(&s2), r)).await;
     let engine_url = format!("http://{engine}/v1/chat/completions");
     let f = if on {
-        front_with(core, &[("NOEVIA_FEATURE_BRAIN_CONTEXT", "true".to_owned())]).await
+        let mut env = vec![("NOEVIA_FEATURE_BRAIN_CONTEXT", "true".to_owned())];
+        if v2 {
+            env.push(("NOEVIA_MEMORY_V2", "1".to_owned()));
+        }
+        front_with(core, &env).await
     } else {
         front(core).await
     };
@@ -3933,6 +3947,18 @@ async fn chat_graph_whole_turn_inner() {
     let root = server_projects::store::user_dir(&f.data, &f.user)
         .unwrap()
         .join(noevia_server::chat_graph::FOLDER);
+    let brain = root.clone();
+    // v2: the project chat lives in its own folder; v1: the flat graph.
+    let root = if v2 {
+        brain
+            .join("projects")
+            .join(chat_graph_writer::root::project_folder(
+                GRAPH_PROJECT,
+                "QA Graph",
+            ))
+    } else {
+        brain.clone()
+    };
     let first = format!("Which tomatoes grow best in clay? {GRAPH_CANARY}");
 
     let (status, done, sent, prepared) =
@@ -3957,6 +3983,11 @@ async fn chat_graph_whole_turn_inner() {
     let text = std::fs::read_to_string(&page).unwrap();
     assert!(text.contains(GRAPH_CANARY), "{text}");
     assert!(root.join("journals").is_dir());
+    if v2 {
+        // Nothing of this chat in the v1 flat folders; the global scope is not made by a project chat.
+        assert!(!brain.join("pages").exists(), "v2 wrote the flat graph");
+        assert!(!brain.join("global").join("pages").exists());
+    }
     // The user adds a note; the next turn's prompt carries the page, fenced as data, the note quoted.
     std::fs::write(
         &page,

@@ -1,236 +1,1324 @@
 {
- "en": [
-  ["fast","hi there!"],
-  ["fast","What is the capital of France?"],
-  ["fast","thanks, that helped"],
-  ["fast","How many days are in a leap year?"],
-  ["smart","Compare the trade-offs of event sourcing versus a CRUD database for an inventory system, and recommend one for a small team."],
-  ["smart","A train leaves at 3pm going 60 mph and another at 4pm going 80 mph on the same track. When does the second catch up? Explain step by step."],
-  ["smart","Draft a three-phase plan to migrate a monolith to services, with risks and rollback for each phase."],
-  ["smart","Summarize the main arguments for and against a four-day work week and weigh them."],
-  ["code","Why does this Python raise KeyError?\nd = {}\nprint(d[\"x\"])"],
-  ["code","Write a TypeScript function that debounces another function."],
-  ["code","Explain what this regex does: ^(?=.*\\d)[A-Za-z\\d]{8,}$"],
-  ["code","My React component re-renders forever when I call setState inside useEffect with no dependency array. Fix it."],
-  ["fast","good morning"],
-  ["fast","ok cool"],
-  ["fast","what's 15% of 200?"],
-  ["fast","Who wrote Pride and Prejudice?"],
-  ["fast","translate 'thank you' to Spanish"],
-  ["fast","is it spelled 'definately' or 'definitely'?"],
-  ["fast","Tell me a short joke"],
-  ["fast","What does CPU stand for?"],
-  ["smart","Why did the Roman Empire decline? Give the three strongest explanations and how historians weigh them."],
-  ["smart","I have $5,000 of credit card debt at 22% and $10,000 in a car loan at 6%. Walk me through how to think about paying them down."],
-  ["smart","Write a 300-word cover letter for a junior data analyst role."],
-  ["smart","What are the second-order effects of remote work on city centres?"],
-  ["smart","Design a weekly study schedule for learning organic chemistry while working full time."],
-  ["smart","If all bloops are razzies and some razzies are lazzies, can we conclude some bloops are lazzies? Justify."],
-  ["smart","Critique this argument: 'Crime fell after we hired more police, so police reduce crime.'"],
-  ["smart","Outline the pros and cons of nuclear power for a debate."],
-  ["code","How do I reverse a linked list in Java?"],
-  ["code","git says 'detached HEAD'. What happened and how do I get back to main?"],
-  ["code","Convert this SQL to use a JOIN instead of a subquery: SELECT name FROM users WHERE id IN (SELECT user_id FROM orders)"],
-  ["code","TypeError: Cannot read properties of undefined (reading 'map') — what causes this?"],
-  ["code","Write a bash one-liner that counts lines in all .py files."],
-  ["code","What's the time complexity of quicksort and why?"],
-  ["code","Refactor this to async/await: fetch(u).then(r=>r.json()).then(d=>console.log(d))"],
-  ["code","Set up a Dockerfile for a Node 20 Express app."],
-  ["fast","hey"],
-  ["fast","what time zone is Tokyo in?"],
-  ["fast","convert 5 km to miles"],
-  ["fast","nice, thank you!"],
-  ["fast","synonym for happy?"],
-  ["fast","What's the boiling point of water in Fahrenheit?"],
-  ["fast","who painted the Mona Lisa"],
-  ["fast","yes please"],
-  ["fast","How do you say goodbye in French?"],
-  ["fast","what is the square root of 144"],
-  ["smart","Explain why the sky is blue in a way a ten-year-old would understand, then add the physics for an adult."],
-  ["smart","Help me decide between renting and buying a home; list the factors and how to weigh them."],
-  ["smart","Write a short story opening about a lighthouse keeper who finds a letter."],
-  ["smart","What caused the 2008 financial crisis and what lessons did regulators draw?"],
-  ["smart","Plan a 5-day trip to Portugal with a moderate budget, day by day."],
-  ["smart","Three people check into a hotel room that costs $30... explain the missing dollar riddle."],
-  ["smart","Summarize the key ideas of stoicism and how to apply them at work."],
-  ["smart","Evaluate the ethics of using AI to grade student essays."],
-  ["smart","Draft an email to my team announcing a reorganization, empathetic but clear."],
-  ["smart","Compare three approaches to learning a language as an adult and recommend one."],
-  ["code","What does `git rebase -i HEAD~3` do?"],
-  ["code","Fix: IndentationError: unexpected indent in my Python script"],
-  ["code","Write a SQL query to find the second highest salary."],
-  ["code","How do I center a div with CSS grid?"],
-  ["code","Explain the difference between let, const and var in JavaScript."],
-  ["code","My Docker container exits immediately with code 0. Why?"],
-  ["code","Write a Rust function that returns the nth Fibonacci number."],
-  ["code","What is a race condition and how does a mutex prevent it?"],
-  ["code","Why does `[] + {}` equal '[object Object]' in JavaScript?"],
-  ["code","Make this Python loop a list comprehension: out=[]\nfor x in xs:\n  if x>0: out.append(x*2)"],
-  ["fast","morning!"],
-  ["fast","what's 7 times 8"],
-  ["fast","capital of Australia?"],
-  ["fast","great, thanks a lot"],
-  ["fast","spell 'necessary'"],
-  ["fast","how many ounces in a pound"],
-  ["fast","when is Christmas"],
-  ["fast","what does NASA stand for"],
-  ["fast","lol ok"],
-  ["fast","opposite of ancient?"],
-  ["smart","Give me feedback on this thesis statement: 'Social media harms democracy.' How can I make it stronger?"],
-  ["smart","What should I consider before quitting my job to start a business?"],
-  ["smart","Write a eulogy for a beloved grandfather who loved fishing."],
-  ["smart","Explain inflation and how interest rates affect it."],
-  ["smart","Create a meal plan for a week for a vegetarian athlete."],
-  ["smart","Why do some countries drive on the left? Trace the history."],
-  ["smart","Help me prepare answers for common behavioural interview questions."],
-  ["smart","Is it better to pay off a mortgage early or invest? Walk through both."],
-  ["smart","Write a persuasive paragraph on why cities should add bike lanes."],
-  ["smart","Analyse the themes of Orwell's 1984."],
-  ["code","How do I read a JSON file in Python?"],
-  ["code","What's the difference between a process and a thread?"],
-  ["code","npm ERR! ERESOLVE unable to resolve dependency tree — how do I fix it?"],
-  ["code","Write a regex that matches US phone numbers."],
-  ["code","Explain Big-O of binary search."],
-  ["code","How do I undo the last git commit but keep the changes?"],
-  ["code","Write a Go HTTP server that returns hello."],
-  ["code","Why is my CSS flexbox item not shrinking?"],
-  ["code","What does async/await do in C#?"],
-  ["code","Optimize this SQL: SELECT * FROM orders WHERE YEAR(created)=2025"]
- ],
- "de": [
-  ["fast","Hallo, guten Morgen!"],
-  ["fast","Wie heißt die Hauptstadt von Kanada?"],
-  ["fast","Danke, das hat mir geholfen."],
-  ["fast","Wie viele Minuten hat ein Tag?"],
-  ["fast","Was bedeutet die Abkürzung „z. B.“?"],
-  ["smart","Vergleiche Wärmepumpe und Gasheizung für ein Einfamilienhaus aus den 1980ern und gib eine begründete Empfehlung."],
-  ["smart","Erkläre Schritt für Schritt, warum die Inflation steigt, wenn die Zentralbank die Zinsen lange niedrig hält."],
-  ["smart","Schreib mir einen Plan für die Einarbeitung einer neuen Kollegin in den ersten vier Wochen, mit Zielen pro Woche."],
-  ["smart","Welche Argumente sprechen für und gegen ein Tempolimit auf Autobahnen? Wäge sie gegeneinander ab."],
-  ["smart","Formuliere eine höfliche, aber bestimmte E-Mail an den Vermieter wegen einer seit Wochen defekten Heizung."],
-  ["code","Warum wirft mein Python-Skript einen IndexError: list index out of range?"],
-  ["code","Schreib eine JavaScript-Funktion, die prüft, ob ein String ein Palindrom ist."],
-  ["code","Was macht dieser reguläre Ausdruck: ^\\d{5}$"],
-  ["code","Mein Docker-Build bricht mit „COPY failed: file not found in build context“ ab. Woran liegt das?"],
-  ["code","Wie schreibe ich in SQL eine Abfrage, die alle Kunden ohne Bestellung findet?"]
- ],
- "fr": [
-  ["fast","Salut !"],
-  ["fast","Quelle est la capitale de l'Australie ?"],
-  ["fast","Merci beaucoup, c'est parfait."],
-  ["fast","Combien font 12 fois 8 ?"],
-  ["fast","Comment dit-on « chat » en anglais ?"],
-  ["smart","Compare les avantages et les inconvénients du télétravail pour une petite entreprise et recommande une organisation."],
-  ["smart","Explique pourquoi les saisons existent, en partant de l'inclinaison de la Terre, étape par étape."],
-  ["smart","Rédige un plan d'entraînement de huit semaines pour courir un premier 10 km, avec la progression semaine par semaine."],
-  ["smart","Quelles sont les causes principales de la Révolution française et comment les historiens les hiérarchisent-ils ?"],
-  ["smart","Écris une lettre de motivation d'environ 250 mots pour un poste d'assistant de bibliothèque."],
-  ["code","Pourquoi mon code Java lève-t-il une NullPointerException quand j'appelle une méthode sur un objet ?"],
-  ["code","Écris une fonction Python qui inverse les mots d'une phrase."],
-  ["code","Que fait la commande git cherry-pick et quand faut-il l'utiliser ?"],
-  ["code","Mon CSS flexbox n'aligne pas les éléments verticalement, comment corriger align-items ?"],
-  ["code","Corrige cette erreur TypeScript : Property 'name' does not exist on type '{}'."]
- ],
- "es": [
-  ["fast","¡Hola, buenas tardes!"],
-  ["fast","¿Cuál es la capital de Perú?"],
-  ["fast","Gracias, me ha servido mucho."],
-  ["fast","¿Cuántos centímetros tiene un metro?"],
-  ["fast","¿Cómo se escribe correctamente, «haber» o «a ver», en «vamos a ver»?"],
-  ["smart","Compara alquilar un piso en el centro frente a comprar uno en las afueras para una pareja joven y recomiéndales una opción."],
-  ["smart","Explica paso a paso cómo funciona el interés compuesto con un ejemplo de ahorro a veinte años."],
-  ["smart","Diseña un menú semanal equilibrado para una familia de cuatro con un presupuesto ajustado."],
-  ["smart","¿Cuáles fueron las causas de la caída del Imperio Romano de Occidente y cómo se relacionan entre sí?"],
-  ["smart","Escribe un discurso breve y emotivo para la boda de mi mejor amigo, con un toque de humor."],
-  ["code","¿Por qué mi bucle for en JavaScript imprime siempre el último valor cuando uso var dentro de un setTimeout?"],
-  ["code","Escribe una función en Go que lea un fichero línea a línea."],
-  ["code","¿Qué significa el error de Python «ModuleNotFoundError: No module named requests»?"],
-  ["code","Convierte esta consulta SQL para que use LEFT JOIN en lugar de NOT IN."],
-  ["code","¿Cómo hago que mi script de bash se detenga si falla cualquier comando?"]
- ],
- "it": [
-  ["fast","Ciao, come va?"],
-  ["fast","Qual è la capitale della Norvegia?"],
-  ["fast","Grazie mille, perfetto."],
-  ["fast","Quanti giorni ha febbraio in un anno bisestile?"],
-  ["fast","Come si dice « buongiorno » in tedesco?"],
-  ["smart","Confronta i pro e i contro di un'auto elettrica rispetto a un'ibrida per chi fa 15.000 km all'anno e dammi un consiglio."],
-  ["smart","Spiegami passo per passo come funziona la fotosintesi e perché è importante per il clima."],
-  ["smart","Prepara un itinerario di una settimana in Sicilia con tappe, spostamenti e un budget medio."],
-  ["smart","Quali sono le argomentazioni a favore e contro la settimana lavorativa di quattro giorni? Valutale."],
-  ["smart","Scrivi una email cortese ma ferma a un fornitore che consegna sempre in ritardo."],
-  ["code","Perché il mio programma C va in segmentation fault quando uso un puntatore non inizializzato?"],
-  ["code","Scrivi una funzione Python che conti le occorrenze di ogni parola in un testo."],
-  ["code","Che differenza c'è tra == e === in JavaScript?"],
-  ["code","Il mio container Docker non riesce a collegarsi al database sull'host, come configuro la rete?"],
-  ["code","Come scrivo una regex che riconosca un indirizzo email semplice?"]
- ],
- "nb": [
-  ["fast","Hei, god morgen!"],
-  ["fast","Hva er hovedstaden i Island?"],
-  ["fast","Takk, det hjalp."],
-  ["fast","Hvor mange uker er det i et år?"],
-  ["fast","Hva heter «vindu» på engelsk?"],
-  ["smart","Sammenlign varmepumpe og vedovn for en hytte på fjellet, og gi en begrunnet anbefaling."],
-  ["smart","Forklar trinn for trinn hvordan rentes rente virker, med et eksempel over tjue år."],
-  ["smart","Lag en treningsplan på tolv uker for å gå på ski i Birkebeinerrennet, med progresjon uke for uke."],
-  ["smart","Hva er argumentene for og imot eiendomsskatt? Vei dem mot hverandre."],
-  ["smart","Skriv en høflig, men tydelig e-post til borettslaget om støy fra naboen om natten."],
-  ["code","Hvorfor får jeg «TypeError: 'NoneType' object is not subscriptable» i Python?"],
-  ["code","Skriv en funksjon i JavaScript som fjerner duplikater fra en liste."],
-  ["code","Hva gjør kommandoen git stash pop, og når bør jeg bruke den?"],
-  ["code","Hvordan skriver jeg en SQL-spørring som teller ordrer per kunde?"],
-  ["code","Bash-skriptet mitt feiler med «permission denied» når jeg kjører det. Hva er galt?"]
- ],
- "nl": [
-  ["fast","Hoi, goedemorgen!"],
-  ["fast","Wat is de hoofdstad van België?"],
-  ["fast","Bedankt, dat hielp."],
-  ["fast","Hoeveel seconden zitten er in een uur?"],
-  ["fast","Hoe zeg je « dank je wel » in het Frans?"],
-  ["smart","Vergelijk een warmtepomp met een cv-ketel voor een rijtjeshuis uit 1975 en geef een onderbouwd advies."],
-  ["smart","Leg stap voor stap uit waarom de zeespiegel stijgt als het klimaat opwarmt."],
-  ["smart","Maak een studieplan van tien weken om mijn rijbewijs-theorie te halen naast een fulltime baan."],
-  ["smart","Wat zijn de argumenten voor en tegen rekeningrijden? Weeg ze tegen elkaar af."],
-  ["smart","Schrijf een vriendelijke maar duidelijke brief aan de gemeente over een kapotte lantaarnpaal in onze straat."],
-  ["code","Waarom geeft mijn Java-programma een ArrayIndexOutOfBoundsException?"],
-  ["code","Schrijf een Python-functie die controleert of een getal een priemgetal is."],
-  ["code","Wat doet git reset --hard precies en waarom is het gevaarlijk?"],
-  ["code","Mijn React-component toont oude data na een update van de state. Hoe los ik dat op?"],
-  ["code","Hoe schrijf ik een regex die een Nederlandse postcode zoals 1234 AB herkent?"]
- ],
- "pt": [
-  ["fast","Olá, tudo bem?"],
-  ["fast","Qual é a capital do Chile?"],
-  ["fast","Obrigado, ajudou bastante."],
-  ["fast","Quantos gramas tem um quilo?"],
-  ["fast","Como se diz « obrigado » em italiano?"],
-  ["smart","Compare morar de aluguel e financiar um apartamento em São Paulo para um casal jovem e recomende uma opção."],
-  ["smart","Explique passo a passo como a vacina ensina o sistema imunológico a reconhecer um vírus."],
-  ["smart","Monte um roteiro de dez dias pelo Nordeste do Brasil com deslocamentos e um orçamento médio."],
-  ["smart","Quais são os argumentos a favor e contra o voto obrigatório? Avalie cada um."],
-  ["smart","Escreva um e-mail educado para o meu chefe pedindo para mudar o horário de trabalho às sextas."],
-  ["code","Por que meu código Python dá « IndentationError: expected an indented block »?"],
-  ["code","Escreva uma função em JavaScript que ordene uma lista de objetos pela data."],
-  ["code","O que faz o comando git merge --squash?"],
-  ["code","Minha API em Node.js retorna erro de CORS no navegador. Como corrijo?"],
-  ["code","Como faço uma consulta SQL que mostre os cinco produtos mais vendidos?"]
- ],
- "sv": [
-  ["fast","Hej hej!"],
-  ["fast","Vad heter Finlands huvudstad?"],
-  ["fast","Tack, det var till stor hjälp."],
-  ["fast","Hur många dagar har en vecka?"],
-  ["fast","Vad heter « fönster » på tyska?"],
-  ["smart","Jämför bergvärme och luft-vattenvärmepump för en villa i Norrland och ge en motiverad rekommendation."],
-  ["smart","Förklara steg för steg varför det blir mörkare tidigare på hösten i Sverige."],
-  ["smart","Gör en plan för de första tre månaderna i ett nytt jobb som projektledare, med mål per månad."],
-  ["smart","Vilka argument finns för och emot sexdagarsvecka i skolan? Väg dem mot varandra."],
-  ["smart","Skriv ett vänligt men bestämt mejl till hyresvärden om fukt i badrummet."],
-  ["code","Varför får jag « KeyError » när jag läser från en dict i Python?"],
-  ["code","Skriv en funktion i C# som vänder på en sträng."],
-  ["code","Vad är skillnaden mellan git fetch och git pull?"],
-  ["code","Min Node-app kraschar med « EADDRINUSE: address already in use ». Vad betyder det?"],
-  ["code","Hur skriver jag ett reguljärt uttryck som matchar ett svenskt personnummer i formatet ÅÅMMDD-XXXX?"]
- ]
+  "en": [
+    [
+      "fast",
+      "hi there!"
+    ],
+    [
+      "fast",
+      "What is the capital of France?"
+    ],
+    [
+      "fast",
+      "thanks, that helped"
+    ],
+    [
+      "fast",
+      "How many days are in a leap year?"
+    ],
+    [
+      "smart",
+      "Compare the trade-offs of event sourcing versus a CRUD database for an inventory system, and recommend one for a small team."
+    ],
+    [
+      "smart",
+      "A train leaves at 3pm going 60 mph and another at 4pm going 80 mph on the same track. When does the second catch up? Explain step by step."
+    ],
+    [
+      "smart",
+      "Draft a three-phase plan to migrate a monolith to services, with risks and rollback for each phase."
+    ],
+    [
+      "smart",
+      "Summarize the main arguments for and against a four-day work week and weigh them."
+    ],
+    [
+      "code",
+      "Why does this Python raise KeyError?\nd = {}\nprint(d[\"x\"])"
+    ],
+    [
+      "code",
+      "Write a TypeScript function that debounces another function."
+    ],
+    [
+      "code",
+      "Explain what this regex does: ^(?=.*\\d)[A-Za-z\\d]{8,}$"
+    ],
+    [
+      "code",
+      "My React component re-renders forever when I call setState inside useEffect with no dependency array. Fix it."
+    ],
+    [
+      "fast",
+      "good morning"
+    ],
+    [
+      "fast",
+      "ok cool"
+    ],
+    [
+      "fast",
+      "what's 15% of 200?"
+    ],
+    [
+      "fast",
+      "Who wrote Pride and Prejudice?"
+    ],
+    [
+      "fast",
+      "translate 'thank you' to Spanish"
+    ],
+    [
+      "fast",
+      "is it spelled 'definately' or 'definitely'?"
+    ],
+    [
+      "fast",
+      "Tell me a short joke"
+    ],
+    [
+      "fast",
+      "What does CPU stand for?"
+    ],
+    [
+      "smart",
+      "Why did the Roman Empire decline? Give the three strongest explanations and how historians weigh them."
+    ],
+    [
+      "smart",
+      "I have $5,000 of credit card debt at 22% and $10,000 in a car loan at 6%. Walk me through how to think about paying them down."
+    ],
+    [
+      "smart",
+      "Write a 300-word cover letter for a junior data analyst role."
+    ],
+    [
+      "smart",
+      "What are the second-order effects of remote work on city centres?"
+    ],
+    [
+      "smart",
+      "Design a weekly study schedule for learning organic chemistry while working full time."
+    ],
+    [
+      "smart",
+      "If all bloops are razzies and some razzies are lazzies, can we conclude some bloops are lazzies? Justify."
+    ],
+    [
+      "smart",
+      "Critique this argument: 'Crime fell after we hired more police, so police reduce crime.'"
+    ],
+    [
+      "smart",
+      "Outline the pros and cons of nuclear power for a debate."
+    ],
+    [
+      "code",
+      "How do I reverse a linked list in Java?"
+    ],
+    [
+      "code",
+      "git says 'detached HEAD'. What happened and how do I get back to main?"
+    ],
+    [
+      "code",
+      "Convert this SQL to use a JOIN instead of a subquery: SELECT name FROM users WHERE id IN (SELECT user_id FROM orders)"
+    ],
+    [
+      "code",
+      "TypeError: Cannot read properties of undefined (reading 'map') — what causes this?"
+    ],
+    [
+      "code",
+      "Write a bash one-liner that counts lines in all .py files."
+    ],
+    [
+      "code",
+      "What's the time complexity of quicksort and why?"
+    ],
+    [
+      "code",
+      "Refactor this to async/await: fetch(u).then(r=>r.json()).then(d=>console.log(d))"
+    ],
+    [
+      "code",
+      "Set up a Dockerfile for a Node 20 Express app."
+    ],
+    [
+      "fast",
+      "hey"
+    ],
+    [
+      "fast",
+      "what time zone is Tokyo in?"
+    ],
+    [
+      "fast",
+      "convert 5 km to miles"
+    ],
+    [
+      "fast",
+      "nice, thank you!"
+    ],
+    [
+      "fast",
+      "synonym for happy?"
+    ],
+    [
+      "fast",
+      "What's the boiling point of water in Fahrenheit?"
+    ],
+    [
+      "fast",
+      "who painted the Mona Lisa"
+    ],
+    [
+      "fast",
+      "yes please"
+    ],
+    [
+      "fast",
+      "How do you say goodbye in French?"
+    ],
+    [
+      "fast",
+      "what is the square root of 144"
+    ],
+    [
+      "smart",
+      "Explain why the sky is blue in a way a ten-year-old would understand, then add the physics for an adult."
+    ],
+    [
+      "smart",
+      "Help me decide between renting and buying a home; list the factors and how to weigh them."
+    ],
+    [
+      "smart",
+      "Write a short story opening about a lighthouse keeper who finds a letter."
+    ],
+    [
+      "smart",
+      "What caused the 2008 financial crisis and what lessons did regulators draw?"
+    ],
+    [
+      "smart",
+      "Plan a 5-day trip to Portugal with a moderate budget, day by day."
+    ],
+    [
+      "smart",
+      "Three people check into a hotel room that costs $30... explain the missing dollar riddle."
+    ],
+    [
+      "smart",
+      "Summarize the key ideas of stoicism and how to apply them at work."
+    ],
+    [
+      "smart",
+      "Evaluate the ethics of using AI to grade student essays."
+    ],
+    [
+      "smart",
+      "Draft an email to my team announcing a reorganization, empathetic but clear."
+    ],
+    [
+      "smart",
+      "Compare three approaches to learning a language as an adult and recommend one."
+    ],
+    [
+      "code",
+      "What does `git rebase -i HEAD~3` do?"
+    ],
+    [
+      "code",
+      "Fix: IndentationError: unexpected indent in my Python script"
+    ],
+    [
+      "code",
+      "Write a SQL query to find the second highest salary."
+    ],
+    [
+      "code",
+      "How do I center a div with CSS grid?"
+    ],
+    [
+      "code",
+      "Explain the difference between let, const and var in JavaScript."
+    ],
+    [
+      "code",
+      "My Docker container exits immediately with code 0. Why?"
+    ],
+    [
+      "code",
+      "Write a Rust function that returns the nth Fibonacci number."
+    ],
+    [
+      "code",
+      "What is a race condition and how does a mutex prevent it?"
+    ],
+    [
+      "code",
+      "Why does `[] + {}` equal '[object Object]' in JavaScript?"
+    ],
+    [
+      "code",
+      "Make this Python loop a list comprehension: out=[]\nfor x in xs:\n  if x>0: out.append(x*2)"
+    ],
+    [
+      "fast",
+      "morning!"
+    ],
+    [
+      "fast",
+      "what's 7 times 8"
+    ],
+    [
+      "fast",
+      "capital of Australia?"
+    ],
+    [
+      "fast",
+      "great, thanks a lot"
+    ],
+    [
+      "fast",
+      "spell 'necessary'"
+    ],
+    [
+      "fast",
+      "how many ounces in a pound"
+    ],
+    [
+      "fast",
+      "when is Christmas"
+    ],
+    [
+      "fast",
+      "what does NASA stand for"
+    ],
+    [
+      "fast",
+      "lol ok"
+    ],
+    [
+      "fast",
+      "opposite of ancient?"
+    ],
+    [
+      "smart",
+      "Give me feedback on this thesis statement: 'Social media harms democracy.' How can I make it stronger?"
+    ],
+    [
+      "smart",
+      "What should I consider before quitting my job to start a business?"
+    ],
+    [
+      "smart",
+      "Write a eulogy for a beloved grandfather who loved fishing."
+    ],
+    [
+      "smart",
+      "Explain inflation and how interest rates affect it."
+    ],
+    [
+      "smart",
+      "Create a meal plan for a week for a vegetarian athlete."
+    ],
+    [
+      "smart",
+      "Why do some countries drive on the left? Trace the history."
+    ],
+    [
+      "smart",
+      "Help me prepare answers for common behavioural interview questions."
+    ],
+    [
+      "smart",
+      "Is it better to pay off a mortgage early or invest? Walk through both."
+    ],
+    [
+      "smart",
+      "Write a persuasive paragraph on why cities should add bike lanes."
+    ],
+    [
+      "smart",
+      "Analyse the themes of Orwell's 1984."
+    ],
+    [
+      "code",
+      "How do I read a JSON file in Python?"
+    ],
+    [
+      "code",
+      "What's the difference between a process and a thread?"
+    ],
+    [
+      "code",
+      "npm ERR! ERESOLVE unable to resolve dependency tree — how do I fix it?"
+    ],
+    [
+      "code",
+      "Write a regex that matches US phone numbers."
+    ],
+    [
+      "code",
+      "Explain Big-O of binary search."
+    ],
+    [
+      "code",
+      "How do I undo the last git commit but keep the changes?"
+    ],
+    [
+      "code",
+      "Write a Go HTTP server that returns hello."
+    ],
+    [
+      "code",
+      "Why is my CSS flexbox item not shrinking?"
+    ],
+    [
+      "code",
+      "What does async/await do in C#?"
+    ],
+    [
+      "code",
+      "Optimize this SQL: SELECT * FROM orders WHERE YEAR(created)=2025"
+    ],
+    [
+      "fast",
+      "Hey!"
+    ],
+    [
+      "fast",
+      "Good morning!"
+    ],
+    [
+      "fast",
+      "Thanks a bunch!"
+    ],
+    [
+      "fast",
+      "How is your day going?"
+    ],
+    [
+      "fast",
+      "See you later!"
+    ],
+    [
+      "fast",
+      "Haha that is hilarious."
+    ],
+    [
+      "fast",
+      "Awesome, appreciate it."
+    ],
+    [
+      "fast",
+      "Hi there, just checking in."
+    ],
+    [
+      "fast",
+      "Good night!"
+    ],
+    [
+      "fast",
+      "Cool, got it."
+    ],
+    [
+      "fast",
+      "Nice work on that!"
+    ],
+    [
+      "fast",
+      "Hey buddy, what is up?"
+    ],
+    [
+      "fast",
+      "Sounds great to me."
+    ],
+    [
+      "fast",
+      "Cheers!"
+    ],
+    [
+      "fast",
+      "Thank you so much for the help."
+    ],
+    [
+      "fast",
+      "Hope you are having a good week."
+    ],
+    [
+      "fast",
+      "Yep, makes total sense."
+    ],
+    [
+      "fast",
+      "Alright, talk soon."
+    ],
+    [
+      "fast",
+      "Hello!"
+    ],
+    [
+      "fast",
+      "No worries at all."
+    ],
+    [
+      "fast",
+      "Glad to hear it!"
+    ],
+    [
+      "fast",
+      "What is the capital of Norway?"
+    ],
+    [
+      "fast",
+      "Convert 72 Fahrenheit to Celsius."
+    ],
+    [
+      "fast",
+      "How many bytes are in a kibibyte?"
+    ],
+    [
+      "fast",
+      "What port does HTTPS use by default?"
+    ],
+    [
+      "fast",
+      "When did the Berlin Wall fall?"
+    ],
+    [
+      "fast",
+      "What is the chemical symbol for tungsten?"
+    ],
+    [
+      "fast",
+      "How many minutes are in 3.5 hours?"
+    ],
+    [
+      "fast",
+      "What does HTTP 429 mean?"
+    ],
+    [
+      "fast",
+      "What is the freezing point of ethanol?"
+    ],
+    [
+      "fast",
+      "How many sides does a dodecagon have?"
+    ],
+    [
+      "fast",
+      "What is the ISO currency code for Japan?"
+    ],
+    [
+      "fast",
+      "What does CIDR stand for?"
+    ],
+    [
+      "fast",
+      "How many grams are in one pound?"
+    ],
+    [
+      "fast",
+      "What planet is closest to the Sun?"
+    ],
+    [
+      "fast",
+      "What is the square root of 144?"
+    ],
+    [
+      "fast",
+      "What is the airport code for Oslo Gardermoen?"
+    ],
+    [
+      "fast",
+      "What year was Rust 1.0 released?"
+    ],
+    [
+      "fast",
+      "What is the boiling point of water at sea level in Kelvin?"
+    ],
+    [
+      "fast",
+      "What does SLA stand for?"
+    ],
+    [
+      "fast",
+      "How many bits are in an IPv6 address?"
+    ],
+    [
+      "smart",
+      "Prove that there are infinitely many prime numbers congruent to 3 mod 4."
+    ],
+    [
+      "smart",
+      "Solve the recurrence a_n = 3 a_{n-1} - 2 a_{n-2} with a_0 = 1, a_1 = 4."
+    ],
+    [
+      "smart",
+      "A fair coin is tossed until two consecutive heads appear. What is the expected number of tosses?"
+    ],
+    [
+      "smart",
+      "Compare the time complexity of Fibonacci heaps vs binary heaps for Dijkstra on sparse graphs and prove the bound."
+    ],
+    [
+      "smart",
+      "Find all real solutions to x^4 - 5x^2 + 4 = 0 and verify each root."
+    ],
+    [
+      "smart",
+      "In a room of 30 people, derive the exact probability that at least three share a birthday."
+    ],
+    [
+      "smart",
+      "Show whether the series sum_{n=1}^inf ln(1 + 1/n^2) converges and bound its tail."
+    ],
+    [
+      "smart",
+      "Three boxes contain gold/silver coins; explain Bayes update step by step when drawing two gold coins."
+    ],
+    [
+      "smart",
+      "Minimize f(x,y) = x^2 + y^2 subject to x + 2y = 5 using Lagrange multipliers."
+    ],
+    [
+      "smart",
+      "Prove that every tree with n >= 2 vertices has at least two leaves."
+    ],
+    [
+      "smart",
+      "Compute the determinant of a 4x4 tridiagonal matrix with 2 on the diagonal and -1 on off-diagonals."
+    ],
+    [
+      "smart",
+      "If P(A|B) = 0.7, P(B) = 0.4, and P(A) = 0.5, find P(B|A) and check independence."
+    ],
+    [
+      "smart",
+      "Derive the closed form for sum_{k=1}^n k^3 by induction."
+    ],
+    [
+      "smart",
+      "Analyze whether the Nash equilibrium in this 2x2 asymmetric game is mixed or pure."
+    ],
+    [
+      "smart",
+      "Prove that sqrt(3) is irrational."
+    ],
+    [
+      "smart",
+      "Calculate the eigenvalues and eigenvectors of [[4, 1], [2, 3]]."
+    ],
+    [
+      "smart",
+      "Determine the radius of convergence of sum_{n=0}^inf (2^n / n!) x^n."
+    ],
+    [
+      "smart",
+      "How many ways can 8 identical balls be placed into 4 distinct bins with at least 1 per bin?"
+    ],
+    [
+      "smart",
+      "Evaluate the definite integral of x * e^(-x^2) from 0 to infinity."
+    ],
+    [
+      "smart",
+      "Explain why the halting problem is undecidable using a diagonalization proof."
+    ],
+    [
+      "smart",
+      "Solve the system of congruences x = 2 (mod 3), x = 3 (mod 5), x = 2 (mod 7)."
+    ],
+    [
+      "smart",
+      "Design a 4-week migration plan from a monolith SQLite store to a sharded Postgres cluster with zero downtime."
+    ],
+    [
+      "smart",
+      "Create a step-by-step disaster recovery runbook for a 3-node home lab with encrypted offsite backups."
+    ],
+    [
+      "smart",
+      "Compare blue-green vs canary deployments for our inference gateway and propose a rollout plan."
+    ],
+    [
+      "smart",
+      "Outline an architecture roadmap to add multi-tenant rate limiting without increasing p99 latency."
+    ],
+    [
+      "smart",
+      "Plan a 6-milestone refactor to split our frontend bundle by 50% while preserving SSR."
+    ],
+    [
+      "smart",
+      "Draft a capacity planning model for 10 concurrent users on a 2-GPU inference host."
+    ],
+    [
+      "smart",
+      "Propose a testing strategy and release gates for an autonomous background agent."
+    ],
+    [
+      "smart",
+      "Design a phased observability rollout covering metrics, structured logs, and traces."
+    ],
+    [
+      "smart",
+      "Create a prioritization matrix for 8 engineering initiatives given 2 engineers and 6 weeks."
+    ],
+    [
+      "smart",
+      "Plan a zero-downtime TLS certificate rotation across 5 internal services."
+    ],
+    [
+      "smart",
+      "Design a fail-closed privacy boundary separating personal journal data from cloud APIs."
+    ],
+    [
+      "smart",
+      "Outline a sprint plan to cut Rust workspace compile times from 600s to under 200s."
+    ],
+    [
+      "smart",
+      "Propose an incident response playbook for GPU OOM crashes during peak hours."
+    ],
+    [
+      "smart",
+      "Draft a 90-day technical debt paydown roadmap with measurable exit criteria."
+    ],
+    [
+      "smart",
+      "Design a multi-tier caching architecture balancing VRAM, RAM, and NVMe."
+    ],
+    [
+      "smart",
+      "Plan a safe database schema migration for renaming a high-traffic foreign key column."
+    ],
+    [
+      "smart",
+      "Outline an evaluation methodology for comparing two routing policies in shadow mode."
+    ],
+    [
+      "smart",
+      "Create a vendor-neutral backup encryption plan using age keys and quarterly restore drills."
+    ],
+    [
+      "smart",
+      "Design a staged rollout for a new workspace switcher integrating 3 internal web apps."
+    ],
+    [
+      "smart",
+      "Propose an SLO budget and alerting policy for interactive chat TTFT under 3 seconds."
+    ],
+    [
+      "smart",
+      "Plan a hardware upgrade path for a home inference node constrained by 61 GiB RAM."
+    ],
+    [
+      "creative",
+      "Write a comprehensive 1,500-word technical whitepaper on local-first AI privacy."
+    ],
+    [
+      "creative",
+      "Draft a detailed postmortem report for a 45-minute queue-starvation outage."
+    ],
+    [
+      "creative",
+      "Write a thorough onboarding guide for new backend engineers joining our Rust team."
+    ],
+    [
+      "creative",
+      "Compose a long-form essay comparing open-weights MoE architectures with dense transformers."
+    ],
+    [
+      "creative",
+      "Draft a complete RFC document proposing a unified harness-level model router."
+    ],
+    [
+      "creative",
+      "Write an executive summary and quarterly engineering review covering 5 shipped milestones."
+    ],
+    [
+      "creative",
+      "Compose a detailed user manual section explaining how prompt caching works."
+    ],
+    [
+      "creative",
+      "Write a 1,200-word article explaining quantized KV caches and why f16 matters at 256K context."
+    ],
+    [
+      "creative",
+      "Draft a comprehensive security policy covering local-only private workspaces."
+    ],
+    [
+      "creative",
+      "Write a long-form case study on cutting web bundle size by 40% via lazy loading."
+    ],
+    [
+      "creative",
+      "Compose a detailed architecture decision record (ADR) for separating background agent queues."
+    ],
+    [
+      "creative",
+      "Write a thorough guide to benchmarking TTFT, prefill throughput, and decode tok/s."
+    ],
+    [
+      "creative",
+      "Draft a 1,000-word blog post on running hybrid SSM-attention models on consumer GPUs."
+    ],
+    [
+      "creative",
+      "Write a detailed stakeholder update explaining our Q4 reliability improvements."
+    ],
+    [
+      "creative",
+      "Compose a complete API reference narrative for our streaming chat SSE protocol."
+    ],
+    [
+      "creative",
+      "Write a long explanatory essay on memory-mapped weights and Linux cgroup page-cache reclaim."
+    ],
+    [
+      "creative",
+      "Draft a comprehensive release notes document summarizing 25 user-facing changes."
+    ],
+    [
+      "creative",
+      "Write an in-depth tutorial on writing deterministic unit tests for async Rust services."
+    ],
+    [
+      "creative",
+      "Compose a 1,500-word comparative analysis of single-GPU vs dual-GPU model placement."
+    ],
+    [
+      "creative",
+      "Write a detailed operational handbook for maintaining self-hosted inference servers."
+    ],
+    [
+      "creative",
+      "Draft a long-form proposal for integrating local NPU accelerators for embeddings."
+    ],
+    [
+      "creative",
+      "Write a haiku about a sleepy GPU fan."
+    ],
+    [
+      "creative",
+      "Give me 5 punchy taglines for a privacy-first local AI app."
+    ],
+    [
+      "creative",
+      "Tell a short, clean dad joke about Rust borrow checkers."
+    ],
+    [
+      "creative",
+      "Write a 2-sentence product blurb for an offline note-taking assistant."
+    ],
+    [
+      "creative",
+      "Brainstorm 6 catchy names for a fast local routing engine."
+    ],
+    [
+      "creative",
+      "Write a witty 1-line commit message for fixing a flapping watchdog."
+    ]
+  ],
+  "de": [
+    [
+      "fast",
+      "Hallo, guten Morgen!"
+    ],
+    [
+      "fast",
+      "Wie heißt die Hauptstadt von Kanada?"
+    ],
+    [
+      "fast",
+      "Danke, das hat mir geholfen."
+    ],
+    [
+      "fast",
+      "Wie viele Minuten hat ein Tag?"
+    ],
+    [
+      "fast",
+      "Was bedeutet die Abkürzung „z. B.“?"
+    ],
+    [
+      "smart",
+      "Vergleiche Wärmepumpe und Gasheizung für ein Einfamilienhaus aus den 1980ern und gib eine begründete Empfehlung."
+    ],
+    [
+      "smart",
+      "Erkläre Schritt für Schritt, warum die Inflation steigt, wenn die Zentralbank die Zinsen lange niedrig hält."
+    ],
+    [
+      "smart",
+      "Schreib mir einen Plan für die Einarbeitung einer neuen Kollegin in den ersten vier Wochen, mit Zielen pro Woche."
+    ],
+    [
+      "smart",
+      "Welche Argumente sprechen für und gegen ein Tempolimit auf Autobahnen? Wäge sie gegeneinander ab."
+    ],
+    [
+      "smart",
+      "Formuliere eine höfliche, aber bestimmte E-Mail an den Vermieter wegen einer seit Wochen defekten Heizung."
+    ],
+    [
+      "code",
+      "Warum wirft mein Python-Skript einen IndexError: list index out of range?"
+    ],
+    [
+      "code",
+      "Schreib eine JavaScript-Funktion, die prüft, ob ein String ein Palindrom ist."
+    ],
+    [
+      "code",
+      "Was macht dieser reguläre Ausdruck: ^\\d{5}$"
+    ],
+    [
+      "code",
+      "Mein Docker-Build bricht mit „COPY failed: file not found in build context“ ab. Woran liegt das?"
+    ],
+    [
+      "code",
+      "Wie schreibe ich in SQL eine Abfrage, die alle Kunden ohne Bestellung findet?"
+    ]
+  ],
+  "fr": [
+    [
+      "fast",
+      "Salut !"
+    ],
+    [
+      "fast",
+      "Quelle est la capitale de l'Australie ?"
+    ],
+    [
+      "fast",
+      "Merci beaucoup, c'est parfait."
+    ],
+    [
+      "fast",
+      "Combien font 12 fois 8 ?"
+    ],
+    [
+      "fast",
+      "Comment dit-on « chat » en anglais ?"
+    ],
+    [
+      "smart",
+      "Compare les avantages et les inconvénients du télétravail pour une petite entreprise et recommande une organisation."
+    ],
+    [
+      "smart",
+      "Explique pourquoi les saisons existent, en partant de l'inclinaison de la Terre, étape par étape."
+    ],
+    [
+      "smart",
+      "Rédige un plan d'entraînement de huit semaines pour courir un premier 10 km, avec la progression semaine par semaine."
+    ],
+    [
+      "smart",
+      "Quelles sont les causes principales de la Révolution française et comment les historiens les hiérarchisent-ils ?"
+    ],
+    [
+      "smart",
+      "Écris une lettre de motivation d'environ 250 mots pour un poste d'assistant de bibliothèque."
+    ],
+    [
+      "code",
+      "Pourquoi mon code Java lève-t-il une NullPointerException quand j'appelle une méthode sur un objet ?"
+    ],
+    [
+      "code",
+      "Écris une fonction Python qui inverse les mots d'une phrase."
+    ],
+    [
+      "code",
+      "Que fait la commande git cherry-pick et quand faut-il l'utiliser ?"
+    ],
+    [
+      "code",
+      "Mon CSS flexbox n'aligne pas les éléments verticalement, comment corriger align-items ?"
+    ],
+    [
+      "code",
+      "Corrige cette erreur TypeScript : Property 'name' does not exist on type '{}'."
+    ]
+  ],
+  "es": [
+    [
+      "fast",
+      "¡Hola, buenas tardes!"
+    ],
+    [
+      "fast",
+      "¿Cuál es la capital de Perú?"
+    ],
+    [
+      "fast",
+      "Gracias, me ha servido mucho."
+    ],
+    [
+      "fast",
+      "¿Cuántos centímetros tiene un metro?"
+    ],
+    [
+      "fast",
+      "¿Cómo se escribe correctamente, «haber» o «a ver», en «vamos a ver»?"
+    ],
+    [
+      "smart",
+      "Compara alquilar un piso en el centro frente a comprar uno en las afueras para una pareja joven y recomiéndales una opción."
+    ],
+    [
+      "smart",
+      "Explica paso a paso cómo funciona el interés compuesto con un ejemplo de ahorro a veinte años."
+    ],
+    [
+      "smart",
+      "Diseña un menú semanal equilibrado para una familia de cuatro con un presupuesto ajustado."
+    ],
+    [
+      "smart",
+      "¿Cuáles fueron las causas de la caída del Imperio Romano de Occidente y cómo se relacionan entre sí?"
+    ],
+    [
+      "smart",
+      "Escribe un discurso breve y emotivo para la boda de mi mejor amigo, con un toque de humor."
+    ],
+    [
+      "code",
+      "¿Por qué mi bucle for en JavaScript imprime siempre el último valor cuando uso var dentro de un setTimeout?"
+    ],
+    [
+      "code",
+      "Escribe una función en Go que lea un fichero línea a línea."
+    ],
+    [
+      "code",
+      "¿Qué significa el error de Python «ModuleNotFoundError: No module named requests»?"
+    ],
+    [
+      "code",
+      "Convierte esta consulta SQL para que use LEFT JOIN en lugar de NOT IN."
+    ],
+    [
+      "code",
+      "¿Cómo hago que mi script de bash se detenga si falla cualquier comando?"
+    ]
+  ],
+  "it": [
+    [
+      "fast",
+      "Ciao, come va?"
+    ],
+    [
+      "fast",
+      "Qual è la capitale della Norvegia?"
+    ],
+    [
+      "fast",
+      "Grazie mille, perfetto."
+    ],
+    [
+      "fast",
+      "Quanti giorni ha febbraio in un anno bisestile?"
+    ],
+    [
+      "fast",
+      "Come si dice « buongiorno » in tedesco?"
+    ],
+    [
+      "smart",
+      "Confronta i pro e i contro di un'auto elettrica rispetto a un'ibrida per chi fa 15.000 km all'anno e dammi un consiglio."
+    ],
+    [
+      "smart",
+      "Spiegami passo per passo come funziona la fotosintesi e perché è importante per il clima."
+    ],
+    [
+      "smart",
+      "Prepara un itinerario di una settimana in Sicilia con tappe, spostamenti e un budget medio."
+    ],
+    [
+      "smart",
+      "Quali sono le argomentazioni a favore e contro la settimana lavorativa di quattro giorni? Valutale."
+    ],
+    [
+      "smart",
+      "Scrivi una email cortese ma ferma a un fornitore che consegna sempre in ritardo."
+    ],
+    [
+      "code",
+      "Perché il mio programma C va in segmentation fault quando uso un puntatore non inizializzato?"
+    ],
+    [
+      "code",
+      "Scrivi una funzione Python che conti le occorrenze di ogni parola in un testo."
+    ],
+    [
+      "code",
+      "Che differenza c'è tra == e === in JavaScript?"
+    ],
+    [
+      "code",
+      "Il mio container Docker non riesce a collegarsi al database sull'host, come configuro la rete?"
+    ],
+    [
+      "code",
+      "Come scrivo una regex che riconosca un indirizzo email semplice?"
+    ]
+  ],
+  "nb": [
+    [
+      "fast",
+      "Hei, god morgen!"
+    ],
+    [
+      "fast",
+      "Hva er hovedstaden i Island?"
+    ],
+    [
+      "fast",
+      "Takk, det hjalp."
+    ],
+    [
+      "fast",
+      "Hvor mange uker er det i et år?"
+    ],
+    [
+      "fast",
+      "Hva heter «vindu» på engelsk?"
+    ],
+    [
+      "smart",
+      "Sammenlign varmepumpe og vedovn for en hytte på fjellet, og gi en begrunnet anbefaling."
+    ],
+    [
+      "smart",
+      "Forklar trinn for trinn hvordan rentes rente virker, med et eksempel over tjue år."
+    ],
+    [
+      "smart",
+      "Lag en treningsplan på tolv uker for å gå på ski i Birkebeinerrennet, med progresjon uke for uke."
+    ],
+    [
+      "smart",
+      "Hva er argumentene for og imot eiendomsskatt? Vei dem mot hverandre."
+    ],
+    [
+      "smart",
+      "Skriv en høflig, men tydelig e-post til borettslaget om støy fra naboen om natten."
+    ],
+    [
+      "code",
+      "Hvorfor får jeg «TypeError: 'NoneType' object is not subscriptable» i Python?"
+    ],
+    [
+      "code",
+      "Skriv en funksjon i JavaScript som fjerner duplikater fra en liste."
+    ],
+    [
+      "code",
+      "Hva gjør kommandoen git stash pop, og når bør jeg bruke den?"
+    ],
+    [
+      "code",
+      "Hvordan skriver jeg en SQL-spørring som teller ordrer per kunde?"
+    ],
+    [
+      "code",
+      "Bash-skriptet mitt feiler med «permission denied» når jeg kjører det. Hva er galt?"
+    ]
+  ],
+  "nl": [
+    [
+      "fast",
+      "Hoi, goedemorgen!"
+    ],
+    [
+      "fast",
+      "Wat is de hoofdstad van België?"
+    ],
+    [
+      "fast",
+      "Bedankt, dat hielp."
+    ],
+    [
+      "fast",
+      "Hoeveel seconden zitten er in een uur?"
+    ],
+    [
+      "fast",
+      "Hoe zeg je « dank je wel » in het Frans?"
+    ],
+    [
+      "smart",
+      "Vergelijk een warmtepomp met een cv-ketel voor een rijtjeshuis uit 1975 en geef een onderbouwd advies."
+    ],
+    [
+      "smart",
+      "Leg stap voor stap uit waarom de zeespiegel stijgt als het klimaat opwarmt."
+    ],
+    [
+      "smart",
+      "Maak een studieplan van tien weken om mijn rijbewijs-theorie te halen naast een fulltime baan."
+    ],
+    [
+      "smart",
+      "Wat zijn de argumenten voor en tegen rekeningrijden? Weeg ze tegen elkaar af."
+    ],
+    [
+      "smart",
+      "Schrijf een vriendelijke maar duidelijke brief aan de gemeente over een kapotte lantaarnpaal in onze straat."
+    ],
+    [
+      "code",
+      "Waarom geeft mijn Java-programma een ArrayIndexOutOfBoundsException?"
+    ],
+    [
+      "code",
+      "Schrijf een Python-functie die controleert of een getal een priemgetal is."
+    ],
+    [
+      "code",
+      "Wat doet git reset --hard precies en waarom is het gevaarlijk?"
+    ],
+    [
+      "code",
+      "Mijn React-component toont oude data na een update van de state. Hoe los ik dat op?"
+    ],
+    [
+      "code",
+      "Hoe schrijf ik een regex die een Nederlandse postcode zoals 1234 AB herkent?"
+    ]
+  ],
+  "pt": [
+    [
+      "fast",
+      "Olá, tudo bem?"
+    ],
+    [
+      "fast",
+      "Qual é a capital do Chile?"
+    ],
+    [
+      "fast",
+      "Obrigado, ajudou bastante."
+    ],
+    [
+      "fast",
+      "Quantos gramas tem um quilo?"
+    ],
+    [
+      "fast",
+      "Como se diz « obrigado » em italiano?"
+    ],
+    [
+      "smart",
+      "Compare morar de aluguel e financiar um apartamento em São Paulo para um casal jovem e recomende uma opção."
+    ],
+    [
+      "smart",
+      "Explique passo a passo como a vacina ensina o sistema imunológico a reconhecer um vírus."
+    ],
+    [
+      "smart",
+      "Monte um roteiro de dez dias pelo Nordeste do Brasil com deslocamentos e um orçamento médio."
+    ],
+    [
+      "smart",
+      "Quais são os argumentos a favor e contra o voto obrigatório? Avalie cada um."
+    ],
+    [
+      "smart",
+      "Escreva um e-mail educado para o meu chefe pedindo para mudar o horário de trabalho às sextas."
+    ],
+    [
+      "code",
+      "Por que meu código Python dá « IndentationError: expected an indented block »?"
+    ],
+    [
+      "code",
+      "Escreva uma função em JavaScript que ordene uma lista de objetos pela data."
+    ],
+    [
+      "code",
+      "O que faz o comando git merge --squash?"
+    ],
+    [
+      "code",
+      "Minha API em Node.js retorna erro de CORS no navegador. Como corrijo?"
+    ],
+    [
+      "code",
+      "Como faço uma consulta SQL que mostre os cinco produtos mais vendidos?"
+    ]
+  ],
+  "sv": [
+    [
+      "fast",
+      "Hej hej!"
+    ],
+    [
+      "fast",
+      "Vad heter Finlands huvudstad?"
+    ],
+    [
+      "fast",
+      "Tack, det var till stor hjälp."
+    ],
+    [
+      "fast",
+      "Hur många dagar har en vecka?"
+    ],
+    [
+      "fast",
+      "Vad heter « fönster » på tyska?"
+    ],
+    [
+      "smart",
+      "Jämför bergvärme och luft-vattenvärmepump för en villa i Norrland och ge en motiverad rekommendation."
+    ],
+    [
+      "smart",
+      "Förklara steg för steg varför det blir mörkare tidigare på hösten i Sverige."
+    ],
+    [
+      "smart",
+      "Gör en plan för de första tre månaderna i ett nytt jobb som projektledare, med mål per månad."
+    ],
+    [
+      "smart",
+      "Vilka argument finns för och emot sexdagarsvecka i skolan? Väg dem mot varandra."
+    ],
+    [
+      "smart",
+      "Skriv ett vänligt men bestämt mejl till hyresvärden om fukt i badrummet."
+    ],
+    [
+      "code",
+      "Varför får jag « KeyError » när jag läser från en dict i Python?"
+    ],
+    [
+      "code",
+      "Skriv en funktion i C# som vänder på en sträng."
+    ],
+    [
+      "code",
+      "Vad är skillnaden mellan git fetch och git pull?"
+    ],
+    [
+      "code",
+      "Min Node-app kraschar med « EADDRINUSE: address already in use ». Vad betyder det?"
+    ],
+    [
+      "code",
+      "Hur skriver jag ett reguljärt uttryck som matchar ett svenskt personnummer i formatet ÅÅMMDD-XXXX?"
+    ]
+  ]
 }

@@ -924,8 +924,35 @@ async fn drive_prepared(
             ok.then_some((chat, list))
         })
         .flatten();
-    if let Some((chat, list)) = &graph {
-        chat_graph::add_context_guarded(
+    // Brain v2 (NOEVIA_MEMORY_V2, off by default): the turn's chat goes to its project's own folder (or the
+    // global one) and the memory policy gate is asked before the read and before the write.
+    let mem = chat_graph::Memory {
+        v2: app.config.memory_v2,
+    };
+    let (read_ok, write_ok) = match &graph {
+        Some((chat, list)) => {
+            let caller = chat_graph::caller_of(
+                chat,
+                list.as_deref(),
+                p.space_id.as_deref(),
+                p.diary_journal.is_some(),
+                !p.record,
+                // A provider row's turn leaves the box, and so does an egress turn; only the front's own engine is local.
+                chat_graph::turn_may_read_brain(
+                    provider.is_none(),
+                    egress,
+                    p.provider.local_engine,
+                ),
+            );
+            (
+                chat_graph::permit(&user, &caller, chat_graph::Action::Read, mem),
+                chat_graph::permit(&user, &caller, chat_graph::Action::Write, mem),
+            )
+        }
+        None => (false, false),
+    };
+    if let (Some((chat, list)), true) = (&graph, read_ok) {
+        chat_graph::add_context_guarded_with(
             true,
             &data_dir,
             &user,
@@ -934,11 +961,14 @@ async fn drive_prepared(
             list.as_deref(),
             crate::identity::now_ms(),
             &mut p.messages,
+            mem,
         )
         .await;
     }
     let space_after = p.space_id.clone();
-    let graph_after = graph.map(|(chat, list)| (data_dir.clone(), user.clone(), chat, list));
+    let graph_after = graph
+        .filter(|_| write_ok)
+        .map(|(chat, list)| (data_dir.clone(), user.clone(), chat, list));
     // #2936: where this turn's user message sits in the transcript when the turn starts; a card answered
     // after the client left runs only while the transcript still ends there (same length, same entry).
     let answers = match p
@@ -1077,7 +1107,7 @@ async fn drive_prepared(
     .await;
     // noevia#3488 slice 3: the chat's page and journal, written in the background (returns at once).
     if let Some((data_dir, user, chat, list)) = graph_after {
-        chat_graph::after_turn(
+        chat_graph::after_turn_with(
             true,
             data_dir,
             user,
@@ -1085,6 +1115,7 @@ async fn drive_prepared(
             list,
             space_after,
             chat_graph::Timing::default(),
+            mem,
         );
     }
 }
@@ -4207,7 +4238,31 @@ mod tests {
         }
     }
 
-    /// noevia-rs#957 (rs#956 review finding 2): the egress decision `drive_prepared` gives the front host.
+    /// The one decision `drive_prepared` and the startup self-check share: only a plain turn on the front's own
+    /// engine (no provider row, no egress, frame `localEngine` true) may read the Brain; a missing flag is not local.
+    #[test]
+    fn brain_context_goes_only_to_a_turn_that_stays_on_the_box() {
+        for v2 in [false, true] {
+            let mem = chat_graph::Memory { v2 };
+            for no_provider in [false, true] {
+                for egress in [false, true] {
+                    for local_engine in [false, true] {
+                        let want = no_provider && !egress && local_engine;
+                        let may =
+                            chat_graph::turn_may_read_brain(no_provider, egress, local_engine);
+                        let caller = chat_graph::caller_of("c", None, None, false, false, may);
+                        assert_eq!(may, want);
+                        assert_eq!(
+                            chat_graph::permit("u", &caller, chat_graph::Action::Read, mem),
+                            want,
+                            "v2={v2} provider_none={no_provider} egress={egress} local_engine={local_engine}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_turn_is_egress_with_facts_or_a_gate() {
         assert!(turn_egress(true, false), "facts only");

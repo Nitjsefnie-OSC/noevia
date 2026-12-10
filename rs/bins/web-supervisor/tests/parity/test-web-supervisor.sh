@@ -613,22 +613,50 @@ run STUB_FEATURES="$BASE_FEATURES rust-auto-roles-write" >/dev/null 2>"$work/err
 elapsed=$(( $(date +%s) - started ))
 check "auto-roles Core whose export never returns refuses within the bound" '[ $rc -eq 2 ] && grep -q "auto-roles write" "$work/err" && [ ! -s "$work/log" ] && [ $elapsed -lt 30 ]'
 rm -f "$work/server/rust-auto-roles-write.cjs"
+pair_items=()
 # The public pages and the plugin directory (sbstndalton/noevia#2190): two pairs, each checked in
 # both directions and independently of the other (one group may roll back alone).
 for pair in "rust-preset-read.cjs rust-preset-read preset GET" "rust-calibration-routes.cjs rust-calibration-routes calibration start/read" "rust-idle-unload-read.cjs rust-idle-unload-read idle unload read" "rust-model-manager-scan.cjs rust-model-manager-scan model folder scan read" "rust-autotune-resume.cjs rust-autotune-resume auto-tune resume" "rust-autotune-cancel.cjs rust-autotune-cancel auto-tune cancellation" "rust-autotune-read.cjs rust-autotune-read auto-tune status GET" "rust-tool-approvals.cjs rust-tool-approvals tool approval decision" "rust-public-pages.cjs rust-public-pages public page" "rust-task-reads.cjs rust-task-reads task read" "rust-autotune-settings.cjs rust-autotune-settings auto-tune settings" "rust-calibration-cancel.cjs rust-calibration-cancel calibration cancellation" "rust-autotune-clear.cjs rust-autotune-clear autotune dismissal" "rust-model-state-reads.cjs rust-model-state-reads model state read" "rust-plugin-directory.cjs rust-plugin-directory plugin directory" "rust-decision-settings.cjs rust-decision-settings decision settings" "rust-storage-integrations.cjs rust-storage-integrations storage integration" "rust-vault-mirror-preferences.cjs rust-vault-mirror-preferences vault mirror preference" "rust-storage-connection.cjs rust-storage-connection storage connection" "rust-provider-test.cjs rust-provider-test provider test" "rust-chatgpt-oauth.cjs rust-chatgpt-oauth ChatGPT sign-in" "rust-provider-models.cjs rust-provider-models provider model list" "rust-providers.cjs rust-providers provider registry" "rust-providers-reseal.cjs rust-providers-reseal provider key reseal" "rust-google-drive.cjs rust-google-drive Google Drive" "rust-offsite-backup.cjs rust-offsite-backup off-site backup" "rust-mcp-credentials.cjs rust-mcp-credentials MCP credential" "rust-health.cjs rust-health health check" "rust-auto-roles.cjs rust-auto-roles auto-roles read" "rust-workspace.cjs rust-workspace workspace list" "rust-diary-routes.cjs rust-diary-routes Diary connector and recovery" "rust-diary-local-exchange.cjs rust-diary-local-exchange Diary local exchange" "rust-mcp-directory.cjs rust-mcp-directory MCP directory" "rust-toolbox-picker.cjs rust-toolbox-picker toolbox picker" "rust-toolboxes-permitted.cjs rust-toolboxes-permitted permitted tools" "rust-connectors.cjs rust-connectors connectors" "rust-project-config.cjs rust-project-config project configuration" "rust-admin-users.cjs rust-admin-users account deletion" "rust-research.cjs rust-research deep research" "rust-chat-search.cjs rust-chat-search chat search" "rust-chat-export.cjs rust-chat-export chat download" "rust-autotune-untuned.cjs rust-autotune-untuned untuned discovery" "rust-model-evidence-recheck.cjs rust-model-evidence-recheck model evidence recheck" "rust-model-assignments.cjs rust-model-assignments model assignments read" "rust-model-downloads-read.cjs rust-model-downloads-read model download GET"; do
-  read -r p_marker p_cap p_label <<<"$pair"
-  printf '%s\n' "  if (require('./$p_marker').refuseOwned(req, res, { parseRequestUrl, json })) return;" > "$work/server/index.cjs"
-  reset
-  run >/dev/null 2>"$work/err"; rc=$?
-  check "$p_label: refusing Core with an old front refuses before launch" '[ $rc -eq 2 ] && grep -q "$p_label route ownership mismatch" "$work/err" && [ ! -s "$work/log" ]'
-  reset; touch "$work/die-front"
-  run STUB_FEATURES="$BASE_FEATURES $p_cap" >/dev/null 2>"$work/err"; rc=$?
-  check "$p_label: matching native pair starts both processes (the other group old/old)" '[ $rc -eq 3 ] && grep -q "^front " "$work/log" && grep -q "^node " "$work/log"'
-  rm "$work/server/index.cjs"
-  reset
-  run STUB_FEATURES="$BASE_FEATURES $p_cap" >/dev/null 2>"$work/err"; rc=$?
-  check "$p_label: native front with old Core refuses before launch" '[ $rc -eq 2 ] && grep -q "$p_label route ownership mismatch" "$work/err" && [ ! -s "$work/log" ]'
+  pair_items+=("$pair")
 done
+pair_root="$work/pairs"
+mkdir -p "$pair_root"
+pair_idx=0
+for pair in "${pair_items[@]}"; do
+  while [ "$(jobs -rp | wc -l)" -ge 6 ]; do wait -n || true; done
+  (
+    parent_work="$work"
+    work="$pair_root/$pair_idx"
+    mkdir -p "$work/bin"
+    cp -a "$parent_work/server" "$work/server"
+    stub "$work/bin/node" node
+    stub "$work/noevia-server" front
+    PATH="$work/bin:$PATH"
+    passes=0; fails=0
+    read -r p_marker p_cap p_label <<<"$pair"
+    printf '%s\n' "  if (require('./$p_marker').refuseOwned(req, res, { parseRequestUrl, json })) return;" > "$work/server/index.cjs"
+    reset
+    run >/dev/null 2>"$work/err"; rc=$?
+    check "$p_label: refusing Core with an old front refuses before launch" '[ $rc -eq 2 ] && grep -q "$p_label route ownership mismatch" "$work/err" && [ ! -s "$work/log" ]'
+    reset; touch "$work/die-front"
+    run STUB_FEATURES="$BASE_FEATURES $p_cap" >/dev/null 2>"$work/err"; rc=$?
+    check "$p_label: matching native pair starts both processes (the other group old/old)" '[ $rc -eq 3 ] && grep -q "^front " "$work/log" && grep -q "^node " "$work/log"'
+    rm "$work/server/index.cjs"
+    reset
+    run STUB_FEATURES="$BASE_FEATURES $p_cap" >/dev/null 2>"$work/err"; rc=$?
+    check "$p_label: native front with old Core refuses before launch" '[ $rc -eq 2 ] && grep -q "$p_label route ownership mismatch" "$work/err" && [ ! -s "$work/log" ]'
+    printf '%s %s\n' "$passes" "$fails" > "$work/counts"
+  ) > "$pair_root/$pair_idx.out" &
+  pair_idx=$((pair_idx+1))
+done
+wait
+for ((k=0; k<pair_idx; k++)); do
+  cat "$pair_root/$k.out"
+  read -r pp pf < "$pair_root/$k/counts"
+  passes=$((passes+pp)); fails=$((fails+pf))
+done
+rm -rf "$pair_root"
+unset pair_items
 # Inference machines pair on Core's exported client marker, not an index.cjs require (noevia-core 16e260f).
 machines_label="inference machines route ownership mismatch"
 printf '%s\n' "const MACHINES_CLIENT_MARKER = 'noevia-inference-machines-client/1';" "module.exports = { MACHINES_CLIENT_MARKER };" > "$work/server/rust-inference-machines.cjs"

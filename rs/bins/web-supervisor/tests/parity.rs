@@ -55,10 +55,16 @@ fn the_script_suite_passes_against_the_native_supervisor_and_the_reference() {
         eprintln!("skip - the parity suite needs bash and node on PATH");
         return;
     }
-    let (native_ok, native) = suite(Some(env!("CARGO_BIN_EXE_noevia-web-supervisor")));
+    let ((native_ok, native), (reference_ok, reference)) = std::thread::scope(|scope| {
+        let native_h = scope.spawn(|| suite(Some(env!("CARGO_BIN_EXE_noevia-web-supervisor"))));
+        let reference_res = suite(None);
+        let native_res = native_h
+            .join()
+            .unwrap_or_else(|_| (false, "native suite thread panicked".into()));
+        (native_res, reference_res)
+    });
     let failures: Vec<&str> = native.lines().filter(|l| l.starts_with("FAIL")).collect();
     let native_counts = summary(&native);
-    let (reference_ok, reference) = suite(None);
     let reference_counts = summary(&reference);
     assert!(
         reference_ok,

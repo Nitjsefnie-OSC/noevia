@@ -108,7 +108,8 @@ pub struct Settings {
     pub projects: bool,
     /// "Use Brain in agents" (default off until receipts exist).
     pub agents: bool,
-    /// "Allow Brain context on cloud/external models" (default on).
+    /// "Allow Brain context on cloud/external models" (default OFF: Brain notes never leave the box unless the
+    /// owner turns this on).
     pub cloud_ok: bool,
     /// The working project's memory switch (the caller's project; ignored with no project).
     pub project_on: bool,
@@ -136,7 +137,7 @@ impl Settings {
         chats: true,
         projects: true,
         agents: false,
-        cloud_ok: true,
+        cloud_ok: false,
         project_on: true,
         include_global: true,
     };

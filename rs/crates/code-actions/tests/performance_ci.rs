@@ -120,7 +120,8 @@ fn check(workflow: &str) -> Result<(), String> {
         }
     }
     let debug_position = steps
-        .find("run: cargo test --locked --workspace")
+        .find("run: bash tools/gate-fast.sh ci")
+        .or_else(|| steps.find("run: cargo test --locked --workspace"))
         .ok_or("debug semantic suite missing")?;
     let lines: Vec<&str> = steps.lines().collect();
     let start = lines
@@ -251,8 +252,10 @@ fn comments_neither_end_the_step_nor_condition_it() {
             check(&workflow).unwrap_or_else(|problem| panic!("{comment:?}: {problem}"));
         }
         // A comment in an earlier, unrelated step: accepted, and a condition there is that step's own.
-        let debug = "run: cargo test --locked --workspace";
-        let Some(at) = WORKFLOW.find(debug) else {
+        let Some(at) = WORKFLOW
+            .find("run: bash tools/gate-fast.sh ci")
+            .or_else(|| WORKFLOW.find("run: cargo test --locked --workspace"))
+        else {
             panic!("debug suite missing from the fixture");
         };
         let line_start = WORKFLOW[..at].rfind('\n').map_or(0, |n| n + 1);

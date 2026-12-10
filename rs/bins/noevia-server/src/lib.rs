@@ -132,6 +132,7 @@ pub mod model_assignments_native;
 pub mod model_decider;
 pub mod model_downloads_native;
 pub mod model_downloads_read;
+pub mod model_library;
 pub mod model_facts_native;
 pub(crate) mod model_files_fit;
 /// Seams for the integration tests of noevia#3551 only.
@@ -707,6 +708,7 @@ pub const FEATURES: &[&str] = &[
     "rust-model-assignments",
     "rust-inference-machines",
     "rust-model-downloads-read",
+    "rust-model-library",
     "rust-autotune-resume",
     "rust-budget-watch-v3",
     #[cfg(feature = "rust-storage-reads")]

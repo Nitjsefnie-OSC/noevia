@@ -42,7 +42,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
+use chat_graph_writer::audit::AuditLog;
 use chat_graph_writer::root::{Brain, Place};
+pub use chat_graph_writer::scope::Action;
+use chat_graph_writer::scope::{Caller, Settings, Target as ScopeTarget};
 use chat_graph_writer::{
     Chat, ChatMessage, ChatRef, GraphContext, GraphError, Project, ProjectRef, ReadLimits,
     Relation, Target, Written,
@@ -91,6 +94,157 @@ pub fn graph_root(user_dir: &Path) -> PathBuf {
 pub fn eligible(space_id: Option<&str>, project_id: Option<&str>) -> bool {
     !space_id.is_some_and(is_diary_word)
         && !project_id.is_some_and(|p| p.eq_ignore_ascii_case(DIARY_EXTRAS))
+}
+
+/// The env switch for Brain v2 (strict boolean, off by default).
+pub const MEMORY_V2_SWITCH: &str = "NOEVIA_MEMORY_V2";
+
+/// How a turn reaches the graph (Brain v2, the `NOEVIA_MEMORY_V2` switch). The default is the v1 flat graph;
+/// `v2` puts a project chat in its project's own folder and a free chat in the global one, and runs the
+/// memory policy gate ([`permit`]) before the read and before the write.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Memory {
+    pub v2: bool,
+}
+
+/// The denials of the policy gate (and later the Diary grants), per account.
+static AUDIT: LazyLock<AuditLog> = LazyLock::new(AuditLog::new);
+
+/// What is asking, for the gate: a chat of `list_id`'s project (or a free chat), in `space_id`, a Diary
+/// journal turn or not, temporary (an unrecorded turn) or not, on a local model (`local_model`) or a cloud/external one. Taint is not set here: [`add_context_guarded`]
+/// and [`write_chat`] read the transcript and decide it themselves.
+pub fn caller_of(
+    chat: &str,
+    list_id: Option<&str>,
+    space_id: Option<&str>,
+    diary_journal: bool,
+    temporary: bool,
+    local_model: bool,
+) -> Caller {
+    let mut c = match list_id {
+        Some(p) => Caller::project_chat(p, chat),
+        None => Caller::free_chat(chat),
+    };
+    c.space_id = space_id.map(str::to_owned);
+    c.diary_journal = diary_journal;
+    c.temporary = temporary;
+    c.local_model = local_model;
+    c
+}
+
+/// Whether the policy gate lets `caller` read or write the graph scope of its own chat. Always `true` without
+/// v2. The account's and project's settings arrive with the settings change; until then v2 means every
+/// switch on, so what the gate decides here is the shape of the caller (the Diary, a temporary chat).
+pub fn permit(user: &str, caller: &Caller, action: Action, mem: Memory) -> bool {
+    if !mem.v2 {
+        // The cloud fence holds with or without v2: Brain text never goes into a request that leaves the box.
+        return action != Action::Read || caller.local_model;
+    }
+    let target = match &caller.project {
+        Some(p) => ScopeTarget::Project(p.clone()),
+        None => ScopeTarget::Global,
+    };
+    AUDIT
+        .check(
+            user,
+            caller,
+            // Brain context goes only to local models; a cloud opt-in is a per-surface switch that is off.
+            Some(&Settings {
+                cloud_ok: false,
+                ..Settings::ON
+            }),
+            action,
+            &target,
+            crate::identity::now_ms(),
+        )
+        .allowed()
+}
+
+/// THE decision whether a turn may have Brain text added to its request, used by the chat driver and by
+/// [`fence_self_check`]: only a plain turn on the front's own engine (no provider row, no egress, and the prepared
+/// frame says `localEngine`). The default row can point at a hosted endpoint, so "no provider row" alone is not
+/// local; a frame without the flag is not local either.
+#[must_use]
+pub fn turn_may_read_brain(no_provider: bool, egress: bool, local_engine: bool) -> bool {
+    no_provider && !egress && local_engine
+}
+
+/// Compiled-in marker: this build holds the Brain cloud fence (a caller that is not on the front's own local
+/// engine never reads the graph, with or without Brain v2). Raised only when the fence logic changes shape.
+pub const BRAIN_CLOUD_FENCE: u32 = 1;
+
+/// The fence's self-check, run at startup: with v2 off and on, a free chat and a project chat on a cloud or
+/// external model (`local_model` false) must be refused a read, and the same chats on the local engine must be
+/// allowed one. Uses a throwaway account name that no real account has.
+pub fn fence_self_check() -> Result<(), String> {
+    const WHO: &str = "startup-fence-self-check";
+    // (no provider row, egress, localEngine, label): every shape that leaves the box, then the local one.
+    let shapes = [
+        (false, false, false, "provider row"),
+        (false, false, true, "provider row"),
+        (false, true, false, "provider row with egress"),
+        (true, true, true, "egress on the default row"),
+        (true, true, false, "egress on a hosted default row"),
+        (true, false, false, "default row on a hosted endpoint"),
+        (true, false, true, "plain local engine"),
+    ];
+    for v2 in [false, true] {
+        let mem = Memory { v2 };
+        for list in [None, Some("fence-check-project")] {
+            let kind = if list.is_some() { "project" } else { "free" };
+            for (no_provider, egress, local_engine, what) in shapes {
+                let may = turn_may_read_brain(no_provider, egress, local_engine);
+                let caller = caller_of("fence-check-chat", list, None, false, false, may);
+                let read = permit(WHO, &caller, Action::Read, mem);
+                let want = what == "plain local engine";
+                if read != want {
+                    return Err(format!(
+                        "{what} {} the Brain (v2 {v2}, {kind} chat)",
+                        if read { "may read" } else { "may not read" }
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The startup guard: a front that runs cloud provider rows (`providers`) or egress turns (`egress`) must pass
+/// `check` (normally [`fence_self_check`]) or it does not start, so a build with a broken fence never sends a
+/// user's notes to a cloud model. It runs whether or not the Brain feature is on now, because the feature can
+/// be switched on later in Settings without a restart. Nothing to check when neither switch is on.
+pub fn guard_startup(
+    providers: bool,
+    egress: bool,
+    check: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    if !(providers || egress) {
+        return Ok(());
+    }
+    check().map_err(|why| {
+        format!(
+            "the Brain cloud fence failed its self-check ({why}); refusing to start with cloud providers or egress on"
+        )
+    })
+}
+
+/// The scope root of a chat: v1 is the flat graph; v2 is the chat's project folder, or the global one.
+fn place_for<'a>(
+    mem: Memory,
+    list_id: Option<&'a str>,
+    project: Option<&'a ProjectInfo>,
+) -> Place<'a> {
+    if !mem.v2 {
+        return Place::Legacy;
+    }
+    match (project, list_id) {
+        (Some(p), _) => Place::Project {
+            id: &p.id,
+            name: &p.name,
+        },
+        (None, Some(id)) => Place::Project { id, name: "" },
+        (None, None) => Place::Global,
+    }
 }
 
 /// Whether `s` starts with "diary", any case (the Diary's spaces: "diary", "Diary", "DIARY-extras").
@@ -445,10 +599,28 @@ pub fn read_block_pages(
     now_ms: i64,
     limits: &ReadLimits,
 ) -> Option<(String, Vec<(&'static str, String)>)> {
+    read_block_pages_with(user_dir, chat, list_id, now_ms, limits, Memory::default())
+}
+
+/// [`read_block_pages`] for the graph layout `mem` names.
+pub fn read_block_pages_with(
+    user_dir: &Path,
+    chat: &str,
+    list_id: Option<&str>,
+    now_ms: i64,
+    limits: &ReadLimits,
+    mem: Memory,
+) -> Option<(String, Vec<(&'static str, String)>)> {
     let root = graph_root(user_dir);
+    let listed = list_entry(user_dir, Where::of(list_id), chat);
+    let place = place_for(
+        mem,
+        list_id,
+        listed.as_ref().and_then(|l| l.project.as_ref()),
+    );
     // A missing folder is no graph yet (a read never makes one); a symlink is refused by the reader.
-    let reader = Brain::new(&root).reader(&Place::Legacy).ok()?;
-    let hint = list_entry(user_dir, Where::of(list_id), chat).map(|l| l.title);
+    let reader = Brain::new(&root).reader(&place).ok()?;
+    let hint = listed.as_ref().map(|l| l.title.clone());
     let target = Target::Chat {
         id: chat.to_owned(),
         title: hint.filter(|t| !t.is_empty()),
@@ -510,6 +682,28 @@ pub async fn add_context(
     now_ms: i64,
     messages: &mut Vec<JValue>,
 ) -> bool {
+    add_context_with(
+        on,
+        user_dir,
+        chat,
+        list_id,
+        now_ms,
+        messages,
+        Memory::default(),
+    )
+    .await
+}
+
+/// [`add_context`] for the graph layout `mem` names.
+pub async fn add_context_with(
+    on: bool,
+    user_dir: &Path,
+    chat: Option<&str>,
+    list_id: Option<&str>,
+    now_ms: i64,
+    messages: &mut Vec<JValue>,
+    mem: Memory,
+) -> bool {
     let Some(chat) = chat.filter(|c| on && !c.is_empty()) else {
         return false;
     };
@@ -525,7 +719,8 @@ pub async fn add_context(
     );
     let read = tokio::task::spawn_blocking(move || {
         let _slot = slot;
-        let found = read_block_pages(&dir, &chat, list.as_deref(), now_ms, &prompt_limits());
+        let found =
+            read_block_pages_with(&dir, &chat, list.as_deref(), now_ms, &prompt_limits(), mem);
         if let Some((_, pages)) = &found {
             // The feed behind the Brain panel: page names and how they relate, no text.
             let current = pages
@@ -567,6 +762,33 @@ pub async fn add_context_guarded(
     now_ms: i64,
     messages: &mut Vec<JValue>,
 ) -> bool {
+    add_context_guarded_with(
+        on,
+        data_dir,
+        user,
+        user_dir,
+        chat,
+        list_id,
+        now_ms,
+        messages,
+        Memory::default(),
+    )
+    .await
+}
+
+/// [`add_context_guarded`] for the graph layout `mem` names.
+#[allow(clippy::too_many_arguments)]
+pub async fn add_context_guarded_with(
+    on: bool,
+    data_dir: &Path,
+    user: &str,
+    user_dir: &Path,
+    chat: Option<&str>,
+    list_id: Option<&str>,
+    now_ms: i64,
+    messages: &mut Vec<JValue>,
+    mem: Memory,
+) -> bool {
     if !on {
         return false;
     }
@@ -576,7 +798,7 @@ pub async fn add_context_guarded(
     if diary_tool_in(&JValue::Arr(messages.clone())) || history_tainted(data_dir, user, c).await {
         return false;
     }
-    add_context(on, user_dir, chat, list_id, now_ms, messages).await
+    add_context_with(on, user_dir, chat, list_id, now_ms, messages, mem).await
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -654,6 +876,27 @@ pub fn write_chat(
     now_ms: i64,
     lock_wait: Duration,
 ) -> Result<Done, Fail> {
+    write_chat_with(
+        data_dir,
+        user,
+        chat,
+        list_id,
+        now_ms,
+        lock_wait,
+        Memory::default(),
+    )
+}
+
+/// [`write_chat`] for the graph layout `mem` names.
+pub fn write_chat_with(
+    data_dir: &Path,
+    user: &str,
+    chat: &str,
+    list_id: Option<&str>,
+    now_ms: i64,
+    lock_wait: Duration,
+    mem: Memory,
+) -> Result<Done, Fail> {
     let user_dir = store::user_dir(data_dir, user).map_err(|_| Fail::Skipped("user"))?;
     let listed =
         list_entry(&user_dir, Where::of(list_id), chat).ok_or(Fail::Skipped("not-listed"))?;
@@ -669,9 +912,8 @@ pub fn write_chat(
     let root = graph_root(&user_dir);
     store::create_dirs_below(&user_dir, &root)
         .map_err(|e| Fail::Graph(GraphError::Io(e.kind())))?;
-    let writer = Brain::new(&root)
-        .writer(&Place::Legacy)?
-        .with_lock_wait(lock_wait);
+    let place = place_for(mem, list_id, listed.project.as_ref());
+    let writer = Brain::new(&root).writer(&place)?.with_lock_wait(lock_wait);
     let created = listed.created_ms.unwrap_or(now_ms);
     let updated = listed.updated_ms.unwrap_or(now_ms);
     let chat_out = writer.write_chat(&Chat {
@@ -800,6 +1042,30 @@ pub fn after_turn(
     space_id: Option<String>,
     timing: Timing,
 ) {
+    after_turn_with(
+        on,
+        data_dir,
+        user,
+        chat,
+        list_id,
+        space_id,
+        timing,
+        Memory::default(),
+    );
+}
+
+/// [`after_turn`] for the graph layout `mem` names.
+#[allow(clippy::too_many_arguments)]
+pub fn after_turn_with(
+    on: bool,
+    data_dir: PathBuf,
+    user: String,
+    chat: String,
+    list_id: Option<String>,
+    space_id: Option<String>,
+    timing: Timing,
+    mem: Memory,
+) {
     if !on || chat.is_empty() || !eligible(space_id.as_deref(), list_id.as_deref()) {
         return;
     }
@@ -817,13 +1083,14 @@ pub fn after_turn(
                 list_id.clone(),
             );
             let wrote = tokio::task::spawn_blocking(move || {
-                write_chat(
+                write_chat_with(
                     &d,
                     &u,
                     &c,
                     l.as_deref(),
                     crate::identity::now_ms(),
                     timing.lock_wait,
+                    mem,
                 )
             })
             .await;
@@ -848,6 +1115,26 @@ mod tests {
     use super::*;
     use chat_graph_writer::ContextPage;
     use js_json::wtf16;
+
+    #[test]
+    fn the_fence_self_check_passes_on_this_build() {
+        assert_eq!(BRAIN_CLOUD_FENCE, 1);
+        assert_eq!(fence_self_check(), Ok(()));
+    }
+
+    #[test]
+    fn startup_is_refused_when_a_cloud_switch_is_on_and_the_fence_check_fails() {
+        let broken = || Err("a cloud turn may read the Brain (v2 false, free chat)".to_owned());
+        for (providers, egress) in [(true, false), (false, true), (true, true)] {
+            let why = guard_startup(providers, egress, broken).unwrap_err();
+            assert!(why.contains("Brain cloud fence failed"), "{why}");
+            assert!(why.contains("a cloud turn may read the Brain"), "{why}");
+        }
+        // Neither switch on: nothing runs the check, so a failing one is not even called.
+        assert_eq!(guard_startup(false, false, broken), Ok(()));
+        // A passing check lets a cloud front start.
+        assert_eq!(guard_startup(true, true, || Ok(())), Ok(()));
+    }
 
     const ALICE: &str = "11111111-1111-1111-1111-111111111111";
     const BOB: &str = "22222222-2222-2222-2222-222222222222";
@@ -1089,6 +1376,112 @@ mod tests {
         );
         let chat = std::fs::read_to_string(root.join("pages/Tomatoes.md")).unwrap();
         assert!(chat.contains("[[Garden plan]]"), "{chat}");
+    }
+
+    const V2: Memory = Memory { v2: true };
+
+    #[test]
+    fn v2_puts_a_free_chat_in_the_global_folder_and_nothing_in_the_flat_graph() {
+        let t = data();
+        seed(&t, ALICE, "Tomatoes", HISTORY);
+        let done =
+            write_chat_with(t.path(), ALICE, "c1", None, NOW, Duration::from_secs(1), V2).unwrap();
+        assert_eq!(done.page, Written::Created);
+        let brain = graph_root(&udir(&t, ALICE));
+        assert!(brain.join("global/pages/Tomatoes.md").is_file());
+        assert!(!brain.join("pages").exists(), "v2 wrote the flat graph");
+        // The read side finds it in the same place; the v1 reader finds nothing.
+        let limits = prompt_limits();
+        let found = read_block_pages_with(&udir(&t, ALICE), "c1", None, NOW + 10, &limits, V2);
+        assert!(found.is_some_and(|(_, pages)| !pages.is_empty()));
+        assert!(read_block_pages(&udir(&t, ALICE), "c1", None, NOW + 10, &limits).is_none());
+    }
+
+    #[test]
+    fn v2_puts_a_project_chat_in_its_own_project_folder() {
+        let t = data();
+        std::fs::write(
+            udir(&t, ALICE).join("projects.json"),
+            format!(
+                r#"{{"projects":[{{"id":"p1","name":"Garden plan","chats":[
+                  {{"id":"c1","title":"Tomatoes","createdAt":{NOW},"updatedAt":{NOW}}}]}}]}}"#
+            ),
+        )
+        .unwrap();
+        server_projects::transcript::write(
+            t.path(),
+            ALICE,
+            "c1",
+            &match json(HISTORY) {
+                JValue::Arr(h) => h,
+                _ => panic!(),
+            },
+            &server_projects::transcript::Base::Any,
+            None,
+        )
+        .unwrap();
+        write_chat_with(
+            t.path(),
+            ALICE,
+            "c1",
+            Some("p1"),
+            NOW,
+            Duration::from_secs(1),
+            V2,
+        )
+        .unwrap();
+        let brain = graph_root(&udir(&t, ALICE));
+        let folder = chat_graph_writer::root::project_folder("p1", "Garden plan");
+        let scope = brain.join("projects").join(folder);
+        assert!(scope.join("pages/Tomatoes.md").is_file());
+        assert!(scope.join("pages/Garden plan.md").is_file());
+        assert!(!brain.join("pages").exists() && !brain.join("global").exists());
+    }
+
+    #[test]
+    fn brain_context_never_goes_to_a_cloud_model_with_or_without_v2() {
+        for v2 in [false, true] {
+            let mem = Memory { v2 };
+            for project in [None, Some("p1")] {
+                let local = caller_of("c1", project, None, false, false, true);
+                let cloud = caller_of("c1", project, None, false, false, false);
+                // Positive control: the same chat on a local model does get the context.
+                assert!(
+                    permit(CAROL, &local, Action::Read, mem),
+                    "v2={v2} {project:?}"
+                );
+                // The cloud-routed request does not; what the turn writes afterwards is not a leak.
+                assert!(
+                    !permit(CAROL, &cloud, Action::Read, mem),
+                    "v2={v2} {project:?}"
+                );
+                assert!(
+                    permit(CAROL, &cloud, Action::Write, mem),
+                    "v2={v2} {project:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_gate_is_open_without_v2_and_shuts_the_diary_and_temporary_chats_with_it() {
+        let free = caller_of("c1", None, None, false, false, true);
+        let diary = caller_of("c1", None, Some("diary"), false, false, true);
+        let journal = caller_of("c1", None, None, true, false, true);
+        let temporary = caller_of("c1", None, None, false, true, true);
+        let project = caller_of("c1", Some("p1"), None, false, false, true);
+        for a in [Action::Read, Action::Write] {
+            assert!(permit(ALICE, &free, a, V2), "{a:?}");
+            assert!(permit(ALICE, &project, a, V2), "{a:?}");
+            assert!(!permit(ALICE, &journal, a, V2), "{a:?}");
+            assert!(!permit(ALICE, &temporary, a, V2), "{a:?}");
+            // Without v2 the gate is not consulted at all: today's behaviour is unchanged.
+            for c in [&diary, &journal, &temporary] {
+                assert!(permit(ALICE, c, a, Memory::default()), "{a:?}");
+            }
+        }
+        let denials = AUDIT.events(ALICE);
+        assert!(!denials.is_empty(), "a denial is recorded");
     }
 
     #[test]

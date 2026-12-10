@@ -2964,8 +2964,15 @@ async fn serve(
             inference_base_url: base_env.as_deref(),
         },
     );
-    let thinking_off =
-        effort::fast_route_thinking_off(wants_auto, role_str, project_effort) && local_engine;
+    // An explicit pick of a role whose thinking is configured off (`NOEVIA_THINKING_OFF_ROLES`, default `fast`): the
+    // chat's own model is the one that role holds. A project's own reasoning effort still wins, as it does for the
+    // Automatic route, so a chat the user set to think keeps thinking.
+    let explicit_role_off = !wants_auto
+        && !effort::valid_effort(project_effort)
+        && role_holds_model(&roles, &model, &app.config.thinking_off_roles);
+    let thinking_off = (effort::fast_route_thinking_off(wants_auto, role_str, project_effort)
+        || explicit_role_off)
+        && local_engine;
     let sampling_res = sampling::select(
         role_str,
         message,
@@ -3732,6 +3739,15 @@ pub(crate) async fn load_project_code_tasks(
     )
 }
 
+/// Whether `model` is the one a role in `roles_off` holds (`roles` is the `{ role: model }` object): the turn is an
+/// explicit pick of that role's model. Names come from the configuration and the roles object, never from here.
+fn role_holds_model(roles: &JValue, model: &str, roles_off: &[String]) -> bool {
+    !model.is_empty()
+        && roles_off
+            .iter()
+            .any(|r| roles.get(r.as_str()).as_str() == Some(model))
+}
+
 #[cfg(test)]
 mod log_line_tests {
     use super::*;
@@ -4072,5 +4088,33 @@ mod toolbox_ready_tests {
             true
         ));
         assert!(toolbox_ready(&tb("builtin", None), &oauth, false));
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod explicit_role_thinking_tests {
+    use super::*;
+
+    #[test]
+    fn an_explicit_pick_of_a_configured_role_turns_thinking_off_and_other_picks_do_not() {
+        let roles =
+            wtf16::parse(r#"{"fast":"model-f","smart":"model-s","vision":"model-v"}"#).unwrap();
+        let off = vec!["fast".to_owned()];
+        assert!(role_holds_model(&roles, "model-f", &off));
+        assert!(
+            !role_holds_model(&roles, "model-s", &off),
+            "a role not configured off keeps thinking"
+        );
+        assert!(!role_holds_model(&roles, "other", &off));
+        assert!(!role_holds_model(&roles, "", &off));
+        assert!(
+            !role_holds_model(&roles, "model-f", &[]),
+            "empty list: none"
+        );
+        let more = vec!["fast".to_owned(), "vision".to_owned()];
+        assert!(role_holds_model(&roles, "model-v", &more));
+        // Roles that were never saved: nothing matches.
+        assert!(!role_holds_model(&JValue::Null, "model-f", &off));
     }
 }

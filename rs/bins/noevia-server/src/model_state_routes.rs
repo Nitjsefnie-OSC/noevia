@@ -709,6 +709,17 @@ pub(crate) async fn installed_now(
 
 /// The installed list read now with Core's own scan (`modelsInstalledNow`), for a delete's existence check.
 /// `Err`: the engine's list or Core's facts could not be had.
+/// The names of the models the router has in a slot now (empty when the list cannot be had).
+pub(crate) async fn loaded_names(app: &crate::App) -> HashSet<String> {
+    installed_cached(app)
+        .await
+        .unwrap_or_default()
+        .iter()
+        .filter(|r| r.get("loaded").as_bool() == Some(true))
+        .filter_map(|r| r.get("name").as_str().map(str::to_owned))
+        .collect()
+}
+
 pub(crate) async fn installed_cached(app: &crate::App) -> Result<Vec<JValue>, ()> {
     let sizing = Arc::clone(&app.config.sizing);
     if sizing.kind() != server_stats::Kind::LlamaCpp {

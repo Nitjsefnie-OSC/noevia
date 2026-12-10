@@ -274,6 +274,15 @@ async fn server_main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // A front that runs cloud provider rows or egress turns must hold the Brain cloud fence (chat_graph.rs).
+    if let Err(why) = noevia_server::chat_graph::guard_startup(
+        config.chat_providers == noevia_server::chat_native::ChatProviders::On,
+        config.chat_egress == noevia_server::chat_native::ChatEgress::On,
+        noevia_server::chat_graph::fence_self_check,
+    ) {
+        eprintln!("noevia-server: {why}");
+        return ExitCode::from(2);
+    }
     // noevia-rs#687: the System One deadline in use (a number only), so a deploy shows it matches core.
     println!(
         "noevia-server: system one decision deadline {} ms",

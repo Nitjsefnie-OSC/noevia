@@ -1,0 +1,97 @@
+{
+  "router": "v1-heuristic-fallback",
+  "total_cases": 331,
+  "metrics": {
+    "role_accuracy_pct": 37.16,
+    "category_accuracy_pct": 0,
+    "thinking_accuracy_pct": 71.9,
+    "tools_accuracy_pct": 39.58,
+    "local_only_accuracy_pct": 93.35,
+    "diary_private_local_recall_pct": 0,
+    "queue_priority_accuracy_pct": 87.01,
+    "device_plane_accuracy_pct": 92.75,
+    "unnecessary_swap_rate_pct": 0,
+    "latency_ms": {
+      "p50": 0.034,
+      "p95": 0.045,
+      "max": 0.697
+    }
+  },
+  "per_category": {
+    "chitchat": {
+      "total": 24,
+      "role_ok": 24,
+      "cat_ok": 0
+    },
+    "quick_fact": {
+      "total": 24,
+      "role_ok": 24,
+      "cat_ok": 0
+    },
+    "reasoning_math": {
+      "total": 22,
+      "role_ok": 16,
+      "cat_ok": 0
+    },
+    "planning": {
+      "total": 22,
+      "role_ok": 8,
+      "cat_ok": 0
+    },
+    "long_writing": {
+      "total": 21,
+      "role_ok": 0,
+      "cat_ok": 0
+    },
+    "creative_short": {
+      "total": 23,
+      "role_ok": 0,
+      "cat_ok": 0
+    },
+    "creative_long": {
+      "total": 21,
+      "role_ok": 0,
+      "cat_ok": 0
+    },
+    "code_read": {
+      "total": 22,
+      "role_ok": 7,
+      "cat_ok": 0
+    },
+    "code_write": {
+      "total": 22,
+      "role_ok": 0,
+      "cat_ok": 0
+    },
+    "code_debug": {
+      "total": 22,
+      "role_ok": 0,
+      "cat_ok": 0
+    },
+    "vision": {
+      "total": 21,
+      "role_ok": 21,
+      "cat_ok": 0
+    },
+    "tool_agent": {
+      "total": 21,
+      "role_ok": 0,
+      "cat_ok": 0
+    },
+    "research_browse": {
+      "total": 22,
+      "role_ok": 0,
+      "cat_ok": 0
+    },
+    "diary_private": {
+      "total": 22,
+      "role_ok": 22,
+      "cat_ok": 0
+    },
+    "document_rag": {
+      "total": 22,
+      "role_ok": 1,
+      "cat_ok": 0
+    }
+  }
+}

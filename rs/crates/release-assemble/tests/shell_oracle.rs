@@ -321,6 +321,59 @@ fn recorded_locks_match_the_shell() {
     }
 }
 
+fn run_shell_batch(locks: &[Vec<u8>], sha: &str, full: &str, dir: &Path) -> Vec<Outcome> {
+    let resolve = section("resolve");
+    for (i, lock) in locks.iter().enumerate() {
+        let _ = std::fs::write(dir.join(format!("lock_{i}")), lock);
+    }
+    let script = format!(
+        "set -u\n         {STUBS}\n         for i in $(seq 0 $((COUNT - 1))); do\n           rm -rf \"$work/tree\" \"$work/log\"\n           mkdir -p \"$work/tree\"\n           : > \"$work/log\"\n           (\n             set -euo pipefail\n             lock=\"$(cat -- \"$work/lock_$i\")\"\n             log=\"$work/log\"\n             tree=\"$work/tree\"\n             {resolve}\n             echo \"refs $web_sha|$core_sha|$services_sha|$rs_sha\"\n           ) >\"$work/out_$i\" 2>\"$work/err_$i\"\n           echo $? >\"$work/rc_$i\"\n           cp \"$work/log\" \"$work/log_$i\"\n         done\n"
+    );
+    let out = Command::new("bash")
+        .arg("-c")
+        .arg(&script)
+        .env("COUNT", locks.len().to_string())
+        .env("sha", sha)
+        .env("full_sha", full)
+        .env("work", dir)
+        .output();
+    if out.is_err() {
+        return locks
+            .iter()
+            .map(|_| Outcome {
+                log: vec![],
+                result: Err("bash did not run".into()),
+            })
+            .collect();
+    }
+    (0..locks.len())
+        .map(|i| {
+            let rc = std::fs::read_to_string(dir.join(format!("rc_{i}")))
+                .unwrap_or_default()
+                .trim()
+                .parse::<i32>()
+                .unwrap_or(1);
+            let log = std::fs::read_to_string(dir.join(format!("log_{i}")))
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_string)
+                .collect();
+            let result = if rc == 0 {
+                Ok(std::fs::read_to_string(dir.join(format!("out_{i}")))
+                    .unwrap_or_default()
+                    .trim_end()
+                    .to_string())
+            } else {
+                Err(std::fs::read_to_string(dir.join(format!("err_{i}")))
+                    .unwrap_or_default()
+                    .trim_end()
+                    .to_string())
+            };
+            Outcome { log, result }
+        })
+        .collect()
+}
+
 #[test]
 fn generated_locks_match_the_shell() {
     if bash().is_none() {
@@ -330,17 +383,63 @@ fn generated_locks_match_the_shell() {
     let Some(dir) = tempfile::tempdir().ok() else {
         return;
     };
-    let rounds: u64 = std::env::var("RELEASE_ASSEMBLE_ROUNDS")
+    let rounds: usize = std::env::var("RELEASE_ASSEMBLE_ROUNDS")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(600);
     let mut rng = Lcg(0x5eed_0005);
+    let locks: Vec<Vec<u8>> = (0..rounds).map(|_| random_lock(&mut rng)).collect();
     let full = "11bf2da7bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let workers = 8usize.min(locks.len().max(1));
+    let chunk_size = locks.len().div_ceil(workers);
+    let all_kinds: Vec<Vec<String>> = std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for (idx, chunk) in locks.chunks(chunk_size).enumerate() {
+            let sub = dir.path().join(format!("w_{idx}"));
+            let _ = std::fs::create_dir_all(&sub);
+            handles.push(scope.spawn(move || {
+                let sh_outcomes = run_shell_batch(chunk, "11bf2da7", full, &sub);
+                let mut local = Vec::with_capacity(chunk.len());
+                for (lock, sh) in chunk.iter().zip(sh_outcomes) {
+                    let rs = run_rust(lock, "11bf2da7", full, &sub);
+                    assert_eq!(
+                        rs.result,
+                        sh.result,
+                        "verdict differs for lock:\n{}",
+                        String::from_utf8_lossy(lock)
+                    );
+                    assert_eq!(
+                        rs.log,
+                        sh.log,
+                        "tree calls differ for lock:\n{}",
+                        String::from_utf8_lossy(lock)
+                    );
+                    let verdict = match rs.result {
+                        Ok(_) => "ok".to_string(),
+                        Err(e) => {
+                            e.split(" in versions.lock at ")
+                                .last()
+                                .unwrap_or_default()
+                                .to_string()
+                                + &e
+                        }
+                    };
+                    local.push(verdict);
+                }
+                local
+            }));
+        }
+        handles
+            .into_iter()
+            .map(|h| match h.join() {
+                Ok(v) => v,
+                Err(payload) => std::panic::resume_unwind(payload),
+            })
+            .collect()
+    });
     let mut kinds = std::collections::BTreeSet::new();
-    for _ in 0..rounds {
-        let lock = random_lock(&mut rng);
-        let verdict = compare(&lock, "11bf2da7", full, dir.path());
-        kinds.insert(verdict);
+    for v in all_kinds.into_iter().flatten() {
+        kinds.insert(v);
     }
     // The generator must reach every outcome, or the comparison proves little.
     for want in [
@@ -373,20 +472,28 @@ fn lock_value_matches_sed() {
         .unwrap_or_default()
         .to_string();
     let mut rng = Lcg(0x10c4);
-    for _ in 0..200 {
-        let lock = random_lock(&mut rng);
-        let file = dir.path().join("lock");
-        std::fs::write(&file, &lock).ok();
-        let script = format!(
-            "set -euo pipefail\nlock=\"$(cat -- \"$LOCK\")\"\n{lock_value}\nfor k in NOEVIA_WEB_REF NOEVIA_WEB_SHA256 NOEVIA_CORE_REF NOEVIA_SERVICES_REF NOEVIA_RS_REF NOEVIA_RS_SHA256; do printf '%s=[%s]\\n' \"$k\" \"$(lock_value $k)\"; done\n"
-        );
-        let out = Command::new("bash")
-            .arg("-c")
-            .arg(&script)
-            .env("LOCK", &file)
-            .output();
-        let Ok(out) = out else { return };
-        let l = Lock::from_bytes(&lock);
+    let locks: Vec<Vec<u8>> = (0..200).map(|_| random_lock(&mut rng)).collect();
+    for (i, lock) in locks.iter().enumerate() {
+        let _ = std::fs::write(dir.path().join(format!("lock_{i}")), lock);
+    }
+    let script = format!(
+        "set -euo pipefail\n         {lock_value}\n         for i in $(seq 0 $((COUNT - 1))); do\n           lock=\"$(cat -- \"$WORK/lock_$i\")\"\n           for k in NOEVIA_WEB_REF NOEVIA_WEB_SHA256 NOEVIA_CORE_REF NOEVIA_SERVICES_REF NOEVIA_RS_REF NOEVIA_RS_SHA256; do\n             printf '%s=[%s]\\n' \"$k\" \"$(lock_value $k)\"\n           done >\"$WORK/out_$i\"\n         done\n"
+    );
+    let out = Command::new("bash")
+        .arg("-c")
+        .arg(&script)
+        .env("COUNT", locks.len().to_string())
+        .env("WORK", dir.path())
+        .output();
+    let Ok(out) = out else { return };
+    assert!(
+        out.status.success(),
+        "batch lock_value shell failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    for (i, lock) in locks.iter().enumerate() {
+        let got = std::fs::read(dir.path().join(format!("out_{i}"))).unwrap_or_default();
+        let l = Lock::from_bytes(lock);
         let mut want = Vec::new();
         for k in [
             "NOEVIA_WEB_REF",
@@ -405,11 +512,10 @@ fn lock_value_matches_sed() {
             want.extend_from_slice(b"]\n");
         }
         assert_eq!(
-            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&got),
             String::from_utf8_lossy(&want),
-            "lock:\n{:?}\nstderr: {}",
-            String::from_utf8_lossy(&lock),
-            String::from_utf8_lossy(&out.stderr)
+            "lock:\n{:?}",
+            String::from_utf8_lossy(lock)
         );
     }
 }

@@ -78,6 +78,13 @@ pub struct Config {
     /// eagerly at server startup and include `Retry-After: 3` on pending-revocation 503 responses.
     /// Strict: unset, empty or `0` off; `1` on; else no start.
     pub node_presence_eager: bool,
+    /// Roles whose explicitly picked model runs with thinking off (`NOEVIA_THINKING_OFF_ROLES`, comma-separated role
+    /// names; default `fast`; empty: none). The Automatic Fast route already does this.
+    pub thinking_off_roles: Vec<String>,
+    /// The model library read (`GET /api/model-library`): the roots and the scan cache.
+    pub model_library: crate::model_library::Handle,
+    /// Brain v2 (`NOEVIA_MEMORY_V2`, strict, off by default): per-project brain folders and the memory policy gate.
+    pub memory_v2: bool,
     /// NOEVIA_RUST_FRAMING_SUGGEST=1 (Node-off area A, sbstndalton/noevia#3518): POST
     /// /api/chat-framing/suggest makes the suggestion in this process (chat_framing_suggest_native.rs)
     /// instead of asking core's bridge. Strict: unset, empty or `0` off; `1` on; else no start.
@@ -741,6 +748,15 @@ impl Config {
             crate::node_presence::EAGER_SWITCH,
             get(crate::node_presence::EAGER_SWITCH).as_deref(),
         )?;
+        let model_library = crate::model_library::Handle::from_lookup(&get);
+        let memory_v2 = crate::node_presence::parse_strict(
+            crate::chat_graph::MEMORY_V2_SWITCH,
+            get(crate::chat_graph::MEMORY_V2_SWITCH).as_deref(),
+        )?;
+        let thinking_off_roles = parse_role_list(
+            "NOEVIA_THINKING_OFF_ROLES",
+            get("NOEVIA_THINKING_OFF_ROLES").as_deref(),
+        )?;
         let framing_suggest_native = crate::node_presence::parse_strict(
             crate::chat_framing_suggest_native::SWITCH,
             get(crate::chat_framing_suggest_native::SWITCH).as_deref(),
@@ -908,6 +924,9 @@ impl Config {
             chat_grants,
             embedding_owner,
             node_presence_eager,
+            thinking_off_roles,
+            model_library,
+            memory_v2,
             framing_suggest_native,
             node_presence,
             turn_fence_node: (
@@ -1064,6 +1083,25 @@ pub const STRICT_ONE_SWITCHES: &[&str] = &[
 
 /// The refusal behind [`STRICT_ONE_SWITCHES`]: the first switch (in list order) with a reading other than unset,
 /// empty, `0` or `1`. The message names the variable only.
+/// A comma-separated list of role names (`fast,vision`): unset is `fast`, empty is none; a name must be lowercase
+/// letters, digits, `_` or `-` (anything else refuses startup without echoing the value).
+fn parse_role_list(key: &str, raw: Option<&str>) -> Result<Vec<String>, String> {
+    let raw = raw.unwrap_or("fast");
+    let mut out = Vec::new();
+    for part in raw.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let ok = part
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-');
+        if !ok {
+            return Err(format!(
+                "{key} must be a comma-separated list of role names"
+            ));
+        }
+        out.push(part.to_owned());
+    }
+    Ok(out)
+}
+
 fn check_strict_switches(get: &impl Fn(&str) -> Option<String>) -> Result<(), String> {
     for key in STRICT_ONE_SWITCHES {
         if let Some(v) = get(key) {
@@ -2250,6 +2288,47 @@ mod export_tests {
             assert!(err.contains(key), "{bad:?}: {err}");
             assert!(!err.contains("secret-val"), "{err}");
         }
+    }
+
+    #[test]
+    fn memory_v2_switch_is_strict_and_off_by_default() {
+        let base = [
+            ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9"),
+            ("UI_DATA_DIR", "/tmp"),
+        ];
+        assert!(!lookup(&base).unwrap().memory_v2);
+        let key = crate::chat_graph::MEMORY_V2_SWITCH;
+        let mut on = base.to_vec();
+        on.push((key, "1"));
+        assert!(lookup(&on).unwrap().memory_v2);
+        for bad in ["true", "on", "2", " 1", "01"] {
+            let mut pairs = base.to_vec();
+            pairs.push((key, bad));
+            assert!(lookup(&pairs).unwrap_err().contains(key), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn thinking_off_roles_default_to_fast_and_refuse_junk() {
+        let base = [
+            ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9"),
+            ("UI_DATA_DIR", "/tmp"),
+        ];
+        assert_eq!(lookup(&base).unwrap().thinking_off_roles, vec!["fast"]);
+        let mut p = base.to_vec();
+        p.push(("NOEVIA_THINKING_OFF_ROLES", "fast, vision"));
+        assert_eq!(
+            lookup(&p).unwrap().thinking_off_roles,
+            vec!["fast", "vision"]
+        );
+        let mut p = base.to_vec();
+        p.push(("NOEVIA_THINKING_OFF_ROLES", ""));
+        assert!(lookup(&p).unwrap().thinking_off_roles.is_empty());
+        let mut p = base.to_vec();
+        p.push(("NOEVIA_THINKING_OFF_ROLES", "Fast;x"));
+        assert!(lookup(&p)
+            .unwrap_err()
+            .contains("NOEVIA_THINKING_OFF_ROLES"));
     }
 
     #[test]

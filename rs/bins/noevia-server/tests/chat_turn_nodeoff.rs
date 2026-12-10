@@ -304,7 +304,21 @@ async fn spawn_front(prepare_on: bool, overrides: &[(&'static str, Option<&str>)
             }
         }
     }
-    let app = noevia_server::App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
+    // The build host's own processes are not this front's container: any `node` process on the host (a CI
+    // runner, an n8n container) would read as Node being present and keep the revoke pending for ever. The
+    // sampler reads an empty process table, so only the dead address speaks (as chat_fence_inprocess.rs does).
+    let procs = data.join("empty-proc");
+    std::fs::create_dir_all(&procs).unwrap();
+    let config = Config::from_lookup(|k| env.get(k).cloned()).unwrap();
+    let authority = config.node_presence.authority().to_owned();
+    let config = config.with_node_presence(Arc::new(
+        noevia_server::node_presence::NodePresence::with_settle(
+            &authority,
+            noevia_server::node_presence::SETTLE,
+            &procs,
+        ),
+    ));
+    let app = noevia_server::App::new(config);
     // As main.rs does at boot: a no-op unless NOEVIA_RUST_NODE_PRESENCE_EAGER=1 and a reader is on.
     app.start_node_presence();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

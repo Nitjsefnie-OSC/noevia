@@ -719,6 +719,13 @@ path = "/api/models/downloads"
 owner = "rust"
 methods = ["GET"]
 
+# PB64: the live model library as a type -> specialty -> model tree, admin only (bins/noevia-server
+# model_library.rs). New path: Node has no route for it.
+[[route]]
+path = "/api/model-library"
+owner = "rust"
+methods = ["GET"]
+
 # sbstndalton/noevia#2189: the read-only sizing reads, the front's (bins/noevia-server
 # model_sizing.rs); Node refuses the GET (core rust-model-sizing.cjs). Other methods stay Node's.
 [[route]]

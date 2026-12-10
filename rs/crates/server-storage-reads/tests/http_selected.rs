@@ -1,4 +1,4 @@
-#[path = "http_plain.rs"]
+#[path = "support/http_lab.rs"]
 mod lab;
 use server_storage_reads::{
     admission::Admission,

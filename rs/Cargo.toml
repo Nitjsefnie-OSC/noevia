@@ -58,3 +58,28 @@ opt-level = 3
 
 [profile.dev.package.blake2]
 opt-level = 3
+
+# NGS: optimize third-party dependencies and hot pure-CPU parser/codec crates in the dev/test
+# profile only (release and wasm-release profiles are untouched). External crates compile once
+# and hit sccache across runs, while cutting hundreds of CPU-seconds from property, JSON, zip,
+# and memory-bound tests.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.dev.package.js-json]
+opt-level = 3
+
+[profile.dev.package.docx-text]
+opt-level = 3
+
+[profile.dev.package.mcp-frame]
+opt-level = 3
+
+[profile.dev.package.role-context]
+opt-level = 3
+
+[profile.dev.package.sandbox-bridge]
+opt-level = 3
+
+[profile.dev.package.server-export]
+opt-level = 3
