@@ -263,5 +263,29 @@ class Qwen4CacheRamSection(unittest.TestCase):
             self.assertIn("cache-ram = 8192", live.read_text())
 
 
+
+class FlashNextSpecDraftNMaxSection(unittest.TestCase):
+    def test_flash_next_256k_section_sets_spec_draft_n_max_3(self):
+        sec = pathlib.Path(__file__).resolve().parents[1] / "models.d" / "Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS.256k.ini"
+        self.assertTrue(sec.exists(), str(sec))
+        kv = {}
+        for line in sec.read_text().splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or line.startswith("["):
+                continue
+            k, v = line.split("=", 1)
+            kv[k.strip()] = v.strip()
+        self.assertEqual(apply.header_of(sec.read_text()), "Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS")
+        self.assertEqual(kv["ctx-size"], "262144")
+        self.assertEqual(kv["spec-type"], "draft-mtp")
+        self.assertEqual(kv["spec-draft-n-max"], "3")
+        with tempfile.TemporaryDirectory() as d:
+            live = pathlib.Path(d, "models.ini")
+            live.write_text("version = 1\n\n[Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS]\nspec-draft-n-max = 4\n")
+            rc, _ = run("--ini", str(live), "--section", str(sec), "--apply")
+            self.assertEqual(rc, 0)
+            self.assertIn("spec-draft-n-max = 3", live.read_text())
+
+
 if __name__ == "__main__":
     unittest.main()
