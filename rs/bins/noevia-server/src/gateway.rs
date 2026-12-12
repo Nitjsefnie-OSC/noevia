@@ -569,6 +569,18 @@ pub async fn admit(
     Ok(info)
 }
 
+/// The inference-gate priority lane for a verified gateway token.
+/// Derived solely from the token record (`inference:owner` on an active administrator account gives
+/// `Lane::User`; ordinary `inference` / `inference:local` tokens get `Lane::Agent`), never from
+/// client request headers.
+pub(crate) fn lane_of(info: &ServiceTokenInfo) -> crate::inference_queue::Lane {
+    if info.is_owner_inference() {
+        crate::inference_queue::Lane::User
+    } else {
+        crate::inference_queue::Lane::Agent
+    }
+}
+
 /// Answers a checked request under `/v1/`. `info` is the token `admit` let in; `body` is empty except for chat.
 pub async fn serve(
     app: &Arc<App>,
@@ -631,7 +643,8 @@ pub async fn serve(
             };
             let catalog = catalog(app, info).await;
             let swap = info.scopes.contains(&Scope::InferenceSwap);
-            crate::gateway_chat::chat(app, &info.user_id, &roles, &catalog, swap, &body).await
+            let lane = lane_of(info);
+            crate::gateway_chat::chat(app, &info.user_id, &roles, &catalog, swap, lane, &body).await
         }
         (Method::POST, "/v1/embeddings") => {
             let verdict = match app.gateway.accounts.lock() {
@@ -646,7 +659,8 @@ pub async fn serve(
             if let Err(wait) = verdict {
                 return too_many(wait);
             }
-            crate::gateway_embed::embed(app, &info.user_id, &body).await
+            let lane = lane_of(info);
+            crate::gateway_embed::embed(app, &info.user_id, lane, &body).await
         }
         (_, "/v1/chat/completions" | "/v1/embeddings") => method_not_allowed("POST"),
         _ => not_found("This path"),

@@ -2705,6 +2705,7 @@ dependencies = [
  "model-pull",
  "model-stream",
  "model-writes",
+ "noevia-inference-gate",
  "offsite-backup-format",
  "policy-leaves",
  "preset-reload",

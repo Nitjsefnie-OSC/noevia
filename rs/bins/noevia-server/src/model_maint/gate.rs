@@ -176,9 +176,28 @@ impl Gate {
         &self.base
     }
 
-    /// Whether the agent lane's own secret is set (a gateway request never goes out without it).
+    /// Whether the user lane's own secret is set and valid as an HTTP header value.
+    pub fn has_user_token(&self) -> bool {
+        self.user_token
+            .as_deref()
+            .is_some_and(|t| HeaderValue::from_str(t).is_ok())
+    }
+
+    /// Whether the agent lane's own secret is set and valid as an HTTP header value.
     pub fn has_agent_token(&self) -> bool {
-        self.agent_token.is_some()
+        self.agent_token
+            .as_deref()
+            .is_some_and(|t| HeaderValue::from_str(t).is_ok())
+    }
+
+    /// Whether the required lane secret for `lane` is configured (`user` needs
+    /// `INFERENCE_GATE_USER_TOKEN`, `agent` needs `INFERENCE_GATE_AGENT_TOKEN`).
+    pub fn has_lane_token(&self, lane: crate::inference_queue::Lane) -> bool {
+        match lane {
+            crate::inference_queue::Lane::User => self.has_user_token(),
+            crate::inference_queue::Lane::Agent => self.has_agent_token(),
+            crate::inference_queue::Lane::Background => true,
+        }
     }
 
     /// The engine key sent as the bearer of [`Gate::chat_completions`]. Blank is none.
@@ -191,31 +210,47 @@ impl Gate {
         self
     }
 
-    /// One `POST /v1/chat/completions` through the gate on the AGENT lane (the lane of work for a caller outside
-    /// the app: it yields to a person waiting; it never takes the user lane), with its own ticket. There is no
-    /// overall timeout: the reply may wait in the queue or for a swap, and a caller that drops this future leaves
-    /// the queue. Returns the response when its headers arrive.
+    /// The class, class-secret and ticket headers for `lane`, shared by web interactive chat
+    /// leases (`queue_headers`) and inbound gateway calls (`chat_completions`) so both follow the
+    /// exact same gate header contract. Each lane carries only its own secret.
+    fn lane_headers(
+        &self,
+        lane: crate::inference_queue::Lane,
+        ticket: &str,
+    ) -> Vec<(&'static str, HeaderValue)> {
+        let mut out = vec![("x-noevia-class", HeaderValue::from_static(lane.as_str()))];
+        let secret = match lane {
+            crate::inference_queue::Lane::User => self.user_token.as_deref(),
+            crate::inference_queue::Lane::Agent => self.agent_token.as_deref(),
+            crate::inference_queue::Lane::Background => None,
+        };
+        if let Some(mut token) = secret.and_then(|t| HeaderValue::from_str(t).ok()) {
+            token.set_sensitive(true);
+            out.push(("x-noevia-class-token", token));
+        }
+        if let Ok(ticket) = HeaderValue::from_str(ticket) {
+            out.push(("x-noevia-ticket", ticket));
+        }
+        out
+    }
+
+    /// One `POST /v1/chat/completions` through the gate on `lane` (`Lane::User` only for an
+    /// admin-issued owner-class token, `Lane::Agent` for ordinary gateway tokens), with its own
+    /// ticket. There is no overall timeout: the reply may wait in the queue or for a swap, and a
+    /// caller that drops this future leaves the queue. Returns the response when its headers arrive.
     pub async fn chat_completions(
         &self,
         body: Vec<u8>,
+        lane: crate::inference_queue::Lane,
         ticket: &str,
     ) -> Result<reqwest::Response, reqwest::Error> {
         let mut req = self
             .client
             .post(format!("{}/v1/chat/completions", self.base))
             .header(CONTENT_TYPE, "application/json")
-            .header(CLIENT_HEADER, "front")
-            .header("x-noevia-class", "agent");
-        if let Ok(t) = HeaderValue::from_str(ticket) {
-            req = req.header("x-noevia-ticket", t);
-        }
-        if let Some(mut t) = self
-            .agent_token
-            .as_deref()
-            .and_then(|t| HeaderValue::from_str(t).ok())
-        {
-            t.set_sensitive(true);
-            req = req.header("x-noevia-class-token", t);
+            .header(CLIENT_HEADER, "front");
+        for (name, value) in self.lane_headers(lane, ticket) {
+            req = req.header(name, value);
         }
         if let Some(mut k) = self
             .api_key
@@ -234,24 +269,7 @@ impl Gate {
         let Ok(queued) = crate::inference_queue::QUEUED.try_with(Clone::clone) else {
             return Vec::new();
         };
-        let mut out = vec![(
-            "x-noevia-class",
-            HeaderValue::from_static(queued.lane.as_str()),
-        )];
-        let secret = match queued.lane {
-            crate::inference_queue::Lane::User => self.user_token.as_deref(),
-            crate::inference_queue::Lane::Agent => self.agent_token.as_deref(),
-            crate::inference_queue::Lane::Background => None,
-        };
-        if let Some(token) = secret.and_then(|t| HeaderValue::from_str(t).ok()) {
-            let mut token = token;
-            token.set_sensitive(true);
-            out.push(("x-noevia-class-token", token));
-        }
-        if let Ok(ticket) = HeaderValue::from_str(&queued.ticket) {
-            out.push(("x-noevia-ticket", ticket));
-        }
-        out
+        self.lane_headers(queued.lane, &queued.ticket)
     }
 
     /// One read of a gate route that answers JSON: the body of a 200, `None` for anything else (no
@@ -2565,6 +2583,19 @@ mod queue_tests {
                         ))
                         .unwrap();
                 }
+                if path == "/v1/chat/completions" {
+                    let headers = r
+                        .headers()
+                        .iter()
+                        .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").to_owned()))
+                        .collect();
+                    seen.lock().unwrap().push(headers);
+                    return Response::builder()
+                        .status(200)
+                        .header("content-type", "application/json")
+                        .body(Body::from("{}"))
+                        .unwrap();
+                }
                 if path == "/gate/v1/agent-status" {
                     let admin = r
                         .headers()
@@ -2686,6 +2717,71 @@ mod queue_tests {
         let seen = seen.lock().unwrap();
         assert_eq!(header(&seen[0], "x-noevia-class"), Some("agent"));
         assert_eq!(header(&seen[0], "x-noevia-class-token"), None);
+    }
+
+    #[tokio::test]
+    async fn chat_completions_lane_headers_match_web_lease_headers_and_never_cross_secrets() {
+        let (base, seen) = fake_gate(200).await;
+        let gate = Arc::new(Gate::new(&base, None).unwrap().with_lane_tokens(
+            Some("synthetic-user-secret"),
+            Some("synthetic-agent-secret"),
+        ));
+        assert!(gate.has_user_token());
+        assert!(gate.has_agent_token());
+        assert!(gate.has_lane_token(Lane::User));
+        assert!(gate.has_lane_token(Lane::Agent));
+
+        // 1. Web interactive chat lease on Lane::User
+        let queued = Queued {
+            lane: Lane::User,
+            ticket: "t-same".into(),
+        };
+        let _ = QUEUED.scope(queued, gate.lease("model-a")).await;
+
+        // 2. Gateway chat_completions on Lane::User (owner-class token)
+        let _ = gate
+            .chat_completions(b"{}".to_vec(), Lane::User, "t-same")
+            .await;
+
+        // 3. Gateway chat_completions on Lane::Agent (ordinary inference token)
+        let _ = gate
+            .chat_completions(b"{}".to_vec(), Lane::Agent, "t-agent")
+            .await;
+
+        let seen = seen.lock().unwrap();
+        let web_lease = &seen[0];
+        let gw_user = &seen[1];
+        let gw_agent = &seen[2];
+
+        // Web chat lease and owner-class gateway chat emit the exact same gate class contract.
+        for name in ["x-noevia-class", "x-noevia-class-token", "x-noevia-ticket"] {
+            assert_eq!(header(gw_user, name), header(web_lease, name), "{name}");
+        }
+        assert_eq!(header(gw_user, "x-noevia-class"), Some("user"));
+        assert_eq!(
+            header(gw_user, "x-noevia-class-token"),
+            Some("synthetic-user-secret")
+        );
+        assert_eq!(header(gw_agent, "x-noevia-class"), Some("agent"));
+        assert_eq!(
+            header(gw_agent, "x-noevia-class-token"),
+            Some("synthetic-agent-secret")
+        );
+
+        // Missing or invalid header tokens report false on has_lane_token.
+        let agent_only = Gate::new(&base, None)
+            .unwrap()
+            .with_lane_tokens(None, Some("synthetic-agent-secret"));
+        assert!(!agent_only.has_lane_token(Lane::User));
+        assert!(agent_only.has_lane_token(Lane::Agent));
+        let bad_user = Gate::new(&base, None).unwrap().with_lane_tokens(
+            Some(
+                "bad
+newline",
+            ),
+            Some("synthetic-agent-secret"),
+        );
+        assert!(!bad_user.has_lane_token(Lane::User));
     }
 
     #[tokio::test]

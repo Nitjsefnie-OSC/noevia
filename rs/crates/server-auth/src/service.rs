@@ -19,7 +19,7 @@
 //! The token itself is shown once, when an administrator issues it (server-account `service_tokens`);
 //! only its digest is stored, exactly as for a device token.
 
-use crate::identity::SERVICE_CLIENT_PREFIX;
+use crate::identity::{Role, SERVICE_CLIENT_PREFIX};
 use crate::js;
 use crate::request::SERVICE_PREFIX;
 use crate::upkeep::GRANT_TOUCH_MS;
@@ -38,18 +38,24 @@ pub enum Scope {
     /// The gateway's local-only form of `inference`: the same endpoints, but a cloud provider's models are neither
     /// listed nor reachable. Satisfies a check for `Inference`; holders are told apart by `ServiceTokenInfo::scopes`.
     InferenceLocal,
+    /// The gateway's owner-class grant (default off): requests carrying this token are classified as
+    /// `user` priority at the inference gate (activating and riding the sticky owner-session hold),
+    /// rather than `agent`. Held beside `inference` or `inference:local`; only an administrator can
+    /// mint one, and only an active administrator account may exercise it.
+    InferenceOwner,
     /// The gateway's allow-swap grant (default off): a `local:` pin may name a model that is not loaded, which makes
     /// the engine swap (and flush its cache). Held beside `inference` or `inference:local`.
     InferenceSwap,
 }
 
 impl Scope {
-    pub const ALL: [Scope; 6] = [
+    pub const ALL: [Scope; 7] = [
         Scope::Agent,
         Scope::BrainRead,
         Scope::Chat,
         Scope::Inference,
         Scope::InferenceLocal,
+        Scope::InferenceOwner,
         Scope::InferenceSwap,
     ];
 
@@ -60,6 +66,7 @@ impl Scope {
             Scope::BrainRead => "brain_read",
             Scope::Inference => "inference",
             Scope::InferenceLocal => "inference:local",
+            Scope::InferenceOwner => "inference:owner",
             Scope::InferenceSwap => "inference:swap",
         }
     }
@@ -163,7 +170,20 @@ pub struct ServiceTokenInfo {
     pub name: String,
     /// The account it acts as (its usage and limits are that account's).
     pub user_id: String,
+    /// The account's current role from `users.role`.
+    pub account_role: Role,
     pub scopes: Vec<Scope>,
+}
+
+impl ServiceTokenInfo {
+    /// Whether this token carries the owner-priority gateway grant for an active administrator.
+    /// Derived solely from the stored token record and account role, never from client headers.
+    pub fn is_owner_inference(&self) -> bool {
+        self.account_role == Role::Admin
+            && self.scopes.contains(&Scope::InferenceOwner)
+            && (self.scopes.contains(&Scope::Inference)
+                || self.scopes.contains(&Scope::InferenceLocal))
+    }
 }
 
 /// Why [`verify_service_bearer`] refused. Answer [`status`](Self::status): every 403 shares one body
@@ -247,9 +267,10 @@ pub fn verify_service_bearer(
     let verdict = store
         .read(|r| {
             let row = r.row(
-                "SELECT t.token_hash, t.kind, t.expires_at, g.id, g.user_id, g.client_name, g.expires_at, g.last_used_at, u.disabled_at, u.id
+                "SELECT t.token_hash, t.kind, t.expires_at, g.id, g.user_id, g.client_name, g.expires_at, g.last_used_at, u.disabled_at, u.id, u.role
                  FROM device_tokens t JOIN device_grants g ON g.id=t.grant_id LEFT JOIN users u ON u.id=g.user_id
-                 WHERE t.token_hash=?1",
+                 WHERE t.token_hash=?1
+                   AND NOT EXISTS (SELECT 1 FROM device_tokens rt WHERE rt.grant_id=g.id AND rt.kind='refresh')",
                 [&digest],
                 |row| {
                     Ok((
@@ -263,10 +284,11 @@ pub fn verify_service_bearer(
                         row.get::<_, Value>(7)?,
                         row.get::<_, Value>(8)?,
                         row.get::<_, Value>(9)?,
+                        row.get::<_, Value>(10)?,
                     ))
                 },
             )?;
-            let Some((hash, kind, token_exp, grant, user, name, grant_exp, last_used, disabled, account)) =
+            let Some((hash, kind, token_exp, grant, user, name, grant_exp, last_used, disabled, account, role)) =
                 row
             else {
                 return Ok(Err(ServiceTokenDenied::Invalid));
@@ -289,6 +311,9 @@ pub fn verify_service_bearer(
             if matches!(account, Value::Null) || js::truthy(&disabled) {
                 return Ok(Err(ServiceTokenDenied::Revoked));
             }
+            let Some(account_role) = Role::parse(&role) else {
+                return Ok(Err(ServiceTokenDenied::Revoked));
+            };
             if !gt(js::number(&token_exp), at) || !gt(js::number(&grant_exp), at) {
                 return Ok(Err(ServiceTokenDenied::Expired));
             }
@@ -297,12 +322,17 @@ pub fn verify_service_bearer(
             if !holds {
                 return Ok(Err(ServiceTokenDenied::WrongScope));
             }
+            // Owner-class gateway tokens are valid only while their owning account remains an admin.
+            if parsed.scopes.contains(&Scope::InferenceOwner) && account_role != Role::Admin {
+                return Ok(Err(ServiceTokenDenied::WrongScope));
+            }
             let touch = js::number(&last_used).is_some_and(|l| at - l >= GRANT_TOUCH_MS as f64);
             Ok(Ok((
                 ServiceTokenInfo {
                     token_id: grant.to_string(),
                     name: parsed.label,
                     user_id: user.to_string(),
+                    account_role,
                     scopes: parsed.scopes,
                 },
                 touch,
@@ -570,6 +600,7 @@ mod tests {
                 token_id: "g-all".into(),
                 name: "n8n-all".into(),
                 user_id: "u1".into(),
+                account_role: Role::Admin,
                 scopes: vec![Scope::Agent, Scope::BrainRead, Scope::Chat],
             }
         );
@@ -856,5 +887,120 @@ mod tests {
             .unwrap_err(),
             Refusal::Unauthorized
         );
+    }
+
+    #[test]
+    fn owner_class_scope_requires_admin_and_inference_scope_and_is_denied_on_generic_routes() {
+        let f = fixture();
+        assert_eq!(Scope::parse("inference:owner"), Some(Scope::InferenceOwner));
+        assert_eq!(Scope::InferenceOwner.as_str(), "inference:owner");
+        assert_eq!(
+            client_name(
+                "hermes",
+                &[
+                    Scope::InferenceSwap,
+                    Scope::InferenceOwner,
+                    Scope::InferenceLocal,
+                ]
+            ),
+            "service:hermes:inference:local+inference:owner+inference:swap"
+        );
+        // Active member account u3.
+        f.node
+            .execute(
+                "INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at) VALUES('u3','C','c','C','member','x','w3',1,1)",
+                [],
+            )
+            .unwrap();
+        grant(
+            &f.node,
+            "g-owner-full",
+            "u1",
+            "service:owner-full:inference+inference:owner",
+            "nvs_owner_full",
+            FAR,
+        );
+        grant(
+            &f.node,
+            "g-owner-local",
+            "u1",
+            "service:owner-local:inference:local+inference:owner",
+            "nvs_owner_local",
+            FAR,
+        );
+        grant(
+            &f.node,
+            "g-owner-bare",
+            "u1",
+            "service:owner-bare:inference:owner",
+            "nvs_owner_bare",
+            FAR,
+        );
+        grant(
+            &f.node,
+            "g-owner-member",
+            "u3",
+            "service:owner-member:inference+inference:owner",
+            "nvs_owner_member",
+            FAR,
+        );
+        // A device-flow grant (carries a refresh token) cannot spoof a service token.
+        grant(
+            &f.node,
+            "g-owner-dev",
+            "u1",
+            "service:owner-dev:inference+inference:owner",
+            "nvs_owner_dev",
+            FAR,
+        );
+        f.node
+            .execute(
+                "INSERT INTO device_tokens VALUES(?1,'g-owner-dev','refresh',1,?2,NULL,NULL)",
+                (js::digest("nvr_owner_dev"), FAR),
+            )
+            .unwrap();
+
+        let full = verify(&f, "nvs_owner_full", Scope::Inference).unwrap();
+        assert!(full.is_owner_inference());
+        assert_eq!(full.account_role, Role::Admin);
+        let local = verify(&f, "nvs_owner_local", Scope::Inference).unwrap();
+        assert!(local.is_owner_inference());
+        let normal = verify(&f, "nvs_inf", Scope::Inference).unwrap();
+        assert!(!normal.is_owner_inference());
+
+        // Orphan inference:owner without inference / inference:local is denied.
+        assert_eq!(
+            verify(&f, "nvs_owner_bare", Scope::Inference),
+            Err(ServiceTokenDenied::WrongScope)
+        );
+        // Member account holding inference:owner fails closed.
+        assert_eq!(
+            verify(&f, "nvs_owner_member", Scope::Inference),
+            Err(ServiceTokenDenied::WrongScope)
+        );
+        // Device-flow grant with refresh token is refused as Invalid.
+        assert_eq!(
+            verify(&f, "nvs_owner_dev", Scope::Inference),
+            Err(ServiceTokenDenied::Invalid)
+        );
+
+        // Generic routes deny an owner-class gateway token just like ordinary inference tokens.
+        let a = auth(true);
+        for (m, p) in [
+            ("GET", "/api/admin/service-tokens"),
+            ("POST", "/api/admin/service-tokens"),
+            ("GET", "/api/diary/today"),
+            ("POST", "/api/chat"),
+            ("GET", "/api/brain/pages/Garden"),
+            ("POST", "/v1/chat/completions"),
+        ] {
+            assert_eq!(
+                a.gate(&f.store, &creds(m, Some("nvs_owner_full"), None), p, NOW)
+                    .unwrap()
+                    .unwrap_err(),
+                Refusal::ServiceScope,
+                "{m} {p}"
+            );
+        }
     }
 }

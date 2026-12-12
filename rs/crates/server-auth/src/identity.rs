@@ -28,7 +28,7 @@ impl Role {
             Role::Member => "member",
         }
     }
-    fn parse(v: &Value) -> Option<Role> {
+    pub(crate) fn parse(v: &Value) -> Option<Role> {
         match js::text(v)? {
             "admin" => Some(Role::Admin),
             "member" => Some(Role::Member),

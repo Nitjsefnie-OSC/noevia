@@ -264,8 +264,13 @@ pub(crate) fn shares_gate(
     !is_dedicated_service(Some(embed), dedicated_service_url)
 }
 
-/// Answers one embeddings request for `account`.
-pub async fn embed(app: &Arc<App>, account: &str, raw: &[u8]) -> Response<Body> {
+/// Answers one embeddings request for `account` on `lane`.
+pub async fn embed(
+    app: &Arc<App>,
+    account: &str,
+    lane: crate::inference_queue::Lane,
+    raw: &[u8],
+) -> Response<Body> {
     let started = Instant::now();
     let plan = match plan(raw) {
         Ok(p) => p,
@@ -277,9 +282,10 @@ pub async fn embed(app: &Arc<App>, account: &str, raw: &[u8]) -> Response<Body> 
     };
     // When the active embedding target runs on the shared inference engine (no dedicated `baseUrl`,
     // same normalized origin / loopback alias as the gate, or any URL not matching the operator-
-    // configured dedicated `EMBEDDING_SERVICE_URL`), ask the inference gate for a place on the
-    // AGENT lane (own secret, own ticket) so it yields to foreground user chat. Skip the chat-gate
-    // lease ONLY when the target matches the dedicated `EMBEDDING_SERVICE_URL` on a distinct origin.
+    // configured dedicated `EMBEDDING_SERVICE_URL`), ask the inference gate for a place on `lane`
+    // (`user` only for an admin-issued owner-class token, `agent` for ordinary tokens). Skip the
+    // chat-gate lease ONLY when the target matches the dedicated `EMBEDDING_SERVICE_URL` on a
+    // distinct origin.
     let dedicated_service = app.config.embedding_admin.service_base();
     let lease_gate = match app.config.maint.gate.clone() {
         Some(gate)
@@ -289,7 +295,7 @@ pub async fn embed(app: &Arc<App>, account: &str, raw: &[u8]) -> Response<Body> 
                 dedicated_service.as_deref(),
             ) =>
         {
-            if !gate.has_agent_token() {
+            if !gate.has_lane_token(lane) {
                 log_counts(503, plan.texts.len(), started);
                 return crate::gateway_chat::not_configured();
             }
@@ -315,7 +321,7 @@ pub async fn embed(app: &Arc<App>, account: &str, raw: &[u8]) -> Response<Body> 
     let work = async {
         let lease = if let Some(gate) = lease_gate {
             let queued = crate::inference_queue::Queued {
-                lane: crate::inference_queue::Lane::Agent,
+                lane,
                 ticket: crate::inference_queue::new_ticket(),
             };
             // `Ok(None)`: no gate answers at the engine address, so the work runs without a lease.

@@ -2189,3 +2189,681 @@ async fn chat_forwards_allowlisted_chat_template_kwargs_and_drops_junk() {
     let sent3: Value = serde_json::from_str(&reqs[2].1).unwrap();
     assert!(sent3.get("chat_template_kwargs").is_none(), "{sent3}");
 }
+
+#[tokio::test]
+async fn owner_token_gets_user_class_end_to_end_against_mock_gate() {
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    let (engine, seen) = stub_engine("json", 0).await;
+    let (addr, _stop, _agent_token) = chat_app(dir.path(), engine, &[]).await;
+
+    let owner_full = token_of(&issue(addr, "hermes-full", &["inference", "inference:owner"]).await);
+    let owner_local = token_of(
+        &issue(
+            addr,
+            "hermes-local",
+            &["inference:local", "inference:owner"],
+        )
+        .await,
+    );
+
+    // 1. Non-streaming with full owner token -> user class + user lane secret.
+    let r = status(
+        addr,
+        "POST",
+        "/v1/chat/completions",
+        &owner_full,
+        &ask("auto", false),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json()["model"], "auto");
+
+    // 2. Non-streaming with local-only owner token -> user class + user lane secret.
+    let r2 = status(
+        addr,
+        "POST",
+        "/v1/chat/completions",
+        &owner_local,
+        &ask("fast", false),
+    )
+    .await;
+    assert_eq!(r2.status, 200, "{}", r2.body);
+    assert_eq!(r2.json()["model"], "fast");
+
+    // 3. inference:local+inference:owner still refuses cloud provider ids (0 upstream calls).
+    let prov = status(
+        addr,
+        "POST",
+        "/v1/chat/completions",
+        &owner_local,
+        &ask("provider:row/model", false),
+    )
+    .await;
+    assert_eq!(prov.status, 404, "{}", prov.body);
+
+    let reqs = seen.lock().unwrap().reqs.clone();
+    assert_eq!(reqs.len(), 2, "provider refusal must not call the gate");
+    for (head, _) in &reqs {
+        assert!(head.contains("x-noevia-class: user"), "{head}");
+        assert!(
+            head.contains("x-noevia-class-token: qa-user-lane-secret"),
+            "{head}"
+        );
+        assert!(
+            !head.contains("x-noevia-class: agent") && !head.contains("qa-agent-lane-secret"),
+            "{head}"
+        );
+        assert!(head.contains("x-noevia-ticket: q"), "{head}");
+    }
+
+    // 4. Streaming with owner token also uses user class + user lane secret.
+    let (sse_engine, sse_seen) = stub_engine("sse", 0).await;
+    let dir_sse = tempfile::tempdir().unwrap();
+    let _db_sse = seed(dir_sse.path());
+    let (addr_sse, _stop_sse, _) = chat_app(dir_sse.path(), sse_engine, &[]).await;
+    let sse_owner =
+        token_of(&issue(addr_sse, "hermes-sse", &["inference", "inference:owner"]).await);
+    let r_sse = status(
+        addr_sse,
+        "POST",
+        "/v1/chat/completions",
+        &sse_owner,
+        &ask("auto", true),
+    )
+    .await;
+    assert_eq!(r_sse.status, 200, "{}", r_sse.body);
+    assert!(
+        !r_sse.body.contains("event: error")
+            && !r_sse.body.contains("qa-smart-real")
+            && !r_sse.body.contains("reasoning")
+            && !r_sse.body.contains("timings"),
+        "{}",
+        r_sse.body
+    );
+    let mut rebuilt = String::new();
+    let mut saw_done = false;
+    for line in r_sse.body.lines() {
+        let Some(data) = line.strip_prefix("data:") else {
+            continue;
+        };
+        let payload = data.trim();
+        if payload == "[DONE]" {
+            saw_done = true;
+            continue;
+        }
+        let chunk: Value = serde_json::from_str(payload)
+            .unwrap_or_else(|e| panic!("non-JSON SSE data line `{payload}`: {e}"));
+        assert!(
+            chunk.get("error").is_none(),
+            "unexpected SSE error event: {chunk}"
+        );
+        assert_eq!(chunk["model"], "auto", "{chunk}");
+        if let Some(piece) = chunk["choices"][0]["delta"]["content"].as_str() {
+            rebuilt.push_str(piece);
+        }
+    }
+    assert!(saw_done, "missing data: [DONE] in {}", r_sse.body);
+    assert_eq!(rebuilt, "Hello", "rebuilt SSE deltas: {}", r_sse.body);
+    let sse_reqs = sse_seen.lock().unwrap().reqs.clone();
+    assert_eq!(sse_reqs.len(), 1);
+    assert!(
+        sse_reqs[0].0.contains("x-noevia-class: user"),
+        "{}",
+        sse_reqs[0].0
+    );
+    assert!(
+        sse_reqs[0]
+            .0
+            .contains("x-noevia-class-token: qa-user-lane-secret"),
+        "{}",
+        sse_reqs[0].0
+    );
+    assert!(
+        !sse_reqs[0].0.contains("qa-agent-lane-secret"),
+        "{}",
+        sse_reqs[0].0
+    );
+
+    // 5. Missing INFERENCE_GATE_USER_TOKEN fails closed (503 gateway_not_configured, 0 gate calls)
+    // while an ordinary inference token still works on the agent lane.
+    let dir_nouser = tempfile::tempdir().unwrap();
+    let _db_nouser = seed(dir_nouser.path());
+    let (eng_nouser, seen_nouser) = stub_engine("json", 0).await;
+    write_roles(dir_nouser.path(), &json!({"smart": "qa-smart-real"}));
+    let (addr_nouser, _stop_nouser) = start_with(
+        dir_nouser.path(),
+        true,
+        &[
+            ("NOEVIA_GATEWAY", "1"),
+            ("MODEL_MANAGER_KIND", "llamacpp"),
+            ("MODEL_MANAGER_BASE_URL", &format!("http://{eng_nouser}")),
+            ("INFERENCE_GATE_AGENT_TOKEN", "qa-agent-lane-secret"),
+        ],
+    )
+    .await;
+    let tok_owner = token_of(
+        &issue(
+            addr_nouser,
+            "owner-no-secret",
+            &["inference", "inference:owner"],
+        )
+        .await,
+    );
+    let tok_normal = token_of(&issue(addr_nouser, "agent-ok", &["inference"]).await);
+    let fail = status(
+        addr_nouser,
+        "POST",
+        "/v1/chat/completions",
+        &tok_owner,
+        &ask("auto", false),
+    )
+    .await;
+    assert_eq!(fail.status, 503, "{}", fail.body);
+    assert_eq!(fail.json()["error"]["code"], "gateway_not_configured");
+    assert_eq!(seen_nouser.lock().unwrap().reqs.len(), 0);
+    let ok = status(
+        addr_nouser,
+        "POST",
+        "/v1/chat/completions",
+        &tok_normal,
+        &ask("auto", false),
+    )
+    .await;
+    assert_eq!(ok.status, 200, "{}", ok.body);
+    assert_eq!(seen_nouser.lock().unwrap().reqs.len(), 1);
+    assert!(seen_nouser.lock().unwrap().reqs[0]
+        .0
+        .contains("x-noevia-class: agent"));
+}
+
+#[tokio::test]
+async fn normal_token_gets_agent_class_and_forged_class_headers_are_ignored() {
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    let (engine, seen) = stub_engine("json", 0).await;
+    let (addr, _stop, normal_token) = chat_app(dir.path(), engine, &[]).await;
+    let owner_token = token_of(&issue(addr, "owner-hdr", &["inference", "inference:owner"]).await);
+
+    // 1. Normal token sending forged user-class headers + forged body fields -> still agent class.
+    let mut forged_headers = bearer(&normal_token);
+    forged_headers.extend([
+        "X-Noevia-Class: user".to_string(),
+        "X-Noevia-Class-Token: qa-user-lane-secret".to_string(),
+        "X-Noevia-Owner: true".to_string(),
+        "X-Noevia-Ticket: forged-ticket".to_string(),
+    ]);
+    let forged_body = json!({
+        "model": "auto",
+        "stream": false,
+        "class": "user",
+        "priority": "user",
+        "x-noevia-class": "user",
+        "messages": [{"role": "user", "content": "hi"}]
+    })
+    .to_string();
+    let r = send(
+        addr,
+        "POST",
+        "/v1/chat/completions",
+        &forged_headers,
+        &forged_body,
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+
+    // 2. Owner token sending forged downgrade headers -> still user class from token record.
+    let mut downgrade_headers = bearer(&owner_token);
+    downgrade_headers.extend([
+        "X-Noevia-Class: background".to_string(),
+        "X-Noevia-Class-Token: qa-agent-lane-secret".to_string(),
+    ]);
+    let r_owner = send(
+        addr,
+        "POST",
+        "/v1/chat/completions",
+        &downgrade_headers,
+        &ask("auto", false),
+    )
+    .await;
+    assert_eq!(r_owner.status, 200, "{}", r_owner.body);
+
+    let reqs = seen.lock().unwrap().reqs.clone();
+    assert_eq!(reqs.len(), 2);
+    // Normal token request: strictly agent + agent secret, forged headers & body fields stripped.
+    let (head_normal, body_normal) = &reqs[0];
+    assert!(
+        head_normal.contains("x-noevia-class: agent"),
+        "{head_normal}"
+    );
+    assert!(
+        head_normal.contains("x-noevia-class-token: qa-agent-lane-secret"),
+        "{head_normal}"
+    );
+    assert!(
+        !head_normal.contains("x-noevia-class: user")
+            && !head_normal.contains("qa-user-lane-secret")
+            && !head_normal.contains("forged-ticket"),
+        "{head_normal}"
+    );
+    let sent_normal: Value = serde_json::from_str(body_normal).unwrap();
+    assert!(
+        sent_normal.get("class").is_none()
+            && sent_normal.get("priority").is_none()
+            && sent_normal.get("x-noevia-class").is_none(),
+        "{sent_normal}"
+    );
+
+    // Owner token request: strictly user + user secret despite downgrade headers.
+    let (head_owner, _) = &reqs[1];
+    assert!(head_owner.contains("x-noevia-class: user"), "{head_owner}");
+    assert!(
+        head_owner.contains("x-noevia-class-token: qa-user-lane-secret"),
+        "{head_owner}"
+    );
+    assert!(
+        !head_owner.contains("x-noevia-class: background")
+            && !head_owner.contains("qa-agent-lane-secret"),
+        "{head_owner}"
+    );
+}
+
+#[tokio::test]
+async fn revoked_owner_token_and_demoted_admin_owner_token_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed(dir.path());
+    let (engine, seen) = stub_engine("json", 0).await;
+    let (addr, _stop, _) = chat_app(dir.path(), engine, &[]).await;
+
+    let issued1 = issue(addr, "owner-revoke", &["inference", "inference:owner"]).await;
+    let tok1 = token_of(&issued1);
+    let id1 = issued1["id"].as_str().unwrap().to_string();
+    let issued2 = issue(addr, "owner-demote", &["inference", "inference:owner"]).await;
+    let tok2 = token_of(&issued2);
+
+    // Works before revocation.
+    assert_eq!(
+        status(
+            addr,
+            "POST",
+            "/v1/chat/completions",
+            &tok1,
+            &ask("auto", false)
+        )
+        .await
+        .status,
+        200
+    );
+    assert_eq!(seen.lock().unwrap().reqs.len(), 1);
+
+    // Revoke tok1 via admin endpoint -> next call returns 401 invalid_api_key (identical to missing)
+    // and never contacts the gate.
+    let del = send(
+        addr,
+        "DELETE",
+        &format!("/api/admin/service-tokens/{id1}"),
+        &cookie(addr, COOKIE_ADMIN),
+        "",
+    )
+    .await;
+    assert_eq!(del.status, 200, "{}", del.body);
+    let missing = send(
+        addr,
+        "POST",
+        "/v1/chat/completions",
+        &[],
+        &ask("auto", false),
+    )
+    .await;
+    let revoked = status(
+        addr,
+        "POST",
+        "/v1/chat/completions",
+        &tok1,
+        &ask("auto", false),
+    )
+    .await;
+    assert_eq!(revoked.status, 401, "{}", revoked.body);
+    assert_eq!(revoked.body, missing.body);
+    assert_eq!(seen.lock().unwrap().reqs.len(), 1);
+
+    // Demote admin to member -> owner token tok2 fails closed with 403 permission_denied and never
+    // contacts the gate.
+    db.execute("UPDATE users SET role='member' WHERE id=?1", [ADMIN])
+        .unwrap();
+    let demoted = status(
+        addr,
+        "POST",
+        "/v1/chat/completions",
+        &tok2,
+        &ask("auto", false),
+    )
+    .await;
+    assert_eq!(demoted.status, 403, "{}", demoted.body);
+    assert_eq!(demoted.json()["error"]["code"], "permission_denied");
+    assert_eq!(seen.lock().unwrap().reqs.len(), 1);
+}
+
+#[tokio::test]
+async fn contract_gateway_and_web_class_headers_activate_real_gate_owner_hold() {
+    // 1. Minimal mock llama router serving /models and /v1/chat/completions.
+    let router_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let router_addr = router_listener.local_addr().unwrap();
+    let router_hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let router_hits_srv = std::sync::Arc::clone(&router_hits);
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = router_listener.accept().await {
+            let hits = std::sync::Arc::clone(&router_hits_srv);
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let mut need: Option<usize> = None;
+                let mut head_end = 0usize;
+                loop {
+                    let Ok(n) = s.read(&mut chunk).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    if need.is_none() {
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            head_end = pos + 4;
+                            let head = String::from_utf8_lossy(&buf[..pos]);
+                            let cl = head
+                                .lines()
+                                .find_map(|l| {
+                                    let (k, v) = l.split_once(':')?;
+                                    k.eq_ignore_ascii_case("content-length")
+                                        .then(|| v.trim().parse::<usize>().ok())
+                                        .flatten()
+                                })
+                                .unwrap_or(0);
+                            need = Some(cl);
+                        }
+                    }
+                    if let Some(cl) = need {
+                        if buf.len() >= head_end + cl {
+                            break;
+                        }
+                    }
+                }
+                let head = String::from_utf8_lossy(&buf[..head_end]);
+                let first = head.lines().next().unwrap_or("");
+                let body = if first.starts_with("GET /models") {
+                    json!({
+                        "data": [{"id": "qa-smart-real", "status": {"value": "loaded"}}]
+                    })
+                    .to_string()
+                } else {
+                    hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    json!({
+                        "id": "cmpl-contract",
+                        "model": "qa-smart-real",
+                        "choices": [{"message": {"role": "assistant", "content": "ok"}}],
+                        "usage": {"prompt_tokens": 3, "completion_tokens": 1}
+                    })
+                    .to_string()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(resp.as_bytes()).await;
+                let _ = s.shutdown().await;
+            });
+        }
+    });
+
+    // 2. Real noevia-inference-gate with sticky owner hold (#3790) enabled.
+    let gate_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gate_addr = gate_listener.local_addr().unwrap();
+    let gate_logs: std::sync::Arc<std::sync::Mutex<Vec<Value>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let gate_logs_sink = std::sync::Arc::clone(&gate_logs);
+    let mut cfg =
+        noevia_inference_gate::GateConfig::defaults(gate_addr, format!("http://{router_addr}"));
+    cfg.admin_token = Some("qa-gate-admin".into());
+    cfg.user_token = Some("qa-user-lane-secret".into());
+    cfg.agent_token = Some("qa-agent-lane-secret".into());
+    cfg.admission.owner_hold_ms = 5_000;
+    cfg.tick = Duration::from_millis(50);
+    cfg.listing_idle_interval = Duration::from_millis(200);
+    cfg.listing_busy_interval = Duration::from_millis(100);
+    cfg.log_sink = Some(std::sync::Arc::new(move |ev: &Value| {
+        gate_logs_sink.lock().unwrap().push(ev.clone());
+    }));
+    let (gate_stop, gate_stopped) = oneshot::channel::<()>();
+    tokio::spawn(async move {
+        let _ = noevia_inference_gate::run(gate_listener, cfg, async move {
+            let _ = gate_stopped.await;
+        })
+        .await;
+    });
+
+    // Wait until the real gate has loaded the router's listing.
+    for _ in 0..100 {
+        let r = send(gate_addr, "GET", "/gate/v1/status", &[], "").await;
+        if r.status == 200 && r.json()["scheduler"]["router_down"] == json!(false) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // 3. Real noevia-server with NOEVIA_GATEWAY=1 pointing at the real gate.
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    write_roles(dir.path(), &json!({"smart": "qa-smart-real"}));
+    let (addr, _stop, app) = start_with_app(
+        dir.path(),
+        true,
+        &[
+            ("NOEVIA_GATEWAY", "1"),
+            ("NOEVIA_GATEWAY_MAX_WAIT_S", "1"),
+            ("MODEL_MANAGER_KIND", "llamacpp"),
+            ("MODEL_MANAGER_BASE_URL", &format!("http://{gate_addr}")),
+            ("INFERENCE_GATE_ADMIN_TOKEN", "qa-gate-admin"),
+            ("INFERENCE_GATE_USER_TOKEN", "qa-user-lane-secret"),
+            ("INFERENCE_GATE_AGENT_TOKEN", "qa-agent-lane-secret"),
+        ],
+    )
+    .await;
+
+    let normal_tok = token_of(&issue(addr, "gw-agent", &["inference"]).await);
+    let owner_tok = token_of(&issue(addr, "gw-owner", &["inference", "inference:owner"]).await);
+
+    let gate_status = || async {
+        send(gate_addr, "GET", "/gate/v1/status", &[], "")
+            .await
+            .json()
+    };
+    let gate_queue = || async {
+        send(
+            gate_addr,
+            "GET",
+            "/internal/queue",
+            &["X-Noevia-Gate-Admin: qa-gate-admin".to_string()],
+            "",
+        )
+        .await
+        .json()
+    };
+
+    // A. Ordinary inference token -> agent class -> does NOT activate sticky owner hold.
+    let r_agent = status(
+        addr,
+        "POST",
+        "/v1/chat/completions",
+        &normal_tok,
+        &ask("auto", false),
+    )
+    .await;
+    assert_eq!(r_agent.status, 200, "{}", r_agent.body);
+    let st_after_agent = gate_status().await;
+    assert_eq!(
+        st_after_agent["scheduler"]["owner_hold"],
+        json!(false),
+        "{st_after_agent}"
+    );
+
+    // B. Ordinary inference token with forged user-class headers -> STILL agent class, no hold.
+    let mut forged = bearer(&normal_tok);
+    forged.extend([
+        "X-Noevia-Class: user".to_string(),
+        "X-Noevia-Class-Token: qa-user-lane-secret".to_string(),
+    ]);
+    let r_forged = send(
+        addr,
+        "POST",
+        "/v1/chat/completions",
+        &forged,
+        &ask("auto", false),
+    )
+    .await;
+    assert_eq!(r_forged.status, 200, "{}", r_forged.body);
+    let st_after_forged = gate_status().await;
+    assert_eq!(
+        st_after_forged["scheduler"]["owner_hold"],
+        json!(false),
+        "{st_after_forged}"
+    );
+
+    // C. Owner token -> user class -> activates the real gate's sticky owner hold (#3790).
+    let r_owner = status(
+        addr,
+        "POST",
+        "/v1/chat/completions",
+        &owner_tok,
+        &ask("auto", false),
+    )
+    .await;
+    assert_eq!(r_owner.status, 200, "{}", r_owner.body);
+    let st_after_owner = gate_status().await;
+    assert_eq!(
+        st_after_owner["scheduler"]["owner_hold"],
+        json!(true),
+        "{st_after_owner}"
+    );
+    let q_after_owner = gate_queue().await;
+    assert_eq!(q_after_owner["ownerHold"], json!(true), "{q_after_owner}");
+
+    // D. While the sticky owner hold is active:
+    //    - A second owner-token request passes IMMEDIATELY (user class rides the hold).
+    //    - An ordinary inference token is HELD by the sticky owner hold (hits 1 s max_wait -> 503).
+    let hits_before_hold_check = router_hits.load(std::sync::atomic::Ordering::SeqCst);
+    let r_owner2 = status(
+        addr,
+        "POST",
+        "/v1/chat/completions",
+        &owner_tok,
+        &ask("auto", false),
+    )
+    .await;
+    assert_eq!(r_owner2.status, 200, "{}", r_owner2.body);
+    assert_eq!(
+        router_hits.load(std::sync::atomic::Ordering::SeqCst),
+        hits_before_hold_check + 1
+    );
+
+    let started_agent = std::time::Instant::now();
+    let agent_tok_cloned = normal_tok.clone();
+    let agent_req = tokio::spawn(async move {
+        status(
+            addr,
+            "POST",
+            "/v1/chat/completions",
+            &agent_tok_cloned,
+            &ask("auto", false),
+        )
+        .await
+    });
+    // Observe the agent request actually queued in the real gate while the sticky owner hold is
+    // active, and prove it stays pending (distinguishing queue hold from an immediate 429/503).
+    let mut observed_queued = false;
+    for _ in 0..50 {
+        let q = gate_queue().await;
+        if q["ownerHold"] == json!(true)
+            && q["waiting"].as_u64().unwrap_or(0) >= 1
+            && q["userWaiting"] == json!(0)
+        {
+            assert!(
+                !agent_req.is_finished(),
+                "agent request finished before the 1 s max_wait deadline while queued"
+            );
+            observed_queued = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        observed_queued,
+        "expected agent request to be observed queued in /internal/queue while ownerHold=true"
+    );
+    // Confirm the request stays pending past an immediate-error window (400 ms < 1 s deadline).
+    let still_pending_target = Duration::from_millis(400);
+    if let Some(rem) = still_pending_target.checked_sub(started_agent.elapsed()) {
+        tokio::time::sleep(rem).await;
+    }
+    assert!(
+        !agent_req.is_finished(),
+        "agent request returned early at {:?} instead of waiting for the 1 s deadline",
+        started_agent.elapsed()
+    );
+
+    let r_held_agent = tokio::time::timeout(Duration::from_secs(4), agent_req)
+        .await
+        .expect("agent request must time out within the bounded deadline")
+        .unwrap();
+    let held_elapsed = started_agent.elapsed();
+    assert!(
+        held_elapsed >= Duration::from_millis(900) && held_elapsed < Duration::from_secs(3),
+        "expected ~1 s queue timeout under 5 s owner hold, got {held_elapsed:?}"
+    );
+    assert_eq!(r_held_agent.status, 503, "{}", r_held_agent.body);
+    assert_eq!(r_held_agent.json()["error"]["code"], "model_busy");
+    assert_eq!(
+        router_hits.load(std::sync::atomic::Ordering::SeqCst),
+        hits_before_hold_check + 1,
+        "agent request must not reach the router during owner hold"
+    );
+    // Dropping the timed-out request releases its waiter from the gate queue cleanly.
+    let mut queue_drained = false;
+    for _ in 0..25 {
+        if gate_queue().await["waiting"] == json!(0) {
+            queue_drained = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        queue_drained,
+        "timed-out agent request should leave the gate queue"
+    );
+
+    // E. Web interactive chat's Gate::lease(Lane::User) uses the exact same header contract and is
+    //    logged as class="user" by the real gate.
+    let gate_client = app.config.maint.gate.as_ref().unwrap();
+    let queued = noevia_server::inference_queue::Queued {
+        lane: noevia_server::inference_queue::Lane::User,
+        ticket: noevia_server::inference_queue::new_ticket(),
+    };
+    let lease = noevia_server::inference_queue::QUEUED
+        .scope(queued, gate_client.lease("qa-smart-real"))
+        .await
+        .unwrap()
+        .unwrap();
+    drop(lease);
+    let saw_user_lease = gate_logs
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|e| e["event"] == "gate.lease" && e["class"] == "user");
+    assert!(
+        saw_user_lease,
+        "expected gate.lease class=user in {:?}",
+        gate_logs.lock().unwrap()
+    );
+
+    let _ = gate_stop.send(());
+}
