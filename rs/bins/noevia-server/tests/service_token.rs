@@ -1027,3 +1027,137 @@ async fn a_device_flow_grant_named_service_is_no_service_token_to_the_limit_the_
         .collect();
     assert_eq!(ids, vec![real.as_str()], "{list}");
 }
+
+#[tokio::test]
+async fn owner_class_gateway_token_is_admin_only_revocable_and_audited() {
+    let d = tempfile::tempdir().unwrap();
+    let db = seed(d.path());
+    let (addr, _stop) = start(d.path(), true).await;
+
+    // 1. Orphan inference:owner (without inference or inference:local) is rejected with 400.
+    let orphan = send(
+        addr,
+        "POST",
+        "/api/admin/service-tokens",
+        &cookie(addr, COOKIE_ADMIN),
+        &json!({"label": "bad-owner", "scopes": ["inference:owner"]}).to_string(),
+    )
+    .await;
+    assert_eq!(orphan.status, 400, "{}", orphan.body);
+
+    // 2. Member, device token, unauthenticated, and missing-CSRF cannot mint an owner-class token.
+    let body = json!({"label": "hermes-owner", "scopes": ["inference:local", "inference:owner"]})
+        .to_string();
+    assert_eq!(
+        send(
+            addr,
+            "POST",
+            "/api/admin/service-tokens",
+            &cookie(addr, COOKIE_MEMBER),
+            &body,
+        )
+        .await
+        .status,
+        403
+    );
+    assert_eq!(
+        status(addr, "POST", "/api/admin/service-tokens", DEVICE, &body)
+            .await
+            .status,
+        403
+    );
+    assert_eq!(
+        send(addr, "POST", "/api/admin/service-tokens", &[], &body)
+            .await
+            .status,
+        401
+    );
+    let mut no_csrf = cookie(addr, COOKIE_ADMIN);
+    no_csrf.retain(|h| !h.starts_with("X-CSRF-Token"));
+    assert_eq!(
+        send(addr, "POST", "/api/admin/service-tokens", &no_csrf, &body)
+            .await
+            .status,
+        403
+    );
+
+    // 3. Admin mints an owner-class gateway token: shown once, stored as digest, audited.
+    let v = issue(
+        addr,
+        "hermes-owner",
+        &["inference:local", "inference:owner"],
+    )
+    .await;
+    let token = token_of(&v);
+    let id = v["id"].as_str().unwrap().to_string();
+    assert_eq!(v["scopes"], json!(["inference:local", "inference:owner"]));
+    let list = send(
+        addr,
+        "GET",
+        "/api/admin/service-tokens",
+        &cookie(addr, COOKIE_ADMIN),
+        "",
+    )
+    .await;
+    assert_eq!(list.status, 200);
+    assert!(!list.body.contains(&token) && !list.body.contains("nvs_"));
+    assert_eq!(
+        list.json()["tokens"][0]["scopes"],
+        json!(["inference:local", "inference:owner"])
+    );
+
+    // 4. An owner-class gateway token still cannot reach generic /api/* or /api/admin/* routes.
+    for (m, p) in [
+        ("GET", "/api/admin/service-tokens"),
+        ("POST", "/api/admin/service-tokens"),
+        ("GET", "/api/diary/today"),
+        ("POST", "/api/chat"),
+    ] {
+        let r = status(addr, m, p, &token, "{}").await;
+        assert!(is_forbidden(&r), "{m} {p}: {} {}", r.status, r.body);
+    }
+
+    // 5. Revoke and verify both create and revoke audit rows record ownerClass=true and no secret.
+    let del = send(
+        addr,
+        "DELETE",
+        &format!("/api/admin/service-tokens/{id}"),
+        &cookie(addr, COOKIE_ADMIN),
+        "",
+    )
+    .await;
+    assert_eq!(del.status, 200, "{}", del.body);
+    let audit: Vec<(String, String)> = db
+        .prepare("SELECT action, detail FROM audit_events ORDER BY id ASC")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let create_detail: Value = audit
+        .iter()
+        .find(|(a, _)| a == "service_token.create")
+        .map(|(_, d)| serde_json::from_str(d).unwrap())
+        .expect("service_token.create audit row");
+    assert_eq!(create_detail["ownerClass"], json!(true));
+    assert_eq!(
+        create_detail["scopes"],
+        json!(["inference:local", "inference:owner"])
+    );
+    let revoke_detail: Value = audit
+        .iter()
+        .find(|(a, _)| a == "service_token.revoke")
+        .map(|(_, d)| serde_json::from_str(d).unwrap())
+        .expect("service_token.revoke audit row");
+    assert_eq!(revoke_detail["ownerClass"], json!(true));
+    assert_eq!(
+        revoke_detail["scopes"],
+        json!(["inference:local", "inference:owner"])
+    );
+    assert!(
+        audit
+            .iter()
+            .all(|(_, d)| !d.contains("nvs_") && !d.contains(&token)),
+        "{audit:?}"
+    );
+}

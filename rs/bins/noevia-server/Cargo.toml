@@ -197,6 +197,8 @@ tokio-rustls = { version = "=0.26.6", default-features = false, features = ["rin
 tenant-assertion = { path = "../../crates/tenant-assertion" }
 # tests/cli_providers.rs: the real runner in process, with its fake CLIs.
 cli-runner = { path = "../cli-runner" }
+# tests/gateway.rs: real inference-gate contract test for owner-class tokens and sticky owner hold.
+noevia-inference-gate = { path = "../noevia-inference-gate" }
 tempfile = "3"
 http-body-util = { version = "0.1", features = ["channel"] }
 hyper = { version = "1", features = ["http1", "client", "server"] }

@@ -93,6 +93,10 @@ pub(crate) fn handle(
         let Some(client_name) = row else {
             return Ok(false);
         };
+        let revoked_scopes = service::parse_client_name(&client_name)
+            .map(|n| n.scopes)
+            .unwrap_or_default();
+        let owner_class = revoked_scopes.contains(&Scope::InferenceOwner);
         tx.execute("DELETE FROM device_tokens WHERE grant_id=?1", [id])?;
         tx.execute("DELETE FROM device_grants WHERE id=?1", [id])?;
         audit(
@@ -103,6 +107,8 @@ pub(crate) fn handle(
             &JValue::obj([
                 ("grantId", JValue::from(id)),
                 ("label", JValue::from(label_of(&client_name).as_str())),
+                ("scopes", scope_names(&revoked_scopes)),
+                ("ownerClass", JValue::Bool(owner_class)),
             ]),
             now,
         )?;
@@ -185,11 +191,20 @@ fn create(acct: &Account, req: &Request, uid: &str, now: i64) -> Result<Option<O
     let Some(mut scopes) = scopes else {
         return reply(Reply::error(
             400,
-            "scopes must be a non-empty list of: chat, agent, brain_read, inference",
+            "scopes must be a non-empty list of: chat, agent, brain_read, inference, inference:local, inference:owner, inference:swap",
         ));
     };
     scopes.sort_unstable();
     scopes.dedup();
+    if scopes.contains(&Scope::InferenceOwner)
+        && !scopes.contains(&Scope::Inference)
+        && !scopes.contains(&Scope::InferenceLocal)
+    {
+        return reply(Reply::error(
+            400,
+            "inference:owner requires inference or inference:local",
+        ));
+    }
     let days = match body.get("days") {
         JValue::Undefined | JValue::Null => MAX_DAYS,
         other => match other.as_num() {
@@ -245,6 +260,10 @@ fn create(acct: &Account, req: &Request, uid: &str, now: i64) -> Result<Option<O
                 ("grantId", JValue::from(grant.as_str())),
                 ("label", JValue::from(label)),
                 ("scopes", scope_names(&scopes)),
+                (
+                    "ownerClass",
+                    JValue::Bool(scopes.contains(&Scope::InferenceOwner)),
+                ),
                 ("days", JValue::Num(days as f64)),
             ]),
             now,

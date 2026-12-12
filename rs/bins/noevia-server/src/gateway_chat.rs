@@ -1,5 +1,6 @@
 //! `POST /v1/chat/completions` of the inbound gateway (plan step C): a stateless OpenAI-shaped chat through the
-//! inference gate on the AGENT lane (never the user lane), streaming or not.
+//! inference gate on the token's lane (`user` only for an admin-issued `inference:owner` token, `agent` for
+//! ordinary `inference` tokens; never from client headers), streaming or not.
 //!
 //! What the caller sends is allow-listed (`ALLOWED`; unknown fields are dropped, `n` other than 1 is refused);
 //! `model` is a role id or `auto` (v1: `auto` is the account's `smart` role, else the first role configured, until
@@ -316,10 +317,17 @@ fn usage_of(v: &Value) -> (Option<u64>, Option<u64>) {
     )
 }
 
-fn log_counts(stream: bool, status: u16, usage: (Option<u64>, Option<u64>), started: Instant) {
-    // Counts only: never a prompt, an answer, a model, a key or an account.
+fn log_counts(
+    stream: bool,
+    lane: crate::inference_queue::Lane,
+    status: u16,
+    usage: (Option<u64>, Option<u64>),
+    started: Instant,
+) {
+    // Counts and class only: never a prompt, an answer, a model, a key or an account.
     eprintln!(
-        "[gateway] chat stream={stream} status={status} prompt_tokens={} completion_tokens={} ms={}",
+        "[gateway] chat class={} stream={stream} status={status} prompt_tokens={} completion_tokens={} ms={}",
+        lane.as_str(),
         usage.0.map_or_else(|| "-".to_owned(), |n| n.to_string()),
         usage.1.map_or_else(|| "-".to_owned(), |n| n.to_string()),
         started.elapsed().as_millis()
@@ -472,6 +480,7 @@ pub async fn chat(
     roles: &JValue,
     catalog: &crate::gateway::Catalog,
     swap: bool,
+    lane: crate::inference_queue::Lane,
     raw: &Bytes,
 ) -> Response<Body> {
     let started = Instant::now();
@@ -494,12 +503,14 @@ pub async fn chat(
                 .map(|n| format!("local:{n}"))
                 .collect();
             alt.sort();
-            log_counts(plan.stream, 503, (None, None), started);
+            log_counts(plan.stream, lane, 503, (None, None), started);
             return not_loaded(&alt);
         }
     }
-    // Never go out without the agent lane's own secret: the gate would serve the request in its default class.
-    if !gate.has_agent_token() {
+    // Never go out without the required lane's own secret: the gate would otherwise downgrade the
+    // request to its default class (`background`) instead of honouring `user` or `agent`.
+    if !gate.has_lane_token(lane) {
+        log_counts(plan.stream, lane, 503, (None, None), started);
         return not_configured();
     }
     let Some(slot) = acquire(&app.gateway.live, account, app.config.gateway_streams) else {
@@ -508,43 +519,48 @@ pub async fn chat(
     let ticket = crate::inference_queue::new_ticket();
     let max_wait = Duration::from_secs(app.config.gateway_max_wait_s);
     if plan.stream {
-        return stream(app, gate, plan, ticket, slot, started);
+        return stream(app, gate, plan, lane, ticket, slot, started);
     }
-    let call = gate.chat_completions(plan.body.clone(), &ticket);
+    let call = gate.chat_completions(plan.body.clone(), lane, &ticket);
     let response = match tokio::time::timeout(max_wait, call).await {
         Err(_) => {
-            log_counts(false, 503, (None, None), started);
+            log_counts(false, lane, 503, (None, None), started);
             return busy(30);
         }
-        Ok(Err(_)) => return error_after_log(false, 502, started),
+        Ok(Err(_)) => return error_after_log(false, lane, 502, started),
         Ok(Ok(r)) => r,
     };
     let status = response.status().as_u16();
     if !(200..300).contains(&status) {
-        log_counts(false, status, (None, None), started);
+        log_counts(false, lane, status, (None, None), started);
         return refused(status);
     }
     let remaining = max_wait.saturating_sub(started.elapsed());
     let bytes = match tokio::time::timeout(remaining, read_all(response)).await {
         Ok(Some(b)) => b,
-        Ok(None) => return error_after_log(false, 502, started),
+        Ok(None) => return error_after_log(false, lane, 502, started),
         Err(_) => {
-            log_counts(false, 503, (None, None), started);
+            log_counts(false, lane, 503, (None, None), started);
             return busy(30);
         }
     };
     drop(slot);
     let Ok(mut answer) = serde_json::from_slice::<Value>(&bytes) else {
-        return error_after_log(false, 502, started);
+        return error_after_log(false, lane, 502, started);
     };
     let usage = usage_of(&answer);
     scrub(&mut answer, &plan.requested);
-    log_counts(false, 200, usage, started);
+    log_counts(false, lane, 200, usage, started);
     json_reply(StatusCode::OK, &answer)
 }
 
-fn error_after_log(stream: bool, status: u16, started: Instant) -> Response<Body> {
-    log_counts(stream, status, (None, None), started);
+fn error_after_log(
+    stream: bool,
+    lane: crate::inference_queue::Lane,
+    status: u16,
+    started: Instant,
+) -> Response<Body> {
+    log_counts(stream, lane, status, (None, None), started);
     error(
         StatusCode::BAD_GATEWAY,
         "server_error",
@@ -599,6 +615,7 @@ fn stream(
     app: &Arc<App>,
     gate: Arc<crate::model_maint::gate::Gate>,
     plan: Plan,
+    lane: crate::inference_queue::Lane,
     ticket: String,
     slot: Slot,
     started: Instant,
@@ -612,7 +629,7 @@ fn stream(
         let _slot = slot;
         let end = tokio::time::Instant::now() + total;
         let wait_end = tokio::time::Instant::now() + max_wait.min(total);
-        let call = gate.chat_completions(plan.body.clone(), &ticket);
+        let call = gate.chat_completions(plan.body.clone(), lane, &ticket);
         tokio::pin!(call);
         let mut tick = tokio::time::interval(keepalive);
         tick.tick().await;
@@ -626,7 +643,7 @@ fn stream(
                     }
                 }
                 _ = tokio::time::sleep_until(wait_end) => {
-                    log_counts(true, 503, (None, None), started);
+                    log_counts(true, lane, 503, (None, None), started);
                     finish_with(&tx, "model_busy", "The model is busy; try again shortly.", Some(30)).await;
                     return;
                 }
@@ -636,7 +653,7 @@ fn stream(
             Ok(r) if r.status().is_success() => r,
             Ok(r) => {
                 let status = r.status().as_u16();
-                log_counts(true, status, (None, None), started);
+                log_counts(true, lane, status, (None, None), started);
                 match status {
                     429 | 503 => {
                         finish_with(
@@ -663,7 +680,7 @@ fn stream(
                 return;
             }
             Err(_) => {
-                log_counts(true, 502, (None, None), started);
+                log_counts(true, lane, 502, (None, None), started);
                 finish_with(&tx, "upstream_error", "The model did not answer.", None).await;
                 return;
             }
@@ -683,7 +700,7 @@ fn stream(
                     continue;
                 }
                 _ = tokio::time::sleep_until(stop) => {
-                    log_counts(true, 504, usage, started);
+                    log_counts(true, lane, 504, usage, started);
                     finish_with(&tx, "upstream_timeout", "The model stopped answering.", None).await;
                     return;
                 }
@@ -711,20 +728,20 @@ fn stream(
                         }
                     }
                     if pending.len() > MAX_LINE {
-                        log_counts(true, 502, usage, started);
+                        log_counts(true, lane, 502, usage, started);
                         finish_with(&tx, "upstream_error", "The model did not answer.", None).await;
                         return;
                     }
                 }
                 Ok(None) => break,
                 Err(_) => {
-                    log_counts(true, 502, usage, started);
+                    log_counts(true, lane, 502, usage, started);
                     finish_with(&tx, "upstream_error", "The model stopped answering.", None).await;
                     return;
                 }
             }
         }
-        log_counts(true, 200, usage, started);
+        log_counts(true, lane, 200, usage, started);
     });
     let body = Body::from_stream(futures_util::stream::unfold(rx, |mut rx| async move {
         rx.recv()
