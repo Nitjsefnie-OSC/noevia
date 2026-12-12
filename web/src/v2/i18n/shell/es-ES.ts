@@ -121,4 +121,5 @@ export const ES_ES_SHELL: Record<ShellKey, string> = {
   "settingsPage.keybindings": "Atajos de teclado",
   "settingsPage.about": "Acerca de",
   "settingsPage.archive": "Archivo",
+  "settingsPage.serviceTokens": "Tokens de servicio",
 };

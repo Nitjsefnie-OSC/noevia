@@ -42,7 +42,7 @@ test('Settings has an Advanced group with the toggle, for administrators only', 
   const dialog = read('shell', 'SettingsDialog.tsx');
   const pages = read('lib', 'settings-search.ts');
   assert.match(pages, /'Engine', 'Environments', 'Members', 'Features', 'Backups', 'Web address', 'Advanced'[^\]]*\] as const/);
-  assert.match(pages, /export const SETTINGS_ADMIN_ONLY = \['Members', 'Features', 'Backups', 'Web address', 'Advanced', 'Agent'\] as const/);
+  assert.match(pages, /export const SETTINGS_ADMIN_ONLY = \['Members', 'Service tokens', 'Features', 'Backups', 'Web address', 'Advanced', 'Agent'\] as const/);
   assert.match(dialog, /const ADMIN_ONLY = SETTINGS_ADMIN_ONLY;/);
   assert.match(dialog, /isAdmin \|\| !\(ADMIN_ONLY as readonly string\[\]\)\.includes\(c\)/);
   assert.match(dialog, /cat === 'Advanced' \? <AdvancedPane \/>/);

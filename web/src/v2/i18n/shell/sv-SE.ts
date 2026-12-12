@@ -121,4 +121,5 @@ export const SV_SE_SHELL: Record<ShellKey, string> = {
   "settingsPage.keybindings": "Kortkommandon",
   "settingsPage.about": "Om",
   "settingsPage.archive": "Arkiv",
+  "settingsPage.serviceTokens": "Tjänstetokens",
 };

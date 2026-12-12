@@ -121,4 +121,5 @@ export const NL_NL_SHELL: Record<ShellKey, string> = {
   "settingsPage.keybindings": "Sneltoetsen",
   "settingsPage.about": "Over",
   "settingsPage.archive": "Archief",
+  "settingsPage.serviceTokens": "Servicetokens",
 };

@@ -121,4 +121,5 @@ export const IT_IT_SHELL: Record<ShellKey, string> = {
   "settingsPage.keybindings": "Scorciatoie da tastiera",
   "settingsPage.about": "Informazioni",
   "settingsPage.archive": "Archivio",
+  "settingsPage.serviceTokens": "Token di servizio",
 };

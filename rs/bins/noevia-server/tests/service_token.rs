@@ -204,6 +204,7 @@ async fn an_administrator_issues_lists_and_revokes_a_token_that_is_shown_once() 
     assert!(token.starts_with("nvs_") && token.len() > 30);
     assert_eq!(v["label"], "n8n");
     assert_eq!(v["scopes"], json!(["agent", "brain_read", "chat"]));
+    assert_eq!(v["ownerClass"], json!(false));
     let expires = v["expiresAt"].as_i64().unwrap();
     assert!(
         (expires - (now() + 90 * DAY)).abs() < 60_000,
@@ -263,6 +264,7 @@ async fn an_administrator_issues_lists_and_revokes_a_token_that_is_shown_once() 
         (Some(id.as_str()), Some("n8n"))
     );
     assert_eq!(t["scopes"], json!(["agent", "brain_read", "chat"]));
+    assert_eq!(t["ownerClass"], json!(false));
     for k in ["createdAt", "lastUsedAt", "expiresAt"] {
         assert!(t[k].is_i64() || t[k].is_u64(), "{k}");
     }
@@ -1160,4 +1162,54 @@ async fn owner_class_gateway_token_is_admin_only_revocable_and_audited() {
             .all(|(_, d)| !d.contains("nvs_") && !d.contains(&token)),
         "{audit:?}"
     );
+}
+
+#[tokio::test]
+async fn get_service_tokens_lists_scopes_and_owner_class_without_leaking_secrets() {
+    let d = tempfile::tempdir().unwrap();
+    let _db = seed(d.path());
+    let (addr, _stop) = start(d.path(), true).await;
+
+    let ordinary = issue(addr, "qa-ordinary", &["inference:local", "chat"]).await;
+    let owner = issue(addr, "qa-owner", &["inference:local", "inference:owner"]).await;
+    let ord_tok = token_of(&ordinary);
+    let own_tok = token_of(&owner);
+    assert_eq!(ordinary["ownerClass"], json!(false));
+    assert_eq!(owner["ownerClass"], json!(true));
+
+    let list = send(
+        addr,
+        "GET",
+        "/api/admin/service-tokens",
+        &cookie(addr, COOKIE_ADMIN),
+        "",
+    )
+    .await;
+    assert_eq!(list.status, 200, "{}", list.body);
+    assert!(!list.body.contains(&ord_tok));
+    assert!(!list.body.contains(&own_tok));
+    assert!(!list.body.contains("nvs_"));
+
+    let tokens = list.json()["tokens"].as_array().cloned().unwrap();
+    assert_eq!(tokens.len(), 2);
+
+    let by_label = |label: &str| {
+        tokens
+            .iter()
+            .find(|t| t["label"] == label)
+            .cloned()
+            .unwrap_or_else(|| panic!("missing token {label}: {tokens:?}"))
+    };
+    let t_ord = by_label("qa-ordinary");
+    assert_eq!(t_ord["scopes"], json!(["chat", "inference:local"]));
+    assert_eq!(t_ord["ownerClass"], json!(false));
+    assert!(t_ord.get("token").is_none());
+
+    let t_own = by_label("qa-owner");
+    assert_eq!(
+        t_own["scopes"],
+        json!(["inference:local", "inference:owner"])
+    );
+    assert_eq!(t_own["ownerClass"], json!(true));
+    assert!(t_own.get("token").is_none());
 }

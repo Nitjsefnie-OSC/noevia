@@ -121,4 +121,5 @@ export const NB_NO_SHELL: Record<ShellKey, string> = {
   "settingsPage.keybindings": "Hurtigtaster",
   "settingsPage.about": "Om",
   "settingsPage.archive": "Arkiv",
+  "settingsPage.serviceTokens": "Tjenestetokener",
 };

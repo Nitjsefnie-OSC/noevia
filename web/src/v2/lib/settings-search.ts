@@ -3,16 +3,16 @@
 // that matched only by a task word says which word, so a person sees why it is in the list.
 
 /** Every Settings page, in the order the dialog lists them, and the ones only an administrator is offered (the panes also render nothing for anyone else). */
-export const SETTINGS_PAGE_LIST = ['Appearance', 'Layout', 'Account', 'Devices', 'Assistant', 'Memory', 'Integrations', 'Privacy', 'Your data', 'Providers', 'Engine', 'Environments', 'Members', 'Features', 'Backups', 'Web address', 'Advanced', 'General', 'Chat', 'Keybindings', 'About', 'Archive', 'Agent'] as const;
+export const SETTINGS_PAGE_LIST = ['Appearance', 'Layout', 'Account', 'Devices', 'Assistant', 'Memory', 'Integrations', 'Privacy', 'Your data', 'Providers', 'Engine', 'Environments', 'Members', 'Features', 'Backups', 'Web address', 'Advanced', 'Service tokens', 'General', 'Chat', 'Keybindings', 'About', 'Archive', 'Agent'] as const;
 /** The left list is grouped: each heading and the pages under it (a page the person is not offered is left out, and a group with none is not drawn). */
 export const SETTINGS_GROUPS: readonly { id: 'general' | 'agents' | 'connections' | 'admin' | 'more'; pages: readonly (typeof SETTINGS_PAGE_LIST)[number][] }[] = [
   { id: 'general', pages: ['General', 'Appearance', 'Layout', 'Chat', 'Keybindings', 'Account', 'Assistant', 'Memory', 'Privacy', 'Your data'] },
   { id: 'agents', pages: ['Providers', 'Engine', 'Agent', 'Integrations'] },
   { id: 'connections', pages: ['Environments', 'Devices', 'Web address'] },
-  { id: 'admin', pages: ['Members', 'Features', 'Backups', 'Advanced'] },
+  { id: 'admin', pages: ['Members', 'Service tokens', 'Features', 'Backups', 'Advanced'] },
   { id: 'more', pages: ['Archive', 'About'] },
 ];
-export const SETTINGS_ADMIN_ONLY = ['Members', 'Features', 'Backups', 'Web address', 'Advanced', 'Agent'] as const;
+export const SETTINGS_ADMIN_ONLY = ['Members', 'Service tokens', 'Features', 'Backups', 'Web address', 'Advanced', 'Agent'] as const;
 
 export const SETTINGS_KEYWORDS: Record<string, string> = {
   Appearance: 'theme dark light mode colour color palette accent font text motion animation reduce screen layout phone desktop tablet',
@@ -35,6 +35,7 @@ export const SETTINGS_KEYWORDS: Record<string, string> = {
   Environments: 'environment environments machine machines map list link online offline standby host server inference ssh',
   Engine: 'model models roles automatic auto fast smart code creative vision thinking effort sampling mtp memory budget idle unload speed gpu download',
   Members: 'users people invite invitation recovery link add remove accounts disable',
+  'Service tokens': 'service token tokens api key bearer n8n hermes gateway inference owner scope revoke mint',
   Features: 'switches experimental feature flags server deployment',
   Backups: 'backup backups restore recovery key google drive copy offsite off-site',
   'Web address': 'domain url https public address passkeys origin',
