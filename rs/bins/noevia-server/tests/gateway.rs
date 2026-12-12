@@ -2273,7 +2273,38 @@ async fn owner_token_gets_user_class_end_to_end_against_mock_gate() {
     )
     .await;
     assert_eq!(r_sse.status, 200, "{}", r_sse.body);
-    assert!(r_sse.body.contains("data: [DONE]"), "{}", r_sse.body);
+    assert!(
+        !r_sse.body.contains("event: error")
+            && !r_sse.body.contains("qa-smart-real")
+            && !r_sse.body.contains("reasoning")
+            && !r_sse.body.contains("timings"),
+        "{}",
+        r_sse.body
+    );
+    let mut rebuilt = String::new();
+    let mut saw_done = false;
+    for line in r_sse.body.lines() {
+        let Some(data) = line.strip_prefix("data:") else {
+            continue;
+        };
+        let payload = data.trim();
+        if payload == "[DONE]" {
+            saw_done = true;
+            continue;
+        }
+        let chunk: Value = serde_json::from_str(payload)
+            .unwrap_or_else(|e| panic!("non-JSON SSE data line `{payload}`: {e}"));
+        assert!(
+            chunk.get("error").is_none(),
+            "unexpected SSE error event: {chunk}"
+        );
+        assert_eq!(chunk["model"], "auto", "{chunk}");
+        if let Some(piece) = chunk["choices"][0]["delta"]["content"].as_str() {
+            rebuilt.push_str(piece);
+        }
+    }
+    assert!(saw_done, "missing data: [DONE] in {}", r_sse.body);
+    assert_eq!(rebuilt, "Hello", "rebuilt SSE deltas: {}", r_sse.body);
     let sse_reqs = sse_seen.lock().unwrap().reqs.clone();
     assert_eq!(sse_reqs.len(), 1);
     assert!(
@@ -2735,20 +2766,79 @@ async fn contract_gateway_and_web_class_headers_activate_real_gate_owner_hold() 
         hits_before_hold_check + 1
     );
 
-    let r_held_agent = status(
-        addr,
-        "POST",
-        "/v1/chat/completions",
-        &normal_tok,
-        &ask("auto", false),
-    )
-    .await;
+    let started_agent = std::time::Instant::now();
+    let agent_tok_cloned = normal_tok.clone();
+    let agent_req = tokio::spawn(async move {
+        status(
+            addr,
+            "POST",
+            "/v1/chat/completions",
+            &agent_tok_cloned,
+            &ask("auto", false),
+        )
+        .await
+    });
+    // Observe the agent request actually queued in the real gate while the sticky owner hold is
+    // active, and prove it stays pending (distinguishing queue hold from an immediate 429/503).
+    let mut observed_queued = false;
+    for _ in 0..50 {
+        let q = gate_queue().await;
+        if q["ownerHold"] == json!(true)
+            && q["waiting"].as_u64().unwrap_or(0) >= 1
+            && q["userWaiting"] == json!(0)
+        {
+            assert!(
+                !agent_req.is_finished(),
+                "agent request finished before the 1 s max_wait deadline while queued"
+            );
+            observed_queued = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        observed_queued,
+        "expected agent request to be observed queued in /internal/queue while ownerHold=true"
+    );
+    // Confirm the request stays pending past an immediate-error window (400 ms < 1 s deadline).
+    let still_pending_target = Duration::from_millis(400);
+    if let Some(rem) = still_pending_target.checked_sub(started_agent.elapsed()) {
+        tokio::time::sleep(rem).await;
+    }
+    assert!(
+        !agent_req.is_finished(),
+        "agent request returned early at {:?} instead of waiting for the 1 s deadline",
+        started_agent.elapsed()
+    );
+
+    let r_held_agent = tokio::time::timeout(Duration::from_secs(4), agent_req)
+        .await
+        .expect("agent request must time out within the bounded deadline")
+        .unwrap();
+    let held_elapsed = started_agent.elapsed();
+    assert!(
+        held_elapsed >= Duration::from_millis(900) && held_elapsed < Duration::from_secs(3),
+        "expected ~1 s queue timeout under 5 s owner hold, got {held_elapsed:?}"
+    );
     assert_eq!(r_held_agent.status, 503, "{}", r_held_agent.body);
     assert_eq!(r_held_agent.json()["error"]["code"], "model_busy");
     assert_eq!(
         router_hits.load(std::sync::atomic::Ordering::SeqCst),
         hits_before_hold_check + 1,
         "agent request must not reach the router during owner hold"
+    );
+    // Dropping the timed-out request releases its waiter from the gate queue cleanly.
+    let mut queue_drained = false;
+    for _ in 0..25 {
+        if gate_queue().await["waiting"] == json!(0) {
+            queue_drained = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        queue_drained,
+        "timed-out agent request should leave the gate queue"
     );
 
     // E. Web interactive chat's Gate::lease(Lane::User) uses the exact same header contract and is
