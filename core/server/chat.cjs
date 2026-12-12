@@ -426,6 +426,10 @@ function createChatHandler({
     const modelChoice = require('./chat-model-choice.cjs');
     let chatChoice = modelChoice.fromTurn(body, require('./rust-chat-turn.cjs').relayedChoice(req));
     if (chatChoice.kind === 'invalid') return json(res, 400, modelChoice.invalidAnswer());
+    // Per-request sampling overrides (issue #3797): top-level temperature/top_k/top_p/seed for this turn only.
+    const chatSampling = require('./chat-sampling.cjs');
+    const reqSampling = chatSampling.parse(body);
+    if (!reqSampling.ok) return json(res, 400, chatSampling.invalidAnswer(reqSampling.error));
 
     // Client-disconnect handling: if the browser goes away mid-generation,
     // abort the upstream fetches and stop the tool-round loop instead of
@@ -1495,9 +1499,13 @@ function createChatHandler({
       const raw = authService?.db?.prepare("SELECT value FROM settings WHERE key='auto_sampling_presets_enabled'").get()?.value;
       return raw === undefined || raw === null ? true : raw !== 'false';
     })();
-    const sampling = require('./sampling-presets.cjs').selectSamplingParams({
-      routedRole, message, explicit: project?.sampling, autoEnabled: samplingAutoEnabled,
-    });
+    const sampling = chatSampling.apply(
+      require('./sampling-presets.cjs').selectSamplingParams({
+        routedRole, message, explicit: project?.sampling, autoEnabled: samplingAutoEnabled,
+      }),
+      reqSampling.overrides,
+      project?.sampling,
+    );
 
     // SSRF guard for member-registered providers (see the /api/providers POST
     // guard): a member must not reach internal addresses through a chat pinned

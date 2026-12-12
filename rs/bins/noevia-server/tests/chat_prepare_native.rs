@@ -4327,3 +4327,125 @@ async fn a_service_token_turn_that_goes_to_node_carries_the_front_s_marker_and_n
     assert_eq!(st, 503, "{text}");
     assert_eq!(last_relay(&f).service_header, None);
 }
+
+/// Issue #3797 contract test (native path): per-request `temperature: 0`, `top_k`, `top_p`, and
+/// `seed` reach the upstream engine body; unknown sampling keys are dropped; wrong types or
+/// out-of-range values return 400 (`chat_sampling_invalid`) before hitting the engine or Node.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn per_request_sampling_reaches_upstream_drops_unknown_and_rejects_invalid() {
+    let f = per_chat_front(false).await;
+
+    // Plain manual turn (no project.sampling): models.ini default applies (no sampling keys sent).
+    let (st, body) = per_chat_turn(&f, Some("pb"), "").await;
+    assert_eq!(st, 200, "{body}");
+    let plain = streamed_request(&f);
+    assert!(plain.get("temperature").is_none());
+    assert!(plain.get("top_k").is_none());
+    assert!(plain.get("top_p").is_none());
+    assert!(plain.get("seed").is_none());
+
+    // temperature: 0 + top_k/top_p/seed reach upstream; unknown sampling keys are dropped.
+    let (st, body) = per_chat_turn(
+        &f,
+        Some("pb"),
+        r#"{"temperature":0,"top_k":1,"top_p":0.5,"seed":42,"min_p":0.1,"repeat_penalty":1.3,"typical_p":0.8}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{body}");
+    let sent = streamed_request(&f);
+    assert_eq!(sent["temperature"].as_f64(), Some(0.0));
+    assert_eq!(sent["top_k"].as_u64(), Some(1));
+    assert_eq!(sent["top_p"].as_f64(), Some(0.5));
+    assert_eq!(sent["seed"].as_u64(), Some(42));
+    assert!(sent.get("min_p").is_none());
+    assert!(sent.get("repeat_penalty").is_none());
+    assert!(sent.get("typical_p").is_none());
+
+    // Auto-routed turn (smart fallback sets temperature 0.5): request temperature: 0 wins.
+    let (st, body) = per_chat_turn(&f, None, r#"{"temperature":0}"#).await;
+    assert_eq!(st, 200, "{body}");
+    assert_eq!(streamed_request(&f)["temperature"].as_f64(), Some(0.0));
+
+    // Null fields inherit cleanly on a plain manual turn.
+    let (st, body) = per_chat_turn(
+        &f,
+        Some("pb"),
+        r#"{"temperature":null,"top_k":null,"top_p":null,"seed":null}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{body}");
+    let nulled = streamed_request(&f);
+    assert!(nulled.get("temperature").is_none());
+    assert!(nulled.get("seed").is_none());
+
+    // Wrong types or out-of-range values return 400 before any engine or Node call.
+    for fields in [
+        r#"{"temperature":-0.1}"#,
+        r#"{"temperature":2.1}"#,
+        r#"{"temperature":"0"}"#,
+        r#"{"temperature":true}"#,
+        r#"{"top_k":0}"#,
+        r#"{"top_k":201}"#,
+        r#"{"top_k":1.5}"#,
+        r#"{"top_k":"40"}"#,
+        r#"{"top_p":-0.1}"#,
+        r#"{"top_p":1.1}"#,
+        r#"{"top_p":"0.5"}"#,
+        r#"{"seed":-1}"#,
+        r#"{"seed":4294967296}"#,
+        r#"{"seed":1.5}"#,
+        r#"{"seed":"42"}"#,
+    ] {
+        let (st, body) = per_chat_turn(&f, None, fields).await;
+        assert_eq!(st, 400, "{fields} -> {body}");
+        assert!(body.contains("chat_sampling_invalid"), "{fields} -> {body}");
+        assert!(
+            f.engine.chat_requests.lock().unwrap().is_empty(),
+            "{fields}: engine must not be called on 400"
+        );
+        assert!(
+            f.node.hits.lock().unwrap().is_empty(),
+            "{fields}: node must not be called on 400"
+        );
+    }
+}
+
+/// Issue #3797 persistence & precedence test (native path): per-request overrides beat
+/// `project.sampling` for that turn only, leave `projects.json` unchanged, and do not leak to
+/// the following turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn per_request_sampling_precedence_and_project_unchanged() {
+    let f = per_chat_front(false).await;
+    let projects_path = f.user_dir.join(server_projects::store::PROJECTS_FILE);
+    std::fs::write(
+        &projects_path,
+        r#"{"projects":[
+          {"id":"ps","name":"Sampling Project","routing":"manual","model":"good","files":[],"sampling":{"temperature":0.7,"top_p":0.9}}
+        ]}"#,
+    )
+    .unwrap();
+
+    // Override turn: request temperature:0 and seed:123 beat project.sampling; top_p:0.9 inherits.
+    let (st, body) = per_chat_turn(&f, Some("ps"), r#"{"temperature":0,"seed":123}"#).await;
+    assert_eq!(st, 200, "{body}");
+    let sent1 = streamed_request(&f);
+    assert_eq!(sent1["temperature"].as_f64(), Some(0.0));
+    assert_eq!(sent1["top_p"].as_f64(), Some(0.9));
+    assert_eq!(sent1["seed"].as_u64(), Some(123));
+
+    // projects.json on disk is unchanged.
+    let stored: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&projects_path).unwrap()).unwrap();
+    let proj_sampling = &stored["projects"][0]["sampling"];
+    assert_eq!(proj_sampling["temperature"].as_f64(), Some(0.7));
+    assert_eq!(proj_sampling["top_p"].as_f64(), Some(0.9));
+    assert!(proj_sampling.get("seed").is_none());
+
+    // Subsequent plain turn uses original project.sampling with no leaked seed.
+    let (st, body) = per_chat_turn(&f, Some("ps"), "").await;
+    assert_eq!(st, 200, "{body}");
+    let sent2 = streamed_request(&f);
+    assert_eq!(sent2["temperature"].as_f64(), Some(0.7));
+    assert_eq!(sent2["top_p"].as_f64(), Some(0.9));
+    assert!(sent2.get("seed").is_none());
+}

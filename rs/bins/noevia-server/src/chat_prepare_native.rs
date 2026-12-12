@@ -1831,6 +1831,11 @@ async fn serve(
         Ok(ask) => ask,
         Err(loop_adapter::Invalid) => return Outcome::Response(loop_adapter::invalid_response()),
     };
+    // Per-request sampling overrides (issue #3797): top-level temperature/top_k/top_p/seed for this turn only.
+    let req_sampling = match crate::chat_sampling::parse(&body) {
+        Ok(s) => s,
+        Err(err) => return Outcome::Response(crate::chat_sampling::invalid_response(err)),
+    };
     // port-18: the Compact action (chat.cjs `body.compactOnly`). Prepared here as core prepares it:
     // the replay gets no new user turn, no source wait, no stored frame, no Automatic tool additions,
     // no tool gate, no Code route note, no `sources` event and no record; the executor then forces the
@@ -2979,11 +2984,15 @@ async fn serve(
     let thinking_off = (effort::fast_route_thinking_off(wants_auto, role_str, project_effort)
         || explicit_role_off)
         && local_engine;
-    let sampling_res = sampling::select(
-        role_str,
-        message,
+    let sampling_res = crate::chat_sampling::apply(
+        sampling::select(
+            role_str,
+            message,
+            project_ref.get("sampling"),
+            chat_prepare::route::sampling_auto_enabled(&sampling_presets),
+        ),
+        &req_sampling,
         project_ref.get("sampling"),
-        chat_prepare::route::sampling_auto_enabled(&sampling_presets),
     );
     let base_trimmed = dep
         .base_url
