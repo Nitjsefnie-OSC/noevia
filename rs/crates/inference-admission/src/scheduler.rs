@@ -177,6 +177,8 @@ pub struct Ticket {
     /// The ticket id this generation holds (it is unique among running generations, waiting
     /// requests and leases); given back when the generation ends ([`Scheduler::finish`]).
     pub claimed: Option<String>,
+    /// The admitted class of this request (used to maintain the sticky owner-session hold).
+    pub class: Priority,
 }
 
 /// What an admission gives.
@@ -306,6 +308,14 @@ struct SessionHold {
     generation: u64,
 }
 
+/// Sticky hold after a user-class turn finishes: agent and background work wait so they never
+/// evict the owner session's KV prompt cache.
+#[derive(Clone, Debug)]
+struct OwnerHold {
+    model: String,
+    until: u64,
+}
+
 /// A maintenance hold (see [`Scheduler::begin_hold`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct HoldKey(pub u64);
@@ -410,6 +420,10 @@ pub struct QueueStatus {
     pub running: usize,
     pub swapping: bool,
     pub eta_ms: Option<u64>,
+    /// Whether the sticky owner-session hold is active (or owner activity is unknown, fail-closed).
+    pub owner_hold: bool,
+    /// Milliseconds remaining in the sticky owner-session hold (`0` when inactive).
+    pub owner_hold_remaining_ms: u64,
 }
 
 /// A queued group, as reported.
@@ -432,6 +446,10 @@ pub struct Status {
     pub router_up: bool,
     /// Detached session generations holding their model.
     pub session_holds: usize,
+    /// Whether the sticky owner-session hold is active (or owner activity is unknown, fail-closed).
+    pub owner_hold: bool,
+    /// Milliseconds remaining in the sticky owner-session hold (`0` when inactive).
+    pub owner_hold_remaining_ms: u64,
     pub counters: Counters,
 }
 
@@ -454,6 +472,12 @@ pub struct Scheduler {
     grace_until: BTreeMap<String, u64>,
     /// Conversation id to the hold of its detached generation.
     session_holds: BTreeMap<String, SessionHold>,
+    /// Active sticky owner-session hold (set/reset by user-class turns).
+    owner_hold: Option<OwnerHold>,
+    /// User-class generations currently in flight per model.
+    user_in_flight: BTreeMap<String, u32>,
+    /// Explicit fail-closed override when owner activity cannot be determined.
+    owner_activity_unknown: bool,
     /// Listing reads started so far. A listing is known by the number its read was started
     /// with, so a listing whose read started before a model's last work (or before an unload
     /// was asked for) is stale for it, however late its answer arrives.
@@ -502,6 +526,9 @@ impl Scheduler {
             switch_backoff_until: 0,
             grace_until: BTreeMap::new(),
             session_holds: BTreeMap::new(),
+            owner_hold: None,
+            user_in_flight: BTreeMap::new(),
+            owner_activity_unknown: false,
             epoch: 0,
             listing_ticket: 0,
             switch_epoch: 0,
@@ -579,6 +606,78 @@ impl Scheduler {
         self.leases.get(&lease).map(|l| l.model.as_str())
     }
 
+    /// The admitted class of a live lease, if any.
+    pub fn lease_class(&self, lease: LeaseKey) -> Option<Priority> {
+        self.leases.get(&lease).map(|l| l.class)
+    }
+
+    /// Marks whether owner activity is currently unknown (fail-closed: treated as owner active).
+    pub fn set_owner_activity_unknown(&mut self, unknown: bool) {
+        self.owner_activity_unknown = unknown;
+    }
+
+    /// Whether owner activity is unknown (explicitly marked, or router probe failing/unreachable
+    /// while the owner hold is enabled). Fail-closed: treated as owner active.
+    pub fn owner_activity_unknown(&self) -> bool {
+        self.owner_activity_unknown
+            || (self.cfg.owner_hold_ms > 0 && (self.listing_failures > 0 || self.router_down()))
+    }
+
+    /// Whether any non-exempt `user`-class request or lease is currently active.
+    fn user_active(&self) -> bool {
+        self.user_in_flight
+            .iter()
+            .any(|(m, n)| *n > 0 && !self.exempt(m))
+            || self
+                .leases
+                .values()
+                .any(|l| l.class == Priority::User && !self.exempt(&l.model))
+    }
+
+    /// Whether the sticky owner-session hold is active at `now` (blocking agent and background
+    /// admissions so they wait instead of evicting the owner's prompt cache). Fails closed when
+    /// owner activity is unknown.
+    pub fn owner_hold_active(&self, now: u64) -> bool {
+        if self.cfg.owner_hold_ms == 0 {
+            return false;
+        }
+        self.owner_activity_unknown()
+            || self.user_active()
+            || self.user_waiting() > 0
+            || self.owner_hold.as_ref().is_some_and(|h| now < h.until)
+    }
+
+    /// Milliseconds remaining in the sticky owner-session hold at `now` (`0` when inactive).
+    pub fn owner_hold_remaining_ms(&self, now: u64) -> u64 {
+        if self.cfg.owner_hold_ms == 0 {
+            return 0;
+        }
+        let timed = self
+            .owner_hold
+            .as_ref()
+            .map_or(0, |h| h.until.saturating_sub(now));
+        if self.owner_activity_unknown() || self.user_active() || self.user_waiting() > 0 {
+            timed.max(self.cfg.owner_hold_ms)
+        } else {
+            timed
+        }
+    }
+
+    fn refresh_owner_hold(&mut self, now: u64, model: &str) {
+        if self.cfg.owner_hold_ms == 0 || self.exempt(model) {
+            return;
+        }
+        let until = now.saturating_add(self.cfg.owner_hold_ms);
+        let next_until = match &self.owner_hold {
+            Some(existing) if existing.model == model => existing.until.max(until),
+            _ => until,
+        };
+        self.owner_hold = Some(OwnerHold {
+            model: model.to_owned(),
+            until: next_until,
+        });
+    }
+
     /// Whether the switch is stuck on an unload.
     pub fn stuck(&self) -> bool {
         matches!(self.switch, Switch::Stuck { .. })
@@ -653,14 +752,48 @@ impl Scheduler {
 
     /// Indices into the queue, in the order the groups are served: by the group's best waiter (best
     /// class, then the oldest arrival among those), so no model is served ahead of an older request of
-    /// the same class only because of where its group sits in the queue.
+    /// the same class only because of where its group sits in the queue. During an active owner hold,
+    /// groups with `user` waiters rank ahead of non-user groups and by their `user` waiters alone, so
+    /// aged background waiters cannot reorder user groups.
     fn group_order(&self, now: u64) -> Vec<usize> {
+        let hold = self.owner_hold_active(now);
+        let fallback = (std::cmp::Reverse(Priority::Background), u64::MAX, 0);
         let mut order: Vec<usize> = (0..self.queue.len()).collect();
         order.sort_by_key(|i| {
-            self.queue
-                .get(*i)
-                .and_then(|g| g.waiters.iter().map(|k| self.waiter_key(*k, now)).min())
-                .unwrap_or((std::cmp::Reverse(Priority::Background), u64::MAX, 0))
+            let Some(group) = self.queue.get(*i) else {
+                return (1u8, fallback);
+            };
+            if hold {
+                if let Some(user_key) = group
+                    .waiters
+                    .iter()
+                    .filter(|k| {
+                        self.waiters
+                            .get(k)
+                            .is_some_and(|w| w.class == Priority::User)
+                    })
+                    .map(|k| self.waiter_key(*k, now))
+                    .min()
+                {
+                    return (0u8, user_key);
+                }
+                let other_key = group
+                    .waiters
+                    .iter()
+                    .map(|k| self.waiter_key(*k, now))
+                    .min()
+                    .unwrap_or(fallback);
+                return (1u8, other_key);
+            }
+            (
+                0u8,
+                group
+                    .waiters
+                    .iter()
+                    .map(|k| self.waiter_key(*k, now))
+                    .min()
+                    .unwrap_or(fallback),
+            )
         });
         order
     }
@@ -885,6 +1018,18 @@ impl Scheduler {
             {
                 return self.refuse(Refusal::EngineBusy);
             }
+            // During a sticky owner-session hold, non-user leases do not start new generations on
+            // the chat slot (retryable refusal rather than evicting the owner's prompt cache).
+            if self
+                .leases
+                .get(&key)
+                .is_some_and(|l| l.class != Priority::User)
+                && !self.exempt(model)
+                && !by_hold
+                && self.owner_hold_active(now)
+            {
+                return self.refuse(Refusal::EngineBusy);
+            }
             // With a slot limit a generation under a lease may start only if the model has a slot for
             // it: the lease's own idle slot counts as one, every running generation and every
             // detached session generation as another, so a generation that outlived its client
@@ -898,9 +1043,10 @@ impl Scheduler {
             let Some(held) = self.leases.get_mut(&key) else {
                 return self.refuse(Refusal::LeaseUnknown);
             };
+            let class = held.class.max(meta.class);
             held.active += 1;
             held.last = now;
-            return self.admit_request(model, Some(key), ticket);
+            return self.admit_request(now, model, Some(key), class, ticket, false);
         }
         if self.router_down() {
             return self.refuse(Refusal::EngineUnavailable);
@@ -921,7 +1067,9 @@ impl Scheduler {
         }
         if self.exempt(model) {
             return match kind {
-                WaitKind::Request => self.admit_request(model, None, ticket.clone()),
+                WaitKind::Request => {
+                    self.admit_request(now, model, None, meta.class, ticket.clone(), false)
+                }
                 WaitKind::Lease => self.admit_lease(now, model, meta.class, ticket.clone()),
             };
         }
@@ -931,10 +1079,16 @@ impl Scheduler {
         // Background work gives way to a person who waits: it does not ride along on the holder
         // before its next generation, it takes its place in the queue behind them.
         let yields = meta.class == Priority::Background && self.user_waiting() > 0;
-        if !yields && self.may_admit_now(now, model) {
+        // During a sticky owner-session hold (or unknown owner activity, fail-closed), agent and
+        // background requests and leases WAIT in the queue so they never evict the owner's cache.
+        let held_for_owner =
+            !by_hold && meta.class != Priority::User && self.owner_hold_active(now);
+        if !yields && !held_for_owner && self.may_admit_now(now, model, meta.class) {
             self.holder = Some(model.to_owned());
             return match kind {
-                WaitKind::Request => self.admit_request(model, None, ticket.clone()),
+                WaitKind::Request => {
+                    self.admit_request(now, model, None, meta.class, ticket.clone(), false)
+                }
                 WaitKind::Lease => self.admit_lease(now, model, meta.class, ticket.clone()),
             };
         }
@@ -1069,6 +1223,13 @@ impl Scheduler {
         if meta.class == Priority::Background && !self.exempt(&id) && self.user_waiting() > 0 {
             return self.refuse(Refusal::EngineBusy);
         }
+        if !by_hold
+            && meta.class != Priority::User
+            && !self.exempt(&id)
+            && self.owner_hold_active(now)
+        {
+            return self.refuse(Refusal::EngineBusy);
+        }
         // A request that loads nothing still takes a slot on a model with a slot limit.
         if self.policy.slots > 0 && !self.exempt(&id) && self.slot_use(&id) >= self.policy.slots {
             return self.refuse(Refusal::EngineBusy);
@@ -1077,29 +1238,58 @@ impl Scheduler {
             self.touch_hold(now);
         }
         let ticket = self.claimable(meta.ticket.as_deref(), None);
-        match self.admit_request(&id, None, ticket) {
-            Arrival::Admitted(Admission::Request(mut ticket)) => {
-                ticket.read_only = true;
-                Arrival::Admitted(Admission::Request(ticket))
-            }
-            other => other,
-        }
+        self.admit_request(now, &id, None, meta.class, ticket, true)
     }
 
-    fn may_admit_now(&self, now: u64, model: &str) -> bool {
+    fn has_user_waiter(&self, group: &Group) -> bool {
+        group.waiters.iter().any(|k| {
+            self.waiters
+                .get(k)
+                .is_some_and(|w| w.class == Priority::User)
+        })
+    }
+
+    fn may_admit_now(&self, now: u64, model: &str, class: Priority) -> bool {
         if self.switching() {
             return false;
         }
+        let owner_hold = self.owner_hold_active(now);
+        if owner_hold && class != Priority::User {
+            return false;
+        }
         match self.holder.as_deref() {
-            None => self.queue.is_empty(),
+            None => {
+                if owner_hold {
+                    !self.waiters.values().any(|w| w.class == Priority::User)
+                } else {
+                    self.queue.is_empty()
+                }
+            }
             Some(holder) if holder == model => {
                 // With a slot limit, a full model keeps new work in the gate's priority queue, and
                 // work already queued for the model goes first (it is ordered by class there).
+                // During an owner hold, a new user turn bypasses queued non-user waiters so it
+                // lands directly on the warm slot.
+                let queued_same_model = if owner_hold {
+                    self.queue
+                        .iter()
+                        .any(|g| g.model == holder && self.has_user_waiter(g))
+                } else {
+                    self.queue.iter().any(|g| g.model == holder)
+                };
                 if self.policy.slots > 0
-                    && (self.slot_use(holder) >= self.policy.slots
-                        || self.queue.iter().any(|g| g.model == holder))
+                    && (self.slot_use(holder) >= self.policy.slots || queued_same_model)
                 {
                     return false;
+                }
+                if owner_hold {
+                    let other_user_waits = self
+                        .queue
+                        .iter()
+                        .any(|g| g.model != holder && self.has_user_waiter(g));
+                    return !other_user_waits
+                        || ((self.active(holder) || self.in_grace(holder, now))
+                            && !self.draining(now));
                 }
                 let others_wait = self.queue.iter().any(|g| g.model != holder);
                 // Work in flight, a live lease or the residency grace keeps the holder's next
@@ -1117,15 +1307,22 @@ impl Scheduler {
 
     fn admit_request(
         &mut self,
+        now: u64,
         model: &str,
         lease: Option<LeaseKey>,
+        class: Priority,
         claimed: Option<String>,
+        read_only: bool,
     ) -> Arrival {
         self.touch(model);
         if let Some(ticket) = &claimed {
             self.generation_tickets.insert(ticket.clone());
         }
         *self.in_flight.entry(model.to_owned()).or_insert(0) += 1;
+        if class == Priority::User && !read_only {
+            *self.user_in_flight.entry(model.to_owned()).or_insert(0) += 1;
+            self.refresh_owner_hold(now, model);
+        }
         if lease.is_none() {
             *self.unleased.entry(model.to_owned()).or_insert(0) += 1;
         }
@@ -1133,8 +1330,9 @@ impl Scheduler {
         Arrival::Admitted(Admission::Request(Ticket {
             model: model.to_owned(),
             lease,
-            read_only: false,
+            read_only,
             claimed,
+            class,
         }))
     }
 
@@ -1179,6 +1377,9 @@ impl Scheduler {
                 seen_resident,
             },
         );
+        if class == Priority::User {
+            self.refresh_owner_hold(now, model);
+        }
         self.counters.leases_granted += 1;
         key
     }
@@ -1200,6 +1401,17 @@ impl Scheduler {
             _ => {
                 self.counters.finish_without_admission += 1;
                 return;
+            }
+        }
+        if ticket.class == Priority::User && !ticket.read_only {
+            if let Some(count) = self.user_in_flight.get_mut(&ticket.model) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    self.user_in_flight.remove(&ticket.model);
+                }
+            }
+            if !self.exempt(&ticket.model) {
+                self.refresh_owner_hold(now, &ticket.model);
             }
         }
         if ticket.lease.is_none() {
@@ -1352,11 +1564,33 @@ impl Scheduler {
             lease: None,
             read_only: false,
             claimed: None,
+            class: Priority::Background,
         })
     }
 
     /// The client ends its lease. Its requests still in flight keep counting until they end.
     pub fn release_lease(&mut self, lease: LeaseKey) -> bool {
+        self.release_lease_at(self.clock, lease)
+    }
+
+    /// The client ends its lease at `now`. A user-class lease refreshes the sticky owner-session
+    /// hold so background work waits for the configured hold duration after the turn finishes.
+    pub fn release_lease_at(&mut self, now: u64, lease: LeaseKey) -> bool {
+        self.clock = self.clock.max(now);
+        if let Some(removed) = self.leases.remove(&lease) {
+            self.counters.leases_ended += 1;
+            if removed.class == Priority::User && !self.exempt(&removed.model) {
+                self.refresh_owner_hold(self.clock, &removed.model);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Gives back a lease whose grant was never delivered to its client (does not extend an
+    /// owner-session hold).
+    pub fn cancel_lease(&mut self, lease: LeaseKey) -> bool {
         if self.leases.remove(&lease).is_some() {
             self.counters.leases_ended += 1;
             true
@@ -1548,14 +1782,20 @@ impl Scheduler {
             self.reject_count(Refusal::EngineBusy);
             return Err(Refusal::EngineBusy);
         }
-        if !force && self.active(model) {
+        let owner_held_here = !self.exempt(model) && self.owner_hold_active(now);
+        if !force && (self.active(model) || (!by_hold && owner_held_here)) {
             self.counters.unloads_refused += 1;
             self.reject_count(Refusal::ModelInUse);
             return Err(Refusal::ModelInUse);
         }
-        if force && self.active(model) {
-            self.counters.unloads_forced += 1;
-            self.end_leases(|_, l| l.model == model, LeaseEnd::Forced);
+        if force {
+            if self.owner_hold.as_ref().is_some_and(|h| h.model == model) {
+                self.owner_hold = None;
+            }
+            if self.active(model) {
+                self.counters.unloads_forced += 1;
+                self.end_leases(|_, l| l.model == model, LeaseEnd::Forced);
+            }
         }
         let holds_slot = self.holder.as_deref() == Some(model)
             || (!self.exempt(model)
@@ -1606,7 +1846,9 @@ impl Scheduler {
             self.reject_count(Refusal::EngineUnavailable);
             return Err(Refusal::EngineUnavailable);
         }
-        let busy = !self.in_flight.is_empty() || !self.leases.is_empty();
+        let busy = !self.in_flight.is_empty()
+            || !self.leases.is_empty()
+            || (!by_hold && self.owner_hold_active(now));
         if self.switching() || (busy && !force) {
             self.reject_count(Refusal::EngineBusy);
             return Err(Refusal::EngineBusy);
@@ -1614,6 +1856,7 @@ impl Scheduler {
         // A forced reload may restart any model, so no lease outlives it: each was approved for
         // its model as it was loaded before the reload.
         if force {
+            self.owner_hold = None;
             self.end_leases(|_, _| true, LeaseEnd::Forced);
         }
         self.switch = Switch::Maintenance { since: now };
@@ -1748,6 +1991,9 @@ impl Scheduler {
     pub fn poll(&mut self, now: u64) -> Vec<Action> {
         self.clock = self.clock.max(now);
         self.session_holds.retain(|_, h| now < h.until);
+        if self.owner_hold.as_ref().is_some_and(|h| now >= h.until) {
+            self.owner_hold = None;
+        }
         if let Some(hold) = self
             .hold
             .take_if(|h| now.saturating_sub(h.last) >= h.idle_ms)
@@ -1835,7 +2081,26 @@ impl Scheduler {
             })
             .collect();
         for (lease, end) in ended {
-            self.leases.remove(&lease);
+            if let Some(removed) = self.leases.remove(&lease) {
+                if removed.class == Priority::User
+                    && !self.exempt(&removed.model)
+                    && self.cfg.owner_hold_ms > 0
+                {
+                    let until = removed.last.saturating_add(self.cfg.owner_hold_ms);
+                    if now < until {
+                        let next_until = match &self.owner_hold {
+                            Some(existing) if existing.model == removed.model => {
+                                existing.until.max(until)
+                            }
+                            _ => until,
+                        };
+                        self.owner_hold = Some(OwnerHold {
+                            model: removed.model,
+                            until: next_until,
+                        });
+                    }
+                }
+            }
             self.counters.leases_ended += 1;
             self.actions.push(Action::LeaseEnded { lease, end });
         }
@@ -1877,20 +2142,38 @@ impl Scheduler {
 
     /// The best waiter of the front group when this poll would serve that group, it asks for a lease and the
     /// lease cap is reached: the waiter [`Self::grant_group`] would refuse.
+    fn next_eligible_group(&self, now: u64) -> Option<usize> {
+        let hold = self.owner_hold_active(now);
+        self.group_order(now).into_iter().find(|&index| {
+            !hold
+                || self
+                    .queue
+                    .get(index)
+                    .is_some_and(|g| self.has_user_waiter(g))
+        })
+    }
+
     fn unservable_front(&self, now: u64) -> Option<WaiterKey> {
-        let index = self.group_order(now).first().copied()?;
+        let hold = self.owner_hold_active(now);
+        let index = self.next_eligible_group(now)?;
         let group = self.queue.get(index)?;
         if self.holder.as_deref().is_some_and(|h| h != group.model) {
             return None;
         }
-        let key = self.group_waiters(group, now).first().copied()?;
+        let key = self.group_waiters(group, now).into_iter().find(|k| {
+            !hold
+                || self
+                    .waiters
+                    .get(k)
+                    .is_some_and(|w| w.class == Priority::User)
+        })?;
         let waiter = self.waiters.get(&key)?;
         (matches!(waiter.kind, WaitKind::Lease) && self.leases.len() >= self.cfg.max_leases)
             .then_some(key)
     }
 
     fn advance_front(&mut self, now: u64) {
-        let Some(index) = self.group_order(now).first().copied() else {
+        let Some(index) = self.next_eligible_group(now) else {
             return;
         };
         let Some(front) = self.queue.get(index).map(|g| g.model.clone()) else {
@@ -1922,8 +2205,7 @@ impl Scheduler {
         let Some(group) = self.queue.get(index).cloned() else {
             return;
         };
-        self.holder = Some(group.model.clone());
-        self.touch(&group.model);
+        let hold = self.owner_hold_active(now);
         // With a slot limit only as many waiters as there are free slots go; the best class first.
         let mut free = if self.policy.slots == 0 {
             usize::MAX
@@ -1937,9 +2219,22 @@ impl Scheduler {
             if free == 0 {
                 break;
             }
+            if hold
+                && self
+                    .waiters
+                    .get(&key)
+                    .is_none_or(|w| w.class != Priority::User)
+            {
+                continue;
+            }
             served.push(key);
             free = free.saturating_sub(1);
         }
+        if served.is_empty() {
+            return;
+        }
+        self.holder = Some(group.model.clone());
+        self.touch(&group.model);
         if let Some(g) = self.queue.get_mut(index) {
             g.waiters.retain(|k| !served.contains(k));
         }
@@ -1954,6 +2249,10 @@ impl Scheduler {
             let grant = match waiter.kind {
                 WaitKind::Request => {
                     *self.in_flight.entry(waiter.model.clone()).or_insert(0) += 1;
+                    if waiter.class == Priority::User {
+                        *self.user_in_flight.entry(waiter.model.clone()).or_insert(0) += 1;
+                        self.refresh_owner_hold(now, &waiter.model);
+                    }
                     *self.unleased.entry(waiter.model.clone()).or_insert(0) += 1;
                     if let Some(ticket) = &waiter.ticket {
                         self.generation_tickets.insert(ticket.clone());
@@ -1963,6 +2262,7 @@ impl Scheduler {
                         lease: None,
                         read_only: false,
                         claimed: waiter.ticket.clone(),
+                        class: waiter.class,
                     })
                 }
                 WaitKind::Lease => {
@@ -2130,6 +2430,8 @@ impl Scheduler {
                 .len()
                 .checked_sub(1)
                 .and_then(|at| self.eta_at(&order, at)),
+            owner_hold: self.owner_hold_active(now),
+            owner_hold_remaining_ms: self.owner_hold_remaining_ms(now),
         }
     }
 
@@ -2157,6 +2459,8 @@ impl Scheduler {
                 .collect(),
             router_up: !self.router_down(),
             session_holds: self.session_holds.len(),
+            owner_hold: self.owner_hold_active(now),
+            owner_hold_remaining_ms: self.owner_hold_remaining_ms(now),
             counters: self.counters.clone(),
         }
     }

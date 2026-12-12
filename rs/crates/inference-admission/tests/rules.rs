@@ -30,6 +30,7 @@ fn cfg() -> Config {
         unload_timeout_ms: 2_000,
         router_down_grace_ms: 300,
         session_hold_ms: 3_000,
+        owner_hold_ms: 0,
     }
 }
 
@@ -852,6 +853,7 @@ fn a_finish_without_admission_is_counted_and_ignored() {
             model: CODE.into(),
             lease: None,
             read_only: false,
+            class: inference_admission::Priority::Background,
         },
     );
     assert_eq!(s.status(0).counters.finish_without_admission, 1);

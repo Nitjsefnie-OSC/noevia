@@ -12,7 +12,7 @@ use axum::response::Response;
 use bytes::Bytes;
 use http_body_util::BodyExt;
 use inference_admission::{
-    Admission, Arrival, ArrivalMeta, Grant, HoldKey, LeaseKey, Refusal, WaitKind,
+    Admission, Arrival, ArrivalMeta, Grant, HoldKey, LeaseKey, Priority, Refusal, WaitKind,
 };
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -90,9 +90,9 @@ fn release(gate: &Arc<Gate>, token: &str) -> Response {
         return respond::refusal(Refusal::InvalidLease);
     }
     let hash = token_hash(token);
-    let released = gate.with(|inner, _| match inner.lease_by_hash.get(&hash).copied() {
+    let released = gate.with(|inner, now| match inner.lease_by_hash.get(&hash).copied() {
         Some(lease) => {
-            inner.sched.release_lease(lease);
+            inner.sched.release_lease_at(now, lease);
             forget_lease(inner, lease);
             true
         }
@@ -171,11 +171,13 @@ async fn acquire(gate: Arc<Gate>, request: Request) -> Response {
                 gate.count_refusal(Refusal::GateBusy);
                 return respond::refusal(Refusal::GateBusy);
             };
-            log(
+            gate.emit_log(
                 "gate.queue",
                 &[
                     ("model", model.as_str().into()),
                     ("holder", holder.as_str().into()),
+                    ("class", meta.class.as_str().into()),
+                    ("kind", "lease".into()),
                     ("position", 1.into()),
                     ("lease", true.into()),
                     ("maintenance", true.into()),
@@ -187,7 +189,7 @@ async fn acquire(gate: Arc<Gate>, request: Request) -> Response {
             ));
             stream_response(events)
         }
-        arrival => answer_lease(gate, arrival, rx, model, holder, max_wait),
+        arrival => answer_lease(gate, arrival, rx, model, holder, meta.class, max_wait),
     }
 }
 
@@ -222,6 +224,7 @@ fn answer_lease(
     rx: Option<oneshot::Receiver<Outcome>>,
     model: String,
     holder: String,
+    class: Priority,
     max_wait: u64,
 ) -> Response {
     match arrival {
@@ -231,22 +234,26 @@ fn answer_lease(
         }
         Arrival::Admitted(Admission::Lease(lease)) => {
             let token = issue_token(&gate, lease);
-            log(
+            gate.emit_log(
                 "gate.lease",
                 &[
                     ("model", model.as_str().into()),
                     ("holder", holder.as_str().into()),
+                    ("class", class.as_str().into()),
+                    ("kind", "lease".into()),
                     ("waited_ms", 0.into()),
                 ],
             );
             granted_now(&gate, lease, granted_event(&gate, &model, &token, 0))
         }
         Arrival::Queued { waiter, position } => {
-            log(
+            gate.emit_log(
                 "gate.queue",
                 &[
                     ("model", model.as_str().into()),
                     ("holder", holder.as_str().into()),
+                    ("class", class.as_str().into()),
+                    ("kind", "lease".into()),
                     ("position", position.into()),
                     ("lease", true.into()),
                 ],
@@ -258,19 +265,21 @@ fn answer_lease(
                 rx,
             };
             tokio::spawn(wait_for_lease(
-                gate, guard, tx, model, holder, position, max_wait,
+                gate, guard, tx, model, holder, class, position, max_wait,
             ));
             stream_response(events)
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn wait_for_lease(
     gate: Arc<Gate>,
     mut guard: WaitGuard,
     tx: Events,
     model: String,
     holder: String,
+    class: Priority,
     first_position: usize,
     max_wait: u64,
 ) {
@@ -298,7 +307,16 @@ async fn wait_for_lease(
                         // The lease goes back unless the body hands the grant to the client: both a
                         // client already gone and one that leaves with the grant still buffered.
                         if tx.send_grant(&gate, lease, granted_event(&gate, &model, &token, waited)).await {
-                            log("gate.lease", &[("model", model.as_str().into()), ("holder", holder.as_str().into()), ("waited_ms", waited.into())]);
+                            gate.emit_log(
+                                "gate.lease",
+                                &[
+                                    ("model", model.as_str().into()),
+                                    ("holder", holder.as_str().into()),
+                                    ("class", class.as_str().into()),
+                                    ("kind", "lease".into()),
+                                    ("waited_ms", waited.into()),
+                                ],
+                            );
                         }
                     }
                     Some(Outcome::Granted(Grant::Request(ticket), _)) => {
@@ -406,11 +424,13 @@ async fn lease_after_hold(
                     .send_grant(&gate, lease, granted_event(&gate, &model, &token, waited))
                     .await
                 {
-                    log(
+                    gate.emit_log(
                         "gate.lease",
                         &[
                             ("model", model.as_str().into()),
                             ("holder", holder.as_str().into()),
+                            ("class", meta.class.as_str().into()),
+                            ("kind", "lease".into()),
                             ("waited_ms", waited.into()),
                         ],
                     );
@@ -423,7 +443,10 @@ async fn lease_after_hold(
                     key: waiter,
                     rx,
                 };
-                wait_for_lease(gate, guard, tx, model, holder, position, left_ms).await;
+                wait_for_lease(
+                    gate, guard, tx, model, holder, meta.class, position, left_ms,
+                )
+                .await;
                 return;
             }
         }
@@ -651,7 +674,7 @@ fn issue_token(gate: &Arc<Gate>, lease: LeaseKey) -> String {
     if getrandom::getrandom(&mut raw).is_err() {
         // No randomness: the lease cannot be handed out safely.
         gate.with(|inner, _| {
-            inner.sched.release_lease(lease);
+            inner.sched.cancel_lease(lease);
         });
         return String::new();
     }
@@ -707,7 +730,7 @@ impl Drop for Undelivered {
     fn drop(&mut self) {
         if let Some(lease) = self.lease.take() {
             self.gate.with(|inner, _| {
-                inner.sched.release_lease(lease);
+                inner.sched.cancel_lease(lease);
                 forget_lease(inner, lease);
             });
             log("gate.lease_end", &[("end", "undelivered".into())]);
@@ -833,6 +856,8 @@ fn metrics(gate: &Arc<Gate>) -> Response {
         status.queue.iter().map(|g| g.waiters as u64).sum(),
     );
     line("router_up", u64::from(status.router_up));
+    line("owner_hold", u64::from(status.owner_hold));
+    line("owner_hold_remaining_ms", status.owner_hold_remaining_ms);
     for (code, count) in c.rejected.iter().chain(inner.gate_refusals.iter()) {
         let _ = writeln!(out, "noevia_gate_refusals_total{{code=\"{code}\"}} {count}");
     }

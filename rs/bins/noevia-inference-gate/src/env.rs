@@ -79,6 +79,14 @@ pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<GateConfig, Stri
             .filter(|n| *n <= 3600)
             .ok_or("GATE_RESIDENCY_GRACE_SECONDS must be a whole number from 0 to 3600")?,
     };
+    let owner_hold = match read("GATE_OWNER_HOLD_SECONDS") {
+        None => 120,
+        Some(v) => v
+            .parse::<u64>()
+            .ok()
+            .filter(|n| *n <= 3600)
+            .ok_or("GATE_OWNER_HOLD_SECONDS must be a whole number from 0 to 3600")?,
+    };
     let session_hold_ms = seconds("GATE_SESSION_HOLD_SECONDS", 120, 3600)? * 1000;
     // A detached generation counts for its slot while its hold lives; the lookup that ends the
     // hold runs every SESSION_CHECK_SECONDS, so a shorter hold could run out under a generation
@@ -102,6 +110,7 @@ pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<GateConfig, Stri
         unload_timeout_ms: seconds("GATE_UNLOAD_TIMEOUT_SECONDS", 45, 3600)? * 1000,
         router_down_grace_ms: seconds("GATE_ROUTER_DOWN_GRACE_SECONDS", 30, 3600)? * 1000,
         session_hold_ms,
+        owner_hold_ms: owner_hold * 1000,
     };
     admission
         .validate()
@@ -218,6 +227,7 @@ mod tests {
         let c = from_env(env(&[("GATE_UPSTREAM", "http://router:8080")])).unwrap();
         assert_eq!(c.upstream, "http://router:8080");
         assert_eq!(c.admission.max_wait_ms, 600_000);
+        assert_eq!(c.admission.owner_hold_ms, 120_000);
         assert_eq!(c.admission.fair_hold_ms, 60_000);
         assert_eq!(c.max_body_bytes, 64 * 1024 * 1024);
         assert!(c.admin_token.is_none());
@@ -321,6 +331,34 @@ mod tests {
             let err = from_env(env(&[base, bad])).unwrap_err();
             assert!(err.contains(bad.0), "{err}");
             assert!(!err.contains(bad.1), "{err}");
+        }
+    }
+
+    #[test]
+    fn owner_hold_seconds_defaults_to_120_and_validates_bounds() {
+        let base = ("GATE_UPSTREAM", "http://router:8080");
+        assert_eq!(
+            from_env(env(&[base])).unwrap().admission.owner_hold_ms,
+            120_000
+        );
+        assert_eq!(
+            from_env(env(&[base, ("GATE_OWNER_HOLD_SECONDS", "0")]))
+                .unwrap()
+                .admission
+                .owner_hold_ms,
+            0
+        );
+        assert_eq!(
+            from_env(env(&[base, ("GATE_OWNER_HOLD_SECONDS", "180")]))
+                .unwrap()
+                .admission
+                .owner_hold_ms,
+            180_000
+        );
+        for bad in ["-1", "abc", "3601"] {
+            let err = from_env(env(&[base, ("GATE_OWNER_HOLD_SECONDS", bad)])).unwrap_err();
+            assert!(err.contains("GATE_OWNER_HOLD_SECONDS"), "{bad}: {err}");
+            assert!(!err.contains(bad), "{bad}: {err}");
         }
     }
 

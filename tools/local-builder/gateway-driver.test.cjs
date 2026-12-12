@@ -756,6 +756,30 @@ test('run-trial.sh fails closed without owner check, checks /slots is_processing
   }
 });
 
+test('adaptQueue treats owner_hold, leases, session_holds, and unknown shapes as active (fail-closed)', () => {
+  assert.equal(
+    adaptQueue(JSON.stringify({ waiting: 0, userWaiting: 0, running: 0, swapping: false, ownerHold: true })).others_active,
+    true,
+  );
+  assert.equal(
+    adaptQueue(JSON.stringify({ waiting: 0, userWaiting: 0, running: 0, swapping: false, ownerHoldRemainingS: 45 })).others_active,
+    true,
+  );
+  assert.equal(
+    adaptQueue(JSON.stringify({ scheduler: { in_flight: {}, queue: [], switch: 'idle', owner_hold: true, owner_hold_remaining_ms: 90_000 } })).others_active,
+    true,
+  );
+  assert.equal(
+    adaptQueue(JSON.stringify({ scheduler: { in_flight: {}, queue: [], switch: 'idle', leases: 1 } })).others_active,
+    true,
+  );
+  assert.equal(
+    adaptQueue(JSON.stringify({ scheduler: { in_flight: {}, queue: [], switch: 'idle', router_up: false } })).others_active,
+    true,
+  );
+  assert.equal(adaptQueue('{}').others_active, true);
+  assert.equal(adaptQueue('not-json').others_active, true);
+});
 
 test('shim tags empty stop and empty length completions with x-local-builder-empty-stop and logs usage', async () => {
   let finishReason = 'stop';

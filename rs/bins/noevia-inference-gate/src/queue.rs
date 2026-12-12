@@ -207,6 +207,8 @@ pub(crate) fn queue_endpoint(
                     "running": q.running,
                     "swapping": q.swapping,
                     "etaS": eta_seconds(q.eta_ms),
+                    "ownerHold": q.owner_hold,
+                    "ownerHoldRemainingS": q.owner_hold_remaining_ms.div_ceil(1000),
                     "updatedAt": updated_at,
                 }),
             )

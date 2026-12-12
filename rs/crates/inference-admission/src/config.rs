@@ -32,6 +32,10 @@ pub struct Config {
     /// A session generation (a request with a conversation id) whose client left before its
     /// answer ended may go on in the router for a later resume: its model is held this long.
     pub session_hold_ms: u64,
+    /// After a user-class turn finishes (request or lease), hold the slot for the owner session
+    /// this long so agent and background work wait instead of evicting the owner prompt cache.
+    /// `0` disables the owner-session hold.
+    pub owner_hold_ms: u64,
 }
 
 /// Why a configuration was refused.
@@ -67,6 +71,7 @@ impl Default for Config {
             unload_timeout_ms: 45_000,
             router_down_grace_ms: 30_000,
             session_hold_ms: 120_000,
+            owner_hold_ms: 120_000,
         }
     }
 }
@@ -94,6 +99,9 @@ impl Config {
             return Err(ConfigError(
                 "residency grace must be at most one day".into(),
             ));
+        }
+        if self.owner_hold_ms > MAX_DURATION_MS {
+            return Err(ConfigError("owner hold must be at most one day".into()));
         }
         if self.lease_idle_ms > self.lease_hard_ms {
             return Err(ConfigError(

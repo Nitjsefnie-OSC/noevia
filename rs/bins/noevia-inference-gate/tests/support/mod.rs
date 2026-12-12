@@ -1060,6 +1060,7 @@ pub fn test_config(upstream: String) -> noevia_inference_gate::GateConfig {
         unload_timeout_ms: 700,
         router_down_grace_ms: 300,
         session_hold_ms: 1_500,
+        owner_hold_ms: 0,
     };
     cfg.body_timeout = Duration::from_millis(400);
     cfg.header_timeout = Duration::from_secs(20);

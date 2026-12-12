@@ -57,8 +57,8 @@
 //! `X-Noevia-Gate-Admin` (the admin token: needed to unload a model that is in use, which is
 //! logged).
 
-pub mod env;
 mod agent_status;
+pub mod env;
 mod forward;
 mod leases;
 mod queue;
@@ -144,7 +144,13 @@ pub struct GateConfig {
     /// Slots per model and the starvation limit (`INFERENCE_GATE_SLOTS`,
     /// `INFERENCE_GATE_MAX_BACKGROUND_WAIT_S`).
     pub policy: QueuePolicy,
+    /// Optional observer invoked for structured gate log events (used by tests; `None` in
+    /// production).
+    pub log_sink: Option<LogSink>,
 }
+
+/// Callback invoked for structured gate log events (used by tests).
+pub type LogSink = Arc<dyn Fn(&serde_json::Value) + Send + Sync>;
 
 impl std::fmt::Debug for GateConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -185,6 +191,7 @@ impl GateConfig {
             user_token: None,
             agent_token: None,
             policy: QueuePolicy::default(),
+            log_sink: None,
         }
     }
 }
@@ -399,7 +406,7 @@ impl Gate {
                         match grant {
                             Grant::Request(ticket) => inner.sched.finish(now, &ticket),
                             Grant::Lease(lease) => {
-                                inner.sched.release_lease(lease);
+                                inner.sched.cancel_lease(lease);
                                 forget_lease(inner, lease);
                             }
                         }
@@ -762,14 +769,29 @@ fn forget_lease(inner: &mut Inner, lease: LeaseKey) {
     }
 }
 
-/// One JSON log line. Model ids, codes, counts and times only: never request content.
-pub(crate) fn log(event: &str, fields: &[(&str, serde_json::Value)]) {
+/// Formats one JSON log object. Model ids, codes, counts and times only: never request content.
+pub(crate) fn log_object(event: &str, fields: &[(&str, serde_json::Value)]) -> serde_json::Value {
     let mut line = serde_json::Map::new();
     line.insert("event".into(), event.into());
     for (key, value) in fields {
         line.insert((*key).to_owned(), value.clone());
     }
-    println!("{}", serde_json::Value::Object(line));
+    serde_json::Value::Object(line)
+}
+
+/// One JSON log line. Model ids, codes, counts and times only: never request content.
+pub(crate) fn log(event: &str, fields: &[(&str, serde_json::Value)]) {
+    println!("{}", log_object(event, fields));
+}
+
+impl Gate {
+    pub(crate) fn emit_log(&self, event: &str, fields: &[(&str, serde_json::Value)]) {
+        let obj = log_object(event, fields);
+        if let Some(sink) = &self.cfg.log_sink {
+            sink(&obj);
+        }
+        println!("{obj}");
+    }
 }
 
 /// A request in flight: counted until it is dropped (its response body ended or its client left).
@@ -924,7 +946,7 @@ impl Drop for WaitGuard {
                 match grant {
                     Grant::Request(ticket) => inner.sched.finish(now, &ticket),
                     Grant::Lease(lease) => {
-                        inner.sched.release_lease(lease);
+                        inner.sched.cancel_lease(lease);
                         forget_lease(inner, lease);
                     }
                 }
@@ -972,6 +994,7 @@ pub async fn run(
                     inner.sched.switching()
                         || inner.sched.waiting() > 0
                         || inner.sched.router_down()
+                        || inner.sched.owner_activity_unknown()
                 };
                 let wait = if busy {
                     gate.cfg.listing_busy_interval
@@ -1198,7 +1221,7 @@ pub(crate) async fn admit_request(
                 }
                 Some(Outcome::Granted(Grant::Lease(lease), _)) => {
                     gate.with(|inner, _| {
-                        inner.sched.release_lease(lease);
+                        inner.sched.cancel_lease(lease);
                         forget_lease(inner, lease);
                     });
                     Err(Refusal::InvalidLease)

@@ -282,6 +282,32 @@ test('completion receipts reach the separate handback before another step starts
   assert.equal(f.files.has('HANDBACK.md') || f.files.has('STATE.json'), false);
 });
 
+test('owner hold blocks idle even when seconds_since is null and model is loaded', async () => {
+  for (const payload of [
+    { others_active: false, seconds_since: null, owner_hold: true },
+    { others_active: false, seconds_since: null, ownerHold: true },
+    { others_active: false, seconds_since: null, queue: { ownerHold: true } },
+    { others_active: false, seconds_since: null, queue: { owner_hold: true } },
+  ]) {
+    const f = fixture({ activity: () => payload });
+    assert.equal(await f.run(), 2);
+    assert.equal(f.now(), 600_001);
+    assert.equal(f.prompts.length, 0);
+  }
+});
+
+test('owner hold mid-quiet window resets quiet clock before proceeding', async () => {
+  const f = fixture({
+    activity: now => ({
+      others_active: false,
+      seconds_since: null,
+      owner_hold: now === 300_001,
+    }),
+  });
+  assert.equal(await f.run(), 0);
+  assert.equal(f.now(), 1_230_001);
+  assert.equal(f.prompts.length, 1);
+});
 
 test('repeated emptyStop failures inject recovery hint and hand back early instead of burning all 12 steps', async () => {
   const state = new Map();

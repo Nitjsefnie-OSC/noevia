@@ -63,6 +63,7 @@ fn cfg() -> Config {
         unload_timeout_ms: 1_500,
         router_down_grace_ms: 500,
         session_hold_ms: 900,
+        owner_hold_ms: 0,
     }
 }
 

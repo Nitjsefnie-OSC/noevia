@@ -95,12 +95,14 @@ async function runBuilder(config, task, { gate, pi, runTest, clock, fs, stateFil
   async function idle() {
     let blockedSince = clock.now();
     for (;;) {
-      let activity, loaded = false;
+      let activity, ownerHeld = false, loaded = false;
       const maxPoll = blockedSince === undefined ? POLL_MS :
         Math.min(POLL_MS, Math.max(1, blockedSince + IDLE_WAIT_MS - clock.now()));
       try {
         activity = await invoke(options => gate.activity(options), maxPoll);
-        if (minIdle && activity?.others_active === false && activity.seconds_since === null) {
+        ownerHeld = activity?.owner_hold === true || activity?.ownerHold === true ||
+          activity?.queue?.ownerHold === true || activity?.queue?.owner_hold === true;
+        if (!ownerHeld && minIdle && activity?.others_active === false && activity.seconds_since === null) {
           const listing = await invoke(options => gate.models(options), maxPoll);
           loaded = Array.isArray(listing?.data) && listing.data.some(entry =>
             entry.id === modelId && (allowExtra || entry.status?.value === 'loaded'));
@@ -108,12 +110,13 @@ async function runBuilder(config, task, { gate, pi, runTest, clock, fs, stateFil
       } catch (error) {
         if (!retryable(error)) throw error;
         activity = undefined;
+        ownerHeld = false;
       }
       const now = clock.now(), seconds = activity?.seconds_since;
-      if (activity?.others_active === false && (minIdle === 0 || (Number.isFinite(seconds) && seconds >= minIdle))) {
+      if (!ownerHeld && activity?.others_active === false && (minIdle === 0 || (Number.isFinite(seconds) && seconds >= minIdle))) {
         return true;
       }
-      if (loaded) {
+      if (!ownerHeld && loaded) {
         quietSince ??= now;
         blockedSince = undefined;
         if (now - quietSince >= minIdle * 1000) return true;

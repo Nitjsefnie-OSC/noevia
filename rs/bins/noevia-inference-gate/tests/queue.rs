@@ -237,9 +237,11 @@ async fn the_queue_endpoint_counts_every_lane_and_reads_one_ticket() {
         assert_eq!(q["swapping"], false);
         assert!(q["etaS"].is_null(), "no data yet: {q}");
         assert!(q["updatedAt"].as_u64().unwrap() > 0);
-        // Counts only: nothing about models or other people's requests.
+        assert_eq!(q["ownerHold"], false);
+        assert_eq!(q["ownerHoldRemainingS"], 0);
+        // Counts and flags only: nothing about models or other people's requests.
         let keys: Vec<&String> = q.as_object().unwrap().keys().collect();
-        assert_eq!(keys.len(), 6, "{keys:?}");
+        assert_eq!(keys.len(), 8, "{keys:?}");
     }
     let one = |ticket: &'static str| {
         let url = gate.url(&format!("/internal/queue?ticket={ticket}"));

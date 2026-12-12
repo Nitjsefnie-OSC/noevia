@@ -28,24 +28,51 @@ function readTokenFile(tokenFile) {
 }
 
 function adaptQueue(rawBody) {
-  const q = JSON.parse(rawBody);
-  if (q && typeof q.scheduler === 'object' && q.scheduler !== null) {
-    const inFlight = q.scheduler.in_flight && typeof q.scheduler.in_flight === 'object'
-      ? Object.values(q.scheduler.in_flight).reduce((a, b) => a + (Number(b) || 0), 0)
+  let q;
+  try {
+    q = JSON.parse(rawBody);
+  } catch {
+    return { others_active: true, seconds_since: 0, queue: null };
+  }
+  if (!q || typeof q !== 'object' || Array.isArray(q)) {
+    return { others_active: true, seconds_since: 0, queue: null };
+  }
+  if (typeof q.scheduler === 'object' && q.scheduler !== null && !Array.isArray(q.scheduler)) {
+    const sched = q.scheduler;
+    const inFlight = sched.in_flight && typeof sched.in_flight === 'object' && !Array.isArray(sched.in_flight)
+      ? Object.values(sched.in_flight).reduce((a, b) => a + (Number(b) || 0), 0)
       : 0;
-    const waiting = Array.isArray(q.scheduler.queue) ? q.scheduler.queue.length : 0;
-    const swapping = q.scheduler.switch !== undefined && q.scheduler.switch !== 'idle';
-    const othersActive = inFlight > 0 || waiting > 0 || swapping;
+    const waiting = Array.isArray(sched.queue) ? sched.queue.length : 0;
+    const swapping = sched.switch !== undefined && sched.switch !== 'idle';
+    const leases = Number(sched.leases) || 0;
+    const sessionHolds = Number(sched.session_holds) || 0;
+    const ownerHold = sched.owner_hold === true || (Number(sched.owner_hold_remaining_ms) || 0) > 0;
+    const maintHeld = q.maintenance?.held === true;
+    const routerDown = sched.router_up === false;
+    const othersActive = inFlight > 0 || waiting > 0 || swapping || leases > 0 || sessionHolds > 0 || ownerHold || maintHeld || routerDown;
     return {
       others_active: othersActive,
       seconds_since: othersActive ? 0 : null,
-      queue: { running: inFlight, waiting, userWaiting: waiting, swapping },
+      queue: {
+        running: inFlight,
+        waiting,
+        userWaiting: waiting + leases + sessionHolds + (ownerHold ? 1 : 0),
+        swapping,
+        ownerHold,
+      },
     };
   }
-  const userWaiting = Number(q?.userWaiting) || 0;
-  const swapping = Number(q?.swapping) || 0;
-  const running = Number(q?.running) || 0;
-  const othersActive = userWaiting > 0 || swapping > 0;
+  if (typeof q.waiting !== 'number' || !Number.isFinite(q.waiting) ||
+      typeof q.running !== 'number' || !Number.isFinite(q.running) ||
+      (typeof q.swapping !== 'boolean' && (typeof q.swapping !== 'number' || !Number.isFinite(q.swapping)))) {
+    return { others_active: true, seconds_since: 0, queue: null };
+  }
+  const userWaiting = Number(q.userWaiting) || 0;
+  const swapping = Number(q.swapping) || 0;
+  const running = Number(q.running) || 0;
+  const ownerHold = q.ownerHold === true || q.owner_hold === true ||
+    (Number(q.ownerHoldRemainingS) || 0) > 0 || (Number(q.owner_hold_remaining_ms) || 0) > 0;
+  const othersActive = userWaiting > 0 || swapping > 0 || ownerHold;
   return {
     others_active: othersActive,
     seconds_since: othersActive || running > 0 ? 0 : null,
