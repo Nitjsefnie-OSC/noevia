@@ -10,7 +10,12 @@ function renderModels({ modelId, baseUrl, contextWindow }) {
   provider.baseUrl = baseUrl;
   const model = provider.models[0];
   model.id = modelId;
-  if (contextWindow !== undefined) model.contextWindow = contextWindow;
+  if (contextWindow !== undefined) {
+    if (!Number.isSafeInteger(contextWindow) || contextWindow < 8192) {
+      throw new RangeError('contextWindow must be a safe integer >= 8192');
+    }
+    model.contextWindow = contextWindow;
+  }
   return models;
 }
 
@@ -47,9 +52,10 @@ function createPiClient({ open, setModels, kill }) {
     async prompt(message, options) {
       const { signal } = options;
       signal.throwIfAborted();
-      let retries = 0, completions = 0, result, error;
+      let retries = 0, completions = 0, emptyStop = false, result, error;
       const onChatResponse = headers => {
         if (headers['x-local-builder-completions'] === '1') completions++;
+        if (headers['x-local-builder-empty-stop'] === '1') emptyStop = true;
         const count = headers['x-local-builder-retries'];
         if (/^[0-2]$/.test(count)) retries += Number(count);
       };
@@ -83,6 +89,9 @@ function createPiClient({ open, setModels, kill }) {
           if (failure?.stopReason === 'error') {
             const detail = failure.errorMessage ?? '';
             if (/\b409\b/.test(detail)) throw Object.assign(Error('held model changed'), { status: 409 });
+            if (emptyStop || /empty_stop/i.test(detail)) {
+              throw Object.assign(transient('pi provider returned an empty completion (empty_stop)'), { emptyStop: true });
+            }
             if (/\b(429|502|503|504|ECONNRESET|ECONNREFUSED|EPIPE)\b|cut|fetch failed|socket hang up|connection|timed out/i.test(detail)) {
               throw transient('pi provider unavailable');
             }

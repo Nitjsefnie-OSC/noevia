@@ -72,3 +72,11 @@ A models.ini with a duplicate `[section]`, a duplicate key (aliases count: `c`, 
 - `deploy/tools/models-ini-apply.py` (`--check` and `--apply`, exit 2, nothing written).
 
 Check a file by hand: `python3 deploy/tools/check-models-ini.py /path/models.ini` (exit 0 clean, 1 problems, 2 unreadable). Unknown keys stay allowed (the router passes any llama.cpp flag through).
+
+## Local-builder context sizing (measured 2026-12-12; proposal only — do not apply live without GO)
+
+Measured across the 8-task local-builder trial suite (555 gateway calls):
+
+- Full task packs span `5.2K` to `60.2K` estimated tokens (`13 KB`–`180 KB` across 1–3 files); observed prompt calls peaked at `21,032` tokens during file reads.
+- Active presets `Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS.256k.ini` (`ctx-size = 262144`) and `Qwen4-35B-A3B-abliterated-UD-Q4_K_XL.131k.ini` (`ctx-size = 131072`) already exceed the `>= 65536` minimum required by `tools/local-builder`.
+- **Proposed `models.ini` rule (not applied live here):** any model section routed to a builder role (`smart` / `code`) must set `ctx-size >= 65536` (never `16384` or `8192`). Any live `models.ini` edit requires a separate Overseer GO and an idle GPU-slot window.

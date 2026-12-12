@@ -26,6 +26,8 @@ OWNER_IDLE_SECONDS="900"
 OWNER_ACTIVITY_CMD=""
 NO_OWNER_CHECK="0"
 LAST_TRIAL_END_MS="0"
+CONTEXT_WINDOW="65536"
+MAX_EMPTY_STOPS="3"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -50,6 +52,8 @@ while [ $# -gt 0 ]; do
     --owner-idle-seconds) OWNER_IDLE_SECONDS="$2"; shift 2 ;;
     --owner-activity-cmd) OWNER_ACTIVITY_CMD="$2"; shift 2 ;;
     --no-owner-check) NO_OWNER_CHECK="1"; shift ;;
+    --context-window) CONTEXT_WINDOW="$2"; shift 2 ;;
+    --max-empty-stops) MAX_EMPTY_STOPS="$2"; shift 2 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -278,7 +282,7 @@ for seed in "${SEED_LIST[@]}"; do
     cfg="$state/config.json"
     node -e '
       const fs = require("fs");
-      const [cfgPath, role, baseUrl, stateDir, workDir, baseDir, testCmd, testRunner, piCmd, piNm, sandbox] = process.argv.slice(1);
+      const [cfgPath, role, baseUrl, stateDir, workDir, baseDir, testCmd, testRunner, piCmd, piNm, sandbox, ctxWin, maxEmpty] = process.argv.slice(1);
       const cfg = {
         role,
         roles: { [role]: role },
@@ -292,9 +296,11 @@ for seed in "${SEED_LIST[@]}"; do
         piCommand: piCmd,
         ...(piNm ? { piNodeModules: piNm } : {}),
         sandbox,
+        contextWindow: Number(ctxWin),
+        maxEmptyStops: Number(maxEmpty),
       };
       fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2) + "\n", { mode: 0o600 });
-    ' "$cfg" "$ROLE" "http://127.0.0.1:$SHIM_PORT/v1" "$state" "$work" "$base" "$test_cmd" "$TEST_RUNNER" "$PI_CMD" "$PI_NODE_MODULES" "$SANDBOX"
+    ' "$cfg" "$ROLE" "http://127.0.0.1:$SHIM_PORT/v1" "$state" "$work" "$base" "$test_cmd" "$TEST_RUNNER" "$PI_CMD" "$PI_NODE_MODULES" "$SANDBOX" "$CONTEXT_WINDOW" "$MAX_EMPTY_STOPS"
 
     t0="$(date +%s)"
     set +e

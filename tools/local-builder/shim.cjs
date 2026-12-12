@@ -219,6 +219,7 @@ function createShim({
         } catch {
           return fail(502, 'upstream completion was cut or invalid');
         }
+        usage = answer?.usage;
         if (typeof answer?.id !== 'string' || !answer.id || typeof answer.model !== 'string' || !answer.model ||
             !Number.isSafeInteger(answer.created) || answer.created < 0 ||
             !Array.isArray(answer.choices) || !answer.choices.length || answer.choices.some(choice =>
@@ -226,13 +227,18 @@ function createShim({
               !Number.isSafeInteger(choice.index) || choice.index < 0 ||
               typeof choice.finish_reason !== 'string' || !choice.finish_reason ||
               (Array.isArray(choice.message.tool_calls) && choice.message.tool_calls.some(call =>
-                typeof call?.id !== 'string' || !call.id.trim())) ||
-              (choice.finish_reason === 'stop' &&
-                (!Array.isArray(choice.message.tool_calls) || choice.message.tool_calls.length === 0) &&
-                (typeof choice.message.content !== 'string' || !choice.message.content.trim())))) {
+                typeof call?.id !== 'string' || !call.id.trim())))) {
           return fail(502, 'upstream completion was incomplete');
         }
-        usage = answer.usage;
+        if (answer.choices.some(choice =>
+            (choice.finish_reason === 'stop' || choice.finish_reason === 'length') &&
+            (!Array.isArray(choice.message.tool_calls) || choice.message.tool_calls.length === 0) &&
+            (typeof choice.message.content !== 'string' || !choice.message.content.trim()))) {
+          return reply(502, {
+            'content-type': 'application/json',
+            'x-local-builder-empty-stop': '1',
+          }, JSON.stringify({ error: { code: 'empty_stop', message: 'upstream completion was empty (empty_stop)' } }));
+        }
         const error = repairAnswer(answer);
         if (!error) {
           const streaming = input.stream === true;

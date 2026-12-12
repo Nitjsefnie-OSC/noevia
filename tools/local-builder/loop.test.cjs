@@ -281,3 +281,41 @@ test('completion receipts reach the separate handback before another step starts
   assert.match(state.get('HANDBACK.md'), /completion limit/i);
   assert.equal(f.files.has('HANDBACK.md') || f.files.has('STATE.json'), false);
 });
+
+
+test('repeated emptyStop failures inject recovery hint and hand back early instead of burning all 12 steps', async () => {
+  const state = new Map();
+  let calls = 0;
+  const f = fixture({
+    prompt() {
+      calls++;
+      throw Object.assign(Error('empty completion'), { code: 'TRANSIENT', emptyStop: true, completions: 1, retries: 0 });
+    },
+  });
+  f.deps.stateFiles = { read: async key => state.get(key), write: async (key, data) => state.set(key, data) };
+  assert.equal(await f.run(), 3);
+  assert.equal(calls, 3, 'should stop after 3 consecutive empty stops, not burn 12 steps');
+  assert.ok(!/Recovery note/.test(f.prompts[0]), 'first prompt has no recovery note');
+  assert.match(f.prompts[1], /Recovery note \(empty completion #1\)/);
+  assert.match(f.prompts[2], /Recovery note \(empty completion #2\)/);
+  assert.match(state.get('HANDBACK.md'), /empty_stop/i);
+});
+
+test('a successful step resets consecutiveEmptyStops and clears the recovery hint', async () => {
+  let calls = 0;
+  const f = fixture({
+    prompt() {
+      calls++;
+      if (calls === 1 || calls === 2) {
+        throw Object.assign(Error('empty completion'), { code: 'TRANSIENT', emptyStop: true, completions: 1, retries: 0 });
+      }
+      if (calls === 3) return { edited: false, completions: 1, retries: 0 };
+      f.files.set('app.js', 'fixed\n');
+      return { edited: true, completions: 1, retries: 0 };
+    },
+  });
+  assert.equal(await f.run(), 0);
+  assert.equal(calls, 4);
+  assert.match(f.prompts[2], /Recovery note \(empty completion #2\)/);
+  assert.ok(!/Recovery note/.test(f.prompts[3]), 'hint cleared after non-empty step');
+});

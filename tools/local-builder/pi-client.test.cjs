@@ -50,3 +50,35 @@ test('retry and completion headers survive a rejected transport open', async () 
   await assert.rejects(pi.prompt('fixture', { signal: new AbortController().signal }),
     { message: 'faux transport failure', retries: 2, completions: 1 });
 });
+
+
+test('pi-client propagates emptyStop on empty-stop 502 header/detail and validates contextWindow', async () => {
+  assert.equal(renderModels({ modelId, baseUrl: 'http://127.0.0.1:1/v1', contextWindow: 65536 }).providers.builder.models[0].contextWindow, 65536);
+  assert.throws(() => renderModels({ modelId, baseUrl: 'http://127.0.0.1:1/v1', contextWindow: 1024 }), RangeError);
+  assert.throws(() => renderModels({ modelId, baseUrl: 'http://127.0.0.1:1/v1', contextWindow: NaN }), RangeError);
+
+  const input = new PassThrough(), output = new PassThrough();
+  const pi = createPiClient({
+    setModels() {},
+    open: async ({ onChatResponse }) => {
+      input.on('data', data => {
+        const cmd = JSON.parse(data);
+        const events = [{ type: 'response', id: cmd.id, success: true }];
+        if (cmd.type === 'prompt') {
+          onChatResponse?.({ 'x-local-builder-empty-stop': '1', 'x-local-builder-completions': '1' });
+          events.push(
+            { type: 'agent_end', messages: [{ role: 'assistant', stopReason: 'error', errorMessage: '502 empty_stop' }] },
+            { type: 'agent_settled' },
+          );
+        }
+        output.write(events.map(e => JSON.stringify(e) + '\n').join(''));
+      });
+      return { input, output, close: async () => { input.destroy(); output.destroy(); } };
+    },
+  });
+  await pi.configure({ modelId, baseUrl: 'http://127.0.0.1:1/v1' });
+  await assert.rejects(
+    pi.prompt('fixture', { signal: new AbortController().signal }),
+    err => err.code === 'TRANSIENT' && err.emptyStop === true,
+  );
+});

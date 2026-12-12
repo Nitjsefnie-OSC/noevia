@@ -165,6 +165,112 @@ function runCommand(cmd, args, { cwd, env, signal }) {
   });
 }
 
+function isBroadSharedDir(dir, homeDir) {
+  const norm = path.resolve(dir);
+  if (norm === '/' || norm === '/usr' || norm === '/opt' || norm === '/home' || norm === '/var' || norm === '/tmp') {
+    return true;
+  }
+  if (homeDir) {
+    const h = path.resolve(homeDir);
+    if (norm === h || norm === path.join(h, '.local') || norm === path.join(h, '.local', 'opt')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isUnderUsr(p) {
+  const norm = path.resolve(p);
+  return norm === '/usr' || norm.startsWith('/usr/');
+}
+
+function isInsideAny(candidate, roots) {
+  const norm = path.resolve(candidate);
+  return roots.some(r => r && (norm === path.resolve(r) || norm.startsWith(path.resolve(r) + path.sep)));
+}
+
+function buildBwrapRuntimeBinds({
+  execPath = process.execPath,
+  piCmd = 'pi',
+  envPath = '/usr/local/bin:/usr/bin:/bin',
+  homeDir = process.env.HOME || '',
+  workDir = '',
+  piConfigDir = '',
+  realpathSync = fs.realpathSync,
+  existsSync = fs.existsSync,
+} = {}) {
+  const extraRo = [];
+  const bound = new Set();
+  const rwRoots = [workDir, piConfigDir].filter(Boolean);
+  const pathParts = String(envPath || '').split(':').filter(Boolean);
+  const prependPath = [];
+
+  const addRo = target => {
+    if (!target || typeof target !== 'string') return;
+    const norm = path.resolve(target);
+    if (isUnderUsr(norm) || isInsideAny(norm, rwRoots)) return;
+    // Skip if already bound or already inside an earlier ro-bind dir
+    for (const prev of bound) {
+      if (norm === prev || norm.startsWith(prev + path.sep)) return;
+    }
+    bound.add(norm);
+    extraRo.push('--ro-bind', norm, norm);
+  };
+
+  const addPathDir = dir => {
+    if (!dir) return;
+    const norm = path.resolve(dir);
+    if (!pathParts.includes(norm) && !prependPath.includes(norm)) prependPath.push(norm);
+  };
+
+  // 1. Bind Node runtime (dedicated install prefix when safe, else nodeBin only so ~/.local/share is never exposed).
+  if (execPath && path.isAbsolute(execPath)) {
+    try {
+      const nodeReal = realpathSync(execPath);
+      const nodeBin = path.dirname(nodeReal);
+      const nodePrefix = path.dirname(nodeBin);
+      if (!isUnderUsr(nodeReal)) {
+        if (!isBroadSharedDir(nodePrefix, homeDir)) {
+          addRo(nodePrefix);
+        } else {
+          addRo(nodeBin);
+        }
+        addPathDir(nodeBin);
+      }
+      if (path.resolve(execPath) !== path.resolve(nodeReal) && !isUnderUsr(execPath)) {
+        addRo(execPath);
+        addPathDir(path.dirname(execPath));
+      }
+    } catch {}
+  }
+
+  // 2. Resolve piCmd (absolute or bare command name on PATH) and ro-bind both link and real target.
+  let resolvedPi = null;
+  if (piCmd && path.isAbsolute(piCmd)) {
+    resolvedPi = piCmd;
+  } else if (piCmd && !piCmd.includes(path.sep)) {
+    for (const dir of [...prependPath, ...pathParts]) {
+      const cand = path.join(dir, piCmd);
+      try {
+        if (existsSync(cand)) { resolvedPi = cand; break; }
+      } catch {}
+    }
+  }
+  if (resolvedPi && !isUnderUsr(resolvedPi)) {
+    try {
+      const cmdReal = realpathSync(resolvedPi);
+      addRo(resolvedPi);
+      if (path.resolve(cmdReal) !== path.resolve(resolvedPi) && !isUnderUsr(cmdReal)) {
+        addRo(cmdReal);
+      }
+      addPathDir(path.dirname(resolvedPi));
+    } catch {}
+  }
+
+  const bwrapPath = [...prependPath, ...pathParts].join(':');
+  return { extraRo, bwrapPath };
+}
+
 async function createDriver(config) {
   const workDir = path.resolve(config.workDir);
   const baseDir = path.resolve(config.baseDir ?? config.workDir);
@@ -279,26 +385,14 @@ async function createDriver(config) {
       const sandbox = config.sandbox ?? 'bwrap';
       let cmd = piCmd, cmdArgs = [...piPrefix, ...args];
       if (sandbox === 'bwrap') {
-        const extraRo = [];
-        let bwrapPath = env.PATH;
-        try {
-          const nodeReal = fs.realpathSync(process.execPath);
-          const nodeBin = path.dirname(nodeReal);
-          const nodePrefix = path.dirname(nodeBin);
-          if (nodePrefix !== '/' && nodePrefix !== '/usr' && !nodePrefix.startsWith('/usr/')) {
-            extraRo.push('--ro-bind', nodePrefix, nodePrefix);
-            bwrapPath = `${nodeBin}:${bwrapPath}`;
-          }
-        } catch {}
-        if (path.isAbsolute(piCmd) && !piCmd.startsWith('/usr/')) {
-          try {
-            const cmdReal = fs.realpathSync(piCmd);
-            extraRo.push('--ro-bind', piCmd, piCmd);
-            if (cmdReal !== piCmd && !cmdReal.startsWith('/usr/')) {
-              extraRo.push('--ro-bind', cmdReal, cmdReal);
-            }
-          } catch {}
-        }
+        const { extraRo, bwrapPath } = buildBwrapRuntimeBinds({
+          execPath: process.execPath,
+          piCmd,
+          envPath: env.PATH,
+          homeDir: process.env.HOME || '',
+          workDir,
+          piConfigDir,
+        });
         cmd = 'bwrap';
         cmdArgs = [
           '--unshare-pid', '--die-with-parent', '--clearenv',
@@ -362,3 +456,4 @@ module.exports = createDriver;
 module.exports.createDriver = createDriver;
 module.exports.computeDiff = computeDiff;
 module.exports.safeResolve = safeResolve;
+module.exports.buildBwrapRuntimeBinds = buildBwrapRuntimeBinds;

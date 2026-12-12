@@ -62,3 +62,9 @@ Run the synthetic suite with `node --test tools/local-builder/*.test.cjs`. Fake 
 The installer takes one `--pause-file`, one `--window-pause-file` and one `--heartbeat-file`, and passes the first two to the gate as `GATE_PAUSE_FILES`. Point them at the same files the agent gate uses. The host's yield watcher copies every pause source into the window file: the release pause, the offline flag, the gate-pause flag, and the daily no-work window. So all of those pauses are honoured through that one file, and the owner's own pause through the other.
 
 The gate only reads the heartbeat file's modification time (`stat`) and never writes it, so the unit needs no `ReadWritePaths` for it. The watcher keeps it fresh; if the watcher stops, the gate refuses work, which is the intended fail-closed behaviour. The builder gate therefore depends on that watcher running.
+
+## Context sizing, empty-stop recovery, and bwrap Node runtime
+
+- Default `contextWindow` is `65536` (`pi/models.example.json` and `run-trial.sh --context-window`), sized for real multi-file task packs (`5.2K`–`60.2K` estimated tokens; observed peak `21,032` prompt tokens).
+- `shim.cjs` rejects empty `stop` and empty `length` completions (no `tool_calls` and blank `content`) with HTTP `502` and header `x-local-builder-empty-stop: 1` while still recording token usage. `loop.cjs` perturbs the next prompt with a bounded-read recovery hint and fails fast into `HANDBACK.md` (exit `3`) after `maxEmptyStops` (default `3`) consecutive empty completions rather than burning all 12 steps in a deterministic `--no-session` replay loop.
+- `lib/driver.cjs` (`buildBwrapRuntimeBinds`) binds non-`/usr` Node runtimes (including symlinked `node` binaries) and bare `pi` commands resolved via `PATH` without ever exposing broad shared directories (`$HOME`, `~/.local`, `/opt`) inside the `bwrap` sandbox.

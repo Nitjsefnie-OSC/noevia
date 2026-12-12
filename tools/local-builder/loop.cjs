@@ -32,6 +32,8 @@ async function runBuilder(config, task, { gate, pi, runTest, clock, fs, stateFil
   const allowExtra = config.gateway === true;
   const maxCompletions = config.maxCompletions ?? 60;
   if (!Number.isSafeInteger(maxCompletions) || maxCompletions < 1) return 1;
+  const maxEmptyStops = config.maxEmptyStops ?? 3;
+  if (!Number.isSafeInteger(maxEmptyStops) || maxEmptyStops < 1) return 1;
   const minIdle = config.minIdleSeconds ?? 900;
   if (typeof modelId !== 'string' || !modelId || typeof alias !== 'string' || !alias || modelId === alias || !Number.isSafeInteger(minIdle) ||
       (minIdle !== 0 && minIdle < 900)) return 1;
@@ -133,6 +135,8 @@ async function runBuilder(config, task, { gate, pi, runTest, clock, fs, stateFil
       deadline = Math.min(deadline, state.started + WALL_MS);
     } else state = { key, started, steps: 0, rounds: 0, roundMs: 0 };
     state.completions ??= 0;
+    state.consecutiveEmptyStops ??= 0;
+    state.emptyStopHint ??= '';
     if (state.finished !== undefined) return diffDenied(await diff()) ? 4 : state.finished;
     if (!listsModel(await invoke(options => gate.models(options)), modelId, alias, allowExtra)) return 1;
     await invoke(options => pi.configure({ modelId, baseUrl: config.baseUrl, contextWindow: config.contextWindow, ...options }));
@@ -172,7 +176,9 @@ async function runBuilder(config, task, { gate, pi, runTest, clock, fs, stateFil
       if (state.steps >= STEPS || state.roundMs >= ROUND_MS || !await idle()) return 2;
       const prompt = [await pack(), '## PLAN.md\n' + String(await read('PLAN.md') ?? '').slice(-2000),
         '## NOTES.md\n' + String(await read('NOTES.md') ?? '').slice(-2000),
-        'Make one small T0 edit step. Record progress in PLAN.md and NOTES.md. The loop runs the targeted test.'].join('\n\n');
+        state.emptyStopHint,
+        'Make one small T0 edit step. Record progress in PLAN.md and NOTES.md. The loop runs the targeted test.']
+        .filter(Boolean).join('\n\n');
       const start = clock.now();
       let reserved = 0, completions = 0, tally, resumeLater = false, promptSignal;
       const reserveCorrection = async () => {
@@ -197,11 +203,19 @@ async function runBuilder(config, task, { gate, pi, runTest, clock, fs, stateFil
           return pi.prompt(prompt, { ...options, reserveCorrection, reserveCompletion });
         }, ROUND_MS - state.roundMs);
         tally = result;
+        state.consecutiveEmptyStops = 0;
+        state.emptyStopHint = '';
         state.pendingTest = result.edited;
       } catch (error) {
         tally = error;
         if (!retryable(error)) throw error;
         if (diffDenied(await diff())) return 4;
+        if (error.emptyStop === true) {
+          state.consecutiveEmptyStops++;
+          state.emptyStopHint = 'Recovery note (empty completion #' + state.consecutiveEmptyStops +
+            '): the previous step ended empty without editing, likely after reading too much file context. ' +
+            'Read bounded line ranges (offset/limit) around the target symbol instead of whole large files, and make one small edit directly.';
+        }
         resumeLater = true;
       } finally {
         if (Number.isSafeInteger(tally?.retries)) state.steps += Math.max(0, tally.retries - reserved);
@@ -210,6 +224,9 @@ async function runBuilder(config, task, { gate, pi, runTest, clock, fs, stateFil
         }
         state.roundMs += Math.min(REQUEST_MS, clock.now() - start);
         await save();
+      }
+      if (state.consecutiveEmptyStops >= maxEmptyStops) {
+        return await handback('Repeated empty completions without edits (empty_stop).', await diff());
       }
       if (resumeLater && state.steps < STEPS) await wait(POLL_MS);
     }
