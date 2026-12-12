@@ -96,6 +96,8 @@ const ENGINE_VIEW = process.env.QA_ENGINE_VIEW === '1';
 const PER_CHAT_MODEL = process.env.QA_PER_CHAT_MODEL === '1';
 const MEMORY_SETTINGS = process.env.QA_MEMORY_SETTINGS === '1';
 const STEER_QUEUE = process.env.QA_STEER_QUEUE === '1';
+// Opt-in synthetic states, fixed at startup. No request can enable them; no inference or external action.
+const AGENT_STATES = process.env.QA_AGENT_STATES === '1' && process.env.AGENTS_BACKEND === '1';
 const steerQueueState = { queues: new Map(), ownedSessions: new Set(), activeRuns: new Map(), seq: 0, log: [], heldStreams: new Map() };
 /** What a saved chat keeps of a model choice (noevia-rs B2): `routing` only auto or manual, `model` only a string (at most 400 characters) beside manual; a key sent as null clears it. Without the feature neither field is kept. */
 const keepModelChoice = (incoming, stored) => {
@@ -565,6 +567,30 @@ if (TOO_LONG_CHAT) {
     { role: 'user', content: 'QA: keep a running log of the garden.' },
     { role: 'assistant', content: 'Synthetic answer: the garden log is up to date.', model: 'Synthetic-27B' },
   ];
+}
+
+// Preserve the default S1 fixtures and approval 404s unless explicitly enabled.
+if (AGENT_STATES) {
+  const cases = [
+    ['pending', 'needs-input', 'needs-you', 'open'],
+    ['ongoing', 'running', 'active', null],
+    ['denied', 'cancelled', 'finished', 'rejected'],
+    ['expired', 'cancelled', 'finished', 'expired'],
+  ];
+  state.agentsRuns = cases.map(([name, runState, bucket], i) => ({
+    id: `qa-pelican-${name}`, title: `Pelican ${name} run`, channel: 'brief', state: runState,
+    bucket, kind: 'brief', trigger: 'manual', createdAt: now - i * 1000, startedAt: now - 5000,
+    elapsedMs: 5000, archived: false, qaFixture: true,
+  }));
+  state.agentsFeed = cases.map(([name, , , approvalState], i) => ({
+    id: `qa-pelican-feed-${name}`, runId: `qa-pelican-${name}`, channel: 'brief',
+    title: `Pelican ${name}`, createdAt: now - i * 1000, readAt: null, dismissedAt: null,
+    ...(approvalState ? {
+      kind: 'approval', agent: 'Synthetic agent', action: 'write pelican-notes.md',
+      detail: 'Synthetic QA only. No file or external service is changed.',
+      approval: { id: `qa-pelican-approval-${name}`, state: approvalState },
+    } : { kind: 'update', body: 'Synthetic run is gathering facts; no inference is running.' }),
+  }));
 }
 
 // QA_HARNESSES=1 (#291): a saved chat whose replies keep who answered and the busy notice, as Backend PR2 saves them.
@@ -1047,7 +1073,7 @@ http.createServer(async (req, res) => {
   if (p === '/api/profile' && req.method === 'GET') return json({ user: USER, passkeys: [{ id: 'pk1', name: 'QA passkey', deviceType: 'multiDevice', backedUp: true, createdAt: now }], sessions: qaSessions(now) });
   if (p === '/api/profile') { USER.displayName = b.displayName || USER.displayName; return json({ user: USER }); }
   if (p === '/api/profile/onboarding' && req.method === 'POST') { USER.onboarded = true; return json({ onboarded: true }); }
-  if (p === '/api/features' && req.method === 'GET') return json({ flags: { nativeClientAuth: process.env.QA_NATIVE === '1', chatFraming: process.env.QA_FRAMING === '1', codeHarness: CODE_ON || HARNESSES_ON, deepResearch: ['1', 'fail', 'unavailable'].includes(RESEARCH), browserExecutor: ['1', 'noproxy', 'down'].includes(BROWSER), chatgptOAuth: process.env.QA_CHATGPT === '1', engineView: ENGINE_VIEW, perChatModel: PER_CHAT_MODEL, memorySettings: MEMORY_SETTINGS, generativeUi: GENUI, steerQueue: STEER_QUEUE, ...(configuredWorkspaces.has('hermes') ? { workspaceHermes: true } : {}), ...(configuredWorkspaces.has('n8n') ? { workspaceN8n: true } : {}), ...(AI_PANE ? { aiPane: true, aiProviders: true } : {}), ...(CATALOG ? { modelCatalog: true } : {}), ...(CLI_RUNNER ? { cliSignIn: true } : {}), ...(SLOTS ? { aiPane: true, aiProviders: true, aiSlots: SLOTS === 'routing' } : {}) } });
+  if (p === '/api/features' && req.method === 'GET') return json({ flags: { ...(AGENT_STATES ? { agents: true } : {}), nativeClientAuth: process.env.QA_NATIVE === '1', chatFraming: process.env.QA_FRAMING === '1', codeHarness: CODE_ON || HARNESSES_ON, deepResearch: ['1', 'fail', 'unavailable'].includes(RESEARCH), browserExecutor: ['1', 'noproxy', 'down'].includes(BROWSER), chatgptOAuth: process.env.QA_CHATGPT === '1', engineView: ENGINE_VIEW, perChatModel: PER_CHAT_MODEL, memorySettings: MEMORY_SETTINGS, generativeUi: GENUI, steerQueue: STEER_QUEUE, ...(configuredWorkspaces.has('hermes') ? { workspaceHermes: true } : {}), ...(configuredWorkspaces.has('n8n') ? { workspaceN8n: true } : {}), ...(AI_PANE ? { aiPane: true, aiProviders: true } : {}), ...(CATALOG ? { modelCatalog: true } : {}), ...(CLI_RUNNER ? { cliSignIn: true } : {}), ...(SLOTS ? { aiPane: true, aiProviders: true, aiSlots: SLOTS === 'routing' } : {}) } });
   if (p === '/api/profile/sharing') {
     const available = process.env.QA_SHARING !== 'unavailable';
     if (req.method === 'PUT') { state.sharing.scope = b.scope === 'lan' ? 'lan' : 'off'; }
@@ -2207,10 +2233,23 @@ http.createServer(async (req, res) => {
   if (p.startsWith('/api/agents/') || p === '/api/agents') {
     const mode = process.env.AGENTS_BACKEND || '';
     // Off or not allowed: every agents path is the same 404 as any unknown path (contract).
-    if (mode !== '1') return json({ error: 'not found' }, 404);
+    if (mode !== '1' || (AGENT_STATES && (!state.signedIn || USER.id !== 'u-qa'))) return json({ error: 'not found' }, 404);
     if (state.agentsFlags.fail500) { if (req.method === 'GET' && p === '/api/agents/summary') state.agentsLog.errors.push(Date.now()); return json({ error: 'internal error' }, 500); }
     const hex = () => [...Array(32)].map(() => Math.floor(Math.random() * 16).toString(16)).join('');
     const sinceParam = Number(url.searchParams.get('since'));
+    if (AGENT_STATES && (m = /^\/api\/agents\/approvals\/([^/]+)$/.exec(p))) {
+      if (req.method !== 'POST') { res.setHeader('Allow', 'POST'); return json({ error: 'method not allowed' }, 405); }
+      if (!b || Array.isArray(b) || Object.keys(b).some((k) => k !== 'choice') || !['approve', 'reject'].includes(b.choice)) return json({ error: 'bad body', code: 'bad_body' }, 400);
+      const item = state.agentsFeed.find((f) => f.approval?.id === m[1]);
+      if (!item) return json({ error: 'not found' }, 404);
+      // First decision wins. Denied, expired and repeated decisions never reopen an approval.
+      if (item.approval.state === 'open') {
+        item.approval.state = b.choice === 'approve' ? 'approved' : 'rejected';
+        const run = state.agentsRuns.find((r) => r.id === item.runId);
+        if (run) { run.state = b.choice === 'approve' ? 'running' : 'cancelled'; run.bucket = b.choice === 'approve' ? 'active' : 'finished'; }
+      }
+      return json({ state: item.approval.state });
+    }
     if (p === '/api/agents/summary' && req.method === 'GET') {
       const t = Date.now();
       const since = Number.isFinite(sinceParam) && sinceParam > 0 ? sinceParam : t - 12 * 3600000;
@@ -2304,6 +2343,16 @@ http.createServer(async (req, res) => {
       const run = state.agentsRuns.find((r) => r.id === m[1]);
       if (!run) return json({ error: 'not found' }, 404);
       state.agentsLog.detail.push({ id: run.id, at: Date.now() });
+      if (run.qaFixture) {
+        const closed = run.bucket === 'finished';
+        return json({ ...run, endedAt: closed ? run.createdAt + run.elapsedMs : null, model: 'Synthetic model',
+          tokensIn: 0, tokensOut: 0, toolCalls: 0, tools: [], errorCode: null, reason: null,
+          steps: [
+            { id: 'facts', label: 'Gather synthetic facts', state: 'done' },
+            { id: 'approval', label: 'Review proposed note', state: run.state === 'needs-input' ? 'pending' : closed ? 'failed' : 'done' },
+            { id: 'write', label: 'Prepare synthetic note', state: run.state === 'running' ? 'running' : 'pending' },
+          ] });
+      }
       const failed = run.state === 'failed';
       const steps = [['budgets', 'Check budgets'], ['wait', 'Wait for a free engine'], ['facts', 'Gather facts'], ['write', 'Write the brief'], ['post', 'Post to the feed']].map(([id, label], i) => ({ id, label, state: run.state === 'done' ? 'done' : failed ? (i < 1 ? 'done' : i === 1 ? 'failed' : 'pending') : i === 0 ? 'done' : i === 1 ? 'running' : 'pending' }));
       return json({ ...run, startedAt: run.startedAt || null, endedAt: null, model: 'chat-27b', tokensIn: 412, tokensOut: 96, toolCalls: 3, errorCode: failed ? 'no-model' : null, reason: run.state === 'queued' ? run.reason || null : null, steps, tools: [{ at: run.createdAt, tool: 'runs.finished', arg: '1 runs', ok: true }] });
