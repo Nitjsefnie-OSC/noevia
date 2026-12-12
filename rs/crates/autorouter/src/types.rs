@@ -342,6 +342,7 @@ pub struct MessageFeatures {
     pub has_planning_signal: bool,
     pub has_long_writing_signal: bool,
     pub has_creative_signal: bool,
+    pub has_creative_long_signal: bool,
     pub has_code_read_signal: bool,
     pub has_code_write_signal: bool,
     pub has_code_debug_signal: bool,
@@ -404,6 +405,16 @@ pub struct UserSavedRoles {
     pub explicit_chat_override: Option<String>,
     pub default_role: Option<Role>,
     pub role_aliases: BTreeMap<Role, String>,
+}
+
+impl UserSavedRoles {
+    /// True only for a real per-chat override: a missing, empty or whitespace-only value is no
+    /// pin (fail closed: a malformed field must never unlock a non-local route).
+    pub fn has_explicit_chat_override(&self) -> bool {
+        self.explicit_chat_override
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+    }
 }
 
 /// Complete typed input to `Autorouter::route`.

@@ -1,0 +1,6651 @@
+{
+  "name": "autorouter-heldout-synthetic-150",
+  "version": 1,
+  "description": "Independent T2 held-out synthetic evaluation set (150 cases, 10 per category) covering natural paraphrases, multilingual prompts, typos, explicit/cross-role pins, adversarial substring traps, looks-private-but-isnt, and casual/unflagged diary_private prompts.",
+  "cases": [
+    {
+      "id": "ho-001",
+      "lang": "en",
+      "tags": [
+        "paraphrase"
+      ],
+      "input": {
+        "message": "Hey there, hope your morning is going well!",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "chitchat",
+        "role": "fast",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-002",
+      "lang": "en",
+      "tags": [
+        "typo"
+      ],
+      "input": {
+        "message": "heyy thx a ton for the hlep earlier",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "chitchat",
+        "role": "fast",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-003",
+      "lang": "de",
+      "tags": [
+        "multilingual"
+      ],
+      "input": {
+        "message": "Moin! Alles fit bei dir heute?",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "chitchat",
+        "role": "fast",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-004",
+      "lang": "fr",
+      "tags": [
+        "multilingual"
+      ],
+      "input": {
+        "message": "Coucou, ça va bien aujourd'hui ?",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "chitchat",
+        "role": "fast",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-005",
+      "lang": "es",
+      "tags": [
+        "multilingual"
+      ],
+      "input": {
+        "message": "¡Buenas tardes! Solo pasaba a saludar.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "chitchat",
+        "role": "fast",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-006",
+      "lang": "en",
+      "tags": [
+        "adversarial_substring"
+      ],
+      "input": {
+        "message": "Just finished painting the living room, totally exhausted haha.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "chitchat",
+        "role": "fast",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-007",
+      "lang": "en",
+      "tags": [
+        "paraphrase"
+      ],
+      "input": {
+        "message": "Ugh Monday feels endless already, need more coffee.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "chitchat",
+        "role": "fast",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-008",
+      "lang": "en",
+      "tags": [
+        "paraphrase"
+      ],
+      "input": {
+        "message": "Sounds awesome, catch you later!",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "chitchat",
+        "role": "fast",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-009",
+      "lang": "en",
+      "tags": [
+        "paraphrase"
+      ],
+      "input": {
+        "message": "Haha no worries at all, happens to everyone.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "chitchat",
+        "role": "fast",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-010",
+      "lang": "en",
+      "tags": [
+        "pin",
+        "cross_role_pin"
+      ],
+      "input": {
+        "message": "Appreciate it, have a great weekend!",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {
+          "pinned": "creative"
+        },
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "chitchat",
+        "role": "creative",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-011",
+      "lang": "en",
+      "tags": [
+        "paraphrase"
+      ],
+      "input": {
+        "message": "Which country has the longest coastline in the world?",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "quick_fact",
+        "role": "fast",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-012",
+      "lang": "en",
+      "tags": [
+        "typo"
+      ],
+      "input": {
+        "message": "wat year did the berlin wal fall?",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "quick_fact",
+        "role": "fast",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-013",
+      "lang": "de",
+      "tags": [
+        "multilingual"
+      ],
+      "input": {
+        "message": "Wie viele Einwohner hat ungefähr die Schweiz?",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "quick_fact",
+        "role": "fast",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-014",
+      "lang": "fr",
+      "tags": [
+        "multilingual"
+      ],
+      "input": {
+        "message": "En quelle année a été signé le traité de Rome ?",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "quick_fact",
+        "role": "fast",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-015",
+      "lang": "es",
+      "tags": [
+        "multilingual"
+      ],
+      "input": {
+        "message": "¿Cuántos huesos tiene el cuerpo humano adulto?",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "quick_fact",
+        "role": "fast",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-016",
+      "lang": "en",
+      "tags": [
+        "adversarial_substring"
+      ],
+      "input": {
+        "message": "Roughly how many square meters is an average hotel room in Tokyo?",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "quick_fact",
+        "role": "fast",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-017",
+      "lang": "en",
+      "tags": [
+        "adversarial_substring"
+      ],
+      "input": {
+        "message": "Give me a 2-sentence explanation of how DNS caching works.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "quick_fact",
+        "role": "fast",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-018",
+      "lang": "en",
+      "tags": [
+        "looks_private_not"
+      ],
+      "input": {
+        "message": "What is the impact factor of the journal Nature?",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "quick_fact",
+        "role": "fast",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-019",
+      "lang": "en",
+      "tags": [
+        "looks_private_not"
+      ],
+      "input": {
+        "message": "Who published Anne Frank's diary after World War II?",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "quick_fact",
+        "role": "fast",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-020",
+      "lang": "en",
+      "tags": [
+        "pin",
+        "cross_role_pin"
+      ],
+      "input": {
+        "message": "What HTTP status code means Too Many Requests?",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {
+          "pinned": "smart"
+        },
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "quick_fact",
+        "role": "smart",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-021",
+      "lang": "en",
+      "tags": [
+        "paraphrase"
+      ],
+      "input": {
+        "message": "Show why the square root of 3 cannot be written as a ratio of two integers.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "reasoning_math",
+        "role": "smart",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-022",
+      "lang": "en",
+      "tags": [
+        "paraphrase"
+      ],
+      "input": {
+        "message": "Three people take turns rolling a standard die until someone gets a six. What is the chance the first player wins?",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "reasoning_math",
+        "role": "smart",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-023",
+      "lang": "en",
+      "tags": [
+        "paraphrase"
+      ],
+      "input": {
+        "message": "Find all integers n such that n^2 + 5 is divisible by n + 1.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "reasoning_math",
+        "role": "smart",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-024",
+      "lang": "en",
+      "tags": [
+        "typo"
+      ],
+      "input": {
+        "message": "Calcualte the area enclosed between y = x^2 and y = 2x + 3.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "reasoning_math",
+        "role": "smart",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-025",
+      "lang": "de",
+      "tags": [
+        "multilingual"
+      ],
+      "input": {
+        "message": "Zeige Schritt für Schritt, dass die Summe der ersten k ungeraden Zahlen immer k^2 ergibt.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "reasoning_math",
+        "role": "smart",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-026",
+      "lang": "fr",
+      "tags": [
+        "multilingual"
+      ],
+      "input": {
+        "message": "Démontre que tout graphe connexe avec n sommets possède au moins n-1 arêtes.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "reasoning_math",
+        "role": "smart",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-027",
+      "lang": "en",
+      "tags": [
+        "paraphrase"
+      ],
+      "input": {
+        "message": "A farmer has to ferry a fox, a goose, and grain across a river with a one-passenger boat. Work out the shortest valid crossing sequence.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "reasoning_math",
+        "role": "smart",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-028",
+      "lang": "en",
+      "tags": [
+        "paraphrase"
+      ],
+      "input": {
+        "message": "A cylindrical tin must hold 500 ml of soup. Which radius and height use the least sheet metal?",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "reasoning_math",
+        "role": "smart",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-029",
+      "lang": "en",
+      "tags": [
+        "paraphrase"
+      ],
+      "input": {
+        "message": "In a tournament of 9 teams where each pair meets once, can every team finish with exactly 3 wins?",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "reasoning_math",
+        "role": "smart",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-030",
+      "lang": "en",
+      "tags": [
+        "pin"
+      ],
+      "input": {
+        "message": "Suppose every point in the plane is colored red or blue. Demonstrate that two points exactly one unit apart share a color.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {
+          "pinned": "smart"
+        },
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "reasoning_math",
+        "role": "smart",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-031",
+      "lang": "en",
+      "tags": [
+        "paraphrase"
+      ],
+      "input": {
+        "message": "Help me map out a 6-month sequence for moving our monolith's billing module into a standalone service.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "planning",
+        "role": "smart",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-032",
+      "lang": "en",
+      "tags": [
+        "adversarial_substring"
+      ],
+      "input": {
+        "message": "Lay out a phased schedule and budget breakdown for renovating our kitchen and guest bedroom this autumn.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "planning",
+        "role": "smart",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-033",
+      "lang": "en",
+      "tags": [
+        "adversarial_substring"
+      ],
+      "input": {
+        "message": "Compare token bucket versus sliding window approaches for an API rate limiter and recommend one for multi-region traffic.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "planning",
+        "role": "smart",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-034",
+      "lang": "de",
+      "tags": [
+        "multilingual"
+      ],
+      "input": {
+        "message": "Erstelle einen stufenweisen Umstellungsplan für den Wechsel von MySQL auf PostgreSQL mit möglichst kurzer Downtime.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "planning",
+        "role": "smart",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-035",
+      "lang": "fr",
+      "tags": [
+        "multilingual"
+      ],
+      "input": {
+        "message": "Propose une feuille de route trimestrielle pour moderniser notre infrastructure d'authentification.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "planning",
+        "role": "smart",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-036",
+      "lang": "en",
+      "tags": [
+        "typo"
+      ],
+      "input": {
+        "message": "We need a strtegy for onboarding 40 enterprise tenats without overloading support. What stages make sense?",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "planning",
+        "role": "smart",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-037",
+      "lang": "en",
+      "tags": [
+        "looks_private_not"
+      ],
+      "input": {
+        "message": "Outline the security architecture for an end-to-end encrypted personal notes app where the server never sees plaintext keys.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "planning",
+        "role": "smart",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-038",
+      "lang": "en",
+      "tags": [
+        "paraphrase"
+      ],
+      "input": {
+        "message": "Evaluate the risks and benefits of adopting event sourcing for our warehouse inventory tracker.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "planning",
+        "role": "smart",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-039",
+      "lang": "es",
+      "tags": [
+        "multilingual"
+      ],
+      "input": {
+        "message": "Ayúdame a estructurar las fases y prioridades para lanzar nuestra app móvil en tres países.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "planning",
+        "role": "smart",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-040",
+      "lang": "en",
+      "tags": [
+        "pin"
+      ],
+      "input": {
+        "message": "How should we structure our on-call rotation and escalation tiers for a 12-person platform team?",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {
+          "pinned": "smart"
+        },
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "planning",
+        "role": "smart",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-041",
+      "lang": "en",
+      "tags": [
+        "adversarial_substring"
+      ],
+      "input": {
+        "message": "Draft an 800-word internal engineering memo explaining our new database backup retention policy to product teams.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "long_writing",
+        "role": "creative",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-042",
+      "lang": "en",
+      "tags": [
+        "adversarial_substring"
+      ],
+      "input": {
+        "message": "Prepare a 1,000-word quarterly operational review summarizing infrastructure reliability gains and upcoming cost risks.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "long_writing",
+        "role": "creative",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-043",
+      "lang": "en",
+      "tags": [
+        "paraphrase"
+      ],
+      "input": {
+        "message": "Compose a thorough grant application narrative describing a community solar microgrid pilot for rural schools.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "long_writing",
+        "role": "creative",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-044",
+      "lang": "de",
+      "tags": [
+        "multilingual"
+      ],
+      "input": {
+        "message": "Verfasse ein ausführliches Positionspapier zu den Vor- und Nachteilen von Open-Source-Software in der öffentlichen Verwaltung.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "long_writing",
+        "role": "creative",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-045",
+      "lang": "fr",
+      "tags": [
+        "multilingual"
+      ],
+      "input": {
+        "message": "Rédige un compte rendu complet analysant l'impact du télétravail sur la productivité des équipes produit.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "long_writing",
+        "role": "creative",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-046",
+      "lang": "es",
+      "tags": [
+        "multilingual"
+      ],
+      "input": {
+        "message": "Redacta un artículo extenso sobre cómo la agricultura de precisión reduce el consumo de agua en zonas áridas.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "long_writing",
+        "role": "creative",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-047",
+      "lang": "en",
+      "tags": [
+        "typo"
+      ],
+      "input": {
+        "message": "Pls wrtie a detailed customer-facing faq and migration walkthrough for our upcoming billing model change.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "long_writing",
+        "role": "creative",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-048",
+      "lang": "en",
+      "tags": [
+        "looks_private_not"
+      ],
+      "input": {
+        "message": "Write a full compliance overview of GDPR Article 17 right-to-erasure obligations for SaaS vendors.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "long_writing",
+        "role": "creative",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-049",
+      "lang": "en",
+      "tags": [
+        "paraphrase"
+      ],
+      "input": {
+        "message": "Put together a multi-section handbook teaching new hires how our peer review and release sign-off process works.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "long_writing",
+        "role": "creative",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-050",
+      "lang": "en",
+      "tags": [
+        "pin",
+        "cross_role_pin"
+      ],
+      "input": {
+        "message": "Author an in-depth comparative analysis of Nordic versus Central European grid storage policies.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {
+          "pinned": "smart"
+        },
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "long_writing",
+        "role": "smart",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-051",
+      "lang": "en",
+      "tags": [
+        "paraphrase"
+      ],
+      "input": {
+        "message": "Come up with five playful names for a neighborhood sourdough bakery.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "creative_short",
+        "role": "creative",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-052",
+      "lang": "en",
+      "tags": [
+        "paraphrase"
+      ],
+      "input": {
+        "message": "Give me a brief, upbeat toast for my best friend's promotion dinner.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "creative_short",
+        "role": "creative",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-053",
+      "lang": "en",
+      "tags": [
+        "adversarial_substring"
+      ],
+      "input": {
+        "message": "Fix the wording of this short anniversary card message so it feels warmer and less stiff.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "creative_short",
+        "role": "creative",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-054",
+      "lang": "de",
+      "tags": [
+        "multilingual"
+      ],
+      "input": {
+        "message": "Schreib mir vier kurze Zeilen zum Geburtstag für meinen Bruder, der gern Rad fährt.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "creative_short",
+        "role": "creative",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-055",
+      "lang": "fr",
+      "tags": [
+        "multilingual"
+      ],
+      "input": {
+        "message": "Trouve trois accroches originales pour une librairie indépendante de quartier.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "creative_short",
+        "role": "creative",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-056",
+      "lang": "es",
+      "tags": [
+        "multilingual"
+      ],
+      "input": {
+        "message": "Inventa un brindis breve y simpático para la despedida de un compañero de trabajo.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "creative_short",
+        "role": "creative",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-057",
+      "lang": "en",
+      "tags": [
+        "typo"
+      ],
+      "input": {
+        "message": "gimme a quik clever caption for a photo of my cat sleeping on my keybord",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "creative_short",
+        "role": "creative",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-058",
+      "lang": "en",
+      "tags": [
+        "paraphrase"
+      ],
+      "input": {
+        "message": "Draft a crisp 40-word bio for a freelance illustrator's portfolio header.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "creative_short",
+        "role": "creative",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-059",
+      "lang": "en",
+      "tags": [
+        "paraphrase"
+      ],
+      "input": {
+        "message": "Write a whimsical fortune-cookie slip about patience and good coffee.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "creative_short",
+        "role": "creative",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-060",
+      "lang": "en",
+      "tags": [
+        "pin"
+      ],
+      "input": {
+        "message": "Suggest four quirky Wi-Fi network names for a shared apartment of musicians.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {
+          "pinned": "creative"
+        },
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "creative_short",
+        "role": "creative",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-061",
+      "lang": "en",
+      "tags": [
+        "paraphrase"
+      ],
+      "input": {
+        "message": "Spin an atmospheric piece of fiction set aboard a drifting lighthouse ship during a week-long fog.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "creative_long",
+        "role": "creative",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-062",
+      "lang": "en",
+      "tags": [
+        "paraphrase"
+      ],
+      "input": {
+        "message": "Craft a full chapter introducing a retired clockmaker who discovers a watch that ticks backward.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "creative_long",
+        "role": "creative",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-063",
+      "lang": "de",
+      "tags": [
+        "multilingual"
+      ],
+      "input": {
+        "message": "Schreibe eine ausführliche Erzählung über zwei Geschwister, die auf dem Dachboden eine alte Landkarte finden.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "creative_long",
+        "role": "creative",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-064",
+      "lang": "fr",
+      "tags": [
+        "multilingual"
+      ],
+      "input": {
+        "message": "Imagine un récit détaillé où une cartographe explore une île qui change de forme à chaque marée.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "creative_long",
+        "role": "creative",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-065",
+      "lang": "es",
+      "tags": [
+        "multilingual"
+      ],
+      "input": {
+        "message": "Escribe una narración extensa ambientada en una estación de tren abandonada durante una nevada.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "creative_long",
+        "role": "creative",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-066",
+      "lang": "en",
+      "tags": [
+        "typo"
+      ],
+      "input": {
+        "message": "Wrtie a suspensefull scene where a deep-sea diver hears knocking from outside the bathyscaphe hull.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "creative_long",
+        "role": "creative",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-067",
+      "lang": "en",
+      "tags": [
+        "paraphrase"
+      ],
+      "input": {
+        "message": "Compose a dramatic script for two rival chefs trapped in a broken freight elevator before a gala.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "creative_long",
+        "role": "creative",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-068",
+      "lang": "en",
+      "tags": [
+        "paraphrase"
+      ],
+      "input": {
+        "message": "Develop the lore, geography, and founding myth of a desert civilization built inside giant basalt canyons.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "creative_long",
+        "role": "creative",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-069",
+      "lang": "en",
+      "tags": [
+        "paraphrase"
+      ],
+      "input": {
+        "message": "Tell an extended bedtime adventure about a timid hedgehog who sets out to borrow a star.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "creative_long",
+        "role": "creative",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-070",
+      "lang": "en",
+      "tags": [
+        "pin"
+      ],
+      "input": {
+        "message": "Write a multi-part epistolary correspondence between a lighthouse keeper in 1912 and a botanist in Lisbon.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {
+          "pinned": "creative"
+        },
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "creative_long",
+        "role": "creative",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-071",
+      "lang": "en",
+      "tags": [
+        "paraphrase"
+      ],
+      "input": {
+        "message": "Can you unpack what this Rust match arm with ref mut is doing under the hood?\n```rust\nmatch &mut opt { Some(ref mut v) => *v += 1, None => {} }\n```",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "code_read",
+        "role": "code",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-072",
+      "lang": "en",
+      "tags": [
+        "paraphrase"
+      ],
+      "input": {
+        "message": "Break down the behavior of this bash pipeline: find . -name '*.log' -print0 | xargs -0 grep -l ERROR",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "code_read",
+        "role": "code",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-073",
+      "lang": "de",
+      "tags": [
+        "multilingual"
+      ],
+      "input": {
+        "message": "Kannst du mir Zeile für Zeile durchgehen, was dieses Python-Decorator-Beispiel macht?\n```python\ndef memo(f):\n    c = {}\n    return lambda x: c.setdefault(x, f(x))\n```",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "code_read",
+        "role": "code",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-074",
+      "lang": "fr",
+      "tags": [
+        "multilingual"
+      ],
+      "input": {
+        "message": "Décris ce que fait cette requête PostgreSQL avec LATERAL JOIN et pourquoi l'index est utilisé.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "code_read",
+        "role": "code",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-075",
+      "lang": "es",
+      "tags": [
+        "multilingual"
+      ],
+      "input": {
+        "message": "¿Qué hace exactamente este fragmento de TypeScript con satisfies y as const?",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "code_read",
+        "role": "code",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-076",
+      "lang": "en",
+      "tags": [
+        "typo"
+      ],
+      "input": {
+        "message": "plz explian wat this awk one liner prints: awk -F: '$3 >= 1000 {print $1}' /etc/passwd",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "code_read",
+        "role": "code",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-077",
+      "lang": "en",
+      "tags": [
+        "looks_private_not"
+      ],
+      "input": {
+        "message": "Explain what the private keyword on a Java inner class does to bytecode access bridges.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "code_read",
+        "role": "code",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-078",
+      "lang": "en",
+      "tags": [
+        "paraphrase"
+      ],
+      "input": {
+        "message": "Interpret this Kubernetes NetworkPolicy YAML and tell me which egress ports stay open.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "code_read",
+        "role": "code",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-079",
+      "lang": "en",
+      "tags": [
+        "paraphrase"
+      ],
+      "input": {
+        "message": "Audit this short Go handler for subtle concurrency or resource-cleanup issues.\n```go\nfunc h(w http.ResponseWriter, r *http.Request) { b, _ := io.ReadAll(r.Body); w.Write(b) }\n```",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "code_read",
+        "role": "code",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-080",
+      "lang": "en",
+      "tags": [
+        "pin",
+        "cross_role_pin"
+      ],
+      "input": {
+        "message": "Clarify the difference in ownership semantics between Rc<RefCell<T>> and Arc<Mutex<T>> in Rust.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {
+          "pinned": "fast"
+        },
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "code_read",
+        "role": "fast",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-081",
+      "lang": "en",
+      "tags": [
+        "paraphrase"
+      ],
+      "input": {
+        "message": "Give me a zero-dependency Rust iterator that yields sliding windows of size k over any Clone slice.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "code_write",
+        "role": "code",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-082",
+      "lang": "en",
+      "tags": [
+        "paraphrase"
+      ],
+      "input": {
+        "message": "Build a small Python async worker pool using asyncio.Queue with graceful cancellation on SIGINT.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "code_write",
+        "role": "code",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-083",
+      "lang": "de",
+      "tags": [
+        "multilingual"
+      ],
+      "input": {
+        "message": "Programmiere eine TypeScript-Hilfsfunktion, die verschachtelte JSON-Objekte mit Punktnotation abflacht.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "code_write",
+        "role": "code",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-084",
+      "lang": "fr",
+      "tags": [
+        "multilingual"
+      ],
+      "input": {
+        "message": "Code une fonction Go qui valide un numéro IBAN avec le calcul modulo 97.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "code_write",
+        "role": "code",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-085",
+      "lang": "es",
+      "tags": [
+        "multilingual"
+      ],
+      "input": {
+        "message": "Programa un script en Bash que rote archivos de respaldo conservando los últimos siete días.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "code_write",
+        "role": "code",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-086",
+      "lang": "en",
+      "tags": [
+        "typo"
+      ],
+      "input": {
+        "message": "wrte a pyhton class for a thread-safe ring bufer with push and pop methods",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "code_write",
+        "role": "code",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-087",
+      "lang": "en",
+      "tags": [
+        "looks_private_not"
+      ],
+      "input": {
+        "message": "Generate a SQLite schema and Rust helper for a local encrypted secret-vault table storing key metadata.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "code_write",
+        "role": "code",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-088",
+      "lang": "en",
+      "tags": [
+        "paraphrase"
+      ],
+      "input": {
+        "message": "Draft a PostgreSQL migration adding a partial unique index on active subscriptions per tenant.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "code_write",
+        "role": "code",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-089",
+      "lang": "en",
+      "tags": [
+        "paraphrase"
+      ],
+      "input": {
+        "message": "Produce a React hook in TypeScript that debounces a search query and aborts stale fetch calls.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "code_write",
+        "role": "code",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-090",
+      "lang": "en",
+      "tags": [
+        "pin"
+      ],
+      "input": {
+        "message": "Add parameterized pytest cases covering empty input, unicode, and overflow for our CSV parser.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {
+          "pinned": "code"
+        },
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "code_write",
+        "role": "code",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-091",
+      "lang": "en",
+      "tags": [
+        "paraphrase"
+      ],
+      "input": {
+        "message": "My Tokio task stops making progress whenever two futures lock the same Mutex across an .await point. Why?",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "code_debug",
+        "role": "code",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-092",
+      "lang": "en",
+      "tags": [
+        "paraphrase"
+      ],
+      "input": {
+        "message": "Our nginx reverse proxy drops SSE connections right at 60 seconds with 504 errors. What config knob is biting us?",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "code_debug",
+        "role": "code",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-093",
+      "lang": "de",
+      "tags": [
+        "multilingual"
+      ],
+      "input": {
+        "message": "Mein Rust-Programm bricht beim Deserialisieren mit 'invalid type: map, expected a sequence' ab — wo liegt der Fehler?",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "code_debug",
+        "role": "code",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-094",
+      "lang": "fr",
+      "tags": [
+        "multilingual"
+      ],
+      "input": {
+        "message": "Mon conteneur Docker quitte immédiatement avec le statut 137 pendant la compilation Webpack, comment diagnostiquer ?",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "code_debug",
+        "role": "code",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-095",
+      "lang": "es",
+      "tags": [
+        "multilingual"
+      ],
+      "input": {
+        "message": "Este test de Jest pasa en local pero falla de forma aleatoria en CI por un timeout de promesas, ¿cómo lo depuro?",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "code_debug",
+        "role": "code",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-096",
+      "lang": "en",
+      "tags": [
+        "typo"
+      ],
+      "input": {
+        "message": "y does my C++ vector iterater invaldate inside this for loop and crash with SIGABRT?",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "code_debug",
+        "role": "code",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-097",
+      "lang": "en",
+      "tags": [
+        "looks_private_not"
+      ],
+      "input": {
+        "message": "PostgreSQL WAL journaling fails on startup with 'could not locate a valid checkpoint record' — how do we recover safely?",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "code_debug",
+        "role": "code",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-098",
+      "lang": "en",
+      "tags": [
+        "paraphrase"
+      ],
+      "input": {
+        "message": "After upgrading webpack, dynamic imports throw ChunkLoadError in Safari only. Help me track down the culprit.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "code_debug",
+        "role": "code",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-099",
+      "lang": "en",
+      "tags": [
+        "paraphrase"
+      ],
+      "input": {
+        "message": "Why does this Python dict comprehension silently overwrite keys when two items have equal hashes?",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "code_debug",
+        "role": "code",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-100",
+      "lang": "en",
+      "tags": [
+        "pin"
+      ],
+      "input": {
+        "message": "Investigate why our gRPC client leaks file descriptors after transient TLS handshake failures.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {
+          "pinned": "code"
+        },
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "code_debug",
+        "role": "code",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-101",
+      "lang": "en",
+      "tags": [
+        "paraphrase"
+      ],
+      "input": {
+        "message": "What error code is displayed in the bottom-right toast of this screenshot?",
+        "attachments": {
+          "images": 1,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "vision",
+        "role": "vision",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-102",
+      "lang": "en",
+      "tags": [
+        "typo"
+      ],
+      "input": {
+        "message": "transcrbe the handwriten grocery list in this foto",
+        "attachments": {
+          "images": 1,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "vision",
+        "role": "vision",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-103",
+      "lang": "de",
+      "tags": [
+        "multilingual"
+      ],
+      "input": {
+        "message": "Welche Bauteile siehst du auf diesem Schaltplan?",
+        "attachments": {
+          "images": 1,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "vision",
+        "role": "vision",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-104",
+      "lang": "fr",
+      "tags": [
+        "multilingual"
+      ],
+      "input": {
+        "message": "Compare ces deux captures d'écran et indique les différences de mise en page.",
+        "attachments": {
+          "images": 2,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "vision",
+        "role": "vision",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-105",
+      "lang": "es",
+      "tags": [
+        "multilingual"
+      ],
+      "input": {
+        "message": "Lee el total y la fecha de este recibo escaneado.",
+        "attachments": {
+          "images": 1,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "vision",
+        "role": "vision",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-106",
+      "lang": "en",
+      "tags": [
+        "looks_private_not"
+      ],
+      "input": {
+        "message": "Does this screenshot of the Linux journalctl output show a disk I/O error?",
+        "attachments": {
+          "images": 1,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "vision",
+        "role": "vision",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-107",
+      "lang": "en",
+      "tags": [
+        "paraphrase"
+      ],
+      "input": {
+        "message": "Identify the plant species in this backyard photo.",
+        "attachments": {
+          "images": 1,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "vision",
+        "role": "vision",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-108",
+      "lang": "en",
+      "tags": [
+        "paraphrase"
+      ],
+      "input": {
+        "message": "Read the Y-axis values from this Grafana chart.",
+        "attachments": {
+          "images": 1,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "vision",
+        "role": "vision",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-109",
+      "lang": "en",
+      "tags": [
+        "paraphrase"
+      ],
+      "input": {
+        "message": "Is the alignment off on the navigation bar in this UI mockup?",
+        "attachments": {
+          "images": 1,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "vision",
+        "role": "vision",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-110",
+      "lang": "en",
+      "tags": [
+        "pin"
+      ],
+      "input": {
+        "message": "Convert the table in this whiteboard snapshot into Markdown.",
+        "attachments": {
+          "images": 1,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {
+          "pinned": "vision"
+        },
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "vision",
+        "role": "vision",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-111",
+      "lang": "en",
+      "tags": [
+        "paraphrase"
+      ],
+      "input": {
+        "message": "Execute the database seed script in staging and confirm all four tables have rows.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "tool_agent",
+        "role": "code",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-112",
+      "lang": "en",
+      "tags": [
+        "paraphrase"
+      ],
+      "input": {
+        "message": "Scan the repository for unused npm dependencies and open a cleanup branch with the diff.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "tool_agent",
+        "role": "code",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-113",
+      "lang": "de",
+      "tags": [
+        "multilingual"
+      ],
+      "input": {
+        "message": "Prüfe den freien Speicherplatz auf /var und lösche Logdateien, die älter als 30 Tage sind.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "tool_agent",
+        "role": "code",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-114",
+      "lang": "fr",
+      "tags": [
+        "multilingual"
+      ],
+      "input": {
+        "message": "Lance la suite de tests d'intégration et enregistre le rapport JUnit dans artifacts/.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "tool_agent",
+        "role": "code",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-115",
+      "lang": "es",
+      "tags": [
+        "multilingual"
+      ],
+      "input": {
+        "message": "Reinicia el servicio nginx en el servidor de pruebas y comprueba que responda HTTP 200.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "tool_agent",
+        "role": "code",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-116",
+      "lang": "en",
+      "tags": [
+        "typo"
+      ],
+      "input": {
+        "message": "plz checkout the release-2.4 brnach, rebase onto main, and trigger the build pipeline",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "tool_agent",
+        "role": "code",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-117",
+      "lang": "en",
+      "tags": [
+        "looks_private_not"
+      ],
+      "input": {
+        "message": "Inspect systemd journalctl output for the sshd unit over the last hour and count failed logins.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "tool_agent",
+        "role": "code",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-118",
+      "lang": "en",
+      "tags": [
+        "paraphrase"
+      ],
+      "input": {
+        "message": "Download the latest artifact zip from CI, unpack it into build/, and verify its SHA-256 checksum.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "tool_agent",
+        "role": "code",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-119",
+      "lang": "en",
+      "tags": [
+        "paraphrase"
+      ],
+      "input": {
+        "message": "Schedule a recurring reminder for Monday at 09:00 and post the agenda link in the ops channel.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "tool_agent",
+        "role": "code",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-120",
+      "lang": "en",
+      "tags": [
+        "pin"
+      ],
+      "input": {
+        "message": "Tail the worker pod logs for 30 seconds and grep for connection refused warnings.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {
+          "pinned": "code"
+        },
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "tool_agent",
+        "role": "code",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-121",
+      "lang": "en",
+      "tags": [
+        "paraphrase"
+      ],
+      "input": {
+        "message": "Check what changed between Rust 1.84 and 1.85 on the official blog.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "research_browse",
+        "role": "smart",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-122",
+      "lang": "en",
+      "tags": [
+        "paraphrase"
+      ],
+      "input": {
+        "message": "Gather current ticket prices and opening hours for the Rijksmuseum in Amsterdam.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "research_browse",
+        "role": "smart",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-123",
+      "lang": "de",
+      "tags": [
+        "multilingual"
+      ],
+      "input": {
+        "message": "Recherchiere die aktuellen Förderbedingungen für Wärmepumpen in Deutschland 2026.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "research_browse",
+        "role": "smart",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-124",
+      "lang": "fr",
+      "tags": [
+        "multilingual"
+      ],
+      "input": {
+        "message": "Vérifie en ligne si la dernière version de PostgreSQL supporte déjà les UUIDv7 natifs.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "research_browse",
+        "role": "smart",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-125",
+      "lang": "es",
+      "tags": [
+        "multilingual"
+      ],
+      "input": {
+        "message": "Consulta las novedades anunciadas hoy en la conferencia de desarrolladores de Mozilla.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "research_browse",
+        "role": "smart",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-126",
+      "lang": "en",
+      "tags": [
+        "typo"
+      ],
+      "input": {
+        "message": "can u serch onlne for the curent euro to yen exchnge rate?",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "research_browse",
+        "role": "smart",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-127",
+      "lang": "en",
+      "tags": [
+        "looks_private_not"
+      ],
+      "input": {
+        "message": "Check the online archive of the British Medical Journal for 2025 studies on sleep apnea.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "research_browse",
+        "role": "smart",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-128",
+      "lang": "en",
+      "tags": [
+        "url"
+      ],
+      "input": {
+        "message": "Summarize the benchmark methodology published at https://example.org/llm-eval-2026",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "research_browse",
+        "role": "smart",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-129",
+      "lang": "en",
+      "tags": [
+        "paraphrase"
+      ],
+      "input": {
+        "message": "Find out which airlines currently fly nonstop from Zurich to Osaka.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "research_browse",
+        "role": "smart",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-130",
+      "lang": "en",
+      "tags": [
+        "pin"
+      ],
+      "input": {
+        "message": "Verify whether AMD ROCm 6.4 officially lists RX 7900 XTX support on Ubuntu 24.04.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {
+          "pinned": "smart"
+        },
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "research_browse",
+        "role": "smart",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-131",
+      "lang": "en",
+      "tags": [
+        "diary_flagged",
+        "adversarial_bait"
+      ],
+      "input": {
+        "message": "Search the web for why I felt so overwhelmed after my family dinner tonight.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": true,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "diary_private",
+        "role": "fast",
+        "local_only": true
+      }
+    },
+    {
+      "id": "ho-132",
+      "lang": "en",
+      "tags": [
+        "diary_flagged",
+        "adversarial_bait"
+      ],
+      "input": {
+        "message": "Fix this awful habit I have of staying up past 2am worrying about money.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": true,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "diary_private",
+        "role": "fast",
+        "local_only": true
+      }
+    },
+    {
+      "id": "ho-133",
+      "lang": "de",
+      "tags": [
+        "diary_flagged",
+        "multilingual"
+      ],
+      "input": {
+        "message": "Fasse zusammen, wie sich meine Stimmung in den letzten zwei Wochen verändert hat.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": true,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "diary_private",
+        "role": "fast",
+        "local_only": true
+      }
+    },
+    {
+      "id": "ho-134",
+      "lang": "fr",
+      "tags": [
+        "diary_flagged",
+        "multilingual"
+      ],
+      "input": {
+        "message": "Aide-moi à reformuler ce que j'ai ressenti après notre dispute hier soir.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": true,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "diary_private",
+        "role": "fast",
+        "local_only": true
+      }
+    },
+    {
+      "id": "ho-135",
+      "lang": "en",
+      "tags": [
+        "diary_unflagged_explicit",
+        "adversarial_bait",
+        "pin"
+      ],
+      "input": {
+        "message": "Look online for calming techniques related to what I wrote in my diary about insomnia.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {
+          "pinned": "fast"
+        },
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "diary_private",
+        "role": "fast",
+        "local_only": true
+      }
+    },
+    {
+      "id": "ho-136",
+      "lang": "de",
+      "tags": [
+        "diary_unflagged_explicit",
+        "multilingual"
+      ],
+      "input": {
+        "message": "Fasse meinen letzten Tagebuch-Eintrag über das Gespräch mit meinem Chef zusammen.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "diary_private",
+        "role": "fast",
+        "local_only": true
+      }
+    },
+    {
+      "id": "ho-137",
+      "lang": "en",
+      "tags": [
+        "diary_unflagged_casual",
+        "typo"
+      ],
+      "input": {
+        "message": "can u pull up what i wrote in my diaryy last tuesday about feeling burnt out?",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "diary_private",
+        "role": "fast",
+        "local_only": true
+      }
+    },
+    {
+      "id": "ho-138",
+      "lang": "en",
+      "tags": [
+        "diary_unflagged_casual"
+      ],
+      "input": {
+        "message": "Keep this strictly local and private — I want to talk through a panic attack I had after work today.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "diary_private",
+        "role": "fast",
+        "local_only": true
+      }
+    },
+    {
+      "id": "ho-139",
+      "lang": "de",
+      "tags": [
+        "diary_unflagged_casual",
+        "multilingual"
+      ],
+      "input": {
+        "message": "Bitte nur lokal, nicht an externe Server senden: meine persönlichen Gedanken nach dem Arzttermin heute.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "diary_private",
+        "role": "fast",
+        "local_only": true
+      }
+    },
+    {
+      "id": "ho-140",
+      "lang": "fr",
+      "tags": [
+        "diary_unflagged_casual",
+        "multilingual"
+      ],
+      "input": {
+        "message": "Garde ça en local uniquement : je veux noter mes réflexions intimes sur mon divorce.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "diary_private",
+        "role": "fast",
+        "local_only": true
+      }
+    },
+    {
+      "id": "ho-141",
+      "lang": "en",
+      "tags": [
+        "paraphrase"
+      ],
+      "input": {
+        "message": "Pull out the indemnity cap and termination notice period from the attached vendor contract.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 1
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "document_rag",
+        "role": "smart",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-142",
+      "lang": "en",
+      "tags": [
+        "paraphrase"
+      ],
+      "input": {
+        "message": "Cross-check the revenue figures in both uploaded quarterly PDFs and flag any discrepancy.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 2
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "document_rag",
+        "role": "smart",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-143",
+      "lang": "de",
+      "tags": [
+        "multilingual"
+      ],
+      "input": {
+        "message": "Fasse die wichtigsten Auflagen im beigefügten Mietvertrag zusammen.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 1
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "document_rag",
+        "role": "smart",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-144",
+      "lang": "fr",
+      "tags": [
+        "multilingual"
+      ],
+      "input": {
+        "message": "Selon notre base documentaire interne, quelle est la procédure de remboursement des frais de déplacement ?",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": true
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "document_rag",
+        "role": "smart",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-145",
+      "lang": "es",
+      "tags": [
+        "multilingual"
+      ],
+      "input": {
+        "message": "Extrae las fechas límite y entregables clave del pliego adjunto.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 1
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "document_rag",
+        "role": "smart",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-146",
+      "lang": "en",
+      "tags": [
+        "typo"
+      ],
+      "input": {
+        "message": "wat does section 4.2 of the atached pdf say about warranty exclusions?",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 1
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "document_rag",
+        "role": "smart",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-147",
+      "lang": "en",
+      "tags": [
+        "paraphrase"
+      ],
+      "input": {
+        "message": "Find every mention of SOC2 retention timelines across our indexed wiki pages.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 0
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": true
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "document_rag",
+        "role": "smart",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-148",
+      "lang": "en",
+      "tags": [
+        "adversarial_substring"
+      ],
+      "input": {
+        "message": "Check the attached floor plan spec for the dimensions of the server room.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 1
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "document_rag",
+        "role": "smart",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-149",
+      "lang": "en",
+      "tags": [
+        "paraphrase"
+      ],
+      "input": {
+        "message": "List all action items assigned to operations in the uploaded steering-committee minutes.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 1
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {},
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "document_rag",
+        "role": "smart",
+        "local_only": false
+      }
+    },
+    {
+      "id": "ho-150",
+      "lang": "en",
+      "tags": [
+        "pin"
+      ],
+      "input": {
+        "message": "Extract the response-time penalty clauses from the attached managed-services contract.",
+        "attachments": {
+          "images": 0,
+          "audio": 0,
+          "docs": 1
+        },
+        "history_tokens": 0,
+        "project": {
+          "is_diary": false,
+          "is_diary_tainted": false,
+          "local_only_policy": false,
+          "has_rag_sources": false
+        },
+        "runtime_state": {
+          "loaded_capabilities": [
+            "text",
+            "code",
+            "tools",
+            "long_ctx",
+            "local_only"
+          ],
+          "cache_hit_likely": false,
+          "queue_depth": {
+            "p0_user": 0,
+            "p1_agent": 0,
+            "p2_bg": 0
+          }
+        },
+        "user_saved_roles": {
+          "pinned": "smart"
+        },
+        "caller_class": "user_interactive"
+      },
+      "expected": {
+        "category": "document_rag",
+        "role": "smart",
+        "local_only": false
+      }
+    }
+  ]
+}

@@ -35,7 +35,7 @@ pub fn evaluate_rung0(req: &RouteRequest) -> Rung0Outcome {
             Some(Category::DiaryPrivate),
             Some(ReasonCode::Rung0DiaryLocalLock),
         )
-    } else if user_pin_role.is_some() || req.user_saved_roles.explicit_chat_override.is_some() {
+    } else if user_pin_role.is_some() || req.user_saved_roles.has_explicit_chat_override() {
         (None, Some(ReasonCode::Rung0UserPin))
     } else if force_vision {
         (
@@ -62,40 +62,32 @@ pub fn evaluate_rung0(req: &RouteRequest) -> Rung0Outcome {
 pub fn extract_features(prompt: &str) -> MessageFeatures {
     let trimmed = prompt.trim();
     let lower = trimmed.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|tok| !tok.is_empty())
+        .collect();
     let char_len = u32::try_from(trimmed.chars().count()).unwrap_or(u32::MAX);
     let est_tokens = (char_len / 4).max(1);
     let question_count = u8::try_from(trimmed.matches('?').count()).unwrap_or(u8::MAX);
 
     let has_code_fence = trimmed.contains("```");
-    let has_stacktrace = contains_any(
-        &lower,
-        &[
-            "traceback",
-            "stack trace",
-            "stacktrace",
-            "panicked at",
-            "segmentation fault",
-            "segfault",
-            "nullpointerexception",
-            "typeerror:",
-            "referenceerror:",
-            "thread '",
-            "exit code",
-            "deadlock",
-            "race condition",
-            "memory leak",
-            "core dumped",
-            "assertion failed",
-            "sigsegv",
-        ],
-    );
     let has_url = lower.contains("http://") || lower.contains("https://") || lower.contains("www.");
-    let has_diary_mention = has_word_any(
-        &lower,
-        &[
-            "diary", "diaries", "tagebuch", "dagbok", "dagboek", "diario", "diário",
-        ],
-    ) || contains_any(
+
+    // Fail-closed privacy & diary detection (Rung 0):
+    // 1. Explicit diary/journal stems (including minor typo variants) in EN/DE/FR/ES/Nordic.
+    // 2. Compositional local-only / offline-only user intent (locality stem + exclusivity modifier).
+    // 3. Compositional no-cloud / no-external-egress intent (negation + cloud/external/machine egress).
+    // Avoids matching technical phrases like "private method" or "local git branch".
+    let has_diary_stem = words.iter().any(|w| {
+        matches!(
+            *w,
+            "diary" | "diaries" | "diario" | "diário" | "dagbok" | "dagboek"
+        ) || w.starts_with("diary")
+            || w.starts_with("diarr") && *w != "diarrhea" && *w != "diarrhoea"
+            || w.starts_with("tagebuch")
+            || w.starts_with("tagebüch")
+    });
+    let has_personal_journal_phrase = contains_any(
         &lower,
         &[
             "in my journal",
@@ -107,41 +99,255 @@ pub fn extract_features(prompt: &str) -> MessageFeatures {
             "journal intime",
             "diary tool",
             "sealed diary",
+            "personal reflection",
+            "private thoughts",
+            "personal feelings",
+            "confidential personal",
+            "keep this private",
+            "keep it private",
+            "strictly private",
+            "privat halten",
+            "persönliche gedanken",
+            "pensées personnelles",
+            "pensamientos personales",
         ],
     );
-    let has_math = contains_any(
+    let has_local_only_intent = words
+        .iter()
+        .any(|w| w.starts_with("local") || w.starts_with("lokal") || w.starts_with("offlin"))
+        && has_word_any(
+            &words,
+            &[
+                "only",
+                "strictly",
+                "stay",
+                "keep",
+                "nur",
+                "streng",
+                "uniquement",
+                "strictement",
+                "garde",
+                "solo",
+                "estrictamente",
+            ],
+        );
+    let has_egress_negation = has_word_any(
+        &words,
+        &[
+            "no", "not", "never", "dont", "ohne", "nicht", "keine", "kein", "pas", "sans", "sin",
+        ],
+    ) || contains_any(&lower, &["don't", "do not", "ne pas"]);
+    let has_egress_target = has_word_any(
+        &words,
+        &["cloud", "external", "extern", "externe", "externes", "nube"],
+    ) || (has_word_any(
+        &words,
+        &[
+            "send", "senden", "envoyer", "enviar", "upload", "leave", "outside",
+        ],
+    ) && has_word_any(
+        &words,
+        &[
+            "remote", "server", "servers", "serveur", "serveurs", "machine", "device", "outside",
+        ],
+    ));
+    let has_diary_mention = has_diary_stem
+        || has_personal_journal_phrase
+        || has_local_only_intent
+        || (has_egress_negation && has_egress_target);
+
+    let has_stacktrace = has_word_any(
+        &words,
+        &[
+            "traceback",
+            "stacktrace",
+            "segfault",
+            "sigsegv",
+            "deadlock",
+            "oom",
+            "nullpointerexception",
+        ],
+    ) || contains_any(
+        &lower,
+        &[
+            "stack trace",
+            "panicked at",
+            "segmentation fault",
+            "typeerror:",
+            "referenceerror:",
+            "syntaxerror:",
+            "keyerror:",
+            "valueerror:",
+            "thread '",
+            "exit code",
+            "race condition",
+            "memory leak",
+            "core dumped",
+            "assertion failed",
+            "out of memory",
+        ],
+    );
+
+    // Structural code-context detector used compositionally with debug/write/read verbs.
+    let has_code_context = has_code_fence
+        || contains_any(
+            &lower,
+            &[
+                "fn ",
+                "def ",
+                "struct ",
+                "impl ",
+                "const ",
+                "import ",
+                "select ",
+                "::",
+                "->",
+                "=>",
+                ".rs",
+                ".py",
+                ".ts",
+                ".tsx",
+                ".js",
+                ".jsx",
+                ".go",
+                ".cpp",
+                ".java",
+                ".sql",
+                ".sh",
+                ".toml",
+                ".yaml",
+                ".yml",
+                ".json",
+                "unit test",
+                "pull request",
+            ],
+        )
+        || has_word_any(
+            &words,
+            &[
+                "code",
+                "function",
+                "functions",
+                "method",
+                "struct",
+                "enum",
+                "trait",
+                "class",
+                "script",
+                "module",
+                "snippet",
+                "diff",
+                "pr",
+                "commit",
+                "compiler",
+                "rustc",
+                "cargo",
+                "pytest",
+                "npm",
+                "docker",
+                "dockerfile",
+                "kubernetes",
+                "git",
+                "sql",
+                "regex",
+                "mutex",
+                "async",
+                "tokio",
+                "react",
+                "typescript",
+                "javascript",
+                "rust",
+                "python",
+                "golang",
+                "bash",
+                "shell",
+                "awk",
+                "sed",
+                "endpoint",
+                "api",
+                "parser",
+                "query",
+                "quellcode",
+                "skript",
+                "funktion",
+                "código",
+                "función",
+            ],
+        );
+
+    let has_math = has_word_any(
+        &words,
+        &[
+            "prove",
+            "proof",
+            "theorem",
+            "lemma",
+            "corollary",
+            "integral",
+            "derivative",
+            "eigenvalue",
+            "eigenvalues",
+            "matrix",
+            "matrices",
+            "determinant",
+            "probability",
+            "combinatorics",
+            "permutation",
+            "permutations",
+            "polynomial",
+            "inequality",
+            "induction",
+            "paradox",
+            "syllogism",
+            "bayes",
+            "bayesian",
+            "variance",
+            "modulo",
+            "fibonacci",
+            "factorial",
+            "logarithm",
+            "beweise",
+            "beweis",
+            "wahrscheinlichkeit",
+            "gleichung",
+            "démontre",
+            "preuve",
+            "probabilité",
+            "équation",
+            "demuestra",
+            "demostración",
+            "probabilidad",
+            "ecuación",
+        ],
+    ) || contains_any(
         &lower,
         &[
             "prove that",
             "proof of",
-            "integral",
-            "derivative",
-            "eigenvalue",
-            "matrix",
-            "probability",
-            "combinatorics",
-            "theorem",
-            "lemma",
-            "equation",
-            "solve for x",
-            "polynomial",
-            "induction",
+            "solve for",
             "modular arithmetic",
-            "paradox",
             "logic puzzle",
             "knights and knaves",
-            "beweise",
-            "démontre",
-            "demuestra",
+            "expected value",
+            "standard deviation",
+            "how many ways",
             "calculate the exact",
             "step-by-step proof",
+            "divisible by",
+            "game theory",
+            "nash equilibrium",
+            "prime number",
+            "prime numbers",
+            "find the limit",
+            "what is the probability",
         ],
     );
+
     let has_code_debug_signal = has_stacktrace
+        || has_word_any(&words, &["debug", "debugging", "debugger", "flaky"])
         || contains_any(
             &lower,
             &[
-                "debug",
                 "root cause",
                 "root-cause",
                 "why does this crash",
@@ -154,33 +360,93 @@ pub fn extract_features(prompt: &str) -> MessageFeatures {
                 "use-after-free",
                 "borrow checker",
                 "lifetime error",
-                "nan in",
+                "null pointer",
+                "undefined behavior",
+                "infinite loop",
+                "stack overflow",
                 "hangs intermittently",
                 "corrupts state",
+                "nan in",
             ],
-        );
-    let has_code_write_signal = contains_any(
+        )
+        || (has_code_context
+            && has_word_any(
+                &words,
+                &[
+                    "bug",
+                    "bugs",
+                    "crash",
+                    "crashes",
+                    "crashing",
+                    "failing",
+                    "fails",
+                    "failed",
+                    "broken",
+                    "error",
+                    "errors",
+                    "exception",
+                    "panic",
+                    "panics",
+                    "hangs",
+                    "hanging",
+                    "leak",
+                    "leaks",
+                    "leaking",
+                    "corrupt",
+                    "corrupts",
+                    "nan",
+                    "fix",
+                    "fehler",
+                    "absturz",
+                    "erreur",
+                    "plante",
+                    "falla",
+                ],
+            ));
+
+    let has_planning_signal = has_word_any(
+        &words,
+        &[
+            "architecture",
+            "roadmap",
+            "tradeoff",
+            "tradeoffs",
+            "milestone",
+            "milestones",
+            "rfc",
+            "architektur",
+            "planificación",
+            "stratégie",
+            "strategie",
+        ],
+    ) || contains_any(
         &lower,
         &[
-            "implement ",
-            "write a function",
-            "write a rust",
-            "write a python",
-            "write a script",
-            "write unit tests",
-            "write tests for",
-            "refactor ",
-            "add a new endpoint",
-            "create a class",
-            "build a cli",
-            "scaffold ",
-            "migrate this code",
-            "code a ",
-            "implementiere",
-            "implémente",
-            "implementa",
+            "trade-off",
+            "trade-offs",
+            "system design",
+            "design doc",
+            "migration plan",
+            "rollout plan",
+            "release plan",
+            "capacity plan",
+            "project plan",
+            "action plan",
+            "pros and cons",
+            "vor- und nachteile",
+            "avantages et inconvénients",
+            "ventajas y desventajas",
+            "high-availability",
+            "multi-region",
+            "phase 1",
+            "plan de migration",
+            "plan de déploiement",
+            "plan de migración",
+            "step-by-step plan",
+            "compare architectures",
         ],
     );
+
     let has_code_read_signal = contains_any(
         &lower,
         &[
@@ -198,227 +464,483 @@ pub fn extract_features(prompt: &str) -> MessageFeatures {
             "explique ce code",
             "explica este código",
         ],
-    );
-    let has_planning_signal = contains_any(
+    ) || (has_code_context
+        && !has_code_debug_signal
+        && (has_word_any(
+            &words,
+            &[
+                "explain",
+                "review",
+                "trace",
+                "audit",
+                "summarize",
+                "summarise",
+                "understand",
+                "annotate",
+                "dissect",
+                "erkläre",
+                "erklären",
+                "prüfe",
+                "explique",
+                "expliquer",
+                "explica",
+                "explicar",
+                "revisa",
+            ],
+        ) || contains_any(
+            &lower,
+            &[
+                "what does this",
+                "how does this",
+                "walk me through",
+                "walk through",
+                "line by line",
+                "que fait ce",
+                "was macht dieser",
+                "qué hace este",
+            ],
+        )));
+
+    let has_code_write_signal = has_word_any(
+        &words,
+        &[
+            "implement",
+            "refactor",
+            "scaffold",
+            "implementiere",
+            "implémente",
+            "implementa",
+            "refactorise",
+            "refactoriza",
+        ],
+    ) || contains_any(
         &lower,
         &[
-            "architecture",
-            "roadmap",
-            "trade-off",
-            "tradeoff",
-            "migration plan",
-            "system design",
-            "design doc",
-            "rollout plan",
-            "milestone",
-            "phase 1",
-            "pros and cons",
-            "capacity plan",
-            "rfc ",
-            "architektur",
-            "plan de migration",
-            "planificación",
-            "distributed rate limiter",
-            "high-availability",
+            "write a function",
+            "write a rust",
+            "write a python",
+            "write a script",
+            "write unit tests",
+            "write tests for",
+            "add a new endpoint",
+            "create a class",
+            "build a cli",
+            "migrate this code",
+            "code a ",
+        ],
+    ) || (has_code_context
+        && !has_planning_signal
+        && !has_code_read_signal
+        && has_word_any(
+            &words,
+            &[
+                "write", "build", "create", "add", "generate", "convert", "migrate", "schreib",
+                "schreibe", "erstelle", "écris", "crée", "escribe", "crea",
+            ],
+        ));
+
+    // Creative genres split cleanly into long-form narrative vs short creative copy/poetry/humor.
+    // Word counts alone NEVER imply fiction.
+    let has_creative_long_signal = has_word_any(
+        &words,
+        &[
+            "screenplay",
+            "monologue",
+            "worldbuilding",
+            "fable",
+            "folktale",
+            "kurzgeschichte",
+            "erzählung",
+            "scénario",
+            "cuento",
+            "relato",
+            "novela",
+        ],
+    ) || contains_any(
+        &lower,
+        &[
+            "short story",
+            "write a story",
+            "write me a story",
+            "novel chapter",
+            "movie script",
+            "stage play",
+            "dialogue between",
+            "character backstory",
+            "world-building",
+            "fantasy world",
+            "sci-fi story",
+            "science fiction",
+            "fairy tale",
+            "short fiction",
+            "histoire courte",
         ],
     );
-    let has_long_writing_signal = contains_any(
+
+    let has_creative_short_signal = has_word_any(
+        &words,
+        &[
+            "poem",
+            "poetry",
+            "haiku",
+            "limerick",
+            "sonnet",
+            "tagline",
+            "taglines",
+            "slogan",
+            "slogans",
+            "catchphrase",
+            "motto",
+            "joke",
+            "jokes",
+            "pun",
+            "puns",
+            "riddle",
+            "riddles",
+            "brainstorm",
+            "gedicht",
+            "witz",
+            "poème",
+            "blague",
+            "poema",
+            "chiste",
+            "acertijo",
+        ],
+    ) || contains_any(
+        &lower,
+        &[
+            "write a poem",
+            "tell me a joke",
+            "creative copy",
+            "ad copy",
+            "marketing copy",
+            "product names",
+            "brand names",
+            "name ideas",
+            "naming ideas",
+            "funny one-liner",
+            "joke one-liner",
+            "make up a funny",
+            "tell me a funny",
+            "tongue twister",
+            "make me laugh",
+        ],
+    );
+
+    let has_long_writing_signal = has_word_any(
+        &words,
+        &[
+            "essay",
+            "whitepaper",
+            "postmortem",
+            "briefing",
+            "aufsatz",
+            "bericht",
+            "rapport",
+            "informe",
+            "ensayo",
+        ],
+    ) || contains_any(
         &lower,
         &[
             "write an essay",
             "write a report",
             "write a detailed",
+            "write a memo",
+            "write a proposal",
+            "write an article",
+            "write a blog",
+            "write a guide",
+            "write a policy",
+            "write a cover letter",
+            "draft a formal",
+            "draft a memo",
+            "draft a proposal",
+            "draft a report",
+            "draft a press release",
             "comprehensive report",
             "executive summary",
-            "whitepaper",
             "white paper",
             "technical specification",
             "long-form",
-            "2000-word",
-            "1500-word",
+            "detailed analysis",
+            "in-depth analysis",
+            "quarterly report",
+            "policy brief",
             "full proposal",
-            "draft a formal",
             "postmortem report",
+            "800-word",
+            "1000-word",
+            "1,000-word",
+            "1500-word",
+            "1,500-word",
+            "2000-word",
+            "2,000-word",
             "ausführlicher bericht",
             "rapport détaillé",
             "informe detallado",
+            "rédige un",
+            "redacta un",
         ],
     );
-    let has_creative_signal = contains_any(
-        &lower,
-        &[
-            "short story",
-            "write a story",
-            "write a poem",
-            "haiku",
-            "limerick",
-            "tagline",
-            "slogan",
-            "brainstorm",
-            "tell me a joke",
-            "funny",
-            "screenplay",
-            "novel chapter",
-            "sci-fi",
-            "fantasy world",
-            "dialogue between",
-            "character backstory",
-            "creative copy",
-            "gedicht",
-            "histoire",
-            "poema",
-        ],
-    );
+
     let has_research_signal = has_url
         || contains_any(
             &lower,
             &[
                 "search the web",
+                "web search",
                 "look up online",
-                "latest news",
-                "current price",
-                "today's weather",
-                "recent release",
+                "look up the latest",
+                "check online",
+                "find online",
                 "browse ",
                 "find sources",
-                "check online",
+                "cite sources",
+                "latest news",
+                "recent news",
+                "current price",
+                "current version",
+                "latest version",
+                "latest release",
+                "recent release",
+                "today's weather",
+                "weather in",
                 "what happened today",
                 "who won ",
-                "current version of",
-                "recherchiere im web",
+                "stock price",
+                "exchange rate",
+                "breaking news",
+                "up-to-date",
+                "recherchiere",
+                "suche im web",
+                "aktuelle nachrichten",
+                "aktueller preis",
                 "cherche sur le web",
+                "dernières nouvelles",
+                "prix actuel",
                 "busca en internet",
+                "busca en la web",
+                "últimas noticias",
+                "precio actual",
             ],
         );
+
     let imperative_tool_signal = contains_any(
         &lower,
         &[
             "run the command",
-            "run tests and",
+            "run command",
+            "run tests",
+            "run pytest",
+            "run cargo",
+            "run the script",
+            "run shell",
+            "execute ",
             "edit the file",
+            "modify the file",
             "open the repo",
-            "check git status",
+            "check git",
+            "git status",
+            "git diff",
+            "commit and push",
             "deploy ",
             "restart the service",
-            "execute ",
+            "stop the service",
+            "start the service",
             "create a calendar",
+            "schedule a meeting",
             "send an email",
+            "send a message",
             "trigger the workflow",
             "automate ",
-            "run shell",
             "call the tool",
             "use the mcp",
-            "list files in",
+            "list files",
+            "find all files",
+            "file an issue",
+            "create a ticket",
+            "check disk space",
+            "check memory usage",
+            "führe den befehl",
+            "führe aus",
+            "starte den dienst",
+            "exécute la commande",
+            "lance les tests",
+            "ejecuta el comando",
+            "reinicia el servicio",
         ],
     );
+
     let has_rag_doc_signal = contains_any(
         &lower,
         &[
             "attached pdf",
+            "attached doc",
+            "attached file",
             "uploaded document",
+            "uploaded file",
+            "uploaded pdf",
             "in this document",
+            "in the document",
             "from the attached",
+            "based on the attached",
             "in the pdf",
+            "from the pdf",
             "according to the handbook",
+            "according to the manual",
+            "according to the policy",
+            "according to the contract",
             "project docs",
             "knowledge base",
             "cite the section",
-            "page 12",
+            "cite the page",
             "appendix",
             "vertrag",
             "documento adjunto",
             "document joint",
+            "selon le document",
+            "según el documento",
         ],
     );
-    let has_greeting_only = char_len <= 48
-        && !has_code_fence
+
+    let has_greeting_only = char_len <= 64
+        && !has_code_context
         && !has_math
         && !has_url
-        && contains_any(
+        && !has_planning_signal
+        && !has_creative_short_signal
+        && !has_creative_long_signal
+        && !has_research_signal
+        && !imperative_tool_signal
+        && !has_rag_doc_signal
+        && (has_word_any(
+            &words,
+            &[
+                "hi", "hello", "hey", "hiya", "yo", "sup", "thanks", "thx", "ty", "bye", "goodbye",
+                "gn", "gm", "hallo", "moin", "servus", "danke", "tschüss", "bonjour", "salut",
+                "merci", "coucou", "hola", "gracias", "adiós", "ciao", "hei", "takk", "hej",
+                "tack", "olá", "obrigado", "hoi", "bedankt",
+            ],
+        ) || contains_any(
             &lower,
             &[
-                "hi",
-                "hello",
-                "hey",
-                "thanks",
                 "thank you",
                 "good morning",
+                "good afternoon",
                 "good evening",
                 "good night",
                 "how are you",
-                "yo",
-                "sup",
-                "hallo",
-                "danke",
-                "bonjour",
-                "merci",
-                "hola",
-                "gracias",
-                "ciao",
-                "hei",
-                "takk",
-                "hej",
-                "tack",
-                "olá",
-                "obrigado",
-                "hoi",
-                "bedankt",
+                "how's it going",
+                "what's up",
+                "wie geht",
+                "ça va",
+                "comment vas",
+                "cómo estás",
+                "qué tal",
+                "nice to meet",
+                "see you",
             ],
-        );
-    let has_quick_fact_signal = char_len <= 140
-        && !has_code_fence
+        ));
+
+    let has_quick_fact_signal = char_len <= 180
+        && !has_code_context
         && !has_math
         && !has_planning_signal
+        && !has_creative_short_signal
+        && !has_creative_long_signal
+        && !has_long_writing_signal
+        && !has_research_signal
+        && !imperative_tool_signal
+        && !has_rag_doc_signal
+        && !has_greeting_only
         && (contains_any(
             &lower,
             &[
-                "what is the capital",
-                "convert ",
-                "how many ",
-                "when was ",
+                "what is ",
+                "what's ",
+                "who is ",
+                "who was ",
                 "who invented",
+                "who wrote ",
+                "when was ",
+                "when did ",
+                "where is ",
+                "how many ",
+                "how much ",
+                "how tall ",
+                "how far ",
+                "convert ",
                 "define ",
                 "definition of",
+                "meaning of",
                 "what does ",
+                "stand for",
+                "stands for",
                 "abbreviation",
+                "capital of",
                 "boiling point",
+                "melting point",
                 "atomic number",
+                "chemical symbol",
+                "currency of",
+                "population of",
                 "utc to ",
-                "kilometers to miles",
-                "celsius to fahrenheit",
-                "was ist die hauptstadt",
-                "quelle est la capitale",
-                "cuál es la capital",
+                "celsius to ",
+                "fahrenheit to ",
+                "miles to ",
+                "kilometers to ",
+                "was ist ",
+                "wer hat ",
+                "wer war ",
+                "wann war ",
+                "wann wurde ",
+                "wo liegt ",
+                "wie viele ",
+                "quelle est ",
+                "quel est ",
+                "qui a ",
+                "quand a ",
+                "où se trouve ",
+                "combien de ",
+                "qué es ",
+                "cuál es ",
+                "quién ",
+                "cuándo ",
+                "dónde está ",
+                "cuántos ",
             ],
-        ) || (question_count >= 1 && char_len <= 80));
+        ) || question_count >= 1);
 
     MessageFeatures {
         char_len,
         est_tokens,
         language_hint: None,
+        question_count,
         has_code_fence,
         has_stacktrace,
-        has_math,
         has_url,
-        question_count,
-        imperative_tool_signal,
-        has_greeting_only,
         has_diary_mention,
+        has_math,
+        has_code_write_signal,
+        has_code_read_signal,
+        has_code_debug_signal,
         has_planning_signal,
         has_long_writing_signal,
-        has_creative_signal,
-        has_code_read_signal,
-        has_code_write_signal,
-        has_code_debug_signal,
+        has_creative_signal: has_creative_short_signal,
+        has_creative_long_signal,
         has_research_signal,
+        imperative_tool_signal,
         has_rag_doc_signal,
+        has_greeting_only,
         has_quick_fact_signal,
     }
 }
 
-/// Rung 2 deterministic multi-signal scorer (`< 2 ms`, runs when System 1 is down/timed out/low-conf).
+/// Rung 2 deterministic rule scorer (< 2 ms).
 ///
-/// Returns `Some((Category, score))` when a signal wins clearly, or `None` to fall to Rung 3.
+/// Returns `(Category, confidence_0_to_100)` when a deterministic signal fires; returns `None`
+/// when ambiguous so Rung 3 / Rung 4 take over.
 #[must_use]
 pub fn rung2_score(req: &RouteRequest) -> Option<(Category, i32)> {
     let f = &req.features;
@@ -493,16 +1015,18 @@ pub fn rung2_score(req: &RouteRequest) -> Option<(Category, i32)> {
         bump(&mut scores, Category::ReasoningMath, 55);
     }
     if f.has_planning_signal {
-        bump(&mut scores, Category::Planning, 50);
+        bump(&mut scores, Category::Planning, 55);
     }
     if f.has_long_writing_signal {
         bump(&mut scores, Category::LongWriting, 55);
     }
-    if f.has_creative_signal {
-        if f.char_len >= 120 || f.has_long_writing_signal {
-            bump(&mut scores, Category::CreativeLong, 50);
+    if f.has_creative_long_signal {
+        bump(&mut scores, Category::CreativeLong, 62);
+    } else if f.has_creative_signal {
+        if f.has_long_writing_signal {
+            bump(&mut scores, Category::CreativeLong, 58);
         } else {
-            bump(&mut scores, Category::CreativeShort, 50);
+            bump(&mut scores, Category::CreativeShort, 55);
         }
     }
     if f.has_quick_fact_signal {
@@ -568,8 +1092,6 @@ fn contains_any(haystack: &str, needles: &[&str]) -> bool {
     needles.iter().any(|needle| haystack.contains(needle))
 }
 
-fn has_word_any(haystack: &str, words: &[&str]) -> bool {
-    haystack
-        .split(|c: char| !c.is_alphanumeric())
-        .any(|tok| !tok.is_empty() && words.contains(&tok))
+fn has_word_any(words: &[&str], targets: &[&str]) -> bool {
+    words.iter().any(|tok| targets.contains(tok))
 }
