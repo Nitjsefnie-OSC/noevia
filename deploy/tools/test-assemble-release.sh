@@ -13,6 +13,7 @@ g() { git -C "$repo" -c user.name=t -c user.email=t@example.invalid "$@"; }
 
 repo="$work/repo"; out="$work/out"; mkdir -p "$repo/deploy/tools" "$repo/release" "$out" "$work/bin"
 cp "$here/assemble-release.sh" "$repo/deploy/tools/"
+cp "$here/check-service-binaries.sh" "$repo/deploy/tools/"
 # A small synthetic stand-in for deploy/tools/diary-dockerfile.template: the mechanism is what the fixtures below
 # test; the real template is exercised separately against its own rendering (and the real services Dockerfile).
 cat > "$repo/deploy/tools/diary-dockerfile.template" <<'TPL'

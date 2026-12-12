@@ -14,8 +14,8 @@ FROM rust:1.99-slim-bookworm@sha256:2c3a22f0a5533ea2dd5a16627bc841228151faa2d4de
 # its pin is a commit of THIS repo and the tar is the rs/ subtree of it: git archive <ref>:rs with the
 # commit time as mtime (stage-rs-pins.sh reads ARG NOEVIA_RS_SUBTREE). The sha256 below is that tar's, checked before anything is built. The other four
 # sidecars stay on their imported noevia-rs pin.
-ARG NOEVIA_RS_REF=c78aa4d5a823b3aecd76a25a32e2164a9afc04e5
-ARG NOEVIA_RS_SHA256=41439be66153caf01bd7e04d84513b6bd2d485417766c79a1bf3cb256a42710c
+ARG NOEVIA_RS_REF=88262f6ce8d8f5d76d56f4071032177e7228b5af
+ARG NOEVIA_RS_SHA256=6e7a1a0f1a5ed6dfcc53c809201fb83f1dc94b713e7066ccdb18922ea95792c3
 ARG NOEVIA_RS_SUBTREE=rs
 # The source's rust-toolchain.toml names 1.99.0 plus clippy/rustfmt; pin to the image's own
 # toolchain so the build never downloads components it does not need.
@@ -28,6 +28,7 @@ WORKDIR /src
 RUN --mount=type=bind,source=rs-pins,target=/pins \
     echo "${NOEVIA_RS_SHA256}  /pins/${NOEVIA_RS_REF}.tar" | sha256sum -c - \
  && tar -xf "/pins/${NOEVIA_RS_REF}.tar" --strip-components=1 \
+ && printf '%s\n' "${NOEVIA_RS_REF}" > /src/.noevia-rs-ref \
  && cargo build --release --locked -p gguf-meta -p model-files-cli -p model-autoconfig-cli -p noevia-model-manager --features noevia-model-manager/native-host,noevia-model-manager/native-sections,noevia-model-manager/native-prompts,noevia-model-manager/native-diagnose,noevia-model-manager/native-settings,noevia-model-manager/native-model-updates,noevia-model-manager/native-model-detail,noevia-model-manager/native-download-targets,noevia-model-manager/native-badges,noevia-model-manager/native-bench-runs,noevia-model-manager/native-section-writes,noevia-model-manager/native-settings-write,noevia-model-manager/native-backend-control,noevia-model-manager/native-benchmark-overview,noevia-model-manager/native-check-updates,noevia-model-manager/native-benchmark-runner,noevia-model-manager/native-downloads,noevia-model-manager/native-model-delete,noevia-model-manager/native-draft-heads,noevia-model-manager/native-backends,noevia-model-manager/native-model-list,noevia-model-manager/native-search,noevia-model-manager/native-section-autoconfig,noevia-model-manager/native-telemetry,noevia-model-manager/native-bench-observe,noevia-model-manager/native-db-init,noevia-model-manager/native-token-test,noevia-model-manager/native-safe-defaults,noevia-model-manager/native-download-plan,noevia-model-manager/native-routing \
  && native_features=$(./target/release/noevia-model-manager --features) \
  && printf '%s\n' "$native_features" | grep -Fx native-logs >/dev/null \
@@ -138,6 +139,7 @@ COPY --from=gguf-meta /src/target/release/noevia-model /usr/local/bin/noevia-mod
 # The inference gate runs from this image as its own compose service (command override);
 # the image's default process stays the model manager.
 COPY --from=gguf-meta /src/target/release/noevia-inference-gate /usr/local/bin/noevia-inference-gate
+COPY --from=gguf-meta /src/.noevia-rs-ref /usr/local/share/noevia/model-manager.rs-ref
 COPY LICENSE ./
 EXPOSE 8090
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 CMD ["noevia-model-manager", "--healthcheck"]
