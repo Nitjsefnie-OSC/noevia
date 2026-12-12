@@ -2120,3 +2120,72 @@ async fn local_only_token_blocks_provider_roles_variants_embeddings_and_cached_s
         panic!("{reason}");
     }
 }
+
+#[tokio::test]
+async fn chat_forwards_allowlisted_chat_template_kwargs_and_drops_junk() {
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    let (engine, seen) = stub_engine("json", 0).await;
+    let (addr, _stop, token) = chat_app(dir.path(), engine, &[]).await;
+
+    // 1. enable_thinking: false and valid reasoning_effort reach mock llama; unknown & nested junk are dropped;
+    //    reasoning_content remains scrubbed from the response.
+    let body_mixed = json!({
+        "model": "smart",
+        "stream": false,
+        "messages": [{"role": "user", "content": "hi"}],
+        "chat_template_kwargs": {
+            "enable_thinking": false,
+            "reasoning_effort": "none",
+            "unknown_flag": true,
+            "nested_junk": {"enable_thinking": true, "deep": [1, 2, 3]},
+            "override_prompt": "ignored"
+        }
+    })
+    .to_string();
+    let r1 = status(addr, "POST", "/v1/chat/completions", &token, &body_mixed).await;
+    assert_eq!(r1.status, 200, "{}", r1.body);
+    assert!(
+        !r1.body.contains("reasoning"),
+        "reasoning_content must stay scrubbed: {}",
+        r1.body
+    );
+
+    // 2. Only junk / wrong-typed values -> chat_template_kwargs omitted completely upstream.
+    let body_junk = json!({
+        "model": "smart",
+        "stream": false,
+        "messages": [{"role": "user", "content": "hi"}],
+        "chat_template_kwargs": {
+            "enable_thinking": "false",
+            "reasoning_effort": "INVALID",
+            "nested": {"a": [1, 2]}
+        }
+    })
+    .to_string();
+    let r2 = status(addr, "POST", "/v1/chat/completions", &token, &body_junk).await;
+    assert_eq!(r2.status, 200, "{}", r2.body);
+
+    // 3. Non-object chat_template_kwargs -> omitted completely upstream.
+    let body_arr = json!({
+        "model": "smart",
+        "stream": false,
+        "messages": [{"role": "user", "content": "hi"}],
+        "chat_template_kwargs": ["enable_thinking"]
+    })
+    .to_string();
+    let r3 = status(addr, "POST", "/v1/chat/completions", &token, &body_arr).await;
+    assert_eq!(r3.status, 200, "{}", r3.body);
+
+    let reqs = seen.lock().unwrap().reqs.clone();
+    assert_eq!(reqs.len(), 3);
+    let sent1: Value = serde_json::from_str(&reqs[0].1).unwrap();
+    assert_eq!(
+        sent1["chat_template_kwargs"],
+        json!({"enable_thinking": false, "reasoning_effort": "none"})
+    );
+    let sent2: Value = serde_json::from_str(&reqs[1].1).unwrap();
+    assert!(sent2.get("chat_template_kwargs").is_none(), "{sent2}");
+    let sent3: Value = serde_json::from_str(&reqs[2].1).unwrap();
+    assert!(sent3.get("chat_template_kwargs").is_none(), "{sent3}");
+}

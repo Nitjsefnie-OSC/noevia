@@ -44,6 +44,8 @@ const ALLOWED: &[&str] = &[
     "logprobs",
     "top_logprobs",
 ];
+/// Documented `llama-server` `reasoning_effort` values allowed inside `chat_template_kwargs`.
+const ALLOWED_REASONING_EFFORT: &[&str] = &["none", "minimal", "low", "medium", "high"];
 /// `auto` picks the first of these the account has configured.
 const AUTO_ORDER: [&str; 4] = ["smart", "fast", "code", "creative"];
 
@@ -104,6 +106,26 @@ pub fn media_is_inline(v: &Value) -> bool {
         Value::Array(items) => items.iter().all(media_is_inline),
         _ => true,
     }
+}
+
+/// Filters caller-supplied `chat_template_kwargs` down to documented `llama-server` keys with strict primitive types:
+/// - `enable_thinking`: boolean only (`llama-server` rejects string values);
+/// - `reasoning_effort`: closed lowercase enum (`none|minimal|low|medium|high`).
+///
+/// Non-objects, unknown keys, wrong types, and nested structures are dropped; returns `None` when nothing survives
+/// so an empty object is never forwarded.
+pub fn sanitize_chat_template_kwargs(v: &Value) -> Option<Map<String, Value>> {
+    let obj = v.as_object()?;
+    let mut clean = Map::new();
+    if let Some(Value::Bool(b)) = obj.get("enable_thinking") {
+        clean.insert("enable_thinking".into(), Value::Bool(*b));
+    }
+    if let Some(Value::String(s)) = obj.get("reasoning_effort") {
+        if ALLOWED_REASONING_EFFORT.contains(&s.as_str()) {
+            clean.insert("reasoning_effort".into(), Value::String(s.clone()));
+        }
+    }
+    (!clean.is_empty()).then_some(clean)
 }
 
 /// Checks `raw` and builds what goes to the gate.
@@ -220,6 +242,12 @@ pub fn plan(
         if let Some(v) = input.get(*key) {
             out.insert((*key).to_owned(), v.clone());
         }
+    }
+    if let Some(clean_kwargs) = input
+        .get("chat_template_kwargs")
+        .and_then(sanitize_chat_template_kwargs)
+    {
+        out.insert("chat_template_kwargs".into(), Value::Object(clean_kwargs));
     }
     out.insert("model".into(), Value::String(model));
     let stream = out.get("stream").and_then(Value::as_bool).unwrap_or(false);
@@ -761,7 +789,7 @@ mod tests {
                 "model": "auto", "messages": [{"role": "user", "content": "hi"}],
                 "user": "someone", "x-evil": 1, "temperature": 0.2, "stream": true,
                 "tools": [{"type": "function", "function": {"name": "f"}}],
-                "chat_template_kwargs": {"enable_thinking": true}, "n": 1
+                "chat_template_kwargs": {"enable_thinking": true, "evil_kwarg": "x"}, "n": 1
             })),
         )
         .unwrap();
@@ -771,7 +799,11 @@ mod tests {
         assert_eq!(sent["model"], "qa-smart-real");
         assert_eq!(sent["temperature"], 0.2);
         assert!(sent["tools"].is_array());
-        for dropped in ["user", "x-evil", "chat_template_kwargs", "n"] {
+        assert_eq!(
+            sent["chat_template_kwargs"],
+            json!({"enable_thinking": true})
+        );
+        for dropped in ["user", "x-evil", "n"] {
             assert!(sent.get(dropped).is_none(), "{dropped}");
         }
     }
@@ -1068,6 +1100,71 @@ mod tests {
             )
             .unwrap_err();
             assert_eq!(err.status().as_u16(), want, "{target}");
+        }
+    }
+
+    #[test]
+    fn chat_template_kwargs_forwards_only_allowlisted_typed_keys() {
+        let m = json!([{"role":"user","content":"x"}]);
+        let run = |extra: Value| -> Value {
+            let mut req = json!({"model": "smart", "messages": m});
+            if let Some(obj) = extra.as_object() {
+                for (k, v) in obj {
+                    req[k] = v.clone();
+                }
+            }
+            let cat = Catalog {
+                served: vec!["qa-local-a".to_owned()],
+                providers: Vec::new(),
+                providers_allowed: false,
+                embed: false,
+            };
+            let p = plan(&roles(), &cat, &body(req)).unwrap();
+            serde_json::from_slice(&p.body).unwrap()
+        };
+
+        // Valid boolean enable_thinking + valid reasoning_effort survive; unknown & nested junk are dropped.
+        let sent = run(json!({
+            "chat_template_kwargs": {
+                "enable_thinking": false,
+                "reasoning_effort": "low",
+                "add_generation_prompt": true,
+                "nested": {"enable_thinking": true, "arr": [1, 2]},
+                "prompt": "inject"
+            }
+        }));
+        assert_eq!(
+            sent["chat_template_kwargs"],
+            json!({"enable_thinking": false, "reasoning_effort": "low"})
+        );
+
+        // enable_thinking: true also forwards cleanly.
+        let sent_on = run(json!({"chat_template_kwargs": {"enable_thinking": true}}));
+        assert_eq!(
+            sent_on["chat_template_kwargs"],
+            json!({"enable_thinking": true})
+        );
+
+        // Wrong types, invalid enum values, unknown keys, and non-objects are dropped completely (no empty object).
+        for junk in [
+            json!({"enable_thinking": "false"}),
+            json!({"enable_thinking": 0}),
+            json!({"enable_thinking": null}),
+            json!({"reasoning_effort": "HIGH"}),
+            json!({"reasoning_effort": "unlimited"}),
+            json!({"reasoning_effort": {"level": "low"}}),
+            json!({"unknown_key": true, "nested": {"x": 1}}),
+            json!({}),
+            json!(["enable_thinking"]),
+            json!("enable_thinking=false"),
+            json!(null),
+            json!(42),
+        ] {
+            let sent_junk = run(json!({"chat_template_kwargs": junk}));
+            assert!(
+                sent_junk.get("chat_template_kwargs").is_none(),
+                "expected chat_template_kwargs to be omitted for junk={junk}, got {sent_junk}"
+            );
         }
     }
 }
