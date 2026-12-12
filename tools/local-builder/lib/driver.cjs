@@ -193,7 +193,7 @@ function buildBwrapRuntimeBinds({
   execPath = process.execPath,
   piCmd = 'pi',
   envPath = '/usr/local/bin:/usr/bin:/bin',
-  homeDir = process.env.HOME || '',
+  homeDir = process.env['HOME'] || '',
   workDir = '',
   piConfigDir = '',
   realpathSync = fs.realpathSync,
@@ -389,7 +389,7 @@ async function createDriver(config) {
           execPath: process.execPath,
           piCmd,
           envPath: env.PATH,
-          homeDir: process.env.HOME || '',
+          homeDir: process.env['HOME'] || '',
           workDir,
           piConfigDir,
         });

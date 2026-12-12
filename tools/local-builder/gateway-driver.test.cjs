@@ -805,33 +805,33 @@ test('shim tags empty stop and empty length completions with x-local-builder-emp
 });
 
 test('buildBwrapRuntimeBinds handles symlinked node, avoids leaking ~/.local, and resolves bare pi on PATH', () => {
-  const home = '/home/builder';
+  const home = '/srv/builder-home';
   // Case 1: symlinked ~/.local/bin/node -> ~/.local/opt/node-v22.23.3-linux-x64/bin/node
   const realMap1 = new Map([
-    ['/home/builder/.local/bin/node', '/home/builder/.local/opt/node-v22.23.3-linux-x64/bin/node'],
-    ['/home/builder/.local/bin/pi', '/opt/pi-pkg/cli.js'],
+    ['/srv/builder-home/.local/bin/node', '/srv/builder-home/.local/opt/node-v22.23.3-linux-x64/bin/node'],
+    ['/srv/builder-home/.local/bin/pi', '/opt/pi-pkg/cli.js'],
   ]);
   const r1 = buildBwrapRuntimeBinds({
-    execPath: '/home/builder/.local/bin/node',
+    execPath: '/srv/builder-home/.local/bin/node',
     piCmd: 'pi',
-    envPath: '/home/builder/.local/bin:/usr/bin:/bin',
+    envPath: '/srv/builder-home/.local/bin:/usr/bin:/bin',
     homeDir: home,
     workDir: '/tmp/wt',
     piConfigDir: '/tmp/cfg',
     realpathSync: p => realMap1.get(p) || p,
-    existsSync: p => p === '/home/builder/.local/bin/pi',
+    existsSync: p => p === '/srv/builder-home/.local/bin/pi',
   });
-  assert.ok(r1.extraRo.includes('/home/builder/.local/opt/node-v22.23.3-linux-x64'));
-  assert.ok(r1.extraRo.includes('/home/builder/.local/bin/node'));
-  assert.ok(r1.extraRo.includes('/home/builder/.local/bin/pi'));
+  assert.ok(r1.extraRo.includes('/srv/builder-home/.local/opt/node-v22.23.3-linux-x64'));
+  assert.ok(r1.extraRo.includes('/srv/builder-home/.local/bin/node'));
+  assert.ok(r1.extraRo.includes('/srv/builder-home/.local/bin/pi'));
   assert.ok(r1.extraRo.includes('/opt/pi-pkg/cli.js'));
-  assert.ok(!r1.extraRo.includes('/home/builder/.local'), 'must never bind broad ~/.local');
-  assert.ok(!r1.extraRo.includes('/home/builder'), 'must never bind $HOME');
-  assert.ok(r1.bwrapPath.startsWith('/home/builder/.local/opt/node-v22.23.3-linux-x64/bin:'));
+  assert.ok(!r1.extraRo.includes('/srv/builder-home/.local'), 'must never bind broad ~/.local');
+  assert.ok(!r1.extraRo.includes('/srv/builder-home'), 'must never bind $HOME');
+  assert.ok(r1.bwrapPath.startsWith('/srv/builder-home/.local/opt/node-v22.23.3-linux-x64/bin:'));
 
   // Case 2: non-symlink ~/.local/bin/node must bind ONLY ~/.local/bin, never ~/.local (prevents leaking ~/.local/share)
   const r2 = buildBwrapRuntimeBinds({
-    execPath: '/home/builder/.local/bin/node',
+    execPath: '/srv/builder-home/.local/bin/node',
     piCmd: '/usr/bin/pi',
     envPath: '/usr/bin:/bin',
     homeDir: home,
@@ -840,14 +840,14 @@ test('buildBwrapRuntimeBinds handles symlinked node, avoids leaking ~/.local, an
     realpathSync: p => p,
     existsSync: () => false,
   });
-  assert.deepEqual(r2.extraRo, ['--ro-bind', '/home/builder/.local/bin', '/home/builder/.local/bin']);
-  assert.ok(!r2.extraRo.includes('/home/builder/.local'));
-  assert.ok(r2.bwrapPath.startsWith('/home/builder/.local/bin:'));
+  assert.deepEqual(r2.extraRo, ['--ro-bind', '/srv/builder-home/.local/bin', '/srv/builder-home/.local/bin']);
+  assert.ok(!r2.extraRo.includes('/srv/builder-home/.local'));
+  assert.ok(r2.bwrapPath.startsWith('/srv/builder-home/.local/bin:'));
 
   // Case 3: deduplicates when piCmd is inside already-bound nodePrefix
   const r3 = buildBwrapRuntimeBinds({
-    execPath: '/home/builder/.local/opt/node-v22/bin/node',
-    piCmd: '/home/builder/.local/opt/node-v22/bin/pi',
+    execPath: '/srv/builder-home/.local/opt/node-v22/bin/node',
+    piCmd: '/srv/builder-home/.local/opt/node-v22/bin/pi',
     envPath: '/usr/bin:/bin',
     homeDir: home,
     workDir: '/tmp/wt',
@@ -855,5 +855,5 @@ test('buildBwrapRuntimeBinds handles symlinked node, avoids leaking ~/.local, an
     realpathSync: p => p,
     existsSync: () => false,
   });
-  assert.deepEqual(r3.extraRo, ['--ro-bind', '/home/builder/.local/opt/node-v22', '/home/builder/.local/opt/node-v22']);
+  assert.deepEqual(r3.extraRo, ['--ro-bind', '/srv/builder-home/.local/opt/node-v22', '/srv/builder-home/.local/opt/node-v22']);
 });
