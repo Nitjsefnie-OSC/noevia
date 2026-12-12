@@ -5025,8 +5025,9 @@ mod tests {
                 .unwrap(),
             1
         );
-        // Counts only: exactly the six expected fields.
-        assert_eq!(q2.as_object().unwrap().len(), 6);
+        // Counts only: the six count fields plus ownerHold/ownerHoldRemainingS (#3790).
+        assert_eq!(q2.as_object().unwrap().len(), 8);
+        assert_eq!(q2.get("ownerHold"), Some(&serde_json::Value::Bool(false)));
 
         // 3. Chat 1 finishes, Chat 2 receives its first token -> waiting returns to 0.
         release_chat1.notify_one();

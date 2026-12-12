@@ -1475,7 +1475,10 @@ async fn a_reviewed_direct_task_that_is_denied_is_not_accepted() {
         // Node's run of the same: the reviewer approves, the owner denies the card.
         let denied = &recorded["scenarios"]["reviewed-and-denied"];
         assert_eq!(denied["answers"], json!(["deny"]));
-        let (status, started) = r.start(json!({"repository": "qa-repo", "prompt": RUN, "capabilities": ["read_repository", "edit_file"]})).await;
+        // Regression note (#3490, 8d5a52293): use GREET (not RUN) here because review_gate
+        // downgrades unverified run-requests ("run" without execute_command / a passing command)
+        // from approve to request_changes; the Node reviewed-and-denied fixture is a non-run edit.
+        let (status, started) = r.start(json!({"repository": "qa-repo", "prompt": GREET, "capabilities": ["read_repository", "edit_file"]})).await;
         assert_eq!(status, 202, "{started}");
         let task = started["taskId"].as_str().unwrap().to_string();
         let branch = started["branch"].as_str().unwrap().to_string();
