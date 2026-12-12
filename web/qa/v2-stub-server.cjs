@@ -451,6 +451,27 @@ const state = {
     google: { configured: true, state: 'disconnected' },
   },
   webAddress: { origin: 'https://noevia.qa.invalid', source: 'settings', previous: ['https://old.qa.invalid'], rpId: 'noevia.qa.invalid' },
+  // Synthetic QA service tokens (Settings > Service tokens). Values are returned once on POST and never kept in GET.
+  serviceTokens: [
+    {
+      id: '0123456789abcdef0123456789abcdef',
+      label: 'qa-n8n',
+      scopes: ['agent', 'chat'],
+      ownerClass: false,
+      createdAt: Date.now() - 12 * 86400000,
+      lastUsedAt: Date.now() - 2 * 3600000,
+      expiresAt: Date.now() + 78 * 86400000,
+    },
+    {
+      id: 'fedcba9876543210fedcba9876543210',
+      label: 'qa-hermes-seed',
+      scopes: ['inference:local', 'inference:owner'],
+      ownerClass: true,
+      createdAt: Date.now() - 3 * 86400000,
+      lastUsedAt: Date.now() - 1800000,
+      expiresAt: Date.now() + 87 * 86400000,
+    },
+  ],
   approvals: [{ chat: 'qa-c2', id: 'qa-ap1', kind: 'write', card: { id: 'qa-ap1', name: 'write_file', args: '{"path":"Plans/groceries.md"}', target: 'Plans/groceries.md', targetKind: 'drive', provenance: [{ source: 'a web page', field: 'content' }] } }],
   reasoningDefault: 'default',
   // G9/G10/G12 Settings > Integrations (synthetic, in memory). Drive: a device-code sign-in that Google "approves" 5 seconds after Connect; a
@@ -1213,6 +1234,52 @@ http.createServer(async (req, res) => {
       return json(state.webAddress);
     }
     if (p === '/api/admin/web-address/remove' && req.method === 'POST') { state.webAddress.previous = state.webAddress.previous.filter((x) => x !== b.origin); return json(state.webAddress); }
+    if (p === '/api/admin/service-tokens' && req.method === 'GET') {
+      const now = Date.now();
+      state.serviceTokens = state.serviceTokens.filter((t) => t.expiresAt > now);
+      return json({
+        tokens: state.serviceTokens.map(({ id, label, scopes, ownerClass, createdAt, lastUsedAt, expiresAt }) => ({
+          id,
+          label,
+          scopes: [...scopes],
+          ownerClass: Boolean(ownerClass || scopes.includes('inference:owner')),
+          createdAt,
+          lastUsedAt,
+          expiresAt,
+        })),
+      });
+    }
+    if (p === '/api/admin/service-tokens' && req.method === 'POST') {
+      const validScopes = new Set(['chat', 'agent', 'brain_read', 'inference', 'inference:local', 'inference:owner', 'inference:swap']);
+      const label = typeof b.label === 'string' ? b.label : '';
+      if (!/^[a-z0-9-]{1,32}$/.test(label)) return json({ error: 'label must be 1 to 32 characters: a-z, 0-9 and -' }, 400);
+      if (!Array.isArray(b.scopes) || b.scopes.length === 0 || b.scopes.some((x) => typeof x !== 'string' || !validScopes.has(x))) {
+        return json({ error: 'scopes must be a non-empty list of: chat, agent, brain_read, inference, inference:local, inference:owner, inference:swap' }, 400);
+      }
+      const scopes = [...new Set(b.scopes)].sort();
+      const ownerClass = scopes.includes('inference:owner');
+      if (ownerClass && !scopes.includes('inference') && !scopes.includes('inference:local')) {
+        return json({ error: 'inference:owner requires inference or inference:local' }, 400);
+      }
+      const days = b.days === undefined || b.days === null ? 90 : Number(b.days);
+      if (!Number.isFinite(days) || days < 1) return json({ error: 'days must be a number of at least 1' }, 400);
+      const clampedDays = Math.min(90, Math.floor(days));
+      const now = Date.now();
+      state.serviceTokens = state.serviceTokens.filter((t) => t.expiresAt > now);
+      if (state.serviceTokens.length >= 5) return json({ error: 'at most 5 service tokens: revoke one first' }, 409);
+      if (state.serviceTokens.some((t) => t.label === label)) return json({ error: 'a service token with that label exists' }, 409);
+      const id = crypto.randomBytes(16).toString('hex');
+      const token = `nvs_qa_${crypto.randomBytes(18).toString('hex')}`;
+      const expiresAt = now + clampedDays * 86400000;
+      state.serviceTokens.push({ id, label, scopes, ownerClass, createdAt: now, lastUsedAt: now, expiresAt });
+      return json({ id, label, token, expiresAt, scopes, ownerClass }, 201);
+    }
+    if ((m = /^\/api\/admin\/service-tokens\/([0-9a-f]{32})$/.exec(p)) && req.method === 'DELETE') {
+      const before = state.serviceTokens.length;
+      state.serviceTokens = state.serviceTokens.filter((t) => t.id !== m[1]);
+      if (state.serviceTokens.length === before) return json({ error: 'not found' }, 404);
+      return json({ ok: true });
+    }
     return json({ error: 'Not found.' }, 404);
   }
   // C7: GET ?chat= lists the account's open questions in that chat; a POST answers one and (stub) finishes the turn.

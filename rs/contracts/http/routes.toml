@@ -222,19 +222,17 @@ owner = "rust"
 methods = ["POST"]
 client = false
 
-# The n8n node's service token: an administrator issues, lists and revokes it (crates/server-account
-# service_tokens.rs). No web client names these.
+# Admin service tokens (n8n, inbound gateway): Settings > Service tokens issues, lists and revokes
+# them (crates/server-account service_tokens.rs).
 [[route]]
 path = "/api/admin/service-tokens"
 owner = "rust"
 methods = ["GET", "POST"]
-client = false
 
 [[route]]
 path = "/api/admin/service-tokens/{id}"
 owner = "rust"
 methods = ["DELETE"]
-client = false
 
 [[route]]
 path = "/api/instance"

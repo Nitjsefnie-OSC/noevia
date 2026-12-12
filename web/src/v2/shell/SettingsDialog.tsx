@@ -27,6 +27,7 @@ const IntegrationsPane = lazyNamed(() => import('./SettingsPanes'), 'Integration
 const PrivacyPane = lazyNamed(() => import('./SettingsPanes'), 'PrivacyPane');
 const FeaturesPane = lazyNamed(() => import('./AdminPanes'), 'FeaturesPane');
 const MembersPane = lazyNamed(() => import('./AdminPanes'), 'MembersPane');
+const ServiceTokensPane = lazyNamed(() => import('./ServiceTokensPane'), 'ServiceTokensPane');
 const BackupsPane = lazyNamed(() => import('./BackupsPane'), 'BackupsPane');
 const DevicesPane = lazyNamed(() => import('./DevicesPane'), 'DevicesPane');
 const WebAddressPane = lazyNamed(() => import('./WebAddressPane'), 'WebAddressPane');
@@ -629,6 +630,7 @@ function SettingsDialogBody({ open, category, onOpenChange, themeState, layoutSt
               : cat === 'Privacy' ? <PrivacyPane onOpenData={() => setCat('Your data')} />
               : cat === 'Your data' ? <DataPane />
               : cat === 'Members' ? <MembersPane />
+              : cat === 'Service tokens' ? <ServiceTokensPane />
               : cat === 'Features' ? <FeaturesPane />
               : cat === 'Backups' ? <BackupsPane />
               : cat === 'Web address' ? <WebAddressPane />

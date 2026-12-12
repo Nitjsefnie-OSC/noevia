@@ -158,6 +158,10 @@ fn list(acct: &Account, uid: &str, now: i64) -> Result<Option<Outcome>, Fault> {
                             vec![
                                 ("label".to_string(), JValue::from(label_of(name).as_str())),
                                 ("scopes".to_string(), scope_names(&scopes)),
+                                (
+                                    "ownerClass".to_string(),
+                                    JValue::Bool(scopes.contains(&Scope::InferenceOwner)),
+                                ),
                             ]
                         }
                         _ => vec![(k, v)],
@@ -281,6 +285,10 @@ fn create(acct: &Account, req: &Request, uid: &str, now: i64) -> Result<Option<O
             ("token", JValue::from(token)),
             ("expiresAt", JValue::Num(expires as f64)),
             ("scopes", scope_names(&scopes)),
+            (
+                "ownerClass",
+                JValue::Bool(scopes.contains(&Scope::InferenceOwner)),
+            ),
         ]),
     ))
 }

@@ -121,4 +121,5 @@ export const DE_DE_SHELL: Record<ShellKey, string> = {
   "settingsPage.keybindings": "Tastenkürzel",
   "settingsPage.about": "Info",
   "settingsPage.archive": "Archiv",
+  "settingsPage.serviceTokens": "Dienst-Tokens",
 };
