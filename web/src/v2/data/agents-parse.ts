@@ -49,6 +49,7 @@ export interface ParsedRun {
   trigger?: string;
   kind?: string;
   createdAt?: number;
+  reason?: RunReason;
   archived: boolean;
 }
 
@@ -151,6 +152,7 @@ export function parseRun(raw: unknown): ParsedRun | null {
   if (typeof raw.trigger === 'string') run.trigger = raw.trigger;
   if (typeof raw.kind === 'string') run.kind = raw.kind;
   if (typeof raw.createdAt === 'number') run.createdAt = raw.createdAt;
+  if (raw.reason === 'busy' || raw.reason === 'no-model' || raw.reason === 'needs_reconcile') run.reason = raw.reason;
   return run;
 }
 
@@ -244,6 +246,7 @@ export function hasLiveRun(runs: readonly { state: string; archived?: boolean }[
 }
 
 export type QueuedReason = 'busy' | 'no-model';
+export type RunReason = QueuedReason | 'needs_reconcile';
 
 /** `reason` from GET /api/agents/runs/{id}: only meaningful while the run is queued. Anything else is null. */
 export function parseRunReason(raw: unknown): QueuedReason | null {
@@ -255,4 +258,9 @@ export function parseRunReason(raw: unknown): QueuedReason | null {
 /** Short, readable text for why a queued run is waiting. */
 export function describeQueuedReason(reason: QueuedReason): string {
   return reason === 'no-model' ? t('agents.reason.noModel') : t('agents.reason.busy');
+}
+
+/** Short, readable text for an interrupted run that requires verification before retrying. */
+export function describeInterruptedReason(reason: string | undefined): string | null {
+  return reason === 'needs_reconcile' ? t('agents.reason.needsReconcile') : null;
 }

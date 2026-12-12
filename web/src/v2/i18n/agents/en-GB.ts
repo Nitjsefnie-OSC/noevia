@@ -82,6 +82,7 @@ export const EN_GB_AGENTS = {
   "agents.tasks.queuedElapsed": "queued",
   "agents.reason.noModel": "waiting for a chat model to be loaded",
   "agents.reason.busy": "waiting for a free engine",
+  "agents.reason.needsReconcile": "verify before retrying",
   "agents.tools.title": "Tools this account can use",
   "agents.tools.live": "Live",
   "agents.tools.reading": "Reading the tool list…",

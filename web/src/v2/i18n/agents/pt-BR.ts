@@ -83,6 +83,7 @@ export const PT_BR_AGENTS: Record<AgentsKey, string> = {
   "agents.tasks.queuedElapsed": "na fila",
   "agents.reason.noModel": "aguardando o carregamento de um modelo de chat",
   "agents.reason.busy": "aguardando um motor livre",
+  "agents.reason.needsReconcile": "verifique antes de tentar novamente",
   "agents.tools.title": "Ferramentas que esta conta pode usar",
   "agents.tools.live": "Ao vivo",
   "agents.tools.reading": "Lendo a lista de ferramentas…",

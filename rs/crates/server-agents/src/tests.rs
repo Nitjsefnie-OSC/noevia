@@ -635,3 +635,206 @@ fn a_failure_notice_is_posted_only_for_an_allowed_unpaused_account_and_once() {
     assert_eq!(s.run("a", &two).unwrap().unwrap().state, "failed");
     assert_eq!(s.feed("a", None, None, 10).unwrap().len(), 1);
 }
+
+#[test]
+fn restart_marks_run_with_tool_activity_as_needs_reconcile_and_audits_held() {
+    let d = tempfile::tempdir().unwrap();
+    let (tool_run, done_run) = {
+        let s = Store::open(d.path()).unwrap();
+        let done_run = s
+            .create_run(A, "brief", "manual", "brief", "completed", 1)
+            .unwrap()
+            .unwrap();
+        assert!(s.finish(A, &done_run, "done", None, 2).unwrap());
+
+        let tool_run = s
+            .create_run(A, "brief", "manual", "brief", "sent-effect", 3)
+            .unwrap()
+            .unwrap();
+        assert!(s.set_state(A, &tool_run, "running", None, 4).unwrap());
+        s.append_event(
+            A,
+            &tool_run,
+            5,
+            NewEvent {
+                event: "tool.started",
+                step: Some("act"),
+                tool: Some("external_send"),
+                arg: Some("idem-1"),
+                ok: None,
+            },
+        )
+        .unwrap();
+        s.append_event(
+            A,
+            &tool_run,
+            6,
+            NewEvent {
+                event: "tool.completed",
+                step: Some("act"),
+                tool: Some("external_send"),
+                arg: Some("idem-1"),
+                ok: Some(true),
+            },
+        )
+        .unwrap();
+
+        (tool_run, done_run)
+    };
+
+    let s = Store::open(d.path()).unwrap();
+    assert_eq!(s.recover(100).unwrap(), 1);
+
+    let r_tool = s.run(A, &tool_run).unwrap().unwrap();
+    assert_eq!(r_tool.state, "interrupted");
+    assert_eq!(r_tool.error_code.as_deref(), Some("restart"));
+    assert_eq!(r_tool.reason.as_deref(), Some("needs_reconcile"));
+    assert_eq!(r_tool.ended_at, Some(100));
+
+    // A queued run without tool activity still recovers with reason=None.
+    let plain_run = s
+        .create_run(B, "brief", "manual", "brief", "queued-only", 101)
+        .unwrap()
+        .unwrap();
+    assert_eq!(s.recover(102).unwrap(), 1);
+    let r_plain = s.run(B, &plain_run).unwrap().unwrap();
+    assert_eq!(r_plain.state, "interrupted");
+    assert_eq!(r_plain.error_code.as_deref(), Some("restart"));
+    assert_eq!(r_plain.reason, None);
+
+    let r_done = s.run(A, &done_run).unwrap().unwrap();
+    assert_eq!(r_done.state, "done");
+    assert_eq!(r_done.ended_at, Some(2));
+
+    let audit_a = s.audit_entries(A, None, 10).unwrap();
+    assert_eq!(audit_a.len(), 1);
+    assert_eq!(audit_a[0].run_id.as_deref(), Some(tool_run.as_str()));
+    assert_eq!(audit_a[0].action, "reconcile");
+    assert_eq!(audit_a[0].outcome, "held");
+    assert_eq!(audit_a[0].detail_code.as_deref(), Some("needs_reconcile"));
+
+    assert_eq!(s.recover(103).unwrap(), 0);
+}
+
+#[test]
+fn recover_flags_needs_reconcile_on_events_without_counter_and_counter_without_events() {
+    let d = tempfile::tempdir().unwrap();
+    let s = Store::open(d.path()).unwrap();
+
+    // Case 1 (kills M1): tool.completed event in run_events while runs.tool_calls stays 0.
+    let ev_only = s
+        .create_run(A, "brief", "manual", "brief", "event-only", 1)
+        .unwrap()
+        .unwrap();
+    assert!(s.set_state(A, &ev_only, "running", None, 2).unwrap());
+    s.append_event(
+        A,
+        &ev_only,
+        3,
+        NewEvent {
+            event: "tool.completed",
+            step: Some("act"),
+            tool: Some("external_send"),
+            arg: Some("idem-ev"),
+            ok: Some(true),
+        },
+    )
+    .unwrap();
+    assert_eq!(s.run(A, &ev_only).unwrap().unwrap().tool_calls, 0);
+    assert_eq!(s.recover(10).unwrap(), 1);
+    let r_ev = s.run(A, &ev_only).unwrap().unwrap();
+    assert_eq!(r_ev.state, "interrupted");
+    assert_eq!(r_ev.reason.as_deref(), Some("needs_reconcile"));
+    assert_eq!(
+        r_ev.summary_json(11).get("reason").and_then(|v| v.as_str()),
+        Some("needs_reconcile")
+    );
+    assert_eq!(
+        s.audit_entries(A, None, 10).unwrap()[0]
+            .detail_code
+            .as_deref(),
+        Some("needs_reconcile")
+    );
+
+    // Case 2 (kills M2): runs.tool_calls > 0 with zero rows in run_events.
+    let counter_only = s
+        .create_run(B, "brief", "manual", "brief", "counter-only", 20)
+        .unwrap()
+        .unwrap();
+    assert!(s.set_state(B, &counter_only, "running", None, 21).unwrap());
+    s.with(|c| {
+        c.execute(
+            "UPDATE runs SET tool_calls=2 WHERE user_id=?1 AND id=?2",
+            params![B, &counter_only],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    assert!(s.events(B, &counter_only).unwrap().is_empty());
+    assert_eq!(s.recover(30).unwrap(), 1);
+    let r_cnt = s.run(B, &counter_only).unwrap().unwrap();
+    assert_eq!(r_cnt.state, "interrupted");
+    assert_eq!(r_cnt.reason.as_deref(), Some("needs_reconcile"));
+    assert_eq!(
+        r_cnt
+            .summary_json(31)
+            .get("reason")
+            .and_then(|v| v.as_str()),
+        Some("needs_reconcile")
+    );
+    assert_eq!(
+        s.audit_entries(B, None, 10).unwrap()[0]
+            .detail_code
+            .as_deref(),
+        Some("needs_reconcile")
+    );
+
+    // Case 3: tool.started alone (no tool.completed).
+    let started_only = s
+        .create_run("c", "brief", "manual", "brief", "started-only", 40)
+        .unwrap()
+        .unwrap();
+    assert!(s
+        .set_state("c", &started_only, "running", None, 41)
+        .unwrap());
+    s.append_event(
+        "c",
+        &started_only,
+        42,
+        NewEvent {
+            event: "tool.started",
+            step: Some("act"),
+            tool: Some("external_send"),
+            arg: Some("idem-start"),
+            ok: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(s.recover(50).unwrap(), 1);
+    let r_start = s.run("c", &started_only).unwrap().unwrap();
+    assert_eq!(r_start.state, "interrupted");
+    assert_eq!(r_start.reason.as_deref(), Some("needs_reconcile"));
+    assert_eq!(
+        r_start
+            .summary_json(51)
+            .get("reason")
+            .and_then(|v| v.as_str()),
+        Some("needs_reconcile")
+    );
+    assert_eq!(
+        s.audit_entries("c", None, 10).unwrap()[0]
+            .detail_code
+            .as_deref(),
+        Some("needs_reconcile")
+    );
+
+    // A plain run with reason=None omits "reason" from summary_json.
+    let plain = s
+        .create_run("d", "brief", "manual", "brief", "plain", 61)
+        .unwrap()
+        .unwrap();
+    assert_eq!(s.recover(62).unwrap(), 1);
+    let r_plain = s.run("d", &plain).unwrap().unwrap();
+    assert_eq!(r_plain.reason, None);
+    assert!(r_plain.summary_json(63).get("reason").is_none());
+}

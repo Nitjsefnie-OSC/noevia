@@ -83,6 +83,7 @@ export const SV_SE_AGENTS: Record<AgentsKey, string> = {
   "agents.tasks.queuedElapsed": "i kö",
   "agents.reason.noModel": "väntar på att en chattmodell ska laddas",
   "agents.reason.busy": "väntar på en ledig motor",
+  "agents.reason.needsReconcile": "kontrollera innan du försöker igen",
   "agents.tools.title": "Verktyg som det här kontot kan använda",
   "agents.tools.live": "Live",
   "agents.tools.reading": "Läser verktygslistan …",

@@ -219,7 +219,7 @@ impl Research {
         }
     }
 
-    fn owner(&self, start: &str) -> (String, String, String) {
+    pub(crate) fn owner(&self, start: &str) -> (String, String, String) {
         let mut state = self.state();
         match &state.owner {
             Some(o) if o.0 == start => o.clone(),

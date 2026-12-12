@@ -117,6 +117,10 @@ const TERMINAL: [&str; 4] = ["completed", "failed", "cancelled", "interrupted"];
 const WAITING_REASON: &str =
     "The server restarted while waiting for approval; start again to be asked again.";
 const RESTART_REASON: &str = "The server restarted before this finished.";
+pub const NEEDS_RECONCILE_TOOL_REASON: &str =
+    "The server restarted after external tool activity; verify before retrying.";
+pub const NEEDS_RECONCILE_APPROVAL_REASON: &str =
+    "The server restarted while waiting for approval; verify before retrying.";
 const UNREADABLE: &str = "Unreadable job journal; review required";
 
 /// A refused operation: jobs.cjs's `Error`, with its `status` (`None`: an error without one,
@@ -705,6 +709,64 @@ impl Store {
                 // Unreadable, full or finished meanwhile: left as it is, for review.
                 Err(e) if e.status == Some(409) => {}
                 Err(e) => return Err(e),
+            }
+        }
+        Ok(count)
+    }
+
+    /// Startup/restore reconcile: interrupts every unfinished job of this store's kinds that `live`
+    /// does not name, flagging jobs that already recorded tool activity (`tool.started`,
+    /// `tool.completed`, `tool.uncertain`) or were `waiting_approval` with `needs_reconcile` so
+    /// external effects are verified rather than replayed. Unreadable journals are left untouched
+    /// for review.
+    pub fn recover_reconcile(&self, live: &dyn Fn(&str) -> bool) -> Result<usize, Refusal> {
+        let candidates: Vec<String> = {
+            let _held = self.guard();
+            let mut out = Vec::new();
+            for id in self.ids() {
+                match self.readable(&id) {
+                    Ok(Some(job)) if !finished(&job) && self.of_kind(&job) => out.push(id),
+                    Ok(_) | Err(_) => continue,
+                }
+            }
+            out
+        };
+        let idle: Vec<String> = candidates.into_iter().filter(|id| !live(id)).collect();
+        let _held = self.guard();
+        let mut count = 0;
+        for id in idle {
+            let journal = match self.read(&id) {
+                Ok(j) if !j.rows.is_empty() => j,
+                Ok(_) | Err(_) => continue,
+            };
+            let job = journals::derive(&journal.rows);
+            if finished(&job) || !self.of_kind(&job) {
+                continue;
+            }
+            let had_tool = journal.rows.iter().any(|r| {
+                matches!(
+                    r.get("type").as_str(),
+                    Some("tool.started" | "tool.completed" | "tool.uncertain")
+                )
+            });
+            let (reason, needs_reconcile) = if had_tool {
+                (NEEDS_RECONCILE_TOOL_REASON, true)
+            } else if job.status.as_str() == Some("waiting_approval") {
+                (NEEDS_RECONCILE_APPROVAL_REASON, true)
+            } else {
+                (RESTART_REASON, false)
+            };
+            let data = if needs_reconcile {
+                JValue::obj([
+                    ("reason", JValue::Str(reason.to_string())),
+                    ("needsReconcile", JValue::Bool(true)),
+                ])
+            } else {
+                JValue::obj([("reason", JValue::Str(reason.to_string()))])
+            };
+            match self.append_unlocked(&id, "job.interrupted", data, false) {
+                Ok(_) => count += 1,
+                Err(_) => continue,
             }
         }
         Ok(count)

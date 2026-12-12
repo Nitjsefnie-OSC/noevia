@@ -364,6 +364,8 @@ async fn server_main() -> ExitCode {
     noevia_server::admin_user_routes::report_orphan_folders(&app).await;
     // Complete the source-text sweep before the project store or public requests can run.
     noevia_server::source_startup::run(&app).await;
+    // Reconcile stale/restored agent runs and task journals before serving.
+    noevia_server::restore_reconcile::run(&app).await;
 
     // sbstndalton/noevia#2190 round 5: the token broker removes the rows of deleted accounts.
     #[cfg(feature = "rust-chatgpt-status")]

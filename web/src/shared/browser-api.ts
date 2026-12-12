@@ -14,7 +14,7 @@ export interface UnreadableBrowserTask { id: string; status: 'unreadable'; appro
 export const isUnreadableBrowserTask = (task: { status: string }): task is UnreadableBrowserTask => task.status === 'unreadable';
 export interface BrowserTask {
   id: string; status: 'queued' | 'running' | 'waiting_approval' | 'completed' | 'failed' | 'cancelled' | 'interrupted';
-  stage: string | null; error: string | null; createdAt: number; updatedAt: number;
+  stage: string | null; error: string | null; needsReconcile?: boolean; createdAt: number; updatedAt: number;
   domains: string[]; capabilities: string[]; steps: { id: string; title: string; status: string }[];
   approval: BrowserApproval | null;
   result: unknown;

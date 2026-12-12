@@ -350,6 +350,7 @@ export const NB_NO_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.elapsed": "{span} har gått",
   "projects.code.task": "Oppgave",
   "projects.code.restarted": "Serveren startet på nytt mens dette pågikk.",
+  "projects.code.needsReconcile": "Serveren startet på nytt etter ekstern aktivitet; kontroller før du prøver på nytt.",
   "projects.code.readOnly": "Skrivebeskyttet",
   "projects.code.toolCalls.one": "1 verktøykall",
   "projects.code.toolCalls.other": "{count} verktøykall",

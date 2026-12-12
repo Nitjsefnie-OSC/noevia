@@ -350,6 +350,7 @@ export const FR_FR_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.elapsed": "{span} écoulées",
   "projects.code.task": "Tâche",
   "projects.code.restarted": "Le serveur a redémarré pendant l’exécution.",
+  "projects.code.needsReconcile": "Le serveur a redémarré après une activité externe ; vérifiez avant de réessayer.",
   "projects.code.readOnly": "Lecture seule",
   "projects.code.toolCalls.one": "1 appel d’outil",
   "projects.code.toolCalls.other": "{count} appels d’outils",

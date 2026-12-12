@@ -40,7 +40,12 @@ export function elapsedText(task: Pick<CodeTask, 'status' | 'createdAt' | 'updat
   return t('projects.code.elapsed', { span: formatSpan(Math.max(0, end - task.createdAt)) });
 }
 export const taskTitle = (task: CodeTask): string => task.task || task.branch || t('projects.code.task');
-export const taskProblem = (task: CodeTask): string => (task.error ? plainError(new Error(task.error), task.status === 'interrupted' ? t('projects.code.restarted') : t('projects.task.stopped')) : '');
+export const taskProblem = (task: CodeTask): string => {
+  const fallback = task.needsReconcile
+    ? t('projects.code.needsReconcile')
+    : task.status === 'interrupted' ? t('projects.code.restarted') : t('projects.task.stopped');
+  return task.error ? plainError(new Error(task.error), fallback) : (task.needsReconcile ? fallback : '');
+};
 export const capabilityLine = (task: CodeTask): string => [task.branch, (task.capabilities ?? []).map((a) => actionName(a)).join(' · ')].filter(Boolean).join(' · ') || t('projects.code.readOnly');
 
 export function resultLine(task: CodeTask): string {

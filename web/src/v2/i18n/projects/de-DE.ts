@@ -350,6 +350,7 @@ export const DE_DE_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.elapsed": "{span} vergangen",
   "projects.code.task": "Aufgabe",
   "projects.code.restarted": "Der Server wurde neu gestartet, während das lief.",
+  "projects.code.needsReconcile": "Der Server wurde nach externer Aktivität neu gestartet; vor einem neuen Versuch prüfen.",
   "projects.code.readOnly": "Nur lesen",
   "projects.code.toolCalls.one": "1 Werkzeugaufruf",
   "projects.code.toolCalls.other": "{count} Werkzeugaufrufe",

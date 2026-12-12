@@ -1033,6 +1033,25 @@ fn handoff_path(run_lock: &std::path::Path) -> PathBuf {
     run_lock.with_file_name("agents-handoff.lock")
 }
 
+/// Startup/restore reconciliation when the agents service is disabled (`NOEVIA_AGENTS_FEED=0`):
+/// if `agents.db` already exists in `data_dir` and no other front holds the run lock, recover any
+/// unfinished runs (`queued`/`running`/`needs-input`) so restored runs are held immediately.
+pub fn try_reconcile_store(data_dir: &std::path::Path, now: i64) -> Result<usize, String> {
+    let db_path = data_dir.join(server_agents::FILE);
+    if !std::fs::symlink_metadata(&db_path).is_ok_and(|m| m.file_type().is_file()) {
+        return Ok(0);
+    }
+    let lock = data_dir.join(LOCK_FILE);
+    let Ok(_handoff) = open_lock(&handoff_path(&lock), Duration::from_secs(2)) else {
+        return Ok(0);
+    };
+    let Ok(_probe) = open_lock(&lock, Duration::ZERO) else {
+        return Ok(0);
+    };
+    let store = Store::open(data_dir).map_err(|e| e.to_string())?;
+    store.recover(now).map_err(|e| e.to_string())
+}
+
 /// While alive, a model-using request is being answered (see [`Service::interactive_guard`]); on
 /// drop the quiet window starts from now.
 pub struct InflightGuard(Arc<Service>, bool);

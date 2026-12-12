@@ -196,7 +196,7 @@ impl Run {
     }
     /// The list row (v2 `AgentTask`).
     pub fn summary_json(&self, now: i64) -> Value {
-        json!({
+        let mut v = json!({
             "id": self.id,
             "title": self.title,
             "channel": self.channel,
@@ -207,7 +207,11 @@ impl Run {
             "kind": self.kind,
             "createdAt": self.created_at,
             "archived": self.archived,
-        })
+        });
+        if let (Some(o), Some(r)) = (v.as_object_mut(), &self.reason) {
+            o.insert("reason".into(), json!(r));
+        }
+        v
     }
     pub fn detail_json(&self, now: i64) -> Value {
         let mut v = self.summary_json(now);
@@ -405,17 +409,63 @@ impl Store {
         f(&mut c).map_err(Error::from)
     }
 
-    /// Restart recovery (jobs.cjs `recover()`): a run that was queued or running when the process
-    /// ended is `interrupted`, never resumed silently. Returns how many runs it ended.
+    /// Restart recovery (jobs.cjs `recover()`): a run that was queued, running or waiting for input
+    /// when the process ended is `interrupted`, never resumed silently. Any active run that already
+    /// recorded tool activity (`tool_calls > 0` or `tool.started`/`tool.completed` in `run_events`)
+    /// is flagged `reason='needs_reconcile'` and audited as `held` so external effects are verified
+    /// rather than replayed. Returns how many runs it ended.
     pub fn recover(&self, now: i64) -> Result<usize> {
         self.with(|c| {
-            c.execute(
-                &format!(
-                    "UPDATE runs SET state='interrupted', ended_at=?1, error_code='restart', reason=NULL \
-                     WHERE state IN {ACTIVE}"
-                ),
-                [now],
-            )
+            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let active: Vec<(String, String, bool)> = {
+                let mut stmt = tx.prepare(&format!(
+                    "SELECT r.id, r.user_id, \
+                     (r.tool_calls > 0 OR EXISTS( \
+                         SELECT 1 FROM run_events e \
+                         WHERE e.run_id = r.id AND e.user_id = r.user_id \
+                           AND e.event IN ('tool.started', 'tool.completed') \
+                     )) AS had_tool \
+                     FROM runs r WHERE r.state IN {ACTIVE}"
+                ))?;
+                let rows = stmt.query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i64>(2)? != 0,
+                    ))
+                })?;
+                rows.collect::<rusqlite::Result<_>>()?
+            };
+            let mut count = 0usize;
+            for (id, user, had_tool) in active {
+                let reason: Option<&str> = if had_tool {
+                    Some("needs_reconcile")
+                } else {
+                    None
+                };
+                let detail = if had_tool {
+                    "needs_reconcile"
+                } else {
+                    "restart"
+                };
+                let changed = tx.execute(
+                    &format!(
+                        "UPDATE runs SET state='interrupted', ended_at=?1, error_code='restart', reason=?2 \
+                         WHERE id=?3 AND user_id=?4 AND state IN {ACTIVE}"
+                    ),
+                    params![now, reason, id, user],
+                )?;
+                if changed > 0 {
+                    tx.execute(
+                        "INSERT INTO audit(user_id,at,run_id,actor,action,target,outcome,detail_code) \
+                         VALUES(?1,?2,?3,'system','reconcile',NULL,'held',?4)",
+                        params![user, now, id, detail],
+                    )?;
+                    count += changed;
+                }
+            }
+            tx.commit()?;
+            Ok(count)
         })
     }
 

@@ -350,6 +350,7 @@ export const IT_IT_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.elapsed": "{span} trascorsi",
   "projects.code.task": "Attività",
   "projects.code.restarted": "Il server si è riavviato mentre era in corso.",
+  "projects.code.needsReconcile": "Il server si è riavviato dopo un’attività esterna; verifica prima di riprovare.",
   "projects.code.readOnly": "Sola lettura",
   "projects.code.toolCalls.one": "1 chiamata a strumento",
   "projects.code.toolCalls.other": "{count} chiamate a strumenti",

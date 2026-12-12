@@ -67,7 +67,7 @@ export interface UnreadableTask { status: 'unreadable'; id: string; approval?: u
 export const isUnreadableTask = (task: { status: string }): task is UnreadableTask => task.status === 'unreadable';
 export interface CodeTask {
   id: string; status: 'queued' | 'running' | 'waiting_approval' | 'completed' | 'failed' | 'cancelled' | 'interrupted';
-  stage: string | null; error: string | null; createdAt: number; updatedAt: number;
+  stage: string | null; error: string | null; needsReconcile?: boolean; createdAt: number; updatedAt: number;
   task: string | null; branch: string | null;
   capabilities: CodeAction[]; steps: { id: string; title: string; status: string }[];
   /** Latest plan event reported by the harness; entries have no completion state. */

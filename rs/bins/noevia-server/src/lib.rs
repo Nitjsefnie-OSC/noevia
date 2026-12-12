@@ -2033,6 +2033,7 @@ pub fn router(app: Arc<App>) -> Router {
 }
 
 mod machine_json;
+pub mod restore_reconcile;
 pub mod source_startup;
 
 pub mod dav;

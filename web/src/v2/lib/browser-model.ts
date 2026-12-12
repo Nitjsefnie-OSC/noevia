@@ -25,7 +25,12 @@ export function egressOf(state: Pick<BrowserState, 'network' | 'networkState'>):
 }
 
 export const taskTitle = (task: BrowserTask): string => (task.domains ?? []).join(', ') || t('projects.browser.task');
-export const taskProblem = (task: BrowserTask): string => (task.error ? plainError(new Error(task.error), task.status === 'interrupted' ? t('projects.code.restarted') : t('projects.browser.stopped')) : '');
+export const taskProblem = (task: BrowserTask): string => {
+  const fallback = task.needsReconcile
+    ? t('projects.code.needsReconcile')
+    : task.status === 'interrupted' ? t('projects.code.restarted') : t('projects.browser.stopped');
+  return task.error ? plainError(new Error(task.error), fallback) : (task.needsReconcile ? fallback : '');
+};
 
 export const readFailed = (): string => t('projects.browser.readFailed');
 export const decisionFailed = (): string => t('projects.code.decisionFailed');

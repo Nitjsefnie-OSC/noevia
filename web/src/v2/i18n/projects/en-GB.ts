@@ -349,6 +349,7 @@ export const EN_GB_PROJECTS = {
   "projects.code.elapsed": "{span} elapsed",
   "projects.code.task": "Task",
   "projects.code.restarted": "The server restarted while this was running.",
+  "projects.code.needsReconcile": "The server restarted after external activity; verify before retrying.",
   "projects.code.readOnly": "Read only",
   "projects.code.toolCalls.one": "1 tool call",
   "projects.code.toolCalls.other": "{count} tool calls",

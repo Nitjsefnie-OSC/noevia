@@ -83,6 +83,7 @@ export const NB_NO_AGENTS: Record<AgentsKey, string> = {
   "agents.tasks.queuedElapsed": "i kø",
   "agents.reason.noModel": "venter på at en chattmodell lastes",
   "agents.reason.busy": "venter på en ledig motor",
+  "agents.reason.needsReconcile": "kontroller før du prøver på nytt",
   "agents.tools.title": "Verktøy denne kontoen kan bruke",
   "agents.tools.live": "Live",
   "agents.tools.reading": "Leser verktøylisten …",

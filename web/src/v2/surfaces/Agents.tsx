@@ -45,7 +45,7 @@ import {
   type ApiFeedItemBase,
   type ApprovalState,
 } from '../data/agents-api';
-import { describeQueuedReason } from '../data/agents-parse';
+import { describeInterruptedReason, describeQueuedReason } from '../data/agents-parse';
 import { cancelTask, decideTask, fetchTask, isUnreadableTask, type CodeApproval } from '../../shared/code/api';
 import { shortAge } from '../data/workspace';
 import { fetchPermittedTools, ToolsPreparingError } from '../../shared/api';
@@ -340,6 +340,7 @@ function apiRunToUiTask(run: ApiAgentRun): AgentTask {
     state: run.state,
     elapsed: run.state === 'queued' ? t('agents.tasks.queuedElapsed') : formatElapsedMs(run.elapsedMs),
     bucket: run.bucket,
+    reason: run.reason,
     archived: run.archived,
   };
 }
@@ -1012,7 +1013,8 @@ export function TasksTab({
                 ) : (
                   <span className={cn(row.state === 'needs-input' && 'text-warning')}>{taskLabel(row.state)}</span>
                 )}
-                {row.state === 'queued' && row.reason && <span data-queued-reason={row.reason}>· {describeQueuedReason(row.reason)}</span>}
+                {row.state === 'queued' && (row.reason === 'busy' || row.reason === 'no-model') && <span data-queued-reason={row.reason}>· {describeQueuedReason(row.reason)}</span>}
+                {row.state === 'interrupted' && describeInterruptedReason(row.reason) && <span data-interrupted-reason={row.reason} className="text-warning">· {describeInterruptedReason(row.reason)}</span>}
                 <ChannelTag channel={row.channel} />
               </span>
             </Wrapper>
@@ -1728,7 +1730,7 @@ export function AgentsSurface() {
   const tabs: readonly AgentTab[] = unfinished ? AGENT_TABS : live ? ['feed', 'tasks', 'access'] : ['tasks', 'access'];
   const tab: AgentTab = (tabs as readonly string[]).includes(sub) ? (sub as AgentTab) : tabs[0];
   const liveFeedItems = useMemo(() => backend.feed.map(apiFeedToUiFeed), [backend.feed]);
-  const liveRuns = useMemo(() => backend.runs.map((r) => ({ ...apiRunToUiTask(r), reason: backend.queuedReasons[r.id] })), [backend.runs, backend.queuedReasons]);
+  const liveRuns = useMemo(() => backend.runs.map((r) => ({ ...apiRunToUiTask(r), reason: backend.queuedReasons[r.id] ?? r.reason })), [backend.runs, backend.queuedReasons]);
 
   const channels = useMemo(() => {
     if (!live) return Array.from(new Set([...CHANNELS, ...customChannels]));

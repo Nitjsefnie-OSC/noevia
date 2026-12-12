@@ -73,6 +73,8 @@ pub struct Job {
     pub uncertain: Vec<JValue>,
     pub result: JValue,
     pub error: JValue,
+    /// `true` when `job.interrupted` carried `needsReconcile: true`.
+    pub needs_reconcile: bool,
     pub created_at: JValue,
     pub updated_at: JValue,
     pub review: Option<JValue>,
@@ -515,6 +517,7 @@ fn empty_job() -> Job {
         uncertain: Vec::new(),
         result: JValue::Undefined,
         error: JValue::Undefined,
+        needs_reconcile: false,
         created_at: JValue::Undefined,
         updated_at: JValue::Undefined,
         review: None,
@@ -877,6 +880,7 @@ pub fn derive(rows: &[JValue]) -> Job {
             "job.interrupted" => {
                 job.status = s("interrupted");
                 job.error = nullish_or(d.get("reason"), s("interrupted"));
+                job.needs_reconcile = d.get("needsReconcile") == &JValue::Bool(true);
             }
             _ => {}
         }
@@ -1124,6 +1128,9 @@ pub fn code_view(job: &Job, approval: &JValue) -> JValue {
         ("approval", approval.clone()),
         ("result", or_null(&job.result)),
     ];
+    if job.needs_reconcile {
+        v.push(("needsReconcile", JValue::Bool(true)));
+    }
     if let Some(network) = network_reports(job) {
         v.push(("network", network));
     }
@@ -1173,6 +1180,9 @@ pub fn browser_view(job: &Job, approval: &JValue) -> JValue {
         ("approval", approval.clone()),
         ("result", or_null(&job.result)),
     ];
+    if job.needs_reconcile {
+        v.push(("needsReconcile", JValue::Bool(true)));
+    }
     if let Some(network) = network_reports(job) {
         v.push(("network", network));
     }

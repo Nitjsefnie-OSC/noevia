@@ -78,6 +78,18 @@ and records the drill RTO and the data-loss window (RPO). `DRILL_FAULT=bitflip|t
 It reads no real key, backup or disk. The task-state policy is the drill's own stand-in, so it does not prove the production app
 implements it. Run: `AGE_BIN_DIR=<dir with age> bash restore-drill.sh --report <dir>`; needs zstd or Python 3.14+.
 
+### Real-app restore-startup reconcile drill
+
+`restore-real-app.sh` (tests: `tests/test-restore-real-app.sh`) extends the synthetic drill against the real `noevia-server`
+binary on loopback ephemeral ports (`NOEVIA_FRONT_ONLY=1`). It seeds a throwaway `UI_DATA_DIR` through the real server
+(admin account, sealed provider key, synthetic project, chat transcript, member session, n8n workflow export, and in-flight
+agent runs and Code/Browser task journals including tasks that already sent external effects), encrypts through the real
+`backup-crypt-postrun.sh` hook with throwaway post-quantum age keys, restores into a fresh directory, starts the real binary
+beside a loopback mock inference/external-effect sink, and asserts: startup reconcile holds in-flight tasks/runs as
+`interrupted`/`needs_reconcile` with zero replayed external calls, workflows and conversations import, workspace/chat indexes
+answer, file modes and RBAC/secret unsealing hold, and `/api/ready` + `/api/health` report healthy. `REAL_FAULT=corrupt|missing_key|replay_external|corrupt_journal`
+injects faults that the drill must catch.
+
 ## Off-site copies
 
 Store encryption recovery material separately from the encrypted backup. Verify the off-site

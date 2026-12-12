@@ -350,6 +350,7 @@ export const NL_NL_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.elapsed": "{span} verstreken",
   "projects.code.task": "Taak",
   "projects.code.restarted": "De server is opnieuw gestart terwijl dit liep.",
+  "projects.code.needsReconcile": "De server is opnieuw gestart na externe activiteit; controleer voordat je opnieuw probeert.",
   "projects.code.readOnly": "Alleen lezen",
   "projects.code.toolCalls.one": "1 hulpmiddelaanroep",
   "projects.code.toolCalls.other": "{count} toolaanroepen",

@@ -83,6 +83,7 @@ export const NL_NL_AGENTS: Record<AgentsKey, string> = {
   "agents.tasks.queuedElapsed": "in wachtrij",
   "agents.reason.noModel": "wacht tot een chatmodel is geladen",
   "agents.reason.busy": "wacht op een vrije engine",
+  "agents.reason.needsReconcile": "controleer voor opnieuw proberen",
   "agents.tools.title": "Hulpmiddelen die dit account kan gebruiken",
   "agents.tools.live": "Live",
   "agents.tools.reading": "De lijst met hulpmiddelen wordt gelezen…",

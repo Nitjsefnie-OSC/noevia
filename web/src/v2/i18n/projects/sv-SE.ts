@@ -350,6 +350,7 @@ export const SV_SE_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.elapsed": "{span} har gått",
   "projects.code.task": "Uppgift",
   "projects.code.restarted": "Servern startades om medan detta pågick.",
+  "projects.code.needsReconcile": "Servern startades om efter extern aktivitet; kontrollera innan du försöker igen.",
   "projects.code.readOnly": "Skrivskyddad",
   "projects.code.toolCalls.one": "1 verktygsanrop",
   "projects.code.toolCalls.other": "{count} verktygsanrop",
