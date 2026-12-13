@@ -28,6 +28,7 @@ export const IT_IT_SHELL: Record<ShellKey, string> = {
   "age.now": "adesso",
   "settingsPage.appearance": "Aspetto",
   "settingsPage.layout": "Layout",
+  "settingsPage.mods": "Mod",
   "settingsPage.account": "Account",
   "settingsPage.assistant": "Stile di risposta",
   "settingsPage.memory": "Memoria",

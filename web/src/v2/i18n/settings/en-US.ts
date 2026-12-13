@@ -8,4 +8,6 @@ export const EN_US_SETTINGS: Partial<Record<SettingsKey, string>> = {
   "settings.reset.body": "This puts the theme, custom colors, fonts, glow, corner radius and the modular layout (rail order, hidden sections, workspace modules, density and inspector) back to Noevia's stock defaults on this device. Your chats, projects and Diary are not touched.",
   "settings.privacy.organising": "Chat organizing",
   "settings.privacy.mirrorNeeds": "Needs the Diary and chat organizing.",
+  "settings.mods.intro": "Declarative theme mods override color, corner radius and font tokens on this device. Every mod is validated against a strict token allowlist before it loads.",
+  "settings.mods.importErrUnsafe": "Refused unsafe CSS syntax or URLs. Only hex colors and listed token names are allowed.",
 };

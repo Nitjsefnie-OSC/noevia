@@ -28,6 +28,7 @@ export const NB_NO_SHELL: Record<ShellKey, string> = {
   "age.now": "nå",
   "settingsPage.appearance": "Utseende",
   "settingsPage.layout": "Oppsett",
+  "settingsPage.mods": "Utvidelser",
   "settingsPage.account": "Konto",
   "settingsPage.assistant": "Svarstil",
   "settingsPage.memory": "Minne",

@@ -3,10 +3,10 @@
 // that matched only by a task word says which word, so a person sees why it is in the list.
 
 /** Every Settings page, in the order the dialog lists them, and the ones only an administrator is offered (the panes also render nothing for anyone else). */
-export const SETTINGS_PAGE_LIST = ['Appearance', 'Layout', 'Account', 'Devices', 'Assistant', 'Memory', 'Integrations', 'Privacy', 'Your data', 'Providers', 'Engine', 'Environments', 'Members', 'Features', 'Backups', 'Web address', 'Advanced', 'Service tokens', 'General', 'Chat', 'Keybindings', 'About', 'Archive', 'Agent'] as const;
+export const SETTINGS_PAGE_LIST = ['Appearance', 'Layout', 'Mods', 'Account', 'Devices', 'Assistant', 'Memory', 'Integrations', 'Privacy', 'Your data', 'Providers', 'Engine', 'Environments', 'Members', 'Features', 'Backups', 'Web address', 'Advanced', 'Service tokens', 'General', 'Chat', 'Keybindings', 'About', 'Archive', 'Agent'] as const;
 /** The left list is grouped: each heading and the pages under it (a page the person is not offered is left out, and a group with none is not drawn). */
 export const SETTINGS_GROUPS: readonly { id: 'general' | 'agents' | 'connections' | 'admin' | 'more'; pages: readonly (typeof SETTINGS_PAGE_LIST)[number][] }[] = [
-  { id: 'general', pages: ['General', 'Appearance', 'Layout', 'Chat', 'Keybindings', 'Account', 'Assistant', 'Memory', 'Privacy', 'Your data'] },
+  { id: 'general', pages: ['General', 'Appearance', 'Layout', 'Mods', 'Chat', 'Keybindings', 'Account', 'Assistant', 'Memory', 'Privacy', 'Your data'] },
   { id: 'agents', pages: ['Providers', 'Engine', 'Agent', 'Integrations'] },
   { id: 'connections', pages: ['Environments', 'Devices', 'Web address'] },
   { id: 'admin', pages: ['Members', 'Service tokens', 'Features', 'Backups', 'Advanced'] },
@@ -17,6 +17,7 @@ export const SETTINGS_ADMIN_ONLY = ['Members', 'Service tokens', 'Features', 'Ba
 export const SETTINGS_KEYWORDS: Record<string, string> = {
   Appearance: 'theme dark light mode colour color palette accent font text motion animation reduce screen layout phone desktop tablet',
   Layout: 'sidebar rail order sections hide show density compact inspector home suggestions workspace',
+  Mods: 'mods mod theme tokens json import custom colour color radius font override',
   Account: 'profile name display password passkey fingerprint sign out sessions login security devices notifications enter send key diary',
   Devices: 'app password passwords obsidian webdav sync connect device native apps phone files',
   // The page's id stays "Assistant" (its address, `#/settings/assistant`); its visible name is "Response style" (#187), so "assistant" stays a task word.

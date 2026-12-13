@@ -23,6 +23,7 @@ import { DEFAULT_APPEARANCE, DEFAULT_THEME, useTheme } from './theme';
 import { SessionContext } from '../data/session';
 import { importAccountAppearance } from '../lib/appearance-import';
 import { DEFAULT_LAYOUT, clearUiPrefs, useLayout } from './layout';
+import { useMods } from './mods';
 import { ChatSurface } from '../surfaces/Chat';
 import { EngineAnimation } from '../surfaces/EngineAnimation';
 import { useDevicesStream } from '../data/engine-devices-stream';
@@ -126,7 +127,8 @@ export function AppShell() {
   const isWide = useIsWide();
   const notice = useSyncExternalStore(subscribeEntryNotice, entryNotice, () => '');
   const keyboardOpen = useKeyboardOpen();
-  const themeState = useTheme();
+  const modsState = useMods();
+  const themeState = useTheme(modsState.activeThemeOverrides);
   // B4: the account's saved light / dark / system choice from classic carries over once, on the first v2 load for this account.
   const setThemeChoice = themeState.setTheme;
   useEffect(() => { if (sessionUser) void importAccountAppearance(sessionUser.id, setThemeChoice); }, [sessionUser?.id, setThemeChoice]);
@@ -227,6 +229,7 @@ export function AppShell() {
     themeState.setTheme(DEFAULT_THEME);
     themeState.setAppearance(DEFAULT_APPEARANCE);
     layoutState.setLayout(DEFAULT_LAYOUT);
+    modsState.clearMods();
     setRailCollapsed(false);
     setInspectorOpen(true);
     clearUiPrefs(safeLocal);
@@ -428,7 +431,7 @@ export function AppShell() {
           </>
         )}
 
-        {settingsOpened && <Later fallback={null}><SettingsDialog open={settingsOpen} category={settingsCategory} onOpenChange={(o) => { setSettingsOpen(o); if (!o) setSettingsCategory(undefined); }} themeState={themeState} layoutState={layoutState} onResetUi={resetUi} /></Later>}
+        {settingsOpened && <Later fallback={null}><SettingsDialog open={settingsOpen} category={settingsCategory} onOpenChange={(o) => { setSettingsOpen(o); if (!o) setSettingsCategory(undefined); }} themeState={themeState} layoutState={layoutState} modsState={modsState} onResetUi={resetUi} /></Later>}
       </ShellContext.Provider>
     </TooltipProvider>
   );

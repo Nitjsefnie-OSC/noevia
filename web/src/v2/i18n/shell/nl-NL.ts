@@ -28,6 +28,7 @@ export const NL_NL_SHELL: Record<ShellKey, string> = {
   "age.now": "nu",
   "settingsPage.appearance": "Weergave",
   "settingsPage.layout": "Indeling",
+  "settingsPage.mods": "Mods",
   "settingsPage.account": "Account",
   "settingsPage.assistant": "Antwoordstijl",
   "settingsPage.memory": "Geheugen",

@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { usePref } from '../lib/persist';
 import { segDeviceTones, segTones } from '../lib/seg-tones';
+import type { ThemeModTokens } from './mods-model';
 
 export type ThemeChoice = 'system' | 'light' | 'dark';
 
@@ -190,7 +191,7 @@ export function resolveAppearance(stored: Partial<Appearance> | null | undefined
 }
 
 /** Theme mode + appearance, applied as attributes and custom properties on :root (live, no reload). */
-export function useTheme(): {
+export function useTheme(modOverrides: ThemeModTokens | null = null): {
   theme: ThemeChoice; setTheme: (t: ThemeChoice) => void;
   appearance: Appearance; setAppearance: (a: Appearance) => void; mode: 'light' | 'dark';
 } {
@@ -230,6 +231,23 @@ export function useTheme(): {
       ds.ambient = appearance.ambient;
       ds.radius = appearance.radius;
       if (appearance.reduceMotion) ds.motion = 'reduce'; else delete ds.motion;
+      root.style.removeProperty('--accent-fg');
+      if (modOverrides) {
+        if (modOverrides.bg) root.style.setProperty('--bg', modOverrides.bg);
+        if (modOverrides.surface) root.style.setProperty('--surface', modOverrides.surface);
+        if (modOverrides.text) root.style.setProperty('--text', modOverrides.text);
+        if (modOverrides.accent) {
+          root.style.setProperty('--accent', modOverrides.accent);
+          const fg = contrast(toHex([17, 17, 17]), modOverrides.accent) >= contrast(toHex([255, 255, 255]), modOverrides.accent)
+            ? toHex([17, 17, 17])
+            : toHex([255, 255, 255]);
+          root.style.setProperty('--accent-fg', fg);
+        }
+        if (modOverrides.radius) ds.radius = modOverrides.radius;
+        if (modOverrides.fontUi) ds.fontUi = modOverrides.fontUi;
+        if (modOverrides.fontDisplay) ds.fontDisplay = modOverrides.fontDisplay;
+        if (modOverrides.fontMono) ds.fontMono = modOverrides.fontMono;
+      }
       // The browser's own chrome (address bar, an installed app's title bar) follows the page background, not only the device setting.
       const chrome = normalizeColor(getComputedStyle(root).getPropertyValue('--bg'));
       if (chrome) document.querySelectorAll('meta[name="theme-color"]').forEach((m) => m.setAttribute('content', chrome));
@@ -237,7 +255,7 @@ export function useTheme(): {
     apply();
     mql.addEventListener('change', apply);
     return () => mql.removeEventListener('change', apply);
-  }, [theme, custom, appearance.preset, appearance.fontUi, appearance.fontDisplay, appearance.fontMono, appearance.ambient, appearance.radius, appearance.reduceMotion, appearance.trueBlack]);
+  }, [theme, custom, appearance.preset, appearance.fontUi, appearance.fontDisplay, appearance.fontMono, appearance.ambient, appearance.radius, appearance.reduceMotion, appearance.trueBlack, modOverrides]);
 
   return { theme, setTheme, appearance, setAppearance, mode };
 }

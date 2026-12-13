@@ -27,6 +27,7 @@ export const EN_GB_SHELL = {
   "age.now": "now",
   "settingsPage.appearance": "Appearance",
   "settingsPage.layout": "Layout",
+  "settingsPage.mods": "Mods",
   "settingsPage.account": "Account",
   "settingsPage.assistant": "Response style",
   "settingsPage.memory": "Memory",
