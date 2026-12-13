@@ -18,6 +18,10 @@ export type ApprovalState = 'open' | 'approved' | 'rejected' | 'expired';
 export interface AgentsFeedResponse { items: ApiFeedItemBase[]; next: number | null }
 export interface AgentsRunsResponse { runs: ApiAgentRun[] }
 
+/** Sent on window after agents are stopped, paused or resumed, so every control showing that state reads it again. `detail` names the sender. */
+export const AGENTS_CHANGED = 'noevia:agents-changed';
+const announce = (from: string) => window.dispatchEvent(new CustomEvent(AGENTS_CHANGED, { detail: from }));
+
 export class AgentsApiError extends Error {
   status: number;
   code?: string;
@@ -152,6 +156,8 @@ export async function putAgentsSettings(patch: { paused?: boolean; dailyTokenCap
   if (!parsed) throw new AgentsApiError(t('agents.err.changeNotConfirmed'), 502);
   return parsed;
 }
+
+export { announce as announceAgentsChanged };
 
 export async function stopAllAgents(): Promise<{ paused: boolean; cancelled: number }> {
   const raw = (await agentsFetch('/api/agents/stop', { method: 'POST', json: {} })) as { paused?: unknown; cancelled?: unknown };
@@ -397,6 +403,7 @@ export function useAgentsBackend(): AgentsBackendState {
       const next = await putAgentsSettings({ paused });
       if (mountedRef.current) setSettings(next);
       await loadAll();
+      announce('agents-page');
     },
     [loadAll],
   );
@@ -404,7 +411,15 @@ export function useAgentsBackend(): AgentsBackendState {
   const stopAll = useCallback(async () => {
     const res = await stopAllAgents();
     await loadAll();
+    announce('agents-page');
     return { cancelled: res.cancelled };
+  }, [loadAll]);
+
+  // A stop or resume from the shell (rail or phone sheet) is read here at once instead of at the next poll.
+  useEffect(() => {
+    const on = (e: Event) => { if ((e as CustomEvent).detail !== 'agents-page') void loadAll(); };
+    window.addEventListener(AGENTS_CHANGED, on);
+    return () => window.removeEventListener(AGENTS_CHANGED, on);
   }, [loadAll]);
 
   return {

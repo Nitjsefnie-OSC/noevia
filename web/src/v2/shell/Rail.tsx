@@ -2,7 +2,7 @@ import { useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   Archive, ArchiveRestore, ArrowLeft, Bot, BookOpen, Clock, LogOut, Cpu, Download, FolderInput, FolderKanban, ListFilter,
   MessageCircle, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Pencil, Pin, PinOff, Plus, Search, Server, Settings,
-  SlidersHorizontal, Sparkles, SquarePen, Trash2, UtensilsCrossed, ChevronRight, Code2, Hash, Library, Users, type LucideIcon, Activity, ListChecks, Workflow } from 'lucide-react';
+  SlidersHorizontal, Sparkles, SquarePen, Trash2, UtensilsCrossed, ChevronRight, Code2, Hash, Library, Users, type LucideIcon, Activity, ListChecks, Workflow, OctagonX, Play } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { plainError } from '../lib/errors';
 import { Button } from '../components/ui/button';
@@ -29,6 +29,7 @@ import { NoeviaMark } from '../components/NoeviaMark';
 import { visibleRailSections, type RailEntry } from './layout-model';
 import { quickActionVisible, surfaceVisible, type QuickActionId } from '../lib/unfinished-model';
 import { useNavFacts } from './nav-facts';
+import { useAgentStop } from './AgentStop';
 import { ARCHIVED_EVENT, takeArchivedRequest } from '../lib/entry-routes';
 import { destinationHits, fileHits, type Place } from '../lib/rail-search';
 import { SETTINGS_ADMIN_ONLY, SETTINGS_PAGE_LIST } from '../lib/settings-search';
@@ -63,17 +64,20 @@ const RAIL_ORDER: Surface[] = [...ORDER.slice(0, -1), 'ai', ORDER[ORDER.length -
 type Nav = (s: Surface, sub?: string) => void;
 
 function RailRow({
-  icon: Icon, label, active, collapsed, onClick, trailing,
-}: { icon: LucideIcon; label: string; active?: boolean; collapsed: boolean; onClick?: () => void; trailing?: ReactNode }) {
+  icon: Icon, label, active, collapsed, onClick, trailing, danger, disabled,
+}: { icon: LucideIcon; label: string; active?: boolean; collapsed: boolean; onClick?: () => void; trailing?: ReactNode; danger?: boolean; disabled?: boolean }) {
   const row = (
     <button
       type="button"
       onClick={onClick}
+      disabled={disabled}
       aria-label={collapsed ? label : undefined}
       aria-current={active ? 'page' : undefined}
       className={cn(
         'group flex h-row w-full items-center gap-2 rounded-md px-2 text-sm text-fg-muted transition-colors duration-instant hover:bg-hover hover:text-fg',
         active && 'bg-selected font-medium text-fg',
+        danger && 'text-danger hover:text-danger',
+        disabled && 'pointer-events-none opacity-60',
         collapsed && 'justify-center px-0',
       )}
     >
@@ -544,6 +548,7 @@ export function AgentRailSections({
   const onActivity = onAgents && sub === 'feed';
   const workflows = WORKSPACES.find((w) => w.id === 'n8n');
   const hermes = WORKSPACES.find((w) => w.id === 'hermes');
+  const stop = useAgentStop();
   return (
     <div data-agent-rail="" className="flex flex-col gap-3 pb-3">
       <section aria-label={t('rail.agent.section')} className="flex flex-col gap-0.5">
@@ -584,6 +589,17 @@ export function AgentRailSections({
           </button>
           {/* The agent rows above already mark the current page; the classic list marks none, so one row is ever highlighted. */}
           {moreOpen && <div data-agent-rail-classic=""><RailSections surface={null} collapsed={false} rail={rail} onNavigate={onNavigate} /></div>}
+        </section>
+      )}
+      {stop.shown && (
+        // The global Stop sits in the rail, outside the Agents page's own layout, so it is always one step away in Agent mode.
+        <section aria-label={t('rail.agent.controls')} data-agent-stop={stop.paused ? 'paused' : 'running'} className="flex flex-col gap-0.5 border-t border-border pt-3">
+          {stop.paused
+            ? <RailRow icon={Play} label={t('rail.agent.resume')} collapsed={collapsed} disabled={stop.busy} onClick={stop.resume}
+                trailing={<span className="text-xs text-warning">{t('rail.agent.pausedBadge')}</span>} />
+            : <RailRow icon={OctagonX} label={t('rail.agent.stop')} collapsed={collapsed} danger disabled={stop.busy} onClick={stop.askStop} />}
+          {!collapsed && <p role="status" className={cn('px-2 text-xs', stop.note?.tone === 'error' ? 'text-danger' : 'text-fg-subtle')}>{stop.note?.text ?? ''}</p>}
+          {stop.dialog}
         </section>
       )}
     </div>
