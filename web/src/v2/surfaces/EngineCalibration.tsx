@@ -12,12 +12,19 @@ import '../i18n/engine';
 import { useT } from '../i18n';
 import { formatDay } from '../i18n/format';
 
+const JOB_STATUS = ['running', 'passed', 'failed', 'cancelled', 'interrupted'] as const;
+const EVIDENCE_STATE = ['verified', 'failed', 'reported', 'stale', 'unverified', 'unavailable'] as const;
+const EVIDENCE_CATEGORY = ['context_capacity', 'vision', 'mtp_acceptance', 'throughput'] as const;
+const known = <T extends string>(list: readonly T[], v: unknown): v is T => typeof v === 'string' && (list as readonly string[]).includes(v);
 const MIN_BUDGET = 15;
 const MAX_BUDGET = 1800;
 
 /** F7: Native calibration runner (GET/POST /api/models/calibration, POST /api/models/calibration/cancel) and measured model evidence (GET /api/models/evidence). */
 export function EngineCalibration({ model }: { model: string }) {
   const t = useT();
+  const statusText = (v: unknown) => (known(JOB_STATUS, v) ? t(`engine.cal.status.${v}`) : t('engine.cal.status.recorded'));
+  const stateText = (v: unknown) => (known(EVIDENCE_STATE, v) ? t(`engine.cal.state.${v}`) : t('engine.cal.state.unavailable'));
+  const categoryText = (v: string) => (known(EVIDENCE_CATEGORY, v) ? t(`engine.cal.cat.${v}`) : v);
   const [cal, setCal] = useState<CalibrationState | null>(null);
   const [unavailable, setUnavailable] = useState(false);
   const [calError, setCalError] = useState<string | null>(null);
@@ -113,7 +120,7 @@ export function EngineCalibration({ model }: { model: string }) {
           <CardTitle>{t('engine.cal.title')}</CardTitle>
           {job && (
             <Badge variant={job.status === 'passed' ? 'success' : job.status === 'failed' ? 'destructive' : 'outline'}>
-              {job.status}
+              {statusText(job.status)}
             </Badge>
           )}
         </CardHeader>
@@ -173,7 +180,7 @@ export function EngineCalibration({ model }: { model: string }) {
             <ul className="flex flex-col gap-1 text-xs text-fg-muted">
               {history.slice(0, 5).map((entry, idx) => (
                 <li key={idx} className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-field/40 px-2.5 py-1.5 tabular-nums">
-                  <span>{entry.status || 'recorded'}</span>
+                  <span>{statusText(entry.status)}</span>
                   <span className="text-fg-subtle">{entry.at ? formatDay(new Date(entry.at)) : '—'}</span>
                 </li>
               ))}
@@ -196,9 +203,9 @@ export function EngineCalibration({ model }: { model: string }) {
             <ul className="flex flex-col divide-y divide-border">
               {evidence.categories.map((cat) => (
                 <li key={cat.category} className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs">
-                  <span className="font-medium text-fg">{cat.category}</span>
+                  <span className="font-medium text-fg">{categoryText(cat.category)}</span>
                   <span className="flex items-center gap-2 text-fg-subtle tabular-nums">
-                    <Badge variant={cat.state === 'measured' ? 'success' : 'outline'}>{cat.state}</Badge>
+                    <Badge variant={cat.state === 'verified' ? 'success' : cat.state === 'failed' ? 'destructive' : 'outline'}>{stateText(cat.state)}</Badge>
                     {cat.at && <span>{formatDay(new Date(cat.at))}</span>}
                   </span>
                 </li>
