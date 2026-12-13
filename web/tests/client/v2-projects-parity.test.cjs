@@ -94,3 +94,87 @@ test('D12: ProjectHome shows 8 chats initially and reveals all chats when Show a
     await d.waitFor(() => d.qa('[data-project-chat-row]').length === 8, { what: 'collapsed back to 8', timeout: 2000 });
   });
 });
+
+const pressKey = (d, el, key) => d.act(async () => {
+  el.dispatchEvent(new d.w.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+});
+
+test('D3: name-only edit sends no icon key; no-icon project stays without an icon after a goal edit; goal maxLength=2000', async () => {
+  const projects = [
+    { id: 'p1', name: 'With Icon', goal: 'Keep goal', icon: 'book', pinned: false, updatedAt: 300, chats: [], files: [], memories: [] },
+    { id: 'p2', name: 'Plain Proj', goal: 'Initial goal', pinned: false, updatedAt: 200, chats: [], files: [], memories: [] },
+  ];
+  const patches = [];
+  const handler = (rel, method, body) => {
+    if (rel === '/api/workspace') return { projects, freeChats: [] };
+    if (rel === '/api/features') return { flags: {}, features: [] };
+    const m = /^\/api\/projects\/([^/]+)\/config$/.exec(rel);
+    if (m && method === 'POST') {
+      const p = projects.find((x) => x.id === m[1]);
+      patches.push({ id: m[1], body: { ...body } });
+      Object.assign(p, body);
+      return { ok: true };
+    }
+    return undefined;
+  };
+  await withDom(server, { role: 'admin', hash: '#/projects', handler }, async (d) => {
+    await mountProjects(d);
+
+    // 1. Name-only edit on p1 -> must send ONLY { name }, no icon key and no goal key
+    await pressKey(d, d.q('button[aria-label="With Icon actions"]'), 'Enter');
+    await d.click(await d.waitFor(() => d.byText('[role="menuitem"]', 'Edit details'), { what: 'Edit details menuitem' }));
+    const dialog1 = await d.waitFor(() => d.q('[role="dialog"]'), { what: 'Edit dialog' });
+    const ta1 = dialog1.querySelector('textarea');
+    assert.equal(ta1.getAttribute('maxlength'), '2000', 'goal textarea has maxLength=2000');
+    await d.setValue(dialog1.querySelector('input'), 'With Icon Renamed');
+    await d.click(d.byText('[role="dialog"] button', 'Save'));
+    await d.waitFor(() => !d.q('[role="dialog"]'), { what: 'dialog closed after name edit', timeout: 2500 });
+    assert.equal(patches.length, 1);
+    assert.deepEqual(patches[0], { id: 'p1', body: { name: 'With Icon Renamed' } });
+    assert.equal('icon' in patches[0].body, false, 'name-only edit sends no icon key');
+
+    // 2. Goal-only edit on no-icon project p2 -> must send ONLY { goal }, no icon key, and p2 stays without an icon
+    await pressKey(d, d.q('button[aria-label="Plain Proj actions"]'), 'Enter');
+    await d.click(await d.waitFor(() => d.byText('[role="menuitem"]', 'Edit details'), { what: 'Edit details for p2' }));
+    const dialog2 = await d.waitFor(() => d.q('[role="dialog"]'), { what: 'Edit dialog for p2' });
+    await d.setValue(dialog2.querySelector('textarea'), 'Updated goal only');
+    await d.click(d.byText('[role="dialog"] button', 'Save'));
+    await d.waitFor(() => !d.q('[role="dialog"]'), { what: 'dialog closed after goal edit', timeout: 2500 });
+    assert.equal(patches.length, 2);
+    assert.deepEqual(patches[1], { id: 'p2', body: { goal: 'Updated goal only' } });
+    assert.equal('icon' in patches[1].body, false, 'goal-only edit on no-icon project sends no icon key');
+    assert.equal(projects[1].icon, undefined, 'no-icon project stays without an icon');
+  });
+});
+
+test('D1: togglePin disables menu item while pending and ignores duplicate trigger', async () => {
+  const projects = [
+    { id: 'p1', name: 'Alpha', goal: 'G', pinned: false, updatedAt: 300, chats: [], files: [], memories: [] },
+  ];
+  let pinCalls = 0;
+  let resolvePin;
+  const handler = (rel, method, body) => {
+    if (rel === '/api/workspace') return { projects, freeChats: [] };
+    if (rel === '/api/features') return { flags: {}, features: [] };
+    if (rel === '/api/projects/p1/config' && method === 'POST') {
+      pinCalls++;
+      return new Promise((r) => {
+        resolvePin = () => { Object.assign(projects[0], body); r({ ok: true }); };
+      });
+    }
+    return undefined;
+  };
+  await withDom(server, { role: 'admin', hash: '#/projects', handler }, async (d) => {
+    await mountProjects(d);
+    await pressKey(d, d.q('button[aria-label="Alpha actions"]'), 'Enter');
+    await d.click(await d.waitFor(() => d.byText('[role="menuitem"]', 'Pin'), { what: 'Pin menuitem' }));
+    await d.waitFor(() => pinCalls === 1, { what: 'first pin request in flight', timeout: 2000 });
+    // Re-open menu while first pin is still in flight -> Pin item must be disabled
+    await pressKey(d, d.q('button[aria-label="Alpha actions"]'), 'Enter');
+    const pinItem = await d.waitFor(() => d.byText('[role="menuitem"]', 'Pin'), { what: 'Pin menuitem while pending' });
+    assert.equal(pinItem.getAttribute('aria-disabled'), 'true', 'Pin menu item disabled while pending');
+    resolvePin();
+    await d.waitFor(() => d.q('[data-project-pinned]'), { what: 'pinned badge shown after resolve', timeout: 2500 });
+    assert.equal(pinCalls, 1, 'only one pin request sent');
+  });
+});

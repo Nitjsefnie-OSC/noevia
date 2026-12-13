@@ -71,21 +71,28 @@ function EditProjectDialog({ project, onClose }: { project: Project | null; onCl
   const { refresh } = useWorkspace();
   const [name, setName] = useState('');
   const [goal, setGoal] = useState('');
-  const [icon, setIcon] = useState('folder');
+  const [icon, setIcon] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     if (!project) return;
     setName(project.name);
     setGoal(project.goal || '');
-    setIcon(project.icon && PROJECT_ICON_OPTIONS.includes(project.icon) ? project.icon : 'folder');
+    setIcon(project.icon ?? '');
     setError(null);
   }, [project]);
   const submit = async () => {
     if (!project || !name.trim() || busy) return;
+    const nextName = name.trim();
+    const nextGoal = goal.trim();
+    const patch: Partial<Pick<Project, 'name' | 'goal' | 'icon'>> = {};
+    if (nextName !== project.name) patch.name = nextName;
+    if (nextGoal !== (project.goal || '')) patch.goal = nextGoal;
+    if (icon && icon !== (project.icon ?? '')) patch.icon = icon;
+    if (Object.keys(patch).length === 0) { onClose(); return; }
     setBusy(true); setError(null);
     try {
-      await saveProjectConfig(project.id, { name: name.trim(), goal: goal.trim(), icon });
+      await saveProjectConfig(project.id, patch);
       await refresh();
       onClose();
     } catch (e) {
@@ -98,7 +105,7 @@ function EditProjectDialog({ project, onClose }: { project: Project | null; onCl
         <DialogHeader><DialogTitle>{t('projects.edit.title')}</DialogTitle><DialogDescription>{t('projects.edit.desc')}</DialogDescription></DialogHeader>
         <form className="flex flex-col gap-3" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
           <label className="flex flex-col gap-1 text-sm">{t('projects.new.name')}<Input value={name} onChange={(e) => setName(e.target.value)} autoFocus maxLength={120} aria-label={t('projects.new.nameAria')} /></label>
-          <label className="flex flex-col gap-1 text-sm">{t('projects.new.goal')} <span className="text-xs text-fg-subtle">{t('projects.new.optional')}</span><Textarea value={goal} onChange={(e) => setGoal(e.target.value)} rows={3} aria-label={t('projects.new.goalAria')} className="min-h-20 rounded-md px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-brand bg-field" /></label>
+          <label className="flex flex-col gap-1 text-sm">{t('projects.new.goal')} <span className="text-xs text-fg-subtle">{t('projects.new.optional')}</span><Textarea value={goal} onChange={(e) => setGoal(e.target.value)} rows={3} maxLength={2000} aria-label={t('projects.new.goalAria')} className="min-h-20 rounded-md px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-brand bg-field" /></label>
           <fieldset className="flex flex-col gap-1.5">
             <legend className="text-sm">{t('projects.edit.icon')}</legend>
             <div className="grid grid-cols-6 gap-1.5">
@@ -180,6 +187,7 @@ export function Library({ onOpen, onNew }: { onOpen: (p: Project) => void; onNew
   const [sort, setSort] = useState<ProjectSort>('recent');
   const [archiving, setArchiving] = useState<Project | null>(null);
   const [editing, setEditing] = useState<Project | null>(null);
+  const [pinningId, setPinningId] = useState<string | null>(null);
   const archive = useSetArchived();
   const lists = useMemo(() => splitProjects(projects, query, sort), [projects, query, sort]);
   const live = useMemo(() => splitProjects(projects).active, [projects]);
@@ -187,9 +195,12 @@ export function Library({ onOpen, onNew }: { onOpen: (p: Project) => void; onNew
   const filtered = tab === 'archived' ? lists.archived : lists.active;
   const flip = async (p: Project, archived: boolean) => { setArchiving(null); setFailure(null); await archive.set(p, archived); };
   const togglePin = async (p: Project) => {
+    if (pinningId === p.id) return;
+    setPinningId(p.id);
     setFailure(null);
     try { await saveProjectConfig(p.id, pinPatch(!p.pinned)); await refresh(); }
     catch (e) { setFailure(plainError(e, t('projects.lib.pinFailed'))); }
+    finally { setPinningId((cur) => (cur === p.id ? null : cur)); }
   };
   const remove = async () => {
     if (!doomed) return;
@@ -242,7 +253,7 @@ export function Library({ onOpen, onNew }: { onOpen: (p: Project) => void; onNew
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()}>
                     <DropdownMenuItem onSelect={() => onOpen(p)}>{t('projects.lib.open')}</DropdownMenuItem>
-                    <DropdownMenuItem onSelect={() => void togglePin(p)}>{p.pinned ? <PinOff /> : <Pin />} {p.pinned ? t('projects.lib.unpin') : t('projects.lib.pin')}</DropdownMenuItem>
+                    <DropdownMenuItem disabled={pinningId === p.id} onSelect={() => void togglePin(p)}>{p.pinned ? <PinOff /> : <Pin />} {p.pinned ? t('projects.lib.unpin') : t('projects.lib.pin')}</DropdownMenuItem>
                     <DropdownMenuItem onSelect={() => setEditing(p)}><Pencil /> {t('projects.lib.editDetails')}</DropdownMenuItem>
                     {p.archived
                       ? <DropdownMenuItem onSelect={() => void flip(p, false)}><ArchiveRestore /> {t('projects.lib.restoreProject')}</DropdownMenuItem>
@@ -320,10 +331,14 @@ export function ProjectHome({ project }: { project: Project }) {
   const [confirming, setConfirming] = useState<Project | null>(null);
   const [editing, setEditing] = useState<Project | null>(null);
   const [pinError, setPinError] = useState<string | null>(null);
+  const [pinning, setPinning] = useState(false);
   const togglePin = async () => {
+    if (pinning) return;
+    setPinning(true);
     setPinError(null);
     try { await saveProjectConfig(project.id, pinPatch(!project.pinned)); await refresh(); }
     catch (e) { setPinError(plainError(e, t('projects.lib.pinFailed'))); }
+    finally { setPinning(false); }
   };
   const overview = (
     <Column width="page" className="grid grid-cols-1 gap-8 py-10 lg:grid-cols-3">
@@ -337,7 +352,7 @@ export function ProjectHome({ project }: { project: Project }) {
             <DropdownMenu>
               <DropdownMenuTrigger asChild><Button variant="ghost" size="icon-sm" aria-label={t('projects.home.actions')}><MoreHorizontal /></Button></DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                <DropdownMenuItem onSelect={() => void togglePin()}>{project.pinned ? <PinOff /> : <Pin />} {project.pinned ? t('projects.lib.unpin') : t('projects.lib.pin')}</DropdownMenuItem>
+                <DropdownMenuItem disabled={pinning} onSelect={() => void togglePin()}>{project.pinned ? <PinOff /> : <Pin />} {project.pinned ? t('projects.lib.unpin') : t('projects.lib.pin')}</DropdownMenuItem>
                 <DropdownMenuItem onSelect={() => setEditing(project)}><Pencil /> {t('projects.lib.editDetails')}</DropdownMenuItem>
                 <DropdownMenuItem onSelect={() => setConfirming(project)}><Archive /> {t('projects.lib.archiveProject')}</DropdownMenuItem>
               </DropdownMenuContent>
