@@ -56,6 +56,14 @@ NOEVIA_READ_TOKEN= NOEVIA_READ_TOKEN_FILE="$work/no-such-token" bash "$script" "
 check "a monorepo tree builds with no read token and no secret" \
   '[ $rc -eq 0 ] && grep -q -- "-f $work/mono/noevia/build/web.Dockerfile" "$log" && ! grep -q -- "--secret" "$log"'
 
+# NOEVIA_BUILD_EXTRA_ARGS (CI layer cache) reaches a local docker build; unset leaves the call unchanged.
+: > "$log"
+NOEVIA_BUILD_EXTRA_ARGS="--load --cache-from type=gha,scope=t" bash "$script" "$sha" "$work/mono" >/dev/null 2>&1; rc=$?
+check "extra build args are passed to a local build" '[ $rc -eq 0 ] && grep -q -- "--load --cache-from type=gha,scope=t" "$log"'
+: > "$log"
+bash "$script" "$sha" "$work/mono" >/dev/null 2>&1
+check "no extra args by default" '! grep -q -- "--cache-from" "$log"'
+
 printf '{"version":"0.2.0+abc"}\n' > "$work/versionjson"
 bash "$script" "$sha" "$work/ctx" >/dev/null 2>&1; rc=$?
 check "mis-stamped version.json fails" '[ $rc -ne 0 ]'

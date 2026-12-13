@@ -15,6 +15,8 @@
 #   --local-build               Force building on the local Docker daemon, overriding $NOEVIA_BUILD_HOST_SSH.
 #   --ssh-opt <opt>             Extra option passed to ssh (repeatable; also $NOEVIA_BUILD_HOST_SSH_OPTS).
 #   --remote-dir <dir>          Remote staging root for --build-host (default: $NOEVIA_BUILD_HOST_REMOTE_DIR or /tmp).
+#   NOEVIA_BUILD_EXTRA_ARGS     Optional extra `docker build` flags for a local build (space-separated), e.g. CI's
+#                               "--load --cache-from type=gha --cache-to type=gha,mode=max". Unset on servers: no change.
 #   tree-dir defaults to $COWORK_SOURCE_DIR when set, else the current directory.
 # Tag: cowork-web:<sha> (the tag compose.yaml expects).
 set -euo pipefail
@@ -113,6 +115,10 @@ if grep -q 'id=gh_read' "$dockerfile"; then
   gh_secret="$(gh_read_secret_arg)" || exit 2
   secret_args=(--secret "$gh_secret")
 fi
+extra_build_args=()
+if [ -n "${NOEVIA_BUILD_EXTRA_ARGS:-}" ]; then
+  read -r -a extra_build_args <<< "$NOEVIA_BUILD_EXTRA_ARGS"
+fi
 oci_args=()
 while IFS= read -r line; do
   oci_args+=("$line")
@@ -162,6 +168,7 @@ else
     --build-arg "COWORK_VERSION=$sha" \
     --build-arg REQUIRE_RELEASE_VERSION=1 \
     "${oci_args[@]}" \
+    ${extra_build_args[@]+"${extra_build_args[@]}"} \
     -t "$image" "$tree"
   stamped="$(docker run --rm --entrypoint cat "$image" /app/dist/version.json)"
 fi
