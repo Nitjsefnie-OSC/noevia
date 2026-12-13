@@ -371,4 +371,13 @@ export const SV_SE_DIARY: Record<DiaryKey, string> = {
   "diary.api.slowExport": "Exporten tog för lång tid. Försök igen när lagringen är tillgänglig.",
   "diary.api.zipBig": "Välj en ZIP-fil på upp till 32 MB. Större arkiv måste återställas av administratören.",
   "diary.api.slowImport": "Svaret tog för lång tid. Försök igen med samma fil och mappnamn för att se om importen blev klar.",
+  "diary.fi.searchContents": "Sök i filer",
+  "diary.fi.searchingContents": "Söker i filer…",
+  "diary.fi.stopSearch": "Stoppa",
+  "diary.fi.contentResultsAria": "Träffar i filer",
+  "diary.fi.noContentMatch": "Inga träffar i filer.",
+  "diary.fi.contentPartial": "Visar de första träffarna. Avgränsa sökningen för att se fler.",
+  "diary.fi.template": "Mall",
+  "diary.fi.templateBlank": "Tom anteckning",
+  "diary.fe.outline": "Disposition",
 };

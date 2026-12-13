@@ -371,4 +371,13 @@ export const NL_NL_DIARY: Record<DiaryKey, string> = {
   "diary.api.slowExport": "De export duurde te lang. Probeer het opnieuw als de opslag beschikbaar is.",
   "diary.api.zipBig": "Kies een ZIP tot 32 MB. Grotere archieven moeten door de beheerder worden hersteld.",
   "diary.api.slowImport": "Het antwoord duurde te lang. Probeer hetzelfde bestand en dezelfde mapnaam opnieuw om te zien of de import is afgerond.",
+  "diary.fi.searchContents": "Zoeken in bestanden",
+  "diary.fi.searchingContents": "Zoeken in bestanden…",
+  "diary.fi.stopSearch": "Stoppen",
+  "diary.fi.contentResultsAria": "Resultaten in bestanden",
+  "diary.fi.noContentMatch": "Geen overeenkomsten in bestanden.",
+  "diary.fi.contentPartial": "Toont de eerste resultaten. Verfijn je zoekopdracht voor meer.",
+  "diary.fi.template": "Sjabloon",
+  "diary.fi.templateBlank": "Lege notitie",
+  "diary.fe.outline": "Overzicht",
 };

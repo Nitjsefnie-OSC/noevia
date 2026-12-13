@@ -565,6 +565,7 @@ const state = {
   diaryStorage: { health: ['down', 'slow', 'backup-failed'].includes(process.env.QA_STORAGE) ? process.env.QA_STORAGE : 'ok', mode: process.env.QA_STORAGE === 'legacy' ? 'legacy' : 'managed', backup: 'complete', importCalls: 0 },
   diary: { trash: [], files: {
     'Garden plan.md': { content: '# Garden plan\n\nSynthetic plan: beans, tomatoes and a long row of herbs.\n\nSee also [[Notes/Ideas]] and [[Missing note]].\n', version: 'v1' },
+    ...(process.env.QA_DIARY_TEMPLATES === '1' ? { 'Templates/Note.md': { content: '# {{title}}\n\n## Summary\n\n## Next steps\n', version: 'v1' } } : {}),
     'MEMORY.md': { content: '# Memory\n\nSynthetic standing notes.\n', version: 'v1' },
     'Notes/Ideas.md': { content: '# Ideas\n\nA synthetic idea that links back to [[Garden plan]].\n', version: 'v1' },
     'Notes/Reading list.md': { content: '# Reading list\n\n- A synthetic book\n', version: 'v1' },

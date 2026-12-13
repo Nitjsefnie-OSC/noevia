@@ -371,4 +371,13 @@ export const IT_IT_DIARY: Record<DiaryKey, string> = {
   "diary.api.slowExport": "L’esportazione ha impiegato troppo tempo. Riprova quando l’archiviazione sarà disponibile.",
   "diary.api.zipBig": "Scegli uno ZIP fino a 32 MB. Gli archivi più grandi devono essere ripristinati dall’amministratore.",
   "diary.api.slowImport": "La risposta ha impiegato troppo tempo. Riprova con lo stesso file e lo stesso nome di cartella per controllare se l’importazione è terminata.",
+  "diary.fi.searchContents": "Cerca nei file",
+  "diary.fi.searchingContents": "Ricerca nei file…",
+  "diary.fi.stopSearch": "Ferma",
+  "diary.fi.contentResultsAria": "Risultati nei file",
+  "diary.fi.noContentMatch": "Nessuna corrispondenza nei file.",
+  "diary.fi.contentPartial": "Mostra i primi risultati. Restringi la ricerca per vederne altri.",
+  "diary.fi.template": "Modello",
+  "diary.fi.templateBlank": "Nota vuota",
+  "diary.fe.outline": "Struttura",
 };

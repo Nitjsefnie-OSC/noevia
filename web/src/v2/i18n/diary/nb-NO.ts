@@ -371,4 +371,13 @@ export const NB_NO_DIARY: Record<DiaryKey, string> = {
   "diary.api.slowExport": "Eksporten tok for lang tid. Prøv igjen når lagringen er tilgjengelig.",
   "diary.api.zipBig": "Velg en ZIP-fil på opptil 32 MB. Større arkiver må gjenopprettes av administratoren.",
   "diary.api.slowImport": "Svaret tok for lang tid. Prøv samme fil og mappenavn igjen for å sjekke om importen ble ferdig.",
+  "diary.fi.searchContents": "Søk i filer",
+  "diary.fi.searchingContents": "Søker i filer…",
+  "diary.fi.stopSearch": "Stopp",
+  "diary.fi.contentResultsAria": "Treff i filer",
+  "diary.fi.noContentMatch": "Ingen treff i filer.",
+  "diary.fi.contentPartial": "Viser de første treffene. Begrens søket for å se flere.",
+  "diary.fi.template": "Mal",
+  "diary.fi.templateBlank": "Tomt notat",
+  "diary.fe.outline": "Disposisjon",
 };

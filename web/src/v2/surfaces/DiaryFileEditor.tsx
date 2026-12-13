@@ -10,7 +10,7 @@ import {
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { invalidateFileListings, randomSessionId, readFile, writeFile, type DiaryFile } from '../../shared/diary-workspace';
 import { MarkdownPreview } from '../../shared/markdown-preview';
-import { wikiLinkNameFor, wikiLinkQueryAt } from '../../shared/diary-markdown';
+import { markdownOutline, wikiLinkNameFor, wikiLinkQueryAt } from '../../shared/diary-markdown';
 import { saveFailure } from '../lib/diary-model';
 import {
   checkNewPath, fileSaveFailure, isFileDirty, listFileDraftPaths, moveConsequence, moveHalfDone, readFileDraft, resolveWikiLink, titleOf, writeFileDraft,
@@ -224,6 +224,16 @@ export function DiaryFileEditor({ userId, path, known, listing, managed, onOpen,
   };
 
   const knownSet = useMemo(() => new Set(known), [known]);
+  const headings = useMemo(() => markdownOutline(text), [text]);
+  const jumpToHeading = (offset: number) => {
+    if (mode !== 'edit') {
+      setMode('edit');
+      requestAnimationFrame(() => { const el = box.current; if (el) { el.focus(); el.setSelectionRange(offset, offset); } });
+      return;
+    }
+    const el = box.current;
+    if (el) { el.focus(); el.setSelectionRange(offset, offset); }
+  };
   const drafts = useMemo(() => { const s = draftStore(); return s ? listFileDraftPaths(s, userId).filter((p) => p !== path) : []; }, [userId, path, dirty]);
 
   const ready = load.phase === 'ready';
@@ -260,6 +270,21 @@ export function DiaryFileEditor({ userId, path, known, listing, managed, onOpen,
             ))}
           </div>
 
+          {headings.length >= 2 && (
+            <nav data-diary-outline="" aria-label={t('diary.fe.outline')} className="flex flex-wrap items-center gap-1 rounded-md bg-surface px-2.5 py-1.5 text-xs">
+              <span className="mr-1 text-fg-subtle">{t('diary.fe.outline')}</span>
+              {headings.map((h) => (
+                <button
+                  key={`${h.offset}:${h.label}`}
+                  type="button"
+                  onClick={() => jumpToHeading(h.offset)}
+                  className="rounded-md px-2 py-1 text-fg-muted transition-colors duration-instant hover:bg-hover hover:text-fg"
+                >
+                  {h.label}
+                </button>
+              ))}
+            </nav>
+          )}
           {mode === 'edit' ? (
             <div className="relative">
               <Textarea
