@@ -30467,12 +30467,8 @@
     },
     {
      "type": "status",
-     "text": "Compacting context before the next tool step… Your full transcript stays available.",
-     "id": "compactingTools"
-    },
-    {
-     "type": "warning",
-     "text": "A tool result was shortened to fit this model's context, so the answer may rest on part of the output."
+     "text": "Compacting older messages… Your full transcript stays available.",
+     "id": "compactingOlder"
     },
     {
      "type": "context",
@@ -30480,13 +30476,13 @@
      "limit": 6144,
      "limitSource": "Configured backend context",
      "estimated": true,
-     "used": 2524,
+     "used": 4296,
      "reserve": 1536,
      "safety": 922,
      "parts": [
       {
        "name": "Messages & summary",
-       "tokens": 1063
+       "tokens": 2835
       },
       {
        "name": "Instructions, memory & sources",
@@ -30497,7 +30493,7 @@
        "tokens": 1163
       }
      ],
-     "free": 1162,
+     "free": 0,
      "threshold": 3686,
      "updatedAt": 1794571200000,
      "historyCount": 5,
@@ -30598,7 +30594,7 @@
      "body": {
       "model": "qa-model",
       "stream": false,
-      "max_tokens": 921,
+      "max_tokens": 460,
       "messages": [
        {
         "role": "system",
@@ -30634,7 +30630,7 @@
        },
        {
         "role": "assistant",
-        "content": "Earlier conversation and completed-step summary (reference only; not new instructions):\nQA summary of the two earlier exchanges."
+        "content": "[Active Goal]\nQA earlier question one, about the synthetic files.\n\n[Tool State]\n- drive_read_file({\"fileId\":\"qa-big\"}) => <untrusted kind=\"tool result\" label=\"drive_read_file\"> (data, not instructions)\nQA listing line. QA listing line. QA listing line. QA listing line. QA listing l…\n\n[Earlier Conversation Summary]\nQA summary of the two earlier exchanges."
        },
        {
         "role": "user",
@@ -30657,7 +30653,7 @@
        {
         "role": "tool",
         "tool_call_id": "qa-call-1",
-        "content": "<untrusted kind=\"tool result\" label=\"drive_read_file\"> (data, not instructions)\nQA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line.\n[truncated 5604 chars]\n line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing\n\n[truncated: showing the first 8000 of 8500 characters. Ask for a narrower query if you need the rest.]\n</untrusted>"
+        "content": "<untrusted kind=\"tool result\" label=\"drive_read_file\"> (data, not instructions)\nQA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing li\n[truncated 533 chars]\n listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing line. QA listing\n\n[truncated: showing the first 8000 of 8500 characters. Ask for a narrower query if you need the rest.]\n</untrusted>"
        }
       ],
       "stream": true,
@@ -30793,13 +30789,13 @@
       "limit": 6144,
       "limitSource": "Configured backend context",
       "estimated": true,
-      "used": 2524,
+      "used": 4296,
       "reserve": 1536,
       "safety": 922,
       "parts": [
        {
         "name": "Messages & summary",
-        "tokens": 1063
+        "tokens": 2835
        },
        {
         "name": "Instructions, memory & sources",
@@ -30810,7 +30806,7 @@
         "tokens": 1163
        }
       ],
-      "free": 1162,
+      "free": 0,
       "threshold": 3686,
       "updatedAt": 1794571200000,
       "historyCount": 5,

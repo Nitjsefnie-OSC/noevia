@@ -145,3 +145,19 @@ test('a failed read leaves the chat usable: a long chat says "not measured yet",
     assert.match(d.text(), /Line 0/);
   });
 });
+
+test('compactionPolicyFor computes T = min(300_000, hardCtx - R) for 32K, 128K, 262K, 1M presets and fallback', async () => {
+  const { compactionPolicyFor, meterView } = await server.ssrLoadModule('/src/v2/lib/context-model.ts');
+  assert.deepEqual(compactionPolicyFor(32768), { hardCtx: 32768, reserve: 13108, threshold: 19660, target: 9830 });
+  assert.deepEqual(compactionPolicyFor(131072), { hardCtx: 131072, reserve: 32768, threshold: 98304, target: 49152 });
+  assert.deepEqual(compactionPolicyFor(262144), { hardCtx: 262144, reserve: 32768, threshold: 229376, target: 114688 });
+  assert.deepEqual(compactionPolicyFor(1048576), { hardCtx: 1048576, reserve: 125830, threshold: 300000, target: 150000 });
+  assert.deepEqual(compactionPolicyFor(0), { hardCtx: 8192, reserve: 3277, threshold: 4915, target: 2457 });
+  const view1m = meterView(
+    [{ id: 'a', role: 'user', content: 'x' }],
+    meter(200000, { limit: 1048576, reserve: 8192, safety: 117638, threshold: 300000 }),
+    false,
+  );
+  assert.equal(view1m.meter.threshold, 300000);
+  assert.equal(view1m.meter.limit, 1048576);
+});

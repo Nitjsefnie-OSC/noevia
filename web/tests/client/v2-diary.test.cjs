@@ -361,7 +361,9 @@ test('recovery: unsaved text survives a reload, a draft for another day is offer
     // Continue the past day's draft.
     await click(byText('button', 'Continue it'));
     await settle();
-    assert.equal(q('textarea').value, 'Unsaved synthetic thoughts for the past day.');
+    // The past day opens as a day (notes): the restored, unsaved text is shown there with Save entry on.
+    assert.ok(q('[data-diary-notes]').textContent.includes('Unsaved synthetic thoughts for the past day.'));
+    assert.equal(byText('button', 'Save entry').disabled, false);
     // Discard today's draft (now listed as the other one): a confirm first.
     await click(byText('button', 'Discard'));
     assert.match(q('[role=alertdialog]').textContent, /Discard this unsaved writing/);
@@ -466,7 +468,7 @@ test('calendar opens exactly the chosen file without a write, then restores its 
     await click(active());
     await settle();
     assert.ok(world.requests.some(r => r.method === 'POST' && r.body?.path === 'Entries/' + chosen + '.md'));
-    assert.ok(q('textarea[aria-label="Diary entry"]'));
+    assert.ok(q('[data-diary-notes]'), 'the chosen day opens as notes');
     assert.equal(puts(world).length, 0);
     await click(q('[data-back-month]'));
     await settle();
@@ -542,4 +544,119 @@ test('this month: on a narrow screen the same summary opens as a sheet and a day
     assert.ok(world.requests.some((r) => r.method === 'POST' && /^Entries\/\d{4}-\d{2}-\d{2}\.md$/.test(r.body?.path ?? '')));
     assert.equal(puts(world).length, 0);
   }, { files: MONTH_FILES });
+});
+
+// ── D2: a day opened from the calendar reads as notes (redesign 1G) ─────────────────────────────
+
+const notesModel = () => ssr('/src/v2/lib/diary-notes.ts');
+
+test('notes: only `## HH:MM` headings already in the file split a day; nothing else, and no time is made up', async () => {
+  const { parseNotes } = await notesModel();
+  assert.deepEqual(parseNotes(''), []);
+  assert.deepEqual(parseNotes('One piece of writing.\n\n## Garden\n\nStill the same note.').map((n) => [n.time, n.text]),
+    [[null, 'One piece of writing.\n\n## Garden\n\nStill the same note.']], 'an ordinary heading does not split a note');
+  const body = 'Morning words.\n\n## 09:15\n\nFirst synthetic note.\n\n## 20:40\n\nSecond line one.\nSecond line two.\n';
+  assert.deepEqual(parseNotes(body).map((n) => [n.time, n.text]), [[null, 'Morning words.'], ['09:15', 'First synthetic note.'], ['20:40', 'Second line one.\nSecond line two.']]);
+  for (const n of parseNotes(body)) assert.equal(body.slice(n.start, n.end), n.text, 'offsets point at the note text');
+  assert.deepEqual(parseNotes('## 25:00\n\nNot a time.').map((n) => n.time), [null], '25:00 is not a clock time');
+  assert.deepEqual(parseNotes('## 07:05').map((n) => [n.time, n.text]), [['07:05', '']], 'an empty timed note is still a note');
+});
+
+test('notes: adding appends under its own time and editing changes only that note; every other byte stays', async () => {
+  const { appendNote, replaceNote, noteTime } = await notesModel();
+  assert.equal(appendNote('', '  New synthetic note. ', '08:00'), '## 08:00\n\nNew synthetic note.');
+  assert.equal(appendNote('Old words.\n\n', 'Next.', '21:05'), 'Old words.\n\n## 21:05\n\nNext.');
+  assert.equal(appendNote('Old words.', '   ', '21:05'), 'Old words.', 'an empty note adds nothing');
+  const body = 'Lead *kept*  \n\n## 09:15\n\nFirst synthetic note.\n\n\n## 20:40\n\nSecond.\n';
+  const edited = replaceNote(body, 1, 'First note, changed.');
+  assert.equal(edited, 'Lead *kept*  \n\n## 09:15\n\nFirst note, changed.\n\n\n## 20:40\n\nSecond.\n', 'spacing, emphasis and other notes untouched');
+  assert.equal(replaceNote(body, 9, 'x'), body, 'an unknown note changes nothing');
+  assert.equal(replaceNote('## 07:05', 0, 'Filled in.'), '## 07:05\n\nFilled in.');
+  assert.equal(replaceNote('## 07:05\n## 08:00\n\nB.', 0, 'A.'), '## 07:05\n\nA.\n\n## 08:00\n\nB.');
+  assert.match(noteTime(new Date(2026, 0, 2, 7, 4)), /^07:04$/);
+});
+
+test('day view: a day opens as notes, a new note is saved to the day file with its time and the version it read', async () => {
+  await withDom(async ({ mount, screen, settle, setValue, click, q, qa, byText, world }) => {
+    await mount(await screen());
+    await settle();
+    await setValue(q('#diary-other-day'), PAST);
+    await click(byText('button', 'Open day'));
+    await settle();
+    assert.ok(q('[data-diary-notes]'), 'the day opens as notes');
+    assert.deepEqual(qa('[data-diary-note]').map((n) => n.textContent.includes('A synthetic walk by the river.')), [true]);
+    assert.equal(q('[data-diary-note] time'), null, 'a note with no time in the file shows none');
+    assert.equal(byText('button', 'Add note').disabled, true);
+    await setValue(q('textarea[aria-label="New note"]'), 'A second synthetic note.');
+    await click(byText('button', 'Add note'));
+    await settle();
+    const put = puts(world)[0].body;
+    assert.equal(put.version, 'v1');
+    assert.equal(put.path, `Entries/${PAST}.md`);
+    assert.match(put.content, new RegExp(`^# ${PAST}\\n\\nA synthetic walk by the river\\.\\n\\n## ([01]\\d|2[0-3]):[0-5]\\d\\n\\nA second synthetic note\\.\\n$`));
+    assert.equal(qa('[data-diary-note]').length, 2);
+    assert.match(q('[data-diary-note="1"] time').textContent, /^\d\d:\d\d$/);
+    assert.equal(q('textarea[aria-label="New note"]').value, '', 'the box is empty once the note is saved');
+  }, { files: PAST_FILE });
+});
+
+test('day view: Edit changes one note only, and Whole page shows the full text and is remembered', async () => {
+  const files = { [`Entries/${PAST}.md`]: `# ${PAST}\n\nLead words.\n\n## 09:15\n\nFirst synthetic note.\n\n## 20:40\n\nSecond synthetic note.\n` };
+  await withDom(async ({ mount, screen, settle, setValue, click, q, qa, byText, world, w }) => {
+    await mount(await screen());
+    await settle();
+    await setValue(q('#diary-other-day'), PAST);
+    await click(byText('button', 'Open day'));
+    await settle();
+    assert.deepEqual(qa('[data-diary-note] time').map((n) => n.textContent), ['09:15', '20:40']);
+    await click(q('button[aria-label="Edit note 2"]'));
+    await settle();
+    const box = q('textarea[aria-label="Edit note 2"]');
+    assert.equal(box.value, 'First synthetic note.');
+    assert.equal(byText('button', 'Save note').disabled, true, 'nothing to save until the text changes');
+    await setValue(box, 'First synthetic note, revised.');
+    await click(byText('button', 'Save note'));
+    await settle();
+    assert.equal(puts(world)[0].body.content, `# ${PAST}\n\nLead words.\n\n## 09:15\n\nFirst synthetic note, revised.\n\n## 20:40\n\nSecond synthetic note.\n`);
+    await click(byText('button', 'Whole page'));
+    await settle();
+    assert.match(q('textarea[aria-label="Diary entry"]').value, /## 09:15\n\nFirst synthetic note, revised\./);
+    assert.equal(JSON.parse(w.localStorage.getItem('noevia.v2.diaryDayLayout')), 'page');
+  }, { files });
+});
+
+test('day view: a note added while the day changed elsewhere is not saved over it; the conflict choice appears and the note stays', async () => {
+  await withDom(async ({ mount, screen, settle, setValue, click, q, byText, world }) => {
+    await mount(await screen());
+    await settle();
+    await setValue(q('#diary-other-day'), PAST);
+    await click(byText('button', 'Open day'));
+    await settle();
+    world.externalEdit(`Entries/${PAST}.md`, `# ${PAST}\n\nChanged in another synthetic browser.\n`);
+    await setValue(q('textarea[aria-label="New note"]'), 'A note written at the same time.');
+    await click(byText('button', 'Add note'));
+    await settle();
+    assert.equal(world.files[`Entries/${PAST}.md`].content, `# ${PAST}\n\nChanged in another synthetic browser.\n`, 'the other change is kept');
+    assert.ok(byText('button', 'Use the saved version'), 'the person chooses');
+    assert.ok(q('[data-diary-notes]').textContent.includes('A note written at the same time.'), 'the note is still on screen');
+    assert.equal(byText('button', 'Add note').disabled, true, 'no new note while the conflict is open');
+  }, { files: PAST_FILE });
+});
+
+test('day view: a half-written note comes back after a reload in the same tab', async () => {
+  await withDom(async ({ mount, unmount, screen, settle, setValue, click, q, byText }) => {
+    await mount(await screen());
+    await settle();
+    await setValue(q('#diary-other-day'), PAST);
+    await click(byText('button', 'Open day'));
+    await settle();
+    await setValue(q('textarea[aria-label="New note"]'), 'Half a synthetic thought');
+    await unmount();
+    await mount(await screen());
+    await settle();
+    await setValue(q('#diary-other-day'), PAST);
+    await click(byText('button', 'Open day'));
+    await settle();
+    assert.equal(q('textarea[aria-label="New note"]').value, 'Half a synthetic thought');
+  }, { files: PAST_FILE });
 });

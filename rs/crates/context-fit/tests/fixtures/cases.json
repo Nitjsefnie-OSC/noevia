@@ -1,5 +1,5 @@
 {
- "core": "2cd9f63571d5617ad7e19177732285729ca5c7fc",
+ "core": "5d83d0e8e2306aff3a75d0da36f17999d46fe899",
  "tokens": [
   {
    "v": "",
@@ -235,7 +235,7 @@
     "limit": 100000,
     "used": 22,
     "reserve": 8192,
-    "safety": 15000,
+    "safety": 24576,
     "parts": [
      {
       "name": "Messages & summary",
@@ -250,8 +250,8 @@
       "tokens": 0
      }
     ],
-    "free": 76786,
-    "threshold": 76808
+    "free": 67210,
+    "threshold": 67232
    }
   }
  ],

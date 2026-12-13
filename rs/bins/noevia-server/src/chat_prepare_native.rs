@@ -434,14 +434,37 @@ pub async fn engine_health(app: &App) -> Option<JValue> {
             let props = router.get(&q, None, PROPS_TIMEOUT).await.ok();
             let props_ok = props.as_ref().is_some_and(|p| p.ok);
             let body = props.and_then(|p| p.body);
-            let ctx = if props_ok {
+            let ctx_from_props = if props_ok {
                 body.as_ref()
                     .and_then(|b| b.pointer("/default_generation_settings/n_ctx"))
-                    .and_then(serde_json::Value::as_i64)
-                    .filter(|n| *n > 0)
+                    .and_then(serde_json::Value::as_u64)
+                    .filter(|n| *n >= context_fit::MIN_VALID_CTX)
             } else {
                 None
             };
+            let ctx_from_args = args
+                .as_ref()
+                .and_then(serde_json::Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect::<Vec<String>>()
+                })
+                .and_then(|list| context_fit::parse_ctx_size_from_args(&list))
+                .and_then(|parsed| {
+                    if parsed >= context_fit::MIN_VALID_CTX {
+                        Some(parsed)
+                    } else if parsed == 0 {
+                        meta.as_ref()
+                            .and_then(|m| m.get("n_ctx_train"))
+                            .and_then(serde_json::Value::as_u64)
+                            .filter(|n| *n >= context_fit::MIN_VALID_CTX)
+                    } else {
+                        None
+                    }
+                });
+            let ctx = remember_or_recall_ctx(id, ctx_from_props.or(ctx_from_args));
             let slots = if props_ok {
                 body.as_ref()
                     .and_then(|b| b.get("total_slots"))
@@ -4193,4 +4216,24 @@ mod explicit_role_thinking_tests {
             &[]
         ));
     }
+}
+
+fn remember_or_recall_ctx(model: &str, observed: Option<u64>) -> Option<u64> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let Ok(mut map) = cache.lock() else {
+        return observed;
+    };
+    if let Some(v) = observed.filter(|n| *n >= context_fit::MIN_VALID_CTX) {
+        if map.len() >= 256 && !map.contains_key(model) {
+            if let Some(k) = map.keys().next().cloned() {
+                map.remove(&k);
+            }
+        }
+        map.insert(model.to_owned(), v);
+        return Some(v);
+    }
+    map.get(model).copied()
 }

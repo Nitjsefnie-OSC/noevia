@@ -207,7 +207,12 @@ function createLlamaCppManager({ budgetWatchDir = null, baseUrl, apiKey, fetchJs
       models.push(...await Promise.all(loaded.slice(i, i + 4).map(async model => {
         let props;
         try { props = await request('/props' + modelQuery(model.id)); } catch {}
-        const context = props?.ok ? Number(props.body?.default_generation_settings?.n_ctx) : NaN;
+        const propsCtx = props?.ok ? Number(props.body?.default_generation_settings?.n_ctx) : NaN;
+        const argsCtx = require('./chat-context.cjs').extractHardCtxFromModelEntry(model);
+        const freshCtx = Number.isSafeInteger(propsCtx) && propsCtx >= 2048 ? propsCtx : (argsCtx ?? NaN);
+        const chatCtx = require('./chat-context.cjs');
+        if (Number.isSafeInteger(freshCtx) && freshCtx >= 2048) chatCtx.rememberHardCtx(model.id, freshCtx);
+        const context = Number.isSafeInteger(freshCtx) && freshCtx >= 2048 ? freshCtx : (chatCtx.recallHardCtx(model.id) ?? NaN);
         const slots = props?.ok ? Number(props.body?.total_slots) : NaN;
         return { model_name: model.id, loaded: true, ...(model.status?.value === 'sleeping' ? { sleeping: true } : {}), backend_alive: props?.ok === true,
           recipe_options: { native_profile: require('node:crypto').createHash('sha256').update(JSON.stringify([model.id,model.status?.args,model.meta])).digest('hex'), ...(Number.isSafeInteger(context) && context > 0 ? { ctx_size: context } : {}) },

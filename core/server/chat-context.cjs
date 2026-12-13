@@ -11,10 +11,105 @@ const fingerprint = value => crypto.createHash('sha256').update(JSON.stringify(v
 function stateFile(dir, id) { return path.join(dir, 'context-' + fingerprint(String(id)) + '.json'); }
 function read(dir, id) { try { return JSON.parse(fs.readFileSync(stateFile(dir,id),'utf8')); } catch { return {}; } }
 function save(dir,id,state,assertActive) { assertActive?.(); fs.mkdirSync(dir,{recursive:true}); const file=stateFile(dir,id),tmp=file+'.'+crypto.randomUUID(); fs.writeFileSync(tmp,JSON.stringify(state),{mode:0o600}); fs.renameSync(tmp,file); }
+const COMPACTION_THRESHOLD_CAP = 300000;
+const OVERFLOW_EXHAUSTED_TEXT = 'This conversation is too long to continue here. Start a new chat; your earlier messages are kept.';
+const OVERFLOW_RESERVE_FLOOR = 32768;
+const OVERFLOW_RESERVE_PCT = 12;
+const FALLBACK_HARD_CTX = 8192;
+const MIN_VALID_CTX = 2048;
+const lastKnownHardCtx = new Map();
+function rememberHardCtx(model, ctx) {
+  if (!model || !Number.isSafeInteger(ctx) || ctx < MIN_VALID_CTX) return;
+  lastKnownHardCtx.set(String(model), ctx);
+  if (lastKnownHardCtx.size > 256) lastKnownHardCtx.delete(lastKnownHardCtx.keys().next().value);
+}
+function recallHardCtx(model) {
+  if (!model) return null;
+  return lastKnownHardCtx.get(String(model)) ?? null;
+}
+function resolveHardCtxForModel(model, observed) {
+  if (Number.isSafeInteger(observed) && observed >= MIN_VALID_CTX) {
+    rememberHardCtx(model, observed);
+    return observed;
+  }
+  return recallHardCtx(model) ?? FALLBACK_HARD_CTX;
+}
+const HEADER_ACTIVE_GOAL = '[Active Goal]';
+const HEADER_OPEN_DECISIONS = '[Open Decisions]';
+const HEADER_TOOL_STATE = '[Tool State]';
+const HEADER_SUMMARY = '[Earlier Conversation Summary]';
+
+function compactionPolicy(hardCtx) {
+  const h = Number.isFinite(hardCtx) && hardCtx > 0 ? Math.floor(hardCtx) : FALLBACK_HARD_CTX;
+  const pctReserve = Math.ceil((h * OVERFLOW_RESERVE_PCT) / 100);
+  const rawReserve = Math.max(OVERFLOW_RESERVE_FLOOR, pctReserve);
+  const outputReserve = require('./thinking-budget.cjs').outputBudget(h);
+  const smallWindowCap = Math.floor(h / 4) + Math.ceil((h * 15) / 100);
+  const reserve = Math.min(rawReserve, smallWindowCap);
+  const threshold = Math.min(COMPACTION_THRESHOLD_CAP, Math.max(0, h - reserve));
+  const target = Math.floor(threshold / 2);
+  const hardMargin = Math.min(4096, Math.ceil((h * 5) / 100));
+  const hardCeiling = Math.max(0, h - outputReserve - hardMargin);
+  return { hardCtx: h, reserve, threshold, target, outputReserve, hardCeiling };
+}
+
+function parsePositiveOrZeroInt(raw) {
+  if (typeof raw !== 'string' && typeof raw !== 'number') return null;
+  const text = String(raw).trim().replace(/^\+/, '');
+  if (!/^\d+$/.test(text)) return null;
+  const n = Number(text);
+  return Number.isSafeInteger(n) ? n : null;
+}
+
+function parseCtxSizeFromArgs(args) {
+  if (!Array.isArray(args)) return null;
+  let found = null;
+  for (let i = 0; i < args.length; i++) {
+    const arg = typeof args[i] === 'string' ? args[i] : '';
+    let value = null;
+    if (arg === '--ctx-size' || arg === '-c' || arg === '--n-ctx') {
+      value = args[++i];
+    } else if (arg.startsWith('--ctx-size=')) {
+      value = arg.slice('--ctx-size='.length);
+    } else if (arg.startsWith('-c=')) {
+      value = arg.slice('-c='.length);
+    } else if (arg.startsWith('--n-ctx=')) {
+      value = arg.slice('--n-ctx='.length);
+    }
+    if (value !== null && value !== undefined) {
+      const n = parsePositiveOrZeroInt(value);
+      if (n !== null && (n === 0 || n >= MIN_VALID_CTX)) found = n;
+    }
+  }
+  return found;
+}
+
+function extractHardCtxFromModelEntry(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  const fromRecipe = Number(entry?.recipe_options?.ctx_size);
+  if (Number.isFinite(fromRecipe) && fromRecipe >= MIN_VALID_CTX) return Math.floor(fromRecipe);
+  const args = Array.isArray(entry?.status?.args) ? entry.status.args : Array.isArray(entry?.args) ? entry.args : null;
+  if (args) {
+    const parsed = parseCtxSizeFromArgs(args);
+    if (parsed !== null && parsed >= MIN_VALID_CTX) return parsed;
+    if (parsed === 0) {
+      const nativeCtx = Number(entry?.meta?.n_ctx_train ?? entry?.meta?.contextLength);
+      if (Number.isFinite(nativeCtx) && nativeCtx >= MIN_VALID_CTX) return Math.floor(nativeCtx);
+    }
+  }
+  for (const candidate of [entry.ctx_size, entry.n_ctx, entry.context_length, entry?.status?.ctx_size, entry?.status?.n_ctx]) {
+    const n = Number(candidate);
+    if (Number.isFinite(n) && n >= MIN_VALID_CTX) return Math.floor(n);
+  }
+  return null;
+}
+
 function runtimeLimit(health, model) {
   const entry=health?.all_models_loaded?.find(m=>m.model_name===model && m.loaded && m.backend_alive!==false);
-  const configured=Number(entry?.recipe_options?.ctx_size);
-  return Number.isFinite(configured)&&configured>=2048 ? {limit:Math.floor(configured),limitSource:'Configured backend context'} : {limit:8192,limitSource:'Conservative fallback; backend limit unavailable'};
+  const configured=extractHardCtxFromModelEntry(entry);
+  return configured !== null && configured >= MIN_VALID_CTX
+    ? {limit:configured,limitSource:'Configured backend context'}
+    : {limit:FALLBACK_HARD_CTX,limitSource:'Conservative fallback; backend limit unavailable'};
 }
 // Hosted/custom OpenAI-compatible providers (#536): no backend to ask, so a person's stated
 // context size wins, else a default sized for current hosted models rather than the local 8k floor.
@@ -103,8 +198,8 @@ function applySummary(messages,state) {
 function measure(messages,tools,limit,source,model) {
  const system=messages.filter(m=>m.role==='system'), other=messages.filter(m=>m.role!=='system');
  const parts=[{name:'Messages & summary',tokens:other.reduce((n,m)=>n+tokens(m),0)}, {name:'Instructions, memory & sources',tokens:system.reduce((n,m)=>n+tokens(m),0)}, {name:'Tools',tokens:tools.length?tokens(tools):0}];
- const used=parts.reduce((n,p)=>n+p.tokens,0), reserve=require('./thinking-budget.cjs').outputBudget(limit), safety=Math.ceil(limit*.15);
- return {model,limit,limitSource:source,estimated:true,used,reserve,safety,parts,free:Math.max(0,limit-used-reserve-safety),threshold:limit-reserve-safety,updatedAt:Date.now()};
+ const used=parts.reduce((n,p)=>n+p.tokens,0), policy=compactionPolicy(limit), reserve=policy.outputReserve, safety=Math.max(0,policy.reserve-reserve), threshold=policy.threshold;
+ return {model,limit,limitSource:source,estimated:true,used,reserve,safety,parts,free:Math.max(0,threshold-used),threshold,updatedAt:Date.now()};
 }
 function biggestPart(parts) { return parts.reduce((a,b)=>b.tokens>a.tokens?b:a); }
 // Structural + fit validation for a compaction candidate, run before it is ever
@@ -321,4 +416,209 @@ const busy=new Set();
 async function prepare(options){const key=stateFile(options.dir,options.id);if(busy.has(key))throw Error('This chat is already preparing context. Wait for that request to finish.');busy.add(key);try{return await prepareUnlocked(options);}finally{busy.delete(key);}}
 // R1 measurement, opt-in with CONTEXT_LOG=1; never breaks a chat.
 function logRound({dir,assertActive,...entry}){if(process.env.CONTEXT_LOG!=='1')return;try{const log=require('./context-log.cjs');const record=log.record(entry);assertActive?.();log.append(dir,record);}catch(e){console.warn('[context-log] write failed:',e.message);}}
-module.exports={IMAGE_TOKENS,MESSAGE_TOO_LONG,MESSAGE_TOO_LONG_CODE,logRound,tokens,read,save,runtimeLimit,resolveRuntimeLimit,hostedLimit,recordLoad,expectedLoadSeconds,loadingStatus,waitingStatus,HOSTED_DEFAULT_LIMIT,applySummary,measure,prepare,compactContinuation,providerError,CONTEXT_FULL_TEXT,STREAM_FAILED_TEXT,STREAM_FAILED_PARTIAL_TEXT};
+const MAX_CHECKPOINT_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+function checkpointFile(dir, id) { return path.join(dir, 'compaction-checkpoint-' + fingerprint(String(id)) + '.json'); }
+function deleteCompactionCheckpoint(dir, id) {
+  if (!dir || id == null || id === '') return;
+  try { fs.rmSync(checkpointFile(dir, id), { force: true }); } catch {}
+}
+function saveCompactionCheckpoint(dir, id, checkpoint, assertActive, { now = Date.now() } = {}) {
+  if (!dir) return;
+  assertActive?.();
+  fs.mkdirSync(dir, { recursive: true });
+  const file = checkpointFile(dir, id);
+  let previous = {};
+  try { previous = JSON.parse(fs.readFileSync(file, 'utf8')) || {}; } catch {}
+  const history = Array.isArray(previous.history) ? [...previous.history] : [];
+  if (previous.current && typeof previous.current === 'object') history.push(previous.current);
+  const fresh = history.filter((entry) => !Number.isFinite(entry?.savedAt) || (now - entry.savedAt) <= MAX_CHECKPOINT_AGE_MS);
+  const current = { ...checkpoint, savedAt: now };
+  const tmp = file + '.' + crypto.randomUUID();
+  fs.writeFileSync(tmp, JSON.stringify({ current, history: fresh.slice(-10) }), { mode: 0o600 });
+  fs.renameSync(tmp, file);
+}
+
+function extractPreservedState(messages) {
+  let activeGoal = null;
+  const openDecisions = [];
+  const toolState = [];
+  const callNames = [];
+  const pushUnique = (arr, item) => { const t = String(item || '').trim(); if (t && !arr.includes(t)) arr.push(t); };
+  const extractTagged = (line, prefixes) => {
+    const trimmed = line.trim();
+    const lower = trimmed.toLowerCase();
+    for (const p of prefixes) {
+      if (lower.startsWith(p)) {
+        const rest = trimmed.slice(p.length).trim();
+        if (rest) return rest;
+      }
+    }
+    return null;
+  };
+  for (const m of messages || []) {
+    if (typeof m?.content === 'string') {
+      for (const line of m.content.split(/\r?\n/)) {
+        if (!activeGoal) {
+          const g = extractTagged(line, ['project goal:', 'active goal:', 'goal:']);
+          if (g) activeGoal = g;
+        }
+        const d = extractTagged(line, ['open decision:', 'pending decision:', 'pending approval:', 'decision:']);
+        if (d) pushUnique(openDecisions, d);
+      }
+    }
+    if (m?.role === 'assistant' && Array.isArray(m.tool_calls)) {
+      for (const c of m.tool_calls) {
+        callNames.push({ id: c?.id || '', name: c?.function?.name || 'tool', args: c?.function?.arguments || '{}' });
+      }
+    } else if (m?.role === 'tool') {
+      const matched = callNames.find((c) => c.id === (m.tool_call_id || ''));
+      const label = matched ? `${matched.name}(${matched.args})` : (m.tool_call_id ? `tool[${m.tool_call_id}]` : 'tool');
+      const raw = typeof m.content === 'string' ? m.content.trim() : '';
+      const preview = raw.length <= 160 ? raw : raw.slice(0, 160) + '…';
+      pushUnique(toolState, preview ? `${label} => ${preview}` : `${label} => completed`);
+    }
+  }
+  for (const c of callNames) {
+    const hasResult = (messages || []).some((m) => m?.role === 'tool' && m.tool_call_id === c.id);
+    if (!hasResult) pushUnique(toolState, `${c.name}(${c.args}) => pending`);
+  }
+  if (!activeGoal) {
+    const firstUser = (messages || []).find((m) => m?.role === 'user' && typeof m.content === 'string');
+    const trimmed = firstUser?.content?.trim() || '';
+    if (trimmed && trimmed.length <= 4096) activeGoal = trimmed;
+  }
+  return { activeGoal, openDecisions, toolState };
+}
+
+function formatPreservedBlock(preserved, summary) {
+  const sections = [];
+  if (preserved?.activeGoal && String(preserved.activeGoal).trim()) sections.push(`${HEADER_ACTIVE_GOAL}\n${String(preserved.activeGoal).trim()}`);
+  if (preserved?.openDecisions?.length) sections.push(`${HEADER_OPEN_DECISIONS}\n${preserved.openDecisions.map((d) => `- ${d}`).join('\n')}`);
+  if (preserved?.toolState?.length) sections.push(`${HEADER_TOOL_STATE}\n${preserved.toolState.map((t) => `- ${t}`).join('\n')}`);
+  if (summary && String(summary).trim()) sections.push(`${HEADER_SUMMARY}\n${String(summary).trim()}`);
+  return sections.length ? sections.join('\n\n') : null;
+}
+
+function buildCompactedPrefix(system, preserved, summary, tail) {
+  const out = [...system];
+  const block = formatPreservedBlock(preserved, summary);
+  if (block) out.push({ role: 'assistant', content: block });
+  out.push(...tail);
+  return out;
+}
+
+function extractiveSummary(older, maxTokens) {
+  const budgetChars = Math.max(128, Math.max(0, maxTokens - 24) * 3);
+  let out = '';
+  for (const m of older) {
+    const r = m?.role || 'message';
+    let text = typeof m?.content === 'string' ? m.content.trim() : '';
+    if (!text && r === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length) {
+      text = 'called tools: ' + m.tool_calls.map((c) => c?.function?.name || 'tool').join(', ');
+    }
+    if (!text) continue;
+    const firstLine = text.split(/\r?\n/)[0].slice(0, 180);
+    if (!firstLine) continue;
+    const line = `- [${r}] ${firstLine}\n`;
+    if (out.length + line.length > budgetChars) break;
+    out += line;
+  }
+  return out.trimEnd() || `Compacted ${older.length} earlier messages.`;
+}
+
+async function compactOverflow({ messages, tools = [], limit, limitSource = '', model = '', reason = 'post_step_overflow', trimCeiling = null, beforeCompact = null, summarize, onStatus = () => {} }) {
+  const policy = compactionPolicy(limit);
+  const beforeMeter = measure(messages, tools, limit, limitSource, model);
+  let systemCount = 0;
+  while (systemCount < messages.length && messages[systemCount]?.role === 'system') systemCount++;
+  const system = messages.slice(0, systemCount);
+  const original = messages.slice(systemCount);
+  const preserved = extractPreservedState(messages);
+  const checkpoint = {
+    reason,
+    hardCtx: policy.hardCtx,
+    threshold: policy.threshold,
+    target: policy.target,
+    usedBefore: beforeMeter.used,
+    messageCount: messages.length,
+    prefixDigest: fingerprint(messages),
+    activeGoal: preserved.activeGoal,
+    openDecisions: preserved.openDecisions,
+    toolState: preserved.toolState,
+  };
+  if (typeof beforeCompact === 'function') await beforeCompact(checkpoint);
+
+  const boundaries = [];
+  for (let i = 0; i < original.length; i++) {
+    if (original[i]?.role === 'user' && validToolGroups(original.slice(0, i)) && validToolGroups(original.slice(i))) boundaries.push(i);
+  }
+  const summaryMaxTokens = Math.min(1536, Math.max(256, Math.floor(policy.target / 4)));
+  const summaryAllowance = Math.min(2048, Math.max(512, Math.floor(policy.target / 3)));
+  let cut = 0;
+  const forceReduce = trimCeiling !== null;
+  if (boundaries.length) {
+    let found = null;
+    for (const c of boundaries) {
+      if (c === 0) {
+        if (forceReduce && boundaries.length > 1) continue;
+        if (measure(buildCompactedPrefix(system, preserved, null, original), tools, limit, limitSource, model).used <= policy.target) { found = 0; break; }
+        continue;
+      }
+      const probe = buildCompactedPrefix(system, preserved, null, original.slice(c));
+      if (measure(probe, tools, limit, limitSource, model).used + summaryAllowance <= policy.target) { found = c; break; }
+    }
+    cut = found !== null ? found : boundaries[boundaries.length - 1];
+  }
+  const older = original.slice(0, cut);
+  let tail = original.slice(cut);
+  let summaryText = null;
+  let usedExtractiveFallback = false;
+  if (older.length) {
+    onStatus('Compacting older messages… Your full transcript stays available.', 'compactingOlder');
+    const batchBudget = Math.max(512, Math.floor(policy.threshold * 0.45));
+    let summary = '', batch = [], calls = 0, failed = false;
+    const flush = async () => {
+      if (!batch.length || typeof summarize !== 'function') return;
+      try {
+        const res = await summarize(summary, batch, summaryMaxTokens);
+        if (typeof res !== 'string' || !res.trim() || tokens(res) > summaryAllowance) { failed = true; return; }
+        summary = res.trim(); batch = [];
+      } catch { failed = true; }
+    };
+    for (const msg of older) {
+      if (tokens(msg) > batchBudget) { failed = true; break; }
+      if (tokens(batch) + tokens(msg) + tokens(summary) > batchBudget) {
+        if (++calls > 24) { failed = true; break; }
+        await flush();
+        if (failed) break;
+      }
+      batch.push(msg);
+    }
+    if (!failed) await flush();
+    if (failed || !summary.trim()) { usedExtractiveFallback = true; summaryText = extractiveSummary(older, summaryMaxTokens); }
+    else summaryText = summary;
+  }
+  const effectiveCeiling = trimCeiling !== null ? trimCeiling : policy.hardCeiling;
+  let trimmed = false;
+  const currentUsed = (list) => measure(buildCompactedPrefix(system, preserved, summaryText, list), tools, limit, limitSource, model).used;
+  if (currentUsed(tail) > effectiveCeiling) {
+    tail = tail.map((m) => ({ ...m }));
+    const idxs = tail.map((m, i) => (m?.role === 'tool' && typeof m.content === 'string' ? i : -1)).filter((i) => i >= 0)
+      .sort((a, b) => tail[b].content.length - tail[a].content.length);
+    for (const i of idxs) {
+      const used = currentUsed(tail);
+      if (used <= effectiveCeiling) break;
+      const cur = tail[i].content.length;
+      if (cur <= TOOL_RESULT_FLOOR) continue;
+      const keep = Math.max(TOOL_RESULT_FLOOR, cur - ((used - effectiveCeiling) * 3 + 128));
+      const shortened = keepHeadAndTail(tail[i].content, keep);
+      if (shortened !== tail[i].content) { tail[i].content = shortened; trimmed = true; }
+    }
+  }
+  const next = buildCompactedPrefix(system, preserved, summaryText, tail);
+  const meter = measure(next, tools, limit, limitSource, model);
+  const state = cut > 0 ? { summary: formatPreservedBlock(preserved, summaryText), covered: cut, prefix: fingerprint(older), compactedAt: Date.now() } : {};
+  return { messages: next, meter, state, checkpoint, compacted: cut > 0 || trimmed, covered: cut, usedExtractiveFallback };
+}
+
+module.exports={IMAGE_TOKENS,MESSAGE_TOO_LONG,MESSAGE_TOO_LONG_CODE,COMPACTION_THRESHOLD_CAP,OVERFLOW_RESERVE_FLOOR,OVERFLOW_RESERVE_PCT,FALLBACK_HARD_CTX,MIN_VALID_CTX,compactionPolicy,parseCtxSizeFromArgs,extractHardCtxFromModelEntry,rememberHardCtx,recallHardCtx,resolveHardCtxForModel,MAX_CHECKPOINT_AGE_MS,checkpointFile,deleteCompactionCheckpoint,saveCompactionCheckpoint,extractPreservedState,formatPreservedBlock,buildCompactedPrefix,extractiveSummary,compactOverflow,logRound,tokens,read,save,runtimeLimit,resolveRuntimeLimit,hostedLimit,recordLoad,expectedLoadSeconds,loadingStatus,waitingStatus,HOSTED_DEFAULT_LIMIT,applySummary,measure,prepare,compactContinuation,providerError,OVERFLOW_EXHAUSTED_TEXT,CONTEXT_FULL_TEXT,STREAM_FAILED_TEXT,STREAM_FAILED_PARTIAL_TEXT};

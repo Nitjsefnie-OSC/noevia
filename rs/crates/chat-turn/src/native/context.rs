@@ -136,6 +136,29 @@ impl<H: Host> Turn<'_, H> {
         let started = host.now_ms();
         #[allow(clippy::cast_possible_truncation)]
         let now_i = started as i64;
+        // Owner rule §3(b): run the pre-compaction save/checkpoint hook BEFORE compaction runs.
+        {
+            let policy = context_fit::CompactionPolicy::for_hard_ctx(limit);
+            let pre_meter = context_fit::measure(&p.messages, &tools, limit);
+            if p.compact_only || pre_meter.used > policy.threshold {
+                let preserved = context_fit::extract_preserved_state(&p.messages);
+                let cp = context_fit::CompactionCheckpoint {
+                    reason: if p.compact_only {
+                        "manual_compaction".to_owned()
+                    } else {
+                        "pre_turn_compaction".to_owned()
+                    },
+                    hard_ctx: policy.hard_ctx,
+                    threshold: policy.threshold,
+                    target: policy.target,
+                    used_before: pre_meter.used,
+                    message_count: p.messages.len(),
+                    preserved,
+                    prefix_digest: context_fit::fingerprint(&JValue::Arr(p.messages.clone())),
+                };
+                let _ = host.save_compaction_checkpoint(id, &cp).await;
+            }
+        }
         let summarize = |summary: String, older: Vec<JValue>, max_tokens: u64| {
             self.summarize(summary, older, max_tokens)
         };
@@ -383,22 +406,22 @@ impl<H: Host> Turn<'_, H> {
             JValue::Arr(rows) => rows.clone(),
             _ => Vec::new(),
         };
-        let configured = rows.iter().find(|m| alive(m)).map_or(f64::NAN, |e| {
-            js::to_number(e.get("recipe_options").get("ctx_size"))
-        });
-        let (limit, source) = if configured.is_finite() && configured >= 2048.0 {
-            // Floored, at least 2048: a context size.
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let l = configured.floor() as u64;
-            (l, "Configured backend context")
-        } else {
-            (8192, "Conservative fallback; backend limit unavailable")
+        let configured = rows
+            .iter()
+            .find(|m| alive(m))
+            .and_then(context_fit::extract_hard_ctx_from_model_entry);
+        let (limit, source) = match configured {
+            Some(l) if l >= context_fit::MIN_VALID_CTX => (l, "Configured backend context"),
+            _ => (
+                context_fit::FALLBACK_HARD_CTX,
+                "Conservative fallback; backend limit unavailable",
+            ),
         };
         let entry = rows
             .iter()
             .find(|m| m.get("model_name").as_str() == Some(model) && m.get("loaded").truthy());
         if let Some(entry) =
-            entry.filter(|e| js::to_number(e.get("recipe_options").get("ctx_size")) >= 2048.0)
+            entry.filter(|e| context_fit::extract_hard_ctx_from_model_entry(e).is_some())
         {
             let id = format!(
                 "runtime-model:{}",

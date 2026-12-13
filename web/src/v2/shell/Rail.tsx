@@ -2,7 +2,7 @@ import { useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   Archive, ArchiveRestore, ArrowLeft, Bot, BookOpen, Clock, LogOut, Cpu, Download, FolderInput, FolderKanban, ListFilter,
   MessageCircle, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Pencil, Pin, PinOff, Plus, Search, Server, Settings,
-  SlidersHorizontal, Sparkles, SquarePen, Trash2, UtensilsCrossed, ChevronRight, Code2, Hash, Library, Users, type LucideIcon, Activity } from 'lucide-react';
+  SlidersHorizontal, Sparkles, SquarePen, Trash2, UtensilsCrossed, ChevronRight, Code2, Hash, Library, Users, type LucideIcon, Activity, ListChecks, Workflow } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { plainError } from '../lib/errors';
 import { Button } from '../components/ui/button';
@@ -40,6 +40,8 @@ import '../i18n/engine';
 import { settingsPageLabel, surfaceLabel } from '../i18n/labels';
 import { WIRE_CODE_TASK_MODE } from '../../shared/legacy-wire-names';
 import { ShellContext } from './shell-context';
+import { usePref } from '../lib/persist';
+import { WORKSPACES, type Health, type WorkspaceId } from '../data/workspaces';
 import { SETTINGS_PAGES } from '../lib/entry-routes';
 
 /** Each surface's icon. Its name comes from surfaceLabel(t, id): the interface language, not a string kept here. */
@@ -514,6 +516,73 @@ export function RailSections({
   );
 }
 
+/** What Agent mode's rail needs from the shell: which embedded apps answer, which one is open, and how to open one (same as the workspace strip). */
+export interface AgentNav {
+  health: Health;
+  active: Exclude<WorkspaceId, 'noevia'> | null;
+  onPick: (id: WorkspaceId) => void;
+}
+
+/**
+ * Agent mode's rail (redesign 1G slice 09): the agent's own places first, then everything else one click away in a disclosure below them.
+ * Every entry is an existing route or embedded app with its existing gate; nothing here grants access. Workflows (n8n) and Hermes show only
+ * while their health check answers, the same rule as the workspace strip. The Classic list is the unchanged RailSections, so no route is lost.
+ */
+export function AgentRailSections({
+  surface, collapsed, rail, agentNav, onNavigate,
+}: { surface: Surface | null; collapsed: boolean; rail: RailEntry[]; agentNav: AgentNav; onNavigate?: () => void }) {
+  const t = useT();
+  const sub = useSubroute();
+  const { needsYou } = useActiveTasks();
+  const [moreOpen, setMoreOpen] = usePref('agentRailMore', false);
+  const nav: Nav = (s, subroute) => { go(s, subroute); onNavigate?.(); };
+  const pick = (id: WorkspaceId) => { agentNav.onPick(id); onNavigate?.(); };
+  const onAgents = surface === 'agents' && !agentNav.active;
+  const onActivity = onAgents && sub === 'feed';
+  const workflows = WORKSPACES.find((w) => w.id === 'n8n');
+  const hermes = WORKSPACES.find((w) => w.id === 'hermes');
+  return (
+    <div data-agent-rail="" className="flex flex-col gap-3 pb-3">
+      <section aria-label={t('rail.agent.section')} className="flex flex-col gap-0.5">
+        <RailRow icon={SquarePen} label={t('rail.agent.newTask')} collapsed={collapsed} onClick={() => nav('agents')} />
+        <RailRow
+          icon={ListChecks}
+          label={t('rail.agent.tasks')}
+          collapsed={collapsed}
+          active={onAgents && !onActivity}
+          onClick={() => nav('agents')}
+          trailing={needsYou > 0 ? <span aria-label={t('rail.waiting', { count: needsYou })} className="rounded-sm bg-selected px-1.5 text-xs text-fg">{needsYou}</span> : null}
+        />
+        {workflows && agentNav.health.n8n && (
+          <RailRow icon={Workflow} label={t('rail.agent.workflows')} collapsed={collapsed} active={agentNav.active === 'n8n'} onClick={() => pick('n8n')} />
+        )}
+        {hermes && agentNav.health.hermes && (
+          <RailRow icon={Bot} label={hermes.name} collapsed={collapsed} active={agentNav.active === 'hermes'} onClick={() => pick('hermes')} />
+        )}
+        <RailRow icon={Activity} label={t('rail.agent.activity')} collapsed={collapsed} active={onActivity} onClick={() => nav('agents', 'feed')} />
+      </section>
+      {collapsed ? (
+        <div className="border-t border-border pt-3"><RailSections surface={null} collapsed rail={rail} onNavigate={onNavigate} /></div>
+      ) : (
+        <section aria-label={t('rail.agent.more')} className="flex flex-col gap-0.5">
+          <button
+            type="button"
+            data-agent-rail-more=""
+            aria-expanded={moreOpen}
+            onClick={() => setMoreOpen(!moreOpen)}
+            className="group flex h-row w-full items-center gap-2 rounded-md px-2 text-sm text-fg-subtle transition-colors duration-instant hover:bg-hover hover:text-fg"
+          >
+            <ChevronRight className={cn('size-4 shrink-0 transition-transform duration-instant motion-reduce:transition-none', moreOpen && 'rotate-90')} strokeWidth={1.75} aria-hidden />
+            <span className="flex-1 truncate text-left">{t('rail.agent.more')}</span>
+          </button>
+          {/* The agent rows above already mark the current page; the classic list marks none, so one row is ever highlighted. */}
+          {moreOpen && <div data-agent-rail-classic=""><RailSections surface={null} collapsed={false} rail={rail} onNavigate={onNavigate} /></div>}
+        </section>
+      )}
+    </div>
+  );
+}
+
 /**
  * The signed-in person and their menu. `gear` adds a Settings button beside the name, only where nothing else in view opens Settings
  * (the phone's history sheet): the rail and the More sheet already have a Settings row.
@@ -548,8 +617,8 @@ export function AccountRow({ collapsed, onSettings, gear = false }: { collapsed:
 }
 
 export function Rail({
-  surface, collapsed, rail, onToggle, onSettings, livePanel,
-}: { surface: Surface | null; collapsed: boolean; rail: RailEntry[]; onToggle: () => void; onSettings: () => void; /** The live engine panel's switch (shown only where there is room for the panel). */ livePanel?: { open: boolean; onToggle: () => void } }) {
+  surface, collapsed, rail, onToggle, onSettings, livePanel, agentNav,
+}: { surface: Surface | null; collapsed: boolean; rail: RailEntry[]; onToggle: () => void; onSettings: () => void; /** Set in Agent mode: the rail leads with the agent's places. */ agentNav?: AgentNav; /** The live engine panel's switch (shown only where there is room for the panel). */ livePanel?: { open: boolean; onToggle: () => void } }) {
   const t = useT();
   return (
     <nav
@@ -577,7 +646,9 @@ export function Rail({
         </Button>
       </div>
       <ScrollArea className="flex-1 px-2">
-        <RailSections surface={surface} collapsed={collapsed} rail={rail} />
+        {agentNav
+          ? <AgentRailSections surface={surface} collapsed={collapsed} rail={rail} agentNav={agentNav} />
+          : <RailSections surface={surface} collapsed={collapsed} rail={rail} />}
       </ScrollArea>
       <div className="flex flex-col gap-1 border-t border-border p-2">
         <RailRow icon={Settings} label={t('common.settings')} collapsed={collapsed} onClick={onSettings} />

@@ -329,6 +329,8 @@ test('whole shell, rendered: the rail offers only what is real, and the switch b
     const { WorkspaceProvider } = await load('/src/v2/data/workspace.tsx');
     const shell = () => React.createElement(WorkspaceProvider, null, React.createElement(AppShell));
     const rail = (html) => html.slice(html.indexOf('aria-label="Quick actions"'), html.indexOf('aria-label="Projects"'));
+    // Classic mode: this checks which classic surfaces the rail offers. With no address, a person who can open Agents lands in Agent mode, whose rail is checked in v2-agent-rail.test.cjs.
+    window.location.hash = '#/chat';
     // A member, no Agents backend, Diary off: only Chat, Projects and Engine.
     const member = rail(render(shell(), false, { user: { role: 'member', diaryEnabled: false } }));
     assert.match(member, /New chat/);
