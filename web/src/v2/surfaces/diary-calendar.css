@@ -1,0 +1,63 @@
+.journal-column:has(.journal-calendar, .journal-day-nav) { padding-block: 24px; gap: 16px; }
+.journal-column [role="tabpanel"]:has(.journal-calendar, .journal-day-nav) { gap: 12px; }
+.journal-view, .journal-toolbar, .journal-legend, .journal-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.journal-view {
+  width: fit-content;
+  border-radius: var(--radius-full);
+  padding-inline: 2px;
+  background: var(--surface);
+}
+.journal-view button, .journal-calendar button, .journal-picker button, .journal-day-nav button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  padding-inline: 8px;
+  border-radius: var(--radius-md);
+  color: var(--text);
+  font-size: var(--text-base);
+  touch-action: manipulation;
+}
+.journal-view button { border-radius: var(--radius-full); padding-inline: 16px; color: var(--text-muted); }
+.journal-view [aria-pressed="true"], .journal-picker [aria-pressed="true"] { background: var(--selected); font-weight: 600; color: var(--text); }
+.journal-calendar button:disabled, .journal-picker button:disabled { opacity: 0.35; }
+.journal-toolbar svg, .journal-day-nav svg { width: 16px; height: 16px; }
+.journal-toolbar .journal-heading { font-family: var(--font-display); font-size: var(--text-xl); gap: 4px; padding: 0; }
+.journal-today { margin-inline-start: auto; background: var(--surface); }
+.journal-day-nav { display: flex; align-items: center; flex-wrap: wrap; }
+.journal-day-nav button:disabled { opacity: 0.35; }
+.journal-back { margin-inline-end: auto; gap: 4px; }
+.journal-filename { font-size: var(--text-sm); color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.journal-picker .journal-toolbar { justify-content: space-between; }
+.journal-months { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.journal-status, .journal-legend, .journal-days > span { font-size: var(--text-sm); color: var(--text-muted); }
+.journal-status { min-height: 44px; flex-wrap: nowrap; }
+.journal-status > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.journal-status button { flex: none; text-decoration: underline; }
+.journal-days { display: grid; grid-template-columns: repeat(7, minmax(44px, 1fr)); gap: 4px; text-align: center; }
+.journal-days > span { line-height: 32px; overflow-wrap: anywhere; }
+.journal-days button, .journal-months button { position: relative; padding: 0 0 4px; font-variant-numeric: tabular-nums; }
+.journal-days button { height: 48px; }
+.journal-days [data-written] { background: var(--surface); }
+.journal-days [aria-current="date"] { box-shadow: inset 0 0 0 1px var(--accent); font-weight: 600; }
+.journal-dots, .journal-legend span span { color: var(--accent); }
+.journal-dots { position: absolute; bottom: 2px; line-height: 12px; }
+.journal-legend { gap: 12px; padding-block: 8px; }
+.journal-column :is(.journal-calendar, .journal-view) button:focus-visible, .journal-picker button:focus-visible, .journal-day-nav button:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: -2px;
+}
+@media (hover: hover) {
+  .journal-calendar button:enabled:hover, .journal-picker button:enabled:hover, .journal-view button:hover, .journal-day-nav button:enabled:hover { background: var(--hover); }
+}
+@media (max-width: 359px) {
+  .journal-days { margin-inline: -10px; gap: 4px 0; }
+  .journal-calendar .journal-toolbar { gap: 0; margin-inline: -8px; }
+  .journal-toolbar .journal-heading { font-size: var(--text-lg); }
+}

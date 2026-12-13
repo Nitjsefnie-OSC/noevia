@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { plainError } from '../lib/errors';
 import { cn } from '../lib/utils';
 import { Button } from '../components/ui/button';
@@ -20,8 +21,9 @@ import { NoeviaMark } from '../components/NoeviaMark';
 import { useSession } from '../data/session';
 import { dayBody, dayTitle, isDayId, listDraftDays, writeDraft } from '../lib/diary-model';
 import { fetchDiaryMonth, fetchDiarySource } from '../../shared/api';
-import { localDay, splitDays } from '../../shared/diary-data';
+import { dayLabel, localDay, monthLabel, shiftDay, splitDays } from '../../shared/diary-data';
 import { MarkdownPreview } from '../../shared/markdown-preview';
+import { DiaryCalendar } from './DiaryCalendar';
 import { DiaryEditor } from './DiaryEditor';
 import { safeSession, type SafeStorage } from '../../shared/safe-storage';
 import { useT } from '../i18n';
@@ -44,6 +46,10 @@ export function DiarySurface() {
   const userId = useSession().user.id;
   const today = useMemo(() => localDay(), []);
   const [editing, setEditing] = useState(today);
+  const [view, setView] = useState<'calendar' | 'list' | 'day'>('calendar');
+  const [restore, setRestore] = useState<string | null>(null);
+  const back = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => { if (view === 'day') back.current?.focus(); }, [view]);
   const [editorOpen, setEditorOpen] = useState(false);
   const [drafts, setDrafts] = useState<string[]>([]);
   const [discardDay, setDiscardDay] = useState<string | null>(null);
@@ -78,7 +84,7 @@ export function DiarySurface() {
       if (!live) return;
       const rows = [...new Map(r.months.map((m) => [m.id, m])).values()].sort((a, b) => b.id.localeCompare(a.id));
       setMonths(rows);
-      setOpen((cur) => cur ?? rows[0]?.id ?? null);
+      setOpen((cur) => cur ?? today.slice(0, 7));
     }).catch((e: unknown) => { if (live) setError(plainError(e, t('diary.readFailed'))); });
     return () => { live = false; };
   }, [tick]);
@@ -101,6 +107,19 @@ export function DiarySurface() {
     return () => { live = false; };
   }, [open, tick]);
 
+  const changeMonth = (id: string) => {
+    if (id === open) return;
+    setDays(null);
+    setMonthError('');
+    setOpen(id);
+  };
+  const selectDay = (day: string) => {
+    changeMonth(day.slice(0, 7));
+    setEditing(day);
+    setView('day');
+  };
+  const previous = shiftDay(editing, -1);
+  const next = shiftDay(editing, 1);
   const saved = async (day: string) => {
     justSaved.current = day;
     setOpen(day.slice(0, 7));
@@ -115,7 +134,7 @@ export function DiarySurface() {
 
   return (
     <SurfaceLayout title={t('diary.title')}>
-      <Column width={tab === 'files' ? 'page' : 'diary'} className="flex flex-col gap-6 py-12">
+      <Column width={tab === 'files' ? 'page' : 'diary'} className="journal-column flex flex-col gap-6 py-12">
         <div className="flex flex-col gap-1">
           <span className="mb-2 flex items-center gap-2 text-xs text-fg-subtle"><NoeviaMark tone="mono" className="size-4" />{t('diary.privateJournal')}</span>
           <h1 className="font-display font-display-greeting text-display">{t('diary.title')}</h1>
@@ -143,14 +162,44 @@ export function DiarySurface() {
           <TabsContent value="storage"><StorageCard storage={storage} onCopied={() => { setTick((n) => n + 1); setRevision((n) => n + 1); }} /></TabsContent>
           {/* The journal stays mounted while another tab is open, so a half-written entry is never torn down. */}
           <TabsContent value="journal" forceMount className="flex flex-col gap-6 data-[state=inactive]:hidden">
+        {view === 'day' ? (
+          <div className="journal-day-nav">
+            <button ref={back} type="button" className="journal-back" data-back-month onClick={() => {
+              setRestore(editing);
+              changeMonth(editing.slice(0, 7));
+              setEditing(today);
+              setView('calendar');
+            }}>
+              <ChevronLeft /> {monthLabel(editing.slice(0, 7), t.locale)}
+            </button>
+            <button type="button" disabled={editing <= '0001-01-01'} aria-label={dayLabel(previous, t.locale)} onClick={() => selectDay(previous)}><ChevronLeft /></button>
+            <button type="button" disabled={editing >= today} aria-label={dayLabel(next, t.locale)} onClick={() => selectDay(next)}><ChevronRight /></button>
+          </div>
+        ) : (
+          <div className="journal-view" role="group" aria-label={t('diary.entries')}>
+            <button type="button" aria-pressed={view === 'calendar'} onClick={() => {
+              setRestore(null);
+              setView('calendar');
+            }}>{t('diary.cal.calendar')}</button>
+            <button type="button" data-journal-list aria-pressed={view === 'list'} onClick={() => {
+              if (months?.length && !months.some(m => m.id === open)) changeMonth(months[0].id);
+              setView('list');
+            }}>{t('diary.cal.list')}</button>
+          </div>
+        )}
+        {view === 'calendar' && <DiaryCalendar month={open ?? today.slice(0, 7)} today={today} days={days}
+          months={months} error={error || monthError} change={changeMonth} select={selectDay} restore={restore}
+          retry={() => { setMonthError(''); setError(''); setTick(n => n + 1); }} />}
+        {notice && <p role="status" className="text-sm text-fg-muted">{notice}</p>}
         {drafts.map((d) => (
           <div key={d} role="note" className="flex flex-wrap items-center gap-2 rounded-md bg-surface px-3 py-2 text-sm text-fg-muted">
             <span className="flex-1">{t('diary.unsavedFor', { day: dayTitle(d, today) })}</span>
-            <Button size="sm" variant="outline" onClick={() => setEditing(d)}>{t('diary.continueIt')}</Button>
+            <Button size="sm" variant="outline" onClick={() => selectDay(d)}>{t('diary.continueIt')}</Button>
             <Button size="sm" variant="ghost" onClick={() => setDiscardDay(d)}>{t('diary.discard')}</Button>
           </div>
         ))}
 
+        {view === 'day' && <span className="journal-filename">{editing}.md</span>}
         <DiaryEditor
           key={editing}
           userId={userId}
@@ -158,29 +207,31 @@ export function DiarySurface() {
           today={today}
           onSaved={saved}
           onOpen={setEditorOpen}
-          onClose={editing === today ? undefined : () => setEditing(today)}
+          onClose={editing === today ? undefined : () => {
+            setEditing(today);
+            if (view === 'day') changeMonth(today.slice(0, 7));
+          }}
         />
 
         <form
           className="flex flex-wrap items-center gap-2 text-sm text-fg-muted"
-          onSubmit={(e) => { e.preventDefault(); if (isDayId(pick) && pick <= today) { setEditing(pick); setPick(''); } }}
+          onSubmit={(e) => { e.preventDefault(); if (isDayId(pick) && pick <= today) { selectDay(pick); setPick(''); } }}
         >
           <label htmlFor="diary-other-day">{t('diary.writeOther')}</label>
           <Input id="diary-other-day" type="date" value={pick} max={today} onChange={(e) => setPick(e.target.value)} className="w-auto" />
           <Button type="submit" size="sm" variant="outline" disabled={!isDayId(pick) || pick > today}>{t('diary.openDay')}</Button>
         </form>
 
-        <div className="flex flex-col gap-4 border-t border-border pt-6">
+        {(view === 'list' || (view === 'day' && !editorOpen && days?.some(([day]) => day === editing))) && <div className="flex flex-col gap-4 border-t border-border pt-6">
           <h2 className="text-sm font-medium text-fg">{t('diary.entries')}</h2>
-          {notice && <p role="status" className="text-sm text-fg-muted">{notice}</p>}
           {error && <p role="alert" className="text-sm text-danger">{error}</p>}
           {monthError && <p role="alert" className="text-sm text-danger">{monthError}</p>}
           {!error && months === null && <p className="text-sm text-fg-subtle">{t('diary.reading')}</p>}
           {months?.length === 0 && <p className="text-sm text-fg-subtle">{t('diary.none')}</p>}
-          {months && months.length > 0 && (
+          {view === 'list' && months && months.length > 0 && (
             <div role="radiogroup" aria-label={t('diary.month')} className="flex flex-wrap gap-1.5">
               {months.map((m) => (
-                <button key={m.id} type="button" role="radio" aria-checked={open === m.id} onClick={() => setOpen(m.id)}
+                <button key={m.id} type="button" role="radio" aria-checked={open === m.id} onClick={() => changeMonth(m.id)}
                   className={cn('inline-flex h-7 items-center rounded-full px-3 text-xs transition-colors duration-instant', open === m.id ? 'bg-selected font-medium text-fg ring-2 ring-brand' : 'text-fg-muted hover:bg-field hover:text-fg')}>
                   {m.label}
                 </button>
@@ -189,7 +240,7 @@ export function DiarySurface() {
           )}
           {open && days === null && !error && !monthError && <p className="text-sm text-fg-subtle">{t('diary.readingMonth')}</p>}
           {days?.length === 0 && <p className="text-sm text-fg-subtle">{t('diary.emptyMonth')}</p>}
-          {days?.filter(([day]) => !(editorOpen && day === editing)).map(([day, text]) => (
+          {days?.filter(([day]) => view === 'day' ? day === editing && !editorOpen : !(editorOpen && day === editing)).map(([day, text]) => (
             <article key={day} className="flex flex-col gap-1.5 border-t border-border pt-4">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-sm font-medium text-fg-muted">{dayTitle(day, today)}</h3>
@@ -198,7 +249,7 @@ export function DiarySurface() {
               <div className="break-words text-prose text-fg"><MarkdownPreview text={dayBody(text, day)} /></div>
             </article>
           ))}
-        </div>
+        </div>}
           </TabsContent>
         </Tabs>
 

@@ -1,6 +1,16 @@
 // DIARY strings, sv-SE.
 import type { DiaryKey } from './en-GB';
 export const SV_SE_DIARY: Record<DiaryKey, string> = {
+  "diary.cal.calendar": "Kalender",
+  "diary.cal.list": "Lista",
+  "diary.cal.prev": "Föregående månad",
+  "diary.cal.next": "Nästa månad",
+  "diary.cal.today": "I dag",
+  "diary.cal.short": "Kort",
+  "diary.cal.medium": "Medellång",
+  "diary.cal.long": "Lång",
+  "diary.cal.written": "Dagar med anteckningar: {count}",
+  "diary.cal.words": "Ord: {count}",
   "diary.title": "Dagbok",
   "diary.privateJournal": "Privat dagbok",
   "diary.intro": "Skriv dagens inlägg, eller läs och ändra det du skrev tidigare.",

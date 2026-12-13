@@ -1,5 +1,15 @@
 // DIARY strings, British English: the source of every other language and the fallback for a key one lacks.
 export const EN_GB_DIARY = {
+  "diary.cal.calendar": "Calendar",
+  "diary.cal.list": "List",
+  "diary.cal.prev": "Previous month",
+  "diary.cal.next": "Next month",
+  "diary.cal.today": "Today",
+  "diary.cal.short": "Short",
+  "diary.cal.medium": "Medium",
+  "diary.cal.long": "Long",
+  "diary.cal.written": "Days with entries: {count}",
+  "diary.cal.words": "Words: {count}",
   "diary.title": "Diary",
   "diary.privateJournal": "Private journal",
   "diary.intro": "Write today’s entry, or read and change what you wrote before.",

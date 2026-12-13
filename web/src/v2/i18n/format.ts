@@ -41,6 +41,9 @@ export function formatClock(v: When, locale: string = activeLocale()): string {
 export function formatWeekday(v: When, locale: string = activeLocale()): string {
   const d = asDate(v); return d ? dateFormat(locale, { weekday: 'short' }).format(d) : '';
 }
+export function formatShortMonth(v: When, locale: string = activeLocale()): string {
+  const d = asDate(v); return d ? dateFormat(locale, { month: 'short' }).format(d) : '';
+}
 /** Short month and day ("Nov 20", "20. Nov."). */
 export function formatMonthDay(v: When, locale: string = activeLocale()): string {
   const d = asDate(v); return d ? dateFormat(locale, { month: 'short', day: 'numeric' }).format(d) : '';
