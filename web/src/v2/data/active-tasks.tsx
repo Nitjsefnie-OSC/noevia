@@ -54,8 +54,8 @@ export function ActiveTasksProvider({ children }: { children: ReactNode }) {
     try {
       const r = await apiFetch('/api/code/active');
       if (!current()) return;
-      if (r.status === 403) { setRestricted(true); setTasks([]); setTotal(0); setError(null); return; }
-      if (!r.ok) throw new Error('not ok');
+      if (r.status === 403) { await r.body?.cancel?.().catch(() => undefined); setRestricted(true); setTasks([]); setTotal(0); setError(null); return; }
+      if (!r.ok) { await r.body?.cancel?.().catch(() => undefined); throw new Error('not ok'); }
       const parsed = parseActiveTasks(await r.json());
       if (!current()) return;
       setTasks(parsed.tasks);
