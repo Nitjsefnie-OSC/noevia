@@ -660,3 +660,56 @@ test('day view: a half-written note comes back after a reload in the same tab', 
     assert.equal(q('textarea[aria-label="New note"]').value, 'Half a synthetic thought');
   }, { files: PAST_FILE });
 });
+
+// ── D3b: search inside the loaded month, List view (redesign 1G) ─────────────────────────────
+
+test('month search: words are folded for case and accents, every word must appear, and an empty search matches all', async () => {
+  const { searchWords, dayMatches } = await model();
+  assert.deepEqual(searchWords('  Café   RIVER '), ['cafe', 'river']);
+  assert.deepEqual(searchWords('   '), []);
+  assert.equal(dayMatches('A synthetic walk by the river.', []), true);
+  assert.equal(dayMatches('Café with a synthetic friend.', searchWords('cafe')), true);
+  assert.equal(dayMatches('Cafe with a synthetic friend.', searchWords('CAFÉ')), true);
+  assert.equal(dayMatches('A synthetic walk by the river.', searchWords('river walk')), true, 'any order');
+  assert.equal(dayMatches('A synthetic walk by the river.', searchWords('river rain')), false, 'every word');
+});
+
+const SEARCH_FILES = {
+  'Entries/2026-11-20.md': '# 2026-11-20\n\nA synthetic walk by the river.\n',
+  'Entries/2026-11-24.md': '# 2026-11-24\n\nCafé with a synthetic friend, then rain.\n',
+};
+
+test('month search: the List view filters the loaded days with no new request, counts them, says when none match, and Clear and Escape bring them back', async () => {
+  await withDom(async ({ mount, screen, settle, setValue, click, q, qa, byText, w, act, world }) => {
+    await mount(await screen());
+    await settle();
+    await click(q('[data-journal-list]'));
+    for (let i = 0; i < 40 && qa('article').length < 2; i++) await settle();
+    assert.equal(qa('article').length, 2, 'both synthetic days are listed');
+    const box = q('[data-diary-search] input[role="searchbox"]');
+    assert.ok(box, 'the search box is there once the month is read');
+    assert.equal(box.getAttribute('aria-label'), 'Search this month');
+    assert.equal(q('[data-diary-search] [role="status"]').textContent, '', 'no count until something is typed');
+    const before = world.requests.length;
+    await setValue(box, 'cafe');
+    await settle();
+    assert.deepEqual(qa('article').map((a) => a.textContent.includes('synthetic friend')), [true]);
+    assert.equal(q('[data-diary-search] [role="status"]').textContent, 'Days shown: 1 of 2');
+    await setValue(box, 'river rain');
+    await settle();
+    assert.equal(qa('article').length, 0);
+    assert.ok(q('[data-diary-search]').textContent.includes('No day this month has all of those words.'));
+    await click(byText('button', 'Clear search'));
+    await settle();
+    assert.equal(qa('article').length, 2);
+    assert.equal(w.document.activeElement, q('[data-diary-search] input[role="searchbox"]'), 'focus goes back to the box');
+    await setValue(q('[data-diary-search] input[role="searchbox"]'), 'walk');
+    await settle();
+    assert.equal(qa('article').length, 1);
+    await act(async () => q('[data-diary-search] input[role="searchbox"]').dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+    await settle();
+    assert.equal(qa('article').length, 2, 'Escape clears the search');
+    assert.deepEqual(world.requests.slice(before).filter((r) => r.url.startsWith("/api/diary")).map((r) => r.method + " " + r.url), [], "searching reads no Diary data");
+    assert.equal(puts(world).length, 0, 'and writes nothing');
+  }, { files: SEARCH_FILES });
+});

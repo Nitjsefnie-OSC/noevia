@@ -19,7 +19,7 @@ const DiaryShare = lazyNamed(() => import('./DiaryShare'), 'DiaryShare');
 const DiaryExtras = lazyNamed(() => import('./DiaryExtras'), 'DiaryExtras');
 import { NoeviaMark } from '../components/NoeviaMark';
 import { useSession } from '../data/session';
-import { dayBody, dayTitle, isDayId, listDraftDays, writeDraft } from '../lib/diary-model';
+import { dayBody, dayMatches, dayTitle, isDayId, listDraftDays, searchWords, writeDraft } from '../lib/diary-model';
 import { fetchDiaryMonth, fetchDiarySource } from '../../shared/api';
 import { dayLabel, localDay, monthLabel, shiftDay, splitDays } from '../../shared/diary-data';
 import { MarkdownPreview } from '../../shared/markdown-preview';
@@ -61,6 +61,11 @@ export function DiarySurface() {
   const [monthError, setMonthError] = useState('');
   const [tick, setTick] = useState(0);
   const [notice, setNotice] = useState('');
+  // List search (D3b): filters only the days of the month already read; it is cleared when the month changes and makes no request.
+  const [query, setQuery] = useState('');
+  const searchBox = useRef<HTMLInputElement>(null);
+  const words = useMemo(() => searchWords(query, t.locale), [query, t.locale]);
+  useEffect(() => { setQuery(''); }, [open]);
   const justSaved = useRef<string | null>(null);
   const sub = useSubroute();
   const tab = TABS.includes(sub) ? sub : 'journal';
@@ -241,7 +246,22 @@ export function DiarySurface() {
           )}
           {open && days === null && !error && !monthError && <p className="text-sm text-fg-subtle">{t('diary.readingMonth')}</p>}
           {days?.length === 0 && <p className="text-sm text-fg-subtle">{t('diary.emptyMonth')}</p>}
-          {days?.filter(([day]) => view === 'day' ? day === editing && !editorOpen : !(editorOpen && day === editing)).map(([day, text]) => (
+          {view === 'list' && days && days.length > 0 && (() => {
+            const shown = days.filter(([, text]) => dayMatches(text, words, t.locale)).length;
+            return (
+              <div data-diary-search className="flex flex-col gap-1.5">
+                <div className="flex items-center gap-2">
+                  <Input ref={searchBox} type="text" role="searchbox" enterKeyHint="search" autoComplete="off" value={query} aria-label={t('diary.search.label')} placeholder={t('diary.search.label')}
+                    className="flex-1" onChange={(e) => setQuery(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === 'Escape' && query) { e.preventDefault(); e.stopPropagation(); setQuery(''); } }} />
+                  {query && <Button type="button" variant="ghost" onClick={() => { setQuery(''); searchBox.current?.focus(); }}>{t('diary.search.clear')}</Button>}
+                </div>
+                <p role="status" className="min-h-4 text-xs text-fg-subtle">{words.length > 0 ? t('diary.search.count', { shown, total: days.length }) : ''}</p>
+                {words.length > 0 && shown === 0 && <p className="text-sm text-fg-subtle">{t('diary.search.none')}</p>}
+              </div>
+            );
+          })()}
+          {days?.filter(([day, text]) => view === 'day' ? day === editing && !editorOpen : !(editorOpen && day === editing) && (view !== 'list' || dayMatches(text, words, t.locale))).map(([day, text]) => (
             <article key={day} className="flex flex-col gap-1.5 border-t border-border pt-4">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-sm font-medium text-fg-muted">{dayTitle(day, today)}</h3>
