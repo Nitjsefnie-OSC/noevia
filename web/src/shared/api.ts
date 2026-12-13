@@ -610,6 +610,27 @@ export function deleteChat(projectId: string, chatId: string): Promise<{ ok: tru
     .then(() => ({ ok: true } as const));
 }
 
+export interface ModelCapabilities {
+  kind: 'llamacpp' | 'lemonade' | 'none' | string;
+  enabled: boolean;
+  admin: boolean;
+  routing: boolean;
+  load: boolean;
+  unload: boolean;
+  download: boolean;
+  deleteCached: boolean;
+  runtimeOptions?: boolean;
+  hardware?: boolean;
+  presets?: boolean;
+  autotune?: boolean;
+  modelManagement?: boolean;
+}
+
+/** Read /api/models/capabilities (rs/bins/noevia-server/src/model_routes.rs). */
+export function fetchModelCapabilities(): Promise<ModelCapabilities> {
+  return getJson<ModelCapabilities>('/api/models/capabilities');
+}
+
 export function fetchStats(): Promise<LiveStats> {
   return getJson('/api/stats');
 }
