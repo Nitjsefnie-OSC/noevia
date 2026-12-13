@@ -10,6 +10,10 @@ import { fetchDiaryMonth } from '../../shared/api';
 import { readFile, writeFile, type DiaryFile } from '../../shared/diary-workspace';
 import { splitDays } from '../../shared/diary-data';
 import { composeEntry, dayBody, dayTitle, entryPath, isEntryDirty, readDraft, saveFailure, splitEntry, writeDraft, type SaveFailure } from '../lib/diary-model';
+import { appendNote, noteTime, parseNotes, replaceNote } from '../lib/diary-notes';
+import { MarkdownPreview } from '../../shared/markdown-preview';
+import { usePref } from '../lib/persist';
+import { cn } from '../lib/utils';
 import { safeSession, type SafeStorage } from '../../shared/safe-storage';
 import { useT } from '../i18n';
 import '../i18n/diary';
@@ -29,10 +33,12 @@ function draftStore(): SafeStorage {
  * else the server answers 409 and nothing is replaced until the person chooses. The text is kept in this tab as it is typed
  * and comes back after a reload; it is removed when the entry is saved or discarded. Entry text is never logged.
  */
-export function DiaryEditor({ userId, day, today, onSaved, onClose, onOpen }: {
+export function DiaryEditor({ userId, day, today, onSaved, onClose, onOpen, layout = 'page' }: {
   userId: string;
   day: string;
   today: string;
+  /** `notes` (a day opened from the calendar): the day reads as notes with a box to add one; the whole page stays one tap away. */
+  layout?: 'page' | 'notes';
   /** Called after a successful save so the reader can read the month again. */
   onSaved: (day: string) => void | Promise<void>;
   /** Set when a day other than today is open: goes back to today. */
@@ -55,6 +61,19 @@ export function DiaryEditor({ userId, day, today, onSaved, onClose, onOpen }: {
   const [status, setStatus] = useState('');
   const [ask, setAsk] = useState<Ask>(null);
   const box = useRef<HTMLTextAreaElement>(null);
+  const [dayLayout, setDayLayout] = usePref<'notes' | 'page'>('diaryDayLayout', 'notes');
+  const asNotes = layout === 'notes' && dayLayout !== 'page';
+  const [editingNote, setEditingNote] = useState<number | null>(null);
+  const [noteText, setNoteText] = useState('');
+  const composeKey = `noevia.v2.diary.compose:${userId}:${day}`;
+  const [compose, setComposeState] = useState(() => draftStore()?.getItem(composeKey) ?? '');
+  // The note being written is kept in this tab like the page draft, and dropped once it is in the text.
+  const setCompose = (v: string) => {
+    setComposeState(v);
+    const store = draftStore();
+    if (!store) return;
+    if (v.trim()) store.setItem(composeKey, v); else store.removeItem(composeKey);
+  };
 
   const adopt = (file: { content: string | null; version: string | null }) => {
     const split = splitEntry(file.content, day);
@@ -119,11 +138,11 @@ export function DiaryEditor({ userId, day, today, onSaved, onClose, onOpen }: {
   useEffect(() => { onOpen?.(ready); return () => onOpen?.(false); }, [ready, onOpen]);
   const conflict = failure?.kind === 'conflict';
 
-  const save = async (version: string | null = base.version) => {
+  const save = async (version: string | null = base.version, body: string = text) => {
     if (busy) return;
     setBusy(true); setFailure(null); setStored(null); setStatus(t('common.saving'));
     try {
-      const content = composeEntry({ heading, body: text });
+      const content = composeEntry({ heading, body });
       const file = await writeFile({ path, content, version });
       const parts = adopt({ content: file.content ?? content, version: file.version });
       setText(parts.body);
@@ -135,6 +154,22 @@ export function DiaryEditor({ userId, day, today, onSaved, onClose, onOpen }: {
       setFailure(f); setStatus('');
       if (f.kind === 'conflict') { try { setStored(await readFile(path)); } catch { /* the notice stays; Reload shows the saved day */ } }
     } finally { setBusy(false); }
+  };
+
+  // Notes: every change is the whole day written back through the same versioned save, so a conflict or an unsure save reads the same.
+  const addNote = () => {
+    if (!compose.trim()) return;
+    const next = appendNote(text, compose, noteTime());
+    // The note is in the text (and so in this tab's page draft) before the save; a failed save keeps it there and says so.
+    setText(next);
+    setCompose('');
+    void save(base.version, next);
+  };
+  const saveNote = (index: number) => {
+    const next = replaceNote(text, index, noteText);
+    setText(next);
+    setEditingNote(null);
+    void save(base.version, next);
   };
 
   const onSave = () => {
@@ -154,6 +189,7 @@ export function DiaryEditor({ userId, day, today, onSaved, onClose, onOpen }: {
   const keepMine = () => { if (stored) void save(stored.version); };
 
   const title = dayTitle(day, today);
+  const notes = asNotes ? parseNotes(text) : [];
 
   return (
     <section aria-label={t('diary.ed.aria')} className="flex flex-col gap-3">
@@ -186,6 +222,58 @@ export function DiaryEditor({ userId, day, today, onSaved, onClose, onOpen }: {
               {t('diary.ed.restored')}
             </p>
           )}
+          {layout === 'notes' && (
+            <div role="group" aria-label={t('diary.notes.layoutAria')} data-diary-layout="" className="flex gap-1 self-end rounded-md bg-surface p-0.5 text-xs">
+              {(['notes', 'page'] as const).map((id) => (
+                <button key={id} type="button" aria-pressed={(id === 'notes') === asNotes} onClick={() => { setDayLayout(id); setEditingNote(null); }}
+                  className={cn('min-h-touch rounded-sm px-3 text-fg-muted transition-colors duration-instant hover:text-fg', (id === 'notes') === asNotes && 'bg-selected font-medium text-fg')}>
+                  {id === 'notes' ? t('diary.notes.asNotes') : t('diary.notes.wholePage')}
+                </button>
+              ))}
+            </div>
+          )}
+          {asNotes ? (
+            <div data-diary-notes="" className="flex flex-col gap-4">
+              {notes.length === 0 && <p className="text-sm text-fg-subtle">{t('diary.notes.empty')}</p>}
+              {notes.length > 0 && (
+                <ol aria-label={t('diary.notes.listAria')} className="flex flex-col gap-4">
+                  {notes.map((n, i) => (
+                    <li key={`${i}:${n.start}`} data-diary-note={i} className="flex flex-col gap-1.5">
+                      <div className="flex min-h-touch items-center justify-between gap-2 text-xs text-fg-subtle">
+                        {n.time ? <time aria-label={t('diary.notes.timeAria', { time: n.time })}>{n.time}</time> : <span />}
+                        {editingNote !== i && (
+                          <Button variant="ghost" size="sm" disabled={busy || conflict} aria-label={t('diary.notes.editAria', { n: i + 1 })}
+                            onClick={() => { setEditingNote(i); setNoteText(n.text); }}>{t('common.edit')}</Button>
+                        )}
+                      </div>
+                      {editingNote === i ? (
+                        <div className="flex flex-col gap-2 rounded-lg bg-elevated p-3 shadow-raised">
+                          <Textarea autoFocus value={noteText} readOnly={busy} onChange={(e) => setNoteText(e.target.value)} aria-label={t('diary.notes.editAria', { n: i + 1 })}
+                            className="min-h-24 px-0 font-display font-display-body text-prose" />
+                          <div className="flex flex-wrap gap-2">
+                            <Button size="sm" disabled={busy || !noteText.trim() || noteText.trim() === n.text} onClick={() => saveNote(i)}>{t('diary.notes.saveNote')}</Button>
+                            <Button size="sm" variant="ghost" disabled={busy} onClick={() => setEditingNote(null)}>{t('common.cancel')}</Button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="break-words rounded-lg bg-surface px-4 py-3 text-prose text-fg">
+                          {n.text ? <MarkdownPreview text={n.text} /> : <span className="text-fg-subtle">{t('diary.notes.blank')}</span>}
+                        </div>
+                      )}
+                    </li>
+                  ))}
+                </ol>
+              )}
+              <form data-diary-compose="" className="flex flex-col gap-2 rounded-lg bg-elevated p-3 shadow-raised" onSubmit={(e) => { e.preventDefault(); addNote(); }}>
+                <Textarea value={compose} readOnly={busy} onChange={(e) => setCompose(e.target.value)} aria-label={t('diary.notes.addAria')}
+                  placeholder={t('diary.notes.placeholder')} className="min-h-20 px-0 font-display font-display-body text-prose"
+                  onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); addNote(); } }} />
+                <div className="flex items-center justify-end gap-2">
+                  <Button type="submit" size="sm" disabled={busy || conflict || !compose.trim()}>{t('diary.notes.add')}</Button>
+                </div>
+              </form>
+            </div>
+          ) : (
           <div className="-mx-3 rounded-lg bg-elevated p-3 shadow-raised">
             <Textarea
               ref={box}
@@ -197,6 +285,7 @@ export function DiaryEditor({ userId, day, today, onSaved, onClose, onOpen }: {
               className="min-h-40 px-0 font-display font-display-body text-prose"
             />
           </div>
+          )}
 
           {failure && (
             <div role="alert" className="flex flex-col gap-2 text-sm text-danger">
