@@ -6,6 +6,8 @@ export const NL_NL_SETTINGS: Record<SettingsKey, string> = {
   "settings.mode.title": "Modus",
   "settings.mode.light": "Licht",
   "settings.mode.dark": "Donker",
+  "settings.mode.syncHint": "Opgeslagen in je account zodat nieuwe apparaten overeenkomen.",
+  "settings.mode.syncFailed": "Opgeslagen op dit apparaat, maar kon niet met je account worden gesynchroniseerd.",
   "settings.screen.auto": "Automatisch",
   "settings.theme.title": "Thema",
   "settings.color.text": "Tekst",

@@ -5,6 +5,8 @@ export const EN_GB_SETTINGS = {
   "settings.mode.title": "Mode",
   "settings.mode.light": "Light",
   "settings.mode.dark": "Dark",
+  "settings.mode.syncHint": "Saved to your account so new devices match.",
+  "settings.mode.syncFailed": "Saved on this device, but could not sync to your account.",
   "settings.screen.auto": "Automatic",
   "settings.theme.title": "Theme",
   "settings.color.text": "Text",

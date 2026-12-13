@@ -6,6 +6,8 @@ export const NB_NO_SETTINGS: Record<SettingsKey, string> = {
   "settings.mode.title": "Modus",
   "settings.mode.light": "Lyst",
   "settings.mode.dark": "Mørkt",
+  "settings.mode.syncHint": "Lagret på kontoen din slik at nye enheter samsvarer.",
+  "settings.mode.syncFailed": "Lagret på denne enheten, men kunne ikke synkroniseres til kontoen din.",
   "settings.screen.auto": "Automatisk",
   "settings.theme.title": "Tema",
   "settings.color.text": "Tekst",

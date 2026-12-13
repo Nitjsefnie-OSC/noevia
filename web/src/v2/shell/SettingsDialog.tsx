@@ -44,6 +44,7 @@ const ProvidersPane = lazyNamed(() => import('./ProvidersPane'), 'ProvidersPane'
 const EnvironmentsPane = lazyNamed(() => import('./EnvironmentsPane'), 'EnvironmentsPane');
 const AgentPane = lazyNamed(() => import('./AgentPane'), 'AgentPane');
 import { useSession } from '../data/session';
+import { saveAccountTheme } from '../lib/appearance-import';
 import { useShowUnfinished } from '../lib/unfinished';
 import { surfaceListHint, surfaceVisible } from '../lib/unfinished-model';
 import { useNavFacts } from './nav-facts';
@@ -193,6 +194,8 @@ function ScreenLayout() {
 
 function AppearancePane({ themeState }: { themeState: ReturnType<typeof useTheme> }) {
   const t = useT();
+  const userId = useSession().user.id;
+  const [syncFailed, setSyncFailed] = useState(false);
   const { theme, setTheme, appearance, setAppearance, mode } = themeState;
   const set = <K extends keyof Appearance>(key: K, v: Appearance[K]) => setAppearance({ ...appearance, [key]: v });
   const custom = appearance.custom;
@@ -205,7 +208,7 @@ function AppearancePane({ themeState }: { themeState: ReturnType<typeof useTheme
 
   return (
     <>
-      <Section title={t('settings.mode.title')} hint={custom ? t('settings.mode.customHint') : undefined}>
+      <Section title={t('settings.mode.title')} hint={custom ? t('settings.mode.customHint') : syncFailed ? t('settings.mode.syncFailed') : t('settings.mode.syncHint')}>
         <div className="grid grid-cols-3 gap-3">
           {([
             ['system', t('common.system'), Monitor],
@@ -215,10 +218,14 @@ function AppearancePane({ themeState }: { themeState: ReturnType<typeof useTheme
             <button
               key={id}
               type="button"
+              data-theme-choice={id}
               aria-pressed={theme === id}
               onClick={() => {
                 if (custom) setAppearance({ ...appearance, custom: null });
-                setTheme(id as ThemeChoice);
+                const choice = id as ThemeChoice;
+                setTheme(choice);
+                setSyncFailed(false);
+                void saveAccountTheme(userId, choice).then((ok) => { if (!ok) setSyncFailed(true); });
               }}
               className={cn(
                 'flex flex-col items-center gap-2 rounded-lg p-4 text-sm hover:bg-hover bg-surface',
