@@ -28,6 +28,7 @@ import { EngineAnimation } from '../surfaces/EngineAnimation';
 import { useDevicesStream } from '../data/engine-devices-stream';
 import { useFeature } from '../data/features';
 import { ModeSwitch, useStartMode, MODE_LABEL } from './ModeSwitch';
+import { MoreAgentStop } from './AgentStop';
 import { AGENT_MODE, CLASSIC_MODE, isAgentView, setModeIntent, useModeIntent } from './mode-intent';
 import { WorkspaceBar, WorkspaceFrame, useActiveWorkspace, useWorkspaceHealth } from './WorkspaceBar';
 import { useFeatureFlagState } from '../../shared/features/useFeatureFlags';
@@ -405,6 +406,8 @@ export function AppShell() {
                       <Users className="size-5 text-fg-muted" strokeWidth={1.75} /> {surfaceLabel(t, 'assistants')}
                     </button>
                   )}
+                  {/* Agent mode on a phone: the global Stop (or Resume after it), as in the rail; read only while this sheet is open. */}
+                  {agentView && <MoreAgentStop />}
                   <div className="px-3 pb-1 pt-3 text-xs font-medium text-fg-subtle">{t('shell.more.app')}</div>
                   {surfaceVisible('ai', facts) && (
                     <button type="button" className="flex h-11 items-center gap-3 rounded-md px-3 text-base hover:bg-hover" onClick={() => { go('ai'); setMoreOpen(false); }}>
