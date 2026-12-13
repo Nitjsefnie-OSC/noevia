@@ -42,6 +42,7 @@ import { WIRE_CODE_TASK_MODE } from '../../shared/legacy-wire-names';
 import { ShellContext } from './shell-context';
 import { usePref } from '../lib/persist';
 import { WORKSPACES, type Health, type WorkspaceId } from '../data/workspaces';
+import { AGENT_MODE, CLASSIC_MODE, setModeIntent } from './mode-intent';
 import { SETTINGS_PAGES } from '../lib/entry-routes';
 
 /** Each surface's icon. Its name comes from surfaceLabel(t, id): the interface language, not a string kept here. */
@@ -497,7 +498,8 @@ function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
 export function RailSections({
   surface, collapsed, rail, onNavigate,
 }: { surface: Surface | null; collapsed: boolean; rail: RailEntry[]; onNavigate?: () => void }) {
-  const nav: Nav = (s, sub) => { go(s, sub); onNavigate?.(); };
+  // The list of every place opens Engine as Models, in Classic mode, wherever the list is shown.
+  const nav: Nav = (s, sub) => { if (s === 'engine') setModeIntent(CLASSIC_MODE); go(s, sub); onNavigate?.(); };
   const ids = visibleRailSections(rail, collapsed);
   const projectsShown = ids.includes('projects');
   // "New chat" and the "Chat" row went to the same place: the row stays only when Quick actions is switched off.
@@ -532,6 +534,7 @@ export function AgentRailSections({
   surface, collapsed, rail, agentNav, onNavigate,
 }: { surface: Surface | null; collapsed: boolean; rail: RailEntry[]; agentNav: AgentNav; onNavigate?: () => void }) {
   const t = useT();
+  const facts = useNavFacts();
   const sub = useSubroute();
   const { needsYou } = useActiveTasks();
   const [moreOpen, setMoreOpen] = usePref('agentRailMore', false);
@@ -558,6 +561,10 @@ export function AgentRailSections({
         )}
         {hermes && agentNav.health.hermes && (
           <RailRow icon={Bot} label={hermes.name} collapsed={collapsed} active={agentNav.active === 'hermes'} onClick={() => pick('hermes')} />
+        )}
+        {surfaceVisible('engine', facts) && (
+          <RailRow icon={Cpu} label={t('rail.agent.machines')} collapsed={collapsed} active={surface === 'engine' && !agentNav.active}
+            onClick={() => { setModeIntent(AGENT_MODE); nav('engine'); }} />
         )}
         <RailRow icon={Activity} label={t('rail.agent.activity')} collapsed={collapsed} active={onActivity} onClick={() => nav('agents', 'feed')} />
       </section>

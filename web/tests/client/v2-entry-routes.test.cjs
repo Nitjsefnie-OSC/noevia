@@ -269,3 +269,40 @@ test('a saved choice cannot grant a member access to Agents', async () => {
     assert.equal(d.q('[data-workspace-frame]'), null);
   });
 });
+
+test('Machines from the Agent rail opens Engine in Agent mode; Models from the classic list opens it in Classic; the switch follows', async () => {
+  await withDom(server, { role: 'admin', hash: '#/agents', handler }, async (d) => {
+    await shell(d);
+    await d.waitFor(() => d.q('[data-agent-rail]'), { what: 'agent rail' });
+    await d.click(d.byText('[data-agent-rail] button', 'Machines'));
+    await d.waitFor(() => d.w.location.hash === '#/engine', { what: 'Engine opened' });
+    await d.settle(100);
+    assert.ok(d.q('[data-mode="agent"][aria-pressed="true"]'), 'Engine reached as Machines stays in Agent mode');
+    assert.ok(d.q('[data-agent-rail]'), 'the agent rail stays');
+    assert.equal(d.byText('[data-agent-rail] button', 'Machines').getAttribute('aria-current'), 'page');
+    assert.equal((await d.ssr('/src/v2/shell/mode-intent.ts')).getModeIntent(), 'agent', 'the way in is remembered for this tab');
+    await d.click(d.q('[data-mode="classic"]'));
+    await d.settle(100);
+    assert.equal(d.q('[data-agent-rail]'), null);
+    await d.click(d.byText('nav button', 'Models'));
+    await d.waitFor(() => d.w.location.hash === '#/engine', { what: 'Engine opened from the classic list' });
+    await d.settle(100);
+    assert.ok(d.q('[data-mode="classic"][aria-pressed="true"]'), 'Engine reached as Models is Classic');
+    assert.equal(d.q('[data-agent-rail]'), null);
+    await d.click(d.q('[data-mode="agent"]'));
+    await d.settle(100);
+    assert.ok(d.q('[data-mode="agent"][aria-pressed="true"]') && d.q('[data-agent-rail]'), 'choosing Agent brings back Machines');
+    assert.equal(d.w.location.hash, '#/engine');
+  });
+});
+
+test('a bare #/engine link with no way in recorded opens as Models in Classic, as before', async () => {
+  await withDom(server, { role: 'admin', hash: '#/engine', handler }, async (d) => {
+    d.w.sessionStorage.removeItem('noevia.v2.modeIntent');
+    (await d.ssr('/src/v2/shell/mode-intent.ts')).setModeIntent('classic');
+    await shell(d);
+    await d.settle(100);
+    assert.ok(d.q('[data-mode="classic"][aria-pressed="true"]'));
+    assert.equal(d.q('[data-agent-rail]'), null);
+  });
+});

@@ -57,6 +57,7 @@ export const ES_ES_SHELL: Record<ShellKey, string> = {
   "rail.agent.tasks": "Tareas",
   "rail.agent.workflows": "Flujos de trabajo",
   "rail.agent.activity": "Actividad",
+  "rail.agent.machines": "Máquinas",
   "rail.agent.more": "Más en Clásico",
   "rail.engineDown": "Motor caído",
   "rail.gpuBusy": "GPU ocupada",

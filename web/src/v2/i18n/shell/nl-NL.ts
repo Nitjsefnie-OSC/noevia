@@ -57,6 +57,7 @@ export const NL_NL_SHELL: Record<ShellKey, string> = {
   "rail.agent.tasks": "Taken",
   "rail.agent.workflows": "Workflows",
   "rail.agent.activity": "Activiteit",
+  "rail.agent.machines": "Machines",
   "rail.agent.more": "Meer in Klassiek",
   "rail.engineDown": "Engine is uit de lucht",
   "rail.gpuBusy": "GPU bezet",
