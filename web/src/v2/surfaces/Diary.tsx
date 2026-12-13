@@ -207,6 +207,7 @@ export function DiarySurface() {
           today={today}
           onSaved={saved}
           onOpen={setEditorOpen}
+          layout={view === 'day' ? 'notes' : 'page'}
           onClose={editing === today ? undefined : () => {
             setEditing(today);
             if (view === 'day') changeMonth(today.slice(0, 7));
