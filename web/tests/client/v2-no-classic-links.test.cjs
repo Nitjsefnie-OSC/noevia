@@ -46,7 +46,8 @@ for (const [pattern, what] of FORBIDDEN) {
 test('Classic only names the in-app mode, never the retired screen', () => {
   // Scope the exception to the label and the mode identifiers. URL checks above scan the entire file.
   const hits = files.filter(({ rel, text }) => {
-    if (rel.startsWith('i18n/shell/')) text = text.replace(/"shell[.]mode[.]classic": "[^"]+"/, '');
+    // The mode label, and the Agent rail entry that opens the classic list (it names the same in-app mode).
+    if (rel.startsWith('i18n/shell/')) text = text.replace(/"shell[.]mode[.]classic": "[^"]+"/, '').replace(/"rail[.]agent[.]more": "[^"]+"/, '');
     if (rel === 'shell/ModeSwitch.tsx') text = text.replace(/'shell[.]mode[.]classic'|'classic'|"classic"/g, '');
     return /["'`>][^"'`<\n]*\b[Cc]lassic\b[^"'`<\n]*["'`<]/.test(text);
   }).map((f) => f.rel);
