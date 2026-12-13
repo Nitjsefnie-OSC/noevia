@@ -102,7 +102,7 @@ export function DiaryCalendar({ month, months, today, days, error, retry, change
       </div>
       <div className="journal-status" role="status">
         {error ? <><span title={error}>{error}</span><button type="button" onClick={retry}>{t('common.tryAgain')}</button></>
-          : !days ? t('diary.readingMonth') : counts.size ? t('diary.cal.written', { count: counts.size }) : t('diary.emptyMonth')}
+          : !months ? t('diary.reading') : !days ? t('diary.readingMonth') : counts.size ? t('diary.cal.written', { count: counts.size }) : t('diary.emptyMonth')}
       </div>
       <div ref={grid} className="journal-days" role="group" aria-label={title}>
         {Array.from({ length: 7 }, (_, i) => <span key={i} aria-hidden="true">{formatWeekday(new Date(2023, 0, 1 + first + i, 12), t.locale)}</span>)}
