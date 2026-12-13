@@ -417,6 +417,61 @@ test('Settings > Security: Add a passkey asks for a name (numbered like classic)
   }, { fetchImpl: () => json({ error: 'x' }, 400) });
 });
 
+test('Settings > Security: Rename a passkey calls PATCH /api/auth/passkeys/:id, trims the name, and closes on success', async () => {
+  const calls = [];
+  await withDom(async ({ React, load, mount, q, byText, type, click, submit }) => {
+    const { PasskeysSection } = await load('/src/v2/shell/SettingsPanes.tsx');
+    const done = [];
+    const act = async (fn, msg) => { try { await fn(); done.push(msg); return true; } catch (e) { done.push(`ERR ${e.message}`); return false; } };
+    const list = [{ id: 'pk 1', name: 'QA passkey', deviceType: 'multiDevice', backedUp: true, createdAt: 1 }];
+    await mount(React.createElement(PasskeysSection, { passkeys: list, act }));
+    await click(byText('button', 'Rename'));
+    const form = q('[data-passkey-rename-form]');
+    assert.ok(form, 'rename form opens inline');
+    const input = form.querySelector('input');
+    assert.equal(input.value, 'QA passkey');
+    const saveBtn = byText('button', 'Save', form);
+    assert.equal(saveBtn.disabled, true, 'Save is disabled while name is unchanged');
+    await type(input, '   ');
+    assert.equal(saveBtn.disabled, true, 'Save is disabled for blank name');
+    await type(input, '  Work MacBook  ');
+    assert.equal(saveBtn.disabled, false, 'Save enables once name changed');
+    await submit(form);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].method, 'PATCH');
+    assert.equal(calls[0].url, '/api/auth/passkeys/pk%201');
+    assert.deepEqual(calls[0].body, { name: 'Work MacBook' });
+    assert.deepEqual(done, ['Passkey renamed.']);
+    assert.equal(q('[data-passkey-rename-form]'), null, 'rename form closes after success');
+  }, {
+    fetchImpl: (url, init = {}) => {
+      calls.push({ url, method: init.method || 'GET', body: init.body ? JSON.parse(init.body) : null });
+      return json({ ok: true }, 200);
+    },
+  });
+});
+
+test('Settings > Security: Rename passkey failure keeps the draft open and Cancel closes it', async () => {
+  await withDom(async ({ React, load, mount, q, byText, type, click, submit }) => {
+    const { PasskeysSection } = await load('/src/v2/shell/SettingsPanes.tsx');
+    const done = [];
+    const act = async (fn, msg) => { try { await fn(); done.push(msg); return true; } catch (e) { done.push(`ERR ${e.message}`); return false; } };
+    const list = [{ id: 'pk1', name: 'QA passkey', deviceType: 'multiDevice', backedUp: true, createdAt: 1 }];
+    await mount(React.createElement(PasskeysSection, { passkeys: list, act }));
+    await click(byText('button', 'Rename'));
+    const form = q('[data-passkey-rename-form]');
+    const input = form.querySelector('input');
+    await type(input, 'Studio key');
+    await submit(form);
+    assert.equal(done.length, 1);
+    assert.match(done[0], /^ERR /);
+    assert.ok(q('[data-passkey-rename-form]'), 'rename form stays open after failure');
+    assert.equal(q('[data-passkey-rename-form] input').value, 'Studio key', 'draft is preserved');
+    await click(byText('button', 'Cancel', q('[data-passkey-rename-form]')));
+    assert.equal(q('[data-passkey-rename-form]'), null, 'Cancel closes the rename form');
+  }, { fetchImpl: () => json({ error: 'Not found' }, 404) });
+});
+
 test('Settings > Security: no passkey button on an IP address, with the reason', async () => {
   await withDom(async ({ React, load, mount, q, byText }) => {
     const { PasskeysSection } = await load('/src/v2/shell/SettingsPanes.tsx');

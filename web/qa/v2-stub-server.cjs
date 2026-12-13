@@ -497,6 +497,7 @@ const state = {
   chatCalls: 0,
   // B11/B10 Settings > Devices (synthetic): app passwords per account (the password itself is returned once, never listed), file sharing and native-app sign-ins.
   appPasswords: [{ id: 'qa-ap1', name: 'QA Obsidian on laptop', scope: 'lan', createdAt: now - 20 * 86400000, lastUsedAt: now - 3600000 }],
+  passkeys: [{ id: 'pk1', name: 'QA passkey', deviceType: 'multiDevice', backedUp: true, createdAt: now }],
   sharing: { scope: process.env.QA_SHARING === 'lan' ? 'lan' : 'off' },
   nativeDevices: [
     { id: 'qa-nd1', clientName: 'QA Noevia for Mac', createdAt: now - 9 * 86400000, lastUsedAt: now - 2 * 3600000, expiresAt: now + 80 * 86400000, ip: '10.250.0.50', userAgent: 'QA Mac app' },
@@ -1092,7 +1093,20 @@ http.createServer(async (req, res) => {
   }
   if (!state.signedIn) return json({ error: 'not signed in' }, 401);
   if (cliRoute(req, res, p, url, b, USER.username, json)) return;
-  if (p === '/api/profile' && req.method === 'GET') return json({ user: USER, passkeys: [{ id: 'pk1', name: 'QA passkey', deviceType: 'multiDevice', backedUp: true, createdAt: now }], sessions: qaSessions(now) });
+  if (p === '/api/profile' && req.method === 'GET') return json({ user: USER, passkeys: state.passkeys, sessions: qaSessions(now) });
+  { const m = /^\/api\/auth\/passkeys\/([^/]+)$/.exec(p); if (m && req.method === 'PATCH') {
+    const id = decodeURIComponent(m[1]);
+    const pk = state.passkeys.find((x) => x.id === id);
+    if (!pk) return json({ ok: false }, 404);
+    pk.name = String(b.name || '').trim().slice(0, 80);
+    return json({ ok: true });
+  } }
+  { const m = /^\/api\/auth\/passkeys\/([^/]+)$/.exec(p); if (m && req.method === 'DELETE') {
+    const id = decodeURIComponent(m[1]);
+    const before = state.passkeys.length;
+    state.passkeys = state.passkeys.filter((x) => x.id !== id);
+    return json({ ok: state.passkeys.length < before }, state.passkeys.length < before ? 200 : 404);
+  } }
   if (p === '/api/profile') { USER.displayName = b.displayName || USER.displayName; return json({ user: USER }); }
   if (p === '/api/profile/onboarding' && req.method === 'POST') { USER.onboarded = true; return json({ onboarded: true }); }
   if (p === '/api/features' && req.method === 'GET') return json({ flags: { ...(AGENT_STATES ? { agents: true } : {}), nativeClientAuth: process.env.QA_NATIVE === '1', chatFraming: process.env.QA_FRAMING === '1', codeHarness: CODE_ON || HARNESSES_ON, deepResearch: ['1', 'fail', 'unavailable'].includes(RESEARCH), browserExecutor: ['1', 'noproxy', 'down'].includes(BROWSER), chatgptOAuth: process.env.QA_CHATGPT === '1', engineView: ENGINE_VIEW, perChatModel: PER_CHAT_MODEL, memorySettings: MEMORY_SETTINGS, generativeUi: GENUI, steerQueue: STEER_QUEUE, ...(configuredWorkspaces.has('hermes') ? { workspaceHermes: true } : {}), ...(configuredWorkspaces.has('n8n') ? { workspaceN8n: true } : {}), ...(AI_PANE ? { aiPane: true, aiProviders: true } : {}), ...(CATALOG ? { modelCatalog: true } : {}), ...(CLI_RUNNER ? { cliSignIn: true } : {}), ...(SLOTS ? { aiPane: true, aiProviders: true, aiSlots: SLOTS === 'routing' } : {}) } });
