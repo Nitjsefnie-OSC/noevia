@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { Cpu, FolderKanban, MoreHorizontal, Search, Settings, SlidersHorizontal, Users } from 'lucide-react';
+import { Activity, Bot, Cpu, FolderKanban, ListChecks, MoreHorizontal, Search, Settings, SlidersHorizontal, Users, Workflow } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Button } from '../components/ui/button';
 import { useIsMobile, useIsTablet, useIsWide } from '../lib/use-mobile';
@@ -11,7 +11,7 @@ import { Drawer, DrawerContent, DrawerDescription, DrawerTitle } from '../compon
 import { ScrollArea } from '../components/ui/scroll-area';
 import { AccountRow, RAIL_SEARCH_EVENT, Rail, RailSections, SURFACE_META } from './Rail';
 import { hashCommand, renamedHash, requestArchivedList, entryNotice, setEntryNotice, subscribeEntryNotice } from '../lib/entry-routes';
-import { go, hashIsUnknownSurface, useSurface, type Surface } from './routes';
+import { go, hashIsUnknownSurface, useSubroute, useSurface, type Surface } from './routes';
 import { resolveSurface, surfaceVisible } from '../lib/unfinished-model';
 import { useNavFacts } from './nav-facts';
 import { useAgentsProbeSettled } from '../data/agents-availability';
@@ -27,8 +27,8 @@ import { ChatSurface } from '../surfaces/Chat';
 import { EngineAnimation } from '../surfaces/EngineAnimation';
 import { useDevicesStream } from '../data/engine-devices-stream';
 import { useFeature } from '../data/features';
-import { ModeSwitch, useStartMode } from './ModeSwitch';
-import { CLASSIC_MODE, isAgentView, setModeIntent, useModeIntent } from './mode-intent';
+import { ModeSwitch, useStartMode, MODE_LABEL } from './ModeSwitch';
+import { AGENT_MODE, CLASSIC_MODE, isAgentView, setModeIntent, useModeIntent } from './mode-intent';
 import { WorkspaceBar, WorkspaceFrame, useActiveWorkspace, useWorkspaceHealth } from './WorkspaceBar';
 import { useFeatureFlagState } from '../../shared/features/useFeatureFlags';
 import { WORKSPACES, offeredWorkspaces, visibleWorkspaces, workspaceForKey, workspaceHash, type WorkspaceId } from '../data/workspaces';
@@ -83,7 +83,8 @@ export function AppShell() {
   // A surface with nothing real behind it (deep link, old bookmark, switch turned off) falls back to Chat.
   const sessionUser = useContext(SessionContext)?.user;
   const canOpenAgent = surfaceVisible('agents', facts);
-  const startMode = useStartMode(sessionUser?.id ?? '', canOpenAgent);
+  const agentsProbed = useAgentsProbeSettled();
+  const startMode = useStartMode(sessionUser?.id ?? '', canOpenAgent, facts.isAdmin || agentsProbed);
   const routeSurface = useSurface();
   const urlSurface = startMode.landing ? 'agents' : routeSurface;
   const surface = resolveSurface(urlSurface, facts);
@@ -92,7 +93,9 @@ export function AppShell() {
   const modeIntent = useModeIntent();
   // One rule for the switch, the rail and the phone bar: Agents, an embedded app, or Engine opened as Machines.
   const agentView = canOpenAgent && isAgentView(surface, activeApp, modeIntent);
-  const agentsProbed = useAgentsProbeSettled();
+  const subroute = useSubroute();
+  const onAgentsHome = surface === 'agents' && !activeApp;
+  const classicLabel = t(MODE_LABEL.classic);
   const aiProbed = useAiProbeSettled();
   const areasSettled = useAreas().settled;
   // A deep link to a surface the server may not have (Agents, Spaces, Assistants, AI) waits for that surface's probe instead of flashing Chat.
@@ -102,11 +105,12 @@ export function AppShell() {
     // An old Assistants address (`#/<old>/<id>`) reads as Chat here, so apply the rename first: the check below would send it to Chat before the listener further down renames it.
     const renamed = renamedHash(window.location.hash);
     if (renamed) { window.location.replace(renamed); return; }
-    if ((urlSurface !== surface && probed) || hashIsUnknownSurface()) {
+    // A pending start-page choice is not an address: it settles by itself (useStartMode), so it is never rewritten to Chat here.
+    if (!startMode.landing && ((urlSurface !== surface && probed) || hashIsUnknownSurface())) {
       if (urlSurface !== surface && probed && (urlSurface === 'spaces' || urlSurface === 'assistants')) setEntryNotice(urlSurface === 'spaces' ? t('shell.notice.spaces') : t('shell.notice.assistants'));
       window.location.replace('#/chat');
     }
-  }, [urlSurface, surface, probed, t]);
+  }, [urlSurface, surface, probed, t, startMode.landing]);
   // Pasting an unknown address (#/vault) into an open tab changes the hash without changing the surface.
   useEffect(() => {
     const fix = () => {
@@ -296,7 +300,35 @@ export function AppShell() {
           )}
           {isMobile && !keyboardOpen && (
             <nav aria-label={t('shell.nav.main')} className="flex h-tabbar shrink-0 items-stretch border-t border-border bg-surface pb-safe box-content">
-              {TABS.filter((s) => surfaceVisible(s, facts)).map((s) => {
+              {agentView && (
+                <>
+                  <button type="button" data-agent-tab="tasks" onClick={() => go('agents')} aria-current={onAgentsHome && subroute !== 'feed' ? 'page' : undefined}
+                    className={cn('flex flex-1 flex-col items-center justify-center gap-0.5 text-xs text-fg-subtle', onAgentsHome && subroute !== 'feed' && 'text-fg')}>
+                    <ListChecks className="size-5" strokeWidth={1.75} />
+                    {t('rail.agent.tasks')}
+                  </button>
+                  {health.n8n && (
+                    <button type="button" data-agent-tab="workflows" onClick={() => pickWorkspace('n8n')} aria-current={activeApp === 'n8n' ? 'page' : undefined}
+                      className={cn('flex flex-1 flex-col items-center justify-center gap-0.5 text-xs text-fg-subtle', activeApp === 'n8n' && 'text-fg')}>
+                      <Workflow className="size-5" strokeWidth={1.75} />
+                      {t('rail.agent.workflows')}
+                    </button>
+                  )}
+                  {health.hermes && (
+                    <button type="button" data-agent-tab="hermes" onClick={() => pickWorkspace('hermes')} aria-current={activeApp === 'hermes' ? 'page' : undefined}
+                      className={cn('flex flex-1 flex-col items-center justify-center gap-0.5 text-xs text-fg-subtle', activeApp === 'hermes' && 'text-fg')}>
+                      <Bot className="size-5" strokeWidth={1.75} />
+                      {WORKSPACES.find((w) => w.id === 'hermes')?.name}
+                    </button>
+                  )}
+                  <button type="button" data-agent-tab="activity" onClick={() => go('agents', 'feed')} aria-current={onAgentsHome && subroute === 'feed' ? 'page' : undefined}
+                    className={cn('flex flex-1 flex-col items-center justify-center gap-0.5 text-xs text-fg-subtle', onAgentsHome && subroute === 'feed' && 'text-fg')}>
+                    <Activity className="size-5" strokeWidth={1.75} />
+                    {t('rail.agent.activity')}
+                  </button>
+                </>
+              )}
+              {!agentView && TABS.filter((s) => surfaceVisible(s, facts)).map((s) => {
                 const Icon = SURFACE_META[s].icon;
                 return (
                   <button
@@ -348,6 +380,20 @@ export function AppShell() {
                 <DrawerTitle>{t('shell.nav.more')}</DrawerTitle>
                 <DrawerDescription>{t('shell.moreDescription')}</DrawerDescription>
                 <div className="flex flex-col gap-1 p-2">
+                  {/* In Agent mode the bottom bar holds the agent places, so Chat and Diary are one tap away here. */}
+                  {agentView && (
+                    <>
+                      <div className="px-3 pb-1 pt-2 text-xs font-medium text-fg-subtle">{classicLabel}</div>
+                      {TABS.filter((s) => s !== 'agents' && surfaceVisible(s, facts)).map((s) => {
+                        const Icon = SURFACE_META[s].icon;
+                        return (
+                          <button key={s} type="button" data-more-page={s} className="flex h-11 items-center gap-3 rounded-md px-3 text-base hover:bg-hover" onClick={() => { go(s); setMoreOpen(false); }}>
+                            <Icon className="size-5 text-fg-muted" strokeWidth={1.75} /> {surfaceLabel(t, s)}
+                          </button>
+                        );
+                      })}
+                    </>
+                  )}
                   <div className="px-3 pb-1 pt-2 text-xs font-medium text-fg-subtle">{t('shell.more.workspace')}</div>
                   {surfaceVisible('projects', facts) && (
                     <button type="button" className="flex h-11 items-center gap-3 rounded-md px-3 text-base hover:bg-hover" onClick={() => { go('projects'); setMoreOpen(false); }}>
@@ -365,8 +411,9 @@ export function AppShell() {
                       <SlidersHorizontal className="size-5 text-fg-muted" strokeWidth={1.75} /> {surfaceLabel(t, 'ai')}
                     </button>
                   )}
-                  <button type="button" className="flex h-11 items-center gap-3 rounded-md px-3 text-base hover:bg-hover" onClick={() => { setModeIntent(CLASSIC_MODE); go('engine'); setMoreOpen(false); }}>
-                    <Cpu className="size-5 text-fg-muted" strokeWidth={1.75} /> {surfaceLabel(t, 'engine')}
+                  <button type="button" className="flex h-11 items-center gap-3 rounded-md px-3 text-base hover:bg-hover" data-more-engine onClick={() => { setModeIntent(agentView ? AGENT_MODE : CLASSIC_MODE); go('engine'); setMoreOpen(false); }}>
+                    {/* From Agent mode this is Machines and keeps Agent mode, as in the rail. */}
+                    <Cpu className="size-5 text-fg-muted" strokeWidth={1.75} /> {agentView ? t('rail.agent.machines') : surfaceLabel(t, 'engine')}
                   </button>
                   <button type="button" className="flex h-11 items-center gap-3 rounded-md px-3 text-base hover:bg-hover" onClick={() => { setMoreOpen(false); setSettingsOpen(true); }}>
                     <Settings className="size-5 text-fg-muted" strokeWidth={1.75} /> {t('common.settings')}

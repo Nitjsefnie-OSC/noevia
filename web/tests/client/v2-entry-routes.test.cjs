@@ -306,3 +306,25 @@ test('a bare #/engine link with no way in recorded opens as Models in Classic, a
     assert.equal(d.q('[data-agent-rail]'), null);
   });
 });
+
+test('a member whose Agents access is confirmed after the first paint still lands on Agent, not on Chat first', async () => {
+  let answer;
+  const late = new Promise((r) => { answer = r; });
+  const memberHandler = (rel) => {
+    if (rel === '/api/workspace') return WS;
+    if (rel === '/api/features') return { flags: { agents: true }, features: [] };
+    if (rel.startsWith('/api/agents/summary')) return late.then(() => ({ needsYou: 0, unread: 0, running: 0, since: Date.now(), away: { finished: 0, outputs: 0, needs: 0, lines: [] }, agent: { name: 'Noevia agent', status: 'idle', last: null } }));
+    return undefined;
+  };
+  await withDom(server, { role: 'member', hash: '', handler: memberHandler }, async (d) => {
+    const seen = [];
+    d.w.addEventListener('hashchange', () => seen.push(d.w.location.hash));
+    await shell(d);
+    assert.equal(d.w.location.hash, '', 'nothing is decided while the probe is out');
+    assert.equal(d.q('[data-surface="chat"] textarea, main textarea'), null, 'Chat is not shown in the meantime');
+    answer();
+    await d.waitFor(() => d.w.location.hash === '#/agents', { what: 'the member lands on Agent' });
+    assert.ok(!seen.includes('#/chat'), 'the address never went through Chat');
+    await d.waitFor(() => d.q('[data-mode="agent"][aria-pressed="true"]'), { what: 'Agent selected' });
+  });
+});
