@@ -13,7 +13,7 @@ import {
 } from '../components/ui/alert-dialog';
 import { StatusDot } from '../components/StatusDot';
 import { Column, SurfaceLayout } from '../shell/SurfaceLayout';
-import { fetchAutoRoles, fetchInstalledModels, fetchUsage, setAutoRoles } from '../../shared/api';
+import { fetchAutoRoles, fetchInstalledModels, fetchUsage, setAutoRoles , fetchModelCapabilities, type ModelCapabilities } from '../../shared/api';
 import { invalidateModelReads } from '../../shared/model-reads';
 import { ShellContext } from '../shell/shell-context';
 import { buildRolesBody, offeredForRole, parseRolesReply, type RoleId, type RolesPlan, type RolesReply } from '../lib/auto-roles';
@@ -646,6 +646,45 @@ const ALIASES: Record<string, string> = { downloads: 'get', machines: 'connectio
 /** Members see the models (read only), their own cloud accounts and their usage; everything else stays with administrators. */
 export const MEMBER_ENGINE_TABS = ['models', 'live', 'connections', 'usage'];
 
+function CapabilitiesCard() {
+  const t = useT();
+  const [caps, setCaps] = useState<ModelCapabilities | null>(null);
+  useEffect(() => {
+    let live = true;
+    fetchModelCapabilities()
+      .then((c) => { if (live && c && typeof c.kind === 'string') setCaps(c); })
+      .catch(() => { /* quiet when route absent */ });
+    return () => { live = false; };
+  }, []);
+  if (!caps) return null;
+  const kindLabel = caps.kind === 'llamacpp' ? 'llama.cpp' : caps.kind === 'lemonade' ? 'Lemonade' : t('engine.caps.kindNone');
+  const rows: { id: string; label: string; on: boolean }[] = [
+    { id: 'load', label: t('engine.caps.loadUnload'), on: !!(caps.load && caps.unload) },
+    { id: 'download', label: t('engine.caps.download'), on: !!caps.download },
+    { id: 'deleteCached', label: t('engine.caps.deleteCached'), on: !!caps.deleteCached },
+    { id: 'routing', label: t('engine.caps.routing'), on: !!caps.routing },
+    { id: 'presets', label: t('engine.caps.presets'), on: !!caps.presets },
+    { id: 'autotune', label: t('engine.caps.autotune'), on: !!caps.autotune },
+    { id: 'modelManagement', label: t('engine.caps.modelManagement'), on: !!caps.modelManagement },
+  ];
+  return (
+    <section data-engine-capabilities="" aria-label={t('engine.caps.title')} className="mt-4 flex flex-col gap-3 rounded-lg bg-surface p-4">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="text-sm font-medium text-fg">{t('engine.caps.title')}</h2>
+        <span className="text-xs text-fg-subtle">{t('engine.caps.backend', { kind: kindLabel })}</span>
+      </div>
+      <dl className="grid grid-cols-1 gap-x-6 gap-y-2 sm:grid-cols-2">
+        {rows.map((r) => (
+          <div key={r.id} data-cap={r.id} data-supported={String(r.on)} className="flex items-center justify-between gap-2 text-xs">
+            <dt className="text-fg-muted">{r.label}</dt>
+            <dd className={r.on ? 'font-medium text-fg' : 'text-fg-subtle'}>{r.on ? t('engine.caps.yes') : t('engine.caps.no')}</dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+  );
+}
+
 export function EngineSurface() {
   const t = useT();
   const [models, setModels] = useState<InstalledModel[] | null>(null);
@@ -729,6 +768,7 @@ export function EngineSurface() {
             {isAdmin && notice && <p id="v2-engine-notice" tabIndex={-1} role={notice.ok ? 'status' : 'alert'} className={cn('break-words text-sm outline-none', notice.ok ? 'text-fg-muted' : 'text-danger')}>{notice.text}</p>}
             {isAdmin && <p className="text-xs text-fg-subtle">{t('engine.selectHint2')}</p>}
             <Models models={models} error={error} roles={roles} admin={isAdmin} onChanged={refresh} onNotice={setNotice} />
+            <CapabilitiesCard />
           </div>
         )}
         {tab === 'get' && isAdmin && (

@@ -934,5 +934,17 @@ export const EN_GB_ENGINE = {
   "engine.tune.queueNotAvailable": "The auto-tune queue is not available yet.",
   "engine.tune.queueNone": "Nothing is waiting.",
   "engine.tune.queueFailed": "The auto-tune queue could not be read.",
+  "engine.caps.title": "Engine capabilities",
+  "engine.caps.backend": "Backend: {kind}",
+  "engine.caps.kindNone": "None",
+  "engine.caps.loadUnload": "Load and unload",
+  "engine.caps.download": "Downloads",
+  "engine.caps.deleteCached": "Delete cached files",
+  "engine.caps.routing": "Routing",
+  "engine.caps.presets": "Presets",
+  "engine.caps.autotune": "Auto-tune",
+  "engine.caps.modelManagement": "Model management",
+  "engine.caps.yes": "Supported",
+  "engine.caps.no": "Not available",
 };
 export type EngineKey = keyof typeof EN_GB_ENGINE;
