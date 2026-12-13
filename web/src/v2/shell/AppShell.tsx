@@ -19,7 +19,7 @@ import { useAiProbeSettled } from '../data/ai-availability';
 import { useAreas } from '../data/areas';
 import { ShellContext, type ShellState } from './shell-context';
 import { Later, lazyNamed } from './lazy';
-import { DEFAULT_APPEARANCE, useTheme } from './theme';
+import { DEFAULT_APPEARANCE, DEFAULT_THEME, useTheme } from './theme';
 import { SessionContext } from '../data/session';
 import { importAccountAppearance } from '../lib/appearance-import';
 import { DEFAULT_LAYOUT, clearUiPrefs, useLayout } from './layout';
@@ -215,7 +215,7 @@ export function AppShell() {
 
   /** "Reset UI to default": stock theme, appearance, layout, rail and inspector, live and in storage. */
   const resetUi = () => {
-    themeState.setTheme('system');
+    themeState.setTheme(DEFAULT_THEME);
     themeState.setAppearance(DEFAULT_APPEARANCE);
     layoutState.setLayout(DEFAULT_LAYOUT);
     setRailCollapsed(false);

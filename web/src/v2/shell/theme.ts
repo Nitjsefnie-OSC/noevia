@@ -62,8 +62,11 @@ export type Appearance = {
   trueBlack: boolean;
 };
 
+/** A browser with no saved theme opens dark (owner decision 2026-12-12: dark default, true OLED black). A saved System or Light choice is kept. */
+export const DEFAULT_THEME: ThemeChoice = 'dark';
+
 export const DEFAULT_APPEARANCE: Appearance = {
-  preset: 'burgundy', custom: null, fontUi: 'inter', fontDisplay: 'fraunces', fontMono: 'jetbrains', ambient: 'subtle', radius: 'default', reduceMotion: false, trueBlack: false,
+  preset: 'burgundy', custom: null, fontUi: 'inter', fontDisplay: 'fraunces', fontMono: 'jetbrains', ambient: 'subtle', radius: 'default', reduceMotion: false, trueBlack: true,
 };
 
 // ---- colour maths (WCAG 2.x), for the contrast badge and the custom light/dark decision ----
@@ -175,14 +178,25 @@ const SEG_KEYS = ['--seg-model', '--seg-kv', '--seg-track', '--seg-dev-3', '--se
 const resolveMode = (choice: ThemeChoice, prefersLight: boolean): 'light' | 'dark' =>
   choice === 'system' ? (prefersLight ? 'light' : 'dark') : choice;
 
+/**
+ * A saved appearance merged over the defaults. True black is the default, but an appearance saved before it was
+ * (no boolean `trueBlack`) that carries custom colours keeps its own background. public/v2-boot.js applies the same rule.
+ */
+export function resolveAppearance(stored: Partial<Appearance> | null | undefined): Appearance {
+  const saved: Partial<Appearance> = stored && typeof stored === 'object' ? stored : {};
+  const merged = { ...DEFAULT_APPEARANCE, ...saved };
+  if (typeof saved.trueBlack !== 'boolean') merged.trueBlack = !saved.custom;
+  return merged;
+}
+
 /** Theme mode + appearance, applied as attributes and custom properties on :root (live, no reload). */
 export function useTheme(): {
   theme: ThemeChoice; setTheme: (t: ThemeChoice) => void;
   appearance: Appearance; setAppearance: (a: Appearance) => void; mode: 'light' | 'dark';
 } {
-  const [theme, setTheme] = usePref<ThemeChoice>('theme', 'system');
+  const [theme, setTheme] = usePref<ThemeChoice>('theme', DEFAULT_THEME);
   const [stored, setAppearance] = usePref<Appearance>('appearance', DEFAULT_APPEARANCE);
-  const appearance = { ...DEFAULT_APPEARANCE, ...stored };
+  const appearance = resolveAppearance(stored);
   const prefersLight = typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: light)').matches;
   const { custom } = appearance;
   const mode = custom ? (luminance(custom.bg) > 0.4 ? 'light' : 'dark') : resolveMode(theme, prefersLight);

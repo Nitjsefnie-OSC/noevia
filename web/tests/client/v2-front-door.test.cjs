@@ -24,7 +24,7 @@ test('ui-v2.html is installable: manifest, apple-touch icon, icon, theme colours
   assert.match(html, /<link rel="apple-touch-icon" href="\/apple-touch-icon\.png"/);
   assert.match(html, /<link rel="icon" [^>]*favicon\.svg/);
   assert.match(html, /<meta name="theme-color" content="#faf9f5" media="\(prefers-color-scheme: light\)"/);
-  assert.match(html, /<meta name="theme-color" content="#151515" media="\(prefers-color-scheme: dark\)"/);
+  assert.match(html, /<meta name="theme-color" content="#000000" media="\(prefers-color-scheme: dark\)"/);
   assert.match(html, /<meta name="application-name" content="noevia"/);
   assert.match(html, /<meta name="apple-mobile-web-app-title" content="noevia"/);
   assert.match(html, /<title>noevia<\/title>/, 'the page is no longer called a preview');
@@ -91,16 +91,22 @@ test('before paint: a saved light theme is on the page at once, and the browser 
   const light = runBoot({ theme: 'light' });
   assert.equal(light.root.dataset.theme, 'light');
   assert.deepEqual(light.metas, ['#faf9f5', '#faf9f5']);
-  const dark = runBoot({ theme: 'dark', systemLight: true });
+  const dark = runBoot({ theme: 'dark', appearance: { trueBlack: false }, systemLight: true });
   assert.equal(dark.root.dataset.theme, 'dark', 'a saved choice beats the device');
-  assert.deepEqual(dark.metas, ['#151515', '#151515']);
+  assert.deepEqual(dark.metas, ['#151515', '#151515'], 'dark with true black switched off keeps the near-black chrome');
 });
 
-test('before paint: with no choice the page follows the device; unreadable storage and junk values fall back to that, never throw', () => {
-  assert.equal(runBoot({ systemLight: true }).root.dataset.theme, 'light');
-  assert.equal(runBoot({ systemLight: false }).root.dataset.theme, 'dark');
-  assert.equal(runBoot({ brokenStorage: true, systemLight: true }).root.dataset.theme, 'light');
-  assert.equal(runBoot({ theme: 'purple', appearance: 'nonsense', systemLight: true }).root.dataset.theme, 'light');
+test('before paint: with no choice the page opens dark with true black; a saved System follows the device; unreadable storage and junk never throw', () => {
+  const fresh = runBoot({ systemLight: true });
+  assert.equal(fresh.root.dataset.theme, 'dark', 'owner default: dark, even on a light device');
+  assert.equal(fresh.root.dataset.oled, 'on', 'owner default: true black');
+  assert.deepEqual(fresh.metas, ['#000000', '#000000']);
+  const system = runBoot({ theme: 'system', systemLight: true });
+  assert.equal(system.root.dataset.theme, 'light', 'a saved System choice is kept and follows the device');
+  assert.equal(system.root.dataset.oled, undefined);
+  assert.equal(runBoot({ theme: 'system', systemLight: false }).root.dataset.oled, 'on');
+  assert.equal(runBoot({ brokenStorage: true, systemLight: true }).root.dataset.theme, 'dark');
+  assert.equal(runBoot({ theme: 'purple', appearance: 'nonsense', systemLight: true }).root.dataset.theme, 'dark');
 });
 
 test('before paint: true black (OLED) applies in dark only, overrides custom bg/surface and turns the browser chrome black', () => {
@@ -114,7 +120,11 @@ test('before paint: true black (OLED) applies in dark only, overrides custom bg/
   assert.equal(custom.root.dataset.oled, 'on');
   assert.equal(custom.root.style.getPropertyValue('--bg'), '', 'the picked background gives way to black');
   assert.equal(custom.root.style.getPropertyValue('--text'), '#eeeeee', 'other picked colours stay');
-  assert.equal(runBoot({ theme: 'dark', appearance: { trueBlack: 'yes' } }).root.dataset.oled, undefined, 'only a real true turns it on');
+  assert.equal(runBoot({ theme: 'dark', appearance: { trueBlack: false } }).root.dataset.oled, undefined, 'an explicit off is kept');
+  assert.equal(runBoot({ theme: 'dark', appearance: { trueBlack: 'yes' } }).root.dataset.oled, 'on', 'a junk value falls back to the default');
+  const legacy = runBoot({ theme: 'dark', appearance: { custom: { bg: '#202030', surface: '#2a2a3a', text: '#eeeeee', accent: '#aa3344' } } });
+  assert.equal(legacy.root.dataset.oled, undefined, 'custom colours saved before the default keep their own background');
+  assert.equal(legacy.root.style.getPropertyValue('--bg'), '#202030');
 });
 
 test('before paint: a preset, custom colours, fonts and reduced motion are applied the way the app applies them', () => {
@@ -308,13 +318,16 @@ test('Settings > Appearance: the True black (OLED) switch saves per browser and 
     assert.ok(sw(), 'the switch is on the Appearance page');
     assert.equal(sw().getAttribute('aria-label'), 'True black (OLED)');
     assert.match(d.text(), /Dark mode only/);
-    assert.equal(sw().getAttribute('aria-checked'), 'false');
-    assert.equal(d.w.document.documentElement.dataset.oled, undefined);
+    assert.equal(sw().getAttribute('aria-checked'), 'true', 'true black is on by default');
+    assert.equal(d.w.document.documentElement.dataset.oled, 'on');
     await d.click(sw());
     await d.settle();
-    assert.equal(sw().getAttribute('aria-checked'), 'true');
-    assert.equal(JSON.parse(d.w.localStorage.getItem('noevia.v2.appearance')).trueBlack, true);
-    assert.equal(d.w.document.documentElement.dataset.oled, 'on', 'the dark page turns black');
+    assert.equal(sw().getAttribute('aria-checked'), 'false');
+    assert.equal(JSON.parse(d.w.localStorage.getItem('noevia.v2.appearance')).trueBlack, false, 'switching it off is saved');
+    assert.equal(d.w.document.documentElement.dataset.oled, undefined, 'the dark page returns to the near-black ladder');
+    await d.click(sw());
+    await d.settle();
+    assert.equal(d.w.document.documentElement.dataset.oled, 'on', 'and back to black');
     assert.equal(d.requests.length, 0, 'a per-browser choice sends nothing to the server');
   });
 });

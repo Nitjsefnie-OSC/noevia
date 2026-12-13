@@ -292,7 +292,7 @@ function AppearancePane({ themeState }: { themeState: ReturnType<typeof useTheme
         <SettingRow label={t('settings.motion.title')} hint={t('settings.motion.hint')} isDefault={!appearance.reduceMotion} onReset={() => set('reduceMotion', false)}>
           <Switch aria-label={t('settings.motion.title')} checked={appearance.reduceMotion} onCheckedChange={(v) => set('reduceMotion', v)} />
         </SettingRow>
-        <SettingRow label={t('settings.oled.title')} hint={t('settings.oled.hint')} isDefault={!appearance.trueBlack} onReset={() => set('trueBlack', false)}>
+        <SettingRow label={t('settings.oled.title')} hint={t('settings.oled.hint')} isDefault={appearance.trueBlack} onReset={() => set('trueBlack', true)}>
           <Switch data-testid="settings-true-black" aria-label={t('settings.oled.title')} checked={appearance.trueBlack} onCheckedChange={(v) => set('trueBlack', v)} />
         </SettingRow>
       </SettingCard>
