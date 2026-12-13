@@ -397,9 +397,6 @@ export function AgentHome({
       <header data-agent-hero="">
         <NoeviaMark data-agent-mark="" />
         <h1>{isEmpty ? t('agents.home.titleEmpty') : t('agents.home.title')}</h1>
-      </header>
-
-      <AgentDraft>
         {live && summary && (
           <p>
             {summary.agent.name}
@@ -409,7 +406,9 @@ export function AgentHome({
               : ''}
           </p>
         )}
-      </AgentDraft>
+      </header>
+
+      <AgentDraft />
 
       {(live || !errorText) && (
       <div data-agent-note="">

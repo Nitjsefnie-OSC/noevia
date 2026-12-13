@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from 'react';
+import { useRef, useState } from 'react';
 import { ArrowUp, Check, ChevronDown, Copy, Eye, FileText, Paperclip, Plus, Shield, Terminal, X } from 'lucide-react';
 import { NoeviaMark } from '../components/NoeviaMark';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from '../components/ui/dialog';
@@ -13,7 +13,7 @@ import './agent-draft.css';
 type Effort = 'auto' | 'low' | 'high';
 
 // An in-memory plan. Neither the policy preferences nor the contents are sent to the runner.
-export function AgentDraft({ children }: { children: ReactNode }) {
+export function AgentDraft() {
   const t = useT();
   const shell = useShell();
   const input = useRef<HTMLInputElement>(null);
@@ -81,7 +81,6 @@ export function AgentDraft({ children }: { children: ReactNode }) {
               <button type="button" onClick={() => { setPanel(null); input.current?.click(); }}><Paperclip aria-hidden />{t('agents.draft.attach')}</button>
               {files.length > 0 && <button type="button" onClick={() => { setFiles([]); setPanel(null); }}><X aria-hidden />{t('agents.draft.clear')}</button>}
               <p>{draft.trim() ? t('agents.draft.fileNote') : t('agents.draft.noText')}</p>
-              {children}
             </PopoverContent>
           </Popover>
           <Popover open={panel === 'approval'} onOpenChange={open => setPanel(open ? 'approval' : null)}>

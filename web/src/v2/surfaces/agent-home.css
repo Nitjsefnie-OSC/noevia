@@ -99,6 +99,15 @@
   overflow-wrap: anywhere;
 }
 
+[data-agent-hero] p {
+  margin: 0;
+  max-width: 60ch;
+  font-size: var(--text-sm);
+  line-height: 1.45;
+  color: var(--text-subtle);
+  overflow-wrap: anywhere;
+}
+
 /* --------------------------------------------------------------------------
  * Task composer: rounded elevated container, rose glow only on focus.
  * Supports both wrapping the shared v2 Composer (.forced-outline) and direct form markup.

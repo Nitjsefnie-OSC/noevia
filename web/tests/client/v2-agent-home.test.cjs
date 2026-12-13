@@ -89,6 +89,9 @@ test('agent home renders hook contract, ordered sections, deduplicated rows, and
 
     assert.ok(home.querySelector('[data-agent-hero] h1'), 'hero heading inside data-agent-hero');
     assert.match(home.querySelector('[data-agent-hero] h1').textContent, /What should Noevia do next\?/);
+    const status = await d.waitFor(() => home.querySelector('[data-agent-hero] p'), { what: 'visible status without opening tools' });
+    assert.match(status.textContent, /Noevia agent.*last run.*508.*300,000/i);
+    assert.equal(d.q('[data-draft-menu]'), null);
     const comp = home.querySelector('[data-agent-composer]');
     assert.ok(comp, 'composer wrapper present');
     const ta = comp.querySelector('textarea');
