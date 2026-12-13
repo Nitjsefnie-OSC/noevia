@@ -26,7 +26,7 @@ import { Column, SurfaceLayout } from '../shell/SurfaceLayout';
 import { HarnessChooser } from './AgentHarnesses';
 import { AgentHome } from './AgentHome';
 import { RunTimeline } from './RunTimeline';
-import { go, useSubroute } from '../shell/routes';
+import { go, useHashParts, useSubroute } from '../shell/routes';
 import { useShell } from '../shell/shell-context';
 import { AGENT_MODES, type AgentMode } from '../shell/layout-model';
 import { Progress } from '../components/ui/progress';
@@ -1729,6 +1729,9 @@ export function AgentsSurface() {
   const [output, setOutput] = useState<AgentOutput | null>(null);
   const [customChannels, setCustomChannels] = useState<string[]>([]);
   const [focusTask, setFocusTask] = useState<string | null>(null);
+  // #/agents/tasks/<run> (the rail's Recent list) opens that run.
+  const hashParts = useHashParts();
+  useEffect(() => { if (hashParts[0] === 'tasks' && hashParts[1]) setFocusTask(hashParts[1]); }, [hashParts]);
 
   const backend = useAgentsBackend();
   const live = backend.available;
