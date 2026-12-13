@@ -89,3 +89,87 @@ test('A8: active chat thread also shows unreachable-model banner and clears on R
     await d.waitFor(() => !d.q('[data-chat-health-banner="down"]'), { what: 'banner cleared in active chat', timeout: 2500 });
   });
 });
+
+test('A8: cloud model selected on chat + inferenceUp=false shows no banner', async () => {
+  let healthHits = 0;
+  const handler = (rel) => {
+    if (rel === '/api/workspace') {
+      return {
+        projects: [],
+        freeChats: [{ id: 'c-cloud', title: 'Cloud chat', routing: 'manual', model: 'provider:openai/gpt-4o', updatedAt: 2, createdAt: 1 }],
+      };
+    }
+    if (rel === '/api/features') return { flags: { perChatModel: true }, features: [] };
+    if (rel === '/api/chats/c-cloud/history') return { messages: [{ id: 'm1', role: 'user', content: 'Hi', ts: 1 }] };
+    if (rel === '/api/health') { healthHits++; return { inferenceUp: false, lemonadeUp: false, diaryUp: null, ragAvailable: true, retrieval: 'available' }; }
+    return undefined;
+  };
+  await withDom(server, { role: 'admin', hash: '#/chat/c-cloud', handler }, async (d) => {
+    await mountChat(d);
+    await d.settle(200);
+    assert.equal(d.q('[data-chat-health-banner="down"]'), null, 'no banner when chat uses a cloud model');
+    assert.equal(healthHits, 0, 'does not probe /api/health for a cloud model chat');
+  });
+});
+
+test('A8: project on a cloud/non-default provider + inferenceUp=false shows no banner; default local provider project shows banner', async () => {
+  const providers = [
+    { id: 'default', label: 'This server', isDefault: true, managed: true },
+    { id: 'openai', label: 'OpenAI', external: true },
+  ];
+  const workspace = {
+    projects: [
+      { id: 'p-cloud', name: 'Cloud Proj', provider: 'openai', model: 'gpt-4o', routing: 'manual', chats: [{ id: 'pc1', title: 'Cloud proj chat', updatedAt: 2, createdAt: 1 }] },
+      { id: 'p-local', name: 'Local Proj', provider: 'default', routing: 'auto', chats: [{ id: 'pl1', title: 'Local proj chat', updatedAt: 2, createdAt: 1 }] },
+    ],
+    freeChats: [],
+  };
+  const handler = (rel) => {
+    if (rel === '/api/workspace') return workspace;
+    if (rel === '/api/features') return { flags: {}, features: [] };
+    if (rel === '/api/providers') return { providers };
+    if (rel === '/api/projects/p-cloud/chats/pc1/history') return { messages: [{ id: 'm1', role: 'user', content: 'Hi', ts: 1 }] };
+    if (rel === '/api/projects/p-local/chats/pl1/history') return { messages: [{ id: 'm1', role: 'user', content: 'Hi', ts: 1 }] };
+    if (rel === '/api/health') return { inferenceUp: false, lemonadeUp: false, diaryUp: null, ragAvailable: true, retrieval: 'available' };
+    return undefined;
+  };
+  await withDom(server, { role: 'member', hash: '#/chat/pc1', handler }, async (d) => {
+    await mountChat(d);
+    await d.settle(200);
+    assert.equal(d.q('[data-chat-health-banner="down"]'), null, 'no banner for cloud-provider project');
+  });
+  await withDom(server, { role: 'member', hash: '#/chat/pl1', handler }, async (d) => {
+    await mountChat(d);
+    await d.waitFor(() => d.q('[data-chat-health-banner="down"]'), { what: 'banner for default local provider project', timeout: 2500 });
+  });
+});
+
+test('A8: checkHealth overlap guard prevents concurrent /api/health requests', async () => {
+  let healthHits = 0;
+  let resolveSecond;
+  const handler = (rel) => {
+    if (rel === '/api/workspace') return WS;
+    if (rel === '/api/features') return { flags: {}, features: [] };
+    if (rel === '/api/models/installed') return [{ name: 'Synth-8B', labels: [] }];
+    if (rel === '/api/health') {
+      healthHits++;
+      if (healthHits === 1) return { inferenceUp: false, lemonadeUp: false, diaryUp: null, ragAvailable: true, retrieval: 'available' };
+      return new Promise((r) => { resolveSecond = () => r({ inferenceUp: true, lemonadeUp: true, diaryUp: null, ragAvailable: true, retrieval: 'available' }); });
+    }
+    return undefined;
+  };
+  await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
+    await mountChat(d);
+    await d.waitFor(() => d.q('[data-chat-health-banner="down"]'), { what: 'banner shown', timeout: 2500 });
+    assert.equal(healthHits, 1);
+    const retry = d.byText('[data-chat-health-banner="down"] button', 'Retry');
+    await d.click(retry);
+    await d.waitFor(() => healthHits === 2, { what: 'second health check started', timeout: 2000 });
+    // Dispatch focus while second health check is still in flight; guard must ignore it.
+    d.w.dispatchEvent(new d.w.Event('focus'));
+    await d.settle(80);
+    assert.equal(healthHits, 2, 'in-flight guard blocks overlapping focus check');
+    resolveSecond();
+    await d.waitFor(() => !d.q('[data-chat-health-banner="down"]'), { what: 'banner cleared after in-flight check resolves', timeout: 2500 });
+  });
+});

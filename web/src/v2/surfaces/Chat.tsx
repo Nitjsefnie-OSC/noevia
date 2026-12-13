@@ -55,7 +55,8 @@ import { fetchHealth, fetchInstalledModels } from '../../shared/api';
 import { useShowUnfinished } from '../lib/unfinished';
 import { useWorkspace } from '../data/workspace';
 import { uid, useChat } from '../data/use-chat';
-import { useChatModelChoice, useProjectIsLocal } from '../data/chat-model-choice';
+import { useChatModelChoice, useProjectIsLocal, useProjectUsesDefaultProvider } from '../data/chat-model-choice';
+import { isCloudModel } from '../lib/cloud-models';
 import { peekProjectChat, takeProjectChat } from '../data/new-chat';
 import { answerCount, branchCount } from '../../shared/transcript-variants';
 import '../i18n/common';
@@ -684,26 +685,42 @@ export function ChatSurface() {
     fetchInstalledModels().then((rows) => { if (live) setNoModel(Array.isArray(rows) && rows.length === 0); }).catch(() => { if (live) setNoModel(false); });
     return () => { live = false; };
   }, [empty]);
-  // A8: in-chat unreachable-model banner backed by GET /api/health (fails quietly if the route is absent).
+  // A8: in-chat unreachable-model banner backed by GET /api/health (which probes only the env-default local provider).
+  // Shown only when this chat's selected model is served by the default local provider, not a cloud or other registered provider.
+  const projectUsesDefaultProvider = useProjectUsesDefaultProvider(attachProject);
+  const effectiveChatModel = modelChoice.choice ?? (row?.routing === 'manual' && row.model ? { routing: 'manual' as const, model: row.model } : null);
+  const selectedCloudModel = effectiveChatModel?.routing === 'manual' && isCloudModel(effectiveChatModel.model);
+  const awaitingChatContext = (!!sub && !loaded) || (chatHome !== null && !attachProject);
+  const usesDefaultLocalProvider = !awaitingChatContext && !selectedCloudModel && projectUsesDefaultProvider;
   const [inferenceDown, setInferenceDown] = useState(false);
   const [checkingHealth, setCheckingHealth] = useState(false);
   const healthMounted = useRef(true);
+  const healthSeq = useRef(0);
+  const healthInFlight = useRef(false);
   useEffect(() => { healthMounted.current = true; return () => { healthMounted.current = false; }; }, []);
   const checkHealth = useCallback(() => {
+    if (healthInFlight.current) return;
+    healthInFlight.current = true;
+    const seq = ++healthSeq.current;
     setCheckingHealth(true);
     fetchHealth()
-      .then((h) => { if (healthMounted.current) setInferenceDown(h?.inferenceUp === false); })
+      .then((h) => { if (healthMounted.current && seq === healthSeq.current) setInferenceDown(h?.inferenceUp === false); })
       .catch(() => { /* quiet on network error or older server */ })
-      .finally(() => { if (healthMounted.current) setCheckingHealth(false); });
+      .finally(() => {
+        if (seq === healthSeq.current) {
+          healthInFlight.current = false;
+          if (healthMounted.current) setCheckingHealth(false);
+        }
+      });
   }, []);
-  useEffect(() => { checkHealth(); }, [checkHealth]);
+  useEffect(() => { if (usesDefaultLocalProvider) checkHealth(); }, [usesDefaultLocalProvider, checkHealth]);
   useEffect(() => {
-    if (!inferenceDown) return;
+    if (!usesDefaultLocalProvider || !inferenceDown) return;
     const onFocus = () => checkHealth();
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
-  }, [inferenceDown, checkHealth]);
-  const healthBanner = inferenceDown ? (
+  }, [usesDefaultLocalProvider, inferenceDown, checkHealth]);
+  const healthBanner = usesDefaultLocalProvider && inferenceDown ? (
     <div role="status" data-chat-health-banner="down" className="flex w-full flex-wrap items-center justify-between gap-2 rounded-lg bg-warn/10 px-3 py-2 text-sm text-fg">
       <span>{t('chat.modelUnreachable')}</span>
       <span className="flex items-center gap-2">

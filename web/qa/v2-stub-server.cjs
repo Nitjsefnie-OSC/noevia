@@ -14,6 +14,7 @@
 //   QA_SYNC=1 gives the QA project one linked folder (its sources/sync route counts calls: /api/qa-sync-count); QA_APPEARANCE=light|dark|system is the account's saved appearance (/api/profile/appearance); a message containing 'review-events' streams the routing, scope, remembered-route and first-word events.
 //   QA_MANY_SESSIONS=1 makes Settings > Account list 307 synthetic signed-in devices with one flagged `current: true` (#231); QA_MANY_SESSIONS=noflag lists the same 307 with no `current` flag.
 //   QA_NOMODEL=1 makes the server report no installed model (the chat home says why a first reply cannot start).
+//   QA_INFERENCE_DOWN=1 starts GET /api/health with inferenceUp=false (QA-only stub control POST /api/qa-health {inferenceUp} toggles it while open; real server has no /api/qa-health route).
 //   web#301 (noevia-rs#931): QA_DETACH=kept answers a chat turn sent with `x-noevia-detach: 1` with `x-noevia-detached: 1` and a `{"type":"detach","kept":true}`
 //   event; the reply streams on after the page goes away and the server appends it after the turn's user message (the reply so far, marked interrupted, on
 //   POST /api/chat/stop). QA_DETACH=notkept sends `kept:false`; off (the default, so other scripts keep today's turn) sends no event. Without kept the client
@@ -1708,7 +1709,8 @@ http.createServer(async (req, res) => {
     return json(codeTaskView(t));
   }
   if (p === '/api/health' && req.method === 'GET') return json({ inferenceUp: state.inferenceUp, lemonadeUp: state.inferenceUp, diaryUp: true, ragAvailable: true, retrieval: 'available' });
-  if (p === '/api/qa-health' && req.method === 'POST') { if (typeof b.inferenceUp === 'boolean') state.inferenceUp = b.inferenceUp; return json({ inferenceUp: state.inferenceUp }); }
+  // QA-only stub control (only active under QA_INFERENCE_DOWN=1; the real server has no /api/qa-health route).
+  if (process.env.QA_INFERENCE_DOWN === '1' && p === '/api/qa-health' && req.method === 'POST') { if (typeof b.inferenceUp === 'boolean') state.inferenceUp = b.inferenceUp; return json({ inferenceUp: state.inferenceUp }); }
   if (p === '/api/stats') return json({ up: true, tokensPerSecond: ENGINE_VIEW ? Math.round((38.5 + 7 * Math.sin(Date.now() / 7000)) * 10) / 10 : 38.5, timeToFirstToken: 0.4, inputTokens: 120, outputTokens: 46, inputTokensTotal: 1200, outputTokensTotal: 460, requestCount: state.chatCalls, cpuPercent: 12, gpuPercent: 63, vramGb: ENGINE_VIEW ? 21.6 : 17.9, memoryGb: 21.4 });
   if (p === '/api/code/active') return json({ tasks: state.codeTasks, total: state.codeTasks.length });
   if (p === '/api/models/capabilities' && req.method === 'GET') return json({ kind: 'llamacpp', enabled: true, admin: USER.role === 'admin', routing: true, load: true, unload: true, download: true, deleteCached: true, runtimeOptions: false, hardware: false, presets: true, autotune: true, modelManagement: USER.role === 'admin' });
