@@ -514,7 +514,7 @@ test('the connection, device and data helper sentences, and the import summary, 
  *  `only` limits the check to named top-level functions of a file converted one pane at a time. `allow` are sentences that are meant to stay English, with why. */
 const CONVERTED = [
   { file: 'shell/SignIn.tsx' }, { file: 'shell/AgentPane.tsx' }, { file: 'shell/ProvidersPane.tsx' }, { file: 'shell/MorePanes.tsx' }, { file: 'shell/settings-ui.tsx' }, { file: 'shell/EnvironmentsPane.tsx' }, { file: 'shell/GetIn.tsx' }, { file: 'lib/get-in-model.ts' }, { file: 'data/session.tsx' },
-  { file: 'shell/AppShell.tsx' }, { file: 'shell/Rail.tsx' }, { file: 'shell/WorkspaceBar.tsx' }, { file: 'shell/SurfaceLayout.tsx' }, { file: 'shell/SignedIn.tsx' }, { file: 'data/workspace.tsx' },
+  { file: 'shell/AppShell.tsx' }, { file: 'shell/Rail.tsx' }, { file: 'shell/WorkspaceBar.tsx' }, { file: 'shell/ModeSwitch.tsx' }, { file: 'shell/SurfaceLayout.tsx' }, { file: 'shell/SignedIn.tsx' }, { file: 'data/workspace.tsx' },
   { file: 'surfaces/Chat.tsx' }, { file: 'components/QueueStrip.tsx' }, { file: 'data/use-steer-queue.ts' }, { file: 'data/use-chat.ts' }, { file: 'data/chat-streams.ts' }, { file: 'data/context-meter.ts' }, { file: 'data/chat-attachments.ts' },
   { file: 'components/Composer.tsx', allow: ['Add files', 'Open a project to add files', 'Project context', 'Not available in v2 yet', 'From the vault', 'Connectors (MCP)…'] },
   { file: 'components/ContextMeter.tsx' }, { file: 'components/ModelPicker.tsx' }, { file: 'components/ModelTierRows.tsx' }, { file: 'components/LoopDepthSwitch.tsx' }, { file: 'components/ModelSources.tsx' }, { file: 'components/ModeSwitch.tsx' },

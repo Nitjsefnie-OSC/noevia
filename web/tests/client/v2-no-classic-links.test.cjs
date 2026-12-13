@@ -1,5 +1,5 @@
-// The grep gate for deleting the classic screen: no string in src/v2 points a person at a classic address or says
-// "classic" to them. v2's own "Open Noevia" buttons on the /device page point at "/" and are the one allowed link
+// The grep gate for deleting the classic screen: no string in src/v2 points a person at a classic address or promotes
+// the retired screen. Classic now names a mode within v2. v2's own "Open Noevia" buttons on the /device page point at "/" and are the one allowed link
 // (the server serves v2 there once classic is gone).
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -39,7 +39,14 @@ test('the scan sees v2', () => {
 
 for (const [pattern, what] of FORBIDDEN) {
   test(`src/v2 holds no ${what}`, () => {
-    const hits = files.filter((f) => pattern.test(f.text)).map((f) => f.rel);
+    const hits = files.filter(({ rel, text }) => {
+      // Allow only the new mode's label and identifiers. Every legacy URL check still sees the entire file.
+      if (what === 'the word classic in text a person reads') {
+        if (rel.startsWith('i18n/shell/')) text = text.replace(/"shell[.]mode[.]classic": "[^"]+"/, '');
+        if (rel === 'shell/ModeSwitch.tsx') text = text.replace(/'shell[.]mode[.]classic'|'classic'|"classic"/g, '');
+      }
+      return pattern.test(text);
+    }).map((f) => f.rel);
     assert.deepEqual(hits, []);
   });
 }
