@@ -562,6 +562,7 @@ const state = {
   },
   diaryConnectors: [{ id: 'dc-phone', name: 'Diary on my phone', createdAt: now - 12 * 86400000 }], diaryConnectorSeq: 1,
   diaryExtras: null,
+  inferenceUp: process.env.QA_INFERENCE_DOWN !== '1',
   diaryStorage: { health: ['down', 'slow', 'backup-failed'].includes(process.env.QA_STORAGE) ? process.env.QA_STORAGE : 'ok', mode: process.env.QA_STORAGE === 'legacy' ? 'legacy' : 'managed', backup: 'complete', importCalls: 0 },
   diary: { trash: [], files: {
     'Garden plan.md': { content: '# Garden plan\n\nSynthetic plan: beans, tomatoes and a long row of herbs.\n\nSee also [[Notes/Ideas]] and [[Missing note]].\n', version: 'v1' },
@@ -1705,6 +1706,8 @@ http.createServer(async (req, res) => {
     if (codeTask[3] === 'cancel') { if (t.id.startsWith('qa-tc')) { t.status = 'cancelled'; t.stage = null; return json({ id: t.id, status: 'cancelled', steps: [], capabilities: [], approval: null }); } state.codeTasks = state.codeTasks.filter((x) => x.id !== t.id); return json({ id: t.id, status: 'cancelled' }); }
     return json(codeTaskView(t));
   }
+  if (p === '/api/health' && req.method === 'GET') return json({ inferenceUp: state.inferenceUp, lemonadeUp: state.inferenceUp, diaryUp: true, ragAvailable: true, retrieval: 'available' });
+  if (p === '/api/qa-health' && req.method === 'POST') { if (typeof b.inferenceUp === 'boolean') state.inferenceUp = b.inferenceUp; return json({ inferenceUp: state.inferenceUp }); }
   if (p === '/api/stats') return json({ up: true, tokensPerSecond: ENGINE_VIEW ? Math.round((38.5 + 7 * Math.sin(Date.now() / 7000)) * 10) / 10 : 38.5, timeToFirstToken: 0.4, inputTokens: 120, outputTokens: 46, inputTokensTotal: 1200, outputTokensTotal: 460, requestCount: state.chatCalls, cpuPercent: 12, gpuPercent: 63, vramGb: ENGINE_VIEW ? 21.6 : 17.9, memoryGb: 21.4 });
   if (p === '/api/code/active') return json({ tasks: state.codeTasks, total: state.codeTasks.length });
   if (p === '/api/models/installed') return json(process.env.QA_NOMODEL === '1' ? [] : state.models);

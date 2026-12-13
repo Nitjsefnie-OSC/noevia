@@ -457,4 +457,7 @@ export const NB_NO_CHAT: Record<ChatKey, string> = {
   "chat.steer.startedStatus": "Startet som neste svar.",
   "chat.steer.failedError": "Kunne ikke styre dette svaret. Meldingen din ligger fortsatt i feltet.",
   "chat.steer.supersededError": "Et annet svar startet først, så ingenting ble styrt.",
+  "chat.modelUnreachable": "Den lokale modellserveren svarer ikke.",
+  "chat.openEngineToCheck": "Åpne Motor",
+  "chat.retryHealth": "Prøv igjen",
 };

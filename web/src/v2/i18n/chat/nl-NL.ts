@@ -457,4 +457,7 @@ export const NL_NL_CHAT: Record<ChatKey, string> = {
   "chat.steer.startedStatus": "Gestart als het volgende antwoord.",
   "chat.steer.failedError": "Kon dit antwoord niet bijsturen. Je bericht staat nog in het vak.",
   "chat.steer.supersededError": "Er begon eerst een ander antwoord, dus er is niet bijgestuurd.",
+  "chat.modelUnreachable": "De lokale modelserver reageert niet.",
+  "chat.openEngineToCheck": "Engine openen",
+  "chat.retryHealth": "Opnieuw proberen",
 };

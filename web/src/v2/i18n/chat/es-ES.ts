@@ -457,4 +457,7 @@ export const ES_ES_CHAT: Record<ChatKey, string> = {
   "chat.steer.startedStatus": "Iniciado como la siguiente respuesta.",
   "chat.steer.failedError": "No se pudo dirigir esta respuesta. Tu mensaje sigue en el cuadro.",
   "chat.steer.supersededError": "Antes empezó otra respuesta, así que no se dirigió nada.",
+  "chat.modelUnreachable": "El servidor local de modelos no responde.",
+  "chat.openEngineToCheck": "Abrir Motor",
+  "chat.retryHealth": "Reintentar",
 };

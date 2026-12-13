@@ -610,6 +610,19 @@ export function deleteChat(projectId: string, chatId: string): Promise<{ ok: tru
     .then(() => ({ ok: true } as const));
 }
 
+export interface HealthStatus {
+  inferenceUp: boolean;
+  lemonadeUp?: boolean;
+  diaryUp?: boolean | null;
+  ragAvailable?: boolean;
+  retrieval?: 'available' | 'degraded' | 'off' | 'unavailable';
+}
+
+/** Read /api/health (rs/bins/noevia-server/src/health_routes.rs). */
+export function fetchHealth(): Promise<HealthStatus> {
+  return getJson<HealthStatus>('/api/health');
+}
+
 export function fetchStats(): Promise<LiveStats> {
   return getJson('/api/stats');
 }

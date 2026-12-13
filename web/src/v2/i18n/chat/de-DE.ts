@@ -457,4 +457,7 @@ export const DE_DE_CHAT: Record<ChatKey, string> = {
   "chat.steer.startedStatus": "Als nächste Antwort gestartet.",
   "chat.steer.failedError": "Antwort konnte nicht gelenkt werden. Deine Nachricht bleibt im Feld.",
   "chat.steer.supersededError": "Eine andere Antwort hat zuerst begonnen, daher wurde nicht gelenkt.",
+  "chat.modelUnreachable": "Der lokale Modellserver antwortet nicht.",
+  "chat.openEngineToCheck": "Engine öffnen",
+  "chat.retryHealth": "Erneut prüfen",
 };

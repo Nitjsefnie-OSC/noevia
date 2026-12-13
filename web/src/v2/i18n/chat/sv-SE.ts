@@ -457,4 +457,7 @@ export const SV_SE_CHAT: Record<ChatKey, string> = {
   "chat.steer.startedStatus": "Startades som nästa svar.",
   "chat.steer.failedError": "Det gick inte att styra svaret. Ditt meddelande finns kvar i rutan.",
   "chat.steer.supersededError": "Ett annat svar startade först, så inget styrdes.",
+  "chat.modelUnreachable": "Den lokala modellservern svarar inte.",
+  "chat.openEngineToCheck": "Öppna Motor",
+  "chat.retryHealth": "Försök igen",
 };
