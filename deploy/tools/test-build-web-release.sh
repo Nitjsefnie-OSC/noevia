@@ -78,6 +78,56 @@ check "defaults to the current directory" '[ $rc -eq 0 ] && grep -q -- "-f ./noe
 COWORK_SOURCE_DIR="$work/ctx" bash "$script" "$sha" >/dev/null 2>&1; rc=$?
 check "defaults to COWORK_SOURCE_DIR when set" '[ $rc -eq 0 ] && grep -q -- "-f $work/ctx/noevia/build/web.Dockerfile" "$log"'
 
+# Remote build-host mode (--build-host / NOEVIA_BUILD_HOST_SSH) and explicit --local-build fallback.
+ssh_log="$work/ssh.calls"
+cat > "$work/bin/ssh" <<SHIM
+#!/usr/bin/env bash
+echo "\$*" >> "$ssh_log"
+# Drain stdin (tar stream or remote build script) and emit version.json on the build step.
+cat >/dev/null
+case "\$*" in
+  *"bash -s --"*) cat "$work/versionjson" ;;
+esac
+SHIM
+chmod +x "$work/bin/ssh"
+
+: > "$log"; : > "$ssh_log"
+NOEVIA_READ_TOKEN= bash "$script" --build-host builder@example.invalid --ssh-opt -p --ssh-opt 2222 --remote-dir /var/tmp/builds "$sha" "$work/mono" >/dev/null 2>&1; rc=$?
+check "--build-host runs over ssh without calling local docker" '[ $rc -eq 0 ] && [ ! -s "$log" ] && [ -s "$ssh_log" ]'
+check "--build-host passes ssh options and target" 'grep -q -- "-p 2222 builder@example.invalid" "$ssh_log"'
+check "--build-host stages under --remote-dir and passes OCI args" \
+  'grep -q -- "/var/tmp/builds/noevia-web-build-$sha-" "$ssh_log" && grep -q -- "--build-arg OCI_REVISION=$sha" "$ssh_log"'
+
+: > "$log"; : > "$ssh_log"
+NOEVIA_READ_TOKEN= NOEVIA_BUILD_HOST_SSH="builder@example.invalid" NOEVIA_BUILD_HOST_SSH_OPTS="-p 2222" \
+  bash "$script" "$sha" "$work/mono" >/dev/null 2>&1; rc=$?
+check "NOEVIA_BUILD_HOST_SSH makes remote build host the default" \
+  '[ $rc -eq 0 ] && [ ! -s "$log" ] && grep -q -- "-p 2222 builder@example.invalid" "$ssh_log"'
+
+: > "$log"; : > "$ssh_log"
+NOEVIA_READ_TOKEN= NOEVIA_BUILD_HOST_SSH="builder@example.invalid" \
+  bash "$script" --local-build "$sha" "$work/mono" >/dev/null 2>&1; rc=$?
+check "--local-build explicitly overrides NOEVIA_BUILD_HOST_SSH" \
+  '[ $rc -eq 0 ] && [ ! -s "$ssh_log" ] && grep -q -- "-t cowork-web:$sha" "$log"'
+
+: > "$log"; : > "$ssh_log"
+NOEVIA_READ_TOKEN= bash "$script" --build-host builder@example.invalid "$sha" "$work/ctx" >/dev/null 2>"$work/err"; rc=$?
+check "--build-host refuses pre-consolidation gh_read secret trees" \
+  '[ $rc -eq 2 ] && [ ! -s "$ssh_log" ] && grep -q "gh_read" "$work/err"'
+
+: > "$log"; : > "$ssh_log"
+NOEVIA_READ_TOKEN= bash "$script" --build-host "bad host;rm -rf /" "$sha" "$work/mono" >/dev/null 2>&1; rc=$?
+check "--build-host rejects unsafe host strings" '[ $rc -eq 2 ] && [ ! -s "$ssh_log" ]'
+
+: > "$log"; : > "$ssh_log"
+NOEVIA_READ_TOKEN= bash "$script" --build-host builder@example.invalid --remote-dir relative/path "$sha" "$work/mono" >/dev/null 2>&1; rc=$?
+check "--remote-dir rejects non-absolute paths" '[ $rc -eq 2 ] && [ ! -s "$ssh_log" ]'
+
+printf '{"version":"0.2.0+wrong"}\n' > "$work/versionjson"
+NOEVIA_READ_TOKEN= bash "$script" --build-host builder@example.invalid "$sha" "$work/mono" >/dev/null 2>&1; rc=$?
+check "--build-host fails when remote version.json is mis-stamped" '[ $rc -ne 0 ]'
+printf '{"version":"%s"}\n' "$sha" > "$work/versionjson"
+
 # Execute build/web.Dockerfile's own release guard (the RUN that sources release-refs) under sh,
 # in a directory holding the tree's release-refs, with different build args.
 guard="$(awk '/^RUN set -e; \. \.\/release-refs; \\$/ { on = 1 } on { print; if ($0 !~ /\\$/) exit }' "$dockerfile" \
