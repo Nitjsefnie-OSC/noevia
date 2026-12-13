@@ -19,6 +19,8 @@ repositories. An archive of this repository alone is not a complete application 
    [DEPLOY.md](../DEPLOY.md), the helper usage, and the selected release's contracts.
 3. Build and qualify the candidate before changing the active release. Keep disposable test
    state separate from production mounts. No test may read or modify a real Diary corpus.
+   Build release images on the dedicated build host rather than on an inference or production
+   host (see [Building release images on a dedicated build host](#building-release-images-on-a-dedicated-build-host)).
 4. Validate the installation's effective Compose configuration and writable mounts. Generic
    repository Compose files do not automatically synchronize with an operator's saved copies.
 5. Back up configuration and application state with the installation's approved procedure;
@@ -27,6 +29,39 @@ repositories. An archive of this repository alone is not a complete application 
    only the services covered by the approved release, through the required preflight wrapper.
 7. Verify readiness, selected image identities, native capabilities, scoped state integrity,
    and logs. Record what passed, what was skipped, and the rollback decision locally.
+
+### Building release images on a dedicated build host
+
+Keep image builds off inference and production hosts. Configure the dedicated build host (running
+rootless Docker + Buildx) as the default in the release operator environment:
+
+```sh
+export NOEVIA_BUILD_HOST_SSH="<user>@<build-host>"
+export NOEVIA_BUILD_HOST_SSH_OPTS="-p <port>"        # optional
+export NOEVIA_BUILD_HOST_REMOTE_DIR="<staging-dir>"  # optional, default /tmp
+bash deploy/tools/build-web-release.sh "$SHA" "$TREE"
+```
+
+`build-web-release.sh` streams the assembled release tree to the build host, builds `cowork-web:<sha>`
+with the required `COWORK_VERSION`, `REQUIRE_RELEASE_VERSION=1`, and OCI labels, verifies
+`/app/dist/version.json`, and removes the temporary remote build context on exit.
+
+- **Explicit local fallback:** To fall back to building on the local Docker host (for example when
+  the dedicated build host is unavailable or for a pre-consolidation tree that mounts `gh_read`),
+  pass `--local-build` explicitly (or set `NOEVIA_LOCAL_BUILD=1`), which overrides
+  `NOEVIA_BUILD_HOST_SSH`:
+  ```sh
+  bash deploy/tools/build-web-release.sh --local-build "$SHA" "$TREE"
+  ```
+- **Transferring the image to the deployment host:** Stream the built image directly from the build
+  host to the deployment host without writing tarballs onto an intermediate inference host:
+  ```sh
+  ssh $NOEVIA_BUILD_HOST_SSH_OPTS "$NOEVIA_BUILD_HOST_SSH" \
+    "PATH=\$HOME/.local/bin:\$PATH docker save cowork-web:$SHA" \
+    | ssh "<deploy-host>" "docker load"
+  ```
+  Verify the loaded image digest, `/app/dist/version.json`, OCI labels, and `/app/server/wasm/dav-parse.wasm`
+  before rendering or staging the release kit.
 
 Keep `cowork`-prefixed environment variables, image names, container identities, cookies,
 state paths, and storage keys compatible. Documentation cleanup does not migrate them.

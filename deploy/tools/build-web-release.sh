@@ -10,14 +10,75 @@
 # consolidation every part of that tree comes from this repo at <sha>. On the server that tree is
 # releases/<sha>/ itself.
 #
-# Usage: build-web-release.sh <sha> [tree-dir]
+# Usage: build-web-release.sh [options] <sha> [tree-dir]
+#   --build-host <ssh-target>   Build on a remote Docker host over SSH (default: $NOEVIA_BUILD_HOST_SSH if set).
+#   --local-build               Force building on the local Docker daemon, overriding $NOEVIA_BUILD_HOST_SSH.
+#   --ssh-opt <opt>             Extra option passed to ssh (repeatable; also $NOEVIA_BUILD_HOST_SSH_OPTS).
+#   --remote-dir <dir>          Remote staging root for --build-host (default: $NOEVIA_BUILD_HOST_REMOTE_DIR or /tmp).
 #   tree-dir defaults to $COWORK_SOURCE_DIR when set, else the current directory.
-# Tag: cowork-web:<sha> (the tag compose.yaml expects). Run on the Docker host.
+# Tag: cowork-web:<sha> (the tag compose.yaml expects).
 set -euo pipefail
+
+usage() {
+  echo "usage: build-web-release.sh [--build-host <ssh-target>|--local-build] [--ssh-opt <opt>]... [--remote-dir <dir>] <release-sha> [tree-dir]" >&2
+  exit 2
+}
+
+build_host="${NOEVIA_BUILD_HOST_SSH:-}"
+local_build="${NOEVIA_LOCAL_BUILD:-0}"
+remote_dir="${NOEVIA_BUILD_HOST_REMOTE_DIR:-/tmp}"
+ssh_opts=()
+if [ -n "${NOEVIA_BUILD_HOST_SSH_OPTS:-}" ]; then
+  # Split space-separated SSH options (e.g. "-p 2222 -o BatchMode=yes").
+  read -r -a ssh_opts <<< "$NOEVIA_BUILD_HOST_SSH_OPTS"
+fi
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --build-host)
+      [ $# -ge 2 ] || usage
+      build_host="$2"
+      local_build=0
+      shift 2
+      ;;
+    --local-build)
+      local_build=1
+      shift
+      ;;
+    --ssh-opt)
+      [ $# -ge 2 ] || usage
+      ssh_opts+=("$2")
+      shift 2
+      ;;
+    --remote-dir)
+      [ $# -ge 2 ] || usage
+      remote_dir="$2"
+      shift 2
+      ;;
+    --)
+      shift
+      break
+      ;;
+    -h|--help)
+      usage
+      ;;
+    -*)
+      echo "error: unknown option '$1'" >&2
+      usage
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
+
+if [ "$local_build" = "1" ]; then
+  build_host=""
+fi
+
 sha="${1:-}"
 if [[ ! "$sha" =~ ^[0-9a-f]{7,40}$ ]]; then
-  echo "usage: build-web-release.sh <release-sha> [tree-dir]" >&2
-  exit 2
+  usage
 fi
 tree="${2:-${COWORK_SOURCE_DIR:-.}}"
 dockerfile="$tree/noevia/build/web.Dockerfile"
@@ -43,6 +104,10 @@ guard_diary_image docker build -f "$dockerfile" --build-arg "COWORK_VERSION=$sha
 # Dockerfile mounts no secret, so none is read or passed.
 secret_args=()
 if grep -q 'id=gh_read' "$dockerfile"; then
+  if [ -n "$build_host" ]; then
+    echo "error: pre-consolidation tree mounts gh_read secret; refusing remote build on $build_host (use --local-build)" >&2
+    exit 2
+  fi
   # shellcheck source=lib/gh-read.sh
   source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/lib/gh-read.sh"
   gh_secret="$(gh_read_secret_arg)" || exit 2
@@ -52,12 +117,54 @@ oci_args=()
 while IFS= read -r line; do
   oci_args+=("$line")
 done < <(bash "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/oci-build-args.sh" "$sha")
-docker build ${secret_args[@]+"${secret_args[@]}"} -f "$dockerfile" \
+
+if [ -n "$build_host" ]; then
+  if [[ ! "$build_host" =~ ^[A-Za-z0-9._@:-]+$ ]]; then
+    echo "error: invalid --build-host '$build_host'" >&2
+    exit 2
+  fi
+  if [[ ! "$remote_dir" =~ ^/[A-Za-z0-9._/-]+$ ]]; then
+    echo "error: invalid --remote-dir '$remote_dir' (must be an absolute path)" >&2
+    exit 2
+  fi
+  remote_tree="${remote_dir%/}/noevia-web-build-${sha}-$$"
+  # shellcheck disable=SC2029
+  tar -C "$tree" -cf - . | ssh ${ssh_opts[@]+"${ssh_opts[@]}"} "$build_host" \
+    "rm -rf -- '$remote_tree' && mkdir -p -- '$remote_tree' && tar -xf - -C '$remote_tree'"
+  # ssh joins its arguments into one string that the remote shell re-parses, so shell-quote each
+  # argument here: an OCI value with spaces or metacharacters stays one argument.
+  remote_args="$(printf '%q ' "$sha" "$remote_tree" "$image" "${oci_args[@]}")"
+  stamped="$(
+    # shellcheck disable=SC2029
+    ssh ${ssh_opts[@]+"${ssh_opts[@]}"} "$build_host" \
+      "bash -s -- $remote_args" <<'REMOTE_BUILD'
+set -euo pipefail
+sha="$1"
+remote_tree="$2"
+image="$3"
+shift 3
+trap 'rm -rf -- "$remote_tree"' EXIT
+export PATH="$HOME/.local/bin:$PATH"
+if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
+  XDG_RUNTIME_DIR="/run/user/$(id -u)"
+  export XDG_RUNTIME_DIR
+fi
+docker build -f "$remote_tree/noevia/build/web.Dockerfile" \
   --build-arg "COWORK_VERSION=$sha" \
   --build-arg REQUIRE_RELEASE_VERSION=1 \
-  "${oci_args[@]}" \
-  -t "$image" "$tree"
-stamped="$(docker run --rm --entrypoint cat "$image" /app/dist/version.json)"
+  "$@" \
+  -t "$image" "$remote_tree" >&2
+docker run --rm --entrypoint cat "$image" /app/dist/version.json
+REMOTE_BUILD
+  )"
+else
+  docker build ${secret_args[@]+"${secret_args[@]}"} -f "$dockerfile" \
+    --build-arg "COWORK_VERSION=$sha" \
+    --build-arg REQUIRE_RELEASE_VERSION=1 \
+    "${oci_args[@]}" \
+    -t "$image" "$tree"
+  stamped="$(docker run --rm --entrypoint cat "$image" /app/dist/version.json)"
+fi
 if ! grep -q "\"version\":\"$sha\"" <<<"$stamped"; then
   echo "error: $image dist/version.json is not stamped with $sha: $stamped" >&2
   exit 1
