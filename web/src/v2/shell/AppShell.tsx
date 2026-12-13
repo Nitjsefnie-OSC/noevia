@@ -28,6 +28,7 @@ import { EngineAnimation } from '../surfaces/EngineAnimation';
 import { useDevicesStream } from '../data/engine-devices-stream';
 import { useFeature } from '../data/features';
 import { ModeSwitch, useStartMode, MODE_LABEL } from './ModeSwitch';
+import { AGENT_MODE, CLASSIC_MODE, isAgentView, setModeIntent, useModeIntent } from './mode-intent';
 import { WorkspaceBar, WorkspaceFrame, useActiveWorkspace, useWorkspaceHealth } from './WorkspaceBar';
 import { useFeatureFlagState } from '../../shared/features/useFeatureFlags';
 import { WORKSPACES, offeredWorkspaces, visibleWorkspaces, workspaceForKey, workspaceHash, type WorkspaceId } from '../data/workspaces';
@@ -89,8 +90,9 @@ export function AppShell() {
   const surface = resolveSurface(urlSurface, facts);
   // While an app is open in the shell nothing in Noevia's own navigation is the current page.
   const navSurface = activeApp ? null : surface;
-  // Agent mode is the same rule as the mode switch and the rail: Agents, or an embedded app, for a person who can open Agents.
-  const agentMode = canOpenAgent && (!!activeApp || surface === 'agents');
+  const modeIntent = useModeIntent();
+  // One rule for the switch, the rail and the phone bar: Agents, an embedded app, or Engine opened as Machines.
+  const agentView = canOpenAgent && isAgentView(surface, activeApp, modeIntent);
   const subroute = useSubroute();
   const onAgentsHome = surface === 'agents' && !activeApp;
   const classicLabel = t(MODE_LABEL.classic);
@@ -261,7 +263,7 @@ export function AppShell() {
               active={activeApp ?? 'noevia'}
               onPick={pickWorkspace}
               isMobile={isMobile}
-              modeSwitch={canOpenAgent && <ModeSwitch agent={!!activeApp || surface === 'agents'} choose={startMode.choose} />}
+              modeSwitch={canOpenAgent && <ModeSwitch agent={agentView} choose={startMode.choose} />}
             />
           </div>
           <div className={cn('flex min-h-0 w-full flex-1 flex-col print:block', isMobile ? '' : 'md:flex-row')}>
@@ -273,7 +275,7 @@ export function AppShell() {
               onToggle={() => (isTablet ? setTabletRailOpen(!tabletRailOpen) : setRailCollapsed(!railCollapsed))}
               onSettings={() => setSettingsOpen(true)}
               livePanel={roomForPanel ? { open: livePanel, onToggle: () => setLivePanel(!livePanel) } : undefined}
-              agentNav={canOpenAgent && (!!activeApp || surface === 'agents') ? { health, active: activeApp, onPick: pickWorkspace } : undefined}
+              agentNav={agentView ? { health, active: activeApp, onPick: pickWorkspace } : undefined}
             />
           )}
           <main className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -298,7 +300,7 @@ export function AppShell() {
           )}
           {isMobile && !keyboardOpen && (
             <nav aria-label={t('shell.nav.main')} className="flex h-tabbar shrink-0 items-stretch border-t border-border bg-surface pb-safe box-content">
-              {agentMode && (
+              {agentView && (
                 <>
                   <button type="button" data-agent-tab="tasks" onClick={() => go('agents')} aria-current={onAgentsHome && subroute !== 'feed' ? 'page' : undefined}
                     className={cn('flex flex-1 flex-col items-center justify-center gap-0.5 text-xs text-fg-subtle', onAgentsHome && subroute !== 'feed' && 'text-fg')}>
@@ -326,7 +328,7 @@ export function AppShell() {
                   </button>
                 </>
               )}
-              {!agentMode && TABS.filter((s) => surfaceVisible(s, facts)).map((s) => {
+              {!agentView && TABS.filter((s) => surfaceVisible(s, facts)).map((s) => {
                 const Icon = SURFACE_META[s].icon;
                 return (
                   <button
@@ -379,7 +381,7 @@ export function AppShell() {
                 <DrawerDescription>{t('shell.moreDescription')}</DrawerDescription>
                 <div className="flex flex-col gap-1 p-2">
                   {/* In Agent mode the bottom bar holds the agent places, so Chat and Diary are one tap away here. */}
-                  {agentMode && (
+                  {agentView && (
                     <>
                       <div className="px-3 pb-1 pt-2 text-xs font-medium text-fg-subtle">{classicLabel}</div>
                       {TABS.filter((s) => s !== 'agents' && surfaceVisible(s, facts)).map((s) => {
@@ -409,8 +411,9 @@ export function AppShell() {
                       <SlidersHorizontal className="size-5 text-fg-muted" strokeWidth={1.75} /> {surfaceLabel(t, 'ai')}
                     </button>
                   )}
-                  <button type="button" className="flex h-11 items-center gap-3 rounded-md px-3 text-base hover:bg-hover" onClick={() => { go('engine'); setMoreOpen(false); }}>
-                    <Cpu className="size-5 text-fg-muted" strokeWidth={1.75} /> {surfaceLabel(t, 'engine')}
+                  <button type="button" className="flex h-11 items-center gap-3 rounded-md px-3 text-base hover:bg-hover" data-more-engine onClick={() => { setModeIntent(agentView ? AGENT_MODE : CLASSIC_MODE); go('engine'); setMoreOpen(false); }}>
+                    {/* From Agent mode this is Machines and keeps Agent mode, as in the rail. */}
+                    <Cpu className="size-5 text-fg-muted" strokeWidth={1.75} /> {agentView ? t('rail.agent.machines') : surfaceLabel(t, 'engine')}
                   </button>
                   <button type="button" className="flex h-11 items-center gap-3 rounded-md px-3 text-base hover:bg-hover" onClick={() => { setMoreOpen(false); setSettingsOpen(true); }}>
                     <Settings className="size-5 text-fg-muted" strokeWidth={1.75} /> {t('common.settings')}

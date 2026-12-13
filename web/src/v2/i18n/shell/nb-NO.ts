@@ -57,6 +57,7 @@ export const NB_NO_SHELL: Record<ShellKey, string> = {
   "rail.agent.tasks": "Oppgaver",
   "rail.agent.workflows": "Arbeidsflyter",
   "rail.agent.activity": "Aktivitet",
+  "rail.agent.machines": "Maskiner",
   "rail.agent.more": "Mer i Klassisk",
   "rail.engineDown": "Motoren er nede",
   "rail.gpuBusy": "GPU opptatt",

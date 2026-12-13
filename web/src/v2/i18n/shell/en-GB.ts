@@ -56,6 +56,7 @@ export const EN_GB_SHELL = {
   "rail.agent.tasks": "Tasks",
   "rail.agent.workflows": "Workflows",
   "rail.agent.activity": "Activity",
+  "rail.agent.machines": "Machines",
   "rail.agent.more": "More in Classic",
   "rail.engineDown": "Engine down",
   "rail.gpuBusy": "GPU busy",

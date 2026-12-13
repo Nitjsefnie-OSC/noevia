@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useT } from '../i18n';
 import { readPref, writePref } from '../lib/persist';
 import { parseHash } from './routes';
+import { getModeIntent, setModeIntent } from './mode-intent';
 import './mode-switch.css';
 import '../i18n/shell';
 
@@ -38,7 +39,8 @@ export function useStartMode(userId: string, canOpen: boolean, settled = true) {
       const route = parseHash(hash);
       // Commands, unknown addresses and embedded apps have their own return rules.
       if (!hash) last.current.classic = '#/chat';
-      if (route.known) last.current[route.surface === 'agents' ? 'agent' : 'classic'] = hash;
+      // Engine counts for the mode it was opened in (Machines in Agent, Models in Classic).
+      if (route.known) last.current[route.surface === 'agents' || (route.surface === 'engine' && getModeIntent() === 'agent') ? 'agent' : 'classic'] = hash;
     };
     remember();
     window.addEventListener('hashchange', remember);
@@ -46,6 +48,7 @@ export function useStartMode(userId: string, canOpen: boolean, settled = true) {
   }, []);
 
   const choose = (mode: Mode) => {
+    setModeIntent(mode);
     writePref(key, mode);
     window.location.hash = last.current[mode];
   };

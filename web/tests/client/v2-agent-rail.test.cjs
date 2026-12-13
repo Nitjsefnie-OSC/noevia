@@ -40,7 +40,7 @@ test('agent rail: the agent places come first, apps show only while they answer,
     const picked = [];
     await mountRail(d, { agentNav: { health: { noevia: true, hermes: false, n8n: true }, active: null, onPick: (id) => picked.push(id) } });
     await d.waitFor(() => d.q('[data-agent-rail]'), { what: 'agent rail' });
-    assert.deepEqual(rowText(d), ['New task', 'Tasks', 'Workflows', 'Activity'], 'Hermes is absent while it does not answer');
+    assert.deepEqual(rowText(d), ['New task', 'Tasks', 'Workflows', 'Machines', 'Activity'], 'Hermes is absent while it does not answer');
     const tasks = d.byText('[data-agent-rail] button', 'Tasks');
     assert.equal(tasks.getAttribute('aria-current'), 'page', 'Tasks is current on the Agents home');
 
@@ -84,5 +84,7 @@ test('classic mode keeps the classic rail', async () => {
 
 test('the shell passes the agent rail only in Agent mode, with the same apps and picker as the workspace strip', () => {
   const shell = fs.readFileSync(path.resolve(__dirname, '../../src/v2/shell/AppShell.tsx'), 'utf8');
-  assert.match(shell, /agentNav=\{canOpenAgent && \(!!activeApp \|\| surface === 'agents'\) \? \{ health, active: activeApp, onPick: pickWorkspace \} : undefined\}/);
+  assert.match(shell, /const agentView = canOpenAgent && isAgentView\(surface, activeApp, modeIntent\);/);
+  assert.match(shell, /agentNav=\{agentView \? \{ health, active: activeApp, onPick: pickWorkspace \} : undefined\}/);
+  assert.match(shell, /<ModeSwitch agent=\{agentView\}/);
 });

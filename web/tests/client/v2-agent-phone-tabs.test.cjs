@@ -65,6 +65,32 @@ test('phone, Agent mode: More holds Chat and Diary under Classic, and they open 
   });
 });
 
+test('phone, Agent mode: More offers Machines, which opens Engine and keeps the Agent bar; in Classic the same row is Models', async () => {
+  await withDom(server, { role: 'admin', hash: '#/agents', handler }, async (d) => {
+    await phoneShell(d);
+    await d.waitFor(() => d.q('[data-agent-tab="tasks"]'), { what: 'agent tabs' });
+    await d.click(d.byText('nav button', 'More'));
+    await d.waitFor(() => d.q('[data-more-engine]'), { what: 'Machines in More' });
+    assert.match(d.q('[data-more-engine]').textContent, /Machines/);
+    await d.click(d.q('[data-more-engine]'));
+    await d.waitFor(() => d.w.location.hash === '#/engine', { what: 'Engine opened' });
+    await d.settle(100);
+    assert.ok(d.q('[data-agent-tab="tasks"]'), 'the Agent bar stays');
+    assert.ok(d.q('[data-mode="agent"][aria-pressed="true"]'), 'Agent stays selected');
+  });
+  await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
+    await phoneShell(d);
+    await d.waitFor(() => bar(d), { what: 'tab bar' });
+    await d.click(d.byText('nav button', 'More'));
+    await d.waitFor(() => d.q('[data-more-engine]'), { what: 'Models in More' });
+    assert.match(d.q('[data-more-engine]').textContent, /Models/);
+    await d.click(d.q('[data-more-engine]'));
+    await d.waitFor(() => d.w.location.hash === '#/engine', { what: 'Engine opened' });
+    await d.settle(100);
+    assert.equal(d.q('[data-agent-tab]'), null, 'Models from Classic stays Classic');
+  });
+});
+
 test('phone, Classic mode: the classic bar is unchanged and More has no Classic group', async () => {
   await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
     await phoneShell(d);

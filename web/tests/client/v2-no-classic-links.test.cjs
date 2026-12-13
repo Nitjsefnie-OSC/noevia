@@ -48,7 +48,7 @@ test('Classic only names the in-app mode, never the retired screen', () => {
   const hits = files.filter(({ rel, text }) => {
     // The mode label, and the Agent rail entry that opens the classic list (it names the same in-app mode).
     if (rel.startsWith('i18n/shell/')) text = text.replace(/"shell[.]mode[.]classic": "[^"]+"/, '').replace(/"rail[.]agent[.]more": "[^"]+"/, '');
-    if (rel === 'shell/ModeSwitch.tsx') text = text.replace(/'shell[.]mode[.]classic'|'classic'|"classic"/g, '');
+    if (rel === 'shell/ModeSwitch.tsx' || rel === 'shell/mode-intent.ts') text = text.replace(/'shell[.]mode[.]classic'|'classic'|"classic"/g, '');
     return /["'`>][^"'`<\n]*\b[Cc]lassic\b[^"'`<\n]*["'`<]/.test(text);
   }).map((f) => f.rel);
   assert.deepEqual(hits, []);
