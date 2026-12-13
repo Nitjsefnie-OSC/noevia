@@ -24,6 +24,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { NoeviaMark } from '../components/NoeviaMark';
 import { Column, SurfaceLayout } from '../shell/SurfaceLayout';
 import { HarnessChooser } from './AgentHarnesses';
+import { AgentHome } from './AgentHome';
 import { go, useSubroute } from '../shell/routes';
 import { useShell } from '../shell/shell-context';
 import { AGENT_MODES, type AgentMode } from '../shell/layout-model';
@@ -283,6 +284,7 @@ function TaskMark({ state }: { state: TaskState }) {
 }
 
 type LiveFeedItem = FeedItem & {
+  runId?: string;
   approval?: { id: string; state: ApprovalState };
   readAt?: number | null;
   dismissedAt?: number | null;
@@ -310,7 +312,7 @@ function formatElapsedMs(ms: number): string {
 
 function apiFeedToUiFeed(item: ApiFeedItemBase): LiveFeedItem {
   const when = formatFeedWhen(item.createdAt);
-  const base = { id: item.id, channel: item.channel, when, title: item.title, readAt: item.readAt, dismissedAt: item.dismissedAt };
+  const base = { id: item.id, runId: item.runId, channel: item.channel, when, title: item.title, readAt: item.readAt, dismissedAt: item.dismissedAt };
   if (item.kind === 'briefing') {
     return { ...base, kind: 'briefing', points: item.points ?? [], links: item.links ?? [] };
   }
@@ -1858,9 +1860,31 @@ export function AgentsSurface() {
     );
   }
 
+  if (!unfinished && sub === '') {
+    return (
+      <SurfaceLayout title={t('agents.title')} preview={previewBanner} inspectorTitle={t('agents.console.run')} inspector={inspector}>
+        <AgentHome
+          live={live}
+          backend={backend}
+          feedItems={liveFeedItems}
+          runs={liveRuns}
+          summary={backend.summary}
+          onTask={onTask}
+          renderDiff={(diff) => <DiffBlock diff={diff} />}
+          renderCodeApproval={(task, onDone) => <CodeApprovalCard task={task} onDone={onDone} />}
+        />
+      </SurfaceLayout>
+    );
+  }
+
   return (
     <SurfaceLayout title={t('agents.title')} preview={previewBanner} actions={unfinished ? <AgentModeMenu /> : undefined} inspectorTitle={t('agents.console.run')} inspector={inspector}>
       <Column width="composer" className="flex flex-col gap-6 py-8">
+        {!unfinished && (
+          <Button variant="ghost" size="sm" className="self-start" onClick={() => go('agents')}>
+            <ArrowLeft /> {t('agents.home.backHome')}
+          </Button>
+        )}
         {header}
         <Tabs value={tab} onValueChange={(v) => go('agents', v)}>
           <TabsList className="max-w-full overflow-x-auto">
