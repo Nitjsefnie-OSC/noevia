@@ -35,6 +35,47 @@ export const AGENT_RAIL_ITEMS = [{ id: 'tasks' }, { id: 'workflows' }, { id: 'ma
 export type AgentRailId = (typeof AGENT_RAIL_ITEMS)[number]['id'];
 export type AgentRailEntry = { id: AgentRailId; visible: boolean };
 
+/** Layout presets from the 1G prototype schema. */
+export const LAYOUT_PRESETS = [
+  { id: 'standard' },
+  { id: 'simple' },
+  { id: 'pro' },
+] as const;
+export type LayoutPreset = (typeof LAYOUT_PRESETS)[number]['id'];
+
+/** Home screen options from the 1G prototype schema. */
+export const LAYOUT_HOMES = [
+  { id: 'home' },
+  { id: 'tasks' },
+  { id: 'workflows' },
+  { id: 'machines' },
+  { id: 'activity' },
+  { id: 'thread' },
+  { id: 'make' },
+] as const;
+export type LayoutHome = (typeof LAYOUT_HOMES)[number]['id'];
+
+/** Pinned side pane options (wide windows). */
+export const LAYOUT_PINS = [
+  { id: 'none' },
+  { id: 'approvals' },
+  { id: 'activity' },
+  { id: 'files' },
+  { id: 'brain' },
+  { id: 'inference' },
+] as const;
+export type LayoutPin = (typeof LAYOUT_PINS)[number]['id'];
+
+/** Status line items from the 1G prototype schema. */
+export const LAYOUT_STATUS_ITEMS = [
+  { id: 'engine' },
+  { id: 'machine' },
+  { id: 'quota' },
+  { id: 'approvals' },
+  { id: 'policy' },
+] as const;
+export type LayoutStatusItem = (typeof LAYOUT_STATUS_ITEMS)[number]['id'];
+
 /** Agent Workspace Mode: how the Agents surface is laid out (choose-your-own-style preset). */
 export const AGENT_MODES = [
   { id: 'briefing', label: 'Briefing Hub', hint: 'Opens with what matters: away summary, approvals, channels and task chips' },
@@ -53,6 +94,10 @@ export type Layout = {
   agentMode: AgentMode;
   agentRail: AgentRailEntry[];
   agentRecent: (typeof SHOW_HIDE)[number]['id'];
+  preset: LayoutPreset;
+  homeView: LayoutHome;
+  pin: LayoutPin;
+  status: LayoutStatusItem[];
 };
 
 export const DEFAULT_LAYOUT: Layout = {
@@ -65,10 +110,32 @@ export const DEFAULT_LAYOUT: Layout = {
   agentMode: 'briefing',
   agentRail: AGENT_RAIL_ITEMS.map((s) => ({ id: s.id, visible: true })),
   agentRecent: 'show',
+  preset: 'standard',
+  homeView: 'home',
+  pin: 'none',
+  status: [],
 };
 
 const pick = <T extends string>(options: readonly { id: T }[], value: unknown, fallback: T): T =>
   options.some((o) => o.id === value) ? (value as T) : fallback;
+
+function normalizeDensity(value: unknown): (typeof DENSITY)[number]['id'] {
+  if (value === 'cozy') return 'comfortable';
+  return pick(DENSITY, value, DEFAULT_LAYOUT.density);
+}
+
+function normalizeStatus(stored: unknown): LayoutStatusItem[] {
+  if (!Array.isArray(stored)) return [];
+  const valid = new Set<string>(LAYOUT_STATUS_ITEMS.map((s) => s.id));
+  const seen = new Set<string>();
+  const out: LayoutStatusItem[] = [];
+  for (const item of stored) {
+    if (typeof item !== 'string' || !valid.has(item) || seen.has(item)) continue;
+    seen.add(item);
+    out.push(item as LayoutStatusItem);
+  }
+  return out;
+}
 
 /** A stored layout made safe: unknown values fall back, duplicate or unknown rail ids drop, missing ones append visible. */
 export function normalizeLayout(stored: unknown): Layout {
@@ -89,10 +156,14 @@ export function normalizeLayout(stored: unknown): Layout {
     suggestions: pick(SHOW_HIDE, s.suggestions, DEFAULT_LAYOUT.suggestions),
     quickPills: pick(SHOW_HIDE, s.quickPills, DEFAULT_LAYOUT.quickPills),
     inspector: pick(INSPECTOR_DEFAULT, s.inspector, DEFAULT_LAYOUT.inspector),
-    density: pick(DENSITY, s.density, DEFAULT_LAYOUT.density),
+    density: normalizeDensity(s.density),
     agentMode: pick(AGENT_MODES, s.agentMode, DEFAULT_LAYOUT.agentMode),
     agentRail: normalizeEntries(s.agentRail, AGENT_RAIL_ITEMS.map((r) => r.id)),
     agentRecent: pick(SHOW_HIDE, s.agentRecent, DEFAULT_LAYOUT.agentRecent),
+    preset: pick(LAYOUT_PRESETS, s.preset, DEFAULT_LAYOUT.preset),
+    homeView: pick(LAYOUT_HOMES, s.homeView ?? (s as Record<string, unknown>)['home'], DEFAULT_LAYOUT.homeView),
+    pin: pick(LAYOUT_PINS, s.pin, DEFAULT_LAYOUT.pin),
+    status: normalizeStatus(s.status),
   };
 }
 
@@ -108,6 +179,13 @@ function normalizeEntries<T extends string>(stored: unknown, ids: readonly T[]):
   }
   for (const id of ids) if (!seen.has(id)) out.push({ id, visible: true });
   return out;
+}
+
+/** Toggle a single status-line item on or off, preserving canonical order. */
+export function toggleLayoutStatus(list: LayoutStatusItem[], item: LayoutStatusItem): LayoutStatusItem[] {
+  const has = list.includes(item);
+  const next = has ? list.filter((x) => x !== item) : [...list, item];
+  return LAYOUT_STATUS_ITEMS.map((s) => s.id).filter((id) => next.includes(id));
 }
 
 /** Move the Agent rail row at `from` to `to` (drag and drop); out-of-range indexes leave the order alone. */
@@ -150,8 +228,217 @@ export function visibleRailSections(rail: RailEntry[], collapsed = false): RailS
   return rail.filter((e) => e.visible && (!collapsed || e.id === 'quick' || e.id === 'surfaces')).map((e) => e.id);
 }
 
+/* ---- Named saves ---- */
+
+export type SavedLayout = {
+  id: string;
+  name: string;
+  layout: Layout;
+};
+
+const MAX_SAVED_LAYOUTS = 20;
+const MAX_SAVED_NAME = 32;
+
+/** Normalise persisted named layouts, dropping corrupt entries. */
+export function normalizeSavedLayouts(stored: unknown): SavedLayout[] {
+  if (!Array.isArray(stored)) return [];
+  const out: SavedLayout[] = [];
+  const seen = new Set<string>();
+  for (const item of stored) {
+    if (!item || typeof item !== 'object') continue;
+    const raw = item as { id?: unknown; name?: unknown; layout?: unknown };
+    const name = typeof raw.name === 'string' ? raw.name.trim().slice(0, MAX_SAVED_NAME) : '';
+    if (!name) continue;
+    const id = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : `saved-${out.length + 1}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push({ id, name, layout: normalizeLayout(raw.layout) });
+    if (out.length >= MAX_SAVED_LAYOUTS) break;
+  }
+  return out;
+}
+
+/** Save or update a named layout (case-insensitive name match updates in place). */
+export function saveNamedLayout(list: SavedLayout[], rawName: string, layout: Layout): SavedLayout[] {
+  const name = rawName.trim().slice(0, MAX_SAVED_NAME);
+  if (!name) return list;
+  const lower = name.toLowerCase();
+  const clean = normalizeLayout(layout);
+  const existing = list.findIndex((s) => s.name.toLowerCase() === lower);
+  if (existing >= 0) {
+    return list.map((s, i) => (i === existing ? { ...s, name, layout: clean } : s));
+  }
+  const id = `saved-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  return [{ id, name, layout: clean }, ...list].slice(0, MAX_SAVED_LAYOUTS);
+}
+
+export function deleteNamedLayout(list: SavedLayout[], id: string): SavedLayout[] {
+  return list.filter((s) => s.id !== id);
+}
+
+/* ---- Allowlisted JSON export / import ---- */
+
+const ALLOWED_WRAPPER_KEYS = new Set(['name', 'layout']);
+const ALLOWED_LAYOUT_KEYS = new Set(['preset', 'nav', 'home', 'density', 'pin', 'status', 'edited']);
+const ALLOWED_NAV_IDS = new Set<string>([
+  ...AGENT_RAIL_ITEMS.map((r) => r.id),
+  'recent',
+  'home',
+  'thread',
+  'make',
+  'cmore',
+]);
+
+export type LayoutImportResult =
+  | { ok: true; layout: Layout; name: string }
+  | { ok: false; error: 'json' | 'shape' | 'keys'; badKeys?: string[] };
+
+/** Export the portable allowlisted layout JSON (prototype schema: preset, nav, home, density, pin, status). */
+export function exportLayoutJson(layout: Layout, name = 'My layout'): string {
+  const nav: [string, 0 | 1][] = [
+    ...layout.agentRail.map((e): [string, 0 | 1] => [e.id, e.visible ? 1 : 0]),
+    ['recent', layout.agentRecent === 'show' ? 1 : 0],
+  ];
+  return JSON.stringify(
+    {
+      name,
+      layout: {
+        preset: layout.preset,
+        nav,
+        home: layout.homeView,
+        density: layout.density,
+        pin: layout.pin,
+        status: layout.status,
+      },
+    },
+    null,
+    2,
+  );
+}
+
+/** Parse and validate an imported layout JSON string. Strictly allowlists keys; rejects anything outside the schema. */
+export function importLayoutJson(raw: string, base: Layout = DEFAULT_LAYOUT): LayoutImportResult {
+  const text = raw.trim();
+  if (!text) return { ok: false, error: 'json' };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return { ok: false, error: 'json' };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, error: 'shape' };
+  }
+
+  const obj = parsed as Record<string, unknown>;
+  let name = '';
+  let layoutObj: Record<string, unknown>;
+
+  if ('layout' in obj) {
+    const badTop = Object.keys(obj).filter((k) => !ALLOWED_WRAPPER_KEYS.has(k));
+    if (badTop.length > 0) return { ok: false, error: 'keys', badKeys: badTop };
+    if (!obj.layout || typeof obj.layout !== 'object' || Array.isArray(obj.layout)) {
+      return { ok: false, error: 'shape' };
+    }
+    if (obj.name !== undefined && typeof obj.name !== 'string') {
+      return { ok: false, error: 'shape' };
+    }
+    name = typeof obj.name === 'string' ? obj.name.trim().slice(0, MAX_SAVED_NAME) : '';
+    layoutObj = obj.layout as Record<string, unknown>;
+  } else {
+    layoutObj = obj;
+  }
+
+  const badKeys = Object.keys(layoutObj).filter((k) => !ALLOWED_LAYOUT_KEYS.has(k));
+  if (badKeys.length > 0) return { ok: false, error: 'keys', badKeys };
+
+  if (!Array.isArray(layoutObj.nav)) return { ok: false, error: 'shape' };
+
+  const agentIds = new Set<string>(AGENT_RAIL_ITEMS.map((r) => r.id));
+  const navEntries: AgentRailEntry[] = [];
+  let agentRecent: (typeof SHOW_HIDE)[number]['id'] = base.agentRecent;
+
+  for (const row of layoutObj.nav) {
+    if (!Array.isArray(row) || row.length < 2) return { ok: false, error: 'shape' };
+    const [id, flag] = row;
+    if (typeof id !== 'string' || !ALLOWED_NAV_IDS.has(id)) return { ok: false, error: 'shape' };
+    if (flag !== 0 && flag !== 1 && typeof flag !== 'boolean') return { ok: false, error: 'shape' };
+    const visible = Boolean(flag);
+    if (id === 'recent') {
+      agentRecent = visible ? 'show' : 'hide';
+    } else if (agentIds.has(id)) {
+      navEntries.push({ id: id as AgentRailId, visible });
+    }
+  }
+
+  if (layoutObj.preset !== undefined && !LAYOUT_PRESETS.some((p) => p.id === layoutObj.preset)) {
+    return { ok: false, error: 'shape' };
+  }
+  const rawHome = layoutObj['home'];
+  if (rawHome !== undefined && !LAYOUT_HOMES.some((h) => h.id === rawHome)) {
+    return { ok: false, error: 'shape' };
+  }
+  if (layoutObj.density !== undefined && layoutObj.density !== 'cozy' && !DENSITY.some((d) => d.id === layoutObj.density)) {
+    return { ok: false, error: 'shape' };
+  }
+  if (layoutObj.pin !== undefined && !LAYOUT_PINS.some((p) => p.id === layoutObj.pin)) {
+    return { ok: false, error: 'shape' };
+  }
+  if (layoutObj.status !== undefined) {
+    if (!Array.isArray(layoutObj.status)) return { ok: false, error: 'shape' };
+    const validStatus = new Set<string>(LAYOUT_STATUS_ITEMS.map((s) => s.id));
+    if (!layoutObj.status.every((s) => typeof s === 'string' && validStatus.has(s))) {
+      return { ok: false, error: 'shape' };
+    }
+  }
+
+  const next = normalizeLayout({
+    ...base,
+    preset: layoutObj.preset ?? base.preset,
+    homeView: rawHome ?? base.homeView,
+    density: layoutObj.density ?? base.density,
+    pin: layoutObj.pin ?? base.pin,
+    status: layoutObj.status ?? base.status,
+    agentRail: navEntries,
+    agentRecent,
+  });
+
+  return { ok: true, layout: next, name };
+}
+
+/* ---- Undo / Redo history ---- */
+
+export type LayoutHistory = {
+  undo: Layout[];
+  redo: Layout[];
+};
+
+const MAX_HISTORY = 50;
+
+export const EMPTY_HISTORY: LayoutHistory = { undo: [], redo: [] };
+
+export function pushHistory(hist: LayoutHistory, prev: Layout): LayoutHistory {
+  const undo = [...hist.undo, prev];
+  if (undo.length > MAX_HISTORY) undo.shift();
+  return { undo, redo: [] };
+}
+
+export function undoHistory(hist: LayoutHistory, current: Layout): { next: Layout; hist: LayoutHistory } | null {
+  if (hist.undo.length === 0) return null;
+  const undo = hist.undo.slice(0, -1);
+  const next = hist.undo[hist.undo.length - 1];
+  return { next, hist: { undo, redo: [...hist.redo, current] } };
+}
+
+export function redoHistory(hist: LayoutHistory, current: Layout): { next: Layout; hist: LayoutHistory } | null {
+  if (hist.redo.length === 0) return null;
+  const redo = hist.redo.slice(0, -1);
+  const next = hist.redo[hist.redo.length - 1];
+  return { next, hist: { undo: [...hist.undo, current], redo } };
+}
+
 /** Everything "Reset UI to default" clears (keys under the noevia.v2. prefix). */
-export const RESET_PREF_KEYS = ['appearance', 'layout', 'theme', 'railCollapsed', 'inspectorOpen'] as const;
+export const RESET_PREF_KEYS = ['appearance', 'layout', 'savedLayouts', 'theme', 'railCollapsed', 'inspectorOpen'] as const;
 
 export function clearUiPrefs(storage: Pick<Storage, 'removeItem'>, prefix = 'noevia.v2.'): void {
   for (const k of RESET_PREF_KEYS) {
