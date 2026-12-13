@@ -51,11 +51,12 @@ import { go, useSubroute } from '../shell/routes';
 import { ShellContext, useShell } from '../shell/shell-context';
 import { SUGGESTIONS } from '../data/mock';
 import { useSession } from '../data/session';
-import { fetchInstalledModels } from '../../shared/api';
+import { fetchHealth, fetchInstalledModels } from '../../shared/api';
 import { useShowUnfinished } from '../lib/unfinished';
 import { useWorkspace } from '../data/workspace';
 import { uid, useChat } from '../data/use-chat';
-import { useChatModelChoice, useProjectIsLocal } from '../data/chat-model-choice';
+import { useChatModelChoice, useProjectIsLocal, useProjectUsesDefaultProvider } from '../data/chat-model-choice';
+import { isCloudModel } from '../lib/cloud-models';
 import { peekProjectChat, takeProjectChat } from '../data/new-chat';
 import { answerCount, branchCount } from '../../shared/transcript-variants';
 import '../i18n/common';
@@ -684,6 +685,52 @@ export function ChatSurface() {
     fetchInstalledModels().then((rows) => { if (live) setNoModel(Array.isArray(rows) && rows.length === 0); }).catch(() => { if (live) setNoModel(false); });
     return () => { live = false; };
   }, [empty]);
+  // A8: in-chat unreachable-model banner backed by GET /api/health (which probes only the env-default local provider).
+  // Shown only when this chat's selected model is served by the default local provider, not a cloud or other registered provider.
+  const projectUsesDefaultProvider = useProjectUsesDefaultProvider(attachProject);
+  const effectiveChatModel = modelChoice.choice ?? (row?.routing === 'manual' && row.model ? { routing: 'manual' as const, model: row.model } : null);
+  const selectedCloudModel = effectiveChatModel?.routing === 'manual' && isCloudModel(effectiveChatModel.model);
+  const awaitingChatContext = (!!sub && !loaded) || (chatHome !== null && !attachProject);
+  const usesDefaultLocalProvider = !awaitingChatContext && !selectedCloudModel && projectUsesDefaultProvider;
+  const [inferenceDown, setInferenceDown] = useState(false);
+  const [checkingHealth, setCheckingHealth] = useState(false);
+  const healthMounted = useRef(true);
+  const healthSeq = useRef(0);
+  const healthInFlight = useRef(false);
+  useEffect(() => { healthMounted.current = true; return () => { healthMounted.current = false; }; }, []);
+  const checkHealth = useCallback(() => {
+    if (healthInFlight.current) return;
+    healthInFlight.current = true;
+    const seq = ++healthSeq.current;
+    setCheckingHealth(true);
+    fetchHealth()
+      .then((h) => { if (healthMounted.current && seq === healthSeq.current) setInferenceDown(h?.inferenceUp === false); })
+      .catch(() => { /* quiet on network error or older server */ })
+      .finally(() => {
+        if (seq === healthSeq.current) {
+          healthInFlight.current = false;
+          if (healthMounted.current) setCheckingHealth(false);
+        }
+      });
+  }, []);
+  useEffect(() => { if (usesDefaultLocalProvider) checkHealth(); }, [usesDefaultLocalProvider, checkHealth]);
+  useEffect(() => {
+    if (!usesDefaultLocalProvider || !inferenceDown) return;
+    const onFocus = () => checkHealth();
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [usesDefaultLocalProvider, inferenceDown, checkHealth]);
+  const healthBanner = usesDefaultLocalProvider && inferenceDown ? (
+    <div role="status" data-chat-health-banner="down" className="flex w-full flex-wrap items-center justify-between gap-2 rounded-lg bg-warn/10 px-3 py-2 text-sm text-fg">
+      <span>{t('chat.modelUnreachable')}</span>
+      <span className="flex items-center gap-2">
+        {user.role === 'admin' && (
+          <Button variant="ghost" size="sm" className="phone:min-h-touch" onClick={() => go('engine')}>{t('chat.openEngineToCheck')}</Button>
+        )}
+        <Button variant="secondary" size="sm" className="phone:min-h-touch" disabled={checkingHealth} onClick={checkHealth}>{t('chat.retryHealth')}</Button>
+      </span>
+    </div>
+  ) : null;
   const missing = !!sub && loaded && !row && !chat.loading && messages.length === 0;
   const transcript = () => messages.map((m) => `**${m.role === 'user' ? t('chat.transcriptYou') : `Noevia${m.senderLabel ? ` (${senderLabelText(t, m.senderLabel)})` : ''}`}**\n\n${m.content}`).join('\n\n');
   // Pin, rename, export and move live in the chat's rail menu; the header keeps only Copy chat.
@@ -713,6 +760,7 @@ export function ChatSurface() {
                     : t('chat.askAdminToAdd')}
                 </p>
               )}
+              {healthBanner}
               <Composer placeholder={t('chat.homePlaceholder')} onSend={send} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} webChat={{ chatId, home: chatHome }} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} chips={<ModeToggle mode={mode} access={access} projectId={taskProjectId} disabled={chat.streaming || context.busy} onChoose={chooseMode} />} inline={<ModeCaption mode={mode} access={access} projectId={taskProjectId} repository={repository} disabled={chat.streaming} onRepository={setRepoChoice} freeChatHint />} />
               {unfinished && layout.modeSwitch !== 'hidden' && !segmentInTopbar && <ModeSegment />}
               {layout.suggestions === 'show' && <ul aria-label={t('chat.suggestions')} className="flex w-full flex-col gap-0.5 px-1 pt-2">
@@ -782,6 +830,7 @@ export function ChatSurface() {
           ) : chat.saveError && <p role="status" className="px-4 pb-1 text-center text-xs text-danger">{chat.saveError}</p>}
           <Column width="composer" className="pb-4 print:hidden">
             {/* A chat whose history did not load, or that is too long to save more of, cannot take a message: inert, so nothing typed here is sent and lost. The line above says why. */}
+            {healthBanner && <div className="mb-2">{healthBanner}</div>}
             <div inert={chat.historyFailed || chat.tooLong} className={chat.historyFailed || chat.tooLong ? 'opacity-50' : undefined}>
               <ContextMeter state={context} /><Composer onSend={send} streaming={chat.streaming} onStop={chat.stop} textareaRef={composerTextareaRef} onBeforeStop={steerQueueActive ? steerQueue.pauseDrain : undefined} onQueue={steerQueueActive ? steerQueue.enqueue : undefined} onSteer={steerQueueActive ? steerQueue.steer : undefined} steerQueueBusy={steerQueueActive ? steerQueue.busy : false} aboveBox={steerQueueActive ? <QueueStrip enabled={steerQueueActive} chatKey={chatId} items={steerQueue.items} paused={steerQueue.paused} streaming={chat.streaming} busy={steerQueue.busy} status={steerQueue.status} error={steerQueue.error} onEditingChange={steerQueue.setEditing} onFocusComposer={focusComposer} onEdit={steerQueue.editItem} onMove={steerQueue.moveItem} onPromote={steerQueue.promoteItem} onRemove={steerQueue.removeItem} onClear={steerQueue.clearAll} onDrainNext={steerQueue.drainNext} /> : undefined} busy={context.busy} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} webChat={{ chatId, home: chatHome }} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} chips={<ModeToggle mode={mode} access={access} projectId={taskProjectId} disabled={chat.streaming || context.busy} onChoose={chooseMode} />} inline={<ModeCaption mode={mode} access={access} projectId={taskProjectId} repository={repository} disabled={chat.streaming} onRepository={setRepoChoice} />} />
             </div>

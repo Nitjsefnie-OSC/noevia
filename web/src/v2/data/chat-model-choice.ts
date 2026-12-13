@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { fetchProviders } from '../../shared/api';
 import { safeLocal } from '../../shared/safe-storage';
 import type { Project } from '../../shared/types';
+import { isCloudModel } from '../lib/cloud-models';
 import { modelSource } from '../lib/model-pick';
 import { ROLE_ID, choiceOf, clearedFields, metaFields, sameModel, type ChatModelChoice } from '../lib/chat-model-choice';
 import { useFeature } from './features';
@@ -74,4 +75,28 @@ export function useProjectIsLocal(project: Pick<Project, 'provider'> | null): bo
     return () => { live = false; };
   }, [providerId]);
   return plain || (known?.id === providerId && known.local);
+}
+
+/** Whether a project's model is served by the env-default local provider that GET /api/health probes.
+ *  No project, or one with no provider (or legacy 'lemonade'), uses the default local provider unless its model is a cloud model (`provider:...`).
+ *  Any other provider id is looked up via /api/providers and counts only when that row is marked `isDefault` (not external or ChatGPT OAuth). */
+export function useProjectUsesDefaultProvider(project: Pick<Project, 'provider' | 'model'> | null): boolean {
+  const cloudModel = isCloudModel(project?.model);
+  const plain = !cloudModel && (!project || !project.provider || project.provider === 'lemonade');
+  const providerId = cloudModel || plain ? '' : (project?.provider ?? '');
+  const [known, setKnown] = useState<{ id: string; isDefault: boolean } | null>(null);
+  useEffect(() => {
+    if (!providerId) return;
+    let live = true;
+    fetchProviders()
+      .then((r) => {
+        const p = (r.providers ?? []).find((x) => x.id === providerId);
+        const isDefault = !!p && !!p.isDefault && !p.external && p.kind !== 'chatgpt-oauth';
+        if (live) setKnown({ id: providerId, isDefault });
+      })
+      .catch(() => { if (live) setKnown({ id: providerId, isDefault: false }); });
+    return () => { live = false; };
+  }, [providerId]);
+  if (cloudModel) return false;
+  return plain || (known?.id === providerId && known.isDefault);
 }

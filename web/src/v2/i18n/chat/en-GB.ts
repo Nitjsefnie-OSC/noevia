@@ -456,5 +456,8 @@ export const EN_GB_CHAT = {
   "chat.steer.startedStatus": "Started as the next reply.",
   "chat.steer.failedError": "Could not steer this reply. Your message is still in the box.",
   "chat.steer.supersededError": "Another reply started first, so this was not steered.",
+  "chat.modelUnreachable": "The local model server is not responding.",
+  "chat.openEngineToCheck": "Open Engine",
+  "chat.retryHealth": "Retry",
 };
 export type ChatKey = keyof typeof EN_GB_CHAT;

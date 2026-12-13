@@ -457,4 +457,7 @@ export const IT_IT_CHAT: Record<ChatKey, string> = {
   "chat.steer.startedStatus": "Avviato come risposta successiva.",
   "chat.steer.failedError": "Impossibile orientare questa risposta. Il messaggio è ancora nella casella.",
   "chat.steer.supersededError": "È iniziata prima un’altra risposta, quindi non è stato orientato nulla.",
+  "chat.modelUnreachable": "Il server locale dei modelli non risponde.",
+  "chat.openEngineToCheck": "Apri Motore",
+  "chat.retryHealth": "Riprova",
 };
