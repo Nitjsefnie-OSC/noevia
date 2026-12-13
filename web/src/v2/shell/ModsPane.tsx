@@ -37,10 +37,9 @@ export function ModsPane({ modsState }: { modsState: ReturnType<typeof useMods> 
 
   const handleExport = (mod: InstalledMod) => {
     const payload = JSON.stringify({ name: mod.name, version: mod.version, theme: mod.theme }, null, 2);
-    if (navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(payload).catch(() => undefined);
-    }
-    setCopiedId(mod.id);
+    setCopiedId(null);
+    // Say "Copied" only once the clipboard really took it.
+    void navigator.clipboard?.writeText(payload).then(() => setCopiedId(mod.id), () => undefined);
   };
 
   const handleImport = () => {
@@ -106,6 +105,7 @@ export function ModsPane({ modsState }: { modsState: ReturnType<typeof useMods> 
 
       <section className="flex flex-col gap-2">
         <h3 className="text-sm font-medium text-fg">{t('settings.mods.installedTitle')}</h3>
+        <p className="text-xs text-fg-subtle">{t('settings.mods.installedHint')}</p>
         {mods.length === 0 ? (
           <p className="text-xs text-fg-subtle">{t('settings.mods.empty')}</p>
         ) : (
@@ -121,7 +121,7 @@ export function ModsPane({ modsState }: { modsState: ReturnType<typeof useMods> 
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
                       <span className="truncate text-sm font-medium text-fg">{mod.name}</span>
-                      <span className="text-xs text-fg-subtle">v{mod.version}</span>
+                      <span className="text-xs text-fg-subtle">{t('settings.mods.versionLabel', { version: mod.version })}</span>
                     </div>
                     <p className="truncate text-xs text-fg-subtle">{keys.join(', ')}</p>
                   </div>
