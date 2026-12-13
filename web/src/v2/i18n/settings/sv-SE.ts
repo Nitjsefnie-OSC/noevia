@@ -6,6 +6,8 @@ export const SV_SE_SETTINGS: Record<SettingsKey, string> = {
   "settings.mode.title": "Läge",
   "settings.mode.light": "Ljust",
   "settings.mode.dark": "Mörkt",
+  "settings.mode.syncHint": "Sparat på ditt konto så att nya enheter stämmer överens.",
+  "settings.mode.syncFailed": "Sparat på den här enheten, men kunde inte synkroniseras till ditt konto.",
   "settings.screen.auto": "Automatiskt",
   "settings.theme.title": "Tema",
   "settings.color.text": "Text",

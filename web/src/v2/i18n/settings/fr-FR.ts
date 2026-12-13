@@ -6,6 +6,8 @@ export const FR_FR_SETTINGS: Record<SettingsKey, string> = {
   "settings.mode.title": "Mode",
   "settings.mode.light": "Clair",
   "settings.mode.dark": "Sombre",
+  "settings.mode.syncHint": "Enregistré dans votre compte pour que vos nouveaux appareils correspondent.",
+  "settings.mode.syncFailed": "Enregistré sur cet appareil, mais impossible de synchroniser avec votre compte.",
   "settings.screen.auto": "Automatique",
   "settings.theme.title": "Thème",
   "settings.color.text": "Texte",

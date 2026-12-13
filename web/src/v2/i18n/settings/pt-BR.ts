@@ -6,6 +6,8 @@ export const PT_BR_SETTINGS: Record<SettingsKey, string> = {
   "settings.mode.title": "Modo",
   "settings.mode.light": "Claro",
   "settings.mode.dark": "Escuro",
+  "settings.mode.syncHint": "Salvo na sua conta para que novos dispositivos correspondam.",
+  "settings.mode.syncFailed": "Salvo neste dispositivo, mas não foi possível sincronizar com a sua conta.",
   "settings.screen.auto": "Automático",
   "settings.theme.title": "Tema",
   "settings.color.text": "Texto",

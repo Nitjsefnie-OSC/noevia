@@ -1542,7 +1542,23 @@ http.createServer(async (req, res) => {
   if (syncRoute && req.method === 'POST') { state.syncCalls = (state.syncCalls || 0) + 1; return json({ files: [], skipped: [] }); }
   if (p === '/api/qa-sync-count') return json({ count: state.syncCalls || 0 });
   // Review B4: classic's saved appearance for the account (QA_APPEARANCE=light|dark|system), else nothing saved.
-  if (p === '/api/profile/appearance') { if (req.method === 'GET') { state.appearanceCalls = (state.appearanceCalls || 0) + 1; return process.env.QA_APPEARANCE ? json({ theme: process.env.QA_APPEARANCE, light: 'warm', dark: 'cool' }) : json(null); } return json(b); }
+  if (p === '/api/profile/appearance') {
+    if (req.method === 'GET') {
+      state.appearanceCalls = (state.appearanceCalls || 0) + 1;
+      if (state.appearance !== undefined) return json(state.appearance);
+      return process.env.QA_APPEARANCE ? json({ theme: process.env.QA_APPEARANCE, light: 'warm', dark: 'cool' }) : json(null);
+    }
+    if (req.method === 'PUT') {
+      const themes = ['light', 'dark', 'system'];
+      const palettes = ['warm', 'cool', 'neutral', 'sage', 'iris'];
+      if (!b || !themes.includes(b.theme) || !palettes.includes(b.light) || !palettes.includes(b.dark)) {
+        return json({ error: 'Choose a valid mode and a palette for both light and dark.' }, 400);
+      }
+      state.appearance = { theme: b.theme, light: b.light, dark: b.dark };
+      return json(state.appearance);
+    }
+    return json({ error: 'method not allowed' }, 405);
+  }
   if (p === '/api/qa-appearance-count') return json({ count: state.appearanceCalls || 0 });
   // Brain memory switches (PB71): each account's own record; a PUT changes only the keys it names and answers the whole record.
   if (MEMORY_SETTINGS && p === '/api/memory/settings') {
