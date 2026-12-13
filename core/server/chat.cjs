@@ -1893,7 +1893,7 @@ function createChatHandler({
           chatId, contextId: chatId || spaceId, chatKey: chatId || spaceId || null,
           grantScope: writeGrantScope, grantHolder: expectedGrantHolder, recentWrites: [...recentWriteFps],
           turnFence: handoffCaps.has(native.TURN_FENCE_CAP) ? execution.turnFence : null,
-          title: { chatId: typeof body.chatId === 'string' ? body.chatId : '', listId: body.projectId && project ? project.id : null,
+          title: { chatId: typeof chatId === 'string' ? chatId : '', listId: body.projectId && project ? project.id : null,
             firstMessage: chatTitleLib.firstUserMessage(history, message), firstReply: chatTitleLib.firstReply(history),
             // No title for a Diary turn, as below (track R16).
             enabled: !!chatTitles && !(typeof spaceId === 'string' && spaceId.startsWith('diary')) && project?.id !== diaryExtras?.PROJECT_ID },
@@ -3053,7 +3053,7 @@ function createChatHandler({
     // Reopen: the first COMPLETED reply names the chat, not only turn 1. A chat whose first reply was stopped (it is in
     // the history as an assistant turn) still carries the title derived from its FIRST message, so a later completed
     // reply asks for a title while the store says it is still auto-named. A rename wins (no longer derived).
-    const titleChatId = typeof body.chatId === 'string' ? body.chatId : '';
+    const titleChatId = typeof chatId === 'string' ? chatId : '';
     const titleListId = body.projectId && project ? project.id : null;
     const firstMessage = chatTitleLib.firstUserMessage(history, message);
     const titleAttemptKey = `${chatWorkspace?.userId ?? ''}\u0000${titleListId ?? ''}\u0000${titleChatId}`;

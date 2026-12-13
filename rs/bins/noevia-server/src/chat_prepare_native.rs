@@ -2133,8 +2133,8 @@ async fn serve(
     };
     *new_chat = new_project_chat;
     // The new chat's id, as chat.cjs makes it right after the project is known; the frame's chat id,
-    // context id, chat key and the meta event carry it (chat.cjs `chatId`), while what core reads from
-    // `body.chatId` (title, record, the turn fence, the write-tools check) still sees none.
+    // context id, chat key, title.chatId (#3836) and the meta event carry it (chat.cjs `chatId`), while
+    // what core reads from `body.chatId` (record, the turn fence, the write-tools check) still sees none.
     let new_chat_id = new_project_chat
         .then(|| server_projects::chats::new_project_chat_id(crate::identity::now_ms()));
 
@@ -3285,7 +3285,7 @@ async fn serve(
                 JValue::obj([
                     (
                         "chatId",
-                        JValue::Str(raw_chat_id.as_str().unwrap_or("").to_owned()),
+                        JValue::Str(chat_id_val.as_str().unwrap_or("").to_owned()),
                     ),
                     ("listId", title_list_id),
                     (

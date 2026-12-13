@@ -254,3 +254,32 @@ test('#1785 review: createAttemptCounter allows max tries per key and stays boun
   c.record('b'); c.record('c');
   assert.equal(c.allowed('a'), true, 'the oldest key is forgotten once more than maxChats are tracked');
 });
+
+test('#3836: server-created project chat (no chatId) gets titled and replaces New task placeholder', () => {
+  const { createProjectStore } = require('./projects.cjs');
+  const ws = {
+    userId: 'alice',
+    dir: fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-3836-')),
+    projects: [{ id: 'p1', chats: [{ id: 'p-1-abc', title: 'New task', updatedAt: 1, preview: '' }, { id: 'p-2-def', title: 'User named', updatedAt: 1, preview: '' }] }],
+    freeChats: [{ id: 'f1', title: 'New task', updatedAt: 1 }],
+    saveProjects() {},
+    saveFreeChats() {},
+  };
+  const store = createProjectStore({
+    fs, path, rag: {}, storageClient: { isBrowsable: () => false },
+    documentSources: {}, authService: {}, currentWorkspace: () => ws,
+    PROJECTS: ws.projects, FREE_CHATS: ws.freeChats,
+    PROJECT_ROOT_FOLDER: 'root', createProjectFolder: async () => null,
+  });
+  try {
+    assert.equal(store.chatAutoNamed('p1', 'p-1-abc', FIRST), true);
+    assert.equal(store.chatAutoNamed('p1', 'p-2-def', FIRST), false);
+    assert.equal(store.chatAutoNamed(null, 'f1', FIRST), false, 'free chat never uses project placeholder');
+    assert.equal(store.setChatTitle('p1', 'p-1-abc', 'Generated Project Title', FIRST), true);
+    assert.equal(ws.projects[0].chats[0].title, 'Generated Project Title');
+    assert.equal(store.setChatTitle('p1', 'p-2-def', 'Overwrite', FIRST), false);
+    assert.equal(store.setChatTitle(null, 'f1', 'Overwrite', FIRST), false);
+  } finally {
+    fs.rmSync(ws.dir, { recursive: true, force: true });
+  }
+});
