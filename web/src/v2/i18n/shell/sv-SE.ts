@@ -28,6 +28,7 @@ export const SV_SE_SHELL: Record<ShellKey, string> = {
   "age.now": "nu",
   "settingsPage.appearance": "Utseende",
   "settingsPage.layout": "Layout",
+  "settingsPage.mods": "Moddar",
   "settingsPage.account": "Konto",
   "settingsPage.assistant": "Svarsstil",
   "settingsPage.memory": "Minne",

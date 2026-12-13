@@ -50,6 +50,8 @@ import { useNavFacts } from './nav-facts';
 import { SETTINGS_ADMIN_ONLY, SETTINGS_GROUPS, SETTINGS_PAGE_LIST, searchSettings } from '../lib/settings-search';
 import { SettingCard, SettingRow } from './settings-ui';
 import { LayoutHistoryBar, LayoutImportExportSection, LayoutPreview, LayoutSavedSection } from './LayoutEditor';
+import { ModsPane } from './ModsPane';
+import { useMods } from './mods';
 import { Search } from 'lucide-react';
 import { Input } from '../components/ui/input';
 import { LAYOUT_OPTIONS, useLayoutMode } from '../lib/layout-mode';
@@ -546,7 +548,7 @@ function LayoutPane({ layoutState }: { layoutState: ReturnType<typeof useLayout>
 
 type DialogProps = {
   open: boolean; category?: string; onOpenChange: (o: boolean) => void; themeState: ReturnType<typeof useTheme>;
-  layoutState: ReturnType<typeof useLayout>; onResetUi: () => void;
+  layoutState: ReturnType<typeof useLayout>; modsState?: ReturnType<typeof useMods>; onResetUi: () => void;
 };
 
 /** Settings opens in the interface language: its words for this language are fetched with the page code, so the dialog waits for them the first time (a
@@ -559,8 +561,10 @@ export function SettingsDialog(props: DialogProps) {
 }
 
 // Settings is a dialog (C6), not a route: no Settings-to-detour loops.
-function SettingsDialogBody({ open, category, onOpenChange, themeState, layoutState, onResetUi }: DialogProps) {
+function SettingsDialogBody({ open, category, onOpenChange, themeState, layoutState, modsState, onResetUi }: DialogProps) {
   const t = useT();
+  const fallbackMods = useMods();
+  const activeMods = modsState ?? fallbackMods;
   const [chosen, setCat] = useState<(typeof CATEGORIES)[number]>('Appearance');
   // Something outside Settings can open it on a named category (the composer's "Tools and connections").
   useEffect(() => { if (open && category && (CATEGORIES as readonly string[]).includes(category)) setCat(category as (typeof CATEGORIES)[number]); }, [open, category]);
@@ -662,7 +666,7 @@ function SettingsDialogBody({ open, category, onOpenChange, themeState, layoutSt
           <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto p-6">
             <div className={cn('flex flex-wrap items-center justify-between gap-2 pr-8', noMatch && 'sr-only')}>
               <div className="flex items-baseline gap-2 text-lg"><span aria-hidden data-settings-crumb="" className="text-fg-subtle">{t('settings.crumb')} /</span><DialogTitle asChild><h1 className="font-medium">{settingsPageLabel(t, cat)}</h1></DialogTitle></div>
-              {(cat === 'Appearance' || cat === 'Layout') && !noMatch && <ResetUiButton onReset={onResetUi} />}
+              {(cat === 'Appearance' || cat === 'Layout' || cat === 'Mods') && !noMatch && <ResetUiButton onReset={onResetUi} />}
             </div>
             <DialogDescription className="sr-only">{t('settings.pageDescription', { page: settingsPageLabel(t, cat) })}</DialogDescription>
             {/* A search that finds nothing hides the page behind it, so what is on screen always matches the list. */}
@@ -671,8 +675,8 @@ function SettingsDialogBody({ open, category, onOpenChange, themeState, layoutSt
                 <p>{t('settings.noMatch')}</p>
                 <Button size="sm" variant="outline" onClick={() => setQuery('')}>{t('settings.clearSearch')}</Button>
               </div>
-            ) : cat === 'Appearance' || cat === 'Layout' ? (
-              cat === 'Appearance' ? <AppearancePane themeState={themeState} /> : <LayoutPane layoutState={layoutState} />
+            ) : cat === 'Appearance' || cat === 'Layout' || cat === 'Mods' ? (
+              cat === 'Appearance' ? <AppearancePane themeState={themeState} /> : cat === 'Layout' ? <LayoutPane layoutState={layoutState} /> : <ModsPane modsState={activeMods} />
             ) : <Later>{cat === 'Account' ? <AccountPane />
               : cat === 'Devices' ? <DevicesPane />
               : cat === 'Assistant' ? <AssistantPane />
