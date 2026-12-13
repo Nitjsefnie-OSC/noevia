@@ -102,6 +102,8 @@ export const NL_NL_CHAT: Record<ChatKey, string> = {
   "chat.links.button": "Links",
   "chat.links.linkedFrom": "Gelinkt vanuit",
   "chat.links.linksTo": "Linkt naar",
+  "chat.links.graph": "Grafiek",
+  "chat.links.graphAria": "Directe grafiek van chats die aan deze chat zijn gekoppeld",
   "chat.engine.label": "Engine",
   "chat.notify.approvalTitle": "Goedkeuring nodig",
   "chat.greeting.lateNight": "Tijd voor een nachtelijke sessie.",

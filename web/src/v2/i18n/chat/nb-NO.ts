@@ -102,6 +102,8 @@ export const NB_NO_CHAT: Record<ChatKey, string> = {
   "chat.links.button": "Lenker",
   "chat.links.linkedFrom": "Lenket fra",
   "chat.links.linksTo": "Lenker til",
+  "chat.links.graph": "Graf",
+  "chat.links.graphAria": "Direkte koblingsgraf for chatter knyttet til og fra denne chatten",
   "chat.engine.label": "Motor",
   "chat.notify.approvalTitle": "Godkjenning trengs",
   "chat.greeting.lateNight": "Det er tid for en nattøkt.",
