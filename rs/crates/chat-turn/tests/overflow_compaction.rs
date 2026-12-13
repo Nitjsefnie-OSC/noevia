@@ -887,3 +887,138 @@ Active goal: finish C3 test.")];
         );
     });
 }
+
+/// #3837: `compactOnly: true` is a compaction-only request (it compacts older turns, saves the
+/// summary, emits `context` + `done`, and intentionally produces no `delta` answer). The follow-up
+/// normal turn on the same chat reuses the saved summary (`covered > 0`) and streams a non-empty
+/// assistant reply (`delta` + `done`).
+#[test]
+fn compact_only_saves_summary_and_subsequent_turn_streams_answer() {
+    block_on(async {
+        let hard_ctx = 32_768u64;
+        let mut history = vec![msg("system", "Synthetic system prompt.")];
+        for i in 0..8 {
+            history.push(msg(
+                "user",
+                &format!(
+                    "QA synthetic compact message {i}: {}",
+                    "lighthouse lamp test note. ".repeat(40)
+                ),
+            ));
+            history.push(msg(
+                "assistant",
+                &format!("QA synthetic reply {i}: noted. {}", "lamp ok. ".repeat(40)),
+            ));
+        }
+        history.push(msg(
+            "user",
+            "QA compact seed: reply with the single word SEED.",
+        ));
+        history.push(msg("assistant", "SEED"));
+
+        // Turn 1: compactOnly = true (same shape as compact-pb19.cjs).
+        let mut compact_prepared = base_prepared(history.clone(), false);
+        compact_prepared.compact_only = true;
+        compact_prepared.message = String::new();
+        let compact_host = OverflowHost::new(
+            health_with_ctx(hard_ctx),
+            vec![summary_reply(
+                "Compacted summary of the 14 earlier QA lighthouse messages.",
+            )],
+            HashMap::new(),
+        );
+        let process = Process::default();
+        let ended = native::run(&compact_host, &process, &helpers(), &compact_prepared).await;
+        assert_eq!(ended, Ended::Done);
+
+        let compact_events = compact_host.events();
+        let ctx_ev = compact_events
+            .iter()
+            .find(|e| e.get("type").as_str() == Some("context"))
+            .expect("compactOnly must emit a context event");
+        assert_eq!(
+            ctx_ev.get("covered").as_num(),
+            Some(14.0),
+            "compactOnly must compact older messages (18 - 4 = 14)"
+        );
+        assert!(
+            ctx_ev.get("compactedAt").as_num().is_some(),
+            "compactOnly must set compactedAt"
+        );
+        assert!(
+            compact_events
+                .iter()
+                .all(|e| e.get("type").as_str() != Some("delta")),
+            "compactOnly must not emit assistant delta events"
+        );
+        assert!(
+            compact_events
+                .iter()
+                .any(|e| e.get("type").as_str() == Some("done")),
+            "compactOnly must emit done"
+        );
+
+        let saved_state = compact_host.states.lock().unwrap().clone();
+        assert!(
+            !saved_state.is_empty(),
+            "compactOnly must persist chat context state"
+        );
+
+        // Turn 2: follow-up normal turn on the same chat after compaction.
+        let mut followup_messages = history;
+        followup_messages.push(msg(
+            "user",
+            "QA post-compact: reply with the single word AFTER.",
+        ));
+        let mut followup_prepared = base_prepared(followup_messages, false);
+        followup_prepared.compact_only = false;
+        followup_prepared.message = "QA post-compact: reply with the single word AFTER.".to_owned();
+        let followup_host = OverflowHost::new(
+            health_with_ctx(hard_ctx),
+            vec![sse_answer("AFTER")],
+            HashMap::new(),
+        );
+        *followup_host.states.lock().unwrap() = saved_state;
+        let ended2 = native::run(&followup_host, &process, &helpers(), &followup_prepared).await;
+        assert_eq!(ended2, Ended::Done);
+
+        let followup_events = followup_host.events();
+        let ctx_ev2 = followup_events
+            .iter()
+            .find(|e| e.get("type").as_str() == Some("context"))
+            .expect("follow-up turn must emit context event");
+        assert_eq!(
+            ctx_ev2.get("covered").as_num(),
+            Some(14.0),
+            "follow-up turn must reuse the persisted compacted summary"
+        );
+        let deltas: String = followup_events
+            .iter()
+            .filter(|e| e.get("type").as_str() == Some("delta"))
+            .filter_map(|e| e.get("text").as_str())
+            .collect();
+        assert_eq!(
+            deltas, "AFTER",
+            "follow-up turn after compaction must stream a non-empty assistant reply"
+        );
+        assert!(
+            followup_events
+                .iter()
+                .any(|e| e.get("type").as_str() == Some("done")),
+            "follow-up turn must emit done"
+        );
+
+        // Only 1 upstream request (the assistant answer; no re-summarization) carrying the summary.
+        let reqs = followup_host.requests();
+        assert_eq!(
+            reqs.len(),
+            1,
+            "expected 1 completion request on follow-up turn"
+        );
+        let req_text = js_json::wtf16::stringify(&reqs[0]).unwrap();
+        assert!(
+            req_text.contains("Compacted summary of the 14 earlier QA lighthouse messages."),
+            "follow-up upstream request must carry the compacted summary"
+        );
+    });
+}
