@@ -93,10 +93,19 @@ test('agent home renders hook contract, ordered sections, deduplicated rows, and
     assert.ok(comp, 'composer wrapper present');
     const ta = comp.querySelector('textarea');
     assert.ok(ta, 'draft textarea present');
-    const sendBtn = comp.querySelector('button[type="submit"]');
-    assert.ok(sendBtn && sendBtn.disabled, 'submit stays honestly disabled without a task-dispatch contract');
+    assert.ok(comp.querySelector('[data-draft-attach]'));
+    assert.ok(comp.querySelector('[data-draft-provider]'));
+    assert.ok(comp.querySelector('[data-draft-approval]'));
+    const review = comp.querySelector('[data-draft-review]');
+    assert.ok(review.disabled, 'empty draft cannot be reviewed');
     await d.setValue(ta, 'Check backups');
-    assert.equal(sendBtn.disabled, true, 'typing does not fake-enable unavailable launch');
+    assert.equal(review.disabled, false);
+    assert.equal(comp.querySelector('[type="submit"]'), null, 'no direct launch without a dispatch contract');
+    await d.click(review);
+    const preview = await d.waitFor(() => d.q('[data-draft-summary]'), { what: 'local review' });
+    assert.match(preview.textContent, /Check backups/);
+    await d.click(d.q('[data-draft-close]'));
+    assert.equal(ta.value, 'Check backups');
     assert.equal(posts.length, 0, 'no network dispatch on draft');
 
     // Sections appear in strict order: needs -> running -> earlier.
