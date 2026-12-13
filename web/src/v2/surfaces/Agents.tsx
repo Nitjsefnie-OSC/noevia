@@ -25,6 +25,7 @@ import { NoeviaMark } from '../components/NoeviaMark';
 import { Column, SurfaceLayout } from '../shell/SurfaceLayout';
 import { HarnessChooser } from './AgentHarnesses';
 import { AgentHome } from './AgentHome';
+import { RunTimeline } from './RunTimeline';
 import { go, useSubroute } from '../shell/routes';
 import { useShell } from '../shell/shell-context';
 import { AGENT_MODES, type AgentMode } from '../shell/layout-model';
@@ -1668,6 +1669,9 @@ export function ConsoleView({ focus, tasks }: { focus: string | null; tasks?: Ag
               </div>
               <FlowGate />
             </div>
+            ) : tasks && sess ? (
+              // A live run: its own records, oldest first (slice 07). The sample tree above stays sample-only.
+              <RunTimeline key={sess.id} runId={sess.id} state={sess.state} />
             ) : (
               <p data-testid="console-no-run-detail" className="px-2 py-6 text-sm text-fg-subtle">
                 {sess ? t('agents.console.noRunDetail') : t('agents.console.pickSession')}

@@ -2444,7 +2444,17 @@ http.createServer(async (req, res) => {
       return json({ ok: true, paused: true, cancelled: n });
     }
     if (p === '/api/agents/audit' && req.method === 'GET') {
-      return json({ entries: [{ id: 12, at: Date.now(), runId: state.agentsRuns[0] ? state.agentsRuns[0].id : null, actor: 'agent', action: 'run.end', target: null, outcome: 'done', detailCode: null }] });
+      // Synthetic records for the first run (slice 07 timeline): start, a model call that steps aside and then answers, the end. Newest first, like the server.
+      const run = state.agentsRuns[0] ? state.agentsRuns[0].id : null;
+      const t0 = Date.now() - 95000;
+      const rows = [
+        { id: 8, at: t0, runId: run, actor: 'user', action: 'run.start', target: null, outcome: 'ok', detailCode: 'brief' },
+        { id: 9, at: t0 + 2000, runId: run, actor: 'agent', action: 'model.call', target: 'Synthetic-27B', outcome: 'started', detailCode: null },
+        { id: 10, at: t0 + 30000, runId: run, actor: 'agent', action: 'model.call', target: 'Synthetic-27B', outcome: 'yielded', detailCode: null },
+        { id: 11, at: t0 + 61000, runId: run, actor: 'agent', action: 'model.call', target: 'Synthetic-27B', outcome: 'ok', detailCode: null },
+        { id: 12, at: t0 + 90000, runId: run, actor: 'agent', action: 'run.end', target: null, outcome: 'done', detailCode: null },
+      ];
+      return json({ entries: rows.reverse() });
     }
     // Approvals and everything else do not exist in S1: 404 like any unknown path.
     return json({ error: 'not found' }, 404);

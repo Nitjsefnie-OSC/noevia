@@ -156,6 +156,40 @@ test('a delete or a push is asked every time: no "Allow for this task"', async (
   });
 });
 
+test('approval details (07a): the files the action targets are listed (first five and a count), and a closed "What each answer does" states each answer and the no-answer rule', async () => {
+  const paths = ['src/a.ts', 'src/b.ts', 'src/c.ts', 'src/d.ts', 'src/e.ts', 'src/f.ts', 'src/g.ts'];
+  const c = codeServer({ tasks: [task({ status: 'waiting_approval', approval: { ...APPROVAL, action: 'edit_file', title: 'Tidy the helpers', command: '', paths } })] });
+  await openProject(server, { flags: FLAGS, tab: 'code', routes: c.routes }, async (d) => {
+    const card = d.q('[role="group"][aria-label="The task is asking permission"]');
+    const files = card.querySelector('[data-approval-files]');
+    assert.ok(files, 'the target files are on the card');
+    assert.deepEqual([...files.querySelectorAll('li')].map((li) => li.textContent), paths.slice(0, 5));
+    assert.match(files.textContent, /and 2 more/);
+    const scope = card.querySelector('details[data-approval-scope]');
+    assert.ok(scope && !scope.open, 'the answer rules are folded away by default');
+    assert.equal(scope.querySelector('summary').textContent, 'What each answer does');
+    assert.deepEqual([...scope.querySelectorAll('dt')].map((x) => x.textContent), ['Allow once', 'Allow for this task', 'Decline']);
+    assert.match(scope.textContent, /Later actions of the same kind in this task run without asking, until the task ends\./);
+    assert.match(scope.textContent, /If nobody answers in time, the action is not run\./);
+    assert.deepEqual([...card.querySelectorAll('button')].map((b) => b.textContent), ['Allow once', 'Decline', 'Allow for this task'], 'the three answers are unchanged');
+    assert.doesNotMatch(card.textContent, /expire|until \d/i, 'no expiry is invented');
+  });
+});
+
+test('approval details (07a): a delete has no "Allow for this task" rule; a command with no paths shows no file list', async () => {
+  const c = codeServer({ tasks: [task({ status: 'waiting_approval', approval: { ...APPROVAL, action: 'delete', title: 'Remove notes.md', command: '', paths: ['notes.md'] } })] });
+  await openProject(server, { flags: FLAGS, tab: 'code', routes: c.routes }, async (d) => {
+    const scope = d.q('details[data-approval-scope]');
+    assert.deepEqual([...scope.querySelectorAll('dt')].map((x) => x.textContent), ['Allow once', 'Decline']);
+    assert.deepEqual([...d.q('[data-approval-files]').querySelectorAll('li')].map((li) => li.textContent), ['notes.md']);
+  });
+  const c2 = codeServer({ tasks: [task({ status: 'waiting_approval', approval: APPROVAL })] });
+  await openProject(server, { flags: FLAGS, tab: 'code', routes: c2.routes }, async (d) => {
+    assert.equal(d.q('[data-approval-files]'), null);
+    assert.ok(d.q('details[data-approval-scope]'));
+  });
+});
+
 test('stopping a task is confirmed first, with what stays and what is lost; Keep it running sends nothing', async () => {
   const c = codeServer({ tasks: [task()] });
   await openProject(server, { flags: FLAGS, tab: 'code', routes: c.routes }, async (d) => {
