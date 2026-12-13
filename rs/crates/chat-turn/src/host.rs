@@ -374,4 +374,15 @@ pub trait Host: Sync {
         answer_chars: f64,
         answer_ms: f64,
     ) -> impl Future<Output = ()> + Send;
+
+    /// Pre-compaction save/checkpoint hook (owner rule 2026-12-13 §3b & §3d):
+    /// flushes durable checkpoint metadata and preserved task state (active goal,
+    /// open decisions, tool state) to the chat checkpoint store BEFORE compaction runs.
+    fn save_compaction_checkpoint(
+        &self,
+        _context_id: &str,
+        _checkpoint: &context_fit::CompactionCheckpoint,
+    ) -> impl Future<Output = Result<(), String>> + Send {
+        std::future::ready(Ok(()))
+    }
 }

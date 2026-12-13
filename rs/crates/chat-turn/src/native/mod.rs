@@ -321,8 +321,33 @@ struct Rounds {
     applied: Vec<(String, Option<String>)>,
     gathered: Vec<String>,
     continuation: Option<(f64, usize)>,
+    /// Owner rule 2026-12-13 §3a-c: set when the turn crossed `T` mid-task inside reserve `R`;
+    /// the current step finishes inside `R`, then Save -> Compact runs at step completion.
+    overflow_pending_compaction: bool,
+    /// Owner rule 2026-12-13 §3d: bounded count of reserve-exhausted checkpoint -> compact -> resume
+    /// recoveries performed in this turn.
+    overflow_resumes: u8,
     /// chat.cjs `roundHasContent`, `roundContent`, `roundReasoning`: set by the last round that read a stream.
     last: Round,
+}
+
+/// Maximum number of reserve-exhausted upstream `ContextFull` checkpoint -> compact -> resume
+/// recoveries per turn, preventing any infinite retry loop.
+const MAX_OVERFLOW_RESUMES: u8 = 2;
+
+/// True when an upstream status/body signals context or KV-cache exhaustion (covering both
+/// `provider_error::Kind::ContextFull` and engine wordings like "exceeds the available context size"
+/// or "kv cache is full").
+fn is_context_overflow_error(status: u16, detail: &str) -> bool {
+    if provider_error::classify(u32::from(status), detail).kind == provider_error::Kind::ContextFull
+    {
+        return true;
+    }
+    let lower = detail.to_ascii_lowercase();
+    (lower.contains("exceed") && lower.contains("context"))
+        || lower.contains("kv cache is full")
+        || lower.contains("cache is full")
+        || lower.contains("cache-full")
 }
 
 impl<H: Host> Turn<'_, H> {
@@ -339,57 +364,62 @@ impl<H: Host> Turn<'_, H> {
     async fn budget(&self, s: &mut Rounds, fit: &Fit, round: i32) -> Result<(), bool> {
         let host = self.host;
         let p = self.p;
+        let id = context::context_id(p.context_id.as_deref(), None);
         let tools = JValue::Arr(s.tools.clone());
+        let policy = context_fit::CompactionPolicy::for_hard_ctx(fit.limit);
         let mut budget = context_fit::measure(&s.messages, &tools, fit.limit);
         let mut compacted = false;
-        if over(&budget) {
+        if policy.in_reserve_zone(budget.used) {
+            // Owner rule 2026-12-13 §3(a): crossed T mid-task while still inside reserve R.
+            // Let the current step finish inside R without cutting off, truncating, or erroring;
+            // run Save -> Compact to ~0.5*T once the step completes.
+            s.overflow_pending_compaction = true;
+        } else if policy.reserve_exhausted(budget.used) {
+            // Owner rule 2026-12-13 §3(d): reserve R ran out before the step could finish.
+            // Checkpoint -> compact to ~0.5*T in deterministic prefix order -> resume the same step.
+            #[allow(clippy::cast_possible_truncation)]
+            let now_i = host.now_ms() as i64;
             let summarize = |summary: String, older: Vec<JValue>, max_tokens: u64| {
                 self.summarize(summary, older, max_tokens)
             };
-            let fitted = context_fit::compact_continuation(
+            let before_compact = |cp: context_fit::CompactionCheckpoint| {
+                let id_ref = id.clone();
+                async move {
+                    let _ = host.save_compaction_checkpoint(&id_ref, &cp).await;
+                    Ok(())
+                }
+            };
+            if let Ok(c) = context_fit::compact_overflow(
                 &s.messages,
                 &tools,
                 fit.limit,
+                "reserve_exhausted",
+                None,
+                now_i,
+                before_compact,
                 summarize,
-                &mut |text: &str, id: &str| {
-                    host.emit(&status(text, id, None));
+                &mut |text: &str, status_id: &str| {
+                    host.emit(&status(text, status_id, None));
                 },
             )
-            .await;
-            let c = match fitted {
-                Ok(c) => c,
-                Err(refused) => {
-                    host.emit(&event("error", vec![("text", js::s(refused.0))]));
-                    return Err(false);
+            .await
+            {
+                s.messages = c.messages;
+                s.changed = true;
+                s.overflow_pending_compaction = false;
+                budget = c.meter;
+                compacted = c.compacted;
+                if compacted {
+                    let now = host.now_ms();
+                    let mut m = meter_json(&budget, &p.model, &fit.limit_source, now);
+                    s.continuation = Some((now, c.state.covered));
+                    js::set(&mut m, "historyCount", js::count(fit.history_count));
+                    js::set(&mut m, "compactedAt", js::n(now));
+                    js::set(&mut m, "covered", js::count(c.state.covered));
+                    host.emit(&Self::context_event(m));
                 }
-            };
-            s.messages = c.messages;
-            s.changed = true;
-            budget = c.meter;
-            compacted = c.compacted;
-            if c.truncated > 0 {
-                let what = if c.truncated == 1 {
-                    "A tool result was".to_string()
-                } else {
-                    format!("{} tool results were", c.truncated)
-                };
-                host.emit(&event("warning", vec![("text", js::s(format!("{what} shortened to fit this model's context, so the answer may rest on part of the output.")))]));
-            }
-            if compacted {
-                // Node: the meter (measured inside), then the compaction's time.
-                let mut m = meter_json(&budget, &p.model, &fit.limit_source, host.now_ms());
-                s.continuation = Some((host.now_ms(), c.covered));
-                js::set(&mut m, "historyCount", js::count(fit.history_count));
-                js::set(
-                    &mut m,
-                    "compactedAt",
-                    s.continuation.map_or(JValue::Null, |(t, _)| js::n(t)),
-                );
-                js::set(&mut m, "covered", js::count(c.covered));
-                host.emit(&Self::context_event(m));
             }
         }
-        let id = context::context_id(p.context_id.as_deref(), None);
         let mut snapshot = host.read_state(&id);
         if !snapshot.is_object() {
             snapshot = JValue::Obj(Vec::new());
@@ -415,6 +445,162 @@ impl<H: Host> Turn<'_, H> {
             host.emit(&Self::context_event(meter));
         }
         Ok(())
+    }
+
+    /// Owner rule 2026-12-13 §3(d): when the engine signals context exhaustion mid-step,
+    /// checkpoint -> compact to ~0.5*T (with tighter ceiling + extractive fallback) -> save state
+    /// so the caller resumes the exact same step without emitting a context-full error.
+    async fn recover_overflow_and_resume(&self, s: &mut Rounds, fit: &Fit, reason: &str) -> bool {
+        let host = self.host;
+        let p = self.p;
+        if host.left() {
+            return false;
+        }
+        let id = context::context_id(p.context_id.as_deref(), None);
+        let tools = JValue::Arr(s.tools.clone());
+        let policy = context_fit::CompactionPolicy::for_hard_ctx(fit.limit);
+        #[allow(clippy::cast_possible_truncation)]
+        let now_i = host.now_ms() as i64;
+        let summarize = |summary: String, older: Vec<JValue>, max_tokens: u64| {
+            self.summarize(summary, older, max_tokens)
+        };
+        let before_compact = |cp: context_fit::CompactionCheckpoint| {
+            let id_ref = id.clone();
+            async move {
+                let _ = host.save_compaction_checkpoint(&id_ref, &cp).await;
+                Ok(())
+            }
+        };
+        let Ok(c) = context_fit::compact_overflow_with_ceiling(
+            &s.messages,
+            &tools,
+            fit.limit,
+            reason,
+            None,
+            now_i,
+            Some(policy.target),
+            before_compact,
+            summarize,
+            &mut |text: &str, status_id: &str| {
+                host.emit(&status(text, status_id, None));
+            },
+        )
+        .await
+        else {
+            return false;
+        };
+        if !c.compacted && c.messages == s.messages {
+            return false;
+        }
+        let now = host.now_ms();
+        s.messages = c.messages;
+        s.changed = true;
+        s.overflow_pending_compaction = false;
+        s.continuation = Some((now, c.state.covered));
+        let mut snapshot = host.read_state(&id);
+        if !snapshot.is_object() {
+            snapshot = JValue::Obj(Vec::new());
+        }
+        let mut m = meter_json(&c.meter, &p.model, &fit.limit_source, now);
+        js::set(&mut m, "historyCount", js::count(fit.history_count));
+        js::set(&mut m, "compactedAt", js::n(now));
+        js::set(&mut m, "covered", js::count(c.state.covered));
+        if let Some(sum) = c.state.summary.as_ref() {
+            if c.state.covered > 0 {
+                js::set(&mut snapshot, "summary", js::s(sum.clone()));
+                js::set(&mut snapshot, "covered", js::count(c.state.covered));
+                if let Some(pref) = c.state.prefix.as_ref() {
+                    js::set(&mut snapshot, "prefix", js::s(pref.clone()));
+                }
+                js::set(&mut snapshot, "compactedAt", js::n(now));
+            }
+        }
+        js::set(&mut snapshot, "meter", m.clone());
+        let _ = host.save_state(&id, &snapshot);
+        host.emit(&Self::context_event(m));
+        true
+    }
+
+    /// Owner rule 2026-12-13 §3(b)+(c): after a step finishes inside reserve `R`,
+    /// run the save/checkpoint hook BEFORE compacting to ~0.5*T in deterministic prefix order,
+    /// then persist the compacted summary and meter for subsequent turns.
+    async fn run_post_step_compaction(&self, s: &mut Rounds, fit: &Fit) {
+        let host = self.host;
+        let p = self.p;
+        if host.left() {
+            return;
+        }
+        let id = context::context_id(p.context_id.as_deref(), None);
+        let tools = JValue::Arr(s.tools.clone());
+        let mut post_messages = s.messages.clone();
+        if s.last.has_content && js::has_text(&s.last.content) {
+            post_messages.push(js::obj([
+                ("role", js::s("assistant")),
+                ("content", js::s(s.last.content.clone())),
+            ]));
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        let now_i = host.now_ms() as i64;
+        let summarize = |summary: String, older: Vec<JValue>, max_tokens: u64| {
+            self.summarize(summary, older, max_tokens)
+        };
+        let before_compact = |cp: context_fit::CompactionCheckpoint| {
+            let id_ref = id.clone();
+            async move {
+                let _ = host.save_compaction_checkpoint(&id_ref, &cp).await;
+                Ok(())
+            }
+        };
+        let Ok(c) = context_fit::compact_overflow(
+            &post_messages,
+            &tools,
+            fit.limit,
+            "post_step_overflow",
+            None,
+            now_i,
+            before_compact,
+            summarize,
+            &mut |text: &str, status_id: &str| {
+                host.emit(&status(text, status_id, None));
+            },
+        )
+        .await
+        else {
+            return;
+        };
+        let now = host.now_ms();
+        s.messages = c.messages;
+        s.overflow_pending_compaction = false;
+        let mut snapshot = host.read_state(&id);
+        if !snapshot.is_object() {
+            snapshot = JValue::Obj(Vec::new());
+        }
+        if let Some(sum) = c.state.summary.as_ref() {
+            if c.state.covered > 0 {
+                js::set(&mut snapshot, "summary", js::s(sum.clone()));
+                js::set(&mut snapshot, "covered", js::count(c.state.covered));
+                if let Some(pref) = c.state.prefix.as_ref() {
+                    js::set(&mut snapshot, "prefix", js::s(pref.clone()));
+                }
+                js::set(&mut snapshot, "compactedAt", js::n(now));
+            }
+        }
+        let mut m = meter_json(&c.meter, &p.model, &fit.limit_source, now);
+        let history_count = fit.history_count + usize::from(s.last.has_content);
+        js::set(&mut m, "historyCount", js::count(history_count));
+        js::set(
+            &mut m,
+            "compactedAt",
+            if c.compacted {
+                js::n(now)
+            } else {
+                JValue::Null
+            },
+        );
+        js::set(&mut m, "covered", js::count(c.state.covered));
+        js::set(&mut snapshot, "meter", m.clone());
+        let _ = host.save_state(&id, &snapshot);
+        host.emit(&Self::context_event(m));
     }
 
     /// chat.cjs `forceChoice(round)`: the tool gate's required tool, on the first model turn only (and its one
@@ -519,6 +705,8 @@ impl<H: Host> Turn<'_, H> {
             applied: Vec::new(),
             gathered: Vec::new(),
             continuation: None,
+            overflow_pending_compaction: false,
+            overflow_resumes: 0,
             last: Round::new(host.now_ms()),
         };
         if p.template_gate && !p.tools.is_empty() && !host.template_allows_tools(&p.model).await {
@@ -725,6 +913,15 @@ impl<H: Host> Turn<'_, H> {
             }
             let Some(stream_body) = answer.body.take() else {
                 let detail = answer.detail.clone().unwrap_or_default();
+                if s.overflow_resumes < MAX_OVERFLOW_RESUMES
+                    && is_context_overflow_error(answer.status, &detail)
+                    && self
+                        .recover_overflow_and_resume(&mut s, &fit, "reserve_exhausted_upstream")
+                        .await
+                {
+                    s.overflow_resumes += 1;
+                    continue;
+                }
                 host.emit(
                     &provider_failure(answer.status, &answer.headers, &detail, false).into_event(),
                 );
@@ -757,6 +954,16 @@ impl<H: Host> Turn<'_, H> {
                 StreamEnd::EndTurn => return Ended::Error,
                 StreamEnd::Left => return Ended::Left,
                 StreamEnd::Failed(text) => {
+                    if !current.saw_anything
+                        && s.overflow_resumes < MAX_OVERFLOW_RESUMES
+                        && (text == CONTEXT_FULL_TEXT || is_context_overflow_error(400, &text))
+                        && self
+                            .recover_overflow_and_resume(&mut s, &fit, "reserve_exhausted_stream")
+                            .await
+                    {
+                        s.overflow_resumes += 1;
+                        continue;
+                    }
                     self.settle_markup(&mut current);
                     host.emit(&event("error", vec![("text", js::s(text))]));
                     s.last = current;
@@ -1016,6 +1223,9 @@ impl<H: Host> Turn<'_, H> {
                     ],
                 ));
             }
+        }
+        if s.overflow_pending_compaction && !host.left() {
+            self.run_post_step_compaction(&mut s, &fit).await;
         }
         self.close(&s).await
     }

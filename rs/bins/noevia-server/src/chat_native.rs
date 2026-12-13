@@ -1936,6 +1936,13 @@ impl FrontHost {
         ))
     }
 
+    fn checkpoint_file(&self, id: &str) -> PathBuf {
+        self.user_dir.join(format!(
+            "compaction-checkpoint-{}.json",
+            context_fit::fingerprint(&js::s(id))
+        ))
+    }
+
     /// The 4 s partial save: nothing once the turn's end has kept or cleared the partial.
     fn tick_partial(&self, safe: &str, file: &JValue) {
         self.partial.tick(|| self.write_partial(safe, file));
@@ -2520,6 +2527,73 @@ impl Host for FrontHost {
         }
         crate::gdrive::write_atomic(&self.state_file(id), &js::stringify(state))
             .map_err(|e| e.to_string())
+    }
+
+    async fn save_compaction_checkpoint(
+        &self,
+        id: &str,
+        checkpoint: &context_fit::CompactionCheckpoint,
+    ) -> Result<(), String> {
+        if self.app.config.data_dir.is_none() || !self.user_dir.is_dir() {
+            return Err("the account's workspace is gone".into());
+        }
+        let path = self.checkpoint_file(id);
+        let previous = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|t| wtf16::parse(&t).ok())
+            .unwrap_or_else(|| JValue::Obj(Vec::new()));
+        let mut history = match previous.get("history") {
+            JValue::Arr(items) => items.clone(),
+            _ => Vec::new(),
+        };
+        if previous.get("current").is_object() {
+            history.push(previous.get("current").clone());
+        }
+        let drop_n = history.len().saturating_sub(10);
+        history.drain(..drop_n);
+        #[allow(clippy::cast_precision_loss)]
+        let current = js::obj([
+            ("reason", js::s(checkpoint.reason.clone())),
+            ("hardCtx", js::n(checkpoint.hard_ctx as f64)),
+            ("threshold", js::n(checkpoint.threshold as f64)),
+            ("target", js::n(checkpoint.target as f64)),
+            ("usedBefore", js::n(checkpoint.used_before as f64)),
+            ("messageCount", js::count(checkpoint.message_count)),
+            ("prefixDigest", js::s(checkpoint.prefix_digest.clone())),
+            ("savedAt", js::n(self.now_ms())),
+            (
+                "activeGoal",
+                checkpoint
+                    .preserved
+                    .active_goal
+                    .as_ref()
+                    .map_or(JValue::Null, |g| js::s(g.clone())),
+            ),
+            (
+                "openDecisions",
+                JValue::Arr(
+                    checkpoint
+                        .preserved
+                        .open_decisions
+                        .iter()
+                        .map(|d| js::s(d.clone()))
+                        .collect(),
+                ),
+            ),
+            (
+                "toolState",
+                JValue::Arr(
+                    checkpoint
+                        .preserved
+                        .tool_state
+                        .iter()
+                        .map(|t| js::s(t.clone()))
+                        .collect(),
+                ),
+            ),
+        ]);
+        let doc = js::obj([("current", current), ("history", JValue::Arr(history))]);
+        crate::gdrive::write_atomic(&path, &js::stringify(&doc)).map_err(|e| e.to_string())
     }
 
     fn mark_tools_unsupported(&self, model: &str) {

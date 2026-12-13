@@ -166,3 +166,39 @@ test('tool-loop shortening leaves small results whole and still summarises older
  assert.match(out.messages.at(-1).content,/^<untrusted kind="tool result" label="b">\n[\s\S]*\n\[truncated \d+ chars\]\n[\s\S]*\n<\/untrusted>$/);
  assert.ok(out.truncated===1&&out.meter.used<=out.meter.threshold);
 });
+
+test('compactionPolicy computes dynamic thresholds for 32K / 128K / 262K / 1M presets and safe fallback', () => {
+  assert.equal(ctx.compactionPolicy(32768).threshold, 19660);
+  assert.equal(ctx.compactionPolicy(131072).threshold, 98304);
+  assert.equal(ctx.compactionPolicy(262144).threshold, 229376);
+  assert.equal(ctx.compactionPolicy(1048576).threshold, 300000);
+  assert.equal(ctx.compactionPolicy(0).hardCtx, 8192);
+  assert.equal(ctx.parseCtxSizeFromArgs(['--ctx-size', '262144']), 262144);
+  assert.equal(ctx.parseCtxSizeFromArgs(['-c', '131072']), 131072);
+  assert.equal(ctx.extractHardCtxFromModelEntry({ status: { args: ['--ctx-size=1048576'] } }), 1048576);
+});
+
+test('compactOverflow runs beforeCompact save hook strictly before compaction and keeps deterministic prefix order', async () => {
+  const order = [];
+  const messages = [{ role: 'system', content: 'System prompt verbatim.\nActive goal: Synthetic parity goal.' }];
+  for (let i = 0; i < 18; i++) {
+    messages.push({ role: 'user', content: `Turn ${i}:\nOpen decision: keep rule ${i}.\n` + 'a'.repeat(2400) });
+    messages.push({ role: 'assistant', content: `Reply ${i}: ` + 'b'.repeat(2400) });
+  }
+  messages.push({ role: 'user', content: 'Latest active turn.' });
+  const run = async () => ctx.compactOverflow({
+    messages, tools: [], limit: 32768, limitSource: 'test', model: 'synth',
+    reason: 'post_step_overflow',
+    beforeCompact: async (cp) => { order.push(['save', cp.reason]); },
+    summarize: async (_prev, batch) => { order.push(['summarize', batch.length]); return `Summary of ${batch.length} msgs.`; },
+  });
+  const first = await run();
+  const second = await run();
+  assert.equal(order[0][0], 'save');
+  assert.equal(order[1][0], 'summarize');
+  assert.equal(JSON.stringify(first.messages), JSON.stringify(second.messages));
+  assert.ok(first.meter.used <= ctx.compactionPolicy(32768).target);
+  const block = first.messages[1].content;
+  assert.ok(block.indexOf('[Active Goal]') < block.indexOf('[Open Decisions]'));
+  assert.ok(block.indexOf('[Open Decisions]') < block.indexOf('[Earlier Conversation Summary]'));
+});
