@@ -159,3 +159,47 @@ async fn engine_health_reads_ctx_size_from_router_models_args_for_presets_and_fa
     let punk = policy_for("preset-unknown");
     assert_eq!((punk.hard_ctx, punk.threshold), (8_192, 4_915));
 }
+
+#[tokio::test]
+async fn props_failure_after_successful_read_keeps_earlier_threshold() {
+    let dir = tempfile::tempdir().unwrap();
+    let models = serde_json::json!({
+        "data": [
+            {
+                "id": "preset-c2-cache",
+                "status": { "value": "loaded" }
+            }
+        ]
+    });
+    let props_ok = serde_json::json!({
+        "default_generation_settings": { "n_ctx": 131_072 },
+        "total_slots": 1
+    });
+    let addr1 = spawn_mock_router(models.clone(), props_ok).await;
+    let app1 = app_for_router(addr1, dir.path());
+    let h1 = chat_prepare_native::engine_health(&app1).await.unwrap();
+    let JValue::Arr(rows1) = h1.get("all_models_loaded") else {
+        panic!("expected all_models_loaded array");
+    };
+    let p1 = CompactionPolicy::for_hard_ctx(resolve_hard_ctx(extract_hard_ctx_from_model_entry(
+        &rows1[0],
+    )));
+    assert_eq!((p1.hard_ctx, p1.threshold), (131_072, 98_304));
+
+    // Now /props omits n_ctx (simulating a transient /props failure).
+    let props_missing = serde_json::json!({ "total_slots": 1 });
+    let addr2 = spawn_mock_router(models, props_missing).await;
+    let app2 = app_for_router(addr2, dir.path());
+    let h2 = chat_prepare_native::engine_health(&app2).await.unwrap();
+    let JValue::Arr(rows2) = h2.get("all_models_loaded") else {
+        panic!("expected all_models_loaded array");
+    };
+    let p2 = CompactionPolicy::for_hard_ctx(resolve_hard_ctx(extract_hard_ctx_from_model_entry(
+        &rows2[0],
+    )));
+    assert_eq!(
+        (p2.hard_ctx, p2.threshold),
+        (131_072, 98_304),
+        "a /props failure after a successful read must keep the earlier hard_ctx and threshold T"
+    );
+}

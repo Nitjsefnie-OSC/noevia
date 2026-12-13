@@ -2549,6 +2549,12 @@ impl Host for FrontHost {
         if previous.get("current").is_object() {
             history.push(previous.get("current").clone());
         }
+        let now_ms = self.now_ms();
+        const MAX_CHECKPOINT_AGE_MS: f64 = 30.0 * 86_400_000.0;
+        history.retain(|entry| match entry.get("savedAt") {
+            JValue::Num(ts) => (now_ms - *ts) <= MAX_CHECKPOINT_AGE_MS,
+            _ => true,
+        });
         let drop_n = history.len().saturating_sub(10);
         history.drain(..drop_n);
         #[allow(clippy::cast_precision_loss)]

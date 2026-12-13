@@ -381,7 +381,7 @@ function createChatHandler({
       const id=typeof body?.chatId==='string'?require('./chat-lists.cjs').safeChatId(body.chatId):null;
       // #1071 slice 6: through the store's delete (a chat in no list, already tombstoned), which removes
       // the meter, transcript, brain note and partial under the transcript lock; Node removes none itself.
-      try{const ws=currentWorkspace();if(id&&require('./chat-lists.cjs').readTombstones(ws.dir).has(id))Promise.resolve(ws.transcripts.deleteChat(id,{kind:'unlisted',origin:'turn'})).catch(()=>{});}catch{/* best effort */}
+      try{const ws=currentWorkspace();if(id&&require('./chat-lists.cjs').readTombstones(ws.dir).has(id))context.deleteCompactionCheckpoint(ws.dir,id);Promise.resolve(ws.transcripts.deleteChat(id,{kind:'unlisted',origin:'turn'})).catch(()=>{});}catch{/* best effort */}
     }
   }
 
@@ -2397,7 +2397,7 @@ function createChatHandler({
             round--; continue;
           }
         }
-        send({ type: 'error', text: errText });
+        send({ type: 'error', text: (isCtxOverflow && overflowResumes >= MAX_OVERFLOW_RESUMES) ? context.OVERFLOW_EXHAUSTED_TEXT : errText });
         break;
       }
 

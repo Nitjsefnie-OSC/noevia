@@ -838,3 +838,52 @@ fn runtime_limit_reads_ctx_size_from_models_args_and_falls_back_when_unknown() {
         assert_eq!(ctx_ev2.get("threshold").as_num(), Some(4_915.0));
     });
 }
+
+#[test]
+fn both_overflow_recoveries_failing_emits_clear_user_notice() {
+    block_on(async {
+        let hard_ctx = 32_768u64;
+        let mut messages = vec![msg("system", "System prompt verbatim.
+Active goal: finish C3 test.")];
+        for i in 0..10 {
+            messages.push(msg("user", &format!("step {i}: {}", "alpha ".repeat(180))));
+            messages.push(msg("assistant", &format!("reply {i}: {}", "beta ".repeat(180))));
+        }
+        messages.push(msg("user", "Run step that overflows repeatedly."));
+        let host = OverflowHost::new(
+            health_with_ctx(hard_ctx),
+            vec![
+                ScriptedReply::HttpError(
+                    400,
+                    r#"{"error":{"message":"This request exceeds the available context size"}}"#.to_owned(),
+                ),
+                summary_reply("Summary after first overflow."),
+                ScriptedReply::HttpError(
+                    400,
+                    r#"{"error":{"message":"This request exceeds the available context size"}}"#.to_owned(),
+                ),
+                summary_reply("Summary after second overflow."),
+                ScriptedReply::HttpError(
+                    400,
+                    r#"{"error":{"message":"This request exceeds the available context size"}}"#.to_owned(),
+                ),
+            ],
+            HashMap::new(),
+        );
+        let prepared = base_prepared(messages, false);
+        let process = Process::default();
+        let _ended = native::run(&host, &process, &helpers(), &prepared).await;
+        let events = host.events();
+        let error_texts: Vec<&str> = events
+            .iter()
+            .filter(|e| e.get("type").as_str() == Some("error"))
+            .filter_map(|e| e.get("text").as_str())
+            .collect();
+        assert!(
+            error_texts
+                .iter()
+                .any(|t| t.contains("This conversation is too long to continue here.")),
+            "expected clear user notice after both overflow recoveries fail, got: {error_texts:?}"
+        );
+    });
+}

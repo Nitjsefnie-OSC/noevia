@@ -579,6 +579,12 @@ pub(crate) fn write_as_held(
     );
     sweep_stale_temps(&file);
     write_atomic(&file, &text)?;
+    if next.is_empty() {
+        let _ = std::fs::remove_file(crate::context_window::checkpoint_file(&dir, chat));
+        if safe != chat && !safe.is_empty() {
+            let _ = std::fs::remove_file(crate::context_window::checkpoint_file(&dir, &safe));
+        }
+    }
     if let Some(start_id) = supersede {
         supersede_partial(&dir, &safe, start_id);
     }

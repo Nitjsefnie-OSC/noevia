@@ -334,6 +334,8 @@ struct Rounds {
 /// Maximum number of reserve-exhausted upstream `ContextFull` checkpoint -> compact -> resume
 /// recoveries per turn, preventing any infinite retry loop.
 const MAX_OVERFLOW_RESUMES: u8 = 2;
+pub const OVERFLOW_EXHAUSTED_TEXT: &str =
+    "This conversation is too long to continue here. Start a new chat; your earlier messages are kept.";
 
 /// True when an upstream status/body signals context or KV-cache exhaustion (covering both
 /// `provider_error::Kind::ContextFull` and engine wordings like "exceeds the available context size"
@@ -913,8 +915,9 @@ impl<H: Host> Turn<'_, H> {
             }
             let Some(stream_body) = answer.body.take() else {
                 let detail = answer.detail.clone().unwrap_or_default();
-                if s.overflow_resumes < MAX_OVERFLOW_RESUMES
-                    && is_context_overflow_error(answer.status, &detail)
+                let is_overflow = is_context_overflow_error(answer.status, &detail);
+                if is_overflow
+                    && s.overflow_resumes < MAX_OVERFLOW_RESUMES
                     && self
                         .recover_overflow_and_resume(&mut s, &fit, "reserve_exhausted_upstream")
                         .await
@@ -922,9 +925,13 @@ impl<H: Host> Turn<'_, H> {
                     s.overflow_resumes += 1;
                     continue;
                 }
-                host.emit(
-                    &provider_failure(answer.status, &answer.headers, &detail, false).into_event(),
-                );
+                if is_overflow && s.overflow_resumes >= MAX_OVERFLOW_RESUMES {
+                    host.emit(&event("error", vec![("text", js::s(OVERFLOW_EXHAUSTED_TEXT))]));
+                } else {
+                    host.emit(
+                        &provider_failure(answer.status, &answer.headers, &detail, false).into_event(),
+                    );
+                }
                 break;
             };
             let mut current = Round::new(started);
@@ -954,9 +961,11 @@ impl<H: Host> Turn<'_, H> {
                 StreamEnd::EndTurn => return Ended::Error,
                 StreamEnd::Left => return Ended::Left,
                 StreamEnd::Failed(text) => {
+                    let is_overflow =
+                        text == CONTEXT_FULL_TEXT || is_context_overflow_error(400, &text);
                     if !current.saw_anything
+                        && is_overflow
                         && s.overflow_resumes < MAX_OVERFLOW_RESUMES
-                        && (text == CONTEXT_FULL_TEXT || is_context_overflow_error(400, &text))
                         && self
                             .recover_overflow_and_resume(&mut s, &fit, "reserve_exhausted_stream")
                             .await
@@ -965,7 +974,15 @@ impl<H: Host> Turn<'_, H> {
                         continue;
                     }
                     self.settle_markup(&mut current);
-                    host.emit(&event("error", vec![("text", js::s(text))]));
+                    let notice = if !current.saw_anything
+                        && is_overflow
+                        && s.overflow_resumes >= MAX_OVERFLOW_RESUMES
+                    {
+                        OVERFLOW_EXHAUSTED_TEXT.to_owned()
+                    } else {
+                        text
+                    };
+                    host.emit(&event("error", vec![("text", js::s(notice))]));
                     s.last = current;
                     break;
                 }

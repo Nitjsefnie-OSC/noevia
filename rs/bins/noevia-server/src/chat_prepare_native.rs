@@ -464,7 +464,7 @@ pub async fn engine_health(app: &App) -> Option<JValue> {
                         None
                     }
                 });
-            let ctx = ctx_from_props.or(ctx_from_args);
+            let ctx = remember_or_recall_ctx(id, ctx_from_props.or(ctx_from_args));
             let slots = if props_ok {
                 body.as_ref()
                     .and_then(|b| b.get("total_slots"))
@@ -4216,4 +4216,24 @@ mod explicit_role_thinking_tests {
             &[]
         ));
     }
+}
+
+fn remember_or_recall_ctx(model: &str, observed: Option<u64>) -> Option<u64> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let Ok(mut map) = cache.lock() else {
+        return observed;
+    };
+    if let Some(v) = observed.filter(|n| *n >= context_fit::MIN_VALID_CTX) {
+        if map.len() >= 256 && !map.contains_key(model) {
+            if let Some(k) = map.keys().next().cloned() {
+                map.remove(&k);
+            }
+        }
+        map.insert(model.to_owned(), v);
+        return Some(v);
+    }
+    map.get(model).copied()
 }

@@ -12,10 +12,28 @@ function stateFile(dir, id) { return path.join(dir, 'context-' + fingerprint(Str
 function read(dir, id) { try { return JSON.parse(fs.readFileSync(stateFile(dir,id),'utf8')); } catch { return {}; } }
 function save(dir,id,state,assertActive) { assertActive?.(); fs.mkdirSync(dir,{recursive:true}); const file=stateFile(dir,id),tmp=file+'.'+crypto.randomUUID(); fs.writeFileSync(tmp,JSON.stringify(state),{mode:0o600}); fs.renameSync(tmp,file); }
 const COMPACTION_THRESHOLD_CAP = 300000;
+const OVERFLOW_EXHAUSTED_TEXT = 'This conversation is too long to continue here. Start a new chat; your earlier messages are kept.';
 const OVERFLOW_RESERVE_FLOOR = 32768;
 const OVERFLOW_RESERVE_PCT = 12;
 const FALLBACK_HARD_CTX = 8192;
 const MIN_VALID_CTX = 2048;
+const lastKnownHardCtx = new Map();
+function rememberHardCtx(model, ctx) {
+  if (!model || !Number.isSafeInteger(ctx) || ctx < MIN_VALID_CTX) return;
+  lastKnownHardCtx.set(String(model), ctx);
+  if (lastKnownHardCtx.size > 256) lastKnownHardCtx.delete(lastKnownHardCtx.keys().next().value);
+}
+function recallHardCtx(model) {
+  if (!model) return null;
+  return lastKnownHardCtx.get(String(model)) ?? null;
+}
+function resolveHardCtxForModel(model, observed) {
+  if (Number.isSafeInteger(observed) && observed >= MIN_VALID_CTX) {
+    rememberHardCtx(model, observed);
+    return observed;
+  }
+  return recallHardCtx(model) ?? FALLBACK_HARD_CTX;
+}
 const HEADER_ACTIVE_GOAL = '[Active Goal]';
 const HEADER_OPEN_DECISIONS = '[Open Decisions]';
 const HEADER_TOOL_STATE = '[Tool State]';
@@ -398,8 +416,13 @@ const busy=new Set();
 async function prepare(options){const key=stateFile(options.dir,options.id);if(busy.has(key))throw Error('This chat is already preparing context. Wait for that request to finish.');busy.add(key);try{return await prepareUnlocked(options);}finally{busy.delete(key);}}
 // R1 measurement, opt-in with CONTEXT_LOG=1; never breaks a chat.
 function logRound({dir,assertActive,...entry}){if(process.env.CONTEXT_LOG!=='1')return;try{const log=require('./context-log.cjs');const record=log.record(entry);assertActive?.();log.append(dir,record);}catch(e){console.warn('[context-log] write failed:',e.message);}}
+const MAX_CHECKPOINT_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 function checkpointFile(dir, id) { return path.join(dir, 'compaction-checkpoint-' + fingerprint(String(id)) + '.json'); }
-function saveCompactionCheckpoint(dir, id, checkpoint, assertActive) {
+function deleteCompactionCheckpoint(dir, id) {
+  if (!dir || id == null || id === '') return;
+  try { fs.rmSync(checkpointFile(dir, id), { force: true }); } catch {}
+}
+function saveCompactionCheckpoint(dir, id, checkpoint, assertActive, { now = Date.now() } = {}) {
   if (!dir) return;
   assertActive?.();
   fs.mkdirSync(dir, { recursive: true });
@@ -408,9 +431,10 @@ function saveCompactionCheckpoint(dir, id, checkpoint, assertActive) {
   try { previous = JSON.parse(fs.readFileSync(file, 'utf8')) || {}; } catch {}
   const history = Array.isArray(previous.history) ? [...previous.history] : [];
   if (previous.current && typeof previous.current === 'object') history.push(previous.current);
-  const current = { ...checkpoint, savedAt: Date.now() };
+  const fresh = history.filter((entry) => !Number.isFinite(entry?.savedAt) || (now - entry.savedAt) <= MAX_CHECKPOINT_AGE_MS);
+  const current = { ...checkpoint, savedAt: now };
   const tmp = file + '.' + crypto.randomUUID();
-  fs.writeFileSync(tmp, JSON.stringify({ current, history: history.slice(-10) }), { mode: 0o600 });
+  fs.writeFileSync(tmp, JSON.stringify({ current, history: fresh.slice(-10) }), { mode: 0o600 });
   fs.renameSync(tmp, file);
 }
 
@@ -597,4 +621,4 @@ async function compactOverflow({ messages, tools = [], limit, limitSource = '', 
   return { messages: next, meter, state, checkpoint, compacted: cut > 0 || trimmed, covered: cut, usedExtractiveFallback };
 }
 
-module.exports={IMAGE_TOKENS,MESSAGE_TOO_LONG,MESSAGE_TOO_LONG_CODE,COMPACTION_THRESHOLD_CAP,OVERFLOW_RESERVE_FLOOR,OVERFLOW_RESERVE_PCT,FALLBACK_HARD_CTX,MIN_VALID_CTX,compactionPolicy,parseCtxSizeFromArgs,extractHardCtxFromModelEntry,saveCompactionCheckpoint,extractPreservedState,formatPreservedBlock,buildCompactedPrefix,extractiveSummary,compactOverflow,logRound,tokens,read,save,runtimeLimit,resolveRuntimeLimit,hostedLimit,recordLoad,expectedLoadSeconds,loadingStatus,waitingStatus,HOSTED_DEFAULT_LIMIT,applySummary,measure,prepare,compactContinuation,providerError,CONTEXT_FULL_TEXT,STREAM_FAILED_TEXT,STREAM_FAILED_PARTIAL_TEXT};
+module.exports={IMAGE_TOKENS,MESSAGE_TOO_LONG,MESSAGE_TOO_LONG_CODE,COMPACTION_THRESHOLD_CAP,OVERFLOW_RESERVE_FLOOR,OVERFLOW_RESERVE_PCT,FALLBACK_HARD_CTX,MIN_VALID_CTX,compactionPolicy,parseCtxSizeFromArgs,extractHardCtxFromModelEntry,rememberHardCtx,recallHardCtx,resolveHardCtxForModel,MAX_CHECKPOINT_AGE_MS,checkpointFile,deleteCompactionCheckpoint,saveCompactionCheckpoint,extractPreservedState,formatPreservedBlock,buildCompactedPrefix,extractiveSummary,compactOverflow,logRound,tokens,read,save,runtimeLimit,resolveRuntimeLimit,hostedLimit,recordLoad,expectedLoadSeconds,loadingStatus,waitingStatus,HOSTED_DEFAULT_LIMIT,applySummary,measure,prepare,compactContinuation,providerError,OVERFLOW_EXHAUSTED_TEXT,CONTEXT_FULL_TEXT,STREAM_FAILED_TEXT,STREAM_FAILED_PARTIAL_TEXT};
