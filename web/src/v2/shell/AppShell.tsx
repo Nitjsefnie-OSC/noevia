@@ -202,10 +202,19 @@ export function AppShell() {
     return () => window.removeEventListener('keydown', onWorkspaceKey);
   }, [onWorkspaceKey]);
 
-  // Global shortcuts (legacy parity): ⌘K search chats, ⌘, settings, ⌘⇧O new chat.
+  // Global shortcuts (legacy parity): ⌘K search chats, ⌘, settings, ⌘⇧O new chat, ⌘/ or ? keybindings.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
+      if (e.isComposing || e.altKey) return;
+      if (!e.metaKey && !e.ctrlKey) {
+        if (e.key !== '?') return;
+        const target = e.target as HTMLElement | null;
+        if (target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return;
+        e.preventDefault();
+        setSettingsCategory('Keybindings');
+        setSettingsOpen(true);
+        return;
+      }
       const k = e.key.toLowerCase();
       if (k === 'k' && !e.shiftKey) {
         e.preventDefault();
@@ -214,6 +223,10 @@ export function AppShell() {
         window.setTimeout(() => window.dispatchEvent(new Event(RAIL_SEARCH_EVENT)), 0);
       } else if (k === ',') {
         e.preventDefault();
+        setSettingsOpen(true);
+      } else if (k === '/' && !e.shiftKey) {
+        e.preventDefault();
+        setSettingsCategory('Keybindings');
         setSettingsOpen(true);
       } else if (k === 'o' && e.shiftKey) {
         e.preventDefault();

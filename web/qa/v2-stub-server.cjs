@@ -566,6 +566,7 @@ const state = {
   diaryStorage: { health: ['down', 'slow', 'backup-failed'].includes(process.env.QA_STORAGE) ? process.env.QA_STORAGE : 'ok', mode: process.env.QA_STORAGE === 'legacy' ? 'legacy' : 'managed', backup: 'complete', importCalls: 0 },
   diary: { trash: [], files: {
     'Garden plan.md': { content: '# Garden plan\n\nSynthetic plan: beans, tomatoes and a long row of herbs.\n\nSee also [[Notes/Ideas]] and [[Missing note]].\n', version: 'v1' },
+    ...(process.env.QA_DIARY_TEMPLATES === '1' ? { 'Templates/Note.md': { content: '# {{title}}\n\n## Summary\n\n## Next steps\n', version: 'v1' } } : {}),
     'MEMORY.md': { content: '# Memory\n\nSynthetic standing notes.\n', version: 'v1' },
     'Notes/Ideas.md': { content: '# Ideas\n\nA synthetic idea that links back to [[Garden plan]].\n', version: 'v1' },
     'Notes/Reading list.md': { content: '# Reading list\n\n- A synthetic book\n', version: 'v1' },
@@ -1710,6 +1711,7 @@ http.createServer(async (req, res) => {
   if (p === '/api/qa-health' && req.method === 'POST') { if (typeof b.inferenceUp === 'boolean') state.inferenceUp = b.inferenceUp; return json({ inferenceUp: state.inferenceUp }); }
   if (p === '/api/stats') return json({ up: true, tokensPerSecond: ENGINE_VIEW ? Math.round((38.5 + 7 * Math.sin(Date.now() / 7000)) * 10) / 10 : 38.5, timeToFirstToken: 0.4, inputTokens: 120, outputTokens: 46, inputTokensTotal: 1200, outputTokensTotal: 460, requestCount: state.chatCalls, cpuPercent: 12, gpuPercent: 63, vramGb: ENGINE_VIEW ? 21.6 : 17.9, memoryGb: 21.4 });
   if (p === '/api/code/active') return json({ tasks: state.codeTasks, total: state.codeTasks.length });
+  if (p === '/api/models/capabilities' && req.method === 'GET') return json({ kind: 'llamacpp', enabled: true, admin: USER.role === 'admin', routing: true, load: true, unload: true, download: true, deleteCached: true, runtimeOptions: false, hardware: false, presets: true, autotune: true, modelManagement: USER.role === 'admin' });
   if (p === '/api/models/installed') return json(process.env.QA_NOMODEL === '1' ? [] : state.models);
   if (p === '/api/models/load' || p === '/api/models/unload') {
     if (USER.role !== 'admin') return json({ error: 'Administrator access is required.' }, 403);

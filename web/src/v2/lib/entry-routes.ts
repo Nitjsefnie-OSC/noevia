@@ -12,7 +12,7 @@ import { codeFromSearch, isDevicePath } from './device-route';
 //   /chat                                         #/chat
 //   /c/<chat>                                     #/chat/<chat>
 //   /p/<project>  /chats  /new  /sources          #/projects/<project>   (its page: the chat box starts a chat there, and the Context card holds the sources)
-//   /p/<project>/research  /browser               #/projects/<project>   (until those project tabs exist in v2)
+//   /p/<project>/research  /browser               #/projects/<project>/research  /browser
 //   /p/<project>/code  and  /code                 #/agents/tasks
 //   /projects                                     #/projects
 //   /diary                                        #/diary
@@ -43,7 +43,7 @@ const SECTION_ALIASES: Record<string, string> = { general: 'appearance', archive
 
 /** Where each classic Settings section opens in v2: a Settings page, or an Engine page (hash). */
 export const SETTINGS: Record<string, { page: string } | { hash: string }> = {
-  appearance: { page: 'appearance' }, keyboard: { page: 'account' }, personalization: { page: 'assistant' }, memory: { page: 'memory' },
+  appearance: { page: 'appearance' }, keyboard: { page: 'keybindings' }, personalization: { page: 'assistant' }, memory: { page: 'memory' },
   notifications: { page: 'account' }, data: { page: 'your-data' }, profile: { page: 'account' }, security: { page: 'account' },
   diary: { page: 'integrations' }, connectors: { page: 'integrations' }, providers: { page: 'integrations' },
   users: { page: 'members' }, address: { page: 'web-address' }, features: { page: 'features' }, experimental: { page: 'features' }, backups: { page: 'backups' },
@@ -52,7 +52,7 @@ export const SETTINGS: Record<string, { page: string } | { hash: string }> = {
 
 /** The v2 category a `#/settings/<page>` hash names (a page slug such as `your-data`), or null for no page. */
 export const SETTINGS_PAGES: Record<string, string> = {
-  appearance: 'Appearance', layout: 'Layout', mods: 'Mods', account: 'Account', devices: 'Devices', assistant: 'Assistant', memory: 'Memory', integrations: 'Integrations',
+  appearance: 'Appearance', layout: 'Layout', mods: 'Mods', keybindings: 'Keybindings', account: 'Account', devices: 'Devices', assistant: 'Assistant', memory: 'Memory', integrations: 'Integrations',
   privacy: 'Privacy', 'your-data': 'Your data', engine: 'Engine', members: 'Members', 'service-tokens': 'Service tokens', features: 'Features', backups: 'Backups', 'web-address': 'Web address', advanced: 'Advanced',
 };
 
@@ -126,7 +126,7 @@ export function entryAction(loc: EntryLocation, opts: { servedAtRoot?: boolean }
       if (!a || !ID.test(a) || s.length > 3) return to('');
       if (s.length === 2) return withHash(`#/projects/${encodeURIComponent(a)}`);
       if (!PROJECT_TABS.includes(b) && b !== 'new') return to('');
-      return withHash(b === 'code' ? '#/agents/tasks' : `#/projects/${encodeURIComponent(a)}`);
+      return withHash(b === 'code' ? '#/agents/tasks' : (b === 'research' || b === 'browser') ? `#/projects/${encodeURIComponent(a)}/${b}` : `#/projects/${encodeURIComponent(a)}`);
     }
     case 'projects': return s.length === 1 ? withHash('#/projects') : to('');
     case 'diary': return s.length === 1 ? withHash('#/diary') : to('');

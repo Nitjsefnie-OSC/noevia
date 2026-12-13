@@ -88,8 +88,16 @@ export function KeybindingsPane() {
   const prefs = useAccountPreferences();
   const mod = isApple() ? '⌘' : 'Ctrl';
   const shift = isApple() ? '⇧' : 'Shift';
+  const alt = isApple() ? '⌥' : 'Alt';
   const enterSends = prefs.sendKey === 'enter';
   const groups: { id: string; title: string; rows: [string, string][] }[] = [
+    { id: 'global', title: t('settings.keys.global'), rows: [
+      [t('settings.keys.searchChats'), `${mod}+K`],
+      [t('settings.keys.newChat'), `${mod}+${shift}+O`],
+      [t('settings.keys.openSettings'), `${mod}+,`],
+      [t('settings.keys.showShortcuts'), `${mod}+/ · ?`],
+      [t('settings.keys.switchWorkspace'), `${alt}+1–3`],
+    ] },
     { id: 'chat', title: t('settings.keys.chat'), rows: [
       [t('settings.keys.send'), enterSends ? 'Enter' : `${mod}+Enter`],
       [t('settings.keys.newline'), enterSends ? `${shift}+Enter` : 'Enter'],
