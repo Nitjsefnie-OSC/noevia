@@ -27,6 +27,7 @@ import { ChatSurface } from '../surfaces/Chat';
 import { EngineAnimation } from '../surfaces/EngineAnimation';
 import { useDevicesStream } from '../data/engine-devices-stream';
 import { useFeature } from '../data/features';
+import { ModeSwitch, useStartMode } from './ModeSwitch';
 import { WorkspaceBar, WorkspaceFrame, useActiveWorkspace, useWorkspaceHealth } from './WorkspaceBar';
 import { useFeatureFlagState } from '../../shared/features/useFeatureFlags';
 import { WORKSPACES, offeredWorkspaces, visibleWorkspaces, workspaceForKey, workspaceHash, type WorkspaceId } from '../data/workspaces';
@@ -79,7 +80,11 @@ export function AppShell() {
   const activeApp = useActiveWorkspace();
   const facts = useNavFacts();
   // A surface with nothing real behind it (deep link, old bookmark, switch turned off) falls back to Chat.
-  const urlSurface = useSurface();
+  const sessionUser = useContext(SessionContext)?.user;
+  const canOpenAgent = surfaceVisible('agents', facts);
+  const startMode = useStartMode(sessionUser?.id ?? '', canOpenAgent);
+  const routeSurface = useSurface();
+  const urlSurface = startMode.landing ? 'agents' : routeSurface;
   const surface = resolveSurface(urlSurface, facts);
   // While an app is open in the shell nothing in Noevia's own navigation is the current page.
   const navSurface = activeApp ? null : surface;
@@ -114,7 +119,6 @@ export function AppShell() {
   const keyboardOpen = useKeyboardOpen();
   const themeState = useTheme();
   // B4: the account's saved light / dark / system choice from classic carries over once, on the first v2 load for this account.
-  const sessionUser = useContext(SessionContext)?.user;
   const setThemeChoice = themeState.setTheme;
   useEffect(() => { if (sessionUser) void importAccountAppearance(sessionUser.id, setThemeChoice); }, [sessionUser?.id, setThemeChoice]);
   const [railCollapsed, setRailCollapsed] = usePref('railCollapsed', false);
@@ -217,6 +221,7 @@ export function AppShell() {
     setRailCollapsed(false);
     setInspectorOpen(true);
     clearUiPrefs(safeLocal);
+    safeLocal.removeItem('noevia.v2.' + startMode.key);
   };
 
   // Tablet keeps the rail collapsed; the inspector closes by default on small screens.
@@ -244,7 +249,15 @@ export function AppShell() {
       <ShellContext.Provider value={shell}>
         {/* The shell is a column on a phone, including a computer showing the phone layout (A5), whatever the window width says. */}
         <div className="flex h-dvh-shell w-full flex-col bg-bg text-fg">
-          <div className="print:hidden"><WorkspaceBar health={health} active={activeApp ?? 'noevia'} onPick={pickWorkspace} isMobile={isMobile} /></div>
+          <div className="mode-container print:hidden">
+            <WorkspaceBar
+              health={health}
+              active={activeApp ?? 'noevia'}
+              onPick={pickWorkspace}
+              isMobile={isMobile}
+              modeSwitch={canOpenAgent && <ModeSwitch agent={!!activeApp || surface === 'agents'} choose={startMode.choose} />}
+            />
+          </div>
           <div className={cn('flex min-h-0 w-full flex-1 flex-col print:block', isMobile ? '' : 'md:flex-row')}>
           {!isMobile && (
             <Rail
