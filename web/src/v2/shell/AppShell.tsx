@@ -82,7 +82,8 @@ export function AppShell() {
   // A surface with nothing real behind it (deep link, old bookmark, switch turned off) falls back to Chat.
   const sessionUser = useContext(SessionContext)?.user;
   const canOpenAgent = surfaceVisible('agents', facts);
-  const startMode = useStartMode(sessionUser?.id ?? '', canOpenAgent);
+  const agentsProbed = useAgentsProbeSettled();
+  const startMode = useStartMode(sessionUser?.id ?? '', canOpenAgent, facts.isAdmin || agentsProbed);
   const routeSurface = useSurface();
   const urlSurface = startMode.landing ? 'agents' : routeSurface;
   const surface = resolveSurface(urlSurface, facts);
@@ -93,7 +94,6 @@ export function AppShell() {
   const subroute = useSubroute();
   const onAgentsHome = surface === 'agents' && !activeApp;
   const classicLabel = t(MODE_LABEL.classic);
-  const agentsProbed = useAgentsProbeSettled();
   const aiProbed = useAiProbeSettled();
   const areasSettled = useAreas().settled;
   // A deep link to a surface the server may not have (Agents, Spaces, Assistants, AI) waits for that surface's probe instead of flashing Chat.
@@ -103,11 +103,12 @@ export function AppShell() {
     // An old Assistants address (`#/<old>/<id>`) reads as Chat here, so apply the rename first: the check below would send it to Chat before the listener further down renames it.
     const renamed = renamedHash(window.location.hash);
     if (renamed) { window.location.replace(renamed); return; }
-    if ((urlSurface !== surface && probed) || hashIsUnknownSurface()) {
+    // A pending start-page choice is not an address: it settles by itself (useStartMode), so it is never rewritten to Chat here.
+    if (!startMode.landing && ((urlSurface !== surface && probed) || hashIsUnknownSurface())) {
       if (urlSurface !== surface && probed && (urlSurface === 'spaces' || urlSurface === 'assistants')) setEntryNotice(urlSurface === 'spaces' ? t('shell.notice.spaces') : t('shell.notice.assistants'));
       window.location.replace('#/chat');
     }
-  }, [urlSurface, surface, probed, t]);
+  }, [urlSurface, surface, probed, t, startMode.landing]);
   // Pasting an unknown address (#/vault) into an open tab changes the hash without changing the surface.
   useEffect(() => {
     const fix = () => {
