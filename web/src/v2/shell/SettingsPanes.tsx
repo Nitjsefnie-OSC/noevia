@@ -14,7 +14,7 @@ import '../i18n/engine';
 import {
   apiFetch, fetchFramingPreferences, fetchInstalledModels, fetchProfile, fetchProviders,
   fetchReasoningSettings, fetchRoutingDefault, fetchRoutingMode, fetchVaultMirrorPreferences, putRoutingDefault, revokeSession,
-  removePasskey, saveFramingPreferences, saveRoutingMode, saveVaultMirrorPreferences, updateFeatures, updateProfile,
+  removePasskey, renamePasskey, saveFramingPreferences, saveRoutingMode, saveVaultMirrorPreferences, updateFeatures, updateProfile,
   type FramingPreferences, type PasskeyInfo, type RoutingModeSettings, type SessionInfo,
 } from '../../shared/api';
 import { invalidateReasoningSettings } from '../../shared/model-reads';
@@ -156,11 +156,14 @@ export function LanguageSection({ act }: { act: (fn: () => Promise<unknown>, don
   );
 }
 
-/** Passkeys: list, add (named, with the device prompt) and remove. */
+/** Passkeys: list, add (named, with the device prompt), rename and remove. */
 export function PasskeysSection({ passkeys, act }: { passkeys: PasskeyInfo[]; act: (fn: () => Promise<unknown>, done: string | (() => string)) => Promise<boolean> }) {
   const t = useT();
   const [naming, setNaming] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState('');
+  const [renamingBusy, setRenamingBusy] = useState(false);
   const [support] = useState(currentPasskeySupport);
   const add = async () => {
     if (naming === null) return;
@@ -168,16 +171,52 @@ export function PasskeysSection({ passkeys, act }: { passkeys: PasskeyInfo[]; ac
     try { if (await act(() => addPasskey(cleanPasskeyName(naming, passkeys.length)), t('settings.passkeys.added'))) setNaming(null); }
     finally { setBusy(false); }
   };
+  const saveRename = async (k: PasskeyInfo) => {
+    const next = renameValue.trim();
+    if (!next || next === (k.name || '').trim()) return;
+    setRenamingBusy(true);
+    try { if (await act(() => renamePasskey(k.id, next), t('settings.passkeys.renamed'))) setRenamingId(null); }
+    finally { setRenamingBusy(false); }
+  };
   return (
     <Section title={t('settings.passkeys.title')} hint={t('settings.passkeys.hint')}>
       {passkeys.length === 0 && <p className="text-xs text-fg-subtle">{t('settings.passkeys.none')}</p>}
-      {passkeys.map((k) => (
-        <Row key={k.id} label={k.name || t('settings.passkeys.unnamed')} hint={k.lastUsedAt ? t('settings.passkeys.lastUsed', { base: k.backedUp ? t('settings.passkeys.synced') : t('settings.passkeys.deviceOnly'), when: when(k.lastUsedAt) }) : k.backedUp ? t('settings.passkeys.synced') : t('settings.passkeys.deviceOnly')}>
-          <Button size="sm" variant="ghost" onClick={() => void act(() => removePasskey(k.id), t('settings.passkeys.removed'))}>{t('common.remove')}</Button>
-        </Row>
-      ))}
+      {passkeys.map((k) => {
+        const hint = k.lastUsedAt
+          ? t('settings.passkeys.lastUsed', { base: k.backedUp ? t('settings.passkeys.synced') : t('settings.passkeys.deviceOnly'), when: when(k.lastUsedAt) })
+          : k.backedUp ? t('settings.passkeys.synced') : t('settings.passkeys.deviceOnly');
+        if (renamingId === k.id) {
+          const trimmed = renameValue.trim();
+          const unchanged = !trimmed || trimmed === (k.name || '').trim();
+          return (
+            <form key={k.id} data-passkey-rename-form={k.id} className="flex flex-col gap-2 rounded-lg bg-surface p-3" onSubmit={(e) => { e.preventDefault(); void saveRename(k); }}>
+              <Input
+                value={renameValue}
+                maxLength={PASSKEY_NAME_MAX}
+                aria-label={t('settings.passkeys.renameLabel')}
+                disabled={renamingBusy}
+                onChange={(e) => setRenameValue(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Escape' && !renamingBusy) { e.preventDefault(); setRenamingId(null); } }}
+                autoFocus
+              />
+              <span className="flex flex-wrap gap-2">
+                <Button type="submit" size="sm" variant="brand" className="max-md:min-h-touch" disabled={renamingBusy || unchanged}>{t('common.save')}</Button>
+                <Button type="button" size="sm" variant="ghost" className="max-md:min-h-touch" disabled={renamingBusy} onClick={() => setRenamingId(null)}>{t('common.cancel')}</Button>
+              </span>
+            </form>
+          );
+        }
+        return (
+          <Row key={k.id} label={k.name || t('settings.passkeys.unnamed')} hint={hint}>
+            <span className="flex shrink-0 items-center gap-1">
+              <Button size="sm" variant="ghost" className="max-md:min-h-touch" data-passkey-rename={k.id} onClick={() => { setNaming(null); setRenamingId(k.id); setRenameValue(k.name || ''); }}>{t('settings.passkeys.rename')}</Button>
+              <Button size="sm" variant="ghost" className="max-md:min-h-touch" data-passkey-remove={k.id} onClick={() => void act(() => removePasskey(k.id), t('settings.passkeys.removed'))}>{t('common.remove')}</Button>
+            </span>
+          </Row>
+        );
+      })}
       {support !== 'ok' && <p className="text-xs text-fg-subtle">{support === 'ip-address' ? passkeyIpNote() : t('settings.passkeys.unsupported')}</p>}
-      {support === 'ok' && naming === null && <Button variant="secondary" className="self-start" onClick={() => setNaming(defaultPasskeyName(passkeys.length))}>{t('settings.passkeys.add')}</Button>}
+      {support === 'ok' && naming === null && <Button variant="secondary" className="self-start" onClick={() => { setRenamingId(null); setNaming(defaultPasskeyName(passkeys.length)); }}>{t('settings.passkeys.add')}</Button>}
       {support === 'ok' && naming !== null && (
         <form className="flex flex-col gap-3 rounded-lg bg-surface p-3" onSubmit={(e) => { e.preventDefault(); void add(); }}>
           <label className="flex flex-col gap-1.5 text-sm">

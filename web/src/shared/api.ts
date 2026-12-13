@@ -141,6 +141,13 @@ export const updateProfile = (displayName: string) => apiFetch('/api/profile', {
 export const updateFeatures = (diaryEnabled: boolean) => putJson<{ diaryEnabled: boolean }>('/api/profile/features', { diaryEnabled }).then(v => { invalidateCached(PROFILE_KEY); return v; });
 /** Marks the setup wizard as finished for this account (resumability gate). */
 export const completeOnboarding = () => postJson<{ onboarded: boolean }>('/api/profile/onboarding', {}).then(v => { invalidateCached(PROFILE_KEY); return v; });
+export const renamePasskey = (id: string, name: string) => apiFetch(`/api/auth/passkeys/${encodeURIComponent(id)}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) }).then(async r => {
+  if (!r.ok) {
+    const reason = (await r.json().catch(() => ({})) as { error?: unknown }).error;
+    throw Object.assign(new Error('Passkey could not be renamed'), typeof reason === 'string' && reason ? { userMessage: reason } : {});
+  }
+  return r.json();
+}).then(v => { invalidateCached(PROFILE_KEY); return v; });
 // #863: a 409 is the server refusing to delete the account's last sign-in method. Its reason is
 // written for the user, so it travels on the error as `userMessage` for the caller to show as is.
 export const removePasskey = (id: string) => apiFetch(`/api/auth/passkeys/${encodeURIComponent(id)}`, { method: 'DELETE' }).then(async r => {
