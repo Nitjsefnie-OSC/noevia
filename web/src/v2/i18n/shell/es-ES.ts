@@ -144,4 +144,10 @@ export const ES_ES_SHELL: Record<ShellKey, string> = {
   "settingsPage.about": "Acerca de",
   "settingsPage.archive": "Archivo",
   "settingsPage.serviceTokens": "Tokens de servicio",
+  "shell.pro.statusAria": "Línea de estado Pro",
+  "shell.pro.badge": "Pro",
+  "shell.pro.engine": "Motor en vivo",
+  "shell.pro.tasks": "Tareas: {count}",
+  "shell.pro.showPane": "Mostrar panel en vivo",
+  "shell.pro.hidePane": "Ocultar panel en vivo",
 };

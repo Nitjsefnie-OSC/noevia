@@ -144,4 +144,10 @@ export const SV_SE_SHELL: Record<ShellKey, string> = {
   "settingsPage.about": "Om",
   "settingsPage.archive": "Arkiv",
   "settingsPage.serviceTokens": "Tjänstetokens",
+  "shell.pro.statusAria": "Pro-statusrad",
+  "shell.pro.badge": "Pro",
+  "shell.pro.engine": "Motor live",
+  "shell.pro.tasks": "Uppgifter: {count}",
+  "shell.pro.showPane": "Visa livepanel",
+  "shell.pro.hidePane": "Dölj livepanel",
 };

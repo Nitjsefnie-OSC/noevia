@@ -1,4 +1,5 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useActiveTasks } from '../data/active-tasks';
 import { Activity, Bot, Cpu, FolderKanban, ListChecks, MoreHorizontal, Search, Settings, SlidersHorizontal, Users, Workflow } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Button } from '../components/ui/button';
@@ -141,6 +142,7 @@ export function AppShell() {
   const roomForPanel = isWide && !isMobile && !isTablet && engineOn;
   const panelShown = roomForPanel && livePanel && surface !== 'engine' && !activeApp;
   const devices = useDevicesStream(panelShown);
+  const activeTasks = useActiveTasks();
   const [historyOpen, setHistoryOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -309,6 +311,57 @@ export function AppShell() {
               : urlSurface === surface || probed ? <Later><SurfaceView key={surface} surface={surface} /></Later> : null}
             {/* Last in the column: from md up the tray is docked under the page, which ends above it (ui/corner-panel.tsx). */}
             <Later fallback={null}><DownloadsTray /></Later>
+            {layout.preset === 'pro' && (
+              <div
+                role="status"
+                data-pro-status-bar=""
+                aria-label={t('shell.pro.statusAria')}
+                className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border bg-surface px-3 py-1.5 text-xs text-fg-muted print:hidden"
+              >
+                <div className="flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    data-pro-status-layout=""
+                    onClick={() => { setSettingsCategory('Layout'); setSettingsOpen(true); }}
+                    className="inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 font-medium text-fg transition-colors duration-instant hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                  >
+                    <span className="size-1.5 rounded-full bg-brand" aria-hidden />
+                    {t('shell.pro.badge')}
+                  </button>
+                  <button
+                    type="button"
+                    data-pro-status-engine=""
+                    onClick={() => go('engine', 'live')}
+                    className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-fg-muted transition-colors duration-instant hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                  >
+                    <Cpu className="size-3.5" strokeWidth={1.75} aria-hidden />
+                    {t('shell.pro.engine')}
+                  </button>
+                  {surfaceVisible('agents', facts) && (
+                    <button
+                      type="button"
+                      data-pro-status-tasks=""
+                      onClick={() => go('agents', 'tasks')}
+                      className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-fg-muted transition-colors duration-instant hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                    >
+                      <ListChecks className="size-3.5" strokeWidth={1.75} aria-hidden />
+                      {t('shell.pro.tasks', { count: String(activeTasks.total) })}
+                    </button>
+                  )}
+                </div>
+                {roomForPanel && (
+                  <button
+                    type="button"
+                    data-pro-status-pane=""
+                    aria-pressed={livePanel}
+                    onClick={() => setLivePanel(!livePanel)}
+                    className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-fg-muted transition-colors duration-instant hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                  >
+                    {livePanel ? t('shell.pro.hidePane') : t('shell.pro.showPane')}
+                  </button>
+                )}
+              </div>
+            )}
           </main>
           {panelShown && devices.available !== false && (
             <aside data-live-panel aria-label={t('engine.anim.title')} className="flex w-72 shrink-0 flex-col gap-3 overflow-y-auto border-l border-border bg-surface p-4 print:hidden">

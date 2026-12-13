@@ -144,4 +144,10 @@ export const NB_NO_SHELL: Record<ShellKey, string> = {
   "settingsPage.about": "Om",
   "settingsPage.archive": "Arkiv",
   "settingsPage.serviceTokens": "Tjenestetokener",
+  "shell.pro.statusAria": "Pro-statuslinje",
+  "shell.pro.badge": "Pro",
+  "shell.pro.engine": "Motor direkte",
+  "shell.pro.tasks": "Oppgaver: {count}",
+  "shell.pro.showPane": "Vis live-panel",
+  "shell.pro.hidePane": "Skjul live-panel",
 };
