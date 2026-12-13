@@ -31,7 +31,7 @@ function ChatLinksGraph({ chat, linkedFrom, linksTo, onOpen }: { chat: ChatRow; 
       <svg
         data-chat-links-graph
         viewBox={`0 0 ${w} ${h}`}
-        role="img"
+        role="group"
         aria-label={t('chat.links.graphAria')}
         className="w-full rounded-md bg-field/60 text-fg"
       >
@@ -55,14 +55,14 @@ function ChatLinksGraph({ chat, linkedFrom, linksTo, onOpen }: { chat: ChatRow; 
           const label = titleOf(c);
           return (
             <g
-              key={c.id}
+              key={`in-node-${c.id}`}
               role="button"
               tabIndex={0}
               data-graph-node={c.id}
               aria-label={label}
               onClick={() => onOpen(c.id)}
               onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onOpen(c.id); } }}
-              className="cursor-pointer outline-none"
+              className="cursor-pointer outline-none focus-visible:[&>circle]:stroke-fg focus-visible:[&>circle]:[stroke-width:3]"
             >
               <title>{label}</title>
               <circle cx={56} cy={y} r={5} className="fill-surface stroke-brand" strokeWidth={1.5} />
@@ -77,14 +77,14 @@ function ChatLinksGraph({ chat, linkedFrom, linksTo, onOpen }: { chat: ChatRow; 
           const label = titleOf(c);
           return (
             <g
-              key={c.id}
+              key={`out-node-${c.id}`}
               role="button"
               tabIndex={0}
               data-graph-node={c.id}
               aria-label={label}
               onClick={() => onOpen(c.id)}
               onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onOpen(c.id); } }}
-              className="cursor-pointer outline-none"
+              className="cursor-pointer outline-none focus-visible:[&>circle]:stroke-fg focus-visible:[&>circle]:[stroke-width:3]"
             >
               <title>{label}</title>
               <circle cx={w - 56} cy={y} r={5} className="fill-surface stroke-brand" strokeWidth={1.5} />
