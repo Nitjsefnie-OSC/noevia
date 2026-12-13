@@ -90,11 +90,10 @@
   max-width: 100%;
   font-family: var(--display-font);
   font-size: var(--text-display);
-  line-height: 1.2;
+  line-height: 1.15;
   letter-spacing: -0.02em;
   font-variation-settings: "opsz" 48;
-  /* design-lint: allow font-weight — spec C1: display greeting is weight 300 at opsz 48 */
-  font-weight: 300;
+  font-weight: 400;
   color: var(--text);
   text-wrap: balance;
   overflow-wrap: anywhere;
@@ -731,6 +730,17 @@
   [data-agent-row] [data-agent-live] {
     margin-inline-start: auto;
     white-space: normal;
+  }
+}
+
+/* Phone: a running row keeps its title on one full-width line; live time and Cancel sit beneath it. */
+@container agent-home (max-width: 420px) {
+  [data-agent-section="running"] [data-agent-row-main] {
+    flex-basis: calc(100% - 17px);
+  }
+
+  [data-agent-section="running"] [data-agent-row] [data-agent-actions] {
+    margin-inline-start: 0;
   }
 }
 

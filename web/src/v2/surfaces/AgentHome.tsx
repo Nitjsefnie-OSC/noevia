@@ -452,7 +452,7 @@ export function AgentHome({
             <button
               type="button"
               data-run-brief=""
-              data-agent-action="secondary"
+              data-agent-action="ghost"
               disabled={ctlBusy !== null || paused}
               onClick={() => void handleRunBrief()}
             >
@@ -620,7 +620,7 @@ export function AgentHome({
               return (
                 <li key={run.id} data-agent-row="">
                   <span
-                    data-agent-dot={isRunning ? 'running' : undefined}
+                    data-agent-dot={isRunning ? 'running' : ''}
                     className={isRunning ? 'motion-safe:animate-pulse' : undefined}
                     aria-hidden
                   />
@@ -630,7 +630,7 @@ export function AgentHome({
                     data-agent-row-main=""
                     onClick={() => onTask(run.id)}
                   >
-                    <h3 data-agent-row-title="">{feedMatch?.title ?? run.title}</h3>
+                    <span data-agent-row-title="">{feedMatch?.title ?? run.title}</span>
                     <span data-agent-row-meta="">{meta}</span>
                   </button>
                   {isRunning ? (
@@ -656,7 +656,7 @@ export function AgentHome({
               return (
                 <li key={`code-${task.id}`} data-agent-row="">
                   <span
-                    data-agent-dot={isRunning ? 'running' : undefined}
+                    data-agent-dot={isRunning ? 'running' : ''}
                     className={isRunning ? 'motion-safe:animate-pulse' : undefined}
                     aria-hidden
                   />
@@ -706,14 +706,14 @@ export function AgentHome({
                 : feedMatch?.body || feedMatch?.points?.[0] || `#${run.channel}`;
               return (
                 <li key={run.id} data-agent-row="">
-                  <span data-agent-dot={dotTone} aria-hidden />
+                  <span data-agent-dot={dotTone ?? ''} aria-hidden />
                   <button
                     type="button"
                     data-agent-row-open=""
                     data-agent-row-main=""
                     onClick={() => onTask(run.id)}
                   >
-                    <h3 data-agent-row-title="">{feedMatch?.title ?? run.title}</h3>
+                    <span data-agent-row-title="">{feedMatch?.title ?? run.title}</span>
                     <span data-agent-row-meta="">
                       {`${stateText} · ${detailText}`}
                       {reconcile && (
@@ -746,7 +746,7 @@ export function AgentHome({
                 : item.body || item.points?.[0] || `#${item.channel}`;
               return (
                 <li key={item.id} data-agent-row="">
-                  <span data-agent-dot={item.kind === 'alert' ? 'needs' : undefined} aria-hidden />
+                  <span data-agent-dot={item.kind === 'alert' ? 'needs' : ''} aria-hidden />
                   <div data-agent-row-main="">
                     <h3 data-agent-row-title="">{item.title}</h3>
                     <p data-agent-row-meta="">{summaryText}</p>

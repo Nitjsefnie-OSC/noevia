@@ -127,6 +127,13 @@ test('agent home renders hook contract, ordered sections, deduplicated rows, and
     assert.equal(earlierSection.querySelectorAll('[data-agent-row]').length, 2);
     assert.ok(earlierSection.querySelector('[data-interrupted-reason="needs_reconcile"]'));
 
+    // Every row carries a status dot hook (neutral when the state has no tone), so titles align across sections.
+    for (const row of home.querySelectorAll('[data-agent-section] [data-agent-row]')) {
+      assert.ok(row.querySelector('[data-agent-dot]'), `status dot rendered for ${row.textContent.slice(0, 40)}`);
+    }
+    // Clickable rows stay valid buttons: no heading elements nested inside a button.
+    assert.equal(home.querySelectorAll('button h1, button h2, button h3, button h4').length, 0, 'no headings inside buttons');
+
     // Real approval action sends POST /api/agents/approvals/ap-pending.
     const approveBtn = home.querySelector('[data-agent-section="needs"] [data-agent-action="approve"]');
     assert.ok(approveBtn);
