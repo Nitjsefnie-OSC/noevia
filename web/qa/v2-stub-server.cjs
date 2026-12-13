@@ -1801,6 +1801,41 @@ http.createServer(async (req, res) => {
       health: { services: {}, machines: { local: 'up', 'qa-m1': 'up' } } });
   }
   // Engine page, Auto-tune and Usage tabs (synthetic). Shapes follow parseAutotune (src/v2/data/autotune-parse.ts) and parseUsage (src/shared/settings-data.ts).
+  if (p === '/api/models/calibration') {
+    if (USER.role !== 'admin') return json({ error: 'administrator required' }, 403);
+    if (req.method === 'GET') {
+      const model = url.searchParams.get('model') || '';
+      const hist = [{ at: Date.now() - 86400000, status: 'passed', promptBudgetSeconds: 120, result: { maxCtx: 65536 } }];
+      return json({ job: state.calJob || null, ...(model ? { history: hist } : {}) });
+    }
+    if (req.method === 'POST') {
+      if (b.confirmPause !== true) return json({ error: 'Confirm that chat can pause and that Diary background jobs and other clients are stopped.' }, 400);
+      const bud = b.promptBudgetSeconds === undefined ? 120 : Number(b.promptBudgetSeconds);
+      if (!Number.isInteger(bud) || bud < 15 || bud > 1800) return json({ error: 'Choose a prompt time limit between 15 and 1800 seconds.' }, 400);
+      if (state.calJob && state.calJob.status === 'running') return json({ error: 'A calibration is already running.' }, 409);
+      state.calJob = { id: 'qa-cal-1', model: String(b.model || ''), promptBudgetSeconds: bud, status: 'running', phase: 'probe', startedAt: Date.now() };
+      return json(state.calJob, 202);
+    }
+    return json({ error: 'Method not allowed' }, 405);
+  }
+  if (p === '/api/models/calibration/cancel' && req.method === 'POST') {
+    if (USER.role !== 'admin') return json({ error: 'administrator required' }, 403);
+    if (!state.calJob || state.calJob.status !== 'running') return json({ error: 'No calibration is running.' }, 409);
+    state.calJob = { ...state.calJob, status: 'cancelled', finishedAt: Date.now() };
+    return json(state.calJob, 202);
+  }
+  if (p === '/api/models/evidence' && req.method === 'GET') {
+    const model = url.searchParams.get('model') || 'Synthetic-Chat';
+    return json({
+      model,
+      tracked: true,
+      identityHash: 'a'.repeat(64),
+      categories: [
+        { category: 'context_limit', state: 'measured', value: 65536, result: null, at: Date.now() - 86400000, suite: 'native', limitations: [] },
+        { category: 'throughput', state: 'unmeasured', value: null, result: null, at: null, suite: null, limitations: [] },
+      ],
+    });
+  }
   if (p === '/api/models/autotune' && req.method === 'GET') {
     const model = url.searchParams.get('model') || '';
     return json({ job: null, history: [{ at: Date.now() - 2 * 86400000, specLabel: `Synthetic ${model || 'model'} · 8k context`, generation: 41.7 }, { at: Date.now() - 9 * 86400000, specLabel: 'Synthetic model · 4k context', generation: 38.2 }] });

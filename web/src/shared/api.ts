@@ -1051,3 +1051,64 @@ function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
     signal?.addEventListener('abort', done, { once: true });
   });
 }
+
+export interface CalibrationJob {
+  id: string;
+  model: string;
+  promptBudgetSeconds?: number;
+  status: 'running' | 'passed' | 'failed' | 'cancelled' | 'interrupted';
+  phase?: string | null;
+  startedAt?: number | null;
+  finishedAt?: number | null;
+  result?: Record<string, unknown> | null;
+  error?: string | null;
+  restored?: boolean;
+}
+export interface CalibrationHistoryEntry {
+  at?: number | null;
+  status?: string | null;
+  promptBudgetSeconds?: number | null;
+  result?: Record<string, unknown> | null;
+  error?: string | null;
+}
+export interface CalibrationState {
+  job: CalibrationJob | null;
+  history?: CalibrationHistoryEntry[];
+}
+export interface ModelEvidenceCategory {
+  category: string;
+  state: string;
+  value: unknown;
+  result: unknown;
+  at: number | null;
+  suite: string | null;
+  limitations: string[];
+}
+export interface ModelEvidence {
+  model: string;
+  tracked: boolean;
+  identityHash: string | null;
+  categories: ModelEvidenceCategory[];
+}
+export const fetchCalibration = (model?: string) =>
+  getJson<CalibrationState>(model ? `/api/models/calibration?model=${encodeURIComponent(model)}` : '/api/models/calibration');
+export async function startCalibration(body: { model: string; confirmPause: true; promptBudgetSeconds: number }): Promise<CalibrationJob> {
+  const res = await apiFetch('/api/models/calibration', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw await failureFromResponse(res, 'POST /api/models/calibration failed');
+  return res.json() as Promise<CalibrationJob>;
+}
+export async function cancelCalibration(): Promise<CalibrationJob> {
+  const res = await apiFetch('/api/models/calibration/cancel', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+  if (!res.ok) throw await failureFromResponse(res, 'POST /api/models/calibration/cancel failed');
+  return res.json() as Promise<CalibrationJob>;
+}
+export const fetchModelEvidence = (model: string) =>
+  getJson<ModelEvidence>(`/api/models/evidence?model=${encodeURIComponent(model)}`);
