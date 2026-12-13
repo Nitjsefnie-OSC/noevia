@@ -120,7 +120,6 @@ export function listDraftDays(store: Pick<Storage, 'getItem' | 'key' | 'length'>
   return days.sort((a, b) => b.localeCompare(a));
 }
 
-/** The title over the writing box: "Today, Saturday 29 November" or "Friday 28 November 2026". */
 /** Folds case and accents, so a search for "cafe" finds "Café". */
 const fold = (text: string, locale?: string): string => text.normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase(locale);
 
@@ -136,6 +135,7 @@ export function dayMatches(text: string, words: string[], locale?: string): bool
   return words.every((w) => hay.includes(w));
 }
 
+/** The title over the writing box: "Today, Saturday 29 November" or "Friday 28 November 2026". */
 export function dayTitle(day: string, today: string, locale?: string): string {
   const d = new Date(`${day}T12:00:00`);
   if (Number.isNaN(d.valueOf())) return day;
