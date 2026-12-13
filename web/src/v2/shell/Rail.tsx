@@ -24,12 +24,13 @@ import { hasTag, tagTree, type TagNode } from '../../shared/chat-organise';
 import { parseSidebarQuery } from '../../shared/sidebar-search';
 import { useFeature } from '../data/features';
 import { FILTER_TAG_EVENT } from '../components/ChatLinks';
-import { currentRoute, go, useSubroute, useSurface, type Surface } from './routes';
+import { currentRoute, go, goPath, useHashParts, useSubroute, useSurface, type Surface } from './routes';
 import { NoeviaMark } from '../components/NoeviaMark';
 import { visibleRailSections, type RailEntry } from './layout-model';
 import { quickActionVisible, surfaceVisible, type QuickActionId } from '../lib/unfinished-model';
 import { useNavFacts } from './nav-facts';
 import { useAgentStop } from './AgentStop';
+import { useRecentRuns } from './agent-recent';
 import { ARCHIVED_EVENT, takeArchivedRequest } from '../lib/entry-routes';
 import { destinationHits, fileHits, type Place } from '../lib/rail-search';
 import { SETTINGS_ADMIN_ONLY, SETTINGS_PAGE_LIST } from '../lib/settings-search';
@@ -546,6 +547,10 @@ export function AgentRailSections({
   const pick = (id: WorkspaceId) => { agentNav.onPick(id); onNavigate?.(); };
   const onAgents = surface === 'agents' && !agentNav.active;
   const onActivity = onAgents && sub === 'feed';
+  const parts = useHashParts();
+  // A run opened from Recent (#/agents/tasks/<run>) is the current row instead of Tasks, so one row is ever highlighted.
+  const openRun = onAgents && parts[0] === 'tasks' && parts[1] ? parts[1] : null;
+  const recent = useRecentRuns();
   const workflows = WORKSPACES.find((w) => w.id === 'n8n');
   const hermes = WORKSPACES.find((w) => w.id === 'hermes');
   const stop = useAgentStop();
@@ -557,7 +562,7 @@ export function AgentRailSections({
           icon={ListChecks}
           label={t('rail.agent.tasks')}
           collapsed={collapsed}
-          active={onAgents && !onActivity}
+          active={onAgents && !onActivity && !openRun}
           onClick={() => nav('agents')}
           trailing={needsYou > 0 ? <span aria-label={t('rail.waiting', { count: needsYou })} className="rounded-sm bg-selected px-1.5 text-xs text-fg">{needsYou}</span> : null}
         />
@@ -589,6 +594,19 @@ export function AgentRailSections({
           </button>
           {/* The agent rows above already mark the current page; the classic list marks none, so one row is ever highlighted. */}
           {moreOpen && <div data-agent-rail-classic=""><RailSections surface={null} collapsed={false} rail={rail} onNavigate={onNavigate} /></div>}
+        </section>
+      )}
+      {!collapsed && recent && recent.length > 0 && (
+        <section aria-label={t('rail.recent')} data-agent-recent="" className="flex flex-col gap-0.5">
+          <p className="px-2 pb-1 text-xs font-medium text-fg-subtle">{t('rail.recent')}</p>
+          {recent.map((r) => (
+            <button key={r.id} type="button" data-recent-run={r.id} aria-current={openRun === r.id ? 'page' : undefined}
+              onClick={() => { goPath('agents', 'tasks', r.id); onNavigate?.(); }}
+              className={cn('flex h-row w-full items-center gap-2 rounded-md px-2 text-sm text-fg-muted transition-colors duration-instant hover:bg-hover hover:text-fg', openRun === r.id && 'bg-selected font-medium text-fg')}>
+              <span className="min-w-0 flex-1 truncate text-left">{r.title}</span>
+              {r.createdAt ? <span className="shrink-0 text-xs text-fg-subtle tabular-nums">{shortAge(r.createdAt)}</span> : null}
+            </button>
+          ))}
         </section>
       )}
       {stop.shown && (
