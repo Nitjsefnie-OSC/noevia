@@ -13,7 +13,7 @@ import {
 } from '../components/ui/alert-dialog';
 import { StatusDot } from '../components/StatusDot';
 import { Column, SurfaceLayout } from '../shell/SurfaceLayout';
-import { fetchAutoRoles, fetchInstalledModels, fetchUsage, setAutoRoles , fetchModelCapabilities, type ModelCapabilities } from '../../shared/api';
+import { fetchAutoRoles, fetchInstalledModels, fetchUsage, setAutoRoles, fetchModelCapabilities, type ModelCapabilities } from '../../shared/api';
 import { invalidateModelReads } from '../../shared/model-reads';
 import { ShellContext } from '../shell/shell-context';
 import { buildRolesBody, offeredForRole, parseRolesReply, type RoleId, type RolesPlan, type RolesReply } from '../lib/auto-roles';
@@ -517,23 +517,35 @@ function RealMachines() {
   );
 }
 
-function RealUsage() {
+const HOUR_H = ['h-1', 'h-2', 'h-4', 'h-6', 'h-8'] as const;
+const formatHour = (h: number) => `${String(Math.max(0, Math.min(23, Math.floor(h)))).padStart(2, '0')}:00`;
+
+function UsageBody({ aggregate }: { aggregate: boolean }) {
   const t = useT();
-  const { data, error } = usePolled<UsageSummary>(() => fetchUsage(), 60_000, () => false);
+  const { data, error } = usePolled<UsageSummary>(() => (aggregate ? fetchUsage(true) : fetchUsage()), 60_000, () => false);
   if (error && !data) return <p role="alert" className="rounded-lg px-3 py-4 text-sm text-fg-muted bg-surface">{error}</p>;
   if (!data) return <p className="px-1 py-4 text-sm text-fg-subtle">{t('engine.use.reading')}</p>;
   const tiles = [
     { label: t('engine.use.replies'), value: compactCount(data.allTime.replies) },
     { label: t('engine.use.tokens'), value: compactCount(data.allTime.output) },
     { label: t('engine.use.activeDays'), value: String(data.activeDays) },
+    { label: t('engine.use.currentStreak'), value: t.plural('engine.use.days', data.currentStreak) },
     { label: t('engine.use.streak'), value: t.plural('engine.use.days', data.longestStreak) },
     { label: t('engine.use.last7'), value: t('engine.use.repliesCount', { count: compactCount(data.last7.replies) }) },
     { label: t('engine.use.last30'), value: t('engine.use.repliesCount', { count: compactCount(data.last30.replies) }) },
+    ...(data.peakHour ? [{ label: t('engine.use.peakHour'), value: `${formatHour(data.peakHour.hour)} · ${compactCount(data.peakHour.replies)}` }] : []),
     ...(data.models[0] ? [{ label: t('engine.use.mostUsed'), value: data.models[0].name }] : []),
   ];
   const grid = usageGrid(data.days, 20);
+  const maxHour = Math.max(0, ...data.hours);
   return (
     <Card>
+      {aggregate && data.aggregate && (
+        <p className="text-xs text-fg-subtle" data-usage-aggregate-note>
+          {t.plural('engine.use.accountsCount', data.aggregate.accounts)}
+          {data.aggregate.unreadableAccounts > 0 ? ` · ${t.plural('engine.use.unreadableAccounts', data.aggregate.unreadableAccounts)}` : ''}
+        </p>
+      )}
       <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
         {tiles.map((tile) => (
           <div key={tile.label} className="min-w-0">
@@ -560,7 +572,74 @@ function RealUsage() {
           ))}
         </div>
       </div>
+      {maxHour > 0 && (
+        <div className="flex flex-col gap-2 border-t border-border pt-4" data-usage-hours>
+          <div className="flex items-center justify-between gap-2 text-xs text-fg-subtle">
+            <span>{t('engine.use.byHour')}</span>
+            <span>{data.timeZone}</span>
+          </div>
+          <div className="grid grid-cols-24 items-end gap-1 h-9" role="img" aria-label={t('engine.use.byHourAria')}>
+            {data.hours.slice(0, 24).map((n, h) => {
+              const lvl = n <= 0 ? 0 : Math.min(4, Math.max(1, Math.ceil((n / maxHour) * 4)));
+              return <span key={h} title={`${formatHour(h)} · ${n}`} className={cn('w-full rounded-sm', HOUR_H[lvl], HEAT[lvl])} />;
+            })}
+          </div>
+          <div className="flex justify-between text-xs text-fg-subtle tabular-nums">
+            <span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>23:00</span>
+          </div>
+        </div>
+      )}
+      {data.models.length > 0 && (
+        <div className="flex flex-col gap-2 border-t border-border pt-4" data-usage-models>
+          <h3 className="text-xs font-medium text-fg-subtle">{t('engine.use.modelsTitle')}</h3>
+          <ul className="flex flex-col divide-y divide-border">
+            {data.models.map((m) => (
+              <li key={m.name} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
+                <span className="min-w-0 truncate font-medium text-fg">{m.name}</span>
+                <span className="flex flex-wrap items-center gap-3 text-xs text-fg-subtle tabular-nums">
+                  <span>{t('engine.use.repliesCount', { count: compactCount(m.replies) })}</span>
+                  <span>{t('engine.use.tokensInOut', { input: compactCount(m.input), output: compactCount(m.output) })}</span>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {data.tools.length > 0 && (
+        <div className="flex flex-col gap-2 border-t border-border pt-4" data-usage-tools>
+          <h3 className="text-xs font-medium text-fg-subtle">{t('engine.use.toolsTitle')}</h3>
+          <ul className="flex flex-wrap gap-2">
+            {data.tools.map((tool) => (
+              <li key={tool.name} className="flex items-center gap-1.5 rounded-full bg-field px-2.5 py-1 text-xs text-fg-muted tabular-nums">
+                <span className="truncate">{tool.name}</span>
+                <span className="text-fg-subtle">{compactCount(tool.calls)}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </Card>
+  );
+}
+
+function RealUsage({ isAdmin = false }: { isAdmin?: boolean }) {
+  const t = useT();
+  const [aggregate, setAggregate] = useState(false);
+  const activeAggregate = isAdmin && aggregate;
+  return (
+    <div className="flex flex-col gap-3">
+      {isAdmin && (
+        <div className="flex items-center gap-2" role="group" aria-label={t('engine.use.scopeAria')}>
+          <Button variant={!activeAggregate ? 'default' : 'ghost'} size="sm" data-usage-scope="mine" aria-pressed={!activeAggregate} onClick={() => setAggregate(false)}>
+            {t('engine.use.scopeMine')}
+          </Button>
+          <Button variant={activeAggregate ? 'default' : 'ghost'} size="sm" data-usage-scope="all" aria-pressed={activeAggregate} onClick={() => setAggregate(true)}>
+            {t('engine.use.scopeAll')}
+          </Button>
+        </div>
+      )}
+      <UsageBody key={activeAggregate ? 'all' : 'mine'} aggregate={activeAggregate} />
+    </div>
   );
 }
 
@@ -593,7 +672,7 @@ function AutoTunePicker({ models, roles }: { models: InstalledModel[] | null; ro
   );
 }
 export function Machines() { return <RealMachines />; }
-export function Usage() { return <RealUsage />; }
+export function Usage({ isAdmin = false }: { isAdmin?: boolean } = {}) { return <RealUsage isAdmin={isAdmin} />; }
 
 /** The live engine strip, from GET /api/stats: host name + up or down, tokens per second, GPU load, VRAM and engine process memory. */
 function TelemetryStrip({ engineHost }: { engineHost: string | null }) {
@@ -786,7 +865,7 @@ export function EngineSurface() {
           </div>
         )}
         {tab === 'memory' && isAdmin && <MemoryAndIdle onChanged={refresh} />}
-        {tab === 'usage' && <Usage />}
+        {tab === 'usage' && <Usage isAdmin={isAdmin} />}
       </Column>
     </SurfaceLayout>
   );
