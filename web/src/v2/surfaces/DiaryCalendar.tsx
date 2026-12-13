@@ -1,8 +1,9 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react';
+import { CalendarDays, ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react';
 import { calendarArrowStep, calendarDays, dayLabel, firstWeekday, monthLabel, shiftDay } from '../../shared/diary-data';
 import { Popover, PopoverContent, PopoverTrigger } from '../components/ui/popover';
-import { formatShortMonth, formatWeekday } from '../i18n/format';
+import { Drawer, DrawerContent, DrawerDescription, DrawerTitle } from '../components/ui/drawer';
+import { formatMonthDay, formatShortMonth, formatWeekday } from '../i18n/format';
 import { useT } from '../i18n';
 import { dayBody } from '../lib/diary-model';
 import '../i18n/diary';
@@ -28,6 +29,36 @@ export function moveDay(day: string, key: string, first: number, today: string) 
   return next > today ? today : next < '0001-01-01' ? day : next;
 }
 
+/**
+ * This month (redesign 1G slice D3): how many days have writing and how many words, and the written days newest first, each opening
+ * its own day file. Everything comes from the month the calendar already read: no extra request, and nothing is shown that the
+ * month does not hold (no streaks or other years).
+ */
+function MonthSummary({ month, counts, onPick, headingId }: { month: string; counts: Map<string, number>; onPick: (day: string) => void; headingId?: string }) {
+  const t = useT();
+  const written = [...counts.entries()].sort((a, b) => b[0].localeCompare(a[0]));
+  const words = written.reduce((sum, [, n]) => sum + n, 0);
+  return (
+    <div className="journal-summary" data-month-summary={month}>
+      {written.length ? (
+        <>
+          <p className="journal-summary-total">{t('diary.cal.written', { count: written.length })} · {t('diary.cal.words', { count: words })}</p>
+          <ul aria-labelledby={headingId} className="journal-summary-days">
+            {written.map(([day, n]) => (
+              <li key={day}>
+                <button type="button" data-summary-day={day} aria-label={t('diary.month.openDay', { day: dayLabel(day, t.locale) })} onClick={() => onPick(day)}>
+                  <span>{formatMonthDay(new Date(day + 'T12:00:00'), t.locale)}</span>
+                  <span className="journal-summary-words">{t('diary.cal.words', { count: n })}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : <p className="journal-summary-total">{t('diary.month.empty')}</p>}
+    </div>
+  );
+}
+
 interface Props {
   month: string;
   months: { id: string }[] | null;
@@ -45,6 +76,7 @@ export function DiaryCalendar({ month, months, today, days, error, retry, change
   const first = firstWeekday(t.locale);
   const [focus, setFocus] = useState(restore ?? today);
   const [picker, setPicker] = useState(false);
+  const [sheet, setSheet] = useState(false);
   const [year, setYear] = useState(Number(month.slice(0, 4)));
   const grid = useRef<HTMLDivElement>(null);
   const pending = useRef(!!restore);
@@ -73,8 +105,12 @@ export function DiaryCalendar({ month, months, today, days, error, retry, change
     change(id);
   };
 
+  // The summary needs the month's text; while it loads or fails, the status line above the grid says so and the summary stays away.
+  const summaryReady = !!days && !error;
   return (
     <section className="journal-calendar" aria-label={t('diary.cal.calendar')}>
+      <div className="journal-month">
+      <div className="journal-main">
       <div className="journal-toolbar">
         <button type="button" aria-label={t('diary.cal.prev')} disabled={month === '0001-01'} onClick={() => jump(shiftMonth(stop, -1).slice(0, 7))}><ChevronLeft /></button>
         <Popover open={picker} onOpenChange={value => { setPicker(value); setYear(Number(month.slice(0, 4))); }}>
@@ -99,6 +135,11 @@ export function DiaryCalendar({ month, months, today, days, error, retry, change
         </Popover>
         <button type="button" aria-label={t('diary.cal.next')} disabled={month >= current} onClick={() => jump(shiftMonth(stop, 1).slice(0, 7))}><ChevronRight /></button>
         <button type="button" className="journal-today" onClick={() => select(today)}>{t('diary.cal.today')}</button>
+        {summaryReady && (
+          <button type="button" className="journal-month-button" aria-haspopup="dialog" aria-expanded={sheet} onClick={() => setSheet(true)}>
+            <CalendarDays aria-hidden />{t('diary.month.title')}
+          </button>
+        )}
       </div>
       <div className="journal-status" role="status">
         {error ? <><span title={error}>{error}</span><button type="button" onClick={retry}>{t('common.tryAgain')}</button></>
@@ -132,6 +173,23 @@ export function DiaryCalendar({ month, months, today, days, error, retry, change
       <div className="journal-legend">
         {lengths.map((label, i) => <span key={label}><span aria-hidden="true">{'•'.repeat(i + 1)}</span> {label}</span>)}
       </div>
+      </div>
+      {summaryReady && (
+        <aside className="journal-aside" aria-labelledby="journal-month-title">
+          <h2 id="journal-month-title" className="journal-aside-title">{t('diary.month.title')}</h2>
+          <MonthSummary month={month} counts={counts} onPick={select} headingId="journal-month-title" />
+        </aside>
+      )}
+      </div>
+      <Drawer open={sheet && summaryReady} onOpenChange={setSheet}>
+        <DrawerContent>
+          <DrawerTitle>{t('diary.month.title')}</DrawerTitle>
+          <DrawerDescription>{title}</DrawerDescription>
+          <div className="journal-sheet">
+            <MonthSummary month={month} counts={counts} onPick={(day) => { setSheet(false); select(day); }} />
+          </div>
+        </DrawerContent>
+      </Drawer>
     </section>
   );
 }
