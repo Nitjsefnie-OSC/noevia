@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels that pull request's older CI run. Pushes to main never cancel.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 # Since the repo split cutover (#952) the client, server and sidecar tests and image builds run in
 # sbstndalton/noevia-web, noevia-core and noevia-services. This repo is the integration repo: it
 # checks the deploy tooling, and assembles a release from the SHAs pinned in
@@ -110,9 +115,15 @@ jobs:
               - '.github/workflows/**'
 
   deploy-tests:
-    name: Deploy tooling shell/wrapper tests
+    name: Deploy tooling shell/wrapper tests (${{ matrix.group }})
     needs: changes
     runs-on: ubuntu-latest
+    # The ~53 minute serial run was four independent groups: the longest steps (the release-kit scripts and
+    # assemble-release) now run side by side, so wall time is the slowest group, not the sum.
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [kitweb, kitdiary, assemble, rest]
     env:
       RUN_JOB: ${{ needs.changes.outputs.deploy }}
     steps:
@@ -130,24 +141,25 @@ jobs:
         if: env.RUN_JOB == 'true'
         run: sudo apt-get update && sudo apt-get install -y php-cli rclone jq
       - run: python3 deploy/preflight/test_wrapper.py
-        if: env.RUN_JOB == 'true'
+        if: env.RUN_JOB == 'true' && matrix.group == 'rest'
       - run: php deploy/preflight/test_check.php
-        if: env.RUN_JOB == 'true'
+        if: env.RUN_JOB == 'true' && matrix.group == 'rest'
       - run: python3 deploy/nextcloud/test_repair_push.py
-        if: env.RUN_JOB == 'true'
+        if: env.RUN_JOB == 'true' && matrix.group == 'rest'
       # test_init_managed (the fresh-install initializer), test_overlay_replacement (guards the
       # `rm -rf` inside overlay-release.sh), test_overlay_scripts, test_rclone_sync.
       - run: python3 -m unittest discover -v -s deploy/tests -p 'test_*.py'
-        if: env.RUN_JOB == 'true'
+        if: env.RUN_JOB == 'true' && matrix.group == 'rest'
+      # Guard on this very workflow: its if must stay identical to the checkout's, so it runs in every group (0 s).
       - run: bash deploy/tools/test-code-actions-qualification.sh
         if: env.RUN_JOB == 'true'
       - run: bash deploy/tools/test-build-web-release.sh
-        if: env.RUN_JOB == 'true'
+        if: env.RUN_JOB == 'true' && matrix.group == 'rest'
       - run: bash deploy/tools/test-oci-labels.sh
-        if: env.RUN_JOB == 'true'
+        if: env.RUN_JOB == 'true' && matrix.group == 'rest'
       # Live QA turn reader: a short Diary answer arrives as one `answer` event (sbstndalton/noevia#2942).
       - run: node deploy/tools/test-chat-turn-events.cjs
-        if: env.RUN_JOB == 'true'
+        if: env.RUN_JOB == 'true' && matrix.group == 'rest'
       # noevia#3586: the backup encryption tests (and backup-diary.sh in test-diary-kit.sh) need age: the pinned
       # v1.3.2 release, checked against its sha256 (the same pin install-backup-crypt.sh uses on the server).
       - name: Install age v1.3.2 (pinned)
@@ -159,60 +171,60 @@ jobs:
           echo "AGE_BIN_DIR=$RUNNER_TEMP/age" >>"$GITHUB_ENV"
           echo "AGE_TARBALL=$RUNNER_TEMP/age-v1.3.2-linux-amd64.tar.gz" >>"$GITHUB_ENV"
       - name: Backup encryption (noevia#3586)
-        if: env.RUN_JOB == 'true'
+        if: env.RUN_JOB == 'true' && matrix.group == 'kitdiary'
         env:
           TMPDIR: ${{ runner.temp }}
         run: bash deploy/backups/tests/test-backup-crypt.sh
       # Release kit (deploy/release-kit/): web switch, switch rollback, web rollback and record stamping against
       # fixtures in a temporary directory (fake docker/curl/up.sh/date; no host, no container).
       - name: Release kit web scripts
-        if: env.RUN_JOB == 'true'
+        if: env.RUN_JOB == 'true' && matrix.group == 'kitweb'
         env:
           TMPDIR: ${{ runner.temp }}
         run: bash deploy/release-kit/tests/test-web-kit.sh
       # Release kit Diary scripts: switch (and rollback after an image rollback), image rollback, stop-backup and
       # manifest comparison, against synthetic QA data in a temporary directory.
       - name: Release kit Diary scripts
-        if: env.RUN_JOB == 'true'
+        if: env.RUN_JOB == 'true' && matrix.group == 'kitdiary'
         env:
           TMPDIR: ${{ runner.temp }}
         run: bash deploy/release-kit/tests/test-diary-kit.sh
       # CLI runner contract §13: the kit refuses any step that would delete, recreate or chown the encrypted CLI
       # homes or their key (check-cli-homes.sh, hooked into kit_conf), and cli-homes.sh never re-formats.
       - name: Release kit CLI homes guard
-        if: env.RUN_JOB == 'true'
+        if: env.RUN_JOB == 'true' && matrix.group == 'kitweb'
         env:
           TMPDIR: ${{ runner.temp }}
         run: bash deploy/release-kit/tests/test-cli-homes.sh
       # #1148: build/tag helpers refuse cowork-diary:* outside diary-overlay.sh (stub docker).
       - run: bash deploy/tools/test-diary-image-guard.sh
-        if: env.RUN_JOB == 'true'
+        if: env.RUN_JOB == 'true' && matrix.group == 'rest'
       # noevia#2391: the image-level provenance check of the native Diary binaries (fake docker; no image is built).
       - run: bash deploy/tools/test-check-diary-image-native.sh
-        if: env.RUN_JOB == 'true'
+        if: env.RUN_JOB == 'true' && matrix.group == 'rest'
       # Release lock vs sidecar Dockerfile rs pins, with and without NOEVIA_SERVICES_RS_REF/SHA256.
       - run: bash deploy/tools/test-check-services-rs-pins.sh
-        if: env.RUN_JOB == 'true'
+        if: env.RUN_JOB == 'true' && matrix.group == 'rest'
       - run: bash deploy/tools/test-check-service-binaries.sh
-        if: env.RUN_JOB == 'true'
+        if: env.RUN_JOB == 'true' && matrix.group == 'rest'
       - run: bash deploy/tools/test-context-pins.sh
-        if: env.RUN_JOB == 'true'
+        if: env.RUN_JOB == 'true' && matrix.group == 'rest'
       # #2597: does a release have to rebuild the egress image (its Dockerfile's rs ref moved)? Synthetic git repo.
       - run: bash deploy/tools/test-check-egress-ref.sh
-        if: env.RUN_JOB == 'true'
+        if: env.RUN_JOB == 'true' && matrix.group == 'rest'
       - run: bash deploy/tools/test-source-startup-pairing.sh
-        if: env.RUN_JOB == 'true'
+        if: env.RUN_JOB == 'true' && matrix.group == 'rest'
       - run: bash deploy/tools/test-dav-listener-pairing.sh
-        if: env.RUN_JOB == 'true'
+        if: env.RUN_JOB == 'true' && matrix.group == 'rest'
       - run: bash deploy/tools/test-chat-mirror-pairing.sh
-        if: env.RUN_JOB == 'true'
+        if: env.RUN_JOB == 'true' && matrix.group == 'rest'
       - name: Reranker Core/Rust pairing guard
-        if: env.RUN_JOB == 'true'
+        if: env.RUN_JOB == 'true' && matrix.group == 'rest'
         env:
           TMPDIR: ${{ runner.temp }}
         run: bash deploy/tools/test-reranker-pairing.sh
       - name: Shared Rust capability fixtures (bash, dash, sh)
-        if: env.RUN_JOB == 'true'
+        if: env.RUN_JOB == 'true' && matrix.group == 'rest'
         env:
           TMPDIR: ${{ runner.temp }}
         run: |
@@ -220,29 +232,29 @@ jobs:
             "$shell" deploy/tools/test-rs-capability.sh
           done
       - run: bash deploy/tools/test-assemble-release.sh
-        if: env.RUN_JOB == 'true'
+        if: env.RUN_JOB == 'true' && matrix.group == 'assemble'
       - run: bash deploy/tools/test-residual-fallback-pairing.sh
-        if: env.RUN_JOB == 'true'
+        if: env.RUN_JOB == 'true' && matrix.group == 'assemble'
       - run: bash deploy/tools/test-web-supervisor.sh
-        if: env.RUN_JOB == 'true'
+        if: env.RUN_JOB == 'true' && matrix.group == 'assemble'
       # #2702: the native supervisor (NOEVIA_RUST_SUPERVISOR=1), no node on PATH.
       - run: bash deploy/tools/test-web-supervisor-native.sh
-        if: env.RUN_JOB == 'true'
+        if: env.RUN_JOB == 'true' && matrix.group == 'assemble'
       - run: bash deploy/tools/test-auto-roles-pairing.sh
-        if: env.RUN_JOB == 'true'
+        if: env.RUN_JOB == 'true' && matrix.group == 'rest'
       # #1318 step 1c: the trusted-sets seed (stub docker; needs jq, installed above).
       - run: bash deploy/tools/test-seed-search-trusted.sh
-        if: env.RUN_JOB == 'true'
+        if: env.RUN_JOB == 'true' && matrix.group == 'rest'
       - run: bash deploy/tools/test-sidecar-restart-alert.sh
-        if: env.RUN_JOB == 'true'
+        if: env.RUN_JOB == 'true' && matrix.group == 'rest'
       - run: bash deploy/tools/test-flags.sh
-        if: env.RUN_JOB == 'true'
+        if: env.RUN_JOB == 'true' && matrix.group == 'rest'
       # #2241: the synthetic Settings preview fixture and the dead-link check on the research notes.
       - run: bash deploy/tools/test-docs-prototypes.sh
-        if: env.RUN_JOB == 'true'
+        if: env.RUN_JOB == 'true' && matrix.group == 'rest'
       # #2005: bash -x must not print the remote auth key (remote-services.sh).
       - run: bash deploy/tools/test-remote-services-xtrace.sh
-        if: env.RUN_JOB == 'true'
+        if: env.RUN_JOB == 'true' && matrix.group == 'rest'
       # The pinned core's jobs.cjs loads dav-parse.wasm, which the test builds at core's pinned
       # noevia-rs ref; that needs cargo with the wasm target, at the toolchain the other jobs use.
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
@@ -252,17 +264,17 @@ jobs:
       # #1391: an unreadable Coding job directory makes the release idle gate refuse (this commit's core/ jobs.cjs;
       # dav-parse.wasm from the lock's noevia-rs commit in this repo's history, no token).
       - run: bash deploy/tools/test-release-idle-jobs.sh
-        if: env.RUN_JOB == 'true'
+        if: env.RUN_JOB == 'true' && matrix.group == 'rest'
       # Every Compose file the repo ships must still parse (no containers are started).
       - run: make compose-check
-        if: env.RUN_JOB == 'true'
+        if: env.RUN_JOB == 'true' && matrix.group == 'rest'
       # #926: the dark Rust egress proxy image builds from release/versions.lock's NOEVIA_RS_REF;
       # the Dockerfile default must match the lock. (The model-manager Dockerfile, which pins the
       # same ref and checksum, lives in noevia-services; "Assembled release" checks it.)
       # #964 F2, monorepo layout: every Rust snapshot a build still pins (the egress proxy, dav-parse, sandbox-bridge,
       # the sidecars) must be a noevia-rs commit in this repo's own history, so a build never uses an unmerged PR head.
       - name: Rust pins are in this repo's history
-        if: env.RUN_JOB == 'true'
+        if: env.RUN_JOB == 'true' && matrix.group == 'rest'
         run: |
           set -euo pipefail
           refs="egress:$(sed -n 's/^ARG NOEVIA_RS_REF=//p' deploy/egress-proxy/Dockerfile)"
@@ -286,7 +298,7 @@ jobs:
             echo "ok: ${pair%%:*} -> $ref"
           done
       - name: egress-rs Compose profile
-        if: env.RUN_JOB == 'true'
+        if: env.RUN_JOB == 'true' && matrix.group == 'rest'
         run: |
           set -euo pipefail
           # The proxy binds CODE_EGRESS_BIND: it must be an alias that exists on `code` only (a
@@ -302,7 +314,7 @@ jobs:
       # Monorepo phase 2: the context is a copy of deploy/egress-proxy with its pinned noevia-rs snapshot staged from
       # this repo's history (stage-rs-pins.sh checks the sha256); no token, secret or download.
       - name: Build egress-rs image
-        if: env.RUN_JOB == 'true'
+        if: env.RUN_JOB == 'true' && matrix.group == 'rest'
         run: |
           set -euo pipefail
           ctx="$RUNNER_TEMP/egress-ctx"; rm -rf "$ctx"; cp -R deploy/egress-proxy "$ctx"
@@ -321,7 +333,7 @@ jobs:
       # The native profile is qualified at the egress Dockerfile's pinned noevia-rs commit (from this
       # repo's history) and this commit's core/.
       - name: Required isolated native image and mounted Core control qualification
-        if: env.RUN_JOB == 'true'
+        if: env.RUN_JOB == 'true' && matrix.group == 'rest'
         env:
           NOEVIA_EGRESS_ISOLATED_QUALIFICATION: '1'
         run: bash deploy/tools/qualify-egress-native-image.sh
