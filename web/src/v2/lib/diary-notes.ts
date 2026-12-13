@@ -1,7 +1,8 @@
 // Pure rules for showing one Diary day as notes (redesign 1G slice D2). No React, no network, and no entry text is logged.
 // The day's Markdown file stays the only source: a note is a stretch of the text under a `## HH:MM` heading that is already in
 // the file. Nothing else splits the text, so a day written as one piece is one note, and no time or author is ever made up.
-// Changing a note replaces only that note's own text; every other character of the file is kept exactly as it was.
+// Changing a note replaces only that note's own text; every other character of the file is kept exactly as it was, except that
+// line endings are read and written as LF (\n), the same as the existing whole-day save.
 
 /** A `## HH:MM` line (24-hour clock). Any other heading stays part of the note it sits in. */
 const TIME_HEADING = /^## ([01]\d|2[0-3]):([0-5]\d)[ \t]*$/;

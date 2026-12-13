@@ -120,6 +120,21 @@ export function listDraftDays(store: Pick<Storage, 'getItem' | 'key' | 'length'>
   return days.sort((a, b) => b.localeCompare(a));
 }
 
+/** Folds case and accents, so a search for "cafe" finds "Café". */
+const fold = (text: string, locale?: string): string => text.normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase(locale);
+
+/** The words of a month search, folded; empty when there is nothing to search for. */
+export function searchWords(query: string, locale?: string): string[] {
+  return fold(query, locale).split(/\s+/).filter(Boolean);
+}
+
+/** True when a day's text holds every word of the search, in any order. Only text the month already loaded is read. */
+export function dayMatches(text: string, words: string[], locale?: string): boolean {
+  if (words.length === 0) return true;
+  const hay = fold(text, locale);
+  return words.every((w) => hay.includes(w));
+}
+
 /** The title over the writing box: "Today, Saturday 29 November" or "Friday 28 November 2026". */
 export function dayTitle(day: string, today: string, locale?: string): string {
   const d = new Date(`${day}T12:00:00`);
