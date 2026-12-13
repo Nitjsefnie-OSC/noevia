@@ -1,11 +1,11 @@
 // UI v2: runs before the page paints, including when storage is unavailable, so a person who chose light (or a theme, or custom colours)
 // never sees a flash of the dark default. It reads the same per-browser choices the Settings page writes (src/v2/lib/persist.ts keys
 // `noevia.v2.theme` and `noevia.v2.appearance`) and sets the same attributes the app's theme effect sets (src/v2/shell/theme.ts), so
-// React finds the page already right. Anything it cannot read falls back to following the device.
+// React finds the page already right. With no saved theme, or one it cannot read, the page opens dark with true black (owner default).
 (() => {
   const root = document.documentElement;
   const read = (key) => { try { const raw = localStorage.getItem('noevia.v2.' + key); return raw === null ? null : JSON.parse(raw); } catch { return null; } };
-  const choice = ['system', 'light', 'dark'].includes(read('theme')) ? read('theme') : 'system';
+  const choice = ['system', 'light', 'dark'].includes(read('theme')) ? read('theme') : 'dark';
   const stored = read('appearance');
   const appearance = stored && typeof stored === 'object' ? stored : {};
   let systemLight = false;
@@ -28,7 +28,9 @@
   }
   if (appearance.reduceMotion === true) root.dataset.motion = 'reduce';
   // True black (dark only): tokens.css `[data-oled]` takes the page and surface colours, so picked bg/surface are not set inline.
-  const oled = appearance.trueBlack === true && theme === 'dark';
+  // On by default; an appearance saved before that default (no boolean) with custom colours keeps its own background (theme.ts resolveAppearance).
+  const trueBlack = typeof appearance.trueBlack === 'boolean' ? appearance.trueBlack : !custom;
+  const oled = trueBlack && theme === 'dark';
   if (oled) { root.dataset.oled = 'on'; root.style.removeProperty('--bg'); root.style.removeProperty('--surface'); }
   // The browser's own chrome (address bar, installed-app title bar) follows the chosen theme, not only the device's.
   const chrome = oled ? '#000000' : bg ? custom.bg : theme === 'light' ? '#faf9f5' : '#151515';
