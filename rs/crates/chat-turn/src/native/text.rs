@@ -200,10 +200,6 @@ pub(crate) fn meter_json(m: &Meter, model: &str, limit_source: &str, now: f64) -
     ])
 }
 
-pub(crate) fn over(m: &Meter) -> bool {
-    i64::try_from(m.used).map_or(true, |u| u > m.threshold)
-}
-
 /// The saved summary of a state file (chat-context.cjs `read`).
 pub(crate) fn saved_of(state: &JValue) -> Saved {
     let covered = match state.get("covered") {

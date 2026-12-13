@@ -11,8 +11,18 @@
 //! - [`sampling`] and [`thinking`].
 //!
 //! Deep research uses [`tokens`] only; the rest is here for the chat turn, proved against Node now.
+pub mod compaction;
 pub mod sampling;
 pub mod thinking;
+
+pub use compaction::{
+    build_compacted_prefix, compact_overflow, compact_overflow_with_ceiling,
+    extract_hard_ctx_from_model_entry, extract_preserved_state, extractive_summary,
+    format_preserved_block, parse_ctx_size_from_args, resolve_hard_ctx, CompactionCheckpoint,
+    CompactionPolicy, OverflowCompacted, PreservedState, COMPACTION_THRESHOLD_CAP,
+    FALLBACK_HARD_CTX, HEADER_ACTIVE_GOAL, HEADER_OPEN_DECISIONS, HEADER_SUMMARY,
+    HEADER_TOOL_STATE, MIN_VALID_CTX, OVERFLOW_RESERVE_FLOOR, OVERFLOW_RESERVE_PCT,
+};
 
 use js_json::{wtf16, JValue};
 use sha2::{Digest, Sha256};
@@ -67,7 +77,7 @@ pub fn fingerprint(value: &JValue) -> String {
     out
 }
 
-fn role(m: &JValue) -> Option<&str> {
+pub(crate) fn role(m: &JValue) -> Option<&str> {
     m.get("role").as_str()
 }
 
@@ -119,15 +129,16 @@ pub fn measure(messages: &[JValue], tools: &JValue, limit: u64) -> Meter {
         },
     ];
     let used = other + system + tool_tokens;
-    let reserve = thinking::output_budget(limit);
-    let safety = (limit as f64 * 0.15).ceil() as u64;
-    let threshold = limit as i64 - reserve as i64 - safety as i64;
+    let policy = compaction::CompactionPolicy::for_hard_ctx(limit);
+    let reserve = policy.output_reserve;
+    let safety = policy.reserve.saturating_sub(reserve);
+    let threshold = policy.threshold as i64;
     Meter {
         limit,
         used,
         reserve,
         safety,
-        free: limit.saturating_sub(used + reserve + safety),
+        free: policy.threshold.saturating_sub(used),
         threshold,
         parts,
     }
@@ -341,7 +352,7 @@ pub fn apply_summary(messages: &[JValue], state: &Saved) -> (Vec<JValue>, usize)
 pub struct Refused(pub String);
 
 impl Refused {
-    fn new(text: impl Into<String>) -> Refused {
+    pub(crate) fn new(text: impl Into<String>) -> Refused {
         Refused(text.into())
     }
 }
@@ -356,7 +367,7 @@ pub struct Continuation {
     pub truncated: usize,
 }
 
-fn tokens_of(list: &[JValue]) -> u64 {
+pub(crate) fn tokens_of(list: &[JValue]) -> u64 {
     tokens(&JValue::Arr(list.to_vec()))
 }
 
@@ -508,7 +519,7 @@ where
 }
 
 /// A summariser's answer as core takes it: a non-blank string of at most `allowance` tokens, trimmed.
-fn usable(result: &JValue, allowance: f64) -> Option<String> {
+pub(crate) fn usable(result: &JValue, allowance: f64) -> Option<String> {
     let text = result.as_str()?;
     let trimmed = js_trim(text);
     if trimmed.is_empty() || tokens(result) as f64 > allowance {

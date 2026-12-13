@@ -53,3 +53,27 @@ export const COMPACT_CONFIRM = {
   get title() { return t('chat.memory.confirmTitle'); },
   get body() { return t('chat.memory.confirmBody'); },
 };
+
+/** Owner compaction rule (2026-12-13): T = min(300_000, hardCtx - R) with R = max(32_768, 12% of hardCtx),
+ *  clamped proportionally on small windows (<80K) so T stays positive. */
+export const COMPACTION_THRESHOLD_CAP = 300_000;
+export const OVERFLOW_RESERVE_FLOOR = 32_768;
+export const OVERFLOW_RESERVE_PCT = 12;
+export const FALLBACK_HARD_CTX = 8_192;
+
+export interface CompactionPolicy {
+  hardCtx: number;
+  reserve: number;
+  threshold: number;
+  target: number;
+}
+
+export function compactionPolicyFor(hardCtx: number): CompactionPolicy {
+  const h = Number.isFinite(hardCtx) && hardCtx >= 2048 ? Math.floor(hardCtx) : FALLBACK_HARD_CTX;
+  const pctReserve = Math.ceil((h * OVERFLOW_RESERVE_PCT) / 100);
+  const rawReserve = Math.max(OVERFLOW_RESERVE_FLOOR, pctReserve);
+  const smallWindowCap = Math.floor(h / 4) + Math.ceil((h * 15) / 100);
+  const reserve = Math.min(rawReserve, smallWindowCap);
+  const threshold = Math.min(COMPACTION_THRESHOLD_CAP, Math.max(0, h - reserve));
+  return { hardCtx: h, reserve, threshold, target: Math.floor(threshold / 2) };
+}

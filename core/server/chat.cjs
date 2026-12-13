@@ -381,7 +381,7 @@ function createChatHandler({
       const id=typeof body?.chatId==='string'?require('./chat-lists.cjs').safeChatId(body.chatId):null;
       // #1071 slice 6: through the store's delete (a chat in no list, already tombstoned), which removes
       // the meter, transcript, brain note and partial under the transcript lock; Node removes none itself.
-      try{const ws=currentWorkspace();if(id&&require('./chat-lists.cjs').readTombstones(ws.dir).has(id))Promise.resolve(ws.transcripts.deleteChat(id,{kind:'unlisted',origin:'turn'})).catch(()=>{});}catch{/* best effort */}
+      try{const ws=currentWorkspace();if(id&&require('./chat-lists.cjs').readTombstones(ws.dir).has(id))context.deleteCompactionCheckpoint(ws.dir,id);Promise.resolve(ws.transcripts.deleteChat(id,{kind:'unlisted',origin:'turn'})).catch(()=>{});}catch{/* best effort */}
     }
   }
 
@@ -2293,6 +2293,8 @@ function createChatHandler({
     // #1693: tools ran but the reply has no answer yet (the last round spent on a tool call, or a round after tool
     // results that wrote only reasoning). One more round, with no tools, asks for the final answer.
     const gatheredSources = []; // #1693: links from successful tool results, for the fallback when no answer comes
+    let overflowPendingCompaction = false, overflowResumes = 0;
+    const MAX_OVERFLOW_RESUMES = 2;
     for (let round = 0; round < (finalPass ? toolRounds + 1 : toolRounds) && !chatSignal.signal.aborted && !cloudHold; round++) {
       if (nextToolRoutes) { toolRoutes = new Map([...toolRoutes, ...nextToolRoutes]); nextToolRoutes = null; }
       if (revokedSkills()) break; // a loaded skill was disabled or changed: no further model round
@@ -2307,15 +2309,18 @@ function createChatHandler({
           if (fresh.length) { revokedInHistory = [...revokedInHistory, ...fresh]; send({ type: 'warning', text: replyWarning() }); }
         }
       }
+      const roundPolicy=context.compactionPolicy(limit);
       let roundBudget=context.measure(roundMessages,activeTools,limit,limitSource,model),roundCompacted=false;
-      if(roundBudget.used>roundBudget.threshold) {
-        try {
-          const continuation=await context.compactContinuation({messages:roundMessages,tools:activeTools,limit,limitSource,model,summarize:summarizeContext,onStatus:(text,id)=>send({type:'status',text,...(id?{id}:{})})});
-          roundMessages=continuation.messages;roundBudget=continuation.meter;roundCompacted=continuation.compacted;
-          // #1587: an answer resting on a shortened tool result says so (#1551 shortens instead of failing).
-          if(continuation.truncated>0)send({type:'warning',text:`${continuation.truncated===1?'A tool result was':`${continuation.truncated} tool results were`} shortened to fit this model's context, so the answer may rest on part of the output.`});
-          if(roundCompacted){continuationCompactedAt=Date.now();continuationCovered=continuation.covered;send({type:'context',...roundBudget,historyCount:prepared.meter.historyCount,compactedAt:continuationCompactedAt,covered:continuationCovered});}
-        } catch(error) {send({type:'error',text:error.message});break;}
+      if(roundBudget.used>roundPolicy.threshold && roundBudget.used<=roundPolicy.hardCeiling) {
+        overflowPendingCompaction=true;
+      } else if(roundBudget.used>roundPolicy.hardCeiling) {
+        const continuation=await context.compactOverflow({
+          messages:roundMessages,tools:activeTools,limit,limitSource,model,reason:'reserve_exhausted',
+          beforeCompact:(cp)=>context.saveCompactionCheckpoint(chatWorkspace.dir,contextId,cp,assertWorkspaceActive),
+          summarize:summarizeContext,onStatus:(text,id)=>send({type:'status',text,...(id?{id}:{})}),
+        });
+        roundMessages=continuation.messages;roundBudget=continuation.meter;roundCompacted=continuation.compacted;overflowPendingCompaction=false;
+        if(roundCompacted){continuationCompactedAt=Date.now();continuationCovered=continuation.covered;send({type:'context',...roundBudget,historyCount:prepared.meter.historyCount,compactedAt:continuationCompactedAt,covered:continuationCovered});}
       }
       context.logRound({dir:chatWorkspace.dir,chatId:contextId,model,limit,round,compacted:!!continuationCompactedAt||!!prepared.meter.compactedAt&&prepared.meter.compactedAt>=requestStartedAt,messages:roundMessages,tools:activeTools,assertActive:assertWorkspaceActive});
       const snapshot=context.read(chatWorkspace.dir,contextId);snapshot.meter={...roundBudget,historyCount:prepared.meter.historyCount,compactedAt:continuationCompactedAt||prepared.meter.compactedAt,covered:continuationCompactedAt?continuationCovered:prepared.meter.covered};context.save(chatWorkspace.dir,contextId,snapshot,assertWorkspaceActive);
@@ -2371,7 +2376,28 @@ function createChatHandler({
         break;
       }
       if (!upstream.ok || !upstream.body) {
-        send({ type: 'error', text: await providerFailureText(upstream, chatgptProvider) });
+        const rawErr = (await readCappedText(upstream.clone(), PROVIDER_ERROR_BODY_CAP).catch(() => ({ text: '' }))).text;
+        const errText = await providerFailureText(upstream, chatgptProvider);
+        const isCtxOverflow = errText === context.CONTEXT_FULL_TEXT || /exceed[\s\S]*context|kv cache is full|cache[- ]full/i.test(rawErr);
+        if (overflowResumes < MAX_OVERFLOW_RESUMES && isCtxOverflow) {
+          const policy = context.compactionPolicy(limit);
+          const recovered = await context.compactOverflow({
+            messages: roundMessages, tools: activeTools, limit, limitSource, model, reason: 'reserve_exhausted_upstream',
+            trimCeiling: policy.target,
+            beforeCompact: (cp) => context.saveCompactionCheckpoint(chatWorkspace.dir, contextId, cp, assertWorkspaceActive),
+            summarize: summarizeContext, onStatus: (text, id) => send({ type: 'status', text, ...(id ? { id } : {}) }),
+          });
+          if (recovered.compacted) {
+            roundMessages = recovered.messages; overflowPendingCompaction = false; overflowResumes++;
+            continuationCompactedAt = Date.now(); continuationCovered = recovered.covered;
+            const snap = context.read(chatWorkspace.dir, contextId);
+            snap.meter = { ...recovered.meter, historyCount: prepared.meter.historyCount, compactedAt: continuationCompactedAt, covered: continuationCovered };
+            context.save(chatWorkspace.dir, contextId, snap, assertWorkspaceActive);
+            send({ type: 'context', ...snap.meter });
+            round--; continue;
+          }
+        }
+        send({ type: 'error', text: (isCtxOverflow && overflowResumes >= MAX_OVERFLOW_RESUMES) ? context.OVERFLOW_EXHAUSTED_TEXT : errText });
         break;
       }
 
@@ -3000,6 +3026,22 @@ function createChatHandler({
     }
     if (exchangeFirstTokenMs !== null) stages.add('first', exchangeFirstTokenMs);
     { const stageLine = stages.line(); if (stageLine) console.log(stageLine); } // #3570
+    if (overflowPendingCompaction && !chatSignal.signal.aborted) {
+      try {
+        const postMessages = roundHasContent && roundContent ? [...roundMessages, { role: 'assistant', content: roundContent }] : roundMessages;
+        const compacted = await context.compactOverflow({
+          messages: postMessages, tools: activeTools, limit, limitSource, model, reason: 'post_step_overflow',
+          beforeCompact: (cp) => context.saveCompactionCheckpoint(chatWorkspace.dir, contextId, cp, assertWorkspaceActive),
+          summarize: summarizeContext, onStatus: (text, id) => send({ type: 'status', text, ...(id ? { id } : {}) }),
+        });
+        const snap = context.read(chatWorkspace.dir, contextId);
+        if (compacted.state?.covered > 0 && compacted.state.summary) Object.assign(snap, compacted.state);
+        const nowTs = Date.now();
+        snap.meter = { ...compacted.meter, historyCount: prepared.meter.historyCount + (roundHasContent ? 1 : 0), compactedAt: compacted.compacted ? nowTs : null, covered: compacted.covered };
+        context.save(chatWorkspace.dir, contextId, snap, assertWorkspaceActive);
+        send({ type: 'context', ...snap.meter });
+      } catch { /* post-step compaction never cuts off a completed reply */ }
+    }
     send({ type: 'done', model });
     // #1785: after a chat's first reply, a short title from the local model that just answered. Never on an off-box
     // turn (offBoxTurn): the message and the reply go nowhere for it. Saved only over the title derived from the first

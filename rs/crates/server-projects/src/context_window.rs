@@ -42,6 +42,16 @@ pub fn state_file(dir: &Path, id: &str) -> PathBuf {
     dir.join(format!("context-{hex}.json"))
 }
 
+/// chat-context.cjs `checkpointFile(dir, id)`:
+/// `compaction-checkpoint-<sha256 hex of JSON.stringify(String(id))>.json`.
+pub fn checkpoint_file(dir: &Path, id: &str) -> PathBuf {
+    let mut quoted = String::new();
+    js_json::quote(id, &mut quoted);
+    let digest = Sha256::digest(quoted.as_bytes());
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    dir.join(format!("compaction-checkpoint-{hex}.json"))
+}
+
 fn meter_reply(meter: JValue) -> Reply {
     let out = JValue::obj([("meter", meter)]);
     match wtf16::stringify(&out) {

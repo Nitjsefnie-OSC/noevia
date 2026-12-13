@@ -395,6 +395,7 @@ fn remove_files(
     fault(Step::TranscriptRemoved)?;
     for id in &ids {
         gone(context_window::state_file(dir, id));
+        gone(context_window::checkpoint_file(dir, id));
     }
     fault(Step::MeterRemoved)?;
     for id in &ids {
@@ -542,6 +543,7 @@ pub fn reap_deleted(ctx: Ctx<'_>, limit: usize) -> usize {
             && (exists(history_file(&dir, &safe)) || exists(archive_file(&dir, &safe))))
             || forms.iter().any(|raw| {
                 exists(context_window::state_file(&dir, raw))
+                    || exists(context_window::checkpoint_file(&dir, raw))
                     || exists(brain_file(&dir, raw))
                     || exists(partial::file_for(&dir, raw))
             });
@@ -1485,5 +1487,21 @@ mod tests {
         assert_eq!(reap_deleted(cleanup_ctx(root.path()), 1), 1);
         assert!(!link.exists());
         assert_eq!(std::fs::read_to_string(outside).unwrap(), "preserve");
+    }
+    #[test]
+    fn delete_removes_compaction_checkpoint() {
+        let (root, dir) = setup();
+        std::fs::write(
+            dir.join(FREE_CHATS_FILE),
+            r#"[{"id":"c-cp","title":"checkpointed"}]"#,
+        )
+        .unwrap();
+        let cp = context_window::checkpoint_file(&dir, "c-cp");
+        std::fs::write(&cp, r#"{"current":{"reason":"threshold"}}"#).unwrap();
+        assert!(cp.exists());
+        let out = delete(root.path(), USER, "c-cp", Kind::Free, Origin::Remove, on()).unwrap();
+        assert!(out.deleted);
+        assert_eq!(out.leftovers, 0);
+        assert!(!cp.exists(), "deleting a chat must delete its compaction checkpoint");
     }
 }
