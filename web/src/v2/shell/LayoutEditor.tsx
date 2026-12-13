@@ -1,14 +1,16 @@
 import { useMemo, useState } from 'react';
-import { Copy, Monitor, Redo2, RotateCcw, Smartphone, Trash2, Undo2 } from 'lucide-react';
+import { Check, Copy, Monitor, Redo2, RotateCcw, Smartphone, Trash2, Undo2 } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import {
+  applyLayoutPreset,
   DEFAULT_LAYOUT,
   exportLayoutJson,
   importLayoutJson,
   type AgentRailId,
   type Layout,
+  type LayoutPreset,
   type useLayout,
 } from './layout';
 import '../i18n/common';
@@ -23,6 +25,139 @@ function agentItemLabel(t: Translate, id: AgentRailId): string {
     case 'machines': return t('rail.agent.machines');
     case 'activity': return t('rail.agent.activity');
   }
+}
+
+function PresetMiniature({ id, active }: { id: LayoutPreset; active: boolean }) {
+  const accent = active ? 'bg-brand/70' : 'bg-fg/20';
+  const soft = 'bg-fg/10';
+  const bar = 'bg-fg/15';
+  if (id === 'simple') {
+    return (
+      <div aria-hidden className="flex h-20 w-full flex-col justify-between rounded-md bg-bg p-2">
+        <div className="flex items-center justify-between">
+          <span className={cn('h-1.5 w-6 rounded-full', accent)} />
+          <span className="h-1.5 w-4 rounded-full bg-fg/10" />
+        </div>
+        <div className="mx-auto flex w-4/5 flex-col items-center gap-1.5">
+          <span className={cn('h-1.5 w-10 rounded-full', bar)} />
+          <span className="h-4 w-full rounded-md bg-surface" />
+        </div>
+        <div className="mx-auto flex items-center gap-2">
+          <span className={cn('h-1.5 w-5 rounded-full', accent)} />
+          <span className={cn('h-1.5 w-5 rounded-full', soft)} />
+          <span className={cn('h-1.5 w-5 rounded-full', soft)} />
+        </div>
+      </div>
+    );
+  }
+  if (id === 'pro') {
+    return (
+      <div aria-hidden className="flex h-20 w-full flex-col gap-1 rounded-md bg-bg p-1.5">
+        <div className="flex min-h-0 flex-1 gap-1">
+          <div className="flex w-1/4 flex-col gap-1 rounded-sm bg-surface p-1">
+            <span className={cn('h-1 w-full rounded-full', accent)} />
+            <span className={cn('h-1 w-4/5 rounded-full', soft)} />
+            <span className={cn('h-1 w-4/5 rounded-full', soft)} />
+            <span className={cn('h-1 w-3/4 rounded-full', soft)} />
+          </div>
+          <div className="flex flex-1 flex-col justify-between rounded-sm bg-surface/60 p-1">
+            <div className="flex flex-col gap-1">
+              <span className={cn('h-1 w-2/3 rounded-full', bar)} />
+              <span className={cn('h-1 w-full rounded-full', soft)} />
+              <span className={cn('h-1 w-5/6 rounded-full', soft)} />
+            </div>
+            <span className="h-2.5 w-full rounded-sm bg-field" />
+          </div>
+          <div className="flex w-1/4 flex-col gap-1 rounded-sm bg-surface p-1">
+            <span className={cn('h-1 w-3/4 rounded-full', bar)} />
+            <span className="h-4 w-full rounded-sm bg-field" />
+            <span className={cn('h-1 w-full rounded-full', soft)} />
+          </div>
+        </div>
+        <div className="flex items-center justify-between rounded-sm bg-surface px-1.5 py-0.5">
+          <span className={cn('h-1 w-5 rounded-full', accent)} />
+          <span className={cn('h-1 w-8 rounded-full', soft)} />
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div aria-hidden className="flex h-20 w-full gap-1.5 rounded-md bg-bg p-1.5">
+      <div className="flex w-1/4 flex-col gap-1 rounded-sm bg-surface p-1.5">
+        <span className={cn('h-1.5 w-full rounded-full', accent)} />
+        <span className={cn('h-1 w-4/5 rounded-full', soft)} />
+        <span className={cn('h-1 w-4/5 rounded-full', soft)} />
+        <span className={cn('h-1 w-3/4 rounded-full', soft)} />
+      </div>
+      <div className="flex flex-1 flex-col justify-between rounded-sm bg-surface/60 p-1.5">
+        <div className="flex flex-col gap-1.5">
+          <span className={cn('h-1.5 w-1/2 rounded-full', bar)} />
+          <span className={cn('h-1 w-full rounded-full', soft)} />
+          <span className={cn('h-1 w-5/6 rounded-full', soft)} />
+        </div>
+        <span className="h-3.5 w-full rounded-sm bg-field" />
+      </div>
+    </div>
+  );
+}
+
+/** Miniature screen preset tiles (Simple / Standard / Pro) wired to live layout state + undo history. */
+export function LayoutPresetTiles({ layoutState }: { layoutState: ReturnType<typeof useLayout> }) {
+  const t = useT();
+  const { layout, setLayout } = layoutState;
+  const presets: { id: LayoutPreset; title: string; desc: string; changes: string }[] = [
+    {
+      id: 'simple',
+      title: t('settings.layout.presetSimple'),
+      desc: t('settings.layout.presetSimpleDesc'),
+      changes: t('settings.layout.presetSimpleChanges'),
+    },
+    {
+      id: 'standard',
+      title: t('settings.layout.presetStandard'),
+      desc: t('settings.layout.presetStandardDesc'),
+      changes: t('settings.layout.presetStandardChanges'),
+    },
+    {
+      id: 'pro',
+      title: t('settings.layout.presetPro'),
+      desc: t('settings.layout.presetProDesc'),
+      changes: t('settings.layout.presetProChanges'),
+    },
+  ];
+  return (
+    <div role="radiogroup" aria-label={t('settings.layout.startFrom')} data-layout-presets="" className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+      {presets.map((p) => {
+        const active = layout.preset === p.id;
+        return (
+          <button
+            key={p.id}
+            type="button"
+            role="radio"
+            aria-checked={active}
+            data-layout-preset={p.id}
+            onClick={() => setLayout(applyLayoutPreset(layout, p.id))}
+            className={cn(
+              'group flex min-h-touch flex-col gap-2.5 rounded-lg p-3 text-left transition-colors duration-fast focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand',
+              active ? 'bg-selected ring-2 ring-brand' : 'bg-surface hover:bg-hover',
+            )}
+          >
+            <PresetMiniature id={p.id} active={active} />
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-sm font-medium text-fg">{p.title}</span>
+              {active && (
+                <span data-preset-check="" className="inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-brand text-bg">
+                  <Check className="size-3" strokeWidth={2.5} aria-hidden />
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-fg-muted">{p.desc}</p>
+            <p data-preset-changes="" className="mt-auto text-xs text-fg-subtle">{p.changes}</p>
+          </button>
+        );
+      })}
+    </div>
+  );
 }
 
 /** Undo, redo and reset bar at the top of Settings > Layout. */
