@@ -102,6 +102,8 @@ export const DE_DE_CHAT: Record<ChatKey, string> = {
   "chat.links.button": "Links",
   "chat.links.linkedFrom": "Verlinkt von",
   "chat.links.linksTo": "Verlinkt auf",
+  "chat.links.graph": "Grafik",
+  "chat.links.graphAria": "Direkte Verbindungsgrafik der mit diesem Chat verknüpften Chats",
   "chat.engine.label": "Engine",
   "chat.notify.approvalTitle": "Freigabe nötig",
   "chat.greeting.lateNight": "Zeit für eine Nachtschicht.",

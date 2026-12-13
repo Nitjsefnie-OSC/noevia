@@ -101,6 +101,8 @@ export const EN_GB_CHAT = {
   "chat.links.button": "Links",
   "chat.links.linkedFrom": "Linked from",
   "chat.links.linksTo": "Links to",
+  "chat.links.graph": "Graph",
+  "chat.links.graphAria": "One-hop graph of chats linked to and from this chat",
   "chat.engine.label": "Engine",
   "chat.notify.approvalTitle": "Approval needed",
   "chat.greeting.lateNight": "It's a late‑night jam session.",

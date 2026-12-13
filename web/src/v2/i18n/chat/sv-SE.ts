@@ -102,6 +102,8 @@ export const SV_SE_CHAT: Record<ChatKey, string> = {
   "chat.links.button": "Länkar",
   "chat.links.linkedFrom": "Länkad från",
   "chat.links.linksTo": "Länkar till",
+  "chat.links.graph": "Graf",
+  "chat.links.graphAria": "Direkt graf över chattar länkade till och från den här chatten",
   "chat.engine.label": "Motor",
   "chat.notify.approvalTitle": "Godkännande krävs",
   "chat.greeting.lateNight": "Dags för ett nattpass.",
