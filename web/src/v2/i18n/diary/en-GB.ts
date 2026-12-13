@@ -370,5 +370,14 @@ export const EN_GB_DIARY = {
   "diary.api.slowExport": "The export took too long. Try again when storage is available.",
   "diary.api.zipBig": "Choose a ZIP up to 32 MB. Larger archives need the administrator to restore them.",
   "diary.api.slowImport": "The answer took too long. Try the same file and folder name again to check whether the import finished.",
+  "diary.fi.searchContents": "Search inside files",
+  "diary.fi.searchingContents": "Searching files…",
+  "diary.fi.stopSearch": "Stop",
+  "diary.fi.contentResultsAria": "Matches inside files",
+  "diary.fi.noContentMatch": "No matches inside files.",
+  "diary.fi.contentPartial": "Showing the first matches. Narrow your search to see more.",
+  "diary.fi.template": "Template",
+  "diary.fi.templateBlank": "Blank note",
+  "diary.fe.outline": "Outline",
 };
 export type DiaryKey = keyof typeof EN_GB_DIARY;

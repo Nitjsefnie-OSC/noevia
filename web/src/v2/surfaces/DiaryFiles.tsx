@@ -9,6 +9,8 @@ import {
 } from '../components/ui/alert-dialog';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { invalidateFileListings, listFiles, readFile, writeFile } from '../../shared/diary-workspace';
+import { searchMarkdownFolder, type FileSearchReport } from '../../shared/diary-file-search';
+import { fillTemplate } from '../../shared/diary-markdown';
 import { saveFailure } from '../lib/diary-model';
 import { checkNewPath, fileSaveFailure, folderOf, newFileText, sortRows, type FileRow } from '../lib/diary-files-model';
 import type { StorageHealth } from './DiaryStorage';
@@ -38,6 +40,14 @@ export function DiaryFiles({ userId, storage, active }: { userId: string; storag
   const [open, setOpen] = useState<string | null>(null);
   const [folder, setFolder] = useState('');
   const [filter, setFilter] = useState('');
+  const [contentSearch, setContentSearch] = useState<{ phase: 'idle' | 'searching' | 'done' | 'error'; report: FileSearchReport | null; error: string }>({ phase: 'idle', report: null, error: '' });
+  const searchAbort = useRef<AbortController | null>(null);
+  useEffect(() => () => { searchAbort.current?.abort(); }, []);
+  useEffect(() => {
+    searchAbort.current?.abort();
+    searchAbort.current = null;
+    setContentSearch({ phase: 'idle', report: null, error: '' });
+  }, [filter]);
   const [notice, setNotice] = useState('');
   const [newOpen, setNewOpen] = useState(false);
   const [trashOpen, setTrashOpen] = useState(false);
@@ -148,6 +158,25 @@ export function DiaryFiles({ userId, storage, active }: { userId: string; storag
     );
   };
 
+  const runContentSearch = async () => {
+    const q = filter.trim();
+    if (q.length < 2) return;
+    searchAbort.current?.abort();
+    const ac = new AbortController();
+    searchAbort.current = ac;
+    setContentSearch({ phase: 'searching', report: null, error: '' });
+    try {
+      const report = await searchMarkdownFolder({ path: '', query: q, kind: 'text', signal: ac.signal, list: listFiles, read: readFile });
+      if (live.current && !ac.signal.aborted) setContentSearch({ phase: 'done', report, error: '' });
+    } catch (e) {
+      if (live.current && !ac.signal.aborted) setContentSearch({ phase: 'error', report: null, error: plainError(e, t('diary.fi.readFolderFailed')) });
+    }
+  };
+  const stopContentSearch = () => {
+    searchAbort.current?.abort();
+    searchAbort.current = null;
+    setContentSearch({ phase: 'idle', report: null, error: '' });
+  };
   const root = dirs[''];
   return (
     <div className="flex flex-col gap-4 md:flex-row md:gap-6">
@@ -159,7 +188,37 @@ export function DiaryFiles({ userId, storage, active }: { userId: string; storag
           <Button size="sm" variant="outline" onClick={() => setTransferOpen(true)}>{t('diary.fi.importExport')}</Button>
         </div>
         <label htmlFor="diary-file-filter" className="sr-only">{t('diary.fi.find')}</label>
-        <Input id="diary-file-filter" type="search" placeholder={t('diary.fi.find')} value={filter} onChange={(e) => setFilter(e.target.value)} />
+        <Input id="diary-file-filter" type="search" placeholder={t('diary.fi.find')} value={filter} onChange={(e) => setFilter(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && filter.trim().length >= 2) { e.preventDefault(); void runContentSearch(); } }} />
+        {filter.trim().length >= 2 && (
+          <div className="flex items-center gap-2">
+            {contentSearch.phase === 'searching' ? (
+              <Button type="button" size="sm" variant="ghost" className="phone:min-h-touch" onClick={stopContentSearch}>{t('diary.fi.stopSearch')}</Button>
+            ) : (
+              <Button type="button" size="sm" variant="secondary" data-diary-content-search="" className="phone:min-h-touch" onClick={() => void runContentSearch()}>{t('diary.fi.searchContents')}</Button>
+            )}
+            {contentSearch.phase === 'searching' && <span role="status" className="text-xs text-fg-subtle">{t('diary.fi.searchingContents')}</span>}
+          </div>
+        )}
+        {contentSearch.phase === 'error' && <p role="alert" className="text-xs text-danger">{contentSearch.error}</p>}
+        {contentSearch.phase === 'done' && contentSearch.report && (
+          <div data-diary-content-results="" className="flex flex-col gap-1 rounded-md bg-surface p-2">
+            {contentSearch.report.results.length === 0 ? (
+              <p className="text-xs text-fg-subtle">{t('diary.fi.noContentMatch')}</p>
+            ) : (
+              <ul aria-label={t('diary.fi.contentResultsAria')} className="flex max-h-60 list-none flex-col gap-0.5 overflow-y-auto">
+                {contentSearch.report.results.map((hit) => (
+                  <li key={hit.path}>
+                    <button type="button" data-diary-content-hit={hit.path} onClick={() => goTo(hit.path)} className={cn('flex min-h-9 w-full flex-col items-start rounded-md px-2 py-1 text-left text-xs hover:bg-hover', hit.path === open ? 'bg-selected' : 'text-fg-muted')}>
+                      <span className="font-medium text-fg">{hit.path}</span>
+                      <span className="line-clamp-2 break-words text-fg-subtle">{hit.snippet}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {contentSearch.report.partial && <p className="text-xs text-fg-subtle">{t('diary.fi.contentPartial')}</p>}
+          </div>
+        )}
         {notice && <p role="status" className="text-sm text-fg-muted">{notice}</p>}
         {needle ? (
           <ul className="flex max-h-96 list-none flex-col overflow-y-auto md:max-h-120" aria-label={t('diary.fi.matching')}>
@@ -231,7 +290,18 @@ function NewFileDialog({ open, onOpenChange, folder, onCreated }: { open: boolea
   const [name, setName] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  useEffect(() => { if (open) { setName(''); setError(''); } }, [open]);
+  const [templates, setTemplates] = useState<{ name: string; path: string }[]>([]);
+  const [templatePath, setTemplatePath] = useState('');
+  useEffect(() => {
+    if (!open) return;
+    setName(''); setError(''); setTemplatePath('');
+    let active = true;
+    listFiles('Templates').then((r) => {
+      if (!active) return;
+      setTemplates((r.files || []).filter((f) => !f.isDir && f.path.toLowerCase().endsWith('.md')).map((f) => ({ name: f.name, path: f.path })));
+    }).catch(() => { if (active) setTemplates([]); });
+    return () => { active = false; };
+  }, [open]);
   const check = checkNewPath(folder, name);
   const create = async () => {
     if (!check.ok) { setError(check.message); return; }
@@ -240,7 +310,15 @@ function NewFileDialog({ open, onOpenChange, folder, onCreated }: { open: boolea
       // Never writes over a file that is already there.
       const there = await readFile(check.path);
       if (there.content !== null) { setError(t('diary.fi.exists')); return; }
-      await writeFile({ path: check.path, content: newFileText(check.path), version: null });
+      let content = newFileText(check.path);
+      if (templatePath) {
+        const tpl = await readFile(templatePath);
+        if (tpl.content !== null) {
+          const title = (check.path.split('/').pop() || check.path).replace(/\.md$/i, '');
+          content = fillTemplate(tpl.content, { title });
+        }
+      }
+      await writeFile({ path: check.path, content, version: null });
       onOpenChange(false);
       onCreated(check.path);
     } catch (e) {
@@ -257,6 +335,21 @@ function NewFileDialog({ open, onOpenChange, folder, onCreated }: { open: boolea
         <form className="flex flex-col gap-3" onSubmit={(e) => { e.preventDefault(); void create(); }}>
           <label htmlFor="diary-new-name" className="text-sm text-fg">{t('diary.fi.name')}</label>
           <Input id="diary-new-name" value={name} onChange={(e) => { setName(e.target.value); setError(''); }} disabled={busy} placeholder={t('diary.fi.namePlaceholder')} autoFocus />
+          {templates.length > 0 && (
+            <label className="flex flex-col gap-1 text-sm text-fg">
+              {t('diary.fi.template')}
+              <select
+                data-diary-template-select=""
+                value={templatePath}
+                disabled={busy}
+                onChange={(e) => setTemplatePath(e.target.value)}
+                className="h-control phone:min-h-touch rounded-md bg-field px-3 text-sm text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+              >
+                <option value="">{t('diary.fi.templateBlank')}</option>
+                {templates.map((tpl) => <option key={tpl.path} value={tpl.path}>{tpl.name.replace(/\.md$/i, '')}</option>)}
+              </select>
+            </label>
+          )}
           {check.ok && name.trim() && <p className="text-sm text-fg-muted">{t('diary.fi.willSaveAs', { path: check.path })}</p>}
           {!check.ok && name.trim() && <p className="text-sm text-fg-muted">{check.message}</p>}
           {error && <p role="alert" className="text-sm text-danger">{error}</p>}
