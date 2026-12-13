@@ -1,4 +1,4 @@
-import { useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   Archive, ArchiveRestore, ArrowLeft, Bot, BookOpen, Clock, LogOut, Cpu, Download, FolderInput, FolderKanban, ListFilter,
   MessageCircle, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Pencil, Pin, PinOff, Plus, Search, Server, Settings,
@@ -26,11 +26,11 @@ import { useFeature } from '../data/features';
 import { FILTER_TAG_EVENT } from '../components/ChatLinks';
 import { currentRoute, go, goPath, useHashParts, useSubroute, useSurface, type Surface } from './routes';
 import { NoeviaMark } from '../components/NoeviaMark';
-import { visibleRailSections, type RailEntry } from './layout-model';
+import { DEFAULT_LAYOUT, visibleRailSections, type AgentRailEntry, type AgentRailId, type RailEntry } from './layout-model';
 import { quickActionVisible, surfaceVisible, type QuickActionId } from '../lib/unfinished-model';
 import { useNavFacts } from './nav-facts';
 import { useAgentStop } from './AgentStop';
-import { useRecentRuns } from './agent-recent';
+import { FOCUS_RUN_EVENT, useRecentRuns } from './agent-recent';
 import { ARCHIVED_EVENT, takeArchivedRequest } from '../lib/entry-routes';
 import { destinationHits, fileHits, type Place } from '../lib/rail-search';
 import { SETTINGS_ADMIN_ONLY, SETTINGS_PAGE_LIST } from '../lib/settings-search';
@@ -528,6 +528,9 @@ export interface AgentNav {
   health: Health;
   active: Exclude<WorkspaceId, 'noevia'> | null;
   onPick: (id: WorkspaceId) => void;
+  /** Settings > Layout: the movable rows in order, and whether Recent shows. Defaults: every row, in the Standard order. */
+  items?: AgentRailEntry[];
+  recent?: 'show' | 'hide';
 }
 
 /**
@@ -554,29 +557,43 @@ export function AgentRailSections({
   const workflows = WORKSPACES.find((w) => w.id === 'n8n');
   const hermes = WORKSPACES.find((w) => w.id === 'hermes');
   const stop = useAgentStop();
-  return (
-    <div data-agent-rail="" className="flex flex-col gap-3 pb-3">
-      <section aria-label={t('rail.agent.section')} className="flex flex-col gap-0.5">
-        <RailRow icon={SquarePen} label={t('rail.agent.newTask')} collapsed={collapsed} onClick={() => nav('agents')} />
-        <RailRow
-          icon={ListChecks}
-          label={t('rail.agent.tasks')}
-          collapsed={collapsed}
-          active={onAgents && !onActivity && !openRun}
-          onClick={() => nav('agents')}
-          trailing={needsYou > 0 ? <span aria-label={t('rail.waiting', { count: needsYou })} className="rounded-sm bg-selected px-1.5 text-xs text-fg">{needsYou}</span> : null}
-        />
+  // Each movable row, drawn in the order Settings > Layout saved (the Standard order by default).
+  const agentRow: Record<AgentRailId, ReactNode> = {
+    tasks: (
+      <RailRow
+        icon={ListChecks}
+        label={t('rail.agent.tasks')}
+        collapsed={collapsed}
+        active={onAgents && !onActivity && !openRun}
+        onClick={() => nav('agents')}
+        trailing={needsYou > 0 ? <span aria-label={t('rail.waiting', { count: needsYou })} className="rounded-sm bg-selected px-1.5 text-xs text-fg">{needsYou}</span> : null}
+      />
+    ),
+    workflows: (
+      <>
         {workflows && agentNav.health.n8n && (
           <RailRow icon={Workflow} label={t('rail.agent.workflows')} collapsed={collapsed} active={agentNav.active === 'n8n'} onClick={() => pick('n8n')} />
         )}
         {hermes && agentNav.health.hermes && (
           <RailRow icon={Bot} label={hermes.name} collapsed={collapsed} active={agentNav.active === 'hermes'} onClick={() => pick('hermes')} />
         )}
+      </>
+    ),
+    machines: (
+      <>
         {surfaceVisible('engine', facts) && (
           <RailRow icon={Cpu} label={t('rail.agent.machines')} collapsed={collapsed} active={surface === 'engine' && !agentNav.active}
             onClick={() => { setModeIntent(AGENT_MODE); nav('engine'); }} />
         )}
-        <RailRow icon={Activity} label={t('rail.agent.activity')} collapsed={collapsed} active={onActivity} onClick={() => nav('agents', 'feed')} />
+      </>
+    ),
+    activity: <RailRow icon={Activity} label={t('rail.agent.activity')} collapsed={collapsed} active={onActivity} onClick={() => nav('agents', 'feed')} />,
+  };
+  return (
+    <div data-agent-rail="" className="flex flex-col gap-3 pb-3">
+      <section aria-label={t('rail.agent.section')} className="flex flex-col gap-0.5">
+        <RailRow icon={SquarePen} label={t('rail.agent.newTask')} collapsed={collapsed} onClick={() => nav('agents')} />
+        {(agentNav.items ?? DEFAULT_LAYOUT.agentRail).filter((e) => e.visible).map((e) => <Fragment key={e.id}>{agentRow[e.id]}</Fragment>)}
       </section>
       {collapsed ? (
         <div className="border-t border-border pt-3"><RailSections surface={null} collapsed rail={rail} onNavigate={onNavigate} /></div>
@@ -596,12 +613,12 @@ export function AgentRailSections({
           {moreOpen && <div data-agent-rail-classic=""><RailSections surface={null} collapsed={false} rail={rail} onNavigate={onNavigate} /></div>}
         </section>
       )}
-      {!collapsed && recent && recent.length > 0 && (
+      {!collapsed && agentNav.recent !== 'hide' && recent && recent.length > 0 && (
         <section aria-label={t('rail.recent')} data-agent-recent="" className="flex flex-col gap-0.5">
           <p className="px-2 pb-1 text-xs font-medium text-fg-subtle">{t('rail.recent')}</p>
           {recent.map((r) => (
             <button key={r.id} type="button" data-recent-run={r.id} aria-current={openRun === r.id ? 'page' : undefined}
-              onClick={() => { goPath('agents', 'tasks', r.id); onNavigate?.(); }}
+              onClick={() => { goPath('agents', 'tasks', r.id); window.dispatchEvent(new CustomEvent(FOCUS_RUN_EVENT, { detail: r.id })); onNavigate?.(); }}
               className={cn('flex h-row w-full items-center gap-2 rounded-md px-2 text-sm text-fg-muted transition-colors duration-instant hover:bg-hover hover:text-fg', openRun === r.id && 'bg-selected font-medium text-fg')}>
               <span className="min-w-0 flex-1 truncate text-left">{r.title}</span>
               {r.createdAt ? <span className="shrink-0 text-xs text-fg-subtle tabular-nums">{shortAge(r.createdAt)}</span> : null}
