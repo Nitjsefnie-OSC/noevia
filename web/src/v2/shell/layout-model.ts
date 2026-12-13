@@ -29,6 +29,12 @@ export const DENSITY = [
   { id: 'compact', label: 'Compact' },
 ] as const;
 
+/** The Agent rail's movable rows (redesign 1G slice 11). New task, More in Classic and the agent controls (Stop all agents) are locked:
+ *  they never move or hide. Workflows covers the embedded apps (n8n, and Hermes next to it), each shown only while it answers. */
+export const AGENT_RAIL_ITEMS = [{ id: 'tasks' }, { id: 'workflows' }, { id: 'machines' }, { id: 'activity' }] as const;
+export type AgentRailId = (typeof AGENT_RAIL_ITEMS)[number]['id'];
+export type AgentRailEntry = { id: AgentRailId; visible: boolean };
+
 /** Agent Workspace Mode: how the Agents surface is laid out (choose-your-own-style preset). */
 export const AGENT_MODES = [
   { id: 'briefing', label: 'Briefing Hub', hint: 'Opens with what matters: away summary, approvals, channels and task chips' },
@@ -45,6 +51,8 @@ export type Layout = {
   inspector: (typeof INSPECTOR_DEFAULT)[number]['id'];
   density: (typeof DENSITY)[number]['id'];
   agentMode: AgentMode;
+  agentRail: AgentRailEntry[];
+  agentRecent: (typeof SHOW_HIDE)[number]['id'];
 };
 
 export const DEFAULT_LAYOUT: Layout = {
@@ -55,6 +63,8 @@ export const DEFAULT_LAYOUT: Layout = {
   inspector: 'auto',
   density: 'comfortable',
   agentMode: 'briefing',
+  agentRail: AGENT_RAIL_ITEMS.map((s) => ({ id: s.id, visible: true })),
+  agentRecent: 'show',
 };
 
 const pick = <T extends string>(options: readonly { id: T }[], value: unknown, fallback: T): T =>
@@ -81,7 +91,39 @@ export function normalizeLayout(stored: unknown): Layout {
     inspector: pick(INSPECTOR_DEFAULT, s.inspector, DEFAULT_LAYOUT.inspector),
     density: pick(DENSITY, s.density, DEFAULT_LAYOUT.density),
     agentMode: pick(AGENT_MODES, s.agentMode, DEFAULT_LAYOUT.agentMode),
+    agentRail: normalizeEntries(s.agentRail, AGENT_RAIL_ITEMS.map((r) => r.id)),
+    agentRecent: pick(SHOW_HIDE, s.agentRecent, DEFAULT_LAYOUT.agentRecent),
   };
+}
+
+/** A stored row list made safe: unknown or repeated ids drop, missing ones append visible, in their default order. */
+function normalizeEntries<T extends string>(stored: unknown, ids: readonly T[]): { id: T; visible: boolean }[] {
+  const seen = new Set<string>();
+  const out: { id: T; visible: boolean }[] = [];
+  for (const e of Array.isArray(stored) ? stored : []) {
+    const id = (e as { id?: unknown } | null)?.id;
+    if (typeof id !== 'string' || !(ids as readonly string[]).includes(id) || seen.has(id)) continue;
+    seen.add(id);
+    out.push({ id: id as T, visible: (e as { visible?: unknown }).visible !== false });
+  }
+  for (const id of ids) if (!seen.has(id)) out.push({ id, visible: true });
+  return out;
+}
+
+/** Move the Agent rail row at `from` to `to` (drag and drop); out-of-range indexes leave the order alone. */
+export function reorderAgentRail(list: AgentRailEntry[], from: number, to: number): AgentRailEntry[] {
+  if (from === to || from < 0 || to < 0 || from >= list.length || to >= list.length) return list;
+  const next = list.slice();
+  const [moved] = next.splice(from, 1);
+  next.splice(to, 0, moved);
+  return next;
+}
+export function moveAgentRail(list: AgentRailEntry[], id: AgentRailId, delta: -1 | 1): AgentRailEntry[] {
+  const i = list.findIndex((e) => e.id === id);
+  return i < 0 ? list : reorderAgentRail(list, i, i + delta);
+}
+export function setAgentRailVisible(list: AgentRailEntry[], id: AgentRailId, visible: boolean): AgentRailEntry[] {
+  return list.map((e) => (e.id === id ? { ...e, visible } : e));
 }
 
 /** Move the section at `from` to index `to` (drag and drop); out-of-range indexes leave the order alone. */

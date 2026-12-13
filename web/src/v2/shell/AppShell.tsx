@@ -276,7 +276,7 @@ export function AppShell() {
               onToggle={() => (isTablet ? setTabletRailOpen(!tabletRailOpen) : setRailCollapsed(!railCollapsed))}
               onSettings={() => setSettingsOpen(true)}
               livePanel={roomForPanel ? { open: livePanel, onToggle: () => setLivePanel(!livePanel) } : undefined}
-              agentNav={agentView ? { health, active: activeApp, onPick: pickWorkspace } : undefined}
+              agentNav={agentView ? { health, active: activeApp, onPick: pickWorkspace, items: layout.agentRail, recent: layout.agentRecent } : undefined}
             />
           )}
           <main className="flex min-h-0 min-w-0 flex-1 flex-col">

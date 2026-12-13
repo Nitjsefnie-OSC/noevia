@@ -26,6 +26,7 @@ import { Column, SurfaceLayout } from '../shell/SurfaceLayout';
 import { HarnessChooser } from './AgentHarnesses';
 import { AgentHome } from './AgentHome';
 import { RunTimeline } from './RunTimeline';
+import { FOCUS_RUN_EVENT } from '../shell/agent-recent';
 import { go, useHashParts, useSubroute } from '../shell/routes';
 import { useShell } from '../shell/shell-context';
 import { AGENT_MODES, type AgentMode } from '../shell/layout-model';
@@ -1732,6 +1733,12 @@ export function AgentsSurface() {
   // #/agents/tasks/<run> (the rail's Recent list) opens that run.
   const hashParts = useHashParts();
   useEffect(() => { if (hashParts[0] === 'tasks' && hashParts[1]) setFocusTask(hashParts[1]); }, [hashParts]);
+  // Picking the same Recent row again (the address does not change) still focuses it.
+  useEffect(() => {
+    const on = (e: Event) => { const id = (e as CustomEvent).detail; if (typeof id === 'string' && id) setFocusTask(id); };
+    window.addEventListener(FOCUS_RUN_EVENT, on);
+    return () => window.removeEventListener(FOCUS_RUN_EVENT, on);
+  }, []);
 
   const backend = useAgentsBackend();
   const live = backend.available;

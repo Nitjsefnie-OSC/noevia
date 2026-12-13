@@ -53,6 +53,11 @@ test('agent rail: Recent lists the five latest runs (titles and ages), not archi
     assert.equal(recentRows(d)[2].getAttribute('aria-current'), 'page');
     assert.equal(d.byText('[data-agent-rail] button', 'Tasks').getAttribute('aria-current'), null, 'Tasks is not also current');
     assert.equal(d.qa('[data-agent-rail] [aria-current="page"]').length, 1);
+    // L0 nit on #3828: picking the same row again (address unchanged) still tells the Agents page which run to focus.
+    const seen = [];
+    d.w.addEventListener('noevia:focus-run', (e) => seen.push(e.detail));
+    await d.click(recentRows(d)[2]);
+    assert.deepEqual(seen, ['run-2']);
   });
 });
 
@@ -67,4 +72,5 @@ test('agent rail: with the runs route off there is no Recent list; collapsed, th
 test('agents page: #/agents/tasks/<run> focuses that run', async () => {
   const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', '..', 'src', 'v2', 'surfaces', 'Agents.tsx'), 'utf8');
   assert.match(src, /hashParts\[0\] === 'tasks' && hashParts\[1\]\) setFocusTask\(hashParts\[1\]\)/);
+  assert.match(src, /window\.addEventListener\(FOCUS_RUN_EVENT, on\)/);
 });

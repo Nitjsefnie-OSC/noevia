@@ -85,6 +85,6 @@ test('classic mode keeps the classic rail', async () => {
 test('the shell passes the agent rail only in Agent mode, with the same apps and picker as the workspace strip', () => {
   const shell = fs.readFileSync(path.resolve(__dirname, '../../src/v2/shell/AppShell.tsx'), 'utf8');
   assert.match(shell, /const agentView = canOpenAgent && isAgentView\(surface, activeApp, modeIntent\);/);
-  assert.match(shell, /agentNav=\{agentView \? \{ health, active: activeApp, onPick: pickWorkspace \} : undefined\}/);
+  assert.match(shell, /agentNav=\{agentView \? \{ health, active: activeApp, onPick: pickWorkspace, items: layout\.agentRail, recent: layout\.agentRecent \} : undefined\}/);
   assert.match(shell, /<ModeSwitch agent=\{agentView\}/);
 });
