@@ -86,7 +86,12 @@ echo "\$*" >> "$ssh_log"
 # Drain stdin (tar stream or remote build script) and emit version.json on the build step.
 cat >/dev/null
 case "\$*" in
-  *"bash -s --"*) cat "$work/versionjson" ;;
+  *"bash -s --"*)
+    # Re-parse the remote command the way the remote login shell would, and record its argv.
+    remote_cmd="\${@: -1}"
+    eval "set -- \${remote_cmd#bash -s -- }"
+    printf '%s\n' "\$@" > "$work/remote.argv"
+    cat "$work/versionjson" ;;
 esac
 SHIM
 chmod +x "$work/bin/ssh"
@@ -97,6 +102,11 @@ check "--build-host runs over ssh without calling local docker" '[ $rc -eq 0 ] &
 check "--build-host passes ssh options and target" 'grep -q -- "-p 2222 builder@example.invalid" "$ssh_log"'
 check "--build-host stages under --remote-dir and passes OCI args" \
   'grep -q -- "/var/tmp/builds/noevia-web-build-$sha-" "$ssh_log" && grep -q -- "--build-arg OCI_REVISION=$sha" "$ssh_log"'
+
+: > "$log"; : > "$ssh_log"; rm -f "$work/remote.argv" "$work/pwned"
+OCI_SOURCE="https://example.invalid/a b;touch $work/pwned" NOEVIA_READ_TOKEN= bash "$script" --build-host builder@example.invalid "$sha" "$work/mono" >/dev/null 2>&1; rc=$?
+check "--build-host keeps an OCI value with spaces/metacharacters as one remote argument" \
+  '[ $rc -eq 0 ] && grep -qxF -- "OCI_SOURCE=https://example.invalid/a b;touch $work/pwned" "$work/remote.argv" && [ ! -e "$work/pwned" ]'
 
 : > "$log"; : > "$ssh_log"
 NOEVIA_READ_TOKEN= NOEVIA_BUILD_HOST_SSH="builder@example.invalid" NOEVIA_BUILD_HOST_SSH_OPTS="-p 2222" \

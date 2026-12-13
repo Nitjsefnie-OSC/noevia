@@ -131,9 +131,13 @@ if [ -n "$build_host" ]; then
   # shellcheck disable=SC2029
   tar -C "$tree" -cf - . | ssh ${ssh_opts[@]+"${ssh_opts[@]}"} "$build_host" \
     "rm -rf -- '$remote_tree' && mkdir -p -- '$remote_tree' && tar -xf - -C '$remote_tree'"
+  # ssh joins its arguments into one string that the remote shell re-parses, so shell-quote each
+  # argument here: an OCI value with spaces or metacharacters stays one argument.
+  remote_args="$(printf '%q ' "$sha" "$remote_tree" "$image" "${oci_args[@]}")"
   stamped="$(
+    # shellcheck disable=SC2029
     ssh ${ssh_opts[@]+"${ssh_opts[@]}"} "$build_host" \
-      bash -s -- "$sha" "$remote_tree" "$image" "${oci_args[@]}" <<'REMOTE_BUILD'
+      "bash -s -- $remote_args" <<'REMOTE_BUILD'
 set -euo pipefail
 sha="$1"
 remote_tree="$2"
