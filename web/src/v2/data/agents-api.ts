@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiFetch } from '../../shared/api';
 import {
-  describeAgentsError, hasLiveRun, parseFeed, parseRunReason, parseRuns, parseSettings, parseSummary, pollDelayMs, sinceToSend,
+  describeAgentsError, hasLiveRun, parseAudit, parseFeed, parseRunReason, parseRuns, parseSettings, parseSummary, pollDelayMs, sinceToSend,
   POLL_FAST_AFTER_RUN_MS,
-  type QueuedReason, type ParsedFeedItem, type ParsedRun, type ParsedSettings, type ParsedSummary,
+  type QueuedReason, type ParsedAuditEntry, type ParsedFeedItem, type ParsedRun, type ParsedSettings, type ParsedSummary,
 } from './agents-parse';
 import { safeLocal } from '../../shared/safe-storage';
 import { t } from '../i18n';
@@ -102,6 +102,12 @@ export async function fetchAgentsRuns(params: { state?: string; archived?: '0' |
 }
 
 /** The reason a queued run is waiting (`busy` / `no-model`); only the detail route carries it. null if none or if the call fails. */
+/** The person's own agent records, newest first (`before` = an entry id, for the next page; at most 100 a page). null = off or not allowed (404). */
+export async function fetchAgentsAudit(params: { before?: number; limit?: number } = {}): Promise<ParsedAuditEntry[] | null> {
+  const raw = await agentsFetch(`/api/agents/audit${buildQuery({ before: params.before, limit: params.limit })}`, { allow404: true });
+  return raw === null ? null : parseAudit(raw);
+}
+
 export async function fetchRunReason(id: string): Promise<QueuedReason | null> {
   const raw = await agentsFetch(`/api/agents/runs/${encodeURIComponent(id)}`, { allow404: true });
   return parseRunReason(raw);
