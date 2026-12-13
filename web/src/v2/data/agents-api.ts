@@ -47,7 +47,10 @@ async function agentsFetch(
     body = JSON.stringify(json);
   }
   const res = await apiFetch(path, { ...rest, headers, body });
-  if (allow404 && res.status === 404) return null;
+  if (allow404 && res.status === 404) {
+    await res.body?.cancel?.().catch(() => undefined);
+    return null;
+  }
 
   let payload: Record<string, unknown> | null = null;
   const ct = res.headers.get('content-type') || '';
@@ -57,6 +60,8 @@ async function agentsFetch(
     } catch {
       payload = null;
     }
+  } else {
+    await res.body?.cancel?.().catch(() => undefined);
   }
   if (!res.ok) {
     const code = typeof payload?.code === 'string' ? payload.code : undefined;

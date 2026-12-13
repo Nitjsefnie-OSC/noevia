@@ -42,8 +42,8 @@ export type QueueRead = { kind: 'size'; size: QueueSize } | { kind: 'missing' } 
 export async function fetchQueueSize(signal?: AbortSignal): Promise<QueueRead> {
   let r: Response;
   try { r = await apiFetch('/api/inference/queue', { signal, cache: 'no-store' }); } catch { return { kind: 'failed' }; }
-  if (r.status === 404 || r.status === 401 || r.status === 403) return { kind: 'missing' };
-  if (!r.ok) return { kind: 'failed' };
+  if (r.status === 404 || r.status === 401 || r.status === 403) { await r.body?.cancel?.().catch(() => undefined); return { kind: 'missing' }; }
+  if (!r.ok) { await r.body?.cancel?.().catch(() => undefined); return { kind: 'failed' }; }
   let body: unknown;
   try { body = await r.json(); } catch { return { kind: 'failed' }; }
   const size = parseQueueSize(body);

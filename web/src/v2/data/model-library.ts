@@ -93,7 +93,7 @@ export async function fetchLibrary(signal?: AbortSignal): Promise<Library> {
     if (signal?.aborted) throw e;
     throw new LibraryError(0);
   }
-  if (!r.ok) throw new LibraryError(r.status);
+  if (!r.ok) { await r.body?.cancel?.().catch(() => undefined); throw new LibraryError(r.status); }
   let body: unknown;
   try { body = await r.json(); } catch { throw new LibraryError(r.status, 'model-library: answer is not json'); }
   return parseLibrary(body);
