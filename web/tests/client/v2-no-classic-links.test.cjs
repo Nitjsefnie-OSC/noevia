@@ -1,5 +1,5 @@
-// The grep gate for deleting the classic screen: no string in src/v2 points a person at a classic address or says
-// "classic" to them. v2's own "Open Noevia" buttons on the /device page point at "/" and are the one allowed link
+// The grep gate for deleting the classic screen: no string in src/v2 points a person at a classic address or promotes
+// the retired screen. Classic now names a mode within v2. v2's own "Open Noevia" buttons on the /device page point at "/" and are the one allowed link
 // (the server serves v2 there once classic is gone).
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -30,7 +30,6 @@ const FORBIDDEN = [
   [/href=\{?["'`]\/settings/, 'a link to a classic /settings page'],
   [/(?:location\.(?:href|assign|replace)\s*(?:=|\())\s*["'`]\/(?:models|settings|\?|["'`])/, 'a jump to a classic page'],
   [/ui=classic/, 'the classic switch'],
-  [/["'`>][^"'`<\n]*\b[Cc]lassic\b[^"'`<\n]*["'`<]/, 'the word classic in text a person reads'],
 ];
 
 test('the scan sees v2', () => {
@@ -43,6 +42,16 @@ for (const [pattern, what] of FORBIDDEN) {
     assert.deepEqual(hits, []);
   });
 }
+
+test('Classic only names the in-app mode, never the retired screen', () => {
+  // Scope the exception to the label and the mode identifiers. URL checks above scan the entire file.
+  const hits = files.filter(({ rel, text }) => {
+    if (rel.startsWith('i18n/shell/')) text = text.replace(/"shell[.]mode[.]classic": "[^"]+"/, '');
+    if (rel === 'shell/ModeSwitch.tsx') text = text.replace(/'shell[.]mode[.]classic'|'classic'|"classic"/g, '');
+    return /["'`>][^"'`<\n]*\b[Cc]lassic\b[^"'`<\n]*["'`<]/.test(text);
+  }).map((f) => f.rel);
+  assert.deepEqual(hits, []);
+});
 
 test('the only href="/" in v2 is the Open Noevia button of the device approval page', () => {
   const hits = files.filter((f) => /href=["'{`]+\/["'}`]/.test(f.text)).map((f) => f.rel);

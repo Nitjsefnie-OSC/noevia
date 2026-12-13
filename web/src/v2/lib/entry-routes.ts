@@ -8,7 +8,8 @@ import { codeFromSearch, isDevicePath } from './device-route';
 // Only ?invite= and ?recovery= survive the rewrite: they are the one-time links the sign-in screens read. It never throws.
 //
 //   Old address                                   v2 address
-//   /  /index.html  /chat                         /  (chat home)
+//   /  /index.html                                /  (preferred mode)
+//   /chat                                         #/chat
 //   /c/<chat>                                     #/chat/<chat>
 //   /p/<project>  /chats  /new  /sources          #/projects/<project>   (its page: the chat box starts a chat there, and the Context card holds the sources)
 //   /p/<project>/research  /browser               #/projects/<project>   (until those project tabs exist in v2)
@@ -111,7 +112,8 @@ export function entryAction(loc: EntryLocation, opts: { servedAtRoot?: boolean }
     return renamed === null ? { kind: 'keep' } : { kind: 'replace', url: `${loc.pathname || '/'}${search}${renamed}` };
   }
   if (loc.pathname === '/ui-v2.html') return to(hash);
-  if (loc.pathname === '/index.html' || loc.pathname === '/chat') return to(hash);
+  if (loc.pathname === '/chat') return to(hash || '#/chat');
+  if (loc.pathname === '/index.html') return to(hash);
 
   const s = segments(loc.pathname);
   if (!s) return to('');

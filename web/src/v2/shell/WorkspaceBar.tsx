@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ExternalLink } from 'lucide-react';
+import { NoeviaMark } from '../components/NoeviaMark';
 import { cn } from '../lib/utils';
 import { WORKSPACES, NO_APPS_UP, probeAll, visibleWorkspaces, workspaceFromHash, type Health, type Workspace, type WorkspaceId } from '../data/workspaces';
 import { useT } from '../i18n';
@@ -62,18 +63,17 @@ export function useActiveWorkspace(): Exclude<WorkspaceId, 'noevia'> | null {
 }
 
 /**
- * The strip at the very top of the shell: Noevia | Hermes | n8n. It exists only while at least one app answers its health check (otherwise there is
- * nothing to switch to and the shell looks as it always did). `active` is the open workspace; `onPick` opens one (Noevia means "back to where I was").
+ * The mode switch stands alone unless at least one embedded workspace answers its health check. `active` is the open workspace; `onPick` opens one (Noevia means "back to where I was").
  * Alt + 1/2/3 does the same from the keyboard (AppShell). The link on the right opens the app on its own page, for when it needs the whole window.
  */
-export function WorkspaceBar({ health, active, onPick, isMobile }: { health: Health; active: WorkspaceId; onPick: (id: WorkspaceId) => void; isMobile: boolean }) {
+export function WorkspaceBar({ health, active, onPick, isMobile, modeSwitch }: { modeSwitch?: ReactNode; health: Health; active: WorkspaceId; onPick: (id: WorkspaceId) => void; isMobile: boolean }) {
   const t = useT();
   const tabs = visibleWorkspaces(health);
-  if (tabs.length === 0) return null;
+  if (!tabs.length && !modeSwitch) return null;
   const current = WORKSPACES.find((w) => w.id === active) ?? WORKSPACES[0];
   return (
-    <div data-workspace-bar className="flex shrink-0 items-center gap-2 border-b border-border bg-surface px-2">
-      <nav aria-label={t('shell.workspaces.label')} className={cn('flex items-center gap-0.5 py-1', isMobile ? 'min-h-touch' : 'h-10')}>
+    <div data-workspace-bar={tabs.length ? '' : undefined} className={modeSwitch ? 'mode-header' : 'flex shrink-0 items-center gap-2 border-b border-border bg-surface px-2'}>
+      {!!tabs.length && <nav aria-label={t('shell.workspaces.label')} className={cn('flex items-center gap-0.5 py-1', isMobile ? 'min-h-touch' : 'h-10')}>
         {tabs.map((w) => (
           <button
             key={w.id}
@@ -88,11 +88,14 @@ export function WorkspaceBar({ health, active, onPick, isMobile }: { health: Hea
               active === w.id ? 'bg-hover text-fg' : 'text-fg-muted hover:bg-hover hover:text-fg',
             )}
           >
-            {w.name}
+            {modeSwitch && w.id === 'noevia' ? (
+              <><NoeviaMark className="workspace-mark" /><span className="workspace-name">noevia</span></>
+            ) : w.name}
           </button>
         ))}
-      </nav>
-      {current.id !== 'noevia' && (
+      </nav>}
+      {modeSwitch}
+      {!!tabs.length && current.id !== 'noevia' && (
         <a
           data-workspace-new-tab
           href={current.path}

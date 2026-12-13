@@ -66,7 +66,7 @@ const TABLE = [
   ['/customize/mcp', '/#/settings/integrations'],
   ['/plugins', '/#/settings/integrations'],
   ['/index.html', '/'],
-  ['/chat', '/'],
+  ['/chat', '/#/chat'],
 ];
 
 test('the removal plan\'s table: every old address maps to its v2 address, as a replace of the address bar', async () => {
@@ -223,4 +223,49 @@ test('review B6: /models?section= lands on the Engine page; measuring and fittin
   assert.equal(m.entryAction({ pathname: '/models/Synth', search: '?section=performance' }).url, '/#/engine', 'the per-model address keeps no section');
   assert.equal(m.entryAction({ pathname: '/models', search: '?section=performance', hash: '#/chat/abc' }).url, '/#/chat/abc', 'a typed hash still wins');
   assert.equal(m.entryAction({ pathname: '/models', search: '?section=%%%' }).url, '/#/engine', 'an unreadable query never throws');
+});
+
+// Only the bare entry can use a preferred workspace. Commands and old bookmarks always win.
+test('the first permitted visit opens Agent, and choosing Classic changes the next bare visit', async () => {
+  await withDom(server, { hash: '', handler }, async (d) => {
+    await shell(d);
+    await d.waitFor(() => d.q('[data-mode="agent"][aria-pressed="true"]'), { what: 'Agent selected on entry' });
+    assert.equal(d.w.location.hash, '#/agents');
+    await d.click(d.q('[data-mode="classic"]'));
+    await d.waitFor(() => d.q('[data-mode="classic"][aria-pressed="true"]'), { what: 'Classic selected' });
+    assert.equal(d.w.location.hash, '#/chat');
+    assert.equal(d.w.localStorage.getItem('noevia.v2.startMode.u1'), '"classic"');
+    await d.mount(null);
+    d.w.history.replaceState(null, '', '/');
+    await shell(d);
+    assert.ok(d.q('[data-mode="classic"][aria-pressed="true"]'));
+    assert.equal(d.w.location.hash, '');
+  });
+});
+
+test('the mode switch restores both subroutes without persisting either address', async () => {
+  await withDom(server, { hash: '#/projects', handler }, async (d) => {
+    await shell(d);
+    assert.ok(d.q('[data-mode="classic"][aria-pressed="true"]'));
+    await d.click(d.q('[data-mode="agent"]'));
+    await d.waitFor(() => d.w.location.hash === '#/agents');
+    await d.act(async () => { d.w.location.hash = '#/agents/tasks'; });
+    await d.settle(50);
+    await d.click(d.q('[data-mode="classic"]'));
+    await d.waitFor(() => d.w.location.hash === '#/projects');
+    await d.settle(50);
+    await d.click(d.q('[data-mode="agent"]'));
+    await d.waitFor(() => d.w.location.hash === '#/agents/tasks');
+    assert.equal(d.w.localStorage.getItem('noevia.v2.startMode.u1'), '"agent"');
+  });
+});
+
+test('a saved choice cannot grant a member access to Agents', async () => {
+  await withDom(server, { role: 'member', hash: '', handler }, async (d) => {
+    d.w.localStorage.setItem('noevia.v2.startMode.u1', '"agent"');
+    await shell(d);
+    assert.equal(d.w.location.hash, '');
+    assert.equal(d.q('[data-mode="agent"]'), null);
+    assert.equal(d.q('[data-workspace-frame]'), null);
+  });
 });
