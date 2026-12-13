@@ -1,6 +1,16 @@
 // DIARY strings, nl-NL.
 import type { DiaryKey } from './en-GB';
 export const NL_NL_DIARY: Record<DiaryKey, string> = {
+  "diary.cal.calendar": "Kalender",
+  "diary.cal.list": "Lijst",
+  "diary.cal.prev": "Vorige maand",
+  "diary.cal.next": "Volgende maand",
+  "diary.cal.today": "Vandaag",
+  "diary.cal.short": "Kort",
+  "diary.cal.medium": "Gemiddeld",
+  "diary.cal.long": "Lang",
+  "diary.cal.written": "Dagen met notities: {count}",
+  "diary.cal.words": "Woorden: {count}",
   "diary.title": "Dagboek",
   "diary.privateJournal": "Privé-dagboek",
   "diary.intro": "Schrijf het bericht van vandaag, of lees en wijzig wat je eerder schreef.",

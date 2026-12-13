@@ -209,7 +209,7 @@ test('today: an empty Diary opens a real writing box, Save is off until there is
     assert.match(text, /Today, /);
     assert.equal(byText('button', 'Save entry').disabled, true, 'nothing to save yet');
     await setValue(box, 'A synthetic quiet day.');
-    assert.match(q('[role=status]').textContent, /Not saved yet/);
+    assert.match(box.closest('section').querySelector('[role=status]').textContent, /Not saved yet/);
     assert.equal(byText('button', 'Save entry').disabled, false);
     await click(byText('button', 'Save entry'));
     await settle();
@@ -228,6 +228,8 @@ test('today: an empty Diary opens a real writing box, Save is off until there is
 test('past day: Edit opens that day with the heading kept out of the box, and saving sends the version it read', async () => {
   await withDom(async ({ mount, screen, settle, setValue, click, q, qa, byText, world }) => {
     await mount(await screen());
+    await settle();
+    await click(q('[data-journal-list]'));
     await settle();
     const article = qa('article').find((a) => a.textContent.includes('synthetic walk'));
     assert.ok(article, 'the saved day is listed');
@@ -284,6 +286,8 @@ test('conflict: a day changed elsewhere is not overwritten; the person chooses t
   await withDom(async ({ mount, screen, settle, setValue, click, q, qa, byText, world }) => {
     await mount(await screen());
     await settle();
+    await click(q('[data-journal-list]'));
+    await settle();
     await click(q('button[aria-label^="Edit "]'));
     await settle();
     await setValue(q('textarea'), 'My synthetic rewrite.');
@@ -314,6 +318,8 @@ test('conflict: "Use the saved version" replaces the box with what is saved, aft
   await withDom(async ({ mount, screen, settle, setValue, click, q, byText, world }) => {
     await mount(await screen());
     await settle();
+    await click(q('[data-journal-list]'));
+    await settle();
     await click(q('button[aria-label^="Edit "]'));
     await settle();
     await setValue(q('textarea'), 'My synthetic rewrite.');
@@ -338,6 +344,8 @@ test('recovery: unsaved text survives a reload, a draft for another day is offer
     await settle();
     await setValue(q('textarea'), 'Unsaved synthetic thoughts for today.');
     // Open another day, type there too: the first one is kept, not lost.
+    await click(q('[data-journal-list]'));
+    await settle();
     await click(q('button[aria-label^="Edit "]'));
     await settle();
     await setValue(q('textarea'), 'Unsaved synthetic thoughts for the past day.');
@@ -390,6 +398,8 @@ test('saving an empty box over a day with text asks before it clears the day', a
   await withDom(async ({ mount, screen, settle, setValue, click, q, byText, world }) => {
     await mount(await screen());
     await settle();
+    await click(q('[data-journal-list]'));
+    await settle();
     await click(q('button[aria-label^="Edit "]'));
     await settle();
     await setValue(q('textarea'), '');
@@ -405,6 +415,8 @@ test('saving an empty box over a day with text asks before it clears the day', a
 test('a day kept somewhere other than its day file is shown but not copied: no writing box for it', async () => {
   await withDom(async ({ mount, screen, settle, click, q, qa, byText, world }) => {
     await mount(await screen());
+    await settle();
+    await click(q('[data-journal-list]'));
     await settle();
     await click(q('button[aria-label^="Edit "]'));
     await settle();
@@ -436,4 +448,43 @@ test('the screen source holds no preview leftovers or logging, and reads errors 
   assert.doesNotMatch(src, /DiaryPreview|MiniCalendar|ENTRY_DAYS|Writing a new entry is in the classic/);
   assert.doesNotMatch(src, /console\./, 'no logging anywhere near entry text');
   assert.match(src, /plainError\(/);
+});
+
+test('calendar opens exactly the chosen file without a write, then restores its single tab stop', async () => {
+  await withDom(async ({ mount, screen, settle, click, q, qa, w, world, act }) => {
+    await mount(await screen());
+    await settle();
+    const active = () => q('button[data-day][tabindex="0"]');
+    assert.equal(active()?.dataset.day, TODAY);
+    assert.equal(qa('[data-day][tabindex="0"]').length, 1);
+    assert.ok(qa('[data-day]').filter(n => n.dataset.day > TODAY).every(n => n.disabled));
+    await act(async () => active().dispatchEvent(new w.KeyboardEvent('keydown', { key: 'PageUp', bubbles: true })));
+    await settle();
+    const chosen = active().dataset.day;
+    assert.ok(chosen.slice(0, 7) < MONTH);
+    assert.equal(w.document.activeElement, active());
+    await click(active());
+    await settle();
+    assert.ok(world.requests.some(r => r.method === 'POST' && r.body?.path === 'Entries/' + chosen + '.md'));
+    assert.ok(q('textarea[aria-label="Diary entry"]'));
+    assert.equal(puts(world).length, 0);
+    await click(q('[data-back-month]'));
+    await settle();
+    assert.equal(active().dataset.day, chosen);
+    assert.equal(w.document.activeElement, active());
+  });
+});
+
+test('calendar follows local weeks and UTC month boundaries and clips future days', async () => {
+  const { moveDay, intensity } = await ssr('/src/v2/surfaces/DiaryCalendar.tsx');
+  const move = (from, key, first = 1) => moveDay(from, key, first, '2024-12-11');
+  assert.equal(move('2024-03-31', 'PageUp'), '2024-02-29');
+  assert.equal(move('2024-03-10', 'ArrowRight'), '2024-03-11');
+  assert.equal(move('2024-03-01', 'ArrowLeft'), '2024-02-29');
+  assert.equal(move('2024-12-11', 'Home'), '2024-12-09');
+  assert.equal(move('2024-12-11', 'Home', 0), '2024-12-08');
+  assert.equal(move('2024-12-11', 'End'), '2024-12-11');
+  assert.equal(move('2024-12-11', 'ArrowDown'), '2024-12-11');
+  assert.equal(move('2024-12-11', 'Enter'), null);
+  assert.deepEqual([0, 1, 35, 36, 70, 71].map(intensity), [0, 1, 1, 2, 2, 3]);
 });

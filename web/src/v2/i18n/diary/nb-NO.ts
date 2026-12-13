@@ -1,6 +1,16 @@
 // DIARY strings, nb-NO.
 import type { DiaryKey } from './en-GB';
 export const NB_NO_DIARY: Record<DiaryKey, string> = {
+  "diary.cal.calendar": "Kalender",
+  "diary.cal.list": "Liste",
+  "diary.cal.prev": "Forrige måned",
+  "diary.cal.next": "Neste måned",
+  "diary.cal.today": "I dag",
+  "diary.cal.short": "Kort",
+  "diary.cal.medium": "Middels",
+  "diary.cal.long": "Lang",
+  "diary.cal.written": "Dager med innlegg: {count}",
+  "diary.cal.words": "Ord: {count}",
   "diary.title": "Dagbok",
   "diary.privateJournal": "Privat dagbok",
   "diary.intro": "Skriv dagens innlegg, eller les og endre det du skrev tidligere.",

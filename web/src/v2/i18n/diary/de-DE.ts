@@ -1,6 +1,16 @@
 // DIARY strings, de-DE.
 import type { DiaryKey } from './en-GB';
 export const DE_DE_DIARY: Record<DiaryKey, string> = {
+  "diary.cal.calendar": "Kalender",
+  "diary.cal.list": "Liste",
+  "diary.cal.prev": "Vorheriger Monat",
+  "diary.cal.next": "Nächster Monat",
+  "diary.cal.today": "Heute",
+  "diary.cal.short": "Kurz",
+  "diary.cal.medium": "Mittel",
+  "diary.cal.long": "Lang",
+  "diary.cal.written": "Tage mit Einträgen: {count}",
+  "diary.cal.words": "Wörter: {count}",
   "diary.title": "Tagebuch",
   "diary.privateJournal": "Privates Tagebuch",
   "diary.intro": "Schreibe den heutigen Eintrag oder lies und ändere, was du früher geschrieben hast.",
