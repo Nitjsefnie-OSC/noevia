@@ -1806,13 +1806,22 @@ http.createServer(async (req, res) => {
     return json({ job: null, history: [{ at: Date.now() - 2 * 86400000, specLabel: `Synthetic ${model || 'model'} · 8k context`, generation: 41.7 }, { at: Date.now() - 9 * 86400000, specLabel: 'Synthetic model · 4k context', generation: 38.2 }] });
   }
   if ((p === '/api/usage' || p === '/api/usage/aggregate') && req.method === 'GET') {
+    const agg = p === '/api/usage/aggregate';
+    if (agg && USER.role !== 'admin') return json({ error: 'administrator required' }, 403);
+    const mult = agg ? 3 : 1;
     const day = (n) => new Date(Date.now() - n * 86400000).toISOString().slice(0, 10);
-    const days = Array.from({ length: 14 }, (_, i) => ({ day: day(13 - i), input: 1200 + i * 90, output: 800 + i * 60, replies: 3 + (i % 5) }));
+    const days = Array.from({ length: 14 }, (_, i) => ({ day: day(13 - i), input: (1200 + i * 90) * mult, output: (800 + i * 60) * mult, replies: (3 + (i % 5)) * mult }));
     const sum = (rows) => rows.reduce((a, r) => ({ input: a.input + r.input, output: a.output + r.output, replies: a.replies + r.replies }), { input: 0, output: 0, replies: 0 });
+    const tot = sum(days);
+    const hours = Array.from({ length: 24 }, (_, h) => (h === 14 ? 12 * mult : h >= 9 && h <= 18 ? 3 * mult : 0));
     const cost = (t) => ({ amount: null, pricedSubtotal: 0, pricedTokens: 0, unattributedTokens: t, unpricedModels: ['Synthetic-Chat'] });
-    return json({ allTime: sum(days), last7: sum(days.slice(-7)), last30: sum(days), days, models: [{ name: 'Synthetic-Chat', ...sum(days) }], timeZone: 'UTC', activeDays: days.length, currentStreak: days.length, longestStreak: days.length, retentionDays: 365,
-      costs: { currency: 'USD', configured: false, allTime: cost(1000), last7: cost(500), last30: cost(1000) },
-      ...(p === '/api/usage/aggregate' ? { aggregate: { accounts: 1, unreadableAccounts: 0, checkedAt: Date.now() } } : {}) });
+    return json({ allTime: tot, last7: sum(days.slice(-7)), last30: tot, days,
+      models: [{ name: 'Synthetic-Chat', input: Math.round(tot.input * 0.7), output: Math.round(tot.output * 0.7), replies: Math.round(tot.replies * 0.7) }, { name: 'Synthetic-Fast', input: Math.round(tot.input * 0.3), output: Math.round(tot.output * 0.3), replies: Math.round(tot.replies * 0.3) }],
+      tools: [{ name: 'web_search', calls: 11 * mult }, { name: 'read_file', calls: 7 * mult }],
+      hours, peakHour: { hour: 14, replies: 12 * mult },
+      timeZone: 'UTC', activeDays: days.length, currentStreak: 4, longestStreak: days.length, retentionDays: 365,
+      costs: { currency: 'USD', configured: false, allTime: cost(1000 * mult), last7: cost(500 * mult), last30: cost(1000 * mult) },
+      ...(agg ? { aggregate: { accounts: 3, unreadableAccounts: 0, checkedAt: Date.now() } } : {}) });
   }
   // QA_AGENT=1 serves GET /api/agent/status (administrators): the always-online agent's counts-only status, schemaVersion 1, synthetic. Unset: the route does not exist (404).
   if (p === '/api/agent/status' && req.method === 'GET' && process.env.QA_AGENT) {
