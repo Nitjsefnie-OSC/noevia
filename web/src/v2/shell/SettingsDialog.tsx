@@ -49,7 +49,7 @@ import { surfaceListHint, surfaceVisible } from '../lib/unfinished-model';
 import { useNavFacts } from './nav-facts';
 import { SETTINGS_ADMIN_ONLY, SETTINGS_GROUPS, SETTINGS_PAGE_LIST, searchSettings } from '../lib/settings-search';
 import { SettingCard, SettingRow } from './settings-ui';
-import { LayoutHistoryBar, LayoutImportExportSection, LayoutPreview, LayoutSavedSection, LayoutSchemaControls } from './LayoutEditor';
+import { LayoutHistoryBar, LayoutImportExportSection, LayoutPreview, LayoutSavedSection } from './LayoutEditor';
 import { Search } from 'lucide-react';
 import { Input } from '../components/ui/input';
 import { LAYOUT_OPTIONS, useLayoutMode } from '../lib/layout-mode';
@@ -531,7 +531,6 @@ function LayoutPane({ layoutState }: { layoutState: ReturnType<typeof useLayout>
         <Segmented label={unfinished ? 'Top-right Engine pill' : t('settings.workspace.status')} options={onOff} value={layout.quickPills} onChange={(v) => set('quickPills', v)} />
         <Segmented label={t('settings.workspace.inspector')} options={INSPECTOR_DEFAULT.map((o) => ({ id: o.id, label: t(o.id === 'auto' ? 'settings.opt.inspectorAuto' : o.id === 'pinned' ? 'settings.opt.inspectorPinned' : 'settings.opt.inspectorCollapsed') }))} value={layout.inspector} onChange={(v) => set('inspector', v)} />
         <Segmented label={t('settings.workspace.density')} options={DENSITY.map((o) => ({ id: o.id, label: t(o.id === 'comfortable' ? 'settings.opt.densityComfortable' : 'settings.opt.densityCompact') }))} value={layout.density} onChange={(v) => set('density', v)} />
-        <LayoutSchemaControls layoutState={layoutState} />
       </Section>
 
       <Section title={t('settings.layout.savedTitle')} hint={t('settings.layout.savedHint')}>

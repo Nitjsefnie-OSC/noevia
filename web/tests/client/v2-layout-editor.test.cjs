@@ -2,6 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const path = require('node:path');
 const MODEL_PATH = path.resolve(__dirname, '../../src/v2/shell/layout-model.ts');
 const model = () => require(MODEL_PATH);
@@ -146,4 +147,51 @@ test('layout undo/redo history tracks changes and restores snapshots', () => {
   const r1 = redoHistory(u2.hist, u2.next);
   assert.ok(r1);
   assert.equal(r1.next.density, 'compact');
+});
+
+test('layout editor offers no editable controls for non-live schema fields (preset, homeView, pin, status)', () => {
+  const editorSrc = fs.readFileSync(path.resolve(__dirname, '../../src/v2/shell/LayoutEditor.tsx'), 'utf8');
+  const dialogSrc = fs.readFileSync(path.resolve(__dirname, '../../src/v2/shell/SettingsDialog.tsx'), 'utf8');
+  const combined = editorSrc + '\n' + dialogSrc;
+
+  for (const forbidden of [
+    'LayoutSchemaControls',
+    'LAYOUT_HOMES',
+    'LAYOUT_PINS',
+    'LAYOUT_STATUS_ITEMS',
+    'toggleLayoutStatus',
+    'data-layout-preset',
+    'data-layout-home',
+    'data-layout-pin',
+    'data-layout-status',
+    'data-preview-pin',
+    'data-preview-status',
+  ]) {
+    assert.equal(combined.includes(forbidden), false, `unexpected non-live control token: ${forbidden}`);
+  }
+  assert.equal(/\bset\(\s*['"](?:preset|homeView|pin|status)['"]/.test(combined), false, 'editor must not expose setters for non-live fields');
+});
+
+test('imported non-live schema fields are preserved in named saves and re-export', () => {
+  const { DEFAULT_LAYOUT, importLayoutJson, exportLayoutJson, saveNamedLayout } = model();
+  const res = importLayoutJson(
+    JSON.stringify({
+      name: 'Forward',
+      layout: { preset: 'pro', nav: [['tasks', 1]], home: 'machines', density: 'compact', pin: 'files', status: ['quota'] },
+    }),
+    DEFAULT_LAYOUT,
+  );
+  assert.equal(res.ok, true);
+  const saved = saveNamedLayout([], 'Forward', res.layout);
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].layout.preset, 'pro');
+  assert.equal(saved[0].layout.homeView, 'machines');
+  assert.equal(saved[0].layout.pin, 'files');
+  assert.deepEqual(saved[0].layout.status, ['quota']);
+
+  const roundTrip = JSON.parse(exportLayoutJson(saved[0].layout));
+  assert.equal(roundTrip.layout.preset, 'pro');
+  assert.equal(roundTrip.layout['home'], 'machines');
+  assert.equal(roundTrip.layout.pin, 'files');
+  assert.deepEqual(roundTrip.layout.status, ['quota']);
 });

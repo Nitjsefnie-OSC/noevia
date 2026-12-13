@@ -5,61 +5,16 @@ import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import {
   DEFAULT_LAYOUT,
-  LAYOUT_HOMES,
-  LAYOUT_PINS,
-  LAYOUT_STATUS_ITEMS,
   exportLayoutJson,
   importLayoutJson,
-  toggleLayoutStatus,
   type AgentRailId,
   type Layout,
-  type LayoutHome,
-  type LayoutPin,
-  type LayoutPreset,
-  type LayoutStatusItem,
   type useLayout,
 } from './layout';
 import '../i18n/common';
 import '../i18n/shell';
 import '../i18n/settings';
 import { useT, type Translate } from '../i18n';
-
-function presetLabel(t: Translate, id: LayoutPreset): string {
-  return id === 'simple' ? t('settings.layout.presetSimple') : id === 'pro' ? t('settings.layout.presetPro') : t('settings.layout.presetStandard');
-}
-
-function homeLabel(t: Translate, id: LayoutHome): string {
-  switch (id) {
-    case 'tasks': return t('rail.agent.tasks');
-    case 'workflows': return t('settings.agentRail.workflows');
-    case 'machines': return t('rail.agent.machines');
-    case 'activity': return t('rail.agent.activity');
-    case 'thread': return t('settings.layout.homeThread');
-    case 'make': return t('settings.layout.homeMake');
-    default: return t('settings.layout.homeDefault');
-  }
-}
-
-function pinLabel(t: Translate, id: LayoutPin): string {
-  switch (id) {
-    case 'approvals': return t('settings.layout.pinApprovals');
-    case 'activity': return t('rail.agent.activity');
-    case 'files': return t('settings.layout.pinFiles');
-    case 'brain': return t('settings.layout.pinBrain');
-    case 'inference': return t('settings.layout.pinInference');
-    default: return t('settings.layout.pinNone');
-  }
-}
-
-function statusLabel(t: Translate, id: LayoutStatusItem): string {
-  switch (id) {
-    case 'engine': return t('settings.layout.statusEngine');
-    case 'machine': return t('settings.layout.statusMachine');
-    case 'quota': return t('settings.layout.statusQuota');
-    case 'approvals': return t('settings.layout.statusApprovals');
-    case 'policy': return t('settings.layout.statusPolicy');
-  }
-}
 
 function agentItemLabel(t: Translate, id: AgentRailId): string {
   switch (id) {
@@ -117,8 +72,9 @@ export function LayoutPreview({ layout }: { layout: Layout }) {
   const t = useT();
   const [device, setDevice] = useState<'desktop' | 'phone'>('desktop');
   const visibleNav = layout.agentRail.filter((e) => e.visible);
+  const visibleNames = visibleNav.map((e) => agentItemLabel(t, e.id));
   const densityText = layout.density === 'compact' ? t('settings.opt.densityCompact') : t('settings.opt.densityComfortable');
-  const phoneTabs = visibleNav.slice(0, 3).map((e) => agentItemLabel(t, e.id));
+  const phoneTabs = visibleNames.slice(0, 3);
 
   return (
     <div className="flex flex-col gap-3 rounded-lg bg-surface p-3" data-layout-preview-wrap="">
@@ -164,12 +120,12 @@ export function LayoutPreview({ layout }: { layout: Layout }) {
         >
           <div className="flex min-h-32">
             <div className="flex w-28 shrink-0 flex-col gap-1 border-r border-border bg-surface p-2">
-              {visibleNav.map((e) => (
+              {visibleNav.map((e, i) => (
                 <span
                   key={e.id}
                   className={cn(
                     'truncate rounded-sm px-1.5 py-0.5 text-xs',
-                    layout.homeView === e.id ? 'bg-surface-2 text-fg' : 'text-fg-muted',
+                    i === 0 ? 'bg-surface-2 text-fg' : 'text-fg-muted',
                   )}
                 >
                   {agentItemLabel(t, e.id)}
@@ -182,38 +138,20 @@ export function LayoutPreview({ layout }: { layout: Layout }) {
               )}
             </div>
             <div className={cn('flex min-w-0 flex-1 flex-col p-2.5', layout.density === 'compact' ? 'gap-1' : 'gap-2')}>
-              <span className="truncate text-xs font-medium text-fg">{homeLabel(t, layout.homeView)}</span>
               <div className="h-5 rounded-sm bg-surface-2" />
               <div className="h-3 rounded-sm bg-surface" />
               <div className="h-3 w-3/4 rounded-sm bg-surface" />
               {layout.density === 'compact' && <div className="h-3 w-2/3 rounded-sm bg-surface" />}
             </div>
-            {layout.pin !== 'none' && (
-              <div className="flex w-24 shrink-0 flex-col gap-1.5 border-l border-border bg-surface p-2" data-preview-pin={layout.pin}>
-                <span className="truncate text-xs font-medium text-fg">{pinLabel(t, layout.pin)}</span>
-                <div className="h-3 rounded-sm bg-surface-2" />
-                <div className="h-3 w-4/5 rounded-sm bg-surface-2" />
-              </div>
-            )}
           </div>
-          {layout.status.length > 0 && (
-            <div className="flex flex-wrap gap-2 border-t border-border bg-surface px-2.5 py-1 text-xs text-fg-subtle" data-preview-status="">
-              {layout.status.map((item) => (
-                <span key={item}>{statusLabel(t, item)}</span>
-              ))}
-            </div>
-          )}
         </div>
       ) : (
         <div
           aria-hidden="true"
           data-layout-preview="phone"
-          className="mx-auto flex w-48 flex-col overflow-hidden rounded-lg bg-bg"
+          className="mx-auto flex w-52 flex-col overflow-hidden rounded-lg bg-bg"
         >
-          <div className="border-b border-border bg-surface px-2.5 py-1.5 text-center text-xs font-medium text-fg">
-            {homeLabel(t, layout.homeView)}
-          </div>
-          <div className={cn('flex min-h-28 flex-col p-2.5', layout.density === 'compact' ? 'gap-1' : 'gap-2')}>
+          <div className={cn('flex min-h-36 flex-col p-2.5', layout.density === 'compact' ? 'gap-1' : 'gap-2')}>
             <div className="h-5 rounded-sm bg-surface-2" />
             <div className="h-3 rounded-sm bg-surface" />
             <div className="h-3 w-3/4 rounded-sm bg-surface" />
@@ -229,83 +167,8 @@ export function LayoutPreview({ layout }: { layout: Layout }) {
       )}
 
       <p className="text-xs text-fg-subtle" data-layout-preview-caption="">
-        {presetLabel(t, layout.preset)} · {densityText} · {t('settings.layout.pinCaption', { pane: pinLabel(t, layout.pin) })}
+        {visibleNames.length > 0 ? `${densityText} · ${visibleNames.join(', ')}` : densityText}
       </p>
-    </div>
-  );
-}
-
-/** Home screen, pinned side pane and status line controls. */
-export function LayoutSchemaControls({ layoutState }: { layoutState: ReturnType<typeof useLayout> }) {
-  const t = useT();
-  const { layout, setLayout } = layoutState;
-  const set = <K extends keyof Layout>(key: K, v: Layout[K]) => setLayout({ ...layout, [key]: v });
-
-  return (
-    <div className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-surface p-2.5">
-        <label htmlFor="layout-home-select" className="text-sm text-fg">
-          {t('settings.layout.homeLabel')}
-        </label>
-        <select
-          id="layout-home-select"
-          data-layout-home=""
-          value={layout.homeView}
-          onChange={(e) => set('homeView', e.target.value as LayoutHome)}
-          className="min-h-touch rounded-md bg-bg px-2.5 text-sm text-fg"
-        >
-          {LAYOUT_HOMES.map((h) => (
-            <option key={h.id} value={h.id}>
-              {homeLabel(t, h.id)}
-            </option>
-          ))}
-        </select>
-      </div>
-
-      <div className="flex flex-col gap-1.5">
-        <span className="text-sm text-fg">{t('settings.layout.pinLabel')}</span>
-        <div role="radiogroup" aria-label={t('settings.layout.pinLabel')} className="flex flex-wrap gap-1.5">
-          {LAYOUT_PINS.map((p) => (
-            <button
-              key={p.id}
-              type="button"
-              role="radio"
-              aria-checked={layout.pin === p.id}
-              data-layout-pin={p.id}
-              onClick={() => set('pin', p.id)}
-              className={cn(
-                'min-h-touch rounded-md px-3 text-xs transition-colors duration-fast',
-                layout.pin === p.id ? 'bg-surface-2 text-fg ring-2 ring-brand' : 'bg-surface text-fg-muted hover:text-fg',
-              )}
-            >
-              {pinLabel(t, p.id)}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      <div className="flex flex-col gap-1.5">
-        <span className="text-sm text-fg">{t('settings.layout.statusLabel')}</span>
-        <div className="flex flex-wrap gap-2">
-          {LAYOUT_STATUS_ITEMS.map((item) => {
-            const checked = layout.status.includes(item.id);
-            return (
-              <label
-                key={item.id}
-                className="inline-flex min-h-touch cursor-pointer items-center gap-2 rounded-md bg-surface px-2.5 text-xs text-fg"
-              >
-                <input
-                  type="checkbox"
-                  data-layout-status={item.id}
-                  checked={checked}
-                  onChange={() => set('status', toggleLayoutStatus(layout.status, item.id))}
-                />
-                {statusLabel(t, item.id)}
-              </label>
-            );
-          })}
-        </div>
-      </div>
     </div>
   );
 }
@@ -345,35 +208,39 @@ export function LayoutSavedSection({ layoutState }: { layoutState: ReturnType<ty
 
       {savedLayouts.length > 0 && (
         <ul className="flex flex-col gap-1.5" data-layout-saved-list="">
-          {savedLayouts.map((s) => (
-            <li key={s.id} className="flex min-h-touch items-center gap-2 rounded-lg bg-surface p-2">
-              <div className="min-w-0 flex-1">
-                <div className="truncate text-sm text-fg">{s.name}</div>
-                <div className="truncate text-xs text-fg-subtle">
-                  {presetLabel(t, s.layout.preset)} · {s.layout.density === 'compact' ? t('settings.opt.densityCompact') : t('settings.opt.densityComfortable')} · {pinLabel(t, s.layout.pin)}
+          {savedLayouts.map((s) => {
+            const visible = s.layout.agentRail.filter((e) => e.visible).map((e) => agentItemLabel(t, e.id));
+            const density = s.layout.density === 'compact' ? t('settings.opt.densityCompact') : t('settings.opt.densityComfortable');
+            return (
+              <li key={s.id} className="flex min-h-touch items-center gap-2 rounded-lg bg-surface p-2">
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-sm text-fg">{s.name}</div>
+                  <div className="truncate text-xs text-fg-subtle">
+                    {visible.length > 0 ? `${density} · ${visible.join(', ')}` : density}
+                  </div>
                 </div>
-              </div>
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                data-layout-apply={s.id}
-                onClick={() => applySavedLayout(s.id)}
-              >
-                {t('settings.layout.useBtn')}
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                aria-label={t('settings.layout.deleteNamed', { name: s.name })}
-                data-layout-delete={s.id}
-                onClick={() => deleteSavedLayout(s.id)}
-              >
-                <Trash2 className="size-4" strokeWidth={1.75} aria-hidden />
-              </Button>
-            </li>
-          ))}
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  data-layout-apply={s.id}
+                  onClick={() => applySavedLayout(s.id)}
+                >
+                  {t('settings.layout.useBtn')}
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={t('settings.layout.deleteNamed', { name: s.name })}
+                  data-layout-delete={s.id}
+                  onClick={() => deleteSavedLayout(s.id)}
+                >
+                  <Trash2 className="size-4" strokeWidth={1.75} aria-hidden />
+                </Button>
+              </li>
+            );
+          })}
         </ul>
       )}
     </div>
@@ -448,7 +315,7 @@ export function LayoutImportExportSection({ layoutState }: { layoutState: Return
           rows={4}
           value={importText}
           onChange={(e) => setImportText(e.target.value)}
-          placeholder='{"layout": {"preset": "standard", "nav": [["tasks", 1]]}}'
+          placeholder='{"layout": {"nav": [["tasks", 1]], "density": "compact"}}'
           className="w-full rounded-md bg-bg p-2 font-mono text-xs text-fg"
         />
         {importErr && (
