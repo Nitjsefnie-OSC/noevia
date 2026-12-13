@@ -2135,7 +2135,7 @@ async fn compact_turn_is_native_and_core_keeps_its_refusals() {
 /// nothing written.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn new_project_chat_is_native_and_writes_cores_entry_once() {
-    let f = spawn_front(true, true, true, &[]).await;
+    let f = spawn_front(true, true, true, &[("NOEVIA_RUST_CHAT_SAVES", "1")]).await;
     // Warm-up, as a fresh front's first turn adopts the loaded model.
     let (st, sse) = post_chat(
         f.addr,
@@ -2181,19 +2181,46 @@ async fn new_project_chat_is_native_and_writes_cores_entry_once() {
         panic!("chats")
     };
     assert_eq!(chats.len(), 2, "{chats:?}");
+    // #3836: a server-created project chat must emit a title event for its new chatId and
+    // replace the initial "New task" placeholder in projects.json.
+    assert!(
+        sse.contains(r#""type":"title""#) && sse.contains(&format!(r#""chatId":"{id}""#)),
+        "expected title event for new project chat {id}: {sse}"
+    );
+    let mut entry_title = String::new();
+    let mut entry_keys = Vec::new();
+    for _ in 0..50 {
+        let cur = js_json::wtf16::parse(
+            &std::fs::read_to_string(f.user_dir.join("projects.json")).unwrap(),
+        )
+        .unwrap();
+        let js_json::JValue::Arr(cur_list) = cur.get("projects") else {
+            panic!("projects")
+        };
+        let js_json::JValue::Arr(cur_chats) = cur_list[0].get("chats").clone() else {
+            panic!("chats")
+        };
+        entry_title = cur_chats[0].get("title").as_str().unwrap_or("").to_owned();
+        if let js_json::JValue::Obj(fields) = &cur_chats[0] {
+            entry_keys = fields.iter().map(|(k, _)| k.clone()).collect();
+        }
+        if entry_title == "QA Synthetic Title" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
     let entry = &chats[0];
     assert_eq!(entry.get("id").as_str(), Some(id.as_str()));
-    assert_eq!(entry.get("title").as_str(), Some("New task"));
+    assert_eq!(
+        entry_title, "QA Synthetic Title",
+        "placeholder must be replaced"
+    );
     assert_eq!(entry.get("preview").as_str(), Some(""));
     assert!(entry.get("updatedAt").as_num().is_some());
-    let js_json::JValue::Obj(fields) = entry else {
-        panic!("entry")
-    };
-    let keys: Vec<&str> = fields.iter().map(|(k, _)| k.as_str()).collect();
-    assert_eq!(keys, ["id", "title", "updatedAt", "preview"]);
+    assert_eq!(entry_keys, ["id", "title", "updatedAt", "preview"]);
     assert_eq!(chats[1].get("id").as_str(), Some("qa-old"));
 
-    // An empty chat id is none too (chat.cjs `body.chatId || null`).
+    // An empty chat id is none too (chat.cjs `body.chatId || null`), and also gets titled.
     let (st, sse) = post_chat(
         f.addr,
         Some(&f.jar),
@@ -2203,8 +2230,17 @@ async fn new_project_chat_is_native_and_writes_cores_entry_once() {
     .await;
     assert_eq!(st, 200, "{sse}");
     assert!(f.node.hits.lock().unwrap().is_empty());
-    let stored = std::fs::read_to_string(f.user_dir.join("projects.json")).unwrap();
-    assert_eq!(stored.matches("\"New task\"").count(), 2, "{stored}");
+    assert!(sse.contains(r#""type":"title""#), "{sse}");
+    let mut titled_count = 0;
+    for _ in 0..50 {
+        let stored = std::fs::read_to_string(f.user_dir.join("projects.json")).unwrap();
+        titled_count = stored.matches("\"QA Synthetic Title\"").count();
+        if titled_count == 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(titled_count, 2);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2234,7 +2270,7 @@ async fn new_project_chat_refusal_goes_to_core_with_nothing_written() {
 /// port-10: what core does for a project turn with no chat id, which the native preparation mirrors:
 /// one `saveChats(projectId, [{ id, title: 'New task', updatedAt, preview: '' }])` with an id of the
 /// shape `server_projects::chats::new_project_chat_id` makes, that id as the frame's chat id, context
-/// id and key and in the meta event, while the title and `record` read `body.chatId` (none).
+/// id, key, title.chatId (#3836) and in the meta event, while `record` reads `body.chatId` (none).
 fn port10_new_chat_checks(r: &js_json::JValue) {
     use js_json::JValue;
     let JValue::Arr(saves) = r.get("saves") else {
@@ -2273,7 +2309,7 @@ fn port10_new_chat_checks(r: &js_json::JValue) {
     for key in ["id", "contextId", "key"] {
         assert_eq!(chat.get(key).as_str(), Some(id), "chat.{key}");
     }
-    assert_eq!(chat.get("title").get("chatId").as_str(), Some(""));
+    assert_eq!(chat.get("title").get("chatId").as_str(), Some(id));
     assert_eq!(chat.get("title").get("listId").as_str(), Some("p10"));
     assert_eq!(chat.get("grantScope").as_str(), Some("project:p10"));
     assert_eq!(frame.get("turn").get("record"), &JValue::Bool(false));

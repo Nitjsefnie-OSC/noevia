@@ -161,13 +161,21 @@ function createProjectStore({
     return true;
   }
 
+  // #3418/#3836: a server-created project chat starts with placeholder 'New task'; treat it as replaceable
+  // for project chats (matching Rust chat_saves.rs), never for free chats.
+  const PROJECT_CHAT_PLACEHOLDER = 'New task';
+  function isReplaceableTitle(chatTitle, currentTitle, firstMessage, projectId) {
+    return chatTitle.isDerivedTitle(currentTitle, firstMessage)
+      || (!!projectId && currentTitle === PROJECT_CHAT_PLACEHOLDER);
+  }
+
   // #1785: a title generated after the chat's first reply. Same re-read as setChatFlags; the title is changed only
   // while the stored one is still derived from the first message (or missing), so a name the person gave wins.
   function setChatTitle(projectId, chatId, title, firstMessage) {
     if (typeof title !== 'string' || !title.trim()) return false;
     const chatTitle = require('./chat-title.cjs');
     return applyChatMeta(projectId, chatId, (meta) => {
-      if (!chatTitle.isDerivedTitle(meta.title, firstMessage)) return false;
+      if (!isReplaceableTitle(chatTitle, meta.title, firstMessage, projectId)) return false;
       meta.title = title.trim().slice(0, chatTitle.TITLE_MAX);
       return true;
     });
@@ -178,7 +186,7 @@ function createProjectStore({
   function chatAutoNamed(projectId, chatId, firstMessage) {
     const list = projectId ? getProject(projectId)?.chats : FREE_CHATS;
     const meta = Array.isArray(list) ? list.find((c) => c && c.id === chatId) : null;
-    return !meta || require('./chat-title.cjs').isDerivedTitle(meta.title, firstMessage);
+    return !meta || isReplaceableTitle(require('./chat-title.cjs'), meta.title, firstMessage, projectId);
   }
 
   function saveFreeChats(list) {
