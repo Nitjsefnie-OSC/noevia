@@ -168,6 +168,12 @@ export const deleteUser = (id: string, username: string) => apiFetch(`/api/admin
 });
 export interface StorageConnection { kind: 'local' | 'nextcloud' | 'webdav' | 's3'; baseUrl: string; bucket?: string; region?: string; username: string; corpusRoot: string; secretConfigured?: boolean; secretNeedsReauth?: boolean }
 export const fetchStorage = () => getJson<StorageConnection>('/api/integrations/storage');
+export interface StorageBrowseEntry { name: string; path: string; isDir: boolean; size: number | null; ext: string }
+/** Browse folders/files in the account's connected storage (GET /api/integrations/storage/files[/<path>]). */
+export function listStorageFiles(relPath = ''): Promise<{ entries: StorageBrowseEntry[] }> {
+  const segs = relPath.split('/').filter(Boolean).map(encodeURIComponent).join('/');
+  return getJson<{ entries: StorageBrowseEntry[] }>(segs ? `/api/integrations/storage/files/${segs}` : '/api/integrations/storage/files');
+}
 /** #770: the server checks a WebDAV/Nextcloud login before saving. A rejected login throws an
  *  error carrying `code: 'storageLoginRejected'`; an unreachable server saves with `warningCode`. */
 export type StorageSaveResult = StorageConnection & { warning?: string; warningCode?: 'storageUnverified' | 'storageThrottled'; status?: number; reason?: 'redirect' | 'timeout' | 'network'; retryAfter?: number };
@@ -475,7 +481,7 @@ export function deleteProject(projectId: string): Promise<{ ok: true }> {
 
 export function saveProjectConfig(
   projectId: string,
-  patch: Partial<Pick<Project, 'name' | 'goal' | 'instructions' | 'memories' | 'files' | 'icon' | 'color' | 'archived' | 'pinned'>> & {
+  patch: Partial<Pick<Project, 'name' | 'goal' | 'instructions' | 'memories' | 'files' | 'sourceFolders' | 'icon' | 'color' | 'archived' | 'pinned'>> & {
     /** #228: null clears the project's stored model (Auto sends it so a stale model is not left behind). */
     model?: string | null;
     provider?: string;

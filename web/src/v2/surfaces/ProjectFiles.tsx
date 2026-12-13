@@ -1,5 +1,5 @@
 import { useRef, useState, type DragEvent, type RefObject } from 'react';
-import { Download, FileText, FolderUp, Image as ImageIcon, Upload } from 'lucide-react';
+import { ArrowLeft, Download, FileText, Folder, FolderPlus, FolderUp, Image as ImageIcon, RefreshCw, Upload, X } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { plainError } from '../lib/errors';
 import { uploadLimitsNote, deleteCopy, fileRows, folderLimitsNote, skipText, type FileRow } from '../lib/projects-model';
@@ -7,11 +7,12 @@ import { realUploadApi, useProjectUploads, type UploadApi } from '../data/projec
 import { Button } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
 import { Card, CardHeader, CardTitle } from '../components/ui/card';
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '../components/ui/alert-dialog';
 import { useWorkspace } from '../data/workspace';
-import { deleteProjectFile, deleteProjectImage, saveProjectConfig } from '../../shared/api';
+import { deleteProjectFile, deleteProjectImage, listStorageFiles, saveProjectConfig, syncProjectSources, type StorageBrowseEntry } from '../../shared/api';
 import { filesAfterRemoval } from '../../shared/project-files';
 import { dragHasFiles, fromDrop, fromInput } from '../../shared/folder-import';
 import type { Project } from '../../shared/types';
@@ -131,6 +132,7 @@ export function FilesCard({ project, api = realUploadApi, skillFiles = [] }: { p
           <ul aria-label={t('projects.files.unreadableList')} className="flex flex-col">{kept.map((r) => <FileLine key={r.key} row={r} busy={removing} onAsk={setAsking} />)}</ul>
         </div>
       )}
+      <LinkedFoldersSection project={project} onChanged={refresh} />
       <AlertDialog open={!!asking} onOpenChange={(o) => { if (!o && !removing) setAsking(null); }}>
         <AlertDialogContent>
           <AlertDialogHeader><AlertDialogTitle>{copy?.title}</AlertDialogTitle><AlertDialogDescription>{copy?.body}</AlertDialogDescription></AlertDialogHeader>
@@ -141,6 +143,185 @@ export function FilesCard({ project, api = realUploadApi, skillFiles = [] }: { p
         </AlertDialogContent>
       </AlertDialog>
     </Card>
+  );
+}
+
+
+const MAX_LINKED_FOLDERS = 10;
+
+/** D6: view, browse/link, remove, and refresh storage folders linked to this project (POST /api/projects/:id/config sourceFolders + GET /api/integrations/storage/files + POST .../sources/sync). */
+function LinkedFoldersSection({ project, onChanged }: { project: Project; onChanged: () => Promise<void> }) {
+  const t = useT();
+  const folders = project.sourceFolders ?? [];
+  const [busy, setBusy] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [browsePath, setBrowsePath] = useState('');
+  const [entries, setEntries] = useState<StorageBrowseEntry[]>([]);
+  const [loadingBrowse, setLoadingBrowse] = useState(false);
+  const [browseErr, setBrowseErr] = useState<string | null>(null);
+
+  const loadFolder = async (nextPath: string) => {
+    setLoadingBrowse(true);
+    setBrowseErr(null);
+    setBrowsePath(nextPath);
+    try {
+      const res = await listStorageFiles(nextPath);
+      setEntries((res.entries || []).filter((e) => e.isDir));
+    } catch (e) {
+      setEntries([]);
+      setBrowseErr(plainError(e, t('projects.files.linkedBrowseFailed')));
+    } finally {
+      setLoadingBrowse(false);
+    }
+  };
+
+  const openPicker = () => {
+    setPickerOpen(true);
+    void loadFolder('');
+  };
+
+  const linkFolder = async (folderPath: string) => {
+    const clean = folderPath.trim().replace(/^\/+|\/+$/g, '');
+    if (!clean || folders.includes(clean) || folders.length >= MAX_LINKED_FOLDERS || busy) return;
+    setBusy(true);
+    setErr(null);
+    try {
+      const next = [...folders, clean].slice(0, MAX_LINKED_FOLDERS);
+      await saveProjectConfig(project.id, { sourceFolders: next });
+      await syncProjectSources(project.id, { storageRetry: true }).catch(() => undefined);
+      await onChanged();
+      setPickerOpen(false);
+    } catch (e) {
+      setErr(plainError(e, t('projects.files.linkedSaveFailed')));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const removeFolder = async (folderPath: string) => {
+    if (busy) return;
+    setBusy(true);
+    setErr(null);
+    try {
+      const next = folders.filter((f) => f !== folderPath);
+      await saveProjectConfig(project.id, { sourceFolders: next });
+      await onChanged();
+    } catch (e) {
+      setErr(plainError(e, t('projects.files.linkedSaveFailed')));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const refreshFromStorage = async () => {
+    if (syncing || folders.length === 0) return;
+    setSyncing(true);
+    setErr(null);
+    try {
+      await syncProjectSources(project.id, { storageRetry: true });
+      await onChanged();
+    } catch (e) {
+      setErr(plainError(e, t('projects.files.linkedSyncFailed')));
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const parentPath = browsePath.includes('/') ? browsePath.slice(0, browsePath.lastIndexOf('/')) : '';
+
+  return (
+    <div data-project-linked-folders className="flex flex-col gap-2 border-t border-border pt-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs font-medium text-fg-muted">{t('projects.files.linkedTitle')}</span>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {folders.length > 0 && (
+            <Button variant="ghost" size="sm" data-linked-folder-sync disabled={syncing || busy} onClick={() => void refreshFromStorage()}>
+              <RefreshCw className={cn('size-3.5', syncing && 'animate-spin')} strokeWidth={1.75} />
+              {syncing ? t('projects.files.linkedSyncing') : t('projects.files.linkedRefresh')}
+            </Button>
+          )}
+          <Button variant="ghost" size="sm" data-linked-folder-add disabled={busy || folders.length >= MAX_LINKED_FOLDERS} onClick={openPicker}>
+            <FolderPlus className="size-3.5" strokeWidth={1.75} />
+            {t('projects.files.linkedAdd')}
+          </Button>
+        </div>
+      </div>
+      {err && <p role="alert" className="text-xs text-danger">{err}</p>}
+      {folders.length > 0 ? (
+        <ul className="flex flex-col gap-1">
+          {folders.map((f) => (
+            <li key={f} className="flex items-center justify-between gap-2 rounded-md bg-field/60 px-2.5 py-1.5 text-sm">
+              <span className="flex min-w-0 items-center gap-2">
+                <Folder className="size-4 shrink-0 text-fg-subtle" strokeWidth={1.75} />
+                <span className="truncate">{f}</span>
+              </span>
+              <Button
+                variant="ghost"
+                size="sm"
+                data-linked-folder-remove={f}
+                aria-label={t('projects.files.linkedRemoveAria', { folder: f })}
+                disabled={busy}
+                onClick={() => void removeFolder(f)}
+              >
+                <X className="size-3.5" strokeWidth={1.75} />
+              </Button>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="text-xs text-fg-subtle">{t('projects.files.linkedEmpty')}</p>
+      )}
+      <Dialog open={pickerOpen} onOpenChange={(o) => { if (!busy) setPickerOpen(o); }}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>{t('projects.files.linkedPickerTitle')}</DialogTitle>
+          </DialogHeader>
+          <div className="flex flex-col gap-3">
+            <div className="flex items-center justify-between gap-2 text-xs text-fg-subtle">
+              <span className="truncate">{browsePath || '/'}</span>
+              <div className="flex items-center gap-1.5">
+                {browsePath && (
+                  <Button variant="ghost" size="sm" onClick={() => void loadFolder(parentPath)} disabled={loadingBrowse}>
+                    <ArrowLeft className="size-3.5" strokeWidth={1.75} />
+                    {t('projects.files.linkedUp')}
+                  </Button>
+                )}
+                {browsePath && !folders.includes(browsePath) && (
+                  <Button size="sm" data-browse-link={browsePath} disabled={busy} onClick={() => void linkFolder(browsePath)}>
+                    {t('projects.files.linkedUseThis')}
+                  </Button>
+                )}
+              </div>
+            </div>
+            {loadingBrowse && <p className="text-xs text-fg-subtle">{t('projects.files.linkedLoading')}</p>}
+            {browseErr && <p role="alert" className="text-xs text-danger">{browseErr}</p>}
+            {!loadingBrowse && !browseErr && entries.length === 0 && (
+              <p className="text-xs text-fg-subtle">{t('projects.files.linkedNoSubfolders')}</p>
+            )}
+            {!loadingBrowse && entries.length > 0 && (
+              <ul className="flex max-h-64 flex-col gap-1 overflow-y-auto">
+                {entries.map((entry) => {
+                  const already = folders.includes(entry.path);
+                  return (
+                    <li key={entry.path} className="flex items-center justify-between gap-2 rounded-md px-2 py-1 hover:bg-hover">
+                      <button type="button" onClick={() => void loadFolder(entry.path)} className="flex min-w-0 flex-1 items-center gap-2 text-left text-sm">
+                        <Folder className="size-4 shrink-0 text-fg-subtle" strokeWidth={1.75} />
+                        <span className="truncate">{entry.name}</span>
+                      </button>
+                      <Button variant="ghost" size="sm" data-browse-link={entry.path} disabled={busy || already} onClick={() => void linkFolder(entry.path)}>
+                        {already ? t('projects.files.linkedAlready') : t('projects.files.linkedSelect')}
+                      </Button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        </DialogContent>
+      </Dialog>
+    </div>
   );
 }
 
