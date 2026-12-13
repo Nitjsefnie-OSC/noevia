@@ -488,3 +488,58 @@ test('calendar follows local weeks and UTC month boundaries and clips future day
   assert.equal(move('2024-12-11', 'Enter'), null);
   assert.deepEqual([0, 1, 35, 36, 70, 71].map(intensity), [0, 1, 1, 2, 2, 3]);
 });
+
+// ── D3: This month beside the calendar and as a sheet (redesign 1G) ─────────────────────────────
+
+const FIRST = `${MONTH}-01`;
+const MONTH_FILES = TODAY === FIRST
+  ? { [`Entries/${TODAY}.md`]: `# ${TODAY}\n\nOne synthetic two three four.\n` }
+  : { [`Entries/${FIRST}.md`]: `# ${FIRST}\n\nOne two three.\n`, [`Entries/${TODAY}.md`]: `# ${TODAY}\n\nOne synthetic two three four.\n` };
+
+test('this month: the summary counts the loaded month only, lists written days newest first, and a day opens its file with no write and no extra read', async () => {
+  await withDom(async ({ mount, screen, settle, click, q, qa, world }) => {
+    await mount(await screen());
+    await settle();
+    const aside = await (async () => { for (let i = 0; i < 40 && !q('.journal-aside [data-month-summary]'); i++) await settle(); return q('.journal-aside'); })();
+    assert.ok(aside, 'the summary is drawn once the month is read');
+    const days = Object.keys(MONTH_FILES).sort().reverse();
+    const words = TODAY === FIRST ? 5 : 3 + 5;
+    assert.match(aside.textContent, new RegExp(`Days with entries: ${days.length} · Words: ${words}`));
+    assert.deepEqual(qa('.journal-aside [data-summary-day]').map((b) => b.dataset.summaryDay), days.map((p) => p.slice(8, 18)));
+    const monthReads = () => world.requests.filter((r) => r.url.startsWith('/api/diary/today?month=')).length;
+    const before = monthReads();
+    const target = days[days.length - 1].slice(8, 18);
+    await click(q(`.journal-aside [data-summary-day="${target}"]`));
+    await settle();
+    assert.ok(world.requests.some((r) => r.method === 'POST' && r.body?.path === `Entries/${target}.md`), 'the chosen day file is opened');
+    assert.equal(puts(world).length, 0, 'opening a day writes nothing');
+    assert.ok(monthReads() - before <= 1, 'no background reads for the summary');
+  }, { files: MONTH_FILES });
+});
+
+test('this month: an empty month says so instead of showing an empty list', async () => {
+  await withDom(async ({ mount, screen, settle, q }) => {
+    await mount(await screen());
+    for (let i = 0; i < 40 && !q('.journal-aside [data-month-summary]'); i++) await settle();
+    assert.match(q('.journal-aside').textContent, /Nothing written this month yet\./);
+  }, { files: {} });
+});
+
+test('this month: on a narrow screen the same summary opens as a sheet and a day in it opens that day', async () => {
+  await withDom(async ({ mount, screen, settle, click, q, world }) => {
+    await mount(await screen());
+    for (let i = 0; i < 40 && !q('.journal-month-button'); i++) await settle();
+    const button = q('.journal-month-button');
+    assert.ok(button, 'the This month button is there once the month is read');
+    assert.equal(button.getAttribute('aria-haspopup'), 'dialog');
+    await click(button);
+    await settle(120);
+    const sheet = document.querySelector('[data-slot="drawer-content"] [data-month-summary]');
+    assert.ok(sheet, 'the sheet holds the month summary');
+    await click(sheet.querySelector('[data-summary-day]'));
+    await settle(120);
+    assert.equal(document.querySelector('[data-slot="drawer-content"]'), null, 'the sheet closes');
+    assert.ok(world.requests.some((r) => r.method === 'POST' && /^Entries\/\d{4}-\d{2}-\d{2}\.md$/.test(r.body?.path ?? '')));
+    assert.equal(puts(world).length, 0);
+  }, { files: MONTH_FILES });
+});

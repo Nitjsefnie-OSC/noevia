@@ -61,3 +61,29 @@
   .journal-calendar .journal-toolbar { gap: 0; margin-inline: -8px; }
   .journal-toolbar .journal-heading { font-size: var(--text-lg); }
 }
+
+/* This month (D3): beside the calendar once the journal has 860px of room; below that, the same summary opens as a bottom sheet. */
+.journal-calendar { container: journal / inline-size; }
+.journal-aside { display: none; }
+.journal-month-button { gap: 6px; background: var(--surface); }
+.journal-month-button svg { width: 16px; height: 16px; }
+@container journal (min-width: 860px) {
+  .journal-month { display: grid; grid-template-columns: minmax(0, 1fr) 248px; gap: 32px; align-items: start; }
+  .journal-aside { display: flex; flex-direction: column; gap: 8px; padding-inline-start: 24px; border-inline-start: 1px solid var(--border); }
+  /* Beats the calendar's own `.journal-calendar button { display: inline-flex }`. */
+  .journal-calendar .journal-month-button { display: none; }
+}
+.journal-aside-title { font-size: var(--text-sm); font-weight: 500; color: var(--text-muted); line-height: 44px; }
+.journal-summary { display: flex; flex-direction: column; gap: 4px; }
+.journal-summary-total { font-size: var(--text-base); color: var(--text); padding-block-end: 8px; }
+.journal-summary-days { display: flex; flex-direction: column; list-style: none; margin: 0; padding: 0; }
+.journal-summary-days button {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%;
+  min-height: 44px; padding-inline: 8px; border-radius: var(--radius-md); color: var(--text); font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums; touch-action: manipulation;
+}
+.journal-summary-words { color: var(--text-subtle); }
+.journal-summary-days button:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; }
+.journal-sheet { padding: 4px 16px 16px; overflow-y: auto; }
+@media (hover: hover) { .journal-summary-days button:hover { background: var(--hover); } }
+.journal-column.journal-wide [role="tabpanel"] > :not(.journal-calendar):not(.journal-view) { width: 100%; max-width: var(--diary-max); }

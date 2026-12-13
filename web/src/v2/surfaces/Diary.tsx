@@ -134,7 +134,7 @@ export function DiarySurface() {
 
   return (
     <SurfaceLayout title={t('diary.title')}>
-      <Column width={tab === 'files' ? 'page' : 'diary'} className="journal-column flex flex-col gap-6 py-12">
+      <Column width={tab === 'files' || (tab === 'journal' && view === 'calendar') ? 'page' : 'diary'} className={cn('journal-column flex flex-col gap-6 py-12', tab === 'journal' && view === 'calendar' && 'journal-wide')}>
         <div className="flex flex-col gap-1">
           <span className="mb-2 flex items-center gap-2 text-xs text-fg-subtle"><NoeviaMark tone="mono" className="size-4" />{t('diary.privateJournal')}</span>
           <h1 className="font-display font-display-greeting text-display">{t('diary.title')}</h1>
