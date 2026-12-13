@@ -15,6 +15,7 @@ import '../i18n/settings';
 import { cn } from '../lib/utils';
 import type { CliName } from '../../shared/cli-providers-api';
 import { SettingCard, SettingRow } from './settings-ui';
+import { AgentProvidersCard } from './AgentProvidersCard';
 
 type Pick = CliName | 'local';
 
@@ -96,6 +97,7 @@ export function ProvidersPane() {
           )}
         </div>
       </div>
+      <AgentProvidersCard refresh={checkedAt} />
     </div>
   );
 }

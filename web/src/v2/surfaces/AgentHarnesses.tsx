@@ -33,7 +33,7 @@ type ListState =
   | { kind: 'ready'; harnesses: Harness[] };
 
 /** Reads the harness registry once the `codeHarness` switch is known. Off, a 404 or a 405 all mean "not on this server": no fake list. */
-function useHarnesses(): [ListState, () => void] {
+export function useHarnesses(): [ListState, () => void] {
   const flag = useFeature('codeHarness');
   const [state, setState] = useState<ListState>({ kind: 'loading' });
   const [attempt, setAttempt] = useState(0);
