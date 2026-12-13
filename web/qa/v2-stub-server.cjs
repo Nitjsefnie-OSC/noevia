@@ -32,6 +32,7 @@
 //   Chat and gone roles (#3505): QA_ROLE_FALLBACK=1 makes every reply say Smart's gone model was replaced (meta `fallbacks` and `routingDecision.fallbacks`; =bare sends only the meta list); QA_ROLES_STALE=1 makes every chat send answer the 409 `auto_roles_stale` with `missing` (=old: the English sentence only, no code).
 //   QA_REFUSE_LONG=<chars> (#3603) refuses a chat message longer than that as the server does: an `error` event with code `message_too_long` and no reply text.
 //   QA_ENGINE=http://127.0.0.1:18000/v1 QA_ENGINE_MODEL=<model> routes chat to a live llama.cpp engine (via ssh -L); QA_DIST=<dir> serves another build. Sign in as qa-v2 / qa-v2-password.
+//   QA_AGENTS_MEMBERS=1 (with AGENTS_BACKEND=1 QA_AGENT_STATES=1) serves the synthetic agent states to members too, not only the administrator.
 //   QA_HARNESSES=1 (UI PR4, plan 2026-12-03-9slot-autorouter §3) turns codeHarness on and serves GET /api/code/harnesses (neutral labels, one unavailable with `cannot_pin`,
 //   one signed out with a CLI login) and GET/PUT /api/code/policy (the §3.3 profile; Always for a write answers 400). A chat message containing 'cloud-answer' streams
 //   `answered_by` (kind cloud) and one containing 'busy-lane' streams an `overflow` event, so the chip and the notice can be seen.
@@ -2300,7 +2301,8 @@ http.createServer(async (req, res) => {
   if (p.startsWith('/api/agents/') || p === '/api/agents') {
     const mode = process.env.AGENTS_BACKEND || '';
     // Off or not allowed: every agents path is the same 404 as any unknown path (contract).
-    if (mode !== '1' || (AGENT_STATES && (!state.signedIn || USER.id !== 'u-qa'))) return json({ error: 'not found' }, 404);
+    // QA_AGENTS_MEMBERS=1 opens the synthetic agent states to every signed-in account, so a member with Agents access can be tested.
+    if (mode !== '1' || (AGENT_STATES && (!state.signedIn || (USER.id !== 'u-qa' && process.env.QA_AGENTS_MEMBERS !== '1')))) return json({ error: 'not found' }, 404);
     if (state.agentsFlags.fail500) { if (req.method === 'GET' && p === '/api/agents/summary') state.agentsLog.errors.push(Date.now()); return json({ error: 'internal error' }, 500); }
     const hex = () => [...Array(32)].map(() => Math.floor(Math.random() * 16).toString(16)).join('');
     const sinceParam = Number(url.searchParams.get('since'));
