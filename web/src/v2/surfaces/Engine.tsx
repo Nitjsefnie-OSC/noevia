@@ -36,6 +36,7 @@ import { cancelDownloadJob, fetchAutotuneStatus, fetchDownloadJobs, fetchUnregis
 import { isModelFile, sectionFor } from '../data/hf-paste';
 import { fetchTuneQueue, startQueuedTune } from '../data/model-catalog';
 import { compactCount, usageGrid } from '../data/usage-grid';
+import { EngineCalibration } from './EngineCalibration';
 import { useEngineStatsState } from '../data/engine-status';
 import { usePolled } from '../data/poll';
 import { useFeature } from '../data/features';
@@ -668,6 +669,7 @@ function AutoTunePicker({ models, roles }: { models: InstalledModel[] | null; ro
         </select>
       </label>
       <AutoTune model={model} />
+      <EngineCalibration model={model} />
     </div>
   );
 }
