@@ -1,5 +1,5 @@
-import { useMemo, useState, type FormEvent, type ReactNode } from 'react';
-import { ArrowUp, ChevronRight, Pause, Play, RotateCw, Shield, Square, TriangleAlert, X } from 'lucide-react';
+import { useMemo, useState, type ReactNode } from 'react';
+import { ChevronRight, Pause, Play, RotateCw, Square, TriangleAlert, X } from 'lucide-react';
 import { NoeviaMark } from '../components/NoeviaMark';
 import {
   AlertDialog,
@@ -27,6 +27,7 @@ import { formatCount } from '../i18n/format';
 import '../i18n/agents';
 import '../i18n/common';
 import './agent-home.css';
+import { AgentDraft } from './AgentDraft';
 
 export interface AgentHomeDiff {
   file: string;
@@ -166,8 +167,6 @@ export function AgentHome({
 }: AgentHomeProps) {
   const t = useT();
   const liveCode = useActiveTasks();
-  const [draft, setDraft] = useState('');
-  const [draftSubmitted, setDraftSubmitted] = useState(false);
   const [ctlBusy, setCtlBusy] = useState<'brief' | 'pause' | 'stop' | null>(null);
   const [ctlNote, setCtlNote] = useState<{ tone: 'ok' | 'error'; text: string; runId?: string } | null>(null);
   const [confirm, setConfirm] = useState<'pause' | 'stop' | null>(null);
@@ -264,11 +263,6 @@ export function AgentHome({
         : status === 'waiting_approval'
           ? t('agents.live.waiting')
           : status;
-
-  const handleDraftSubmit = (e: FormEvent) => {
-    e.preventDefault();
-    setDraftSubmitted(true);
-  };
 
   const handleRunBrief = async () => {
     setCtlBusy('brief');
@@ -414,36 +408,7 @@ export function AgentHome({
         )}
       </header>
 
-      <div data-agent-composer="">
-        <form onSubmit={handleDraftSubmit} autoComplete="off">
-          <label className="sr-only" htmlFor="agent-home-draft">{t('agents.home.draftLabel')}</label>
-          <textarea
-            id="agent-home-draft"
-            rows={2}
-            value={draft}
-            onChange={(e) => {
-              setDraft(e.target.value);
-              if (draftSubmitted) setDraftSubmitted(false);
-            }}
-            placeholder={t('agents.home.draftPlaceholder')}
-          />
-          <div data-agent-composer-row="">
-            <span className="inline-flex min-w-0 items-center gap-1.5 text-xs text-fg-subtle">
-              <Shield className="size-3.5 shrink-0" strokeWidth={1.75} aria-hidden />
-              <span>{t('agents.home.draftUnavailable')}</span>
-            </span>
-            <button
-              type="submit"
-              disabled
-              data-agent-action="secondary"
-              aria-label={t('agents.home.startAria')}
-              title={t('agents.home.draftUnavailable')}
-            >
-              <ArrowUp className="size-4" strokeWidth={1.75} aria-hidden />
-            </button>
-          </div>
-        </form>
-      </div>
+      <AgentDraft />
 
       {(live || !errorText) && (
       <div data-agent-note="">
@@ -487,12 +452,6 @@ export function AgentHome({
           </>
         )}
       </div>
-      )}
-
-      {draftSubmitted && (
-        <p role="status" data-agent-note="">
-          {t('agents.home.draftNotice')}
-        </p>
       )}
 
       {ctlNote && (
