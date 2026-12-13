@@ -348,7 +348,7 @@ export const EN_GB_AGENTS = {
   "agents.draft.copy": "Copy draft",
   "agents.draft.copied": "Copied",
   "agents.draft.copyFailed": "Select the text to copy it manually.",
-  "agents.draft.ask": "Ask first",
+  "agents.draft.ask": "Ask me",
   "agents.draft.askLong": "Ask before changes",
   "agents.draft.approval": "Approval preference",
   "agents.draft.readOnly": "Read only",
