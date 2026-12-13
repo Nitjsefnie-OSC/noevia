@@ -37,6 +37,10 @@ export function formatLongDay(v: When, withYear = false, locale: string = active
 export function formatClock(v: When, locale: string = activeLocale()): string {
   const d = asDate(v); return d ? dateFormat(locale, { hour: '2-digit', minute: '2-digit', hour12: false }).format(d) : '';
 }
+/** A time of day with seconds, 24-hour: "09:30:05" (steps of one run, which are often seconds apart). */
+export function formatClockSeconds(v: When, locale: string = activeLocale()): string {
+  const d = asDate(v); return d ? dateFormat(locale, { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(d) : '';
+}
 /** Short weekday ("Tue"). */
 export function formatWeekday(v: When, locale: string = activeLocale()): string {
   const d = asDate(v); return d ? dateFormat(locale, { weekday: 'short' }).format(d) : '';
