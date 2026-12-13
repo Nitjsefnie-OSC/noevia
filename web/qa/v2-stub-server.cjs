@@ -382,9 +382,12 @@ const state = {
     // G5: old enough for the retention preview to count it (the 30 and 90 day periods), so the confirmation has a real number to show.
     { id: 'qa-c4', title: 'QA V2 old chat from last summer', preview: 'old', updatedAt: now - 120 * 86400000 },
   ],
-  projects: [{ id: 'proj-qa1', name: 'QA HomeLab', goal: '', instructions: '', memories: ['Uses Unraid on the garage box', 'Backups run at night'], files: [{ name: 'dinner-plan.md', chars: 1200 }, { name: 'unraid-shares.csv', chars: 800 }], routing: PER_CHAT_MODEL ? 'manual' : 'auto', ...(PER_CHAT_MODEL ? { model: 'Synthetic-27B' } : {}), chats: [
-    { id: 'qa-p1', title: 'QA V2 Unraid shares', preview: 'shares', updatedAt: now - 86400000 },
-  ] }],
+  projects: [
+    { id: 'proj-qa1', name: 'QA HomeLab', goal: '', instructions: '', updatedAt: now - 60000, memories: ['Uses Unraid on the garage box', 'Backups run at night'], files: [{ name: 'dinner-plan.md', chars: 1200 }, { name: 'unraid-shares.csv', chars: 800 }], routing: PER_CHAT_MODEL ? 'manual' : 'auto', ...(PER_CHAT_MODEL ? { model: 'Synthetic-27B' } : {}), chats: process.env.QA_MANY_PROJECT_CHATS === '1' ? Array.from({ length: 10 }, (_, i) => ({ id: `qa-p${i + 1}`, title: `QA V2 HomeLab chat ${i + 1}`, preview: 'notes', updatedAt: now - (i + 1) * 3600000 })) : [
+      { id: 'qa-p1', title: 'QA V2 Unraid shares', preview: 'shares', updatedAt: now - 86400000 },
+    ] },
+    ...(process.env.QA_MANY_PROJECT_CHATS === '1' ? [{ id: 'proj-qa2', name: 'Alpha Notes', goal: 'Initial synthetic goal', icon: 'book', pinned: false, instructions: '', updatedAt: now - 7200000, memories: [], files: [], routing: 'auto', chats: [{ id: 'qa-p2a', title: 'Alpha first chat', preview: 'alpha', updatedAt: now - 7200000 }] }] : []),
+  ],
   history: {
     'qa-c1': [
       { role: 'user', content: 'QA: how should I offload KV for the 27B?' },
@@ -1146,7 +1149,7 @@ http.createServer(async (req, res) => {
   if (p === '/api/freechats') { const before = new Map(state.freeChats.map((c) => [c.id, c])); state.freeChats = (b.chats || []).map((c) => keepModelChoice(c, before.get(c.id))); return json({ ok: true }); }
   let m;
   if ((m = /^\/api\/projects\/([^/]+)\/chats$/.exec(p))) { const pr = state.projects.find((x) => x.id === m[1]); if (pr) { const before = new Map((pr.chats || []).map((c) => [c.id, c])); pr.chats = (b.chats || []).map((c) => keepModelChoice(c, before.get(c.id))); } return json({ ok: true }); }
-  if ((m = /^\/api\/projects\/([^/]+)\/config$/.exec(p))) { const pr = m[1] === 'diary-extras' && state.diaryExtras ? state.diaryExtras : state.projects.find((x) => x.id === m[1]); Object.assign(pr || {}, b); if (pr && b.model === null) delete pr.model; /* #228: model:null clears the stored model, as the real server does */ return json({ ok: true }); }
+  if ((m = /^\/api\/projects\/([^/]+)\/config$/.exec(p))) { const pr = m[1] === 'diary-extras' && state.diaryExtras ? state.diaryExtras : state.projects.find((x) => x.id === m[1]); if (pr) { Object.assign(pr, b); if (typeof b.name === 'string' && b.name.trim()) pr.name = b.name.trim().slice(0, 120); if (b.model === null) delete pr.model; } return json({ ok: true }); }
   // Project files (v2 Projects): upload runs as a job the page polls; a name already stored is refused as classic's server does; synthetic only.
   if ((m = /^\/api\/projects\/([^/]+)\/upload$/.exec(p)) && req.method === 'POST') {
     const pr = state.projects.find((x) => x.id === m[1]) || Object.values(state.contexts).find((x) => x.id === m[1]);

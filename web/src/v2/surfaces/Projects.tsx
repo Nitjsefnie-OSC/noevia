@@ -1,6 +1,6 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { plainError } from '../lib/errors';
-import { Archive, ArchiveRestore, ArrowLeft, FileText, Folder, Link2, MoreHorizontal, Plus, Search, Server, Sparkles, UtensilsCrossed, type LucideIcon } from 'lucide-react';
+import { Archive, ArchiveRestore, ArrowLeft, BarChart3, BookOpen, Briefcase, Code2, Coffee, FileText, FlaskConical, Folder, Globe, GraduationCap, Heart, Home, Lightbulb, Link2, MoreHorizontal, Music, Pencil, Pin, PinOff, Plane, Plus, Search, Server, Sparkles, Sprout, Star, Terminal, UtensilsCrossed, type LucideIcon } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { useIsMobile } from '../lib/use-mobile';
 import { Button } from '../components/ui/button';
@@ -25,23 +25,112 @@ import { queueProjectChat } from '../data/new-chat';
 import { shortAge, useWorkspace } from '../data/workspace';
 import { useSourceSync } from '../data/use-source-sync';
 import { useShowUnfinished } from '../lib/unfinished';
-import { createProject, deleteProject } from '../../shared/api';
+import { createProject, deleteProject, saveProjectConfig } from '../../shared/api';
 import type { Project } from '../../shared/types';
 import { ArchiveDialog, InstructionsCard, MemoryCard, useSetArchived } from './ProjectCards';
 import { FilesCard } from './ProjectFiles';
 import { SkillsCard } from './ProjectSkills';
 import { ProjectTabsHost } from './ProjectTabs';
-import { splitProjects } from '../lib/projects-model';
+import { pinPatch, splitProjects, type ProjectSort } from '../lib/projects-model';
 import '../i18n/common';
 import '../i18n/shell';
 import '../i18n/projects';
 import { useT } from '../i18n';
 
+const PROJECT_ICON_OPTIONS: readonly string[] = [
+  'folder', 'book', 'study', 'pencil', 'code', 'terminal', 'music', 'heart', 'plant',
+  'work', 'chart', 'globe', 'plane', 'flask', 'coffee', 'home', 'star', 'spark',
+];
+
 const PROJECT_ICON: Record<string, LucideIcon> = {
+  folder: Folder,
+  book: BookOpen,
+  study: GraduationCap,
+  pencil: Pencil,
+  code: Code2,
+  terminal: Terminal,
+  music: Music,
+  heart: Heart,
+  plant: Sprout,
+  work: Briefcase,
+  chart: BarChart3,
+  globe: Globe,
+  plane: Plane,
+  flask: FlaskConical,
+  coffee: Coffee,
+  home: Home,
+  star: Star,
+  spark: Lightbulb,
   server: Server,
   sparkles: Sparkles,
   utensils: UtensilsCrossed,
 };
+
+function EditProjectDialog({ project, onClose }: { project: Project | null; onClose: () => void }) {
+  const t = useT();
+  const { refresh } = useWorkspace();
+  const [name, setName] = useState('');
+  const [goal, setGoal] = useState('');
+  const [icon, setIcon] = useState('folder');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!project) return;
+    setName(project.name);
+    setGoal(project.goal || '');
+    setIcon(project.icon && PROJECT_ICON_OPTIONS.includes(project.icon) ? project.icon : 'folder');
+    setError(null);
+  }, [project]);
+  const submit = async () => {
+    if (!project || !name.trim() || busy) return;
+    setBusy(true); setError(null);
+    try {
+      await saveProjectConfig(project.id, { name: name.trim(), goal: goal.trim(), icon });
+      await refresh();
+      onClose();
+    } catch (e) {
+      setError(plainError(e, t('projects.edit.failed')));
+    } finally { setBusy(false); }
+  };
+  return (
+    <Dialog open={!!project} onOpenChange={(o) => { if (!o) onClose(); }}>
+      <DialogContent>
+        <DialogHeader><DialogTitle>{t('projects.edit.title')}</DialogTitle><DialogDescription>{t('projects.edit.desc')}</DialogDescription></DialogHeader>
+        <form className="flex flex-col gap-3" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+          <label className="flex flex-col gap-1 text-sm">{t('projects.new.name')}<Input value={name} onChange={(e) => setName(e.target.value)} autoFocus maxLength={120} aria-label={t('projects.new.nameAria')} /></label>
+          <label className="flex flex-col gap-1 text-sm">{t('projects.new.goal')} <span className="text-xs text-fg-subtle">{t('projects.new.optional')}</span><Textarea value={goal} onChange={(e) => setGoal(e.target.value)} rows={3} aria-label={t('projects.new.goalAria')} className="min-h-20 rounded-md px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-brand bg-field" /></label>
+          <fieldset className="flex flex-col gap-1.5">
+            <legend className="text-sm">{t('projects.edit.icon')}</legend>
+            <div className="grid grid-cols-6 gap-1.5">
+              {PROJECT_ICON_OPTIONS.map((id) => {
+                const Ic = PROJECT_ICON[id] ?? Folder;
+                const active = icon === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    data-project-icon-opt={id}
+                    aria-label={id}
+                    aria-pressed={active}
+                    onClick={() => setIcon(id)}
+                    className={cn('flex min-h-9 phone:min-h-touch items-center justify-center rounded-md transition-colors duration-instant', active ? 'bg-selected text-brand ring-2 ring-brand' : 'bg-field text-fg-muted hover:bg-hover hover:text-fg')}
+                  >
+                    <Ic className="size-4" strokeWidth={1.75} />
+                  </button>
+                );
+              })}
+            </div>
+          </fieldset>
+          {error && <p role="alert" className="text-sm text-danger">{error}</p>}
+          <DialogFooter>
+            <Button type="button" variant="ghost" onClick={onClose}>{t('common.cancel')}</Button>
+            <Button type="submit" variant="brand" disabled={!name.trim() || busy}>{busy ? t('projects.edit.saving') : t('projects.edit.save')}</Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
 
 function NewProjectDialog({ open, onOpenChange, onCreated }: { open: boolean; onOpenChange: (o: boolean) => void; onCreated: (p: Project) => void }) {
   const t = useT();
@@ -88,13 +177,20 @@ export function Library({ onOpen, onNew }: { onOpen: (p: Project) => void; onNew
   const [doomed, setDoomed] = useState<Project | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [tab, setTab] = useState<'yours' | 'archived'>('yours');
+  const [sort, setSort] = useState<ProjectSort>('recent');
   const [archiving, setArchiving] = useState<Project | null>(null);
+  const [editing, setEditing] = useState<Project | null>(null);
   const archive = useSetArchived();
-  const lists = useMemo(() => splitProjects(projects, query), [projects, query]);
+  const lists = useMemo(() => splitProjects(projects, query, sort), [projects, query, sort]);
   const live = useMemo(() => splitProjects(projects).active, [projects]);
   const archivedCount = useMemo(() => projects.filter((p) => p.archived).length, [projects]);
   const filtered = tab === 'archived' ? lists.archived : lists.active;
   const flip = async (p: Project, archived: boolean) => { setArchiving(null); setFailure(null); await archive.set(p, archived); };
+  const togglePin = async (p: Project) => {
+    setFailure(null);
+    try { await saveProjectConfig(p.id, pinPatch(!p.pinned)); await refresh(); }
+    catch (e) { setFailure(plainError(e, t('projects.lib.pinFailed'))); }
+  };
   const remove = async () => {
     if (!doomed) return;
     try { await deleteProject(doomed.id); setDoomed(null); setFailure(null); await refresh(); } catch (e) { setFailure(plainError(e, t('projects.lib.deleteFailed'))); setDoomed(null); }
@@ -110,10 +206,21 @@ export function Library({ onOpen, onNew }: { onOpen: (p: Project) => void; onNew
         </TabsList>
       </Tabs>
       <div className="flex flex-wrap items-center gap-2">
-        <label className="flex h-control flex-1 items-center gap-2 rounded-md px-3 focus-within:ring-2 focus-within:ring-brand bg-field">
+        <label className="flex h-control min-w-0 flex-1 items-center gap-2 rounded-md px-3 focus-within:ring-2 focus-within:ring-brand bg-field">
           <Search className="size-4 shrink-0 text-fg-subtle" />
           <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t('projects.lib.search')} className="h-auto bg-transparent px-0 focus-visible:ring-0" aria-label={t('projects.lib.search')} />
         </label>
+        <select
+          data-projects-sort=""
+          aria-label={t('projects.lib.sortAria')}
+          value={sort}
+          onChange={(e) => setSort(e.target.value as ProjectSort)}
+          className="h-control phone:min-h-touch rounded-md bg-field px-3 text-sm text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+        >
+          <option value="recent">{t('projects.lib.sortRecent')}</option>
+          <option value="name">{t('projects.lib.sortName')}</option>
+          <option value="chats">{t('projects.lib.sortChats')}</option>
+        </select>
         <Button onClick={onNew}><Plus /> {t('projects.new.title')}</Button>
       </div>
       {(error || failure || archive.error) && <p role="alert" className="text-sm text-danger">{failure || archive.error || error}</p>}
@@ -122,11 +229,12 @@ export function Library({ onOpen, onNew }: { onOpen: (p: Project) => void; onNew
           const Icon = PROJECT_ICON[p.icon ?? ''] ?? Folder;
           const last = Math.max(0, ...(p.chats || []).map((c) => c.updatedAt || 0));
           return (
-            <Card key={p.id} className="cursor-pointer transition-colors duration-instant hover:bg-hover" onClick={() => onOpen(p)}>
+            <Card key={p.id} data-project-card={p.id} className="cursor-pointer transition-colors duration-instant hover:bg-hover" onClick={() => onOpen(p)}>
               <CardHeader>
                 <span className="flex min-w-0 items-center gap-2">
                   <Icon className="size-4 shrink-0 text-brand" strokeWidth={1.75} />
                   <CardTitle className="truncate">{p.name}</CardTitle>
+                  {p.pinned && <Pin data-project-pinned="" aria-label={t('projects.lib.pinned')} className="size-3.5 shrink-0 text-fg-subtle" strokeWidth={1.75} />}
                 </span>
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild onClick={(e) => e.stopPropagation()}>
@@ -134,6 +242,8 @@ export function Library({ onOpen, onNew }: { onOpen: (p: Project) => void; onNew
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()}>
                     <DropdownMenuItem onSelect={() => onOpen(p)}>{t('projects.lib.open')}</DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => void togglePin(p)}>{p.pinned ? <PinOff /> : <Pin />} {p.pinned ? t('projects.lib.unpin') : t('projects.lib.pin')}</DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => setEditing(p)}><Pencil /> {t('projects.lib.editDetails')}</DropdownMenuItem>
                     {p.archived
                       ? <DropdownMenuItem onSelect={() => void flip(p, false)}><ArchiveRestore /> {t('projects.lib.restoreProject')}</DropdownMenuItem>
                       : <DropdownMenuItem onSelect={() => setArchiving(p)}><Archive /> {t('projects.lib.archiveProject')}</DropdownMenuItem>}
@@ -162,6 +272,7 @@ export function Library({ onOpen, onNew }: { onOpen: (p: Project) => void; onNew
           <p className="col-span-full py-6 text-center text-sm text-fg-subtle">{t('projects.lib.noMatch', { query })}</p>
         )}
       </div>
+      <EditProjectDialog project={editing} onClose={() => setEditing(null)} />
       <ArchiveDialog project={archiving} onClose={() => setArchiving(null)} onArchive={(p) => void flip(p, true)} />
       <AlertDialog open={!!doomed} onOpenChange={(o) => { if (!o) setDoomed(null); }}>
         <AlertDialogContent>
@@ -201,9 +312,19 @@ export function ProjectHome({ project }: { project: Project }) {
   const [next, setNext] = useState(() => ({ projectId: project.id, chatId: uid() }));
   const nextChatId = next.projectId === project.id ? next.chatId : null;
   if (nextChatId === null) setNext({ projectId: project.id, chatId: uid() });
-  const chats = [...(project.chats || [])].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, 8);
+  const allChats = [...(project.chats || [])].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  const [showAllChats, setShowAllChats] = useState(false);
+  useEffect(() => { setShowAllChats(false); }, [project.id]);
+  const chats = showAllChats ? allChats : allChats.slice(0, 8);
   const archive = useSetArchived();
   const [confirming, setConfirming] = useState<Project | null>(null);
+  const [editing, setEditing] = useState<Project | null>(null);
+  const [pinError, setPinError] = useState<string | null>(null);
+  const togglePin = async () => {
+    setPinError(null);
+    try { await saveProjectConfig(project.id, pinPatch(!project.pinned)); await refresh(); }
+    catch (e) { setPinError(plainError(e, t('projects.lib.pinFailed'))); }
+  };
   const overview = (
     <Column width="page" className="grid grid-cols-1 gap-8 py-10 lg:grid-cols-3">
       <div className="flex min-w-0 flex-col gap-6 lg:col-span-2">
@@ -215,10 +336,15 @@ export function ProjectHome({ project }: { project: Project }) {
           {!project.archived && (
             <DropdownMenu>
               <DropdownMenuTrigger asChild><Button variant="ghost" size="icon-sm" aria-label={t('projects.home.actions')}><MoreHorizontal /></Button></DropdownMenuTrigger>
-              <DropdownMenuContent align="end"><DropdownMenuItem onSelect={() => setConfirming(project)}><Archive /> {t('projects.lib.archiveProject')}</DropdownMenuItem></DropdownMenuContent>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onSelect={() => void togglePin()}>{project.pinned ? <PinOff /> : <Pin />} {project.pinned ? t('projects.lib.unpin') : t('projects.lib.pin')}</DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => setEditing(project)}><Pencil /> {t('projects.lib.editDetails')}</DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => setConfirming(project)}><Archive /> {t('projects.lib.archiveProject')}</DropdownMenuItem>
+              </DropdownMenuContent>
             </DropdownMenu>
           )}
         </div>
+        {pinError && <p role="alert" className="text-sm text-danger">{pinError}</p>}
         {project.archived && (
           <Card>
             <CardHeader><CardTitle>{t('projects.home.archivedTitle')}</CardTitle><Button size="sm" variant="brand" disabled={archive.busy} onClick={() => void archive.set(project, false)}>{t('projects.lib.restoreProject')}</Button></CardHeader>
@@ -235,17 +361,23 @@ export function ProjectHome({ project }: { project: Project }) {
             {sync.note.kind === 'skipped' && <ul className="flex flex-col gap-0.5 text-xs text-fg-subtle">{sync.note.text.split('\n').map((line, i) => <li key={i} className="break-words">{line}</li>)}</ul>}
           </div>
         )}
+        <EditProjectDialog project={editing} onClose={() => setEditing(null)} />
         <ArchiveDialog project={confirming} onClose={() => setConfirming(null)} onArchive={(p) => { setConfirming(null); void archive.set(p, true).then((ok) => { if (ok) go('projects'); }); }} />
         <Composer placeholder={t('projects.home.ask', { name: project.name })} project={project} webChat={nextChatId ? { chatId: nextChatId, home: project.id } : undefined} onSend={(text) => { const id = nextChatId ?? uid(); setNext({ projectId: project.id, chatId: uid() }); queueProjectChat({ chatId: id, projectId: project.id, text }); go('chat', id); }} />
         <div className="flex flex-col">
           <h2 className="pb-2 text-sm font-medium">{t('projects.home.chats')}</h2>
           {chats.length === 0 && <p className="border-t border-border py-3 text-sm text-fg-subtle">{t('projects.home.noChats')}</p>}
           {chats.map((c) => (
-            <button key={c.id} type="button" onClick={() => go('chat', c.id)} className="flex items-center gap-3 border-t border-border py-3 text-left hover:bg-hover">
+            <button key={c.id} type="button" data-project-chat-row="" onClick={() => go('chat', c.id)} className="flex items-center gap-3 border-t border-border py-3 text-left hover:bg-hover">
               <span className="flex-1 truncate text-sm">{c.title || t('projects.home.untitled')}</span>
               <span className="text-xs text-fg-subtle">{shortAge(c.updatedAt || 0)}</span>
             </button>
           ))}
+          {allChats.length > 8 && (
+            <Button type="button" variant="ghost" size="sm" data-projects-show-all-chats="" className="mt-2 self-start phone:min-h-touch" onClick={() => setShowAllChats((v) => !v)}>
+              {showAllChats ? t('projects.home.showFewerChats') : t('projects.home.showAllChats', { count: allChats.length })}
+            </Button>
+          )}
         </div>
       </div>
       <CardStack project={project} />

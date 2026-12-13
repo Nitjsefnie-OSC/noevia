@@ -29,17 +29,24 @@ export const memoryWithout = (memories: readonly string[] | undefined, index: nu
 // ── Library: yours and archived ────────────────────────────────────────────────────────────────
 
 export interface Library { active: Project[]; archived: Project[] }
+export type ProjectSort = 'recent' | 'name' | 'chats';
 
-/** Pinned first, then newest. A search matches the name and the description. */
-export function splitProjects(projects: readonly Project[], query = ''): Library {
+/** Pinned first, then sorted by recent activity, name, or chat count. A search matches the name and the description. */
+export function splitProjects(projects: readonly Project[], query = '', sort: ProjectSort = 'recent'): Library {
   const q = query.trim().toLowerCase();
   const match = (p: Project) => !q || p.name.toLowerCase().includes(q) || (p.goal || '').toLowerCase().includes(q);
-  const order = (a: Project, b: Project) => Number(!!b.pinned) - Number(!!a.pinned) || (b.updatedAt || 0) - (a.updatedAt || 0) || a.name.localeCompare(b.name);
+  const byMode = (a: Project, b: Project) => {
+    if (sort === 'name') return a.name.localeCompare(b.name) || (b.updatedAt || 0) - (a.updatedAt || 0);
+    if (sort === 'chats') return (b.chats?.length || 0) - (a.chats?.length || 0) || (b.updatedAt || 0) - (a.updatedAt || 0) || a.name.localeCompare(b.name);
+    return (b.updatedAt || 0) - (a.updatedAt || 0) || a.name.localeCompare(b.name);
+  };
+  const order = (a: Project, b: Project) => Number(!!b.pinned) - Number(!!a.pinned) || byMode(a, b);
   const mine = projects.filter(match);
   return { active: mine.filter((p) => !p.archived).sort(order), archived: mine.filter((p) => !!p.archived).sort(order) };
 }
 
 export const archivePatch = (archived: boolean): { archived: boolean } => ({ archived });
+export const pinPatch = (pinned: boolean): { pinned: boolean } => ({ pinned });
 
 // ── Files ──────────────────────────────────────────────────────────────────────────────────────
 
