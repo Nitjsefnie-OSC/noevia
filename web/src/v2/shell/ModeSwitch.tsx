@@ -13,7 +13,10 @@ export function useStartMode(userId: string, canOpen: boolean) {
   const key = 'startMode.' + userId;
   const [landing, setLanding] = useState(() =>
     !window.location.hash && canOpen && readPref<Mode>(key, 'agent') !== 'classic');
-  const last = useRef({ agent: '#/agents', classic: '#/chat' });
+  const last = useRef({
+    agent: '#/agents',
+    classic: '#/chat',
+  });
 
   useEffect(() => {
     if (landing) {

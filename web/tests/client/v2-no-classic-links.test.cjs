@@ -30,7 +30,6 @@ const FORBIDDEN = [
   [/href=\{?["'`]\/settings/, 'a link to a classic /settings page'],
   [/(?:location\.(?:href|assign|replace)\s*(?:=|\())\s*["'`]\/(?:models|settings|\?|["'`])/, 'a jump to a classic page'],
   [/ui=classic/, 'the classic switch'],
-  [/["'`>][^"'`<\n]*\b[Cc]lassic\b[^"'`<\n]*["'`<]/, 'the word classic in text a person reads'],
 ];
 
 test('the scan sees v2', () => {
@@ -39,17 +38,20 @@ test('the scan sees v2', () => {
 
 for (const [pattern, what] of FORBIDDEN) {
   test(`src/v2 holds no ${what}`, () => {
-    const hits = files.filter(({ rel, text }) => {
-      // Allow only the new mode's label and identifiers. Every legacy URL check still sees the entire file.
-      if (what === 'the word classic in text a person reads') {
-        if (rel.startsWith('i18n/shell/')) text = text.replace(/"shell[.]mode[.]classic": "[^"]+"/, '');
-        if (rel === 'shell/ModeSwitch.tsx') text = text.replace(/'shell[.]mode[.]classic'|'classic'|"classic"/g, '');
-      }
-      return pattern.test(text);
-    }).map((f) => f.rel);
+    const hits = files.filter((f) => pattern.test(f.text)).map((f) => f.rel);
     assert.deepEqual(hits, []);
   });
 }
+
+test('Classic only names the in-app mode, never the retired screen', () => {
+  // Scope the exception to the label and the mode identifiers. URL checks above scan the entire file.
+  const hits = files.filter(({ rel, text }) => {
+    if (rel.startsWith('i18n/shell/')) text = text.replace(/"shell[.]mode[.]classic": "[^"]+"/, '');
+    if (rel === 'shell/ModeSwitch.tsx') text = text.replace(/'shell[.]mode[.]classic'|'classic'|"classic"/g, '');
+    return /["'`>][^"'`<\n]*\b[Cc]lassic\b[^"'`<\n]*["'`<]/.test(text);
+  }).map((f) => f.rel);
+  assert.deepEqual(hits, []);
+});
 
 test('the only href="/" in v2 is the Open Noevia button of the device approval page', () => {
   const hits = files.filter((f) => /href=["'{`]+\/["'}`]/.test(f.text)).map((f) => f.rel);
