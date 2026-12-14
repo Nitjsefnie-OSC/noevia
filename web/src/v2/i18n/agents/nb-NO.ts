@@ -430,4 +430,8 @@ export const NB_NO_AGENTS: Record<AgentsKey, string> = {
   "agents.workflows.error.run": "Kunne ikke starte arbeidsflytkjøring.",
   "agents.workflows.action.openToRun": "Åpne i n8n for å kjøre",
   "agents.workflows.error.inactive": "Aktiver denne arbeidsflyten før du kjører webhook-utløseren.",
+  "agents.workflows.keyMissing.title": "Koble til n8n API-nøkkel",
+  "agents.workflows.keyMissing.steps": "Åpne n8n, gå til Innstillinger → n8n API og opprett en API-nøkkel.",
+  "agents.workflows.keyMissing.note": "Når den er opprettet, legger L0 nøkkelen til serverkonfigurasjonen slik at arbeidsflyter vises her.",
+  "agents.workflows.keyMissing.open": "Åpne n8n",
 };

@@ -25,7 +25,7 @@ import {
   type WorkflowItem,
 } from '../data/workflows-api';
 
-type LoadState = 'loading' | 'ready' | 'unauth' | 'forbidden' | 'unconfigured' | 'error';
+type LoadState = 'loading' | 'ready' | 'unauth' | 'forbidden' | 'unconfigured' | 'key_missing' | 'error';
 
 function formatStamp(iso: string | null): string {
   if (!iso) return '—';
@@ -88,6 +88,9 @@ export function WorkflowsSurface() {
           setState('forbidden');
         } else if (err.status === 404) {
           setState('unconfigured');
+        } else if (err.status === 503 && err.code === 'N8N_KEY_MISSING') {
+          if (err.editorUrl) setEditorUrl(err.editorUrl);
+          setState('key_missing');
         } else {
           setErrorMsg(err.message);
           setState('error');
@@ -275,6 +278,29 @@ export function WorkflowsSurface() {
             <span>{t('agents.workflows.unconfigured.title')}</span>
           </div>
           <p className="text-sm text-fg-subtle">{t('agents.workflows.unconfigured.body')}</p>
+        </div>
+      )}
+
+      {state === 'key_missing' && (
+        <div className="flex flex-col gap-3 rounded-xl bg-bg-subtle p-6" data-workflows-key-missing>
+          <div className="flex items-center gap-2 font-medium text-fg">
+            <Workflow className="size-5 shrink-0 text-fg-muted" aria-hidden="true" />
+            <span>{t('agents.workflows.keyMissing.title')}</span>
+          </div>
+          <p className="text-sm text-fg-subtle">{t('agents.workflows.keyMissing.steps')}</p>
+          <p className="text-xs text-fg-subtle">{t('agents.workflows.keyMissing.note')}</p>
+          <div>
+            <a
+              href={editorUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              data-workflows-setup-open
+              className="inline-flex min-h-11 items-center gap-1.5 rounded-md bg-surface px-4 text-sm font-medium text-fg transition-colors hover:bg-selected focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+            >
+              <span>{t('agents.workflows.keyMissing.open')}</span>
+              <ExternalLink className="size-4 shrink-0" aria-hidden="true" />
+            </a>
+          </div>
         </div>
       )}
 

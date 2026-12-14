@@ -93,6 +93,16 @@ async fn call_n8n(
             "Workflows integration is not configured.",
         ));
     };
+    if app.config.n8n_api_key.is_none() {
+        return Err(Box::new(json_resp(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &json!({
+                "error": "n8n API key is not configured.",
+                "code": "N8N_KEY_MISSING",
+                "editorUrl": EDITOR_URL,
+            }),
+        )));
+    }
     let url = format!("http://{}:{}{}", target.host, target.port, upstream_path);
     let client = reqwest::Client::builder()
         .timeout(UPSTREAM_TIMEOUT)

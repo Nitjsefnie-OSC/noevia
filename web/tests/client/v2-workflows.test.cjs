@@ -26,6 +26,9 @@ test('Workflows surface implements list, toggle, manual run, executions, error/d
   assert.match(src, /data-workflow-open-n8n=/);
   assert.match(src, /RUN_UNAVAILABLE/);
   assert.match(src, /WORKFLOW_INACTIVE/);
+  assert.match(src, /N8N_KEY_MISSING/);
+  assert.match(src, /data-workflows-key-missing/);
+  assert.match(src, /data-workflows-setup-open/);
   assert.match(src, /data-workflows-executions/);
   assert.match(src, /data-execution-error=/);
   assert.match(src, /data-workflows-editor-link/);

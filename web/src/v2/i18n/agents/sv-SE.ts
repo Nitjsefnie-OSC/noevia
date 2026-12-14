@@ -430,4 +430,8 @@ export const SV_SE_AGENTS: Record<AgentsKey, string> = {
   "agents.workflows.error.run": "Kunde inte starta körningen av arbetsflödet.",
   "agents.workflows.action.openToRun": "Öppna i n8n för att köra",
   "agents.workflows.error.inactive": "Aktivera arbetsflödet innan du kör dess webhook-utlösare.",
+  "agents.workflows.keyMissing.title": "Anslut n8n API-nyckel",
+  "agents.workflows.keyMissing.steps": "Öppna n8n, gå till Inställningar → n8n API och skapa en API-nyckel.",
+  "agents.workflows.keyMissing.note": "När den är skapad lägger L0 till nyckeln i serverkonfigurationen så att arbetsflöden visas här.",
+  "agents.workflows.keyMissing.open": "Öppna n8n",
 };

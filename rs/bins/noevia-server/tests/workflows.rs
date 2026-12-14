@@ -393,3 +393,36 @@ async fn workflows_routes_return_404_when_unconfigured() {
     .await;
     assert_eq!(st, 404);
 }
+
+#[tokio::test]
+async fn workflows_routes_return_503_when_api_key_missing() {
+    let tmp = tempfile::tempdir().unwrap();
+    seed(tmp.path());
+    let fail = Arc::new(Mutex::new(false));
+    let seen_keys = Arc::new(Mutex::new(Vec::new()));
+    let seen_hooks = Arc::new(Mutex::new(Vec::new()));
+    let n8n_addr = start_mock_n8n(
+        Arc::clone(&fail),
+        Arc::clone(&seen_keys),
+        Arc::clone(&seen_hooks),
+    )
+    .await;
+    // workspace_n8n is configured, but NOEVIA_N8N_API_KEY is unset -> 503 N8N_KEY_MISSING without calling n8n
+    let front = start_front(tmp.path(), Some(n8n_addr), None).await;
+    let (st, body) = send(
+        front,
+        "GET",
+        "/api/workflows",
+        Some(COOKIE_ADMIN),
+        None,
+        true,
+    )
+    .await;
+    assert_eq!(st, 503, "body: {body}");
+    assert!(body.contains("N8N_KEY_MISSING"), "body: {body}");
+    assert!(body.contains("\"/app/n8n/\""), "body: {body}");
+    assert!(
+        seen_keys.lock().unwrap().is_empty(),
+        "n8n must not be called when API key is missing"
+    );
+}

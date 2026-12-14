@@ -430,4 +430,8 @@ export const DE_DE_AGENTS: Record<AgentsKey, string> = {
   "agents.workflows.error.run": "Workflow-Ausführung konnte nicht gestartet werden.",
   "agents.workflows.action.openToRun": "Zum Ausführen in n8n öffnen",
   "agents.workflows.error.inactive": "Aktiviere diesen Workflow, bevor du seinen Webhook-Trigger ausführst.",
+  "agents.workflows.keyMissing.title": "n8n-API-Schlüssel verbinden",
+  "agents.workflows.keyMissing.steps": "Öffne n8n, gehe zu Einstellungen → n8n API und erstelle einen API-Schlüssel.",
+  "agents.workflows.keyMissing.note": "Nach der Erstellung fügt L0 den Schlüssel zur Serverkonfiguration hinzu, damit Workflows hier erscheinen.",
+  "agents.workflows.keyMissing.open": "n8n öffnen",
 };

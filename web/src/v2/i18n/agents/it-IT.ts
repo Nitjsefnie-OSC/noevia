@@ -430,4 +430,8 @@ export const IT_IT_AGENTS: Record<AgentsKey, string> = {
   "agents.workflows.error.run": "Impossibile avviare l’esecuzione del flusso di lavoro.",
   "agents.workflows.action.openToRun": "Apri in n8n per eseguire",
   "agents.workflows.error.inactive": "Attiva questo flusso di lavoro prima di eseguire il suo webhook.",
+  "agents.workflows.keyMissing.title": "Collega la chiave API di n8n",
+  "agents.workflows.keyMissing.steps": "Apri n8n, vai su Impostazioni → n8n API e crea una chiave API.",
+  "agents.workflows.keyMissing.note": "Una volta creata, L0 aggiunge la chiave alla configurazione del server per mostrare i flussi qui.",
+  "agents.workflows.keyMissing.open": "Apri n8n",
 };

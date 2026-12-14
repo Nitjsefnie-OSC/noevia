@@ -429,5 +429,9 @@ export const EN_GB_AGENTS = {
   "agents.workflows.error.run": "Could not start workflow run.",
   "agents.workflows.action.openToRun": "Open in n8n to run",
   "agents.workflows.error.inactive": "Activate this workflow before running its webhook trigger.",
+  "agents.workflows.keyMissing.title": "Connect n8n API key",
+  "agents.workflows.keyMissing.steps": "Open n8n, go to Settings → n8n API, and create an API key.",
+  "agents.workflows.keyMissing.note": "Once created, L0 adds the key to the server configuration so workflows appear here.",
+  "agents.workflows.keyMissing.open": "Open n8n",
 };
 export type AgentsKey = keyof typeof EN_GB_AGENTS;

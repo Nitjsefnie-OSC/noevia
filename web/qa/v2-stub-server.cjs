@@ -1083,6 +1083,7 @@ http.createServer(async (req, res) => {
     if (qaWorkflows.mode === 'unauth' || !state.signedIn) return json({ error: 'Authentication required.' }, 401);
     if (qaWorkflows.mode === 'forbidden' || USER.role !== 'admin') return json({ error: 'Administrator access required.' }, 403);
     if (qaWorkflows.mode === 'unconfigured') return json({ error: 'Workflows integration is not configured.' }, 404);
+    if (qaWorkflows.mode === 'key_missing') return json({ error: 'n8n API key is not configured.', code: 'N8N_KEY_MISSING', editorUrl: '/app/n8n/' }, 503);
     if (qaWorkflows.mode === 'fail') return json({ error: 'n8n is unreachable' }, 502);
     if (p === '/api/workflows' && req.method === 'GET') {
       return json({ workflows: qaWorkflows.workflows.map(({ hasWebhook, ...w }) => ({ ...w, canRun: Boolean(w.active && hasWebhook) })), editorUrl: '/app/n8n/' });

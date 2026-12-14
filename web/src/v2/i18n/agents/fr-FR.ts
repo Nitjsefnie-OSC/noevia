@@ -430,4 +430,8 @@ export const FR_FR_AGENTS: Record<AgentsKey, string> = {
   "agents.workflows.error.run": "Impossible de démarrer l’exécution du workflow.",
   "agents.workflows.action.openToRun": "Ouvrir dans n8n pour exécuter",
   "agents.workflows.error.inactive": "Activez ce workflow avant de lancer son déclencheur webhook.",
+  "agents.workflows.keyMissing.title": "Connecter la clé API n8n",
+  "agents.workflows.keyMissing.steps": "Ouvrez n8n, allez dans Paramètres → n8n API et créez une clé API.",
+  "agents.workflows.keyMissing.note": "Une fois créée, L0 ajoute la clé à la configuration du serveur pour afficher les workflows ici.",
+  "agents.workflows.keyMissing.open": "Ouvrir n8n",
 };
