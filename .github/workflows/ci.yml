@@ -123,7 +123,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [kitweb, kitdiary, assemble, rest]
+        group: [kitweb, kitdiary, backup, assemble, supervisor, rest]
     env:
       RUN_JOB: ${{ needs.changes.outputs.deploy }}
     steps:
@@ -171,7 +171,7 @@ jobs:
           echo "AGE_BIN_DIR=$RUNNER_TEMP/age" >>"$GITHUB_ENV"
           echo "AGE_TARBALL=$RUNNER_TEMP/age-v1.3.2-linux-amd64.tar.gz" >>"$GITHUB_ENV"
       - name: Backup encryption (noevia#3586)
-        if: env.RUN_JOB == 'true' && matrix.group == 'kitdiary'
+        if: env.RUN_JOB == 'true' && matrix.group == 'backup'
         env:
           TMPDIR: ${{ runner.temp }}
         run: bash deploy/backups/tests/test-backup-crypt.sh
@@ -234,12 +234,12 @@ jobs:
       - run: bash deploy/tools/test-assemble-release.sh
         if: env.RUN_JOB == 'true' && matrix.group == 'assemble'
       - run: bash deploy/tools/test-residual-fallback-pairing.sh
-        if: env.RUN_JOB == 'true' && matrix.group == 'assemble'
+        if: env.RUN_JOB == 'true' && matrix.group == 'supervisor'
       - run: bash deploy/tools/test-web-supervisor.sh
-        if: env.RUN_JOB == 'true' && matrix.group == 'assemble'
+        if: env.RUN_JOB == 'true' && matrix.group == 'supervisor'
       # #2702: the native supervisor (NOEVIA_RUST_SUPERVISOR=1), no node on PATH.
       - run: bash deploy/tools/test-web-supervisor-native.sh
-        if: env.RUN_JOB == 'true' && matrix.group == 'assemble'
+        if: env.RUN_JOB == 'true' && matrix.group == 'supervisor'
       - run: bash deploy/tools/test-auto-roles-pairing.sh
         if: env.RUN_JOB == 'true' && matrix.group == 'rest'
       # #1318 step 1c: the trusted-sets seed (stub docker; needs jq, installed above).
