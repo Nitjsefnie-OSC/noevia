@@ -414,11 +414,13 @@ async fn run(svc: Arc<Service>, user: String, id: String) -> Answer {
         return Err(Box::new(not_found()));
     }
     let now = identity::now_ms();
+    let s = Arc::clone(&svc);
+    let rid = id.clone();
     let found = blocking(move || {
-        let Some(run) = svc.store.run(&user, &id)? else {
+        let Some(run) = s.store.run(&user, &rid)? else {
             return Ok(None);
         };
-        let events = svc.store.events(&user, &id)?;
+        let events = s.store.events(&user, &rid)?;
         Ok(Some((run, events)))
     })
     .await?;
@@ -429,6 +431,9 @@ async fn run(svc: Arc<Service>, user: String, id: String) -> Answer {
     if let Some(o) = v.as_object_mut() {
         o.insert("steps".into(), json!(steps(&run, &events)));
         o.insert("tools".into(), json!(tools(&events)));
+        if let Some(spec) = svc.load_task_spec(&id) {
+            o.insert("task".into(), serde_json::to_value(&spec).unwrap_or(Value::Null));
+        }
     }
     Ok(ok(v))
 }
@@ -517,6 +522,21 @@ async fn create(svc: Arc<Service>, user: String, body: Body) -> Answer {
                 .chars()
                 .take(80)
                 .collect();
+            if approval == "auto" {
+                let s_set = Arc::clone(&svc);
+                let u_set = user.clone();
+                let settings = blocking(move || s_set.store.settings(&u_set)).await?;
+                if !settings.full_auto {
+                    return Err(Box::new(reply::json(
+                        StatusCode::FORBIDDEN,
+                        &json!({
+                            "error": "Full-auto approval is not enabled in your agent settings.",
+                            "code": "auto_not_enabled"
+                        }),
+                        true,
+                    )));
+                }
+            }
             let spec = TaskSpec {
                 prompt: prompt.to_owned(),
                 harness,
@@ -930,9 +950,18 @@ async fn attachments_upload(svc: Arc<Service>, user: String, id: String, body: B
     let s = Arc::clone(&svc);
     let u = user.clone();
     let rid = id.clone();
-    let owned = blocking(move || s.store.run(&u, &rid)).await?;
-    if owned.is_none() {
+    let Some(run) = blocking(move || s.store.run(&u, &rid)).await? else {
         return Err(Box::new(not_found()));
+    };
+    if !matches!(run.state.as_str(), "queued" | "running") {
+        return Err(Box::new(reply::json(
+            StatusCode::CONFLICT,
+            &json!({
+                "error": "Attachments can only be added while a run is queued or running.",
+                "code": "run_not_active"
+            }),
+            true,
+        )));
     }
     let dir = svc.attachments_dir(&id);
     std::fs::create_dir_all(&dir).map_err(|_| {
@@ -952,7 +981,33 @@ async fn attachments_upload(svc: Arc<Service>, user: String, id: String, body: B
     if existing >= ATTACHMENT_MAX_COUNT {
         return Err(Box::new(bad("Maximum 10 attachments per run.", "too_many")));
     }
-    std::fs::write(dir.join(name), &decoded).map_err(|_| {
+    let target = dir.join(name);
+    let mut file = match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&target)
+    {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err(Box::new(reply::json(
+                StatusCode::CONFLICT,
+                &json!({
+                    "error": "An attachment with that name already exists.",
+                    "code": "attachment_exists"
+                }),
+                true,
+            )));
+        }
+        Err(_) => {
+            return Err(Box::new(reply::json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &json!({"error": "Failed to save attachment."}),
+                true,
+            )));
+        }
+    };
+    use std::io::Write as _;
+    file.write_all(&decoded).map_err(|_| {
         Box::new(reply::json(
             StatusCode::INTERNAL_SERVER_ERROR,
             &json!({"error": "Failed to save attachment."}),

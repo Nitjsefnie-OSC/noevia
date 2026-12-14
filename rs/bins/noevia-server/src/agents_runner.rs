@@ -195,7 +195,7 @@ pub struct Service {
 }
 
 /// Validated free-text task dispatch parameters from `POST /api/agents/runs` (`kind: "task"`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct TaskSpec {
     pub prompt: String,
     pub harness: String,
@@ -512,15 +512,62 @@ impl Service {
         });
     }
 
-    /// Directory where a run's uploaded attachments are stored.
-    pub fn attachments_dir(&self, run_id: &str) -> PathBuf {
+    fn run_dir(&self, run_id: &str) -> PathBuf {
         let base = self
             .lock
             .as_deref()
             .and_then(|p| p.parent())
             .map(PathBuf::from)
             .unwrap_or_else(|| std::env::temp_dir().join("noevia-agents-runs"));
-        base.join("agents-runs").join(run_id).join("attachments")
+        base.join("agents-runs").join(run_id)
+    }
+
+    /// Directory where a run's uploaded attachments are stored.
+    pub fn attachments_dir(&self, run_id: &str) -> PathBuf {
+        self.run_dir(run_id).join("attachments")
+    }
+
+    /// Persist a task's validated parameters alongside the run.
+    pub fn save_task_spec(&self, run_id: &str, spec: &TaskSpec) {
+        let dir = self.run_dir(run_id);
+        if std::fs::create_dir_all(&dir).is_ok() {
+            if let Ok(bytes) = serde_json::to_vec(spec) {
+                let _ = std::fs::write(dir.join("task.json"), bytes);
+            }
+        }
+    }
+
+    /// Load a task's persisted parameters, if this run is a free-text task.
+    pub fn load_task_spec(&self, run_id: &str) -> Option<TaskSpec> {
+        let bytes = std::fs::read(self.run_dir(run_id).join("task.json")).ok()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+
+    fn load_attachments_summary(&self, run_id: &str) -> Vec<(String, String)> {
+        let dir = self.attachments_dir(run_id);
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = rd
+            .flatten()
+            .filter(|e| e.metadata().is_ok_and(|m| m.is_file()))
+            .filter_map(|e| e.file_name().to_str().map(str::to_owned))
+            .collect();
+        names.sort();
+        names
+            .into_iter()
+            .map(|name| {
+                let p = dir.join(&name);
+                let content = match std::fs::read(&p) {
+                    Ok(b) => match String::from_utf8(b) {
+                        Ok(s) => s.chars().take(4096).collect(),
+                        Err(e) => format!("<binary {} bytes>", e.into_bytes().len()),
+                    },
+                    Err(_) => String::new(),
+                };
+                (name, content)
+            })
+            .collect()
     }
 
     /// Create and start a free-text task run through the same owner-scoped rate/concurrency gates
@@ -558,8 +605,8 @@ impl Service {
                 Err(_) => return Ok(Err(server_agents::Refusal::Busy)),
             },
         };
-        let _ = (&spec.prompt, &spec.effort);
         Ok(made.map(|(id, _)| {
+            self.save_task_spec(&id, &spec);
             let _ = self.store.audit(
                 user,
                 now,
@@ -923,7 +970,13 @@ impl Service {
                 return Err(Stop::Cancelled);
             }
             let room = self.token_room(user)?;
-            let body = request_body(&model, &f);
+            let body = match self.load_task_spec(run) {
+                Some(spec) => {
+                    let atts = self.load_attachments_summary(run);
+                    task_request_body(&model, &spec, &atts)
+                }
+                None => request_body(&model, &f),
+            };
             let estimate =
                 i64::try_from(body.to_string().len() / 2).unwrap_or(i64::MAX) + MAX_TOKENS;
             if estimate > server_agents::RUN_TOKEN_CAP || estimate > room {
@@ -1175,7 +1228,31 @@ pub fn frame(facts: &Value) -> String {
     ))
 }
 
-pub fn request_body(model: &str, f: &brief::Facts) -> Value {
+pub 
+fn task_request_body(model: &str, spec: &TaskSpec, attachments: &[(String, String)]) -> Value {
+    let mut user_msg = format!(
+        "Task (harness: {}, effort: {}, approval: {}):\n{}",
+        spec.harness, spec.effort, spec.approval, spec.prompt
+    );
+    if !attachments.is_empty() {
+        user_msg.push_str("\n\nAttachments:");
+        for (name, content) in attachments {
+            user_msg.push_str(&format!("\n--- {name} ---\n{content}"));
+        }
+    }
+    json!({
+        "model": model,
+        "stream": false,
+        "max_tokens": MAX_TOKENS,
+        "reasoning_effort": spec.effort,
+        "messages": [
+            {"role": "system", "content": "Execute the user's task carefully and concisely."},
+            {"role": "user", "content": user_msg},
+        ],
+    })
+}
+
+fn request_body(model: &str, f: &brief::Facts) -> Value {
     json!({
         "model": model,
         "messages": [
@@ -1187,7 +1264,83 @@ pub fn request_body(model: &str, f: &brief::Facts) -> Value {
         "stream": false,
         "response_format": {"type": "json_object"},
     })
+
 }
 
 #[cfg(test)]
-mod tests;
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod task_tests {
+    use super::*;
+    use std::sync::Mutex as StdMutex;
+
+    struct CapturingEngine(StdMutex<Vec<Value>>);
+
+    impl Engine for CapturingEngine {
+        fn models(&self) -> BoxFut<'_, Option<Vec<Value>>> {
+            Box::pin(async {
+                Some(vec![json!({"id": "synth-model", "status": {"value": "loaded"}})])
+            })
+        }
+
+        fn complete(&self, body: Value, _timeout: Duration) -> BoxFut<'_, Result<Value, ()>> {
+            self.0.lock().unwrap().push(body);
+            Box::pin(async {
+                Ok(json!({
+                    "choices": [{"message": {"content": "Task completed."}}],
+                    "usage": {"total_tokens": 12}
+                }))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn task_executor_receives_prompt_effort_and_attachments() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        let _ = store.update_admin(|a| {
+            a.enabled = true;
+            a.allowed_users.push("alice".to_owned());
+        });
+        let eng = Arc::new(CapturingEngine(StdMutex::new(Vec::new())));
+        let svc = Service::new(
+            store,
+            Some(eng.clone()),
+            Timing {
+                quiet: Duration::ZERO,
+                poll: Duration::from_millis(10),
+                poll_max: Duration::from_millis(20),
+                no_model_notice: Duration::from_secs(5),
+                no_model_max: Duration::from_secs(10),
+                max_wait: Duration::from_secs(10),
+            },
+            Arc::new(|| 0),
+            Some(dir.path().join("agents.lock")),
+        );
+        let spec = TaskSpec {
+            prompt: "Audit release notes".to_owned(),
+            harness: "auto".to_owned(),
+            effort: "high".to_owned(),
+            approval: "ask".to_owned(),
+        };
+        let run_id = svc
+            .create_task("alice", "Audit release notes", spec)
+            .unwrap()
+            .unwrap();
+        let att_dir = svc.attachments_dir(&run_id);
+        std::fs::create_dir_all(&att_dir).unwrap();
+        std::fs::write(att_dir.join("notes.md"), b"Release checklist").unwrap();
+        for _ in 0..80 {
+            if !eng.0.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let calls = eng.0.lock().unwrap();
+        assert_eq!(calls.len(), 1, "executor must be called once");
+        assert_eq!(calls[0]["reasoning_effort"], "high");
+        let msg = calls[0]["messages"][1]["content"].as_str().unwrap_or("");
+        assert!(msg.contains("Audit release notes"), "prompt missing: {msg}");
+        assert!(msg.contains("notes.md"), "attachment name missing: {msg}");
+        assert!(msg.contains("Release checklist"), "attachment content missing: {msg}");
+    }
+}

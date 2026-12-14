@@ -836,6 +836,9 @@ async fn free_text_task_dispatch_validates_scopes_audits_and_runs() {
     assert_eq!(s, 200, "{detail}");
     assert_eq!(detail["kind"], "task");
     assert_eq!(detail["title"], "Summarise weekly priorities");
+    assert_eq!(detail["task"]["prompt"], "Summarise weekly priorities\nInclude open tasks");
+    assert_eq!(detail["task"]["effort"], "low");
+    assert_eq!(detail["task"]["approval"], "ask");
 
     let (s, _) = call(
         addr,
@@ -949,6 +952,101 @@ async fn task_attachments_upload_list_enforce_owner_limits_and_types() {
             .any(|e| e["action"] == "task.attach" && e["runId"] == run_id),
         "expected task.attach audit entry, got {entries:?}"
     );
+
+    let _ = stop.send(());
+}
+
+#[tokio::test]
+async fn task_approval_auto_requires_full_auto_setting() {
+    let d = tempfile::tempdir().unwrap();
+    seed_database(d.path());
+    let (addr, stop) = start(d.path(), &[ON]).await;
+    allow_a(addr).await;
+
+    // Default full_auto is false -> 403 auto_not_enabled
+    let (s, v) = call(
+        addr,
+        "POST",
+        "/api/agents/runs",
+        COOKIE_A,
+        r#"{"kind":"task","prompt":"Run auto","approval":"auto"}"#,
+    )
+    .await;
+    assert_eq!(s, 403, "{v}");
+    assert_eq!(v["code"], "auto_not_enabled");
+
+    // Enable full_auto in the store -> 202 Accepted
+    let st = server_agents::Store::open(d.path()).unwrap();
+    let mut cfg = st.settings(QA_A).unwrap();
+    cfg.full_auto = true;
+    st.put_settings(QA_A, &cfg).unwrap();
+    let (s, v) = call(
+        addr,
+        "POST",
+        "/api/agents/runs",
+        COOKIE_A,
+        r#"{"kind":"task","prompt":"Run auto","approval":"auto"}"#,
+    )
+    .await;
+    assert_eq!(s, 202, "{v}");
+    let _ = stop.send(());
+}
+
+#[tokio::test]
+async fn task_attachments_reject_overwrite_and_inactive_runs() {
+    let d = tempfile::tempdir().unwrap();
+    seed_database(d.path());
+    let (addr, stop) = start(d.path(), &[ON]).await;
+    allow_a(addr).await;
+
+    let (s, v) = call(
+        addr,
+        "POST",
+        "/api/agents/runs",
+        COOKIE_A,
+        r#"{"kind":"task","prompt":"Check files","approval":"ask"}"#,
+    )
+    .await;
+    assert_eq!(s, 202, "{v}");
+    let run_id = v["runId"].as_str().expect("runId").to_owned();
+    let att_path = format!("/api/agents/runs/{run_id}/attachments");
+
+    // First upload succeeds (201)
+    let (s, v) = call(
+        addr,
+        "POST",
+        &att_path,
+        COOKIE_A,
+        r#"{"name":"dup.txt","contentType":"text/plain","dataBase64":"SGVsbG8="}"#,
+    )
+    .await;
+    assert_eq!(s, 201, "{v}");
+
+    // Duplicate name rejected (409 attachment_exists)
+    let (s, v) = call(
+        addr,
+        "POST",
+        &att_path,
+        COOKIE_A,
+        r#"{"name":"dup.txt","contentType":"text/plain","dataBase64":"V29ybGQ="}"#,
+    )
+    .await;
+    assert_eq!(s, 409, "{v}");
+    assert_eq!(v["code"], "attachment_exists");
+
+    // Cancel run -> further uploads rejected (409 run_not_active)
+    let (s, v) = call(addr, "POST", &format!("/api/agents/runs/{run_id}/cancel"), COOKIE_A, "{}").await;
+    assert_eq!(s, 200, "{v}");
+    let (s, v) = call(
+        addr,
+        "POST",
+        &att_path,
+        COOKIE_A,
+        r#"{"name":"late.txt","contentType":"text/plain","dataBase64":"SGVsbG8="}"#,
+    )
+    .await;
+    assert_eq!(s, 409, "{v}");
+    assert_eq!(v["code"], "run_not_active");
 
     let _ = stop.send(());
 }
