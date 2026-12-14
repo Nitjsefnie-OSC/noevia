@@ -1,5 +1,6 @@
 //! Admin-only `/api/workflows/*` routes backed by the configured n8n upstream.
-//! Synthetic data only; local disposable mock n8n server on 127.0.0.1:0.
+//! Synthetic data only; local disposable mock n8n server on 127.0.0.1:0 using
+//! real n8n 2.49.8 public API v1 response shapes (including numeric IDs).
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -57,6 +58,7 @@ fn seed(dir: &std::path::Path) {
 async fn start_mock_n8n(
     fail_mode: Arc<Mutex<bool>>,
     seen_keys: Arc<Mutex<Vec<String>>>,
+    seen_webhooks: Arc<Mutex<Vec<String>>>,
 ) -> std::net::SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -64,38 +66,64 @@ async fn start_mock_n8n(
         while let Ok((mut s, _)) = listener.accept().await {
             let fail = Arc::clone(&fail_mode);
             let keys = Arc::clone(&seen_keys);
+            let hooks = Arc::clone(&seen_webhooks);
             tokio::spawn(async move {
                 let mut buf = vec![0u8; 8192];
                 let n = s.read(&mut buf).await.unwrap_or(0);
                 let req = String::from_utf8_lossy(&buf[..n]);
-                let first = req.lines().next().unwrap_or("");
+                let mut lines = req.lines();
+                let first = lines.next().unwrap_or("");
                 let mut parts = first.split_whitespace();
-                let method = parts.next().unwrap_or("");
-                let path = parts.next().unwrap_or("");
-                for line in req.lines() {
-                    if let Some((k, v)) = line.split_once(":") {
+                let method = parts.next().unwrap_or("GET");
+                let path = parts.next().unwrap_or("/");
+                for l in lines {
+                    if let Some((k, v)) = l.split_once(':') {
                         if k.eq_ignore_ascii_case("x-n8n-api-key") {
                             keys.lock().unwrap().push(v.trim().to_string());
                         }
                     }
                 }
                 let (status, body) = if *fail.lock().unwrap() {
-                    ("500 Internal Server Error", r#"{"message":"upstream boom"}"#.to_string())
-                } else if method == "GET" && path.starts_with("/api/v1/workflows") {
+                    (
+                        "500 Internal Server Error",
+                        r#"{"message":"upstream boom"}"#.to_string(),
+                    )
+                } else if method == "GET" && path.starts_with("/api/v1/workflows?") {
                     (
                         "200 OK",
-                        r#"{"data":[{"id":"wf-1","name":"Morning Brief","active":true,"createdAt":"2026-12-10T08:00:00Z","updatedAt":"2026-12-13T08:00:00Z","nodes":[{"name":"Trigger"},{"name":"Brief"}]}]}"#.to_string(),
+                        r#"{"data":[{"id":"wf-1","name":"Morning Brief","active":true,"createdAt":"2026-12-10T08:00:00.000Z","updatedAt":"2026-12-13T09:00:00.000Z","nodes":[{"type":"n8n-nodes-base.webhook","parameters":{"path":"morning-brief","httpMethod":"POST"}}]},{"id":7,"name":"Manual Only","active":true,"createdAt":"2026-12-11T08:00:00.000Z","updatedAt":"2026-12-13T09:00:00.000Z","nodes":[{"type":"n8n-nodes-base.manualTrigger","parameters":{}}]}],"nextCursor":null}"#.to_string(),
+                    )
+                } else if method == "GET" && path == "/api/v1/workflows/wf-1" {
+                    (
+                        "200 OK",
+                        r#"{"id":"wf-1","name":"Morning Brief","active":true,"nodes":[{"type":"n8n-nodes-base.webhook","parameters":{"path":"morning-brief","httpMethod":"POST"}}]}"#.to_string(),
+                    )
+                } else if method == "GET" && path == "/api/v1/workflows/7" {
+                    (
+                        "200 OK",
+                        r#"{"id":7,"name":"Manual Only","active":true,"nodes":[{"type":"n8n-nodes-base.manualTrigger","parameters":{}}]}"#.to_string(),
                     )
                 } else if method == "POST" && path == "/api/v1/workflows/wf-1/activate" {
-                    ("200 OK", r#"{"id":"wf-1","name":"Morning Brief","active":true,"updatedAt":"2026-12-13T09:00:00Z"}"#.to_string())
-                } else if method == "POST" && path == "/api/v1/workflows/wf-1/deactivate" {
-                    ("200 OK", r#"{"id":"wf-1","name":"Morning Brief","active":false,"updatedAt":"2026-12-13T09:05:00Z"}"#.to_string())
-                } else if method == "POST" && path == "/api/v1/workflows/wf-1/run" {
-                    ("200 OK", r#"{"data":{"executionId":"exec-99"}}"#.to_string())
-                } else if method == "GET" && path.starts_with("/api/v1/executions") {
                     (
                         "200 OK",
-                        r#"{"data":[{"id":"exec-99","workflowId":"wf-1","status":"error","finished":false,"startedAt":"2026-12-13T09:10:00Z","stoppedAt":"2026-12-13T09:10:05Z","data":{"resultData":{"error":{"message":"Synthetic timeout"}}}}]}"#.to_string(),
+                        r#"{"id":"wf-1","name":"Morning Brief","active":true,"updatedAt":"2026-12-13T09:05:00.000Z"}"#.to_string(),
+                    )
+                } else if method == "POST" && path == "/api/v1/workflows/wf-1/deactivate" {
+                    (
+                        "200 OK",
+                        r#"{"id":"wf-1","name":"Morning Brief","active":false,"updatedAt":"2026-12-13T09:05:00.000Z"}"#.to_string(),
+                    )
+                } else if method == "POST" && path == "/app/n8n/webhook/morning-brief" {
+                    hooks.lock().unwrap().push(path.to_string());
+                    (
+                        "200 OK",
+                        r#"{"message":"Workflow was started"}"#.to_string(),
+                    )
+                } else if method == "GET" && path.starts_with("/api/v1/executions") {
+                    // Real n8n 2.49.8 shape: numeric execution id & numeric workflowId supported
+                    (
+                        "200 OK",
+                        r#"{"data":[{"id":42,"workflowId":7,"status":"error","finished":true,"mode":"webhook","startedAt":"2026-12-13T09:06:00.000Z","stoppedAt":"2026-12-13T09:06:02.000Z","data":{"resultData":{"error":{"message":"Synthetic timeout"}}}}],"nextCursor":null}"#.to_string(),
                     )
                 } else {
                     ("404 Not Found", r#"{"message":"not found"}"#.to_string())
@@ -112,15 +140,15 @@ async fn start_mock_n8n(
 }
 
 async fn start_front(
-    dir: &std::path::Path,
+    data_dir: &std::path::Path,
     n8n: Option<std::net::SocketAddr>,
     api_key: Option<&str>,
 ) -> std::net::SocketAddr {
+    let dir_s = data_dir.to_string_lossy().to_string();
     let mut cfg = Config::from_lookup(|k| match k {
-        "NOEVIA_RUST_AUTH" => Some("1".into()),
-        "UI_DATA_DIR" => Some(dir.to_string_lossy().into_owned()),
-        "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:1".into()),
-        "NOEVIA_N8N_API_KEY" => api_key.map(str::to_owned),
+        "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".to_string()),
+        "UI_DATA_DIR" => Some(dir_s.clone()),
+        "NOEVIA_N8N_API_KEY" => api_key.map(str::to_string),
         _ => None,
     })
     .unwrap();
@@ -143,13 +171,14 @@ async fn send(
     path: &str,
     cookie: Option<&str>,
     body: Option<&str>,
+    include_csrf_origin: bool,
 ) -> (u16, String) {
     let mut s = TcpStream::connect(addr).await.unwrap();
     let b = body.unwrap_or("");
     let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n");
     if let Some(c) = cookie {
         req.push_str(&format!("Cookie: {c}\r\n"));
-        if method != "GET" {
+        if method != "GET" && include_csrf_origin {
             req.push_str(&format!("X-CSRF-Token: csrf\r\nOrigin: http://{addr}\r\n"));
         }
     }
@@ -171,7 +200,10 @@ async fn send(
         .and_then(|l| l.split_whitespace().nth(1))
         .and_then(|c| c.parse::<u16>().ok())
         .unwrap_or(0);
-    let body = text.split_once("\r\n\r\n").map(|(_, b)| b.to_string()).unwrap_or_default();
+    let body = text
+        .split_once("\r\n\r\n")
+        .map(|(_, b)| b.to_string())
+        .unwrap_or_default();
     (status, body)
 }
 
@@ -181,53 +213,159 @@ async fn workflows_routes_enforce_auth_admin_and_proxy_to_n8n() {
     seed(tmp.path());
     let fail = Arc::new(Mutex::new(false));
     let seen_keys = Arc::new(Mutex::new(Vec::new()));
-    let n8n_addr = start_mock_n8n(Arc::clone(&fail), Arc::clone(&seen_keys)).await;
+    let seen_hooks = Arc::new(Mutex::new(Vec::new()));
+    let n8n_addr = start_mock_n8n(
+        Arc::clone(&fail),
+        Arc::clone(&seen_keys),
+        Arc::clone(&seen_hooks),
+    )
+    .await;
     let front = start_front(tmp.path(), Some(n8n_addr), Some(SECRET_API_KEY)).await;
 
     // 1. Signed-out -> 401
-    let (st, _) = send(front, "GET", "/api/workflows", None, None).await;
+    let (st, _) = send(front, "GET", "/api/workflows", None, None, true).await;
     assert_eq!(st, 401);
 
     // 2. Member -> 403
-    let (st, _) = send(front, "GET", "/api/workflows", Some(COOKIE_MEMBER), None).await;
+    let (st, _) = send(
+        front,
+        "GET",
+        "/api/workflows",
+        Some(COOKIE_MEMBER),
+        None,
+        true,
+    )
+    .await;
     assert_eq!(st, 403);
 
-    // 3. Invalid ID -> 400
-    let (st, b) = send(front, "POST", "/api/workflows/bad..id/run", Some(COOKIE_ADMIN), Some("{}")).await;
+    // 3. Mutating POST without Origin/CSRF -> 403 (same gate_blocking protection as other admin POSTs)
+    let (st, _) = send(
+        front,
+        "POST",
+        "/api/workflows/wf-1/run",
+        Some(COOKIE_ADMIN),
+        Some("{}"),
+        false,
+    )
+    .await;
+    assert_eq!(st, 403);
+
+    // 4. Invalid ID -> 400
+    let (st, b) = send(
+        front,
+        "POST",
+        "/api/workflows/bad..id/run",
+        Some(COOKIE_ADMIN),
+        Some("{}"),
+        true,
+    )
+    .await;
     assert_eq!(st, 400, "body: {b}");
 
-    // 4. GET /api/workflows -> 200, key sent upstream, never leaked in body
-    let (st, body) = send(front, "GET", "/api/workflows", Some(COOKIE_ADMIN), None).await;
+    // 5. GET /api/workflows -> 200, numeric id normalized to "7", key never leaked
+    let (st, body) = send(
+        front,
+        "GET",
+        "/api/workflows",
+        Some(COOKIE_ADMIN),
+        None,
+        true,
+    )
+    .await;
     assert_eq!(st, 200, "body: {body}");
     assert!(body.contains("Morning Brief"));
+    assert!(body.contains("\"id\":\"7\""));
+    assert!(body.contains("\"canRun\":true"));
+    assert!(body.contains("\"canRun\":false"));
     assert!(!body.contains(SECRET_API_KEY), "API key must never leak");
-    assert_eq!(seen_keys.lock().unwrap().last().map(String::as_str), Some(SECRET_API_KEY));
+    assert_eq!(
+        seen_keys.lock().unwrap().last().map(String::as_str),
+        Some(SECRET_API_KEY)
+    );
 
-    // 5. POST /api/workflows/wf-1/active (false then true)
-    let (st, body) = send(front, "POST", "/api/workflows/wf-1/active", Some(COOKIE_ADMIN), Some(r#"{"active":false}"#)).await;
+    // 6. POST /api/workflows/wf-1/active (false then true)
+    let (st, body) = send(
+        front,
+        "POST",
+        "/api/workflows/wf-1/active",
+        Some(COOKIE_ADMIN),
+        Some(r#"{"active":false}"#),
+        true,
+    )
+    .await;
     assert_eq!(st, 200, "body: {body}");
     assert!(body.contains("\"active\":false"));
 
-    let (st, body) = send(front, "POST", "/api/workflows/wf-1/active", Some(COOKIE_ADMIN), Some(r#"{"active":true}"#)).await;
+    let (st, body) = send(
+        front,
+        "POST",
+        "/api/workflows/wf-1/active",
+        Some(COOKIE_ADMIN),
+        Some(r#"{"active":true}"#),
+        true,
+    )
+    .await;
     assert_eq!(st, 200, "body: {body}");
     assert!(body.contains("\"active\":true"));
 
-    // 6. POST /api/workflows/wf-1/run
-    let (st, body) = send(front, "POST", "/api/workflows/wf-1/run", Some(COOKIE_ADMIN), Some("{}")).await;
+    // 7. POST /api/workflows/wf-1/run -> triggers webhook /app/n8n/webhook/morning-brief
+    let (st, body) = send(
+        front,
+        "POST",
+        "/api/workflows/wf-1/run",
+        Some(COOKIE_ADMIN),
+        Some("{}"),
+        true,
+    )
+    .await;
     assert_eq!(st, 200, "body: {body}");
-    assert!(body.contains("exec-99"));
+    assert!(body.contains("\"mode\":\"webhook\""));
+    assert_eq!(
+        seen_hooks.lock().unwrap().as_slice(),
+        ["/app/n8n/webhook/morning-brief"]
+    );
 
-    // 7. GET /api/workflows/executions?workflowId=wf-1
-    let (st, body) = send(front, "GET", "/api/workflows/executions?workflowId=wf-1", Some(COOKIE_ADMIN), None).await;
+    // 8. POST /api/workflows/7/run (no webhook trigger) -> 501 RUN_UNAVAILABLE
+    let (st, body) = send(
+        front,
+        "POST",
+        "/api/workflows/7/run",
+        Some(COOKIE_ADMIN),
+        Some("{}"),
+        true,
+    )
+    .await;
+    assert_eq!(st, 501, "body: {body}");
+    assert!(body.contains("RUN_UNAVAILABLE"));
+
+    // 9. GET /api/workflows/executions -> numeric id 42 & workflowId 7 normalized to strings
+    let (st, body) = send(
+        front,
+        "GET",
+        "/api/workflows/executions?workflowId=7",
+        Some(COOKIE_ADMIN),
+        None,
+        true,
+    )
+    .await;
     assert_eq!(st, 200, "body: {body}");
-    assert!(body.contains("exec-99"));
+    assert!(body.contains("\"id\":\"42\""));
+    assert!(body.contains("\"workflowId\":\"7\""));
     assert!(body.contains("Synthetic timeout"));
 
-    // 8. Upstream 500 -> 502 sanitized
+    // 10. Upstream failure -> 502 sanitized
     *fail.lock().unwrap() = true;
-    let (st, body) = send(front, "GET", "/api/workflows", Some(COOKIE_ADMIN), None).await;
+    let (st, body) = send(
+        front,
+        "GET",
+        "/api/workflows",
+        Some(COOKIE_ADMIN),
+        None,
+        true,
+    )
+    .await;
     assert_eq!(st, 502, "body: {body}");
-    assert!(!body.contains(SECRET_API_KEY));
+    assert!(!body.contains("upstream boom"));
 }
 
 #[tokio::test]
@@ -235,6 +373,14 @@ async fn workflows_routes_return_404_when_unconfigured() {
     let tmp = tempfile::tempdir().unwrap();
     seed(tmp.path());
     let front = start_front(tmp.path(), None, None).await;
-    let (st, _) = send(front, "GET", "/api/workflows", Some(COOKIE_ADMIN), None).await;
+    let (st, _) = send(
+        front,
+        "GET",
+        "/api/workflows",
+        Some(COOKIE_ADMIN),
+        None,
+        true,
+    )
+    .await;
     assert_eq!(st, 404);
 }

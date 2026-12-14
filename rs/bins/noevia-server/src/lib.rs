@@ -265,10 +265,10 @@ pub mod turn_fence;
 pub mod turn_fence_routes;
 pub mod upkeep;
 pub mod usage_routes;
-pub mod workflows_routes;
 pub mod usage_writes;
 pub mod web_address_routes;
 pub mod web_chip_turns;
+pub mod workflows_routes;
 pub mod write_fence;
 
 use axum::body::Body;
@@ -1346,7 +1346,7 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
                     | routes::Native::Projects
                     | routes::Native::WebAddress
                     | routes::Native::Usage
-            | routes::Native::Workflows
+                    | routes::Native::Workflows
                     | routes::Native::SamplingSettings
                     | routes::Native::ReasoningSettings
                     | routes::Native::StorageMetadata
