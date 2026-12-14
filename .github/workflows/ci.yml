@@ -503,8 +503,8 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/buildx-cache
-          key: web-image-layers-${{ hashFiles('rs/**', 'web/package-lock.json', 'core/server/dav-parse.lock') }}
-          restore-keys: web-image-layers-
+          key: web-image-layers-v2-${{ hashFiles('rs/**', 'web/package-lock.json', 'core/server/dav-parse.lock') }}
+          restore-keys: web-image-layers-v2-
       - name: Build web image with build-web-release.sh
         if: env.RUN_JOB == 'true'
         env:
@@ -512,15 +512,14 @@ jobs:
           SHA: ${{ steps.assemble.outputs.sha }}
           # The client/server suites run in the sharded "Web qualification tests" jobs, not inside this build.
           WEB_QUALIFY_TESTS: '0'
-          # --load puts the image in the daemon's store for the steps below; the cache is written to a fresh directory
-          # (writing over the one being read from would keep growing it) and swapped in afterwards.
+          # --load puts the image in the daemon's store for the steps below. On an exact cache hit nothing is written back
+          # (the cache already holds every layer); otherwise the same directory is extended, since a layer imported from
+          # the cache but not rebuilt is not exported again into a fresh one.
           NOEVIA_WEB_BUILD_EXTRA_ARGS: >-
             --load
             --cache-from type=local,src=${{ runner.temp }}/buildx-cache
-            --cache-to type=local,dest=${{ runner.temp }}/buildx-cache-new,mode=max
-        run: |
-          bash deploy/tools/build-web-release.sh "$SHA" "$TREE"
-          if [ -d "$RUNNER_TEMP/buildx-cache-new" ]; then rm -rf "$RUNNER_TEMP/buildx-cache"; mv "$RUNNER_TEMP/buildx-cache-new" "$RUNNER_TEMP/buildx-cache"; fi
+            ${{ steps.layercache.outputs.cache-hit != 'true' && format('--cache-to type=local,dest={0}/buildx-cache,mode=max', runner.temp) || '' }}
+        run: bash deploy/tools/build-web-release.sh "$SHA" "$TREE"
       - name: Verify OCI revision labels on built web image
         if: env.RUN_JOB == 'true'
         env:
