@@ -475,7 +475,7 @@ export async function startChatStream(opts: {
   const controller = new AbortController();
   const runToken = Symbol('chat-stream');
   const run: Run = { kept: false, stopping: null, keptSince: null, turnId: uid(), sent: false, answered: false };
-  const initialMessages: Message[] = [...before, userMsg, { id: replyId, role: 'assistant', content: '', reasoning: '', toolCalls: [], ...(turn.notice ? { warning: turn.notice } : {}) }];
+  const initialMessages: Message[] = [...before, userMsg, { id: replyId, role: 'assistant', content: '', at: Date.now(), reasoning: '', toolCalls: [], ...(turn.notice ? { warning: turn.notice } : {}) }];
   const entry = acquireEntry(chatId, initialMessages, controller, runToken, run, replyId, opts.initialRevision, opts.initialSaveQueue);
   if (!existingEntry && opts.getLatestInitialRevision) {
     const getRev = opts.getLatestInitialRevision;

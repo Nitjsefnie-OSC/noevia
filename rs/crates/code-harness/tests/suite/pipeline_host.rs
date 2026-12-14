@@ -116,7 +116,7 @@ fn fixture() -> Fixture {
     std::fs::create_dir_all(&dir).unwrap();
     let ids = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let service = Service::new(Options {
-        turn_times: false,
+        turn_times: None,
         repos: vec![Repo {
             id: "qa-repo".into(),
             path: repo.to_str().unwrap().into(),
@@ -517,7 +517,7 @@ fn relayed_pipe_harness_enforces_pinned_machine_and_refuses_mismatches() {
         std::fs::create_dir_all(&dir).unwrap();
         let ids = Arc::new(AtomicUsize::new(0));
         let service = Service::new(Options {
-        turn_times: false,
+        turn_times: None,
             repos: vec![Repo {
                 id: "qa-repo".into(),
                 path: repo.to_str().unwrap().into(),

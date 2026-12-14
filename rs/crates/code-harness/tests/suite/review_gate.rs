@@ -373,7 +373,7 @@ fn run(name: &str, sc: &JValue) -> Ran {
     let sink = logs.clone();
     let jobs = Arc::new(StoreJobs(store));
     let executor = Executor::new(Deps {
-            turn_times: false,
+            turn_times: None,
         jobs: jobs.clone(),
         workspaces,
         egress: sc

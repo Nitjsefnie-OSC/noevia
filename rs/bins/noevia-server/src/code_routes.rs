@@ -826,7 +826,7 @@ pub fn service(app: &Arc<App>) -> Arc<Service> {
                 }) as Arc<dyn Egress>
             });
             Service::new(Options {
-                turn_times: true,
+                turn_times: Some(crate::chat_prepare_shadow::server_time_zone()),
                 repos: parse_repos(&s.repos),
                 harnesses: default_harnesses(
                     s.harness_name.as_deref(),
@@ -1351,10 +1351,17 @@ pub async fn cowork(
 /// index.cjs's `{ repository: body.repository, prompt: body.message }`: both as sent (absent stays
 /// absent), every other field of the chat body dropped.
 pub fn cowork_body(body: &JValue) -> JValue {
-    JValue::obj([
+    let mut out = vec![
         ("repository", body.get("repository").clone()),
         ("prompt", body.get("message").clone()),
-    ])
+    ];
+    // #3867: the requester's send time and zone go on to the task (the harness checks them); absent stays absent.
+    for key in ["clientSentAt", "clientTimeZone"] {
+        if !matches!(body.get(key), JValue::Undefined) {
+            out.push((key, body.get(key).clone()));
+        }
+    }
+    JValue::obj(out)
 }
 
 #[cfg(test)]
@@ -1363,6 +1370,19 @@ mod tests {
     use super::*;
 
     const T: &str = "0123abcd-0123-4abc-8def-0123456789ab";
+
+    /// #3867: the task body keeps the chat body's repository and message as before, and carries the requester's
+    /// send time and zone only when the chat body had them.
+    #[test]
+    fn the_task_body_carries_the_requesters_time_fields_only_when_sent() {
+        let chat = js_json::parse(r#"{"repository":"r","message":"m","mode":"x","clientSentAt":1797240063000,"clientTimeZone":"Australia/Sydney","other":1}"#).unwrap();
+        assert_eq!(
+            js_json::stringify(&cowork_body(&chat)).unwrap(),
+            r#"{"repository":"r","prompt":"m","clientSentAt":1797240063000,"clientTimeZone":"Australia/Sydney"}"#
+        );
+        let plain = js_json::parse(r#"{"repository":"r","message":"m"}"#).unwrap();
+        assert_eq!(js_json::stringify(&cowork_body(&plain)).unwrap(), r#"{"repository":"r","prompt":"m"}"#);
+    }
 
     /// #838: the Debug of the Code settings never prints credentials in the sandbox or verifier address
     /// (the class of noevia#2796).

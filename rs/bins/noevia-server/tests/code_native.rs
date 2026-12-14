@@ -2610,7 +2610,7 @@ async fn code_relay_revokes_ncr_token_on_timeout() {
         let sandbox_addr = sandbox(Arc::clone(&agent), Arc::clone(&sandbox_state)).await;
 
         let service = Arc::new(Service::new(Options {
-            turn_times: false,
+            turn_times: None,
             repos: vec![Repo {
                 id: "qa-repo".into(),
                 path: repo.display().to_string(),

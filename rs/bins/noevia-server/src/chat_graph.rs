@@ -507,10 +507,46 @@ pub fn add_turn_times(
     let sent = chat_prepare::turn_times::check_sent(client, received);
     match chat_prepare::turn_times::line(sent, received, processing_ms, zone) {
         Some(line) => {
+            drop_turn_times(messages);
             inject(messages, &line);
             true
         }
         None => false,
+    }
+}
+
+/// A time line already in the latest user message (a prompt that is built again, a resumed turn) is taken out
+/// first, so the message carries exactly one and nothing else about it changes.
+fn drop_turn_times(messages: &mut [JValue]) {
+    const MARK: &str = "Turn times (";
+    let Some(JValue::Obj(fields)) = messages
+        .iter_mut()
+        .rev()
+        .find(|m| m.get("role").as_str() == Some("user"))
+    else {
+        return;
+    };
+    for (k, v) in fields.iter_mut() {
+        if k != "content" {
+            continue;
+        }
+        match v {
+            JValue::Str(s) if s.starts_with(MARK) => {
+                if let Some((_, rest)) = s.split_once("\n\n") {
+                    *s = rest.to_string();
+                }
+            }
+            JValue::Arr(parts) => {
+                let first_is_line = parts.first().is_some_and(|p| {
+                    p.get("type").as_str() == Some("text")
+                        && p.get("text").as_str().is_some_and(|t| t.starts_with(MARK))
+                });
+                if first_is_line {
+                    parts.remove(0);
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -2252,6 +2288,36 @@ mod tests {
         }
     }
 
+    /// #3869 review: a turn that is built again (a resumed run) states the times once, with the new processing
+    /// time, and no byte before the latest user message changes.
+    #[test]
+    fn a_resumed_turn_keeps_one_line_and_every_earlier_byte() {
+        const AT: f64 = 1_797_240_063_000.0;
+        let base = vec![
+            json(r#"{"role":"system","content":"You are Noevia."}"#),
+            json(r#"{"role":"user","content":"[2026-12-14 04:20 -05:00] first"}"#),
+            json(r#"{"role":"assistant","content":"[2026-12-14 04:20 -05:00] answer"}"#),
+            json(r#"{"role":"user","content":"second"}"#),
+        ];
+        let mut driven = base.clone();
+        assert!(add_turn_times(&mut driven, Some(AT), AT, AT as i64 + 1_000, "UTC"));
+        // Resumed: the already-stamped prompt is driven again, later.
+        let mut resumed = driven.clone();
+        assert!(add_turn_times(&mut resumed, Some(AT), AT, AT as i64 + 90_000, "UTC"));
+        assert_eq!(driven[..3], resumed[..3], "earlier messages are byte-equal");
+        assert_eq!(driven[..3], base[..3]);
+        let last = resumed[3].get("content").as_str().unwrap();
+        assert_eq!(last.matches("Turn times (").count(), 1, "{last}");
+        assert!(last.contains("processing started 2026-12-14 09:22:33 +00:00"), "{last}");
+        assert!(last.ends_with("\n\nsecond"));
+        // The same for a message in parts.
+        let mut parts = vec![json(r#"{"role":"user","content":[{"type":"text","text":"look"}]}"#)];
+        add_turn_times(&mut parts, None, AT, AT as i64, "UTC");
+        add_turn_times(&mut parts, None, AT, AT as i64 + 1_000, "UTC");
+        let JValue::Arr(p) = parts[0].get("content") else { panic!("parts") };
+        assert_eq!(p.len(), 2);
+    }
+
     #[test]
     fn a_missing_or_skewed_client_time_is_said_in_the_line() {
         const AT: f64 = 1_797_240_063_000.0;
@@ -2261,7 +2327,7 @@ mod tests {
         let mut b = system_prompt();
         assert!(add_turn_times(&mut b, Some(AT - 600_000.0), AT, AT as i64, "UTC"));
         let c = b[1].get("content").as_str().unwrap();
-        assert!(c.contains("sent not stated (the client clock is more than 5 minutes off"), "{c}");
+        assert!(c.contains("sent not stated (the client's send time differs from the server's by more than 5 minutes"), "{c}");
         assert!(c.ends_with("\n\nhi"));
     }
 

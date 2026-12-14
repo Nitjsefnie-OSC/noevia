@@ -44,3 +44,20 @@ test('the history the model replays keeps each message time', async () => {
     ]);
   });
 });
+
+test('a saved and reloaded chat replays the same times (at survives the round trip)', async () => {
+  await withSsr(async (server) => {
+    const { entriesFor, messageFromEntry } = await server.ssrLoadModule('/src/shared/transcript-variants.ts');
+    const { modelHistory } = await server.ssrLoadModule('/src/shared/applied-writes.ts');
+    const live = [
+      { id: 'a', role: 'user', content: 'hi', at: AT },
+      { id: 'b', role: 'assistant', content: 'hello', at: AT + 2000 },
+    ];
+    const before = modelHistory(live);
+    // What the server stores is opaque JSON of the saved entries.
+    const stored = JSON.parse(JSON.stringify(entriesFor(live)));
+    const reloaded = stored.map((h, i) => messageFromEntry(h, `r${i}`));
+    assert.deepEqual(modelHistory(reloaded), before);
+    assert.deepEqual(before.map((h) => h.at), [AT, AT + 2000]);
+  });
+});

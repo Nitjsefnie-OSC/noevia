@@ -201,6 +201,11 @@ pub struct TaskSpec {
     pub harness: String,
     pub effort: String,
     pub approval: String,
+    /// #3867: the send time and zone the requesting client named (checked when the run is built).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_sent_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_zone: Option<String>,
 }
 
 /// How a run stopped before it was done.
@@ -970,14 +975,16 @@ impl Service {
                 return Err(Stop::Cancelled);
             }
             let room = self.token_room(user)?;
-            let mut body = match self.load_task_spec(run) {
+            let spec = self.load_task_spec(run);
+            let mut body = match &spec {
                 Some(spec) => {
                     let atts = self.load_attachments_summary(run);
-                    task_request_body(&model, &spec, &atts)
+                    task_request_body(&model, spec, &atts)
                 }
                 None => request_body(&model, &f),
             };
-            // #3867: the run's times in front of its prompt (requested, picked up, this model request built).
+            // #3867: the run's times in front of its prompt: the client's send time (or "not stated"), when the server
+            // took the request, and when this model request was built. A brief has no client: its zone is the server's.
             let created = self
                 .store
                 .run(user, run)
@@ -986,10 +993,13 @@ impl Service {
                 .map_or(now, |r| r.created_at);
             stamp_run_body(
                 &mut body,
+                spec.as_ref().and_then(|s| s.client_sent_at),
                 created,
-                now,
                 crate::identity::now_ms(),
-                &crate::chat_prepare_shadow::server_time_zone(),
+                &chat_prepare::turn_times::user_zone(
+                    spec.as_ref().and_then(|s| s.time_zone.as_deref()),
+                    &crate::chat_prepare_shadow::server_time_zone(),
+                ),
             );
             let estimate =
                 i64::try_from(body.to_string().len() / 2).unwrap_or(i64::MAX) + MAX_TOKENS;
@@ -1267,13 +1277,19 @@ fn task_request_body(model: &str, spec: &TaskSpec, attachments: &[(String, Strin
 
 /// #3867: the run's time line in front of the user message of a request body (`messages[1]`), for the brief and
 /// for a task alike. The system message is left alone.
-fn stamp_run_body(body: &mut Value, created_ms: i64, received_ms: i64, processing_ms: i64, zone: &str) {
+fn stamp_run_body(
+    body: &mut Value,
+    client_sent_ms: Option<i64>,
+    received_ms: i64,
+    processing_ms: i64,
+    zone: &str,
+) {
     let Some(Value::String(text)) = body.pointer_mut("/messages/1/content") else {
         return;
     };
     *text = chat_prepare::turn_times::prefixed(
         text,
-        chat_prepare::turn_times::Sent::Ok(created_ms),
+        chat_prepare::turn_times::check_sent(client_sent_ms, received_ms),
         received_ms,
         processing_ms,
         zone,
@@ -1365,6 +1381,8 @@ mod task_tests {
             harness: "auto".to_owned(),
             effort: "high".to_owned(),
             approval: "ask".to_owned(),
+            client_sent_at: None,
+            time_zone: None,
         };
         let run_id = svc
             .create_task("alice", "Audit release notes", spec)

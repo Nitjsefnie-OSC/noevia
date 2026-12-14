@@ -328,7 +328,7 @@ fn every_node_task_run_replays() {
         };
         let jobs = Arc::new(StoreJobs(store));
         let executor = Executor::new(Deps {
-            turn_times: false,
+            turn_times: None,
             jobs: jobs.clone(),
             workspaces: workspaces.clone(),
             egress: egress.clone().map(|e| e as Arc<dyn Egress>),
@@ -580,7 +580,7 @@ fn the_inference_lease_is_taken_before_the_run_and_held_until_it_ends() {
         let lease_flag = held.clone();
         let jobs = Arc::new(StoreJobs(store));
         let executor = Executor::new(Deps {
-            turn_times: false,
+            turn_times: None,
             jobs: jobs.clone(),
             workspaces: workspaces.clone(),
             egress: None,
@@ -658,3 +658,29 @@ fn the_inference_lease_is_taken_before_the_run_and_held_until_it_ends() {
         agent.join().unwrap();
     }
 }
+
+/// #3869 review: the production setting (`turn_times: Some(zone)`) puts the line in front of the step's prompt,
+/// in the requester's zone and with the requester's send time; a request that names none gets "not stated" and the
+/// server's zone; the replay setting (`None`) leaves the prompt as it was.
+#[test]
+fn turn_times_state_the_requesters_zone_and_send_time() {
+    use code_harness::executor::{run_prompt, StartRequest};
+    // 2026-12-14T09:21:03Z
+    const T: i64 = 1_797_240_063_000;
+    let named = StartRequest {
+        client_sent_at: Some(T - 2_000),
+        time_zone: Some("Australia/Sydney".into()),
+        received_ms: Some(T),
+        ..StartRequest::default()
+    };
+    let got = run_prompt("do it", &named, Some("Europe/Berlin"), T + 500, T + 3_000);
+    assert_eq!(
+        got,
+        "Turn times (Australia/Sydney, UTC+11:00): sent 2026-12-14 20:21:01 +11:00; received 2026-12-14 20:21:03 +11:00; processing started 2026-12-14 20:21:06 +11:00.\n\ndo it"
+    );
+    let bare = StartRequest::default();
+    let got = run_prompt("do it", &bare, Some("Europe/Berlin"), T, T + 1_000);
+    assert!(got.starts_with("Turn times (Europe/Berlin, UTC+01:00): sent not stated (the client sent no time); received 2026-12-14 10:21:03 +01:00;"), "{got}");
+    assert_eq!(run_prompt("do it", &named, None, T, T), "do it");
+}
+

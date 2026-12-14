@@ -121,10 +121,34 @@ impl Holding for () {}
 /// What [`Deps::inference`] or a per-start gate hands back.
 pub type Lease = Box<dyn Holding>;
 
+/// #3867: `text` with the turn-time line in front when `server_zone` is set (the production setting): the
+/// client's send time when it named one the server can use (else "not stated"), when the server took the request
+/// (`received_ms` when the request carries none), and when this step's prompt was built (`now_ms`), in the zone
+/// the client named or else `server_zone`.
+pub fn run_prompt(
+    text: &str,
+    req: &StartRequest,
+    server_zone: Option<&str>,
+    received_ms: i64,
+    now_ms: i64,
+) -> String {
+    let Some(server_zone) = server_zone else {
+        return text.to_string();
+    };
+    let received = req.received_ms.unwrap_or(received_ms);
+    chat_prepare::turn_times::prefixed(
+        text,
+        chat_prepare::turn_times::check_sent(req.client_sent_at, received),
+        received,
+        now_ms,
+        &chat_prepare::turn_times::user_zone(req.time_zone.as_deref(), server_zone),
+    )
+}
+
 /// Everything the executor is given.
 pub struct Deps {
-    /// #3867: state the turn times in front of each step's prompt. Off for the recorded Node replays, which compare the prompt byte for byte.
-    pub turn_times: bool,
+    /// #3867: state the turn times in front of each step's prompt: `Some(zone)` (the server's, used when the requester named none), `None` off (the recorded Node replays compare the prompt byte for byte).
+    pub turn_times: Option<String>,
     pub jobs: Arc<dyn Jobs>,
     pub workspaces: Arc<Workspaces>,
     pub egress: Option<Arc<dyn Egress>>,
@@ -193,6 +217,10 @@ pub struct StartRequest {
     pub inference: Option<Gate>,
     /// The Planner review (features.plannerReview, decided once for this task): `None` is off.
     pub review: Option<Arc<dyn Reviewer>>,
+    /// #3867: what the requesting client said: its send time (ms) and zone, and when the server took the request.
+    pub client_sent_at: Option<i64>,
+    pub time_zone: Option<String>,
+    pub received_ms: Option<i64>,
 }
 
 impl std::fmt::Debug for StartRequest {
@@ -1110,23 +1138,14 @@ impl Executor {
             } else {
                 format!("{}\n\nTask:\n{}", req.context, req.prompt)
             };
-            // #3867: sent, received and processing-started in front of the prompt, in the server's zone. A run starts on the server's own clock, so
-            // the task was sent when it was received.
-            let zone = std::env::var("TZ")
-                .ok()
-                .filter(|z| chat_prepare::time::zone(z).is_some())
-                .unwrap_or_else(|| "UTC".to_string());
-            let text = if self.deps.turn_times {
-                chat_prepare::turn_times::prefixed(
-                    &text,
-                    chat_prepare::turn_times::Sent::Ok(received_ms),
-                    received_ms,
-                    (self.deps.now)() as i64,
-                    &zone,
-                )
-            } else {
-                text
-            };
+            // #3867: sent, received and processing-started in front of the prompt, in the requester's zone.
+            let text = run_prompt(
+                &text,
+                req,
+                self.deps.turn_times.as_deref(),
+                received_ms,
+                (self.deps.now)() as i64,
+            );
             let prompted = agent.prompt(&text);
             let _ = session.flush_output();
             let outcome = match prompted {

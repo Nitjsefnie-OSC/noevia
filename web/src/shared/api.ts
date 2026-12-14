@@ -28,6 +28,7 @@ import { accountBlockReason, accountChangedElsewhere } from './account-session';
 import { t } from './i18n';
 import { rememberSystemModels } from './model-system';
 import { readLoopAdapter } from './loop-adapter';
+import { clientTimeFields } from './turn-time';
 import { CSRF_COOKIE, LEGACY_CSRF_COOKIE, STORAGE_RETRY_HEADER, WIRE_CODE_TASK_MODE } from './legacy-wire-names';
 import { API_MAJOR, hasApiMajorMismatch, hasApiMajorMismatchHeader, type SkillPin } from './api-contract';
 import { withPartialTurn } from './interrupted-reply';
@@ -1037,7 +1038,7 @@ async function getPermitted<T>(url: string): Promise<T> {
 
 /** #236: a Code task turn. The server guards it (403 member, 409 harness off) and starts a code task. */
 export async function startCodeTask(body: { projectId: string; chatId: string; repository: string; message: string }): Promise<{ taskId: string; branch: string; repository: string }> {
-  const res = await apiFetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, mode: WIRE_CODE_TASK_MODE, spaceId: body.projectId }) });
+  const res = await apiFetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, ...clientTimeFields(undefined), mode: WIRE_CODE_TASK_MODE, spaceId: body.projectId }) });
   if (!res.ok) throw Object.assign(new Error(await describeFailure(res, 'Code task could not start')), { status: res.status });
   const { task } = await res.json() as { task: { taskId: string; branch: string; repository: string } };
   return task;

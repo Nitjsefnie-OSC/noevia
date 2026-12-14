@@ -2874,11 +2874,7 @@ async fn serve(
     // 5. Build system message and wire messages via `chat_prepare::prepare`.
     let zone = crate::chat_prepare_shadow::server_time_zone();
     // #3867: the user's zone when the client names a valid one, else the server's; earlier turns carry a stamp in it.
-    let user_zone = body
-        .get("clientTimeZone")
-        .as_str()
-        .filter(|z| chat_prepare::time::zone(z).is_some())
-        .map_or_else(|| zone.clone(), str::to_owned);
+    let (client_sent, user_zone) = chat_prepare::turn_times::client_time(&body, &zone);
     let stamped_history = chat_prepare::turn_times::stamp_history(body.get("history"), &user_zone);
     let instructions = account::read(instructions_bytes.as_deref());
     let mem = memory::read(memory_bytes.as_deref());
@@ -2925,7 +2921,8 @@ async fn serve(
         instructions: &instructions,
         memory: &mem,
         now_ms: started_at,
-        time_zone: &zone,
+        // #3867: the date line states the user's day, so it cannot disagree with the turn's time line near midnight.
+        time_zone: &user_zone,
         history: &stamped_history,
         history_cap: HISTORY_CAP,
         // A compaction's replay gets no new user turn.
@@ -3324,10 +3321,8 @@ async fn serve(
             // #3867: the client's send time and zone, as the body named them (the turn checks the time).
             (
                 "clientSentAt",
-                match body.get("clientSentAt").as_num() {
-                    Some(n) if n.is_finite() => JValue::Num(n),
-                    _ => JValue::Null,
-                },
+                #[allow(clippy::cast_precision_loss)]
+                client_sent.map_or(JValue::Null, |n| JValue::Num(n as f64)),
             ),
             (
                 "timeZone",
