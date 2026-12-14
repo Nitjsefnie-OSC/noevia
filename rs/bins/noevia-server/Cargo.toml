@@ -100,6 +100,7 @@ rand_core = { version = "0.6", features = ["getrandom"] }
 rustix = { version = "=1.1.5", features = ["fs"] }
 boot-schema = { path = "../../crates/boot-schema" }
 google-token-seal = { path = "../../crates/google-token-seal" }
+egress = { path = "../../crates/egress" }
 egress-issuer = { path = "../../crates/egress-issuer" }
 offsite-backup-format = { path = "../../crates/offsite-backup-format" }
 dav-parse = { path = "../../crates/dav-parse" }

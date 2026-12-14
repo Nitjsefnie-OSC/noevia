@@ -1,64 +1,52 @@
-# Isolated Remote Browser Sidecar (PR D) — feature-gated OFF by default in prod.
-# Network topology:
-# - `browser-sidecar` sits ONLY on `noevia-browser-net` (internal: true); Chromium uses `--proxy-server=http://browser-egress:8040`.
-# - `browser-egress` (`egress-rs`) sits on BOTH `noevia-browser-net` (internal) and `default` (outbound), enforcing post-DNS allowlist + SSRF blocklist.
-# - `web` (`noevia-server`) joins `noevia-browser-net` to reach `http://browser-sidecar:8060`.
+# Remote Browser Sidecar (PR D — approved 2026-12-14 L0)
+# Feature flag NOEVIA_FEATURE_BROWSER_EXECUTOR defaults OFF in prod.
+# Sidecar has NO access to the grant signing key or grants file; only web + browser-egress hold the key.
 services:
   web:
     environment:
       NOEVIA_FEATURE_BROWSER_EXECUTOR: "${NOEVIA_FEATURE_BROWSER_EXECUTOR:-off}"
-      BROWSER_SIDECAR_URL: "http://browser-sidecar:8060"
-      BROWSER_SIDECAR_TOKEN: "${BROWSER_SIDECAR_TOKEN:-}"
+      BROWSER_SIDECAR_URL: "http://browser-sidecar:8090"
+      CODE_EGRESS_GRANT_KEY_FILE: "/run/browser-egress/grant.key"
+    volumes:
+      - browser-egress-key:/run/browser-egress:ro
     networks:
       - default
       - noevia-browser-net
 
   browser-egress:
-    image: ${EGRESS_RS_IMAGE:-cowork-egress-rs:local}
-    user: "1000:1000"
+    image: "${NOEVIA_EGRESS_IMAGE:-noevia-egress-rs:latest}"
+    restart: unless-stopped
     read_only: true
-    cap_drop:
-      - ALL
     security_opt:
       - no-new-privileges:true
     environment:
-      CODE_EGRESS_BIND: "0.0.0.0:8040"
-      CODE_EGRESS_GRANTS_FILE: "/run/browser-egress/grants.json"
+      CODE_EGRESS_BIND: "browser-egress"
+      CODE_EGRESS_PORT: "8040"
       CODE_EGRESS_GRANT_KEY_FILE: "/run/browser-egress/grant.key"
     volumes:
-      - browser-egress-grants:/run/browser-egress:ro
+      - browser-egress-key:/run/browser-egress:ro
     networks:
       - noevia-browser-net
       - default
-    profiles:
-      - browser-sidecar
 
   browser-sidecar:
     build:
       context: .
       dockerfile: docker/Dockerfile.browser-sidecar
-    image: ${BROWSER_SIDECAR_IMAGE:-cowork-browser-sidecar:local}
-    user: "1000:1000"
+    restart: unless-stopped
     read_only: true
     tmpfs:
-      - /tmp:size=128m
-      - /dev/shm:size=512m
+      - /tmp:size=512m,noexec,nosuid
     cap_drop:
       - ALL
     security_opt:
       - no-new-privileges:true
-    mem_limit: 1g
-    cpus: 1.0
     pids_limit: 256
+    mem_limit: 1536m
     environment:
-      CHROMIUM_BIN: "/usr/bin/chromium"
-      BROWSER_SIDECAR_BIND: "0.0.0.0:8060"
-      BROWSER_SIDECAR_TOKEN: "${BROWSER_SIDECAR_TOKEN:-}"
+      BROWSER_SIDECAR_BIND: "0.0.0.0:8090"
       BROWSER_EGRESS_PROXY: "http://browser-egress:8040"
       BROWSER_EGRESS_ALLOWLIST: "${BROWSER_EGRESS_ALLOWLIST:-}"
-      CODE_EGRESS_GRANTS_FILE: "/run/browser-egress/grants.json"
-    volumes:
-      - browser-egress-grants:/run/browser-egress
     networks:
       - noevia-browser-net
     profiles:
@@ -66,7 +54,8 @@ services:
 
 networks:
   noevia-browser-net:
+    driver: bridge
     internal: true
 
 volumes:
-  browser-egress-grants:
+  browser-egress-key:

@@ -1656,6 +1656,46 @@ async fn browser_session_delete(user: String, id: String) -> Answer {
     Ok(ok(json!({ "deleted": true })))
 }
 
+
+/// Mint a signed `ngr1.` egress grant for a remote browser session using the
+/// server-only `CODE_EGRESS_GRANT_KEY_FILE` / `CODE_EGRESS_GRANT_KEY`.
+/// The sidecar never sees the signing key or any writable grants file.
+pub(crate) fn mint_browser_egress_grant(
+    key: &egress::GrantKey,
+    task_id: &str,
+    hosts: &[String],
+    now_ms: u64,
+    ttl_ms: u64,
+) -> Option<String> {
+    let g = egress::SignedGrant {
+        act: egress::Act::Grant,
+        task: task_id.to_owned(),
+        hosts: hosts.to_vec(),
+        iat: now_ms,
+        exp: now_ms.saturating_add(ttl_ms),
+        idle: ttl_ms,
+        nonce: format!("br-{}", now_ms),
+    };
+    egress::mint(key, &g)
+}
+
+pub(crate) fn mint_browser_egress_revoke(
+    key: &egress::GrantKey,
+    task_id: &str,
+    now_ms: u64,
+) -> Option<String> {
+    let g = egress::SignedGrant {
+        act: egress::Act::Revoke,
+        task: task_id.to_owned(),
+        hosts: Vec::new(),
+        iat: now_ms,
+        exp: now_ms.saturating_add(60_000),
+        idle: 60_000,
+        nonce: format!("rev-{}", now_ms),
+    };
+    egress::mint(key, &g)
+}
+
 #[cfg(test)]
 mod browser_sidecar_tests {
     use super::*;
@@ -1710,5 +1750,32 @@ mod browser_sidecar_tests {
 
         // Idle TTL expires remaining session
         assert!(mgr.list_for_user("user-a", t0 + 4000 + IDLE_TTL_MS + 1).is_empty());
+    }
+
+    #[test]
+    fn signed_browser_egress_grant_verifies_and_forged_or_unsigned_is_refused() {
+        let key = egress::GrantKey::from_bytes([0x42u8; 32]);
+        let wrong_key = egress::GrantKey::from_bytes([0x99u8; 32]);
+        let now = 1_700_000_000_000u64;
+        let hosts = vec!["example.com".to_owned()];
+        let tok = mint_browser_egress_grant(&key, "br-sess-1", &hosts, now, 600_000);
+        assert!(tok.is_some());
+        if let Some(t) = tok {
+            assert!(t.starts_with(egress::GRANT_PREFIX));
+            assert!(egress::verify(&key, t.as_bytes(), now + 1000).is_ok());
+            // Forged with wrong key -> refused
+            assert!(egress::verify(&wrong_key, t.as_bytes(), now + 1000).is_err());
+            // Unsigned plain token -> refused
+            assert!(egress::verify(&key, b"unsigned-token", now + 1000).is_err());
+        }
+        let rev = mint_browser_egress_revoke(&key, "br-sess-1", now + 2000);
+        assert!(rev.is_some());
+        if let Some(r) = rev {
+            let parsed = egress::verify(&key, r.as_bytes(), now + 2000);
+            assert!(parsed.is_ok());
+            if let Ok(g) = parsed {
+                assert_eq!(g.act, egress::Act::Revoke);
+            }
+        }
     }
 }
