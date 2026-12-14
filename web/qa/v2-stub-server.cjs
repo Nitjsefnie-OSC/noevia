@@ -2464,9 +2464,45 @@ http.createServer(async (req, res) => {
       const runs = state.agentsRuns.filter((r) => (!st || r.state === st) && (arch === 'all' || (arch === '1') === !!r.archived)).sort((x, y) => y.createdAt - x.createdAt).slice(0, limit);
       return json({ runs: runs.map((r) => ({ ...r, elapsedMs: r.state === 'running' ? Date.now() - r.startedAt : r.elapsedMs })) });
     }
+    const attMatch = p.match(/^\/api\/agents\/runs\/([^/]+)\/attachments$/);
+    if (attMatch) {
+      const rid = decodeURIComponent(attMatch[1]);
+      const run = state.agentsRuns.find((r) => r.id === rid);
+      if (!run) return json({ error: 'not found' }, 404);
+      if (!state.qaTaskAttachments) state.qaTaskAttachments = new Map();
+      if (!state.qaTaskAttachments.has(rid)) state.qaTaskAttachments.set(rid, []);
+      const atts = state.qaTaskAttachments.get(rid);
+      if (req.method === 'GET') return json({ attachments: atts }, 200);
+      if (req.method === 'POST') {
+        if (!['queued', 'running'].includes(run.state)) return json({ error: 'Attachments can only be added while a run is queued or running.', code: 'run_not_active' }, 409);
+        const name = typeof b.name === 'string' ? b.name : '';
+        if (!name || name.includes('..') || name.includes('/')) return json({ error: 'Invalid attachment filename.', code: 'bad_name' }, 400);
+        if (atts.some((a) => a.name === name)) return json({ error: 'An attachment with that name already exists.', code: 'attachment_exists' }, 409);
+        const bytes = typeof b.dataBase64 === 'string' ? Buffer.from(b.dataBase64, 'base64').length : 0;
+        atts.push({ name, bytes });
+        return json({ name, bytes, contentType: b.contentType || 'application/octet-stream' }, 201);
+      }
+    }
     if (p === '/api/agents/runs' && req.method === 'POST') {
       state.agentsCsrf = req.headers['x-csrf-token'] || null;
       if (b.routineId) return json({ error: 'Routines are not available yet.', code: 'routines_unavailable' }, 400);
+      if (b.kind === 'task') {
+        const prompt = typeof b.prompt === 'string' ? b.prompt.trim() : '';
+        if (!prompt) return json({ error: 'Task prompt must be between 1 and 8192 characters.', code: 'bad_prompt' }, 400);
+        if (b.harness && b.harness !== 'auto') return json({ error: 'Only the automatic local harness is supported for free-text tasks.', code: 'harness_unsupported' }, 400);
+        if (b.approval === 'auto' && !state.agentsSettings.fullAuto) return json({ error: 'Full-auto approval is not enabled in your agent settings.', code: 'auto_not_enabled' }, 403);
+        if (state.agentsSettings.paused) return json({ error: 'Agents are paused.', code: 'paused' }, 409);
+        const id = hex();
+        const title = prompt.split(/\r?\n/).map((l) => l.trim()).find(Boolean)?.slice(0, 80) || 'Task';
+        if (!state.qaTaskAttachments) state.qaTaskAttachments = new Map();
+        state.qaTaskAttachments.set(id, []);
+        state.agentsRuns.unshift({
+          id, title, channel: 'tasks', state: 'queued', elapsedMs: 0, bucket: 'active', trigger: 'manual', kind: 'task',
+          createdAt: Date.now(), archived: false, startedAt: 0,
+          task: { prompt, harness: b.harness || 'auto', effort: b.effort || 'medium', approval: b.approval || 'ask' },
+        });
+        return json({ runId: id }, 202);
+      }
       if (b.kind !== 'brief') return json({ error: 'bad kind', code: 'bad_kind' }, 400);
       if (state.agentsSettings.paused) return json({ error: 'Agents are paused.', code: 'paused' }, 409);
       if (state.agentsFlags.busy || state.agentsRuns.some((r) => r.state === 'queued' || r.state === 'running')) return json({ error: 'Another agent run is in progress.', code: 'busy' }, 409);

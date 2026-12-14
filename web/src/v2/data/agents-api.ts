@@ -127,6 +127,50 @@ export async function startBriefRun(): Promise<{ runId: string }> {
   return { runId: typeof raw?.runId === 'string' ? raw.runId : '' };
 }
 
+export interface StartTaskInput {
+  prompt: string;
+  harness?: string;
+  effort?: 'low' | 'medium' | 'high';
+  approval?: 'ask' | 'auto';
+}
+
+export async function startTaskRun(input: StartTaskInput): Promise<{ runId: string }> {
+  const raw = (await agentsFetch('/api/agents/runs', {
+    method: 'POST',
+    json: { kind: 'task', ...input },
+  })) as { runId?: unknown };
+  const runId = typeof raw?.runId === 'string' ? raw.runId : '';
+  if (!runId) throw new AgentsApiError('Missing runId', 500, 'bad_response');
+  return { runId };
+}
+
+export async function uploadRunAttachment(
+  runId: string,
+  file: { name: string; contentType: string; dataBase64: string },
+): Promise<{ name: string; bytes: number; contentType: string }> {
+  const raw = (await agentsFetch(`/api/agents/runs/${encodeURIComponent(runId)}/attachments`, {
+    method: 'POST',
+    json: file,
+  })) as { name?: unknown; bytes?: unknown; contentType?: unknown };
+  return {
+    name: typeof raw?.name === 'string' ? raw.name : file.name,
+    bytes: typeof raw?.bytes === 'number' ? raw.bytes : 0,
+    contentType: typeof raw?.contentType === 'string' ? raw.contentType : file.contentType,
+  };
+}
+
+export async function listRunAttachments(runId: string): Promise<{ name: string; bytes: number }[]> {
+  const raw = (await agentsFetch(`/api/agents/runs/${encodeURIComponent(runId)}/attachments`, {
+    allow404: true,
+  })) as { attachments?: unknown } | null;
+  if (!raw || !Array.isArray(raw.attachments)) return [];
+  return raw.attachments.flatMap((x) => {
+    if (!x || typeof x !== 'object') return [];
+    const o = x as { name?: unknown; bytes?: unknown };
+    return typeof o.name === 'string' && typeof o.bytes === 'number' ? [{ name: o.name, bytes: o.bytes }] : [];
+  });
+}
+
 export async function cancelAgentRun(id: string): Promise<{ state: string }> {
   const raw = (await agentsFetch(`/api/agents/runs/${encodeURIComponent(id)}/cancel`, { method: 'POST', json: {} })) as { state?: unknown };
   return { state: typeof raw?.state === 'string' ? raw.state : 'cancelled' };

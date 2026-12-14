@@ -99,11 +99,11 @@ test('agent home renders hook contract, ordered sections, deduplicated rows, and
     assert.ok(comp.querySelector('[data-draft-attach]'));
     assert.ok(comp.querySelector('[data-draft-provider]'));
     assert.ok(comp.querySelector('[data-draft-approval]'));
-    const review = comp.querySelector('[data-draft-review]');
-    assert.ok(review.disabled, 'empty draft cannot be reviewed');
+    assert.equal(home.querySelector('[data-agent-preview]'), null, 'Draft-only preview copy removed');
+    const send = comp.querySelector('[data-draft-send]');
+    assert.ok(send.disabled, 'empty draft cannot be sent');
     await d.setValue(ta, 'Check backups');
-    assert.equal(review.disabled, false);
-    assert.equal(comp.querySelector('[type="submit"]'), null, 'no direct launch without a dispatch contract');
+    assert.equal(send.disabled, false);
     const provider = comp.querySelector('[data-draft-provider]');
     await d.click(provider);
     const picker = await d.waitFor(() => d.q('[data-draft-picker]'), { what: 'provider choices' });
@@ -113,13 +113,17 @@ test('agent home renders hook contract, ordered sections, deduplicated rows, and
     await d.click(options[2]);
     assert.deepEqual(options.map(o => o.checked), [false, false, true]);
     await d.click(provider);
-    await d.click(review);
-    const preview = await d.waitFor(() => d.q('[data-draft-summary]'), { what: 'local review' });
-    assert.match(preview.textContent, /Check backups/);
-    assert.match(preview.textContent, /Effort · High/);
-    await d.click(d.q('[data-draft-close]'));
-    assert.equal(ta.value, 'Check backups');
-    assert.equal(posts.length, 0, 'no network dispatch on draft');
+    await d.click(send);
+    const statusMsg = await d.waitFor(() => d.q('[data-draft-status]'), { what: 'task started status' });
+    assert.ok(statusMsg.querySelector('[data-draft-open-task]'));
+    assert.equal(ta.value, '', 'textarea cleared after successful dispatch');
+    const taskPost = posts.find(x => x.rel === '/api/agents/runs');
+    assert.ok(taskPost, 'real POST /api/agents/runs sent');
+    assert.equal(taskPost.body.kind, 'task');
+    assert.equal(taskPost.body.prompt, 'Check backups');
+    assert.equal(taskPost.body.effort, 'high');
+    assert.equal(taskPost.body.harness, 'auto');
+    assert.equal(taskPost.body.approval, 'ask');
 
     // Sections appear in strict order: needs -> running -> earlier.
     const sections = [...home.querySelectorAll('[data-agent-section]')].map((el) => el.getAttribute('data-agent-section'));
