@@ -146,7 +146,7 @@ export const IT_IT_SHELL: Record<ShellKey, string> = {
   "settingsPage.serviceTokens": "Token di servizio",
   "shell.pro.statusAria": "Riga di stato Pro",
   "shell.pro.badge": "Pro",
-  "shell.pro.engine": "Motore live",
+  "shell.pro.engine": "Motore",
   "shell.pro.tasks": "Attività: {count}",
   "shell.pro.showPane": "Mostra pannello live",
   "shell.pro.hidePane": "Nascondi pannello live",

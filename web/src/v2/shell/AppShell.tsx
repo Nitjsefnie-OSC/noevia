@@ -328,6 +328,8 @@ export function AppShell() {
                     <span className="size-1.5 rounded-full bg-brand" aria-hidden />
                     {t('shell.pro.badge')}
                   </button>
+                  {/* A plain link, not a health claim: the live pane and Engine > Live show the real state. */}
+                  {engineOn && (
                   <button
                     type="button"
                     data-pro-status-engine=""
@@ -337,6 +339,7 @@ export function AppShell() {
                     <Cpu className="size-3.5" strokeWidth={1.75} aria-hidden />
                     {t('shell.pro.engine')}
                   </button>
+                  )}
                   {surfaceVisible('agents', facts) && (
                     <button
                       type="button"
