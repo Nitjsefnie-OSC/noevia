@@ -25,30 +25,62 @@
 :root,
 [data-theme="dark"] {
   color-scheme: dark;
-  --bg: #151515;
-  --surface: #1b1b1a;
-  --elevated: #222221;
-  --hover: #ffffff13;
-  --selected: #ffffff1f;
-  --border: #2c2c2a;
+  /* Prototype OLED black ladder (prototype/index.html:48-52, 76-82) */
+  --bg: #000000;
+  --surface: #0a0a0a;
+  --elevated: #141414;
+  --hover: color-mix(in oklab, var(--text) 7%, transparent);
+  --selected: color-mix(in oklab, var(--text) 11%, transparent);
+  --border: #1f1f1e;
   --border-strong: #66655f; /* spec said #5C5B56, which is 2.68:1 on --bg and fails its own 3:1 floor */
   --text: #f0efec;
   --text-muted: #c3c2b7;
   --text-subtle: #8f8d86;
   --accent: #d97a8b;
-  --accent-fg: #151515;
+  --accent-fg: #000000;
   --success: #6cc08b;
   --warning: #e0b25c;
   --danger: #f07b6e;
-  --overlay: #00000080;
+  --overlay: #000000b8;
   --ambient-pct: 16%;
   --ambient: color-mix(in oklab, var(--accent) var(--ambient-pct), transparent);
+  --accent-soft: color-mix(in oklab, var(--accent) 16%, transparent);
+  --warn-soft: color-mix(in oklab, var(--warning) 11%, var(--surface));
   /* Shapes are told apart by TONE, never by an outline (2026-11-30, owner): --surface and --elevated are solid steps up from --bg,
      --field is a translucent wash (inputs, chips, tonal buttons) that lifts off whatever it sits on. Only floating layers get a shadow. */
   --field: color-mix(in oklab, var(--text) 7%, transparent);
   --field-hover: color-mix(in oklab, var(--text) 11%, transparent);
   --shadow-raised: 0 2px 8px #0000001f;
-  --shadow-overlay: 0 4px 12px #00000066, 0 16px 40px #00000080;
+  --shadow-overlay: 0 4px 12px #00000066, 0 16px 40px #000000e6;
+  /* Prototype 4px spacing grid, layout roles, control-height ladder & motion tokens (prototype/index.html:28-44) */
+  --rail-w: 260px;
+  --topbar-h: 48px;
+  --tabbar-h: 56px;
+  --row-h: 32px;
+  --sp-half: 2px;
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+  --sp-7: 32px;
+  --sp-8: 40px;
+  --sp-9: 48px;
+  --sp-10: 64px;
+  --sp-12: 96px;
+  --control-xs: 24px;
+  --control-sm: 32px;
+  --control-h: 36px;
+  --tap: 44px;
+  --dur-instant: 60ms;
+  --dur-fast: 120ms;
+  --dur-base: 200ms;
+  --dur-sheet: 300ms;
+  --ease-out: cubic-bezier(.165, .84, .44, 1);
+  --ease-snap: cubic-bezier(.32, .72, 0, 1);
+  --ease-enter: cubic-bezier(.23, 1, .32, 1);
+  --ease-in-out: cubic-bezier(.77, 0, .175, 1);
   /* Engine Live bars (stacked memory segments): two tones, never an outline. Each must reach 3:1 against the track (the --field wash over the card) and
      against the card (the legend swatch), and the two against each other (WCAG 1.4.11). A fixed share of the accent cannot do that on ten palettes
      (a bright accent leaves no room for a lighter neighbour), so the tones are taken from the preset's own text and card with a little of its accent in

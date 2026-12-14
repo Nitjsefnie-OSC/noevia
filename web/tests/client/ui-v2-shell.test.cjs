@@ -37,7 +37,7 @@ const contrast = (a, b) => {
 test('tokens.css holds the locked canvas and burgundy accent for both themes', () => {
   const dark = block('[data-theme="dark"]');
   const light = block('[data-theme="light"]');
-  assert.equal(value(dark, '--bg').toLowerCase(), '#151515');
+  assert.equal(value(dark, '--bg').toLowerCase(), '#000000');
   assert.equal(value(light, '--bg').toLowerCase(), '#faf9f5');
   assert.equal(value(dark, '--accent').toLowerCase(), '#d97a8b');
   assert.equal(value(light, '--accent').toLowerCase(), '#8a2a3b');
