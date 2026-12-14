@@ -263,7 +263,7 @@ jobs:
         if: env.RUN_JOB == 'true' && matrix.group == 'assemble'
         env:
           TMPDIR: /dev/shm
-        run: bash deploy/tools/stride-shard-test-script.sh deploy/tools/test-assemble-release.sh ${{ matrix.shard }} ${{ matrix.of }} 12
+        run: bash deploy/tools/stride-shard-test-script.sh deploy/tools/test-assemble-release.sh ${{ matrix.shard }} ${{ matrix.of }} 12 40
       - run: bash deploy/tools/test-residual-fallback-pairing.sh
         if: env.RUN_JOB == 'true' && matrix.group == 'supervisor'
       - run: bash deploy/tools/test-web-supervisor.sh
