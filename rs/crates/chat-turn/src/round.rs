@@ -629,7 +629,7 @@ mod engine_metrics_tests {
 
     #[test]
     fn emits_context_used_size_and_draft_acceptance_from_llama_timings() {
-        let mut ex = Exchange::new("local-chat".into(), 0.0, true);
+        let mut ex = Exchange::new("local-chat", 0.0, true);
         let mut r = Round::default();
         let mut out = Vec::new();
         let raw = wtf16::parse(r#"{"prompt_tokens":1200,"completion_tokens":40,"total_tokens":1240}"#).ok();
@@ -651,7 +651,7 @@ mod engine_metrics_tests {
         }
 
         // Without n_ctx or draft_n, no fake numbers are invented
-        let mut ex2 = Exchange::new("local-chat".into(), 0.0, true);
+        let mut ex2 = Exchange::new("local-chat", 0.0, true);
         let mut out2 = Vec::new();
         let raw2 = wtf16::parse(r#"{"prompt_tokens":100,"completion_tokens":10}"#).ok();
         if let Some(raw_v) = raw2 {
