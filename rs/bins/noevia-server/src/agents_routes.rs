@@ -1674,7 +1674,7 @@ pub(crate) fn mint_browser_egress_grant(
         iat: now_ms,
         exp: now_ms.saturating_add(ttl_ms),
         idle: ttl_ms,
-        nonce: format!("{:032x}", now_ms),
+        nonce: format!("{:022x}", now_ms),
     };
     egress::mint(key, &g)
 }
@@ -1691,7 +1691,7 @@ pub(crate) fn mint_browser_egress_revoke(
         iat: now_ms,
         exp: now_ms.saturating_add(60_000),
         idle: 60_000,
-        nonce: format!("{:032x}", now_ms.saturating_add(1)),
+        nonce: format!("{:022x}", now_ms.saturating_add(1)),
     };
     egress::mint(key, &g)
 }
