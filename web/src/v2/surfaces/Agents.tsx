@@ -1332,9 +1332,9 @@ function OutputPreview({ output }: { output: AgentOutput }) {
   );
 }
 
-function Inspector({ tab, onTab, output }: { tab: InspectorTab; onTab: (tab: InspectorTab) => void; output: AgentOutput | null }) {
+function Inspector({ tab, onTab, output, runs, onSelectRun }: { tab: InspectorTab; onTab: (tab: InspectorTab) => void; output: AgentOutput | null; runs: AgentTask[]; onSelectRun?: (id: string) => void }) {
   const t = useT();
-  const [selected, setSelected] = useState(RUN_TREE.id);
+  const activeRuns = runs.filter((r) => !r.archived);
   return (
     <Tabs value={tab} onValueChange={(v) => onTab(v as InspectorTab)}>
       <TabsList>
@@ -1342,9 +1342,27 @@ function Inspector({ tab, onTab, output }: { tab: InspectorTab; onTab: (tab: Ins
         <TabsTrigger value="desktop">{t('agents.insp.browser')}</TabsTrigger>
         {output && <TabsTrigger value="output">{t('agents.insp.output')}</TabsTrigger>}
       </TabsList>
-      <TabsContent value="run" className="flex flex-col gap-1">
-        <p className="mb-1 flex items-center gap-1.5 text-xs text-fg-muted"><Badge variant="outline">{t('agents.sample.badge')}</Badge> {t('agents.insp.sampleRun')}</p>
-        <TreeNode node={RUN_TREE} selected={selected} onSelect={setSelected} />
+      <TabsContent value="run" className="flex flex-col gap-1" data-run-rail="">
+        {activeRuns.length === 0 ? (
+          <p data-run-rail-empty="" className="px-2 py-3 text-xs text-fg-muted">No agent runs yet.</p>
+        ) : (
+          <ul className="flex flex-col gap-1" data-run-rail-list="">
+            {activeRuns.map((r) => (
+              <li key={r.id}>
+                <button
+                  type="button"
+                  data-run-rail-item={r.id}
+                  onClick={() => onSelectRun?.(r.id)}
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-hover"
+                >
+                  <TaskDot state={r.state} />
+                  <span className="min-w-0 flex-1 truncate">{r.title}</span>
+                  <span className="shrink-0 font-mono text-xs text-fg-subtle tabular-nums">{r.elapsed}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
       </TabsContent>
       <TabsContent value="desktop"><RemoteDesktop /></TabsContent>
       {output && <TabsContent value="output"><OutputPreview output={output} /></TabsContent>}
@@ -1763,7 +1781,7 @@ export function AgentsSurface() {
   const running = live && backend.summary ? backend.summary.running : liveCode.tasks.filter((t) => t.status === 'running').length;
   // The address names the run (#/agents/tasks/<run>), so a reload or a shared link opens the same run.
   const onTask = (id: string) => { setFocusTask(id); goPath('agents', 'tasks', id); };
-  const inspector = unfinished ? <Inspector tab={inspectorTab} onTab={setInspectorTab} output={output} /> : undefined;
+  const inspector = <Inspector tab={inspectorTab} onTab={setInspectorTab} output={output} runs={liveRuns} onSelectRun={onTask} />;
 
   // A failed first read is not "no agent runner": show the real error in place of the sample claim.
   const previewBanner = live || !unfinished
