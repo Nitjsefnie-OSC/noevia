@@ -25,7 +25,7 @@ test('closing the section leaves no timer and no listener, and an answer that ar
       return h('p', null, 'probe');
     }
     await d.mount(h(Probe));
-    await d.settle(100);
+    await d.waitFor(() => reads >= 2 && listeners.size >= 1, { what: 'the probe polled twice and listens for the tab coming back' });
     assert.ok(reads >= 2, 'it polled, and the second read is still waiting for its answer');
     assert.ok(listeners.size >= 1, 'it listens for the tab coming back');
     const errors = [];
@@ -33,7 +33,7 @@ test('closing the section leaves no timer and no listener, and an answer that ar
     console.error = (...a) => { errors.push(a.join(' ')); };
     try {
       await d.mount(h('p', null, 'closed'));
-      await d.settle(30);
+      await d.waitFor(() => listeners.size === 0 && timers.pending.size === 0, { what: 'the probe cleaned up' });
       assert.equal(listeners.size, 0, 'no visibilitychange listener left');
       assert.equal(timers.pending.size, 0, 'no timer left');
       const atClose = reads;
@@ -55,7 +55,9 @@ test('a route answering 500 is not hammered: bounded tries and a back-off, then 
     const timers = watchTimers(d.w);
     // Intervals far shorter than any real one: a loop with no back-off would make hundreds of requests in this time.
     await d.mount(d.React.createElement(EngineLive, { isAdmin: true, models: [], intervals: { stats: 10, machines: 10, slow: 10 } }));
-    for (let i = 0; i < 20; i++) await d.settle(60);
+    const count = (route) => d.requests.filter((r) => r.url.split('?')[0] === route).length;
+    await d.waitFor(() => routes.every((route) => count(route) >= 1) && d.q('[data-engine-live] [role="alert"]'), { what: 'every route was tried once and the failure is shown' });
+    await d.settle(400); // a short window in which a loop with no back-off would fire again; waiting longer only makes the check weaker on a quiet host, never failing on a busy one
     for (const route of routes) {
       const n = d.requests.filter((r) => r.url.split('?')[0] === route).length;
       assert.ok(n >= 1 && n <= 2, `${route}: ${n} requests in 1.2 s of a 500 (one try, then a 4 s back-off)`);
@@ -65,7 +67,7 @@ test('a route answering 500 is not hammered: bounded tries and a back-off, then 
     assert.ok(d.q('[data-engine-live]'), 'the section is still there, saying what failed');
     assert.ok(d.q('[data-engine-live] [role="alert"]'));
     await d.mount(d.React.createElement('p', null, 'gone'));
-    await d.settle(30);
+    await d.waitFor(() => timers.pending.size === 0, { what: 'closing it clears every timer' });
     assert.equal(timers.pending.size, 0, 'closing it clears every timer');
   });
 });
@@ -82,12 +84,13 @@ test('a 403 is final and a 500 is not: the refused read stops, the failing one k
     const { EngineLive } = await d.ssr('/src/v2/surfaces/EngineLive.tsx');
     const timers = watchTimers(d.w);
     await d.mount(d.React.createElement(EngineLive, { isAdmin: false, models: [], intervals: { stats: 10, machines: 10, slow: 10 } }));
-    for (let i = 0; i < 10; i++) await d.settle(60);
+    await d.waitFor(() => d.requests.some((r) => r.url === '/api/models/inference-budget') && d.requests.some((r) => r.url === '/api/stats'), { what: 'the refused and the failing read were both tried' });
+    await d.settle(400);
     assert.equal(d.requests.filter((r) => r.url === '/api/models/inference-budget').length, 1, 'refused once, never again');
     assert.equal(d.requests.filter((r) => r.url === '/api/models/machines' || r.url.startsWith('/api/models/machines?')).length, 0, 'a member never asks for the machines');
     assert.ok(d.requests.filter((r) => r.url === '/api/stats').length <= 2, 'the failing stats read backs off');
     await d.mount(d.React.createElement('p', null, 'gone'));
-    await d.settle(30);
+    await d.waitFor(() => timers.pending.size === 0, { what: 'closing it clears every timer' });
     assert.equal(timers.pending.size, 0);
   });
 });

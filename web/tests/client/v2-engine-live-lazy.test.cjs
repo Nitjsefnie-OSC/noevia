@@ -45,7 +45,8 @@ test('switch off: the Live chunk is never requested, and the Engine page is stil
     clearRequestCache();
     const { EngineSurface } = await d.ssr('/src/v2/surfaces/Engine.tsx');
     await d.mount(d.React.createElement(EngineSurface));
-    await d.settle(250);
+    await d.waitFor(() => d.q('[data-section="models"][aria-current="page"]'), { what: 'the model list is open' });
+    await d.settle(100);
     assert.ok(d.q('[data-section="models"][aria-current="page"]'), 'the model list is open');
     assert.equal(d.q('[data-engine-live]'), null);
     assert.equal(requested(LIVE), false, 'the Live chunk was never requested with the switch off');
@@ -59,11 +60,12 @@ test('switch on: the chunk is requested only when Live is opened, and the sectio
     clearRequestCache();
     const { EngineSurface } = await d.ssr('/src/v2/surfaces/Engine.tsx');
     await d.mount(d.React.createElement(EngineSurface));
-    await d.settle(250);
+    await d.waitFor(() => d.q('[data-section="live"]'), { what: 'the Live button is there' });
+    await d.settle(100);
     assert.ok(d.q('[data-section="live"]'), 'the Live button is there');
     assert.equal(requested(LIVE), false, 'on the model list the chunk is still not fetched');
     await d.click(d.q('[data-section="live"]'));
-    await d.settle(250);
+    await d.waitFor(() => d.q('[data-engine-live]'), { timeout: 60000, what: 'Live renders once its chunk has arrived' });
     assert.ok(d.q('[data-engine-live]'), 'Live renders once its chunk has arrived');
     assert.equal(requested(LIVE), true, 'opening Live fetched the chunk');
   });
