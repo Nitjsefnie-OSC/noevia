@@ -138,8 +138,8 @@ export function DiaryEditor({ userId, day, today, onSaved, onClose, onOpen, layo
   useEffect(() => { onOpen?.(ready); return () => onOpen?.(false); }, [ready, onOpen]);
   const conflict = failure?.kind === 'conflict';
 
-  const save = async (version: string | null = base.version, body: string = text) => {
-    if (busy) return;
+  const save = async (version: string | null = base.version, body: string = text): Promise<boolean> => {
+    if (busy) return false;
     setBusy(true); setFailure(null); setStored(null); setStatus(t('common.saving'));
     try {
       const content = composeEntry({ heading, body });
@@ -149,21 +149,23 @@ export function DiaryEditor({ userId, day, today, onSaved, onClose, onOpen, layo
       setRestored(false);
       setStatus(t('diary.ed.saved'));
       await onSaved(day);
+      return true;
     } catch (e) {
       const f = saveFailure(e);
       setFailure(f); setStatus('');
       if (f.kind === 'conflict') { try { setStored(await readFile(path)); } catch { /* the notice stays; Reload shows the saved day */ } }
+      return false;
     } finally { setBusy(false); }
   };
 
   // Notes: every change is the whole day written back through the same versioned save, so a conflict or an unsure save reads the same.
-  const addNote = () => {
+  const addNote = async () => {
     if (!compose.trim()) return;
     const next = appendNote(text, compose, noteTime());
-    // The note is in the text (and so in this tab's page draft) before the save; a failed save keeps it there and says so.
-    setText(next);
-    setCompose('');
-    void save(base.version, next);
+    // Keep the typed draft in the compose box until save succeeds so a failed save never drops it or renders a phantom note.
+    if (await save(base.version, next)) {
+      setCompose('');
+    }
   };
   const saveNote = (index: number) => {
     const next = replaceNote(text, index, noteText);
