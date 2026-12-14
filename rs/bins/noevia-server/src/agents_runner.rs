@@ -236,13 +236,41 @@ impl Service {
                 maint: Arc::clone(&config.maint),
             }) as Arc<dyn Engine>
         });
-        Some(Self::new(
+        let svc = Self::new(
             store,
             engine,
             Timing::default(),
             Arc::new(|| engine_admission::authority::global().held()),
             Some(dir.join(LOCK_FILE)),
-        ))
+        );
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let svc_bg = Arc::clone(&svc);
+            let dir_bg = dir.clone();
+            handle.spawn(async move {
+                let mut last_fired = std::collections::HashMap::new();
+                let mut interval = tokio::time::interval(Duration::from_secs(30));
+                loop {
+                    interval.tick().await;
+                    let dir_tick = dir_bg.clone();
+                    let svc_tick = Arc::clone(&svc_bg);
+                    let now = crate::identity::now_ms();
+                    let due = crate::agents_routes::tick_briefing_schedules(
+                        &dir_tick,
+                        now,
+                        &mut last_fired,
+                        |_| {},
+                    );
+                    for user in due {
+                        let s = Arc::clone(&svc_tick);
+                        let _ = tokio::task::spawn_blocking(move || {
+                            let _ = s.create(&user, "Scheduled briefing");
+                        })
+                        .await;
+                    }
+                }
+            });
+        }
+        Some(svc)
     }
 
     pub fn new(

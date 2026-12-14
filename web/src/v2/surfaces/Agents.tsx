@@ -1123,9 +1123,158 @@ const OUTPUT_FILTERS = [
 ] as const;
 const OUTPUT_KIND_KEY = { page: 'agents.out.kPage', design: 'agents.out.kDesign', report: 'agents.out.kReport', script: 'agents.out.kScript' } as const satisfies Record<OutputKind, string>;
 
-function OutputsTab({ onOpen, selected }: { onOpen: (o: AgentOutput) => void; selected: string | null }) {
+function BriefingScheduleCard() {
+  const t = useT();
+  const [enabled, setEnabled] = useState(true);
+  const [hour, setHour] = useState(8);
+  const [minute, setMinute] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/agents/briefing/schedule')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!active || !data?.schedule) return;
+        setEnabled(Boolean(data.schedule.enabled));
+        if (typeof data.schedule.hour === 'number') setHour(data.schedule.hour);
+        if (typeof data.schedule.minute === 'number') setMinute(data.schedule.minute);
+      })
+      .catch(() => undefined);
+    return () => { active = false; };
+  }, []);
+
+  const save = async () => {
+    setBusy(true);
+    setStatus(null);
+    try {
+      const r = await fetch('/api/agents/briefing/schedule', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ enabled, hour, minute }),
+      });
+      if (!r.ok) {
+        setStatus({ tone: 'err', text: t('agents.briefing.saveError') });
+        return;
+      }
+      setStatus({ tone: 'ok', text: t('agents.briefing.saved') });
+    } catch {
+      setStatus({ tone: 'err', text: t('agents.briefing.saveError') });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section data-briefing-schedule="" className="flex flex-wrap items-center gap-3 rounded-lg bg-surface p-3 text-xs">
+      <span className="font-medium text-fg">{t('agents.briefing.scheduleTitle')}</span>
+      <label className="flex items-center gap-1.5 text-fg-muted">
+        <input type="checkbox" data-briefing-enabled="" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
+        <span>{t('agents.briefing.enabled')}</span>
+      </label>
+      <label className="flex items-center gap-1 text-fg-muted">
+        <span>{t('agents.briefing.hour')}</span>
+        <input type="number" min={0} max={23} data-briefing-hour="" value={hour} onChange={(e) => setHour(Number(e.target.value))} className="w-14 rounded bg-bg px-1.5 py-0.5 text-fg tabular-nums" />
+      </label>
+      <label className="flex items-center gap-1 text-fg-muted">
+        <span>{t('agents.briefing.minute')}</span>
+        <input type="number" min={0} max={59} data-briefing-minute="" value={minute} onChange={(e) => setMinute(Number(e.target.value))} className="w-14 rounded bg-bg px-1.5 py-0.5 text-fg tabular-nums" />
+      </label>
+      <button type="button" data-briefing-save="" disabled={busy} onClick={() => void save()} className="btn sm">
+        {t('agents.briefing.save')}
+      </button>
+      {status && (
+        <span role={status.tone === 'err' ? 'alert' : 'status'} data-briefing-status={status.tone} className={status.tone === 'err' ? 'text-danger' : 'text-fg-muted'}>
+          {status.text}
+        </span>
+      )}
+    </section>
+  );
+}
+
+function OutputsTab({ onOpen, selected, live }: { onOpen: (o: AgentOutput) => void; selected: string | null; live?: boolean }) {
   const t = useT();
   const [kind, setKind] = useState<(typeof OUTPUT_FILTERS)[number]['id']>('all');
+  const [liveOutputs, setLiveOutputs] = useState<AgentOutput[] | null>(null);
+  const [loadErr, setLoadErr] = useState(false);
+
+  const loadOutputs = useCallback(() => {
+    if (!live) return;
+    setLoadErr(false);
+    fetch('/api/agents/outputs')
+      .then((r) => {
+        if (!r.ok) throw new Error('status ' + r.status);
+        return r.json();
+      })
+      .then((data) => {
+        const rows = Array.isArray(data?.outputs) ? data.outputs : [];
+        setLiveOutputs(rows.map((row: Record<string, unknown>, i: number): AgentOutput => ({
+          id: String(row.id ?? `out-${i}`),
+          kind: 'report',
+          title: String(row.title ?? ''),
+          agent: 'Noevia agent',
+          channel: String(row.channel ?? 'brief'),
+          when: row.createdAt ? new Date(Number(row.createdAt)).toISOString().slice(0, 16).replace('T', ' ') : '',
+          preview: String(row.body ?? row.summary ?? ''),
+        })));
+      })
+      .catch(() => {
+        setLoadErr(true);
+        setLiveOutputs([]);
+      });
+  }, [live]);
+
+  useEffect(() => { loadOutputs(); }, [loadOutputs]);
+
+  if (live) {
+    if (loadErr) {
+      return (
+        <div data-outputs-error="" role="alert" className="flex items-center gap-3 rounded-lg bg-surface p-4 text-xs text-danger">
+          <span>{t('agents.out.loadError')}</span>
+          <button type="button" className="btn sm ghost" onClick={loadOutputs}>{t('agents.out.retry')}</button>
+        </div>
+      );
+    }
+    const items = liveOutputs ?? [];
+    if (items.length === 0) {
+      return <p data-outputs-empty="" className="px-2 py-6 text-sm text-fg-muted">{t('agents.out.empty')}</p>;
+    }
+    return (
+      <div data-outputs-list="" className="grid gap-3 sm:grid-cols-2">
+        {items.map((o) => {
+          const Icon = OUTPUT_ICON[o.kind];
+          return (
+            <button
+              key={o.id}
+              type="button"
+              data-output-item={o.id}
+              onClick={() => onOpen(o)}
+              aria-pressed={selected === o.id}
+              className={cn(
+                'flex flex-col gap-2 rounded-lg bg-surface p-3 text-left transition-colors duration-instant',
+                selected === o.id ? 'ring-2 ring-brand' : '',
+              )}
+            >
+              <span className="flex items-center gap-2">
+                <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-selected"><Icon className="size-4 text-brand" strokeWidth={1.75} /></span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-sm font-medium text-fg">{o.title}</span>
+                  <span className="block text-xs text-fg-subtle capitalize">{t(OUTPUT_KIND_KEY[o.kind])} · {o.agent}</span>
+                </span>
+              </span>
+              <span className="line-clamp-2 font-mono text-xs text-fg-muted">{o.preview}</span>
+              <span className="flex items-center gap-2 text-xs text-fg-subtle">
+                <ChannelTag channel={o.channel} />
+                <span className="ml-auto tabular-nums">{o.when}</span>
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    );
+  }
+
   const shown = kind === 'all' ? OUTPUTS : OUTPUTS.filter((o) => o.kind === kind);
   return (
     <div className="flex flex-col gap-4">
@@ -1808,7 +1957,7 @@ export function AgentsSurface() {
   const backend = useAgentsBackend();
   const live = backend.available;
   // Tabs that have something real: the feed needs the backend, Outputs has no backend at all (sample only).
-  const tabs: readonly AgentTab[] = unfinished ? AGENT_TABS : live ? ['feed', 'tasks', 'access'] : ['tasks', 'access'];
+  const tabs: readonly AgentTab[] = unfinished ? AGENT_TABS : live ? ['feed', 'tasks', 'outputs', 'access'] : ['tasks', 'access'];
   const tab: AgentTab = (tabs as readonly string[]).includes(sub) ? (sub as AgentTab) : tabs[0];
   const liveFeedItems = useMemo(() => backend.feed.map(apiFeedToUiFeed), [backend.feed]);
   const liveRuns = useMemo(() => backend.runs.map((r) => ({ ...apiRunToUiTask(r), reason: backend.queuedReasons[r.id] ?? r.reason })), [backend.runs, backend.queuedReasons]);
@@ -1891,7 +2040,7 @@ export function AgentsSurface() {
           onFocusRun={onTask}
         />
       )}
-      {which === 'outputs' && <OutputsTab selected={output?.id ?? null} onOpen={(o) => { setOutput(o); openInspector('output'); }} />}
+      {which === 'outputs' && <OutputsTab live={live} selected={output?.id ?? null} onOpen={(o) => { setOutput(o); openInspector('output'); }} />}
       {which === 'access' && <AccessTab lean={!unfinished} />}
     </>
   );
@@ -1953,6 +2102,7 @@ export function AgentsSurface() {
           renderDiff={(diff) => <DiffBlock diff={diff} />}
           renderCodeApproval={(task, onDone) => <CodeApprovalCard task={task} onDone={onDone} />}
         />
+        {live && <div className="mx-auto w-full max-w-3xl px-4 pb-6"><BriefingScheduleCard /></div>}
       </SurfaceLayout>
     );
   }
@@ -1975,6 +2125,7 @@ export function AgentsSurface() {
           </TabsList>
           {tabs.includes('feed') && <TabsContent value="feed">{tabBody('feed')}</TabsContent>}
           <TabsContent value="tasks">{tabBody('tasks')}</TabsContent>
+          {live && <BriefingScheduleCard />}
           {tabs.includes('outputs') && <TabsContent value="outputs">{tabBody('outputs')}</TabsContent>}
           <TabsContent value="access">{tabBody('access')}</TabsContent>
         </Tabs>

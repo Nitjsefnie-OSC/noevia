@@ -95,7 +95,7 @@ function StatusDotIndicator({ dot }: { dot: 'warning' | 'error' | null }) {
   );
 }
 
-export function AiSurface() {
+export function AiSurface({ embedded = false }: { embedded?: boolean } = {}) {
   const t = useT();
   const session = useContext(SessionContext);
   const isAdmin = session ? session.user.role === 'admin' : false;
@@ -298,10 +298,10 @@ export function AiSurface() {
   if (!enabled || hiddenBy404) {
     if (!libraryAvailable) return null;
     return (
-      <SurfaceLayout title={t('ai.tab.models')}>
+      <SurfaceLayout title={embedded ? t('ai.tab.library') : t('ai.tab.models')}>
         <Column width="page" className="flex flex-col gap-6 py-10">
           <header className="flex flex-col gap-2">
-            <h1 className="font-display text-display">{t('ai.tab.models')}</h1>
+            <h1 className="font-display text-display">{embedded ? t('ai.tab.library') : t('ai.tab.models')}</h1>
             <p data-providers-off className="max-w-prose text-sm text-fg-muted">{t('ai.libraryOnly.note')}</p>
           </header>
           <AiModels admin={isAdmin} catalogOn={catalogOn} machine={null} />
@@ -343,7 +343,7 @@ export function AiSurface() {
     <SurfaceLayout title={t('ai.page.title')}>
       <Column width="page" className="flex flex-col gap-6 py-10">
         <header className="flex flex-col gap-2">
-          <h1 className="font-display text-display">{t('ai.page.title')}</h1>
+          {!embedded && <h1 className="font-display text-display">{t('ai.page.title')}</h1>}
           {scopeMachine ? (
             <p data-scope-sentence className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-sm text-fg-muted">
               <span>{t('ai.page.scopeFor')}</span>
@@ -374,7 +374,7 @@ export function AiSurface() {
               onClick={() => go('ai', 'models')}
               className={cn(TAB, showModels ? TAB_ON : TAB_OFF)}
             >
-              {t('ai.tab.models')}
+              {embedded ? t('ai.tab.library') : t('ai.tab.models')}
             </button>
             <button
               type="button"

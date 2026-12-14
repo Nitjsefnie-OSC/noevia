@@ -89,7 +89,7 @@ test('engine strip: the surface shows the failure as an alert and keeps the load
 // Since the 2026-12-01 redesign Auto-tune is a secondary area (a quieter link, not a tab beside the model list), still administrators only.
 test('auto-tune: only administrators get the Auto-tune link and its content', () => {
   assert.match(engine, /const isAdmin = session \? session\.user\.role === 'admin' : false;/);
-  assert.match(engine, /MEMBER_ENGINE_TABS = \['models', 'live', 'connections', 'ai', 'usage'\]/, 'autotune is not a member area');
+  assert.match(engine, /MEMBER_ENGINE_TABS = \['models', 'live', 'connections', 'usage'\]/, 'autotune is not a member area');
   assert.match(engine, /\['autotune', t\('engine\.tab\.autotune'\)\][\s\S]*?\.filter\(\(\[id\]\) => allowedTabs\.includes\(id\)\)/);
   assert.match(engine, /\{tab === 'autotune' && isAdmin && \(\s*<div[^>]*>\s*<AutoTunePicker /);
 });
