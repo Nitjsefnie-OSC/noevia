@@ -95,9 +95,13 @@ COPY --from=dav-parse /out/dav-parse.wasm ./server/wasm/dav-parse.wasm
 # #1279: finish both Rust compiler stages before the suite and isolated timing phase.
 COPY --from=front /out/ /tmp/qualified-front/
 # DAV_PARSE_WASM_REQUIRED: the dav-parse differential test must run against the module, not skip.
+# WEB_QUALIFY_TESTS=0 (CI only, deploy/tools/build-web-release.sh) leaves the two test runs below to the sharded CI jobs that run
+# the same files in this same node image (deploy/tools/web-qualification.sh); every other build runs them here.
+ARG WEB_QUALIFY_TESTS=1
 RUN set -e; set -a; . ./release-refs; set +a; export STAMP_VERSION="$NOEVIA_SHA" DAV_PARSE_WASM_REQUIRED=1; \
+    if [ "$WEB_QUALIFY_TESTS" != 0 ]; then \
     node --test --test-concurrency=1 --test-timeout=120000 tests/client/*.test.cjs tests/server/*.test.cjs && \
-    node --test --test-concurrency=1 tests/server/code-actions-performance.qualification.cjs && npm run build && \
+    node --test --test-concurrency=1 tests/server/code-actions-performance.qualification.cjs; fi && npm run build && \
     node -e 'const fs=require("fs");const f="dist/version.json";const v=JSON.parse(fs.readFileSync(f,"utf8"));if(v.version!==process.env.STAMP_VERSION){console.error("version.json not stamped with "+process.env.STAMP_VERSION);process.exit(1)}fs.writeFileSync(f,JSON.stringify({version:v.version,web:process.env.NOEVIA_WEB_SHA,core:process.env.NOEVIA_CORE_SHA})+"\n")'
 
 # Sanitize source independently of the test stage, which may itself create runtime state.

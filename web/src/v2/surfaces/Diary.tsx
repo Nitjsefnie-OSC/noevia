@@ -25,6 +25,7 @@ import { dayLabel, localDay, monthLabel, shiftDay, splitDays } from '../../share
 import { MarkdownPreview } from '../../shared/markdown-preview';
 import { DiaryCalendar } from './DiaryCalendar';
 import { DiaryEditor } from './DiaryEditor';
+import { DiaryOnThisDay } from './DiaryOnThisDay';
 import { safeSession, type SafeStorage } from '../../shared/safe-storage';
 import { useT } from '../i18n';
 import '../i18n/diary';
@@ -205,6 +206,7 @@ export function DiarySurface() {
           <TabsContent value="storage"><StorageCard storage={storage} onCopied={() => { setTick((n) => n + 1); setRevision((n) => n + 1); }} /></TabsContent>
           {/* The journal stays mounted while another tab is open, so a half-written entry is never torn down. */}
           <TabsContent value="journal" forceMount className="flex flex-col gap-6 data-[state=inactive]:hidden">
+        <DiaryOnThisDay today={today} refresh={revision} onOpen={selectDay} />
         {view === 'day' ? (
           <div className="journal-day-nav">
             <button ref={back} type="button" className="journal-back" data-back-month onClick={() => {

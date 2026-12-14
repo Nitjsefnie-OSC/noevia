@@ -41,6 +41,7 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::task::{Context, Poll};
@@ -1065,6 +1066,12 @@ async fn drive_prepared(
         }
         None => None,
     };
+    let model_ctx = crate::chat_tool_move_native::context_size(
+        app.config.maint.router.as_ref(),
+        &p.model,
+    )
+    .await
+    .unwrap_or(0);
     let host = Arc::new(FrontHost {
         app: Arc::clone(&app),
         user,
@@ -1094,6 +1101,7 @@ async fn drive_prepared(
         first_token: Arc::new(AtomicBool::new(false)),
         pre_request_slot: Mutex::new(None),
         emit_slot: Mutex::new(Weak::new()),
+        context_size: AtomicU64::new(model_ctx),
     });
     for v in &forwarded {
         host.observe(v, false);
@@ -1595,6 +1603,7 @@ pub(crate) struct FrontHost {
     pre_request_slot: Mutex<Option<Arc<crate::inference_queue::TurnSlot>>>,
     /// Weak handle to the active round's `TurnSlot` so `emit` marks it streaming on the first token without extending its lifetime.
     emit_slot: Mutex<Weak<crate::inference_queue::TurnSlot>>,
+    context_size: AtomicU64,
 }
 
 /// The transcript's length when its last entry is the user message `message` (#2936): a newer message, even
@@ -2174,10 +2183,50 @@ impl FrontHost {
     }
 }
 
+
+/// Attach `/props`-sourced `contextSize` and `contextUsed` onto `usage` SSE events when known.
+pub(crate) fn enrich_usage_with_context_size(event: &JValue, n_ctx: u64) -> JValue {
+    if n_ctx == 0 || event.get("type").as_str() != Some("usage") {
+        return event.clone();
+    }
+    let JValue::Obj(fields) = event else {
+        return event.clone();
+    };
+    if fields.iter().any(|(k, _)| k == "contextSize") {
+        return event.clone();
+    }
+    let mut out = fields.clone();
+    if !out.iter().any(|(k, _)| k == "contextUsed") {
+        let num = |k: &str| match event.get(k) {
+            JValue::Num(n) if n.is_finite() => Some(*n),
+            _ => None,
+        };
+        let total = num("totalTokens");
+        let prompt = num("promptTokens");
+        let completion = num("completionTokens");
+        let used = total.or_else(|| match (prompt, completion) {
+            (Some(p), Some(c)) => Some(p + c),
+            (Some(p), None) => Some(p),
+            _ => None,
+        });
+        out.push((
+            "contextUsed".to_owned(),
+            used.map(js::n).unwrap_or(JValue::Null),
+        ));
+    }
+    out.push(("contextSize".to_owned(), js::n(n_ctx as f64)));
+    JValue::Obj(out)
+}
+
 impl Host for FrontHost {
     type Body = EngineBody;
 
     fn emit(&self, event: &JValue) {
+        let enriched = enrich_usage_with_context_size(
+            event,
+            self.context_size.load(Ordering::Relaxed),
+        );
+        let event = &enriched;
         let left = self.left();
         // chat.cjs `send` journals every event, the client gone or not.
         if let Some(journal) = self.journal.get() {
@@ -4481,6 +4530,7 @@ mod tests {
             first_token: Arc::new(AtomicBool::new(false)),
             pre_request_slot: Mutex::new(None),
             emit_slot: Mutex::new(Weak::new()),
+            context_size: AtomicU64::new(0),
         };
         // A granted cloud route; the tool result holds a (synthetic) IBAN: the turn's own hold decides it.
         let frame = chat_egress::Frame {
@@ -4664,6 +4714,7 @@ mod tests {
             first_token: Arc::new(AtomicBool::new(false)),
             pre_request_slot: Mutex::new(None),
             emit_slot: Mutex::new(Weak::new()),
+            context_size: AtomicU64::new(0),
         };
         (host, rx)
     }
@@ -5032,6 +5083,7 @@ mod tests {
                 first_token: Arc::new(AtomicBool::new(false)),
                 pre_request_slot: Mutex::new(None),
                 emit_slot: Mutex::new(Weak::new()),
+                context_size: AtomicU64::new(0),
             };
             (host, rx)
         };
@@ -5482,6 +5534,7 @@ mod tests {
             first_token: Arc::new(AtomicBool::new(false)),
             pre_request_slot: Mutex::new(None),
             emit_slot: Mutex::new(Weak::new()),
+            context_size: AtomicU64::new(0),
         });
 
         let host_in = Arc::clone(&host);
@@ -5652,6 +5705,7 @@ mod tests {
                 first_token: Arc::new(AtomicBool::new(false)),
                 pre_request_slot: Mutex::new(None),
                 emit_slot: Mutex::new(Weak::new()),
+                context_size: AtomicU64::new(0),
             };
             (Arc::new(host), rx)
         };
@@ -5825,5 +5879,50 @@ mod tests {
         assert_eq!(u.len(), 36);
         assert_eq!(&u[14..15], "4");
         assert!(matches!(&u[19..20], "8" | "9" | "a" | "b"));
+    }
+}
+
+
+#[cfg(test)]
+mod engine_metrics_captured_fixture_tests {
+    use super::*;
+
+    #[test]
+    fn real_captured_llama_props_and_timings_attach_context_and_draft_acceptance() {
+        // Captured from real engine model Qwen3.5-4B-UD-Q8_K_XL via the /v1 gateway on 2026-12-14:
+        let props_json: serde_json::Value = serde_json::json!({
+            "default_generation_settings": { "n_ctx": 32768 }
+        });
+        let n_ctx = crate::chat_tool_move_native::parse_props_n_ctx(&props_json);
+        assert_eq!(n_ctx, Some(32768));
+
+        let raw_usage = js_json::wtf16::parse(
+            r#"{"completion_tokens":32,"prompt_tokens":19,"total_tokens":51,"prompt_tokens_details":{"cached_tokens":0}}"#,
+        )
+        .ok();
+        let raw_timings = js_json::wtf16::parse(
+            r#"{"cache_n":0,"prompt_n":19,"prompt_ms":189.366,"prompt_per_token_ms":9.96663157894737,"prompt_per_second":100.33480138990103,"predicted_n":32,"predicted_ms":865.037,"predicted_per_token_ms":27.904419354838712,"predicted_per_second":35.83661739324445,"draft_n":23,"draft_n_accepted":23}"#,
+        )
+        .ok();
+        assert!(raw_usage.is_some() && raw_timings.is_some());
+
+        let mut ex = chat_turn::round::Exchange::new("Qwen3.5-4B-UD-Q8_K_XL", 0.0, true);
+        let round = chat_turn::round::Round::default();
+        let mut effects = Vec::new();
+        if let (Some(u), Some(t)) = (raw_usage, raw_timings) {
+            ex.report_usage(&round, &u, &t, &mut effects);
+        }
+        let base_usage = effects.iter().rev().find_map(|e| match e {
+            chat_turn::round::Effect::Event(v) if v.get("type").as_str() == Some("usage") => Some(v),
+            _ => None,
+        });
+        assert!(base_usage.is_some());
+        if let Some(ev) = base_usage {
+            let enriched = enrich_usage_with_context_size(ev, n_ctx.unwrap_or(0));
+            assert_eq!(enriched.get("contextUsed"), &js::n(51.0));
+            assert_eq!(enriched.get("contextSize"), &js::n(32768.0));
+            assert_eq!(enriched.get("drafted"), &js::n(23.0));
+            assert_eq!(enriched.get("accepted"), &js::n(23.0));
+        }
     }
 }

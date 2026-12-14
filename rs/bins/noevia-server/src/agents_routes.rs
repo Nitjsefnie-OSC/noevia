@@ -1594,6 +1594,64 @@ async fn browser_sessions_list(user: String) -> Answer {
     Ok(ok(json!({ "enabled": true, "sessions": sessions })))
 }
 
+
+fn load_browser_egress_grant_key() -> Option<egress::GrantKey> {
+    if let Ok(path) = std::env::var("CODE_EGRESS_GRANT_KEY_FILE") {
+        let p = path.trim();
+        if !p.is_empty() {
+            if let Ok(text) = std::fs::read_to_string(p) {
+                if let Ok(k) = egress::GrantKey::from_hex(&text) {
+                    return Some(k);
+                }
+            }
+        }
+    }
+    if let Ok(raw) = std::env::var("CODE_EGRESS_GRANT_KEY") {
+        if let Ok(k) = egress::GrantKey::from_hex(raw.trim()) {
+            return Some(k);
+        }
+    }
+    None
+}
+
+fn browser_egress_proxy_url() -> Option<String> {
+    std::env::var("BROWSER_EGRESS_PROXY")
+        .ok()
+        .map(|v| v.trim().trim_end_matches('/').to_owned())
+        .filter(|v| !v.is_empty())
+}
+
+fn browser_session_ttl_ms() -> u64 {
+    std::env::var("BROWSER_SESSION_IDLE_TTL_MS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|&v| v >= 1_000)
+        .unwrap_or(noevia_browser_sidecar::IDLE_TTL_MS as u64)
+}
+
+async fn send_browser_egress_revoke(task_id: &str) {
+    let (Some(key), Some(proxy_url)) = (load_browser_egress_grant_key(), browser_egress_proxy_url())
+    else {
+        return;
+    };
+    let now_u64 = u64::try_from(identity::now_ms()).unwrap_or(1_700_000_000_000);
+    let Some(revoke_tok) = mint_browser_egress_revoke(&key, task_id, now_u64) else {
+        return;
+    };
+    let url = format!("{proxy_url}/v1/revoke");
+    if let Ok(client) = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(3))
+        .build()
+    {
+        let _ = client
+            .post(url)
+            .header("authorization", format!("Bearer {revoke_tok}"))
+            .send()
+            .await;
+    }
+}
+
 async fn browser_sessions_create(user: String, body: Body) -> Answer {
     if !browser_executor_enabled() {
         return Err(Box::new(reply::error(
@@ -1605,8 +1663,15 @@ async fn browser_sessions_create(user: String, body: Body) -> Answer {
     let o = object(body).await?;
     let run_id = o.get("runId").and_then(Value::as_str).map(str::to_owned);
     let url = o.get("url").and_then(Value::as_str);
+    let now = identity::now_ms();
+    let now_u64 = u64::try_from(now).unwrap_or(1_700_000_000_000);
+    let task_id = format!("br-{}", now_u64);
+    let hosts = global_browser_manager().allowlist();
+    let egress_tok = load_browser_egress_grant_key().and_then(|key| {
+        mint_browser_egress_grant(&key, &task_id, &hosts, now_u64, browser_session_ttl_ms())
+    });
     let sess = global_browser_manager()
-        .create(&user, run_id, url, identity::now_ms())
+        .create_with_token(&user, run_id, url, Some(task_id), egress_tok.as_deref(), now)
         .map_err(map_browser_err)?;
     Ok(reply::json(StatusCode::CREATED, &json!({ "session": sess }), true))
 }
@@ -1653,6 +1718,7 @@ async fn browser_session_delete(user: String, id: String) -> Answer {
     global_browser_manager()
         .delete(&user, &id, identity::now_ms())
         .map_err(map_browser_err)?;
+    send_browser_egress_revoke(&id).await;
     Ok(ok(json!({ "deleted": true })))
 }
 

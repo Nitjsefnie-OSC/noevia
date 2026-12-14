@@ -128,6 +128,7 @@ async function withDom(fn, { files = {}, elsewhere = {} } = {}) {
     world.requests.push({ url: u, method, body });
     // The storage health read (E5): a healthy, backed-up Diary, so no warning banner shares the screen with the save messages tested here.
     if (u === '/api/diary/storage-status') return json({ mode: 'managed', backup: 'complete', lastBackedUp: 1700000000 });
+    if (u.startsWith('/api/diary/on-this-day')) return json({ today: TODAY, timezone: 'UTC', entries: [] });
     if (u === '/api/integrations/storage') return json({ kind: 'nextcloud', baseUrl: '', username: '', corpusRoot: '' });
     if (u === '/api/diary/source') {
       const ids = new Set([...Object.keys(world.files).map((f) => /^Entries\/(\d{4}-\d{2})-/.exec(f)?.[1]), ...Object.keys(world.elsewhere).map((d) => d.slice(0, 7))].filter(Boolean));
@@ -430,7 +431,7 @@ test('a day kept somewhere other than its day file is shown but not copied: no w
 });
 
 test('another day can be opened by date, and the date box stops at today', async () => {
-  await withDom(async ({ mount, screen, settle, setValue, click, q, byText }) => {
+  await withDom(async ({ mount, screen, settle, setValue, click, q, qa, byText }) => {
     await mount(await screen());
     await settle();
     const date = q('#diary-other-day');
@@ -440,7 +441,7 @@ test('another day can be opened by date, and the date box stops at today', async
     assert.equal(byText('button', 'Open day').disabled, false);
     await click(byText('button', 'Open day'));
     await settle();
-    assert.match(q('h2').textContent, /14 September 2026|September 14, 2026/);
+    assert.ok(qa('h2').some((h) => /14 September 2026|September 14, 2026/.test(h.textContent)), 'the opened day is titled');
     assert.equal(q('textarea').value, '');
   });
 });

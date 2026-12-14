@@ -211,6 +211,66 @@ pub async fn fresh_roles(user_dir: &Path) -> Option<JValue> {
         .ok()
 }
 
+
+/// Extract `default_generation_settings.n_ctx` from llama-server's `/props` JSON.
+pub fn parse_props_n_ctx(body: &serde_json::Value) -> Option<u64> {
+    let raw = body.get("default_generation_settings")?.get("n_ctx")?;
+    let n = raw
+        .as_u64()
+        .or_else(|| raw.as_f64().filter(|f| *f > 0.0 && f.fract() == 0.0).map(|f| f as u64))
+        .or_else(|| raw.as_str().and_then(|s| s.trim().parse::<u64>().ok()))?;
+    (n > 0).then_some(n)
+}
+
+type CtxCache = Mutex<Vec<(String, Option<u64>, Instant)>>;
+static CTX_CACHE: OnceLock<CtxCache> = OnceLock::new();
+
+/// Evict cached context size for `model` (called on model load/reload).
+pub fn invalidate_context_size(model: &str) {
+    if let Some(cache) = CTX_CACHE.get() {
+        if let Ok(mut c) = cache.lock() {
+            c.retain(|(m, _, _)| m != model);
+        }
+    }
+}
+
+/// Cached per-model `default_generation_settings.n_ctx` from `/props?model=<id>&autoload=false`.
+pub async fn context_size(router: Option<&Router>, model: &str) -> Option<u64> {
+    let cache = CTX_CACHE.get_or_init(CtxCache::default);
+    if let Ok(c) = cache.lock() {
+        if let Some((_, val, until)) = c.iter().find(|(m, _, _)| m == model) {
+            if Instant::now() < *until {
+                return *val;
+            }
+        }
+    }
+    let router = router?;
+    let q = format!(
+        "/props?model={}&autoload=false",
+        crate::gdrive::encode_uri_component(model)
+    );
+    let found = router
+        .get(&q, None, PROPS_TIMEOUT)
+        .await
+        .ok()
+        .filter(|r| r.ok)
+        .and_then(|r| r.body)
+        .and_then(|b| parse_props_n_ctx(&b));
+    let ttl = if found.is_some() {
+        Duration::from_secs(300)
+    } else {
+        Duration::from_secs(15)
+    };
+    if let Ok(mut c) = cache.lock() {
+        c.retain(|(m, _, _)| m != model);
+        if c.len() >= 64 {
+            c.remove(0);
+        }
+        c.push((model.to_owned(), found, Instant::now() + ttl));
+    }
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

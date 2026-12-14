@@ -23,6 +23,8 @@ function world(over = {}) {
     sharing: { ...SHARING }, sharingFails: false, sharingPutFails: false,
     connectors: [], connectorFails: false, connectorMakeFails: false, connectorRevokeFails: false, seq: 0,
     context: null, contextFails: false, extrasConfigFails: false,
+    // On this day: the cards the server would answer with, and a switch for a failed read.
+    onThisDay: [], onThisDayFails: false, onThisDayCalls: [],
     ...over,
   };
   const dirEntries = (dir) => {
@@ -43,6 +45,11 @@ function world(over = {}) {
       if (st.statusFails) return json({ error: 'HTTP 503 /api/diary/storage-status' }, 503);
       if (st.statusDelayMs) return new Promise((r) => setTimeout(() => r(json(st.storage)), st.statusDelayMs));
       return st.storage;
+    }
+    if (rel.startsWith('/api/diary/on-this-day') && method === 'GET') {
+      st.onThisDayCalls.push(rel);
+      if (st.onThisDayFails) return json({ error: 'The Diary is unavailable right now. Try again shortly.', code: 'diaryUnavailable' }, 503);
+      return { today: '2026-12-14', timezone: 'UTC', entries: st.onThisDay };
     }
     if (rel === '/api/integrations/storage' && method === 'GET') return { kind: st.storageKind, baseUrl: '', username: '', corpusRoot: '' };
     if (rel === '/api/diary/storage-import' && method === 'POST') {
