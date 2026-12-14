@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  Archive, ArrowLeft, ArrowUpRight, BarChart3, Braces, Columns3, Coffee, LayoutList, Minus, ScrollText, Waves, Calendar, Camera, Check, ChevronRight, Copy, Download, FileText, FolderOpen, Globe, Hand,
-  KeyRound, Lock, Mail, Monitor, MoreHorizontal, Palette, Plug, Plus, RotateCw, Search, Server, Shield, ShieldCheck, ShieldOff,
+  Archive, ArrowLeft, ArrowUpRight, BarChart3, Braces, Columns3, Coffee, LayoutList, Minus, ScrollText, Waves, Calendar, Check, ChevronRight, Copy, Download, FileText, FolderOpen, Globe,
+  KeyRound, Lock, Mail, Monitor, MoreHorizontal, Palette, Plug, Plus, RotateCw, Server, Shield, ShieldCheck, ShieldOff,
   Pause, Play, Square, Sun, Terminal, TriangleAlert, Wrench, X, type LucideIcon,
 } from 'lucide-react';
 import { cn } from '../lib/utils';
@@ -150,58 +150,121 @@ function TreeNode({ node, depth = 0, selected, onSelect }: { node: RunNode; dept
 }
 
 /** Right-inspector Remote Browser / Desktop Container panel. */
-function RemoteDesktop() {
+export function RemoteDesktop() {
   const t = useT();
-  const [control, setControl] = useState(false);
-  const [snapshotNote, setSnapshotNote] = useState<string | null>(null);
+  const [enabled, setEnabled] = useState<boolean | null>(null);
+  const [sessions, setSessions] = useState<Array<{ id: string; url: string; title: string; status: string; click_count?: number }>>([]);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  const load = useCallback(() => {
+    fetch('/api/agents/browser/sessions')
+      .then((r) => (r.ok ? r.json() : { enabled: false, sessions: [] }))
+      .then((data) => {
+        setEnabled(Boolean(data?.enabled));
+        setSessions(Array.isArray(data?.sessions) ? data.sessions : []);
+      })
+      .catch(() => { setEnabled(false); setSessions([]); });
+  }, []);
+
+  useEffect(() => { load(); }, [load]);
+
+  const startSession = async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      const r = await fetch('/api/agents/browser/sessions', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      if (!r.ok) { setErr(t('agents.desktop.actionError')); return; }
+      const data = await r.json();
+      if (data?.session) setSessions((prev) => [...prev, data.session]);
+    } catch {
+      setErr(t('agents.desktop.actionError'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const sendAction = async (id: string, kind: string) => {
+    setBusy(true);
+    setErr(null);
+    try {
+      const r = await fetch(`/api/agents/browser/sessions/${encodeURIComponent(id)}/action`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ kind }),
+      });
+      if (!r.ok) { setErr(t('agents.desktop.actionError')); return; }
+      const data = await r.json();
+      if (data?.session) {
+        setSessions((prev) => prev.map((x) => (x.id === id ? data.session : x)));
+      }
+    } catch {
+      setErr(t('agents.desktop.actionError'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const endSession = async (id: string) => {
+    setBusy(true);
+    setErr(null);
+    try {
+      const r = await fetch(`/api/agents/browser/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      if (!r.ok) { setErr(t('agents.desktop.actionError')); return; }
+      setSessions((prev) => prev.filter((x) => x.id !== id));
+    } catch {
+      setErr(t('agents.desktop.actionError'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const active = sessions[0] ?? null;
+
   return (
-    <div className="flex flex-col gap-3">
-      <p className="flex items-center gap-1.5 text-xs text-fg-muted"><Badge variant="outline">{t('agents.sample.badge')}</Badge> {t('agents.desktop.note')}</p>
+    <div data-remote-browser="" className="flex flex-col gap-3">
       <div className="flex items-center gap-2 text-sm">
         <Monitor className="size-4 text-fg-muted" strokeWidth={1.75} />
         <span className="flex-1 font-medium">{t('agents.desktop.title')}</span>
-        <Badge variant={control ? 'warning' : 'outline'}>{control ? t('agents.desktop.youControl') : t('agents.desktop.agentDriving')}</Badge>
       </div>
-      <div className={cn('flex aspect-video flex-col overflow-hidden rounded-md bg-bg transition-colors duration-fast', control ? 'bg-warning/10' : '')}>
-        <div className="flex h-8 shrink-0 items-center gap-1.5 border-b border-border bg-surface px-2 text-xs text-fg-subtle">
-          <StatusDot state={control ? 'waiting' : 'running'} />
-          <Globe className="size-3 shrink-0" />
-          <span className="min-w-0 flex-1 truncate font-mono">searx.local/search?q=llama.cpp+--fit</span>
-          <Button variant="ghost" size="icon-sm" aria-label={t('agents.desktop.reload')} className="size-6" disabled title={t('agents.desktop.notConnected')}>
-            <RotateCw className="size-3" />
-          </Button>
+      {err && <p role="alert" data-remote-browser-error="" className="text-xs text-danger">{err}</p>}
+      {enabled === false ? (
+        <p data-remote-browser-off="" className="rounded-lg bg-surface p-4 text-xs text-fg-muted">{t('agents.desktop.flagOff')}</p>
+      ) : !active ? (
+        <div data-remote-browser-empty="" className="flex flex-col items-start gap-2 rounded-lg bg-surface p-4 text-xs text-fg-muted">
+          <span>{t('agents.desktop.empty')}</span>
+          <button type="button" data-remote-browser-start="" disabled={busy} onClick={() => void startSession()} className="btn sm">
+            {t('agents.desktop.start')}
+          </button>
         </div>
-        <div className="flex flex-1 flex-col items-center justify-center gap-1.5 p-4 text-center">
-          <span className="text-xs text-fg-muted">{control ? t('agents.desktop.forwarded') : t('agents.desktop.later')}</span>
-          <span className="font-mono text-xs text-fg-subtle">{t('agents.desktop.size')}</span>
+      ) : (
+        <div data-remote-browser-frame="" className="flex flex-col gap-2 overflow-hidden rounded-md bg-bg">
+          <div className="flex h-8 shrink-0 items-center gap-1.5 bg-surface px-2 text-xs text-fg-subtle">
+            <StatusDot state="running" />
+            <Globe className="size-3 shrink-0" />
+            <span className="min-w-0 flex-1 truncate font-mono">{active.url}</span>
+            <Button variant="ghost" size="icon-sm" aria-label={t('agents.desktop.reload')} className="size-6" disabled={busy} onClick={() => void sendAction(active.id, 'reload')}>
+              <RotateCw className="size-3" />
+            </Button>
+          </div>
+          <div className="flex aspect-video flex-col items-center justify-center gap-1.5 bg-surface p-4 text-center">
+            <span className="text-xs font-medium text-fg">{active.title}</span>
+            <span data-remote-browser-clicks="" className="font-mono text-xs text-fg-subtle tabular-nums">{active.click_count ?? 0}</span>
+          </div>
+          <div className="flex items-center gap-2 px-1 pb-1">
+            <button type="button" data-remote-browser-click="" disabled={busy} onClick={() => void sendAction(active.id, 'click')} className="btn sm ghost">
+              {t('agents.desktop.click')}
+            </button>
+            <button type="button" data-remote-browser-end="" disabled={busy} onClick={() => void endSession(active.id)} className="btn sm danger ml-auto">
+              {t('agents.desktop.end')}
+            </button>
+          </div>
         </div>
-      </div>
-      <div className="flex min-h-touch items-center justify-between gap-2 rounded-md bg-bg px-3 py-2">
-        <label className="flex flex-1 cursor-pointer items-center justify-between gap-3 text-sm">
-          <span className="flex items-center gap-2"><Hand className="size-4 text-fg-muted" strokeWidth={1.75} /> {control ? t('agents.desktop.youControl') : t('agents.desktop.takeControl')}</span>
-          <Switch checked={control} onCheckedChange={setControl} aria-label={t('agents.desktop.youControl')} />
-        </label>
-      </div>
-      <div className="flex items-center gap-2">
-        <Button
-          variant="outline"
-          size="sm"
-          className="flex-1"
-          onClick={() => {
-            setSnapshotNote(t('agents.desktop.snapshotNote'));
-            window.setTimeout(() => setSnapshotNote(null), 2000);
-          }}
-        >
-          <Camera /> {t('agents.desktop.snapshot')}
-        </Button>
-      </div>
-      {snapshotNote && <p className="text-xs text-fg-muted">{snapshotNote}</p>}
-      <div className="flex items-center gap-2 rounded-md bg-bg px-3 py-2 text-xs text-fg-muted">
-        <Search className="size-3.5 shrink-0" />
-        <span className="min-w-0 flex-1 truncate">{t('agents.desktop.search')}</span>
-        <StatusDot state="connected" />
-        <span className="shrink-0">{t('agents.desktop.noKey')}</span>
-      </div>
+      )}
     </div>
   );
 }
