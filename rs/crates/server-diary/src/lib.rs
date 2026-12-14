@@ -42,6 +42,7 @@ pub mod connector;
 pub mod exchanges;
 mod js_raw;
 pub mod local_exchange;
+pub mod on_this_day;
 pub mod routes;
 pub mod tenant;
 

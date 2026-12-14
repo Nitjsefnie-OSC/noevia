@@ -2,6 +2,7 @@ import { apiFetch, fetchStorage } from '../../shared/api';
 import { diaryRequest } from '../../shared/diary-workspace';
 import type { Project } from '../../shared/types';
 import { readPreview, readStatus, type ImportPreview, type StorageStatus } from '../lib/diary-storage-model';
+import { browserZone, readOnThisDay, type OnThisDayEntry } from '../lib/diary-on-this-day';
 import { t } from '../i18n';
 import '../i18n/diary';
 
@@ -186,4 +187,16 @@ export async function setUpExtras(): Promise<Project> {
   const v = (await r.json().catch(() => null)) as { project?: Project | null } | null;
   if (!v?.project || typeof v.project.id !== 'string') throw new Error('attachments unreadable');
   return v.project;
+}
+
+// ── On this day (the entries of this month and day in earlier years) ──────────────────────────────
+
+/** GET /api/diary/on-this-day?tz=: the date is taken in the browser's time zone. An answer that is not a list of entries is a failed read. */
+export async function fetchOnThisDay(thisYear: number): Promise<OnThisDayEntry[]> {
+  const zone = browserZone();
+  const r = await apiFetch(`/api/diary/on-this-day${zone ? `?tz=${encodeURIComponent(zone)}` : ''}`);
+  if (!r.ok) return fail(r, 'on this day');
+  const cards = readOnThisDay(await r.json().catch(() => null), thisYear);
+  if (!cards) throw new Error('on this day unreadable');
+  return cards;
 }
