@@ -85,9 +85,11 @@ async fn create_session(
     };
     let run_id = body.get("runId").and_then(Value::as_str).map(str::to_owned);
     let url = body.get("url").and_then(Value::as_str).map(str::to_owned);
+    let forced_id = body.get("id").and_then(Value::as_str).map(str::to_owned);
+    let egress_tok = body.get("egressToken").and_then(Value::as_str).map(str::to_owned);
     let mgr = st.mgr.clone();
     let sess = tokio::task::spawn_blocking(move || {
-        mgr.create(&user, run_id, url.as_deref(), now_ms())
+        mgr.create_with_token(&user, run_id, url.as_deref(), forced_id, egress_tok.as_deref(), now_ms())
     })
     .await
     .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": "join error"}))))?
