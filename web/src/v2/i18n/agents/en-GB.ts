@@ -285,6 +285,7 @@ export const EN_GB_AGENTS = {
   "agents.insp.runTree": "Run tree",
   "agents.insp.browser": "Remote browser",
   "agents.insp.output": "Output",
+  "agents.insp.emptyRuns": "No agent runs yet.",
   "agents.insp.sampleRun": "Example run, not one of your agents.",
   "agents.flow.approvedByYou": "approved by you",
   "agents.flow.title": "Run flow",

@@ -41,7 +41,7 @@ async function page(d) {
 test('a member sees a read-only Models page: Models and Connections, Usage as a quieter link, a plain note, no change controls', async () => {
   await withDom(server, { role: 'member', hash: '#/engine', handler }, async (d) => {
     await page(d);
-    assert.deepEqual(tabs(d), ['Models', 'Connections']);
+    assert.deepEqual(tabs(d), ['Models', 'Connections', 'AI']);
     assert.deepEqual(moreLinks(d), ['Usage']);
     assert.match(d.text(), /Models & connections/);
     assert.match(d.text(), /Only an administrator can add or change them\./);
@@ -63,7 +63,7 @@ test('a member sees a read-only Models page: Models and Connections, Usage as a 
 test('an administrator gets Models, Get a model and Connections, and Auto-tune, Memory & idle and Usage as secondary links', async () => {
   await withDom(server, { role: 'admin', hash: '#/engine', handler }, async (d) => {
     await page(d);
-    assert.deepEqual(tabs(d), ['Models', 'Get a model', 'Connections']);
+    assert.deepEqual(tabs(d), ['Models', 'Get a model', 'Connections', 'AI']);
     assert.deepEqual(moreLinks(d), ['Auto-tune', 'Memory & idle', 'Usage']);
     assert.match(d.text(), /Models & connections/);
     assert.doesNotMatch(d.text(), /Local engine/);
