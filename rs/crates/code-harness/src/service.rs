@@ -158,6 +158,8 @@ pub trait Inference: Send + Sync {
 
 /// `createCodeService`'s dependencies.
 pub struct Options {
+    /// #3867: state the turn times in front of each step's prompt, with this zone for a requester who named none (the recorded Node replays compare the prompt byte for byte: `None` there).
+    pub turn_times: Option<String>,
     pub repos: Vec<Repo>,
     pub harnesses: Vec<Harness>,
     /// `sandboxKind === 'sandbox'` (CODE_HARNESS_ENDPOINT set).
@@ -531,6 +533,7 @@ impl Service {
             o.inference.clone(),
         );
         let executor = Executor::new(Deps {
+            turn_times: o.turn_times.clone(),
             jobs: Arc::new(StoreJobs(store.clone())),
             workspaces: workspaces.clone(),
             egress: o.egress.clone(),
@@ -829,6 +832,13 @@ impl Service {
                     .inference
                     .map(|g| Arc::new(move || g.enter()) as crate::executor::Gate),
                 review,
+                client_sent_at: chat_prepare::turn_times::client_sent(body.get("clientSentAt")),
+                time_zone: body
+                    .get("clientTimeZone")
+                    .as_str()
+                    .filter(|z| chat_prepare::time::zone(z).is_some())
+                    .map(str::to_string),
+                received_ms: Some((self.options.now)() as i64),
             })?
         };
         let mut out = match started {

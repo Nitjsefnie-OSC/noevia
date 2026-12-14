@@ -30,6 +30,8 @@ export function messageFromEntry(h: HistoryEntry, id: string): Message {
     role: h.role,
     content: h.content,
     senderLabel: h.model,
+    // #3867: when the message was sent; kept so a reload replays the same stamp (same bytes, same prefix cache).
+    ...(typeof h.at === 'number' && h.at > 0 ? { at: h.at } : {}),
     routingDecision: h.routingDecision,
     ...(h.role === 'assistant' && parseFallbacks(h.routeFallbacks).length ? { routeFallbacks: parseFallbacks(h.routeFallbacks) } : {}),
     ...(isRouteTarget(h.routeTarget) ? { routeTarget: h.routeTarget } : {}),
@@ -58,6 +60,7 @@ function entryOf(m: Message): HistoryEntry {
     role: m.role,
     content: m.content,
     model: m.senderLabel,
+    ...(typeof m.at === 'number' && m.at > 0 ? { at: m.at } : {}),
     routingDecision: m.routingDecision,
     ...(m.role === 'assistant' && m.routeFallbacks?.length ? { routeFallbacks: m.routeFallbacks } : {}),
     ...(m.routeTarget ? { routeTarget: m.routeTarget } : {}),

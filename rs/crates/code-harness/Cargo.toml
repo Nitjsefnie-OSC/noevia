@@ -12,6 +12,8 @@ workspace = true
 
 [dependencies]
 code-acp = { path = "../code-acp" }
+# #3867: the turn-time line on each task step's prompt.
+chat-prepare = { path = "../chat-prepare" }
 code-harness-config = { path = "../code-harness-config" }
 code-workspace = { path = "../code-workspace" }
 code-pipeline = { path = "../code-pipeline" }

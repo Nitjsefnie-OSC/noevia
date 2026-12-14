@@ -361,6 +361,7 @@ fn the_planner_preparation_answers_as_core_recorded_it() {
         let service_logs = logs.clone();
         let hold = (sc.get("holdClaim").as_bool() == Some(true)).then(|| Arc::new(Hold::default()));
         let service = Service::new(Options {
+        turn_times: None,
             repos: vec![Repo {
                 id: "qa-repo".into(),
                 path: "/qa/repos/qa-repo".into(),
@@ -569,6 +570,7 @@ fn a_start_that_panics_fails_its_job_and_leaves_nothing_live() {
     let ids = Arc::new(AtomicUsize::new(0));
     let panics = Arc::new(AtomicBool::new(true));
     let service = Service::new(Options {
+        turn_times: None,
         repos: vec![Repo {
             id: "qa-repo".into(),
             path: "/qa/repos/qa-repo".into(),

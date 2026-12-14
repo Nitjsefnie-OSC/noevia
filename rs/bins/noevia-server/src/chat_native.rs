@@ -1030,6 +1030,19 @@ async fn drive_prepared(
         )
         .await;
     }
+    // #3867: the turn's sent / received / processing-started times, in front of the latest user message with the
+    // brain block (no compaction: it answers no question). Nothing before that message changes.
+    if !p.compact_only {
+        chat_graph::add_turn_times(
+            &mut p.messages,
+            p.client_sent_at,
+            p.started_at,
+            crate::identity::now_ms(),
+            &p.time_zone
+                .clone()
+                .unwrap_or_else(crate::chat_prepare_shadow::server_time_zone),
+        );
+    }
     let space_after = p.space_id.clone();
     let graph_after = graph
         .filter(|_| write_ok)
@@ -2428,6 +2441,11 @@ impl Host for FrontHost {
             return Vec::new();
         }
         crate::chat_tool_move_native::markers(self.app.config.maint.router.as_ref(), model).await
+    }
+
+    fn round_time_note(&self, zone: Option<&str>) -> Option<String> {
+        let zone = zone.map_or_else(crate::chat_prepare_shadow::server_time_zone, str::to_owned);
+        chat_prepare::turn_times::now_note(crate::identity::now_ms(), &zone)
     }
 
     async fn request(&self, request: &EngineRequest) -> Result<Answer<EngineBody>, String> {
