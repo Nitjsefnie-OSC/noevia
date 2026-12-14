@@ -59,7 +59,7 @@ export interface Message {
    *  characters of its prose that measurement already counted. Kept in this session; never saved. */
   contextMeter?: { meter: ContextMeter; replyBytes: number };
   /** C16: what the stream reported about speed beyond the saved figures (seconds to the first word, how many of the model's speed-up guesses were right). This session only, never saved. */
-  replyExtras?: { firstTokenSeconds: number | null; mtpRate: number | null };
+  replyExtras?: { firstTokenSeconds: number | null; mtpRate: number | null; contextUsed?: number | null; contextSize?: number | null };
   content: string;
   /** Generative UI (render_ui), assistant turns: the card the reply carries. Its spec is untrusted and checked again before it is drawn. */
   ui?: ReplyUi;
