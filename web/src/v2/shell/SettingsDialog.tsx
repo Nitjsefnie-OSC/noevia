@@ -85,8 +85,8 @@ function Section({ title, hint, children }: { title: string; hint?: string; chil
   return (
     <section className="flex flex-col gap-3">
       <div>
-        <h3 className="text-sm font-medium text-fg">{title}</h3>
-        {hint && <p className="text-xs text-fg-subtle">{hint}</p>}
+        <h3 className="h2">{title}</h3>
+        {hint && <p className="help">{hint}</p>}
       </div>
       {children}
     </section>
@@ -99,7 +99,7 @@ function Segmented<T extends string>({ label, options, value, onChange }: {
   return (
     <div className="flex flex-col gap-1.5">
       <span className="text-xs text-fg-muted">{label}</span>
-      <div role="radiogroup" aria-label={label} className="flex flex-wrap gap-1 rounded-lg bg-surface p-1">
+      <div role="radiogroup" aria-label={label} className="seg w-full">
         {options.map((o) => (
           <button
             key={o.id}
@@ -107,10 +107,7 @@ function Segmented<T extends string>({ label, options, value, onChange }: {
             role="radio"
             aria-checked={value === o.id}
             onClick={() => onChange(o.id)}
-            className={cn(
-              'flex min-h-8 min-w-0 flex-1 items-center justify-center rounded-md px-3 py-1 text-center text-sm leading-tight text-fg-muted transition-colors duration-fast hover:text-fg',
-              value === o.id && 'bg-elevated font-medium text-fg shadow-raised',
-            )}
+            className="flex-1"
           >
             {o.label}
           </button>
@@ -158,7 +155,7 @@ function PresetCard({ id, label, mode, active, onPick }: { id: string; label: st
       type="button"
       aria-pressed={active}
       onClick={onPick}
-      className={cn('group flex flex-col gap-2 rounded-lg p-2 text-left text-sm hover:bg-hover bg-field', active && 'ring-2 ring-brand')}
+      className="tile left group"
     >
       {/* The preview resolves the preset's own tokens: tokens.css [data-theme][data-preset] blocks match any element. */}
       <span data-theme={mode} data-preset={id} className="flex h-16 w-full flex-col gap-1.5 overflow-hidden rounded-md bg-bg p-2">
@@ -209,7 +206,7 @@ function AppearancePane({ themeState }: { themeState: ReturnType<typeof useTheme
   return (
     <>
       <Section title={t('settings.mode.title')} hint={custom ? t('settings.mode.customHint') : syncFailed ? t('settings.mode.syncFailed') : t('settings.mode.syncHint')}>
-        <div className="grid grid-cols-3 gap-3">
+        <div className="tiles">
           {([
             ['system', t('common.system'), Monitor],
             ['light', t('settings.mode.light'), Sun],
@@ -227,12 +224,9 @@ function AppearancePane({ themeState }: { themeState: ReturnType<typeof useTheme
                 setSyncFailed(false);
                 void saveAccountTheme(userId, choice).then((ok) => { if (!ok) setSyncFailed(true); });
               }}
-              className={cn(
-                'flex flex-col items-center gap-2 rounded-lg p-4 text-sm hover:bg-hover bg-surface',
-                theme === id && custom === null && 'ring-2 ring-brand',
-              )}
+              className="tile"
             >
-              <Icon className="size-5 text-fg-muted" strokeWidth={1.75} />
+              <Icon className="i" strokeWidth={1.6} />
               {label}
             </button>
           ))}

@@ -152,3 +152,14 @@
 .lrow { display: flex; align-items: center; gap: var(--row-gap); min-height: 56px; padding: var(--sp-3) var(--card-pad); width: 100%; text-align: left }
 .lrow .t { font-size: var(--fs-t); line-height: 1.35; font-weight: 400; color: var(--text) }
 .lrow .m { font-size: var(--fs-meta); color: var(--text-subtle); margin-top: var(--sp-half); overflow-wrap: anywhere }
+
+/* Settings (prototype .seg / .tiles / .tile / .h2 / .help) */
+.seg { display: inline-flex; flex-wrap: wrap; max-width: 100%; padding: var(--sp-half); gap: var(--sp-half); border-radius: var(--radius-full); background: var(--surface) }
+.seg > button { position: relative; flex: none; height: var(--control-sm); padding: 0 var(--sp-3); border-radius: var(--radius-full); font-size: var(--fs-row); white-space: nowrap; color: var(--text-muted); transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease }
+.seg > button[aria-selected="true"], .seg > button[aria-checked="true"] { background: var(--selected); color: var(--text) }
+.h2 { font-size: 15px; font-weight: 600; letter-spacing: -.005em }
+.help { font-size: var(--fs-row); color: var(--text-muted); margin-bottom: var(--sp-3); max-width: 62ch }
+.tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-3) }
+.tile { display: grid; justify-items: center; align-content: center; gap: var(--sp-2); min-height: 80px; padding: var(--sp-4) var(--sp-2); border-radius: var(--radius-lg); background: var(--surface); font-size: 14px; color: var(--text-muted); transition: box-shadow var(--dur-fast) ease }
+.tile.left { justify-items: start; text-align: left; padding: var(--sp-4) }
+.tile[aria-checked="true"], .tile[aria-pressed="true"] { box-shadow: inset 0 0 0 1.5px var(--accent); color: var(--text) }
