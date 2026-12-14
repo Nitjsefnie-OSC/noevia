@@ -1,6 +1,6 @@
 import { useCallback, useContext, useEffect, useRef, useState, type MouseEvent } from 'react';
 import {
-  ArrowDown, ArrowUpRight, CalendarDays, Check, Cloud, ChevronLeft, ChevronRight, Copy, Info, Lightbulb, Pencil, PenLine, Play, RotateCcw, Server, Square, UtensilsCrossed, Wifi, Wrench, type LucideIcon,
+  ArrowDown, CalendarDays, Check, Cloud, ChevronLeft, ChevronRight, Copy, Info, Lightbulb, Pencil, PenLine, Play, RotateCcw, Server, Square, UtensilsCrossed, Wifi, Wrench, type LucideIcon,
 } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Composer } from '../components/Composer';
@@ -46,7 +46,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '../components/ui/popove
 import { ScrollArea } from '../components/ui/scroll-area';
 import { Textarea } from '../components/ui/textarea';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../components/ui/collapsible';
-import { Column, SurfaceLayout } from '../shell/SurfaceLayout';
+import { SurfaceLayout } from '../shell/SurfaceLayout';
 import { go, useSubroute } from '../shell/routes';
 import { ShellContext, useShell } from '../shell/shell-context';
 import { SUGGESTIONS } from '../data/mock';
@@ -316,7 +316,7 @@ function AssistantMessage({ m, prev, last, chat, project, resetModel }: { m: Mes
   const fileSources = project && m.sources && m.sources.length > 0 ? sourceChips(m.sources, project.files) : [];
   const web = live ? [] : webSources(m.toolCalls);
   return (
-    <div className="group flex flex-col gap-2" data-role="assistant">
+    <div className="msg-a group flex flex-col gap-2" data-role="assistant">
       {m.reasoning && <ThinkingPanel m={m} live={live} />}
       {m.toolCalls && m.toolCalls.length > 0 && <ToolCalls calls={m.toolCalls} onDecide={(id, d) => void chat.decideTool(m.id, id, d).catch(() => setActionError(t('chat.approval.sendFailed')))} />}
       {actionError && <p role="alert" className="text-sm text-danger">{actionError}</p>}
@@ -455,7 +455,7 @@ function UserMessage({ m, chat }: { m: Message; chat: ChatApi }) {
   return (
     <div className="group ml-auto flex max-w-4/5 flex-col items-end gap-1" data-role="user">
       <AttachmentChips names={m.files ?? []} label={t('chat.filesAttachedToMessage')} />
-      <div dir="auto" className="forced-outline animate-message-in whitespace-pre-wrap break-words rounded-lg bg-elevated px-4 py-2 text-base">{m.content}</div>
+      <div dir="auto" className="msg-u forced-outline animate-message-in whitespace-pre-wrap break-words">{m.content}</div>
       <div className="flex items-center gap-1 opacity-0 transition-opacity duration-fast group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100 max-md:opacity-100">
         <Stepper kind="version" index={m.branch ?? 0} count={versions} onPick={(n) => chat.chooseVersion(m.id, n)} disabled={chat.streaming} />
         <CopyButton text={m.content} />
@@ -746,12 +746,13 @@ export function ChatSurface() {
           <Button variant="secondary" onClick={() => go('chat')}>{t('chat.startNew')}</Button>
         </div>
       ) : empty ? (
-        <ScrollArea className="flex-1">
-          <div className="group/home relative flex flex-col items-center px-4 pt-greeting pb-8 max-md:has-[textarea:focus]:pt-3" onMouseDown={keepMessageFocus}>
-            <div aria-hidden className="pointer-events-none absolute inset-0 bg-ambient" />
-            <Column width="composer" className="relative flex flex-col items-center gap-5 px-0">
-              <NoeviaMark className="size-9 text-fg max-md:group-has-[textarea:focus]/home:hidden" />
-              <h1 className="-mt-2 text-center max-md:group-has-[textarea:focus]/home:hidden text-balance font-display font-display-greeting text-display text-fg">{greeting(t, user.displayName || user.username)}</h1>
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          <div className="chat-home group/home" onMouseDown={keepMessageFocus}>
+            <div className="chat-home-body">
+              <div className="greet max-md:group-has-[textarea:focus]/home:hidden">
+                <NoeviaMark className="logo" />
+                <h1 className="display">{greeting(t, user.displayName || user.username)}</h1>
+              </div>
               {noModel && (
                 <p role="status" className="-mt-2 text-center text-sm text-fg-muted">
                   {t('chat.noModel')}{' '}
@@ -763,7 +764,7 @@ export function ChatSurface() {
               {healthBanner}
               <Composer placeholder={t('chat.homePlaceholder')} onSend={send} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} webChat={{ chatId, home: chatHome }} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} chips={<ModeToggle mode={mode} access={access} projectId={taskProjectId} disabled={chat.streaming || context.busy} onChoose={chooseMode} />} inline={<ModeCaption mode={mode} access={access} projectId={taskProjectId} repository={repository} disabled={chat.streaming} onRepository={setRepoChoice} freeChatHint />} />
               {unfinished && layout.modeSwitch !== 'hidden' && !segmentInTopbar && <ModeSegment />}
-              {layout.suggestions === 'show' && <ul aria-label={t('chat.suggestions')} className="flex w-full flex-col gap-0.5 px-1 pt-2">
+              {layout.suggestions === 'show' && <ul aria-label={t('chat.suggestions')} className="suggest">
                 {(unfinished ? SUGGESTIONS : STARTERS).map((g) => {
                   const Icon = SUGGESTION_ICON[g.icon];
                   const text = 'text' in g && g.text.startsWith('chat.') ? t(g.text as Parameters<typeof t>[0]) : g.text;
@@ -772,27 +773,25 @@ export function ChatSurface() {
                       <button
                         type="button"
                         onClick={() => send(text)}
-                        className="group flex min-h-10 phone:min-h-touch w-full items-center gap-3 rounded-md px-3 py-2 text-left text-base text-fg-muted transition-colors duration-instant hover:bg-hover hover:text-fg"
                       >
-                        <Icon className="size-4 shrink-0 text-fg-subtle transition-colors duration-instant group-hover:text-fg-muted" strokeWidth={1.75} />
-                        <span className="min-w-0 flex-1">{text}</span>
+                        <Icon className="i" strokeWidth={1.6} />
+                        <span className="grow">{text}</span>
                         {unfinished && <Badge variant="outline">{t('chat.sample')}</Badge>}
-                        <ArrowUpRight className="size-3.5 shrink-0 text-fg-subtle opacity-0 transition-opacity duration-fast group-hover:opacity-100" strokeWidth={1.75} />
                       </button>
                     </li>
                   );
                 })}
               </ul>}
-            </Column>
+            </div>
           </div>
-        </ScrollArea>
+        </div>
       ) : (
         <>
           <div className="relative flex min-h-0 flex-1 flex-col">
             <h1 className="sr-only">{title}</h1>
             <p role="status" aria-live="polite" data-chat-announcer className="sr-only">{announcement}</p>
             <ScrollArea className="flex-1" viewportRef={viewport} onViewportScroll={onScroll} onViewportWheel={onWheel} onViewportKeyDown={onKeyDown} onViewportTouchStart={onTouchStart} onViewportTouchMove={onTouchMove} onViewportTouchEnd={onTouchEnd}>
-              <Column className="flex flex-col gap-6 py-8">
+              <div className="thread">
                 {chat.loading && <p className="text-sm text-fg-subtle">{t('chat.loadingChat')}</p>}
                 {(() => {
                   // C17: the filing suggestion belongs to the first message, the one it was made from: it shows once, under that message, and
@@ -813,7 +812,7 @@ export function ChatSurface() {
                   ));
                 })()}
                 <WaitingApproval chat={chat} />
-              </Column>
+              </div>
             </ScrollArea>
             {!atEnd && (
               <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center px-4 max-md:justify-end">
@@ -828,13 +827,13 @@ export function ChatSurface() {
               <Button size="sm" variant="secondary" onClick={() => startNewSession(mode)}>{t('chat.startNew')}</Button>
             </div>
           ) : chat.saveError && <p role="status" className="px-4 pb-1 text-center text-xs text-danger">{chat.saveError}</p>}
-          <Column width="composer" className="pb-4 print:hidden">
+          <div className="dock print:hidden">
             {/* A chat whose history did not load, or that is too long to save more of, cannot take a message: inert, so nothing typed here is sent and lost. The line above says why. */}
             {healthBanner && <div className="mb-2">{healthBanner}</div>}
             <div inert={chat.historyFailed || chat.tooLong} className={chat.historyFailed || chat.tooLong ? 'opacity-50' : undefined}>
               <ContextMeter state={context} /><Composer onSend={send} streaming={chat.streaming} onStop={chat.stop} textareaRef={composerTextareaRef} onBeforeStop={steerQueueActive ? steerQueue.pauseDrain : undefined} onQueue={steerQueueActive ? steerQueue.enqueue : undefined} onSteer={steerQueueActive ? steerQueue.steer : undefined} steerQueueBusy={steerQueueActive ? steerQueue.busy : false} aboveBox={steerQueueActive ? <QueueStrip enabled={steerQueueActive} chatKey={chatId} items={steerQueue.items} paused={steerQueue.paused} streaming={chat.streaming} busy={steerQueue.busy} status={steerQueue.status} error={steerQueue.error} onEditingChange={steerQueue.setEditing} onFocusComposer={focusComposer} onEdit={steerQueue.editItem} onMove={steerQueue.moveItem} onPromote={steerQueue.promoteItem} onRemove={steerQueue.removeItem} onClear={steerQueue.clearAll} onDrainNext={steerQueue.drainNext} /> : undefined} busy={context.busy} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} webChat={{ chatId, home: chatHome }} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} chips={<ModeToggle mode={mode} access={access} projectId={taskProjectId} disabled={chat.streaming || context.busy} onChoose={chooseMode} />} inline={<ModeCaption mode={mode} access={access} projectId={taskProjectId} repository={repository} disabled={chat.streaming} onRepository={setRepoChoice} />} />
             </div>
-          </Column>
+          </div>
         </>
       )}
       {drop.over && (

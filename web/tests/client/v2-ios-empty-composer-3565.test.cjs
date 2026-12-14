@@ -12,14 +12,14 @@ const path = require('node:path');
 const chat = fs.readFileSync(path.join(__dirname, '../../src/v2/surfaces/Chat.tsx'), 'utf8');
 
 test('#3565: on a phone the greeting block collapses while the empty-state composer textarea has focus', () => {
-  const wrapper = chat.match(/<div className="([^"]*pt-greeting[^"]*)"[^>]*>/);
+  const wrapper = chat.match(/<div className="(chat-home[^"]*)"[^>]*>/);
   assert.ok(wrapper, 'the empty-state wrapper exists');
   assert.match(wrapper[1], /\bgroup\/home\b/, 'the wrapper is the group');
-  assert.match(wrapper[1], /max-md:has-\[textarea:focus\]:pt-3/, 'the top padding shrinks while the textarea is focused');
-  const mark = chat.match(/<NoeviaMark className="([^"]*)" \/>\n\s*<h1 className="([^"]*)"/);
-  assert.ok(mark, 'logo and greeting found');
-  assert.match(mark[1], /max-md:group-has-\[textarea:focus\]\/home:hidden/, 'logo hides while the textarea is focused');
-  assert.match(mark[2], /max-md:group-has-\[textarea:focus\]\/home:hidden/, 'greeting hides while the textarea is focused');
+  const css = fs.readFileSync(path.join(__dirname, '../../src/v2/prototype.css'), 'utf8');
+  assert.match(css, /\.chat-home:has\(textarea:focus\) \{[^}]*padding-top/, 'the top padding shrinks while the textarea is focused');
+  const greet = chat.match(/<div className="(greet[^"]*)">\s*<NoeviaMark className="logo" \/>\s*<h1 className="display">/);
+  assert.ok(greet, 'logo and greeting found inside the .greet block');
+  assert.match(greet[1], /max-md:group-has-\[textarea:focus\]\/home:hidden/, 'logo and greeting hide while the textarea is focused');
 });
 
 test('#3566: the jump pill is a right-edge round button on a phone and keeps its words for screen readers', () => {

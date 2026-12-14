@@ -17,7 +17,7 @@ test('a failed history load makes the bottom composer inert, so a typed message 
 
 test('the error that says why stays above the composer while the history has failed', () => {
   // #311: the too-long note takes this place when the server will not save more; otherwise the error line shows.
-  assert.match(chat, /\{chat\.tooLong \? \([\s\S]*?\) : chat\.saveError && <p role="status"[^>]*>\{chat\.saveError\}<\/p>\}\s*\n\s*<Column width="composer"/);
+  assert.match(chat, /\{chat\.tooLong \? \([\s\S]*?\) : chat\.saveError && <p role="status"[^>]*>\{chat\.saveError\}<\/p>\}\s*\n\s*<div className="dock/);
 });
 
 test('a send refused for a failed history load is not silent: the hook sets the error', () => {

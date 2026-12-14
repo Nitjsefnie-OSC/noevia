@@ -58,7 +58,7 @@ test('#281 mobile: tapping Auto opens the model sheet (aria-expanded true, list 
     // (:focus-within), while focusing the message textarea still matches :has(textarea:focus) (#244/#3565).
     await d.act(async () => { chip().focus(); });
     const greeting = d.q('h1');
-    const homeWrapper = greeting?.closest('div.pt-greeting');
+    const homeWrapper = greeting?.closest('div.chat-home');
     assert.ok(homeWrapper, 'empty-chat greeting wrapper is mounted');
     assert.equal(/focus-within/.test(homeWrapper.className), false, 'empty-chat wrapper must not collapse on focus-within (breaks button taps in real browsers)');
     assert.equal(/group-focus-within/.test(greeting.className), false, 'greeting heading must not hide on group-focus-within');

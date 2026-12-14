@@ -33,6 +33,8 @@
 .comp-row { display: flex; align-items: center; gap: var(--sp-half); margin-top: var(--sp-2) }
 .chip-btn { position: relative; display: inline-flex; align-items: center; gap: var(--sp-1); white-space: nowrap; height: var(--control-sm); padding: 0 var(--sp-2); border-radius: var(--radius-md); font-size: var(--fs-row); color: var(--text-muted); transition: background-color var(--dur-fast) ease, transform var(--dur-fast) var(--ease-out) }
 .chip-btn:active { transform: scale(.97) }
+.chip-btn.on, .chip-btn[aria-pressed="true"] { background: var(--selected); color: var(--text) }
+.send.stop { background: var(--selected); color: var(--text) }
 .chip-s { display: none }
 @media (hover: hover) and (pointer: fine) { .chip-btn:hover { background: var(--hover); color: var(--text) } }
 .send { width: var(--control-sm); height: var(--control-sm); flex: none; border-radius: 50%; display: grid; place-items: center; background: var(--accent); color: var(--accent-fg); margin-left: var(--sp-1); transition: transform var(--dur-fast) var(--ease-out), opacity var(--dur-fast) ease }
@@ -74,7 +76,7 @@
 .resolved { font-size: 13px; color: var(--text-muted); display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) }
 
 @media (max-width: 767px) {
-  [data-agent-home] { --gutter: var(--sp-4); --page-top: var(--sp-6); --page-bottom: var(--sp-9) }
+  [data-agent-home], .chat-home, .thread, .dock { --gutter: var(--sp-4); --page-top: var(--sp-6); --page-bottom: var(--sp-9) }
   .agent { padding-top: var(--sp-7) }
   .greet h1 { font-size: var(--fs-h1m) }
   .needs-row { flex-wrap: wrap }
@@ -82,3 +84,17 @@
   .chip-l { display: none } .chip-s { display: inline }
   .btn:not(.sm), .chip-btn { min-height: var(--tap) } .icon-btn { width: var(--tap); height: var(--tap) } .send { width: 40px; height: 40px }
 }
+
+/* classic chat */
+.chat-home { max-width: calc(var(--composer-max) + var(--gutter) * 2); margin: 0 auto; min-height: 100%; display: flex; flex-direction: column; justify-content: center; padding: var(--sp-9) var(--gutter) var(--sp-12) }
+.chat-home-body { display: flex; flex-direction: column; min-width: 0 }
+.suggest { display: grid; gap: var(--sp-half); margin-top: var(--sp-6); list-style: none; padding: 0 }
+.suggest button { display: flex; align-items: flex-start; gap: var(--row-gap); width: 100%; padding: var(--sp-3); border-radius: var(--radius-md); color: var(--text-muted); font-size: 15px; line-height: 1.35; text-align: left }
+.suggest .i { color: var(--text-subtle); height: 1.35em }
+@media (hover: hover) and (pointer: fine) { .suggest button:hover { background: var(--hover); color: var(--text) } }
+.thread { max-width: calc(var(--prose-max) + var(--gutter) * 2); margin: 0 auto; padding: var(--page-top) var(--gutter) var(--sp-6); display: grid; gap: var(--sp-6) }
+.msg-u { justify-self: end; max-width: 80%; padding: var(--sp-3) var(--sp-4); border-radius: var(--radius-xl); background: var(--surface); font-size: 15px }
+.msg-a { font-size: 15px; line-height: 1.65 }
+.dock { padding: var(--sp-2) var(--gutter) var(--sp-5); background: var(--bg) }
+.dock > * { max-width: var(--composer-max); margin-inline: auto }
+@media (max-width: 767px) { .chat-home:has(textarea:focus) { padding-top: var(--sp-3) } }
