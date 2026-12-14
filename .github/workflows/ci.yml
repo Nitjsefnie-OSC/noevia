@@ -526,6 +526,31 @@ jobs:
           path: ${{ runner.temp }}/buildx-cache
           key: web-image-layers-v2-${{ hashFiles('rs/**', 'web/package-lock.json', 'core/server/dav-parse.lock') }}
           restore-keys: web-image-layers-v2-
+      # A change under rs/ misses the layer cache above and recompiles the Rust stages. Their third-party dependencies do not
+      # change with it: the Dockerfile keeps them (and the downloaded crates) in BuildKit cache mounts, restored here from
+      # actions/cache and injected into the builder (buildkit-cache-dance); only this tree's own crates are compiled.
+      - name: Restore the Rust dependency cache
+        if: env.RUN_JOB == 'true'
+        id: rustdeps
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            cache-cargo-registry
+            cache-front-target
+            cache-planner-target
+          key: web-rust-deps-v1-${{ hashFiles('rs/Cargo.lock', 'rs/vendor/ae-plan/Cargo.lock') }}
+          restore-keys: web-rust-deps-v1-
+      - name: Inject the Rust dependency cache into BuildKit
+        if: env.RUN_JOB == 'true'
+        uses: reproducible-containers/buildkit-cache-dance@5b6db76d1da5c8b307d5d2e0706d266521b710de # v3.1.2
+        with:
+          cache-map: |
+            {
+              "cache-cargo-registry": {"target": "/usr/local/cargo/registry", "id": "noevia-cargo-registry"},
+              "cache-front-target": {"target": "/src/target", "id": "noevia-front-target"},
+              "cache-planner-target": {"target": "/src/vendor/ae-plan/target", "id": "noevia-planner-target"}
+            }
+          skip-extraction: ${{ steps.rustdeps.outputs.cache-hit }}
       - name: Build web image with build-web-release.sh
         if: env.RUN_JOB == 'true'
         env:

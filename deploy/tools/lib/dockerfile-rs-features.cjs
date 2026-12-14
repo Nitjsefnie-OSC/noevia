@@ -212,9 +212,15 @@ function copyOf(ins, workdir) {
 // evaluated against the same Cargo snapshot, never by invoking a shell. Only its
 // proven literal result may replace the one known "$features" argument.
 function frontRun(text, cargo) {
+  // Cache mounts only (BuildKit keeps the downloaded crates and compiled third-party dependencies between builds, which
+  // CI restores). They may sit only on cargo's registry and this stage's target directory; any other flag, mount type
+  // or target is refused. The build below touches every source file first, so cargo can reuse a cached dependency but
+  // never a cached artifact of this workspace's own code: the binary always comes from the sources of this tree.
+  const mountFlag = /^--mount=type=cache,id=[A-Za-z0-9_.-]+,target=(?:\/usr\/local\/cargo\/registry|\/src\/target)\s+/;
+  for (let m; (m = mountFlag.exec(text));) text = text.slice(m[0].length);
   if (/^\s*(--|\[)/.test(text) || /<</.test(text)) fail('unsupported RUN form');
   let command;
-  const prefix = /^set -e;\s*mkdir -p \/out;\s*if \[ -f bins\/noevia-server\/Cargo.toml \]; then\s*features=([A-Za-z0-9_,-]+);\s*/.exec(text);
+  const prefix = /^set -e;\s*mkdir -p \/out;\s*(?:find \/src -path \/src\/target -prune -o -type f -exec touch \{\} \+;\s*)?if \[ -f bins\/noevia-server\/Cargo.toml \]; then\s*features=([A-Za-z0-9_,-]+);\s*/.exec(text);
   if (prefix) {
     const features = new Set(prefix[1].split(','));
     let tail = text.slice(prefix[0].length);
