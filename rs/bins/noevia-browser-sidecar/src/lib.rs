@@ -371,15 +371,8 @@ impl SessionManager {
             }
             let url_str = match initial_url {
                 Some(u) if !u.trim().is_empty() => {
-                    if g.allow_loopback_for_synthetic_proof
-                        && (u.starts_with("http://127.0.0.1:") || u.starts_with("http://localhost:"))
-                    {
-                        u.trim().to_owned()
-                    } else {
-                        let valid =
-                            validate_url(u, &g.allowlist).map_err(SessionError::BadUrl)?;
-                        valid.to_string()
-                    }
+                    let valid = validate_url(u, &g.allowlist).map_err(SessionError::BadUrl)?;
+                    valid.to_string()
                 }
                 _ => "about:blank".to_owned(),
             };
@@ -465,7 +458,7 @@ impl SessionManager {
             return Err(SessionError::NotFound);
         };
         let allowlist = g.allowlist.clone();
-        let allow_proof = g.allow_loopback_for_synthetic_proof;
+
         let Some(entry) = g.sessions.get_mut(id) else {
             return Err(SessionError::NotFound);
         };
@@ -474,15 +467,9 @@ impl SessionManager {
         }
         if kind == "navigate" {
             let raw = target_url.unwrap_or("");
-            let next_url = if allow_proof
-                && (raw.starts_with("http://127.0.0.1:") || raw.starts_with("http://localhost:"))
-            {
-                raw.trim().to_owned()
-            } else {
-                validate_url(raw, &allowlist)
-                    .map_err(SessionError::BadUrl)?
-                    .to_string()
-            };
+            let next_url = validate_url(raw, &allowlist)
+                .map_err(SessionError::BadUrl)?
+                .to_string();
             if let Some(live) = entry.live.as_ref() {
                 let _ = live.page.goto(&next_url, Duration::from_secs(10));
             }
@@ -613,7 +600,7 @@ mod tests {
         // Loopback is ALWAYS rejected regardless of any env var
         assert_eq!(
             mgr.create("user-a", None, Some("http://127.0.0.1:8080/"), t0),
-            Err(SessionError::Url(UrlError::SsrfBlocked))
+            Err(SessionError::BadUrl(UrlError::SsrfBlocked))
         );
         // CDP belt-and-braces check
         assert!(evaluate_cdp_request("https://example.com/sub.js", &["example.com".to_owned()]).is_ok());
