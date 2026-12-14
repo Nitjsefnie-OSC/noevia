@@ -1,6 +1,3 @@
-use std::io::{Read, Write};
-use std::net::TcpStream;
-use std::sync::atomic::{AtomicBool, Ordering};
 //! Isolated Rust CDP control sidecar for Agents Remote Browser (PR D).
 //!
 //! - Spawns a real headless Chromium process (`Command::new`) with `--proxy-server` pointing at
@@ -10,6 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 //! - Enforces default-deny allowlist + post-DNS SSRF blocklist (SSRF always wins, including redirects).
 
 use base64::Engine as _;
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::sync::atomic::{AtomicBool, Ordering};
 use browser_cdp::CdpLaunch;
 use browser_task::engine::{Browser, Context, Page};
 use std::collections::{HashMap, HashSet};
@@ -430,13 +430,6 @@ impl SessionManager {
         }
     }
 
-    pub fn allowlist(&self) -> Vec<String> {
-        self.inner
-            .lock()
-            .map(|g| g.allowlist.clone())
-            .unwrap_or_default()
-    }
-
     pub fn set_allowlist(&self, entries: Vec<String>) -> Vec<String> {
         let mut seen = HashSet::new();
         let clean: Vec<String> = entries
@@ -521,7 +514,7 @@ impl SessionManager {
         };
 
         let (live, pid, frame_png_b64) = if let Some(bin) = chromium_bin.as_deref() {
-            let (lb, frame) = launch_real_chromium(bin, egress_proxy.as_deref(), &url_str)
+            let (lb, frame) = launch_real_chromium(bin, egress_proxy.as_deref(), egress_token, &url_str)
                 .map_err(SessionError::LaunchFailed)?;
             let pid = Some(lb.child.id());
             (Some(lb), pid, frame)
