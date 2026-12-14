@@ -523,6 +523,12 @@ owner = "rust"
 methods = ["GET", "POST"]
 
 [[route]]
+# Tag suggestions for one saved Diary file (diary_tag_suggest.rs): POST only, read-only, made in this process.
+path = "/api/diary/tag-suggestions"
+owner = "rust"
+methods = ["POST"]
+
+[[route]]
 # The Diary local exchange (capability rust-diary-local-exchange): every method; a POST relays the
 # companion exchange. The model throttle chat shares and the inference gate it holds stay Node's and
 # are taken by the front's inference-admission lease (contracts/http/README.md).
