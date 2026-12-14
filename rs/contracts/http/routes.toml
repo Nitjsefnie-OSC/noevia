@@ -1481,3 +1481,23 @@ methods = ["POST"]
 path = "/api/diary/entries/edit"
 owner = "rust"
 methods = ["POST"]
+
+[[route]]
+path = "/api/workflows"
+owner = "rust"
+methods = ["GET"]
+
+[[route]]
+path = "/api/workflows/executions"
+owner = "rust"
+methods = ["GET"]
+
+[[route]]
+path = "/api/workflows/{id}/active"
+owner = "rust"
+methods = ["POST"]
+
+[[route]]
+path = "/api/workflows/{id}/run"
+owner = "rust"
+methods = ["POST"]

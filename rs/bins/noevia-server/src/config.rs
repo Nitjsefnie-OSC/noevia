@@ -151,6 +151,8 @@ pub struct Config {
     /// `NOEVIA_WORKSPACE_N8N_UPSTREAM` (`http://<service name or loopback IP>:<port>`): the n8n workspace
     /// behind `/app/n8n/` (workspace_proxy.rs). Unset, the subpath is not proxied. A bad value refuses startup.
     pub workspace_n8n: Option<crate::workspace_proxy::Target>,
+    /// Optional `NOEVIA_N8N_API_KEY` sent server-side as `X-N8N-API-KEY` to `workspace_n8n` (never exposed to clients).
+    pub n8n_api_key: Option<zeroize::Zeroizing<String>>,
     /// `NOEVIA_WORKSPACE_HERMES_UPSTREAM`, same form: the Hermes web UI behind `/app/hermes/`. Unset,
     /// the subpath is not proxied (404 as before). A bad value refuses startup.
     pub workspace_hermes: Option<crate::workspace_proxy::Target>,
@@ -930,6 +932,10 @@ impl Config {
             None => None,
             Some(v) => Some(crate::workspace_proxy::Target::parse(&v)?),
         };
+        let n8n_api_key = get("NOEVIA_N8N_API_KEY")
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+            .map(zeroize::Zeroizing::new);
         let workspace_hermes = match get(crate::workspace_proxy::HERMES_ENV)
             .map(|v| v.trim().to_owned())
             .filter(|v| !v.is_empty())
@@ -983,6 +989,7 @@ impl Config {
             cli_sign_in,
             cli_runner,
             workspace_n8n,
+            n8n_api_key,
             workspace_hermes,
             provider_status_interval_secs,
             chat_executor,
