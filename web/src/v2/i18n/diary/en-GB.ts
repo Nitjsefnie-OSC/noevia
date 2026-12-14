@@ -11,6 +11,10 @@ export const EN_GB_DIARY = {
   "diary.cal.written": "Days with entries: {count}",
   "diary.cal.words": "Words: {count}",
   "diary.month.title": "This month",
+  "diary.month.daysWritten.one": "1 day written",
+  "diary.month.daysWritten.other": "{count} days written",
+  "diary.month.words.one": "1 word",
+  "diary.month.words.other": "{count} words",
   "diary.month.empty": "Nothing written this month yet.",
   "diary.month.openDay": "Open {day}",
   "diary.title": "Diary",
@@ -69,6 +73,7 @@ export const EN_GB_DIARY = {
   "diary.ed.startWriting": "Start writing…",
   "diary.ed.cardToday": "Write in today's file · {file}",
   "diary.ed.cardDay": "Write in {file}",
+  // True today (a cloud model never reads the Diary); this line must change if the Diary/brain cloud toggle ever ships.
   "diary.ed.localOnly": "Local only · never sent to cloud",
   "diary.cal.keys": "Arrows · PgUp/PgDn · Home/End",
   "diary.ed.writeAbout": "Write about this day…",

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { CalendarDays, ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react';
 import { calendarArrowStep, calendarDays, dayLabel, firstWeekday, monthLabel, shiftDay } from '../../shared/diary-data';
 import { Popover, PopoverContent, PopoverTrigger } from '../components/ui/popover';
@@ -42,13 +42,13 @@ function MonthSummary({ month, counts, onPick, headingId }: { month: string; cou
     <div className="journal-summary" data-month-summary={month}>
       {written.length ? (
         <>
-          <p className="journal-summary-total">{t('diary.cal.written', { count: written.length })} · {t('diary.cal.words', { count: words })}</p>
+          <p className="journal-summary-total">{t.plural('diary.month.daysWritten', written.length)} · {t.plural('diary.month.words', words)}</p>
           <ul aria-labelledby={headingId} className="journal-summary-days">
             {written.map(([day, n]) => (
               <li key={day}>
                 <button type="button" data-summary-day={day} aria-label={t('diary.month.openDay', { day: dayLabel(day, t.locale) })} onClick={() => onPick(day)}>
                   <span>{formatMonthDay(new Date(day + 'T12:00:00'), t.locale)}</span>
-                  <span className="journal-summary-words">{t('diary.cal.words', { count: n })}</span>
+                  <span className="journal-summary-words">{t.plural('diary.month.words', n)}</span>
                 </button>
               </li>
             ))}
@@ -69,9 +69,11 @@ interface Props {
   change: (month: string) => void;
   select: (day: string) => void;
   restore: string | null;
+  /** The composer and its neighbours: they sit in the main column under the legend, so the side summary never sets their height. */
+  children?: ReactNode;
 }
 
-export function DiaryCalendar({ month, months, today, days, error, retry, change, select, restore }: Props) {
+export function DiaryCalendar({ month, months, today, days, error, retry, change, select, restore, children }: Props) {
   const t = useT();
   const first = firstWeekday(t.locale);
   const [focus, setFocus] = useState(restore ?? today);
@@ -174,6 +176,7 @@ export function DiaryCalendar({ month, months, today, days, error, retry, change
         {lengths.map((label, i) => <span key={label}><span aria-hidden="true">{'•'.repeat(i + 1)}</span> {label}</span>)}
         <span className="journal-keys" aria-hidden="true">{t('diary.cal.keys')}</span>
       </div>
+      {children && <div className="journal-body">{children}</div>}
       </div>
       {summaryReady && (
         <aside className="journal-aside" aria-labelledby="journal-month-title">

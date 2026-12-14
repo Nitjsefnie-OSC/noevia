@@ -279,6 +279,7 @@ export function DiaryEditor({ userId, day, today, onSaved, onClose, onOpen, layo
           <div className="dcomp">
             <div className="dcomp-h">
               <label htmlFor="diary-entry-box" className="fw5">{day === today ? t('diary.ed.cardToday', { file: `${day}.md` }) : t('diary.ed.cardDay', { file: `${day}.md` })}</label>
+              {/* "Local only · never sent to cloud" is true today: the Diary is never read by a cloud model. It MUST change if the Diary/brain cloud toggle ever ships. */}
               <span className="text-xs text-fg-subtle">{t('diary.ed.localOnly')}</span>
             </div>
             <Textarea

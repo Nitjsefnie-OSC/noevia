@@ -88,3 +88,5 @@
 @media (hover: hover) { .journal-summary-days button:hover { background: var(--hover); } }
 .journal-column.journal-wide [role="tabpanel"] > :not(.journal-calendar):not(.journal-view) { width: 100%; max-width: var(--diary-max); }
 .journal-legend .journal-keys { margin-inline-start: auto; color: var(--text-subtle); font-size: 12px }
+.journal-body { display: flex; flex-direction: column; gap: var(--sp-6); margin-top: var(--sp-4) }
+.journal-main { min-width: 0 }
