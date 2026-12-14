@@ -704,6 +704,7 @@ dependencies = [
 name = "code-harness"
 version = "0.1.0"
 dependencies = [
+ "chat-prepare",
  "code-acp",
  "code-actions",
  "code-harness-config",
