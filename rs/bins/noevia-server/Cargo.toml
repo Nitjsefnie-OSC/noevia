@@ -51,12 +51,15 @@ rust-free-chats = []
 # sbstndalton/noevia#1071: GET/POST chat context are permanent native routes.
 # (src/routes.rs PROJECT_WRITES; slice 1: a free chat's attachments project).
 rust-project-writes = []
+# The thin client of the harness objective service (src/harness_bridge.rs; NOEVIA_HARNESS_V1, off by default).
+harness-client = ["dep:harness-client"]
 
 [dependencies]
 chrono = { version = "=0.4.45", default-features = false, features = ["std"] }
 chrono-tz = "=0.10.4"
 noevia-browser-sidecar = { path = "../noevia-browser-sidecar" }
 agent-status = { path = "../../crates/agent-status" }
+harness-client = { path = "../../crates/harness-client", optional = true }
 autotune-plan = { path = "../../crates/autotune-plan" }
 autotune-runner = { path = "../../crates/autotune-runner" }
 autoengine-link = { path = "../../crates/autoengine-link" }

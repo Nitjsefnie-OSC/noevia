@@ -1,0 +1,21 @@
+[package]
+name = "harness-client"
+version = "0.1.0"
+description = "Thin client for the harness objective service (loopback HTTP/JSON, /v1): the synthetic default when the switch is off, a bounded loopback client when on. Nothing decides here; it forwards and refuses what the contract refuses."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde_json = "1"
+# The same pins as noevia-server (already in Cargo.lock).
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+url = "2.5"
+
+[dev-dependencies]
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time"] }

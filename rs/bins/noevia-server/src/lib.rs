@@ -95,6 +95,8 @@ pub mod feature_context_native;
 pub mod framing_settings_routes;
 pub mod gdrive;
 pub mod gdrive_tools;
+#[cfg(feature = "harness-client")]
+pub mod harness_bridge;
 pub mod health;
 pub mod health_routes;
 pub mod identity;
