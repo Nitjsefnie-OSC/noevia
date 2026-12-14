@@ -18,14 +18,15 @@
 //! `POST /api/agents/runs/{id}/cancel|archive`, `GET|PUT /api/agents/settings`,
 //! `POST /api/agents/stop`, `GET /api/agents/audit?before=&limit=`,
 //! `GET|PUT /api/admin/agents`, `POST /api/admin/agents/stop`.
-use crate::agents_runner::{Service, BRIEF_STEPS};
-use crate::{identity, reply, App};
+use crate::agents_runner::{BRIEF_STEPS, Service, TaskSpec};
+use crate::{App, identity, reply};
 use axum::{
     body::Body,
     http::{Method, Request, Response, StatusCode},
     response::IntoResponse,
 };
-use serde_json::{json, Map, Value};
+use base64::Engine as _;
+use serde_json::{Map, Value, json};
 use server_agents::{Admin, Run, Settings};
 use server_auth::Role;
 use std::sync::Arc;
@@ -194,6 +195,12 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         (Method::GET, ["runs", id]) => run(svc, user, (*id).to_owned()).await,
         (Method::POST, ["runs", id, "cancel"]) => cancel(svc, user, (*id).to_owned(), body).await,
         (Method::POST, ["runs", id, "archive"]) => archive(svc, user, (*id).to_owned(), body).await,
+        (Method::GET, ["runs", id, "attachments"]) => {
+            attachments_list(svc, user, (*id).to_owned()).await
+        }
+        (Method::POST, ["runs", id, "attachments"]) => {
+            attachments_upload(svc, user, (*id).to_owned(), body).await
+        }
         (Method::GET, ["settings"]) => settings_get(svc, user).await,
         (Method::PUT, ["settings"]) => settings_put(svc, user, body).await,
         (Method::POST, ["stop"]) => stop(svc, user, body).await,
@@ -407,11 +414,13 @@ async fn run(svc: Arc<Service>, user: String, id: String) -> Answer {
         return Err(Box::new(not_found()));
     }
     let now = identity::now_ms();
+    let s = Arc::clone(&svc);
+    let rid = id.clone();
     let found = blocking(move || {
-        let Some(run) = svc.store.run(&user, &id)? else {
+        let Some(run) = s.store.run(&user, &rid)? else {
             return Ok(None);
         };
-        let events = svc.store.events(&user, &id)?;
+        let events = s.store.events(&user, &rid)?;
         Ok(Some((run, events)))
     })
     .await?;
@@ -422,6 +431,12 @@ async fn run(svc: Arc<Service>, user: String, id: String) -> Answer {
     if let Some(o) = v.as_object_mut() {
         o.insert("steps".into(), json!(steps(&run, &events)));
         o.insert("tools".into(), json!(tools(&events)));
+        if let Some(spec) = svc.load_task_spec(&id) {
+            o.insert(
+                "task".into(),
+                serde_json::to_value(&spec).unwrap_or(Value::Null),
+            );
+        }
     }
     Ok(ok(v))
 }
@@ -434,15 +449,118 @@ async fn create(svc: Arc<Service>, user: String, body: Body) -> Answer {
             "routines_unavailable",
         )));
     }
-    if o.keys().any(|k| k != "kind") || o.get("kind").and_then(Value::as_str) != Some("brief") {
-        return Err(Box::new(bad(
-            "Only {\"kind\":\"brief\"} can be run.",
-            "bad_kind",
-        )));
-    }
-    let s = Arc::clone(&svc);
-    let u = user.clone();
-    let made = blocking(move || s.create(&u, "Daily brief")).await?;
+    let kind = o.get("kind").and_then(Value::as_str);
+    let made = match kind {
+        Some("brief") => {
+            if o.keys().any(|k| k != "kind") {
+                return Err(Box::new(bad(
+                    "Only {\"kind\":\"brief\"} can be run.",
+                    "bad_kind",
+                )));
+            }
+            let s = Arc::clone(&svc);
+            let u = user.clone();
+            blocking(move || s.create(&u, "Daily brief")).await?
+        }
+        Some("task") => {
+            for k in o.keys() {
+                if !matches!(
+                    k.as_str(),
+                    "kind" | "prompt" | "harness" | "effort" | "approval"
+                ) {
+                    return Err(Box::new(bad("Unknown field in task request.", "bad_field")));
+                }
+            }
+            let prompt = o
+                .get("prompt")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if prompt.is_empty() || prompt.chars().count() > 8192 {
+                return Err(Box::new(bad(
+                    "Task prompt must be between 1 and 8192 characters.",
+                    "bad_prompt",
+                )));
+            }
+            let harness = match o.get("harness") {
+                None | Some(Value::Null) => "auto".to_owned(),
+                Some(Value::String(h)) if h == "auto" => "auto".to_owned(),
+                Some(Value::String(h))
+                    if !h.is_empty()
+                        && h.len() <= 64
+                        && h.bytes().all(|b| {
+                            b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')
+                        }) =>
+                {
+                    return Err(Box::new(bad(
+                        "Only the automatic local harness is supported for free-text tasks.",
+                        "harness_unsupported",
+                    )));
+                }
+                _ => return Err(Box::new(bad("Invalid harness identifier.", "bad_harness"))),
+            };
+            let effort = match o.get("effort") {
+                None | Some(Value::Null) => "medium".to_owned(),
+                Some(Value::String(e)) if matches!(e.as_str(), "low" | "medium" | "high") => {
+                    e.clone()
+                }
+                _ => {
+                    return Err(Box::new(bad(
+                        "Effort must be low, medium or high.",
+                        "bad_effort",
+                    )));
+                }
+            };
+            let approval = match o.get("approval") {
+                None | Some(Value::Null) => "ask".to_owned(),
+                Some(Value::String(a)) if matches!(a.as_str(), "ask" | "auto") => a.clone(),
+                _ => {
+                    return Err(Box::new(bad(
+                        "Approval must be ask or auto.",
+                        "bad_approval",
+                    )));
+                }
+            };
+            let title: String = prompt
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or("Task")
+                .chars()
+                .take(80)
+                .collect();
+            if approval == "auto" {
+                let s_set = Arc::clone(&svc);
+                let u_set = user.clone();
+                let settings = blocking(move || s_set.store.settings(&u_set)).await?;
+                if !settings.full_auto {
+                    return Err(Box::new(reply::json(
+                        StatusCode::FORBIDDEN,
+                        &json!({
+                            "error": "Full-auto approval is not enabled in your agent settings.",
+                            "code": "auto_not_enabled"
+                        }),
+                        true,
+                    )));
+                }
+            }
+            let spec = TaskSpec {
+                prompt: prompt.to_owned(),
+                harness,
+                effort,
+                approval,
+            };
+            let s = Arc::clone(&svc);
+            let u = user.clone();
+            blocking(move || s.create_task(&u, &title, spec)).await?
+        }
+        _ => {
+            return Err(Box::new(bad(
+                "Only {\"kind\":\"brief\"} or {\"kind\":\"task\"} can be run.",
+                "bad_kind",
+            )));
+        }
+    };
     match made {
         Ok(id) => Ok(reply::json(
             StatusCode::ACCEPTED,
@@ -545,7 +663,7 @@ async fn settings_put(svc: Arc<Service>, user: String, body: Body) -> Answer {
             return Err(Box::new(bad(
                 "Full auto is not available yet.",
                 "full_auto_unavailable",
-            )))
+            )));
         }
     }
     let cap = match o.get("dailyTokenCap") {
@@ -559,7 +677,7 @@ async fn settings_put(svc: Arc<Service>, user: String, body: Body) -> Answer {
                 return Err(Box::new(bad(
                     "dailyTokenCap must be 0 to 10000000",
                     "bad_body",
-                )))
+                )));
             }
         },
     };
@@ -710,4 +828,222 @@ async fn admin_stop(svc: Arc<Service>, admin: String) -> Response<Body> {
         Ok(n) => ok(json!({"ok": true, "cancelled": n})),
         Err(r) => *r,
     }
+}
+
+const ATTACHMENT_BODY_LIMIT: usize = 3 * 1024 * 1024;
+const ATTACHMENT_MAX_BYTES: usize = 2 * 1024 * 1024;
+const ATTACHMENT_MAX_COUNT: usize = 10;
+
+fn valid_attachment_name(name: &str) -> bool {
+    if name.is_empty() || name.len() > 120 || name.contains("..") {
+        return false;
+    }
+    !name
+        .chars()
+        .any(|c| c == '/' || c == '\\' || c == '\0' || c.is_control())
+}
+
+fn allowed_attachment_ext(name: &str) -> bool {
+    let Some(ext) = std::path::Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+    else {
+        return false;
+    };
+    matches!(
+        ext.as_str(),
+        "txt"
+            | "md"
+            | "json"
+            | "csv"
+            | "log"
+            | "ts"
+            | "tsx"
+            | "js"
+            | "jsx"
+            | "rs"
+            | "py"
+            | "html"
+            | "css"
+            | "yaml"
+            | "yml"
+            | "toml"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "webp"
+            | "pdf"
+    )
+}
+
+async fn attachments_list(svc: Arc<Service>, user: String, id: String) -> Answer {
+    if !server_agents::id_shaped(&id) {
+        return Err(Box::new(not_found()));
+    }
+    let s = Arc::clone(&svc);
+    let u = user.clone();
+    let rid = id.clone();
+    let owned = blocking(move || s.store.run(&u, &rid)).await?;
+    if owned.is_none() {
+        return Err(Box::new(not_found()));
+    }
+    let dir = svc.attachments_dir(&id);
+    let mut items: Vec<Value> = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for entry in rd.flatten() {
+            if let Ok(meta) = entry.metadata() {
+                if meta.is_file() {
+                    if let Some(name) = entry.file_name().to_str() {
+                        items.push(json!({"name": name, "bytes": meta.len()}));
+                    }
+                }
+            }
+        }
+    }
+    Ok(reply::json(
+        StatusCode::OK,
+        &json!({"attachments": items}),
+        true,
+    ))
+}
+
+async fn attachments_upload(svc: Arc<Service>, user: String, id: String, body: Body) -> Answer {
+    if !server_agents::id_shaped(&id) {
+        return Err(Box::new(not_found()));
+    }
+    let bytes = axum::body::to_bytes(body, ATTACHMENT_BODY_LIMIT)
+        .await
+        .map_err(|_| {
+            Box::new(reply::json(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                &json!({"error": "Attachment payload too large.", "code": "too_large"}),
+                true,
+            ))
+        })?;
+    let val: Value = serde_json::from_slice(&bytes)
+        .map_err(|_| Box::new(bad("Invalid JSON body.", "bad_json")))?;
+    let Some(o) = val.as_object() else {
+        return Err(Box::new(bad("Expected JSON object.", "bad_json")));
+    };
+    let name = o.get("name").and_then(Value::as_str).unwrap_or("");
+    if !valid_attachment_name(name) {
+        return Err(Box::new(bad("Invalid attachment filename.", "bad_name")));
+    }
+    if !allowed_attachment_ext(name) {
+        return Err(Box::new(bad(
+            "Attachment file type is not allowed.",
+            "bad_type",
+        )));
+    }
+    let ct = o
+        .get("contentType")
+        .and_then(Value::as_str)
+        .unwrap_or("application/octet-stream");
+    let data_b64 = o
+        .get("dataBase64")
+        .and_then(Value::as_str)
+        .ok_or_else(|| Box::new(bad("Missing dataBase64.", "bad_data")))?;
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(data_b64)
+        .map_err(|_| Box::new(bad("Invalid base64 payload.", "bad_data")))?;
+    if decoded.len() > ATTACHMENT_MAX_BYTES {
+        return Err(Box::new(reply::json(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            &json!({"error": "Attachment exceeds 2 MiB limit.", "code": "too_large"}),
+            true,
+        )));
+    }
+    let s = Arc::clone(&svc);
+    let u = user.clone();
+    let rid = id.clone();
+    let Some(run) = blocking(move || s.store.run(&u, &rid)).await? else {
+        return Err(Box::new(not_found()));
+    };
+    if !matches!(run.state.as_str(), "queued" | "running") {
+        return Err(Box::new(reply::json(
+            StatusCode::CONFLICT,
+            &json!({
+                "error": "Attachments can only be added while a run is queued or running.",
+                "code": "run_not_active"
+            }),
+            true,
+        )));
+    }
+    let dir = svc.attachments_dir(&id);
+    std::fs::create_dir_all(&dir).map_err(|_| {
+        Box::new(reply::json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &json!({"error": "Failed to prepare attachment workspace."}),
+            true,
+        ))
+    })?;
+    let existing = std::fs::read_dir(&dir)
+        .map(|rd| {
+            rd.flatten()
+                .filter(|e| e.metadata().is_ok_and(|m| m.is_file()))
+                .count()
+        })
+        .unwrap_or(0);
+    if existing >= ATTACHMENT_MAX_COUNT {
+        return Err(Box::new(bad("Maximum 10 attachments per run.", "too_many")));
+    }
+    let target = dir.join(name);
+    let mut file = match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&target)
+    {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err(Box::new(reply::json(
+                StatusCode::CONFLICT,
+                &json!({
+                    "error": "An attachment with that name already exists.",
+                    "code": "attachment_exists"
+                }),
+                true,
+            )));
+        }
+        Err(_) => {
+            return Err(Box::new(reply::json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &json!({"error": "Failed to save attachment."}),
+                true,
+            )));
+        }
+    };
+    use std::io::Write as _;
+    file.write_all(&decoded).map_err(|_| {
+        Box::new(reply::json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &json!({"error": "Failed to save attachment."}),
+            true,
+        ))
+    })?;
+    let s2 = Arc::clone(&svc);
+    let u2 = user.clone();
+    let rid2 = id.clone();
+    let nm2 = name.to_owned();
+    let now = crate::identity::now_ms();
+    let _ = blocking(move || {
+        s2.store.audit(
+            &u2,
+            now,
+            &server_agents::Audit {
+                run_id: Some(&rid2),
+                actor: &u2,
+                action: "task.attach",
+                target: Some(&nm2),
+                outcome: "accepted",
+                detail_code: None,
+            },
+        )
+    })
+    .await;
+    Ok(reply::json(
+        StatusCode::CREATED,
+        &json!({"name": name, "bytes": decoded.len(), "contentType": ct}),
+        true,
+    ))
 }

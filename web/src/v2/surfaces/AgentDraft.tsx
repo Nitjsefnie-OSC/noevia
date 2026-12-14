@@ -1,10 +1,10 @@
 import { useId, useRef, useState } from 'react';
-import { ArrowUp, Check, ChevronDown, Copy, Eye, FileText, Paperclip, Plus, Shield, X } from 'lucide-react';
+import { ArrowUp, Check, ChevronDown, Eye, FileText, Paperclip, Plus, Shield, X } from 'lucide-react';
 import { NoeviaMark } from '../components/NoeviaMark';
-import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from '../components/ui/dialog';
 import { Popover, PopoverContent, PopoverTrigger } from '../components/ui/popover';
 import { useShell } from '../shell/shell-context';
 import { useT } from '../i18n';
+import { AgentsApiError, startTaskRun, uploadRunAttachment } from '../data/agents-api';
 import { harnessReasonText, useHarnesses } from './AgentHarnesses';
 import '../i18n/agents';
 import '../i18n/common';
@@ -18,44 +18,75 @@ function initials(label: string) {
     .map(word => Array.from(word)[0]).join('');
 }
 
-// An in-memory plan. Neither the policy preferences nor the contents are sent to the runner.
-export function AgentDraft() {
+async function fileToBase64(file: File): Promise<string> {
+  const buf = await file.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]!);
+  return btoa(bin);
+}
+
+/** Real free-text task composer wired to POST /api/agents/runs (kind: "task") and POST /api/agents/runs/{id}/attachments. */
+export function AgentDraft({ onStarted }: { onStarted?: (runId: string) => void } = {}) {
   const t = useT();
   const shell = useShell();
   const input = useRef<HTMLInputElement>(null);
   const [draft, setDraft] = useState('');
-  const [files, setFiles] = useState<string[]>([]);
+  const [files, setFiles] = useState<File[]>([]);
   const [readOnly, setReadOnly] = useState(false);
   const [provider, setProvider] = useState<string | null>(null);
   const effortName = useId();
   const [effort, setEffort] = useState<Effort>('auto');
   const [panel, setPanel] = useState<'tools' | 'approval' | 'provider' | null>(null);
-  const [review, setReview] = useState(false);
-  const [copyState, setCopyState] = useState<'copy' | 'copied' | 'copyFailed'>('copy');
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [startedRunId, setStartedRunId] = useState<string | null>(null);
   const [registry, retry] = useHarnesses();
   const choices = registry.kind === 'ready' ? registry.harnesses : [];
-  const selected = choices.find(h => h.id === provider && h.available && (h.signedIn || h.localEndpoint));
+  // Task dispatch runs on Auto only (POST /api/agents/runs rejects any other harness with harness_unsupported).
+  const taskHarnessOk = (id: string) => id === 'auto';
+  const selected = choices.find(h => h.id === provider && taskHarnessOk(h.id) && h.available && (h.signedIn || h.localEndpoint));
   const providerName = selected?.label ?? t('agents.draft.auto');
-  const approval = readOnly ? t('agents.draft.readOnly') : t('agents.draft.askLong');
   const efforts = { auto: t('agents.draft.auto'), low: t('agents.draft.low'), high: t('agents.draft.high') };
-  const plan = [
-    draft.trim(), '',
-    t('agents.draft.provider') + ' · ' + providerName,
-    t('agents.draft.effort') + ' · ' + efforts[effort],
-    t('agents.draft.approval') + ' · ' + approval,
-    ...(files.length ? ['', t('agents.draft.fileNote'), ...files] : []),
-  ].join('\n');
-  const showReview = () => {
+
+  const submit = async () => {
+    const prompt = draft.trim();
+    if (!prompt || sending) return;
     setPanel(null);
-    setCopyState('copy');
-    setReview(true);
-  };
-  const copy = async () => {
+    setSending(true);
+    setError(null);
+    setStartedRunId(null);
     try {
-      await navigator.clipboard.writeText(plan);
-      setCopyState('copied');
-    } catch {
-      setCopyState('copyFailed');
+      const { runId } = await startTaskRun({
+        prompt,
+        harness: 'auto',
+        effort: effort === 'auto' ? 'medium' : effort,
+        approval: 'ask',
+      });
+      const failed: string[] = [];
+      for (const file of files) {
+        try {
+          const dataBase64 = await fileToBase64(file);
+          await uploadRunAttachment(runId, {
+            name: file.name,
+            contentType: file.type || 'application/octet-stream',
+            dataBase64,
+          });
+        } catch {
+          failed.push(file.name);
+        }
+      }
+      setDraft('');
+      setFiles([]);
+      setStartedRunId(runId);
+      if (failed.length) setError(t('agents.draft.attachFailed', { names: failed.join(', ') }));
+      window.dispatchEvent(new Event('noevia:agents-changed'));
+      onStarted?.(runId);
+    } catch (e) {
+      const msg = e instanceof AgentsApiError && e.message ? e.message : t('agents.draft.sendFailed');
+      setError(msg);
+    } finally {
+      setSending(false);
     }
   };
 
@@ -63,17 +94,22 @@ export function AgentDraft() {
     <>
       <div data-agent-composer="" data-draft="" data-active={draft.trim() ? '' : undefined}>
         <label className="sr-only" htmlFor="agent-home-draft">{t('agents.home.draftLabel')}</label>
-        <textarea id="agent-home-draft" rows={2} aria-describedby="draft-notice" autoComplete="off"
-          value={draft} onChange={e => setDraft(e.target.value)} placeholder={t('agents.draft.placeholder')} />
+        <textarea id="agent-home-draft" rows={2} autoComplete="off"
+          value={draft} onChange={e => setDraft(e.target.value)}
+          onKeyDown={e => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); void submit(); } }}
+          placeholder={t('agents.draft.placeholder')} />
         <input type="file" multiple hidden ref={input} onChange={e => {
-          const names = Array.from(e.currentTarget.files ?? [], file => file.name);
-          setFiles(prev => [...new Set([...prev, ...names])]);
+          const picked = Array.from(e.currentTarget.files ?? []);
+          setFiles(prev => {
+            const seen = new Set(prev.map(f => f.name));
+            return [...prev, ...picked.filter(f => !seen.has(f.name))];
+          });
           e.currentTarget.value = '';
         }} />
         {files.length > 0 && <div data-draft-files="">
-          {files.map(name => <button key={name} type="button" aria-label={t('agents.draft.remove', { name })}
-            onClick={() => setFiles(prev => prev.filter(file => file !== name))}>
-            <FileText aria-hidden /><bdi>{name}</bdi><X aria-hidden />
+          {files.map(file => <button key={file.name} type="button" aria-label={t('agents.draft.remove', { name: file.name })}
+            onClick={() => setFiles(prev => prev.filter(f => f.name !== file.name))}>
+            <FileText aria-hidden /><bdi>{file.name}</bdi><X aria-hidden />
           </button>)}
         </div>}
         <div data-agent-composer-row="">
@@ -81,20 +117,25 @@ export function AgentDraft() {
             onClick={() => input.current?.click()}><Paperclip aria-hidden /></button>
           <Popover open={panel === 'tools'} onOpenChange={open => setPanel(open ? 'tools' : null)}>
             <PopoverTrigger asChild>
-              <button type="button" data-draft-tools="" aria-label={t('agents.draft.tools')} title={t('agents.draft.tools')}><Plus aria-hidden /></button>
+              <button type="button" data-draft-tools="" aria-label={t('agents.draft.tools')} title={t('agents.draft.tools')}
+                aria-expanded={panel === 'tools'}><Plus aria-hidden /></button>
             </PopoverTrigger>
-            <PopoverContent data-draft-menu="" align="start" collisionPadding={12} aria-label={t('agents.draft.tools')}>
-              <button type="button" onClick={showReview} disabled={!draft.trim()}><Eye aria-hidden />{t('agents.draft.review')}</button>
-              <button type="button" onClick={() => { setPanel(null); input.current?.click(); }}><Paperclip aria-hidden />{t('agents.draft.attach')}</button>
-              {files.length > 0 && <button type="button" onClick={() => { setFiles([]); setPanel(null); }}><X aria-hidden />{t('agents.draft.clear')}</button>}
-              <p>{draft.trim() ? t('agents.draft.fileNote') : t('agents.draft.noText')}</p>
+            <PopoverContent data-draft-menu="" collisionPadding={12} aria-label={t('agents.draft.tools')}>
+              <p>{t('agents.draft.tools')}</p>
+              <button type="button" onClick={() => { setPanel(null); input.current?.click(); }}>
+                <Paperclip aria-hidden />{t('agents.draft.attach')}
+              </button>
+              <button type="button" onClick={() => { setPanel(null); shell.openSettings('Providers'); }}>
+                {t('agents.draft.manage')}
+              </button>
             </PopoverContent>
           </Popover>
           <Popover open={panel === 'approval'} onOpenChange={open => setPanel(open ? 'approval' : null)}>
             <PopoverTrigger asChild>
-              <button type="button" data-draft-approval="" aria-label={t('agents.draft.approval') + ' · ' + approval} title={approval}>
+              <button type="button" data-draft-approval="" aria-label={t('agents.draft.approval')} title={t('agents.draft.approval')}
+                aria-expanded={panel === 'approval'}>
                 {readOnly ? <Eye aria-hidden /> : <Shield aria-hidden />}
-                <span data-wide="">{approval}</span><span data-short="">{readOnly ? approval : t('agents.draft.ask')}</span>
+                <span>{readOnly ? t('agents.draft.readOnly') : t('agents.draft.ask')}</span>
               </button>
             </PopoverTrigger>
             <PopoverContent data-draft-menu="" collisionPadding={12} aria-label={t('agents.draft.approval')}>
@@ -105,7 +146,6 @@ export function AgentDraft() {
                 {value ? t('agents.draft.readOnly') : t('agents.draft.askLong')}
                 {value === readOnly && <Check aria-hidden />}
               </button>)}
-              <p>{t('agents.draft.notice')}</p>
             </PopoverContent>
           </Popover>
           <Popover open={panel === 'provider'} onOpenChange={open => setPanel(open ? 'provider' : null)}>
@@ -126,13 +166,13 @@ export function AgentDraft() {
               {registry.kind === 'error' && <><p role="alert">{t('agents.harness.failed')}</p><button type="button" onClick={retry}>{t('common.tryAgain')}</button></>}
               {registry.kind === 'ready' && !choices.length && <p>{t('agents.harness.empty')}</p>}
               {choices.map(h => <button key={h.id} type="button" data-draft-harness={h.id}
-                disabled={!h.available || !(h.signedIn || h.localEndpoint)} aria-pressed={h.id === selected?.id}
+                disabled={!taskHarnessOk(h.id) || !h.available || !(h.signedIn || h.localEndpoint)} aria-pressed={h.id === selected?.id}
                 onClick={() => setProvider(h.id)}>
                 <span data-draft-mark="" aria-hidden>
                   {initials(h.label)}
                 </span>
                 <span><bdi>{h.label}</bdi>
-                  <small>{!h.available ? harnessReasonText(h.reason) : h.signedIn ? t('agents.harness.signedIn')
+                  <small>{!taskHarnessOk(h.id) ? t('agents.draft.autoOnly') : !h.available ? harnessReasonText(h.reason) : h.signedIn ? t('agents.harness.signedIn')
                     : h.localEndpoint ? t('agents.harness.localEndpoint') : t('agents.harness.signedOut')}</small>
                 </span>{h.id === selected?.id && <Check aria-hidden />}
               </button>)}
@@ -150,27 +190,18 @@ export function AgentDraft() {
               </footer>
             </PopoverContent>
           </Popover>
-          <button type="button" data-draft-review="" disabled={!draft.trim()} onClick={showReview}
-            title={t('agents.draft.review')} aria-label={t('agents.draft.review')}><ArrowUp aria-hidden /></button>
+          <button type="button" data-draft-send="" disabled={!draft.trim() || sending} onClick={() => void submit()}
+            title={sending ? t('agents.draft.sending') : t('agents.draft.send')}
+            aria-label={sending ? t('agents.draft.sending') : t('agents.draft.send')}><ArrowUp aria-hidden /></button>
         </div>
       </div>
-      <p id="draft-notice" data-agent-note=""><span data-agent-preview="">{t('agents.draft.preview')}</span>
-        {files.length ? t('agents.draft.fileNote') : t('agents.draft.notice')}
-      </p>
-      <Dialog open={review} onOpenChange={setReview}>
-        <DialogContent data-draft-summary="">
-          <DialogTitle>{t('agents.draft.review')}</DialogTitle>
-          <DialogDescription>{t('agents.draft.notice')}</DialogDescription>
-          <pre tabIndex={0} aria-label={t('agents.draft.details')}>{plan}</pre>
-          <footer>
-            <DialogClose data-draft-close="">{t('common.close')}</DialogClose>
-            <button type="button" onClick={copy}><Copy aria-hidden /><span aria-live="polite">
-              {copyState === 'copied' ? t('agents.draft.copied') : t('agents.draft.copy')}
-            </span></button>
-          </footer>
-          {copyState === 'copyFailed' && <p role="status">{t('agents.draft.copyFailed')}</p>}
-        </DialogContent>
-      </Dialog>
+      {error && <p role="alert" data-draft-error="" data-agent-note="">{error}</p>}
+      {startedRunId && (
+        <p role="status" data-draft-status="" data-agent-note="">
+          {t('agents.draft.started')}{ }
+          <a href={`#/agents/tasks/${encodeURIComponent(startedRunId)}`} data-draft-open-task="">{t('agents.draft.openTask')}</a>
+        </p>
+      )}
     </>
   );
 }
