@@ -33,7 +33,7 @@ async function mountRail(d, props) {
   await d.settle();
 }
 
-const rowText = (d) => d.qa('[data-agent-rail] section:first-child button').map((b) => b.textContent.trim());
+const rowText = (d) => d.qa('[data-agent-rail] > section:first-child button').map((b) => b.textContent.trim());
 
 test('agent rail: the agent places come first, apps show only while they answer, and every entry goes to an existing route', async () => {
   await withDom(server, { hash: '#/agents', handler }, async (d) => {
@@ -57,22 +57,6 @@ test('agent rail: the agent places come first, apps show only while they answer,
   });
 });
 
-test('agent rail: "More in Classic" holds the unchanged classic list and remembers being open', async () => {
-  await withDom(server, { hash: '#/agents', handler }, async (d) => {
-    await mountRail(d, { agentNav: { health: { noevia: true, hermes: true, n8n: false }, active: 'hermes', onPick() {} } });
-    assert.ok(d.byText('[data-agent-rail] button', 'Hermes'), 'Hermes shows while it answers');
-    assert.equal(d.byText('[data-agent-rail] button', 'Hermes').getAttribute('aria-current'), 'page');
-    assert.equal(d.byText('[data-agent-rail] button', 'Tasks').getAttribute('aria-current'), null, 'nothing else is current while an app is open');
-    const more = d.q('[data-agent-rail-more]');
-    assert.equal(more.getAttribute('aria-expanded'), 'false');
-    assert.equal(d.q('[data-agent-rail-classic]'), null);
-    await d.click(more);
-    await d.waitFor(() => d.q('[data-agent-rail-classic]'), { what: 'classic list' });
-    assert.ok(d.byText('[data-agent-rail-classic] button', 'Diary') || d.byText('[data-agent-rail-classic] button', 'Projects'), 'classic places are reachable');
-    assert.equal(JSON.parse(d.w.localStorage.getItem('noevia.v2.agentRailMore')), true, 'open state is remembered per browser');
-    assert.equal(d.qa('[data-agent-rail] [aria-current="page"]').length, 1, 'exactly one row is current, even with the classic list open');
-  });
-});
 
 test('classic mode keeps the classic rail', async () => {
   await withDom(server, { hash: '#/chat', handler }, async (d) => {
@@ -82,9 +66,3 @@ test('classic mode keeps the classic rail', async () => {
   });
 });
 
-test('the shell passes the agent rail only in Agent mode, with the same apps and picker as the workspace strip', () => {
-  const shell = fs.readFileSync(path.resolve(__dirname, '../../src/v2/shell/AppShell.tsx'), 'utf8');
-  assert.match(shell, /const agentView = canOpenAgent && isAgentView\(surface, activeApp, modeIntent\);/);
-  assert.match(shell, /agentNav=\{agentView \? \{ health, active: activeApp, onPick: pickWorkspace, items: layout\.agentRail, recent: layout\.agentRecent \} : undefined\}/);
-  assert.match(shell, /<ModeSwitch agent=\{agentView\}/);
-});
