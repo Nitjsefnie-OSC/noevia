@@ -53,10 +53,6 @@
   --shadow-raised: 0 2px 8px #0000001f;
   --shadow-overlay: 0 4px 12px #00000066, 0 16px 40px #000000e6;
   /* Prototype 4px spacing grid, layout roles, control-height ladder & motion tokens (prototype/index.html:28-44) */
-  --rail-w: 260px;
-  --topbar-h: 48px;
-  --tabbar-h: 56px;
-  --row-h: 32px;
   --sp-half: 2px;
   --sp-1: 4px;
   --sp-2: 8px;
@@ -562,8 +558,9 @@
   --text-lg--line-height: 26px;
   --text-xl: 22px;
   --text-xl--line-height: 28px;
-  --text-display: 32px;
-  --text-display--line-height: 40px;
+  --text-display: 34px;
+  --text-display--line-height: 38px;
+  --text-display--letter-spacing: -0.02em;
 
   --font-weight-normal: 400;
   --font-weight-medium: 500;
