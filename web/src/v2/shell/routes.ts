@@ -4,12 +4,12 @@ import { isWorkspaceHash, workspaceFromHash } from '../data/workspaces';
 
 // Five fixed surfaces (NEON plan §2). Hash routing keeps the Phase 1 shell independent of the
 // legacy client router and of the server's SPA fallback.
-export const SURFACES = ['chat', 'agents', 'projects', 'diary', 'engine', 'spaces', 'assistants', 'ai', 'make'] as const;
+export const SURFACES = ['chat', 'agents', 'projects', 'diary', 'engine', 'spaces', 'assistants', 'ai', 'make', 'settings'] as const;
 export type Surface = (typeof SURFACES)[number];
 
 /** One reading of a hash, shared by the surface, the sub-route and the deeper parts so they always agree. When the first segment is not a surface (an old
- *  bookmark such as `#/vault/x`, or a command such as `#/settings/members` or `#/archived`), the address reads as chat home with nothing after it: the
- *  rest names no chat, so it must never be read as one (#332: `#/settings/members` loaded `/api/chats/members/history`). */
+ *  bookmark such as `#/vault/x`, or a command such as `#/archived`; `#/settings/<page>` is the Settings surface with the page as its sub-route), the address reads as chat home with nothing after it: the
+ *  rest names no chat, so it must never be read as one (#332: `#/settings/members` once loaded `/api/chats/members/history`, before Settings was a surface of its own). */
 export function parseHash(hash: string): { head: string; known: boolean; surface: Surface; rest: string[] } {
   const [head = '', ...rest] = hash.replace(/^#\/?/, '').split('/');
   return (SURFACES as readonly string[]).includes(head) ? { head, known: true, surface: head as Surface, rest } : { head, known: false, surface: 'chat', rest: [] };
@@ -20,7 +20,7 @@ const read = (): Surface => parseHash(window.location.hash).surface;
 /** True when the address names something that is not a surface (an old bookmark such as `#/vault`). */
 export function hashIsUnknownSurface(): boolean {
   if (isWorkspaceHash(window.location.hash)) return workspaceFromHash(window.location.hash) === null; // `#/workspace/<app>` is a place (an app inside the shell); an unknown app name is not
-  if (isHashCommand(window.location.hash)) return false; // `#/settings/<page>` and `#/archived` are commands the shell handles, not places
+  if (isHashCommand(window.location.hash)) return false; // `#/archived` is a command the shell handles, not a place
   const { head, known } = parseHash(window.location.hash);
   return head !== '' && !known;
 }

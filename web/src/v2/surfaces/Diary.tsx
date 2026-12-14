@@ -137,14 +137,52 @@ export function DiarySurface() {
     setDiscardDay(null);
   };
 
+  const journalBody = (
+    <>
+        {notice && <p role="status" className="text-sm text-fg-muted">{notice}</p>}
+        {drafts.map((d) => (
+          <div key={d} role="note" className="flex flex-wrap items-center gap-2 rounded-md bg-surface px-3 py-2 text-sm text-fg-muted">
+            <span className="flex-1">{t('diary.unsavedFor', { day: dayTitle(d, today) })}</span>
+            <Button size="sm" variant="outline" onClick={() => selectDay(d)}>{t('diary.continueIt')}</Button>
+            <Button size="sm" variant="ghost" onClick={() => setDiscardDay(d)}>{t('diary.discard')}</Button>
+          </div>
+        ))}
+
+        {view === 'day' && <span className="journal-filename">{editing}.md</span>}
+        <DiaryEditor
+          key={editing}
+          userId={userId}
+          day={editing}
+          today={today}
+          onSaved={saved}
+          onOpen={setEditorOpen}
+          layout={view === 'day' ? 'notes' : 'page'}
+          onClose={editing === today ? undefined : () => {
+            setEditing(today);
+            if (view === 'day') changeMonth(today.slice(0, 7));
+          }}
+        />
+
+        <form
+          className="flex flex-wrap items-center gap-2 text-sm text-fg-muted"
+          onSubmit={(e) => { e.preventDefault(); if (isDayId(pick) && pick <= today) { selectDay(pick); setPick(''); } }}
+        >
+          <label htmlFor="diary-other-day">{t('diary.writeOther')}</label>
+          <Input id="diary-other-day" type="date" value={pick} max={today} onChange={(e) => setPick(e.target.value)} className="w-auto" />
+          <Button type="submit" size="sm" variant="outline" disabled={!isDayId(pick) || pick > today}>{t('diary.openDay')}</Button>
+        </form>
+
+    </>
+  );
+
   return (
     <SurfaceLayout title={t('diary.title')}>
       <Column width={tab === 'files' || (tab === 'journal' && view === 'calendar') ? 'page' : 'diary'} className={cn('journal-column flex flex-col gap-6 py-12', tab === 'journal' && view === 'calendar' && 'journal-wide')}>
-        <div className="flex flex-col gap-1">
+        <div className="diary-head"><div className="diary-head-t">
           <span className="mb-2 flex items-center gap-2 text-xs text-fg-subtle"><NoeviaMark tone="mono" className="size-4" />{t('diary.privateJournal')}</span>
-          <h1 className="font-display font-display-greeting text-display">{t('diary.title')}</h1>
-          <p className="text-base text-fg-muted">{t('diary.intro')}</p>
-        </div>
+          <h1 className="display h1">{t('diary.title')}</h1>
+          <p className="diary-priv-line">{t('diary.intro')}</p>
+        </div></div>
 
         <StorageBanner storage={storage} />
         {tab !== 'storage' && <ImportOfferNote storage={storage} onOpen={() => setTab('storage')} />}
@@ -194,39 +232,8 @@ export function DiarySurface() {
         )}
         {view === 'calendar' && <DiaryCalendar month={open ?? today.slice(0, 7)} today={today} days={days}
           months={months} error={error || monthError} change={changeMonth} select={selectDay} restore={restore}
-          retry={() => { setMonthError(''); setError(''); setTick(n => n + 1); }} />}
-        {notice && <p role="status" className="text-sm text-fg-muted">{notice}</p>}
-        {drafts.map((d) => (
-          <div key={d} role="note" className="flex flex-wrap items-center gap-2 rounded-md bg-surface px-3 py-2 text-sm text-fg-muted">
-            <span className="flex-1">{t('diary.unsavedFor', { day: dayTitle(d, today) })}</span>
-            <Button size="sm" variant="outline" onClick={() => selectDay(d)}>{t('diary.continueIt')}</Button>
-            <Button size="sm" variant="ghost" onClick={() => setDiscardDay(d)}>{t('diary.discard')}</Button>
-          </div>
-        ))}
-
-        {view === 'day' && <span className="journal-filename">{editing}.md</span>}
-        <DiaryEditor
-          key={editing}
-          userId={userId}
-          day={editing}
-          today={today}
-          onSaved={saved}
-          onOpen={setEditorOpen}
-          layout={view === 'day' ? 'notes' : 'page'}
-          onClose={editing === today ? undefined : () => {
-            setEditing(today);
-            if (view === 'day') changeMonth(today.slice(0, 7));
-          }}
-        />
-
-        <form
-          className="flex flex-wrap items-center gap-2 text-sm text-fg-muted"
-          onSubmit={(e) => { e.preventDefault(); if (isDayId(pick) && pick <= today) { selectDay(pick); setPick(''); } }}
-        >
-          <label htmlFor="diary-other-day">{t('diary.writeOther')}</label>
-          <Input id="diary-other-day" type="date" value={pick} max={today} onChange={(e) => setPick(e.target.value)} className="w-auto" />
-          <Button type="submit" size="sm" variant="outline" disabled={!isDayId(pick) || pick > today}>{t('diary.openDay')}</Button>
-        </form>
+          retry={() => { setMonthError(''); setError(''); setTick(n => n + 1); }}>{journalBody}</DiaryCalendar>}
+        {view !== 'calendar' && journalBody}
 
         {(view === 'list' || (view === 'day' && !editorOpen && days?.some(([day]) => day === editing))) && <div className="flex flex-col gap-4 border-t border-border pt-6">
           <h2 className="text-sm font-medium text-fg">{t('diary.entries')}</h2>

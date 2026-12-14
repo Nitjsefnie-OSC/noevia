@@ -9,7 +9,7 @@ const path = require('node:path');
 
 const read = (p) => fs.readFileSync(path.join(__dirname, '../../src', p), 'utf8');
 const appShell = read('v2/shell/AppShell.tsx');
-const settings = read('v2/shell/SettingsDialog.tsx');
+const settings = read('v2/shell/SettingsPage.tsx');
 const agents = read('v2/surfaces/Agents.tsx');
 const shellEn = read('v2/i18n/shell/en-GB.ts');
 
@@ -27,16 +27,18 @@ test('More groups Projects under Workspace, and Models and Settings under System
   const projects = appShell.indexOf("go('projects'); setMoreOpen(false);");
   const app = appShell.indexOf("{t('shell.more.app')}</div>");
   const engine = appShell.indexOf("go('engine'); setMoreOpen(false);");
-  const settingsButton = appShell.indexOf('setMoreOpen(false); setSettingsOpen(true);');
+  const settingsButton = appShell.indexOf('setMoreOpen(false); openSettingsPage();');
   assert.ok(workspace > 0 && app > 0, 'both group headings are there');
   assert.ok(workspace < projects && projects < app && app < engine && engine < settingsButton, 'Workspace: Projects …, then System: … Models, Settings');
   assert.match(shellEn, /"shell\.more\.workspace": "Workspace"/);
   assert.match(shellEn, /"shell\.more\.app": "System"/);
 });
 
-test('the Settings dialog has a search field, and the phone layout leaves room for the close button', () => {
+test('the Settings page has a search field, and on a phone the list of pages is its own screen', () => {
   assert.match(settings, /type="search"\s+aria-label=\{t\('settings\.search'\)\}/);
-  assert.match(settings, /className="flex shrink-0 flex-col gap-2 bg-surface p-2 pr-14 md:hidden"/);
+  // As a page there is no close button to keep clear of: on a phone the list of pages is its own screen with the search at the top.
+  assert.match(settings, /data-settings-search=""/);
+  assert.match(settings, /const onList = isMobile && !named;/);
   // One status region for a no-match search, in the page body (it replaces the page behind it).
   assert.match(settings, /const noMatch = !!query\.trim\(\) && matches\.length === 0;/);
   assert.match(settings, /<div role="status" data-testid="settings-no-match"/);
@@ -49,5 +51,5 @@ test('the Agents tab row scrolls rather than running off a narrow screen', () =>
 
 test('searching settings jumps the content to the first match when the open page is filtered out', () => {
   assert.match(settings, /onChange=\{\(e\) => searchFor\(e\.target\.value\)\}/);
-  assert.match(settings, /if \(next\.trim\(\) && found\.length && !found\.some\(\(m\) => m\.id === cat\)\) setCat\(found\[0\]\.id/);
+  assert.match(settings, /if \(!isMobile && next\.trim\(\) && found\.length && !found\.some\(\(m\) => m\.id === cat\)\) setCat\(found\[0\]\.id/);
 });

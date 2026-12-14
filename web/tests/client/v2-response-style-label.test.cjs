@@ -57,8 +57,9 @@ test('the page id and the address are unchanged, so a saved link still opens the
   const routes = await load('/src/v2/lib/entry-routes.ts');
   const search = await load('/src/v2/lib/settings-search.ts');
   assert.equal(routes.SETTINGS_PAGES.assistant, 'Assistant');
-  assert.deepEqual(routes.hashCommand('#/settings/assistant'), { kind: 'settings', category: 'Assistant' });
-  assert.deepEqual(routes.hashCommand('#/settings/Assistant/'), { kind: 'settings', category: 'Assistant' });
+  // Settings is a routed page now (not a hash command): the address slug of a page is its name in lower case, so a saved link still names the same page.
+  for (const [slug, name] of Object.entries(routes.SETTINGS_PAGES)) assert.equal(name.toLowerCase().replace(/ /g, '-'), slug, `${name} keeps its address`);
+  assert.equal(routes.hashCommand('#/settings/assistant'), null, 'the address is a page, not a command');
   // The old classic address still lands on the same page.
   assert.deepEqual(routes.entryAction({ pathname: '/settings/personalization' }), { kind: 'replace', url: '/#/settings/assistant' });
   assert.ok(search.SETTINGS_PAGE_LIST.includes('Assistant'));
@@ -78,10 +79,10 @@ test('searching "assistant" still finds the page, and so do the new words', asyn
 // ── The screen ──────────────────────────────────────────────────────────────────────────────
 
 async function openSettings(d, category) {
-  const { SettingsDialog } = await d.ssr('/src/v2/shell/SettingsDialog.tsx');
+  const { SettingsPage } = await d.ssr('/src/v2/shell/SettingsPage.tsx');
   const { useTheme } = await d.ssr('/src/v2/shell/theme.ts');
   const { useLayout } = await d.ssr('/src/v2/shell/layout.ts');
-  const Host = () => d.React.createElement(SettingsDialog, { open: true, category, onOpenChange() {}, themeState: useTheme(), layoutState: useLayout(), onResetUi() {} });
+  const Host = () => d.React.createElement(SettingsPage, { themeState: useTheme(), layoutState: useLayout(), onResetUi() {} });
   await d.mount(d.React.createElement(Host));
   await d.settle();
 }
@@ -89,20 +90,20 @@ const handler = (rel) => (rel === '/api/account/instructions' ? { text: '', styl
 
 for (const [locale, label] of Object.entries(LABELS)) {
   test(`${locale}: the Settings list and the page heading say "${label}"`, async () => {
-    await withDom(server, { role: 'member', language: locale, handler }, async (d) => {
+    await withDom(server, { role: 'member', language: locale, hash: '#/settings/assistant', handler }, async (d) => {
       await openSettings(d, 'Assistant');
       // Wait for the words to appear instead of a fixed pause: on a busy machine the language file and the lazy page arrive late (#160).
-      await d.waitFor(() => d.qa('button').some((b) => b.textContent.trim() === label) && d.q('[role=dialog] h1')?.textContent.trim() === label, { what: `the "${label}" list entry and heading` });
+      await d.waitFor(() => d.qa('button').some((b) => b.textContent.trim() === label) && d.q('[data-settings-page] h1')?.textContent.trim() === label, { what: `the "${label}" list entry and heading` });
       const buttons = d.qa('button').map((b) => b.textContent.trim());
       assert.ok(buttons.includes(label), `${locale}: the list has a "${label}" entry (${buttons.slice(0, 12).join(' | ')})`);
-      assert.equal(d.q('[role=dialog] h1')?.textContent.trim(), label, `${locale}: the heading`);
+      assert.equal(d.q('[data-settings-page] h1')?.textContent.trim(), label, `${locale}: the heading`);
       assert.equal(buttons.includes(locale === 'en-GB' ? 'Assistant' : shell(locale)['shell.nav.assistants']), false, 'the old word is not a Settings entry');
     });
   });
 }
 
 test('searching the old word in Settings still shows the page (by its id), and the new label by its own words', async () => {
-  await withDom(server, { role: 'member', language: 'de-DE', handler }, async (d) => {
+  await withDom(server, { role: 'member', language: 'de-DE', hash: '#/settings/appearance', handler }, async (d) => {
     await openSettings(d, 'Appearance');
     const box = d.q('input[type=search]');
     assert.ok(box, 'the settings search box');

@@ -208,7 +208,7 @@ export function Library({ onOpen, onNew }: { onOpen: (p: Project) => void; onNew
   };
   return (
     <Column width="page" className="flex flex-col gap-6 py-10">
-      <h1 className="font-display text-display">{t('shell.nav.projects')}</h1>
+      <div className="row"><h1 className="display h1">{t('shell.nav.projects')}</h1><span className="sp" /><button type="button" className="btn ink" onClick={onNew}><Plus className="i s" strokeWidth={1.6} />{t('projects.new.title')}</button></div>
       {/* Tabs, search, sort and New share one row; no control sits inside the title (#413). */}
       <Tabs value={tab} onValueChange={(v) => setTab(v as 'yours' | 'archived')} className="gap-0">
         <TabsList>
@@ -232,19 +232,18 @@ export function Library({ onOpen, onNew }: { onOpen: (p: Project) => void; onNew
           <option value="name">{t('projects.lib.sortName')}</option>
           <option value="chats">{t('projects.lib.sortChats')}</option>
         </select>
-        <Button onClick={onNew}><Plus /> {t('projects.new.title')}</Button>
       </div>
       {(error || failure || archive.error) && <p role="alert" className="text-sm text-danger">{failure || archive.error || error}</p>}
-      <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
+      <div className="pgrid">
         {filtered.map((p) => {
           const Icon = PROJECT_ICON[p.icon ?? ''] ?? Folder;
           const last = Math.max(0, ...(p.chats || []).map((c) => c.updatedAt || 0));
           return (
-            <Card key={p.id} data-project-card={p.id} className="cursor-pointer transition-colors duration-instant hover:bg-hover" onClick={() => onOpen(p)}>
-              <CardHeader>
-                <span className="flex min-w-0 items-center gap-2">
-                  <Icon className="size-4 shrink-0 text-brand" strokeWidth={1.75} />
-                  <CardTitle className="truncate">{p.name}</CardTitle>
+            <div key={p.id} data-project-card={p.id} className="pcard cursor-pointer" onClick={() => onOpen(p)}>
+              <div className="t">
+                <span className="flex min-w-0 flex-1 items-center gap-2">
+                  <Icon className="i s shrink-0" strokeWidth={1.6} />
+                  <span data-slot="card-title" className="truncate">{p.name}</span>
                   {p.pinned && <Pin data-project-pinned="" aria-label={t('projects.lib.pinned')} className="size-3.5 shrink-0 text-fg-subtle" strokeWidth={1.75} />}
                 </span>
                 <DropdownMenu>
@@ -261,19 +260,19 @@ export function Library({ onOpen, onNew }: { onOpen: (p: Project) => void; onNew
                     <DropdownMenuItem onSelect={() => setDoomed(p)}>{t('projects.lib.deleteProject')}</DropdownMenuItem>
                   </DropdownMenuContent>
                 </DropdownMenu>
-              </CardHeader>
-              <p className="line-clamp-2 break-words text-sm text-fg-muted">{p.goal || t('projects.lib.noDescription')}</p>
+              </div>
+              <span className="d line-clamp-2 break-words">{p.goal || t('projects.lib.noDescription')}</span>
               {p.archived && (
                 <div className="flex items-center justify-between gap-2">
                   <Badge variant="outline">{t('projects.lib.archived')}</Badge>
                   <Button size="sm" variant="secondary" disabled={archive.busy} onClick={(e) => { e.stopPropagation(); void flip(p, false); }}>{t('projects.lib.restore')}</Button>
                 </div>
               )}
-              <div className="flex items-center justify-between gap-2 pt-1 text-xs text-fg-subtle">
+              <span className="m">
                 <span>{t.plural('projects.lib.chats', (p.chats || []).length)} · {t.plural('projects.lib.files', (p.files || []).length)}</span>
                 <span>{last ? shortAge(last) : ''}</span>
-              </div>
-            </Card>
+              </span>
+            </div>
           );
         })}
         {loaded && !error && tab === 'yours' && live.length === 0 && archivedCount === 0 && !query && <p className="col-span-full py-6 text-center text-sm text-fg-subtle">{t('projects.lib.emptyNone')}</p>}

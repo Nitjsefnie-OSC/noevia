@@ -92,7 +92,7 @@ export function AgentDraft({ onStarted }: { onStarted?: (runId: string) => void 
 
   return (
     <>
-      <div data-agent-composer="" data-draft="" data-active={draft.trim() ? '' : undefined}>
+      <form className="composer" data-agent-composer="" data-draft="" data-active={draft.trim() ? '' : undefined} onSubmit={e => { e.preventDefault(); void submit(); }}>
         <label className="sr-only" htmlFor="agent-home-draft">{t('agents.home.draftLabel')}</label>
         <textarea id="agent-home-draft" rows={2} autoComplete="off"
           value={draft} onChange={e => setDraft(e.target.value)}
@@ -112,13 +112,13 @@ export function AgentDraft({ onStarted }: { onStarted?: (runId: string) => void 
             <FileText aria-hidden /><bdi>{file.name}</bdi><X aria-hidden />
           </button>)}
         </div>}
-        <div data-agent-composer-row="">
-          <button type="button" data-draft-attach="" aria-label={t('agents.draft.attach')} title={t('agents.draft.attach')}
-            onClick={() => input.current?.click()}><Paperclip aria-hidden /></button>
+        <div data-agent-composer-row="" className="comp-row">
+          <button type="button" className="icon-btn" data-draft-attach="" aria-label={t('agents.draft.attach')} title={t('agents.draft.attach')}
+            onClick={() => input.current?.click()}><Paperclip className="i" aria-hidden /></button>
           <Popover open={panel === 'tools'} onOpenChange={open => setPanel(open ? 'tools' : null)}>
             <PopoverTrigger asChild>
-              <button type="button" data-draft-tools="" aria-label={t('agents.draft.tools')} title={t('agents.draft.tools')}
-                aria-expanded={panel === 'tools'}><Plus aria-hidden /></button>
+              <button type="button" className="icon-btn" data-draft-tools="" aria-label={t('agents.draft.tools')} title={t('agents.draft.tools')}
+                aria-expanded={panel === 'tools'}><Plus className="i" aria-hidden /></button>
             </PopoverTrigger>
             <PopoverContent data-draft-menu="" collisionPadding={12} aria-label={t('agents.draft.tools')}>
               <p>{t('agents.draft.tools')}</p>
@@ -132,9 +132,9 @@ export function AgentDraft({ onStarted }: { onStarted?: (runId: string) => void 
           </Popover>
           <Popover open={panel === 'approval'} onOpenChange={open => setPanel(open ? 'approval' : null)}>
             <PopoverTrigger asChild>
-              <button type="button" data-draft-approval="" aria-label={t('agents.draft.approval')} title={t('agents.draft.approval')}
+              <button type="button" className="chip-btn" data-draft-approval="" aria-label={t('agents.draft.approval')} title={t('agents.draft.approval')}
                 aria-expanded={panel === 'approval'}>
-                {readOnly ? <Eye aria-hidden /> : <Shield aria-hidden />}
+                {readOnly ? <Eye className="i s" aria-hidden /> : <Shield className="i s" aria-hidden />}
                 <span>{readOnly ? t('agents.draft.readOnly') : t('agents.draft.ask')}</span>
               </button>
             </PopoverTrigger>
@@ -148,10 +148,11 @@ export function AgentDraft({ onStarted }: { onStarted?: (runId: string) => void 
               </button>)}
             </PopoverContent>
           </Popover>
+          <span className="sp" />
           <Popover open={panel === 'provider'} onOpenChange={open => setPanel(open ? 'provider' : null)}>
             <PopoverTrigger asChild>
-              <button type="button" data-draft-provider="" aria-label={t('agents.draft.provider') + ' · ' + providerName}>
-                <span>{providerName}</span><ChevronDown aria-hidden />
+              <button type="button" className="chip-btn" data-draft-provider="" aria-label={t('agents.draft.provider') + ' · ' + providerName}>
+                <span>{providerName}</span><ChevronDown className="i s" aria-hidden />
               </button>
             </PopoverTrigger>
             <PopoverContent data-draft-menu="" data-draft-picker="" align="end" collisionPadding={12} aria-label={t('agents.draft.provider')}>
@@ -190,11 +191,10 @@ export function AgentDraft({ onStarted }: { onStarted?: (runId: string) => void 
               </footer>
             </PopoverContent>
           </Popover>
-          <button type="button" data-draft-send="" disabled={!draft.trim() || sending} onClick={() => void submit()}
-            title={sending ? t('agents.draft.sending') : t('agents.draft.send')}
-            aria-label={sending ? t('agents.draft.sending') : t('agents.draft.send')}><ArrowUp aria-hidden /></button>
+          <button type="submit" className="send" data-draft-send="" disabled={!draft.trim() || sending} title={sending ? t('agents.draft.sending') : t('agents.draft.send')}
+            aria-label={sending ? t('agents.draft.sending') : t('agents.draft.send')}><ArrowUp className="i s" aria-hidden /></button>
         </div>
-      </div>
+      </form>
       {error && <p role="alert" data-draft-error="" data-agent-note="">{error}</p>}
       {startedRunId && (
         <p role="status" data-draft-status="" data-agent-note="">

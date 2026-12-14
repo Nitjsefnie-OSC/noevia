@@ -398,6 +398,7 @@ export const SV_SE_ENGINE: Record<EngineKey, string> = {
   "engine.who.missing": "Inte på den här servern",
   "engine.del3.systemFolder": "{name} ligger i modellmappen, och systemmodellen kan bara raderas via sitt namn, vilket bara tar bort nedladdade modeller. Inget tas bort. Radera filen för hand för att ta bort den.",
   "engine.tab.live": "Live",
+  "engine.live.heading": "Inferens live",
   "engine.live.lede": "Hur motorn mår just nu. Den här vyn läser bara och ändrar ingenting.",
   "engine.live.memberNote": "Du ser hur motorn mår. Administratörer ser också varje maskin.",
   "engine.live.regionAria": "Motorns status live",

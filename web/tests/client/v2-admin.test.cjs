@@ -71,14 +71,14 @@ test('a member gets no Members or Features pane and sends zero /api/admin reques
 test('the Settings dialog lists Members and Features for an administrator only, and a member never reaches them', async () => {
   const { handler } = world();
   for (const [role, shows] of [['admin', true], ['member', false]]) {
-    await withDom(server, { role, handler }, async (d) => {
-      const { SettingsDialog } = await d.ssr('/src/v2/shell/SettingsDialog.tsx');
+    await withDom(server, { hash: '#/settings/members', role, handler }, async (d) => {
+      const { SettingsPage } = await d.ssr('/src/v2/shell/SettingsPage.tsx');
       const { useTheme } = await d.ssr('/src/v2/shell/theme.ts');
       const { useLayout } = await d.ssr('/src/v2/shell/layout.ts');
       const Host = () => {
         const themeState = useTheme(); const layoutState = useLayout();
         // A member is asked for the Members page by name (a stale link): it must fall back, not render it.
-        return d.React.createElement(SettingsDialog, { open: true, category: 'Members', onOpenChange() {}, themeState, layoutState, onResetUi() {} });
+        return d.React.createElement(SettingsPage, { themeState, layoutState, onResetUi() {} });
       };
       await d.mount(d.React.createElement(Host));
       await d.settle();

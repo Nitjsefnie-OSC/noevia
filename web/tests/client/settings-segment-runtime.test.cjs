@@ -48,6 +48,6 @@ test('a settings string does not resolve at runtime until the settings segment i
 });
 
 test('the v2 Settings dialog registers its own settings area, so its words load with the dialog', () => {
-  const dialog = fs.readFileSync(path.join(__dirname, '../../src/v2/shell/SettingsDialog.tsx'), 'utf8');
+  const dialog = fs.readFileSync(path.join(__dirname, '../../src/v2/shell/SettingsPage.tsx'), 'utf8');
   assert.match(dialog, /^import '\.\.\/i18n\/settings';$/m);
 });

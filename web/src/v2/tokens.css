@@ -12,6 +12,7 @@
  */
 @import "tailwindcss" source("./");
 @import "tw-animate-css";
+@import "./prototype.css";
 
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 /* #230 phone: the layout the shell calls mobile (src/v2/lib/use-mobile.ts): a window under 768 px wide, or the phone layout chosen or detected
@@ -25,30 +26,58 @@
 :root,
 [data-theme="dark"] {
   color-scheme: dark;
-  --bg: #151515;
-  --surface: #1b1b1a;
-  --elevated: #222221;
-  --hover: #ffffff13;
-  --selected: #ffffff1f;
-  --border: #2c2c2a;
+  /* Prototype OLED black ladder (prototype/index.html:48-52, 76-82) */
+  --bg: #000000;
+  --surface: #0a0a0a;
+  --elevated: #141414;
+  --hover: color-mix(in oklab, var(--text) 7%, transparent);
+  --selected: color-mix(in oklab, var(--text) 11%, transparent);
+  --border: #1f1f1e;
   --border-strong: #66655f; /* spec said #5C5B56, which is 2.68:1 on --bg and fails its own 3:1 floor */
   --text: #f0efec;
   --text-muted: #c3c2b7;
   --text-subtle: #8f8d86;
   --accent: #d97a8b;
-  --accent-fg: #151515;
+  --accent-fg: #000000;
   --success: #6cc08b;
   --warning: #e0b25c;
   --danger: #f07b6e;
-  --overlay: #00000080;
+  --overlay: #000000b8;
   --ambient-pct: 16%;
   --ambient: color-mix(in oklab, var(--accent) var(--ambient-pct), transparent);
+  --accent-soft: color-mix(in oklab, var(--accent) 16%, transparent);
+  --warn-soft: color-mix(in oklab, var(--warning) 11%, var(--surface));
   /* Shapes are told apart by TONE, never by an outline (2026-11-30, owner): --surface and --elevated are solid steps up from --bg,
      --field is a translucent wash (inputs, chips, tonal buttons) that lifts off whatever it sits on. Only floating layers get a shadow. */
   --field: color-mix(in oklab, var(--text) 7%, transparent);
   --field-hover: color-mix(in oklab, var(--text) 11%, transparent);
   --shadow-raised: 0 2px 8px #0000001f;
-  --shadow-overlay: 0 4px 12px #00000066, 0 16px 40px #00000080;
+  --shadow-overlay: 0 4px 12px #00000066, 0 16px 40px #000000e6;
+  /* Prototype 4px spacing grid, layout roles, control-height ladder & motion tokens (prototype/index.html:28-44) */
+  --sp-half: 2px;
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+  --sp-7: 32px;
+  --sp-8: 40px;
+  --sp-9: 48px;
+  --sp-10: 64px;
+  --sp-12: 96px;
+  --control-xs: 24px;
+  --control-sm: 32px;
+  --control-h: 36px;
+  --tap: 44px;
+  --dur-instant: 60ms;
+  --dur-fast: 120ms;
+  --dur-base: 200ms;
+  --dur-sheet: 300ms;
+  --ease-out: cubic-bezier(.165, .84, .44, 1);
+  --ease-snap: cubic-bezier(.32, .72, 0, 1);
+  --ease-enter: cubic-bezier(.23, 1, .32, 1);
+  --ease-in-out: cubic-bezier(.77, 0, .175, 1);
   /* Engine Live bars (stacked memory segments): two tones, never an outline. Each must reach 3:1 against the track (the --field wash over the card) and
      against the card (the legend swatch), and the two against each other (WCAG 1.4.11). A fixed share of the accent cannot do that on ten palettes
      (a bright accent leaves no room for a lighter neighbour), so the tones are taken from the preset's own text and card with a little of its accent in
@@ -530,8 +559,9 @@
   --text-lg--line-height: 26px;
   --text-xl: 22px;
   --text-xl--line-height: 28px;
-  --text-display: 32px;
-  --text-display--line-height: 40px;
+  --text-display: 34px;
+  --text-display--line-height: 38px;
+  --text-display--letter-spacing: -0.02em;
 
   --font-weight-normal: 400;
   --font-weight-medium: 500;
@@ -673,6 +703,62 @@
     height: 100%;
   }
 }
+/* ===== Prototype port: shell (ui-redesign/2026-12-12/prototype/index.html, AREA: base, shell + sidebar, header toggle, mobile) =====
+   Class names and values are the prototype's own. Rail = .side, rail rows = .nav-i / .recent, topbar = .top, tab bar = .tabbar. */
+:root { --z-raise: 1; --row-gap: var(--sp-3); --gutter: var(--sp-7); --page-top: var(--sp-8); --page-bottom: var(--sp-12); --section: var(--sp-7); --label: var(--sp-2); --card-pad: var(--sp-4); --icon-gap: var(--sp-2); --fs-t: 14.5px; --fs-meta: 12.5px; --fs-h1m: 28px; --fs-h1: 34px; --fs-tps: 34px; --fs-brand: 15.5px; --fs-label: 12.5px; --fs-row: 13.5px; --fs-tab: 11.5px }
+body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret-color: var(--accent); }
+.i { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.i.s { width: 16px; height: 16px }
+.sp { flex: 1 }
+.row { display: flex; align-items: center; gap: var(--sp-2) }
+.logo { width: 22px; height: 22px; flex: none }
+.dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--text-subtle) }
+.dot.ok { background: var(--success) } .dot.warn { background: var(--warning) } .dot.err { background: var(--danger) } .dot.acc { background: var(--accent) }
+.icon-btn { display: inline-grid; place-items: center; width: var(--control-sm); height: var(--control-sm); border-radius: var(--radius-md); color: var(--text-muted); flex: none; transition: transform var(--dur-fast) var(--ease-out), background-color var(--dur-fast) ease }
+.icon-btn.xs { width: var(--control-xs); height: var(--control-xs); border-radius: var(--radius-sm) }
+.icon-btn:active { transform: scale(.94) }
+@media (hover: hover) and (pointer: fine) { .icon-btn:hover { background: var(--hover); color: var(--text) } }
+
+.side { display: flex; flex-direction: column; flex: none; min-width: 0; height: 100%; background: var(--surface); border-right: 1px solid var(--border); overflow: hidden }
+.side-head { display: flex; align-items: center; gap: var(--sp-1); height: var(--topbar-h); padding: 0 var(--sp-2) 0 var(--sp-4); flex: none }
+.side.collapsed .side-head { justify-content: center; padding: 0 }
+.brand { display: flex; align-items: center; gap: var(--sp-2); font-weight: 600; font-size: var(--fs-brand); letter-spacing: -.01em; color: var(--text) }
+.side-scroll { flex: 1; overflow: auto; padding: var(--sp-1) var(--sp-2) var(--sp-3); overscroll-behavior: contain }
+.side.collapsed .side-scroll, .side.collapsed .side-foot { padding-left: var(--sp-2); padding-right: var(--sp-2) }
+.nav-i { display: flex; align-items: center; gap: var(--row-gap); width: 100%; min-height: var(--row-h); padding: 0 var(--sp-2); border-radius: var(--radius-md); color: var(--text-muted); font-size: 14px; text-align: left; transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease }
+.nav-i > span:not(.badge):not(.avatar) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.nav-i .i { color: var(--text-subtle) }
+.nav-i[aria-current="page"] { background: var(--selected); color: var(--text) }
+.nav-i[aria-current="page"] .i { color: var(--text) }
+.nav-i.danger, .nav-i.danger .i { color: var(--danger) }
+.side.collapsed .nav-i { justify-content: center; padding: 0 }
+@media (hover: hover) and (pointer: fine) { .nav-i:hover { background: var(--hover); color: var(--text) } }
+.nav-i .badge { margin-left: auto; min-width: 18px; height: 18px; padding: 0 var(--sp-1); border-radius: 999px; background: var(--accent); color: var(--accent-fg); font-size: 11px; font-weight: 600; display: grid; place-items: center }
+.side.collapsed .nav-i .badge, .side.collapsed .nav-i .dot { display: none }
+.side-label { display: flex; align-items: center; justify-content: space-between; min-height: 28px; padding: 0 var(--sp-2); margin-top: var(--sp-3); font-size: var(--fs-label); color: var(--text-subtle) }
+.side-link { gap: var(--sp-2); color: inherit }
+.recent { display: flex; align-items: center; gap: var(--sp-2); width: 100%; min-height: var(--row-h); padding: 0 var(--sp-2); border-radius: var(--radius-md); font-size: var(--fs-row); color: var(--text-muted); text-align: left; transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease }
+.recent.sub { padding-left: var(--sp-7) }
+.recent .ell { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.recent .end { font-size: 12px; color: var(--text-subtle); white-space: nowrap }
+.recent[aria-current="page"], .recent:has(a[aria-current="page"]) { background: var(--selected); color: var(--text) }
+@media (hover: hover) and (pointer: fine) { .recent:hover { background: var(--hover); color: var(--text) } }
+.side-foot { flex: none; padding: var(--sp-2); border-top: 1px solid var(--border) }
+.avatar { width: 24px; height: 24px; border-radius: 50%; background: var(--field); display: grid; place-items: center; font-size: 12px; font-weight: 600; color: var(--text-muted); flex: none }
+
+.top { position: relative; display: flex; align-items: center; gap: var(--sp-2); height: var(--topbar-h); padding: 0 var(--sp-3) 0 var(--sp-4); border-bottom: 1px solid var(--border); flex: none; background: var(--bg) }
+.top .title { font-size: 14px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: calc(50% - 96px); min-width: 0 }
+.top .menu-btn { display: inline-grid; width: var(--tap); height: var(--tap) }
+.top[data-mobile] { padding: env(safe-area-inset-top, 0px) var(--sp-2) 0 }
+.top[data-mobile] .title { display: none }
+
+.tabbar { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; flex: none; height: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px)); padding-bottom: env(safe-area-inset-bottom, 0px); background: var(--bg); border-top: 1px solid var(--border); box-sizing: border-box }
+.tabbar button { position: relative; display: grid; justify-items: center; align-content: center; gap: var(--sp-1); font-size: var(--fs-tab); color: var(--text-subtle) }
+.tabbar button[aria-current="page"], .tabbar button.cur { color: var(--text) }
+.tabbar .i { width: 20px; height: 20px }
+.tbadge { position: absolute; top: var(--sp-1); left: calc(50% + var(--sp-2)); min-width: 16px; height: 16px; padding: 0 var(--sp-1); border-radius: 999px; background: var(--accent); color: var(--accent-fg); font-size: 11px; font-weight: 600; line-height: 16px; text-align: center }
+.recent a { color: inherit }
+
 /* #230 Phone baseline: every control a thumb can hit is at least 44 x 44 px (WCAG 2.5.5, Apple 44 pt), whatever class it was written with.
    Low specificity and inside the base layer, so a utility on the control (`phone:min-h-0`, `phone:size-11`) still wins. Opt out with
    data-tap="own" where the control makes its own bigger hit area (a `phone:tap` ::after) because a bigger box would look wrong, e.g. the small
@@ -685,3 +771,5 @@
     @variant phone { min-height: 44px; }
   }
 }
+.more-fold > .nav-i { color: var(--text-subtle); font-size: var(--fs-row) }
+#rail-more[hidden] { display: none }

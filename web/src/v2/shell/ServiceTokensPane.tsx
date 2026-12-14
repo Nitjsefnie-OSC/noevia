@@ -35,7 +35,7 @@ import '../i18n/account';
 import { t as tNow, useT, type V2Key } from '../i18n';
 import { formatDateTime, formatDay } from '../i18n/format';
 
-// Admin-only Settings > Service tokens pane. Guarded twice: SettingsDialog omits the page for
+// Admin-only Settings > Service tokens pane. Guarded twice: SettingsPage omits the page for
 // non-admins, and this component renders nothing (and sends no /api/admin/service-tokens request)
 // unless the signed-in account is an administrator. Created token secrets stay in React state
 // only until dismissed or unmounted — never stored in browser storage, never logged, and never

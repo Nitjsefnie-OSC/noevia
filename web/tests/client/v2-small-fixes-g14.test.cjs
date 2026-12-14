@@ -68,7 +68,7 @@ test('Settings > Layout lists only the surfaces this person can open', async () 
   assert.equal(surfaceListHint(base), 'Chat, Projects, Diary, Engine', 'a member with no agent backend: no Agents');
   assert.equal(surfaceListHint({ ...base, isAdmin: true }), 'Chat, Agents, Projects, Diary, Engine');
   assert.equal(surfaceListHint({ ...base, agentsAvailable: true, diaryEnabled: false, spacesAvailable: true, assistantsAvailable: true }), 'Chat, Agents, Projects, Assistants, Engine');
-  const dialog = read('v2', 'shell', 'SettingsDialog.tsx');
+  const dialog = read('v2', 'shell', 'SettingsPage.tsx');
   assert.match(dialog, /surfaceListHint\(facts/, 'the page uses it');
   assert.doesNotMatch(read('v2', 'shell', 'layout-model.ts'), /Chat, Agents, Projects, Diary, Engine/, 'no fixed list that names Agents for everyone');
 });
