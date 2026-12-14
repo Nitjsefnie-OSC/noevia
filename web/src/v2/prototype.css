@@ -123,3 +123,8 @@
 .pcard .d { display: block; font-size: var(--fs-row); color: var(--text-muted); margin-top: var(--sp-2) }
 .pcard .m { display: flex; justify-content: space-between; gap: var(--sp-3); font-size: var(--fs-meta); color: var(--text-subtle); margin-top: var(--sp-4) }
 .h1 { font-size: var(--fs-h1) }
+
+/* Diary head (prototype .diary-head) */
+.diary-head { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--sp-3) var(--sp-4) }
+.diary-head-t { flex: 1 1 240px; min-width: 0 }
+.diary-priv-line { margin-top: var(--sp-2); font-size: var(--fs-row); color: var(--text-muted); line-height: 1.5; max-width: 66ch }
