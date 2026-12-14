@@ -307,8 +307,8 @@ export function EngineLive({ isAdmin, models: pageModels, intervals = NOW_INTERV
   const announced = change === 'up' ? t('engine.live.srUp') : change === 'down' ? t('engine.live.srDown') : '';
 
   return (
-    <div role="region" aria-label={t('engine.live.regionAria')} data-engine-live className="flex flex-col gap-4">
-      <p className="max-w-prose text-sm text-fg-muted">{isAdmin ? t('engine.live.lede') : t('engine.live.memberNote')}</p>
+    <div role="region" aria-label={t('engine.live.regionAria')} data-engine-live className="inf flex flex-col gap-4">
+      <p className="where max-w-prose text-sm text-fg-muted">{isAdmin ? t('engine.live.lede') : t('engine.live.memberNote')}</p>
       <p role="status" aria-live="polite" className="sr-only">{announced}</p>
       <Summary stats={reading} failed={failedStats} series={series} budgetGib={budget.data?.budgetGib ?? null} intervals={intervals} />
       {failedStats && <p role="alert" className="rounded-lg bg-danger/10 p-3 text-sm text-danger">{stats.error}</p>}

@@ -136,3 +136,7 @@
 .dcomp textarea { width: 100%; resize: vertical; background: transparent; border: 0; outline: 0 }
 .dcomp-f { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-2) }
 .dcomp-acts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin-left: auto }
+
+/* Engine (prototype .inf card) */
+.inf { border-radius: var(--radius-xl); background: var(--surface); padding: var(--sp-5) var(--sp-6) }
+.inf .where { font-size: 13px; color: var(--text-subtle) }
