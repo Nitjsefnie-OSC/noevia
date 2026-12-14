@@ -167,7 +167,6 @@ async fn main() {
     let egress_proxy = std::env::var("BROWSER_EGRESS_PROXY")
         .ok()
         .filter(|s| !s.trim().is_empty());
-    let allow_proof = std::env::var("BROWSER_ALLOW_LOOPBACK_SYNTHETIC_PROOF")
         .ok()
         .is_some_and(|v| v == "1");
     let allow: Vec<String> = std::env::var("BROWSER_EGRESS_ALLOWLIST")
@@ -178,7 +177,7 @@ async fn main() {
         .map(str::to_owned)
         .collect();
     let state = AppState {
-        mgr: SessionManager::with_chromium(allow, chromium_bin, egress_proxy, allow_proof),
+        mgr: SessionManager::with_chromium(allow, chromium_bin, egress_proxy),
         token,
     };
     let app = Router::new()
