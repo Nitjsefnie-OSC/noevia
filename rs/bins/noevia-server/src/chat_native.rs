@@ -41,6 +41,7 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::task::{Context, Poll};
@@ -1066,7 +1067,7 @@ async fn drive_prepared(
         None => None,
     };
     let model_ctx = crate::chat_tool_move_native::context_size(
-        app.config.maint.router.as_deref(),
+        app.config.maint.router.as_ref(),
         &p.model,
     )
     .await
@@ -2196,9 +2197,13 @@ pub(crate) fn enrich_usage_with_context_size(event: &JValue, n_ctx: u64) -> JVal
     }
     let mut out = fields.clone();
     if !out.iter().any(|(k, _)| k == "contextUsed") {
-        let total = event.get("totalTokens").as_f64();
-        let prompt = event.get("promptTokens").as_f64();
-        let completion = event.get("completionTokens").as_f64();
+        let num = |k: &str| match event.get(k) {
+            JValue::Num(n) if n.is_finite() => Some(*n),
+            _ => None,
+        };
+        let total = num("totalTokens");
+        let prompt = num("promptTokens");
+        let completion = num("completionTokens");
         let used = total.or_else(|| match (prompt, completion) {
             (Some(p), Some(c)) => Some(p + c),
             (Some(p), None) => Some(p),
@@ -4525,6 +4530,7 @@ mod tests {
             first_token: Arc::new(AtomicBool::new(false)),
             pre_request_slot: Mutex::new(None),
             emit_slot: Mutex::new(Weak::new()),
+            context_size: AtomicU64::new(0),
         };
         // A granted cloud route; the tool result holds a (synthetic) IBAN: the turn's own hold decides it.
         let frame = chat_egress::Frame {
@@ -4708,6 +4714,7 @@ mod tests {
             first_token: Arc::new(AtomicBool::new(false)),
             pre_request_slot: Mutex::new(None),
             emit_slot: Mutex::new(Weak::new()),
+            context_size: AtomicU64::new(0),
         };
         (host, rx)
     }
@@ -5076,6 +5083,7 @@ mod tests {
                 first_token: Arc::new(AtomicBool::new(false)),
                 pre_request_slot: Mutex::new(None),
                 emit_slot: Mutex::new(Weak::new()),
+                context_size: AtomicU64::new(0),
             };
             (host, rx)
         };
@@ -5526,6 +5534,7 @@ mod tests {
             first_token: Arc::new(AtomicBool::new(false)),
             pre_request_slot: Mutex::new(None),
             emit_slot: Mutex::new(Weak::new()),
+            context_size: AtomicU64::new(0),
         });
 
         let host_in = Arc::clone(&host);
@@ -5696,6 +5705,7 @@ mod tests {
                 first_token: Arc::new(AtomicBool::new(false)),
                 pre_request_slot: Mutex::new(None),
                 emit_slot: Mutex::new(Weak::new()),
+                context_size: AtomicU64::new(0),
             };
             (Arc::new(host), rx)
         };
