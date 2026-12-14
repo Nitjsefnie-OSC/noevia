@@ -42,7 +42,6 @@ import '../i18n/engine';
 import { settingsPageLabel, surfaceLabel } from '../i18n/labels';
 import { WIRE_CODE_TASK_MODE } from '../../shared/legacy-wire-names';
 import { ShellContext } from './shell-context';
-import { usePref } from '../lib/persist';
 import { WORKSPACES, type Health, type WorkspaceId } from '../data/workspaces';
 import { AGENT_MODE, CLASSIC_MODE, setModeIntent } from './mode-intent';
 import { SETTINGS_PAGES } from '../lib/entry-routes';
@@ -546,7 +545,6 @@ export function AgentRailSections({
   const facts = useNavFacts();
   const sub = useSubroute();
   const { needsYou } = useActiveTasks();
-  const [moreOpen, setMoreOpen] = usePref('agentRailMore', false);
   const nav: Nav = (s, subroute) => { go(s, subroute); onNavigate?.(); };
   const pick = (id: WorkspaceId) => { agentNav.onPick(id); onNavigate?.(); };
   const onAgents = surface === 'agents' && !agentNav.active;
@@ -596,24 +594,9 @@ export function AgentRailSections({
         <RailRow icon={SquarePen} label={t('rail.agent.newTask')} collapsed={collapsed} onClick={() => nav('agents')} />
         {(agentNav.items ?? DEFAULT_LAYOUT.agentRail).filter((e) => e.visible).map((e) => <Fragment key={e.id}>{agentRow[e.id]}</Fragment>)}
       </section>
-      {collapsed ? (
-        <div className="border-t border-border pt-3"><RailSections surface={null} collapsed rail={rail} onNavigate={onNavigate} /></div>
-      ) : (
-        <section aria-label={t('rail.agent.more')} className="flex flex-col gap-0.5">
-          <button
-            type="button"
-            data-agent-rail-more=""
-            aria-expanded={moreOpen}
-            onClick={() => setMoreOpen(!moreOpen)}
-            className="group flex h-row w-full items-center gap-2 rounded-md px-2 text-sm text-fg-subtle transition-colors duration-instant hover:bg-hover hover:text-fg"
-          >
-            <ChevronRight className={cn('size-4 shrink-0 transition-transform duration-instant motion-reduce:transition-none', moreOpen && 'rotate-90')} strokeWidth={1.75} aria-hidden />
-            <span className="flex-1 truncate text-left">{t('rail.agent.more')}</span>
-          </button>
-          {/* The agent rows above already mark the current page; the classic list marks none, so one row is ever highlighted. */}
-          {moreOpen && <div data-agent-rail-classic=""><RailSections surface={null} collapsed={false} rail={rail} onNavigate={onNavigate} /></div>}
-        </section>
-      )}
+      <div className="border-t border-border pt-3">
+        <RailSections surface={null} collapsed={collapsed} rail={rail} onNavigate={onNavigate} />
+      </div>
       {!collapsed && agentNav.recent !== 'hide' && recent && recent.length > 0 && (
         <section aria-label={t('rail.recent')} data-agent-recent="" className="flex flex-col gap-0.5">
           <p className="px-2 pb-1 text-xs font-medium text-fg-subtle">{t('rail.recent')}</p>

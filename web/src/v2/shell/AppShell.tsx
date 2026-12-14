@@ -29,7 +29,7 @@ import { ChatSurface } from '../surfaces/Chat';
 import { EngineAnimation } from '../surfaces/EngineAnimation';
 import { useDevicesStream } from '../data/engine-devices-stream';
 import { useFeature } from '../data/features';
-import { ModeSwitch, useStartMode, MODE_LABEL } from './ModeSwitch';
+import { useStartMode } from './ModeSwitch';
 import { MoreAgentStop } from './AgentStop';
 import { AGENT_MODE, CLASSIC_MODE, isAgentView, setModeIntent, useModeIntent } from './mode-intent';
 import { WorkspaceBar, WorkspaceFrame, useActiveWorkspace, useWorkspaceHealth } from './WorkspaceBar';
@@ -100,7 +100,6 @@ export function AppShell() {
   const agentView = canOpenAgent && isAgentView(surface, activeApp, modeIntent);
   const subroute = useSubroute();
   const onAgentsHome = surface === 'agents' && !activeApp;
-  const classicLabel = t(MODE_LABEL.classic);
   const aiProbed = useAiProbeSettled();
   const areasSettled = useAreas().settled;
   // A deep link to a surface the server may not have (Agents, Spaces, Assistants, AI) waits for that surface's probe instead of flashing Chat.
@@ -284,7 +283,7 @@ export function AppShell() {
               active={activeApp ?? 'noevia'}
               onPick={pickWorkspace}
               isMobile={isMobile}
-              modeSwitch={canOpenAgent && <ModeSwitch agent={agentView} choose={startMode.choose} />}
+              modeSwitch={null}
             />
           </div>
           <div className={cn('flex min-h-0 w-full flex-1 flex-col print:block', isMobile ? '' : 'md:flex-row')}>
@@ -499,7 +498,6 @@ export function AppShell() {
                   {/* In Agent mode the bottom bar holds the agent places, so Chat and Diary are one tap away here. */}
                   {agentView && (
                     <>
-                      <div className="px-3 pb-1 pt-2 text-xs font-medium text-fg-subtle">{classicLabel}</div>
                       {TABS.filter((s) => s !== 'agents' && surfaceVisible(s, facts)).map((s) => {
                         const Icon = SURFACE_META[s].icon;
                         return (

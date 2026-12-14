@@ -115,3 +115,66 @@ test('E12: DiaryFileEditor shows heading outline for multi-heading notes and jum
     assert.equal(ta.selectionStart, files['Plan.md'].indexOf('## Risks'));
   });
 });
+
+test('File filters search only on request, combine tags and inclusive dates, and clear stale hits', async () => {
+  const files = {
+    '2026-11-01.md': 'Cedar #Walk',
+    '2026-11-02.md': '---\ntags: [walk, field]\n---\nMaple',
+    '2026-11-03.md': 'Cedar `#walk`',
+    '2026-11-04.md': 'Cedar #walk',
+    'Untitled.md': 'Cedar #walk',
+  };
+  const { handler, writes } = makeHandler(files);
+  await withDom(server, { role: 'member', hash: '#/diary', handler }, async (d) => {
+    await mountDiaryFiles(d);
+    const toggle = d.q('[data-diary-filters]');
+    assert.ok(toggle);
+    await d.click(toggle);
+    const input = (id, value) => d.setValue(d.q('#diary-file-' + id), value);
+    const reads = () => d.requests.filter((r) => r.url === '/api/diary/file').length;
+    const results = async () => {
+      await d.click(d.q('[data-diary-content-search]'));
+      await d.waitFor(() => d.q('[data-diary-content-results]'), { what: 'filtered results', timeout: 3000 });
+      return d.qa('[data-diary-content-hit]').map((el) => el.getAttribute('data-diary-content-hit'));
+    };
+    await input('tag', '#WALK');
+    assert.equal(reads(), 0);
+    assert.deepEqual(await results(), ['2026-11-01.md', '2026-11-02.md', '2026-11-04.md', 'Untitled.md']);
+    await input('from', '2026-11-01');
+    await input('to', '2026-11-03');
+    assert.equal(d.q('[data-diary-content-results]'), null);
+    const prior = reads();
+    assert.deepEqual(await results(), ['2026-11-01.md', '2026-11-02.md']);
+    assert.equal(reads() - prior, 3, 'excluded filenames are never read');
+    await input('filter', 'cedar');
+    assert.deepEqual(await results(), ['2026-11-01.md']);
+    await input('filter', '');
+    await input('tag', '');
+    await input('from', '2026-11-03');
+    assert.deepEqual(await results(), ['2026-11-03.md']);
+    await d.click(d.q('[data-diary-clear-filters]'));
+    assert.equal(d.q('#diary-file-from').value, '');
+    assert.equal(d.q('#diary-file-to').value, '');
+    assert.equal(d.q('[data-diary-content-results]'), null);
+    assert.equal(d.q('[data-diary-content-search]'), null);
+    assert.equal(writes.length, 0);
+  });
+});
+
+test('A reversed date range or incomplete search never starts a file scan', async () => {
+  const { handler } = makeHandler({ '2026-11-01.md': 'Cedar' });
+  await withDom(server, { role: 'member', hash: '#/diary', handler }, async (d) => {
+    await mountDiaryFiles(d);
+    await d.click(d.q('[data-diary-filters]'));
+    await d.setValue(d.q('#diary-file-from'), '2026-11-02');
+    await d.setValue(d.q('#diary-file-to'), '2026-11-01');
+    assert.ok(d.q('[role=alert]'));
+    assert.ok(d.q('[data-diary-content-search]').disabled);
+    await d.setValue(d.q('#diary-file-to'), '');
+    await d.setValue(d.q('#diary-file-filter'), 'x');
+    assert.ok(d.q('[data-diary-content-search]').disabled);
+    await d.setValue(d.q('#diary-file-filter'), '');
+    assert.equal(d.q('[data-diary-content-search]').disabled, false);
+    assert.ok(!d.requests.some((r) => r.url === '/api/diary/file'));
+  });
+});

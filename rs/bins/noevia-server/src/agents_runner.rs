@@ -32,8 +32,8 @@
 //! - The facts reach the model inside prompt-framing's untrusted-data frame; the answer is checked
 //!   strictly (server-agents `brief::parse`) and, when rejected, the plain facts are posted instead.
 //! - Audit: run start/end/cancel, every model call (model id only), settings and stops; no text.
-use serde_json::{json, Value};
-use server_agents::{brief, Audit, NewEvent, Store};
+use serde_json::{Value, json};
+use server_agents::{Audit, NewEvent, Store, brief};
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
@@ -41,7 +41,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tokio::sync::{watch, Notify};
+use tokio::sync::{Notify, watch};
 
 pub type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -192,6 +192,15 @@ pub struct Service {
     held: Arc<dyn Fn() -> usize + Send + Sync>,
     cancels: Mutex<HashMap<String, watch::Sender<bool>>>,
     lock: Option<PathBuf>,
+}
+
+/// Validated free-text task dispatch parameters from `POST /api/agents/runs` (`kind: "task"`).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct TaskSpec {
+    pub prompt: String,
+    pub harness: String,
+    pub effort: String,
+    pub approval: String,
 }
 
 /// How a run stopped before it was done.
@@ -501,6 +510,118 @@ impl Service {
                 c.remove(&run);
             }
         });
+    }
+
+    fn run_dir(&self, run_id: &str) -> PathBuf {
+        let base = self
+            .lock
+            .as_deref()
+            .and_then(|p| p.parent())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| std::env::temp_dir().join("noevia-agents-runs"));
+        base.join("agents-runs").join(run_id)
+    }
+
+    /// Directory where a run's uploaded attachments are stored.
+    pub fn attachments_dir(&self, run_id: &str) -> PathBuf {
+        self.run_dir(run_id).join("attachments")
+    }
+
+    /// Persist a task's validated parameters alongside the run.
+    pub fn save_task_spec(&self, run_id: &str, spec: &TaskSpec) {
+        let dir = self.run_dir(run_id);
+        if std::fs::create_dir_all(&dir).is_ok() {
+            if let Ok(bytes) = serde_json::to_vec(spec) {
+                let _ = std::fs::write(dir.join("task.json"), bytes);
+            }
+        }
+    }
+
+    /// Load a task's persisted parameters, if this run is a free-text task.
+    pub fn load_task_spec(&self, run_id: &str) -> Option<TaskSpec> {
+        let bytes = std::fs::read(self.run_dir(run_id).join("task.json")).ok()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+
+    fn load_attachments_summary(&self, run_id: &str) -> Vec<(String, String)> {
+        let dir = self.attachments_dir(run_id);
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = rd
+            .flatten()
+            .filter(|e| e.metadata().is_ok_and(|m| m.is_file()))
+            .filter_map(|e| e.file_name().to_str().map(str::to_owned))
+            .collect();
+        names.sort();
+        names
+            .into_iter()
+            .map(|name| {
+                let p = dir.join(&name);
+                let content = match std::fs::read(&p) {
+                    Ok(b) => match String::from_utf8(b) {
+                        Ok(s) => s.chars().take(4096).collect(),
+                        Err(e) => format!("<binary {} bytes>", e.into_bytes().len()),
+                    },
+                    Err(_) => String::new(),
+                };
+                (name, content)
+            })
+            .collect()
+    }
+
+    /// Create and start a free-text task run through the same owner-scoped rate/concurrency gates
+    /// as `create`, recording a `task.create` audit entry.
+    pub fn create_task(
+        self: &Arc<Self>,
+        user: &str,
+        title: &str,
+        spec: TaskSpec,
+    ) -> Result<Result<String, server_agents::Refusal>, server_agents::Error> {
+        let now = crate::identity::now_ms();
+        let _handoff = match self.lock.as_deref() {
+            None => None,
+            Some(p) => match open_lock(&handoff_path(p), Duration::from_secs(5)) {
+                Ok(f) => Some(f),
+                Err(_) => return Ok(Err(server_agents::Refusal::Busy)),
+            },
+        };
+        let (made, lock_opt) = match self.lock.clone() {
+            None => (
+                self.store
+                    .create_run_with(user, "task", "manual", "tasks", title, now, true, true)?,
+                None,
+            ),
+            Some(path) => match open_lock(&path, Duration::ZERO) {
+                Ok(lock) => {
+                    self.store.recover(now)?;
+                    (
+                        self.store.create_run_with(
+                            user, "task", "manual", "tasks", title, now, false, true,
+                        )?,
+                        Some(lock),
+                    )
+                }
+                Err(_) => return Ok(Err(server_agents::Refusal::Busy)),
+            },
+        };
+        Ok(made.map(|(id, _)| {
+            self.save_task_spec(&id, &spec);
+            let _ = self.store.audit(
+                user,
+                now,
+                &server_agents::Audit {
+                    run_id: Some(&id),
+                    actor: user,
+                    action: "task.create",
+                    target: Some(&spec.harness),
+                    outcome: "accepted",
+                    detail_code: Some(&spec.approval),
+                },
+            );
+            self.spawn_with(user.to_owned(), id.clone(), lock_opt);
+            id
+        }))
     }
 
     /// Cancels one active run of `user` (the cancel route). `None`: no such run of this user.
@@ -849,7 +970,13 @@ impl Service {
                 return Err(Stop::Cancelled);
             }
             let room = self.token_room(user)?;
-            let body = request_body(&model, &f);
+            let body = match self.load_task_spec(run) {
+                Some(spec) => {
+                    let atts = self.load_attachments_summary(run);
+                    task_request_body(&model, &spec, &atts)
+                }
+                None => request_body(&model, &f),
+            };
             let estimate =
                 i64::try_from(body.to_string().len() / 2).unwrap_or(i64::MAX) + MAX_TOKENS;
             if estimate > server_agents::RUN_TOKEN_CAP || estimate > room {
@@ -1101,7 +1228,30 @@ pub fn frame(facts: &Value) -> String {
     ))
 }
 
-pub fn request_body(model: &str, f: &brief::Facts) -> Value {
+fn task_request_body(model: &str, spec: &TaskSpec, attachments: &[(String, String)]) -> Value {
+    let mut user_msg = format!(
+        "Task (harness: {}, effort: {}, approval: {}):\n{}",
+        spec.harness, spec.effort, spec.approval, spec.prompt
+    );
+    if !attachments.is_empty() {
+        user_msg.push_str("\n\nAttachments:");
+        for (name, content) in attachments {
+            user_msg.push_str(&format!("\n--- {name} ---\n{content}"));
+        }
+    }
+    json!({
+        "model": model,
+        "stream": false,
+        "max_tokens": MAX_TOKENS,
+        "reasoning_effort": spec.effort,
+        "messages": [
+            {"role": "system", "content": "Execute the user's task carefully and concisely."},
+            {"role": "user", "content": user_msg},
+        ],
+    })
+}
+
+fn request_body(model: &str, f: &brief::Facts) -> Value {
     json!({
         "model": model,
         "messages": [
@@ -1117,3 +1267,100 @@ pub fn request_body(model: &str, f: &brief::Facts) -> Value {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod task_tests {
+    use super::*;
+    use std::sync::Mutex as StdMutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct CapturingEngine {
+        ready: AtomicBool,
+        calls: StdMutex<Vec<Value>>,
+    }
+
+    impl Engine for CapturingEngine {
+        fn models(&self) -> BoxFut<'_, Option<Vec<Value>>> {
+            let ready = self.ready.load(Ordering::SeqCst);
+            Box::pin(async move {
+                if ready {
+                    Some(vec![
+                        json!({"id": "synth-model", "status": {"value": "loaded"}}),
+                    ])
+                } else {
+                    Some(vec![])
+                }
+            })
+        }
+
+        fn complete(&self, body: Value, _timeout: Duration) -> BoxFut<'_, Result<Value, ()>> {
+            self.calls.lock().unwrap().push(body);
+            Box::pin(async {
+                Ok(json!({
+                    "choices": [{"message": {"content": "Task completed."}}],
+                    "usage": {"total_tokens": 12}
+                }))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn task_executor_receives_prompt_effort_and_attachments() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        let _ = store.update_admin(|a| {
+            a.enabled = true;
+            a.allowed_users.push("alice".to_owned());
+        });
+        let eng = Arc::new(CapturingEngine {
+            ready: AtomicBool::new(false),
+            calls: StdMutex::new(Vec::new()),
+        });
+        let svc = Service::new(
+            store,
+            Some(eng.clone()),
+            Timing {
+                quiet: Duration::ZERO,
+                poll: Duration::from_millis(10),
+                poll_max: Duration::from_millis(20),
+                no_model_notice: Duration::from_secs(5),
+                no_model_max: Duration::from_secs(10),
+                max_wait: Duration::from_secs(10),
+            },
+            Arc::new(|| 0),
+            Some(dir.path().join("agents.lock")),
+        );
+        let spec = TaskSpec {
+            prompt: "Audit release notes".to_owned(),
+            harness: "auto".to_owned(),
+            effort: "high".to_owned(),
+            approval: "ask".to_owned(),
+        };
+        let run_id = svc
+            .create_task("alice", "Audit release notes", spec)
+            .unwrap()
+            .unwrap();
+        // Run stays queued while engine.ready == false; write attachment deterministically before releasing.
+        let att_dir = svc.attachments_dir(&run_id);
+        std::fs::create_dir_all(&att_dir).unwrap();
+        std::fs::write(att_dir.join("notes.md"), b"Release checklist").unwrap();
+        eng.ready.store(true, Ordering::SeqCst);
+        for _ in 0..80 {
+            if !eng.calls.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let calls = eng.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1, "executor must be called once");
+        assert_eq!(calls[0]["reasoning_effort"], "high");
+        let msg = calls[0]["messages"][1]["content"].as_str().unwrap_or("");
+        assert!(msg.contains("Audit release notes"), "prompt missing: {msg}");
+        assert!(msg.contains("notes.md"), "attachment name missing: {msg}");
+        assert!(
+            msg.contains("Release checklist"),
+            "attachment content missing: {msg}"
+        );
+    }
+}

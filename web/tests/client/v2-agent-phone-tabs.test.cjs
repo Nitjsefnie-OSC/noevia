@@ -76,7 +76,7 @@ test('phone, Agent mode: More offers Machines, which opens Engine and keeps the 
     await d.waitFor(() => d.w.location.hash === '#/engine', { what: 'Engine opened' });
     await d.settle(100);
     assert.ok(d.q('[data-agent-tab="tasks"]'), 'the Agent bar stays');
-    assert.ok(d.q('[data-mode="agent"][aria-pressed="true"]'), 'Agent stays selected');
+    assert.equal(d.q('[data-mode="classic"]'), null, 'Classic mode toggle removed');
   });
   await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
     await phoneShell(d);

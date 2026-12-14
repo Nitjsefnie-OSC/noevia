@@ -60,12 +60,7 @@ test('10c: Simple preset renders 3-tab bar (Chat / Tasks / Make) and navigates t
     await d.settle(60);
     assert.ok(d.qa('[data-make-card]').length >= 2, 'starter cards restored');
 
-    // Local preview channel add + remove
-    const chanInput = d.q('[data-make-channel-input]');
-    assert.ok(chanInput, 'channel input present');
-    await d.setValue(chanInput, 'Morning notes');
-    await d.click(d.q('[data-make-channel-add]'));
-    await d.waitFor(() => (d.q('[data-make-channels]')?.textContent || '').includes('Morning notes'), { what: 'local channel added', timeout: 2000 });
+    assert.equal(d.q('[data-make-channels]'), null, 'no local-only mock channels preview');
   });
 });
 
