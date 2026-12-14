@@ -29,7 +29,7 @@ import { ChatSurface } from '../surfaces/Chat';
 import { EngineAnimation } from '../surfaces/EngineAnimation';
 import { useDevicesStream } from '../data/engine-devices-stream';
 import { useFeature } from '../data/features';
-import { useStartMode } from './ModeSwitch';
+import { ModeSwitch, useStartMode } from './ModeSwitch';
 import { MoreAgentStop } from './AgentStop';
 import { AGENT_MODE, CLASSIC_MODE, isAgentView, setModeIntent, useModeIntent } from './mode-intent';
 import { WorkspaceBar, WorkspaceFrame, useActiveWorkspace, useWorkspaceHealth } from './WorkspaceBar';
@@ -274,7 +274,7 @@ export function AppShell() {
               active={activeApp ?? 'noevia'}
               onPick={pickWorkspace}
               isMobile={isMobile}
-              modeSwitch={null}
+              modeSwitch={canOpenAgent && <ModeSwitch agent={agentView} choose={startMode.choose} />}
             />
           </div>
           <div className={cn('flex min-h-0 w-full flex-1 flex-col print:block', isMobile ? '' : 'md:flex-row')}>
