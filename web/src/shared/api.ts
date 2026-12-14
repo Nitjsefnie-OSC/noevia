@@ -115,7 +115,17 @@ export async function apiFetch(input: RequestInfo | URL, init: RequestInit = {})
 export interface AuthUser { id: string; username: string; displayName: string; role: 'admin' | 'member'; disabled: boolean; diaryEnabled: boolean; onboarded?: boolean }
 export const setupStatus = (): Promise<{ configured: boolean; publicOrigin: string }> => fetch('/api/setup/status').then(r => r.json());
 export const completeSetup = (body: { setupCode: string; publicOrigin: string; username: string; displayName: string; password: string; diaryEnabled: boolean }) => postJson<{ user: AuthUser }>('/api/setup/complete', body);
-export const passwordLogin = (username: string, password: string) => postJson<{ user: AuthUser }>('/api/auth/login/password', { username, password });
+/** Password sign-in answers the account, or, when two-factor is on, a challenge that `mfaLogin` finishes with a code. */
+export type PasswordLoginResult = { user: AuthUser } | { mfaRequired: true; mfaToken: string; methods: string[] };
+export const passwordLogin = (username: string, password: string) => postJson<PasswordLoginResult>('/api/auth/login/password', { username, password });
+export const mfaLogin = (mfaToken: string, code: string) => postJson<{ user: AuthUser }>('/api/auth/login/mfa', { mfaToken, code });
+/** Two-factor sign-in (TOTP) on the signed-in account. The recovery codes come back once, from `confirmMfa`. */
+export interface MfaState { enabled: boolean; pending: boolean; recoveryRemaining: number; enabledAt: number | null }
+export interface MfaEnrolment { secret: string; otpauthUri: string; issuer: string; account: string; algorithm: string; digits: number; period: number }
+export const fetchMfa = () => getJson<MfaState>('/api/auth/mfa');
+export const startMfaEnrolment = () => postJson<MfaEnrolment>('/api/auth/mfa/enroll', {});
+export const confirmMfa = (code: string) => postJson<{ enabled: true; recoveryCodes: string[] }>('/api/auth/mfa/confirm', { code });
+export const disableMfa = (code: string) => postJson<MfaState>('/api/auth/mfa/disable', { code });
 export const fetchSession = () => getJson<{ user: AuthUser }>('/api/auth/session');
 /** Session probe that stays quiet on 401 (no noevia:unauthorized event) — used
  *  by the setup wizard, where "no session yet" is the normal fresh-deployment
