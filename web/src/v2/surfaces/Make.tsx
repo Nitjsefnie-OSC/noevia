@@ -27,9 +27,15 @@ export function MakeSurface() {
   useEffect(() => {
     let active = true;
     apiFetch('/api/channels')
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error('status ' + r.status))))
+      .then((r) => {
+        if (r.status === 403) {
+          if (active) setChAllowed(false);
+          return null;
+        }
+        return r.ok ? r.json() : Promise.reject(new Error('status ' + r.status));
+      })
       .then((data) => {
-        if (!active) return;
+        if (!active || data === null) return;
         setChannels(Array.isArray(data?.channels) ? data.channels : []);
       })
       .catch(() => { if (active) setChError(t('shell.make.channelsLoadError')); });
@@ -150,6 +156,7 @@ export function MakeSurface() {
             <p className="text-xs text-fg-subtle">{t('shell.make.workspaceCounts', { chats: String(chats.length), projects: String(projects.length) })}</p>
           )}
 
+          {chAllowed && (
           <section data-make-channels="" className="flex flex-col gap-3" aria-label={t('shell.make.channelsTitle')}>
             <h2 className="text-sm font-medium text-fg-muted">{t('shell.make.channelsTitle')}</h2>
             <form
@@ -200,6 +207,7 @@ export function MakeSurface() {
               </ul>
             )}
           </section>
+          )}
 
         </div>
       </Column>
