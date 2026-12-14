@@ -26,6 +26,7 @@ import { Column, SurfaceLayout } from '../shell/SurfaceLayout';
 import { HarnessChooser } from './AgentHarnesses';
 import { AgentHome } from './AgentHome';
 import { RunTimeline } from './RunTimeline';
+import { AgentActivityCard } from './AgentActivityCard';
 import { FOCUS_RUN_EVENT } from '../shell/agent-recent';
 import { go, useHashParts, useSubroute } from '../shell/routes';
 import { useShell } from '../shell/shell-context';
@@ -710,6 +711,7 @@ function FeedTab({
           {needs.map((f) => <FeedCard key={f.id} item={f} onTask={onTask} onBrowser={onBrowser} live={live} onDecide={onDecideApproval} onDismiss={live ? (id) => void dismiss(id) : undefined} />)}
         </div>
       )}
+      <AgentActivityCard feed={sourceFeed} runs={backend?.runs ?? []} />
       <div className="flex flex-col gap-3" aria-label={t('agents.feed.updatesAria')} role="feed">
         {rest.length > 0 && <h2 className="text-xs font-medium text-fg-subtle">{t('agents.feed.updates')}</h2>}
         {rest.map((f) => <FeedCard key={f.id} item={f} onTask={onTask} onBrowser={onBrowser} live={live} onDecide={onDecideApproval} onDismiss={live ? (id) => void dismiss(id) : undefined} />)}
