@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, FileText, Folder } from 'lucide-react';
+import { ChevronDown, ChevronRight, FileText, Folder, SlidersHorizontal } from 'lucide-react';
 import { plainError } from '../lib/errors';
 import { cn } from '../lib/utils';
 import { Button } from '../components/ui/button';
@@ -9,7 +9,7 @@ import {
 } from '../components/ui/alert-dialog';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { invalidateFileListings, listFiles, readFile, writeFile } from '../../shared/diary-workspace';
-import { searchMarkdownFolder, type FileSearchReport } from '../../shared/diary-file-search';
+import { searchMarkdownFolder, type FileSearchFilters, type FileSearchReport } from '../../shared/diary-file-search';
 import { fillTemplate } from '../../shared/diary-markdown';
 import { saveFailure } from '../lib/diary-model';
 import { checkNewPath, fileSaveFailure, folderOf, newFileText, sortRows, type FileRow } from '../lib/diary-files-model';
@@ -40,6 +40,13 @@ export function DiaryFiles({ userId, storage, active }: { userId: string; storag
   const [open, setOpen] = useState<string | null>(null);
   const [folder, setFolder] = useState('');
   const [filter, setFilter] = useState('');
+  const [filters, setFilters] = useState<FileSearchFilters>({});
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const filterButton = useRef<HTMLButtonElement>(null);
+  const filterCount = [filters.from, filters.to, filters.tag?.trim()].filter(Boolean).length;
+  const reversed = !!(filters.from && filters.to && filters.from > filters.to);
+  const query = filter.trim();
+  const canSearch = !reversed && (query.length >= 2 || (!query && filterCount > 0));
   const [contentSearch, setContentSearch] = useState<{ phase: 'idle' | 'searching' | 'done' | 'error'; report: FileSearchReport | null; error: string }>({ phase: 'idle', report: null, error: '' });
   const searchAbort = useRef<AbortController | null>(null);
   useEffect(() => () => { searchAbort.current?.abort(); }, []);
@@ -47,7 +54,7 @@ export function DiaryFiles({ userId, storage, active }: { userId: string; storag
     searchAbort.current?.abort();
     searchAbort.current = null;
     setContentSearch({ phase: 'idle', report: null, error: '' });
-  }, [filter]);
+  }, [filter, filters, active]);
   const [notice, setNotice] = useState('');
   const [newOpen, setNewOpen] = useState(false);
   const [trashOpen, setTrashOpen] = useState(false);
@@ -159,14 +166,16 @@ export function DiaryFiles({ userId, storage, active }: { userId: string; storag
   };
 
   const runContentSearch = async () => {
-    const q = filter.trim();
-    if (q.length < 2) return;
+    if (!canSearch) return;
     searchAbort.current?.abort();
     const ac = new AbortController();
     searchAbort.current = ac;
     setContentSearch({ phase: 'searching', report: null, error: '' });
     try {
-      const report = await searchMarkdownFolder({ path: '', query: q, kind: 'text', signal: ac.signal, list: listFiles, read: readFile });
+      const report = await searchMarkdownFolder({
+        path: '', query, kind: 'text', filters, signal: ac.signal,
+        list: (path) => listFiles(path, ac.signal), read: (path) => readFile(path, ac.signal),
+      });
       if (live.current && !ac.signal.aborted) setContentSearch({ phase: 'done', report, error: '' });
     } catch (e) {
       if (live.current && !ac.signal.aborted) setContentSearch({ phase: 'error', report: null, error: plainError(e, t('diary.fi.readFolderFailed')) });
@@ -187,28 +196,61 @@ export function DiaryFiles({ userId, storage, active }: { userId: string; storag
           <Button size="sm" variant="outline" onClick={() => setTrashOpen(true)}>{t('diary.fi.trash')}</Button>
           <Button size="sm" variant="outline" onClick={() => setTransferOpen(true)}>{t('diary.fi.importExport')}</Button>
         </div>
-        <label htmlFor="diary-file-filter" className="sr-only">{t('diary.fi.find')}</label>
-        <Input id="diary-file-filter" type="search" placeholder={t('diary.fi.find')} value={filter} onChange={(e) => setFilter(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && filter.trim().length >= 2) { e.preventDefault(); void runContentSearch(); } }} />
-        {filter.trim().length >= 2 && (
+        <form className="flex min-w-0 flex-col gap-2" onSubmit={(e) => { e.preventDefault(); void runContentSearch(); }}>
+          <label htmlFor="diary-file-filter" className="sr-only">{t('diary.fi.find')}</label>
           <div className="flex items-center gap-2">
-            {contentSearch.phase === 'searching' ? (
-              <Button type="button" size="sm" variant="ghost" className="phone:min-h-touch" onClick={stopContentSearch}>{t('diary.fi.stopSearch')}</Button>
-            ) : (
-              <Button type="button" size="sm" variant="secondary" data-diary-content-search="" className="phone:min-h-touch" onClick={() => void runContentSearch()}>{t('diary.fi.searchContents')}</Button>
-            )}
-            {contentSearch.phase === 'searching' && <span role="status" className="text-xs text-fg-subtle">{t('diary.fi.searchingContents')}</span>}
+            <Input id="diary-file-filter" type="search" className="min-h-touch min-w-0" placeholder={t('diary.fi.find')} value={filter} onChange={(e) => setFilter(e.target.value)} />
+            <Button type="button" ref={filterButton} data-diary-filters="" variant={filterCount ? 'secondary' : 'ghost'} size="icon"
+              className="min-h-touch min-w-touch" aria-expanded={filtersOpen} aria-controls="diary-file-filters"
+              aria-label={t('diary.fi.filters')} onClick={() => setFiltersOpen(!filtersOpen)}>
+              <SlidersHorizontal aria-hidden />
+              {filterCount > 0 && <span className="text-xs text-brand">{filterCount}</span>}
+            </Button>
           </div>
-        )}
+          <div id="diary-file-filters" hidden={!filtersOpen}>
+            <div className="flex min-w-0 flex-col gap-2 rounded-lg bg-surface p-3">
+              <label className="flex min-w-0 flex-col gap-1 text-xs text-fg-muted">
+                {t('diary.fi.hashtag')}
+                <Input id="diary-file-tag" className="min-h-touch min-w-0 text-fg" placeholder="#" autoComplete="off" spellCheck={false} maxLength={81}
+                  value={filters.tag ?? ''} onChange={(e) => setFilters({ ...filters, tag: e.target.value })} />
+              </label>
+              <p id="diary-date-hint" className="text-xs text-fg-subtle">{t('diary.fi.dateHint')}</p>
+              {(['from', 'to'] as const).map((key) => (
+                <label key={key} className="flex min-w-0 flex-wrap items-center justify-between gap-1 text-xs text-fg-muted">
+                  {key === 'from' ? t('diary.fi.fromDate') : t('diary.fi.throughDate')}
+                  <Input id={`diary-file-${key}`} type="date" className="min-h-touch w-40 min-w-0 max-w-full px-2 text-fg"
+                    aria-describedby="diary-date-hint" aria-invalid={reversed} min={key === 'to' ? filters.from : undefined}
+                    value={filters[key] ?? ''} onChange={(e) => setFilters({ ...filters, [key]: e.target.value })} />
+                </label>
+              ))}
+              {filterCount > 0 && (
+                <Button type="button" variant="ghost" size="sm" data-diary-clear-filters="" className="min-h-touch"
+                  onClick={() => { setFilters({}); filterButton.current?.focus(); }}>{t('diary.fi.clearFilters')}</Button>
+              )}
+            </div>
+          </div>
+          {reversed && <p role="alert" className="text-xs text-danger">{t('diary.fi.dateOrder')}</p>}
+          {(query.length >= 2 || filterCount > 0) && (
+            <div className="flex flex-wrap items-center gap-2">
+              {contentSearch.phase === 'searching' ? (
+                <Button type="button" size="sm" variant="ghost" className="min-h-touch" onClick={stopContentSearch}>{t('diary.fi.stopSearch')}</Button>
+              ) : (
+                <Button type="submit" size="sm" variant="secondary" data-diary-content-search="" className="min-h-touch" disabled={!canSearch}>{t('diary.fi.searchContents')}</Button>
+              )}
+              {contentSearch.phase === 'searching' && <span role="status" className="text-xs text-fg-subtle">{t('diary.fi.searchingContents')}</span>}
+            </div>
+          )}
+        </form>
         {contentSearch.phase === 'error' && <p role="alert" className="text-xs text-danger">{contentSearch.error}</p>}
         {contentSearch.phase === 'done' && contentSearch.report && (
-          <div data-diary-content-results="" className="flex flex-col gap-1 rounded-md bg-surface p-2">
+          <div data-diary-content-results="" aria-live="polite" className="flex flex-col gap-1 rounded-md bg-surface p-2">
             {contentSearch.report.results.length === 0 ? (
               <p className="text-xs text-fg-subtle">{t('diary.fi.noContentMatch')}</p>
             ) : (
               <ul aria-label={t('diary.fi.contentResultsAria')} className="flex max-h-60 list-none flex-col gap-0.5 overflow-y-auto">
                 {contentSearch.report.results.map((hit) => (
                   <li key={hit.path}>
-                    <button type="button" data-diary-content-hit={hit.path} onClick={() => goTo(hit.path)} className={cn('flex min-h-9 w-full flex-col items-start rounded-md px-2 py-1 text-left text-xs hover:bg-hover', hit.path === open ? 'bg-selected' : 'text-fg-muted')}>
+                    <button type="button" data-diary-content-hit={hit.path} onClick={() => goTo(hit.path)} className={cn('flex min-h-touch w-full flex-col items-start rounded-md px-2 py-1 text-left text-xs hover:bg-hover', hit.path === open ? 'bg-selected' : 'text-fg-muted')}>
                       <span className="font-medium text-fg">{hit.path}</span>
                       <span className="line-clamp-2 break-words text-fg-subtle">{hit.snippet}</span>
                     </button>
