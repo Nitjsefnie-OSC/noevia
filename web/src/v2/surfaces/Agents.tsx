@@ -1125,9 +1125,11 @@ const OUTPUT_KIND_KEY = { page: 'agents.out.kPage', design: 'agents.out.kDesign'
 
 function BriefingScheduleCard() {
   const t = useT();
+  const browserTz = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; } catch { return 'UTC'; } })();
   const [enabled, setEnabled] = useState(true);
   const [hour, setHour] = useState(8);
   const [minute, setMinute] = useState(0);
+  const [timezone, setTimezone] = useState(browserTz);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
 
@@ -1140,6 +1142,7 @@ function BriefingScheduleCard() {
         setEnabled(Boolean(data.schedule.enabled));
         if (typeof data.schedule.hour === 'number') setHour(data.schedule.hour);
         if (typeof data.schedule.minute === 'number') setMinute(data.schedule.minute);
+        if (typeof data.schedule.timezone === 'string' && data.schedule.timezone && data.schedule.timezone !== 'UTC') setTimezone(data.schedule.timezone);
       })
       .catch(() => undefined);
     return () => { active = false; };
@@ -1152,7 +1155,7 @@ function BriefingScheduleCard() {
       const r = await fetch('/api/agents/briefing/schedule', {
         method: 'PUT',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ enabled, hour, minute }),
+        body: JSON.stringify({ enabled, hour, minute, timezone }),
       });
       if (!r.ok) {
         setStatus({ tone: 'err', text: t('agents.briefing.saveError') });

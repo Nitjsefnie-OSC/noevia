@@ -254,10 +254,12 @@ impl Service {
                     let dir_tick = dir_bg.clone();
                     let svc_tick = Arc::clone(&svc_bg);
                     let now = crate::identity::now_ms();
+                    let store_check = Arc::clone(&svc_tick.store);
                     let due = crate::agents_routes::tick_briefing_schedules(
                         &dir_tick,
                         now,
                         &mut last_fired,
+                        |u| store_check.settings(u).map(|st| st.paused).unwrap_or(true),
                         |_| {},
                     );
                     for user in due {
