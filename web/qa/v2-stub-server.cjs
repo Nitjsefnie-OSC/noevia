@@ -1036,15 +1036,15 @@ function cliRoute(req, res, p, url, b, user, json) {
 // QA_WORKSPACES=hermes,n8n serves those apps on /app/<id>/ (the switcher's health check and its frame); POST /api/qa-workspaces {down:['hermes']} stops one, {up:['hermes']} starts it again.
 const workspaces = new Set((process.env.QA_WORKSPACES || '').split(',').filter((x) => ['hermes', 'n8n'].includes(x)));
 const qaWorkflows = {
-  mode: process.env.QA_WORKFLOWS || (configuredWorkspaces.has(n8n) ? ok : unconfigured),
+  mode: process.env.QA_WORKFLOWS || (workspaces.has('n8n') ? 'ok' : 'unconfigured'),
   nextExec: 100,
   workflows: [
-    { id: wf-1, name: Morning Brief, active: true, createdAt: 2026-12-10T08:00:00Z, updatedAt: 2026-12-13T09:00:00Z, nodesCount: 4 },
-    { id: wf-2, name: Nightly Digest, active: false, createdAt: 2026-12-11T08:00:00Z, updatedAt: 2026-12-12T18:30:00Z, nodesCount: 2 },
+    { id: 'wf-1', name: 'Morning Brief', active: true, hasWebhook: true, createdAt: '2026-12-10T08:00:00Z', updatedAt: '2026-12-13T09:00:00Z', nodesCount: 4 },
+    { id: 'wf-2', name: 'Nightly Digest', active: false, hasWebhook: false, createdAt: '2026-12-11T08:00:00Z', updatedAt: '2026-12-12T18:30:00Z', nodesCount: 2 },
   ],
   executions: [
-    { id: exec-1, workflowId: wf-1, status: success, finished: true, startedAt: 2026-12-13T09:00:00Z, stoppedAt: 2026-12-13T09:00:03Z, error: null },
-    { id: exec-2, workflowId: wf-2, status: error, finished: true, startedAt: 2026-12-13T08:00:00Z, stoppedAt: 2026-12-13T08:00:04Z, error: Synthetic timeout on webhook step },
+    { id: 'exec-1', workflowId: 'wf-1', status: 'success', finished: true, startedAt: '2026-12-13T09:00:00Z', stoppedAt: '2026-12-13T09:00:03Z', error: null },
+    { id: 'exec-2', workflowId: 'wf-2', status: 'error', finished: true, startedAt: '2026-12-13T08:00:00Z', stoppedAt: '2026-12-13T08:00:04Z', error: 'Synthetic timeout on webhook step' },
   ],
 };
 
@@ -1075,50 +1075,52 @@ http.createServer(async (req, res) => {
   const b = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) ? await body(req) : {};
   let dm;
   if (p === '/api/qa-workspaces' && req.method === 'POST') { for (const x of b.down || []) workspaces.delete(x); for (const x of b.up || []) if (['hermes', 'n8n'].includes(x)) workspaces.add(x); return json({ up: [...workspaces] }); }
-  if (p === /api/qa-workflows && req.method === POST) {
-    if (typeof b.mode === string) qaWorkflows.mode = b.mode;
+  if (p === '/api/qa-workflows' && req.method === 'POST') {
+    if (typeof b.mode === 'string') qaWorkflows.mode = b.mode;
     return json({ mode: qaWorkflows.mode });
   }
-  if (p === /api/workflows || p === /api/workflows/executions || /^\/api\/workflows\/[^/]+\/(active|run)$/.test(p)) {
-    if (qaWorkflows.mode === unauth || !state.signedIn) return json({ error: Authentication required. }, 401);
-    if (qaWorkflows.mode === forbidden || USER.role !== admin) return json({ error: Administrator access required. }, 403);
-    if (qaWorkflows.mode === unconfigured) return json({ error: Workflows integration is not configured. }, 404);
-    if (qaWorkflows.mode === fail) return json({ error: n8n is unreachable }, 502);
-    if (p === /api/workflows && req.method === GET) {
-      return json({ workflows: qaWorkflows.workflows, editorUrl: /app/n8n/ });
+  if (p === '/api/workflows' || p === '/api/workflows/executions' || /^\/api\/workflows\/[^/]+\/(active|run)$/.test(p)) {
+    if (qaWorkflows.mode === 'unauth' || !state.signedIn) return json({ error: 'Authentication required.' }, 401);
+    if (qaWorkflows.mode === 'forbidden' || USER.role !== 'admin') return json({ error: 'Administrator access required.' }, 403);
+    if (qaWorkflows.mode === 'unconfigured') return json({ error: 'Workflows integration is not configured.' }, 404);
+    if (qaWorkflows.mode === 'fail') return json({ error: 'n8n is unreachable' }, 502);
+    if (p === '/api/workflows' && req.method === 'GET') {
+      return json({ workflows: qaWorkflows.workflows.map(({ hasWebhook, ...w }) => ({ ...w, canRun: Boolean(w.active && hasWebhook) })), editorUrl: '/app/n8n/' });
     }
-    if (p === /api/workflows/executions && req.method === GET) {
-      const wfFilter = u.searchParams.get(workflowId) || ;
-      const limit = Math.max(1, Math.min(50, Number(u.searchParams.get(limit) || 25)));
+    if (p === '/api/workflows/executions' && req.method === 'GET') {
+      const wfFilter = url.searchParams.get('workflowId') || '';
+      const limit = Math.max(1, Math.min(50, Number(url.searchParams.get('limit') || 25)));
       const list = qaWorkflows.executions.filter((e) => !wfFilter || e.workflowId === wfFilter).slice(0, limit);
       return json({ executions: list });
     }
     const actM = p.match(/^\/api\/workflows\/([^/]+)\/active$/);
-    if (actM && req.method === POST) {
+    if (actM && req.method === 'POST') {
       const wf = qaWorkflows.workflows.find((w) => w.id === actM[1]);
-      if (!wf) return json({ error: workflow not found }, 404);
-      if (typeof b.active !== boolean) return json({ error: active boolean required }, 400);
+      if (!wf) return json({ error: 'workflow not found' }, 404);
+      if (typeof b.active !== 'boolean') return json({ error: 'active boolean required' }, 400);
       wf.active = b.active;
       wf.updatedAt = new Date().toISOString();
       return json({ id: wf.id, name: wf.name, active: wf.active, updatedAt: wf.updatedAt });
     }
     const runM = p.match(/^\/api\/workflows\/([^/]+)\/run$/);
-    if (runM && req.method === POST) {
+    if (runM && req.method === 'POST') {
       const wf = qaWorkflows.workflows.find((w) => w.id === runM[1]);
-      if (!wf) return json({ error: workflow not found }, 404);
+      if (!wf) return json({ error: 'workflow not found' }, 404);
+      if (!wf.hasWebhook) return json({ error: 'Manual run is unavailable via n8n public API v1 for workflows without a Webhook trigger. Open the n8n editor to run manually.', code: 'RUN_UNAVAILABLE', editorUrl: '/app/n8n/' }, 501);
+      if (!wf.active) return json({ error: 'Activate this workflow before running its webhook trigger.', code: 'WORKFLOW_INACTIVE', editorUrl: '/app/n8n/' }, 409);
       const execId = `exec-${++qaWorkflows.nextExec}`;
       qaWorkflows.executions.unshift({
         id: execId,
         workflowId: wf.id,
-        status: running,
+        status: 'running',
         finished: false,
         startedAt: new Date().toISOString(),
         stoppedAt: null,
         error: null,
       });
-      return json({ executionId: execId, workflowId: wf.id, status: running });
+      return json({ executionId: execId, workflowId: wf.id, status: 'triggered', mode: 'webhook' });
     }
-    return json({ error: method not allowed }, 405);
+    return json({ error: 'method not allowed' }, 405);
   }
 
   if (p === '/api/auth/session') return state.signedIn ? json({ user: USER }) : json({ error: 'not signed in' }, 401);

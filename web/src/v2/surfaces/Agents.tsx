@@ -1859,7 +1859,7 @@ export function AgentsSurface() {
 
   if (sub === 'workflows') {
     return (
-      <SurfaceLayout title={t('workflows.title')}>
+      <SurfaceLayout title={t('agents.workflows.title')}>
         <WorkflowsSurface />
       </SurfaceLayout>
     );

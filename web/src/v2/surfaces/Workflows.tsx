@@ -14,6 +14,7 @@ import { Button } from '../components/ui/button';
 import { Column } from '../shell/SurfaceLayout';
 import { cn } from '../lib/utils';
 import { t } from '../i18n';
+import '../i18n/agents';
 import {
   WorkflowsApiError,
   fetchWorkflowExecutions,
@@ -30,12 +31,7 @@ function formatStamp(iso: string | null): string {
   if (!iso) return '—';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleString(undefined, {
-    month: 'short',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
+  return d.toISOString().slice(0, 16).replace('T', ' ');
 }
 
 function executionStatusTone(status: string): string {
@@ -65,7 +61,11 @@ export function WorkflowsSurface() {
   const [selectedWfId, setSelectedWfId] = useState<string | null>(null);
   const [busyToggle, setBusyToggle] = useState<Record<string, boolean>>({});
   const [busyRun, setBusyRun] = useState<Record<string, boolean>>({});
-  const [actionNotice, setActionNotice] = useState<{ tone: 'info' | 'error'; text: string } | null>(null);
+  const [actionNotice, setActionNotice] = useState<{
+    tone: 'info' | 'error';
+    text: string;
+    editorHref?: string;
+  } | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
   const load = useCallback(async (filterId?: string | null) => {
@@ -93,7 +93,7 @@ export function WorkflowsSurface() {
           setState('error');
         }
       } else {
-        setErrorMsg(err instanceof Error ? err.message : t('workflows.error.generic'));
+        setErrorMsg(err instanceof Error ? err.message : t('agents.workflows.error.generic'));
         setState('error');
       }
     } finally {
@@ -120,20 +120,26 @@ export function WorkflowsSurface() {
       setWorkflows((prev) =>
         prev.map((item) =>
           item.id === wf.id
-            ? { ...item, active: updated.active, updatedAt: updated.updatedAt ?? item.updatedAt }
+            ? {
+                ...item,
+                active: updated.active,
+                canRun: updated.active ? item.canRun : false,
+                updatedAt: updated.updatedAt ?? item.updatedAt,
+              }
             : item,
         ),
       );
       setActionNotice({
         tone: 'info',
         text: updated.active
-          ? t('workflows.notice.activated', { name: wf.name })
-          : t('workflows.notice.deactivated', { name: wf.name }),
+          ? t('agents.workflows.notice.activated', { name: wf.name })
+          : t('agents.workflows.notice.deactivated', { name: wf.name }),
       });
+      await load(selectedWfId);
     } catch (err) {
       setActionNotice({
         tone: 'error',
-        text: err instanceof Error ? err.message : t('workflows.error.toggle'),
+        text: err instanceof Error ? err.message : t('agents.workflows.error.toggle'),
       });
     } finally {
       setBusyToggle((prev) => ({ ...prev, [wf.id]: false }));
@@ -148,29 +154,42 @@ export function WorkflowsSurface() {
       setActionNotice({
         tone: 'info',
         text: res.executionId
-          ? t('workflows.notice.startedId', { name: wf.name, id: res.executionId })
-          : t('workflows.notice.started', { name: wf.name }),
+          ? t('agents.workflows.notice.startedId', { name: wf.name, id: res.executionId })
+          : t('agents.workflows.notice.started', { name: wf.name }),
       });
       await load(selectedWfId);
     } catch (err) {
-      setActionNotice({
-        tone: 'error',
-        text: err instanceof Error ? err.message : t('workflows.error.run'),
-      });
+      if (err instanceof WorkflowsApiError && (err.status === 501 || err.code === 'RUN_UNAVAILABLE')) {
+        setActionNotice({
+          tone: 'error',
+          text: err.message,
+          editorHref: err.editorUrl || editorUrl,
+        });
+      } else if (err instanceof WorkflowsApiError && (err.status === 409 || err.code === 'WORKFLOW_INACTIVE')) {
+        setActionNotice({
+          tone: 'error',
+          text: t('agents.workflows.error.inactive'),
+        });
+      } else {
+        setActionNotice({
+          tone: 'error',
+          text: err instanceof Error ? err.message : t('agents.workflows.error.run'),
+        });
+      }
     } finally {
       setBusyRun((prev) => ({ ...prev, [wf.id]: false }));
     }
   };
 
   return (
-    <Column width="composer" className="flex flex-col gap-5 py-6" data-workflows-surface>
+    <Column width="composer" className="py-6"><div className="flex flex-col gap-5" data-workflows-surface>
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
             <Workflow className="size-5 shrink-0 text-fg-muted" aria-hidden="true" />
-            <h1 className="font-display text-display leading-none">{t('workflows.title')}</h1>
+            <h1 className="font-display text-display leading-none">{t('agents.workflows.title')}</h1>
           </div>
-          <p className="mt-1.5 text-sm text-fg-subtle">{t('workflows.subtitle')}</p>
+          <p className="mt-1.5 text-sm text-fg-subtle">{t('agents.workflows.subtitle')}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button
@@ -181,7 +200,7 @@ export function WorkflowsSurface() {
             data-workflows-refresh
           >
             <RefreshCw className={cn('size-4', refreshing && 'animate-spin')} aria-hidden="true" />
-            <span>{t('workflows.refresh')}</span>
+            <span>{t('agents.workflows.refresh')}</span>
           </Button>
           {state === 'ready' && (
             <a
@@ -191,7 +210,7 @@ export function WorkflowsSurface() {
               data-workflows-editor-link
               className="inline-flex min-h-11 items-center gap-1.5 rounded-md bg-bg-subtle px-3 text-sm font-medium text-fg transition-colors hover:bg-selected focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
             >
-              <span>{t('workflows.openEditor')}</span>
+              <span>{t('agents.workflows.openEditor')}</span>
               <ExternalLink className="size-4 shrink-0" aria-hidden="true" />
             </a>
           )}
@@ -204,17 +223,28 @@ export function WorkflowsSurface() {
           aria-live="polite"
           data-workflows-notice
           className={cn(
-            'rounded-lg bg-bg-subtle px-3.5 py-2.5 text-sm',
+            'flex flex-wrap items-center justify-between gap-2 rounded-lg bg-bg-subtle px-3.5 py-2.5 text-sm',
             actionNotice.tone === 'error' ? 'text-danger' : 'text-fg',
           )}
         >
-          {actionNotice.text}
+          <span>{actionNotice.text}</span>
+          {actionNotice.editorHref && (
+            <a
+              href={actionNotice.editorHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex min-h-11 items-center gap-1 font-medium text-fg underline"
+            >
+              <span>{t('agents.workflows.action.openToRun')}</span>
+              <ExternalLink className="size-3.5 shrink-0" aria-hidden="true" />
+            </a>
+          )}
         </div>
       )}
 
       {state === 'loading' && (
         <div className="rounded-xl bg-bg-subtle p-6 text-sm text-fg-subtle" data-workflows-loading>
-          {t('workflows.loading')}
+          {t('agents.workflows.loading')}
         </div>
       )}
 
@@ -222,9 +252,9 @@ export function WorkflowsSurface() {
         <div role="alert" className="flex flex-col gap-2 rounded-xl bg-bg-subtle p-6" data-workflows-unauth>
           <div className="flex items-center gap-2 font-medium text-fg">
             <ShieldAlert className="size-5 shrink-0 text-warning" aria-hidden="true" />
-            <span>{t('workflows.unauth.title')}</span>
+            <span>{t('agents.workflows.unauth.title')}</span>
           </div>
-          <p className="text-sm text-fg-subtle">{t('workflows.unauth.body')}</p>
+          <p className="text-sm text-fg-subtle">{t('agents.workflows.unauth.body')}</p>
         </div>
       )}
 
@@ -232,9 +262,9 @@ export function WorkflowsSurface() {
         <div role="alert" className="flex flex-col gap-2 rounded-xl bg-bg-subtle p-6" data-workflows-forbidden>
           <div className="flex items-center gap-2 font-medium text-fg">
             <ShieldAlert className="size-5 shrink-0 text-warning" aria-hidden="true" />
-            <span>{t('workflows.forbidden.title')}</span>
+            <span>{t('agents.workflows.forbidden.title')}</span>
           </div>
-          <p className="text-sm text-fg-subtle">{t('workflows.forbidden.body')}</p>
+          <p className="text-sm text-fg-subtle">{t('agents.workflows.forbidden.body')}</p>
         </div>
       )}
 
@@ -242,9 +272,9 @@ export function WorkflowsSurface() {
         <div className="flex flex-col gap-2 rounded-xl bg-bg-subtle p-6" data-workflows-unconfigured>
           <div className="flex items-center gap-2 font-medium text-fg">
             <Workflow className="size-5 shrink-0 text-fg-muted" aria-hidden="true" />
-            <span>{t('workflows.unconfigured.title')}</span>
+            <span>{t('agents.workflows.unconfigured.title')}</span>
           </div>
-          <p className="text-sm text-fg-subtle">{t('workflows.unconfigured.body')}</p>
+          <p className="text-sm text-fg-subtle">{t('agents.workflows.unconfigured.body')}</p>
         </div>
       )}
 
@@ -252,9 +282,9 @@ export function WorkflowsSurface() {
         <div role="alert" className="flex flex-col gap-3 rounded-xl bg-bg-subtle p-6" data-workflows-error>
           <div className="flex items-center gap-2 font-medium text-danger">
             <AlertCircle className="size-5 shrink-0" aria-hidden="true" />
-            <span>{t('workflows.error.title')}</span>
+            <span>{t('agents.workflows.error.title')}</span>
           </div>
-          <p className="text-sm text-fg-subtle">{errorMsg || t('workflows.error.generic')}</p>
+          <p className="text-sm text-fg-subtle">{errorMsg || t('agents.workflows.error.generic')}</p>
           <div>
             <Button
               variant="secondary"
@@ -262,7 +292,7 @@ export function WorkflowsSurface() {
               onClick={() => void load(selectedWfId)}
               data-workflows-retry
             >
-              {t('workflows.retry')}
+              {t('agents.workflows.retry')}
             </Button>
           </div>
         </div>
@@ -273,14 +303,14 @@ export function WorkflowsSurface() {
           <section aria-labelledby="workflows-list-heading" className="flex flex-col gap-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 id="workflows-list-heading" className="text-sm font-medium text-fg-muted">
-                {t('workflows.list.heading')}
+                {t('agents.workflows.list.heading')}
               </h2>
-              <span className="text-xs text-fg-subtle">{t('workflows.authoringNote')}</span>
+              <span className="text-xs text-fg-subtle">{t('agents.workflows.authoringNote')}</span>
             </div>
 
             {workflows.length === 0 ? (
               <div className="rounded-xl bg-bg-subtle p-6 text-sm text-fg-subtle" data-workflows-empty>
-                {t('workflows.empty')}
+                {t('agents.workflows.empty')}
               </div>
             ) : (
               <ul className="flex flex-col gap-2.5" data-workflows-list>
@@ -314,11 +344,11 @@ export function WorkflowsSurface() {
                               wf.active ? 'bg-surface text-success' : 'bg-surface text-fg-subtle',
                             )}
                           >
-                            {wf.active ? t('workflows.state.active') : t('workflows.state.inactive')}
+                            {wf.active ? t('agents.workflows.state.active') : t('agents.workflows.state.inactive')}
                           </span>
                         </div>
                         <p className="mt-0.5 text-xs text-fg-subtle">
-                          {t('workflows.meta', {
+                          {t('agents.workflows.meta', {
                             nodes: wf.nodesCount,
                             updated: formatStamp(wf.updatedAt),
                           })}
@@ -330,24 +360,37 @@ export function WorkflowsSurface() {
                           variant="ghost"
                           role="switch"
                           aria-checked={wf.active}
-                          aria-label={t('workflows.toggle.aria', { name: wf.name || wf.id })}
+                          aria-label={t('agents.workflows.toggle.aria', { name: wf.name || wf.id })}
                           disabled={toggling}
                           onClick={() => void handleToggle(wf)}
                           className="min-h-11 px-3"
                           data-workflow-toggle={wf.id}
                         >
-                          {wf.active ? t('workflows.action.deactivate') : t('workflows.action.activate')}
+                          {wf.active ? t('agents.workflows.action.deactivate') : t('agents.workflows.action.activate')}
                         </Button>
-                        <Button
-                          variant="secondary"
-                          disabled={running}
-                          onClick={() => void handleRun(wf)}
-                          className="min-h-11 gap-1.5 px-3"
-                          data-workflow-run={wf.id}
-                        >
-                          <Play className="size-3.5 shrink-0" aria-hidden="true" />
-                          <span>{running ? t('workflows.action.running') : t('workflows.action.run')}</span>
-                        </Button>
+                        {wf.canRun ? (
+                          <Button
+                            variant="secondary"
+                            disabled={running}
+                            onClick={() => void handleRun(wf)}
+                            className="min-h-11 gap-1.5 px-3"
+                            data-workflow-run={wf.id}
+                          >
+                            <Play className="size-3.5 shrink-0" aria-hidden="true" />
+                            <span>{running ? t('agents.workflows.action.running') : t('agents.workflows.action.run')}</span>
+                          </Button>
+                        ) : (
+                          <a
+                            href={editorUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            data-workflow-open-n8n={wf.id}
+                            className="inline-flex min-h-11 items-center gap-1.5 rounded-md bg-surface px-3 text-xs font-medium text-fg-muted transition-colors hover:bg-selected hover:text-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                          >
+                            <span>{t('agents.workflows.action.openToRun')}</span>
+                            <ExternalLink className="size-3.5 shrink-0" aria-hidden="true" />
+                          </a>
+                        )}
                       </div>
                     </li>
                   );
@@ -359,7 +402,7 @@ export function WorkflowsSurface() {
           <section aria-labelledby="workflows-exec-heading" className="flex flex-col gap-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 id="workflows-exec-heading" className="text-sm font-medium text-fg-muted">
-                {t('workflows.executions.heading')}
+                {t('agents.workflows.executions.heading')}
               </h2>
               {selectedWfId && (
                 <Button
@@ -368,14 +411,14 @@ export function WorkflowsSurface() {
                   onClick={() => setSelectedWfId(null)}
                   data-workflows-clear-filter
                 >
-                  {t('workflows.executions.showAll')}
+                  {t('agents.workflows.executions.showAll')}
                 </Button>
               )}
             </div>
 
             {executions.length === 0 ? (
               <div className="rounded-xl bg-bg-subtle p-5 text-sm text-fg-subtle" data-workflows-executions-empty>
-                {t('workflows.executions.empty')}
+                {t('agents.workflows.executions.empty')}
               </div>
             ) : (
               <ul className="flex flex-col gap-2" data-workflows-executions>
@@ -412,6 +455,6 @@ export function WorkflowsSurface() {
           </section>
         </>
       )}
-    </Column>
+    </div></Column>
   );
 }

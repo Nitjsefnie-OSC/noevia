@@ -4,6 +4,7 @@ export interface WorkflowItem {
   id: string;
   name: string;
   active: boolean;
+  canRun: boolean;
   createdAt: string | null;
   updatedAt: string | null;
   nodesCount: number;
@@ -39,15 +40,20 @@ export interface WorkflowRunResponse {
   executionId: string | null;
   workflowId: string;
   status: string;
+  mode?: string;
 }
 
 export class WorkflowsApiError extends Error {
   status: number;
+  code?: string;
+  editorUrl?: string;
 
-  constructor(message: string, status: number) {
+  constructor(message: string, status: number, code?: string, editorUrl?: string) {
     super(message);
     this.name = 'WorkflowsApiError';
     this.status = status;
+    this.code = code;
+    this.editorUrl = editorUrl;
   }
 }
 
@@ -70,11 +76,11 @@ async function workflowsFetch<T>(path: string, init: RequestInit & { json?: unkn
     }
   }
   if (!resp.ok) {
-    const msg =
-      parsed && typeof parsed === 'object' && 'error' in parsed && typeof (parsed as { error?: unknown }).error === 'string'
-        ? (parsed as { error: string }).error
-        : `HTTP ${resp.status}`;
-    throw new WorkflowsApiError(msg, resp.status);
+    const obj = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+    const msg = obj && typeof obj.error === 'string' ? obj.error : `HTTP ${resp.status}`;
+    const code = obj && typeof obj.code === 'string' ? obj.code : undefined;
+    const editorUrl = obj && typeof obj.editorUrl === 'string' ? obj.editorUrl : undefined;
+    throw new WorkflowsApiError(msg, resp.status, code, editorUrl);
   }
   return parsed as T;
 }
@@ -82,8 +88,11 @@ async function workflowsFetch<T>(path: string, init: RequestInit & { json?: unkn
 /** Lists workflows from the real n8n integration via GET /api/workflows. */
 export async function fetchWorkflows(): Promise<WorkflowsListResponse> {
   const raw = await workflowsFetch<Partial<WorkflowsListResponse>>('/api/workflows');
+  const workflows = Array.isArray(raw?.workflows)
+    ? raw.workflows.map((w) => ({ ...w, canRun: Boolean(w.canRun) }))
+    : [];
   return {
-    workflows: Array.isArray(raw?.workflows) ? raw.workflows : [],
+    workflows,
     editorUrl: typeof raw?.editorUrl === 'string' && raw.editorUrl ? raw.editorUrl : '/app/n8n/',
   };
 }
