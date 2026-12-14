@@ -104,9 +104,19 @@ test('agent home renders hook contract, ordered sections, deduplicated rows, and
     await d.setValue(ta, 'Check backups');
     assert.equal(review.disabled, false);
     assert.equal(comp.querySelector('[type="submit"]'), null, 'no direct launch without a dispatch contract');
+    const provider = comp.querySelector('[data-draft-provider]');
+    await d.click(provider);
+    const picker = await d.waitFor(() => d.q('[data-draft-picker]'), { what: 'provider choices' });
+    const options = [...picker.querySelectorAll('input[type="radio"]')];
+    assert.deepEqual(options.map(o => o.value), ['auto', 'low', 'high']);
+    assert.ok(options[0].checked);
+    await d.click(options[2]);
+    assert.deepEqual(options.map(o => o.checked), [false, false, true]);
+    await d.click(provider);
     await d.click(review);
     const preview = await d.waitFor(() => d.q('[data-draft-summary]'), { what: 'local review' });
     assert.match(preview.textContent, /Check backups/);
+    assert.match(preview.textContent, /Effort · High/);
     await d.click(d.q('[data-draft-close]'));
     assert.equal(ta.value, 'Check backups');
     assert.equal(posts.length, 0, 'no network dispatch on draft');
@@ -228,8 +238,8 @@ test('agent home preserves Feed, Tasks and Access subroutes and translates in Ge
   };
   await withDom(server, { role: 'admin', hash: '#/agents', language: 'de-DE', handler }, async (d) => {
     await mountAgents(d, '#/agents');
-    const h1 = await d.waitFor(() => d.q('[data-agent-hero] h1'), { what: 'German hero' });
-    assert.doesNotMatch(h1.textContent, /What should Noevia/, 'hero heading is translated in de-DE');
+    // The heading mounts before the lazy German catalogue and the empty feed have both resolved.
+    await d.waitFor(() => d.q('[data-agent-hero] h1')?.textContent === 'Was soll Noevia erledigen?', { what: 'German empty-state heading' });
     // Subroute #/agents/tasks still opens TasksTab with back-to-home link.
     await mountAgents(d, '#/agents/tasks');
     await d.waitFor(() => d.qa('[role="tab"]').length >= 2, { what: 'existing subroute tabs preserved' });
