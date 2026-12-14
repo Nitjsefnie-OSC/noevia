@@ -486,6 +486,25 @@ jobs:
       - name: Docker Hub pull-through mirror
         if: env.RUN_JOB == 'true'
         run: .github/scripts/docker-hub-mirror.sh
+      # The image's Rust stages (the front, the planner, dav-parse) compile for about 6 minutes from scratch on every run.
+      # BuildKit's layer cache is kept between runs (docker-container builder, local cache directory restored and saved by
+      # actions/cache). A layer is reused only when its inputs are byte-identical, so a change under rs/ rebuilds them and
+      # anything else reuses them; the cache is keyed on the inputs of those stages and saved once per distinct key.
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+        if: env.RUN_JOB == 'true'
+        with:
+          # The builder container does not use the daemon's registry mirror (the step above): same mirror for its pulls.
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
+      - name: Restore the image layer cache
+        if: env.RUN_JOB == 'true'
+        id: layercache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/buildx-cache
+          key: web-image-layers-${{ hashFiles('rs/**', 'web/package-lock.json', 'core/server/dav-parse.lock') }}
+          restore-keys: web-image-layers-
       - name: Build web image with build-web-release.sh
         if: env.RUN_JOB == 'true'
         env:
@@ -493,7 +512,15 @@ jobs:
           SHA: ${{ steps.assemble.outputs.sha }}
           # The client/server suites run in the sharded "Web qualification tests" jobs, not inside this build.
           WEB_QUALIFY_TESTS: '0'
-        run: bash deploy/tools/build-web-release.sh "$SHA" "$TREE"
+          # --load puts the image in the daemon's store for the steps below; the cache is written to a fresh directory
+          # (writing over the one being read from would keep growing it) and swapped in afterwards.
+          NOEVIA_WEB_BUILD_EXTRA_ARGS: >-
+            --load
+            --cache-from type=local,src=${{ runner.temp }}/buildx-cache
+            --cache-to type=local,dest=${{ runner.temp }}/buildx-cache-new,mode=max
+        run: |
+          bash deploy/tools/build-web-release.sh "$SHA" "$TREE"
+          if [ -d "$RUNNER_TEMP/buildx-cache-new" ]; then rm -rf "$RUNNER_TEMP/buildx-cache"; mv "$RUNNER_TEMP/buildx-cache-new" "$RUNNER_TEMP/buildx-cache"; fi
       - name: Verify OCI revision labels on built web image
         if: env.RUN_JOB == 'true'
         env:
