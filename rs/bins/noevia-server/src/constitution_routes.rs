@@ -1,7 +1,7 @@
 //! Versioned, SHA-256 hash-pinned Core Constitution storage and role-gated routes.
 //!
 //!   GET  /api/constitution                 — any signed-in user (members read-only)
-//!   PUT  /api/admin/constitution           — admin cookie session only (audited)
+//!   PUT  /api/admin/constitution           — admin cookie session only (audited; a request with an Authorization header is refused)
 //!   GET  /api/admin/constitution/history   — admin only
 //!   POST /api/admin/constitution/rollback  — admin cookie session only (audited, hash-verified)
 
@@ -14,10 +14,18 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
+use std::io::Write;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 const MAX_CONTENT_BYTES: usize = 128 * 1024;
 const MAX_SUMMARY_CHARS: usize = 200;
+
+/// One writer at a time across load index -> write -> save index, for PUT and rollback alike (two writers
+/// would otherwise take the same `seq`, and one version would vanish).
+static WRITE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// Makes every temp file name unique, so two writers never share one.
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub fn owns(path: &str) -> bool {
     matches!(
@@ -39,10 +47,21 @@ struct VersionEntry {
     filename: String,
 }
 
+/// A change of the active version that is not a new write (a rollback): who and when, kept in the index.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct EventEntry {
+    kind: String,
+    seq: u64,
+    by: String,
+    at: i64,
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct ConstitutionIndex {
     active_seq: Option<u64>,
     versions: Vec<VersionEntry>,
+    #[serde(default)]
+    events: Vec<EventEntry>,
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -72,10 +91,44 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)?;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let tmp = path.with_file_name(format!(
+        ".{name}.{}.{}.tmp",
+        std::process::id(),
+        TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let written = (|| {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        // The bytes are on disk before the rename makes them the file.
+        f.sync_all()
+    })();
+    if let Err(e) = written.and_then(|()| std::fs::rename(&tmp, path)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    // And the rename itself is on disk.
+    if let Some(parent) = path.parent() {
+        std::fs::File::open(parent)?.sync_all()?;
+    }
     Ok(())
+}
+
+/// The version `entry` names, read from its pinned file (never overwritten) and checked against its hash.
+fn read_pinned(root: &Path, entry: &VersionEntry) -> Option<Vec<u8>> {
+    let bytes = std::fs::read(versions_dir(root).join(&entry.filename)).ok()?;
+    (sha256_hex(&bytes) == entry.sha256).then_some(bytes)
+}
+
+/// `CONSTITUTION.md` is a derived copy of the active version, written after the index names it. A failure here
+/// loses nothing: reads come from the pinned file.
+fn write_derived(root: &Path, bytes: &[u8]) {
+    if atomic_write(&active_path(root), bytes).is_err() {
+        eprintln!("[constitution] derived CONSTITUTION.md copy not written");
+    }
 }
 
 fn load_index(root: &Path) -> Result<ConstitutionIndex, String> {
@@ -87,7 +140,17 @@ fn load_index(root: &Path) -> Result<ConstitutionIndex, String> {
     serde_json::from_slice(&bytes).map_err(|_| "corrupt constitution index".to_string())
 }
 
+/// Test hook: the roots whose next index saves fail (a write that reached the version file but not the index).
+#[doc(hidden)]
+pub static FAIL_INDEX_SAVE: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
 fn save_index(root: &Path, idx: &ConstitutionIndex) -> Result<(), String> {
+    if FAIL_INDEX_SAVE
+        .lock()
+        .is_ok_and(|v| v.iter().any(|r| r == root))
+    {
+        return Err("failed to write index".to_string());
+    }
     let bytes =
         serde_json::to_vec_pretty(idx).map_err(|_| "failed to serialize index".to_string())?;
     atomic_write(&index_path(root), &bytes).map_err(|_| "failed to write index".to_string())
@@ -161,13 +224,9 @@ pub async fn serve(
         let Some(entry) = idx.versions.iter().find(|v| v.seq == active_seq) else {
             return hash_mismatch();
         };
-        let bytes = match std::fs::read(active_path(&root)) {
-            Ok(b) => b,
-            Err(_) => return hash_mismatch(),
-        };
-        if sha256_hex(&bytes) != entry.sha256 {
+        let Some(bytes) = read_pinned(&root, entry) else {
             return hash_mismatch();
-        }
+        };
         let content = String::from_utf8_lossy(&bytes).into_owned();
         return json_resp(
             StatusCode::OK,
@@ -188,6 +247,13 @@ pub async fn serve(
     // All /api/admin/constitution* routes require Admin role.
     if !is_admin {
         return err(StatusCode::FORBIDDEN, "Administrator access required.");
+    }
+    // ... and a signed-in cookie session: a token (service or device) is never enough for these routes.
+    if parts.headers.contains_key(header::AUTHORIZATION) {
+        return err(
+            StatusCode::FORBIDDEN,
+            "These routes need a signed-in cookie session.",
+        );
     }
 
     if path == "/api/admin/constitution/history" {
@@ -214,7 +280,13 @@ pub async fn serve(
             .collect();
         return json_resp(
             StatusCode::OK,
-            &json!({ "activeSeq": idx.active_seq, "versions": versions }),
+            &json!({
+                "activeSeq": idx.active_seq,
+                "versions": versions,
+                "events": idx.events.iter().map(|e| json!({
+                    "kind": e.kind, "seq": e.seq, "by": e.by, "at": e.at,
+                })).collect::<Vec<_>>(),
+            }),
         );
     }
 
@@ -246,6 +318,7 @@ pub async fn serve(
             .take(MAX_SUMMARY_CHARS)
             .collect();
 
+        let _write = WRITE_LOCK.lock().await;
         let mut idx = match load_index(&root) {
             Ok(i) => i,
             Err(m) => return err(StatusCode::INTERNAL_SERVER_ERROR, &m),
@@ -254,9 +327,8 @@ pub async fn serve(
         let sha = sha256_hex(content.as_bytes());
         let short = &sha[..12.min(sha.len())];
         let filename = format!("{seq}-{short}.md");
-        if atomic_write(&versions_dir(&root).join(&filename), content.as_bytes()).is_err()
-            || atomic_write(&active_path(&root), content.as_bytes()).is_err()
-        {
+        let pinned = versions_dir(&root).join(&filename);
+        if atomic_write(&pinned, content.as_bytes()).is_err() {
             return err(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "failed to persist constitution",
@@ -272,8 +344,11 @@ pub async fn serve(
         });
         idx.active_seq = Some(seq);
         if let Err(m) = save_index(&root, &idx) {
+            // The index did not take it: the previous version stays the active one.
+            let _ = std::fs::remove_file(&pinned);
             return err(StatusCode::INTERNAL_SERVER_ERROR, &m);
         }
+        write_derived(&root, content.as_bytes());
         eprintln!(
             "[audit] constitution.write user_id={} seq={} sha256={}",
             id.user.id, seq, sha
@@ -300,6 +375,7 @@ pub async fn serve(
         let Some(target_seq) = parsed.get("seq").and_then(Value::as_u64) else {
             return err(StatusCode::BAD_REQUEST, "seq integer required");
         };
+        let _write = WRITE_LOCK.lock().await;
         let mut idx = match load_index(&root) {
             Ok(i) => i,
             Err(m) => return err(StatusCode::INTERNAL_SERVER_ERROR, &m),
@@ -307,23 +383,20 @@ pub async fn serve(
         let Some(entry) = idx.versions.iter().find(|v| v.seq == target_seq).cloned() else {
             return err(StatusCode::NOT_FOUND, "constitution version not found");
         };
-        let bytes = match std::fs::read(versions_dir(&root).join(&entry.filename)) {
-            Ok(b) => b,
-            Err(_) => return hash_mismatch(),
-        };
-        if sha256_hex(&bytes) != entry.sha256 {
+        let Some(bytes) = read_pinned(&root, &entry) else {
             return hash_mismatch();
-        }
-        if atomic_write(&active_path(&root), &bytes).is_err() {
-            return err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "failed to restore constitution",
-            );
-        }
+        };
         idx.active_seq = Some(entry.seq);
+        idx.events.push(EventEntry {
+            kind: "rollback".to_string(),
+            seq: entry.seq,
+            by: id.user.id.clone(),
+            at: now,
+        });
         if let Err(m) = save_index(&root, &idx) {
             return err(StatusCode::INTERNAL_SERVER_ERROR, &m);
         }
+        write_derived(&root, &bytes);
         eprintln!(
             "[audit] constitution.rollback user_id={} seq={} sha256={}",
             id.user.id, entry.seq, entry.sha256

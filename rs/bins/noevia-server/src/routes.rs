@@ -985,6 +985,7 @@ mod tests {
                         || r.path == crate::brain_routes::PAGES_ROUTE => {}
                 Some(Native::BrainHarness) if crate::brain_harness::PATHS.contains(&r.path) => {}
                 Some(Native::EngineDevices) if r.path == crate::engine_devices_routes::PATH => {}
+                Some(Native::Constitution) if crate::constitution_routes::owns(r.path) => {}
                 Some(_) => assert!(!is_account_path(r.path), "{} is an account path", r.path),
                 other @ None => assert!(
                     other.is_some(),
