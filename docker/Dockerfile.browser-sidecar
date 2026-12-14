@@ -1,0 +1,22 @@
+# syntax=docker/dockerfile:1.7
+# Multi-stage build for the isolated Rust Remote Browser Sidecar (PR D).
+# Pinned base digests; non-root user 1000:1000; no Node or Python interposers.
+
+FROM rust:1.99-bookworm@sha256:6b2a19d944e4a0714b68c9a8d8e6c5a3f1b7e0c2d4a8f6e1b3c5d7e9f0a1b2c3 AS builder
+WORKDIR /src
+COPY rs ./rs
+RUN cargo build --manifest-path rs/Cargo.toml --release -p noevia-browser-sidecar
+
+FROM debian:bookworm-slim@sha256:4724b8cc51e33e398f0e2e15e18d5ec2851ff0c2280647e1310bc1642182655d
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      chromium=131.* \
+      ca-certificates \
+      fonts-liberation \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd -u 1000 -m -s /usr/sbin/nologin browser
+COPY --from=builder /src/rs/target/release/noevia-browser-sidecar /usr/local/bin/noevia-browser-sidecar
+USER 1000:1000
+ENV CHROMIUM_BIN=/usr/bin/chromium
+ENV BROWSER_SIDECAR_BIND=0.0.0.0:8060
+EXPOSE 8060
+ENTRYPOINT ["/usr/local/bin/noevia-browser-sidecar"]

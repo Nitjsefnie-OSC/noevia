@@ -265,8 +265,8 @@ test('Agents is a hub with Feed (default), Tasks, Outputs and Access sub-tabs', 
   assert.match(agents, /t\('agents\.access\.vault'\)/);
   assert.match(agents, /t\('agents\.access\.suggested'\)/);
   assert.match(agents, /<TabsTrigger value="desktop">\{t\('agents\.insp\.browser'\)\}<\/TabsTrigger>/);
-  assert.match(agents, /t\('agents\.desktop\.youControl'\)/);
-  assert.match(agents, /t\('agents\.desktop\.snapshot'\)/);
+  assert.match(agents, /t\('agents\.desktop\.start'\)/);
+  assert.match(agents, /t\('agents\.desktop\.end'\)/);
   const mock = fs.readFileSync(path.join(V2, 'data', 'mock.ts'), 'utf8');
   assert.match(mock, /CHANNELS = \['server-management', 'school', 'small-business'\]/);
   for (const g of ['Files & docs', 'Mail', 'Calendar', 'Server \/ SSH', 'Encrypted credentials vault', 'Remote browser container']) {

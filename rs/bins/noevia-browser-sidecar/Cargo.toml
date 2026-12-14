@@ -1,0 +1,22 @@
+[package]
+name = "noevia-browser-sidecar"
+version = "0.1.0"
+description = "Isolated Rust CDP control sidecar around pinned headless Chromium for Agents Remote Browser"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+axum = "0.8"
+base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "process", "sync", "time"] }
+url = "2"
+browser-cdp = { path = "../../crates/browser-cdp" }
+browser-task = { path = "../../crates/browser-task" }

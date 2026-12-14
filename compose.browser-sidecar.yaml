@@ -1,0 +1,61 @@
+# Remote Browser Sidecar (PR D — approved 2026-12-14 L0)
+# Feature flag NOEVIA_FEATURE_BROWSER_EXECUTOR defaults OFF in prod.
+# Sidecar has NO access to the grant signing key or grants file; only web + browser-egress hold the key.
+services:
+  web:
+    environment:
+      NOEVIA_FEATURE_BROWSER_EXECUTOR: "${NOEVIA_FEATURE_BROWSER_EXECUTOR:-off}"
+      BROWSER_SIDECAR_URL: "http://browser-sidecar:8090"
+      CODE_EGRESS_GRANT_KEY_FILE: "/run/browser-egress/grant.key"
+    volumes:
+      - browser-egress-key:/run/browser-egress:ro
+    networks:
+      - default
+      - noevia-browser-net
+
+  browser-egress:
+    image: "${NOEVIA_EGRESS_IMAGE:-noevia-egress-rs:latest}"
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      CODE_EGRESS_BIND: "browser-egress"
+      CODE_EGRESS_PORT: "8040"
+      CODE_EGRESS_GRANT_KEY_FILE: "/run/browser-egress/grant.key"
+    volumes:
+      - browser-egress-key:/run/browser-egress:ro
+    networks:
+      - noevia-browser-net
+      - default
+
+  browser-sidecar:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.browser-sidecar
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=512m,noexec,nosuid
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 1536m
+    environment:
+      BROWSER_SIDECAR_BIND: "0.0.0.0:8090"
+      BROWSER_EGRESS_PROXY: "http://browser-egress:8040"
+      BROWSER_EGRESS_ALLOWLIST: "${BROWSER_EGRESS_ALLOWLIST:-}"
+    networks:
+      - noevia-browser-net
+    profiles:
+      - browser-sidecar
+
+networks:
+  noevia-browser-net:
+    driver: bridge
+    internal: true
+
+volumes:
+  browser-egress-key:

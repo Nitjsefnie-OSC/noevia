@@ -49,6 +49,8 @@ fn check_allowed_status(path: &str, allowed: bool) -> Option<StatusCode> {
     }
     if path == "/api/agents/outputs"
         || path == "/api/agents/briefing/schedule"
+        || path == "/api/agents/browser/sessions"
+        || path.starts_with("/api/agents/browser/")
         || path == CHANNELS
         || path.starts_with("/api/channels/")
     {
@@ -192,6 +194,8 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
             (Method::GET, []) => admin_get(svc).await,
             (Method::PUT, []) => admin_put(svc, user, body).await,
             (Method::POST, ["stop"]) => admin_stop(svc, user).await,
+            (Method::GET, ["browser", "allowlist"]) => browser_allowlist_get(app).await,
+            (Method::PUT, ["browser", "allowlist"]) => browser_allowlist_put(app, body).await,
             _ => not_found(),
         };
     }
@@ -221,6 +225,11 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
     let result = match (m, rest) {
         (Method::GET, ["feed"]) => feed(svc, user, q).await,
         (Method::GET, ["outputs"]) => outputs(svc, user, q).await,
+        (Method::GET, ["browser", "sessions"]) => browser_sessions_list(user).await,
+        (Method::POST, ["browser", "sessions"]) => browser_sessions_create(user, body).await,
+        (Method::GET, ["browser", "sessions", id, "stream"]) => browser_session_stream(user, (*id).to_owned()).await,
+        (Method::POST, ["browser", "sessions", id, "action"]) => browser_session_action(user, (*id).to_owned(), body).await,
+        (Method::DELETE, ["browser", "sessions", id]) => browser_session_delete(user, (*id).to_owned()).await,
         (Method::GET, ["briefing", "schedule"]) => briefing_schedule_get(app, user).await,
         (Method::PUT, ["briefing", "schedule"]) => briefing_schedule_put(app, user, body).await,
         (Method::POST, ["feed", id, action @ ("read" | "dismiss")]) => {
@@ -1488,5 +1497,285 @@ mod channels_authz_tests {
         assert!(store.list_channels("user-b").expect("list b").is_empty());
         assert!(!store.delete_channel("user-b", &ch.id).expect("del b"));
         assert_eq!(store.list_channels("user-a").expect("list a").len(), 1);
+    }
+}
+
+
+fn browser_executor_enabled() -> bool {
+    matches!(
+        std::env::var("NOEVIA_FEATURE_BROWSER_EXECUTOR")
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+            .as_str(),
+        "1" | "true" | "on"
+    )
+}
+
+fn global_browser_manager() -> &'static noevia_browser_sidecar::SessionManager {
+    static MGR: std::sync::OnceLock<noevia_browser_sidecar::SessionManager> =
+        std::sync::OnceLock::new();
+    MGR.get_or_init(|| {
+        let initial: Vec<String> = std::env::var("BROWSER_EGRESS_ALLOWLIST")
+            .unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
+        noevia_browser_sidecar::SessionManager::new(initial)
+    })
+}
+
+fn map_browser_err(e: noevia_browser_sidecar::SessionError) -> Fail {
+    use noevia_browser_sidecar::SessionError;
+    match e {
+        SessionError::CapReached => Box::new(reply::error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Maximum concurrent browser sessions reached (2).",
+            true,
+        )),
+        SessionError::NotFound => Box::new(not_found()),
+        SessionError::Forbidden => Box::new(reply::error(
+            StatusCode::FORBIDDEN,
+            "You do not own this browser session.",
+            true,
+        )),
+        SessionError::BadUrl(u) => Box::new(bad(u.as_str(), "bad_url")),
+        SessionError::LaunchFailed(m) => Box::new(reply::error(StatusCode::BAD_GATEWAY, &m, true)),
+    }
+}
+
+async fn browser_allowlist_get(app: &Arc<App>) -> Response<Body> {
+    let dir = app.config.data_dir.clone();
+    let list = if let Some(d) = dir {
+        let path = d.join("browser-egress-allowlist.json");
+        std::fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Vec<String>>(&b).ok())
+            .unwrap_or_else(|| global_browser_manager().allowlist())
+    } else {
+        global_browser_manager().allowlist()
+    };
+    ok(json!({ "allowlist": list }))
+}
+
+async fn browser_allowlist_put(app: &Arc<App>, body: Body) -> Response<Body> {
+    let Ok(o) = object(body).await else {
+        return bad("expected JSON object", "bad_body");
+    };
+    let Some(arr) = o.get("allowlist").and_then(Value::as_array) else {
+        return bad("allowlist must be an array of host strings", "bad_body");
+    };
+    let entries: Vec<String> = arr
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    let saved = global_browser_manager().set_allowlist(entries);
+    if let Some(d) = app.config.data_dir.clone() {
+        let path = d.join("browser-egress-allowlist.json");
+        let tmp = path.with_extension("json.tmp");
+        if let Ok(bytes) = serde_json::to_vec_pretty(&saved) {
+            if std::fs::write(&tmp, bytes).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
+            }
+        }
+    }
+    ok(json!({ "allowlist": saved }))
+}
+
+async fn browser_sessions_list(user: String) -> Answer {
+    let enabled = browser_executor_enabled();
+    if !enabled {
+        return Ok(ok(json!({ "enabled": false, "sessions": [] })));
+    }
+    let sessions = global_browser_manager().list_for_user(&user, identity::now_ms());
+    Ok(ok(json!({ "enabled": true, "sessions": sessions })))
+}
+
+async fn browser_sessions_create(user: String, body: Body) -> Answer {
+    if !browser_executor_enabled() {
+        return Err(Box::new(reply::error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Remote browser is disabled.",
+            true,
+        )));
+    }
+    let o = object(body).await?;
+    let run_id = o.get("runId").and_then(Value::as_str).map(str::to_owned);
+    let url = o.get("url").and_then(Value::as_str);
+    let sess = global_browser_manager()
+        .create(&user, run_id, url, identity::now_ms())
+        .map_err(map_browser_err)?;
+    Ok(reply::json(StatusCode::CREATED, &json!({ "session": sess }), true))
+}
+
+async fn browser_session_stream(user: String, id: String) -> Answer {
+    if !browser_executor_enabled() {
+        return Err(Box::new(reply::error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Remote browser is disabled.",
+            true,
+        )));
+    }
+    let sess = global_browser_manager()
+        .get_for_user(&user, &id, identity::now_ms())
+        .map_err(map_browser_err)?;
+    Ok(ok(json!({ "session": sess })))
+}
+
+async fn browser_session_action(user: String, id: String, body: Body) -> Answer {
+    if !browser_executor_enabled() {
+        return Err(Box::new(reply::error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Remote browser is disabled.",
+            true,
+        )));
+    }
+    let o = object(body).await?;
+    let kind = o.get("kind").and_then(Value::as_str).unwrap_or("");
+    let url = o.get("url").and_then(Value::as_str);
+    let sess = global_browser_manager()
+        .action(&user, &id, kind, url, identity::now_ms())
+        .map_err(map_browser_err)?;
+    Ok(ok(json!({ "session": sess })))
+}
+
+async fn browser_session_delete(user: String, id: String) -> Answer {
+    if !browser_executor_enabled() {
+        return Err(Box::new(reply::error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Remote browser is disabled.",
+            true,
+        )));
+    }
+    global_browser_manager()
+        .delete(&user, &id, identity::now_ms())
+        .map_err(map_browser_err)?;
+    Ok(ok(json!({ "deleted": true })))
+}
+
+
+/// Mint a signed `ngr1.` egress grant for a remote browser session using the
+/// server-only `CODE_EGRESS_GRANT_KEY_FILE` / `CODE_EGRESS_GRANT_KEY`.
+/// The sidecar never sees the signing key or any writable grants file.
+pub(crate) fn mint_browser_egress_grant(
+    key: &egress::GrantKey,
+    task_id: &str,
+    hosts: &[String],
+    now_ms: u64,
+    ttl_ms: u64,
+) -> Option<String> {
+    let g = egress::SignedGrant {
+        act: egress::Act::Grant,
+        task: task_id.to_owned(),
+        hosts: hosts.to_vec(),
+        iat: now_ms,
+        exp: now_ms.saturating_add(ttl_ms),
+        idle: ttl_ms,
+        nonce: format!("{:022x}", now_ms),
+    };
+    egress::mint(key, &g)
+}
+
+pub(crate) fn mint_browser_egress_revoke(
+    key: &egress::GrantKey,
+    task_id: &str,
+    now_ms: u64,
+) -> Option<String> {
+    let g = egress::SignedGrant {
+        act: egress::Act::Revoke,
+        task: task_id.to_owned(),
+        hosts: Vec::new(),
+        iat: now_ms,
+        exp: now_ms.saturating_add(60_000),
+        idle: 60_000,
+        nonce: format!("{:022x}", now_ms.saturating_add(1)),
+    };
+    egress::mint(key, &g)
+}
+
+#[cfg(test)]
+mod browser_sidecar_tests {
+    use super::*;
+    use noevia_browser_sidecar::{IDLE_TTL_MS, SessionError, SessionManager, UrlError, validate_url};
+
+    #[test]
+    fn member_without_agents_access_gets_403_on_browser_routes() {
+        assert_eq!(
+            check_allowed_status("/api/agents/browser/sessions", false),
+            Some(StatusCode::FORBIDDEN)
+        );
+        assert_eq!(
+            check_allowed_status("/api/agents/browser/sessions/bs_1/stream", false),
+            Some(StatusCode::FORBIDDEN)
+        );
+        assert_eq!(
+            check_allowed_status("/api/agents/browser/sessions/bs_1/action", false),
+            Some(StatusCode::FORBIDDEN)
+        );
+        assert_eq!(check_allowed_status("/api/agents/browser/sessions", true), None);
+    }
+
+    #[test]
+    fn cross_user_403_ssrf_rejected_cap_2_idle_ttl_and_delete_teardown() {
+        let mgr = SessionManager::new(vec!["example.com".to_owned(), "127.0.0.1".to_owned()]);
+        let t0 = 1_700_000_000_000i64;
+
+        // file:// and 127.0.0.1 rejected even when allowlisted
+        assert_eq!(
+            validate_url("file:///etc/passwd", &mgr.allowlist()),
+            Err(UrlError::DisallowedScheme)
+        );
+        assert_eq!(
+            validate_url("http://127.0.0.1:8080/", &mgr.allowlist()),
+            Err(UrlError::SsrfBlocked)
+        );
+
+        let s1 = mgr.create("user-a", None, Some("https://example.com/"), t0).ok();
+        let s1_id = s1.map(|s| s.id).unwrap_or_default();
+        assert!(mgr.create("user-a", None, None, t0 + 1000).is_ok());
+        // Session cap = 2
+        assert_eq!(mgr.create("user-a", None, None, t0 + 2000), Err(SessionError::CapReached));
+
+        // Cross-user stream/action/delete -> 403 Forbidden
+        assert_eq!(mgr.get_for_user("user-b", &s1_id, t0 + 3000), Err(SessionError::Forbidden));
+        assert_eq!(mgr.action("user-b", &s1_id, "click", None, t0 + 3000), Err(SessionError::Forbidden));
+        assert_eq!(mgr.delete("user-b", &s1_id, t0 + 3000), Err(SessionError::Forbidden));
+
+        // DELETE teardown
+        assert_eq!(mgr.delete("user-a", &s1_id, t0 + 4000), Ok(()));
+        assert_eq!(mgr.get_for_user("user-a", &s1_id, t0 + 4000), Err(SessionError::NotFound));
+
+        // Idle TTL expires remaining session
+        assert!(mgr.list_for_user("user-a", t0 + 4000 + IDLE_TTL_MS + 1).is_empty());
+    }
+
+    #[test]
+    fn signed_browser_egress_grant_verifies_and_forged_or_unsigned_is_refused() {
+        let key = egress::GrantKey::from_bytes([0x42u8; 32]);
+        let wrong_key = egress::GrantKey::from_bytes([0x99u8; 32]);
+        let now = 1_700_000_000_000u64;
+        let hosts = vec!["example.com".to_owned()];
+        let tok = mint_browser_egress_grant(&key, "br-sess-1", &hosts, now, 600_000);
+        assert!(tok.is_some());
+        if let Some(t) = tok {
+            assert!(t.starts_with(egress::GRANT_PREFIX));
+            assert!(egress::verify(&key, t.as_bytes(), now + 1000).is_ok());
+            // Forged with wrong key -> refused
+            assert!(egress::verify(&wrong_key, t.as_bytes(), now + 1000).is_err());
+            // Unsigned plain token -> refused
+            assert!(egress::verify(&key, b"unsigned-token", now + 1000).is_err());
+        }
+        let rev = mint_browser_egress_revoke(&key, "br-sess-1", now + 2000);
+        assert!(rev.is_some());
+        if let Some(r) = rev {
+            let parsed = egress::verify(&key, r.as_bytes(), now + 2000);
+            assert!(parsed.is_ok());
+            if let Ok(g) = parsed {
+                assert_eq!(g.act, egress::Act::Revoke);
+            }
+        }
     }
 }
