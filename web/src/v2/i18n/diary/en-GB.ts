@@ -409,5 +409,15 @@ export const EN_GB_DIARY = {
   "diary.fi.template": "Template",
   "diary.fi.templateBlank": "Blank note",
   "diary.fe.outline": "Outline",
+  "diary.otd.title": "On this day",
+  "diary.otd.reading": "Looking for entries from this day…",
+  "diary.otd.empty": "Nothing from this day yet",
+  "diary.otd.emptyHint": "What you write today will show up here in the years to come.",
+  "diary.otd.error": "Could not load entries from this day.",
+  "diary.otd.retry": "Try again",
+  "diary.otd.open": "Open entry",
+  "diary.otd.openLabel": "Open the entry from {date}",
+  "diary.otd.ago.one": "1 year ago",
+  "diary.otd.ago.other": "{count} years ago",
 };
 export type DiaryKey = keyof typeof EN_GB_DIARY;
