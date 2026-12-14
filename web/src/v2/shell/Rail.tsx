@@ -1,7 +1,7 @@
 import { Fragment, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   Archive, ArchiveRestore, ArrowLeft, Bot, BookOpen, Clock, LogOut, Cpu, Download, FolderInput, FolderKanban, LayoutGrid, ListFilter,
-  MessageCircle, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Pencil, Pin, PinOff, Plus, Search, Settings,
+  MessageCircle, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Pencil, Pin, PinOff, Plus, Search, Settings, ChevronDown,
   SlidersHorizontal, SquarePen, Trash2, ChevronRight, Code2, Hash, Library, Users, type LucideIcon, Activity, ListChecks, Workflow, OctagonX, Play } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { plainError } from '../lib/errors';
@@ -44,6 +44,7 @@ import { ShellContext } from './shell-context';
 import { WORKSPACES, type Health, type WorkspaceId } from '../data/workspaces';
 import { AGENT_MODE, CLASSIC_MODE, setModeIntent } from './mode-intent';
 import { SETTINGS_PAGES } from '../lib/entry-routes';
+import { readPref, writePref } from '../lib/persist';
 
 /** Each surface's icon. Its name comes from surfaceLabel(t, id): the interface language, not a string kept here. */
 export const SURFACE_META: Record<Surface, { icon: LucideIcon }> = {
@@ -544,6 +545,8 @@ export function AgentRailSections({
   const workflows = WORKSPACES.find((w) => w.id === 'n8n');
   const hermes = WORKSPACES.find((w) => w.id === 'hermes');
   const stop = useAgentStop();
+  const [moreOpen, setMoreOpen] = useState(() => readPref<boolean>('railMore', false));
+  const toggleMore = () => { const next = !moreOpen; setMoreOpen(next); writePref('railMore', next); };
   // Each movable row, drawn in the order Settings > Layout saved (the Standard order by default).
   const agentRow: Record<AgentRailId, ReactNode> = {
     tasks: (
@@ -582,9 +585,20 @@ export function AgentRailSections({
         <RailRow icon={SquarePen} label={t('rail.agent.newTask')} collapsed={collapsed} onClick={() => nav('agents')} />
         {(agentNav.items ?? DEFAULT_LAYOUT.agentRail).filter((e) => e.visible).map((e) => <Fragment key={e.id}>{agentRow[e.id]}</Fragment>)}
       </section>
-      <div>
+      {collapsed ? (
         <RailSections surface={null} collapsed={collapsed} rail={rail} onNavigate={onNavigate} />
-      </div>
+      ) : (
+        // The prototype's fold: the primary rows above stay short, every other place is one tap inside "More" (state is remembered).
+        <div className="more-fold">
+          <button type="button" className="nav-i" data-rail-more="" aria-expanded={moreOpen} aria-controls="rail-more" onClick={toggleMore}>
+            {moreOpen ? <ChevronDown className="i" strokeWidth={1.6} /> : <ChevronRight className="i" strokeWidth={1.6} />}
+            <span>{t('shell.nav.more')}</span>
+          </button>
+          <div id="rail-more" hidden={!moreOpen}>
+            <RailSections surface={null} collapsed={collapsed} rail={rail} onNavigate={onNavigate} />
+          </div>
+        </div>
+      )}
       {!collapsed && agentNav.recent !== 'hide' && recent && recent.length > 0 && (
         <section aria-label={t('rail.recent')} data-agent-recent="">
           <div className="side-label"><span>{t('rail.recent')}</span></div>

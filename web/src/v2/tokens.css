@@ -770,3 +770,5 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
     @variant phone { min-height: 44px; }
   }
 }
+.more-fold > .nav-i { color: var(--text-subtle); font-size: var(--fs-row) }
+#rail-more[hidden] { display: none }
