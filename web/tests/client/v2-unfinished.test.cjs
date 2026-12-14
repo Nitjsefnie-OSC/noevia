@@ -215,7 +215,7 @@ test('Agents source: one Briefing layout, no inspector, no composer or run in th
   assert.match(agents, /\{!lean && <Composer/);
   assert.match(agents, /onBrowser=\{unfinished \? \(\) => openInspector\('desktop'\) : undefined\}/);
   assert.match(agents, /onAddChannel=\{unfinished \?/);
-  assert.match(agents, /\{item\.browser && onBrowser && <Button/);
+  assert.match(agents, /\{item\.browser && onBrowser && <button/);
 });
 
 test('Chat cards from the model: drawn and answered only with the generativeUi switch; with it off, their text (a read-only preview with Show unfinished)', () => {

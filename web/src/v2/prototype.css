@@ -98,3 +98,19 @@
 .dock { padding: var(--sp-2) var(--gutter) var(--sp-5); background: var(--bg) }
 .dock > * { max-width: var(--composer-max); margin-inline: auto }
 @media (max-width: 767px) { .chat-home:has(textarea:focus) { padding-top: var(--sp-3) } }
+
+/* Agents: approvals, diffs, feed cards (prototype .appr / .diff / .kbd) */
+.appr { margin-top: var(--sp-3); border-radius: var(--radius-lg); background: var(--warn-soft); overflow: hidden }
+.appr-h { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--row-gap); padding: var(--sp-4) var(--card-pad) var(--sp-2) }
+.appr-h .i { color: var(--warning) }
+.appr-h b { font-weight: 600; font-size: var(--fs-t) }
+.appr-sub { padding: 0 var(--card-pad) var(--sp-3) var(--sp-9); font-size: 13px; color: var(--text-muted) }
+.diff { margin: 0 var(--card-pad); padding: var(--sp-2) var(--sp-3); border-radius: var(--radius-md); background: color-mix(in oklab, var(--bg) 55%, transparent); font: var(--fs-meta)/1.65 var(--mono-font); color: var(--text-muted); overflow: auto; max-height: 190px; white-space: pre }
+.diff .a { color: var(--success) }
+.diff .d { color: var(--danger) }
+.appr-f { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); padding: var(--sp-3) var(--card-pad) var(--sp-4) }
+.appr-f .hint { font-size: var(--fs-meta); color: var(--text-subtle) }
+.kbd { display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 var(--sp-1); border-radius: var(--radius-sm); background: var(--field); font: 600 11px var(--ui-font); color: var(--text-muted) }
+.appr-done { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin-top: var(--sp-3); padding: var(--sp-3) var(--card-pad); border-radius: var(--radius-lg); background: var(--surface); font-size: var(--fs-row); color: var(--text-muted) }
+.feed-card { display: flex; flex-direction: column; gap: var(--sp-3); padding: var(--card-pad); border-radius: var(--radius-lg); background: var(--surface) }
+.feed-card.warn { background: var(--warn-soft) }

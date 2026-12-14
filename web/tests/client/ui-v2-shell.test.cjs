@@ -253,7 +253,7 @@ test('Agents is a hub with Feed (default), Tasks, Outputs and Access sub-tabs', 
   assert.match(agents, /agents\.ch\.everything/);
   assert.match(agents, /t\('agents\.ch\.new'\)/);
   assert.match(agents, /t\('agents\.openBrowser'\)/);
-  assert.match(agents, />\{t\('agents\.approve'\)\}<\/Button>[\s\S]*>\{t\('agents\.deny'\)\}<\/Button>/);
+  assert.match(agents, />\{t\('agents\.approve'\)\}<\/button>[\s\S]*>\{t\('agents\.deny'\)\}<\/button>/);
   assert.match(agents, /<HarnessChooser/);
   // Tasks: filters, statuses with the amber half-dot, quick add.
   for (const f of ['fToday', 'fAll', 'fResolved', 'fArchived']) assert.match(agents, new RegExp(`key: 'agents\\.tasks\\.${f}'`));
@@ -357,7 +357,7 @@ test('Briefing Hub opens with what matters: away summary, approvals first, diff 
   assert.match(agents, /agents\.away\.title/);
   assert.match(agents, /aria-label=\{t\('agents\.feed\.needsAria'\)\} role="feed"[\s\S]*aria-label=\{t\('agents\.feed\.updatesAria'\)\} role="feed"/);
   assert.match(agents, /\{item\.diff && <DiffBlock diff=\{item\.diff\} \/>\}/);
-  assert.match(agents, /\{item\.browser && onBrowser && <Button[^>]*>.*t\('agents\.openBrowser'\)/, 'remote browser only where it is needed (and only with the switch on)');
+  assert.match(agents, /\{item\.browser && onBrowser && <(?:Button|button)[^>]*>.*t\('agents\.openBrowser'\)/, 'remote browser only where it is needed (and only with the switch on)');
   assert.match(agents, /t\('agents\.flow\.open'\)/);
   const mock = fs.readFileSync(path.join(V2, 'data', 'mock.ts'), 'utf8');
   assert.match(mock, /state: 'gate'/);
@@ -403,8 +403,8 @@ test('QA batch: replies render Markdown, the Thinking panel folds, sample-data p
   assert.match(read('surfaces', 'Agents.tsx'), /function LiveTools[\s\S]*fetchPermittedTools\(null, 'chat'\)/);
   assert.match(read('surfaces', 'Agents.tsx'), /decideTask\(task\.projectId, task\.id, approval\.id, decision\)/);
   // Sample cards cannot be answered, and a project page starts a chat inside its project.
-  assert.match(read('surfaces', 'Agents.tsx'), /<Button size="sm" disabled title=\{t\('agents\.sample\.cardNoAgent'\)\}>\{t\('agents\.approve'\)\}<\/Button>/);
-  assert.match(read('surfaces', 'Agents.tsx'), /<Button size="sm" variant="ghost" disabled title=\{t\('agents\.sample\.cardNoAgent'\)\}>\{t\('agents\.deny'\)\}<\/Button>/);
+  assert.match(read('surfaces', 'Agents.tsx'), /<button type="button" className="btn sm ink" disabled title=\{t\('agents\.sample\.cardNoAgent'\)\}>\{t\('agents\.approve'\)\}<\/button>/);
+  assert.match(read('surfaces', 'Agents.tsx'), /<button type="button" className="btn sm ghost" disabled title=\{t\('agents\.sample\.cardNoAgent'\)\}>\{t\('agents\.deny'\)\}<\/button>/);
   assert.doesNotMatch(read('surfaces', 'Agents.tsx'), /setSampleDecided/, 'a sample card has no answered state (#328: the dead Approved/Denied/Undo branch is gone)');
   assert.match(read('surfaces', 'Projects.tsx'), /queueProjectChat\(\{ chatId: id, projectId: project\.id, text \}\)/);
   // The open chat's own project wins; a chat that has no row yet is filed where it was started (looked up for the chat open now).
