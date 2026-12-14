@@ -347,7 +347,11 @@ fn seal_secret(keys: &SecretKeys, user_id: &str, secret_b32: &str) -> Result<Str
 
 /// The raw secret behind a stored envelope; `None` for anything that is not an `enc:v2` value for
 /// this account (a plaintext secret written into the file by hand is refused, never trusted).
-fn open_secret(keys: &SecretKeys, user_id: &str, stored: &str) -> Option<zeroize::Zeroizing<Vec<u8>>> {
+fn open_secret(
+    keys: &SecretKeys,
+    user_id: &str,
+    stored: &str,
+) -> Option<zeroize::Zeroizing<Vec<u8>>> {
     if !stored.starts_with("enc:v2:") {
         return None;
     }
@@ -365,13 +369,7 @@ enum Spent {
 }
 
 /// Judge `code` against an enabled record (a TOTP code or a recovery code) without changing it.
-fn judge(
-    keys: &SecretKeys,
-    user_id: &str,
-    rec: &Record,
-    code: &str,
-    now: i64,
-) -> Option<Spent> {
+fn judge(keys: &SecretKeys, user_id: &str, rec: &Record, code: &str, now: i64) -> Option<Spent> {
     if clean_totp_input(code).is_some() {
         let secret = open_secret(keys, user_id, &rec.secret)?;
         return verify_totp(&secret, code, now, rec.last_step).map(Spent::Totp);
@@ -414,7 +412,9 @@ fn too_many() -> Outcome {
 // ---- replies -------------------------------------------------------------------------------
 
 fn state_json(rec: Option<&Record>) -> JValue {
-    let remaining = rec.map_or(0, |r| r.recovery.iter().filter(|c| c.used_at.is_none()).count());
+    let remaining = rec.map_or(0, |r| {
+        r.recovery.iter().filter(|c| c.used_at.is_none()).count()
+    });
     JValue::obj([
         ("enabled", JValue::from(rec.is_some_and(|r| r.enabled))),
         (
@@ -485,8 +485,12 @@ pub(crate) fn handle(
     let attempt_key = format!("mfa-verify:{uid}");
     let needs_code = p != "/api/auth/mfa/enroll";
     if needs_code
-        && (limited(acct, &format!("mfa-ip:{}", req.client_ip), ATTEMPTS_PER_ADDRESS, now)?
-            || limited(acct, &attempt_key, ATTEMPTS_PER_ACCOUNT, now)?)
+        && (limited(
+            acct,
+            &format!("mfa-ip:{}", req.client_ip),
+            ATTEMPTS_PER_ADDRESS,
+            now,
+        )? || limited(acct, &attempt_key, ATTEMPTS_PER_ACCOUNT, now)?)
     {
         return Ok(Some(too_many()));
     }
@@ -507,7 +511,7 @@ pub(crate) fn handle(
         let result = match p {
             "/api/auth/mfa/enroll" => enroll(acct, &keys, tx, &dir, authn, stored, now),
             "/api/auth/mfa/confirm" => confirm(acct, &keys, tx, &dir, &uid, stored, &code, now),
-            _ => disable(acct, &keys, tx, &dir, &uid, stored, &code, now),
+            _ => disable(&keys, tx, &dir, &uid, stored, &code, now),
         };
         Ok(result)
     })?;
@@ -621,8 +625,15 @@ fn confirm(
     rec.last_step = step;
     rec.recovery = stored_codes;
     save(dir, &rec, acct.switch)?;
-    audit(tx, "mfa.enable", Some(uid), Some(uid), &JValue::obj::<&str>([]), now)
-        .map_err(Fault::from)?;
+    audit(
+        tx,
+        "mfa.enable",
+        Some(uid),
+        Some(uid),
+        &JValue::obj::<&str>([]),
+        now,
+    )
+    .map_err(Fault::from)?;
     Ok(Reply::json(
         200,
         &JValue::obj([
@@ -638,7 +649,6 @@ fn confirm(
 
 #[allow(clippy::too_many_arguments)]
 fn disable(
-    acct: &Account,
     keys: &SecretKeys,
     tx: &server_store::WriteTx<'_>,
     dir: &Path,
@@ -653,7 +663,9 @@ fn disable(
         _ => return Ok(Reply::error(409, "Two-factor sign-in is not on.").into()),
     };
     if code.trim().is_empty() {
-        return Ok(Reply::error(400, "Enter a current code to turn two-factor sign-in off.").into());
+        return Ok(
+            Reply::error(400, "Enter a current code to turn two-factor sign-in off.").into(),
+        );
     }
     if judge(keys, uid, &rec, code, now).is_none() {
         audit(
@@ -668,8 +680,15 @@ fn disable(
         return Ok(bad_code());
     }
     remove(dir).map_err(|_| Fault::Internal)?;
-    audit(tx, "mfa.disable", Some(uid), Some(uid), &JValue::obj::<&str>([]), now)
-        .map_err(Fault::from)?;
+    audit(
+        tx,
+        "mfa.disable",
+        Some(uid),
+        Some(uid),
+        &JValue::obj::<&str>([]),
+        now,
+    )
+    .map_err(Fault::from)?;
     Ok(Reply::json(200, &state_json(None)).into())
 }
 
@@ -701,7 +720,12 @@ pub(crate) fn challenge(acct: &Account, user_id: &str, epoch: &Value, now: i64) 
 pub(crate) fn login(acct: &Account, req: &Request, body: &JValue, now: i64) -> Handled {
     let token = util::js_string_or(body.get("mfaToken"), "")?;
     let code = util::js_string_or(body.get("code"), "")?;
-    if limited(acct, &format!("mfa-ip:{}", req.client_ip), ATTEMPTS_PER_ADDRESS, now)? {
+    if limited(
+        acct,
+        &format!("mfa-ip:{}", req.client_ip),
+        ATTEMPTS_PER_ADDRESS,
+        now,
+    )? {
         return Ok(too_many());
     }
     let sign_in_failed = || -> Handled { Ok(Reply::error(401, "sign-in failed").into()) };
@@ -740,18 +764,19 @@ pub(crate) fn login(acct: &Account, req: &Request, body: &JValue, now: i64) -> H
             _ => return Ok(Reply::error(401, "sign-in failed").into()),
         };
         let Some(spent) = judge(&keys, &uid, &rec, &code, now) else {
-            audit(tx, "mfa.login.refused", Some(&uid), Some(&uid), &JValue::obj::<&str>([]), now)?;
+            audit(
+                tx,
+                "mfa.login.refused",
+                Some(&uid),
+                Some(&uid),
+                &JValue::obj::<&str>([]),
+                now,
+            )?;
             return Ok(bad_code());
         };
-        let Some((user, issued)) = users::issue_session_if_current(
-            acct,
-            tx,
-            req,
-            &uid,
-            &Value::Integer(epoch),
-            now,
-        )
-        .map_err(store_fault)?
+        let Some((user, issued)) =
+            users::issue_session_if_current(acct, tx, req, &uid, &Value::Integer(epoch), now)
+                .map_err(store_fault)?
         else {
             return Ok(Reply::error(401, "sign-in failed").into());
         };
@@ -762,7 +787,14 @@ pub(crate) fn login(acct: &Account, req: &Request, body: &JValue, now: i64) -> H
             Spent::Totp(_) => "auth.mfa",
             Spent::Recovery(_) => "auth.mfa.recovery",
         };
-        audit(tx, action, Some(&uid), Some(&uid), &JValue::obj::<&str>([]), now)?;
+        audit(
+            tx,
+            action,
+            Some(&uid),
+            Some(&uid),
+            &JValue::obj::<&str>([]),
+            now,
+        )?;
         Ok(crate::open::signed_in(200, user, issued))
     })?;
     if matches!(&outcome, Outcome::Reply(r) if r.status == 200) {
@@ -838,14 +870,24 @@ mod tests {
     #[test]
     fn the_secret_is_sealed_to_the_account_and_a_plaintext_value_is_never_trusted() {
         let k = keys(7);
-        let sealed = seal_secret(&k, "11111111-1111-4111-8111-111111111111", "JBSWY3DPEHPK3PXP").unwrap();
+        let sealed = seal_secret(
+            &k,
+            "11111111-1111-4111-8111-111111111111",
+            "JBSWY3DPEHPK3PXP",
+        )
+        .unwrap();
         assert!(sealed.starts_with("enc:v2:") && !sealed.contains("JBSWY3DPEHPK3PXP"));
         let opened = open_secret(&k, "11111111-1111-4111-8111-111111111111", &sealed).unwrap();
         assert_eq!(base32_decode("JBSWY3DPEHPK3PXP").unwrap(), opened.to_vec());
         // Copied to another account, opened under another server key, or written by hand in the clear: refused.
         assert!(open_secret(&k, "22222222-2222-4222-8222-222222222222", &sealed).is_none());
         assert!(open_secret(&keys(8), "11111111-1111-4111-8111-111111111111", &sealed).is_none());
-        assert!(open_secret(&k, "11111111-1111-4111-8111-111111111111", "JBSWY3DPEHPK3PXP").is_none());
+        assert!(open_secret(
+            &k,
+            "11111111-1111-4111-8111-111111111111",
+            "JBSWY3DPEHPK3PXP"
+        )
+        .is_none());
     }
 
     #[test]
@@ -856,17 +898,37 @@ mod tests {
         let d = recovery_digest(&dk(&a), uid, "abcdefghij");
         assert_eq!(d.len(), 64);
         assert_ne!(d, recovery_digest(&dk(&b), uid, "abcdefghij"));
-        assert_ne!(d, recovery_digest(&dk(&a), "22222222-2222-4222-8222-222222222222", "abcdefghij"));
+        assert_ne!(
+            d,
+            recovery_digest(
+                &dk(&a),
+                "22222222-2222-4222-8222-222222222222",
+                "abcdefghij"
+            )
+        );
         let rec = Record {
             enabled: true,
-            recovery: vec![Recovery { h: d, used_at: None }],
+            recovery: vec![Recovery {
+                h: d,
+                used_at: None,
+            }],
             ..Record::default()
         };
         assert_eq!(match_recovery(&rec, &a, uid, "abcdefghij"), Some(0));
         assert_eq!(match_recovery(&rec, &a, uid, "abcdefghik"), None);
         assert_eq!(match_recovery(&rec, &b, uid, "abcdefghij"), None);
-        let spent = Record { recovery: vec![Recovery { h: rec.recovery[0].h.clone(), used_at: Some(1) }], ..rec };
-        assert_eq!(match_recovery(&spent, &a, uid, "abcdefghij"), None, "a spent code never matches");
+        let spent = Record {
+            recovery: vec![Recovery {
+                h: rec.recovery[0].h.clone(),
+                used_at: Some(1),
+            }],
+            ..rec
+        };
+        assert_eq!(
+            match_recovery(&spent, &a, uid, "abcdefghij"),
+            None,
+            "a spent code never matches"
+        );
     }
 
     #[test]
