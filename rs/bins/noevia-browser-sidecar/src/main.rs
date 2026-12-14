@@ -161,8 +161,8 @@ async fn delete_session(
 async fn main() {
     let bind = std::env::var("BROWSER_SIDECAR_BIND").unwrap_or_else(|_| "0.0.0.0:8060".to_owned());
     let token = std::env::var("BROWSER_SIDECAR_TOKEN").unwrap_or_default();
-    let chromium_bin = std::env::var("CHROMIUM_BIN")
-    let egress_proxy = std::env::var("BROWSER_EGRESS_PROXY")
+    let chromium_bin = std::env::var("CHROMIUM_BIN").ok().filter(|v| !v.trim().is_empty());
+    let egress_proxy = std::env::var("BROWSER_EGRESS_PROXY").ok().filter(|v| !v.trim().is_empty());
     let allow: Vec<String> = std::env::var("BROWSER_EGRESS_ALLOWLIST")
         .unwrap_or_default()
         .split(',')
