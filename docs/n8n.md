@@ -102,7 +102,17 @@ a workflow. Roll back by restoring the old pin.
 
 - A workflow that needs an inbound call from the internet (a public webhook): none is exposed on purpose.
 - Hermes (`/app/hermes/`) is proxied by the same module under the same rules (administrator cookie session,
-  credentials stripped, cookies pinned to the subpath, this front's security headers, no WebSocket upgrade),
+  credentials stripped, cookies pinned to the subpath, this front's security headers),
   with its own upstream variable `NOEVIA_WORKSPACE_HERMES_UPSTREAM` (`http://<service name or loopback IP>:<port>`,
   the Hermes web UI). Blank or unset: the subpath answers 404 as before and the switcher shows no Hermes tab.
+  Three things differ from n8n, because the Hermes dashboard needs them:
+  - Its chat runs over WebSocket (`/api/pty`, `/api/ws`, `/api/events`), so `/app/hermes/` (and only it) relays a
+    WebSocket handshake after the same owner gate. The handshake must be a complete RFC 6455 GET and its `Origin` must
+    be this site; a socket lives at most four hours and at most eight are open at once. n8n still refuses upgrades (501).
+  - It is told its subpath with `X-Forwarded-Prefix: /app/hermes` (a header from the browser is dropped), so it serves
+    its assets and base path under it.
+  - Optional `NOEVIA_WORKSPACE_HERMES_TOKEN_FILE` (absolute path to a 0600 file holding the dashboard's session token,
+    32 to 512 printable characters; startup is refused otherwise, and without `NOEVIA_WORKSPACE_HERMES_UPSTREAM`) is
+    sent to Hermes only, as `Authorization: Bearer`. The token never reaches the browser. Rotate it by replacing the file
+    and recreating the web container.
 - The old `n8n-spike` container is untouched.
