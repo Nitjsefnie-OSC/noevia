@@ -44,6 +44,25 @@ function world({ flag = true, off = [], stats = STATS, role = 'admin' } = {}) {
   return st;
 }
 
+// Waiting is for an outcome, never for a time: a loaded host runs timers and renders late, so a fixed pause that is enough on a quiet one is not on a busy one (#3888).
+// `quiet` resolves once every request the page made has been answered and a further turn of React finds nothing new in flight or asked for.
+async function quiet(d) {
+  const asked = () => d.requests.length;
+  const before = global.fetch;
+  if (!before.__tracked) {
+    let inflight = 0;
+    const wrapped = async (...a) => { inflight++; try { return await before(...a); } finally { inflight--; } };
+    wrapped.__tracked = true; wrapped.inflight = () => inflight;
+    global.fetch = wrapped;
+  }
+  let last = -1;
+  await d.waitFor(() => {
+    const idle = global.fetch.inflight ? global.fetch.inflight() === 0 : true;
+    const same = asked() === last;
+    last = asked();
+    return idle && same;
+  }, { what: 'the page to finish loading', interval: 60 });
+}
 async function page(d, hash = '#/engine/live') {
   const { clearRequestCache } = await d.ssr('/src/shared/request-cache.ts');
   clearRequestCache();
@@ -51,8 +70,10 @@ async function page(d, hash = '#/engine/live') {
   invalidateModelReads();
   d.w.location.hash = hash;
   const { EngineSurface } = await d.ssr('/src/v2/surfaces/Engine.tsx');
+  const wrapped = global.fetch; const inflight = (() => { let n = 0; const w = async (...a) => { n++; try { return await wrapped(...a); } finally { n--; } }; w.__tracked = true; w.inflight = () => n; return w; })();
+  global.fetch = inflight;
   await d.mount(d.React.createElement(EngineSurface));
-  await d.settle(200);
+  await quiet(d);
 }
 const card = (d, id) => d.q(`[data-machine="${id}"]`);
 const chipsOf = (el, name) => [...el.querySelectorAll(`[data-model="${name}"] [data-chip]`)].map((c) => c.getAttribute('data-chip'));
@@ -86,7 +107,7 @@ test('switch on: Live is in the navigation, and a member sees it too', async () 
       const btn = d.q('[data-section="live"]');
       assert.ok(btn, `${role}: the Live button`);
       await d.click(btn);
-      await d.settle(200);
+      await d.waitFor(() => d.q('[data-engine-live]'), { what: 'the Live section' });
       assert.ok(d.q('[data-engine-live]'));
       assert.equal(d.q('[data-section="live"]').getAttribute('aria-current'), 'page');
     });
@@ -170,12 +191,10 @@ test('the speed line is drawn once enough readings exist, and says its numbers i
     clearRequestCache();
     const { EngineLive } = await d.ssr('/src/v2/surfaces/EngineLive.tsx');
     await d.mount(d.React.createElement(EngineLive, { isAdmin: true, models: st.models, intervals: { stats: 25, machines: 600_000, slow: 600_000 } }));
-    await d.settle(60);
+    await d.waitFor(() => d.q('[data-spark-collecting]'), { what: 'the collecting note' });
     assert.equal(d.q('svg[role="img"]'), null, 'only a few readings so far: still collecting');
-    assert.ok(d.q('[data-spark-collecting]'));
-    // Each pause ends React's act scope, which is what draws the readings that arrived in it: a run of short pauses is a run of separate readings.
-    for (let i = 0; i < 20; i++) await d.settle(30);
-    const spark = d.q('svg[role="img"]');
+    // Each wait ends React's act scope, which is what draws the readings that arrived in it: a run of short waits is a run of separate readings.
+    const spark = await d.waitFor(() => d.q('svg[role="img"]'), { what: 'enough readings for the line', interval: 30 });
     assert.ok(spark, 'enough readings: the line is drawn');
     assert.equal(d.q('[data-spark-collecting]'), null);
     assert.match(spark.getAttribute('aria-label'), /Reply speed over the last 5 minutes: now 41\.2 tok\/s, lowest 41\.2 tok\/s, highest 41\.2 tok\/s/);
@@ -294,12 +313,10 @@ test('stats failing after a good reading keeps the last reading and says it is s
     const { fetchStats } = await d.ssr('/src/shared/api.ts');
     assert.equal(typeof fetchStats, 'function');
     await d.mount(d.React.createElement(EngineLive, { isAdmin: true, models: st.models, intervals: { stats: 40, machines: 40, slow: 40 } }));
-    await d.settle(120);
-    assert.match(d.text(), /41\.2 tok\/s/);
+    await d.waitFor(() => /41\.2 tok\/s/.test(d.text()), { what: 'the first reading' });
     st.off.add('/api/stats');
-    await d.settle(200);
+    await d.waitFor(() => /Showing the last reading/.test(d.text()), { what: 'the stale note' });
     assert.match(d.text(), /41\.2 tok\/s/, 'the last reading stays');
-    assert.match(d.text(), /Showing the last reading/);
   });
 });
 
@@ -312,8 +329,8 @@ test('polling asks again while the tab is visible and stops while it is hidden',
     clearRequestCache();
     const { EngineLive } = await d.ssr('/src/v2/surfaces/EngineLive.tsx');
     await d.mount(d.React.createElement(EngineLive, { isAdmin: true, models: st.models, intervals: { stats: 30, machines: 30, slow: 600_000 } }));
-    await d.settle(250);
     const count = () => d.requests.filter((r) => r.url === '/api/stats').length;
+    await d.waitFor(() => count() >= 4, { what: 'four polls while visible' });
     const whileVisible = count();
     assert.ok(whileVisible >= 4, `polled while visible (${whileVisible})`);
     Object.defineProperty(d.w.document, 'visibilityState', { value: 'hidden', configurable: true });
@@ -327,7 +344,7 @@ test('polling asks again while the tab is visible and stops while it is hidden',
     assert.equal(d.requests.filter((r) => r.url.startsWith('/api/models/machines')).length, machinesAtHide, 'the machines are not asked while hidden either');
     Object.defineProperty(d.w.document, 'visibilityState', { value: 'visible', configurable: true });
     d.w.document.dispatchEvent(new d.w.Event('visibilitychange'));
-    await d.settle(150);
+    await d.waitFor(() => count() > atHide + 1, { what: 'polling to resume' });
     assert.ok(count() > atHide + 1, 'coming back reads straight away and carries on');
   });
 });
@@ -348,15 +365,15 @@ test('the model list is read again while Live is open, so Free and Other-in-use 
     // The page hands over its own (soon stale) copy of the list; the section keeps its own fresh one.
     const stale = JSON.parse(JSON.stringify(st.models));
     await d.mount(d.React.createElement(EngineLive, { isAdmin: true, models: stale, intervals: { stats: 600_000, machines: 40, slow: 600_000 } }));
-    await d.settle(150);
-    const barLabel = () => card(d, 'local').querySelector('[role="img"][aria-label^="Memory on"]').getAttribute('aria-label');
+    const barLabel = () => card(d, 'local')?.querySelector('[role="img"][aria-label^="Memory on"]')?.getAttribute('aria-label') ?? '';
+    await d.waitFor(() => /Model files: 19\.1\sGiB/.test(barLabel()), { what: 'the memory bar' });
     assert.match(barLabel(), /Model files: 19\.1\sGiB/);
     assert.ok(installedReads(d) >= 1, 'the section reads the list itself');
 
     // The big model goes idle and unloads on the server: the next reading shows it.
     st.models = st.models.map((m) => (m.name === 'synth-chat-big' ? { ...m, loaded: false } : m));
     invalidateModelReads();
-    await d.settle(150);
+    await d.waitFor(() => /Model files: 3\.2\sGiB/.test(barLabel()), { what: 'the unload to show' });
     assert.match(barLabel(), /Model files: 3\.2\sGiB/, 'the unloaded model no longer counts as a model file in memory');
     assert.match(card(d, 'local').querySelector('[data-model="synth-chat-big"]').textContent, /Not loaded/);
 
@@ -368,7 +385,7 @@ test('the model list is read again while Live is open, so Free and Other-in-use 
     await d.settle(200);
     assert.equal(installedReads(d), atHide, 'a hidden tab does not read the model list');
     setVisibility(d, 'visible');
-    await d.settle(100);
+    await d.waitFor(() => installedReads(d) > atHide, { what: 'the list to be read again' });
     assert.ok(installedReads(d) > atHide, 'coming back reads it again');
 
     // Closing the section stops it.
@@ -388,7 +405,8 @@ test('a refusal (403) stops that read for good instead of asking every minute', 
     clearRequestCache();
     const { EngineLive } = await d.ssr('/src/v2/surfaces/EngineLive.tsx');
     await d.mount(d.React.createElement(EngineLive, { isAdmin: false, models: st.models, intervals: { stats: 30, machines: 30, slow: 30 } }));
-    await d.settle(300);
+    await d.waitFor(() => d.requests.some((r) => r.url === '/api/models/inference-budget'), { what: 'the budget to be asked' });
+    await d.waitFor(() => d.requests.filter((r) => r.url === '/api/stats').length >= 3, { what: 'a few polls, so a repeat of the budget would have shown' });
     assert.equal(d.requests.filter((r) => r.url === '/api/models/inference-budget').length, 1, 'the budget is asked once and answers "not yours"');
     assert.equal(d.requests.filter((r) => r.url.startsWith('/api/models/machines')).length, 0);
   });
@@ -427,31 +445,44 @@ test('a screen reader hears the engine only when it goes up or down, never on an
     const watch = new d.w.MutationObserver((list) => { changes += list.length; });
     watch.observe(region(), { childList: true, characterData: true, subtree: true, attributes: true });
     // Many polls that find the engine running, with the speed changing every time: nothing is said.
-    for (let i = 0; i < 10; i++) { st.stats = { ...STATS, tokensPerSecond: 30 + i }; await d.settle(30); }
-    assert.ok(d.requests.filter((r) => r.url === '/api/stats').length >= 6, 'polled several times');
+    const polls = () => d.requests.filter((r) => r.url === '/api/stats').length;
+    const start = polls();
+    for (let i = 0; polls() - start < 8; i++) {
+      st.stats = { ...STATS, tokensPerSecond: 30 + (i % 10) };
+      await d.waitFor(() => polls() > start + i || polls() - start >= 8, { what: 'the next poll' });
+    }
+    assert.ok(polls() >= 6, 'polled several times');
     assert.match(d.text(), /3\d(\.\d)? tok\/s/, 'the speed on screen did change');
     assert.equal(changes, 0, 'the live region was not touched by ordinary polls');
     assert.equal(region().textContent, '');
     // The engine goes down: one announcement; more polls that find it still down add nothing.
     st.stats = { ...STATS, up: false, tokensPerSecond: null };
-    for (let i = 0; i < 6; i++) await d.settle(30);
-    assert.equal(region().textContent, 'The engine is not running.');
+    await d.waitFor(() => region().textContent === 'The engine is not running.', { what: 'the down announcement' });
     const afterDown = changes;
     assert.ok(afterDown >= 1);
-    for (let i = 0; i < 6; i++) await d.settle(30);
+    const downAt = polls();
+    await d.waitFor(() => polls() >= downAt + 4, { what: 'more polls that find it still down' });
     assert.equal(changes, afterDown, 'still down: nothing more is said');
     // And back up.
     st.stats = STATS;
-    for (let i = 0; i < 6; i++) await d.settle(30);
-    assert.equal(region().textContent, 'The engine is running.');
+    await d.waitFor(() => region().textContent === 'The engine is running.', { what: 'the up announcement' });
     watch.disconnect();
   });
 });
 
 test('Live is translated: the German catalogue carries the section', async () => {
+  // The catalogues are loaded lazily through the test server's module runner; a loaded host can drop that call, and the page then stays English for good.
+  // Loading them here, before the page asks, takes the runner out of the page's critical path (#3888).
+  const fs = require('node:fs'); const path = require('node:path');
+  const areas = path.join(__dirname, '..', '..', 'src', 'v2', 'i18n');
+  for (const area of fs.readdirSync(areas, { withFileTypes: true })) {
+    if (area.isDirectory() && fs.existsSync(path.join(areas, area.name, 'de-DE.ts'))) await server.ssrLoadModule(`/src/v2/i18n/${area.name}/de-DE.ts`);
+  }
   const st = world();
   await withDom(server, { role: 'admin', hash: '#/engine/live', handler: st.handler, language: 'de-DE' }, async (d) => {
     await page(d);
+    // The German words arrive as their own chunk, loaded after the page's data: wait for them rather than assume they are there.
+    await d.waitFor(() => /Maschinen/.test(d.q('[data-engine-live]')?.textContent ?? ''), { what: 'the German catalogue' });
     const text = d.q('[data-engine-live]').textContent;
     assert.match(text, /Maschinen/);
     assert.match(text, /Antwortgeschwindigkeit/);
