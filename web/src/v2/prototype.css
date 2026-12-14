@@ -114,3 +114,12 @@
 .appr-done { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin-top: var(--sp-3); padding: var(--sp-3) var(--card-pad); border-radius: var(--radius-lg); background: var(--surface); font-size: var(--fs-row); color: var(--text-muted) }
 .feed-card { display: flex; flex-direction: column; gap: var(--sp-3); padding: var(--card-pad); border-radius: var(--radius-lg); background: var(--surface) }
 .feed-card.warn { background: var(--warn-soft) }
+
+/* Projects library (prototype .pgrid / .pcard) */
+.pgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); gap: var(--sp-3) }
+.pcard { display: block; padding: var(--card-pad); border-radius: var(--radius-lg); background: var(--surface); text-align: left; min-height: 128px; transition: background-color var(--dur-fast) ease }
+@media (hover: hover) and (pointer: fine) { .pcard:hover { background: color-mix(in oklab, var(--text) 8%, var(--surface)) } }
+.pcard .t { display: flex; align-items: center; gap: var(--icon-gap); font-weight: 500 }
+.pcard .d { display: block; font-size: var(--fs-row); color: var(--text-muted); margin-top: var(--sp-2) }
+.pcard .m { display: flex; justify-content: space-between; gap: var(--sp-3); font-size: var(--fs-meta); color: var(--text-subtle); margin-top: var(--sp-4) }
+.h1 { font-size: var(--fs-h1) }
