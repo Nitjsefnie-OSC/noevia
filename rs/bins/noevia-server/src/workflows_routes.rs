@@ -103,8 +103,12 @@ async fn call_n8n(
     let mut req = client
         .request(method, &url)
         .header("Accept", "application/json");
-    if let Some(key) = app.config.n8n_api_key.as_ref() {
-        req = req.header("X-N8N-API-KEY", key.as_str());
+    // The API key is for n8n's public API only. Never send it to a webhook path: n8n records
+    // incoming webhook headers in the execution data, which the editor shows.
+    if upstream_path.starts_with("/api/v1/") {
+        if let Some(key) = app.config.n8n_api_key.as_ref() {
+            req = req.header("X-N8N-API-KEY", key.as_str());
+        }
     }
     if let Some(b) = body {
         req = req

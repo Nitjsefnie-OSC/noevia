@@ -76,9 +76,11 @@ async fn start_mock_n8n(
                 let mut parts = first.split_whitespace();
                 let method = parts.next().unwrap_or("GET");
                 let path = parts.next().unwrap_or("/");
+                let mut has_key = false;
                 for l in lines {
                     if let Some((k, v)) = l.split_once(':') {
                         if k.eq_ignore_ascii_case("x-n8n-api-key") {
+                            has_key = true;
                             keys.lock().unwrap().push(v.trim().to_string());
                         }
                     }
@@ -115,6 +117,13 @@ async fn start_mock_n8n(
                     )
                 } else if method == "POST" && path == "/app/n8n/webhook/morning-brief" {
                     hooks.lock().unwrap().push(path.to_string());
+                    if has_key {
+                        // The webhook must never receive the n8n API key.
+                        hooks
+                            .lock()
+                            .unwrap()
+                            .push("API_KEY_LEAKED_TO_WEBHOOK".to_string());
+                    }
                     (
                         "200 OK",
                         r#"{"message":"Workflow was started"}"#.to_string(),
