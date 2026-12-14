@@ -112,6 +112,7 @@
 .appr-f .hint { font-size: var(--fs-meta); color: var(--text-subtle) }
 .kbd { display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 var(--sp-1); border-radius: var(--radius-sm); background: var(--field); font: 600 11px var(--ui-font); color: var(--text-muted) }
 .appr-done { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin-top: var(--sp-3); padding: var(--sp-3) var(--card-pad); border-radius: var(--radius-lg); background: var(--surface); font-size: var(--fs-row); color: var(--text-muted) }
+.lede { color: var(--text-muted); max-width: 62ch; margin-top: var(--sp-2) }
 .feed-card { display: flex; flex-direction: column; gap: var(--sp-3); padding: var(--card-pad); border-radius: var(--radius-lg); background: var(--surface) }
 .feed-card.warn { background: var(--warn-soft) }
 
