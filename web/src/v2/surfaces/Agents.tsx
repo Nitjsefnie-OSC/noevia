@@ -28,7 +28,7 @@ import { AgentHome } from './AgentHome';
 import { RunTimeline } from './RunTimeline';
 import { AgentActivityCard } from './AgentActivityCard';
 import { FOCUS_RUN_EVENT } from '../shell/agent-recent';
-import { go, useHashParts, useSubroute } from '../shell/routes';
+import { go, goPath, useHashParts, useSubroute } from '../shell/routes';
 import { useShell } from '../shell/shell-context';
 import { AGENT_MODES, type AgentMode } from '../shell/layout-model';
 import { Progress } from '../components/ui/progress';
@@ -1761,7 +1761,8 @@ export function AgentsSurface() {
   const liveCode = useActiveTasks();
   const needsYou = live && backend.summary ? backend.summary.needsYou : liveCode.needsYou;
   const running = live && backend.summary ? backend.summary.running : liveCode.tasks.filter((t) => t.status === 'running').length;
-  const onTask = (id: string) => { setFocusTask(id); go('agents', 'tasks'); };
+  // The address names the run (#/agents/tasks/<run>), so a reload or a shared link opens the same run.
+  const onTask = (id: string) => { setFocusTask(id); goPath('agents', 'tasks', id); };
   const inspector = unfinished ? <Inspector tab={inspectorTab} onTab={setInspectorTab} output={output} /> : undefined;
 
   // A failed first read is not "no agent runner": show the real error in place of the sample claim.
