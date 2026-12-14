@@ -139,8 +139,6 @@ pub const OWNED_JSON_FILES: &[&str] = &[
     "account-instructions.json",
     "account-memory.json",
     "account-preferences.json",
-    // Two-factor sign-in (server-account mfa.rs): the sealed authenticator secret, recovery digests.
-    "account-mfa.json",
     "chat-framing.json",
     // Brain v2 PR 4: the account's Brain memory switches (server-account memory_settings.rs).
     "memory-settings.json",

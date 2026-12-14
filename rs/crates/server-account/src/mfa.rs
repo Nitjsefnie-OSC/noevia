@@ -35,7 +35,7 @@ use serde::{Deserialize, Serialize};
 use server_auth::secrets::SecretKeys;
 use server_auth::{Credential, Identity};
 use server_store::rusqlite::types::Value;
-use server_store::{json, RustAuth, StoreError};
+use server_store::{RustAuth, StoreError};
 use sha1::Sha1;
 use std::path::Path;
 use subtle::ConstantTimeEq;
@@ -107,9 +107,32 @@ fn load(dir: &Path) -> Stored {
     }
 }
 
-fn save(dir: &Path, rec: &Record, switch: RustAuth) -> Result<(), Fault> {
+/// Writes the record beside itself, then renames it over the file (never a torn file), readable by the server user
+/// only. It is a file nothing else reads or writes, so it is not on the store's shared-file list (that list sits in
+/// a crate the model-manager image pins).
+fn save(dir: &Path, rec: &Record, _switch: RustAuth) -> Result<(), Fault> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
     let text = serde_json::to_string(rec).map_err(|_| Fault::Internal)?;
-    json::write_owned_text(dir, FILE, &text, switch).map_err(|_| Fault::Internal)
+    let tmp = dir.join(format!(".{FILE}.tmp"));
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp)
+        .map_err(|_| Fault::Internal)?;
+    f.write_all(text.as_bytes()).map_err(|_| Fault::Internal)?;
+    f.sync_all().map_err(|_| Fault::Internal)?;
+    std::fs::rename(&tmp, dir.join(FILE)).map_err(|_| Fault::Internal)
+}
+
+/// Removes the record; already gone is fine.
+fn remove(dir: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(dir.join(FILE)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
 }
 
 /// Whether the account has two-factor on. A file that exists but cannot be read is never "off".
@@ -126,7 +149,7 @@ pub(crate) fn is_enabled(acct: &Account, user_id: &str) -> Result<bool, Fault> {
 /// device is exactly why, so two-factor is reset with the password and the passkeys.
 pub(crate) fn clear(acct: &Account, user_id: &str) {
     if let Ok(dir) = files::user_dir(acct, user_id) {
-        let _ = json::remove_owned(&dir, FILE, acct.switch);
+        let _ = remove(&dir);
     }
 }
 
@@ -644,7 +667,7 @@ fn disable(
         .map_err(Fault::from)?;
         return Ok(bad_code());
     }
-    json::remove_owned(dir, FILE, acct.switch).map_err(|_| Fault::Internal)?;
+    remove(dir).map_err(|_| Fault::Internal)?;
     audit(tx, "mfa.disable", Some(uid), Some(uid), &JValue::obj::<&str>([]), now)
         .map_err(Fault::from)?;
     Ok(Reply::json(200, &state_json(None)).into())
