@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const { createServer } = require('./vite-ssr-server.cjs');
 const { JSDOM } = require('jsdom');
 const React = require('react');
+const { createRoot } = require('react-dom/client');
 const { act } = React;
 
 let server;
@@ -27,7 +28,9 @@ test('Make hides the Channels section when GET /api/channels returns 403 (member
     Node: global.Node,
     fetch: global.fetch,
     navigator: global.navigator,
+    actEnv: global.IS_REACT_ACT_ENVIRONMENT,
   };
+  global.IS_REACT_ACT_ENVIRONMENT = true;
   global.window = dom.window;
   global.document = dom.window.document;
   global.HTMLElement = dom.window.HTMLElement;
@@ -41,7 +44,6 @@ test('Make hides the Channels section when GET /api/channels returns 403 (member
   };
 
   try {
-    const { createRoot } = await server.ssrLoadModule('react-dom/client');
     const { MakeSurface } = await server.ssrLoadModule('/src/v2/surfaces/Make.tsx');
     const rootEl = dom.window.document.getElementById('root');
     const root = createRoot(rootEl);
@@ -63,6 +65,7 @@ test('Make hides the Channels section when GET /api/channels returns 403 (member
 
     await act(async () => { root.unmount(); });
   } finally {
+    global.IS_REACT_ACT_ENVIRONMENT = prev.actEnv;
     global.window = prev.window;
     global.document = prev.document;
     global.HTMLElement = prev.HTMLElement;
