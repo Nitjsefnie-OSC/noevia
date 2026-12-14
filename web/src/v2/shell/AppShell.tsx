@@ -276,7 +276,7 @@ export function AppShell() {
     <TooltipProvider delayDuration={300} disableHoverableContent>
       <ShellContext.Provider value={shell}>
         {/* The shell is a column on a phone, including a computer showing the phone layout (A5), whatever the window width says. */}
-        <div className="flex h-dvh-shell w-full flex-col bg-bg text-fg">
+        <div className="proto-shell flex h-dvh-shell w-full flex-col bg-bg text-fg">
           <div className="mode-container print:hidden">
             <WorkspaceBar
               health={health}
@@ -394,7 +394,7 @@ export function AppShell() {
             </aside>
           )}
           {isMobile && !keyboardOpen && (
-            <nav data-simple-bar={layout.preset === 'simple' ? 'mobile' : undefined} aria-label={t('shell.nav.main')} className="flex h-tabbar shrink-0 items-stretch border-t border-border bg-surface pb-safe box-content">
+            <nav data-simple-bar={layout.preset === 'simple' ? 'mobile' : undefined} aria-label={t('shell.nav.main')} className="proto-tabbar flex h-tabbar shrink-0 items-stretch border-t border-border bg-surface pb-safe box-content">
               {layout.preset === 'simple' ? (
                 <>
                   <button type="button" data-simple-tab="chat" onClick={() => go('chat')} aria-current={navSurface === 'chat' ? 'page' : undefined}

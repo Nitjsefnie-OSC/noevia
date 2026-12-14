@@ -667,10 +667,10 @@ export function Rail({
       aria-label={t('shell.nav.main')}
       className={cn(
         'flex h-full shrink-0 flex-col bg-surface print:hidden transition-width duration-sheet ease-snap',
-        collapsed ? 'w-rail-collapsed' : 'w-rail',
+        'proto-rail', collapsed ? 'w-rail-collapsed' : 'w-rail',
       )}
     >
-      <div className={cn('flex h-topbar shrink-0 items-center gap-2 px-3', collapsed && 'justify-center px-0')}>
+      <div className={cn('proto-rail-head flex h-topbar shrink-0 items-center gap-2 px-3', collapsed && 'justify-center px-0')}>
         {!collapsed && (
           <>
             <NoeviaMark className="text-fg" />
@@ -692,7 +692,7 @@ export function Rail({
           ? <AgentRailSections surface={surface} collapsed={collapsed} rail={rail} agentNav={agentNav} />
           : <RailSections surface={surface} collapsed={collapsed} rail={rail} />}
       </ScrollArea>
-      <div className="flex flex-col gap-1 border-t border-border p-2">
+      <div className="proto-rail-foot flex flex-col gap-1 border-t border-border p-2">
         <RailRow icon={Settings} label={t('common.settings')} collapsed={collapsed} onClick={onSettings} />
         <AccountRow collapsed={collapsed} onSettings={onSettings} />
       </div>

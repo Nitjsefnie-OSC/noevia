@@ -44,7 +44,7 @@ export function SurfaceLayout({ title, actions, center, inspectorTitle, inspecto
   }, [title]);
 
   const topbar = (
-    <header className="flex h-topbar shrink-0 print:hidden items-center gap-2 border-b border-border px-3">
+    <header className="proto-topbar flex h-topbar shrink-0 print:hidden items-center gap-2 border-b border-border px-3">
       {isMobile && (
         <Button variant="ghost" size="icon-sm" aria-label={t('shell.openHistory')} onClick={openHistory}>
           <Menu strokeWidth={1.75} />

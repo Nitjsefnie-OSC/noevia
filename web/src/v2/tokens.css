@@ -12,6 +12,7 @@
  */
 @import "tailwindcss" source("./");
 @import "tw-animate-css";
+@import "./shell/prototype-shell.css";
 
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 /* #230 phone: the layout the shell calls mobile (src/v2/lib/use-mobile.ts): a window under 768 px wide, or the phone layout chosen or detected
