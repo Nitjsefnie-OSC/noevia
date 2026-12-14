@@ -33,6 +33,7 @@ use std::sync::Arc;
 
 pub const PREFIX: &str = "/api/agents";
 pub const ADMIN: &str = "/api/admin/agents";
+const CHANNELS: &str = "/api/channels";
 /// An answer given instead (boxed: a `Response` is large).
 type Fail = Box<Response<Body>>;
 const BODY_LIMIT: usize = 16 * 1024;
@@ -43,7 +44,7 @@ const AWAY_DEFAULT_MS: i64 = 12 * 3600 * 1000;
 
 /// Whether `path` (the WHATWG pathname) is one this module answers when the switch is on.
 pub fn owns(path: &str) -> bool {
-    [PREFIX, ADMIN]
+    [PREFIX, ADMIN, CHANNELS]
         .iter()
         .any(|p| path == *p || path.strip_prefix(p).is_some_and(|r| r.starts_with('/')))
 }
@@ -182,6 +183,16 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
     };
     if !allowed {
         return not_found();
+    }
+    if path == CHANNELS || path.starts_with("/api/channels/") {
+        let ch_rest = segs.get(2..).unwrap_or_default();
+        let res = match (m, ch_rest) {
+            (Method::GET, []) => channels_list(svc, user).await,
+            (Method::POST, []) => channels_create(svc, user, body).await,
+            (Method::DELETE, [id]) => channels_delete(svc, user, (*id).to_owned()).await,
+            _ => Err(Box::new(not_found())),
+        };
+        return res.unwrap_or_else(|r| *r);
     }
     let rest = segs.get(2..).unwrap_or_default();
     let result = match (m, rest) {
@@ -1054,4 +1065,45 @@ async fn attachments_upload(svc: Arc<Service>, user: String, id: String, body: B
         &json!({"name": name, "bytes": decoded.len(), "contentType": ct}),
         true,
     ))
+}
+
+
+fn channel_json(c: &server_agents::Channel) -> Value {
+    json!({
+        "id": c.id,
+        "name": c.name,
+        "createdAt": c.created_at,
+    })
+}
+
+async fn channels_list(svc: Arc<Service>, user: String) -> Answer {
+    let list = blocking(move || svc.store.list_channels(&user)).await?;
+    Ok(ok(json!({ "channels": list.iter().map(channel_json).collect::<Vec<_>>() })))
+}
+
+async fn channels_create(svc: Arc<Service>, user: String, body: Body) -> Answer {
+    let o = object(body).await?;
+    let raw = o
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if raw.is_empty() || raw.len() > 40 || !raw.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+        return Err(Box::new(bad(
+            "channel name must be 1..=40 ASCII letters, digits, hyphens or underscores",
+            "bad_channel_name",
+        )));
+    }
+    let name = raw.to_ascii_lowercase();
+    let now = identity::now_ms();
+    let created = blocking(move || svc.store.create_channel(&user, &name, now)).await?;
+    Ok(reply::json(StatusCode::CREATED, &json!({ "channel": channel_json(&created) }), true))
+}
+
+async fn channels_delete(svc: Arc<Service>, user: String, id: String) -> Answer {
+    let removed = blocking(move || svc.store.delete_channel(&user, &id)).await?;
+    if !removed {
+        return Err(Box::new(not_found()));
+    }
+    Ok(ok(json!({ "deleted": true })))
 }

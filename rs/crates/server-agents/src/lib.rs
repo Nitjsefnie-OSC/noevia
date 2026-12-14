@@ -21,7 +21,7 @@ use std::sync::Mutex;
 /// The file in UI_DATA_DIR.
 pub const FILE: &str = "agents.db";
 /// The schema this build writes (`PRAGMA user_version`); a newer file is refused, never changed.
-pub const SCHEMA: i64 = 1;
+pub const SCHEMA: i64 = 2;
 /// The one built-in agent of v1 (PLAN.md section 2: one per user, custom agents later).
 pub const AGENT_ID: &str = "noevia";
 pub const AGENT_NAME: &str = "Noevia agent";
@@ -337,6 +337,10 @@ CREATE TABLE IF NOT EXISTS agent_settings(
 CREATE TABLE IF NOT EXISTS agent_admin(
   id INTEGER PRIMARY KEY CHECK(id = 1), enabled INTEGER NOT NULL, global_token_cap INTEGER NOT NULL,
   allowed_users TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS agent_channels(
+  id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, created_at INTEGER NOT NULL,
+  UNIQUE(user_id, name));
+CREATE INDEX IF NOT EXISTS agent_channels_user_idx ON agent_channels(user_id, created_at);
 ";
 
 const RUN_COLS: &str =
@@ -1210,3 +1214,89 @@ pub fn valid_allowed_users(v: &[String]) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Channel {
+    pub id: String,
+    pub user_id: String,
+    pub name: String,
+    pub created_at: i64,
+}
+
+impl Store {
+    pub fn list_channels(&self, user: &str) -> Result<Vec<Channel>> {
+        let conn = self.conn.lock().unwrap();
+        let mut st = conn.prepare(
+            "SELECT id, user_id, name, created_at FROM agent_channels WHERE user_id = ?1 ORDER BY created_at ASC, id ASC",
+        )?;
+        let rows = st.query_map([user], |r| {
+            Ok(Channel {
+                id: r.get(0)?,
+                user_id: r.get(1)?,
+                name: r.get(2)?,
+                created_at: r.get(3)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn create_channel(&self, user: &str, name: &str, now: i64) -> Result<Channel> {
+        let id = format!("ch_{}", new_id());
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO agent_channels(id, user_id, name, created_at) VALUES(?1, ?2, ?3, ?4)",
+            rusqlite::params![id, user, name, now],
+        )?;
+        Ok(Channel {
+            id,
+            user_id: user.to_owned(),
+            name: name.to_owned(),
+            created_at: now,
+        })
+    }
+
+    pub fn delete_channel(&self, user: &str, id: &str) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let n = conn.execute(
+            "DELETE FROM agent_channels WHERE id = ?1 AND user_id = ?2",
+            rusqlite::params![id, user],
+        )?;
+        Ok(n > 0)
+    }
+}
+
+#[cfg(test)]
+mod channel_migration_tests {
+    use super::*;
+
+    #[test]
+    fn migrates_v1_to_v2_and_persists_channels() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db_path = tmp.path().join(FILE);
+        {
+            let conn = rusqlite::Connection::open(&db_path).expect("open v1");
+            conn.pragma_update(None, "user_version", 1i64).expect("set v1");
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS agent_admin(id INTEGER PRIMARY KEY CHECK(id = 1), enabled INTEGER NOT NULL, global_token_cap INTEGER NOT NULL, allowed_users TEXT NOT NULL);",
+            )
+            .expect("v1 table");
+        }
+        let store = Store::open(tmp.path()).expect("migrate v1 -> v2");
+        let ch = store.create_channel("u1", "ops", 1_700_000_000_000).expect("create");
+        assert_eq!(ch.name, "ops");
+        drop(store);
+
+        let reopened = Store::open(tmp.path()).expect("reopen v2");
+        let list = reopened.list_channels("u1").expect("list");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, ch.id);
+        assert_eq!(list[0].name, "ops");
+        assert!(reopened.delete_channel("u1", &ch.id).expect("delete"));
+        assert!(reopened.list_channels("u1").expect("list after delete").is_empty());
+    }
+}
