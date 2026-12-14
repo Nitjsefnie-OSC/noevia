@@ -57,11 +57,22 @@ if mode == 'list':
     sys.exit(0)
 
 fn = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*\(\) *\{')
-assign = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*=')
+assign = re.compile(r'''^([A-Za-z_][A-Za-z0-9_]*)=("[^"]*"|'[^']*'|[^\s;'"]*)\s*$''')
+ref = re.compile(r'\$\{?([A-Za-z_][A-Za-z0-9_]*)|\$[0-9@*#?]')
+# Names a skipped scenario's plain assignment may read: the preamble's own, and those already kept.
+defined = set()
+for t in lines[:segs[0][0] - 1]:
+    m = re.match(r'^(?:export +|readonly +|declare +[-a-z]+ +)?([A-Za-z_][A-Za-z0-9_]*)=', t)
+    if m:
+        defined.add(m.group(1))
 out = lines[:segs[0][0] - 1]
 for s, e, o in segs:
     if o == i:
         out += lines[s - 1:e]
+        for t in lines[s - 1:e]:
+            m = re.match(r'^([A-Za-z_][A-Za-z0-9_]*)=', t)
+            if m:
+                defined.add(m.group(1))
         continue
     l = s
     while l <= e:
@@ -71,9 +82,15 @@ for s, e, o in segs:
             while not complete('\n'.join(acc) + '\n') and l < e:
                 l += 1
                 acc.append(lines[l - 1])
-            out += acc
-        elif assign.match(t) and '$(' not in t and '`' not in t and '<<' not in t and complete(t + '\n'):
-            out.append(t)
+            if complete('\n'.join(acc) + '\n'):
+                out += acc
+        else:
+            m = assign.match(t)
+            if m and '$(' not in t and '`' not in t:
+                names = [x for x in re.findall(r'\$\{?([A-Za-z_][A-Za-z0-9_]*)', t)]
+                if all(x in defined for x in names) and not re.search(r'\$[0-9@*#?]', t):
+                    out.append(t)
+                    defined.add(m.group(1))
         l += 1
 out += lines[tail - 1:]
 print('\n'.join(out))
