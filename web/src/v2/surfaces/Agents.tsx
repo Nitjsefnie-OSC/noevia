@@ -1583,7 +1583,7 @@ function Inspector({ tab, onTab, output, runs, onSelectRun }: { tab: InspectorTa
   useEffect(() => {
     if (!currentRun) return;
     let cancelled = false;
-    fetch(`/api/agents/runs/${encodeURIComponent(currentRun.id)}`)
+    apiFetch(`/api/agents/runs/${encodeURIComponent(currentRun.id)}`)
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (cancelled || !data) return;
