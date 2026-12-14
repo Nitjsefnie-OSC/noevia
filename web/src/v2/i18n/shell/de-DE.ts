@@ -144,4 +144,10 @@ export const DE_DE_SHELL: Record<ShellKey, string> = {
   "settingsPage.about": "Info",
   "settingsPage.archive": "Archiv",
   "settingsPage.serviceTokens": "Dienst-Tokens",
+  "shell.pro.statusAria": "Pro-Statuszeile",
+  "shell.pro.badge": "Pro",
+  "shell.pro.engine": "Engine",
+  "shell.pro.tasks": "Aufgaben: {count}",
+  "shell.pro.showPane": "Live-Bereich zeigen",
+  "shell.pro.hidePane": "Live-Bereich ausblenden",
 };

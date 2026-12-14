@@ -143,5 +143,11 @@ export const EN_GB_SHELL = {
   "settingsPage.about": "About",
   "settingsPage.archive": "Archive",
   "settingsPage.serviceTokens": "Service tokens",
+  "shell.pro.statusAria": "Pro status line",
+  "shell.pro.badge": "Pro",
+  "shell.pro.engine": "Engine",
+  "shell.pro.tasks": "Tasks: {count}",
+  "shell.pro.showPane": "Show live pane",
+  "shell.pro.hidePane": "Hide live pane",
 };
 export type ShellKey = keyof typeof EN_GB_SHELL;

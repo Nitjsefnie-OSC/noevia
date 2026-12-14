@@ -144,4 +144,10 @@ export const NL_NL_SHELL: Record<ShellKey, string> = {
   "settingsPage.about": "Over",
   "settingsPage.archive": "Archief",
   "settingsPage.serviceTokens": "Servicetokens",
+  "shell.pro.statusAria": "Pro-statusregel",
+  "shell.pro.badge": "Pro",
+  "shell.pro.engine": "Engine",
+  "shell.pro.tasks": "Taken: {count}",
+  "shell.pro.showPane": "Livepaneel tonen",
+  "shell.pro.hidePane": "Livepaneel verbergen",
 };
