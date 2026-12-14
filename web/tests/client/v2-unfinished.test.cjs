@@ -39,7 +39,7 @@ test('the hook is one small context hook that defaults to OFF, fed by one provid
 });
 
 test('Settings has an Advanced group with the toggle, for administrators only', () => {
-  const dialog = read('shell', 'SettingsDialog.tsx');
+  const dialog = read('shell', 'SettingsPage.tsx');
   const pages = read('lib', 'settings-search.ts');
   assert.match(pages, /'Engine', 'Environments', 'Members', 'Features', 'Backups', 'Web address', 'Advanced'[^\]]*\] as const/);
   assert.match(pages, /export const SETTINGS_ADMIN_ONLY = \['Members', 'Service tokens', 'Features', 'Backups', 'Web address', 'Advanced', 'Agent'\] as const/);
@@ -148,12 +148,13 @@ test('composer + menu: OFF has only "Tools and connections"; ON keeps the disabl
   const composer = read('components', 'Composer.tsx');
   assert.match(composer, /unfinished \? \(/);
   assert.match(composer, /openSettings\('Integrations'\)[\s\S]*chat\.composer\.toolsConnections/);
-  const dialog = read('shell', 'SettingsDialog.tsx');
-  assert.match(dialog, /includes\(category\)\) setCat\(category as/);
+  const dialog = read('shell', 'SettingsPage.tsx');
+  // A named page that exists is the one shown (the address names it); anything else falls back to the first page.
+  assert.match(dialog, /const named = categories\.find\(\(c\) => settingsSlug\(c\) === slug\.toLowerCase\(\)\);/);
 });
 
 test('Settings: Reduce motion is a working switch (stored with the appearance, applied as data-motion), and Layout hides the agent pieces when OFF', () => {
-  const dialog = read('shell', 'SettingsDialog.tsx');
+  const dialog = read('shell', 'SettingsPage.tsx');
   assert.match(dialog, /<Switch aria-label=\{t\('settings\.motion\.title'\)\} checked=\{appearance\.reduceMotion\} onCheckedChange=\{\(v\) => set\('reduceMotion', v\)\}/);
   assert.match(read('shell', 'theme.ts'), /if \(appearance\.reduceMotion\) ds\.motion = 'reduce'; else delete ds\.motion;/);
   assert.match(fs.readFileSync(path.join(V2, 'tokens.css'), 'utf8'), /:root\[data-motion="reduce"\][\s\S]*--dur-fast: 0ms/);
@@ -215,7 +216,7 @@ test('Agents source: one Briefing layout, no inspector, no composer or run in th
   assert.match(agents, /\{!lean && <Composer/);
   assert.match(agents, /onBrowser=\{unfinished \? \(\) => openInspector\('desktop'\) : undefined\}/);
   assert.match(agents, /onAddChannel=\{unfinished \?/);
-  assert.match(agents, /\{item\.browser && onBrowser && <Button/);
+  assert.match(agents, /\{item\.browser && onBrowser && <button/);
 });
 
 test('Chat cards from the model: drawn and answered only with the generativeUi switch; with it off, their text (a read-only preview with Show unfinished)', () => {

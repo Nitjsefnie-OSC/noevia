@@ -1,0 +1,29 @@
+import { currentRoute, go } from './routes';
+
+// Settings is a page: `#/settings` (a phone shows the list of pages) and `#/settings/<page>`. Opening it from anywhere remembers that the person came in
+// from the app, so Back and Escape return to the page they were on. Switching pages inside Settings replaces the address, so one Back leaves Settings.
+
+/** The address slug of a Settings page: "Your data" is `your-data`. */
+export const settingsSlug = (category: string): string => category.toLowerCase().replace(/ /g, '-');
+
+let cameFromApp = false;
+
+/** Open Settings, on a page when one is named. From inside Settings it only switches the page. */
+export function openSettingsPage(category?: string): void {
+  const hash = category ? `/settings/${settingsSlug(category)}` : '/settings';
+  if (currentRoute().surface === 'settings') { window.location.replace(`#${hash}`); return; }
+  cameFromApp = true;
+  go('settings', category ? settingsSlug(category) : undefined);
+}
+
+/** Show another page (or, with nothing named, the phone's list of pages) without adding a history entry. */
+export function selectSettingsPage(category: string | undefined): void {
+  window.location.replace(category ? `#/settings/${settingsSlug(category)}` : '#/settings');
+}
+
+/** Leave Settings for the page the person came from; an address typed or bookmarked goes to chat. */
+export function closeSettingsPage(): void {
+  if (cameFromApp && window.history.length > 1) { cameFromApp = false; window.history.back(); return; }
+  cameFromApp = false;
+  window.location.replace('#/chat');
+}

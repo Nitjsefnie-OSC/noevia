@@ -506,7 +506,7 @@ test('this month: the summary counts the loaded month only, lists written days n
     assert.ok(aside, 'the summary is drawn once the month is read');
     const days = Object.keys(MONTH_FILES).sort().reverse();
     const words = TODAY === FIRST ? 5 : 3 + 5;
-    assert.match(aside.textContent, new RegExp(`Days with entries: ${days.length} · Words: ${words}`));
+    assert.match(aside.textContent, new RegExp(`${days.length} days? written · ${words} words?`));
     assert.deepEqual(qa('.journal-aside [data-summary-day]').map((b) => b.dataset.summaryDay), days.map((p) => p.slice(8, 18)));
     const monthReads = () => world.requests.filter((r) => r.url.startsWith('/api/diary/today?month=')).length;
     const before = monthReads();

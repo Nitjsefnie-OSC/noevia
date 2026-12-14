@@ -108,6 +108,10 @@ pub struct Prepared {
     pub stream_idle_ms: f64,
     /// The turn only compacts the chat's context (the Compact action): the fit is forced, then `done`.
     pub compact_only: bool,
+    /// #3867: the client's send time (epoch ms) as the body carried it, unchecked (the server checks it against `started_at`).
+    pub client_sent_at: Option<f64>,
+    /// #3867: the user's IANA zone (or UTC offset) the client named; `None`: the server's zone.
+    pub time_zone: Option<String>,
     /// #1793: the reply's sources and the injected files the close may add to them (absent: none).
     pub sources: crate::sources::Sources,
     /// The project's instruction skills; `None` without a project (and from an older core, which hands off no
@@ -466,6 +470,8 @@ impl Prepared {
             record: flag(turn, "record"),
             stream_idle_ms: need(turn, "streamIdleMs")?.as_num().unwrap_or(0.0),
             compact_only: flag(turn, "compactOnly"),
+            client_sent_at: turn.get("clientSentAt").as_num(),
+            time_zone: opt_text(turn, "timeZone"),
             sources: match turn.get("sources") {
                 JValue::Undefined | JValue::Null => crate::sources::Sources::default(),
                 v => crate::sources::Sources::read(v)

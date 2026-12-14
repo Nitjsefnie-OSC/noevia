@@ -844,6 +844,13 @@ impl<H: Host> Turn<'_, H> {
                 taint.ingest(&s.messages);
             }
             let mut body = self.body_for(&s, &fit, round);
+            // #3867: a later round states the time again, at the very end of the request, so everything before it stays
+            // byte-identical to the round before.
+            if round > 0 {
+                if let Some(note) = host.round_time_note(p.time_zone.as_deref()) {
+                    append_time_note(&mut body, &note);
+                }
+            }
             // #3570: this round's share of the reply's thinking budget.
             let cap = remaining_cap(reply_cap, s.spent_chars);
             // chat.cjs takes the round's start before its request (the prefill sample's clock).
@@ -1906,5 +1913,53 @@ mod tests {
         assert!(narrow_to_forced(&offered, "tool_a", &mut body));
         assert_eq!(body.get("tools"), &JValue::Arr(vec![tool_a]));
         assert_eq!(body.get("tool_choice").as_str(), Some("required"));
+    }
+}
+
+/// #3867: `note` after the text of the request's last message (its own text part when the content is parts), in the
+/// request body only, never in the kept messages.
+pub(crate) fn append_time_note(body: &mut JValue, note: &str) {
+    let JValue::Obj(fields) = body else { return };
+    let Some((_, JValue::Arr(messages))) = fields.iter_mut().find(|(k, _)| k == "messages") else {
+        return;
+    };
+    let Some(JValue::Obj(last)) = messages.last_mut() else { return };
+    let Some((_, content)) = last.iter_mut().find(|(k, _)| k == "content") else {
+        return;
+    };
+    match content {
+        JValue::Str(text) => {
+            text.push_str("\n\n");
+            text.push_str(note);
+        }
+        JValue::Arr(parts) => parts.push(js::obj([("type", js::s("text")), ("text", js::s(note))])),
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod time_note_tests {
+    use super::*;
+
+    fn body() -> JValue {
+        js_json::parse(r#"{"messages":[{"role":"user","content":"q"},{"role":"tool","content":"result"}]}"#).unwrap()
+    }
+
+    #[test]
+    fn note_goes_after_the_last_message_only() {
+        let mut b = body();
+        append_time_note(&mut b, "Time now: X.");
+        assert_eq!(
+            js::stringify(&b),
+            r#"{"messages":[{"role":"user","content":"q"},{"role":"tool","content":"result\n\nTime now: X."}]}"#
+        );
+    }
+
+    #[test]
+    fn note_in_a_parts_message_is_a_text_part() {
+        let mut b = js_json::parse(r#"{"messages":[{"role":"user","content":[{"type":"text","text":"q"}]}]}"#).unwrap();
+        append_time_note(&mut b, "Time now: X.");
+        assert_eq!(js::stringify(&b), r#"{"messages":[{"role":"user","content":[{"type":"text","text":"q"},{"type":"text","text":"Time now: X."}]}]}"#);
     }
 }

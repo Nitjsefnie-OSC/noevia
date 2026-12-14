@@ -25,7 +25,6 @@ const OUTLINE = /^(?:[a-z0-9-]+:)*(?:border|border-(?:border|border-strong|brand
 const ALLOWED_GLYPHS = {
   'components/StatusDot.tsx': 1, // the "disconnected" hollow dot
   'components/QuickToggles.tsx': 1, // the "off" hollow dot
-  'shell/Rail.tsx': 1, // the engine "idle" hollow dot
   'surfaces/Agents.tsx': 3, // interrupted, needs-input half dot, queued
 };
 

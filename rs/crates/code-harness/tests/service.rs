@@ -223,6 +223,7 @@ fn every_node_service_answer_replays() {
         let ids = counter.clone();
         let timeout = sc.get("timeoutMs").as_num().unwrap();
         let service = Service::new(Options {
+        turn_times: None,
             repos: vec![code_harness::service::Repo {
                 id: "qa-repo".into(),
                 path: repo_path,
@@ -519,6 +520,7 @@ fn quiet_service(base: &Path, port: u16) -> (Arc<Service>, String, Arc<Mutex<Vec
     let logs = Arc::new(Mutex::new(Vec::<JValue>::new()));
     let sink = logs.clone();
     let service = Service::new(Options {
+        turn_times: None,
         repos: vec![code_harness::service::Repo {
             id: "qa-repo".into(),
             path: repo_path,

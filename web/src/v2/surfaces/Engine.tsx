@@ -196,13 +196,13 @@ function ModelRow({ model, roles, admin, open, helper = false, onToggle, onChang
   const meta = model.missingFile && model.sizeGB == null ? t('engine.st.notFound') : [gb(model.sizeGB), model.maxContext != null ? t('engine.row.context', { n: ctxLabel(model.maxContext) }) : null].filter(Boolean).join(' · ');
   const canHold = !helper && offeredForRole(model); // a chat model by the server's rule (not a helper, system, embedding or reranking model) whose file is here and that this engine runs
   return (
-    <li data-model={model.name} data-helper={helper ? 'true' : undefined} className={cn('rounded-lg bg-field', loadFailed && 'bg-danger/10')}>
+    <li data-model={model.name} data-helper={helper ? 'true' : undefined} className={cn(loadFailed && 'bg-danger/10')}>
       <button type="button" aria-expanded={open} aria-controls={panel} onClick={onToggle}
-        className="flex min-h-touch w-full min-w-0 items-center gap-3 rounded-lg px-3 py-2.5 text-left outline-none transition-colors duration-fast hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring">
+        className="lrow outline-none transition-colors duration-fast hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring">
         {!helper && <StatusDot state={dotFor(model)} />}
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="truncate text-sm font-medium text-fg" title={model.name}>{model.name}</span>
-          <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-subtle">
+          <span className="t truncate" title={model.name}>{model.name}</span>
+          <span className="m flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
             <span className="tabular-nums">{meta}</span>
             {helper && <Badge variant="outline">{helperBadgeText(model, t)}</Badge>}
             {held.map((r) => <Badge key={r} variant="default">{t(ROLE_KEY[r])}</Badge>)}
@@ -251,7 +251,7 @@ export function Models({ models, error, roles, admin, onChanged, onNotice }: { m
     return (
       <section aria-labelledby={`v2-models-${g}`} className="flex flex-col gap-2">
         <h3 id={`v2-models-${g}`} tabIndex={-1} className="flex items-baseline gap-2 text-sm font-medium text-fg outline-none">{title}<span className="text-xs font-normal tabular-nums text-fg-subtle">{list.length}</span></h3>
-        {list.length === 0 ? <p className="text-xs text-fg-subtle">{empty}</p> : <ul className="flex flex-col gap-1.5">{list.map((m) => row(m, false))}</ul>}
+        {list.length === 0 ? <p className="text-xs text-fg-subtle">{empty}</p> : <ul className="list">{list.map((m) => row(m, false))}</ul>}
       </section>
     );
   };
@@ -273,7 +273,7 @@ export function Models({ models, error, roles, admin, onChanged, onNotice }: { m
           </h2>
           <p className="text-xs text-fg-subtle">{t('engine.grp.helpersExplain')}</p>
           {showHelpers && (
-            <ul id="v2-models-helpers-list" className="flex flex-col gap-1.5">{helpers.map((m) => row(m, true))}</ul>
+            <ul id="v2-models-helpers-list" className="list">{helpers.map((m) => row(m, true))}</ul>
           )}
         </section>
       )}
@@ -816,8 +816,8 @@ export function EngineSurface() {
       <Column width="page" className={cn('flex flex-col gap-6 py-10', tab === 'get' && 'max-sm:gap-4 max-sm:py-4')}>
         {/* On a phone "Get a model" starts at its bar: the top bar already names the page, so the heading and the live strip step aside there. */}
         <header className={cn('flex flex-col gap-2', tab === 'get' && 'max-sm:sr-only')}>
-          <h1 className="font-display text-display">{t('engine.page.title')}</h1>
-          <p className="max-w-prose text-sm text-fg-muted">{isAdmin ? t('engine.page.lede') : t('engine.memberNote')}</p>
+          <h1 className="display h1">{t('engine.page.title')}</h1>
+          <p className="lede">{isAdmin ? t('engine.page.lede') : t('engine.memberNote')}</p>
           {counts && <p className="text-xs tabular-nums text-fg-subtle">{t('engine.page.counts', { loaded: String(counts.loaded), all: String(counts.all) })}</p>}
         </header>
         {/* The Live section shows the same reading itself (and polls it faster), so the strip steps aside there. */}

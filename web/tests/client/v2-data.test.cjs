@@ -342,12 +342,12 @@ test('a failed chat list says archived chats cannot be shown, and the rest of th
 
 test('Settings: a member gets Your data as a page, and Privacy opens it in place of the old link to the classic page', async () => {
   const { handler } = world();
-  await withDom(server, { role: 'member', handler }, async (d) => {
-    const { SettingsDialog } = await d.ssr('/src/v2/shell/SettingsDialog.tsx');
+  await withDom(server, { hash: '#/settings/privacy', role: 'member', handler }, async (d) => {
+    const { SettingsPage } = await d.ssr('/src/v2/shell/SettingsPage.tsx');
     const { useTheme } = await d.ssr('/src/v2/shell/theme.ts');
     const { useLayout } = await d.ssr('/src/v2/shell/layout.ts');
     const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
-    const Host = () => d.React.createElement(SettingsDialog, { open: true, category: 'Privacy', onOpenChange() {}, themeState: useTheme(), layoutState: useLayout(), onResetUi() {} });
+    const Host = () => d.React.createElement(SettingsPage, { themeState: useTheme(), layoutState: useLayout(), onResetUi() {} });
     await d.mount(d.React.createElement(WorkspaceProvider, null, d.React.createElement(Host)));
     await d.settle();
     assert.ok(d.qa('button').some((b) => b.textContent.trim() === 'Your data'), 'Your data is a Settings page');

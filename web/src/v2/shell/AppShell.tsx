@@ -45,7 +45,7 @@ const AiSurface = lazyNamed(() => import('../surfaces/Ai'), 'AiSurface');
 const SpacesSurface = lazyNamed(() => import('../surfaces/Spaces'), 'SpacesSurface');
 const AssistantsSurface = lazyNamed(() => import('../surfaces/Assistants'), 'AssistantsSurface');
 const MakeSurface = lazyNamed(() => import('../surfaces/Make'), 'MakeSurface');
-const SettingsDialog = lazyNamed(() => import('./SettingsDialog'), 'SettingsDialog');
+const SettingsPage = lazyNamed(() => import('./SettingsPage'), 'SettingsPage');
 import { useRadioGroupKeys } from '../lib/radio-keys';
 const ActiveTasksBanner = lazyNamed(() => import('../components/ActiveTasksBanner'), 'ActiveTasksBanner');
 const DownloadsTray = lazyNamed(() => import('../components/DownloadsTray'), 'DownloadsTray');
@@ -55,7 +55,7 @@ import '../i18n/shell';
 import '../i18n/engine';
 import { useT } from '../i18n';
 import { surfaceLabel } from '../i18n/labels';
-import { useSettingsHistory } from './settings-history';
+import { openSettingsPage, closeSettingsPage } from './settings-nav';
 
 // Mobile bottom bar (owner, 2026-11-30): Chat, Agents, Diary and More. Projects lives under More.
 const TABS: Surface[] = ['chat', 'agents', 'diary'];
@@ -146,14 +146,8 @@ export function AppShell() {
   const activeTasks = useActiveTasks();
   const [historyOpen, setHistoryOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  // The Settings code is fetched the first time Settings opens, and stays mounted after so closing it keeps its animation.
-  const [settingsOpened, setSettingsOpened] = useState(false);
-  if (settingsOpen && !settingsOpened) setSettingsOpened(true);
-  const [settingsCategory, setSettingsCategory] = useState<string | undefined>(undefined);
   const layoutState = useLayout();
   const { layout } = layoutState;
-  useSettingsHistory(settingsOpen, () => { setSettingsOpen(false); setSettingsCategory(undefined); });
 
   // Settings → Layout → Right inspector default: Pinned open / Collapsed override the remembered state.
   useEffect(() => {
@@ -161,15 +155,14 @@ export function AppShell() {
     else if (layout.inspector === 'collapsed') setInspectorOpen(false);
   }, [layout.inspector, setInspectorOpen]);
 
-  // An old link to a Settings page (`#/settings/<page>`) or to the archived chats (`#/archived`) is a command, not a place: do it once, then put the address back
-  // to chat home so Back and reload do not repeat it. It runs when the shell first appears (after a sign-in) and when such an address is typed into an open tab.
+  // An old link to the archived chats (`#/archived`) is a command, not a place: do it once, then put the address back to chat home so Back and reload do not
+  // repeat it. It runs when the shell first appears (after a sign-in) and when such an address is typed into an open tab. (`#/settings/<page>` is a real page.)
   useEffect(() => {
     const run = () => {
       const cmd = hashCommand(window.location.hash);
       if (!cmd) return;
       window.location.replace('#/chat');
-      if (cmd.kind === 'settings') { setSettingsCategory(cmd.category); setSettingsOpen(true); }
-      else { setRailCollapsed(false); requestArchivedList(); if (isMobile) setHistoryOpen(true); }
+      setRailCollapsed(false); requestArchivedList(); if (isMobile) setHistoryOpen(true);
     };
     run();
     window.addEventListener('hashchange', run);
@@ -214,8 +207,7 @@ export function AppShell() {
         const target = e.target as HTMLElement | null;
         if (target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return;
         e.preventDefault();
-        setSettingsCategory('Keybindings');
-        setSettingsOpen(true);
+        openSettingsPage('Keybindings');
         return;
       }
       const k = e.key.toLowerCase();
@@ -226,11 +218,10 @@ export function AppShell() {
         window.setTimeout(() => window.dispatchEvent(new Event(RAIL_SEARCH_EVENT)), 0);
       } else if (k === ',') {
         e.preventDefault();
-        setSettingsOpen(true);
+        openSettingsPage();
       } else if (k === '/' && !e.shiftKey) {
         e.preventDefault();
-        setSettingsCategory('Keybindings');
-        setSettingsOpen(true);
+        openSettingsPage('Keybindings');
       } else if (k === 'o' && e.shiftKey) {
         e.preventDefault();
         go('chat');
@@ -266,8 +257,8 @@ export function AppShell() {
     inspectorOpen: small ? smallInspector : inspectorOpen,
     setInspectorOpen: (open) => (small ? setSmallInspector(open) : setInspectorOpen(open)),
     openHistory: () => setHistoryOpen(true),
-    openSettings: (category) => { setSettingsCategory(category); setSettingsOpen(true); },
-    closeSettings: () => { setSettingsOpen(false); setSettingsCategory(undefined); },
+    openSettings: (category) => openSettingsPage(category),
+    closeSettings: () => closeSettingsPage(),
     layout,
     setLayout: layoutState.setLayout,
   }), [isMobile, isTablet, small, smallInspector, inspectorOpen, setInspectorOpen, layout, layoutState.setLayout]);
@@ -293,7 +284,7 @@ export function AppShell() {
               collapsed={collapsed}
               rail={layout.rail}
               onToggle={() => (isTablet ? setTabletRailOpen(!tabletRailOpen) : setRailCollapsed(!railCollapsed))}
-              onSettings={() => setSettingsOpen(true)}
+              onSettings={() => openSettingsPage()}
               livePanel={roomForPanel ? { open: livePanel, onToggle: () => setLivePanel(!livePanel) } : undefined}
               agentNav={agentView ? { health, active: activeApp, onPick: pickWorkspace, items: layout.agentRail, recent: layout.agentRecent } : undefined}
             />
@@ -330,7 +321,7 @@ export function AppShell() {
             {/* A hidden surface's deep link waits for the Agents probe instead of flashing Chat with that link's sub-route. */}
             {activeApp
               ? (healthSettled && health[activeApp] ? <WorkspaceFrame workspace={WORKSPACES.find((w) => w.id === activeApp)!} onKey={onWorkspaceKey} /> : null)
-              : urlSurface === surface || probed ? <Later><SurfaceView key={surface} surface={surface} /></Later> : null}
+              : urlSurface === surface || probed ? <Later>{surface === 'settings' ? <SettingsPage key="settings" themeState={themeState} layoutState={layoutState} modsState={modsState} onResetUi={resetUi} /> : <SurfaceView key={surface} surface={surface} />}</Later> : null}
             {/* Last in the column: from md up the tray is docked under the page, which ends above it (ui/corner-panel.tsx). */}
             <Later fallback={null}><DownloadsTray /></Later>
             {layout.preset === 'pro' && (
@@ -344,7 +335,7 @@ export function AppShell() {
                   <button
                     type="button"
                     data-pro-status-layout=""
-                    onClick={() => { setSettingsCategory('Layout'); setSettingsOpen(true); }}
+                    onClick={() => openSettingsPage('Layout')}
                     className="inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 font-medium text-fg transition-colors duration-instant hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
                   >
                     <span className="size-1.5 rounded-full bg-brand" aria-hidden />
@@ -394,52 +385,53 @@ export function AppShell() {
             </aside>
           )}
           {isMobile && !keyboardOpen && (
-            <nav data-simple-bar={layout.preset === 'simple' ? 'mobile' : undefined} aria-label={t('shell.nav.main')} className="flex h-tabbar shrink-0 items-stretch border-t border-border bg-surface pb-safe box-content">
+            <nav data-simple-bar={layout.preset === 'simple' ? 'mobile' : undefined} aria-label={t('shell.nav.main')} className="tabbar h-tabbar">
               {layout.preset === 'simple' ? (
                 <>
                   <button type="button" data-simple-tab="chat" onClick={() => go('chat')} aria-current={navSurface === 'chat' ? 'page' : undefined}
-                    className={cn('flex min-h-touch flex-1 flex-col items-center justify-center gap-0.5 text-xs text-fg-subtle', navSurface === 'chat' && 'text-fg')}>
-                    <MessageSquare className="size-5" strokeWidth={1.75} />
-                    {t('shell.nav.chat')}
+                    className={cn('tab', navSurface === 'chat' && 'cur')}>
+                    <MessageSquare className="i" strokeWidth={1.6} />
+                    <span>{t('shell.nav.chat')}</span>
                   </button>
                   {surfaceVisible('agents', facts) && (
                     <button type="button" data-simple-tab="tasks" onClick={() => go('agents', 'tasks')} aria-current={navSurface === 'agents' ? 'page' : undefined}
-                      className={cn('flex min-h-touch flex-1 flex-col items-center justify-center gap-0.5 text-xs text-fg-subtle', navSurface === 'agents' && 'text-fg')}>
-                      <ListChecks className="size-5" strokeWidth={1.75} />
-                      {t('rail.agent.tasks')}
+                      className={cn('tab', navSurface === 'agents' && 'cur')}>
+                      <ListChecks className="i" strokeWidth={1.6} />
+                      <span>{t('rail.agent.tasks')}</span>
                     </button>
                   )}
                   <button type="button" data-simple-tab="make" onClick={() => go('make')} aria-current={navSurface === 'make' ? 'page' : undefined}
-                    className={cn('flex min-h-touch flex-1 flex-col items-center justify-center gap-0.5 text-xs text-fg-subtle', navSurface === 'make' && 'text-fg')}>
-                    <LayoutGrid className="size-5" strokeWidth={1.75} />
-                    {t('shell.make.title')}
+                    className={cn('tab', navSurface === 'make' && 'cur')}>
+                    <LayoutGrid className="i" strokeWidth={1.6} />
+                    <span>{t('shell.make.title')}</span>
                   </button>
                 </>
               ) : agentView && (
                 <>
                   <button type="button" data-agent-tab="tasks" onClick={() => go('agents')} aria-current={onAgentsHome && subroute !== 'feed' && subroute !== 'workflows' ? 'page' : undefined}
-                    className={cn('flex flex-1 flex-col items-center justify-center gap-0.5 text-xs text-fg-subtle', onAgentsHome && subroute !== 'feed' && subroute !== 'workflows' && 'text-fg')}>
-                    <ListChecks className="size-5" strokeWidth={1.75} />
-                    {t('rail.agent.tasks')}
+                    className={cn('tab', onAgentsHome && subroute !== 'feed' && subroute !== 'workflows' && 'cur')}>
+                    <ListChecks className="i" strokeWidth={1.6} />
+                    <span>{t('rail.agent.tasks')}</span>
+                    {activeTasks.needsYou > 0 && <span className="tbadge" aria-hidden="true">{activeTasks.needsYou}</span>}
                   </button>
                   {health.n8n && (
                     <button type="button" data-agent-tab="workflows" onClick={() => go('agents', 'workflows')} aria-current={onAgentsHome && subroute === 'workflows' ? 'page' : undefined}
-                      className={cn('flex flex-1 flex-col items-center justify-center gap-0.5 text-xs text-fg-subtle', onAgentsHome && subroute === 'workflows' && 'text-fg')}>
-                      <Workflow className="size-5" strokeWidth={1.75} />
-                      {t('rail.agent.workflows')}
+                      className={cn('tab', onAgentsHome && subroute === 'workflows' && 'cur')}>
+                      <Workflow className="i" strokeWidth={1.6} />
+                      <span>{t('rail.agent.workflows')}</span>
                     </button>
                   )}
                   {health.hermes && (
                     <button type="button" data-agent-tab="hermes" onClick={() => pickWorkspace('hermes')} aria-current={activeApp === 'hermes' ? 'page' : undefined}
-                      className={cn('flex flex-1 flex-col items-center justify-center gap-0.5 text-xs text-fg-subtle', activeApp === 'hermes' && 'text-fg')}>
-                      <Bot className="size-5" strokeWidth={1.75} />
-                      {WORKSPACES.find((w) => w.id === 'hermes')?.name}
+                      className={cn('tab', activeApp === 'hermes' && 'cur')}>
+                      <Bot className="i" strokeWidth={1.6} />
+                      <span>{WORKSPACES.find((w) => w.id === 'hermes')?.name}</span>
                     </button>
                   )}
                   <button type="button" data-agent-tab="activity" onClick={() => go('agents', 'feed')} aria-current={onAgentsHome && subroute === 'feed' ? 'page' : undefined}
-                    className={cn('flex flex-1 flex-col items-center justify-center gap-0.5 text-xs text-fg-subtle', onAgentsHome && subroute === 'feed' && 'text-fg')}>
-                    <Activity className="size-5" strokeWidth={1.75} />
-                    {t('rail.agent.activity')}
+                    className={cn('tab', onAgentsHome && subroute === 'feed' && 'cur')}>
+                    <Activity className="i" strokeWidth={1.6} />
+                    <span>{t('rail.agent.activity')}</span>
                   </button>
                 </>
               )}
@@ -451,10 +443,10 @@ export function AppShell() {
                     type="button"
                     onClick={() => go(s)}
                     aria-current={navSurface === s ? 'page' : undefined}
-                    className={cn('flex flex-1 flex-col items-center justify-center gap-0.5 text-xs text-fg-subtle', navSurface === s && 'text-fg')}
+                    className={cn('tab', navSurface === s && 'cur')}
                   >
-                    <Icon className="size-5" strokeWidth={1.75} />
-                    {surfaceLabel(t, s)}
+                    <Icon className="i" strokeWidth={1.6} />
+                    <span>{surfaceLabel(t, s)}</span>
                   </button>
                 );
               })}
@@ -462,10 +454,10 @@ export function AppShell() {
                 type="button"
                 onClick={() => setMoreOpen(true)}
                 aria-current={navSurface && MORE_SURFACES.includes(navSurface) ? 'page' : undefined}
-                className={cn('flex flex-1 flex-col items-center justify-center gap-0.5 text-xs text-fg-subtle', navSurface && MORE_SURFACES.includes(navSurface) && 'text-fg')}
+                className={cn('tab', navSurface && MORE_SURFACES.includes(navSurface) && 'cur')}
               >
-                <MoreHorizontal className="size-5" strokeWidth={1.75} />
-                {t('shell.nav.more')}
+                <MoreHorizontal className="i" strokeWidth={1.6} />
+                <span>{t('shell.nav.more')}</span>
               </button>
             </nav>
           )}
@@ -487,7 +479,7 @@ export function AppShell() {
                   {/* Chat, Agents, Diary and More live in the bottom bar, so the sidebar keeps only chats and projects. */}
                   <RailSections surface={navSurface} collapsed={false} rail={layout.rail.filter((e) => e.id !== 'surfaces')} onNavigate={() => setHistoryOpen(false)} />
                 </ScrollArea>
-                <div className="border-t border-border p-3"><AccountRow collapsed={false} gear onSettings={() => { setHistoryOpen(false); setSettingsOpen(true); }} /></div>
+                <div className="border-t border-border p-3"><AccountRow collapsed={false} gear onSettings={() => { setHistoryOpen(false); openSettingsPage(); }} /></div>
               </SheetContent>
             </Sheet>
             <Drawer open={moreOpen} onOpenChange={setMoreOpen}>
@@ -531,17 +523,16 @@ export function AppShell() {
                     {/* From Agent mode this is Machines and keeps Agent mode, as in the rail. */}
                     <Cpu className="size-5 text-fg-muted" strokeWidth={1.75} /> {agentView ? t('rail.agent.machines') : surfaceLabel(t, 'engine')}
                   </button>
-                  <button type="button" className="flex h-11 items-center gap-3 rounded-md px-3 text-base hover:bg-hover" onClick={() => { setMoreOpen(false); setSettingsOpen(true); }}>
+                  <button type="button" className="flex h-11 items-center gap-3 rounded-md px-3 text-base hover:bg-hover" onClick={() => { setMoreOpen(false); openSettingsPage(); }}>
                     <Settings className="size-5 text-fg-muted" strokeWidth={1.75} /> {t('common.settings')}
                   </button>
-                  <div className="border-t border-border px-3 pt-3"><AccountRow collapsed={false} onSettings={() => { setMoreOpen(false); setSettingsOpen(true); }} /></div>
+                  <div className="border-t border-border px-3 pt-3"><AccountRow collapsed={false} onSettings={() => { setMoreOpen(false); openSettingsPage(); }} /></div>
                 </div>
               </DrawerContent>
             </Drawer>
           </>
         )}
 
-        {settingsOpened && <Later fallback={null}><SettingsDialog open={settingsOpen} category={settingsCategory} onOpenChange={(o) => { setSettingsOpen(o); if (!o) setSettingsCategory(undefined); }} themeState={themeState} layoutState={layoutState} modsState={modsState} onResetUi={resetUi} /></Later>}
       </ShellContext.Provider>
     </TooltipProvider>
   );

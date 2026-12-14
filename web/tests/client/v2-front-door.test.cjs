@@ -286,11 +286,11 @@ test('a computer showing the phone layout counts as a phone for the shell, and s
 });
 
 test('Settings > Appearance offers Automatic, Phone layout and Desktop layout, says what it does here, and saves the choice', async () => {
-  await withDom(server, {}, async (d) => {
-    const { SettingsDialog } = await d.ssr('/src/v2/shell/SettingsDialog.tsx');
+  await withDom(server, { hash: '#/settings/appearance',}, async (d) => {
+    const { SettingsPage } = await d.ssr('/src/v2/shell/SettingsPage.tsx');
     const { useTheme } = await d.ssr('/src/v2/shell/theme.ts');
     const { useLayout } = await d.ssr('/src/v2/shell/layout.ts');
-    const Host = () => d.React.createElement(SettingsDialog, { open: true, category: 'Appearance', onOpenChange() {}, themeState: useTheme(), layoutState: useLayout(), onResetUi() {} });
+    const Host = () => d.React.createElement(SettingsPage, { themeState: useTheme(), layoutState: useLayout(), onResetUi() {} });
     await d.mount(d.React.createElement(Host));
     await d.settle();
     const group = d.q('[role="radiogroup"][aria-label="Screen layout"]');
@@ -301,17 +301,18 @@ test('Settings > Appearance offers Automatic, Phone layout and Desktop layout, s
     await d.click([...group.querySelectorAll('[role="radio"]')].find((b) => b.textContent === 'Phone layout'));
     assert.equal(d.w.localStorage.getItem('noevia-layout-mode'), 'mobile');
     assert.equal(d.q('[role="radiogroup"][aria-label="Screen layout"] [aria-checked="true"]').textContent, 'Phone layout');
-    assert.equal(d.requests.length, 0, 'a per-browser choice sends nothing to the server');
+    // The page header (shared by every surface) reads the model queue; the choice itself sends nothing.
+    assert.deepEqual(d.requests.filter((r) => r.url !== '/api/inference/queue').map((r) => r.method + ' ' + r.url), [], 'a per-browser choice sends nothing to the server');
   });
 });
 
 test('Settings > Appearance: the True black (OLED) switch saves per browser and turns the dark page black; light mode ignores it', async () => {
-  await withDom(server, {}, async (d) => {
+  await withDom(server, { hash: '#/settings/appearance',}, async (d) => {
     d.w.localStorage.setItem('noevia.v2.theme', JSON.stringify('dark'));
-    const { SettingsDialog } = await d.ssr('/src/v2/shell/SettingsDialog.tsx');
+    const { SettingsPage } = await d.ssr('/src/v2/shell/SettingsPage.tsx');
     const { useTheme } = await d.ssr('/src/v2/shell/theme.ts');
     const { useLayout } = await d.ssr('/src/v2/shell/layout.ts');
-    const Host = () => d.React.createElement(SettingsDialog, { open: true, category: 'Appearance', onOpenChange() {}, themeState: useTheme(), layoutState: useLayout(), onResetUi() {} });
+    const Host = () => d.React.createElement(SettingsPage, { themeState: useTheme(), layoutState: useLayout(), onResetUi() {} });
     await d.mount(d.React.createElement(Host));
     await d.settle();
     const sw = () => d.q('[data-testid="settings-true-black"]');
@@ -328,7 +329,7 @@ test('Settings > Appearance: the True black (OLED) switch saves per browser and 
     await d.click(sw());
     await d.settle();
     assert.equal(d.w.document.documentElement.dataset.oled, 'on', 'and back to black');
-    assert.equal(d.requests.length, 0, 'a per-browser choice sends nothing to the server');
+    assert.equal(d.requests.length, 0, `a per-browser choice sends nothing to the server (${JSON.stringify(d.requests.map((r) => r.method + ' ' + r.url))})`);
   });
 });
 
@@ -346,7 +347,7 @@ test('the season: classic\'s calendar and hemisphere rules drive the spark colou
   assert.ok(!/#8a2a3b|#d97a8b/i.test(autumn), 'both theme accents are swapped');
   assert.ok(autumn.includes('#1f1e1b'), 'the vaults keep their own ink colour');
   assert.equal(s.seasonalFavicon(template, 'default'), template);
-  await withDom(server, {}, async (d) => {
+  await withDom(server, { hash: '#/settings/appearance',}, async (d) => {
     const doc = d.w.document;
     doc.head.innerHTML = '<link rel="icon" href="/favicon.svg" type="image/svg+xml">';
     const s2 = await d.ssr('/src/v2/lib/season.ts');
@@ -392,10 +393,10 @@ test('search by task word: a name or a task word matches, and a word match says 
 });
 
 async function openDialog(d, over = {}) {
-  const { SettingsDialog } = await d.ssr('/src/v2/shell/SettingsDialog.tsx');
+  const { SettingsPage } = await d.ssr('/src/v2/shell/SettingsPage.tsx');
   const { useTheme } = await d.ssr('/src/v2/shell/theme.ts');
   const { useLayout } = await d.ssr('/src/v2/shell/layout.ts');
-  const Host = () => d.React.createElement(SettingsDialog, { open: true, category: 'Appearance', onOpenChange() {}, themeState: useTheme(), layoutState: useLayout(), onResetUi() {}, ...over });
+  const Host = () => d.React.createElement(SettingsPage, { themeState: useTheme(), layoutState: useLayout(), onResetUi() {}, ...over });
   await d.mount(d.React.createElement(Host));
   await d.settle();
 }

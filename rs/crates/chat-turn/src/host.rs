@@ -195,6 +195,13 @@ pub trait Host: Sync {
         async { Vec::new() }
     }
 
+    /// #3867: a fresh "now" line for a later model turn of the same reply (a tool-loop round), in the user's `zone`
+    /// (`None`: the server's). The default states nothing.
+    fn round_time_note(&self, zone: Option<&str>) -> Option<String> {
+        let _ = zone;
+        None
+    }
+
     /// One engine request: its answer, or the error it failed with before any answer (its deadline
     /// passing included). Dropping a body cancels it.
     fn request(

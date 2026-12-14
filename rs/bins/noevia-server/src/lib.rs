@@ -248,6 +248,7 @@ pub mod storage_metadata_worker;
 #[cfg(feature = "rust-storage-reads")]
 pub mod storage_read_routes;
 // noevia#2858: the in-app storage file tools in the front (NOEVIA_RUST_STORAGE_TOOLS).
+pub mod constitution_routes;
 pub mod node_presence;
 #[cfg(feature = "rust-storage-browse")]
 pub mod storage_tools_call;
@@ -1347,6 +1348,7 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
                     | routes::Native::WebAddress
                     | routes::Native::Usage
                     | routes::Native::Workflows
+                    | routes::Native::Constitution
                     | routes::Native::SamplingSettings
                     | routes::Native::ReasoningSettings
                     | routes::Native::StorageMetadata
@@ -1531,6 +1533,7 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
             | routes::Native::ChatFramingSuggest
             | routes::Native::ChatTurn,
         )
+        | Some(routes::Native::Constitution)
         | None => false,
     };
     // A model or role write Node's gate lets through drops the shared /api/stats answer first.
@@ -1686,6 +1689,12 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
                 return reply::error(StatusCode::BAD_REQUEST, "invalid URL", true);
             };
             workflows_routes::serve(&app, conn, req, p).await
+        }
+        Some(routes::Native::Constitution) => {
+            let Some(p) = whatwg else {
+                return reply::error(StatusCode::BAD_REQUEST, "invalid URL", true);
+            };
+            constitution_routes::serve(&app, conn, req, p).await
         }
         Some(routes::Native::Projects) => {
             let Some(p) = whatwg else {

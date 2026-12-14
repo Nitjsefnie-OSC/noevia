@@ -158,6 +158,7 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     // Whether this caller may open embedded workspaces: admin browser cookie session only,
     // matching workspace_proxy.rs (`gate_embedded_blocking` + Role::Admin, noevia#3777).
     let mut viewer_may_open_workspaces = false;
+    let mut viewer_id: Option<String> = None;
     if framing || features {
         let layer = Arc::clone(&app.identity);
         let creds = crate::identity::creds_of(&parts);
@@ -168,6 +169,7 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
             Ok(Ok(identity)) => {
                 viewer_may_open_workspaces = identity.user.role == server_auth::Role::Admin
                     && matches!(identity.credential, server_auth::Credential::Session { .. });
+                viewer_id = Some(identity.user.id.clone());
                 if features
                     && path != "/api/features"
                     && identity.user.role != server_auth::Role::Admin
@@ -179,6 +181,21 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
             Err(_) => return crate::identity::Rejection::Unavailable.into_response(),
         }
     }
+    // `agents` says whether THIS caller may use /api/agents/*, by the same rule agents_routes.rs
+    // applies (switch on, `enabled`, account in the administrator's `allowedUsers`). Everyone else,
+    // and any store error, keeps `false`, so the client never shows a surface that would 404.
+    let viewer_agents_allowed = match (
+        features && app.config.agents_feed,
+        app.agents.clone(),
+        viewer_id,
+    ) {
+        (true, Some(svc), Some(uid)) => tokio::task::spawn_blocking(move || {
+            svc.store.admin().map(|a| a.allows(&uid)).unwrap_or(false)
+        })
+        .await
+        .unwrap_or(false),
+        _ => false,
+    };
     if features
         && path.starts_with("/api/admin/features/")
         && server_account::features::decode_suffix(&path).is_err()
@@ -261,7 +278,13 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
                 "specialistRuns",
                 r,
             );
-            let r = crate::chat_model::set_flag(&request.method, &request.path, "agents", false, r);
+            let r = crate::chat_model::set_flag(
+                &request.method,
+                &request.path,
+                "agents",
+                viewer_agents_allowed,
+                r,
+            );
             // The workspace switcher asks an app's address only when the server says the app is
             // configured and this person may open it (the gateway serves apps to administrators only).
             let r = crate::chat_model::with_flag_named(

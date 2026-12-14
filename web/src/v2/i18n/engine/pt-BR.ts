@@ -398,6 +398,7 @@ export const PT_BR_ENGINE: Record<EngineKey, string> = {
   "engine.who.missing": "Não está neste servidor",
   "engine.del3.systemFolder": "{name} fica na pasta de modelos, e o modelo do sistema só pode ser excluído pelo nome, o que remove apenas modelos baixados. Nada será removido. Para removê-lo, exclua o arquivo manualmente.",
   "engine.tab.live": "Ao vivo",
+  "engine.live.heading": "Inferência ao vivo",
   "engine.live.lede": "Como o motor está agora. Esta vista só lê; não altera nada.",
   "engine.live.memberNote": "Você vê como o motor está. Os administradores também veem cada máquina.",
   "engine.live.regionAria": "Estado do motor ao vivo",

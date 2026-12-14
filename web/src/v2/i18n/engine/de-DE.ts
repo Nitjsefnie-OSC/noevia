@@ -398,6 +398,7 @@ export const DE_DE_ENGINE: Record<EngineKey, string> = {
   "engine.who.missing": "Nicht auf diesem Server",
   "engine.del3.systemFolder": "{name} liegt im Modellordner, und das Systemmodell lässt sich nur über seinen Namen löschen, was nur heruntergeladene Modelle entfernt. Es wird nichts entfernt. Um es zu entfernen, lösche die Datei von Hand.",
   "engine.tab.live": "Live",
+  "engine.live.heading": "Inferenz live",
   "engine.live.lede": "Wie es der Engine gerade geht. Diese Ansicht liest nur und ändert nichts.",
   "engine.live.memberNote": "Du siehst, wie es der Engine geht. Administratoren sehen zusätzlich jede Maschine.",
   "engine.live.regionAria": "Aktueller Engine-Zustand",

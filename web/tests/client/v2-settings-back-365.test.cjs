@@ -1,5 +1,5 @@
 'use strict';
-// web#365: Back with Settings open went past the chat under it. Settings now holds one history entry at the same address while open.
+// web#365: Back with Settings open went past the chat under it. Settings is a routed page now (#/settings/<page>): opening it adds one history entry, Back or Esc returns to the page it was opened from, and closing leaves no extra entry.
 // jsdom through Vite SSR with a fetch stub; jsdom keeps a real session history, but it is not a real browser.
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -30,7 +30,7 @@ async function shell(d) {
   await d.settle(300);
 }
 
-const dialog = (d) => d.q('[role="dialog"]');
+const dialog = (d) => d.q('[data-settings-page]');
 const key = async (d, init) => { await d.act(async () => { (d.w.document.activeElement || d.w.document.body).dispatchEvent(new d.w.KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })); }); };
 const back = async (d) => { await d.act(async () => { d.w.history.back(); }); await d.settle(80); };
 /** An earlier chat, then the chat under test, as two history entries. */
@@ -45,41 +45,45 @@ async function openSettings(d) {
   await d.settle(80);
 }
 
-test('Back with Settings open closes it and stays in the chat; the next Back leaves the chat as usual', async () => {
+test('Back with Settings open returns to the chat it was opened from; the next Back leaves the chat as usual', async () => {
   await withDom(server, { role: 'member', hash: '#/chat/c0', handler }, async (d) => {
     await inSecondChat(d);
     await openSettings(d);
-    assert.equal(d.w.location.hash, '#/chat/c1', 'the address does not change');
+    assert.match(d.w.location.hash, /^#\/settings/, 'Settings is its own address');
     await back(d);
-    await d.waitFor(() => !dialog(d), { what: 'Settings closed by Back' });
-    assert.equal(d.w.location.hash, '#/chat/c1');
+    await d.waitFor(() => !dialog(d), { what: 'Settings left by Back' });
+    assert.equal(d.w.location.hash, '#/chat/c1', 'back in the chat it was opened from');
     await back(d);
     await d.waitFor(() => d.w.location.hash === '#/chat/c0', { what: 'the earlier chat' });
   });
 });
 
-test('closing Settings from the page leaves no extra entry behind: one Back goes to the earlier chat', async () => {
+test('closing Settings with Esc leaves no extra entry behind: one Back goes to the earlier chat', async () => {
   await withDom(server, { role: 'member', hash: '#/chat/c0', handler }, async (d) => {
     await inSecondChat(d);
     for (let i = 0; i < 2; i++) {
       await openSettings(d);
       await key(d, { key: 'Escape' });
-      await d.waitFor(() => !dialog(d) && !d.w.history.state?.noeviaSettings, { what: 'Settings closed and its entry gone' });
+      await d.waitFor(() => !dialog(d) && d.w.location.hash === '#/chat/c1', { what: 'Settings closed and its entry gone' });
     }
-    assert.equal(d.w.location.hash, '#/chat/c1');
     await back(d);
     await d.waitFor(() => d.w.location.hash === '#/chat/c0', { what: 'the earlier chat' });
   });
 });
 
-test('a link out of Settings takes its entry: one Back returns to the chat', async () => {
+test('switching pages inside Settings adds no entry, and a link out of Settings goes to the other page; Back returns to Settings, then to the chat', async () => {
   await withDom(server, { role: 'member', hash: '#/chat/c0', handler }, async (d) => {
     await inSecondChat(d);
     await openSettings(d);
-    const { goFromSettings } = await d.ssr('/src/v2/shell/settings-history.ts');
-    await d.act(async () => { goFromSettings('engine', 'connections'); });
-    await d.waitFor(() => d.w.location.hash === '#/engine/connections' && !dialog(d), { what: 'the other page, Settings closed' });
+    await d.click(d.qa('[data-settings-page] nav button').find((b) => b.textContent.trim() === 'Memory'));
+    await d.settle(80);
+    assert.equal(d.w.location.hash, '#/settings/memory');
+    const { go } = await d.ssr('/src/v2/shell/routes.ts');
+    await d.act(async () => { go('engine', 'connections'); });
+    await d.waitFor(() => d.w.location.hash === '#/engine/connections' && !dialog(d), { what: 'the other page, Settings left' });
     await back(d);
-    await d.waitFor(() => d.w.location.hash === '#/chat/c1', { what: 'back in the chat' });
+    await d.waitFor(() => d.w.location.hash === '#/settings/memory', { what: 'Settings again, on the page that was open' });
+    await back(d);
+    await d.waitFor(() => d.w.location.hash === '#/chat/c1', { what: 'back in the chat (one entry for all the Settings pages)' });
   });
 });

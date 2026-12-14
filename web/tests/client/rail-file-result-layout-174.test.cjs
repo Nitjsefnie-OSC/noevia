@@ -34,7 +34,7 @@ test('only this row grows: it uses the row base with min-h-row, never the fixed 
   assert.match(block, /cn\(LIST_ROW_BASE, 'min-h-row py-1.5 text-fg-muted'\)/);
   assert.doesNotMatch(block, /LIST_ROW,|(?<![-\w])h-row/, 'no fixed-height class on the file result row');
   assert.doesNotMatch(rail.match(/const LIST_ROW_BASE = '[^']*'/)[0], /(?<![-\w])h-row/, 'the shared base carries no height');
-  assert.match(rail, /const LIST_ROW = `\$\{LIST_ROW_BASE\} h-row`/, 'every other list row keeps its fixed height');
+  assert.match(rail, /const LIST_ROW = LIST_ROW_BASE;/, 'every other list row is the same .recent row (prototype port)');
 });
 
 test('the title tooltip still carries both the file and the project', () => {

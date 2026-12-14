@@ -138,8 +138,8 @@ export function DiaryEditor({ userId, day, today, onSaved, onClose, onOpen, layo
   useEffect(() => { onOpen?.(ready); return () => onOpen?.(false); }, [ready, onOpen]);
   const conflict = failure?.kind === 'conflict';
 
-  const save = async (version: string | null = base.version, body: string = text) => {
-    if (busy) return;
+  const save = async (version: string | null = base.version, body: string = text): Promise<boolean> => {
+    if (busy) return false;
     setBusy(true); setFailure(null); setStored(null); setStatus(t('common.saving'));
     try {
       const content = composeEntry({ heading, body });
@@ -149,21 +149,23 @@ export function DiaryEditor({ userId, day, today, onSaved, onClose, onOpen, layo
       setRestored(false);
       setStatus(t('diary.ed.saved'));
       await onSaved(day);
+      return true;
     } catch (e) {
       const f = saveFailure(e);
       setFailure(f); setStatus('');
       if (f.kind === 'conflict') { try { setStored(await readFile(path)); } catch { /* the notice stays; Reload shows the saved day */ } }
+      return false;
     } finally { setBusy(false); }
   };
 
   // Notes: every change is the whole day written back through the same versioned save, so a conflict or an unsure save reads the same.
-  const addNote = () => {
+  const addNote = async () => {
     if (!compose.trim()) return;
     const next = appendNote(text, compose, noteTime());
-    // The note is in the text (and so in this tab's page draft) before the save; a failed save keeps it there and says so.
-    setText(next);
-    setCompose('');
-    void save(base.version, next);
+    // Keep the typed draft in the compose box until save succeeds so a failed save never drops it or renders a phantom note.
+    if (await save(base.version, next)) {
+      setCompose('');
+    }
   };
   const saveNote = (index: number) => {
     const next = replaceNote(text, index, noteText);
@@ -274,16 +276,31 @@ export function DiaryEditor({ userId, day, today, onSaved, onClose, onOpen, layo
               </form>
             </div>
           ) : (
-          <div className="-mx-3 rounded-lg bg-elevated p-3 shadow-raised">
+          <div className="dcomp">
+            <div className="dcomp-h">
+              <label htmlFor="diary-entry-box" className="fw5">{day === today ? t('diary.ed.cardToday', { file: `${day}.md` }) : t('diary.ed.cardDay', { file: `${day}.md` })}</label>
+              {/* "Local only · never sent to cloud" is true today: the Diary is never read by a cloud model. It MUST change if the Diary/brain cloud toggle ever ships. */}
+              <span className="text-xs text-fg-subtle">{t('diary.ed.localOnly')}</span>
+            </div>
             <Textarea
+              id="diary-entry-box"
               ref={box}
               value={text}
               readOnly={busy}
               onChange={(e) => { setText(e.target.value); if (status === t('diary.ed.saved')) setStatus(''); }}
               placeholder={day === today ? t('diary.ed.startWriting') : t('diary.ed.writeAbout')}
               aria-label={t('diary.ed.entryAria')}
-              className="min-h-40 px-0 font-display font-display-body text-prose"
+              className="min-h-14 px-0 font-display font-display-body text-prose"
             />
+            <div className="dcomp-f">
+              <span role="status" className="text-sm text-fg-muted">
+                {status || (dirty ? t('diary.ed.notSavedYet') : saved.trim() ? t('diary.ed.saved') : '')}
+              </span>
+              <div className="dcomp-acts">
+                {dirty && <button type="button" className="btn sm ghost" disabled={busy} onClick={() => setAsk('discard')}>{t('diary.ed.discardChanges')}</button>}
+                <button type="button" className="btn sm ink" disabled={busy || !dirty || conflict} onClick={onSave}>{busy ? t('common.saving') : t('diary.ed.saveEntry')}</button>
+              </div>
+            </div>
           </div>
           )}
 
@@ -308,14 +325,16 @@ export function DiaryEditor({ userId, day, today, onSaved, onClose, onOpen, layo
             </div>
           )}
 
-          <div className="flex flex-wrap items-center gap-3">
-            <Button disabled={busy || !dirty || conflict} onClick={onSave}>{busy ? t('common.saving') : t('diary.ed.saveEntry')}</Button>
-            <span role="status" className="text-sm text-fg-muted">
-              {status || (dirty ? t('diary.ed.notSavedYet') : saved.trim() ? t('diary.ed.saved') : '')}
-            </span>
-            <div className="flex-1" />
-            {dirty && <Button variant="ghost" size="sm" disabled={busy} onClick={() => setAsk('discard')}>{t('diary.ed.discardChanges')}</Button>}
-          </div>
+          {asNotes && (
+            <div className="flex flex-wrap items-center gap-3">
+              <Button disabled={busy || !dirty || conflict} onClick={onSave}>{busy ? t('common.saving') : t('diary.ed.saveEntry')}</Button>
+              <span role="status" className="text-sm text-fg-muted">
+                {status || (dirty ? t('diary.ed.notSavedYet') : saved.trim() ? t('diary.ed.saved') : '')}
+              </span>
+              <div className="flex-1" />
+              {dirty && <Button variant="ghost" size="sm" disabled={busy} onClick={() => setAsk('discard')}>{t('diary.ed.discardChanges')}</Button>}
+            </div>
+          )}
         </>
       )}
 

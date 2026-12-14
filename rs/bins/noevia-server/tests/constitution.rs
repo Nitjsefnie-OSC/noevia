@@ -1,0 +1,546 @@
+//! Versioned, hash-pinned Constitution storage and role-gated routes:
+//!   GET  /api/constitution                 (all signed-in users, read-only for members)
+//!   PUT  /api/admin/constitution           (admin only)
+//!   GET  /api/admin/constitution/history   (admin only)
+//!   POST /api/admin/constitution/rollback  (admin only)
+//! Synthetic data only.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    dead_code
+)]
+use noevia_server::{
+    config::Config,
+    serve::{serve, Limits},
+    App,
+};
+use server_store::rusqlite::Connection;
+use sha2::{Digest, Sha256};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+const SCHEMA: &str = include_str!("../../../crates/server-store/tests/fixtures/node-schema.sql");
+const ADMIN_ID: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const MEMBER_ID: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const COOKIE_ADMIN: &str = "cowork_session=session-admin; cowork_csrf=csrf";
+const COOKIE_MEMBER: &str = "cowork_session=session-member; cowork_csrf=csrf";
+const SERVICE_BEARER: &str = "svc_synth_constitution_token";
+
+fn hex(s: &str) -> String {
+    Sha256::digest(s.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn seed(dir: &std::path::Path) {
+    let db = Connection::open(server_store::db_path(dir)).unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    let now = noevia_server::identity::now_ms();
+    for (uid, name, role, token) in [
+        (ADMIN_ID, "ada", "admin", "session-admin"),
+        (MEMBER_ID, "bob", "member", "session-member"),
+    ] {
+        db.execute(
+            "INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at) VALUES(?1,?2,?2,'Synthetic',?3,'x',?1,1,1)",
+            (uid, name, role),
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO sessions VALUES(?1,?2,?3,?4,?4,?5,'ua','127.0.0.1')",
+            (hex(token), uid, hex("csrf"), now, now + 86_400_000),
+        )
+        .unwrap();
+    }
+}
+
+async fn start_front(data_dir: &std::path::Path) -> std::net::SocketAddr {
+    let dir_s = data_dir.to_string_lossy().to_string();
+    let cfg = Config::from_lookup(|k| match k {
+        "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".to_string()),
+        "UI_DATA_DIR" => Some(dir_s.clone()),
+        _ => None,
+    })
+    .unwrap();
+    let app = App::new(cfg);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = serve(listener, app, Limits::default(), std::future::pending()).await;
+    });
+    addr
+}
+
+async fn send(
+    addr: std::net::SocketAddr,
+    method: &str,
+    path: &str,
+    cookie: Option<&str>,
+    bearer: Option<&str>,
+    body: Option<&str>,
+) -> (u16, String) {
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    let b = body.unwrap_or("");
+    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n");
+    if let Some(c) = cookie {
+        req.push_str(&format!("Cookie: {c}\r\n"));
+        if method != "GET" {
+            req.push_str(&format!("X-CSRF-Token: csrf\r\nOrigin: http://{addr}\r\n"));
+        }
+    }
+    if let Some(tok) = bearer {
+        req.push_str(&format!("Authorization: Bearer {tok}\r\n"));
+    }
+    if body.is_some() {
+        req.push_str(&format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n",
+            b.len()
+        ));
+    }
+    req.push_str("\r\n");
+    req.push_str(b);
+    s.write_all(req.as_bytes()).await.unwrap();
+    let mut out = Vec::new();
+    s.read_to_end(&mut out).await.unwrap();
+    let text = String::from_utf8_lossy(&out).into_owned();
+    let status = text
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|c| c.parse::<u16>().ok())
+        .unwrap_or(0);
+    let body = text
+        .split_once("\r\n\r\n")
+        .map(|(_, b)| b.to_string())
+        .unwrap_or_default();
+    (status, body)
+}
+
+#[tokio::test]
+async fn constitution_roles_versioning_rollback_and_hash_pinning() {
+    let tmp = tempfile::tempdir().unwrap();
+    seed(tmp.path());
+    let front = start_front(tmp.path()).await;
+
+    // 1. Signed-out read -> 401
+    let (st, _) = send(front, "GET", "/api/constitution", None, None, None).await;
+    assert_eq!(st, 401);
+
+    // 2. Member write / history / rollback -> 403
+    let (st, _) = send(
+        front,
+        "PUT",
+        "/api/admin/constitution",
+        Some(COOKIE_MEMBER),
+        None,
+        Some(r##"{"content":"# Core v1"}"##),
+    )
+    .await;
+    assert_eq!(st, 403);
+    let (st, _) = send(
+        front,
+        "GET",
+        "/api/admin/constitution/history",
+        Some(COOKIE_MEMBER),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, 403);
+    let (st, _) = send(
+        front,
+        "POST",
+        "/api/admin/constitution/rollback",
+        Some(COOKIE_MEMBER),
+        None,
+        Some(r#"{"seq":1}"#),
+    )
+    .await;
+    assert_eq!(st, 403);
+
+    // 3. Service-token write -> 401 or 403 (never 200)
+    let (st, _) = send(
+        front,
+        "PUT",
+        "/api/admin/constitution",
+        None,
+        Some(SERVICE_BEARER),
+        Some(r##"{"content":"# Service attempt"}"##),
+    )
+    .await;
+    assert!(st == 401 || st == 403, "expected 401/403, got {st}");
+
+    // 4. Admin writes v1 and v2
+    let (st, body1) = send(
+        front,
+        "PUT",
+        "/api/admin/constitution",
+        Some(COOKIE_ADMIN),
+        None,
+        Some(r#"{"content":"Rule 1: Protect privacy.","summary":"Initial v1"}"#),
+    )
+    .await;
+    assert_eq!(st, 200, "body: {body1}");
+    assert!(body1.contains("\"seq\":1"));
+
+    let (st, body2) = send(
+        front,
+        "PUT",
+        "/api/admin/constitution",
+        Some(COOKIE_ADMIN),
+        None,
+        Some(r#"{"content":"Rule 1: Protect privacy.\nRule 2: Fail closed.","summary":"Add rule 2"}"#),
+    )
+    .await;
+    assert_eq!(st, 200, "body: {body2}");
+    assert!(body2.contains("\"seq\":2"));
+
+    // 5. All signed-in users (member + admin) can read active constitution; member gets readOnly: true
+    let (st, mread) = send(
+        front,
+        "GET",
+        "/api/constitution",
+        Some(COOKIE_MEMBER),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, 200, "body: {mread}");
+    assert!(mread.contains("Rule 2: Fail closed."));
+    assert!(mread.contains("\"readOnly\":true"));
+
+    let (st, aread) = send(
+        front,
+        "GET",
+        "/api/constitution",
+        Some(COOKIE_ADMIN),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, 200, "body: {aread}");
+    assert!(aread.contains("\"readOnly\":false"));
+
+    // 6. Admin history lists both versions
+    let (st, hist) = send(
+        front,
+        "GET",
+        "/api/admin/constitution/history",
+        Some(COOKIE_ADMIN),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, 200, "body: {hist}");
+    assert!(hist.contains("\"seq\":1"));
+    assert!(hist.contains("\"seq\":2"));
+
+    // 7. Admin rollback to seq 1 restores v1
+    let (st, rb) = send(
+        front,
+        "POST",
+        "/api/admin/constitution/rollback",
+        Some(COOKIE_ADMIN),
+        None,
+        Some(r#"{"seq":1}"#),
+    )
+    .await;
+    assert_eq!(st, 200, "body: {rb}");
+    let (st, after_rb) = send(
+        front,
+        "GET",
+        "/api/constitution",
+        Some(COOKIE_MEMBER),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, 200, "body: {after_rb}");
+    assert!(after_rb.contains("Rule 1: Protect privacy."));
+    assert!(!after_rb.contains("Rule 2: Fail closed."));
+
+    // 8. Tamper the pinned version file on disk -> hash pin mismatch refused (500 HASH_MISMATCH)
+    let pinned = std::fs::read_dir(tmp.path().join("constitution").join("versions"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.file_name().unwrap().to_string_lossy().starts_with("1-"))
+        .unwrap();
+    std::fs::write(pinned, "TAMPERED").unwrap();
+    let (st, tampered) = send(
+        front,
+        "GET",
+        "/api/constitution",
+        Some(COOKIE_ADMIN),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, 500, "body: {tampered}");
+    assert!(tampered.contains("HASH_MISMATCH"));
+}
+
+// ---- #3864 review: concurrency, transactions, durability, credentials and edge cases -------------------
+
+fn root_of(tmp: &tempfile::TempDir) -> std::path::PathBuf {
+    tmp.path().join("constitution")
+}
+
+fn json_of(body: &str) -> serde_json::Value {
+    serde_json::from_str(body).unwrap_or_else(|_| panic!("not JSON: {body}"))
+}
+
+async fn put(front: std::net::SocketAddr, content: &str) -> (u16, String) {
+    let body = serde_json::json!({ "content": content, "summary": "s" }).to_string();
+    send(front, "PUT", "/api/admin/constitution", Some(COOKIE_ADMIN), None, Some(&body)).await
+}
+
+async fn get_active(front: std::net::SocketAddr) -> (u16, String) {
+    send(front, "GET", "/api/constitution", Some(COOKIE_ADMIN), None, None).await
+}
+
+async fn history(front: std::net::SocketAddr) -> serde_json::Value {
+    let (st, h) = send(front, "GET", "/api/admin/constitution/history", Some(COOKIE_ADMIN), None, None).await;
+    assert_eq!(st, 200, "{h}");
+    json_of(&h)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn concurrent_admin_writes_keep_every_version() {
+    let tmp = tempfile::tempdir().unwrap();
+    seed(tmp.path());
+    let front = start_front(tmp.path()).await;
+    let tasks: Vec<_> = (0..32)
+        .map(|i| tokio::spawn(async move { put(front, &format!("Rule {i}: concurrent.")).await }))
+        .collect();
+    let mut seqs = Vec::new();
+    for t in tasks {
+        let (st, body) = t.await.unwrap();
+        assert_eq!(st, 200, "{body}");
+        seqs.push(json_of(&body)["seq"].as_u64().unwrap());
+    }
+    seqs.sort_unstable();
+    assert_eq!(seqs, (1..=32).collect::<Vec<u64>>(), "distinct, contiguous seqs");
+    let h = history(front).await;
+    assert_eq!(h["versions"].as_array().unwrap().len(), 32);
+    let (st, body) = get_active(front).await;
+    assert_eq!(st, 200, "{body}");
+    // Every pinned file is there and matches its entry.
+    for v in h["versions"].as_array().unwrap() {
+        let seq = v["seq"].as_u64().unwrap();
+        let name = std::fs::read_dir(root_of(&tmp).join("versions"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .find(|n| n.starts_with(&format!("{seq}-")) && n.ends_with(".md"))
+            .unwrap_or_else(|| panic!("no pinned file for seq {seq}"));
+        let bytes = std::fs::read_to_string(root_of(&tmp).join("versions").join(name)).unwrap();
+        assert_eq!(hex(&bytes), v["sha256"].as_str().unwrap());
+    }
+}
+
+#[tokio::test]
+async fn a_failed_index_save_leaves_the_previous_version_served() {
+    let tmp = tempfile::tempdir().unwrap();
+    seed(tmp.path());
+    let front = start_front(tmp.path()).await;
+    let (st, _) = put(front, "Version one.").await;
+    assert_eq!(st, 200);
+    noevia_server::constitution_routes::FAIL_INDEX_SAVE
+        .lock()
+        .unwrap()
+        .push(root_of(&tmp));
+    let (st, _) = put(front, "Version two, never indexed.").await;
+    assert_eq!(st, 500);
+    let (st, body) = get_active(front).await;
+    assert_eq!(st, 200, "GET must still serve the previous version: {body}");
+    assert!(body.contains("Version one.") && !body.contains("never indexed"));
+    // A rollback whose index save fails leaves the active version alone too.
+    let (st, _) = send(front, "POST", "/api/admin/constitution/rollback", Some(COOKIE_ADMIN), None, Some(r#"{"seq":1}"#)).await;
+    assert_eq!(st, 500);
+    let (st, body) = get_active(front).await;
+    assert_eq!(st, 200, "{body}");
+    noevia_server::constitution_routes::FAIL_INDEX_SAVE.lock().unwrap().clear();
+    // The next write works and takes the next seq (the failed one left nothing behind).
+    let (st, body) = put(front, "Version two again.").await;
+    assert_eq!(st, 200, "{body}");
+    assert_eq!(json_of(&body)["seq"], 2);
+}
+
+#[tokio::test]
+async fn reads_come_from_the_pinned_file_not_the_derived_copy() {
+    let tmp = tempfile::tempdir().unwrap();
+    seed(tmp.path());
+    let front = start_front(tmp.path()).await;
+    put(front, "Pinned text.").await;
+    std::fs::write(root_of(&tmp).join("CONSTITUTION.md"), "DERIVED COPY TAMPERED").unwrap();
+    let (st, body) = get_active(front).await;
+    assert_eq!(st, 200, "{body}");
+    assert!(body.contains("Pinned text."));
+    // Tampering with the pinned file is what the hash refuses.
+    let f = std::fs::read_dir(root_of(&tmp).join("versions")).unwrap().next().unwrap().unwrap().path();
+    std::fs::write(f, "TAMPERED").unwrap();
+    let (st, body) = get_active(front).await;
+    assert_eq!(st, 500);
+    assert!(body.contains("HASH_MISMATCH"));
+}
+
+#[tokio::test]
+async fn no_temp_files_are_left_and_the_derived_copy_follows_the_active_version() {
+    let tmp = tempfile::tempdir().unwrap();
+    seed(tmp.path());
+    let front = start_front(tmp.path()).await;
+    put(front, "One.").await;
+    put(front, "Two.").await;
+    send(front, "POST", "/api/admin/constitution/rollback", Some(COOKIE_ADMIN), None, Some(r#"{"seq":1}"#)).await;
+    assert_eq!(std::fs::read_to_string(root_of(&tmp).join("CONSTITUTION.md")).unwrap(), "One.");
+    for dir in [root_of(&tmp), root_of(&tmp).join("versions")] {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let n = e.unwrap().file_name().to_string_lossy().into_owned();
+            assert!(!n.ends_with(".tmp"), "left over: {n}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_token_is_never_enough_for_the_admin_routes() {
+    let tmp = tempfile::tempdir().unwrap();
+    seed(tmp.path());
+    let front = start_front(tmp.path()).await;
+    // A valid admin session that also carries a bearer credential is refused: cookie session only.
+    let (st, body) = send(front, "PUT", "/api/admin/constitution", Some(COOKIE_ADMIN), Some(SERVICE_BEARER), Some(r#"{"content":"via token"}"#)).await;
+    assert!(st == 401 || st == 403, "got {st}: {body}");
+    let (st, _) = send(front, "POST", "/api/admin/constitution/rollback", Some(COOKIE_ADMIN), Some(SERVICE_BEARER), Some(r#"{"seq":1}"#)).await;
+    assert!(st == 401 || st == 403, "got {st}");
+    let (st, _) = send(front, "GET", "/api/admin/constitution/history", Some(COOKIE_ADMIN), Some(SERVICE_BEARER), None).await;
+    assert!(st == 401 || st == 403, "got {st}");
+    // Nothing was written, and the same session without the bearer still works.
+    assert_eq!(history(front).await["versions"].as_array().unwrap().len(), 0);
+    let (st, _) = put(front, "via cookie").await;
+    assert_eq!(st, 200);
+}
+
+#[tokio::test]
+async fn writes_need_csrf_and_origin() {
+    let tmp = tempfile::tempdir().unwrap();
+    seed(tmp.path());
+    // With a public origin set (a deployment), the Origin check is on; without one it is off by design.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let front = listener.local_addr().unwrap();
+    let (dir_s, origin) = (tmp.path().to_string_lossy().to_string(), format!("http://{front}"));
+    let cfg = Config::from_lookup(|k| match k {
+        "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".to_string()),
+        "UI_DATA_DIR" => Some(dir_s.clone()),
+        "PUBLIC_ORIGIN" => Some(origin.clone()),
+        _ => None,
+    })
+    .unwrap();
+    let app = App::new(cfg);
+    tokio::spawn(async move {
+        let _ = serve(listener, app, Limits::default(), std::future::pending()).await;
+    });
+    for (extra, what) in [
+        ("", "no CSRF token, no Origin"),
+        ("X-CSRF-Token: csrf\r\n", "no Origin"),
+        ("Origin: http://example.invalid\r\nX-CSRF-Token: csrf\r\n", "foreign Origin"),
+        ("Origin: http://127.0.0.1\r\nX-CSRF-Token: wrong\r\n", "wrong CSRF token"),
+    ]
+    .map(|(e, w)| (e.replace("http://127.0.0.1\r", &format!("{origin}\r")), w))
+    {
+        let extra = extra.as_str();
+        let body = r#"{"content":"x"}"#;
+        let mut s = TcpStream::connect(front).await.unwrap();
+        let req = format!("PUT /api/admin/constitution HTTP/1.1\r\nHost: {front}\r\nConnection: close\r\nCookie: {COOKIE_ADMIN}\r\n{extra}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+        s.write_all(req.as_bytes()).await.unwrap();
+        let mut out = Vec::new();
+        s.read_to_end(&mut out).await.unwrap();
+        let text = String::from_utf8_lossy(&out).into_owned();
+        let status: u16 = text.split_whitespace().nth(1).unwrap().parse().unwrap();
+        assert!(status == 401 || status == 403, "{what}: got {status}");
+    }
+    assert_eq!(history(front).await["versions"].as_array().unwrap().len(), 0, "nothing written");
+}
+
+#[tokio::test]
+async fn bad_bodies_are_refused_and_write_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    seed(tmp.path());
+    let front = start_front(tmp.path()).await;
+    for (body, want, what) in [
+        (r#"{"content":""}"#.to_string(), 400, "empty"),
+        (r#"{"content":"   \n"}"#.to_string(), 400, "blank"),
+        (r#"{"summary":"no content"}"#.to_string(), 400, "no content"),
+        (r#"{"content":7}"#.to_string(), 400, "content not a string"),
+        ("not json".to_string(), 400, "invalid JSON"),
+        (serde_json::json!({ "content": "x".repeat(128 * 1024 + 1) }).to_string(), 400, "oversized"),
+    ] {
+        let (st, b) = send(front, "PUT", "/api/admin/constitution", Some(COOKIE_ADMIN), None, Some(&body)).await;
+        assert_eq!(st, want, "{what}: {b}");
+    }
+    let (st, _) = send(front, "PUT", "/api/admin/constitution", Some(COOKIE_ADMIN), None, Some(&serde_json::json!({ "content": "x".repeat(1024 * 1024) }).to_string())).await;
+    assert_eq!(st, 413, "far over the body limit");
+    assert_eq!(history(front).await["versions"].as_array().unwrap().len(), 0);
+    // Exactly the limit is accepted.
+    let (st, b) = put(front, &"y".repeat(128 * 1024)).await;
+    assert_eq!(st, 200, "{b}");
+}
+
+#[tokio::test]
+async fn rollback_edges_and_the_audit_record() {
+    let tmp = tempfile::tempdir().unwrap();
+    seed(tmp.path());
+    let front = start_front(tmp.path()).await;
+    let (_, b1) = put(front, "Alpha rule.").await;
+    put(front, "Beta rule.").await;
+    // The write's answer carries the content hash.
+    assert_eq!(json_of(&b1)["sha256"], hex("Alpha rule."));
+    let (st, active) = get_active(front).await;
+    assert_eq!(st, 200);
+    let a = json_of(&active);
+    assert_eq!(a["active"]["sha256"], hex("Beta rule."));
+    assert_eq!(a["active"]["content"], "Beta rule.");
+    // Unknown seq, bad bodies.
+    let (st, _) = send(front, "POST", "/api/admin/constitution/rollback", Some(COOKIE_ADMIN), None, Some(r#"{"seq":99}"#)).await;
+    assert_eq!(st, 404);
+    let (st, _) = send(front, "POST", "/api/admin/constitution/rollback", Some(COOKIE_ADMIN), None, Some(r#"{"seq":"1"}"#)).await;
+    assert_eq!(st, 400);
+    let (st, _) = send(front, "POST", "/api/admin/constitution/rollback", Some(COOKIE_ADMIN), None, Some("nope")).await;
+    assert_eq!(st, 400);
+    // History flags the active version, before and after a rollback, and records who rolled back.
+    let h = history(front).await;
+    let flags: Vec<(u64, bool)> = h["versions"].as_array().unwrap().iter().map(|v| (v["seq"].as_u64().unwrap(), v["active"].as_bool().unwrap())).collect();
+    assert_eq!(flags, vec![(1, false), (2, true)]);
+    assert_eq!(h["events"].as_array().unwrap().len(), 0);
+    let (st, _) = send(front, "POST", "/api/admin/constitution/rollback", Some(COOKIE_ADMIN), None, Some(r#"{"seq":1}"#)).await;
+    assert_eq!(st, 200);
+    let h = history(front).await;
+    let flags: Vec<(u64, bool)> = h["versions"].as_array().unwrap().iter().map(|v| (v["seq"].as_u64().unwrap(), v["active"].as_bool().unwrap())).collect();
+    assert_eq!(flags, vec![(1, true), (2, false)]);
+    let ev = &h["events"][0];
+    assert_eq!((ev["kind"].as_str(), ev["seq"].as_u64(), ev["by"].as_str()), (Some("rollback"), Some(1), Some(ADMIN_ID)));
+    assert!(ev["at"].as_i64().unwrap() > 0);
+    // A tampered pinned file refuses the rollback to it, and the active version is untouched.
+    let f = std::fs::read_dir(root_of(&tmp).join("versions")).unwrap().map(|e| e.unwrap().path()).find(|p| p.file_name().unwrap().to_string_lossy().starts_with("2-")).unwrap();
+    std::fs::write(f, "TAMPERED").unwrap();
+    let (st, b) = send(front, "POST", "/api/admin/constitution/rollback", Some(COOKIE_ADMIN), None, Some(r#"{"seq":2}"#)).await;
+    assert_eq!(st, 500);
+    assert!(b.contains("HASH_MISMATCH"));
+    let (st, body) = get_active(front).await;
+    assert_eq!(st, 200, "{body}");
+    assert!(body.contains("Alpha rule."));
+}
+
+#[tokio::test]
+async fn a_corrupt_index_is_refused_not_repaired() {
+    let tmp = tempfile::tempdir().unwrap();
+    seed(tmp.path());
+    let front = start_front(tmp.path()).await;
+    put(front, "Rule.").await;
+    std::fs::write(root_of(&tmp).join("index.json"), "{ not json").unwrap();
+    for (m, p, b) in [("GET", "/api/constitution", None), ("GET", "/api/admin/constitution/history", None), ("PUT", "/api/admin/constitution", Some(r#"{"content":"more"}"#)), ("POST", "/api/admin/constitution/rollback", Some(r#"{"seq":1}"#))] {
+        let (st, body) = send(front, m, p, Some(COOKIE_ADMIN), None, b).await;
+        assert_eq!(st, 500, "{m} {p}: {body}");
+        assert!(body.contains("corrupt constitution index"), "{body}");
+    }
+    assert_eq!(std::fs::read_to_string(root_of(&tmp).join("index.json")).unwrap(), "{ not json", "not overwritten");
+}

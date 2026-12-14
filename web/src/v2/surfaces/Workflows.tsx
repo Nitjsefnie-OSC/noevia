@@ -10,7 +10,6 @@ import {
   Workflow,
   XCircle,
 } from 'lucide-react';
-import { Button } from '../components/ui/button';
 import { Column } from '../shell/SurfaceLayout';
 import { cn } from '../lib/utils';
 import { t } from '../i18n';
@@ -44,11 +43,11 @@ function executionStatusTone(status: string): string {
 
 function ExecutionStatusIcon({ status }: { status: string }) {
   const s = status.toLowerCase();
-  if (s === 'success') return <CheckCircle2 className="size-4 shrink-0 text-success" aria-hidden="true" />;
+  if (s === 'success') return <CheckCircle2 className="i text-success" aria-hidden="true" />;
   if (s === 'error' || s === 'crashed' || s === 'failed') {
-    return <XCircle className="size-4 shrink-0 text-danger" aria-hidden="true" />;
+    return <XCircle className="i text-danger" aria-hidden="true" />;
   }
-  return <Clock className="size-4 shrink-0 text-warning" aria-hidden="true" />;
+  return <Clock className="i text-warning" aria-hidden="true" />;
 }
 
 /** Native Workflows surface backed by /api/workflows/* with explicit n8n authoring hand-off. */
@@ -184,37 +183,29 @@ export function WorkflowsSurface() {
     }
   };
 
+  const openLink = 'btn';
   return (
-    <Column width="composer" className="py-6"><div className="flex flex-col gap-5" data-workflows-surface>
-      <header className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
-            <Workflow className="size-5 shrink-0 text-fg-muted" aria-hidden="true" />
-            <h1 className="font-display text-display leading-none">{t('agents.workflows.title')}</h1>
-          </div>
-          <p className="mt-1.5 text-sm text-fg-subtle">{t('agents.workflows.subtitle')}</p>
+    <Column width="page" className="flex flex-col gap-6 py-10"><div className="flex flex-col gap-6" data-workflows-surface>
+      <header className="flex flex-wrap items-end gap-x-4 gap-y-3">
+        <div className="min-w-0 flex-1 basis-60">
+          <h1 className="display h1">{t('agents.workflows.title')}</h1>
+          <p className="lede">{t('agents.workflows.subtitle')}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Button
-            variant="ghost"
-            className="min-h-11 gap-1.5 px-3"
+          <button
+            type="button"
+            className="btn ghost"
             onClick={() => void load(selectedWfId)}
             disabled={refreshing}
             data-workflows-refresh
           >
-            <RefreshCw className={cn('size-4', refreshing && 'animate-spin')} aria-hidden="true" />
+            <RefreshCw className={cn('i', refreshing && 'animate-spin')} strokeWidth={1.6} aria-hidden="true" />
             <span>{t('agents.workflows.refresh')}</span>
-          </Button>
+          </button>
           {state === 'ready' && (
-            <a
-              href={editorUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              data-workflows-editor-link
-              className="inline-flex min-h-11 items-center gap-1.5 rounded-md bg-bg-subtle px-3 text-sm font-medium text-fg transition-colors hover:bg-selected focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-            >
+            <a href={editorUrl} target="_blank" rel="noopener noreferrer" data-workflows-editor-link className={openLink}>
               <span>{t('agents.workflows.openEditor')}</span>
-              <ExternalLink className="size-4 shrink-0" aria-hidden="true" />
+              <ExternalLink className="i" strokeWidth={1.6} aria-hidden="true" />
             </a>
           )}
         </div>
@@ -225,121 +216,101 @@ export function WorkflowsSurface() {
           role={actionNotice.tone === 'error' ? 'alert' : 'status'}
           aria-live="polite"
           data-workflows-notice
-          className={cn(
-            'flex flex-wrap items-center justify-between gap-2 rounded-lg bg-bg-subtle px-3.5 py-2.5 text-sm',
-            actionNotice.tone === 'error' ? 'text-danger' : 'text-fg',
-          )}
+          className={cn('banner', actionNotice.tone === 'error' && 'err')}
+          style={{ marginBottom: 0 }}
         >
           <span>{actionNotice.text}</span>
           {actionNotice.editorHref && (
-            <a
-              href={actionNotice.editorHref}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex min-h-11 items-center gap-1 font-medium text-fg underline"
-            >
+            <a href={actionNotice.editorHref} target="_blank" rel="noopener noreferrer" className="btn sm">
               <span>{t('agents.workflows.action.openToRun')}</span>
-              <ExternalLink className="size-3.5 shrink-0" aria-hidden="true" />
+              <ExternalLink className="i" strokeWidth={1.6} aria-hidden="true" />
             </a>
           )}
         </div>
       )}
 
       {state === 'loading' && (
-        <div className="rounded-xl bg-bg-subtle p-6 text-sm text-fg-subtle" data-workflows-loading>
+        <p className="feed-card text-sm text-fg-subtle" data-workflows-loading>
           {t('agents.workflows.loading')}
-        </div>
+        </p>
       )}
 
       {state === 'unauth' && (
-        <div role="alert" className="flex flex-col gap-2 rounded-xl bg-bg-subtle p-6" data-workflows-unauth>
+        <div role="alert" className="feed-card warn" data-workflows-unauth>
           <div className="flex items-center gap-2 font-medium text-fg">
-            <ShieldAlert className="size-5 shrink-0 text-warning" aria-hidden="true" />
+            <ShieldAlert className="i text-warning" strokeWidth={1.6} aria-hidden="true" />
             <span>{t('agents.workflows.unauth.title')}</span>
           </div>
-          <p className="text-sm text-fg-subtle">{t('agents.workflows.unauth.body')}</p>
+          <p className="text-sm text-fg-muted">{t('agents.workflows.unauth.body')}</p>
         </div>
       )}
 
       {state === 'forbidden' && (
-        <div role="alert" className="flex flex-col gap-2 rounded-xl bg-bg-subtle p-6" data-workflows-forbidden>
+        <div role="alert" className="feed-card warn" data-workflows-forbidden>
           <div className="flex items-center gap-2 font-medium text-fg">
-            <ShieldAlert className="size-5 shrink-0 text-warning" aria-hidden="true" />
+            <ShieldAlert className="i text-warning" strokeWidth={1.6} aria-hidden="true" />
             <span>{t('agents.workflows.forbidden.title')}</span>
           </div>
-          <p className="text-sm text-fg-subtle">{t('agents.workflows.forbidden.body')}</p>
+          <p className="text-sm text-fg-muted">{t('agents.workflows.forbidden.body')}</p>
         </div>
       )}
 
       {state === 'unconfigured' && (
-        <div className="flex flex-col gap-2 rounded-xl bg-bg-subtle p-6" data-workflows-unconfigured>
+        <div className="feed-card" data-workflows-unconfigured>
           <div className="flex items-center gap-2 font-medium text-fg">
-            <Workflow className="size-5 shrink-0 text-fg-muted" aria-hidden="true" />
+            <Workflow className="i text-fg-muted" strokeWidth={1.6} aria-hidden="true" />
             <span>{t('agents.workflows.unconfigured.title')}</span>
           </div>
-          <p className="text-sm text-fg-subtle">{t('agents.workflows.unconfigured.body')}</p>
+          <p className="text-sm text-fg-muted">{t('agents.workflows.unconfigured.body')}</p>
         </div>
       )}
 
       {state === 'key_missing' && (
-        <div className="flex flex-col gap-3 rounded-xl bg-bg-subtle p-6" data-workflows-key-missing>
+        <div className="feed-card" data-workflows-key-missing>
           <div className="flex items-center gap-2 font-medium text-fg">
-            <Workflow className="size-5 shrink-0 text-fg-muted" aria-hidden="true" />
+            <Workflow className="i text-fg-muted" strokeWidth={1.6} aria-hidden="true" />
             <span>{t('agents.workflows.keyMissing.title')}</span>
           </div>
-          <p className="text-sm text-fg-subtle">{t('agents.workflows.keyMissing.steps')}</p>
+          <p className="text-sm text-fg-muted">{t('agents.workflows.keyMissing.steps')}</p>
           <p className="text-xs text-fg-subtle">{t('agents.workflows.keyMissing.note')}</p>
           <div>
-            <a
-              href={editorUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              data-workflows-setup-open
-              className="inline-flex min-h-11 items-center gap-1.5 rounded-md bg-surface px-4 text-sm font-medium text-fg transition-colors hover:bg-selected focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-            >
+            <a href={editorUrl} target="_blank" rel="noopener noreferrer" data-workflows-setup-open className="btn ink">
               <span>{t('agents.workflows.keyMissing.open')}</span>
-              <ExternalLink className="size-4 shrink-0" aria-hidden="true" />
+              <ExternalLink className="i" strokeWidth={1.6} aria-hidden="true" />
             </a>
           </div>
         </div>
       )}
 
       {state === 'error' && (
-        <div role="alert" className="flex flex-col gap-3 rounded-xl bg-bg-subtle p-6" data-workflows-error>
+        <div role="alert" className="feed-card" data-workflows-error>
           <div className="flex items-center gap-2 font-medium text-danger">
-            <AlertCircle className="size-5 shrink-0" aria-hidden="true" />
+            <AlertCircle className="i" strokeWidth={1.6} aria-hidden="true" />
             <span>{t('agents.workflows.error.title')}</span>
           </div>
-          <p className="text-sm text-fg-subtle">{errorMsg || t('agents.workflows.error.generic')}</p>
+          <p className="text-sm text-fg-muted">{errorMsg || t('agents.workflows.error.generic')}</p>
           <div>
-            <Button
-              variant="secondary"
-              className="min-h-11 px-4"
-              onClick={() => void load(selectedWfId)}
-              data-workflows-retry
-            >
+            <button type="button" className="btn" onClick={() => void load(selectedWfId)} data-workflows-retry>
               {t('agents.workflows.retry')}
-            </Button>
+            </button>
           </div>
         </div>
       )}
 
       {state === 'ready' && (
         <>
-          <section aria-labelledby="workflows-list-heading" className="flex flex-col gap-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 id="workflows-list-heading" className="text-sm font-medium text-fg-muted">
-                {t('agents.workflows.list.heading')}
-              </h2>
-              <span className="text-xs text-fg-subtle">{t('agents.workflows.authoringNote')}</span>
+          <section aria-labelledby="workflows-list-heading">
+            <div className="sec-label" style={{ marginTop: 0 }}>
+              <h2 id="workflows-list-heading"><b>{t('agents.workflows.list.heading')}</b></h2>
+              <span className="ml-auto text-right">{t('agents.workflows.authoringNote')}</span>
             </div>
 
             {workflows.length === 0 ? (
-              <div className="rounded-xl bg-bg-subtle p-6 text-sm text-fg-subtle" data-workflows-empty>
+              <p className="feed-card text-sm text-fg-subtle" data-workflows-empty>
                 {t('agents.workflows.empty')}
-              </div>
+              </p>
             ) : (
-              <ul className="flex flex-col gap-2.5" data-workflows-list>
+              <ul className="list" data-workflows-list>
                 {workflows.map((wf) => {
                   const toggling = Boolean(busyToggle[wf.id]);
                   const running = Boolean(busyRun[wf.id]);
@@ -348,32 +319,27 @@ export function WorkflowsSurface() {
                     <li
                       key={wf.id}
                       data-workflow-row={wf.id}
-                      className={cn(
-                        'flex flex-col gap-3 rounded-xl bg-bg-subtle p-4 transition-colors sm:flex-row sm:items-center sm:justify-between',
-                        isSelected && 'bg-selected',
-                      )}
+                      className={cn('lrow flex-wrap transition-colors', isSelected && 'bg-selected')}
                     >
-                      <div className="min-w-0 flex-1">
+                      <div className="min-w-0 flex-1 basis-56">
                         <div className="flex flex-wrap items-center gap-2">
                           <button
                             type="button"
                             onClick={() => setSelectedWfId(isSelected ? null : wf.id)}
-                            className="min-h-11 truncate text-left font-medium text-fg hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                            aria-pressed={isSelected}
+                            className="t min-w-0 truncate text-left font-medium hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
                             data-workflow-select={wf.id}
                           >
                             {wf.name || wf.id}
                           </button>
                           <span
                             data-workflow-state={wf.active ? 'active' : 'inactive'}
-                            className={cn(
-                              'inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium',
-                              wf.active ? 'bg-surface text-success' : 'bg-surface text-fg-subtle',
-                            )}
+                            className={cn('tag', wf.active && 'text-success')}
                           >
                             {wf.active ? t('agents.workflows.state.active') : t('agents.workflows.state.inactive')}
                           </span>
                         </div>
-                        <p className="mt-0.5 text-xs text-fg-subtle">
+                        <p className="m">
                           {t('agents.workflows.meta', {
                             nodes: wf.nodesCount,
                             updated: formatStamp(wf.updatedAt),
@@ -382,39 +348,39 @@ export function WorkflowsSurface() {
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2">
-                        <Button
-                          variant="ghost"
+                        <button
+                          type="button"
                           role="switch"
                           aria-checked={wf.active}
                           aria-label={t('agents.workflows.toggle.aria', { name: wf.name || wf.id })}
                           disabled={toggling}
                           onClick={() => void handleToggle(wf)}
-                          className="min-h-11 px-3"
+                          className="btn ghost sm"
                           data-workflow-toggle={wf.id}
                         >
                           {wf.active ? t('agents.workflows.action.deactivate') : t('agents.workflows.action.activate')}
-                        </Button>
+                        </button>
                         {wf.canRun ? (
-                          <Button
-                            variant="secondary"
+                          <button
+                            type="button"
                             disabled={running}
                             onClick={() => void handleRun(wf)}
-                            className="min-h-11 gap-1.5 px-3"
+                            className="btn sm"
                             data-workflow-run={wf.id}
                           >
-                            <Play className="size-3.5 shrink-0" aria-hidden="true" />
+                            <Play className="i" strokeWidth={1.6} aria-hidden="true" />
                             <span>{running ? t('agents.workflows.action.running') : t('agents.workflows.action.run')}</span>
-                          </Button>
+                          </button>
                         ) : (
                           <a
                             href={editorUrl}
                             target="_blank"
                             rel="noopener noreferrer"
                             data-workflow-open-n8n={wf.id}
-                            className="inline-flex min-h-11 items-center gap-1.5 rounded-md bg-surface px-3 text-xs font-medium text-fg-muted transition-colors hover:bg-selected hover:text-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                            className="btn sm"
                           >
                             <span>{t('agents.workflows.action.openToRun')}</span>
-                            <ExternalLink className="size-3.5 shrink-0" aria-hidden="true" />
+                            <ExternalLink className="i" strokeWidth={1.6} aria-hidden="true" />
                           </a>
                         )}
                       </div>
@@ -425,55 +391,43 @@ export function WorkflowsSurface() {
             )}
           </section>
 
-          <section aria-labelledby="workflows-exec-heading" className="flex flex-col gap-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 id="workflows-exec-heading" className="text-sm font-medium text-fg-muted">
-                {t('agents.workflows.executions.heading')}
-              </h2>
+          <section aria-labelledby="workflows-exec-heading">
+            <div className="sec-label" style={{ marginTop: 0 }}>
+              <h2 id="workflows-exec-heading"><b>{t('agents.workflows.executions.heading')}</b></h2>
               {selectedWfId && (
-                <Button
-                  variant="ghost"
-                  className="min-h-11 px-3 text-xs"
-                  onClick={() => setSelectedWfId(null)}
-                  data-workflows-clear-filter
-                >
+                <button type="button" className="btn ghost sm ml-auto" onClick={() => setSelectedWfId(null)} data-workflows-clear-filter>
                   {t('agents.workflows.executions.showAll')}
-                </Button>
+                </button>
               )}
             </div>
 
             {executions.length === 0 ? (
-              <div className="rounded-xl bg-bg-subtle p-5 text-sm text-fg-subtle" data-workflows-executions-empty>
+              <p className="feed-card text-sm text-fg-subtle" data-workflows-executions-empty>
                 {t('agents.workflows.executions.empty')}
-              </div>
+              </p>
             ) : (
-              <ul className="flex flex-col gap-2" data-workflows-executions>
+              <ul className="list" data-workflows-executions>
                 {executions.map((ex) => (
-                  <li
-                    key={ex.id}
-                    data-execution-row={ex.id}
-                    className="flex flex-col gap-1.5 rounded-xl bg-bg-subtle p-3.5"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-2">
-                        <ExecutionStatusIcon status={ex.status} />
-                        <span className="truncate text-sm font-medium text-fg">
-                          {wfNameById.get(ex.workflowId) || ex.workflowId}
-                        </span>
+                  <li key={ex.id} data-execution-row={ex.id} className="lrow">
+                    <ExecutionStatusIcon status={ex.status} />
+                    <div className="min-w-0 flex-1">
+                      <div className="t truncate">{wfNameById.get(ex.workflowId) || ex.workflowId}</div>
+                      <div className="m">
                         <span
                           data-execution-status={ex.status}
-                          className={cn('text-xs font-medium capitalize', executionStatusTone(ex.status))}
+                          className={cn('font-medium capitalize', executionStatusTone(ex.status))}
                         >
                           {ex.status}
                         </span>
+                        {' · '}
+                        {formatStamp(ex.startedAt)}
                       </div>
-                      <span className="text-xs text-fg-subtle">{formatStamp(ex.startedAt)}</span>
+                      {ex.error && (
+                        <p className="m text-danger" data-execution-error={ex.id}>
+                          {ex.error}
+                        </p>
+                      )}
                     </div>
-                    {ex.error && (
-                      <p className="text-xs text-danger" data-execution-error={ex.id}>
-                        {ex.error}
-                      </p>
-                    )}
                   </li>
                 ))}
               </ul>
