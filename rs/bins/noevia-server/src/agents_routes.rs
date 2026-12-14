@@ -43,6 +43,17 @@ const DEFAULT_LIMIT: i64 = 50;
 const AWAY_DEFAULT_MS: i64 = 12 * 3600 * 1000;
 
 /// Whether `path` (the WHATWG pathname) is one this module answers when the switch is on.
+fn check_channels_allowed(path: &str, allowed: bool) -> Option<StatusCode> {
+    if allowed {
+        return None;
+    }
+    if path == CHANNELS || path.starts_with("/api/channels/") {
+        Some(StatusCode::FORBIDDEN)
+    } else {
+        Some(StatusCode::NOT_FOUND)
+    }
+}
+
 pub fn owns(path: &str) -> bool {
     [PREFIX, ADMIN, CHANNELS]
         .iter()
@@ -181,7 +192,10 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         Ok(a) => a.allows(&user),
         Err(r) => return *r,
     };
-    if !allowed {
+    if let Some(code) = check_channels_allowed(&path, allowed) {
+        if code == StatusCode::FORBIDDEN {
+            return reply::error(StatusCode::FORBIDDEN, "Agents access is not enabled for this account.", true);
+        }
         return not_found();
     }
     if path == CHANNELS || path.starts_with("/api/channels/") {
@@ -1106,4 +1120,26 @@ async fn channels_delete(svc: Arc<Service>, user: String, id: String) -> Answer 
         return Err(Box::new(not_found()));
     }
     Ok(ok(json!({ "deleted": true })))
+}
+
+
+#[cfg(test)]
+mod channels_authz_tests {
+    use super::*;
+
+    #[test]
+    fn non_allowed_member_gets_403_and_cannot_access_other_users_channels() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let store = server_agents::Store::open(tmp.path()).expect("open");
+        let allowed = store.admin().expect("admin").allows("member-no-agents");
+        assert!(!allowed);
+        assert_eq!(check_channels_allowed("/api/channels", allowed), Some(StatusCode::FORBIDDEN));
+        assert_eq!(check_channels_allowed("/api/channels/ch_1", allowed), Some(StatusCode::FORBIDDEN));
+        assert_eq!(check_channels_allowed("/api/channels", true), None);
+
+        let ch = store.create_channel("user-a", "alerts", 1_700_000_000_000).expect("create");
+        assert!(store.list_channels("user-b").expect("list b").is_empty());
+        assert!(!store.delete_channel("user-b", &ch.id).expect("del b"));
+        assert_eq!(store.list_channels("user-a").expect("list a").len(), 1);
+    }
 }

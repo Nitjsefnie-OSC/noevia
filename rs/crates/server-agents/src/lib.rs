@@ -1275,28 +1275,40 @@ mod channel_migration_tests {
     use super::*;
 
     #[test]
-    fn migrates_v1_to_v2_and_persists_channels() {
+    fn migrates_populated_v1_to_v2_losslessly_and_is_idempotent() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let db_path = tmp.path().join(FILE);
         {
             let conn = rusqlite::Connection::open(&db_path).expect("open v1");
             conn.pragma_update(None, "user_version", 1i64).expect("set v1");
             conn.execute_batch(
-                "CREATE TABLE IF NOT EXISTS agent_admin(id INTEGER PRIMARY KEY CHECK(id = 1), enabled INTEGER NOT NULL, global_token_cap INTEGER NOT NULL, allowed_users TEXT NOT NULL);",
+                "CREATE TABLE IF NOT EXISTS agent_admin(id INTEGER PRIMARY KEY CHECK(id = 1), enabled INTEGER NOT NULL, global_token_cap INTEGER NOT NULL, allowed_users TEXT NOT NULL);
+                 INSERT INTO agent_admin(id, enabled, global_token_cap, allowed_users) VALUES(1, 1, 500000, '[\"u1\"]');
+                 CREATE TABLE IF NOT EXISTS agent_settings(user_id TEXT PRIMARY KEY, paused INTEGER NOT NULL DEFAULT 0, full_auto INTEGER NOT NULL DEFAULT 0, full_auto_since INTEGER, daily_token_cap INTEGER NOT NULL, max_run_secs INTEGER NOT NULL);
+                 INSERT INTO agent_settings(user_id, paused, full_auto, full_auto_since, daily_token_cap, max_run_secs) VALUES('u1', 1, 0, NULL, 123456, 300);",
             )
-            .expect("v1 table");
+            .expect("seed populated v1");
         }
+        // First open: migrates v1 -> v2
         let store = Store::open(tmp.path()).expect("migrate v1 -> v2");
+        assert!(store.admin().expect("admin").allows("u1"), "v1 admin row preserved");
+        assert_eq!(store.settings("u1").expect("settings").daily_token_cap, 123456, "v1 settings preserved");
+
         let ch = store.create_channel("u1", "ops", 1_700_000_000_000).expect("create");
         assert_eq!(ch.name, "ops");
+        // Cross-user isolation: u2 cannot list or delete u1's channel
+        assert!(store.list_channels("u2").expect("list u2").is_empty(), "u2 must not see u1 channels");
+        assert!(!store.delete_channel("u2", &ch.id).expect("delete u2"), "u2 must not delete u1 channel");
         drop(store);
 
-        let reopened = Store::open(tmp.path()).expect("reopen v2");
+        // Second open: running migration twice is a no-op and data persists
+        let reopened = Store::open(tmp.path()).expect("reopen v2 idempotent");
+        assert!(reopened.admin().expect("admin 2").allows("u1"));
+        assert_eq!(reopened.settings("u1").expect("settings 2").daily_token_cap, 123456);
         let list = reopened.list_channels("u1").expect("list");
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].id, ch.id);
-        assert_eq!(list[0].name, "ops");
-        assert!(reopened.delete_channel("u1", &ch.id).expect("delete"));
+        assert!(reopened.delete_channel("u1", &ch.id).expect("delete u1"));
         assert!(reopened.list_channels("u1").expect("list after delete").is_empty());
     }
 }
