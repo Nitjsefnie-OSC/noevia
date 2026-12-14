@@ -33,6 +33,7 @@ use std::sync::Arc;
 
 pub const PREFIX: &str = "/api/agents";
 pub const ADMIN: &str = "/api/admin/agents";
+const CHANNELS: &str = "/api/channels";
 /// An answer given instead (boxed: a `Response` is large).
 type Fail = Box<Response<Body>>;
 const BODY_LIMIT: usize = 16 * 1024;
@@ -46,15 +47,24 @@ fn check_allowed_status(path: &str, allowed: bool) -> Option<StatusCode> {
     if allowed {
         return None;
     }
-    if path == "/api/agents/outputs" || path == "/api/agents/briefing/schedule" {
+    if path == "/api/agents/outputs"
+        || path == "/api/agents/briefing/schedule"
+        || path == CHANNELS
+        || path.starts_with("/api/channels/")
+    {
         Some(StatusCode::FORBIDDEN)
     } else {
         Some(StatusCode::NOT_FOUND)
     }
 }
 
+#[cfg(test)]
+fn check_channels_allowed(path: &str, allowed: bool) -> Option<StatusCode> {
+    check_allowed_status(path, allowed)
+}
+
 pub fn owns(path: &str) -> bool {
-    [PREFIX, ADMIN]
+    [PREFIX, ADMIN, CHANNELS]
         .iter()
         .any(|p| path == *p || path.strip_prefix(p).is_some_and(|r| r.starts_with('/')))
 }
@@ -196,6 +206,16 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
             return reply::error(StatusCode::FORBIDDEN, "Agents access is not enabled for this account.", true);
         }
         return not_found();
+    }
+    if path == CHANNELS || path.starts_with("/api/channels/") {
+        let ch_rest = segs.get(2..).unwrap_or_default();
+        let res = match (m, ch_rest) {
+            (Method::GET, []) => channels_list(svc, user).await,
+            (Method::POST, []) => channels_create(svc, user, body).await,
+            (Method::DELETE, [id]) => channels_delete(svc, user, (*id).to_owned()).await,
+            _ => Err(Box::new(not_found())),
+        };
+        return res.unwrap_or_else(|r| *r);
     }
     let rest = segs.get(2..).unwrap_or_default();
     let result = match (m, rest) {
@@ -1406,5 +1426,67 @@ mod briefing_schedule_tests {
 
         let b_items = store.feed("user-b", None, None, 50).expect("feed b");
         assert!(b_items.is_empty(), "user-b must not see user-a outputs");
+    }
+}
+
+fn channel_json(c: &server_agents::Channel) -> Value {
+    json!({
+        "id": c.id,
+        "name": c.name,
+        "createdAt": c.created_at,
+    })
+}
+
+async fn channels_list(svc: Arc<Service>, user: String) -> Answer {
+    let list = blocking(move || svc.store.list_channels(&user)).await?;
+    Ok(ok(json!({ "channels": list.iter().map(channel_json).collect::<Vec<_>>() })))
+}
+
+async fn channels_create(svc: Arc<Service>, user: String, body: Body) -> Answer {
+    let o = object(body).await?;
+    let raw = o
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if raw.is_empty() || raw.len() > 40 || !raw.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+        return Err(Box::new(bad(
+            "channel name must be 1..=40 ASCII letters, digits, hyphens or underscores",
+            "bad_channel_name",
+        )));
+    }
+    let name = raw.to_ascii_lowercase();
+    let now = identity::now_ms();
+    let created = blocking(move || svc.store.create_channel(&user, &name, now)).await?;
+    Ok(reply::json(StatusCode::CREATED, &json!({ "channel": channel_json(&created) }), true))
+}
+
+async fn channels_delete(svc: Arc<Service>, user: String, id: String) -> Answer {
+    let removed = blocking(move || svc.store.delete_channel(&user, &id)).await?;
+    if !removed {
+        return Err(Box::new(not_found()));
+    }
+    Ok(ok(json!({ "deleted": true })))
+}
+
+
+#[cfg(test)]
+mod channels_authz_tests {
+    use super::*;
+
+    #[test]
+    fn non_allowed_member_gets_403_and_cannot_access_other_users_channels() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let store = server_agents::Store::open(tmp.path()).expect("open");
+        let allowed = store.admin().expect("admin").allows("member-no-agents");
+        assert!(!allowed);
+        assert_eq!(check_channels_allowed("/api/channels", allowed), Some(StatusCode::FORBIDDEN));
+        assert_eq!(check_channels_allowed("/api/channels/ch_1", allowed), Some(StatusCode::FORBIDDEN));
+        assert_eq!(check_channels_allowed("/api/channels", true), None);
+
+        let ch = store.create_channel("user-a", "alerts", 1_700_000_000_000).expect("create");
+        assert!(store.list_channels("user-b").expect("list b").is_empty());
+        assert!(!store.delete_channel("user-b", &ch.id).expect("del b"));
+        assert_eq!(store.list_channels("user-a").expect("list a").len(), 1);
     }
 }
