@@ -914,7 +914,9 @@ export function TasksTab({
 }) {
   const t = useT();
   const [filter, setFilter] = useState<TaskFilter>(live ? 'active' : 'today');
-  useEffect(() => { setFilter(live ? 'active' : 'today'); }, [live]);
+  // A focused run (#/agents/tasks/<run>) shows every task, also after the backend finishes loading:
+  // the default "active" view would hide a finished run and land on "No tasks here."
+  useEffect(() => { setFilter(focus ? 'all' : live ? 'active' : 'today'); }, [live, focus]);
   const listRef = useRef<HTMLUListElement>(null);
   const focusAfterRef = useRef<string | null>(null);
   const [sampleTasks, setSampleTasks] = useState<AgentTask[]>(TASKS);
@@ -922,7 +924,7 @@ export function TasksTab({
   const [channel, setChannel] = useState<string>(channels[0] ?? 'general');
   const [actionError, setActionError] = useState<string | null>(null);
   const focusRef = useRef<HTMLLIElement>(null);
-  useEffect(() => { if (focus) { setFilter('all'); window.setTimeout(() => focusRef.current?.scrollIntoView({ block: 'nearest' }), 0); } }, [focus]);
+  useEffect(() => { if (focus) window.setTimeout(() => focusRef.current?.scrollIntoView({ block: 'nearest' }), 0); }, [focus]);
   useEffect(() => { if (channels.length > 0 && !channels.includes(channel)) setChannel(channels[0]); }, [channels, channel]);
 
   const tasks = live ? (liveRuns ?? []) : sampleTasks;
