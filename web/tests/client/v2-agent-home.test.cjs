@@ -274,3 +274,25 @@ test("agents page: #/agents/tasks/<run> shows a finished run after the backend l
     assert.doesNotMatch(d.w.document.body.textContent, /No tasks here/);
   });
 });
+
+test("agent home: opening a run puts its id in the address, so a reload opens the same run", async () => {
+  const runs = [
+    { id: "r-live", title: "Pelican still running", channel: "brief", state: "running", bucket: "active", elapsedMs: 1000, createdAt: now - 1000, archived: false },
+  ];
+  const handler = (rel, method) => {
+    if (rel === "/api/features") return { flags: { agents: true, codeHarness: true }, features: [] };
+    if (rel.startsWith("/api/agents/summary")) return { needsYou: 0, unread: 0, running: 1, since: now - 3600000, away: { finished: 0, outputs: 0, needs: 0, lines: [] }, agent: { name: "Noevia agent", status: "running", last: now - 5000 } };
+    if (rel.startsWith("/api/agents/feed")) return { items: [], next: null };
+    if (rel.startsWith("/api/agents/runs") && method === "GET") return { runs };
+    if (rel === "/api/agents/settings") return { paused: false, fullAuto: false, dailyTokenCap: 300000, usedToday: 0, runTokenCap: 50000, maxRunSecs: 300 };
+    if (rel.startsWith("/api/code/active")) return { tasks: [] };
+    return undefined;
+  };
+  await withDom(server, { role: "admin", hash: "#/agents", handler }, async (d) => {
+    await mountAgents(d, "#/agents");
+    const open = await d.waitFor(() => [...d.w.document.querySelectorAll("[data-agent-row-open]")].find((b) => /Pelican still running/.test(b.textContent)), { what: "the running run row on Agent home" });
+    await d.click(open);
+    await d.settle(50);
+    assert.equal(d.w.location.hash, "#/agents/tasks/r-live");
+  });
+});
