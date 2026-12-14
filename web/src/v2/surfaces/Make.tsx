@@ -1,3 +1,4 @@
+import { apiFetch } from '../../shared/api';
 import { useEffect, useMemo, useState } from 'react';
 import { BookOpen, FolderKanban, LayoutGrid, ListChecks, MessageSquare, Search, Users } from 'lucide-react';
 import { Input } from '../components/ui/input';
@@ -20,11 +21,12 @@ export function MakeSurface() {
   const [newChannel, setNewChannel] = useState('');
   const [chBusy, setChBusy] = useState(false);
   const [chError, setChError] = useState<string | null>(null);
+  const [chAllowed, setChAllowed] = useState(true);
   const [confirmDel, setConfirmDel] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
-    fetch('/api/channels')
+    apiFetch('/api/channels')
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error('status ' + r.status))))
       .then((data) => {
         if (!active) return;
@@ -40,7 +42,7 @@ export function MakeSurface() {
     setChBusy(true);
     setChError(null);
     try {
-      const r = await fetch('/api/channels', {
+      const r = await apiFetch('/api/channels', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ name }),
@@ -63,7 +65,7 @@ export function MakeSurface() {
     setChBusy(true);
     setChError(null);
     try {
-      const r = await fetch(`/api/channels/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      const r = await apiFetch(`/api/channels/${encodeURIComponent(id)}`, { method: 'DELETE' });
       if (!r.ok) {
         setChError(t('shell.make.channelsDeleteError'));
         return;

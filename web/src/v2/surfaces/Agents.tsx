@@ -1,3 +1,4 @@
+import { apiFetch } from '../../shared/api';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   Archive, ArrowLeft, ArrowUpRight, BarChart3, Braces, Columns3, Coffee, LayoutList, Minus, ScrollText, Waves, Calendar, Check, ChevronRight, Copy, Download, FileText, FolderOpen, Globe,
@@ -158,7 +159,7 @@ export function RemoteDesktop() {
   const [err, setErr] = useState<string | null>(null);
 
   const load = useCallback(() => {
-    fetch('/api/agents/browser/sessions')
+    apiFetch('/api/agents/browser/sessions')
       .then((r) => (r.ok ? r.json() : { enabled: false, sessions: [] }))
       .then((data) => {
         setEnabled(Boolean(data?.enabled));
@@ -173,7 +174,7 @@ export function RemoteDesktop() {
     setBusy(true);
     setErr(null);
     try {
-      const r = await fetch('/api/agents/browser/sessions', {
+      const r = await apiFetch('/api/agents/browser/sessions', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({}),
@@ -192,7 +193,7 @@ export function RemoteDesktop() {
     setBusy(true);
     setErr(null);
     try {
-      const r = await fetch(`/api/agents/browser/sessions/${encodeURIComponent(id)}/action`, {
+      const r = await apiFetch(`/api/agents/browser/sessions/${encodeURIComponent(id)}/action`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ kind }),
@@ -213,7 +214,7 @@ export function RemoteDesktop() {
     setBusy(true);
     setErr(null);
     try {
-      const r = await fetch(`/api/agents/browser/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      const r = await apiFetch(`/api/agents/browser/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
       if (!r.ok) { setErr(t('agents.desktop.actionError')); return; }
       setSessions((prev) => prev.filter((x) => x.id !== id));
     } catch {
@@ -1202,7 +1203,7 @@ function BriefingScheduleCard() {
 
   useEffect(() => {
     let active = true;
-    fetch('/api/agents/briefing/schedule')
+    apiFetch('/api/agents/briefing/schedule')
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (!active || !data?.schedule) return;
@@ -1219,7 +1220,7 @@ function BriefingScheduleCard() {
     setBusy(true);
     setStatus(null);
     try {
-      const r = await fetch('/api/agents/briefing/schedule', {
+      const r = await apiFetch('/api/agents/briefing/schedule', {
         method: 'PUT',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ enabled, hour, minute, timezone }),
@@ -1272,7 +1273,7 @@ function OutputsTab({ onOpen, selected, live }: { onOpen: (o: AgentOutput) => vo
   const loadOutputs = useCallback(() => {
     if (!live) return;
     setLoadErr(false);
-    fetch('/api/agents/outputs')
+    apiFetch('/api/agents/outputs')
       .then((r) => {
         if (!r.ok) throw new Error('status ' + r.status);
         return r.json();
