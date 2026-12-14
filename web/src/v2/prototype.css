@@ -1,0 +1,84 @@
+/* Ported from ui-redesign/2026-12-12/prototype/index.html — AREA: base, composer, agent screen, approvals (rows), mobile.
+   Class names and values are the prototype's own. */
+.muted { color: var(--text-muted) } .subtle { color: var(--text-subtle) } .sm { font-size: 13px } .xs { font-size: 12px }
+.fw5 { font-weight: 500 } .num { font-variant-numeric: tabular-nums } .grow { flex: 1; min-width: 0 }
+.mt-2 { margin-top: var(--sp-2) } .mt-3 { margin-top: var(--sp-3) } .mt-4 { margin-top: var(--sp-4) } .mt-6 { margin-top: var(--sp-6) }
+.display { font-family: var(--display-font); font-weight: 400; letter-spacing: -.02em; line-height: 1.12 }
+.tag { display: inline-flex; align-items: center; gap: var(--sp-1); height: 20px; padding: 0 var(--sp-2); border-radius: var(--radius-sm); background: var(--field); color: var(--text-muted); font-size: 12px; white-space: nowrap }
+.preview { display: inline-flex; flex: none; height: 18px; align-items: center; padding: 0 var(--sp-2); border-radius: var(--radius-sm); border: 1px solid var(--border-strong); color: var(--text-subtle); font-size: 11px; font-weight: 500; letter-spacing: .01em; white-space: nowrap }
+
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--icon-gap); height: var(--control-h); padding: 0 var(--sp-4); border-radius: var(--radius-md); font-size: 14px; font-weight: 500; white-space: nowrap; background: var(--field); color: var(--text); transition: transform var(--dur-fast) var(--ease-out), background-color var(--dur-fast) ease }
+.btn:active { transform: scale(.97) }
+.btn.ink { background: var(--text); color: var(--bg) }
+.btn.ghost { background: transparent; color: var(--text-muted) }
+.btn.sm { height: var(--control-sm); padding: 0 var(--sp-3); font-size: 13px }
+.btn.danger { color: var(--danger) }
+.btn[disabled], .btn:disabled { opacity: .5; cursor: default }
+@media (hover: hover) and (pointer: fine) {
+  .btn:not([disabled]):hover { background: var(--selected) } .btn.ink:not([disabled]):hover { background: color-mix(in oklab, var(--text) 86%, var(--bg)) }
+  .btn.ghost:hover { background: var(--hover); color: var(--text) }
+}
+
+.list { background: var(--surface); border-radius: var(--radius-lg); overflow: hidden }
+.list > * + * { border-top: 1px solid var(--border) }
+.sec-label { display: flex; align-items: center; gap: var(--sp-2); font-size: 13px; color: var(--text-subtle); margin: var(--section) 0 var(--label) }
+.sec-label b, .sec-label h2 { font-weight: 500; color: var(--text-muted); font-size: inherit; margin: 0 }
+
+/* composer */
+.composer { background: var(--elevated); border-radius: var(--radius-xl); box-shadow: var(--shadow-raised); padding: var(--sp-3) var(--sp-3) var(--sp-2); transition: box-shadow var(--dur-base) ease }
+[data-theme="dark"] .composer { box-shadow: inset 0 0 0 1px var(--border) }
+.composer:focus-within { box-shadow: var(--shadow-raised), 0 0 0 1px color-mix(in oklab, var(--accent) 50%, transparent) }
+.composer textarea { display: block; width: 100%; min-height: 48px; max-height: 220px; resize: none; border: 0; outline: 0; background: transparent; padding: var(--sp-half) var(--sp-1); font-size: 15px; line-height: 1.5; color: var(--text) }
+.composer textarea::placeholder { color: var(--text-subtle) }
+.comp-row { display: flex; align-items: center; gap: var(--sp-half); margin-top: var(--sp-2) }
+.chip-btn { position: relative; display: inline-flex; align-items: center; gap: var(--sp-1); white-space: nowrap; height: var(--control-sm); padding: 0 var(--sp-2); border-radius: var(--radius-md); font-size: var(--fs-row); color: var(--text-muted); transition: background-color var(--dur-fast) ease, transform var(--dur-fast) var(--ease-out) }
+.chip-btn:active { transform: scale(.97) }
+.chip-s { display: none }
+@media (hover: hover) and (pointer: fine) { .chip-btn:hover { background: var(--hover); color: var(--text) } }
+.send { width: var(--control-sm); height: var(--control-sm); flex: none; border-radius: 50%; display: grid; place-items: center; background: var(--accent); color: var(--accent-fg); margin-left: var(--sp-1); transition: transform var(--dur-fast) var(--ease-out), opacity var(--dur-fast) ease }
+.send:active { transform: scale(.92) }
+.send[disabled] { opacity: .45; cursor: default }
+.send .i { stroke-width: 2 }
+
+/* agent screen */
+.agent { max-width: calc(var(--composer-max) + var(--gutter) * 2); margin: 0 auto; padding: var(--sp-10) var(--gutter) var(--page-bottom) }
+.agent.empty { min-height: 100%; display: flex; flex-direction: column; justify-content: center; padding: var(--sp-9) var(--gutter) var(--sp-12) }
+.greet { display: flex; flex-direction: column; align-items: center; gap: var(--sp-4); margin-bottom: var(--sp-7); text-align: center }
+.greet .logo { width: 30px; height: 30px }
+.greet h1 { font-size: var(--text-display) }
+.under { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--sp-2); margin-top: var(--sp-3); font-size: var(--fs-label); color: var(--text-subtle); text-align: center }
+.banner { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--row-gap); padding: var(--sp-3) var(--card-pad); border-radius: var(--radius-lg); background: var(--surface); font-size: 14px; line-height: 1.5; margin-bottom: var(--sp-6) }
+.banner > .i { height: 1.5em }
+.banner > .grow, .banner > :not(.i):not(.btn) { flex: 1 1 200px; min-width: 0 }
+.banner > .btn { align-self: center }
+.banner.warn { background: var(--warn-soft) } .banner.warn > .i { color: var(--warning) }
+.banner.err > .i { color: var(--danger) }
+.run-row { display: flex; align-items: center; gap: var(--row-gap); width: 100%; min-height: 56px; padding: var(--sp-3) var(--card-pad); text-align: left; transition: background-color var(--dur-fast) ease }
+@media (hover: hover) and (pointer: fine) { .run-row:hover { background: var(--hover) } }
+.run-row, .needs-row { align-items: flex-start }
+.run-row .end, .run-row .live, .needs-row .acts, .needs-row .resolved { align-self: center }
+.lead { display: grid; place-items: center; flex: none; width: 7px; height: calc(var(--fs-t) * 1.35) }
+.run-row .t, .run-row .m, .needs-row .t, .needs-row .m { display: block; margin: 0 }
+.run-row .t { font-size: var(--fs-t); line-height: 1.35; font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.run-row .m { font-size: var(--fs-meta); color: var(--text-subtle); margin-top: var(--sp-half); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.run-row .end { font-size: var(--fs-meta); color: var(--text-subtle); white-space: nowrap }
+.live { display: inline-flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-meta); color: var(--text-muted); font-variant-numeric: tabular-nums; white-space: nowrap }
+.beat { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: none }
+.needs-row { display: flex; align-items: center; gap: var(--row-gap); min-height: 56px; padding: var(--sp-3) var(--sp-3) var(--sp-3) var(--card-pad) }
+.needs-row .t { font-size: var(--fs-t); line-height: 1.35; font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.needs-row .m { font-size: var(--fs-meta); color: var(--text-subtle); margin-top: var(--sp-half); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.needs-row .m code { color: var(--text-muted) }
+.needs-row .acts, .run-row .acts { display: flex; gap: var(--sp-2); flex: none; align-self: center }
+.needs-open { position: relative; text-align: left; min-width: 0; border-radius: var(--radius-md) }
+@media (hover: hover) and (pointer: fine) { .needs-open:hover .t { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--text-subtle) } }
+.resolved { font-size: 13px; color: var(--text-muted); display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) }
+
+@media (max-width: 767px) {
+  [data-agent-home] { --gutter: var(--sp-4); --page-top: var(--sp-6); --page-bottom: var(--sp-9) }
+  .agent { padding-top: var(--sp-7) }
+  .greet h1 { font-size: var(--fs-h1m) }
+  .needs-row { flex-wrap: wrap }
+  .needs-row .acts { width: 100%; justify-content: flex-end }
+  .chip-l { display: none } .chip-s { display: inline }
+  .btn:not(.sm), .chip-btn { min-height: var(--tap) } .icon-btn { width: var(--tap); height: var(--tap) } .send { width: 40px; height: 40px }
+}

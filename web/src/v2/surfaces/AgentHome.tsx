@@ -29,6 +29,12 @@ import '../i18n/common';
 import './agent-home.css';
 import { AgentDraft } from './AgentDraft';
 
+const DOT_TONE: Record<string, string> = { needs: 'warn', running: 'acc', failed: 'err', done: '', error: 'err', ok: '' };
+/** The prototype's .lead: a 7px dot aligned to the first line of the row. The data-agent-dot hook stays on the dot. */
+function Lead({ tone }: { tone: string }) {
+  return <span className="lead" aria-hidden><span data-agent-dot={tone} className={cn('dot', DOT_TONE[tone])} /></span>;
+}
+
 export interface AgentHomeDiff {
   file: string;
   lines: { kind: 'same' | 'add' | 'del'; text: string }[];
@@ -111,11 +117,11 @@ function ApprovalHomeRow({
   };
 
   return (
-    <li data-agent-row="">
-      <span data-agent-dot="needs" aria-hidden />
-      <div data-agent-row-main="">
-        <h3 data-agent-row-title="">{item.title}</h3>
-        <p data-agent-row-meta="">
+    <li data-agent-row="" className="needs-row">
+      <Lead tone="needs" />
+      <div data-agent-row-main="" className="grow">
+        <h3 data-agent-row-title="" className="t">{item.title}</h3>
+        <p data-agent-row-meta="" className="m">
           {renderSlots(t('agents.wantsTo', { agent: '{agent}', action: '{action}' }), {
             agent: <span className="font-medium text-fg">{item.agent || t('agents.agentFallback')}</span>,
             action: <code>{item.action || item.title}</code>,
@@ -125,12 +131,12 @@ function ApprovalHomeRow({
         {item.diff && <div className="mt-2">{renderDiff(item.diff)}</div>}
         {error && <p role="alert" className="mt-1 text-xs text-danger">{error}</p>}
       </div>
-      <div data-agent-actions="">
+      <div data-agent-actions="" className="acts">
         {state === 'open' ? (
           <>
             <button
               type="button"
-              data-agent-action="deny"
+              data-agent-action="deny" className="btn sm ghost"
               disabled={busy}
               onClick={() => void submit('reject')}
             >
@@ -138,7 +144,7 @@ function ApprovalHomeRow({
             </button>
             <button
               type="button"
-              data-agent-action="approve"
+              data-agent-action="approve" className="btn sm ink"
               disabled={busy}
               onClick={() => void submit('approve')}
             >
@@ -146,7 +152,7 @@ function ApprovalHomeRow({
             </button>
           </>
         ) : (
-          <span data-agent-row-end="">
+          <span data-agent-row-end="" className="end">
             {state === 'approved' ? t('agents.approved') : state === 'rejected' ? t('agents.rejected') : t('agents.expired')}
           </span>
         )}
@@ -363,15 +369,16 @@ export function AgentHome({
   return (
     <div
       data-agent-home=""
+      className={cn('agent', isEmpty && 'empty')}
       data-empty={isEmpty ? 'true' : undefined}
       data-agent-empty={isEmpty ? 'true' : undefined}
       aria-label={t('agents.home.homeAria')}
     >
       {errorText && (
-        <div data-agent-banner="" data-tone="error" role="alert">
-          <TriangleAlert className="size-4 shrink-0 text-danger" strokeWidth={1.75} aria-hidden />
-          <span className="min-w-0 flex-1">{errorText}</span>
-          <button type="button" data-agent-action="secondary" onClick={handleRetry}>
+        <div data-agent-banner="" data-tone="error" className="banner err" role="alert">
+          <TriangleAlert className="i" strokeWidth={1.6} aria-hidden />
+          <span className="grow">{errorText}</span>
+          <button type="button" data-agent-action="secondary" className="btn sm" onClick={handleRetry}>
             <RotateCw className="size-3.5" strokeWidth={1.75} aria-hidden />
             {t('common.tryAgain')}
           </button>
@@ -379,12 +386,12 @@ export function AgentHome({
       )}
 
       {live && paused && (
-        <div data-agent-banner="" data-tone="warn" role="status">
-          <Pause className="size-4 shrink-0 text-warning" strokeWidth={1.75} aria-hidden />
-          <span className="min-w-0 flex-1">{t('agents.home.pausedNotice')}</span>
+        <div data-agent-banner="" data-tone="warn" className="banner warn" role="status">
+          <Pause className="i" strokeWidth={1.6} aria-hidden />
+          <span className="grow">{t('agents.home.pausedNotice')}</span>
           <button
             type="button"
-            data-agent-action="secondary"
+            data-agent-action="secondary" className="btn sm"
             disabled={ctlBusy !== null}
             onClick={() => void handleSetPaused(false)}
           >
@@ -394,11 +401,11 @@ export function AgentHome({
         </div>
       )}
 
-      <header data-agent-hero="">
-        <NoeviaMark data-agent-mark="" />
-        <h1>{isEmpty ? t('agents.home.titleEmpty') : t('agents.home.title')}</h1>
+      <header data-agent-hero="" className="greet">
+        <NoeviaMark data-agent-mark="" className="logo" />
+        <h1 className="display">{isEmpty ? t('agents.home.titleEmpty') : t('agents.home.title')}</h1>
         {live && summary && (
-          <p>
+          <p className="under">
             {summary.agent.name}
             {summary.agent.last !== null ? ` · ${t(/^\d/.test(shortAge(summary.agent.last)) ? 'agents.head.lastRunAgo' : 'agents.head.lastRun', { age: shortAge(summary.agent.last) })}` : ''}
             {backend.settings && backend.settings.dailyTokenCap > 0
@@ -411,13 +418,13 @@ export function AgentHome({
       <AgentDraft />
 
       {(live || !errorText) && (
-      <div data-agent-note="">
+      <div data-agent-note="" className="under">
         {live ? (
           <>
             <button
               type="button"
               data-run-brief=""
-              data-agent-action="ghost"
+              data-agent-action="ghost" className="btn sm ghost"
               disabled={ctlBusy !== null || paused}
               onClick={() => void handleRunBrief()}
             >
@@ -426,7 +433,7 @@ export function AgentHome({
             </button>
             <button
               type="button"
-              data-agent-action="ghost"
+              data-agent-action="ghost" className="btn sm ghost"
               disabled={ctlBusy !== null}
               onClick={() => (paused ? void handleSetPaused(false) : setConfirm('pause'))}
             >
@@ -435,7 +442,7 @@ export function AgentHome({
             </button>
             <button
               type="button"
-              data-agent-action="danger"
+              data-agent-action="danger" className="btn sm danger"
               disabled={ctlBusy !== null}
               onClick={() => setConfirm('stop')}
             >
@@ -446,7 +453,7 @@ export function AgentHome({
         ) : (
           <>
             <span>{t('agents.home.backendOff')}</span>
-            <button type="button" data-agent-action="ghost" onClick={() => go('projects')}>
+            <button type="button" data-agent-action="ghost" className="btn sm ghost" onClick={() => go('projects')}>
               {t('agents.home.openProjects')}
             </button>
           </>
@@ -455,10 +462,10 @@ export function AgentHome({
       )}
 
       {ctlNote && (
-        <p role={ctlNote.tone === 'error' ? 'alert' : 'status'} data-agent-note="" className={ctlNote.tone === 'error' ? 'text-danger' : undefined}>
+        <p role={ctlNote.tone === 'error' ? 'alert' : 'status'} data-agent-note="" className={cn('under', ctlNote.tone === 'error' && 'text-danger')}>
           <span>{ctlNote.text}</span>
           {ctlNote.runId && (
-            <button type="button" data-agent-action="ghost" onClick={() => onTask(ctlNote.runId!)}>
+            <button type="button" data-agent-action="ghost" className="btn sm ghost" onClick={() => onTask(ctlNote.runId!)}>
               {t('agents.ctl.openTasks')}
             </button>
           )}
@@ -466,25 +473,25 @@ export function AgentHome({
       )}
 
       {rowError && (
-        <p role="alert" data-agent-note="" className="text-danger">
+        <p role="alert" data-agent-note="" className="under text-danger">
           {rowError}
         </p>
       )}
 
       {initialLoading && (
-        <p role="status" data-agent-note="">
+        <p role="status" data-agent-note="" className="under">
           {t('agents.home.loading')}
         </p>
       )}
 
       {needsCount > 0 && (
         <section data-agent-section="needs" aria-label={t('agents.home.sectionNeeds')}>
-          <header data-agent-section-head="">
-            <span data-agent-dot="needs" aria-hidden />
+          <header data-agent-section-head="" className="sec-label">
+            <span className="dot warn" data-agent-dot="needs" aria-hidden />
             <h2>{t('agents.home.sectionNeeds')}</h2>
-            <span data-agent-count="">{needsCount}</span>
+            <span data-agent-count="">· {needsCount}</span>
           </header>
-          <ul data-agent-list="">
+          <ul data-agent-list="" className="list">
             {openApprovals.map((item) => (
               <ApprovalHomeRow
                 key={item.id}
@@ -496,11 +503,11 @@ export function AgentHome({
             {waitingCodeTasks.map((task) => {
               const expanded = openCodeId === task.id;
               return (
-                <li key={`code-${task.id}`} data-agent-row="">
-                  <span data-agent-dot="needs" aria-hidden />
-                  <div data-agent-row-main="">
-                    <h3 data-agent-row-title="">{task.title || t('agents.code.untitled')}</h3>
-                    <p data-agent-row-meta="">
+                <li key={`code-${task.id}`} data-agent-row="" className="needs-row">
+                  <Lead tone="needs" />
+                  <div data-agent-row-main="" className="grow">
+                    <h3 data-agent-row-title="" className="t">{task.title || t('agents.code.untitled')}</h3>
+                    <p data-agent-row-meta="" className="m">
                       {liveCodeStatus(task.status)}
                       {task.approvalAction ? ` · ${task.approvalAction}` : ''}
                       {` · ${task.projectName}`}
@@ -516,10 +523,10 @@ export function AgentHome({
                       </div>
                     )}
                   </div>
-                  <div data-agent-actions="">
+                  <div data-agent-actions="" className="acts">
                     <button
                       type="button"
-                      data-agent-action="review"
+                      data-agent-action="review" className="btn sm"
                       aria-expanded={expanded}
                       onClick={() => setOpenCodeId(expanded ? null : task.id)}
                     >
@@ -527,7 +534,7 @@ export function AgentHome({
                     </button>
                     <button
                       type="button"
-                      data-agent-action="ghost"
+                      data-agent-action="ghost" className="btn sm ghost"
                       disabled={rowBusy === task.id}
                       onClick={() => void handleCancelCodeTask(task)}
                     >
@@ -538,19 +545,20 @@ export function AgentHome({
               );
             })}
             {needsRuns.map((run) => (
-              <li key={run.id} data-agent-row="">
-                <span data-agent-dot="needs" aria-hidden />
+              <li key={run.id} data-agent-row="" className="needs-row">
+                <Lead tone="needs" />
                 <button
                   type="button"
                   data-agent-row-open=""
                   data-agent-row-main=""
+                  className="grow needs-open"
                   onClick={() => onTask(run.id)}
                 >
-                  <h3 data-agent-row-title="">{run.title}</h3>
-                  <span data-agent-row-meta="">{`${t('agents.state.needsInput')} · #${run.channel}`}</span>
+                  <h3 data-agent-row-title="" className="t">{run.title}</h3>
+                  <span data-agent-row-meta="" className="m">{`${t('agents.state.needsInput')} · #${run.channel}`}</span>
                 </button>
-                <div data-agent-actions="">
-                  <button type="button" data-agent-action="review" onClick={() => onTask(run.id)}>
+                <div data-agent-actions="" className="acts">
+                  <button type="button" data-agent-action="review" className="btn sm" onClick={() => onTask(run.id)}>
                     {t('agents.home.openRun')}
                   </button>
                 </div>
@@ -562,11 +570,11 @@ export function AgentHome({
 
       {runningCount > 0 && (
         <section data-agent-section="running" aria-label={t('agents.state.running')}>
-          <header data-agent-section-head="">
+          <header data-agent-section-head="" className="sec-label">
             <h2>{t('agents.state.running')}</h2>
-            <span data-agent-count="">{runningCount}</span>
+            <span data-agent-count="">· {runningCount}</span>
           </header>
-          <ul data-agent-list="">
+          <ul data-agent-list="" className="list">
             {runningRuns.map((run) => {
               const feedMatch = feedByRunId.get(run.id);
               const queuedWhy = run.state === 'queued' && (run.reason === 'busy' || run.reason === 'no-model') ? describeQueuedReason(run.reason) : null;
@@ -577,30 +585,27 @@ export function AgentHome({
                   ? feedMatch.body
                   : `${t(STATE_KEY[run.state])} · #${run.channel}`;
               return (
-                <li key={run.id} data-agent-row="">
-                  <span
-                    data-agent-dot={isRunning ? 'running' : ''}
-                    className={isRunning ? 'motion-safe:animate-pulse' : undefined}
-                    aria-hidden
-                  />
+                <li key={run.id} data-agent-row="" className="run-row">
+                  <Lead tone={isRunning ? 'running' : ''} />
                   <button
                     type="button"
                     data-agent-row-open=""
                     data-agent-row-main=""
+                    className="grow needs-open"
                     onClick={() => onTask(run.id)}
                   >
-                    <span data-agent-row-title="">{feedMatch?.title ?? run.title}</span>
-                    <span data-agent-row-meta="">{meta}</span>
+                    <span data-agent-row-title="" className="t">{feedMatch?.title ?? run.title}</span>
+                    <span data-agent-row-meta="" className="m">{meta}</span>
                   </button>
                   {isRunning ? (
-                    <span data-agent-live="">{run.elapsed}</span>
+                    <span data-agent-live="" className="live"><span className="beat" aria-hidden />{run.elapsed}</span>
                   ) : (
-                    <span data-agent-row-end="">{run.elapsed}</span>
+                    <span data-agent-row-end="" className="end">{run.elapsed}</span>
                   )}
-                  <div data-agent-actions="">
+                  <div data-agent-actions="" className="acts">
                     <button
                       type="button"
-                      data-agent-action="ghost"
+                      data-agent-action="ghost" className="btn sm ghost"
                       disabled={rowBusy === run.id}
                       onClick={() => void handleCancelRun(run.id)}
                     >
@@ -613,27 +618,23 @@ export function AgentHome({
             {activeCodeTasks.map((task) => {
               const isRunning = task.status === 'running';
               return (
-                <li key={`code-${task.id}`} data-agent-row="">
-                  <span
-                    data-agent-dot={isRunning ? 'running' : ''}
-                    className={isRunning ? 'motion-safe:animate-pulse' : undefined}
-                    aria-hidden
-                  />
+                <li key={`code-${task.id}`} data-agent-row="" className="run-row">
+                  <Lead tone={isRunning ? 'running' : ''} />
                   <div data-agent-row-main="">
-                    <h3 data-agent-row-title="">{task.title || t('agents.code.untitled')}</h3>
-                    <p data-agent-row-meta="">
+                    <h3 data-agent-row-title="" className="t">{task.title || t('agents.code.untitled')}</h3>
+                    <p data-agent-row-meta="" className="m">
                       {`${liveCodeStatus(task.status)} · ${task.projectName}${task.stage ? ` · ${task.stage}` : ''}`}
                     </p>
                   </div>
                   {isRunning ? (
-                    <span data-agent-live="">{shortAge(task.updatedAt)}</span>
+                    <span data-agent-live="" className="live"><span className="beat" aria-hidden />{shortAge(task.updatedAt)}</span>
                   ) : (
-                    <span data-agent-row-end="">{shortAge(task.updatedAt)}</span>
+                    <span data-agent-row-end="" className="end">{shortAge(task.updatedAt)}</span>
                   )}
-                  <div data-agent-actions="">
+                  <div data-agent-actions="" className="acts">
                     <button
                       type="button"
-                      data-agent-action="ghost"
+                      data-agent-action="ghost" className="btn sm ghost"
                       disabled={rowBusy === task.id}
                       onClick={() => void handleCancelCodeTask(task)}
                     >
@@ -649,10 +650,10 @@ export function AgentHome({
 
       {earlierCount > 0 && (
         <section data-agent-section="earlier" aria-label={t('agents.home.sectionEarlier')}>
-          <header data-agent-section-head="">
+          <header data-agent-section-head="" className="sec-label">
             <h2>{t('agents.home.sectionEarlier')}</h2>
           </header>
-          <ul data-agent-list="">
+          <ul data-agent-list="" className="list">
             {finishedRuns.map((run) => {
               const feedMatch = feedByRunId.get(run.id);
               const reconcile = run.state === 'interrupted' ? describeInterruptedReason(run.reason) : null;
@@ -664,16 +665,17 @@ export function AgentHome({
                 ? feedMatch.action
                 : feedMatch?.body || feedMatch?.points?.[0] || `#${run.channel}`;
               return (
-                <li key={run.id} data-agent-row="">
-                  <span data-agent-dot={dotTone ?? ''} aria-hidden />
+                <li key={run.id} data-agent-row="" className="run-row">
+                  <Lead tone={dotTone ?? ''} />
                   <button
                     type="button"
                     data-agent-row-open=""
                     data-agent-row-main=""
+                    className="grow needs-open"
                     onClick={() => onTask(run.id)}
                   >
-                    <span data-agent-row-title="">{feedMatch?.title ?? run.title}</span>
-                    <span data-agent-row-meta="">
+                    <span data-agent-row-title="" className="t">{feedMatch?.title ?? run.title}</span>
+                    <span data-agent-row-meta="" className="m">
                       {`${stateText} · ${detailText}`}
                       {reconcile && (
                         <>
@@ -685,11 +687,11 @@ export function AgentHome({
                       )}
                     </span>
                   </button>
-                  <span data-agent-row-end="">{feedMatch?.when || run.elapsed}</span>
-                  <div data-agent-actions="">
+                  <span data-agent-row-end="" className="end">{feedMatch?.when || run.elapsed}</span>
+                  <div data-agent-actions="" className="acts">
                     <button
                       type="button"
-                      data-agent-action="ghost"
+                      data-agent-action="ghost" className="btn sm ghost"
                       disabled={rowBusy === run.id}
                       onClick={() => void handleArchiveRun(run.id)}
                     >
@@ -704,17 +706,17 @@ export function AgentHome({
                 ? `${approvalOutcome(item.approval.state)}${item.action ? ` · ${item.action}` : ''}`
                 : item.body || item.points?.[0] || `#${item.channel}`;
               return (
-                <li key={item.id} data-agent-row="">
-                  <span data-agent-dot={item.kind === 'alert' ? 'needs' : ''} aria-hidden />
+                <li key={item.id} data-agent-row="" className="run-row">
+                  <Lead tone={item.kind === 'alert' ? 'needs' : ''} />
                   <div data-agent-row-main="">
-                    <h3 data-agent-row-title="">{item.title}</h3>
-                    <p data-agent-row-meta="">{summaryText}</p>
+                    <h3 data-agent-row-title="" className="t">{item.title}</h3>
+                    <p data-agent-row-meta="" className="m">{summaryText}</p>
                   </div>
-                  <span data-agent-row-end="">{item.when}</span>
-                  <div data-agent-actions="">
+                  <span data-agent-row-end="" className="end">{item.when}</span>
+                  <div data-agent-actions="" className="acts">
                     <button
                       type="button"
-                      data-agent-action="ghost"
+                      data-agent-action="ghost" className="btn sm ghost"
                       disabled={rowBusy === item.id}
                       aria-label={t('agents.dismiss', { title: item.title })}
                       onClick={() => void handleDismissFeed(item.id)}
@@ -730,7 +732,7 @@ export function AgentHome({
       )}
 
       {isEmpty && live && (
-        <div data-agent-banner="" role="status" className="mt-6">
+        <div data-agent-banner="" role="status" className="banner mt-6">
           <div className="min-w-0 flex-1">
             <p className="font-medium text-fg">{t('agents.home.emptyTitle')}</p>
             <p className="text-xs text-fg-subtle">{t('agents.home.emptyBody')}</p>
@@ -740,10 +742,10 @@ export function AgentHome({
 
       {!live && needsCount === 0 && runningCount === 0 && !errorText && (
         <section data-agent-section="earlier" aria-label={t('agents.code.title')}>
-          <header data-agent-section-head="">
+          <header data-agent-section-head="" className="sec-label">
             <h2>{t('agents.code.title')}</h2>
           </header>
-          <div data-agent-banner="">
+          <div data-agent-banner="" className="banner">
             <span className="min-w-0 flex-1 text-fg-muted">
               {liveCode.restricted ? t('agents.code.restricted') : t('agents.home.emptyCodeBody')}
             </span>
@@ -754,7 +756,7 @@ export function AgentHome({
       {live && summary && awayCount > 0 && (
         <Collapsible open={recapOpen} onOpenChange={setRecapOpen} className="mt-6">
           <CollapsibleTrigger asChild>
-            <button type="button" data-agent-action="ghost" className="w-full justify-start">
+            <button type="button" data-agent-action="ghost" className="btn sm ghost w-full justify-start">
               <ChevronRight className={cn('size-4 shrink-0 transition-transform duration-fast', recapOpen && 'rotate-90')} aria-hidden />
               <span className="font-medium text-fg">{t('agents.away.title')}</span>
               <span className="text-xs text-fg-subtle">
@@ -778,16 +780,16 @@ export function AgentHome({
         </Collapsible>
       )}
 
-      <nav aria-label={t('agents.home.navAria')} data-agent-note="" className="mt-6">
+      <nav aria-label={t('agents.home.navAria')} data-agent-note="" className="under mt-6">
         {live && (
-          <button type="button" data-agent-action="ghost" onClick={() => go('agents', 'feed')}>
+          <button type="button" data-agent-action="ghost" className="btn sm ghost" onClick={() => go('agents', 'feed')}>
             {t('agents.tab.feed')}
           </button>
         )}
-        <button type="button" data-agent-action="ghost" onClick={() => go('agents', 'tasks')}>
+        <button type="button" data-agent-action="ghost" className="btn sm ghost" onClick={() => go('agents', 'tasks')}>
           {t('agents.tab.tasks')}
         </button>
-        <button type="button" data-agent-action="ghost" onClick={() => go('agents', 'access')}>
+        <button type="button" data-agent-action="ghost" className="btn sm ghost" onClick={() => go('agents', 'access')}>
           {t('agents.tab.access')}
         </button>
       </nav>
