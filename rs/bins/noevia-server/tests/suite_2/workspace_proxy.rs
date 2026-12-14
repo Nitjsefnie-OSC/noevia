@@ -1220,17 +1220,38 @@ async fn an_open_hermes_websocket_closes_when_the_owner_session_is_revoked() {
 
 #[tokio::test]
 async fn the_websocket_recheck_interval_must_be_sane() {
-    let env: HashMap<&str, String> = [
-        ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9".to_string()),
-        ("NOEVIA_WORKSPACE_HERMES_WS_RECHECK_MS", "1".to_string()),
-    ]
-    .into_iter()
-    .collect();
-    let err = Config::from_lookup(|k| env.get(k).cloned())
-        .err()
-        .expect("1 ms is refused");
-    assert!(
-        err.contains("NOEVIA_WORKSPACE_HERMES_WS_RECHECK_MS"),
-        "{err}"
-    );
+    let data = tempfile::tempdir().unwrap();
+    let base = |ms: &str| -> HashMap<&'static str, String> {
+        [
+            ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9".to_string()),
+            ("UI_PORT", "1".to_string()),
+            ("UI_DATA_DIR", data.path().display().to_string()),
+            (
+                "NOEVIA_WEB_DIST",
+                data.path().join("dist").display().to_string(),
+            ),
+            ("PUBLIC_ORIGIN", "http://127.0.0.1:18021".to_string()),
+            ("NOEVIA_WORKSPACE_HERMES_WS_RECHECK_MS", ms.to_string()),
+        ]
+        .into_iter()
+        .collect()
+    };
+    for bad in ["1", "9", "3600001", "soon"] {
+        let env = base(bad);
+        let err = Config::from_lookup(|k| env.get(k).cloned())
+            .err()
+            .unwrap_or_else(|| panic!("{bad} is refused"));
+        assert!(
+            err.contains("NOEVIA_WORKSPACE_HERMES_WS_RECHECK_MS"),
+            "{bad}: {err}"
+        );
+    }
+    for good in ["10", "100", "3600000"] {
+        let env = base(good);
+        let cfg = Config::from_lookup(|k| env.get(k).cloned()).unwrap();
+        assert_eq!(
+            cfg.workspace_ws_recheck,
+            std::time::Duration::from_millis(good.parse().unwrap())
+        );
+    }
 }
