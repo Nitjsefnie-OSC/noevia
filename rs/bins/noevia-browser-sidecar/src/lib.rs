@@ -160,12 +160,120 @@ pub struct BrowserSession {
     pub grant_token: Option<String>,
 }
 
+
+struct ProxyAuthRelay {
+    port: u16,
+    stop: Arc<AtomicBool>,
+}
+
+impl ProxyAuthRelay {
+    fn start(upstream_proxy: &str, token: &str) -> Result<Self, String> {
+        let upstream_addr = upstream_proxy
+            .trim()
+            .trim_start_matches("http://")
+            .trim_start_matches("https://")
+            .trim_end_matches('/')
+            .to_owned();
+        if upstream_addr.is_empty() {
+            return Err("empty egress proxy address".to_owned());
+        }
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .map_err(|e| format!("bind proxy relay: {e}"))?;
+        let port = listener
+            .local_addr()
+            .map_err(|e| format!("relay local_addr: {e}"))?
+            .port();
+        let _ = listener.set_nonblocking(true);
+        let auth_b64 = base64::engine::general_purpose::STANDARD
+            .encode(format!("u:{token}"));
+        let auth_hdr = format!("Proxy-Authorization: Basic {auth_b64}\r\n");
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+
+        std::thread::spawn(move || {
+            while !stop_bg.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((client, _)) => {
+                        let up = upstream_addr.clone();
+                        let hdr = auth_hdr.clone();
+                        std::thread::spawn(move || {
+                            let _ = handle_proxy_conn(client, &up, &hdr);
+                        });
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(15));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        Ok(Self { port, stop })
+    }
+}
+
+impl Drop for ProxyAuthRelay {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        let _ = TcpStream::connect(("127.0.0.1", self.port));
+    }
+}
+
+fn handle_proxy_conn(
+    mut client: TcpStream,
+    upstream_addr: &str,
+    auth_hdr: &str,
+) -> std::io::Result<()> {
+    let _ = client.set_nonblocking(false);
+    let _ = client.set_read_timeout(Some(Duration::from_secs(15)));
+    let mut head = Vec::with_capacity(2048);
+    let mut buf = [0u8; 1024];
+    let mut header_end = None;
+    while head.len() < 32 * 1024 {
+        let n = client.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        head.extend_from_slice(buf.get(..n).unwrap_or(&[]));
+        if let Some(pos) = head.windows(4).position(|w| w == b"\r\n\r\n") {
+            header_end = Some(pos);
+            break;
+        }
+    }
+    let Some(end_pos) = header_end else {
+        return Ok(());
+    };
+    let mut upstream = TcpStream::connect(upstream_addr)?;
+    let _ = upstream.set_read_timeout(Some(Duration::from_secs(30)));
+    let _ = client.set_read_timeout(Some(Duration::from_secs(30)));
+
+    upstream.write_all(head.get(..end_pos).unwrap_or(&[]))?;
+    upstream.write_all(b"\r\n")?;
+    upstream.write_all(auth_hdr.as_bytes())?;
+    upstream.write_all(b"\r\n")?;
+    let rest_start = end_pos.saturating_add(4);
+    if rest_start < head.len() {
+        upstream.write_all(head.get(rest_start..).unwrap_or(&[]))?;
+    }
+    let _ = upstream.flush();
+
+    let mut c_read = client.try_clone()?;
+    let mut u_write = upstream.try_clone()?;
+    let t = std::thread::spawn(move || {
+        let _ = std::io::copy(&mut c_read, &mut u_write);
+    });
+    let _ = std::io::copy(&mut upstream, &mut client);
+    let _ = t.join();
+    Ok(())
+}
+
 struct LiveBrowser {
     child: Child,
     _profile_dir: TempDir,
     _browser: Arc<browser_cdp::CdpBrowser>,
     _ctx: Arc<dyn Context>,
     page: Arc<dyn Page>,
+    _relay: Option<ProxyAuthRelay>,
 }
 
 impl Drop for LiveBrowser {
@@ -185,6 +293,7 @@ fn free_loopback_port() -> Option<u16> {
 fn launch_real_chromium(
     chromium_bin: &str,
     proxy_url: Option<&str>,
+    egress_token: Option<&str>,
     initial_url: &str,
 ) -> Result<(LiveBrowser, Option<String>), String> {
     let port = free_loopback_port().ok_or_else(|| "no free loopback port".to_owned())?;
@@ -200,7 +309,16 @@ fn launch_real_chromium(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    if let Some(p) = proxy_url.filter(|s| !s.trim().is_empty()) {
+    let relay = match (
+        proxy_url.filter(|s| !s.trim().is_empty()),
+        egress_token.filter(|s| !s.trim().is_empty()),
+    ) {
+        (Some(p), Some(tok)) => Some(ProxyAuthRelay::start(p, tok)?),
+        _ => None,
+    };
+    if let Some(ref r) = relay {
+        cmd.arg(format!("--proxy-server=http://127.0.0.1:{}", r.port));
+    } else if let Some(p) = proxy_url.filter(|s| !s.trim().is_empty()) {
         cmd.arg(format!("--proxy-server={p}"));
     }
     let mut child = cmd.spawn().map_err(|e| format!("spawn chromium: {e}"))?;
@@ -238,6 +356,7 @@ fn launch_real_chromium(
             _browser: browser,
             _ctx: ctx,
             page,
+            _relay: relay,
         },
         frame,
     ))
@@ -354,11 +473,30 @@ impl SessionManager {
         out
     }
 
+    pub fn allowlist(&self) -> Vec<String> {
+        self.inner
+            .lock()
+            .map(|g| g.allowlist.clone())
+            .unwrap_or_default()
+    }
+
     pub fn create(
         &self,
         owner_id: &str,
         run_id: Option<String>,
         initial_url: Option<&str>,
+        now_ms: i64,
+    ) -> Result<BrowserSession, SessionError> {
+        self.create_with_token(owner_id, run_id, initial_url, None, None, now_ms)
+    }
+
+    pub fn create_with_token(
+        &self,
+        owner_id: &str,
+        run_id: Option<String>,
+        initial_url: Option<&str>,
+        forced_id: Option<String>,
+        egress_token: Option<&str>,
         now_ms: i64,
     ) -> Result<BrowserSession, SessionError> {
         let _ = self.sweep_idle(now_ms);
@@ -394,7 +532,7 @@ impl SessionManager {
         if g.sessions.len() >= MAX_SESSIONS {
             return Err(SessionError::CapReached);
         }
-        let id = format!("bs_{}", g.next_id);
+        let id = forced_id.unwrap_or_else(|| format!("bs_{}", g.next_id));
         g.next_id = g.next_id.saturating_add(1);
         let sess = BrowserSession {
             id: id.clone(),
@@ -408,7 +546,7 @@ impl SessionManager {
             click_count: 0,
             pid,
             frame_png_b64,
-            grant_token: Some(format!("brg_{}", id)),
+            grant_token: None,
         };
         g.sessions.insert(
             id,
