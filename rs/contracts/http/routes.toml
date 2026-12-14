@@ -1501,3 +1501,23 @@ methods = ["POST"]
 path = "/api/workflows/{id}/run"
 owner = "rust"
 methods = ["POST"]
+
+[[route]]
+path = "/api/constitution"
+methods = ["GET"]
+owner = "rust"
+
+[[route]]
+path = "/api/admin/constitution"
+methods = ["PUT"]
+owner = "rust"
+
+[[route]]
+path = "/api/admin/constitution/history"
+methods = ["GET"]
+owner = "rust"
+
+[[route]]
+path = "/api/admin/constitution/rollback"
+methods = ["POST"]
+owner = "rust"
