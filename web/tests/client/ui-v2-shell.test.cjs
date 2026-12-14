@@ -90,7 +90,7 @@ test('the classic client is gone: no classic entry, config or page is left, and 
 
 test('the five core surfaces, the server-gated ones (Spaces, Assistants, AI), and the mobile tab bar are fixed', () => {
   const routes = fs.readFileSync(path.join(V2, 'shell', 'routes.ts'), 'utf8');
-  assert.match(routes, /\['chat', 'agents', 'projects', 'diary', 'engine', 'spaces', 'assistants', 'ai'\]/);
+  assert.match(routes, /\['chat', 'agents', 'projects', 'diary', 'engine', 'spaces', 'assistants', 'ai', 'make'\]/);
   const shell = fs.readFileSync(path.join(V2, 'shell', 'AppShell.tsx'), 'utf8');
   // Mobile bottom bar (owner, 2026-11-30): Chat, Agents, Diary and More; Projects sits under More with the other surfaces.
   assert.match(shell, /const TABS: Surface\[\] = \['chat', 'agents', 'diary'\]/);

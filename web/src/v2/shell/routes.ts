@@ -4,7 +4,7 @@ import { isWorkspaceHash, workspaceFromHash } from '../data/workspaces';
 
 // Five fixed surfaces (NEON plan §2). Hash routing keeps the Phase 1 shell independent of the
 // legacy client router and of the server's SPA fallback.
-export const SURFACES = ['chat', 'agents', 'projects', 'diary', 'engine', 'spaces', 'assistants', 'ai'] as const;
+export const SURFACES = ['chat', 'agents', 'projects', 'diary', 'engine', 'spaces', 'assistants', 'ai', 'make'] as const;
 export type Surface = (typeof SURFACES)[number];
 
 /** One reading of a hash, shared by the surface, the sub-route and the deeper parts so they always agree. When the first segment is not a surface (an old

@@ -1,6 +1,6 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useActiveTasks } from '../data/active-tasks';
-import { Activity, Bot, Cpu, FolderKanban, ListChecks, MoreHorizontal, Search, Settings, SlidersHorizontal, Users, Workflow } from 'lucide-react';
+import { Activity, Bot, Cpu, FolderKanban, LayoutGrid, ListChecks, MessageSquare, MoreHorizontal, Search, Settings, SlidersHorizontal, Users, Workflow } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Button } from '../components/ui/button';
 import { useIsMobile, useIsTablet, useIsWide } from '../lib/use-mobile';
@@ -44,6 +44,7 @@ const EngineSurface = lazyNamed(() => import('../surfaces/Engine'), 'EngineSurfa
 const AiSurface = lazyNamed(() => import('../surfaces/Ai'), 'AiSurface');
 const SpacesSurface = lazyNamed(() => import('../surfaces/Spaces'), 'SpacesSurface');
 const AssistantsSurface = lazyNamed(() => import('../surfaces/Assistants'), 'AssistantsSurface');
+const MakeSurface = lazyNamed(() => import('../surfaces/Make'), 'MakeSurface');
 const SettingsDialog = lazyNamed(() => import('./SettingsDialog'), 'SettingsDialog');
 import { useRadioGroupKeys } from '../lib/radio-keys';
 const ActiveTasksBanner = lazyNamed(() => import('../components/ActiveTasksBanner'), 'ActiveTasksBanner');
@@ -70,6 +71,7 @@ function SurfaceView({ surface }: { surface: Surface }) {
     case 'ai': return <AiSurface />;
     case 'spaces': return <SpacesSurface />;
     case 'assistants': return <AssistantsSurface />;
+    case 'make': return <MakeSurface />;
     default: return <ChatSurface />;
   }
 }
@@ -298,6 +300,27 @@ export function AppShell() {
             />
           )}
           <main className="flex min-h-0 min-w-0 flex-1 flex-col">
+            {layout.preset === 'simple' && !isMobile && (
+              <nav data-simple-bar="desktop" aria-label={t('shell.simple.navAria')} className="flex shrink-0 items-center justify-center gap-1 border-b border-border bg-surface px-4 py-1.5">
+                <button type="button" data-simple-tab="chat" onClick={() => go('chat')} aria-current={navSurface === 'chat' ? 'page' : undefined}
+                  className={cn('inline-flex min-h-9 items-center gap-1.5 rounded-full px-3 text-sm transition-colors duration-instant focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand', navSurface === 'chat' ? 'bg-selected font-medium text-fg' : 'text-fg-muted hover:bg-hover hover:text-fg')}>
+                  <MessageSquare className="size-4" strokeWidth={1.75} aria-hidden />
+                  {t('shell.nav.chat')}
+                </button>
+                {surfaceVisible('agents', facts) && (
+                  <button type="button" data-simple-tab="tasks" onClick={() => go('agents', 'tasks')} aria-current={navSurface === 'agents' ? 'page' : undefined}
+                    className={cn('inline-flex min-h-9 items-center gap-1.5 rounded-full px-3 text-sm transition-colors duration-instant focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand', navSurface === 'agents' ? 'bg-selected font-medium text-fg' : 'text-fg-muted hover:bg-hover hover:text-fg')}>
+                    <ListChecks className="size-4" strokeWidth={1.75} aria-hidden />
+                    {t('rail.agent.tasks')}
+                  </button>
+                )}
+                <button type="button" data-simple-tab="make" onClick={() => go('make')} aria-current={navSurface === 'make' ? 'page' : undefined}
+                  className={cn('inline-flex min-h-9 items-center gap-1.5 rounded-full px-3 text-sm transition-colors duration-instant focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand', navSurface === 'make' ? 'bg-selected font-medium text-fg' : 'text-fg-muted hover:bg-hover hover:text-fg')}>
+                  <LayoutGrid className="size-4" strokeWidth={1.75} aria-hidden />
+                  {t('shell.make.title')}
+                </button>
+              </nav>
+            )}
             {notice && (
               <div role="status" className="flex shrink-0 items-center gap-2 border-b border-border bg-surface px-4 py-2 text-sm text-fg-muted">
                 <span className="min-w-0 flex-1">{notice}</span>
@@ -372,8 +395,28 @@ export function AppShell() {
             </aside>
           )}
           {isMobile && !keyboardOpen && (
-            <nav aria-label={t('shell.nav.main')} className="flex h-tabbar shrink-0 items-stretch border-t border-border bg-surface pb-safe box-content">
-              {agentView && (
+            <nav data-simple-bar={layout.preset === 'simple' ? 'mobile' : undefined} aria-label={t('shell.nav.main')} className="flex h-tabbar shrink-0 items-stretch border-t border-border bg-surface pb-safe box-content">
+              {layout.preset === 'simple' ? (
+                <>
+                  <button type="button" data-simple-tab="chat" onClick={() => go('chat')} aria-current={navSurface === 'chat' ? 'page' : undefined}
+                    className={cn('flex min-h-touch flex-1 flex-col items-center justify-center gap-0.5 text-xs text-fg-subtle', navSurface === 'chat' && 'text-fg')}>
+                    <MessageSquare className="size-5" strokeWidth={1.75} />
+                    {t('shell.nav.chat')}
+                  </button>
+                  {surfaceVisible('agents', facts) && (
+                    <button type="button" data-simple-tab="tasks" onClick={() => go('agents', 'tasks')} aria-current={navSurface === 'agents' ? 'page' : undefined}
+                      className={cn('flex min-h-touch flex-1 flex-col items-center justify-center gap-0.5 text-xs text-fg-subtle', navSurface === 'agents' && 'text-fg')}>
+                      <ListChecks className="size-5" strokeWidth={1.75} />
+                      {t('rail.agent.tasks')}
+                    </button>
+                  )}
+                  <button type="button" data-simple-tab="make" onClick={() => go('make')} aria-current={navSurface === 'make' ? 'page' : undefined}
+                    className={cn('flex min-h-touch flex-1 flex-col items-center justify-center gap-0.5 text-xs text-fg-subtle', navSurface === 'make' && 'text-fg')}>
+                    <LayoutGrid className="size-5" strokeWidth={1.75} />
+                    {t('shell.make.title')}
+                  </button>
+                </>
+              ) : agentView && (
                 <>
                   <button type="button" data-agent-tab="tasks" onClick={() => go('agents')} aria-current={onAgentsHome && subroute !== 'feed' ? 'page' : undefined}
                     className={cn('flex flex-1 flex-col items-center justify-center gap-0.5 text-xs text-fg-subtle', onAgentsHome && subroute !== 'feed' && 'text-fg')}>
@@ -401,7 +444,7 @@ export function AppShell() {
                   </button>
                 </>
               )}
-              {!agentView && TABS.filter((s) => surfaceVisible(s, facts)).map((s) => {
+              {layout.preset !== 'simple' && !agentView && TABS.filter((s) => surfaceVisible(s, facts)).map((s) => {
                 const Icon = SURFACE_META[s].icon;
                 return (
                   <button
