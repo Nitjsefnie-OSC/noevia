@@ -23,7 +23,10 @@ services:
       - no-new-privileges:true
     environment:
       CODE_EGRESS_BIND: "0.0.0.0:8040"
-      BROWSER_EGRESS_ALLOWLIST: "${BROWSER_EGRESS_ALLOWLIST:-}"
+      CODE_EGRESS_GRANTS_FILE: "/run/browser-egress/grants.json"
+      CODE_EGRESS_GRANT_KEY_FILE: "/run/browser-egress/grant.key"
+    volumes:
+      - browser-egress-grants:/run/browser-egress:ro
     networks:
       - noevia-browser-net
       - default
@@ -53,6 +56,9 @@ services:
       BROWSER_SIDECAR_TOKEN: "${BROWSER_SIDECAR_TOKEN:-}"
       BROWSER_EGRESS_PROXY: "http://browser-egress:8040"
       BROWSER_EGRESS_ALLOWLIST: "${BROWSER_EGRESS_ALLOWLIST:-}"
+      CODE_EGRESS_GRANTS_FILE: "/run/browser-egress/grants.json"
+    volumes:
+      - browser-egress-grants:/run/browser-egress
     networks:
       - noevia-browser-net
     profiles:
@@ -61,3 +67,6 @@ services:
 networks:
   noevia-browser-net:
     internal: true
+
+volumes:
+  browser-egress-grants:

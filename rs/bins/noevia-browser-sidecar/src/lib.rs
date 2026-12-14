@@ -156,6 +156,8 @@ pub struct BrowserSession {
     pub pid: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub frame_png_b64: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grant_token: Option<String>,
 }
 
 struct LiveBrowser {
@@ -262,12 +264,44 @@ struct State {
     next_id: u64,
     chromium_bin: Option<String>,
     egress_proxy: Option<String>,
+    grants_file: Option<std::path::PathBuf>,
     allow_loopback_for_synthetic_proof: bool,
 }
 
 #[derive(Clone, Default)]
 pub struct SessionManager {
     inner: Arc<Mutex<State>>,
+}
+
+
+/// Belt-and-braces CDP `Fetch.requestPaused` URL guard (applied alongside egress-proxy).
+pub fn evaluate_cdp_request(url: &str, allowlist: &[String]) -> Result<(), UrlError> {
+    validate_url(url, allowlist).map(|_| ())
+}
+
+fn sync_grants_file(st: &State) {
+    let Some(path) = st.grants_file.as_ref() else {
+        return;
+    };
+    let grants: Vec<serde_json::Value> = st
+        .sessions
+        .values()
+        .filter_map(|e| {
+            let tok = e.meta.grant_token.as_ref()?;
+            Some(serde_json::json!({
+                "token": tok,
+                "task": e.meta.id,
+                "domains": st.allowlist,
+                "expiresIdleMs": IDLE_TTL_MS,
+            }))
+        })
+        .collect();
+    let tmp = path.with_extension("json.tmp");
+    if let Ok(bytes) = serde_json::to_vec_pretty(&grants) {
+        if std::fs::write(&tmp, bytes).is_ok() {
+            let _ = std::fs::rename(&tmp, path);
+        }
+    }
 }
 
 impl SessionManager {
@@ -278,6 +312,7 @@ impl SessionManager {
             next_id: 1,
             chromium_bin: None,
             egress_proxy: None,
+            grants_file: None,
             allow_loopback_for_synthetic_proof: false,
         };
         Self {
@@ -297,6 +332,7 @@ impl SessionManager {
             next_id: 1,
             chromium_bin,
             egress_proxy,
+            grants_file: std::env::var("CODE_EGRESS_GRANTS_FILE").ok().filter(|v| !v.trim().is_empty()).map(std::path::PathBuf::from),
             allow_loopback_for_synthetic_proof,
         };
         Self {
@@ -331,7 +367,9 @@ impl SessionManager {
         let before = g.sessions.len();
         g.sessions
             .retain(|_, e| now_ms.saturating_sub(e.meta.last_active_at) < IDLE_TTL_MS);
-        before.saturating_sub(g.sessions.len())
+        let removed = before.saturating_sub(g.sessions.len());
+        if removed > 0 { sync_grants_file(&g); }
+        removed
     }
 
     pub fn list_for_user(&self, owner_id: &str, now_ms: i64) -> Vec<BrowserSession> {
@@ -410,6 +448,7 @@ impl SessionManager {
             click_count: 0,
             pid,
             frame_png_b64,
+            grant_token: Some(format!("brg_{}", id)),
         };
         g.sessions.insert(
             id,
@@ -418,6 +457,7 @@ impl SessionManager {
                 live,
             },
         );
+        sync_grants_file(&g);
         Ok(sess)
     }
 
@@ -518,6 +558,7 @@ impl SessionManager {
         }
         // Dropping SessionEntry invokes LiveBrowser::drop -> child.kill() + child.wait() + tempdir wipe.
         g.sessions.remove(id);
+        sync_grants_file(&g);
         Ok(())
     }
 }
@@ -598,5 +639,39 @@ mod tests {
 
         let after_ttl = t0 + 6000 + IDLE_TTL_MS + 1;
         assert!(mgr.list_for_user("user-a", after_ttl).is_empty());
+    }
+
+    #[test]
+    fn mints_and_revokes_egress_grant_file_and_checks_cdp_request() {
+        let tmp = tempfile::tempdir().ok();
+        assert!(tmp.is_some());
+        if let Some(dir) = tmp {
+            let gf = dir.path().join("grants.json");
+            let mgr = SessionManager::new(vec!["example.com".to_owned()]);
+            if let Ok(mut g) = mgr.inner.lock() {
+                g.grants_file = Some(gf.clone());
+            }
+            let t0 = 1_700_000_000_000i64;
+            let s1 = mgr.create("user-a", None, Some("https://example.com/"), t0).ok();
+            assert!(s1.is_some());
+            let s1_id = s1.map(|s| s.id).unwrap_or_default();
+
+            // Grant file contains active session grant
+            let raw = std::fs::read_to_string(&gf).unwrap_or_default();
+            assert!(raw.contains(&s1_id), "grant file must include session task id");
+            assert!(raw.contains("example.com"), "grant file must include allowlisted domain");
+
+            // CDP belt-and-braces check
+            assert!(evaluate_cdp_request("https://example.com/sub.js", &["example.com".to_owned()]).is_ok());
+            assert_eq!(
+                evaluate_cdp_request("http://127.0.0.1/secret", &["example.com".to_owned()]),
+                Err(UrlError::SsrfBlocked)
+            );
+
+            // DELETE revokes grant from file
+            assert_eq!(mgr.delete("user-a", &s1_id, t0 + 1000), Ok(()));
+            let raw_after = std::fs::read_to_string(&gf).unwrap_or_default();
+            assert!(!raw_after.contains(&s1_id), "grant must be revoked on DELETE");
+        }
     }
 }
