@@ -570,7 +570,7 @@ const CONVERTED = [
   { file: 'lib/skills-model.ts' }, { file: 'lib/pipeline-model.ts' }, { file: 'lib/task-model.ts' }, { file: 'data/project-uploads.ts' }, { file: 'data/active-tasks.tsx' },
   // Phase C: the Diary (all tabs), Agents, Engine (and its administrator controls), Spaces and Assistants, with their model, API and rule files.
   { file: 'surfaces/Diary.tsx' }, { file: 'surfaces/DiaryCalendar.tsx' }, { file: 'surfaces/DiaryEditor.tsx' }, { file: 'surfaces/DiaryOnThisDay.tsx' }, { file: 'surfaces/DiaryExtras.tsx' }, { file: 'surfaces/DiaryFileEditor.tsx' }, { file: 'surfaces/DiaryFiles.tsx' },
-  { file: 'surfaces/DiaryLinks.tsx' }, { file: 'surfaces/DiaryShare.tsx' }, { file: 'surfaces/DiaryStorage.tsx' }, { file: 'surfaces/DiaryTransfer.tsx' }, { file: 'surfaces/DiaryTrash.tsx' },
+  { file: 'surfaces/DiaryLinks.tsx' }, { file: 'surfaces/DiaryTagSuggestions.tsx' }, { file: 'surfaces/DiaryShare.tsx' }, { file: 'surfaces/DiaryStorage.tsx' }, { file: 'surfaces/DiaryTransfer.tsx' }, { file: 'surfaces/DiaryTrash.tsx' },
   { file: 'lib/diary-model.ts' }, { file: 'lib/diary-files-model.ts' }, { file: 'lib/diary-storage-model.ts' }, { file: 'data/diary-api.ts' },
   // The Agents sample screens (run, plan, remote browser, routines, outputs, access rules, console, stream) are translated too (#328): nothing in Agents.tsx stays English.
   { file: 'surfaces/Agents.tsx' }, { file: 'surfaces/AgentActivityCard.tsx' }, { file: 'surfaces/AgentHome.tsx' }, { file: 'surfaces/AgentDraft.tsx' }, { file: 'components/PreviewNote.tsx' },

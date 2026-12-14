@@ -523,6 +523,12 @@ owner = "rust"
 methods = ["GET", "POST"]
 
 [[route]]
+# Tag suggestions for one saved Diary file (diary_tag_suggest.rs): POST only, read-only, made in this process.
+path = "/api/diary/tag-suggestions"
+owner = "rust"
+methods = ["POST"]
+
+[[route]]
 # The Diary "On this day" cards: GET only; the entries of this month and day in earlier years, for the signed-in person.
 path = "/api/diary/on-this-day"
 owner = "rust"

@@ -238,6 +238,7 @@ pub(crate) const DIARY_ROUTES: &[&str] = &[
     "/api/diary-connector",
     "/api/diary/context",
     "/api/diary/exchanges",
+    "/api/diary/tag-suggestions",
     "/api/diary/on-this-day",
     "/api/diary/storage-status",
     "/api/profile/diary-connectors",
@@ -1508,6 +1509,7 @@ mod tests {
             ("/api/diary/external-sources/import", &["POST"][..]),
             ("/api/diary/context", &["GET", "POST"][..]),
             ("/api/diary/exchanges", &["GET", "POST"][..]),
+            ("/api/diary/tag-suggestions", &["POST"][..]),
             ("/api/diary/on-this-day", &["GET"][..]),
             ("/api/profile/diary-connectors", &["GET", "POST"][..]),
             (

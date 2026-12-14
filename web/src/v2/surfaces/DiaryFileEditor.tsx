@@ -17,6 +17,8 @@ import {
 } from '../lib/diary-files-model';
 import { trashFile } from '../data/diary-api';
 import { LinkedNotes } from './DiaryLinks';
+import { DiaryTagSuggestions } from './DiaryTagSuggestions';
+import { addTagToText } from '../lib/diary-tag-suggest';
 import { safeSession, type SafeStorage } from '../../shared/safe-storage';
 import { useT } from '../i18n';
 import '../i18n/diary';
@@ -365,6 +367,8 @@ export function DiaryFileEditor({ userId, path, known, listing, managed, onOpen,
             <div className="flex-1" />
             {dirty && <Button variant="ghost" size="sm" disabled={busy} onClick={() => setAsk('discard')}>{t('diary.ed.discardChanges')}</Button>}
           </div>
+
+          {base.content !== null && <DiaryTagSuggestions path={path} dirty={dirty} busy={busy || conflict} onApply={(tag) => { setText((cur) => addTagToText(cur, tag)); setStatus(''); }} />}
 
           <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
             <Button variant="outline" size="sm" disabled={busy || dirty || base.content === null || !managed} onClick={openMove}>{t('diary.fe.rename')}</Button>
