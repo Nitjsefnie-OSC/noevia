@@ -62,7 +62,7 @@ test('item 9: sidebar chat rows are anchors with href="#/chat/<id>" and separate
     assert.ok(link, 'chat row is an anchor with href="#/chat/chat-282a"');
     assert.match(link.textContent, /Touch & a11y chat/);
     const linkCls = link.className.split(/\s+/);
-    assert.ok(linkCls.includes('text-fg-muted'), 'row anchor carries neutral text-fg-muted class');
+    assert.ok(linkCls.includes('no-underline'), 'row anchor is a plain neutral link (the .recent row sets its colour)');
     assert.ok(linkCls.includes('no-underline'), 'row anchor carries no-underline');
     assert.equal(linkCls.includes('text-brand'), false, 'row anchor does not carry brand link class');
     const actionsBtn = d.q('button[aria-label="Touch & a11y chat actions"]');

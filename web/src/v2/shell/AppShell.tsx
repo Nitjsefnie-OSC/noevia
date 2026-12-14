@@ -276,7 +276,7 @@ export function AppShell() {
     <TooltipProvider delayDuration={300} disableHoverableContent>
       <ShellContext.Provider value={shell}>
         {/* The shell is a column on a phone, including a computer showing the phone layout (A5), whatever the window width says. */}
-        <div className="proto-shell flex h-dvh-shell w-full flex-col bg-bg text-fg">
+        <div className="flex h-dvh-shell w-full flex-col bg-bg text-fg">
           <div className="mode-container print:hidden">
             <WorkspaceBar
               health={health}
@@ -394,52 +394,53 @@ export function AppShell() {
             </aside>
           )}
           {isMobile && !keyboardOpen && (
-            <nav data-simple-bar={layout.preset === 'simple' ? 'mobile' : undefined} aria-label={t('shell.nav.main')} className="proto-tabbar flex h-tabbar shrink-0 items-stretch border-t border-border bg-surface pb-safe box-content">
+            <nav data-simple-bar={layout.preset === 'simple' ? 'mobile' : undefined} aria-label={t('shell.nav.main')} className="tabbar h-tabbar">
               {layout.preset === 'simple' ? (
                 <>
                   <button type="button" data-simple-tab="chat" onClick={() => go('chat')} aria-current={navSurface === 'chat' ? 'page' : undefined}
-                    className={cn('flex min-h-touch flex-1 flex-col items-center justify-center gap-0.5 text-xs text-fg-subtle', navSurface === 'chat' && 'text-fg')}>
-                    <MessageSquare className="size-5" strokeWidth={1.75} />
-                    {t('shell.nav.chat')}
+                    className={cn('tab', navSurface === 'chat' && 'cur')}>
+                    <MessageSquare className="i" strokeWidth={1.6} />
+                    <span>{t('shell.nav.chat')}</span>
                   </button>
                   {surfaceVisible('agents', facts) && (
                     <button type="button" data-simple-tab="tasks" onClick={() => go('agents', 'tasks')} aria-current={navSurface === 'agents' ? 'page' : undefined}
-                      className={cn('flex min-h-touch flex-1 flex-col items-center justify-center gap-0.5 text-xs text-fg-subtle', navSurface === 'agents' && 'text-fg')}>
-                      <ListChecks className="size-5" strokeWidth={1.75} />
-                      {t('rail.agent.tasks')}
+                      className={cn('tab', navSurface === 'agents' && 'cur')}>
+                      <ListChecks className="i" strokeWidth={1.6} />
+                      <span>{t('rail.agent.tasks')}</span>
                     </button>
                   )}
                   <button type="button" data-simple-tab="make" onClick={() => go('make')} aria-current={navSurface === 'make' ? 'page' : undefined}
-                    className={cn('flex min-h-touch flex-1 flex-col items-center justify-center gap-0.5 text-xs text-fg-subtle', navSurface === 'make' && 'text-fg')}>
-                    <LayoutGrid className="size-5" strokeWidth={1.75} />
-                    {t('shell.make.title')}
+                    className={cn('tab', navSurface === 'make' && 'cur')}>
+                    <LayoutGrid className="i" strokeWidth={1.6} />
+                    <span>{t('shell.make.title')}</span>
                   </button>
                 </>
               ) : agentView && (
                 <>
                   <button type="button" data-agent-tab="tasks" onClick={() => go('agents')} aria-current={onAgentsHome && subroute !== 'feed' ? 'page' : undefined}
-                    className={cn('flex flex-1 flex-col items-center justify-center gap-0.5 text-xs text-fg-subtle', onAgentsHome && subroute !== 'feed' && 'text-fg')}>
-                    <ListChecks className="size-5" strokeWidth={1.75} />
-                    {t('rail.agent.tasks')}
+                    className={cn('tab', onAgentsHome && subroute !== 'feed' && 'cur')}>
+                    <ListChecks className="i" strokeWidth={1.6} />
+                    <span>{t('rail.agent.tasks')}</span>
+                    {activeTasks.needsYou > 0 && <span className="tbadge" aria-hidden="true">{activeTasks.needsYou}</span>}
                   </button>
                   {health.n8n && (
                     <button type="button" data-agent-tab="workflows" onClick={() => pickWorkspace('n8n')} aria-current={activeApp === 'n8n' ? 'page' : undefined}
-                      className={cn('flex flex-1 flex-col items-center justify-center gap-0.5 text-xs text-fg-subtle', activeApp === 'n8n' && 'text-fg')}>
-                      <Workflow className="size-5" strokeWidth={1.75} />
-                      {t('rail.agent.workflows')}
+                      className={cn('tab', activeApp === 'n8n' && 'cur')}>
+                      <Workflow className="i" strokeWidth={1.6} />
+                      <span>{t('rail.agent.workflows')}</span>
                     </button>
                   )}
                   {health.hermes && (
                     <button type="button" data-agent-tab="hermes" onClick={() => pickWorkspace('hermes')} aria-current={activeApp === 'hermes' ? 'page' : undefined}
-                      className={cn('flex flex-1 flex-col items-center justify-center gap-0.5 text-xs text-fg-subtle', activeApp === 'hermes' && 'text-fg')}>
-                      <Bot className="size-5" strokeWidth={1.75} />
-                      {WORKSPACES.find((w) => w.id === 'hermes')?.name}
+                      className={cn('tab', activeApp === 'hermes' && 'cur')}>
+                      <Bot className="i" strokeWidth={1.6} />
+                      <span>{WORKSPACES.find((w) => w.id === 'hermes')?.name}</span>
                     </button>
                   )}
                   <button type="button" data-agent-tab="activity" onClick={() => go('agents', 'feed')} aria-current={onAgentsHome && subroute === 'feed' ? 'page' : undefined}
-                    className={cn('flex flex-1 flex-col items-center justify-center gap-0.5 text-xs text-fg-subtle', onAgentsHome && subroute === 'feed' && 'text-fg')}>
-                    <Activity className="size-5" strokeWidth={1.75} />
-                    {t('rail.agent.activity')}
+                    className={cn('tab', onAgentsHome && subroute === 'feed' && 'cur')}>
+                    <Activity className="i" strokeWidth={1.6} />
+                    <span>{t('rail.agent.activity')}</span>
                   </button>
                 </>
               )}
@@ -451,10 +452,10 @@ export function AppShell() {
                     type="button"
                     onClick={() => go(s)}
                     aria-current={navSurface === s ? 'page' : undefined}
-                    className={cn('flex flex-1 flex-col items-center justify-center gap-0.5 text-xs text-fg-subtle', navSurface === s && 'text-fg')}
+                    className={cn('tab', navSurface === s && 'cur')}
                   >
-                    <Icon className="size-5" strokeWidth={1.75} />
-                    {surfaceLabel(t, s)}
+                    <Icon className="i" strokeWidth={1.6} />
+                    <span>{surfaceLabel(t, s)}</span>
                   </button>
                 );
               })}
@@ -462,10 +463,10 @@ export function AppShell() {
                 type="button"
                 onClick={() => setMoreOpen(true)}
                 aria-current={navSurface && MORE_SURFACES.includes(navSurface) ? 'page' : undefined}
-                className={cn('flex flex-1 flex-col items-center justify-center gap-0.5 text-xs text-fg-subtle', navSurface && MORE_SURFACES.includes(navSurface) && 'text-fg')}
+                className={cn('tab', navSurface && MORE_SURFACES.includes(navSurface) && 'cur')}
               >
-                <MoreHorizontal className="size-5" strokeWidth={1.75} />
-                {t('shell.nav.more')}
+                <MoreHorizontal className="i" strokeWidth={1.6} />
+                <span>{t('shell.nav.more')}</span>
               </button>
             </nav>
           )}

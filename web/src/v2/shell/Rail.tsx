@@ -1,12 +1,11 @@
 import { Fragment, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   Archive, ArchiveRestore, ArrowLeft, Bot, BookOpen, Clock, LogOut, Cpu, Download, FolderInput, FolderKanban, LayoutGrid, ListFilter,
-  MessageCircle, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Pencil, Pin, PinOff, Plus, Search, Server, Settings,
-  SlidersHorizontal, Sparkles, SquarePen, Trash2, UtensilsCrossed, ChevronRight, Code2, Hash, Library, Users, type LucideIcon, Activity, ListChecks, Workflow, OctagonX, Play } from 'lucide-react';
+  MessageCircle, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Pencil, Pin, PinOff, Plus, Search, Settings,
+  SlidersHorizontal, SquarePen, Trash2, ChevronRight, Code2, Hash, Library, Users, type LucideIcon, Activity, ListChecks, Workflow, OctagonX, Play } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { plainError } from '../lib/errors';
 import { Button } from '../components/ui/button';
-import { ScrollArea } from '../components/ui/scroll-area';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../components/ui/tooltip';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '../components/ui/dropdown-menu';
 import {
@@ -74,16 +73,10 @@ function RailRow({
       disabled={disabled}
       aria-label={collapsed ? label : undefined}
       aria-current={active ? 'page' : undefined}
-      className={cn(
-        'group flex h-row w-full items-center gap-2 rounded-md px-2 text-sm text-fg-muted transition-colors duration-instant hover:bg-hover hover:text-fg',
-        active && 'bg-selected font-medium text-fg',
-        danger && 'text-danger hover:text-danger',
-        disabled && 'pointer-events-none opacity-60',
-        collapsed && 'justify-center px-0',
-      )}
+      className={cn('nav-i', danger && 'danger text-danger', disabled && 'pointer-events-none opacity-60')}
     >
-      <Icon className="size-4 shrink-0" strokeWidth={1.75} />
-      {!collapsed && <span className="flex-1 truncate text-left">{label}</span>}
+      <Icon className="i" strokeWidth={1.6} />
+      {!collapsed && <span>{label}</span>}
       {!collapsed && trailing}
     </button>
   );
@@ -109,7 +102,7 @@ function QuickActions({ collapsed, nav }: { collapsed: boolean; nav: Nav }) {
   const facts = useNavFacts();
   const t = useT();
   return (
-    <section aria-label={t('rail.quickActions')} className="flex flex-col gap-0.5">
+    <section aria-label={t('rail.quickActions')} className="flex flex-col">
       {TOP_ACTIONS.filter((a) => quickActionVisible(a.id, facts)).map((a) => (
         <RailRow key={a.id} icon={a.icon} label={t(a.label)} collapsed={collapsed} onClick={() => nav(a.to, a.sub)} />
       ))}
@@ -124,7 +117,7 @@ function Surfaces({ surface, collapsed, nav, hideProjects, hideChat }: { surface
   const facts = useNavFacts();
   const t = useT();
   return (
-    <section aria-label={t('rail.surfaces')} className="flex flex-col gap-0.5">
+    <section aria-label={t('rail.surfaces')} className="flex flex-col">
       {RAIL_ORDER.filter((s) => !(hideProjects && s === 'projects') && !(hideChat && s === 'chat') && surfaceVisible(s, facts)).map((s) => (
         <RailRow
           key={s}
@@ -134,8 +127,8 @@ function Surfaces({ surface, collapsed, nav, hideProjects, hideChat }: { surface
           active={surface === s}
           onClick={() => nav(s)}
           trailing={
-            s === 'agents' ? needsYou > 0 ? <span aria-label={t('rail.waiting', { count: needsYou })} className="rounded-sm bg-selected px-1.5 text-xs text-fg">{needsYou}</span> : null
-            : s === 'engine' ? (stats ? <span aria-label={stats.up === false ? t('rail.engineDown') : busy ? t('rail.gpuBusy') : t('rail.engineIdle')} className={cn('size-1.5 rounded-full', stats.up === false ? 'bg-danger' : busy ? 'bg-success' : 'border border-fg-subtle')} /> : null)
+            s === 'agents' ? needsYou > 0 ? <span aria-label={t('rail.waiting', { count: needsYou })} className="badge">{needsYou}</span> : null
+            : s === 'engine' ? (stats ? <span aria-label={stats.up === false ? t('rail.engineDown') : busy ? t('rail.gpuBusy') : t('rail.engineIdle')} className={cn('dot ml-auto', stats.up === false ? 'err' : busy ? 'ok' : '')} /> : null)
             : null
           }
         />
@@ -144,19 +137,18 @@ function Surfaces({ surface, collapsed, nav, hideProjects, hideChat }: { surface
   );
 }
 
-const PROJECT_ICON: Record<string, LucideIcon> = { server: Server, sparkles: Sparkles, utensils: UtensilsCrossed };
 
 function SectionLabel({ children, trailing }: { children: ReactNode; trailing?: ReactNode }) {
   return (
-    <div className="flex h-7 items-center justify-between pr-1 pl-2 text-xs text-fg-subtle">
+    <div className="side-label">
       <span>{children}</span>
       {trailing}
     </div>
   );
 }
 
-const LIST_ROW_BASE = 'group flex w-full min-w-0 items-center gap-2 rounded-md px-2 text-sm transition-colors duration-instant hover:bg-hover hover:text-fg';
-const LIST_ROW = `${LIST_ROW_BASE} h-row`;
+const LIST_ROW_BASE = 'recent group';
+const LIST_ROW = LIST_ROW_BASE;
 
 /** The one Projects entry in the rail: its heading opens the Projects surface, the rows are the person's projects. */
 function ProjectsList({ nav, active }: { nav: Nav; active: boolean }) {
@@ -164,23 +156,19 @@ function ProjectsList({ nav, active }: { nav: Nav; active: boolean }) {
   const t = useT();
   const shown = projects.filter((p) => !p.archived).sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned)).slice(0, 8);
   return (
-    <section aria-label={surfaceLabel(t, 'projects')} className="flex flex-col gap-0.5">
-      <div className="flex items-center gap-0.5">
-        <button type="button" onClick={() => nav('projects')} aria-current={active ? 'page' : undefined} className={cn(LIST_ROW, 'flex-1 text-fg-muted', active && 'bg-selected font-medium text-fg')}>
-          <FolderKanban className="size-4 shrink-0" strokeWidth={1.75} />
-          <span className="flex-1 truncate text-left">{surfaceLabel(t, 'projects')}</span>
+    <section aria-label={surfaceLabel(t, 'projects')} className="flex flex-col">
+      <div className="side-label">
+        <button type="button" onClick={() => nav('projects')} aria-current={active ? 'page' : undefined} className="row side-link">
+          <FolderKanban className="i s" strokeWidth={1.6} />
+          {surfaceLabel(t, 'projects')}
         </button>
-        <Button variant="ghost" size="icon-sm" aria-label={t('rail.newProject')} onClick={() => go('projects', 'new')}><Plus strokeWidth={1.75} /></Button>
+        <button type="button" className="icon-btn xs" aria-label={t('rail.newProject')} onClick={() => go('projects', 'new')}><Plus className="i s" strokeWidth={1.6} /></button>
       </div>
-      {shown.map((p) => {
-        const Icon = PROJECT_ICON[p.icon ?? ''] ?? FolderKanban;
-        return (
-          <button key={p.id} type="button" onClick={() => nav('projects', p.id)} className={cn(LIST_ROW, 'pl-4 text-fg')}>
-            <Icon className="size-4 shrink-0 text-brand" strokeWidth={1.75} />
-            <span className="flex-1 truncate text-left">{p.name}</span>
-          </button>
-        );
-      })}
+      {shown.map((p) => (
+        <button key={p.id} type="button" onClick={() => nav('projects', p.id)} className="recent sub">
+          <span className="ell">{p.name}</span>
+        </button>
+      ))}
     </section>
   );
 }
@@ -234,7 +222,7 @@ function ChatRowMenu({
 function TagTree({ nodes, onPick, open, toggle }: { nodes: TagNode[]; onPick: (path: string) => void; open: Record<string, boolean>; toggle: (path: string) => void }) {
   const t = useT();
   return (
-    <ul className="flex flex-col gap-0.5">
+    <ul className="flex flex-col">
       {nodes.map((tag) => (
         <li key={tag.path}>
           <div className="flex items-center gap-0.5">
@@ -353,7 +341,7 @@ function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
 
   const row = (c: ChatRow) => (
     <div key={c.id} data-chat-row={c.id} data-restored={restoredShown && restored === c.id ? '' : undefined}
-      className={cn(LIST_ROW, 'phone:min-h-touch pr-1 text-fg-muted', restoredShown && restored === c.id && 'bg-selected text-fg')}>
+      className={cn(LIST_ROW, 'pr-1', restoredShown && restored === c.id && 'bg-selected text-fg')}>
       {renaming === c.id ? (
         <input
           autoFocus
@@ -375,12 +363,12 @@ function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
             onOpen(c.id);
           }}
           aria-current={surface === 'chat' && openId === c.id ? 'page' : undefined}
-          className={cn('flex h-full min-w-0 flex-1 items-center gap-2 text-left text-fg-muted no-underline hover:text-fg', surface === 'chat' && openId === c.id && 'text-fg')}
+          className="flex h-full min-w-0 flex-1 items-center gap-2 text-left no-underline"
         >
           {c.pinned && <Pin className="size-3 shrink-0 text-fg-subtle" strokeWidth={1.75} aria-label={t('rail.pinned')} />}
           {c.mode === WIRE_CODE_TASK_MODE && <Code2 className="size-3 shrink-0 text-fg-subtle" strokeWidth={1.75} aria-label={t('rail.task')} />}
-          <span className={cn('flex-1 truncate', surface === 'chat' && openId === c.id && 'font-medium text-fg')}>{c.title || t('rail.untitledChat')}</span>
-          <span className="shrink-0 text-xs text-fg-subtle group-hover:hidden group-focus-within:hidden">{shortAge(c.updatedAt)}</span>
+          <span className="ell">{c.title || t('rail.untitledChat')}</span>
+          <span className="end group-hover:hidden group-focus-within:hidden">{shortAge(c.updatedAt)}</span>
         </a>
       )}
       <ChatRowMenu
@@ -396,7 +384,7 @@ function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
   );
 
   return (
-    <section ref={listRef} aria-label={t('rail.allChats')} className="flex flex-col gap-0.5">
+    <section ref={listRef} aria-label={t('rail.allChats')} className="flex flex-col">
       <SectionLabel
         trailing={
           <span className="flex items-center gap-0.5">
@@ -467,9 +455,9 @@ function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
           ))}
         </div>
       )}
-      {pinned.length > 0 && <span className="px-2 pt-1 text-xs text-fg-subtle">{t('rail.pinned')}</span>}
+      {pinned.length > 0 && <div className="side-label"><span>{t('rail.pinned')}</span></div>}
       {pinned.map(row)}
-      {pinned.length > 0 && rest.length > 0 && <span className="px-2 pt-1 text-xs text-fg-subtle">{t('rail.recent')}</span>}
+      {pinned.length > 0 && rest.length > 0 && <div className="side-label"><span>{t('rail.recent')}</span></div>}
       {rest.map(row)}
       {searchFailed && <span role="alert" className="px-2 py-1.5 text-xs text-danger">{t('rail.searchChatsFailed')}</span>}
       {error && <span role="alert" className="px-2 py-1.5 text-xs text-danger">{error}</span>}
@@ -565,7 +553,7 @@ export function AgentRailSections({
         collapsed={collapsed}
         active={onAgents && !onActivity && !openRun}
         onClick={() => nav('agents')}
-        trailing={needsYou > 0 ? <span aria-label={t('rail.waiting', { count: needsYou })} className="rounded-sm bg-selected px-1.5 text-xs text-fg">{needsYou}</span> : null}
+        trailing={needsYou > 0 ? <span aria-label={t('rail.waiting', { count: needsYou })} className="badge">{needsYou}</span> : null}
       />
     ),
     workflows: (
@@ -590,22 +578,22 @@ export function AgentRailSections({
   };
   return (
     <div data-agent-rail="" className="flex flex-col gap-3 pb-3">
-      <section aria-label={t('rail.agent.section')} className="flex flex-col gap-0.5">
+      <section aria-label={t('rail.agent.section')} className="flex flex-col">
         <RailRow icon={SquarePen} label={t('rail.agent.newTask')} collapsed={collapsed} onClick={() => nav('agents')} />
         {(agentNav.items ?? DEFAULT_LAYOUT.agentRail).filter((e) => e.visible).map((e) => <Fragment key={e.id}>{agentRow[e.id]}</Fragment>)}
       </section>
-      <div className="border-t border-border pt-3">
+      <div>
         <RailSections surface={null} collapsed={collapsed} rail={rail} onNavigate={onNavigate} />
       </div>
       {!collapsed && agentNav.recent !== 'hide' && recent && recent.length > 0 && (
-        <section aria-label={t('rail.recent')} data-agent-recent="" className="flex flex-col gap-0.5">
-          <p className="px-2 pb-1 text-xs font-medium text-fg-subtle">{t('rail.recent')}</p>
+        <section aria-label={t('rail.recent')} data-agent-recent="">
+          <div className="side-label"><span>{t('rail.recent')}</span></div>
           {recent.map((r) => (
             <button key={r.id} type="button" data-recent-run={r.id} aria-current={openRun === r.id ? 'page' : undefined}
               onClick={() => { goPath('agents', 'tasks', r.id); window.dispatchEvent(new CustomEvent(FOCUS_RUN_EVENT, { detail: r.id })); onNavigate?.(); }}
-              className={cn('flex h-row w-full items-center gap-2 rounded-md px-2 text-sm text-fg-muted transition-colors duration-instant hover:bg-hover hover:text-fg', openRun === r.id && 'bg-selected font-medium text-fg')}>
-              <span className="min-w-0 flex-1 truncate text-left">{r.title}</span>
-              {r.createdAt ? <span className="shrink-0 text-xs text-fg-subtle tabular-nums">{shortAge(r.createdAt)}</span> : null}
+              className="recent">
+              <span className="ell">{r.title}</span>
+              {r.createdAt ? <span className="end">{shortAge(r.createdAt)}</span> : null}
             </button>
           ))}
         </section>
@@ -637,9 +625,9 @@ export function AccountRow({ collapsed, onSettings, gear = false }: { collapsed:
     <div className={cn('flex items-center gap-2', collapsed && 'flex-col')}>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <button type="button" aria-label={t('rail.account', { name })} className="flex min-w-0 flex-1 items-center gap-2 rounded-md text-left hover:bg-hover">
-            <span aria-hidden className="flex size-7 shrink-0 items-center justify-center rounded-full bg-selected text-xs font-medium">{name.slice(0, 1).toUpperCase()}</span>
-            {!collapsed && <span className="flex-1 truncate text-sm">{name}</span>}
+          <button type="button" aria-label={t('rail.account', { name })} className="nav-i min-w-0 flex-1">
+            <span aria-hidden className="avatar">{name.slice(0, 1).toUpperCase()}</span>
+            {!collapsed && <span>{name}</span>}
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" side="top">
@@ -665,34 +653,31 @@ export function Rail({
   return (
     <nav
       aria-label={t('shell.nav.main')}
-      className={cn(
-        'flex h-full shrink-0 flex-col bg-surface print:hidden transition-width duration-sheet ease-snap',
-        'proto-rail', collapsed ? 'w-rail-collapsed' : 'w-rail',
-      )}
+      className={cn('side print:hidden transition-width duration-sheet ease-snap', collapsed ? 'collapsed w-rail-collapsed' : 'w-rail')}
     >
-      <div className={cn('proto-rail-head flex h-topbar shrink-0 items-center gap-2 px-3', collapsed && 'justify-center px-0')}>
+      <div className="side-head">
         {!collapsed && (
           <>
-            <NoeviaMark className="text-fg" />
-            <span className="flex-1 text-base font-medium tracking-tight">Noevia</span>
-            <Button variant="ghost" size="icon-sm" aria-label={t('rail.searchChats')} data-rail-search title={t('rail.searchChatsShortcut', { keys: '⌘K' })} onClick={() => window.dispatchEvent(new Event(RAIL_SEARCH_EVENT))}><Search strokeWidth={1.75} /></Button>
+            <span className="brand"><NoeviaMark className="logo" />Noevia</span>
+            <span className="sp" />
+            <button type="button" className="icon-btn" aria-label={t('rail.searchChats')} data-rail-search title={t('rail.searchChatsShortcut', { keys: '⌘K' })} onClick={() => window.dispatchEvent(new Event(RAIL_SEARCH_EVENT))}><Search className="i" strokeWidth={1.6} /></button>
           </>
         )}
         {livePanel && !collapsed && (
-          <Button variant="ghost" size="icon-sm" data-live-panel-toggle aria-pressed={livePanel.open} aria-label={livePanel.open ? t('engine.anim.toggleHide') : t('engine.anim.toggleShow')} title={livePanel.open ? t('engine.anim.toggleHide') : t('engine.anim.toggleShow')} onClick={livePanel.onToggle}>
-            <Activity strokeWidth={1.75} className={livePanel.open ? 'text-fg' : 'text-fg-muted'} />
-          </Button>
+          <button type="button" className="icon-btn" data-live-panel-toggle aria-pressed={livePanel.open} aria-label={livePanel.open ? t('engine.anim.toggleHide') : t('engine.anim.toggleShow')} title={livePanel.open ? t('engine.anim.toggleHide') : t('engine.anim.toggleShow')} onClick={livePanel.onToggle}>
+            <Activity className={cn('i', livePanel.open && 'text-fg')} strokeWidth={1.6} />
+          </button>
         )}
-        <Button variant="ghost" size="icon-sm" aria-label={collapsed ? t('rail.expand') : t('rail.collapse')} onClick={onToggle}>
-          {collapsed ? <PanelLeftOpen strokeWidth={1.75} /> : <PanelLeftClose strokeWidth={1.75} />}
-        </Button>
+        <button type="button" className="icon-btn" aria-label={collapsed ? t('rail.expand') : t('rail.collapse')} aria-expanded={!collapsed} onClick={onToggle}>
+          {collapsed ? <PanelLeftOpen className="i" strokeWidth={1.6} /> : <PanelLeftClose className="i" strokeWidth={1.6} />}
+        </button>
       </div>
-      <ScrollArea className="flex-1 px-2">
+      <div className="side-scroll">
         {agentNav
           ? <AgentRailSections surface={surface} collapsed={collapsed} rail={rail} agentNav={agentNav} />
           : <RailSections surface={surface} collapsed={collapsed} rail={rail} />}
-      </ScrollArea>
-      <div className="proto-rail-foot flex flex-col gap-1 border-t border-border p-2">
+      </div>
+      <div className="side-foot">
         <RailRow icon={Settings} label={t('common.settings')} collapsed={collapsed} onClick={onSettings} />
         <AccountRow collapsed={collapsed} onSettings={onSettings} />
       </div>

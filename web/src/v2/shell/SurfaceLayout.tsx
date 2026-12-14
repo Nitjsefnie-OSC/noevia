@@ -2,7 +2,6 @@ import { AiBusyPill } from '../components/AiBusyPill';
 import { useEffect, type ReactNode } from 'react';
 import { Menu, PanelRight } from 'lucide-react';
 import { cn } from '../lib/utils';
-import { Button } from '../components/ui/button';
 import { ScrollArea } from '../components/ui/scroll-area';
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '../components/ui/resizable';
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '../components/ui/sheet';
@@ -44,30 +43,29 @@ export function SurfaceLayout({ title, actions, center, inspectorTitle, inspecto
   }, [title]);
 
   const topbar = (
-    <header className="proto-topbar flex h-topbar shrink-0 print:hidden items-center gap-2 border-b border-border px-3">
+    <header className="top print:hidden" data-mobile={isMobile ? '' : undefined}>
       {isMobile && (
-        <Button variant="ghost" size="icon-sm" aria-label={t('shell.openHistory')} onClick={openHistory}>
-          <Menu strokeWidth={1.75} />
-        </Button>
+        <button type="button" className="icon-btn menu-btn" aria-label={t('shell.openHistory')} onClick={openHistory}>
+          <Menu className="i" strokeWidth={1.6} />
+        </button>
       )}
-      <div className="min-w-0 flex-1 truncate text-sm font-medium">{title}</div>
-      {center && !isMobile && <div className="flex flex-1 justify-center">{center}</div>}
-      <div className="flex shrink-0 items-center justify-end gap-1">
-        <AiBusyPill />
-        {actions}
-        {layout.quickPills === 'show' && <QuickToggles />}
-        {inspector && (
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label={t(inspectorOpen ? 'shell.hidePanel' : 'shell.showPanel', { name: inspectorTitle ?? t('shell.panel') })}
-            aria-expanded={inspectorOpen}
-            onClick={() => setInspectorOpen(!inspectorOpen)}
-          >
-            <PanelRight strokeWidth={1.75} />
-          </Button>
-        )}
-      </div>
+      <div className="title">{title}</div>
+      <span className="sp" />
+      {center && !isMobile && <div className="row">{center}</div>}
+      <AiBusyPill />
+      {actions}
+      {layout.quickPills === 'show' && <QuickToggles />}
+      {inspector && (
+        <button
+          type="button"
+          className="icon-btn"
+          aria-label={t(inspectorOpen ? 'shell.hidePanel' : 'shell.showPanel', { name: inspectorTitle ?? t('shell.panel') })}
+          aria-expanded={inspectorOpen}
+          onClick={() => setInspectorOpen(!inspectorOpen)}
+        >
+          <PanelRight className="i" strokeWidth={1.6} />
+        </button>
+      )}
     </header>
   );
 
