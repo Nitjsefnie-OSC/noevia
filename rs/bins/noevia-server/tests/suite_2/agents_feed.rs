@@ -11,11 +11,11 @@
     clippy::panic
 )]
 use noevia_server::{
-    config::Config,
-    serve::{serve, Limits},
     App,
+    config::Config,
+    serve::{Limits, serve},
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use server_store::rusqlite::Connection;
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, path::Path, sync::Arc};
@@ -836,7 +836,10 @@ async fn free_text_task_dispatch_validates_scopes_audits_and_runs() {
     assert_eq!(s, 200, "{detail}");
     assert_eq!(detail["kind"], "task");
     assert_eq!(detail["title"], "Summarise weekly priorities");
-    assert_eq!(detail["task"]["prompt"], "Summarise weekly priorities\nInclude open tasks");
+    assert_eq!(
+        detail["task"]["prompt"],
+        "Summarise weekly priorities\nInclude open tasks"
+    );
     assert_eq!(detail["task"]["effort"], "low");
     assert_eq!(detail["task"]["approval"], "ask");
 
@@ -1035,7 +1038,14 @@ async fn task_attachments_reject_overwrite_and_inactive_runs() {
     assert_eq!(v["code"], "attachment_exists");
 
     // Cancel run -> further uploads rejected (409 run_not_active)
-    let (s, v) = call(addr, "POST", &format!("/api/agents/runs/{run_id}/cancel"), COOKIE_A, "{}").await;
+    let (s, v) = call(
+        addr,
+        "POST",
+        &format!("/api/agents/runs/{run_id}/cancel"),
+        COOKIE_A,
+        "{}",
+    )
+    .await;
     assert_eq!(s, 200, "{v}");
     let (s, v) = call(
         addr,
@@ -1048,5 +1058,24 @@ async fn task_attachments_reject_overwrite_and_inactive_runs() {
     assert_eq!(s, 409, "{v}");
     assert_eq!(v["code"], "run_not_active");
 
+    let _ = stop.send(());
+}
+
+#[tokio::test]
+async fn task_dispatch_rejects_unsupported_non_auto_harness() {
+    let d = tempfile::tempdir().unwrap();
+    seed_database(d.path());
+    let (addr, stop) = start(d.path(), &[ON]).await;
+    allow_a(addr).await;
+    let (s, v) = call(
+        addr,
+        "POST",
+        "/api/agents/runs",
+        COOKIE_A,
+        r#"{"kind":"task","prompt":"ok","harness":"codex"}"#,
+    )
+    .await;
+    assert_eq!(s, 400, "{v}");
+    assert_eq!(v["code"], "harness_unsupported");
     let _ = stop.send(());
 }

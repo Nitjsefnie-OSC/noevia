@@ -18,15 +18,15 @@
 //! `POST /api/agents/runs/{id}/cancel|archive`, `GET|PUT /api/agents/settings`,
 //! `POST /api/agents/stop`, `GET /api/agents/audit?before=&limit=`,
 //! `GET|PUT /api/admin/agents`, `POST /api/admin/agents/stop`.
-use crate::agents_runner::{Service, TaskSpec, BRIEF_STEPS};
-use crate::{identity, reply, App};
+use crate::agents_runner::{BRIEF_STEPS, Service, TaskSpec};
+use crate::{App, identity, reply};
 use axum::{
     body::Body,
     http::{Method, Request, Response, StatusCode},
     response::IntoResponse,
 };
 use base64::Engine as _;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use server_agents::{Admin, Run, Settings};
 use server_auth::Role;
 use std::sync::Arc;
@@ -432,7 +432,10 @@ async fn run(svc: Arc<Service>, user: String, id: String) -> Answer {
         o.insert("steps".into(), json!(steps(&run, &events)));
         o.insert("tools".into(), json!(tools(&events)));
         if let Some(spec) = svc.load_task_spec(&id) {
-            o.insert("task".into(), serde_json::to_value(&spec).unwrap_or(Value::Null));
+            o.insert(
+                "task".into(),
+                serde_json::to_value(&spec).unwrap_or(Value::Null),
+            );
         }
     }
     Ok(ok(v))
@@ -481,6 +484,7 @@ async fn create(svc: Arc<Service>, user: String, body: Body) -> Answer {
             }
             let harness = match o.get("harness") {
                 None | Some(Value::Null) => "auto".to_owned(),
+                Some(Value::String(h)) if h == "auto" => "auto".to_owned(),
                 Some(Value::String(h))
                     if !h.is_empty()
                         && h.len() <= 64
@@ -488,7 +492,10 @@ async fn create(svc: Arc<Service>, user: String, body: Body) -> Answer {
                             b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')
                         }) =>
                 {
-                    h.clone()
+                    return Err(Box::new(bad(
+                        "Only the automatic local harness is supported for free-text tasks.",
+                        "harness_unsupported",
+                    )));
                 }
                 _ => return Err(Box::new(bad("Invalid harness identifier.", "bad_harness"))),
             };
@@ -501,7 +508,7 @@ async fn create(svc: Arc<Service>, user: String, body: Body) -> Answer {
                     return Err(Box::new(bad(
                         "Effort must be low, medium or high.",
                         "bad_effort",
-                    )))
+                    )));
                 }
             };
             let approval = match o.get("approval") {
@@ -511,7 +518,7 @@ async fn create(svc: Arc<Service>, user: String, body: Body) -> Answer {
                     return Err(Box::new(bad(
                         "Approval must be ask or auto.",
                         "bad_approval",
-                    )))
+                    )));
                 }
             };
             let title: String = prompt
@@ -656,7 +663,7 @@ async fn settings_put(svc: Arc<Service>, user: String, body: Body) -> Answer {
             return Err(Box::new(bad(
                 "Full auto is not available yet.",
                 "full_auto_unavailable",
-            )))
+            )));
         }
     }
     let cap = match o.get("dailyTokenCap") {
@@ -670,7 +677,7 @@ async fn settings_put(svc: Arc<Service>, user: String, body: Body) -> Answer {
                 return Err(Box::new(bad(
                     "dailyTokenCap must be 0 to 10000000",
                     "bad_body",
-                )))
+                )));
             }
         },
     };

@@ -32,8 +32,8 @@
 //! - The facts reach the model inside prompt-framing's untrusted-data frame; the answer is checked
 //!   strictly (server-agents `brief::parse`) and, when rejected, the plain facts are posted instead.
 //! - Audit: run start/end/cancel, every model call (model id only), settings and stops; no text.
-use serde_json::{json, Value};
-use server_agents::{brief, Audit, NewEvent, Store};
+use serde_json::{Value, json};
+use server_agents::{Audit, NewEvent, Store, brief};
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
@@ -41,7 +41,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tokio::sync::{watch, Notify};
+use tokio::sync::{Notify, watch};
 
 pub type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -1228,7 +1228,6 @@ pub fn frame(facts: &Value) -> String {
     ))
 }
 
-pub 
 fn task_request_body(model: &str, spec: &TaskSpec, attachments: &[(String, String)]) -> Value {
     let mut user_msg = format!(
         "Task (harness: {}, effort: {}, approval: {}):\n{}",
@@ -1264,26 +1263,39 @@ fn request_body(model: &str, f: &brief::Facts) -> Value {
         "stream": false,
         "response_format": {"type": "json_object"},
     })
-
 }
+
+#[cfg(test)]
+mod tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod task_tests {
     use super::*;
     use std::sync::Mutex as StdMutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
-    struct CapturingEngine(StdMutex<Vec<Value>>);
+    struct CapturingEngine {
+        ready: AtomicBool,
+        calls: StdMutex<Vec<Value>>,
+    }
 
     impl Engine for CapturingEngine {
         fn models(&self) -> BoxFut<'_, Option<Vec<Value>>> {
-            Box::pin(async {
-                Some(vec![json!({"id": "synth-model", "status": {"value": "loaded"}})])
+            let ready = self.ready.load(Ordering::SeqCst);
+            Box::pin(async move {
+                if ready {
+                    Some(vec![
+                        json!({"id": "synth-model", "status": {"value": "loaded"}}),
+                    ])
+                } else {
+                    Some(vec![])
+                }
             })
         }
 
         fn complete(&self, body: Value, _timeout: Duration) -> BoxFut<'_, Result<Value, ()>> {
-            self.0.lock().unwrap().push(body);
+            self.calls.lock().unwrap().push(body);
             Box::pin(async {
                 Ok(json!({
                     "choices": [{"message": {"content": "Task completed."}}],
@@ -1301,7 +1313,10 @@ mod task_tests {
             a.enabled = true;
             a.allowed_users.push("alice".to_owned());
         });
-        let eng = Arc::new(CapturingEngine(StdMutex::new(Vec::new())));
+        let eng = Arc::new(CapturingEngine {
+            ready: AtomicBool::new(false),
+            calls: StdMutex::new(Vec::new()),
+        });
         let svc = Service::new(
             store,
             Some(eng.clone()),
@@ -1326,21 +1341,26 @@ mod task_tests {
             .create_task("alice", "Audit release notes", spec)
             .unwrap()
             .unwrap();
+        // Run stays queued while engine.ready == false; write attachment deterministically before releasing.
         let att_dir = svc.attachments_dir(&run_id);
         std::fs::create_dir_all(&att_dir).unwrap();
         std::fs::write(att_dir.join("notes.md"), b"Release checklist").unwrap();
+        eng.ready.store(true, Ordering::SeqCst);
         for _ in 0..80 {
-            if !eng.0.lock().unwrap().is_empty() {
+            if !eng.calls.lock().unwrap().is_empty() {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
-        let calls = eng.0.lock().unwrap();
+        let calls = eng.calls.lock().unwrap();
         assert_eq!(calls.len(), 1, "executor must be called once");
         assert_eq!(calls[0]["reasoning_effort"], "high");
         let msg = calls[0]["messages"][1]["content"].as_str().unwrap_or("");
         assert!(msg.contains("Audit release notes"), "prompt missing: {msg}");
         assert!(msg.contains("notes.md"), "attachment name missing: {msg}");
-        assert!(msg.contains("Release checklist"), "attachment content missing: {msg}");
+        assert!(
+            msg.contains("Release checklist"),
+            "attachment content missing: {msg}"
+        );
     }
 }
