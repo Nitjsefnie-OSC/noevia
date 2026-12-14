@@ -67,12 +67,12 @@ test('rail: the rows follow the saved order and visibility, New task stays first
 });
 
 test('settings > Layout: the Agent rail list moves rows with the arrows, hides with the switch, turns Recent off and names the locked rows', async () => {
-  await withDom(server, { role: 'admin', handler }, async (d) => {
-    const { SettingsDialog } = await d.ssr('/src/v2/shell/SettingsDialog.tsx');
+  await withDom(server, { hash: '#/settings/layout', role: 'admin', handler }, async (d) => {
+    const { SettingsPage } = await d.ssr('/src/v2/shell/SettingsPage.tsx');
     const { useTheme } = await d.ssr('/src/v2/shell/theme.ts');
     const { useLayout } = await d.ssr('/src/v2/shell/layout.ts');
     let latest;
-    const Host = () => { const l = useLayout(); latest = l.layout; return d.React.createElement(SettingsDialog, { open: true, category: 'Layout', onOpenChange() {}, themeState: useTheme(), layoutState: l, onResetUi() {} }); };
+    const Host = () => { const l = useLayout(); latest = l.layout; return d.React.createElement(SettingsPage, { themeState: useTheme(), layoutState: l, onResetUi() {} }); };
     await d.mount(d.React.createElement(Host));
     const list = await d.waitFor(() => d.q('ol[data-agent-rail-settings]'), { what: 'Agent rail list' });
     assert.equal(list.getAttribute('aria-label'), 'Agent rail rows');

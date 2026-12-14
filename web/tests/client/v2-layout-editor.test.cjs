@@ -151,7 +151,7 @@ test('layout undo/redo history tracks changes and restores snapshots', () => {
 
 test('layout editor offers no editable controls for remaining non-live schema fields (homeView, pin, status)', () => {
   const editorSrc = fs.readFileSync(path.resolve(__dirname, '../../src/v2/shell/LayoutEditor.tsx'), 'utf8');
-  const dialogSrc = fs.readFileSync(path.resolve(__dirname, '../../src/v2/shell/SettingsDialog.tsx'), 'utf8');
+  const dialogSrc = fs.readFileSync(path.resolve(__dirname, '../../src/v2/shell/SettingsPage.tsx'), 'utf8');
   const combined = editorSrc + '\n' + dialogSrc;
 
   for (const forbidden of [

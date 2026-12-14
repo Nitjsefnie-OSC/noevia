@@ -181,11 +181,11 @@ test('a failed save says so plainly and keeps the draft, still marked unsaved', 
 
 test('the Settings dialog lists the Response style page (id Assistant) for a member', async () => {
   const { handler } = world();
-  await withDom(server, { role: 'member', handler }, async (d) => {
-    const { SettingsDialog } = await d.ssr('/src/v2/shell/SettingsDialog.tsx');
+  await withDom(server, { hash: '#/settings/assistant', role: 'member', handler }, async (d) => {
+    const { SettingsPage } = await d.ssr('/src/v2/shell/SettingsPage.tsx');
     const { useTheme } = await d.ssr('/src/v2/shell/theme.ts');
     const { useLayout } = await d.ssr('/src/v2/shell/layout.ts');
-    const Host = () => d.React.createElement(SettingsDialog, { open: true, category: 'Assistant', onOpenChange() {}, themeState: useTheme(), layoutState: useLayout(), onResetUi() {} });
+    const Host = () => d.React.createElement(SettingsPage, { themeState: useTheme(), layoutState: useLayout(), onResetUi() {} });
     await d.mount(d.React.createElement(Host));
     await d.settle();
     assert.ok(d.qa('button').some((b) => b.textContent.trim() === 'Response style'), 'the page is named Response style on screen (#187)');

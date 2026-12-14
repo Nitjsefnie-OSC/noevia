@@ -76,7 +76,7 @@ test('phone: the sidebar (hamburger) has no Chat, Agents, Diary or Engine entrie
   });
 });
 
-// The Settings dialog is its own lazy chunk: wait for it instead of a fixed pause, so a slow build box does not fail the test.
+// The Settings page is its own lazy chunk: wait for it instead of a fixed pause, so a slow build box does not fail the test.
 const until = (d, check, what) => d.waitFor(check, { what });
 const searchBox = (d) => d.q('input[type="search"][aria-label="Search settings"]');
 async function openSettingsFromMore(d) {
@@ -89,22 +89,17 @@ async function openSettingsFromMore(d) {
 test('phone: a Settings search with no match says so and shows no stale page; reopening starts with an empty search', async () => {
   await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
     await openSettingsFromMore(d);
-    const dlg = () => d.q('[role="dialog"]');
+    const page = () => d.q('[data-settings-page]');
     assert.ok(searchBox(d), 'the search field is there');
-    assert.ok(dlg().querySelector('h2, [role="heading"]') || dlg().textContent.includes('Appearance'), 'a page is showing before the search');
+    assert.ok(page().textContent.includes('Appearance'), 'the list of pages is showing before the search');
+    assert.equal(page().querySelector('.sbody'), null, 'on a phone the list is a screen of its own, with no page behind it');
     await d.setValue(searchBox(d), 'zzqxnomatch');
     await d.waitFor(() => [...d.qa('[role="status"]')].some((n) => n.textContent.includes('No page matches that')), { what: 'the no-match message' });
-    const status = [...d.qa('[role="status"]')].find((n) => n.textContent.includes('No page matches that'));
-    assert.ok(status, 'the no-match message shows');
-    const select = d.q('select[aria-label="Page"], label select');
-    const options = select ? [...select.options].map((o) => o.textContent.trim()) : [];
-    // The page chooser keeps the open page only so it has a value; the stale page's CONTENT must not be kept on screen under a no-match search.
-    assert.equal(options.length <= 1, true, `no matching pages are listed: ${options.join('|')}`);
-    const title = dlg().querySelector('[id^="radix-"][id*="title"], h2');
-    // The title stays for screen readers (the dialog needs a name) but is visually hidden; the page body is replaced.
-    assert.equal(Boolean(title && /Appearance/.test(title.textContent) && !title.classList.contains('sr-only')), false, 'no visible stale page title under a no-match search');
-    assert.ok(dlg().querySelector('[data-testid="settings-no-match"]'), 'the page body is replaced by the no-match state');
-    // Close with Escape, then reopen.
+    assert.equal([...d.qa('[role="status"]')].filter((n) => n.textContent.includes('No page matches that')).length, 1, 'the no-match message shows once');
+    assert.equal(page().querySelectorAll('nav[aria-label="Settings pages"] button').length <= 1, true, 'no matching pages are listed (only the clear button)');
+    assert.ok(page().querySelector('[data-testid="settings-no-match"]'), 'the no-match state replaces the list');
+    assert.equal(page().querySelector('h1'), null, 'no stale page heading under a no-match search');
+    // Leave with Escape, then reopen.
     await d.act(async () => { d.w.document.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
     await d.waitFor(() => !searchBox(d), { what: 'Settings to close' });
     await d.click(barButton(d, 'More'));

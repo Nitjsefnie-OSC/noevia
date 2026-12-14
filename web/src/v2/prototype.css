@@ -163,3 +163,25 @@
 .tile { display: grid; justify-items: center; align-content: center; gap: var(--sp-2); min-height: 80px; padding: var(--sp-4) var(--sp-2); border-radius: var(--radius-lg); background: var(--surface); font-size: 14px; color: var(--text-muted); transition: box-shadow var(--dur-fast) ease }
 .tile.left { justify-items: start; text-align: left; padding: var(--sp-4) }
 .tile[aria-checked="true"], .tile[aria-pressed="true"] { box-shadow: inset 0 0 0 1.5px var(--accent); color: var(--text) }
+
+/* Settings page (prototype .settings / .snav / .sbody) */
+.settings { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: var(--sp-8); max-width: var(--page-max); margin: 0 auto; padding: var(--page-top) var(--gutter) var(--page-bottom) }
+.snav { position: sticky; top: 0; align-self: start; display: grid; gap: var(--sp-half) }
+.snav-group { display: grid; gap: var(--sp-half) }
+.snav .grp { font-size: var(--fs-meta); font-weight: 400; color: var(--text-subtle); padding: var(--sp-4) var(--sp-2) var(--sp-1) }
+.snav-group:first-of-type .grp { padding-top: 0 }
+.snav button { position: relative; min-height: var(--row-h); padding: 0 var(--sp-2); border-radius: var(--radius-md); text-align: left; font-size: 14px; color: var(--text-muted); white-space: nowrap }
+.snav button[aria-current="page"] { background: var(--selected); color: var(--text) }
+@media (hover: hover) and (pointer: fine) { .snav button:hover { background: var(--hover); color: var(--text) } }
+.sbody { min-width: 0 }
+.sbody h1 { font-family: var(--display-font); font-weight: 400; font-size: var(--fs-h1m); line-height: 1.2; letter-spacing: -.015em }
+.back { position: relative; display: inline-flex; align-items: center; gap: var(--sp-1); height: var(--control-sm); padding: 0 var(--sp-2) 0 var(--sp-1); margin-left: calc(var(--sp-1) * -1); border-radius: var(--radius-md); color: var(--text-muted); font-size: var(--fs-row) }
+@media (hover: hover) and (pointer: fine) { .back:hover { background: var(--hover); color: var(--text) } }
+@media (max-width: 767px) {
+  .settings { grid-template-columns: minmax(0, 1fr); gap: var(--sp-4); padding-inline: var(--gutter) }
+  .snav { position: static }
+  .snav button { min-height: var(--tap) ; font-size: var(--fs-t); color: var(--text); background: var(--surface); border-radius: 0; padding: 0 var(--card-pad) }
+  .snav-group { gap: 0; border-radius: var(--radius-lg); overflow: hidden }
+  .snav-group + .snav-group { margin-top: var(--sp-3) }
+  .back { min-height: var(--tap) }
+}

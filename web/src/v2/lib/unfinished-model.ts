@@ -16,7 +16,7 @@ export function effectiveShowUnfinished(stored: boolean, isAdmin: boolean): bool
   return stored && isAdmin;
 }
 
-export type SurfaceId = 'chat' | 'agents' | 'projects' | 'diary' | 'engine' | 'spaces' | 'assistants' | 'ai' | 'make';
+export type SurfaceId = 'chat' | 'agents' | 'projects' | 'diary' | 'engine' | 'spaces' | 'assistants' | 'ai' | 'make' | 'settings';
 
 export interface NavFacts {
   /** The effective switch (stored value and administrator). */

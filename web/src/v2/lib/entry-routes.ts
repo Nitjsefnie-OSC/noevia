@@ -148,15 +148,11 @@ export function entryAction(loc: EntryLocation, opts: { servedAtRoot?: boolean }
 
 // ── v2's own one-shot hashes ────────────────────────────────────────────────────────────────
 
-export type HashCommand = { kind: 'settings'; category: string } | { kind: 'archived' };
+export type HashCommand = { kind: 'archived' };
 
-/** `#/settings/<page>` opens that Settings page and `#/archived` opens chat home with the archived list. Both are commands, not places: the shell does
- *  the thing and puts the address back to chat home, so Back and reload do not repeat it. An unknown page opens Settings on its first page. */
+/** `#/archived` opens chat home with the archived list. It is a command, not a place: the shell does the thing and puts the address back to chat home,
+ *  so Back and reload do not repeat it. (`#/settings/<page>` is a real page now: see shell/SettingsPage.tsx.) */
 export function hashCommand(hash: string): HashCommand | null {
-  if (isSettingsHash(hash)) {
-    const slug = hash.replace(/^#\/settings\/?/, '').split('/')[0].toLowerCase();
-    return { kind: 'settings', category: SETTINGS_PAGES[slug] ?? 'Appearance' };
-  }
   return /^#\/archived\/?$/.test(hash) ? { kind: 'archived' } : null;
 }
 

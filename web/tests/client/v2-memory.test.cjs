@@ -188,11 +188,11 @@ test('the list is full: adding is switched off and the page says how to make roo
 
 test('the Settings dialog lists Memory for a member', async () => {
   const { handler } = world();
-  await withDom(server, { role: 'member', handler }, async (d) => {
-    const { SettingsDialog } = await d.ssr('/src/v2/shell/SettingsDialog.tsx');
+  await withDom(server, { hash: '#/settings/memory', role: 'member', handler }, async (d) => {
+    const { SettingsPage } = await d.ssr('/src/v2/shell/SettingsPage.tsx');
     const { useTheme } = await d.ssr('/src/v2/shell/theme.ts');
     const { useLayout } = await d.ssr('/src/v2/shell/layout.ts');
-    const Host = () => d.React.createElement(SettingsDialog, { open: true, category: 'Memory', onOpenChange() {}, themeState: useTheme(), layoutState: useLayout(), onResetUi() {} });
+    const Host = () => d.React.createElement(SettingsPage, { themeState: useTheme(), layoutState: useLayout(), onResetUi() {} });
     await d.mount(d.React.createElement(Host));
     await d.settle();
     assert.ok(d.qa('button').some((b) => b.textContent.trim() === 'Memory'), 'Memory is a Settings page');

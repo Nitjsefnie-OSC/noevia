@@ -185,7 +185,7 @@ test('connector failures show fixed plain sentences and keep nothing half-made o
   });
 });
 
-test('the link goes both ways: Devices opens the Diary’s Sharing tab and closes Settings', async () => {
+test('the link goes both ways: Devices opens the Diary’s Sharing tab and leaves the Settings page', async () => {
   const w = world({ sharing: { available: true, scope: 'lan', endpointScope: 'lan', cleartext: true, url: 'http://noevia.local:8022/dav/sam', eligible: true } });
   w.st.passwords = [];
   const orig = w.handler;
@@ -194,13 +194,12 @@ test('the link goes both ways: Devices opens the Diary’s Sharing tab and close
     (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
     const { DevicesPane } = await d.ssr('/src/v2/shell/DevicesPane.tsx');
     const { ShellContext } = await d.ssr('/src/v2/shell/shell-context.tsx');
-    let closed = 0;
-    const shell = { isMobile: false, isTablet: false, inspectorOpen: false, setInspectorOpen() {}, openHistory() {}, openSettings() {}, closeSettings: () => { closed += 1; }, layout: {}, setLayout() {} };
+    const shell = { isMobile: false, isTablet: false, inspectorOpen: false, setInspectorOpen() {}, openHistory() {}, openSettings() {}, layout: {}, setLayout() {} };
     await d.mount(d.React.createElement(ShellContext.Provider, { value: shell }, d.React.createElement(DevicesPane)));
     await d.settle(120);
     assert.match(d.text(), /File sharing is on\. You can switch it off at any time in the Diary, under Sharing/);
     await d.click(button(d, 'Open Diary sharing'));
-    assert.equal(closed, 1, 'Settings closes');
+    // Settings is a page: the link is an address change, so there is nothing separate to close.
     assert.equal(d.w.location.hash, '#/diary/sharing');
   });
 });

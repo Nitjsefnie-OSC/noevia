@@ -57,6 +57,7 @@ export const SURFACE_META: Record<Surface, { icon: LucideIcon }> = {
   assistants: { icon: Users },
   ai: { icon: SlidersHorizontal },
   make: { icon: LayoutGrid },
+  settings: { icon: Settings },
 };
 
 const ORDER: Surface[] = ['chat', 'agents', 'projects', 'diary', 'assistants', 'engine'];
