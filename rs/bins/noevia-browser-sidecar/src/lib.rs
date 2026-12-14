@@ -613,7 +613,7 @@ mod tests {
         // Loopback is ALWAYS rejected regardless of any env var
         assert_eq!(
             mgr.create("user-a", None, Some("http://127.0.0.1:8080/"), t0),
-            Err(SessionError::InvalidUrl(UrlError::SsrfBlocked))
+            Err(SessionError::Url(UrlError::SsrfBlocked))
         );
         // CDP belt-and-braces check
         assert!(evaluate_cdp_request("https://example.com/sub.js", &["example.com".to_owned()]).is_ok());
