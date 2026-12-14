@@ -123,7 +123,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [kitweb, kitdiary, assemble, rest]
+        group: [kitweb, kitdiary, backup, assemble, supervisor, rest]
     env:
       RUN_JOB: ${{ needs.changes.outputs.deploy }}
     steps:
@@ -171,7 +171,7 @@ jobs:
           echo "AGE_BIN_DIR=$RUNNER_TEMP/age" >>"$GITHUB_ENV"
           echo "AGE_TARBALL=$RUNNER_TEMP/age-v1.3.2-linux-amd64.tar.gz" >>"$GITHUB_ENV"
       - name: Backup encryption (noevia#3586)
-        if: env.RUN_JOB == 'true' && matrix.group == 'kitdiary'
+        if: env.RUN_JOB == 'true' && matrix.group == 'backup'
         env:
           TMPDIR: ${{ runner.temp }}
         run: bash deploy/backups/tests/test-backup-crypt.sh
@@ -234,12 +234,12 @@ jobs:
       - run: bash deploy/tools/test-assemble-release.sh
         if: env.RUN_JOB == 'true' && matrix.group == 'assemble'
       - run: bash deploy/tools/test-residual-fallback-pairing.sh
-        if: env.RUN_JOB == 'true' && matrix.group == 'assemble'
+        if: env.RUN_JOB == 'true' && matrix.group == 'supervisor'
       - run: bash deploy/tools/test-web-supervisor.sh
-        if: env.RUN_JOB == 'true' && matrix.group == 'assemble'
+        if: env.RUN_JOB == 'true' && matrix.group == 'supervisor'
       # #2702: the native supervisor (NOEVIA_RUST_SUPERVISOR=1), no node on PATH.
       - run: bash deploy/tools/test-web-supervisor-native.sh
-        if: env.RUN_JOB == 'true' && matrix.group == 'assemble'
+        if: env.RUN_JOB == 'true' && matrix.group == 'supervisor'
       - run: bash deploy/tools/test-auto-roles-pairing.sh
         if: env.RUN_JOB == 'true' && matrix.group == 'rest'
       # #1318 step 1c: the trusted-sets seed (stub docker; needs jq, installed above).
@@ -486,11 +486,39 @@ jobs:
       - name: Docker Hub pull-through mirror
         if: env.RUN_JOB == 'true'
         run: .github/scripts/docker-hub-mirror.sh
+      # The image's Rust stages (the front, the planner, dav-parse) compile for about 6 minutes from scratch on every run.
+      # BuildKit's layer cache is kept between runs (docker-container builder, local cache directory restored and saved by
+      # actions/cache). A layer is reused only when its inputs are byte-identical, so a change under rs/ rebuilds them and
+      # anything else reuses them; the cache is keyed on the inputs of those stages and saved once per distinct key.
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+        if: env.RUN_JOB == 'true'
+        with:
+          # The builder container does not use the daemon's registry mirror (the step above): same mirror for its pulls.
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
+      - name: Restore the image layer cache
+        if: env.RUN_JOB == 'true'
+        id: layercache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/buildx-cache
+          key: web-image-layers-v2-${{ hashFiles('rs/**', 'web/package-lock.json', 'core/server/dav-parse.lock') }}
+          restore-keys: web-image-layers-v2-
       - name: Build web image with build-web-release.sh
         if: env.RUN_JOB == 'true'
         env:
           TREE: ${{ steps.assemble.outputs.tree }}
           SHA: ${{ steps.assemble.outputs.sha }}
+          # The client/server suites run in the sharded "Web qualification tests" jobs, not inside this build.
+          WEB_QUALIFY_TESTS: '0'
+          # --load puts the image in the daemon's store for the steps below. On an exact cache hit nothing is written back
+          # (the cache already holds every layer); otherwise the same directory is extended, since a layer imported from
+          # the cache but not rebuilt is not exported again into a fresh one.
+          NOEVIA_WEB_BUILD_EXTRA_ARGS: >-
+            --load
+            --cache-from type=local,src=${{ runner.temp }}/buildx-cache
+            ${{ steps.layercache.outputs.cache-hit != 'true' && format('--cache-to type=local,dest={0}/buildx-cache,mode=max', runner.temp) || '' }}
         run: bash deploy/tools/build-web-release.sh "$SHA" "$TREE"
       - name: Verify OCI revision labels on built web image
         if: env.RUN_JOB == 'true'
@@ -645,6 +673,91 @@ jobs:
           bash "$TREE/noevia/deploy/tools/check-oci-labels.sh" noevia-code-sandbox:ci
           bash "$TREE/core/code-sandbox/tests/check-image-interpreters.sh" noevia-code-sandbox:ci
 
+  # The client and server test suites the web image used to run serially inside its own build (about 21 of the 28
+  # minutes of "Assembled release"). The image build now skips them (WEB_QUALIFY_TESTS=0) and these shards run the
+  # same files, in the same pinned node image, side by side: deploy/tools/web-qualification.sh splits the
+  # Dockerfile's two test globs into an exact partition (checked in every shard) and shard 1 also runs the isolated
+  # code-actions performance qualification, as the Dockerfile did. "CI required" needs every shard.
+  web-qualification:
+    name: Web qualification tests (shard ${{ matrix.shard }}/8)
+    needs: changes
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    env:
+      RUN_JOB: ${{ needs.changes.outputs.assembly }}
+      # The images build/web.Dockerfile's "build" stage and its dav-parse stage run on, by digest.
+      NODE_IMAGE: node:22-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694
+      RUST_IMAGE: rust:1.99-slim-bookworm
+    steps:
+      - name: Skip (no relevant changes)
+        if: env.RUN_JOB != 'true'
+        run: echo "No release-assembly changes; skipping."
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: env.RUN_JOB == 'true'
+      - name: Docker Hub pull-through mirror
+        if: env.RUN_JOB == 'true'
+        run: .github/scripts/docker-hub-mirror.sh
+      # dav-parse.wasm, built exactly as the Dockerfile's dav-parse stage does and checked against the lock's sha256.
+      # It only changes with core/server/dav-parse.lock, so it is cached on that file.
+      - name: Restore dav-parse.wasm
+        if: env.RUN_JOB == 'true'
+        id: wasm
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/dav-parse-wasm
+          key: dav-parse-wasm-${{ hashFiles('core/server/dav-parse.lock') }}
+      - name: Build dav-parse.wasm from the pinned snapshot
+        if: env.RUN_JOB == 'true' && steps.wasm.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          eval "$(grep -E '^NOEVIA_RS_REF=[0-9a-f]{40}$' core/server/dav-parse.lock)"
+          git fetch --no-tags --depth=1 origin "$NOEVIA_RS_REF"
+          rs="$RUNNER_TEMP/rs-pin"; rm -rf "$rs"; mkdir -p "$rs" "$RUNNER_TEMP/dav-parse-wasm"
+          git archive "$NOEVIA_RS_REF" | tar -x -C "$rs"
+          docker run --rm -e RUSTUP_TOOLCHAIN=1.99.0 -e CARGO_TERM_COLOR=never -v "$rs:/src" -v "$RUNNER_TEMP/dav-parse-wasm:/out" -w /src "$RUST_IMAGE" \
+            sh -ec 'rustup target add wasm32-unknown-unknown; tools/build-dav-parse-wasm.sh /out/dav-parse.wasm'
+          # The module's bytes must hash to the lock's DAV_PARSE_WASM_SHA256 (the Dockerfile's dav-parse stage checks the same).
+          echo "$(sed -n 's/^DAV_PARSE_WASM_SHA256=//p' core/server/dav-parse.lock)  $RUNNER_TEMP/dav-parse-wasm/dav-parse.wasm" | sha256sum -c -
+      - name: Restore npm cache
+        if: env.RUN_JOB == 'true'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/npm-cache
+          key: web-npm-${{ hashFiles('web/package-lock.json') }}
+          restore-keys: web-npm-
+      - name: Lay the suite out as the image's build stage does, and check the shards partition it
+        if: env.RUN_JOB == 'true'
+        run: |
+          set -euo pipefail
+          bash deploy/tools/web-qualification.sh layout . "$RUNNER_TEMP/app"
+          mkdir -p "$RUNNER_TEMP/app/server/wasm"
+          cp "$RUNNER_TEMP/dav-parse-wasm/dav-parse.wasm" "$RUNNER_TEMP/app/server/wasm/dav-parse.wasm"
+          bash deploy/tools/web-qualification.sh check "$RUNNER_TEMP/app" 8
+      - name: Install the client and server dependencies
+        if: env.RUN_JOB == 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/npm-cache"
+          docker run --rm -e NODE_OPTIONS=--dns-result-order=ipv4first -e npm_config_cache=/npm-cache \
+            -v "$RUNNER_TEMP/app:/app" -v "$RUNNER_TEMP/npm-cache:/npm-cache" -w /app "$NODE_IMAGE" npm ci --no-fund --no-audit
+      - name: Run test shard ${{ matrix.shard }}/8
+        if: env.RUN_JOB == 'true'
+        run: |
+          set -euo pipefail
+          # Same flags and environment as the Dockerfile's test step; the list is this shard's part of its two globs.
+          bash deploy/tools/web-qualification.sh shard "$RUNNER_TEMP/app" ${{ matrix.shard }} 8 > "$RUNNER_TEMP/app/.shard-files"
+          wc -l < "$RUNNER_TEMP/app/.shard-files"
+          run='node --test --test-concurrency=1 --test-timeout=120000 $(cat .shard-files)'
+          if [ "${{ matrix.shard }}" = 1 ]; then
+            run="$run && node --test --test-concurrency=1 tests/server/code-actions-performance.qualification.cjs"
+          fi
+          docker run --rm -e DAV_PARSE_WASM_REQUIRED=1 -v "$RUNNER_TEMP/app:/app" -w /app "$NODE_IMAGE" sh -c "$run" 2>&1 | tee "$RUNNER_TEMP/shard.log"
+          test "${PIPESTATUS[0]}" = 0
+          grep -E '^# (tests|pass|fail|skipped|cancelled)' "$RUNNER_TEMP/shard.log"
+
   # #2707/#2782: the code-sandbox entrypoint selector (CODE_SANDBOX_SUPERVISOR_IMPL, fail closed, no fallback)
   # and the Dockerfile lines it pins. Source-only: no Docker, network or installed harness.
   code-sandbox-tests:
@@ -711,7 +824,7 @@ jobs:
   ci-required:
     name: CI required
     if: always()
-    needs: [changes, deploy-tests, assembled-release, repo-split, code-sandbox-tests]
+    needs: [changes, deploy-tests, assembled-release, web-qualification, repo-split, code-sandbox-tests]
     runs-on: ubuntu-latest
     steps:
       - name: Check job results
