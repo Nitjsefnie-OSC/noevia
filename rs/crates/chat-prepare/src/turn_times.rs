@@ -4,6 +4,11 @@
 //! system prompt, so the prefix cache is unchanged); earlier turns carry a compact stamp that is the
 //! same bytes on every replay.
 
+use chrono::{FixedOffset, TimeZone};
+use chrono_tz::Tz;
+
+use crate::time::{zone, Zone};
+
 /// A client clock further than this from the server's is ignored (5 minutes).
 pub const MAX_SKEW_MS: i64 = 300_000;
 
@@ -15,28 +20,62 @@ pub enum Sent {
     Skewed,
 }
 
+/// The client's send time (epoch ms) checked against the server's receive time: kept within
+/// [`MAX_SKEW_MS`] either way, else ignored.
 pub fn check_sent(client_ms: Option<i64>, received_ms: i64) -> Sent {
-    let _ = (client_ms, received_ms);
-    Sent::Missing
+    match client_ms {
+        None => Sent::Missing,
+        Some(c) if c <= 0 || c.abs_diff(received_ms) > MAX_SKEW_MS.unsigned_abs() => Sent::Skewed,
+        Some(c) => Sent::Ok(c),
+    }
+}
+
+/// The zone and the name stated for it: an unknown zone is UTC.
+fn resolve(name: &str) -> (Zone, String) {
+    match zone(name) {
+        Some(z) => (z, name.to_string()),
+        None => (Zone::Named(Tz::UTC), "UTC".to_string()),
+    }
+}
+
+fn render(ms: i64, z: Zone, pattern: &str) -> Option<String> {
+    match z {
+        Zone::Named(tz) => Some(tz.timestamp_millis_opt(ms).single()?.format(pattern).to_string()),
+        Zone::Offset(min) => {
+            let off = FixedOffset::east_opt(i32::try_from(min.checked_mul(60)?).ok()?)?;
+            Some(off.timestamp_millis_opt(ms).single()?.format(pattern).to_string())
+        }
+    }
 }
 
 /// `2026-12-14 09:21:03 +10:00`, or `None` for an instant this port cannot state. An unknown zone
 /// is stated in UTC.
 pub fn fmt(ms: i64, zone: &str) -> Option<String> {
-    let _ = (ms, zone);
-    None
+    render(ms, resolve(zone).0, "%Y-%m-%d %H:%M:%S %:z")
 }
 
 /// The per-turn time line.
 pub fn line(sent: Sent, received_ms: i64, processing_ms: i64, zone: &str) -> Option<String> {
-    let _ = (sent, received_ms, processing_ms, zone);
-    None
+    let (z, name) = resolve(zone);
+    let at = |ms: i64| render(ms, z, "%Y-%m-%d %H:%M:%S %:z");
+    let offset = render(received_ms, z, "%:z")?;
+    let sent = match sent {
+        Sent::Ok(ms) => format!("sent {}", at(ms)?),
+        Sent::Missing => "sent not stated (the client sent no time)".to_string(),
+        Sent::Skewed => {
+            "sent not stated (the client clock is more than 5 minutes off the server's)".to_string()
+        }
+    };
+    Some(format!(
+        "Turn times ({name}, UTC{offset}): {sent}; received {}; processing started {}.",
+        at(received_ms)?,
+        at(processing_ms)?
+    ))
 }
 
 /// The compact stamp for a stored message: `[2026-12-14 09:21 +10:00]`, minute precision.
 pub fn stamp(at_ms: i64, zone: &str) -> Option<String> {
-    let _ = (at_ms, zone);
-    None
+    render(at_ms, resolve(zone).0, "[%Y-%m-%d %H:%M %:z]")
 }
 
 #[cfg(test)]
