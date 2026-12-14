@@ -303,7 +303,7 @@ impl Exchange {
                     JValue::Null
                 },
             ),
-        ]));
+        ])));
         if let Some(cs) = u.context_size {
             if let Some(Effect::Event(JValue::Obj(ref mut fields))) = out.last_mut() {
                 let used = if u.has_total {
