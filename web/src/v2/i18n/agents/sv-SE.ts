@@ -286,6 +286,7 @@ export const SV_SE_AGENTS: Record<AgentsKey, string> = {
   "agents.insp.runTree": "Körningsträd",
   "agents.insp.browser": "Fjärrwebbläsare",
   "agents.insp.output": "Resultat",
+  "agents.insp.emptyRuns": "No agent runs yet.",
   "agents.insp.sampleRun": "Exempelkörning, inte en av dina agenter.",
   "agents.flow.approvedByYou": "godkänt av dig",
   "agents.flow.title": "Körningsflöde",

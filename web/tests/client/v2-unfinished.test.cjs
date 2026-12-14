@@ -212,7 +212,7 @@ test('Agents source: one Briefing layout, no inspector, no composer or run in th
   const agents = read('surfaces', 'Agents.tsx');
   assert.match(agents, /const mode = unfinished \? layout\.agentMode : 'briefing'/);
   assert.match(agents, /const tabs: readonly AgentTab\[\] = unfinished \? AGENT_TABS : live \? \['feed', 'tasks', 'access'\] : \['tasks', 'access'\]/);
-  assert.match(agents, /const inspector = unfinished \? <Inspector/);
+  assert.match(agents, /const inspector = <Inspector/);
   assert.match(agents, /\{!lean && <Composer/);
   assert.match(agents, /onBrowser=\{unfinished \? \(\) => openInspector\('desktop'\) : undefined\}/);
   assert.match(agents, /onAddChannel=\{unfinished \?/);
@@ -437,7 +437,7 @@ test('compactCount never prints 1000.0 K and the shell fixes an unknown hash typ
 
 test('members get a read-only Models page: Models, their own Connections and Usage; administrators keep every area', () => {
   const src = read('surfaces', 'Engine.tsx');
-  assert.match(src, /MEMBER_ENGINE_TABS = \['models', 'live', 'connections', 'usage'\]/);
+  assert.match(src, /MEMBER_ENGINE_TABS = \['models', 'live', 'connections', 'ai', 'usage'\]/);
   assert.match(src, /allowedTabs\.includes\(sub\)/, 'a member deep link to #/engine/autotune falls back to Models');
   // The main sections are filtered by the same allowed list (Get a model is not a member area).
   assert.match(src, /\['get', t\('engine\.tab\.get'\)\][\s\S]*?\.filter\(\(\[id\]\) => allowedTabs\.includes\(id\)\)/);

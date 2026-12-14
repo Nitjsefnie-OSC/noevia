@@ -67,7 +67,7 @@ function SurfaceView({ surface }: { surface: Surface }) {
     case 'projects': return <ProjectsSurface />;
     case 'diary': return <DiarySurface />;
     case 'engine': return <EngineSurface />;
-    case 'ai': return <EngineSurface />;
+    case 'ai': return <EngineSurface defaultTab="ai" />;
     case 'spaces': return <SpacesSurface />;
     case 'assistants': return <AssistantsSurface />;
     case 'make': return <MakeSurface />;

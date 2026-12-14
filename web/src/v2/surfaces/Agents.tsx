@@ -1332,9 +1332,50 @@ function OutputPreview({ output }: { output: AgentOutput }) {
   );
 }
 
+function buildLiveRunTree(run: AgentTask, events: Array<{ id?: string; kind?: string; detail?: string }>): RunNode {
+  const toStatus = (st: TaskState): RunNode['status'] =>
+    st === 'running' ? 'running' : st === 'needs-input' ? 'waiting' : 'done';
+  const kids: RunNode[] = events.map((ev, idx) => ({
+    id: ev.id || `${run.id}-ev-${idx}`,
+    label: `${ev.kind || 'step'} · ${ev.detail || ''}`.trim(),
+    status: run.state === 'running' && idx === events.length - 1 ? 'running' : 'done',
+    tools: 0,
+    elapsed: '',
+  }));
+  return {
+    id: run.id,
+    label: `${run.title} · #${run.channel}`,
+    status: toStatus(run.state),
+    tools: events.length,
+    elapsed: run.elapsed,
+    children: kids.length > 0 ? kids : undefined,
+  };
+}
+
 function Inspector({ tab, onTab, output, runs, onSelectRun }: { tab: InspectorTab; onTab: (tab: InspectorTab) => void; output: AgentOutput | null; runs: AgentTask[]; onSelectRun?: (id: string) => void }) {
   const t = useT();
   const activeRuns = runs.filter((r) => !r.archived);
+  const [selectedRunId, setSelectedRunId] = useState<string>('');
+  const [selectedNode, setSelectedNode] = useState<string>('');
+  const [eventsByRun, setEventsByRun] = useState<Record<string, Array<{ id?: string; kind?: string; detail?: string }>>>({});
+  const currentRun = activeRuns.find((r) => r.id === selectedRunId) ?? activeRuns[0] ?? null;
+
+  useEffect(() => {
+    if (!currentRun) return;
+    let cancelled = false;
+    fetch(`/api/agents/runs/${encodeURIComponent(currentRun.id)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (cancelled || !data) return;
+        const evs = Array.isArray(data.events) ? data.events : [];
+        setEventsByRun((prev) => ({ ...prev, [currentRun.id]: evs }));
+      })
+      .catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [currentRun?.id]);
+
+  const tree = currentRun ? buildLiveRunTree(currentRun, eventsByRun[currentRun.id] ?? []) : null;
+
   return (
     <Tabs value={tab} onValueChange={(v) => onTab(v as InspectorTab)}>
       <TabsList>
@@ -1342,26 +1383,34 @@ function Inspector({ tab, onTab, output, runs, onSelectRun }: { tab: InspectorTa
         <TabsTrigger value="desktop">{t('agents.insp.browser')}</TabsTrigger>
         {output && <TabsTrigger value="output">{t('agents.insp.output')}</TabsTrigger>}
       </TabsList>
-      <TabsContent value="run" className="flex flex-col gap-1" data-run-rail="">
+      <TabsContent value="run" className="flex flex-col gap-2" data-run-rail="">
         {activeRuns.length === 0 ? (
-          <p data-run-rail-empty="" className="px-2 py-3 text-xs text-fg-muted">No agent runs yet.</p>
+          <p data-run-rail-empty="" className="px-2 py-3 text-xs text-fg-muted">{t('agents.insp.emptyRuns')}</p>
         ) : (
-          <ul className="flex flex-col gap-1" data-run-rail-list="">
-            {activeRuns.map((r) => (
-              <li key={r.id}>
-                <button
-                  type="button"
-                  data-run-rail-item={r.id}
-                  onClick={() => onSelectRun?.(r.id)}
-                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-hover"
-                >
-                  <TaskDot state={r.state} />
-                  <span className="min-w-0 flex-1 truncate">{r.title}</span>
-                  <span className="shrink-0 font-mono text-xs text-fg-subtle tabular-nums">{r.elapsed}</span>
-                </button>
-              </li>
-            ))}
-          </ul>
+          <>
+            <ul className="flex flex-col gap-1" data-run-rail-list="">
+              {activeRuns.map((r) => (
+                <li key={r.id}>
+                  <button
+                    type="button"
+                    data-run-rail-item={r.id}
+                    aria-pressed={currentRun?.id === r.id}
+                    onClick={() => { setSelectedRunId(r.id); setSelectedNode(r.id); onSelectRun?.(r.id); }}
+                    className={cn('flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-hover', currentRun?.id === r.id && 'bg-selected')}
+                  >
+                    <TaskDot state={r.state} />
+                    <span className="min-w-0 flex-1 truncate">{r.title}</span>
+                    <span className="shrink-0 font-mono text-xs text-fg-subtle tabular-nums">{r.elapsed}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+            {tree && (
+              <div data-run-rail-tree="" className="border-t border-border pt-2">
+                <TreeNode node={tree} selected={selectedNode || tree.id} onSelect={setSelectedNode} />
+              </div>
+            )}
+          </>
         )}
       </TabsContent>
       <TabsContent value="desktop"><RemoteDesktop /></TabsContent>

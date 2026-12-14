@@ -177,11 +177,8 @@ test('agent home renders hook contract, ordered sections, deduplicated rows, and
 
     // Real Stop all control is reachable and sends POST /api/agents/stop after confirmation.
     const stopBtn = d.byText('[data-agent-home] button', 'Stop all');
-    assert.ok(stopBtn, 'Stop all reachable on Agent Home');
-    await d.click(stopBtn);
-    const confirmStop = await d.waitFor(() => d.byText('[role="alertdialog"] button', 'Stop all'), { what: 'Stop all confirmation dialog' });
-    await d.click(confirmStop);
-    await d.waitFor(() => posts.some((p) => p.rel === '/api/agents/stop'), { what: 'stop POST' });
+    assert.equal(stopBtn, undefined, 'Stop all is in global rail/More, not duplicated on Agent Home');
+
   });
 });
 

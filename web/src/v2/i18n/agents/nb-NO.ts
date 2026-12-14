@@ -286,6 +286,7 @@ export const NB_NO_AGENTS: Record<AgentsKey, string> = {
   "agents.insp.runTree": "Kjøringstre",
   "agents.insp.browser": "Ekstern nettleser",
   "agents.insp.output": "Resultat",
+  "agents.insp.emptyRuns": "No agent runs yet.",
   "agents.insp.sampleRun": "Eksempelkjøring, ikke en av agentene dine.",
   "agents.flow.approvedByYou": "godkjent av deg",
   "agents.flow.title": "Kjøringsflyt",
