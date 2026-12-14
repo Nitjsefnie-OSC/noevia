@@ -15,7 +15,6 @@ const FILE = path.join(ROOT, 'src', 'v2', 'surfaces', 'Agents.tsx');
 
 /** Text that may stay as written, with why. Everything else a person can see or hear goes through t(). */
 const ALLOW = {
-  'searx.local/search?q=llama.cpp+--fit': 'a sample web address in the sample remote browser bar; an address is the same in every language',
   'write_file\n  path: HomeLab/pages/weekly-2026-48.md\n  bytes: 1,284': 'a sample tool call shown as code (tool name, argument names, a path); code is not translated',
 };
 
