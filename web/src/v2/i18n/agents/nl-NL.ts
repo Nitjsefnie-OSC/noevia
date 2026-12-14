@@ -286,6 +286,7 @@ export const NL_NL_AGENTS: Record<AgentsKey, string> = {
   "agents.insp.runTree": "Runboom",
   "agents.insp.browser": "Externe browser",
   "agents.insp.output": "Resultaat",
+  "agents.insp.emptyRuns": "No agent runs yet.",
   "agents.insp.sampleRun": "Voorbeeldrun, niet van een van je agents.",
   "agents.flow.approvedByYou": "door jou goedgekeurd",
   "agents.flow.title": "Runverloop",

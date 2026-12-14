@@ -286,6 +286,7 @@ export const DE_DE_AGENTS: Record<AgentsKey, string> = {
   "agents.insp.runTree": "Laufbaum",
   "agents.insp.browser": "Fernbrowser",
   "agents.insp.output": "Ergebnis",
+  "agents.insp.emptyRuns": "No agent runs yet.",
   "agents.insp.sampleRun": "Beispiellauf, nicht einer deiner Agenten.",
   "agents.flow.approvedByYou": "von dir genehmigt",
   "agents.flow.title": "Ablauf",

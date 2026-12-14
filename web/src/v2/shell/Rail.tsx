@@ -61,7 +61,7 @@ export const SURFACE_META: Record<Surface, { icon: LucideIcon }> = {
 };
 
 const ORDER: Surface[] = ['chat', 'agents', 'projects', 'diary', 'assistants', 'engine'];
-const RAIL_ORDER: Surface[] = [...ORDER.slice(0, -1), 'ai', ORDER[ORDER.length - 1]];
+const RAIL_ORDER: Surface[] = [...ORDER];
 
 type Nav = (s: Surface, sub?: string) => void;
 
@@ -112,7 +112,7 @@ function QuickActions({ collapsed, nav }: { collapsed: boolean; nav: Nav }) {
   );
 }
 
-function Surfaces({ surface, collapsed, nav, hideProjects, hideChat }: { surface: Surface | null; collapsed: boolean; nav: Nav; hideProjects: boolean; hideChat: boolean }) {
+function Surfaces({ surface, collapsed, nav, hideProjects, hideChat, omitSurfaces }: { surface: Surface | null; collapsed: boolean; nav: Nav; hideProjects: boolean; hideChat: boolean; omitSurfaces?: Surface[] }) {
   const { needsYou } = useActiveTasks();
   const stats = useEngineStats();
   const busy = !!stats?.up && (stats.gpuPercent ?? 0) >= 20;
@@ -120,7 +120,7 @@ function Surfaces({ surface, collapsed, nav, hideProjects, hideChat }: { surface
   const t = useT();
   return (
     <section aria-label={t('rail.surfaces')} className="flex flex-col">
-      {RAIL_ORDER.filter((s) => !(hideProjects && s === 'projects') && !(hideChat && s === 'chat') && surfaceVisible(s, facts)).map((s) => (
+      {RAIL_ORDER.filter((s) => !(hideProjects && s === 'projects') && !(hideChat && s === 'chat') && !(omitSurfaces && omitSurfaces.includes(s)) && surfaceVisible(s, facts)).map((s) => (
         <RailRow
           key={s}
           icon={SURFACE_META[s].icon}
@@ -491,8 +491,8 @@ function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
  * draw only the icon sections (quick actions, surfaces).
  */
 export function RailSections({
-  surface, collapsed, rail, onNavigate,
-}: { surface: Surface | null; collapsed: boolean; rail: RailEntry[]; onNavigate?: () => void }) {
+  surface, collapsed, rail, onNavigate, omitSurfaces,
+}: { surface: Surface | null; collapsed: boolean; rail: RailEntry[]; onNavigate?: () => void; omitSurfaces?: Surface[] }) {
   // The list of every place opens Engine as Models, in Classic mode, wherever the list is shown.
   const nav: Nav = (s, sub) => { if (s === 'engine') setModeIntent(CLASSIC_MODE); go(s, sub); onNavigate?.(); };
   const ids = visibleRailSections(rail, collapsed);
@@ -504,7 +504,7 @@ export function RailSections({
       {ids.map((id) => {
         switch (id) {
           case 'quick': return <QuickActions key={id} collapsed={collapsed} nav={nav} />;
-          case 'surfaces': return <Surfaces key={id} surface={surface} collapsed={collapsed} nav={nav} hideProjects={projectsShown} hideChat={newChatShown} />;
+          case 'surfaces': return <Surfaces key={id} surface={surface} collapsed={collapsed} nav={nav} hideProjects={projectsShown} hideChat={newChatShown} omitSurfaces={omitSurfaces} />;
           case 'projects': return <ProjectsList key={id} nav={nav} active={surface === 'projects'} />;
           default: return <RecentsList key={id} onOpen={(chatId) => nav('chat', chatId)} />;
         }
@@ -573,7 +573,7 @@ export function AgentRailSections({
     machines: (
       <>
         {surfaceVisible('engine', facts) && (
-          <RailRow icon={Cpu} label={t('rail.agent.machines')} collapsed={collapsed} active={surface === 'engine' && !agentNav.active}
+          <RailRow icon={Cpu} label={surfaceLabel(t, 'engine')} collapsed={collapsed} active={surface === 'engine' && !agentNav.active}
             onClick={() => { setModeIntent(AGENT_MODE); nav('engine'); }} />
         )}
       </>
@@ -584,10 +584,10 @@ export function AgentRailSections({
     <div data-agent-rail="" className="flex flex-col gap-3 pb-3">
       <section aria-label={t('rail.agent.section')} className="flex flex-col">
         <RailRow icon={SquarePen} label={t('rail.agent.newTask')} collapsed={collapsed} onClick={() => nav('agents')} />
-        {(agentNav.items ?? DEFAULT_LAYOUT.agentRail).filter((e) => e.visible).map((e) => <Fragment key={e.id}>{agentRow[e.id]}</Fragment>)}
+        {(agentNav.items ?? DEFAULT_LAYOUT.agentRail).filter((e) => e.visible && e.id !== 'activity').map((e) => <Fragment key={e.id}>{agentRow[e.id]}</Fragment>)}
       </section>
       {collapsed ? (
-        <RailSections surface={null} collapsed={collapsed} rail={rail} onNavigate={onNavigate} />
+        <RailSections surface={null} collapsed={collapsed} rail={rail} omitSurfaces={['agents', 'engine']} onNavigate={onNavigate} />
       ) : (
         // The prototype's fold: the primary rows above stay short, every other place is one tap inside "More" (state is remembered).
         <div className="more-fold">
@@ -596,7 +596,7 @@ export function AgentRailSections({
             <span>{t('shell.nav.more')}</span>
           </button>
           <div id="rail-more" hidden={!moreOpen}>
-            <RailSections surface={null} collapsed={collapsed} rail={rail} onNavigate={onNavigate} />
+            <RailSections surface={null} collapsed={collapsed} rail={rail} omitSurfaces={['agents', 'engine']} onNavigate={onNavigate} />
           </div>
         </div>
       )}

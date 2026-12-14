@@ -106,7 +106,7 @@ test('3. More sheet has visible heading "More" and Workspace / System groups', a
     assert.ok(workspace.includes('Projects'), `Workspace holds Projects: ${workspace.join('|')}`);
     assert.equal(items.includes('Spaces'), false, `Spaces is not offered: ${items.join('|')}`);
     assert.ok(workspace.includes('Assistants'), `Workspace holds Assistants: ${workspace.join('|')}`);
-    assert.ok(system.includes('AI'), `System holds AI: ${system.join('|')}`);
+    assert.ok(system.includes('Models'), `System holds Models: ${system.join('|')}`);
     assert.ok(system.includes('Models'), `System holds Models: ${system.join('|')}`);
     assert.ok(system.includes('Settings'), `System holds Settings: ${system.join('|')}`);
     assert.equal(dlg.querySelector('button[aria-label="Settings"]'), null, 'no second Settings control beside the name');
