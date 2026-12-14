@@ -268,6 +268,7 @@ pub mod usage_routes;
 pub mod usage_writes;
 pub mod web_address_routes;
 pub mod web_chip_turns;
+pub mod workflows_routes;
 pub mod write_fence;
 
 use axum::body::Body;
@@ -1345,6 +1346,7 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
                     | routes::Native::Projects
                     | routes::Native::WebAddress
                     | routes::Native::Usage
+                    | routes::Native::Workflows
                     | routes::Native::SamplingSettings
                     | routes::Native::ReasoningSettings
                     | routes::Native::StorageMetadata
@@ -1490,6 +1492,7 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
             | routes::Native::Projects
             | routes::Native::WebAddress
             | routes::Native::Usage
+            | routes::Native::Workflows
             | routes::Native::SamplingSettings
             | routes::Native::ReasoningSettings
             | routes::Native::StorageMetadata
@@ -1677,6 +1680,12 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
                 return reply::error(StatusCode::BAD_REQUEST, "invalid URL", true);
             };
             usage_routes::serve(&app, conn, req, p).await
+        }
+        Some(routes::Native::Workflows) => {
+            let Some(p) = whatwg else {
+                return reply::error(StatusCode::BAD_REQUEST, "invalid URL", true);
+            };
+            workflows_routes::serve(&app, conn, req, p).await
         }
         Some(routes::Native::Projects) => {
             let Some(p) = whatwg else {
