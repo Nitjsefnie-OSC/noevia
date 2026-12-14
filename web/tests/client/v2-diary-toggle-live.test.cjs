@@ -32,17 +32,18 @@ async function mountApp(d) {
   const { UnfinishedProvider } = await d.ssr('/src/v2/lib/unfinished.tsx');
   const { AgentsAvailabilityProvider } = await d.ssr('/src/v2/data/agents-availability.tsx');
   const { AreasProvider } = await d.ssr('/src/v2/data/areas.tsx');
-  const { SettingsDialog } = await d.ssr('/src/v2/shell/SettingsDialog.tsx');
+  const { SettingsPage } = await d.ssr('/src/v2/shell/SettingsPage.tsx');
   const h = d.React.createElement;
   await d.mount(h(SessionGate, { signIn: () => h('p', null, 'sign in') }, h(UnfinishedProvider, null, h(WorkspaceProvider, null, h(ActiveTasksProvider, null, h(AgentsAvailabilityProvider, null, h(AreasProvider, null, h(AppShell))))))));
   await d.settle(200);
-  void SettingsDialog;
+  void SettingsPage;
 }
 
 const diaryButtons = (d) => d.qa('button, a').filter((b) => b.textContent.trim() === 'Diary' && !b.closest('[role="dialog"]'));
 const toAccount = async (d) => {
-  const btn = await d.waitFor(() => d.qa('[role="dialog"] button').find((b) => b.textContent.trim() === 'Account') || d.q('[role="dialog"] select'), { what: 'the Account page link' });
-  if (btn.tagName === 'SELECT') { await d.act(async () => { Object.getOwnPropertyDescriptor(d.w.HTMLSelectElement.prototype, 'value').set.call(btn, 'Account'); btn.dispatchEvent(new d.w.Event('change', { bubbles: true })); }); } else await d.click(btn);
+  // Settings is a routed page: the list of pages is the nav inside it (on a phone it is the whole screen until a page is chosen).
+  const btn = await d.waitFor(() => d.qa('[data-settings-page] nav button').find((b) => b.textContent.trim() === 'Account'), { what: 'the Account page link' });
+  await d.click(btn);
 };
 const openSettings = async (d) => { await d.click(d.qa('button').find((b) => b.getAttribute('aria-label') === 'Settings' || b.textContent.trim() === 'Settings')); await toAccount(d); await d.waitFor(() => d.q('[role="switch"][aria-label="Diary"]'), { what: 'the Diary switch' }); };
 const closeSettings = async (d) => { await d.act(async () => { d.w.document.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); }); await d.settle(150); };
@@ -76,6 +77,10 @@ test('desktop: turning Diary off while on the Diary page moves to Chat', async (
     await openSettings(d);
     await flip(d);
     await d.settle(200);
+    // Settings is a page of its own, so the person stays on it; leaving it must not land back on the Diary page that has just been switched off.
+    assert.match(d.w.location.hash, /^#\/settings/, 'the person stays in Settings');
+    await closeSettings(d);
+    await d.waitFor(() => /^#\/chat/.test(d.w.location.hash), { what: 'moved away from the hidden page' });
     assert.match(d.w.location.hash, /^#\/chat/, 'moved away from the hidden page');
   });
 });

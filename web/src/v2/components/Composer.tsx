@@ -131,7 +131,7 @@ export function Composer({ placeholder, onSend, topBar, aboveBox, chips, inline,
           {topBar}
         </div>
       )}
-      <div className="forced-outline @container flex flex-col gap-2.5 rounded-xl bg-elevated px-2.5 py-3 @lg:px-4 shadow-raised transition-shadow duration-fast focus-within:ring-2 focus-within:ring-ring">
+      <div className="composer forced-outline @container">
         {inline}
         {project && !attachments && <Later fallback={null}><ProjectUploadStrip project={project} inputRef={fileInput} /></Later>}
         {attachments && (
@@ -181,16 +181,16 @@ export function Composer({ placeholder, onSend, topBar, aboveBox, chips, inline,
           className="max-h-96 max-md:max-h-composer-mobile max-md:overflow-y-auto px-0.5"
         />
         {webChat && <LoopDepthRow chatId={webChat.chatId} model={activeModelName(chatModel?.choice ?? null, project)} />}
-        <div className={showSteerQueueActions ? 'flex flex-wrap items-center justify-between gap-x-1 gap-y-1 @lg:flex-nowrap @lg:gap-1.5' : 'flex items-center gap-0.5 @lg:gap-1.5'}>
+        <div className={showSteerQueueActions ? 'comp-row flex-wrap justify-between gap-y-1 @lg:flex-nowrap' : 'comp-row'}>
           <div className={showSteerQueueActions ? 'flex min-w-0 flex-1 flex-nowrap items-center gap-0 @lg:gap-1.5 max-md:shrink-0 max-md:basis-auto' : 'flex min-w-0 flex-1 flex-nowrap items-center gap-0 @lg:gap-1.5'}>
           {attachments && (
-            <Button variant="ghost" size="icon-sm" aria-label={t('chat.composer.attach')} title={t('chat.composer.attachHint')} disabled={streaming || attachments.busy} onClick={() => fileInput.current?.click()}>
-              <Paperclip strokeWidth={1.75} />
-            </Button>
+            <button type="button" className="icon-btn" aria-label={t('chat.composer.attach')} title={t('chat.composer.attachHint')} disabled={streaming || attachments.busy} onClick={() => fileInput.current?.click()}>
+              <Paperclip className="i" strokeWidth={1.6} />
+            </button>
           )}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="icon-sm" aria-label={t('chat.composer.add')}><Plus strokeWidth={1.75} /></Button>
+              <button type="button" className="icon-btn" aria-label={t('chat.composer.add')}><Plus className="i" strokeWidth={1.6} /></button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start">
               {project && attachments && (
@@ -260,19 +260,19 @@ export function Composer({ placeholder, onSend, topBar, aboveBox, chips, inline,
                     <span className="hidden @sm:inline">{t('chat.queue.action')}</span>
                   </Button>
                 )}
-                <Button variant="secondary" size="round" aria-label={t('chat.composer.stop')} onClick={onStop} onClickCapture={onBeforeStop}>
-                  <Square className="fill-current" strokeWidth={2} />
-                </Button>
+                <button type="button" className="send stop" aria-label={t('chat.composer.stop')} onClick={onStop} onClickCapture={onBeforeStop}>
+                  <Square className="i s fill-current" strokeWidth={2} />
+                </button>
               </div>
             ) : (
-              <Button variant="secondary" size="round" aria-label={t('chat.composer.stop')} onClick={onStop}>
-                <Square className="fill-current" strokeWidth={2} />
-              </Button>
+              <button type="button" className="send stop" aria-label={t('chat.composer.stop')} onClick={onStop}>
+                <Square className="i s fill-current" strokeWidth={2} />
+              </button>
             )
           ) : (
-            <Button variant="brand" size="round" aria-label={t('common.send')} onClick={send} disabled={!text.trim() || busy || !!attachments?.busy || steerQueueBusy}>
-              <ArrowUp strokeWidth={2} />
-            </Button>
+            <button type="button" className="send" aria-label={t('common.send')} onClick={send} disabled={!text.trim() || busy || !!attachments?.busy || steerQueueBusy}>
+              <ArrowUp className="i s" />
+            </button>
           )}
           </div>
         </div>
@@ -299,9 +299,9 @@ function WebChip({ chatId, home }: { chatId: string; home: string | null }) {
       aria-label={on ? t('chat.composer.webOn') : t('chat.composer.webOff')}
       title={on ? t('chat.composer.webOn') : t('chat.composer.webOff')}
       onClick={toggle}
-      className={cn('inline-flex h-8 phone:min-h-touch phone:min-w-touch items-center justify-center gap-1 rounded-md px-2 text-sm text-fg-muted transition-colors duration-instant hover:bg-hover hover:text-fg', on && 'bg-selected text-fg')}
+      className={cn('chip-btn', on && 'on')}
     >
-      <Globe className="size-4" strokeWidth={1.75} />
+      <Globe className="i s" strokeWidth={1.6} />
       <span className="hidden @xs:inline">{t('chat.composer.web')}</span>
     </button>
   );

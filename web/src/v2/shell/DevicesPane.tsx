@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { Check, Copy } from 'lucide-react';
 import { Button, buttonVariants } from '../components/ui/button';
 import { Input } from '../components/ui/input';
@@ -21,8 +21,7 @@ import {
   connectState, needsCleartextOk, passwordFacts, sentence, willTurnOnSharing,
 } from '../lib/devices-model';
 import { Choice, Section } from './SettingsPanes';
-import { ShellContext } from './shell-context';
-import { goFromSettings } from './settings-history';
+import { go } from './routes';
 
 // B11 app passwords and "Connect a device", B10 signed-in native apps: Settings > Devices, for every account.
 // An app password lets one device or app (Obsidian, a files app, a phone) reach your Diary files without your main password;
@@ -347,14 +346,13 @@ export function DevicesPane() {
   const t = useT();
   const [tick, setTick] = useState(0);
   const share = useSharing();
-  const shell = useContext(ShellContext);
   return (
     <>
       <ConnectDevice share={share} onMade={() => setTick((n) => n + 1)} />
       {share.sharing && share.sharing.available && share.sharing.eligible && (
         <p className={`${note} flex flex-wrap items-center gap-2`}>
           {share.sharing.scope === 'off' ? t('account.devices.sharingOff') : t('account.devices.sharingOn')}
-          <Button size="sm" variant="ghost" onClick={() => { shell?.closeSettings?.(); goFromSettings('diary', 'sharing'); }}>{t('account.devices.openSharing')}</Button>
+          <Button size="sm" variant="ghost" onClick={() => { go('diary', 'sharing'); }}>{t('account.devices.openSharing')}</Button>
         </p>
       )}
       <AppPasswords reload={tick} address={share.sharing && share.sharing.available && share.sharing.scope !== 'off' ? share.sharing.url : ''} />

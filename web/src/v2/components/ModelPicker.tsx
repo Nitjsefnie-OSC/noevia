@@ -355,12 +355,12 @@ export function ModelPicker({ project = null, chatModel, className }: { project?
       type="button"
       aria-label={label}
       onMouseDown={(e) => e.preventDefault()}
-      className={cn('inline-flex h-8 min-w-0 max-w-36 @lg:max-w-48 items-center gap-1 rounded-md px-1.5 @lg:px-2 text-sm text-fg-muted hover:bg-hover hover:text-fg', className)}
+      className={cn('chip-btn min-w-0 max-w-36 @lg:max-w-48', className)}
     >
       <span className="truncate">{name}</span>
       {own && <span className="shrink-0 rounded-sm bg-hover px-1 text-xs text-fg-muted">{t('chat.model.chipThisChat')}</span>}
       {effort && <span className="text-fg-subtle">{effort}</span>}
-      <ChevronDown className="size-3.5 shrink-0" />
+      <ChevronDown className="i s" />
     </button>
   );
   const list = <PickerList project={project} chatModel={chatModel} onDone={() => setOpen(false)} />;

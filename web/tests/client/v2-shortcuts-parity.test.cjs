@@ -36,7 +36,7 @@ test('A1: /p/<id>/research, /p/<id>/browser and /settings/keyboard map to their 
   assert.deepEqual(entryAction({ pathname: '/p/proj-9/browser' }), { kind: 'replace', url: '/#/projects/proj-9/browser' });
   assert.deepEqual(entryAction({ pathname: '/settings/keyboard' }), { kind: 'replace', url: '/#/settings/keybindings' });
   assert.deepEqual(entryAction({ pathname: '/settings/shortcuts' }), { kind: 'replace', url: '/#/settings/keybindings' });
-  assert.deepEqual(hashCommand('#/settings/keybindings'), { kind: 'settings', category: 'Keybindings' });
+  assert.equal(hashCommand('#/settings/keybindings'), null, 'a Settings address is a page now, not a command');
 });
 
 test('A7: Cmd+/ and ? open Settings > Keybindings with global shortcuts listed; ? ignored in text inputs', async () => {
@@ -63,9 +63,8 @@ test('A7: Cmd+/ and ? open Settings > Keybindings with global shortcuts listed; 
     assert.match(text, /Switch workspace/);
 
     // Close Settings, then test Ctrl+/ from inside textarea (modifier shortcut works anywhere).
-    const closeBtn = d.byText('[role="dialog"] button', 'Close');
-    assert.ok(closeBtn, 'Settings close button present');
-    await d.click(closeBtn);
+    // Settings is a page now: Esc leaves it for the chat it was opened from.
+    await d.act(async () => { d.w.document.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
     await d.waitFor(() => !d.q('[data-keybindings-pane]'), { what: 'Settings closed', timeout: 3000 });
     await d.settle(80);
     const ta2 = d.q('textarea');

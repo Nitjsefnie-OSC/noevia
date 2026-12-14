@@ -114,14 +114,14 @@ for (const flag of [false, 'absent']) {
       const box = d.q('textarea[aria-label="Message"]');
       const card = box.closest('div');
       const toolbarRow = card.lastElementChild;
-      assert.equal(toolbarRow.className, 'flex items-center gap-0.5 @lg:gap-1.5');
+      assert.equal(toolbarRow.className, 'comp-row');
       assert.equal(toolbarRow.children[0].className, 'flex min-w-0 flex-1 flex-nowrap items-center gap-0 @lg:gap-1.5');
       assert.equal(toolbarRow.children[1].className, 'flex min-w-0 shrink items-center gap-0.5 @lg:gap-1.5');
 
       await d.setValue(box, 'Check flag off streaming');
       await d.click(d.q('button[aria-label="Send"]'));
       await d.waitFor(() => d.q('button[aria-label="Stop generating"]') !== null, { what: 'Stop button shown' });
-      assert.equal(toolbarRow.className, 'flex items-center gap-0.5 @lg:gap-1.5');
+      assert.equal(toolbarRow.className, 'comp-row');
       assert.equal(d.q('button[aria-label="Queue message"]'), null);
       assert.equal(d.q('button[aria-label="Steer current reply"]'), null);
       assert.equal(d.requests.filter((r) => r.url.includes('/hermes/')).length, 0);

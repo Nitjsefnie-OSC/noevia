@@ -42,7 +42,10 @@ test('routes: an address whose first segment is not a surface reads as chat home
   const { SETTINGS_PAGES } = await load('/src/v2/lib/entry-routes.ts');
   const slugs = Object.keys(SETTINGS_PAGES);
   assert.ok(slugs.length >= 10 && slugs.includes('members'), 'the settings pages come from the code');
-  for (const hash of [...slugs.map((s) => `#/settings/${s}`), '#/settings', '#/archived', '#/vault/x/y', 'settings/members', '#settings/members']) {
+  // Settings is a surface now: its pages are the sub-route, so `#/settings/<page>` keeps its page segment.
+  for (const slug of slugs) assert.deepEqual(parseHash(`#/settings/${slug}`), { head: 'settings', known: true, surface: 'settings', rest: [slug] }, slug);
+  assert.deepEqual(parseHash('#/settings'), { head: 'settings', known: true, surface: 'settings', rest: [] });
+  for (const hash of ['#/archived', '#/vault/x/y', '#/vault/settings/members']) {
     const p = parseHash(hash);
     assert.equal(p.surface, 'chat', hash);
     assert.equal(p.known, false, hash);
@@ -57,14 +60,14 @@ test('routes: an address whose first segment is not a surface reads as chat home
   assert.deepEqual(parseHash(''), { head: '', known: false, surface: 'chat', rest: [] });
 });
 
-test('routes: currentRoute and the hooks agree with parseHash in a page (settings and unknown addresses have no sub-route)', async () => {
+test('routes: currentRoute and the hooks agree with parseHash in a page (settings pages are a sub-route; unknown addresses have none)', async () => {
   await withDom(server, { hash: '#/settings/members' }, async (d) => {
     const r = await d.ssr('/src/v2/shell/routes.ts');
-    assert.deepEqual(r.currentRoute(), { surface: 'chat', sub: '' });
+    assert.deepEqual(r.currentRoute(), { surface: 'settings', sub: 'members' });
     let seen = null;
     const Probe = () => { const sub = r.useSubroute(); const parts = r.useHashParts(); const surface = r.useSurface(); seen = { surface, sub, parts }; return null; };
     await d.mount(d.React.createElement(Probe));
-    assert.deepEqual(seen, { surface: 'chat', sub: '', parts: [] });
+    assert.deepEqual(seen, { surface: 'settings', sub: 'members', parts: ['members'] });
     d.w.location.hash = '#/archived';
     await d.settle(30);
     assert.deepEqual(seen, { surface: 'chat', sub: '', parts: [] });
@@ -81,16 +84,16 @@ test('routes: currentRoute and the hooks agree with parseHash in a page (setting
   });
 });
 
-test('through the shell: opening every #/settings/<page> opens Settings and sends no chat history request', async () => {
+test('through the shell: opening every #/settings/<page> opens that Settings page and sends no chat history request', async () => {
   const { SETTINGS_PAGES } = await load('/src/v2/lib/entry-routes.ts');
   const sent = {}; // every page is opened before the verdict, so a failure lists them all
   for (const slug of Object.keys(SETTINGS_PAGES)) {
     await withDom(server, { role: 'admin', hash: `#/settings/${slug}`, handler }, async (d) => {
       await shell(d);
       await d.waitFor(() => d.q('nav[aria-label="Settings pages"] [aria-current="page"]'), { what: `the open Settings page for ${slug}` });
-      assert.ok(d.q('[role="dialog"]'), `Settings is open for ${slug}`);
+      assert.ok(d.q('[data-settings-page]'), `Settings is open for ${slug}`);
       await d.settle(200);
-      assert.equal(d.w.location.hash, '#/chat', `${slug}: the address goes back to chat home`);
+      assert.equal(d.w.location.hash, `#/settings/${slug}`, `${slug}: the address stays on the page`);
       assert.ok(d.requests.some((r) => r.url === '/api/workspace'), `${slug}: the shell did load (the history check is not vacuous)`);
       const calls = historyCalls(d);
       if (calls.length) sent[slug] = calls;

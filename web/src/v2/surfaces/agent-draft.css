@@ -1,5 +1,9 @@
+[data-draft-files] { display: flex; flex-wrap: wrap; gap: var(--sp-1); max-height: 22dvh; overflow: auto; }
+[data-draft-files] button { display: inline-flex; align-items: center; gap: var(--sp-1); height: var(--control-xs); padding: 0 var(--sp-2); border-radius: var(--radius-sm); background: var(--field); color: var(--text-muted); font-size: var(--text-sm); }
+[data-draft-files] button svg { width: 14px; height: 14px; flex: none; }
+[data-draft-files] bdi { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* The picker and review are portalled, so each carries its own scope. */
-:where([data-draft], [data-draft-menu], [data-draft-summary] footer) button {
+:where([data-draft-menu], [data-draft-summary] footer) button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -13,47 +17,11 @@
   font-size: var(--text-sm);
   overflow-wrap: anywhere;
 }
-:is([data-draft], [data-draft-menu], [data-draft-summary]) button svg {
-  width: 17px;
-  height: 17px;
-  flex: none;
-  stroke-width: 1.75;
-}
-:is([data-draft], [data-draft-menu], [data-draft-summary] footer) button:enabled:is(:hover, [aria-expanded="true"], [aria-pressed="true"]) {
-  color: var(--text);
-  background: var(--hover);
-}
-:is([data-draft], [data-draft-menu], [data-draft-summary]) :focus-visible:not(textarea) {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-}
-[data-agent-composer][data-draft] [data-agent-composer-row] {
-  gap: 4px 0;
-  justify-content: flex-start;
-  margin-inline: -6px;
-}
-[data-draft] [data-agent-composer-row] > [data-draft-attach]:first-child { flex: none; }
-[data-draft] [data-draft-provider] { margin-inline-start: auto; max-width: 34%; }
-[data-draft] [data-draft-provider] span, [data-draft-files] bdi {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-[data-draft] [data-draft-provider] svg { width: 14px; }
-[data-draft] [data-draft-send], [data-draft-summary] footer button:last-child {
-  background: var(--accent);
-  color: var(--accent-fg);
-  border-radius: var(--radius-full);
-}
-[data-draft] [data-draft-send]:disabled { background: color-mix(in oklab, var(--accent) 44%, var(--surface)); color: var(--bg); }
-[data-draft] [data-draft-send]:enabled:hover, [data-draft-summary] footer button:last-child:hover {
-  background: color-mix(in oklab, var(--accent) 84%, var(--text));
-  color: var(--accent-fg);
-}
-[data-draft] textarea { display: block; field-sizing: content; max-height: 25dvh; }
-[data-draft-files] { display: flex; flex-wrap: wrap; gap: 4px; max-height: 22dvh; overflow: auto; }
-[data-draft-files] button { background: var(--hover); }
-[data-draft] [data-short] { display: none; }
+:is([data-draft-menu], [data-draft-summary]) button svg { width: 17px; height: 17px; flex: none; stroke-width: 1.75; }
+:is([data-draft-menu], [data-draft-summary] footer) button:enabled:is(:hover, [aria-expanded="true"], [aria-pressed="true"]) { color: var(--text); background: var(--hover); }
+:is([data-draft-menu], [data-draft-summary]) :focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+[data-draft-summary] footer button:last-child { background: var(--accent); color: var(--accent-fg); border-radius: var(--radius-full); }
+[data-draft-summary] footer button:last-child:hover { background: color-mix(in oklab, var(--accent) 84%, var(--text)); color: var(--accent-fg); }
 [data-draft-menu] {
   width: min(21rem, calc(100vw - 24px));
   color: var(--text);
@@ -140,27 +108,6 @@
 }
 [data-draft-summary] footer { justify-content: flex-end; }
 [data-draft-summary] footer button { padding-inline: 16px; }
-@container agent-home (max-width: 520px) {
-  [data-draft] [data-wide] { display: none; }
-  [data-draft] [data-short] { display: inline; }
-  [data-draft] textarea { font-size: max(1rem, var(--text-base)); }
-  [data-draft] [data-draft-provider] { max-width: 27%; }
-}
-@container agent-home (max-width: 325px) {
-  [data-draft] [data-short] { display: none; }
-  [data-draft] [data-draft-provider] { max-width: 34%; }
-}
-@media (prefers-reduced-motion: no-preference) {
-  :root:not([data-motion="reduce"]) [data-draft] button {
-    transition: background-color var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
-  }
-  :root:not([data-motion="reduce"]) [data-draft] button:enabled:active { transform: scale(.95); }
-  :root:not([data-motion="reduce"]) [data-agent-home]:has([data-draft][data-active]) [data-agent-mark] circle {
-    transition: transform var(--dur-base) var(--ease-out);
-    transform-origin: center;
-    transform: scale(1.3);
-  }
-}
 @media (forced-colors: active) {
-  [data-draft-menu] button[aria-pressed="true"], [data-draft-send] { border: 1px solid ButtonText; }
+  [data-draft-menu] button[aria-pressed="true"] { border: 1px solid ButtonText; }
 }

@@ -37,7 +37,7 @@ const contrast = (a, b) => {
 test('tokens.css holds the locked canvas and burgundy accent for both themes', () => {
   const dark = block('[data-theme="dark"]');
   const light = block('[data-theme="light"]');
-  assert.equal(value(dark, '--bg').toLowerCase(), '#151515');
+  assert.equal(value(dark, '--bg').toLowerCase(), '#000000');
   assert.equal(value(light, '--bg').toLowerCase(), '#faf9f5');
   assert.equal(value(dark, '--accent').toLowerCase(), '#d97a8b');
   assert.equal(value(light, '--accent').toLowerCase(), '#8a2a3b');
@@ -90,7 +90,7 @@ test('the classic client is gone: no classic entry, config or page is left, and 
 
 test('the five core surfaces, the server-gated ones (Spaces, Assistants, AI), and the mobile tab bar are fixed', () => {
   const routes = fs.readFileSync(path.join(V2, 'shell', 'routes.ts'), 'utf8');
-  assert.match(routes, /\['chat', 'agents', 'projects', 'diary', 'engine', 'spaces', 'assistants', 'ai', 'make'\]/);
+  assert.match(routes, /\['chat', 'agents', 'projects', 'diary', 'engine', 'spaces', 'assistants', 'ai', 'make', 'settings'\]/);
   const shell = fs.readFileSync(path.join(V2, 'shell', 'AppShell.tsx'), 'utf8');
   // Mobile bottom bar (owner, 2026-11-30): Chat, Agents, Diary and More; Projects sits under More with the other surfaces.
   assert.match(shell, /const TABS: Surface\[\] = \['chat', 'agents', 'diary'\]/);
@@ -137,7 +137,7 @@ test('Theme Studio derives roles from four picked colours and the controls map t
   }
   assert.match(tokens, /--ambient: color-mix\(in oklab, var\(--accent\) var\(--ambient-pct\)/);
   assert.match(tokens, /--font-ui: var\(--ui-font\)/);
-  const settings = fs.readFileSync(path.join(V2, 'shell', 'SettingsDialog.tsx'), 'utf8');
+  const settings = fs.readFileSync(path.join(V2, 'shell', 'SettingsPage.tsx'), 'utf8');
   assert.match(settings, /type="color"/);
   assert.match(settings, /settings\.studio\.reset/);
   assert.match(settings, /settings\.contrast\.low/);
@@ -195,7 +195,7 @@ test('Reset UI clears appearance, layout and rail/inspector prefs and nothing el
 });
 
 test('Reset UI to default sits in Appearance and Layout behind an AlertDialog confirmation', () => {
-  const settings = fs.readFileSync(path.join(V2, 'shell', 'SettingsDialog.tsx'), 'utf8');
+  const settings = fs.readFileSync(path.join(V2, 'shell', 'SettingsPage.tsx'), 'utf8');
   assert.match(fs.readFileSync(path.join(V2, 'lib', 'settings-search.ts'), 'utf8'), /'Appearance', 'Layout'/, 'the page list lives in lib/settings-search.ts (one list for the dialog, its search and the rail search)');
   assert.match(settings, /cat === 'Appearance' \|\| cat === 'Layout'[\s\S]*<ResetUiButton onReset=\{onResetUi\} \/>/);
   const reset = settings.slice(settings.indexOf('function ResetUiButton'), settings.indexOf('function LayoutPane'));
@@ -253,7 +253,7 @@ test('Agents is a hub with Feed (default), Tasks, Outputs and Access sub-tabs', 
   assert.match(agents, /agents\.ch\.everything/);
   assert.match(agents, /t\('agents\.ch\.new'\)/);
   assert.match(agents, /t\('agents\.openBrowser'\)/);
-  assert.match(agents, />\{t\('agents\.approve'\)\}<\/Button>[\s\S]*>\{t\('agents\.deny'\)\}<\/Button>/);
+  assert.match(agents, />\{t\('agents\.approve'\)\}<\/button>[\s\S]*>\{t\('agents\.deny'\)\}<\/button>/);
   assert.match(agents, /<HarnessChooser/);
   // Tasks: filters, statuses with the amber half-dot, quick add.
   for (const f of ['fToday', 'fAll', 'fResolved', 'fArchived']) assert.match(agents, new RegExp(`key: 'agents\\.tasks\\.${f}'`));
@@ -308,7 +308,7 @@ test('Phase 2: v2 runs on the live API (session, chat lists, transcript, stream)
     assert.doesNotMatch(fs.readFileSync(path.join(V2, 'shell', 'Rail.tsx'), 'utf8'), new RegExp(`\\b${mock}\\b`), `Rail uses no ${mock}`);
     assert.doesNotMatch(view, new RegExp(`\\b${mock}\\b`), `Chat uses no ${mock}`);
   }
-  const settings = fs.readFileSync(path.join(V2, 'shell', 'SettingsDialog.tsx'), 'utf8');
+  const settings = fs.readFileSync(path.join(V2, 'shell', 'SettingsPage.tsx'), 'utf8');
   assert.match(fs.readFileSync(path.join(V2, 'lib', 'settings-search.ts'), 'utf8'), /'Account', 'Devices', 'Assistant', 'Memory', 'Integrations', 'Privacy', 'Your data', 'Providers', 'Engine'/);
   assert.match(settings, /<AccountPane \/>[\s\S]*<IntegrationsPane \/>[\s\S]*<PrivacyPane[\s\S]*<DataPane \/>[\s\S]*<EnginePane \/>/);
 });
@@ -340,7 +340,7 @@ test('Agent Workspace Mode: three presets, normalized, default Briefing Hub, pic
   assert.equal(DEFAULT_LAYOUT.agentMode, 'briefing');
   assert.equal(normalizeLayout({ agentMode: 'console' }).agentMode, 'console');
   assert.equal(normalizeLayout({ agentMode: 'bogus' }).agentMode, 'briefing');
-  const settings = fs.readFileSync(path.join(V2, 'shell', 'SettingsDialog.tsx'), 'utf8');
+  const settings = fs.readFileSync(path.join(V2, 'shell', 'SettingsPage.tsx'), 'utf8');
   assert.match(settings, /<Section title="Agent workspace mode"[\s\S]*<AgentModePicker value=\{layout\.agentMode\}/);
   assert.match(settings, /role="radiogroup" aria-label="Agent workspace mode"/);
   const agents = fs.readFileSync(path.join(V2, 'surfaces', 'Agents.tsx'), 'utf8');
@@ -357,7 +357,7 @@ test('Briefing Hub opens with what matters: away summary, approvals first, diff 
   assert.match(agents, /agents\.away\.title/);
   assert.match(agents, /aria-label=\{t\('agents\.feed\.needsAria'\)\} role="feed"[\s\S]*aria-label=\{t\('agents\.feed\.updatesAria'\)\} role="feed"/);
   assert.match(agents, /\{item\.diff && <DiffBlock diff=\{item\.diff\} \/>\}/);
-  assert.match(agents, /\{item\.browser && onBrowser && <Button[^>]*>.*t\('agents\.openBrowser'\)/, 'remote browser only where it is needed (and only with the switch on)');
+  assert.match(agents, /\{item\.browser && onBrowser && <(?:Button|button)[^>]*>.*t\('agents\.openBrowser'\)/, 'remote browser only where it is needed (and only with the switch on)');
   assert.match(agents, /t\('agents\.flow\.open'\)/);
   const mock = fs.readFileSync(path.join(V2, 'data', 'mock.ts'), 'utf8');
   assert.match(mock, /state: 'gate'/);
@@ -369,7 +369,7 @@ test('parity: Stop generating, global shortcuts, one Search chats button in the 
   assert.match(composer, /aria-label=\{t\('chat\.composer\.stop'\)\} onClick=\{onStop\}/);
   assert.match(fs.readFileSync(path.join(V2, 'surfaces', 'Chat.tsx'), 'utf8'), /streaming=\{chat\.streaming\} onStop=\{chat\.stop\}/);
   const shell = fs.readFileSync(path.join(V2, 'shell', 'AppShell.tsx'), 'utf8');
-  assert.match(shell, /k === 'k'[\s\S]*RAIL_SEARCH_EVENT[\s\S]*k === ','[\s\S]*setSettingsOpen\(true\)[\s\S]*k === 'o' && e\.shiftKey/);
+  assert.match(shell, /k === 'k'[\s\S]*RAIL_SEARCH_EVENT[\s\S]*k === ','[\s\S]*openSettingsPage\(\)[\s\S]*k === 'o' && e\.shiftKey/);
   const rail = fs.readFileSync(path.join(V2, 'shell', 'Rail.tsx'), 'utf8');
   assert.equal(rail.match(/aria-label=\{t\('rail\.searchChats'\)\}/g).length, 1);
 });
@@ -403,8 +403,8 @@ test('QA batch: replies render Markdown, the Thinking panel folds, sample-data p
   assert.match(read('surfaces', 'Agents.tsx'), /function LiveTools[\s\S]*fetchPermittedTools\(null, 'chat'\)/);
   assert.match(read('surfaces', 'Agents.tsx'), /decideTask\(task\.projectId, task\.id, approval\.id, decision\)/);
   // Sample cards cannot be answered, and a project page starts a chat inside its project.
-  assert.match(read('surfaces', 'Agents.tsx'), /<Button size="sm" disabled title=\{t\('agents\.sample\.cardNoAgent'\)\}>\{t\('agents\.approve'\)\}<\/Button>/);
-  assert.match(read('surfaces', 'Agents.tsx'), /<Button size="sm" variant="ghost" disabled title=\{t\('agents\.sample\.cardNoAgent'\)\}>\{t\('agents\.deny'\)\}<\/Button>/);
+  assert.match(read('surfaces', 'Agents.tsx'), /<button type="button" className="btn sm ink" disabled title=\{t\('agents\.sample\.cardNoAgent'\)\}>\{t\('agents\.approve'\)\}<\/button>/);
+  assert.match(read('surfaces', 'Agents.tsx'), /<button type="button" className="btn sm ghost" disabled title=\{t\('agents\.sample\.cardNoAgent'\)\}>\{t\('agents\.deny'\)\}<\/button>/);
   assert.doesNotMatch(read('surfaces', 'Agents.tsx'), /setSampleDecided/, 'a sample card has no answered state (#328: the dead Approved/Denied/Undo branch is gone)');
   assert.match(read('surfaces', 'Projects.tsx'), /queueProjectChat\(\{ chatId: id, projectId: project\.id, text \}\)/);
   // The open chat's own project wins; a chat that has no row yet is filed where it was started (looked up for the chat open now).

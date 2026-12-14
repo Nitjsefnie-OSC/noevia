@@ -1,0 +1,198 @@
+/* Ported from ui-redesign/2026-12-12/prototype/index.html — AREA: base, composer, agent screen, approvals (rows), mobile.
+   Class names and values are the prototype's own. */
+.muted { color: var(--text-muted) } .subtle { color: var(--text-subtle) } .sm { font-size: 13px } .xs { font-size: 12px }
+.fw5 { font-weight: 500 } .num { font-variant-numeric: tabular-nums } .grow { flex: 1; min-width: 0 }
+.mt-2 { margin-top: var(--sp-2) } .mt-3 { margin-top: var(--sp-3) } .mt-4 { margin-top: var(--sp-4) } .mt-6 { margin-top: var(--sp-6) }
+.display { font-family: var(--display-font); font-weight: 400; letter-spacing: -.02em; line-height: 1.12 }
+.tag { display: inline-flex; align-items: center; gap: var(--sp-1); height: 20px; padding: 0 var(--sp-2); border-radius: var(--radius-sm); background: var(--field); color: var(--text-muted); font-size: 12px; white-space: nowrap }
+.preview { display: inline-flex; flex: none; height: 18px; align-items: center; padding: 0 var(--sp-2); border-radius: var(--radius-sm); border: 1px solid var(--border-strong); color: var(--text-subtle); font-size: 11px; font-weight: 500; letter-spacing: .01em; white-space: nowrap }
+
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--icon-gap); height: var(--control-h); padding: 0 var(--sp-4); border-radius: var(--radius-md); font-size: 14px; font-weight: 500; white-space: nowrap; background: var(--field); color: var(--text); transition: transform var(--dur-fast) var(--ease-out), background-color var(--dur-fast) ease }
+.btn:active { transform: scale(.97) }
+.btn.ink { background: var(--text); color: var(--bg) }
+.btn.ghost { background: transparent; color: var(--text-muted) }
+.btn.sm { height: var(--control-sm); padding: 0 var(--sp-3); font-size: 13px }
+.btn.danger { color: var(--danger) }
+.btn[disabled], .btn:disabled { opacity: .5; cursor: default }
+@media (hover: hover) and (pointer: fine) {
+  .btn:not([disabled]):hover { background: var(--selected) } .btn.ink:not([disabled]):hover { background: color-mix(in oklab, var(--text) 86%, var(--bg)) }
+  .btn.ghost:hover { background: var(--hover); color: var(--text) }
+}
+
+.list { background: var(--surface); border-radius: var(--radius-lg); overflow: hidden }
+.list > * + * { border-top: 1px solid var(--border) }
+.sec-label { display: flex; align-items: center; gap: var(--sp-2); font-size: 13px; color: var(--text-subtle); margin: var(--section) 0 var(--label) }
+.sec-label b, .sec-label h2 { font-weight: 500; color: var(--text-muted); font-size: inherit; margin: 0 }
+
+/* composer */
+.composer { background: var(--elevated); border-radius: var(--radius-xl); box-shadow: var(--shadow-raised); padding: var(--sp-3) var(--sp-3) var(--sp-2); transition: box-shadow var(--dur-base) ease }
+[data-theme="dark"] .composer { box-shadow: inset 0 0 0 1px var(--border) }
+.composer:focus-within { box-shadow: var(--shadow-raised), 0 0 0 1px color-mix(in oklab, var(--accent) 50%, transparent) }
+.composer textarea { display: block; width: 100%; min-height: 48px; max-height: 220px; resize: none; border: 0; outline: 0; background: transparent; padding: var(--sp-half) var(--sp-1); font-size: 15px; line-height: 1.5; color: var(--text) }
+.composer textarea::placeholder { color: var(--text-subtle) }
+.comp-row { display: flex; align-items: center; gap: var(--sp-half); margin-top: var(--sp-2) }
+.chip-btn { position: relative; display: inline-flex; align-items: center; gap: var(--sp-1); white-space: nowrap; height: var(--control-sm); padding: 0 var(--sp-2); border-radius: var(--radius-md); font-size: var(--fs-row); color: var(--text-muted); transition: background-color var(--dur-fast) ease, transform var(--dur-fast) var(--ease-out) }
+.chip-btn:active { transform: scale(.97) }
+.chip-btn.on, .chip-btn[aria-pressed="true"] { background: var(--selected); color: var(--text) }
+.send.stop { background: var(--selected); color: var(--text) }
+.chip-s { display: none }
+@media (hover: hover) and (pointer: fine) { .chip-btn:hover { background: var(--hover); color: var(--text) } }
+.send { width: var(--control-sm); height: var(--control-sm); flex: none; border-radius: 50%; display: grid; place-items: center; background: var(--accent); color: var(--accent-fg); margin-left: var(--sp-1); transition: transform var(--dur-fast) var(--ease-out), opacity var(--dur-fast) ease }
+.send:active { transform: scale(.92) }
+.send[disabled] { opacity: .45; cursor: default }
+.send .i { stroke-width: 2 }
+
+/* agent screen */
+.agent { max-width: calc(var(--composer-max) + var(--gutter) * 2); margin: 0 auto; padding: var(--sp-10) var(--gutter) var(--page-bottom) }
+.agent.empty { min-height: 100%; display: flex; flex-direction: column; justify-content: center; padding: var(--sp-9) var(--gutter) var(--sp-12) }
+.greet { display: flex; flex-direction: column; align-items: center; gap: var(--sp-4); margin-bottom: var(--sp-7); text-align: center }
+.greet .logo { width: 30px; height: 30px }
+.greet h1 { font-size: var(--text-display) }
+.under { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--sp-2); margin-top: var(--sp-3); font-size: var(--fs-label); color: var(--text-subtle); text-align: center }
+.banner { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--row-gap); padding: var(--sp-3) var(--card-pad); border-radius: var(--radius-lg); background: var(--surface); font-size: 14px; line-height: 1.5; margin-bottom: var(--sp-6) }
+.banner > .i { height: 1.5em }
+.banner > .grow, .banner > :not(.i):not(.btn) { flex: 1 1 200px; min-width: 0 }
+.banner > .btn { align-self: center }
+.banner.warn { background: var(--warn-soft) } .banner.warn > .i { color: var(--warning) }
+.banner.err > .i { color: var(--danger) }
+.run-row { display: flex; align-items: center; gap: var(--row-gap); width: 100%; min-height: 56px; padding: var(--sp-3) var(--card-pad); text-align: left; transition: background-color var(--dur-fast) ease }
+@media (hover: hover) and (pointer: fine) { .run-row:hover { background: var(--hover) } }
+.run-row, .needs-row { align-items: flex-start }
+.run-row .end, .run-row .live, .needs-row .acts, .needs-row .resolved { align-self: center }
+.lead { display: grid; place-items: center; flex: none; width: 7px; height: calc(var(--fs-t) * 1.35) }
+.run-row .t, .run-row .m, .needs-row .t, .needs-row .m { display: block; margin: 0 }
+.run-row .t { font-size: var(--fs-t); line-height: 1.35; font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.run-row .m { font-size: var(--fs-meta); color: var(--text-subtle); margin-top: var(--sp-half); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.run-row .end { font-size: var(--fs-meta); color: var(--text-subtle); white-space: nowrap }
+.live { display: inline-flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-meta); color: var(--text-muted); font-variant-numeric: tabular-nums; white-space: nowrap }
+.beat { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: none }
+.needs-row { display: flex; align-items: center; gap: var(--row-gap); min-height: 56px; padding: var(--sp-3) var(--sp-3) var(--sp-3) var(--card-pad) }
+.needs-row .t { font-size: var(--fs-t); line-height: 1.35; font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.needs-row .m { font-size: var(--fs-meta); color: var(--text-subtle); margin-top: var(--sp-half); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.needs-row .m code { color: var(--text-muted) }
+.needs-row .acts, .run-row .acts { display: flex; gap: var(--sp-2); flex: none; align-self: center }
+.needs-open { position: relative; text-align: left; min-width: 0; border-radius: var(--radius-md) }
+@media (hover: hover) and (pointer: fine) { .needs-open:hover .t { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--text-subtle) } }
+.resolved { font-size: 13px; color: var(--text-muted); display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) }
+
+@media (max-width: 767px) {
+  [data-agent-home], .chat-home, .thread, .dock { --gutter: var(--sp-4); --page-top: var(--sp-6); --page-bottom: var(--sp-9) }
+  .agent { padding-top: var(--sp-7) }
+  .greet h1 { font-size: var(--fs-h1m) }
+  .needs-row { flex-wrap: wrap }
+  .needs-row .acts { width: 100%; justify-content: flex-end }
+  .chip-l { display: none } .chip-s { display: inline }
+  .btn, .chip-btn { min-height: var(--tap) } .icon-btn { width: var(--tap); height: var(--tap) } .send { width: var(--tap); height: var(--tap) }
+}
+
+/* classic chat */
+.chat-home { max-width: calc(var(--composer-max) + var(--gutter) * 2); margin: 0 auto; min-height: 100%; display: flex; flex-direction: column; justify-content: center; padding: var(--sp-9) var(--gutter) var(--sp-12) }
+.chat-home-body { display: flex; flex-direction: column; min-width: 0 }
+.suggest { display: grid; gap: var(--sp-half); margin-top: var(--sp-6); list-style: none; padding: 0 }
+.suggest button { display: flex; align-items: flex-start; gap: var(--row-gap); width: 100%; padding: var(--sp-3); border-radius: var(--radius-md); color: var(--text-muted); font-size: 15px; line-height: 1.35; text-align: left }
+.suggest .i { color: var(--text-subtle); height: 1.35em }
+@media (hover: hover) and (pointer: fine) { .suggest button:hover { background: var(--hover); color: var(--text) } }
+.thread { max-width: calc(var(--prose-max) + var(--gutter) * 2); margin: 0 auto; padding: var(--page-top) var(--gutter) var(--sp-6); display: grid; gap: var(--sp-6) }
+.msg-u { justify-self: end; max-width: 80%; padding: var(--sp-3) var(--sp-4); border-radius: var(--radius-xl); background: var(--surface); font-size: 15px }
+.msg-a { font-size: 15px; line-height: 1.65 }
+.dock { padding: var(--sp-2) var(--gutter) var(--sp-5); background: var(--bg) }
+.dock > * { max-width: var(--composer-max); margin-inline: auto }
+@media (max-width: 767px) { .chat-home:has(textarea:focus) { padding-top: var(--sp-3) } }
+
+/* Agents: approvals, diffs, feed cards (prototype .appr / .diff / .kbd) */
+.appr { margin-top: var(--sp-3); border-radius: var(--radius-lg); background: var(--warn-soft); overflow: hidden }
+.appr-h { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--row-gap); padding: var(--sp-4) var(--card-pad) var(--sp-2) }
+.appr-h .i { color: var(--warning) }
+.appr-h b { font-weight: 600; font-size: var(--fs-t) }
+.appr-sub { padding: 0 var(--card-pad) var(--sp-3) var(--sp-9); font-size: 13px; color: var(--text-muted) }
+.diff { margin: 0 var(--card-pad); padding: var(--sp-2) var(--sp-3); border-radius: var(--radius-md); background: color-mix(in oklab, var(--bg) 55%, transparent); font: var(--fs-meta)/1.65 var(--mono-font); color: var(--text-muted); overflow: auto; max-height: 190px; white-space: pre }
+.diff .a { color: var(--success) }
+.diff .d { color: var(--danger) }
+.appr-f { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); padding: var(--sp-3) var(--card-pad) var(--sp-4) }
+.appr-f .hint { font-size: var(--fs-meta); color: var(--text-subtle) }
+.kbd { display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 var(--sp-1); border-radius: var(--radius-sm); background: var(--field); font: 600 11px var(--ui-font); color: var(--text-muted) }
+.appr-done { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin-top: var(--sp-3); padding: var(--sp-3) var(--card-pad); border-radius: var(--radius-lg); background: var(--surface); font-size: var(--fs-row); color: var(--text-muted) }
+.lede { color: var(--text-muted); max-width: 62ch; margin-top: var(--sp-2) }
+.feed-card { display: flex; flex-direction: column; gap: var(--sp-3); padding: var(--card-pad); border-radius: var(--radius-lg); background: var(--surface) }
+.feed-card.warn { background: var(--warn-soft) }
+
+/* Projects library (prototype .pgrid / .pcard) */
+.pgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); gap: var(--sp-3) }
+.pcard { display: block; padding: var(--card-pad); border-radius: var(--radius-lg); background: var(--surface); text-align: left; min-height: 128px; transition: background-color var(--dur-fast) ease }
+@media (hover: hover) and (pointer: fine) { .pcard:hover { background: color-mix(in oklab, var(--text) 8%, var(--surface)) } }
+.pcard .t { display: flex; align-items: center; gap: var(--icon-gap); font-weight: 500 }
+.pcard .d { display: block; font-size: var(--fs-row); color: var(--text-muted); margin-top: var(--sp-2) }
+.pcard .m { display: flex; justify-content: space-between; gap: var(--sp-3); font-size: var(--fs-meta); color: var(--text-subtle); margin-top: var(--sp-4) }
+.h1 { font-size: var(--fs-h1) }
+
+/* Diary head (prototype .diary-head) */
+.diary-head { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--sp-3) var(--sp-4) }
+.diary-head-t { flex: 1 1 240px; min-width: 0 }
+.diary-priv-line { margin-top: var(--sp-2); font-size: var(--fs-row); color: var(--text-muted); line-height: 1.5; max-width: 66ch }
+
+/* Diary composer card (prototype .dcomp) */
+.dcomp { background: var(--elevated); border-radius: var(--radius-xl); box-shadow: var(--shadow-raised); padding: var(--sp-3) var(--sp-4); display: flex; flex-direction: column; gap: var(--sp-2) }
+:root[data-theme="dark"] .dcomp, [data-theme="dark"] .dcomp { box-shadow: inset 0 0 0 1px var(--border) }
+.dcomp-h { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-2); font-size: 13px; color: var(--text-muted) }
+.dcomp textarea { width: 100%; resize: vertical; background: transparent; border: 0; outline: 0 }
+.dcomp-f { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-2) }
+.dcomp-acts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin-left: auto }
+
+/* Engine (prototype .inf card) */
+.inf { border-radius: var(--radius-xl); background: var(--surface); padding: var(--sp-5) var(--sp-6) }
+.inf .where { font-size: 13px; color: var(--text-subtle) }
+
+/* Engine live card pieces (prototype .inf-head / .inf-grid / .die / .tps) and list rows (.lrow) */
+.inf-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3) }
+.inf-head h2 { font-size: 15px; font-weight: 600 }
+.inf-grid { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: var(--sp-6) }
+@container page (max-width: 820px) { .inf-grid { grid-template-columns: minmax(0, 1fr) } }
+.die { padding: var(--sp-3); border-radius: var(--radius-md); background: var(--bg) }
+.tps-fig { font-size: var(--fs-tps); font-weight: 500; letter-spacing: -.02em; font-variant-numeric: tabular-nums }
+.inf [data-machine], .inf [data-device-card], .inf [data-activity] { background: var(--bg); border-radius: var(--radius-md) }
+.lrow { display: flex; align-items: center; gap: var(--row-gap); min-height: 56px; padding: var(--sp-3) var(--card-pad); width: 100%; text-align: left }
+.lrow .t { font-size: var(--fs-t); line-height: 1.35; font-weight: 400; color: var(--text) }
+.lrow .m { font-size: var(--fs-meta); color: var(--text-subtle); margin-top: var(--sp-half); overflow-wrap: anywhere }
+
+/* Settings (prototype .seg / .tiles / .tile / .h2 / .help) */
+.seg { display: inline-flex; flex-wrap: wrap; max-width: 100%; padding: var(--sp-half); gap: var(--sp-half); border-radius: var(--radius-full); background: var(--surface) }
+.seg > button { position: relative; flex: none; height: var(--control-sm); padding: 0 var(--sp-3); border-radius: var(--radius-full); font-size: var(--fs-row); white-space: nowrap; color: var(--text-muted); transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease }
+.seg > button[aria-selected="true"], .seg > button[aria-checked="true"] { background: var(--selected); color: var(--text) }
+.h2 { font-size: 15px; font-weight: 600; letter-spacing: -.005em }
+.help { font-size: var(--fs-row); color: var(--text-muted); margin-bottom: var(--sp-3); max-width: 62ch }
+.tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-3) }
+.tile { display: grid; justify-items: center; align-content: center; gap: var(--sp-2); min-height: 80px; padding: var(--sp-4) var(--sp-2); border-radius: var(--radius-lg); background: var(--surface); font-size: 14px; color: var(--text-muted); transition: box-shadow var(--dur-fast) ease }
+.tile.left { justify-items: start; text-align: left; padding: var(--sp-4) }
+.tile[aria-checked="true"], .tile[aria-pressed="true"] { box-shadow: inset 0 0 0 1.5px var(--accent); color: var(--text) }
+
+/* Settings page (prototype .settings / .snav / .sbody) */
+.settings { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: var(--sp-8); max-width: var(--page-max); margin: 0 auto; padding: var(--page-top) var(--gutter) var(--page-bottom) }
+.snav { position: sticky; top: 0; align-self: start; display: grid; gap: var(--sp-half) }
+.snav-group { display: grid; gap: var(--sp-half) }
+.snav .grp { font-size: var(--fs-meta); font-weight: 400; color: var(--text-subtle); padding: var(--sp-4) var(--sp-2) var(--sp-1) }
+.snav-group:first-of-type .grp { padding-top: 0 }
+.snav button { position: relative; min-height: var(--row-h); padding: 0 var(--sp-2); border-radius: var(--radius-md); text-align: left; font-size: 14px; color: var(--text-muted); white-space: nowrap }
+.snav button[aria-current="page"] { background: var(--selected); color: var(--text) }
+@media (hover: hover) and (pointer: fine) { .snav button:hover { background: var(--hover); color: var(--text) } }
+.sbody { min-width: 0 }
+/* The single child of a phone-layout Settings (the list or the page) takes the whole row, whatever the window width: same condition as useIsMobile in SettingsPage.tsx. */
+.settings > .snav-list, .settings > .sbody-only { grid-column: 1 / -1 }
+.sbody h1 { font-family: var(--display-font); font-weight: 400; font-size: var(--fs-h1m); line-height: 1.2; letter-spacing: -.015em }
+.back { position: relative; display: inline-flex; align-items: center; gap: var(--sp-1); height: var(--control-sm); padding: 0 var(--sp-2) 0 var(--sp-1); margin-left: calc(var(--sp-1) * -1); border-radius: var(--radius-md); color: var(--text-muted); font-size: var(--fs-row) }
+@media (hover: hover) and (pointer: fine) { .back:hover { background: var(--hover); color: var(--text) } }
+@media (max-width: 767px) {
+  .settings { grid-template-columns: minmax(0, 1fr); gap: var(--sp-4); padding-inline: var(--gutter) }
+  .snav { position: static }
+  .snav button { min-height: var(--tap) ; font-size: var(--fs-t); color: var(--text); background: var(--surface); border-radius: 0; padding: 0 var(--card-pad) }
+  .snav-group { gap: 0; border-radius: var(--radius-lg); overflow: hidden }
+  .snav-group + .snav-group { margin-top: var(--sp-3) }
+  .back { min-height: var(--tap) }
+}
+
+/* Theme presets: compact two-column rows, dot + name, a check on the chosen one (prototype .swatch / .preset-grid). */
+.swatch { display: flex; align-items: center; gap: var(--row-gap); min-height: var(--tap); padding: var(--sp-2) var(--sp-4); border-radius: var(--radius-lg); background: var(--surface); font-size: 14px; text-align: left }
+.swatch[aria-pressed="true"] { box-shadow: inset 0 0 0 1.5px var(--accent) }
+.swatch i { width: 12px; height: 12px; flex: none; border-radius: var(--radius-full); background: var(--accent) }
+.swatch[aria-pressed="true"]::after { content: ""; flex: none; margin-left: auto; width: 9px; height: 5px; border: solid var(--accent); border-width: 0 0 1.5px 1.5px; transform: translateY(-2px) rotate(-45deg) }
+.preset-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-3) }
+@media (max-width: 480px) { .swatch { padding: var(--sp-2) var(--sp-3); gap: var(--sp-2); font-size: var(--fs-row) } }

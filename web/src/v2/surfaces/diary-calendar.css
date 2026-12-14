@@ -4,7 +4,7 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: var(--sp-1);
 }
 .journal-view {
   width: fit-content;
@@ -28,7 +28,7 @@
 .journal-view [aria-pressed="true"], .journal-picker [aria-pressed="true"] { background: var(--selected); font-weight: 600; color: var(--text); }
 .journal-calendar button:disabled, .journal-picker button:disabled { opacity: 0.35; }
 .journal-toolbar svg, .journal-day-nav svg { width: 16px; height: 16px; }
-.journal-toolbar .journal-heading { font-family: var(--font-display); font-size: var(--text-xl); gap: 4px; padding: 0; }
+.journal-toolbar .journal-heading { font-family: var(--font-display); font-size: 20px; font-weight: 400; letter-spacing: -.015em; gap: 4px; padding: 0 var(--sp-2); }
 .journal-today { margin-inline-start: auto; background: var(--surface); }
 .journal-day-nav { display: flex; align-items: center; flex-wrap: wrap; }
 .journal-day-nav button:disabled { opacity: 0.35; }
@@ -41,14 +41,14 @@
 .journal-status > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .journal-status button { flex: none; text-decoration: underline; }
 .journal-days { display: grid; grid-template-columns: repeat(7, minmax(44px, 1fr)); gap: 4px; text-align: center; }
-.journal-days > span { line-height: 32px; overflow-wrap: anywhere; }
+.journal-days > span { height: var(--sp-6); line-height: var(--sp-6); font-size: 12px; font-weight: 500; letter-spacing: .01em; color: var(--text-subtle); overflow-wrap: anywhere; }
 .journal-days button, .journal-months button { position: relative; padding: 0 0 4px; font-variant-numeric: tabular-nums; }
-.journal-days button { height: 48px; }
+.journal-days button { height: var(--sp-9); font-size: 14px; color: var(--text); }
 .journal-days [data-written] { background: var(--surface); }
 .journal-days [aria-current="date"] { box-shadow: inset 0 0 0 1px var(--accent); font-weight: 600; }
 .journal-dots, .journal-legend span span { color: var(--accent); }
 .journal-dots { position: absolute; bottom: 2px; line-height: 12px; }
-.journal-legend { gap: 12px; padding-block: 8px; }
+.journal-legend { gap: 12px; padding-block: 8px; font-size: 12px; color: var(--text-subtle); }
 .journal-column :is(.journal-calendar, .journal-view) button:focus-visible, .journal-picker button:focus-visible, .journal-day-nav button:focus-visible {
   outline: 2px solid var(--text);
   outline-offset: -2px;
@@ -87,3 +87,6 @@
 .journal-sheet { padding: 4px 16px 16px; overflow-y: auto; }
 @media (hover: hover) { .journal-summary-days button:hover { background: var(--hover); } }
 .journal-column.journal-wide [role="tabpanel"] > :not(.journal-calendar):not(.journal-view) { width: 100%; max-width: var(--diary-max); }
+.journal-legend .journal-keys { margin-inline-start: auto; color: var(--text-subtle); font-size: 12px }
+.journal-body { display: flex; flex-direction: column; gap: var(--sp-6); margin-top: var(--sp-4) }
+.journal-main { min-width: 0 }

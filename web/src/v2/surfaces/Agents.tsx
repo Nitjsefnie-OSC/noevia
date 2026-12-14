@@ -28,7 +28,7 @@ import { AgentHome } from './AgentHome';
 import { RunTimeline } from './RunTimeline';
 import { AgentActivityCard } from './AgentActivityCard';
 import { FOCUS_RUN_EVENT } from '../shell/agent-recent';
-import { go, useHashParts, useSubroute } from '../shell/routes';
+import { go, goPath, useHashParts, useSubroute } from '../shell/routes';
 import { useShell } from '../shell/shell-context';
 import { AGENT_MODES, type AgentMode } from '../shell/layout-model';
 import { Progress } from '../components/ui/progress';
@@ -379,7 +379,7 @@ function FeedCardShell({ item, children, tone, live, onDismiss }: { item: FeedIt
   const t = useT();
   const Icon = FEED_ICON[item.kind];
   return (
-    <article className={cn('flex animate-message-in flex-col gap-2.5 rounded-lg bg-surface p-4', tone === 'warning' ? 'bg-warning/10' : '')}>
+    <article className={cn('feed-card animate-message-in', tone === 'warning' && 'warn')}>
       <header className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <Icon className={cn('size-4 shrink-0', item.kind === 'briefing' ? 'text-brand' : 'text-fg-muted')} strokeWidth={1.75} />
         <h3 className="min-w-0 flex-1 basis-40 text-sm font-medium sm:truncate">{item.title}</h3>
@@ -445,17 +445,17 @@ function ApprovalCard({
           </div>
         ) : (
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" disabled={busy} onClick={() => void submit('approve')}>{t('agents.approve')}</Button>
-            <Button size="sm" variant="ghost" disabled={busy} onClick={() => void submit('reject')}>{t('agents.deny')}</Button>
-            {item.browser && onBrowser && <Button size="sm" variant="outline" className="ml-auto" onClick={onBrowser}><Monitor /> {t('agents.openBrowser')}</Button>}
+            <button type="button" className="btn sm ink" disabled={busy} onClick={() => void submit('approve')}>{t('agents.approve')}</button>
+            <button type="button" className="btn sm ghost" disabled={busy} onClick={() => void submit('reject')}>{t('agents.deny')}</button>
+            {item.browser && onBrowser && <button type="button" className="btn sm ml-auto" onClick={onBrowser}><Monitor className="i" /> {t('agents.openBrowser')}</button>}
           </div>
         )
       ) : (
         <div className="flex flex-wrap gap-2">
           {/* A sample card: nothing is connected, so it cannot be answered (it must never say "Approved"). */}
-          <Button size="sm" disabled title={t('agents.sample.cardNoAgent')}>{t('agents.approve')}</Button>
-          <Button size="sm" variant="ghost" disabled title={t('agents.sample.cardNoAgent')}>{t('agents.deny')}</Button>
-          {item.browser && onBrowser && <Button size="sm" variant="outline" className="ml-auto" onClick={onBrowser}><Monitor /> {t('agents.openBrowser')}</Button>}
+          <button type="button" className="btn sm ink" disabled title={t('agents.sample.cardNoAgent')}>{t('agents.approve')}</button>
+          <button type="button" className="btn sm ghost" disabled title={t('agents.sample.cardNoAgent')}>{t('agents.deny')}</button>
+          {item.browser && onBrowser && <button type="button" className="btn sm ml-auto" onClick={onBrowser}><Monitor className="i" /> {t('agents.openBrowser')}</button>}
         </div>
       )}
     </FeedCardShell>
@@ -840,20 +840,24 @@ function CodeApprovalCard({ task, onDone }: { task: { id: string; projectId: str
   if (approval === undefined) return <p className="pb-2 text-xs text-fg-subtle">{t('agents.code.loading')}</p>;
   if (!approval) return <p role={error ? 'alert' : undefined} className="pb-2 text-xs text-fg-muted">{error || t('agents.code.notWaiting')}</p>;
   return (
-    <div className="mb-2 flex flex-col gap-2 rounded-md p-3 text-sm bg-warning/10">
-      <span className="font-medium">{approval.title}</span>
-      {approval.command && <code className="break-words rounded-sm bg-surface px-2 py-1 font-mono text-xs">{approval.command}</code>}
-      {approval.paths.length > 0 && <span className="break-words font-mono text-xs text-fg-muted">{approval.paths.join(', ')}</span>}
-      {approval.reason && <span className="text-xs text-fg-muted">{approval.reason}</span>}
-      {approval.diff && (
-        <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-sm bg-surface p-2 font-mono text-xs">{`${approval.diff.path}\n${approval.diff.newText ?? t('agents.code.fileRemoved')}`}</pre>
+    <div className="appr">
+      <div className="appr-h"><ShieldCheck className="i" strokeWidth={1.6} /><b>{approval.title}</b></div>
+      {(approval.command || approval.paths.length > 0 || approval.reason) && (
+        <div className="appr-sub">
+          {approval.command && <code className="break-words font-mono">{approval.command}</code>}
+          {approval.paths.length > 0 && <div className="break-words font-mono">{approval.paths.join(', ')}</div>}
+          {approval.reason && <div>{approval.reason}</div>}
+        </div>
       )}
-      {error && <p role="alert" className="text-xs text-danger">{error}</p>}
-      <span className="flex flex-wrap gap-2">
-        <Button size="sm" variant="brand" disabled={busy} onClick={() => void decide('approve')}>{t('agents.approve')}</Button>
-        <Button size="sm" variant="secondary" disabled={busy} onClick={() => void decide('approve_all')}>{t('agents.code.allowTask')}</Button>
-        <Button size="sm" variant="ghost" disabled={busy} onClick={() => void decide('deny')}>{t('agents.deny')}</Button>
-      </span>
+      {approval.diff && (
+        <pre className="diff">{`${approval.diff.path}\n${approval.diff.newText ?? t('agents.code.fileRemoved')}`}</pre>
+      )}
+      {error && <p role="alert" className="appr-sub text-danger">{error}</p>}
+      <div className="appr-f">
+        <button type="button" className="btn sm ink" disabled={busy} onClick={() => void decide('approve')}>{t('agents.approve')}</button>
+        <button type="button" className="btn sm" disabled={busy} onClick={() => void decide('approve_all')}>{t('agents.code.allowTask')}</button>
+        <button type="button" className="btn sm ghost" disabled={busy} onClick={() => void decide('deny')}>{t('agents.deny')}</button>
+      </div>
     </div>
   );
 }
@@ -914,7 +918,9 @@ export function TasksTab({
 }) {
   const t = useT();
   const [filter, setFilter] = useState<TaskFilter>(live ? 'active' : 'today');
-  useEffect(() => { setFilter(live ? 'active' : 'today'); }, [live]);
+  // A focused run (#/agents/tasks/<run>) shows every task, also after the backend finishes loading:
+  // the default "active" view would hide a finished run and land on "No tasks here."
+  useEffect(() => { setFilter(focus ? 'all' : live ? 'active' : 'today'); }, [live, focus]);
   const listRef = useRef<HTMLUListElement>(null);
   const focusAfterRef = useRef<string | null>(null);
   const [sampleTasks, setSampleTasks] = useState<AgentTask[]>(TASKS);
@@ -922,7 +928,7 @@ export function TasksTab({
   const [channel, setChannel] = useState<string>(channels[0] ?? 'general');
   const [actionError, setActionError] = useState<string | null>(null);
   const focusRef = useRef<HTMLLIElement>(null);
-  useEffect(() => { if (focus) { setFilter('all'); window.setTimeout(() => focusRef.current?.scrollIntoView({ block: 'nearest' }), 0); } }, [focus]);
+  useEffect(() => { if (focus) window.setTimeout(() => focusRef.current?.scrollIntoView({ block: 'nearest' }), 0); }, [focus]);
   useEffect(() => { if (channels.length > 0 && !channels.includes(channel)) setChannel(channels[0]); }, [channels, channel]);
 
   const tasks = live ? (liveRuns ?? []) : sampleTasks;
@@ -1348,23 +1354,13 @@ function Inspector({ tab, onTab, output }: { tab: InspectorTab; onTab: (tab: Ins
 
 /** AG-UI style inline diff: the exact lines an agent wants to change, before you approve. */
 function DiffBlock({ diff }: { diff: { file: string; lines: { kind: 'same' | 'add' | 'del'; text: string }[] } }) {
-  const add = diff.lines.filter((l) => l.kind === 'add').length;
-  const del = diff.lines.filter((l) => l.kind === 'del').length;
   return (
-    <figure className="overflow-hidden rounded-md bg-bg">
-      <figcaption className="flex items-center gap-2 border-b border-border px-2.5 py-1.5 font-mono text-xs text-fg-subtle">
-        <FileText className="size-3.5 shrink-0" />
-        <span className="min-w-0 flex-1 truncate">{diff.file}</span>
-        <span className="text-success">+{add}</span><span className="text-danger">−{del}</span>
-      </figcaption>
-      <pre className="overflow-x-auto py-1 font-mono text-xs"><div className="w-max min-w-full">
-        {diff.lines.map((l, i) => (
-          <div key={i} className={cn('px-2.5', l.kind === 'add' && 'bg-hover text-success', l.kind === 'del' && 'text-danger line-through decoration-danger', l.kind === 'same' && 'text-fg-subtle')}>
-            {l.kind === 'add' ? '+ ' : l.kind === 'del' ? '− ' : '  '}{l.text}
-          </div>
-        ))}
-      </div></pre>
-    </figure>
+    <pre className="diff" aria-label={diff.file}>
+      {diff.file}{'\n'}
+      {diff.lines.map((l, i) => (
+        <span key={i} className={l.kind === 'add' ? 'a' : l.kind === 'del' ? 'd' : undefined}>{l.kind === 'add' ? '+ ' : l.kind === 'del' ? '− ' : '  '}{l.text}{'\n'}</span>
+      ))}
+    </pre>
   );
 }
 
@@ -1765,7 +1761,8 @@ export function AgentsSurface() {
   const liveCode = useActiveTasks();
   const needsYou = live && backend.summary ? backend.summary.needsYou : liveCode.needsYou;
   const running = live && backend.summary ? backend.summary.running : liveCode.tasks.filter((t) => t.status === 'running').length;
-  const onTask = (id: string) => { setFocusTask(id); go('agents', 'tasks'); };
+  // The address names the run (#/agents/tasks/<run>), so a reload or a shared link opens the same run.
+  const onTask = (id: string) => { setFocusTask(id); goPath('agents', 'tasks', id); };
   const inspector = unfinished ? <Inspector tab={inspectorTab} onTab={setInspectorTab} output={output} /> : undefined;
 
   // A failed first read is not "no agent runner": show the real error in place of the sample claim.

@@ -290,8 +290,8 @@ async function until(d, fn, what, ms = 15000) {
 }
 /** Settings opens with its keyboard shortcut (⌘,): a click in jsdom is read by the dialog as an outside interaction and closes it again. */
 const openSettings = async (d) => {
-  // The first press also fetches the dialog's code; jsdom's focus handling can close the dialog the instant it mounts, so the shortcut is pressed again until it stays open.
-  for (let i = 0; i < 6 && !d.q('[role="dialog"]'); i++) {
+  // The first press also fetches the page's code, so the shortcut is pressed again until the Settings page is on screen.
+  for (let i = 0; i < 6 && !d.q('[data-settings-page]'); i++) {
     await d.act(async () => { d.w.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: ',', metaKey: true, bubbles: true })); });
     await d.settle(400);
   }
@@ -334,6 +334,8 @@ test('the shell and the chat home are written in the account language, the langu
       assert.ok(d.byText('li', 'Erkläre mir etwas einfach'), 'a starter, in German');
       assert.deepEqual(rawKeys(d), [], 'no raw key in German');
 
+      // Settings is a page that replaces the chat, so the rail (which stays) is what shows the language change in place.
+      const sameRail = d.q('[aria-label="Chats durchsuchen"]');
       // Settings opens in German, and the language chooser is on the General page.
       await openSettings(d);
       await until(d, () => d.q('nav[aria-label="Einstellungsseiten"]'), 'Settings in German');
@@ -349,12 +351,11 @@ test('the shell and the chat home are written in the account language, the langu
       assert.deepEqual(rawKeys(d), [], 'no raw key in Settings');
 
       // Switch to Norwegian: the same elements change language in place, and the choice is saved to the account.
-      const sameBox = d.q('textarea');
       await d.act(async () => { select.value = 'nb-NO'; select.dispatchEvent(new d.w.Event('change', { bubbles: true })); });
       await d.settle(300);
       assert.deepEqual(saved.puts, [{ locale: 'nb-NO' }], 'saved through the account preference API');
-      assert.equal(sameBox.isConnected, true, 'no reload and no remount of the chat box');
-      assert.equal(sameBox.getAttribute('placeholder'), 'Hvordan kan jeg hjelpe deg i dag?');
+      assert.equal(sameRail.isConnected, true, 'no reload and no remount of the shell');
+      assert.equal(sameRail.getAttribute('aria-label'), 'Søk i chatter');
       assert.ok(d.q('[aria-label="Innstillingssider"]'), 'Settings itself is in Norwegian now');
       assert.ok(d.byText('*', 'Språket er lagret.'), `the confirmation is in the new language (status: ${[...d.qa('[role="status"]')].map((e) => e.textContent).join(' | ')})`);
       assert.deepEqual(rawKeys(d), []);
@@ -362,8 +363,12 @@ test('the shell and the chat home are written in the account language, the langu
       // And to English (US): the spelling follows.
       await d.act(async () => { const s = d.q('select[aria-label="Grensesnittspråk"]'); s.value = 'en-US'; s.dispatchEvent(new d.w.Event('change', { bubbles: true })); });
       await d.settle(300);
-      assert.equal(sameBox.getAttribute('placeholder'), 'How can I help you today?');
+      assert.equal(sameRail.getAttribute('aria-label'), 'Search chats');
       assert.deepEqual(saved.puts.map((p) => p.locale), ['nb-NO', 'en-US']);
+      // Back in the chat (Esc leaves the page), the composer is in the chosen language too.
+      await d.act(async () => { d.w.document.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+      await d.waitFor(() => d.q('textarea'), { what: 'the chat home after leaving Settings' });
+      assert.equal(d.q('textarea').getAttribute('placeholder'), 'How can I help you today?');
     });
   } finally { await lang.restore(); }
 });
@@ -386,8 +391,32 @@ test('a language that cannot be saved goes back to the previous one', async () =
       await lang.reg.whenReady('fr-FR', 8000);
       await d.act(async () => { select.value = 'fr-FR'; select.dispatchEvent(new d.w.Event('change', { bubbles: true })); });
       await d.settle(300);
-      assert.equal(d.q('textarea').getAttribute('placeholder'), 'How can I help you today?', 'back in English');
       assert.equal(d.q('select[aria-label="Interface language"]').value, 'en-GB');
+      await d.act(async () => { d.w.document.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+      await d.waitFor(() => d.q('textarea'), { what: 'the chat home after leaving Settings' });
+      assert.equal(d.q('textarea').getAttribute('placeholder'), 'How can I help you today?', 'back in English');
+    });
+  } finally { await lang.restore(); }
+});
+
+test('the chat composer changes language in place, on the same textarea, when the language changes while chat is open', async () => {
+  const lang = await languageProbe();
+  const saved = { locale: 'de-DE', puts: [] };
+  try {
+    await lang.setupLanguage('de-DE');
+    await withDom(server, { role: 'member', handler: shellStub(saved) }, async (d) => {
+      const { SignedInApp } = await d.ssr('/src/v2/shell/SignedIn.tsx');
+      await d.mount(d.React.createElement(SignedInApp));
+      await d.settle(300);
+      // Settings is a page that replaces the chat, so the language is changed here the way the chooser does (the local preference), with chat still mounted.
+      const box = d.q('textarea');
+      assert.equal(box.getAttribute('placeholder'), 'Wie kann ich dir heute helfen?');
+      assert.equal(await lang.reg.whenReady('nb-NO', 8000), true);
+      await d.act(async () => { lang.prefs.applyPreferencesLocally({ locale: 'nb-NO' }); });
+      await d.settle(300);
+      assert.equal(d.q('textarea'), box, 'the same textarea node, no remount');
+      assert.equal(box.isConnected, true);
+      assert.equal(box.getAttribute('placeholder'), 'Hvordan kan jeg hjelpe deg i dag?');
     });
   } finally { await lang.restore(); }
 });
@@ -524,7 +553,7 @@ const CONVERTED = [
   // The Unfinished-features switch is an administrator's developer tool (sample data), not translated: its two sentences stay English.
   { file: 'shell/LayoutEditor.tsx' },
   { file: 'shell/ModsPane.tsx' }, { file: 'shell/ModsPreview.tsx' },
-  { file: 'shell/SettingsDialog.tsx', allow: ['Agent workspace mode', 'How the Agents surface looks. Switch any time; it is also in the Agents header.'] },
+  { file: 'shell/SettingsPage.tsx', allow: ['Agent workspace mode', 'How the Agents surface looks. Switch any time; it is also in the Agents header.'] },
   { file: 'shell/SettingsPanes.tsx', only: ['PreferencesSection', 'PasskeysSection', 'LanguageSection', 'AccountPane', 'PrivacyPane', 'EnginePane', 'IntegrationsPane'] },
   // Phase B: Settings (Devices, Assistant, Memory, Your data, Members, Features, Backups, Web address, Integrations), setup and device approval.
   { file: 'shell/lazy.tsx' }, { file: 'shell/AutoRolesEditor.tsx' }, { file: 'shell/DevicesPane.tsx' }, { file: 'shell/AssistantPane.tsx' }, { file: 'shell/MemoryPane.tsx' }, { file: 'shell/BrainMemorySection.tsx' }, { file: 'data/memory-settings.ts' }, { file: 'shell/DataPane.tsx' }, { file: 'shell/AdminPanes.tsx' }, { file: 'shell/ServiceTokensPane.tsx' },

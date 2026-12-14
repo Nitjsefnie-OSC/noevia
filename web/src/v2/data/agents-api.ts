@@ -1,3 +1,4 @@
+import { clientTimeFields } from '../../shared/turn-time';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiFetch } from '../../shared/api';
 import {
@@ -137,7 +138,7 @@ export interface StartTaskInput {
 export async function startTaskRun(input: StartTaskInput): Promise<{ runId: string }> {
   const raw = (await agentsFetch('/api/agents/runs', {
     method: 'POST',
-    json: { kind: 'task', ...input },
+    json: { kind: 'task', ...input, ...clientTimeFields(undefined) },
   })) as { runId?: unknown };
   const runId = typeof raw?.runId === 'string' ? raw.runId : '';
   if (!runId) throw new AgentsApiError('Missing runId', 500, 'bad_response');

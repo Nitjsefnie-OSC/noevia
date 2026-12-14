@@ -175,6 +175,7 @@ pub mod sources;
 pub mod system_one;
 pub mod time;
 pub mod toolboxes;
+pub mod turn_times;
 pub mod tools_mode;
 pub mod vision;
 

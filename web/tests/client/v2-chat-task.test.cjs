@@ -135,7 +135,11 @@ test('sending in Task mode starts a task in the chosen repository, shows the car
     await d.click(d.q('button[aria-label="Send"]'));
     await d.settle(400);
     assert.equal(w.starts.length, 1);
-    assert.deepEqual({ ...w.starts[0] }, { projectId: 'p1', chatId: w.starts[0].chatId, repository: 'web', message: 'Fix the failing test', mode: 'cowork', spaceId: 'p1' });
+    // #3867: the request also carries the client's send time (ms) and zone.
+    const { clientSentAt, clientTimeZone, ...start } = { ...w.starts[0] };
+    assert.equal(typeof clientSentAt, 'number');
+    assert.ok(clientTimeZone === undefined || typeof clientTimeZone === 'string');
+    assert.deepEqual(start, { projectId: 'p1', chatId: w.starts[0].chatId, repository: 'web', message: 'Fix the failing test', mode: 'cowork', spaceId: 'p1' });
     assert.equal(d.requests.some((r) => r.url === '/api/chat' && r.body.mode === 'chat'), false, 'not also sent as chat');
     const card = d.q('section[aria-label="Task in web"]');
     assert.ok(card, 'the task card shows');

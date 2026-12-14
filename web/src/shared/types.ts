@@ -41,6 +41,8 @@ export interface ContextMeter {
 export interface Message {
   id: string;
   role: Role;
+  /** #3867: when the message was sent (ms since the epoch, the client's clock); the model's replay states it as a compact stamp. */
+  at?: number;
   senderLabel?: string;
   routingDecision?: RoutingDecision;
   /** #3505: the roles that answered with another model on this reply; kept also when the turn has no routing decision. */
@@ -409,6 +411,8 @@ export interface ChatFrame {
 export interface HistoryEntry {
   role: Role;
   content: string;
+  /** #3867: when the message was sent (ms since the epoch, the client's clock); the server states it as a compact stamp in the model's replay. */
+  at?: number;
   model?: string;
   routingDecision?: RoutingDecision;
   /** #3505: assistant turns: what fell back (see Message.routeFallbacks). Read back with parseFallbacks. */

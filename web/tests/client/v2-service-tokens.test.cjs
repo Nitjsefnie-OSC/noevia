@@ -306,30 +306,23 @@ test('revoke requires confirmation, sends DELETE with CSRF on confirm, and remov
 });
 
 test('members do not see Service tokens in Settings and direct pane renders nothing with zero API calls', async () => {
-  await withDom(server, {
+  await withDom(server, { hash: '#/settings/service-tokens',
     role: 'member',
     handler: () => json({}, 404),
   }, async (d) => {
-    const { SettingsDialog } = await d.ssr('/src/v2/shell/SettingsDialog.tsx');
+    const { SettingsPage } = await d.ssr('/src/v2/shell/SettingsPage.tsx');
     const { useTheme } = await d.ssr('/src/v2/shell/theme.ts');
     const { useLayout } = await d.ssr('/src/v2/shell/layout.ts');
-    const Host = () => d.React.createElement(SettingsDialog, {
-      open: true,
-      category: 'Service tokens',
-      onOpenChange() {},
-      themeState: useTheme(),
+    const Host = () => d.React.createElement(SettingsPage, { themeState: useTheme(),
       layoutState: useLayout(),
       onResetUi() {},
     });
     await d.mount(d.React.createElement(Host));
     await d.settle();
 
-    const select = d.q('select[aria-label="Settings page"]');
-    const options = [...select.options].map((o) => o.value);
     const navButtons = d.qa('nav[aria-label="Settings pages"] button').map((b) => b.textContent.trim());
-    assert.ok(!options.includes('Service tokens'), 'phone select hides Service tokens from members');
-    assert.ok(!navButtons.includes('Service tokens'), 'desktop nav hides Service tokens from members');
-    assert.notEqual(d.q('[role="dialog"] h1').textContent.trim(), 'Service tokens', 'falls back from admin page');
+    assert.ok(!navButtons.includes('Service tokens'), 'the page list hides Service tokens from members');
+    assert.notEqual(d.q('[data-settings-page] h1').textContent.trim(), 'Service tokens', 'falls back from admin page');
     assert.equal(d.requests.filter((r) => r.url.includes('service-tokens')).length, 0, 'no API request made');
   });
 

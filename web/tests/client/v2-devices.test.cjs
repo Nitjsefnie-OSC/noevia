@@ -79,12 +79,12 @@ test('a server refusal is shown only when it reads as a sentence for a person', 
 
 test('a member opens Settings > Devices and it asks for no administrator page', async () => {
   const { handler } = world();
-  await withDom(server, { role: 'member', handler }, async (d) => {
-    const { SettingsDialog } = await d.ssr('/src/v2/shell/SettingsDialog.tsx');
+  await withDom(server, { hash: '#/settings/devices', role: 'member', handler }, async (d) => {
+    const { SettingsPage } = await d.ssr('/src/v2/shell/SettingsPage.tsx');
     const { useTheme } = await d.ssr('/src/v2/shell/theme.ts');
     const { useLayout } = await d.ssr('/src/v2/shell/layout.ts');
     (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
-    const Host = () => { const themeState = useTheme(); const layoutState = useLayout(); return d.React.createElement(SettingsDialog, { open: true, category: 'Devices', onOpenChange() {}, themeState, layoutState, onResetUi() {} }); };
+    const Host = () => { const themeState = useTheme(); const layoutState = useLayout(); return d.React.createElement(SettingsPage, { themeState, layoutState, onResetUi() {} }); };
     await d.mount(d.React.createElement(Host));
     await d.settle();
     const nav = d.qa('nav button').map((b) => b.textContent.trim());

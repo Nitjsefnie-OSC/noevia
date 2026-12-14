@@ -70,15 +70,15 @@ test('a member gets no Backups or Web address pane and sends zero /api/admin req
   });
 });
 
-test('the Settings dialog lists Backups and Web address for an administrator only, and a member asking for them by name never reaches them', async () => {
+test('the Settings page lists Backups and Web address for an administrator only, and a member asking for them by name never reaches them', async () => {
   const { handler } = world();
   for (const [role, shows] of [['admin', true], ['member', false]]) {
     for (const category of ['Backups', 'Web address']) {
-      await withDom(server, { role, handler }, async (d) => {
-        const { SettingsDialog } = await d.ssr('/src/v2/shell/SettingsDialog.tsx');
+      await withDom(server, { role, hash: `#/settings/${category.toLowerCase().replace(/ /g, '-')}`, handler }, async (d) => {
+        const { SettingsPage } = await d.ssr('/src/v2/shell/SettingsPage.tsx');
         const { useTheme } = await d.ssr('/src/v2/shell/theme.ts');
         const { useLayout } = await d.ssr('/src/v2/shell/layout.ts');
-        const Host = () => d.React.createElement(SettingsDialog, { open: true, category, onOpenChange() {}, themeState: useTheme(), layoutState: useLayout(), onResetUi() {} });
+        const Host = () => d.React.createElement(SettingsPage, { themeState: useTheme(), layoutState: useLayout(), onResetUi() {} });
         await d.mount(d.React.createElement(Host));
         await d.settle();
         const nav = [...d.w.document.querySelectorAll('button')].map((b) => b.textContent.trim());

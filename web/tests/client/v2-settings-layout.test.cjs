@@ -43,49 +43,55 @@ test('the warning, danger and muted text colours keep 4.5:1 on every surface, in
   }
 });
 
-test('the Settings dialog offers every page in a labelled list for phones, matching the wide list', async () => {
-  await withDom(server, { role: 'admin', handler: () => json({}, 404) }, async (d) => {
-    const { SettingsDialog } = await d.ssr('/src/v2/shell/SettingsDialog.tsx');
-    const { useTheme } = await d.ssr('/src/v2/shell/theme.ts');
-    const { useLayout } = await d.ssr('/src/v2/shell/layout.ts');
-    const Host = () => d.React.createElement(SettingsDialog, { open: true, category: 'Appearance', onOpenChange() {}, themeState: useTheme(), layoutState: useLayout(), onResetUi() {} });
-    await d.mount(d.React.createElement(Host));
-    await d.settle();
-    const select = d.q('select[aria-label="Settings page"]');
-    assert.ok(select, 'a labelled page list exists');
-    const pages = [...select.options].map((o) => o.value);
+const phone = (d) => { d.w.matchMedia = (query) => ({ matches: /max-width:\s*767px/.test(query), media: query, addEventListener() {}, removeEventListener() {} }); };
+async function mountPage(d) {
+  const { SettingsPage } = await d.ssr('/src/v2/shell/SettingsPage.tsx');
+  const { useTheme } = await d.ssr('/src/v2/shell/theme.ts');
+  const { useLayout } = await d.ssr('/src/v2/shell/layout.ts');
+  const Host = () => d.React.createElement(SettingsPage, { themeState: useTheme(), layoutState: useLayout(), onResetUi() {} });
+  await d.mount(d.React.createElement(Host));
+  await d.settle();
+}
+
+test('the Settings page offers every page in a labelled list; on a phone that list is its own screen, and choosing a page opens it with a way back', async () => {
+  // Wide: the list sits beside the page, the open page is marked, and the page has its own heading.
+  await withDom(server, { hash: '#/settings/appearance', role: 'admin', handler: () => json({}, 404) }, async (d) => {
+    await mountPage(d);
     const wide = d.qa('nav[aria-label="Settings pages"] button').map((b) => b.textContent.trim());
-    // The option values are the page ids (so "Assistant" is still the id); what a person reads is the label ("Response style", #187).
-    const shown = [...select.options].map((o) => o.textContent.trim());
-    assert.deepEqual(shown, wide, 'phone list and wide list offer the same pages');
-    assert.deepEqual(pages.map((p) => (p === 'Assistant' ? 'Response style' : p)), wide, 'and the ids are the same pages (only the Assistant id reads differently on screen)');
-    assert.ok(pages.includes('Members') && pages.includes('Your data') && pages.includes('Advanced'));
-    // The phone list is hidden from wide screens, the wide list from phones; neither is an overflowing scroll strip.
-    assert.match(select.closest('div').className, /md:hidden/);
-    assert.match(d.q('nav[aria-label="Settings pages"]').className, /hidden/);
+    assert.ok(wide.includes('Members') && wide.includes('Your data') && wide.includes('Advanced'));
+    assert.equal(d.q('nav[aria-label="Settings pages"] [aria-current="page"]').textContent.trim(), 'Appearance');
+    assert.equal(d.q('[data-settings-page] h1').textContent, 'Appearance');
+    assert.equal(d.q('[data-settings-back]'), null, 'no back control beside the list');
+    assert.equal(d.q('select[aria-label="Settings page"]'), null, 'the old phone <select> is gone');
     assert.doesNotMatch(d.q('nav[aria-label="Settings pages"]').className, /overflow-x/);
-    // Choosing a page from the list opens it.
-    await d.act(async () => {
-      Object.getOwnPropertyDescriptor(d.w.HTMLSelectElement.prototype, 'value').set.call(select, 'Features');
-      select.dispatchEvent(new d.w.Event('change', { bubbles: true }));
-    });
+  });
+  // Phone: #/settings is the list alone; a page replaces it and a back control returns.
+  await withDom(server, { hash: '#/settings', role: 'admin', handler: () => json({}, 404) }, async (d) => {
+    phone(d);
+    await mountPage(d);
+    const list = d.qa('nav[aria-label="Settings pages"] button').map((b) => b.textContent.trim());
+    assert.ok(list.includes('Features') && list.includes('Appearance'), 'the same pages as the wide list');
+    assert.equal(d.q('.sbody'), null, 'only the list is on screen');
+    assert.equal(d.q('nav[aria-label="Settings pages"] [aria-current="page"]'), null, 'no page is open yet');
+    await d.click(d.qa('nav[aria-label="Settings pages"] button').find((b) => b.textContent.trim() === 'Features'));
     await d.settle();
-    assert.equal(d.q('[role="dialog"] h1').textContent, 'Features');
-    assert.equal(d.q('nav[aria-label="Settings pages"] [aria-current="page"]').textContent.trim(), 'Features');
+    assert.equal(d.w.location.hash, '#/settings/features');
+    assert.equal(d.q('[data-settings-page] h1').textContent, 'Features');
+    assert.equal(d.q('nav[aria-label="Settings pages"]'), null, 'the list gives way to the page');
+    await d.click(d.q('[data-settings-back]'));
+    await d.settle();
+    assert.equal(d.w.location.hash, '#/settings');
+    assert.ok(d.q('nav[aria-label="Settings pages"]'), 'back shows the list again');
   });
 });
 
 test('a member is offered no administrator page in the phone list either', async () => {
-  await withDom(server, { role: 'member', handler: () => json({}, 404) }, async (d) => {
-    const { SettingsDialog } = await d.ssr('/src/v2/shell/SettingsDialog.tsx');
-    const { useTheme } = await d.ssr('/src/v2/shell/theme.ts');
-    const { useLayout } = await d.ssr('/src/v2/shell/layout.ts');
-    const Host = () => d.React.createElement(SettingsDialog, { open: true, onOpenChange() {}, themeState: useTheme(), layoutState: useLayout(), onResetUi() {} });
-    await d.mount(d.React.createElement(Host));
-    await d.settle();
-    const pages = [...d.q('select[aria-label="Settings page"]').options].map((o) => o.value);
+  await withDom(server, { role: 'member', hash: '#/settings', handler: () => json({}, 404) }, async (d) => {
+    phone(d);
+    await mountPage(d);
+    const pages = d.qa('nav[aria-label="Settings pages"] button').map((b) => b.textContent.trim());
     for (const p of ['Members', 'Features', 'Advanced']) assert.ok(!pages.includes(p), p);
-    assert.ok(pages.includes('Assistant') && pages.includes('Memory') && pages.includes('Your data'));
+    assert.ok(pages.includes('Response style') && pages.includes('Memory') && pages.includes('Your data'));
   });
 });
 

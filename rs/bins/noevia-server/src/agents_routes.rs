@@ -466,7 +466,7 @@ async fn create(svc: Arc<Service>, user: String, body: Body) -> Answer {
             for k in o.keys() {
                 if !matches!(
                     k.as_str(),
-                    "kind" | "prompt" | "harness" | "effort" | "approval"
+                    "kind" | "prompt" | "harness" | "effort" | "approval" | "clientSentAt" | "clientTimeZone"
                 ) {
                     return Err(Box::new(bad("Unknown field in task request.", "bad_field")));
                 }
@@ -549,6 +549,14 @@ async fn create(svc: Arc<Service>, user: String, body: Body) -> Answer {
                 harness,
                 effort,
                 approval,
+                client_sent_at: chat_prepare::turn_times::client_sent(&js_json::JValue::Num(
+                    o.get("clientSentAt").and_then(Value::as_f64).unwrap_or(0.0),
+                )),
+                time_zone: o
+                    .get("clientTimeZone")
+                    .and_then(Value::as_str)
+                    .filter(|z| chat_prepare::time::zone(z).is_some())
+                    .map(str::to_owned),
             };
             let s = Arc::clone(&svc);
             let u = user.clone();

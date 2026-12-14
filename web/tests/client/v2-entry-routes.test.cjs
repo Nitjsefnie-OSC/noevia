@@ -134,13 +134,10 @@ test('a hash typed after an old path wins over the path, except for the settings
   assert.equal(m.entryAction({ pathname: '/settings/security', hash: '#/settings/backups' }).url, '/#/settings/account', 'a settings address names the page by its path');
 });
 
-test('hash commands: #/settings/<page> opens a page, an unknown page opens the first, #/archived opens the archived list; they are not unknown surfaces', async () => {
+test('hash commands: only #/archived is a command now; #/settings/<page> is a real page address, so neither is an unknown surface', async () => {
   const m = await load('/src/v2/lib/entry-routes.ts');
-  assert.deepEqual(m.hashCommand('#/settings/backups'), { kind: 'settings', category: 'Backups' });
-  assert.deepEqual(m.hashCommand('#/settings/your-data'), { kind: 'settings', category: 'Your data' });
-  assert.deepEqual(m.hashCommand('#/settings/web-address'), { kind: 'settings', category: 'Web address' });
-  assert.deepEqual(m.hashCommand('#/settings/nope'), { kind: 'settings', category: 'Appearance' });
-  assert.deepEqual(m.hashCommand('#/settings'), { kind: 'settings', category: 'Appearance' });
+  // Settings used to be a command that opened a dialog and rewrote the address; it is a routed page now (shell/SettingsPage.tsx).
+  for (const h of ['#/settings/backups', '#/settings/your-data', '#/settings/web-address', '#/settings/nope', '#/settings']) assert.equal(m.hashCommand(h), null, `${h} is a page, not a command`);
   assert.deepEqual(m.hashCommand('#/archived'), { kind: 'archived' });
   assert.equal(m.hashCommand('#/chat'), null);
   assert.equal(m.hashCommand('#/settingsx'), null);
@@ -148,7 +145,8 @@ test('hash commands: #/settings/<page> opens a page, an unknown page opens the f
   for (const slug of Object.keys(m.SETTINGS_PAGES)) assert.ok(m.SETTINGS_PAGES[slug]);
   await withDom(server, { hash: '#/settings/security' }, async (d) => {
     const r = await d.ssr('/src/v2/shell/routes.ts');
-    assert.equal(r.hashIsUnknownSurface(), false, 'a command is not rewritten to chat before the shell handles it');
+    assert.equal(r.hashIsUnknownSurface(), false, 'a Settings address is a surface, so it is not rewritten to chat');
+    assert.deepEqual(r.parseHash('#/settings/your-data'), { head: 'settings', known: true, surface: 'settings', rest: ['your-data'] });
     d.w.location.hash = '#/vault';
     assert.equal(r.hashIsUnknownSurface(), true, 'a genuinely unknown address still is');
   });
@@ -170,19 +168,26 @@ async function shell(d) {
 }
 const handler = (rel) => (rel === '/api/workspace' ? WS : undefined);
 
-test('through the shell: #/settings/<page> opens that Settings page once and puts the address back to chat home', async () => {
+const PAGE = 'nav[aria-label="Settings pages"] [aria-current="page"]';
+test('through the shell: #/settings/<page> opens that Settings page and keeps the address, so Back and reload land on it again', async () => {
   await withDom(server, { role: 'admin', hash: '#/settings/backups', handler }, async (d) => {
     await shell(d);
-    await d.waitFor(() => d.q('nav[aria-label="Settings pages"] [aria-current="page"]'), { what: 'the open Settings page' }); // the Settings dialog is a lazy chunk (#160)
-    assert.ok(d.q('[role="dialog"]'), 'Settings is open');
-    assert.equal(d.q('nav[aria-label="Settings pages"] [aria-current="page"]').textContent.trim().startsWith('Backups'), true);
-    assert.equal(d.w.location.hash, '#/chat', 'Back and reload do not repeat the command');
+    await d.waitFor(() => d.q(PAGE), { what: 'the open Settings page' }); // the Settings page is a lazy chunk (#160)
+    assert.ok(d.q('[data-settings-page]'), 'Settings is open as a page, in the main pane');
+    assert.equal(d.q('[role="dialog"]'), null, 'and not as a dialog');
+    assert.equal(d.q(PAGE).textContent.trim().startsWith('Backups'), true);
+    assert.equal(d.w.location.hash, '#/settings/backups', 'the address is the page');
   });
   await withDom(server, { role: 'member', hash: '#/settings/backups', handler }, async (d) => {
     await shell(d);
-    await d.waitFor(() => d.q('nav[aria-label="Settings pages"] [aria-current="page"]'), { what: 'the open Settings page' }); // the Settings dialog is a lazy chunk (#160)
-    assert.equal(d.q('nav[aria-label="Settings pages"] [aria-current="page"]').textContent.trim().startsWith('Appearance'), true, 'an administrator page falls back to the first page for a member');
+    await d.waitFor(() => d.q(PAGE), { what: 'the open Settings page' }); // the Settings page is a lazy chunk (#160)
+    assert.equal(d.q(PAGE).textContent.trim().startsWith('Appearance'), true, 'an administrator page falls back to the first page for a member');
     assert.equal(d.requests.filter((r) => r.url.startsWith('/api/admin/')).length, 0, 'and a member sends no administrator request');
+  });
+  await withDom(server, { role: 'member', hash: '#/settings/nope', handler }, async (d) => {
+    await shell(d);
+    await d.waitFor(() => d.q(PAGE), { what: 'the open Settings page' });
+    assert.equal(d.q(PAGE).textContent.trim().startsWith('Appearance'), true, 'an unknown page opens the first');
   });
 });
 

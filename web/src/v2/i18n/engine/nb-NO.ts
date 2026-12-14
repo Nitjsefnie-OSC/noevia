@@ -398,6 +398,7 @@ export const NB_NO_ENGINE: Record<EngineKey, string> = {
   "engine.who.missing": "Ikke på denne serveren",
   "engine.del3.systemFolder": "{name} ligger i modellmappen, og systemmodellen kan bare slettes etter navn, noe som bare fjerner nedlastede modeller. Ingenting blir fjernet. For å fjerne den, slett filen for hånd.",
   "engine.tab.live": "Live",
+  "engine.live.heading": "Inferens live",
   "engine.live.lede": "Slik går det med motoren akkurat nå. Denne visningen bare leser og endrer ingenting.",
   "engine.live.memberNote": "Du ser hvordan motoren har det. Administratorer ser også hver enkelt maskin.",
   "engine.live.regionAria": "Motorstatus live",
