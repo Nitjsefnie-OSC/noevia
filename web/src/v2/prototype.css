@@ -175,6 +175,8 @@
 .snav button[aria-current="page"] { background: var(--selected); color: var(--text) }
 @media (hover: hover) and (pointer: fine) { .snav button:hover { background: var(--hover); color: var(--text) } }
 .sbody { min-width: 0 }
+/* The single child of a phone-layout Settings (the list or the page) takes the whole row, whatever the window width: same condition as useIsMobile in SettingsPage.tsx. */
+.settings > .snav-list, .settings > .sbody-only { grid-column: 1 / -1 }
 .sbody h1 { font-family: var(--display-font); font-weight: 400; font-size: var(--fs-h1m); line-height: 1.2; letter-spacing: -.015em }
 .back { position: relative; display: inline-flex; align-items: center; gap: var(--sp-1); height: var(--control-sm); padding: 0 var(--sp-2) 0 var(--sp-1); margin-left: calc(var(--sp-1) * -1); border-radius: var(--radius-md); color: var(--text-muted); font-size: var(--fs-row) }
 @media (hover: hover) and (pointer: fine) { .back:hover { background: var(--hover); color: var(--text) } }

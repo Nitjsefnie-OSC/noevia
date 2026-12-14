@@ -399,6 +399,28 @@ test('a language that cannot be saved goes back to the previous one', async () =
   } finally { await lang.restore(); }
 });
 
+test('the chat composer changes language in place, on the same textarea, when the language changes while chat is open', async () => {
+  const lang = await languageProbe();
+  const saved = { locale: 'de-DE', puts: [] };
+  try {
+    await lang.setupLanguage('de-DE');
+    await withDom(server, { role: 'member', handler: shellStub(saved) }, async (d) => {
+      const { SignedInApp } = await d.ssr('/src/v2/shell/SignedIn.tsx');
+      await d.mount(d.React.createElement(SignedInApp));
+      await d.settle(300);
+      // Settings is a page that replaces the chat, so the language is changed here the way the chooser does (the local preference), with chat still mounted.
+      const box = d.q('textarea');
+      assert.equal(box.getAttribute('placeholder'), 'Wie kann ich dir heute helfen?');
+      assert.equal(await lang.reg.whenReady('nb-NO', 8000), true);
+      await d.act(async () => { lang.prefs.applyPreferencesLocally({ locale: 'nb-NO' }); });
+      await d.settle(300);
+      assert.equal(d.q('textarea'), box, 'the same textarea node, no remount');
+      assert.equal(box.isConnected, true);
+      assert.equal(box.getAttribute('placeholder'), 'Hvordan kan jeg hjelpe deg i dag?');
+    });
+  } finally { await lang.restore(); }
+});
+
 // ── 4b. Phase B screens in German and Norwegian: Settings pages, Devices, the setup wizard ───────────────
 
 /** Mounts `component` in the account language and checks that each catalogue key's own text in that language is on screen, that its English is not (when it differs), and that no raw key shows. */

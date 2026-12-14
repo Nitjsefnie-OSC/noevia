@@ -597,6 +597,12 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi }: Pag
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return;
       const el = e.target as HTMLElement | null;
+      // In the search box Esc first clears what was typed; a second Esc leaves (as the old dialog did).
+      if (el?.hasAttribute?.('data-settings-search')) {
+        e.preventDefault();
+        if (query) setQuery(''); else if (isMobile && named) selectSettingsPage(undefined); else closeSettingsPage();
+        return;
+      }
       if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable)) return;
       if (document.querySelector('[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"]')) return;
       e.preventDefault();
@@ -604,10 +610,11 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi }: Pag
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [isMobile, named]);
+  }, [isMobile, named, query]);
   // Opening a page moves focus to its heading, so a keyboard or screen-reader user starts at the top of what opened.
   const heading = useRef<HTMLHeadingElement>(null);
-  useEffect(() => { heading.current?.focus({ preventScroll: true }); }, [cat, onList]);
+  // (Not while the person is typing in the search box: a search that switches the page must not take the focus from the next key.)
+  useEffect(() => { if (!document.activeElement?.hasAttribute?.('data-settings-search')) heading.current?.focus({ preventScroll: true }); }, [cat, onList]);
   const search = (
     <div className="relative">
       <Search aria-hidden className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-fg-subtle" strokeWidth={1.75} />
@@ -685,7 +692,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi }: Pag
           </nav>
         )}
         {!onList && (
-          <div className="sbody">
+          <div className={cn('sbody', isMobile && 'sbody-only')}>
             {isMobile && (
               <button type="button" className="back" data-settings-back="" onClick={() => selectSettingsPage(undefined)}>
                 <ArrowLeft className="i s" strokeWidth={1.6} />{t('common.settings')}

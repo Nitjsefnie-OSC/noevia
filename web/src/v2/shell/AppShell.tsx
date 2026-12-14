@@ -155,8 +155,8 @@ export function AppShell() {
     else if (layout.inspector === 'collapsed') setInspectorOpen(false);
   }, [layout.inspector, setInspectorOpen]);
 
-  // An old link to a Settings page (`#/settings/<page>`) or to the archived chats (`#/archived`) is a command, not a place: do it once, then put the address back
-  // to chat home so Back and reload do not repeat it. It runs when the shell first appears (after a sign-in) and when such an address is typed into an open tab.
+  // An old link to the archived chats (`#/archived`) is a command, not a place: do it once, then put the address back to chat home so Back and reload do not
+  // repeat it. It runs when the shell first appears (after a sign-in) and when such an address is typed into an open tab. (`#/settings/<page>` is a real page.)
   useEffect(() => {
     const run = () => {
       const cmd = hashCommand(window.location.hash);
