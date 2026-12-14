@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createServer } = require('vite');
+const { createServer } = require('./vite-ssr-server.cjs');
 const React = require('react');
 const { renderToStaticMarkup } = require('react-dom/server');
 
