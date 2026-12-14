@@ -20,7 +20,7 @@ import { replyWaitLine } from '../lib/queue-words';
 import { toolLabel } from '../../shared/tool-copy';
 import { keyLeavesEnd, wheelLeavesEnd, touchLeavesEnd, TOUCH_SLOP, reconcileScroll } from '../../shared/scroll-away';
 import { t as sharedT } from '../../shared/i18n';
-import { statsLine } from '../lib/reply-stats';
+import { engineMetricsLine, statsLine } from '../lib/reply-stats';
 import { Later, lazyNamed } from '../shell/lazy';
 const TaskCard = lazyNamed(() => import('../components/TaskCard'), 'TaskCard');
 const PageSaveCard = lazyNamed(() => import('../components/PageSaveCard'), 'PageSaveCard');
@@ -409,22 +409,24 @@ function AssistantMessage({ m, prev, last, chat, project, resetModel }: { m: Mes
         </small>
       )}
       {!live && (() => {
+        const metricsInfo = engineMetricsLine(m);
         const replyInfo = [m.senderLabel ? senderLabelText(t, m.senderLabel) : '', statsLine(m)].filter(Boolean).join(' · ');
+        const fullInfo = [replyInfo, metricsInfo].filter(Boolean).join(' · ');
         return (
           <div className="flex items-center gap-1 opacity-0 transition-opacity duration-fast group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100 max-md:opacity-100">
             {m.content && <CopyButton text={m.content} />}
             {last && !m.error && !m.coworkTask && <Button variant="ghost" size="icon-sm" aria-label={t('chat.regenerate')} onClick={() => chat.regenerate(m.id)}><RotateCcw /></Button>}
             {prev && <Stepper kind="answer" index={prev.answer ?? 0} count={answers} onPick={(n) => chat.chooseAnswer(prev.id, n)} disabled={chat.streaming} />}
-            {replyInfo && (
+            {fullInfo && (
               <>
-                <span className="ml-1 truncate text-xs text-fg-subtle max-md:hidden">{replyInfo}</span>
+                <span data-testid="turn-engine-metrics" className="ml-1 truncate text-xs text-fg-subtle max-md:hidden">{fullInfo}</span>
                 <Popover>
                   <PopoverTrigger asChild>
                     <Button variant="ghost" size="icon-sm" className="md:hidden" aria-label={t('chat.replyInfo')}>
                       <Info />
                     </Button>
                   </PopoverTrigger>
-                  <PopoverContent align="start" className="w-auto max-w-xs px-3 py-2 text-xs text-fg-muted">{replyInfo}</PopoverContent>
+                  <PopoverContent align="start" className="w-auto max-w-xs px-3 py-2 text-xs text-fg-muted">{fullInfo}</PopoverContent>
                 </Popover>
               </>
             )}
