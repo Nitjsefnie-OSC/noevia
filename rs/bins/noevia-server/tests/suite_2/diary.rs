@@ -282,6 +282,7 @@ fn the_front_lists_the_capabilities_and_owns_exactly_these_routes() {
         ("/api/diary/external-sources/import", ["POST"].as_slice()),
         ("/api/diary/context", ["GET", "POST"].as_slice()),
         ("/api/diary/exchanges", ["GET", "POST"].as_slice()),
+        ("/api/diary/on-this-day", ["GET"].as_slice()),
         ("/api/profile/diary-connectors", ["GET", "POST"].as_slice()),
         (
             "/api/profile/diary-connectors/0123456789abcdef0123456789abcdef",
@@ -338,6 +339,7 @@ async fn the_gate_comes_first_and_the_addon_switch_second() {
     for (method, path) in [
         ("GET", "/api/diary/source"),
         ("GET", "/api/diary/today"),
+        ("GET", "/api/diary/on-this-day?tz=UTC"),
         ("GET", "/api/diary/workspace-export"),
         ("POST", "/api/diary/workspace-import"),
         ("POST", "/api/diary/storage-import"),
@@ -363,6 +365,7 @@ async fn the_gate_comes_first_and_the_addon_switch_second() {
     for (method, path) in [
         ("GET", "/api/diary/source"),
         ("GET", "/api/diary/today"),
+        ("GET", "/api/diary/on-this-day?tz=UTC"),
         ("GET", "/api/diary/workspace-export"),
         ("POST", "/api/diary/workspace-import"),
         ("POST", "/api/diary/storage-import"),

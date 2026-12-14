@@ -523,6 +523,12 @@ owner = "rust"
 methods = ["GET", "POST"]
 
 [[route]]
+# The Diary "On this day" cards: GET only; the entries of this month and day in earlier years, for the signed-in person.
+path = "/api/diary/on-this-day"
+owner = "rust"
+methods = ["GET"]
+
+[[route]]
 # The Diary local exchange (capability rust-diary-local-exchange): every method; a POST relays the
 # companion exchange. The model throttle chat shares and the inference gate it holds stay Node's and
 # are taken by the front's inference-admission lease (contracts/http/README.md).
