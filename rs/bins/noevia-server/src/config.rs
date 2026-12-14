@@ -160,6 +160,9 @@ pub struct Config {
     /// session token): sent server-side as `Authorization: Bearer` to `workspace_hermes` only, never exposed to
     /// clients. The Hermes dashboard is auth-gated on a non-loopback bind; this is the credential it accepts.
     pub workspace_hermes_token: Option<zeroize::Zeroizing<String>>,
+    /// `NOEVIA_WORKSPACE_HERMES_WS_RECHECK_MS` (default 60000, 10..=3600000): how often an open Hermes websocket
+    /// re-checks that its session is still a valid owner session, and closes if not. Short values are for tests.
+    pub workspace_ws_recheck: std::time::Duration,
     /// `NOEVIA_PROVIDER_STATUS_INTERVAL_SECS` (default 60, min 15): background provider status poll interval.
     pub provider_status_interval_secs: u64,
     /// The QuotaLB hub, read-only (`NOEVIA_QUOTA_HUB_URL`, `NOEVIA_QUOTA_HUB_TOKEN_FILE`; off unless
@@ -966,6 +969,21 @@ impl Config {
                 Some(crate::workspace_proxy::read_token_file(&path)?)
             }
         };
+        let workspace_ws_recheck = match get(crate::workspace_proxy::WS_RECHECK_ENV)
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+        {
+            None => std::time::Duration::from_secs(60),
+            Some(v) => match v.parse::<u64>() {
+                Ok(ms) if (10..=3_600_000).contains(&ms) => std::time::Duration::from_millis(ms),
+                _ => {
+                    return Err(format!(
+                        "{}: want milliseconds between 10 and 3600000",
+                        crate::workspace_proxy::WS_RECHECK_ENV
+                    ))
+                }
+            },
+        };
         if ai_slots && !ai_providers {
             return Err(format!("{AI_SLOTS}=1 requires {AI_PROVIDERS}=1"));
         }
@@ -1012,6 +1030,7 @@ impl Config {
             n8n_api_key,
             workspace_hermes,
             workspace_hermes_token,
+            workspace_ws_recheck,
             provider_status_interval_secs,
             chat_executor,
             chat_prepare,

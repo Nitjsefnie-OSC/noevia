@@ -51,7 +51,9 @@ pub const HERMES_PREFIX: &str = "/app/hermes";
 pub const HERMES_TOKEN_FILE_ENV: &str = "NOEVIA_WORKSPACE_HERMES_TOKEN_FILE";
 /// The longest one relayed WebSocket lives. The session is checked when it opens, so this bounds how long a
 /// signed-out or revoked session could keep a socket; the Hermes page reconnects on its own.
-const WS_MAX_LIFETIME: Duration = Duration::from_secs(4 * 60 * 60);
+const WS_MAX_LIFETIME: Duration = Duration::from_secs(60 * 60);
+/// Names the knob for how often an open websocket re-checks its owner session (milliseconds; tests shorten it).
+pub const WS_RECHECK_ENV: &str = "NOEVIA_WORKSPACE_HERMES_WS_RECHECK_MS";
 /// WebSockets open at once across the Hermes workspace (a chat uses two or three).
 const WS_MAX_OPEN: usize = 8;
 
@@ -403,13 +405,36 @@ fn ws_slots() -> &'static Arc<Semaphore> {
     SLOTS.get_or_init(|| Arc::new(Semaphore::new(WS_MAX_OPEN)))
 }
 
+/// What an open websocket needs to ask again whether its session is still the owner's: the same identity layer
+/// and the credentials of the handshake request, which are never sent upstream.
+struct Recheck {
+    layer: Arc<identity::IdentityLayer>,
+    creds: server_auth::Creds,
+    every: Duration,
+}
+
+/// True while the session is still a valid owner (Admin) session, by the same gate as the HTTP requests.
+/// Fails closed: a store that cannot answer ends the socket (the dashboard reconnects on its own).
+async fn still_owner(r: &Recheck) -> bool {
+    let layer = Arc::clone(&r.layer);
+    let creds = r.creds.clone();
+    let now = identity::now_ms();
+    matches!(
+        tokio::task::spawn_blocking(move || layer.gate_embedded_blocking(&creds, now)).await,
+        Ok(Ok(id)) if id.user.role == server_auth::Role::Admin
+    )
+}
+
 /// Answers the client's handshake with Hermes's 101 and joins the two upgraded sockets. Only the handshake
-/// answer headers cross; the relay copies bytes both ways until either side closes or the lifetime ends.
+/// answer headers cross; the relay copies bytes both ways until either side closes, the lifetime ends, or a
+/// periodic re-check finds the session is no longer a valid owner session (sign-out, revoke, demotion): then
+/// both sides are closed.
 fn relay_websocket(
     mut res: Response<hyper::body::Incoming>,
     on_client: hyper::upgrade::OnUpgrade,
     guard: AbortOnDrop,
     permit: OwnedSemaphorePermit,
+    recheck: Recheck,
 ) -> Response<Body> {
     let Some(accept) = res.headers().get(header::SEC_WEBSOCKET_ACCEPT).cloned() else {
         return deny(
@@ -439,11 +464,24 @@ fn relay_websocket(
         };
         let mut client = hyper_util::rt::TokioIo::new(client);
         let mut up = hyper_util::rt::TokioIo::new(up);
-        let _ = tokio::time::timeout(
-            WS_MAX_LIFETIME,
-            tokio::io::copy_bidirectional(&mut client, &mut up),
-        )
-        .await;
+        let copy = tokio::io::copy_bidirectional(&mut client, &mut up);
+        tokio::pin!(copy);
+        let end = tokio::time::sleep(WS_MAX_LIFETIME);
+        tokio::pin!(end);
+        let mut tick =
+            tokio::time::interval_at(tokio::time::Instant::now() + recheck.every, recheck.every);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                _ = &mut copy => return,
+                _ = &mut end => return,
+                _ = tick.tick() => {
+                    if !still_owner(&recheck).await {
+                        return;
+                    }
+                }
+            }
+        }
     });
     out
 }
@@ -592,6 +630,11 @@ pub async fn serve(
     let on_client = (prefix == HERMES_PREFIX).then(|| hyper::upgrade::on(&mut req));
     let (parts, body) = req.into_parts();
     let creds = identity::creds_of(&parts);
+    let recheck = Recheck {
+        layer: Arc::clone(&app.identity),
+        creds: creds.clone(),
+        every: app.config.workspace_ws_recheck,
+    };
     let layer = Arc::clone(&app.identity);
     let now = identity::now_ms();
     let who = match tokio::task::spawn_blocking(move || layer.gate_embedded_blocking(&creds, now))
@@ -692,7 +735,7 @@ pub async fn serve(
     if let (true, StatusCode::SWITCHING_PROTOCOLS, Some(on_client), Some(permit)) =
         (ws, res.status(), on_client, ws_permit)
     {
-        return relay_websocket(res, on_client, guard, permit);
+        return relay_websocket(res, on_client, guard, permit, recheck);
     }
     let (mut rparts, incoming) = res.into_parts();
     strip_hop_by_hop(&mut rparts.headers);

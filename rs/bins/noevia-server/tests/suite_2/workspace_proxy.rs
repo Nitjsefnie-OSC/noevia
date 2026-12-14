@@ -137,7 +137,21 @@ async fn front_full(
     hermes: Option<SocketAddr>,
     hermes_token_file: Option<&Path>,
 ) -> SocketAddr {
+    front_x(data, upstream, hermes, hermes_token_file, None).await
+}
+
+/// `recheck_ms` shortens how often an open Hermes websocket re-checks its session (tests only).
+async fn front_x(
+    data: &Path,
+    upstream: Option<SocketAddr>,
+    hermes: Option<SocketAddr>,
+    hermes_token_file: Option<&Path>,
+    recheck_ms: Option<u64>,
+) -> SocketAddr {
     let mut env: HashMap<&str, String> = HashMap::new();
+    if let Some(ms) = recheck_ms {
+        env.insert("NOEVIA_WORKSPACE_HERMES_WS_RECHECK_MS", ms.to_string());
+    }
     if let Some(p) = hermes_token_file {
         env.insert(
             "NOEVIA_WORKSPACE_HERMES_TOKEN_FILE",
@@ -1149,6 +1163,74 @@ async fn the_hermes_token_file_needs_its_upstream_and_a_private_file() {
     let err = base(&[up, tok]).err().unwrap();
     assert!(
         err.contains("NOEVIA_WORKSPACE_HERMES_TOKEN_FILE") && !err.contains(TOKEN),
+        "{err}"
+    );
+}
+
+#[tokio::test]
+async fn an_open_hermes_websocket_closes_when_the_owner_session_is_revoked() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let data = tempfile::tempdir().unwrap();
+    seed(data.path());
+    let tf = token_file(data.path());
+    let (hermes, _seen) = hermes_standin(Arc::default()).await;
+    // Re-check every 100 ms instead of every 60 s.
+    let front = front_x(data.path(), None, Some(hermes), Some(&tf), Some(100)).await;
+    let extra = [("cookie", ADMIN), OWN, ("sec-fetch-site", "same-origin")];
+    let (st, head, mut sock) = ws_open(front, "/app/hermes/ws", &extra).await;
+    assert_eq!(st, 101, "{head}");
+
+    // While the session is valid the socket outlives several re-checks and still carries bytes.
+    tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+    sock.write_all(b"hello").await.unwrap();
+    let mut got = [0u8; 5];
+    tokio::time::timeout(std::time::Duration::from_secs(5), sock.read_exact(&mut got))
+        .await
+        .expect("echo after several re-checks")
+        .unwrap();
+    assert_eq!(&got, b"HELLO");
+
+    // Revoke the owner's session (as sign-out or an admin revoke does): the socket must close on its own.
+    let db = Connection::open(data.path().join("cowork.db")).unwrap();
+    db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+    let gone = db
+        .execute(
+            "DELETE FROM sessions WHERE id_hash=?1",
+            [hex("admin-token")],
+        )
+        .unwrap();
+    assert_eq!(gone, 1, "the owner's session row was revoked");
+    let mut buf = [0u8; 16];
+    let closed = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            match sock.read(&mut buf).await {
+                Ok(0) | Err(_) => return,
+                Ok(_) => {}
+            }
+        }
+    })
+    .await;
+    assert!(
+        closed.is_ok(),
+        "the socket closed within the re-check interval"
+    );
+    // A new socket with the revoked session is refused at the gate too.
+    assert_eq!(ws_open(front, "/app/hermes/ws", &extra).await.0, 401);
+}
+
+#[tokio::test]
+async fn the_websocket_recheck_interval_must_be_sane() {
+    let env: HashMap<&str, String> = [
+        ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9".to_string()),
+        ("NOEVIA_WORKSPACE_HERMES_WS_RECHECK_MS", "1".to_string()),
+    ]
+    .into_iter()
+    .collect();
+    let err = Config::from_lookup(|k| env.get(k).cloned())
+        .err()
+        .expect("1 ms is refused");
+    assert!(
+        err.contains("NOEVIA_WORKSPACE_HERMES_WS_RECHECK_MS"),
         "{err}"
     );
 }

@@ -108,7 +108,7 @@ a workflow. Roll back by restoring the old pin.
   Three things differ from n8n, because the Hermes dashboard needs them:
   - Its chat runs over WebSocket (`/api/pty`, `/api/ws`, `/api/events`), so `/app/hermes/` (and only it) relays a
     WebSocket handshake after the same owner gate. The handshake must be a complete RFC 6455 GET and its `Origin` must
-    be this site; a socket lives at most four hours and at most eight are open at once. n8n still refuses upgrades (501).
+    be this site; a socket lives at most one hour, re-checks its owner session every 60 s (`NOEVIA_WORKSPACE_HERMES_WS_RECHECK_MS`, tests only) and closes when it is no longer valid, and at most eight are open at once. n8n still refuses upgrades (501).
   - It is told its subpath with `X-Forwarded-Prefix: /app/hermes` (a header from the browser is dropped), so it serves
     its assets and base path under it.
   - Optional `NOEVIA_WORKSPACE_HERMES_TOKEN_FILE` (absolute path to a 0600 file holding the dashboard's session token,
