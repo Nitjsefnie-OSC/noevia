@@ -91,6 +91,7 @@ struct Usage {
     drafted: f64,
     accepted: f64,
     has_mtp: bool,
+    context_size: Option<f64>,
 }
 
 /// JS `Map` key equality (SameValueZero).
@@ -221,6 +222,13 @@ impl Exchange {
             u.accepted += a;
             u.has_mtp = true;
         }
+        let ctx_size = reported_count(timings.get("n_ctx"))
+            .or_else(|| reported_count(timings.get("context_size")))
+            .or_else(|| reported_count(raw.get("context_size")))
+            .filter(|&v| v > 0.0);
+        if ctx_size.is_some() {
+            u.context_size = ctx_size;
+        }
         let aggregate = (u.has_completion
             && u.completion > 0.0
             && !u.rate_incomplete
@@ -296,6 +304,24 @@ impl Exchange {
                 },
             ),
         ])));
+        if let Some(cs) = u.context_size {
+            if let Some(Effect::Event(JValue::Obj(ref mut fields))) = out.last_mut() {
+                let used = if u.has_total {
+                    Some(u.total)
+                } else if u.has_prompt && u.has_completion {
+                    Some(u.prompt + u.completion)
+                } else if u.has_prompt {
+                    Some(u.prompt)
+                } else {
+                    None
+                };
+                fields.push((
+                    "contextUsed".to_owned(),
+                    used.map(js::n).unwrap_or(JValue::Null),
+                ));
+                fields.push(("contextSize".to_owned(), js::n(cs)));
+            }
+        }
     }
 
     /// One `data:` payload of the round. `clean_args` is search-query.cjs `cleanSearchArgs`.
@@ -593,5 +619,54 @@ mod tests {
             events(&out).last().unwrap(),
             r#"{"type":"error","text":"failed partial=false"}"#
         );
+    }
+}
+
+
+#[cfg(test)]
+mod engine_metrics_tests {
+    use super::*;
+
+    #[test]
+    fn emits_context_used_size_and_draft_acceptance_from_llama_timings() {
+        let mut ex = Exchange::new("local-chat", 0.0, true);
+        let mut r = Round::default();
+        let mut out = Vec::new();
+        let raw = wtf16::parse(r#"{"prompt_tokens":1200,"completion_tokens":40,"total_tokens":1240}"#).ok();
+        let timings = wtf16::parse(r#"{"n_ctx":32768,"predicted_per_second":55.0,"draft_n":20,"draft_n_accepted":15}"#).ok();
+        assert!(raw.is_some() && timings.is_some());
+        if let (Some(raw_v), Some(tim_v)) = (raw, timings) {
+            ex.report_usage(&r, &raw_v, &tim_v, &mut out);
+        }
+        let usage_ev = out.iter().rev().find_map(|e| match e {
+            Effect::Event(v) if v.get("type").as_str() == Some("usage") => Some(v),
+            _ => None,
+        });
+        assert!(usage_ev.is_some());
+        if let Some(ev) = usage_ev {
+            assert_eq!(ev.get("contextUsed"), &js::n(1240.0));
+            assert_eq!(ev.get("contextSize"), &js::n(32768.0));
+            assert_eq!(ev.get("drafted"), &js::n(20.0));
+            assert_eq!(ev.get("accepted"), &js::n(15.0));
+        }
+
+        // Without n_ctx or draft_n, no fake numbers are invented
+        let mut ex2 = Exchange::new("local-chat", 0.0, true);
+        let mut out2 = Vec::new();
+        let raw2 = wtf16::parse(r#"{"prompt_tokens":100,"completion_tokens":10}"#).ok();
+        if let Some(raw_v) = raw2 {
+            ex2.report_usage(&r, &raw_v, &JValue::Undefined, &mut out2);
+        }
+        let usage_ev2 = out2.iter().rev().find_map(|e| match e {
+            Effect::Event(v) if v.get("type").as_str() == Some("usage") => Some(v),
+            _ => None,
+        });
+        assert!(usage_ev2.is_some());
+        if let Some(ev) = usage_ev2 {
+            assert_eq!(ev.get("contextSize"), &JValue::Undefined);
+            assert_eq!(ev.get("drafted"), &JValue::Null);
+            assert_eq!(ev.get("accepted"), &JValue::Null);
+        }
+        let _ = &mut r;
     }
 }

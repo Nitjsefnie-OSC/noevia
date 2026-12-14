@@ -222,6 +222,7 @@ on the signed-in person's request, signed for that person, and writes nothing it
 | `/api/diary/exchanges` | rust (#2206) | moved: see below |
 | `/api/diary/local-exchange` | rust | moved after #2206: crates/server-diary `local_exchange`; the throttle and gate it holds stay Node's, taken by lease: see "Moved: the Diary local exchange" below |
 | `/api/diary/storage-status` | rust (#2206) | moved: see below |
+| `/api/diary/on-this-day` (GET) | rust | new, no Node counterpart: the person's own entries dated today's month and day in earlier years (`?tz=` an IANA zone names "today"; UTC when absent, 400 for an unknown zone), as `{ today, timezone, entries: [{ year, day, excerpt }] }`, newest year first, at most 12. Read from the sidecar's `/api/months` and `/api/day` with the caller's own tenant only; a Feb 29 entry also comes back on Feb 28 of a year with no Feb 29. A failing sidecar is a failure here (503 `diaryUnavailable`, or its relayed 401/403), never an empty list |
 | `/api/diary-connector` | rust (#2206) | moved: see below |
 | `/api/profile/diary-connectors[/{id}]` | rust (#2206) | moved: see below |
 | `/api/diary` | rust (#2206) | no handler in Node: the gate, then its unknown-path 404 |
