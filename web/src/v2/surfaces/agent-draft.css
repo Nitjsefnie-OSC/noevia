@@ -75,8 +75,54 @@
 [data-draft-menu] header { justify-content: space-between; padding-inline-start: 8px; }
 [data-draft-menu] header button { text-decoration: underline; text-underline-offset: 3px; }
 [data-draft-menu] footer { margin-top: 6px; padding: 6px 0 0 8px; border-top: 1px solid var(--border); }
-[data-draft-menu] footer span { margin-inline-end: auto; }
-[data-draft-menu] footer button { border-radius: var(--radius-full); }
+[data-draft-picker] [data-draft-mark] {
+  display: grid;
+  place-items: center;
+  flex: 0 0 2.25em;
+  block-size: 2.25em;
+  border-radius: var(--radius-sm);
+  background: var(--field);
+  color: inherit;
+  font-size: var(--text-xs);
+  text-transform: uppercase;
+}
+[data-draft-picker] [aria-pressed="true"] [data-draft-mark] {
+  color: var(--accent);
+  background: var(--bg);
+}
+[data-draft-picker] footer > span { margin-inline-end: auto; }
+[data-draft-picker] [role="radiogroup"] {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(44px, 1fr));
+  max-width: 100%;
+  background: var(--bg);
+  padding: 2px;
+  border-radius: var(--radius-full);
+}
+[data-draft-picker] label { position: relative; display: flex; min-height: 44px; }
+[data-draft-picker] label input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+[data-draft-picker] label span {
+  display: grid;
+  place-items: center;
+  flex: 1;
+  padding-inline: 10px;
+  border-radius: var(--radius-full);
+}
+[data-draft-picker] label:hover span { background: var(--hover); }
+[data-draft-picker] input:checked + span { color: var(--text); background: var(--selected); }
+[data-draft-picker] input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: -2px; }
+@media (forced-colors: active) {
+  [data-draft-picker] input:checked + span { border: 2px solid Highlight; }
+  [data-draft-picker] input:focus-visible + span { outline: 2px dashed ButtonText; outline-offset: -5px; }
+}
 [data-draft-menu] button:disabled { color: var(--text-subtle); }
 [data-draft-summary] { width: min(32rem, calc(100vw - 24px)); max-height: 88dvh; overflow-y: auto; }
 [data-draft-summary] h2 { padding-inline-end: 32px; font-family: var(--display-font); font-size: var(--text-xl); }

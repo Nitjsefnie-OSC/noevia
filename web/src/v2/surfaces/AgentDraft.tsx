@@ -1,5 +1,5 @@
-import { useRef, useState } from 'react';
-import { ArrowUp, Check, ChevronDown, Copy, Eye, FileText, Paperclip, Plus, Shield, Terminal, X } from 'lucide-react';
+import { useId, useRef, useState } from 'react';
+import { ArrowUp, Check, ChevronDown, Copy, Eye, FileText, Paperclip, Plus, Shield, X } from 'lucide-react';
 import { NoeviaMark } from '../components/NoeviaMark';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from '../components/ui/dialog';
 import { Popover, PopoverContent, PopoverTrigger } from '../components/ui/popover';
@@ -12,6 +12,12 @@ import './agent-draft.css';
 
 type Effort = 'auto' | 'low' | 'high';
 
+function initials(label: string) {
+  const words = label.trim().split(/\s+/);
+  return (words.length > 1 ? [words[0], words[words.length - 1]] : words)
+    .map(word => Array.from(word)[0]).join('');
+}
+
 // An in-memory plan. Neither the policy preferences nor the contents are sent to the runner.
 export function AgentDraft() {
   const t = useT();
@@ -21,6 +27,7 @@ export function AgentDraft() {
   const [files, setFiles] = useState<string[]>([]);
   const [readOnly, setReadOnly] = useState(false);
   const [provider, setProvider] = useState<string | null>(null);
+  const effortName = useId();
   const [effort, setEffort] = useState<Effort>('auto');
   const [panel, setPanel] = useState<'tools' | 'approval' | 'provider' | null>(null);
   const [review, setReview] = useState(false);
@@ -112,7 +119,7 @@ export function AgentDraft() {
                 <button type="button" onClick={() => { setPanel(null); shell.openSettings('Providers'); }}>{t('agents.draft.manage')}</button>
               </header>
               <button type="button" aria-pressed={!selected} onClick={() => setProvider(null)}>
-                <NoeviaMark />{t('agents.draft.auto')}{!selected && <Check aria-hidden />}
+                <span data-draft-mark="" aria-hidden><NoeviaMark /></span>{t('agents.draft.auto')}{!selected && <Check aria-hidden />}
               </button>
               {registry.kind === 'loading' && <p role="status">{t('agents.harness.loading')}</p>}
               {registry.kind === 'missing' && <p>{t('agents.harness.missing')}</p>}
@@ -121,15 +128,25 @@ export function AgentDraft() {
               {choices.map(h => <button key={h.id} type="button" data-draft-harness={h.id}
                 disabled={!h.available || !(h.signedIn || h.localEndpoint)} aria-pressed={h.id === selected?.id}
                 onClick={() => setProvider(h.id)}>
-                <Terminal aria-hidden /><span>{h.label}
+                <span data-draft-mark="" aria-hidden>
+                  {initials(h.label)}
+                </span>
+                <span><bdi>{h.label}</bdi>
                   <small>{!h.available ? harnessReasonText(h.reason) : h.signedIn ? t('agents.harness.signedIn')
                     : h.localEndpoint ? t('agents.harness.localEndpoint') : t('agents.harness.signedOut')}</small>
                 </span>{h.id === selected?.id && <Check aria-hidden />}
               </button>)}
-              <footer role="group" aria-label={t('agents.draft.effort')}>
-                <span>{t('agents.draft.effort')}</span>
-                {(['auto', 'low', 'high'] as const).map(e => <button type="button" data-draft-effort={e} key={e}
-                  aria-pressed={effort === e} onClick={() => setEffort(e)}>{efforts[e]}</button>)}
+              <footer>
+                <span id={effortName}>{t('agents.draft.effort')}</span>
+                <div role="radiogroup" aria-labelledby={effortName}>
+                  {(['auto', 'low', 'high'] as const).map(e => (
+                    <label key={e}>
+                      <input type="radio" name={effortName} value={e} data-draft-effort={e}
+                        checked={effort === e} onChange={() => setEffort(e)} />
+                      <span>{efforts[e]}</span>
+                    </label>
+                  ))}
+                </div>
               </footer>
             </PopoverContent>
           </Popover>
