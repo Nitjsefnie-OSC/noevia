@@ -243,7 +243,7 @@ export function Library({ onOpen, onNew }: { onOpen: (p: Project) => void; onNew
               <div className="t">
                 <span className="flex min-w-0 flex-1 items-center gap-2">
                   <Icon className="i s shrink-0" strokeWidth={1.6} />
-                  <span className="truncate">{p.name}</span>
+                  <span data-slot="card-title" className="truncate">{p.name}</span>
                   {p.pinned && <Pin data-project-pinned="" aria-label={t('projects.lib.pinned')} className="size-3.5 shrink-0 text-fg-subtle" strokeWidth={1.75} />}
                 </span>
                 <DropdownMenu>
