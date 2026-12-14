@@ -98,13 +98,13 @@ test('the specific offenders go through the primitives or carry their own phone 
   assert.match(read('shell/SignIn.tsx'), /<Button type="button" variant="link" size="sm"[^\n]*\{t\('auth\.usePasswordInstead'\)\}/);
   // Composer: attach, add, send and stop are Buttons; the web search toggle is a plain button that grows itself.
   const composer = read('components/Composer.tsx');
-  // (prototype port: attach and add are .icon-btn, send is .send, the web toggle is a .chip-btn; prototype.css gives them 44 / 40 / 44 px under 768 px)
+  // (prototype port: attach and add are .icon-btn, send is .send, the web toggle is a .chip-btn; prototype.css gives them all 44 px under 768 px)
   assert.match(composer, /className="icon-btn" aria-label=\{t\('chat\.composer\.attach'\)\}/);
   assert.match(composer, /className="icon-btn" aria-label=\{t\('chat\.composer\.add'\)\}/);
   assert.match(composer, /className="send" aria-label=\{t\('common\.send'\)\}/);
   assert.match(composer, /cn\('chip-btn', on && 'on'\)/);
   const proto = read('prototype.css');
-  assert.match(proto, /\.btn:not\(\.sm\), \.chip-btn \{ min-height: var\(--tap\) \} \.icon-btn \{ width: var\(--tap\); height: var\(--tap\) \}/);
+  assert.match(proto, /\.btn, \.chip-btn \{ min-height: var\(--tap\) \} \.icon-btn \{ width: var\(--tap\); height: var\(--tap\) \} \.send \{ width: var\(--tap\); height: var\(--tap\) \}/);
   // Message actions in the chat are Buttons too (copy, regenerate, edit).
   const chat = read('surfaces/Chat.tsx');
   assert.ok((chat.match(/<Button[^>]*size="icon-sm"/g) || []).length >= 4, 'the message action row uses the icon Button');
