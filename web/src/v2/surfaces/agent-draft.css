@@ -75,6 +75,8 @@
 [data-draft-menu] header { justify-content: space-between; padding-inline-start: 8px; }
 [data-draft-menu] header button { text-decoration: underline; text-underline-offset: 3px; }
 [data-draft-menu] footer { margin-top: 6px; padding: 6px 0 0 8px; border-top: 1px solid var(--border); }
+[data-draft-picker] > button { padding-block: 4px; line-height: 1.35; }
+[data-draft-picker] small { line-height: 1.4; }
 [data-draft-picker] [data-draft-mark] {
   display: grid;
   place-items: center;
