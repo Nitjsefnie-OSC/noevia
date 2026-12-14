@@ -596,6 +596,7 @@ export const ES_ES_ENGINE: Record<EngineKey, string> = {
   "ai.page.scopeFallback": "Proveedores, modelos y enrutamiento de máquinas.",
   "ai.page.navAria": "Secciones de IA",
   "ai.tab.providers": "Proveedores",
+  "ai.tab.library": "Library",
   "ai.tab.models": "Modelos",
   "ai.libraryOnly.note": "En este servidor no hay proveedores configurados. Aquí están los modelos de la carpeta de modelos, por tipo y especialidad.",
   "ai.tab.whoAnswers": "Quién responde qué",

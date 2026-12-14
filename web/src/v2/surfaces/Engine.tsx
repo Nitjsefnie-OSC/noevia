@@ -33,6 +33,8 @@ import { GetModel } from './EngineGet';
 import { Connections } from './EngineConnections';
 import { AiSurface } from './Ai';
 import { surfaceLabel } from '../i18n/labels';
+import { useNavFacts } from '../shell/nav-facts';
+import { surfaceVisible } from '../lib/unfinished-model';
 import { SessionContext } from '../data/session';
 import { cancelDownloadJob, fetchAutotuneStatus, fetchDownloadJobs, fetchUnregistered, setUpDownloaded, type DownloadJob, type TuneStatus } from '../data/engine-api';
 import { isModelFile, sectionFor } from '../data/hf-paste';
@@ -727,7 +729,7 @@ const MAIN_TABS = ['models', 'live', 'get', 'connections', 'ai'] as const;
 const ENGINE_TABS = ['models', 'live', 'get', 'connections', 'ai', 'autotune', 'memory', 'usage'];
 const ALIASES: Record<string, string> = { downloads: 'get', machines: 'connections' };
 /** Members see the models (read only), their own cloud accounts and their usage; everything else stays with administrators. */
-export const MEMBER_ENGINE_TABS = ['models', 'live', 'connections', 'ai', 'usage'];
+export const MEMBER_ENGINE_TABS = ['models', 'live', 'connections', 'usage'];
 
 function CapabilitiesCard() {
   const t = useT();
@@ -784,7 +786,10 @@ export function EngineSurface({ defaultTab }: { defaultTab?: string } = {}) {
   // The Live section is behind the server's `engineView` switch (off until the server says yes): with it off the section is not in the page's
   // navigation, its address falls back to the model list, and it asks for nothing.
   const liveOn = useFeature('engineView').on;
-  const allowedTabs = (isAdmin ? ENGINE_TABS : MEMBER_ENGINE_TABS).filter((id) => id !== 'live' || liveOn);
+  const navFacts = useNavFacts();
+  const aiOn = isAdmin || surfaceVisible('ai', navFacts);
+  const baseTabs = isAdmin ? ENGINE_TABS : (aiOn ? [...MEMBER_ENGINE_TABS, 'ai'] : MEMBER_ENGINE_TABS);
+  const allowedTabs = baseTabs.filter((id) => id !== 'live' || liveOn);
   const tab = allowedTabs.includes(sub) ? sub : (defaultTab && allowedTabs.includes(defaultTab) ? defaultTab : 'models');
   const setTab = (next: string) => go('engine', next === 'models' ? undefined : next);
   // Read the list (again) after a load, unload, delete, role change or clean-up. A failed re-read keeps the list that is on screen.
@@ -861,7 +866,7 @@ export function EngineSurface({ defaultTab }: { defaultTab?: string } = {}) {
           </div>
         )}
         {tab === 'live' && <Later><EngineLive isAdmin={isAdmin} models={models} /></Later>}
-        {tab === 'ai' && <div data-engine-ai-tab=""><AiSurface /></div>}
+        {tab === 'ai' && <div data-engine-ai-tab=""><AiSurface embedded /></div>}
         {tab === 'connections' && <Connections isAdmin={isAdmin} models={models} roles={roles} />}
         {tab === 'autotune' && isAdmin && (
           <div className="flex flex-col gap-8">

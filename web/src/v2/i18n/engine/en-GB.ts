@@ -595,6 +595,7 @@ export const EN_GB_ENGINE = {
   "ai.page.scopeFallback": "Providers, models and machine routing.",
   "ai.page.navAria": "AI sections",
   "ai.tab.providers": "Providers",
+  "ai.tab.library": "Library",
   "ai.tab.models": "Models",
   "ai.libraryOnly.note": "Providers are not set up on this server. Here are the models in the models folder, by type and specialty.",
   "ai.tab.whoAnswers": "Who answers what",

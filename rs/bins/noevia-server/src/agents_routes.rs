@@ -43,15 +43,24 @@ const DEFAULT_LIMIT: i64 = 50;
 const AWAY_DEFAULT_MS: i64 = 12 * 3600 * 1000;
 
 /// Whether `path` (the WHATWG pathname) is one this module answers when the switch is on.
-fn check_channels_allowed(path: &str, allowed: bool) -> Option<StatusCode> {
+fn check_allowed_status(path: &str, allowed: bool) -> Option<StatusCode> {
     if allowed {
         return None;
     }
-    if path == CHANNELS || path.starts_with("/api/channels/") {
+    if path == "/api/agents/outputs"
+        || path == "/api/agents/briefing/schedule"
+        || path == CHANNELS
+        || path.starts_with("/api/channels/")
+    {
         Some(StatusCode::FORBIDDEN)
     } else {
         Some(StatusCode::NOT_FOUND)
     }
+}
+
+#[cfg(test)]
+fn check_channels_allowed(path: &str, allowed: bool) -> Option<StatusCode> {
+    check_allowed_status(path, allowed)
 }
 
 pub fn owns(path: &str) -> bool {
@@ -192,7 +201,7 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         Ok(a) => a.allows(&user),
         Err(r) => return *r,
     };
-    if let Some(code) = check_channels_allowed(&path, allowed) {
+    if let Some(code) = check_allowed_status(&path, allowed) {
         if code == StatusCode::FORBIDDEN {
             return reply::error(StatusCode::FORBIDDEN, "Agents access is not enabled for this account.", true);
         }
@@ -211,6 +220,9 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
     let rest = segs.get(2..).unwrap_or_default();
     let result = match (m, rest) {
         (Method::GET, ["feed"]) => feed(svc, user, q).await,
+        (Method::GET, ["outputs"]) => outputs(svc, user, q).await,
+        (Method::GET, ["briefing", "schedule"]) => briefing_schedule_get(app, user).await,
+        (Method::PUT, ["briefing", "schedule"]) => briefing_schedule_put(app, user, body).await,
         (Method::POST, ["feed", id, action @ ("read" | "dismiss")]) => {
             mark(svc, user, (*id).to_owned(), *action == "dismiss", body).await
         }
@@ -1081,6 +1093,341 @@ async fn attachments_upload(svc: Arc<Service>, user: String, id: String, body: B
     ))
 }
 
+
+async fn outputs(svc: Arc<Service>, user: String, q: Vec<(String, String)>) -> Answer {
+    let before = int(&q, "before")?;
+    let n = limit(&q)?;
+    let (items, states) = blocking(move || {
+        let items = svc.store.feed(&user, None, before, n)?;
+        let states = svc.store.states_of(&user, &link_ids(&items))?;
+        Ok((items, states))
+    })
+    .await?;
+    let list: Vec<Value> = items
+        .iter()
+        .filter(|i| i.kind == "briefing" || i.kind == "output")
+        .map(|i| feed_json(i, &states))
+        .collect();
+    let next = (i64::try_from(items.len()).unwrap_or(0) == n)
+        .then(|| items.last().map(|i| i.created_at))
+        .flatten();
+    let mut out = json!({ "outputs": list });
+    if let (Some(next), Some(o)) = (next, out.as_object_mut()) {
+        o.insert("next".into(), json!(next));
+    }
+    Ok(ok(out))
+}
+
+fn default_days() -> Vec<u8> {
+    vec![0, 1, 2, 3, 4, 5, 6]
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct BriefingSchedule {
+    pub enabled: bool,
+    pub hour: u8,
+    pub minute: u8,
+    #[serde(default = "default_days")]
+    pub days: Vec<u8>,
+    pub timezone: String,
+}
+
+impl Default for BriefingSchedule {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            hour: 8,
+            minute: 0,
+            days: default_days(),
+            timezone: "UTC".to_owned(),
+        }
+    }
+}
+
+fn briefing_schedule_path(data_dir: &std::path::Path) -> std::path::PathBuf {
+    data_dir.join("agents-briefing-schedules.json")
+}
+
+fn read_all_briefing_schedules(
+    data_dir: &std::path::Path,
+) -> std::collections::HashMap<String, BriefingSchedule> {
+    let path = briefing_schedule_path(data_dir);
+    let Ok(bytes) = std::fs::read(&path) else {
+        return std::collections::HashMap::new();
+    };
+    serde_json::from_slice(&bytes).unwrap_or_default()
+}
+
+fn read_briefing_schedule(data_dir: &std::path::Path, user: &str) -> BriefingSchedule {
+    read_all_briefing_schedules(data_dir)
+        .get(user)
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn write_briefing_schedule(
+    data_dir: &std::path::Path,
+    user: &str,
+    sched: &BriefingSchedule,
+) -> std::io::Result<()> {
+    let path = briefing_schedule_path(data_dir);
+    let mut map = read_all_briefing_schedules(data_dir);
+    map.insert(user.to_owned(), sched.clone());
+    let tmp = path.with_extension("json.tmp");
+    let bytes = serde_json::to_vec_pretty(&map)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, &path)?;
+    Ok(())
+}
+
+/// Evaluates saved briefing schedules against `now_ms` (UTC epoch ms) in each schedule's
+/// IANA timezone, skipping paused users (`is_paused(user)`), and calls `enqueue(user)` once
+/// per local date+time slot (so DST fall-back repeated hours never double-fire).
+pub fn tick_briefing_schedules(
+    data_dir: &std::path::Path,
+    now_ms: i64,
+    last_fired: &mut std::collections::HashMap<String, String>,
+    is_paused: impl Fn(&str) -> bool,
+    mut enqueue: impl FnMut(&str),
+) -> Vec<String> {
+    use chrono::{Datelike, Timelike};
+    let Some(utc_dt) = chrono::DateTime::from_timestamp_millis(now_ms) else {
+        return Vec::new();
+    };
+
+    let mut fired = Vec::new();
+    for (user, sched) in read_all_briefing_schedules(data_dir) {
+        if !sched.enabled || is_paused(&user) {
+            continue;
+        }
+        let Ok(tz) = sched.timezone.parse::<chrono_tz::Tz>() else {
+            continue;
+        };
+        let local = utc_dt.with_timezone(&tz);
+        let weekday = local.weekday().num_days_from_sunday() as u8;
+        let hour = local.hour() as u8;
+        let minute = local.minute() as u8;
+        if sched.hour != hour || sched.minute != minute || !sched.days.contains(&weekday) {
+            continue;
+        }
+        let slot_key = format!("{}:{:02}:{:02}", local.date_naive(), hour, minute);
+        if last_fired.get(&user).map(String::as_str) == Some(slot_key.as_str()) {
+            continue;
+        }
+        last_fired.insert(user.clone(), slot_key);
+        enqueue(&user);
+        fired.push(user);
+    }
+    fired
+}
+
+fn parse_briefing_schedule_patch(
+    current: &BriefingSchedule,
+    o: &serde_json::Map<String, Value>,
+) -> Result<BriefingSchedule, (&'static str, &'static str)> {
+    if o.keys().any(|k| !matches!(k.as_str(), "enabled" | "hour" | "minute" | "days" | "timezone")) {
+        return Err(("unknown schedule field", "bad_body"));
+    }
+    let mut next = current.clone();
+    if let Some(v) = o.get("enabled") {
+        next.enabled = v.as_bool().ok_or(("enabled must be a boolean", "bad_body"))?;
+    }
+    if let Some(v) = o.get("hour") {
+        let h = v.as_u64().ok_or(("hour must be 0..=23", "bad_body"))?;
+        if h > 23 {
+            return Err(("hour must be 0..=23", "bad_body"));
+        }
+        next.hour = h as u8;
+    }
+    if let Some(v) = o.get("minute") {
+        let m = v.as_u64().ok_or(("minute must be 0..=59", "bad_body"))?;
+        if m > 59 {
+            return Err(("minute must be 0..=59", "bad_body"));
+        }
+        next.minute = m as u8;
+    }
+    if let Some(v) = o.get("days") {
+        let arr = v.as_array().ok_or(("days must be an array of 0..=6", "bad_body"))?;
+        let mut parsed = Vec::with_capacity(arr.len());
+        for item in arr {
+            let d = item.as_u64().ok_or(("days must be 0..=6", "bad_body"))?;
+            if d > 6 {
+                return Err(("days must be 0..=6", "bad_body"));
+            }
+            if !parsed.contains(&(d as u8)) {
+                parsed.push(d as u8);
+            }
+        }
+        next.days = parsed;
+    }
+    if let Some(v) = o.get("timezone") {
+        let tz = v.as_str().ok_or(("timezone must be a string", "bad_body"))?.trim();
+        if tz.is_empty() || tz.len() > 64 || tz.parse::<chrono_tz::Tz>().is_err() {
+            return Err(("unknown IANA timezone", "bad_body"));
+        }
+        next.timezone = tz.to_owned();
+    }
+    Ok(next)
+}
+
+async fn briefing_schedule_get(app: &Arc<App>, user: String) -> Answer {
+    let Some(dir) = app.config.data_dir.clone() else { return Err(Box::new(unavailable())); };
+    let sched = tokio::task::spawn_blocking(move || read_briefing_schedule(&dir, &user))
+        .await
+        .map_err(|_| Box::new(unavailable()))?;
+    Ok(ok(json!({ "schedule": sched })))
+}
+
+async fn briefing_schedule_put(app: &Arc<App>, user: String, body: Body) -> Answer {
+    let o = object(body).await?;
+    let Some(dir) = app.config.data_dir.clone() else { return Err(Box::new(unavailable())); };
+    let user_c = user.clone();
+    let current = tokio::task::spawn_blocking(move || read_briefing_schedule(&dir, &user_c))
+        .await
+        .map_err(|_| Box::new(unavailable()))?;
+    let next = parse_briefing_schedule_patch(&current, &o)
+        .map_err(|(msg, code)| Box::new(bad(msg, code)))?;
+    let Some(dir) = app.config.data_dir.clone() else { return Err(Box::new(unavailable())); };
+    let next_c = next.clone();
+    tokio::task::spawn_blocking(move || write_briefing_schedule(&dir, &user, &next_c))
+        .await
+        .map_err(|_| Box::new(unavailable()))?
+        .map_err(|_| Box::new(unavailable()))?;
+    Ok(ok(json!({ "schedule": next })))
+}
+
+#[cfg(test)]
+mod briefing_schedule_tests {
+    use super::*;
+
+    fn ms(iso: &str) -> i64 {
+        chrono::DateTime::parse_from_rfc3339(iso)
+            .expect("valid rfc3339")
+            .timestamp_millis()
+    }
+
+    #[test]
+    fn schedule_default_and_roundtrip() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let def = read_briefing_schedule(tmp.path(), "u1");
+        assert_eq!(def, BriefingSchedule::default());
+
+        let patch: serde_json::Map<String, Value> =
+            serde_json::from_value(json!({ "enabled": false, "hour": 7, "minute": 30, "days": [1, 3, 5], "timezone": "America/New_York" }))
+                .unwrap();
+        let updated = parse_briefing_schedule_patch(&def, &patch).expect("valid patch");
+        write_briefing_schedule(tmp.path(), "u1", &updated).expect("write");
+
+        let reloaded = read_briefing_schedule(tmp.path(), "u1");
+        assert_eq!(reloaded, updated);
+        assert_eq!(read_briefing_schedule(tmp.path(), "u2"), BriefingSchedule::default());
+    }
+
+    #[test]
+    fn schedule_rejects_invalid_fields_and_unknown_iana_tz() {
+        let def = BriefingSchedule::default();
+        for bad_json in [
+            json!({ "hour": 24 }),
+            json!({ "minute": 60 }),
+            json!({ "days": [7] }),
+            json!({ "timezone": "" }),
+            json!({ "timezone": "Mars/Olympus" }),
+            json!({ "timezone": "Not/A_Zone" }),
+            json!({ "unknown": 1 }),
+        ] {
+            let map: serde_json::Map<String, Value> = serde_json::from_value(bad_json.clone()).unwrap();
+            assert!(parse_briefing_schedule_patch(&def, &map).is_err(), "expected err for {bad_json}");
+        }
+    }
+
+    #[test]
+    fn scheduler_respects_iana_timezone_winter_and_summer() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        // America/New_York 08:00 Monday (weekday 1)
+        let sched = BriefingSchedule {
+            enabled: true,
+            hour: 8,
+            minute: 0,
+            days: vec![1],
+            timezone: "America/New_York".to_owned(),
+        };
+        write_briefing_schedule(tmp.path(), "u1", &sched).expect("write");
+
+        let mut last_fired = std::collections::HashMap::new();
+        let mut enqueued = Vec::new();
+
+        // Winter Monday 2026-01-05: 08:00Z is 03:00 EST -> must NOT fire
+        tick_briefing_schedules(tmp.path(), ms("2026-01-05T08:00:00Z"), &mut last_fired, |_| false, |u| enqueued.push(u.to_owned()));
+        assert!(enqueued.is_empty(), "must not fire at 08:00Z in winter");
+
+        // Winter Monday 2026-01-05: 13:00Z is 08:00 EST -> fires once
+        tick_briefing_schedules(tmp.path(), ms("2026-01-05T13:00:00Z"), &mut last_fired, |_| false, |u| enqueued.push(u.to_owned()));
+        assert_eq!(enqueued.len(), 1, "must fire at 13:00Z in winter (08:00 EST)");
+
+        // Summer Monday 2026-07-06: 08:00Z is 04:00 EDT -> must NOT fire
+        tick_briefing_schedules(tmp.path(), ms("2026-07-06T08:00:00Z"), &mut last_fired, |_| false, |u| enqueued.push(u.to_owned()));
+        assert_eq!(enqueued.len(), 1, "must not fire at 08:00Z in summer");
+
+        // Summer Monday 2026-07-06: 12:00Z is 08:00 EDT -> fires once
+        tick_briefing_schedules(tmp.path(), ms("2026-07-06T12:00:00Z"), &mut last_fired, |_| false, |u| enqueued.push(u.to_owned()));
+        assert_eq!(enqueued.len(), 2, "must fire at 12:00Z in summer (08:00 EDT)");
+    }
+
+    #[test]
+    fn scheduler_dst_fallback_fires_once_and_skips_paused() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        // 2026-11-01 is Sunday (weekday 0), DST fall-back in America/New_York:
+        // 01:30 occurs twice: 05:30Z (EDT) and 06:30Z (EST).
+        let sched = BriefingSchedule {
+            enabled: true,
+            hour: 1,
+            minute: 30,
+            days: vec![0],
+            timezone: "America/New_York".to_owned(),
+        };
+        write_briefing_schedule(tmp.path(), "u1", &sched).expect("write");
+        write_briefing_schedule(tmp.path(), "u_paused", &sched).expect("write");
+
+        let mut last_fired = std::collections::HashMap::new();
+        let mut enqueued = Vec::new();
+
+        // First 01:30 (EDT = 05:30Z): u1 fires, u_paused skipped
+        tick_briefing_schedules(
+            tmp.path(),
+            ms("2026-11-01T05:30:00Z"),
+            &mut last_fired,
+            |u| u == "u_paused",
+            |u| enqueued.push(u.to_owned()),
+        );
+        assert_eq!(enqueued, vec!["u1".to_owned()]);
+
+        // Second 01:30 (EST = 06:30Z): same local date+time slot -> must NOT double-fire
+        tick_briefing_schedules(
+            tmp.path(),
+            ms("2026-11-01T06:30:00Z"),
+            &mut last_fired,
+            |u| u == "u_paused",
+            |u| enqueued.push(u.to_owned()),
+        );
+        assert_eq!(enqueued, vec!["u1".to_owned()], "DST fall-back must fire only once");
+    }
+
+    #[test]
+    fn non_allowed_member_gets_403_and_outputs_are_caller_scoped() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let store = server_agents::Store::open(tmp.path()).expect("open store");
+        let admin_cfg = store.admin().expect("admin");
+        let allowed = admin_cfg.allows("member-no-agents");
+        assert!(!allowed, "member without Agents access is not allowed");
+        assert_eq!(check_allowed_status("/api/agents/outputs", allowed), Some(StatusCode::FORBIDDEN));
+        assert_eq!(check_allowed_status("/api/agents/briefing/schedule", allowed), Some(StatusCode::FORBIDDEN));
+        assert_eq!(check_allowed_status("/api/agents/outputs", true), None);
+
+        let b_items = store.feed("user-b", None, None, 50).expect("feed b");
+        assert!(b_items.is_empty(), "user-b must not see user-a outputs");
+    }
+}
 
 fn channel_json(c: &server_agents::Channel) -> Value {
     json!({

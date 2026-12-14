@@ -596,6 +596,7 @@ export const SV_SE_ENGINE: Record<EngineKey, string> = {
   "ai.page.scopeFallback": "Leverantörer, modeller och maskinrouting.",
   "ai.page.navAria": "AI-avsnitt",
   "ai.tab.providers": "Leverantörer",
+  "ai.tab.library": "Library",
   "ai.tab.models": "Modeller",
   "ai.libraryOnly.note": "Inga leverantörer är inställda på den här servern. Här är modellerna i modellmappen, efter typ och specialitet.",
   "ai.tab.whoAnswers": "Vem svarar vad",

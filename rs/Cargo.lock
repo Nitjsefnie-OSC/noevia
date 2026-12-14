@@ -2664,6 +2664,8 @@ dependencies = [
  "chat-template-caps",
  "chat-turn",
  "chat-upstream",
+ "chrono",
+ "chrono-tz",
  "cli-runner",
  "cli-runner-proto",
  "code-acp",
