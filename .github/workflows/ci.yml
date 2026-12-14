@@ -115,7 +115,7 @@ jobs:
               - '.github/workflows/**'
 
   deploy-tests:
-    name: Deploy tooling shell/wrapper tests (${{ matrix.group }})
+    name: Deploy tooling shell/wrapper tests (${{ matrix.group }}${{ matrix.shard && format(' {0}/{1}', matrix.shard, matrix.of) || '' }})
     needs: changes
     runs-on: ubuntu-latest
     # The ~53 minute serial run was four independent groups: the longest steps (the release-kit scripts and
@@ -123,7 +123,23 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [kitweb, kitdiary, backup, assemble, supervisor, rest]
+        # The three long release-kit/backup scripts are cut into independent scenarios and dealt to `of` jobs each
+        # (deploy/tools/shard-test-script.sh); every scenario still runs in exactly one job.
+        include:
+          - {group: rest}
+          - {group: supervisor}
+          - {group: assemble}
+          - {group: kitweb}
+          - {group: webkit, shard: 1, of: 4}
+          - {group: webkit, shard: 2, of: 4}
+          - {group: webkit, shard: 3, of: 4}
+          - {group: webkit, shard: 4, of: 4}
+          - {group: diarykit, shard: 1, of: 3}
+          - {group: diarykit, shard: 2, of: 3}
+          - {group: diarykit, shard: 3, of: 3}
+          - {group: backup, shard: 1, of: 3}
+          - {group: backup, shard: 2, of: 3}
+          - {group: backup, shard: 3, of: 3}
     env:
       RUN_JOB: ${{ needs.changes.outputs.deploy }}
     steps:
@@ -170,25 +186,25 @@ jobs:
           tar -xzf "$RUNNER_TEMP/age-v1.3.2-linux-amd64.tar.gz" -C "$RUNNER_TEMP" age/age age/age-keygen
           echo "AGE_BIN_DIR=$RUNNER_TEMP/age" >>"$GITHUB_ENV"
           echo "AGE_TARBALL=$RUNNER_TEMP/age-v1.3.2-linux-amd64.tar.gz" >>"$GITHUB_ENV"
-      - name: Backup encryption (noevia#3586)
+      - name: Backup encryption (noevia#3586), part ${{ matrix.shard }}/${{ matrix.of }}
         if: env.RUN_JOB == 'true' && matrix.group == 'backup'
         env:
-          TMPDIR: ${{ runner.temp }}
-        run: bash deploy/backups/tests/test-backup-crypt.sh
+          TMPDIR: /dev/shm
+        run: bash deploy/tools/shard-test-script.sh deploy/backups/tests/test-backup-crypt.sh ${{ matrix.shard }} ${{ matrix.of }} '^env_ '
       # Release kit (deploy/release-kit/): web switch, switch rollback, web rollback and record stamping against
       # fixtures in a temporary directory (fake docker/curl/up.sh/date; no host, no container).
-      - name: Release kit web scripts
-        if: env.RUN_JOB == 'true' && matrix.group == 'kitweb'
+      - name: Release kit web scripts, part ${{ matrix.shard }}/${{ matrix.of }}
+        if: env.RUN_JOB == 'true' && matrix.group == 'webkit'
         env:
-          TMPDIR: ${{ runner.temp }}
-        run: bash deploy/release-kit/tests/test-web-kit.sh
+          TMPDIR: /dev/shm
+        run: bash deploy/tools/shard-test-script.sh deploy/release-kit/tests/test-web-kit.sh ${{ matrix.shard }} ${{ matrix.of }} '^setup '
       # Release kit Diary scripts: switch (and rollback after an image rollback), image rollback, stop-backup and
       # manifest comparison, against synthetic QA data in a temporary directory.
-      - name: Release kit Diary scripts
-        if: env.RUN_JOB == 'true' && matrix.group == 'kitdiary'
+      - name: Release kit Diary scripts, part ${{ matrix.shard }}/${{ matrix.of }}
+        if: env.RUN_JOB == 'true' && matrix.group == 'diarykit'
         env:
-          TMPDIR: ${{ runner.temp }}
-        run: bash deploy/release-kit/tests/test-diary-kit.sh
+          TMPDIR: /dev/shm
+        run: bash deploy/tools/shard-test-script.sh deploy/release-kit/tests/test-diary-kit.sh ${{ matrix.shard }} ${{ matrix.of }} '^setup '
       # CLI runner contract §13: the kit refuses any step that would delete, recreate or chown the encrypted CLI
       # homes or their key (check-cli-homes.sh, hooked into kit_conf), and cli-homes.sh never re-formats.
       - name: Release kit CLI homes guard
@@ -197,6 +213,9 @@ jobs:
           TMPDIR: ${{ runner.temp }}
         run: bash deploy/release-kit/tests/test-cli-homes.sh
       # #1148: build/tag helpers refuse cowork-diary:* outside diary-overlay.sh (stub docker).
+      # The scenario cut of the sharded scripts tiles each script exactly (no scenario dropped, none twice).
+      - run: bash deploy/tools/test-shard-test-script.sh
+        if: env.RUN_JOB == 'true' && matrix.group == 'rest'
       - run: bash deploy/tools/test-diary-image-guard.sh
         if: env.RUN_JOB == 'true' && matrix.group == 'rest'
       # noevia#2391: the image-level provenance check of the native Diary binaries (fake docker; no image is built).
@@ -233,6 +252,8 @@ jobs:
           done
       - run: bash deploy/tools/test-assemble-release.sh
         if: env.RUN_JOB == 'true' && matrix.group == 'assemble'
+        env:
+          TMPDIR: /dev/shm
       - run: bash deploy/tools/test-residual-fallback-pairing.sh
         if: env.RUN_JOB == 'true' && matrix.group == 'supervisor'
       - run: bash deploy/tools/test-web-supervisor.sh
