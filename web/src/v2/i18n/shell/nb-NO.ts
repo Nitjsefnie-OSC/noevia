@@ -170,4 +170,10 @@ export const NB_NO_SHELL: Record<ShellKey, string> = {
   "shell.make.channels.empty": "Ingen lokale kanaler ennå.",
   "shell.make.channels.remove": "Fjern {name}",
   "shell.make.workspaceCounts": "{chats} chatter · {projects} prosjekter i arbeidsområdet",
+  "shell.pro.statusAria": "Pro-statuslinje",
+  "shell.pro.badge": "Pro",
+  "shell.pro.engine": "Motor",
+  "shell.pro.tasks": "Oppgaver: {count}",
+  "shell.pro.showPane": "Vis live-panel",
+  "shell.pro.hidePane": "Skjul live-panel",
 };

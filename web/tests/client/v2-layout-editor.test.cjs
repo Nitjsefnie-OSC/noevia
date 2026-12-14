@@ -149,7 +149,7 @@ test('layout undo/redo history tracks changes and restores snapshots', () => {
   assert.equal(r1.next.density, 'compact');
 });
 
-test('layout editor offers no editable controls for non-live schema fields (preset, homeView, pin, status)', () => {
+test('layout editor offers no editable controls for remaining non-live schema fields (homeView, pin, status)', () => {
   const editorSrc = fs.readFileSync(path.resolve(__dirname, '../../src/v2/shell/LayoutEditor.tsx'), 'utf8');
   const dialogSrc = fs.readFileSync(path.resolve(__dirname, '../../src/v2/shell/SettingsDialog.tsx'), 'utf8');
   const combined = editorSrc + '\n' + dialogSrc;
@@ -160,7 +160,7 @@ test('layout editor offers no editable controls for non-live schema fields (pres
     'LAYOUT_PINS',
     'LAYOUT_STATUS_ITEMS',
     'toggleLayoutStatus',
-    'data-layout-preset',
+
     'data-layout-home',
     'data-layout-pin',
     'data-layout-status',

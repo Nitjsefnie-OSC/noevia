@@ -170,4 +170,10 @@ export const ES_ES_SHELL: Record<ShellKey, string> = {
   "shell.make.channels.empty": "Aún no hay canales locales.",
   "shell.make.channels.remove": "Quitar {name}",
   "shell.make.workspaceCounts": "{chats} chats · {projects} proyectos en tu espacio de trabajo",
+  "shell.pro.statusAria": "Línea de estado Pro",
+  "shell.pro.badge": "Pro",
+  "shell.pro.engine": "Motor",
+  "shell.pro.tasks": "Tareas: {count}",
+  "shell.pro.showPane": "Mostrar panel en vivo",
+  "shell.pro.hidePane": "Ocultar panel en vivo",
 };

@@ -181,6 +181,53 @@ function normalizeEntries<T extends string>(stored: unknown, ids: readonly T[]):
   return out;
 }
 
+/** Apply a named layout preset (Simple, Standard, Pro) to real, live layout settings. */
+export function applyLayoutPreset(current: Layout, preset: LayoutPreset): Layout {
+  if (preset === 'simple') {
+    return {
+      ...current,
+      preset: 'simple',
+      density: 'comfortable',
+      inspector: 'collapsed',
+      quickPills: 'hide',
+      suggestions: 'show',
+      agentRecent: 'hide',
+      agentRail: AGENT_RAIL_ITEMS.map((s) => ({ id: s.id, visible: s.id === 'tasks' })),
+      homeView: 'thread',
+      pin: 'none',
+      status: [],
+    };
+  }
+  if (preset === 'pro') {
+    return {
+      ...current,
+      preset: 'pro',
+      density: 'compact',
+      inspector: 'pinned',
+      quickPills: 'show',
+      suggestions: 'hide',
+      agentRecent: 'show',
+      agentRail: AGENT_RAIL_ITEMS.map((s) => ({ id: s.id, visible: true })),
+      homeView: 'home',
+      pin: 'inference',
+      status: ['engine', 'machine', 'approvals'],
+    };
+  }
+  return {
+    ...current,
+    preset: 'standard',
+    density: 'comfortable',
+    inspector: 'auto',
+    quickPills: 'show',
+    suggestions: 'show',
+    agentRecent: 'show',
+    agentRail: AGENT_RAIL_ITEMS.map((s) => ({ id: s.id, visible: true })),
+    homeView: 'home',
+    pin: 'none',
+    status: [],
+  };
+}
+
 /** Toggle a single status-line item on or off, preserving canonical order. */
 export function toggleLayoutStatus(list: LayoutStatusItem[], item: LayoutStatusItem): LayoutStatusItem[] {
   const has = list.includes(item);

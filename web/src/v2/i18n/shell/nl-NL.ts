@@ -170,4 +170,10 @@ export const NL_NL_SHELL: Record<ShellKey, string> = {
   "shell.make.channels.empty": "Nog geen lokale kanalen.",
   "shell.make.channels.remove": "{name} verwijderen",
   "shell.make.workspaceCounts": "{chats} chats · {projects} projecten in je werkruimte",
+  "shell.pro.statusAria": "Pro-statusregel",
+  "shell.pro.badge": "Pro",
+  "shell.pro.engine": "Engine",
+  "shell.pro.tasks": "Taken: {count}",
+  "shell.pro.showPane": "Livepaneel tonen",
+  "shell.pro.hidePane": "Livepaneel verbergen",
 };

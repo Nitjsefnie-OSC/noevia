@@ -50,7 +50,7 @@ import { surfaceListHint, surfaceVisible } from '../lib/unfinished-model';
 import { useNavFacts } from './nav-facts';
 import { SETTINGS_ADMIN_ONLY, SETTINGS_GROUPS, SETTINGS_PAGE_LIST, searchSettings } from '../lib/settings-search';
 import { SettingCard, SettingRow } from './settings-ui';
-import { LayoutHistoryBar, LayoutImportExportSection, LayoutPreview, LayoutSavedSection } from './LayoutEditor';
+import { LayoutHistoryBar, LayoutImportExportSection, LayoutPresetTiles, LayoutPreview, LayoutSavedSection } from './LayoutEditor';
 import { ModsPane } from './ModsPane';
 import { useMods } from './mods';
 import { Search } from 'lucide-react';
@@ -434,6 +434,10 @@ function LayoutPane({ layoutState }: { layoutState: ReturnType<typeof useLayout>
     <>
       <LayoutHistoryBar layoutState={layoutState} />
       <LayoutPreview layout={layout} />
+
+      <Section title={t('settings.layout.startFrom')} hint={t('settings.layout.startFromHint')}>
+        <LayoutPresetTiles layoutState={layoutState} />
+      </Section>
       {unfinished && (
         <Section title="Agent workspace mode" hint="How the Agents surface looks. Switch any time; it is also in the Agents header.">
           <AgentModePicker value={layout.agentMode} onChange={(v) => set('agentMode', v)} />

@@ -170,4 +170,10 @@ export const SV_SE_SHELL: Record<ShellKey, string> = {
   "shell.make.channels.empty": "Inga lokala kanaler ännu.",
   "shell.make.channels.remove": "Ta bort {name}",
   "shell.make.workspaceCounts": "{chats} chattar · {projects} projekt i din arbetsyta",
+  "shell.pro.statusAria": "Pro-statusrad",
+  "shell.pro.badge": "Pro",
+  "shell.pro.engine": "Motor",
+  "shell.pro.tasks": "Uppgifter: {count}",
+  "shell.pro.showPane": "Visa livepanel",
+  "shell.pro.hidePane": "Dölj livepanel",
 };

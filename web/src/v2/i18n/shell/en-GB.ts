@@ -169,5 +169,11 @@ export const EN_GB_SHELL = {
   "shell.make.channels.empty": "No local channels yet.",
   "shell.make.channels.remove": "Remove {name}",
   "shell.make.workspaceCounts": "{chats} chats · {projects} projects in your workspace",
+  "shell.pro.statusAria": "Pro status line",
+  "shell.pro.badge": "Pro",
+  "shell.pro.engine": "Engine",
+  "shell.pro.tasks": "Tasks: {count}",
+  "shell.pro.showPane": "Show live pane",
+  "shell.pro.hidePane": "Hide live pane",
 };
 export type ShellKey = keyof typeof EN_GB_SHELL;

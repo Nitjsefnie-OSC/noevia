@@ -1,20 +1,46 @@
 import { useState } from 'react';
-import { Shield, Trash2 } from 'lucide-react';
+import { Copy, RotateCcw, Shield, Trash2 } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { Switch } from '../components/ui/switch';
-import { modTokenKeys, parseThemeModJson, type useMods } from './mods';
+import { modTokenKeys, parseThemeModJson, type InstalledMod, type useMods } from './mods';
+import { buildModFromPreset, ModsChooser, ModsPreviewPanel, type CuratedModPreset } from './ModsPreview';
 import '../i18n/settings';
 import { useT } from '../i18n';
 
 const MOD_PLACEHOLDER = '{"name":"Soft Geometric","version":"1.0.0","theme":{"radius":"soft","fontUi":"geometric"}}';
 
-/** Settings > Mods: declarative theme mods imported by paste, toggled live, and persisted per device. */
+/** Settings > Mods: choose -> preview -> apply/decline -> undo flow plus validated declarative JSON import/export. */
 export function ModsPane({ modsState }: { modsState: ReturnType<typeof useMods> }) {
   const t = useT();
   const { mods, installMod, toggleMod, removeMod } = modsState;
+  const [selectedPreset, setSelectedPreset] = useState<CuratedModPreset | null>(null);
+  const [lastApplied, setLastApplied] = useState<{ id: string; name: string } | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [importText, setImportText] = useState('');
   const [importErr, setImportErr] = useState('');
   const [importOk, setImportOk] = useState('');
+
+  const applyPreset = () => {
+    if (!selectedPreset) return;
+    const name = t(selectedPreset.nameKey);
+    const mod = buildModFromPreset(selectedPreset, name);
+    installMod(mod);
+    setLastApplied({ id: mod.id, name: mod.name });
+    setSelectedPreset(null);
+  };
+
+  const handleUndo = () => {
+    if (!lastApplied) return;
+    removeMod(lastApplied.id);
+    setLastApplied(null);
+  };
+
+  const handleExport = (mod: InstalledMod) => {
+    const payload = JSON.stringify({ name: mod.name, version: mod.version, theme: mod.theme }, null, 2);
+    setCopiedId(null);
+    // Say "Copied" only once the clipboard really took it.
+    void navigator.clipboard?.writeText(payload).then(() => setCopiedId(mod.id), () => undefined);
+  };
 
   const handleImport = () => {
     const res = parseThemeModJson(importText);
@@ -37,6 +63,7 @@ export function ModsPane({ modsState }: { modsState: ReturnType<typeof useMods> 
     }
     setImportErr('');
     installMod(res.mod);
+    setLastApplied({ id: res.mod.id, name: res.mod.name });
     setImportOk(t('settings.mods.importOk', { name: res.mod.name }));
     setImportText('');
   };
@@ -45,7 +72,7 @@ export function ModsPane({ modsState }: { modsState: ReturnType<typeof useMods> 
     <div className="flex flex-col gap-6" data-mods-view="">
       <p className="text-sm text-fg-muted">{t('settings.mods.intro')}</p>
 
-      <div role="note" className="flex items-start gap-3 rounded-lg bg-surface p-3 text-xs text-fg-muted">
+      <div role="note" data-mods-safety-notice="" className="flex items-start gap-3 rounded-lg bg-surface p-3 text-xs text-fg-muted">
         <Shield className="mt-0.5 size-4 shrink-0 text-fg-subtle" strokeWidth={1.75} aria-hidden />
         <div className="min-w-0 flex-1">
           <div className="font-medium text-fg">{t('settings.mods.boundaryTitle')}</div>
@@ -53,7 +80,88 @@ export function ModsPane({ modsState }: { modsState: ReturnType<typeof useMods> 
         </div>
       </div>
 
+      <ModsChooser
+        selectedId={selectedPreset?.id ?? null}
+        onSelect={(preset) => setSelectedPreset((cur) => (cur?.id === preset.id ? null : preset))}
+      />
+
+      {selectedPreset && (
+        <ModsPreviewPanel
+          preset={selectedPreset}
+          onApply={applyPreset}
+          onDecline={() => setSelectedPreset(null)}
+        />
+      )}
+
+      {lastApplied && mods.some((m) => m.id === lastApplied.id) && (
+        <div role="status" data-mods-undo="" className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-surface px-3 py-2 text-xs text-fg-muted">
+          <span>{t('settings.mods.appliedNote', { name: lastApplied.name })}</span>
+          <Button variant="ghost" size="sm" className="min-h-touch" data-mods-undo-btn="" onClick={handleUndo}>
+            <RotateCcw className="size-3.5" strokeWidth={1.75} aria-hidden />
+            {t('settings.mods.undo')}
+          </Button>
+        </div>
+      )}
+
       <section className="flex flex-col gap-2">
+        <h3 className="text-sm font-medium text-fg">{t('settings.mods.installedTitle')}</h3>
+        <p className="text-xs text-fg-subtle">{t('settings.mods.installedHint')}</p>
+        {mods.length === 0 ? (
+          <p className="text-xs text-fg-subtle">{t('settings.mods.empty')}</p>
+        ) : (
+          <ul className="flex flex-col gap-2">
+            {mods.map((mod) => {
+              const keys = modTokenKeys(mod);
+              return (
+                <li
+                  key={mod.id}
+                  data-mods-item={mod.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-surface p-3"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="truncate text-sm font-medium text-fg">{mod.name}</span>
+                      <span className="text-xs text-fg-subtle">{t('settings.mods.versionLabel', { version: mod.version })}</span>
+                    </div>
+                    <p className="truncate text-xs text-fg-subtle">{keys.join(', ')}</p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <Switch
+                      checked={mod.enabled}
+                      data-mods-toggle={mod.id}
+                      aria-label={t('settings.mods.toggleAria', { name: mod.name })}
+                      onCheckedChange={() => toggleMod(mod.id)}
+                    />
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="min-h-touch"
+                      data-mods-export={mod.id}
+                      aria-label={t('settings.mods.exportAria', { name: mod.name })}
+                      onClick={() => handleExport(mod)}
+                    >
+                      <Copy className="size-3.5" strokeWidth={1.75} aria-hidden />
+                      <span className="text-xs">{copiedId === mod.id ? t('settings.mods.exported') : t('settings.mods.export')}</span>
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      className="min-h-touch min-w-touch"
+                      data-mods-remove={mod.id}
+                      aria-label={t('settings.mods.removeAria', { name: mod.name })}
+                      onClick={() => removeMod(mod.id)}
+                    >
+                      <Trash2 className="size-4" strokeWidth={1.75} aria-hidden />
+                    </Button>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
+
+      <section className="flex flex-col gap-2 border-t border-border pt-4">
         <h3 className="text-sm font-medium text-fg">{t('settings.mods.importTitle')}</h3>
         <p className="text-xs text-fg-subtle">{t('settings.mods.importHint')}</p>
         <div className="flex flex-col gap-2">
@@ -79,65 +187,12 @@ export function ModsPane({ modsState }: { modsState: ReturnType<typeof useMods> 
               {importOk}
             </p>
           )}
-          <div className="flex items-center gap-2">
-            <Button type="button" size="sm" onClick={handleImport} data-mods-import-btn="">
+          <div>
+            <Button size="sm" className="min-h-touch" data-mods-import-btn="" onClick={handleImport}>
               {t('settings.mods.importBtn')}
             </Button>
           </div>
         </div>
-      </section>
-
-      <section className="flex flex-col gap-2">
-        <h3 className="text-sm font-medium text-fg">{t('settings.mods.installedTitle')}</h3>
-        <p className="text-xs text-fg-subtle">{t('settings.mods.installedHint')}</p>
-        {mods.length === 0 ? (
-          <p data-mods-empty="" className="rounded-lg bg-surface p-3 text-xs text-fg-subtle">
-            {t('settings.mods.empty')}
-          </p>
-        ) : (
-          <ul className="flex flex-col gap-1.5" data-mods-list="">
-            {mods.map((mod) => {
-              const tokens = modTokenKeys(mod);
-              return (
-                <li
-                  key={mod.id}
-                  data-mods-item={mod.id}
-                  className="flex min-h-touch flex-wrap items-center gap-2 rounded-lg bg-surface p-2.5"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-baseline gap-1.5">
-                      <span className="truncate text-sm font-medium text-fg">{mod.name}</span>
-                      <span className="rounded bg-field px-1.5 py-0.5 font-mono text-xs text-fg-muted">
-                        {t('settings.mods.versionLabel', { version: mod.version })}
-                      </span>
-                    </div>
-                    <div className="truncate font-mono text-xs text-fg-subtle">
-                      {tokens.join(' · ')}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <Switch
-                      data-mods-toggle={mod.id}
-                      aria-label={t('settings.mods.toggleAria', { name: mod.name })}
-                      checked={mod.enabled}
-                      onCheckedChange={(checked) => toggleMod(mod.id, checked)}
-                    />
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-sm"
-                      data-mods-remove={mod.id}
-                      aria-label={t('settings.mods.removeAria', { name: mod.name })}
-                      onClick={() => removeMod(mod.id)}
-                    >
-                      <Trash2 className="size-4" strokeWidth={1.75} aria-hidden />
-                    </Button>
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        )}
       </section>
     </div>
   );
