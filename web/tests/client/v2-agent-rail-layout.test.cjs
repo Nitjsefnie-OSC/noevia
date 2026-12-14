@@ -54,7 +54,7 @@ test('rail: the rows follow the saved order and visibility, New task stays first
     const items = [{ id: 'activity', visible: true }, { id: 'machines', visible: false }, { id: 'tasks', visible: true }, { id: 'workflows', visible: true }];
     await mountRail(d, { health: { noevia: true, hermes: true, n8n: true }, active: null, onPick() {}, items, recent: 'hide' });
     await d.waitFor(() => d.q('[data-agent-rail]'), { what: 'agent rail' });
-    assert.deepEqual(rowText(d), ['New task', 'Activity', 'Tasks', 'Workflows', 'Hermes']);
+    assert.deepEqual(rowText(d), ['New task', 'Tasks', 'Workflows', 'Hermes']);
     await d.settle(150);
     assert.equal(d.q('[data-agent-recent]'), null, 'Recent is off');
     assert.equal(d.q('[data-agent-rail-more]'), null, 'More in Classic toggle removed');
@@ -62,7 +62,7 @@ test('rail: the rows follow the saved order and visibility, New task stays first
   await withDom(server, { hash: '#/agents', handler }, async (d) => {
     await mountRail(d, { health: { noevia: true, hermes: false, n8n: true }, active: null, onPick() {} });
     await d.waitFor(() => d.q('[data-agent-recent] button'), { what: 'Recent by default' });
-    assert.deepEqual(rowText(d), ['New task', 'Tasks', 'Workflows', 'Machines', 'Activity'], 'no saved layout = the Standard order');
+    assert.deepEqual(rowText(d), ['New task', 'Tasks', 'Workflows', 'Models'], 'no saved layout = the Standard order');
   });
 });
 

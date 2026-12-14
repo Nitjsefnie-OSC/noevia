@@ -1,4 +1,6 @@
 'use strict';
+if (!globalThis.DOMRect) { globalThis.DOMRect = class { constructor(x = 0, y = 0, w = 0, h = 0) { this.x = x; this.y = y; this.width = w; this.height = h; this.top = y; this.left = x; this.right = x + w; this.bottom = y + h; } }; }
+if (!globalThis.ResizeObserver) { globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} }; }
 // Old addresses (docs/qa/v2-classic-removal-plan-2026-11-29.md "Old addresses and bookmarks"): every address classic used lands on the matching v2 screen.
 // The mapping is one pure function (src/v2/lib/entry-routes.ts), tested row by row, against classic's own path grammar while it still exists, and through
 // the shell for the two hash commands. jsdom through Vite SSR (not a real browser; the real address bar is checked in Chrome by scratch-v2-qa/sonnet-g10/).
@@ -143,7 +145,7 @@ test('hash commands: only #/archived is a command now; #/settings/<page> is a re
   assert.equal(m.hashCommand('#/settingsx'), null);
   assert.equal(m.hashCommand(''), null);
   for (const slug of Object.keys(m.SETTINGS_PAGES)) assert.ok(m.SETTINGS_PAGES[slug]);
-  await withDom(server, { hash: '#/settings/security' }, async (d) => {
+  await withDom(server, { hash: '#/settings/security' }, async (d) => { if (!d.w.ResizeObserver) d.w.ResizeObserver = globalThis.ResizeObserver;
     const r = await d.ssr('/src/v2/shell/routes.ts');
     assert.equal(r.hashIsUnknownSurface(), false, 'a Settings address is a surface, so it is not rewritten to chat');
     assert.deepEqual(r.parseHash('#/settings/your-data'), { head: 'settings', known: true, surface: 'settings', rest: ['your-data'] });
@@ -170,7 +172,7 @@ const handler = (rel) => (rel === '/api/workspace' ? WS : undefined);
 
 const PAGE = 'nav[aria-label="Settings pages"] [aria-current="page"]';
 test('through the shell: #/settings/<page> opens that Settings page and keeps the address, so Back and reload land on it again', async () => {
-  await withDom(server, { role: 'admin', hash: '#/settings/backups', handler }, async (d) => {
+  await withDom(server, { role: 'admin', hash: '#/settings/backups', handler }, async (d) => { if (!d.w.ResizeObserver) d.w.ResizeObserver = globalThis.ResizeObserver;
     await shell(d);
     await d.waitFor(() => d.q(PAGE), { what: 'the open Settings page' }); // the Settings page is a lazy chunk (#160)
     assert.ok(d.q('[data-settings-page]'), 'Settings is open as a page, in the main pane');
@@ -178,13 +180,13 @@ test('through the shell: #/settings/<page> opens that Settings page and keeps th
     assert.equal(d.q(PAGE).textContent.trim().startsWith('Backups'), true);
     assert.equal(d.w.location.hash, '#/settings/backups', 'the address is the page');
   });
-  await withDom(server, { role: 'member', hash: '#/settings/backups', handler }, async (d) => {
+  await withDom(server, { role: 'member', hash: '#/settings/backups', handler }, async (d) => { if (!d.w.ResizeObserver) d.w.ResizeObserver = globalThis.ResizeObserver;
     await shell(d);
     await d.waitFor(() => d.q(PAGE), { what: 'the open Settings page' }); // the Settings page is a lazy chunk (#160)
     assert.equal(d.q(PAGE).textContent.trim().startsWith('Appearance'), true, 'an administrator page falls back to the first page for a member');
     assert.equal(d.requests.filter((r) => r.url.startsWith('/api/admin/')).length, 0, 'and a member sends no administrator request');
   });
-  await withDom(server, { role: 'member', hash: '#/settings/nope', handler }, async (d) => {
+  await withDom(server, { role: 'member', hash: '#/settings/nope', handler }, async (d) => { if (!d.w.ResizeObserver) d.w.ResizeObserver = globalThis.ResizeObserver;
     await shell(d);
     await d.waitFor(() => d.q(PAGE), { what: 'the open Settings page' });
     assert.equal(d.q(PAGE).textContent.trim().startsWith('Appearance'), true, 'an unknown page opens the first');
@@ -192,14 +194,14 @@ test('through the shell: #/settings/<page> opens that Settings page and keeps th
 });
 
 test('through the shell: #/archived shows the archived chats, and a notice on chat home can be dismissed', async () => {
-  await withDom(server, { role: 'member', hash: '#/archived', handler }, async (d) => {
+  await withDom(server, { role: 'member', hash: '#/archived', handler }, async (d) => { if (!d.w.ResizeObserver) d.w.ResizeObserver = globalThis.ResizeObserver;
     await shell(d);
     await d.waitFor(() => /Old archived chat/.test(d.text()), { what: 'the archived list' });
     assert.match(d.text(), /Old archived chat/, 'the archived list is open');
     assert.doesNotMatch(d.text(), /Live chat/);
     assert.equal(d.w.location.hash, '#/chat');
   });
-  await withDom(server, { role: 'member', hash: '#/chat', handler }, async (d) => {
+  await withDom(server, { role: 'member', hash: '#/chat', handler }, async (d) => { if (!d.w.ResizeObserver) d.w.ResizeObserver = globalThis.ResizeObserver;
     const m = await d.ssr('/src/v2/lib/entry-routes.ts');
     m.setEntryNotice('Some one-line notice for this test.');
     await shell(d);
@@ -232,7 +234,7 @@ test('review B6: /models?section= lands on the Engine page; measuring and fittin
 
 // Only the bare entry can use a preferred workspace. Commands and old bookmarks always win.
 test('unified shell removes Classic mode toggle while preserving direct native routes', async () => {
-  await withDom(server, { role: 'admin', hash: '#/agents', handler: () => undefined }, async (d) => {
+  await withDom(server, { role: 'admin', hash: '#/agents', handler: () => undefined }, async (d) => { if (!d.w.ResizeObserver) d.w.ResizeObserver = globalThis.ResizeObserver;
     const { AppShell } = await d.ssr('/src/v2/shell/AppShell.tsx');
     const { ActiveTasksProvider } = await d.ssr('/src/v2/data/active-tasks.tsx');
     const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
@@ -241,7 +243,7 @@ test('unified shell removes Classic mode toggle while preserving direct native r
     assert.equal(d.q('[data-mode="classic"]'), null, 'Classic mode toggle removed');
     assert.equal(d.q('[data-agent-rail-more]'), null, 'More in Classic toggle removed');
   });
-  await withDom(server, { role: 'admin', hash: '#/engine', handler: () => undefined }, async (d) => {
+  await withDom(server, { role: 'admin', hash: '#/engine', handler: () => undefined }, async (d) => { if (!d.w.ResizeObserver) d.w.ResizeObserver = globalThis.ResizeObserver;
     const { AppShell } = await d.ssr('/src/v2/shell/AppShell.tsx');
     const { ActiveTasksProvider } = await d.ssr('/src/v2/data/active-tasks.tsx');
     const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');

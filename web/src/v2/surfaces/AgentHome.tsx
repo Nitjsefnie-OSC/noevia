@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from 'react';
-import { ChevronRight, Pause, Play, RotateCw, Square, TriangleAlert, X } from 'lucide-react';
+import { ChevronRight, Pause, Play, RotateCw, TriangleAlert, X } from 'lucide-react';
 import { NoeviaMark } from '../components/NoeviaMark';
 import {
   AlertDialog,
@@ -439,15 +439,6 @@ export function AgentHome({
             >
               {paused ? <Play className="size-3.5" strokeWidth={1.75} aria-hidden /> : <Pause className="size-3.5" strokeWidth={1.75} aria-hidden />}
               {paused ? t('agents.ctl.resume') : t('agents.ctl.pause')}
-            </button>
-            <button
-              type="button"
-              data-agent-action="danger" className="btn sm danger"
-              disabled={ctlBusy !== null}
-              onClick={() => setConfirm('stop')}
-            >
-              <Square className="size-3.5" strokeWidth={1.75} aria-hidden />
-              {t('agents.ctl.stopAll')}
             </button>
           </>
         ) : (

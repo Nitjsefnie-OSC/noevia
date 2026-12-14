@@ -286,6 +286,7 @@ export const ES_ES_AGENTS: Record<AgentsKey, string> = {
   "agents.insp.runTree": "Árbol de ejecución",
   "agents.insp.browser": "Navegador remoto",
   "agents.insp.output": "Resultado",
+  "agents.insp.emptyRuns": "No agent runs yet.",
   "agents.insp.sampleRun": "Ejecución de ejemplo, no es de tus agentes.",
   "agents.flow.approvedByYou": "aprobado por ti",
   "agents.flow.title": "Flujo de ejecución",

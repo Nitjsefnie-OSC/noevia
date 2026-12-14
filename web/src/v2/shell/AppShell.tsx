@@ -1,6 +1,6 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useActiveTasks } from '../data/active-tasks';
-import { Activity, Bot, Cpu, FolderKanban, LayoutGrid, ListChecks, MessageSquare, MoreHorizontal, Search, Settings, SlidersHorizontal, Users, Workflow } from 'lucide-react';
+import { Bot, Cpu, FolderKanban, LayoutGrid, ListChecks, MessageSquare, MoreHorizontal, Search, Settings, Users, Workflow } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Button } from '../components/ui/button';
 import { useIsMobile, useIsTablet, useIsWide } from '../lib/use-mobile';
@@ -41,7 +41,6 @@ const AgentsSurface = lazyNamed(() => import('../surfaces/Agents'), 'AgentsSurfa
 const ProjectsSurface = lazyNamed(() => import('../surfaces/Projects'), 'ProjectsSurface');
 const DiarySurface = lazyNamed(() => import('../surfaces/Diary'), 'DiarySurface');
 const EngineSurface = lazyNamed(() => import('../surfaces/Engine'), 'EngineSurface');
-const AiSurface = lazyNamed(() => import('../surfaces/Ai'), 'AiSurface');
 const SpacesSurface = lazyNamed(() => import('../surfaces/Spaces'), 'SpacesSurface');
 const AssistantsSurface = lazyNamed(() => import('../surfaces/Assistants'), 'AssistantsSurface');
 const MakeSurface = lazyNamed(() => import('../surfaces/Make'), 'MakeSurface');
@@ -60,7 +59,7 @@ import { openSettingsPage, closeSettingsPage } from './settings-nav';
 // Mobile bottom bar (owner, 2026-11-30): Chat, Agents, Diary and More. Projects lives under More.
 const TABS: Surface[] = ['chat', 'agents', 'diary'];
 /** Surfaces the phone's More button holds (the tab bar has no room for them). */
-const MORE_SURFACES: Surface[] = ['projects', 'engine', 'spaces', 'assistants', 'ai'];
+const MORE_SURFACES: Surface[] = ['projects', 'engine', 'spaces', 'assistants'];
 
 function SurfaceView({ surface }: { surface: Surface }) {
   switch (surface) {
@@ -68,7 +67,7 @@ function SurfaceView({ surface }: { surface: Surface }) {
     case 'projects': return <ProjectsSurface />;
     case 'diary': return <DiarySurface />;
     case 'engine': return <EngineSurface />;
-    case 'ai': return <AiSurface />;
+    case 'ai': return <EngineSurface defaultTab="ai" />;
     case 'spaces': return <SpacesSurface />;
     case 'assistants': return <AssistantsSurface />;
     case 'make': return <MakeSurface />;
@@ -428,11 +427,6 @@ export function AppShell() {
                       <span>{WORKSPACES.find((w) => w.id === 'hermes')?.name}</span>
                     </button>
                   )}
-                  <button type="button" data-agent-tab="activity" onClick={() => go('agents', 'feed')} aria-current={onAgentsHome && subroute === 'feed' ? 'page' : undefined}
-                    className={cn('tab', onAgentsHome && subroute === 'feed' && 'cur')}>
-                    <Activity className="i" strokeWidth={1.6} />
-                    <span>{t('rail.agent.activity')}</span>
-                  </button>
                 </>
               )}
               {layout.preset !== 'simple' && !agentView && TABS.filter((s) => surfaceVisible(s, facts)).map((s) => {
@@ -514,14 +508,9 @@ export function AppShell() {
                   {/* Agent mode on a phone: the global Stop (or Resume after it), as in the rail; read only while this sheet is open. */}
                   {agentView && <MoreAgentStop />}
                   <div className="px-3 pb-1 pt-3 text-xs font-medium text-fg-subtle">{t('shell.more.app')}</div>
-                  {surfaceVisible('ai', facts) && (
-                    <button type="button" className="flex h-11 items-center gap-3 rounded-md px-3 text-base hover:bg-hover" onClick={() => { go('ai'); setMoreOpen(false); }}>
-                      <SlidersHorizontal className="size-5 text-fg-muted" strokeWidth={1.75} /> {surfaceLabel(t, 'ai')}
-                    </button>
-                  )}
                   <button type="button" className="flex h-11 items-center gap-3 rounded-md px-3 text-base hover:bg-hover" data-more-engine onClick={() => { setModeIntent(agentView ? AGENT_MODE : CLASSIC_MODE); go('engine'); setMoreOpen(false); }}>
                     {/* From Agent mode this is Machines and keeps Agent mode, as in the rail. */}
-                    <Cpu className="size-5 text-fg-muted" strokeWidth={1.75} /> {agentView ? t('rail.agent.machines') : surfaceLabel(t, 'engine')}
+                    <Cpu className="size-5 text-fg-muted" strokeWidth={1.75} /> {surfaceLabel(t, 'engine')}
                   </button>
                   <button type="button" className="flex h-11 items-center gap-3 rounded-md px-3 text-base hover:bg-hover" onClick={() => { setMoreOpen(false); openSettingsPage(); }}>
                     <Settings className="size-5 text-fg-muted" strokeWidth={1.75} /> {t('common.settings')}
