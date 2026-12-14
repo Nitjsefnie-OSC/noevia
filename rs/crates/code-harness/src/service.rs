@@ -158,6 +158,8 @@ pub trait Inference: Send + Sync {
 
 /// `createCodeService`'s dependencies.
 pub struct Options {
+    /// #3867: state the turn times in front of each step's prompt (the recorded Node replays compare it byte for byte: off there).
+    pub turn_times: bool,
     pub repos: Vec<Repo>,
     pub harnesses: Vec<Harness>,
     /// `sandboxKind === 'sandbox'` (CODE_HARNESS_ENDPOINT set).
@@ -531,6 +533,7 @@ impl Service {
             o.inference.clone(),
         );
         let executor = Executor::new(Deps {
+            turn_times: o.turn_times,
             jobs: Arc::new(StoreJobs(store.clone())),
             workspaces: workspaces.clone(),
             egress: o.egress.clone(),

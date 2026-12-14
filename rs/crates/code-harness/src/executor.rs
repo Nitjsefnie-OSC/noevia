@@ -123,6 +123,8 @@ pub type Lease = Box<dyn Holding>;
 
 /// Everything the executor is given.
 pub struct Deps {
+    /// #3867: state the turn times in front of each step's prompt. Off for the recorded Node replays, which compare the prompt byte for byte.
+    pub turn_times: bool,
     pub jobs: Arc<dyn Jobs>,
     pub workspaces: Arc<Workspaces>,
     pub egress: Option<Arc<dyn Egress>>,
@@ -920,6 +922,8 @@ impl Executor {
         guarded: bool,
         cancel: &Arc<Cancel>,
     ) -> Result<JValue, Fail> {
+        // #3867: when this step reached the executor; its prompt states the time again each step (processing starts later).
+        let received_ms = (self.deps.now)() as i64;
         let workspace = &handle.workspace;
         let title = clip(label, 120);
         let branch = workspace.get("branch").clone();
@@ -1105,6 +1109,23 @@ impl Executor {
                 req.prompt.clone()
             } else {
                 format!("{}\n\nTask:\n{}", req.context, req.prompt)
+            };
+            // #3867: sent, received and processing-started in front of the prompt, in the server's zone. A run starts on the server's own clock, so
+            // the task was sent when it was received.
+            let zone = std::env::var("TZ")
+                .ok()
+                .filter(|z| chat_prepare::time::zone(z).is_some())
+                .unwrap_or_else(|| "UTC".to_string());
+            let text = if self.deps.turn_times {
+                chat_prepare::turn_times::prefixed(
+                    &text,
+                    chat_prepare::turn_times::Sent::Ok(received_ms),
+                    received_ms,
+                    (self.deps.now)() as i64,
+                    &zone,
+                )
+            } else {
+                text
             };
             let prompted = agent.prompt(&text);
             let _ = session.flush_output();

@@ -10,6 +10,33 @@ use std::sync::atomic::AtomicUsize;
 
 const A: &str = "qa-user-a";
 
+/// #3867: both kinds of run request carry the three times in front of the user message, the system message
+/// is untouched, and a later step states a fresh processing time. Fixed clock: 2026-12-14T09:21:03Z.
+#[test]
+fn run_requests_carry_the_three_times() {
+    const T: i64 = 1_797_240_063_000;
+    let spec: TaskSpec = serde_json::from_value(json!({
+        "prompt": "summarise", "harness": "h", "effort": "low", "approval": "never"
+    }))
+    .unwrap();
+    for mut body in [
+        request_body("m", &brief::Facts::default()),
+        task_request_body("m", &spec, &[]),
+    ] {
+        let system = body["messages"][0].clone();
+        let plain = body["messages"][1]["content"].as_str().unwrap().to_owned();
+        stamp_run_body(&mut body, T - 60_000, T, T + 2_000, "America/New_York");
+        assert_eq!(body["messages"][0], system);
+        let first = body["messages"][1]["content"].as_str().unwrap().to_owned();
+        assert!(first.starts_with("Turn times (America/New_York, UTC-05:00): sent 2026-12-14 04:20:03 -05:00; received 2026-12-14 04:21:03 -05:00; processing started 2026-12-14 04:21:05 -05:00."), "{first}");
+        assert!(first.ends_with(&plain));
+        let mut again = body.clone();
+        again["messages"][1]["content"] = json!(plain);
+        stamp_run_body(&mut again, T - 60_000, T, T + 62_000, "America/New_York");
+        assert!(again["messages"][1]["content"].as_str().unwrap().contains("processing started 2026-12-14 04:22:05 -05:00"));
+    }
+}
+
 /// A mock engine: records every call; `complete` answers `answer` after `delay` (a dropped call is
 /// seen through `dropped`).
 struct Mock {

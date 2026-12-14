@@ -170,6 +170,7 @@ fn start(on: Box<dyn Fn() -> bool + Send + Sync>) -> Run {
     let made = ids.clone();
     let (built, states) = (Arc::new(AtomicUsize::new(0)), Arc::default());
     let service = Service::new(Options {
+        turn_times: false,
         repos: vec![code_harness::service::Repo {
             id: "qa-repo".into(),
             path: repo.to_str().unwrap().to_string(),

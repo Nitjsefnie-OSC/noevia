@@ -34,6 +34,7 @@ import {
 import type { ChatMeta, Message, ReplyPause, ToolCallView } from '../../shared/types';
 import { metaFields, requestFields, type ChatModelChoice } from '../lib/chat-model-choice';
 import { loopDepthRequest } from '../../shared/loop-adapter';
+import { clientTimeFields } from '../../shared/turn-time';
 import { loopDepthForTurn } from './loop-depth';
 import { markChatStreaming, registerChatStreamClearer, resetStreamingState } from './streaming-state';
 import type { ChatRow } from './workspace';
@@ -468,7 +469,7 @@ export async function startChatStream(opts: {
   const sentImages = turnImageIdsToSend(turn.turnImageIds);
   // The attachments stay on the message in this session, so Retry, Regenerate and Edit send them again.
   const sentPin = storablePin(turn.skill);
-  const userMsg: Message = { id: uid(), role: 'user', content: text, ...(sentPin ? { skill: sentPin } : {}), ...(sentImages.length ? { turnImageIds: sentImages } : {}), ...(turn.files?.length ? { files: turn.files } : {}), ...(turn.uiAnswer ? { uiAnswer: turn.uiAnswer, uiAnswerPending: true } : {}), ...variantFields };
+  const userMsg: Message = { id: uid(), role: 'user', content: text, at: Date.now(), ...(sentPin ? { skill: sentPin } : {}), ...(sentImages.length ? { turnImageIds: sentImages } : {}), ...(turn.files?.length ? { files: turn.files } : {}), ...(turn.uiAnswer ? { uiAnswer: turn.uiAnswer, uiAnswerPending: true } : {}), ...variantFields };
   const history = modelHistory(before);
   const replyId = uid();
   const controller = new AbortController();
@@ -541,7 +542,7 @@ export async function startChatStream(opts: {
     const webChip = chosenWebChip(chatId) ?? webSaved(boxes);
     const turnToolboxes = webChip ? turnBoxesFor(text, boxes, [WEB_BOX]) : [];
     run.sent = true;
-    for await (const ev of streamChat({ spaceId: home || 'free', message: text, history, projectId: home, chatId, mode: 'chat', turnImageIds: sentImages, webChip,
+    for await (const ev of streamChat({ spaceId: home || 'free', message: text, history, projectId: home, chatId, mode: 'chat', turnImageIds: sentImages, webChip, ...clientTimeFields(userMsg.at),
       ...(turnToolboxes.length ? { turnToolboxes } : {}),
       ...loopDepthRequest(loopDepthForTurn(chatId)),
       ...(turn.skill ? { skill: turn.skill } : {}),

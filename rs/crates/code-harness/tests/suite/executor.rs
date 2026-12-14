@@ -328,6 +328,7 @@ fn every_node_task_run_replays() {
         };
         let jobs = Arc::new(StoreJobs(store));
         let executor = Executor::new(Deps {
+            turn_times: false,
             jobs: jobs.clone(),
             workspaces: workspaces.clone(),
             egress: egress.clone().map(|e| e as Arc<dyn Egress>),
@@ -579,6 +580,7 @@ fn the_inference_lease_is_taken_before_the_run_and_held_until_it_ends() {
         let lease_flag = held.clone();
         let jobs = Arc::new(StoreJobs(store));
         let executor = Executor::new(Deps {
+            turn_times: false,
             jobs: jobs.clone(),
             workspaces: workspaces.clone(),
             egress: None,

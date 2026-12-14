@@ -490,6 +490,30 @@ fn add_rule(messages: &mut Vec<JValue>) {
     );
 }
 
+/// #3867: the turn's time line (sent, received, processing started; see `chat_prepare::turn_times`) in front of the
+/// latest user message, in the same place as the notes block and for the same reason: nothing before it changes, so
+/// the system prompt and every earlier message keep their bytes. `client_sent_ms` is the body's send time, checked
+/// here against `received_ms` (a missing or skewed one is ignored, and the line says so). Returns whether a line
+/// was added.
+pub fn add_turn_times(
+    messages: &mut Vec<JValue>,
+    client_sent_ms: Option<f64>,
+    received_ms: f64,
+    processing_ms: i64,
+    zone: &str,
+) -> bool {
+    #[allow(clippy::cast_possible_truncation)]
+    let (client, received) = (client_sent_ms.map(|f| f as i64), received_ms as i64);
+    let sent = chat_prepare::turn_times::check_sent(client, received);
+    match chat_prepare::turn_times::line(sent, received, processing_ms, zone) {
+        Some(line) => {
+            inject(messages, &line);
+            true
+        }
+        None => false,
+    }
+}
+
 /// Adds `block` to the prompt, as late as it can go: in front of the text of the latest user message.
 /// The block holds a per-turn nonce, so anywhere before the latest turn it would change the start of the
 /// prompt every turn and the engine's prefix cache would miss the whole history; here the system prompt, the
@@ -2187,6 +2211,58 @@ mod tests {
         let l = last(&r3);
         assert_eq!(fence_lines(&l).len(), 2, "{l}");
         assert!(l.ends_with("\n\nthird question"));
+    }
+
+    /// #3867: the time line rides the latest user message only; earlier turns carry a stable stamp (same bytes on
+    /// every replay), so the system prompt and the earlier turns stay byte-identical from one turn to the next.
+    #[test]
+    fn turn_times_ride_the_latest_message_and_earlier_turns_stay_stable() {
+        use chat_prepare::turn_times::stamp_history;
+        // 2026-12-14T09:21:03Z, a fixed clock.
+        const AT: f64 = 1_797_240_063_000.0;
+        let zone = "America/New_York";
+        let history = |n: usize| {
+            let all = r#"[{"role":"user","content":"first question","at":1797240000000},{"role":"assistant","content":"first answer","at":1797240030000},{"role":"user","content":"second question","at":1797240060000}]"#;
+            let JValue::Arr(items) = json(all) else { panic!("arr") };
+            JValue::Arr(items.into_iter().take(n).collect())
+        };
+        let system = json(r#"{"role":"system","content":"You are Noevia."}"#);
+        let turn = |n: usize, text: &str| {
+            let JValue::Arr(mut m) = stamp_history(&history(n), zone) else { panic!("arr") };
+            m.insert(0, system.clone());
+            m.push(json(&format!(r#"{{"role":"user","content":"{text}"}}"#)));
+            assert!(add_turn_times(&mut m, Some(AT - 1_000.0), AT, AT as i64 + 2_000, zone));
+            m
+        };
+        let (r1, r2) = (turn(2, "second question"), turn(3, "third question"));
+        // The system prompt: untouched.
+        assert_eq!(r1[0], system);
+        assert_eq!(r2[0], system);
+        // Earlier turns: stamped, and the same bytes in both replays.
+        assert_eq!(r1[1], r2[1]);
+        assert_eq!(r1[2], r2[2]);
+        assert_eq!(r1[1].get("content").as_str(), Some("[2026-12-14 04:20 -05:00] first question"));
+        // The line is in the latest user message only, in the user's zone with the offset.
+        let want = "Turn times (America/New_York, UTC-05:00): sent 2026-12-14 04:21:02 -05:00; received 2026-12-14 04:21:03 -05:00; processing started 2026-12-14 04:21:05 -05:00.";
+        for r in [&r1, &r2] {
+            let last = r.last().unwrap().get("content").as_str().unwrap().to_owned();
+            assert!(last.starts_with(want), "{last}");
+            let with_line = r.iter().filter(|m| m.get("content").as_str().is_some_and(|c| c.contains("Turn times"))).count();
+            assert_eq!(with_line, 1);
+        }
+    }
+
+    #[test]
+    fn a_missing_or_skewed_client_time_is_said_in_the_line() {
+        const AT: f64 = 1_797_240_063_000.0;
+        let mut a = system_prompt();
+        assert!(add_turn_times(&mut a, None, AT, AT as i64, "UTC"));
+        assert!(a[1].get("content").as_str().unwrap().contains("sent not stated (the client sent no time)"));
+        let mut b = system_prompt();
+        assert!(add_turn_times(&mut b, Some(AT - 600_000.0), AT, AT as i64, "UTC"));
+        let c = b[1].get("content").as_str().unwrap();
+        assert!(c.contains("sent not stated (the client clock is more than 5 minutes off"), "{c}");
+        assert!(c.ends_with("\n\nhi"));
     }
 
     #[test]

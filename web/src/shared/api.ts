@@ -806,7 +806,7 @@ export async function saveChatHistory(chatId: string, history: HistoryEntry[], b
 //     first-token time and optional MTP accepted/drafted counts }
 export async function* streamChat(
   body: { spaceId: string; compactOnly?: boolean; extrasEnabled?: boolean; extraContext?: string;
-    exchangeId?: string; recoveryId?: string; preparationId?: string; files?: Record<string,string>; entryTime?: string; entryDay?: string; sessionId?: string; message: string; history: ModelHistoryEntry[]; projectId?: string | null; chatId?: string | null;
+    exchangeId?: string; recoveryId?: string; preparationId?: string; files?: Record<string,string>; entryTime?: string; entryDay?: string; sessionId?: string; /** #3867: when this message was sent (ms, the client's clock) and the user's IANA zone; the server checks the time and tells the model. */ clientSentAt?: number; clientTimeZone?: string; message: string; history: ModelHistoryEntry[]; projectId?: string | null; chatId?: string | null;
     /** #236/#237: the session's harness, and boxes added for this turn only. */
     mode?: 'chat'; turnToolboxes?: string[];
     /** noevia-rs#924: the composer's Web chip for this turn. Chat turns always send it; `false` makes the server leave web search out

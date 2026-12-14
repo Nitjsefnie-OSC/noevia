@@ -51,7 +51,7 @@ export function modelHistory(messages: Message[]): ModelHistoryEntry[] {
     });
   }
   for (const [i, m] of messages.entries()) {
-    if (!m.error && sent.has(m)) out.push({ role: m.role, content: m.content });
+    if (!m.error && sent.has(m)) out.push({ role: m.role, content: m.content, ...(typeof m.at === 'number' && m.at > 0 ? { at: m.at } : {}) });
     if (m.role !== 'assistant') continue;
     // A card the reply showed: the model reads it back as its plain-text form, never the spec. The server words it under
     // its own note (B7), as it does the #1692 reads.

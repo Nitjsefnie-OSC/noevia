@@ -2873,6 +2873,13 @@ async fn serve(
 
     // 5. Build system message and wire messages via `chat_prepare::prepare`.
     let zone = crate::chat_prepare_shadow::server_time_zone();
+    // #3867: the user's zone when the client names a valid one, else the server's; earlier turns carry a stamp in it.
+    let user_zone = body
+        .get("clientTimeZone")
+        .as_str()
+        .filter(|z| chat_prepare::time::zone(z).is_some())
+        .map_or_else(|| zone.clone(), str::to_owned);
+    let stamped_history = chat_prepare::turn_times::stamp_history(body.get("history"), &user_zone);
     let instructions = account::read(instructions_bytes.as_deref());
     let mem = memory::read(memory_bytes.as_deref());
     let mut trailing: Vec<(PartKind, String)> = Vec::new();
@@ -2919,7 +2926,7 @@ async fn serve(
         memory: &mem,
         now_ms: started_at,
         time_zone: &zone,
-        history: body.get("history"),
+        history: &stamped_history,
         history_cap: HISTORY_CAP,
         // A compaction's replay gets no new user turn.
         message: (!compact).then_some(message),
@@ -3314,6 +3321,18 @@ async fn serve(
             ("record", JValue::Bool(record)),
             ("streamIdleMs", JValue::Num(STREAM_IDLE_MS)),
             ("compactOnly", JValue::Bool(compact)),
+            // #3867: the client's send time and zone, as the body named them (the turn checks the time).
+            (
+                "clientSentAt",
+                match body.get("clientSentAt").as_num() {
+                    Some(n) if n.is_finite() => JValue::Num(n),
+                    _ => JValue::Null,
+                },
+            ),
+            (
+                "timeZone",
+                JValue::from(user_zone.as_str()),
+            ),
             (
                 "sources",
                 JValue::obj([

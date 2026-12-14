@@ -826,6 +826,7 @@ pub fn service(app: &Arc<App>) -> Arc<Service> {
                 }) as Arc<dyn Egress>
             });
             Service::new(Options {
+                turn_times: true,
                 repos: parse_repos(&s.repos),
                 harnesses: default_harnesses(
                     s.harness_name.as_deref(),

@@ -4,6 +4,7 @@
 //! system prompt, so the prefix cache is unchanged); earlier turns carry a compact stamp that is the
 //! same bytes on every replay.
 
+use js_json::JValue;
 use chrono::{FixedOffset, TimeZone};
 use chrono_tz::Tz;
 
@@ -73,14 +74,65 @@ pub fn line(sent: Sent, received_ms: i64, processing_ms: i64, zone: &str) -> Opt
     ))
 }
 
+/// `text` with the time line in front (a run's prompt: the agents runner, the code harness). Unchanged when the
+/// instant cannot be stated.
+pub fn prefixed(text: &str, sent: Sent, received_ms: i64, processing_ms: i64, zone: &str) -> String {
+    match line(sent, received_ms, processing_ms, zone) {
+        Some(l) => format!("{l}\n\n{text}"),
+        None => text.to_string(),
+    }
+}
+
 /// The compact stamp for a stored message: `[2026-12-14 09:21 +10:00]`, minute precision.
 pub fn stamp(at_ms: i64, zone: &str) -> Option<String> {
     render(at_ms, resolve(zone).0, "[%Y-%m-%d %H:%M %:z]")
 }
 
+/// `Time now: 2026-12-14 09:21:03 +00:00.`
+pub fn now_note(now_ms: i64, zone: &str) -> Option<String> {
+    Some(format!("Time now: {}.", fmt(now_ms, zone)?))
+}
+
+/// `history` with each user and assistant entry that has a numeric `at` (epoch ms) given the
+/// [`stamp`] in front of its text. Bytes depend only on the stored time, so a replay is stable.
+pub fn stamp_history(history: &JValue, zone: &str) -> JValue {
+    let JValue::Arr(items) = history else {
+        return history.clone();
+    };
+    let stamped = |h: &JValue| -> JValue {
+        let role = h.get("role").as_str();
+        let (Some("user" | "assistant"), Some(text), Some(at)) =
+            (role, h.get("content").as_str(), h.get("at").as_num())
+        else {
+            return h.clone();
+        };
+        #[allow(clippy::cast_possible_truncation)]
+        let Some(s) = stamp(at as i64, zone).filter(|_| at > 0.0) else {
+            return h.clone();
+        };
+        let JValue::Obj(fields) = h else { return h.clone() };
+        JValue::Obj(
+            fields
+                .iter()
+                .map(|(k, v)| {
+                    if k == "content" {
+                        (k.clone(), JValue::Str(format!("{s} {text}")))
+                    } else {
+                        (k.clone(), v.clone())
+                    }
+                })
+                .collect(),
+        )
+    };
+    JValue::Arr(items.iter().map(stamped).collect())
+}
+
+
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 mod tests {
     use super::*;
+    use js_json::JValue;
 
     // 2026-12-14T09:21:03Z, a fixed clock.
     const RECEIVED: i64 = 1_797_240_063_000;
@@ -141,5 +193,54 @@ mod tests {
         assert_eq!(a, "[2026-12-14 20:21 +11:00]");
         assert_eq!(a, stamp(RECEIVED + 40_000, "Australia/Sydney").unwrap());
         assert_eq!(stamp(RECEIVED, "Not/AZone").unwrap(), "[2026-12-14 09:21 +00:00]");
+    }
+
+    #[test]
+    fn now_note_states_a_fresh_clock_in_the_zone() {
+        assert_eq!(
+            now_note(RECEIVED + 61_000, "America/New_York").as_deref(),
+            Some("Time now: 2026-12-14 04:22:04 -05:00.")
+        );
+    }
+
+    fn hist() -> JValue {
+        js_json::parse(r#"[{"role":"user","content":"hi","at":1797240063000},{"role":"assistant","content":"hello","at":1797240100000},{"role":"tool","name":"t","content":"r","at":1797240100000},{"role":"user","content":"no time"}]"#).unwrap()
+    }
+
+    #[test]
+    fn history_stamps_user_and_assistant_only_and_are_stable() {
+        let a = stamp_history(&hist(), "Australia/Sydney");
+        let b = stamp_history(&hist(), "Australia/Sydney");
+        assert_eq!(a, b, "same bytes on every replay");
+        let JValue::Arr(items) = &a else { panic!("not an array") };
+        assert_eq!(items[0].get("content").as_str(), Some("[2026-12-14 20:21 +11:00] hi"));
+        assert_eq!(items[1].get("content").as_str(), Some("[2026-12-14 20:21 +11:00] hello"));
+        assert_eq!(items[2].get("content").as_str(), Some("r"), "tool entries are left alone");
+        assert_eq!(items[3].get("content").as_str(), Some("no time"), "no time, no stamp");
+    }
+
+    #[test]
+    fn history_without_times_is_unchanged() {
+        let plain = js_json::parse(r#"[{"role":"user","content":"x"}]"#).unwrap();
+        assert_eq!(stamp_history(&plain, "UTC"), plain);
+        assert_eq!(stamp_history(&JValue::Undefined, "UTC"), JValue::Undefined);
+    }
+
+    #[test]
+    fn a_run_prompt_gets_the_line_in_front() {
+        let p = prefixed("do the task", Sent::Ok(RECEIVED - 5_000), RECEIVED, RECEIVED + 1_000, "UTC");
+        assert_eq!(
+            p,
+            "Turn times (UTC, UTC+00:00): sent 2026-12-14 09:20:58 +00:00; received 2026-12-14 09:21:03 +00:00; processing started 2026-12-14 09:21:04 +00:00.\n\ndo the task"
+        );
+        // A step later: the same prompt, a fresh processing time.
+        let later = prefixed("do the task", Sent::Ok(RECEIVED - 5_000), RECEIVED, RECEIVED + 61_000, "UTC");
+        assert!(later.contains("processing started 2026-12-14 09:22:04 +00:00"), "{later}");
+        assert!(later.ends_with("\n\ndo the task"));
+    }
+
+    #[test]
+    fn an_instant_that_cannot_be_stated_leaves_the_prompt_alone() {
+        assert_eq!(prefixed("x", Sent::Missing, i64::MAX, i64::MAX, "UTC"), "x");
     }
 }

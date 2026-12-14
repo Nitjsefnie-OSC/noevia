@@ -970,13 +970,27 @@ impl Service {
                 return Err(Stop::Cancelled);
             }
             let room = self.token_room(user)?;
-            let body = match self.load_task_spec(run) {
+            let mut body = match self.load_task_spec(run) {
                 Some(spec) => {
                     let atts = self.load_attachments_summary(run);
                     task_request_body(&model, &spec, &atts)
                 }
                 None => request_body(&model, &f),
             };
+            // #3867: the run's times in front of its prompt (requested, picked up, this model request built).
+            let created = self
+                .store
+                .run(user, run)
+                .ok()
+                .flatten()
+                .map_or(now, |r| r.created_at);
+            stamp_run_body(
+                &mut body,
+                created,
+                now,
+                crate::identity::now_ms(),
+                &crate::chat_prepare_shadow::server_time_zone(),
+            );
             let estimate =
                 i64::try_from(body.to_string().len() / 2).unwrap_or(i64::MAX) + MAX_TOKENS;
             if estimate > server_agents::RUN_TOKEN_CAP || estimate > room {
@@ -1249,6 +1263,21 @@ fn task_request_body(model: &str, spec: &TaskSpec, attachments: &[(String, Strin
             {"role": "user", "content": user_msg},
         ],
     })
+}
+
+/// #3867: the run's time line in front of the user message of a request body (`messages[1]`), for the brief and
+/// for a task alike. The system message is left alone.
+fn stamp_run_body(body: &mut Value, created_ms: i64, received_ms: i64, processing_ms: i64, zone: &str) {
+    let Some(Value::String(text)) = body.pointer_mut("/messages/1/content") else {
+        return;
+    };
+    *text = chat_prepare::turn_times::prefixed(
+        text,
+        chat_prepare::turn_times::Sent::Ok(created_ms),
+        received_ms,
+        processing_ms,
+        zone,
+    );
 }
 
 fn request_body(model: &str, f: &brief::Facts) -> Value {
