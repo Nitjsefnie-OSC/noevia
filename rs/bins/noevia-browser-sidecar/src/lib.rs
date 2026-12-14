@@ -1,3 +1,6 @@
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::sync::atomic::{AtomicBool, Ordering};
 //! Isolated Rust CDP control sidecar for Agents Remote Browser (PR D).
 //!
 //! - Spawns a real headless Chromium process (`Command::new`) with `--proxy-server` pointing at
