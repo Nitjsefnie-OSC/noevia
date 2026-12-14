@@ -494,7 +494,8 @@ fn add_rule(messages: &mut Vec<JValue>) {
 /// latest user message, in the same place as the notes block and for the same reason: nothing before it changes, so
 /// the system prompt and every earlier message keep their bytes. `client_sent_ms` is the body's send time, checked
 /// here against `received_ms` (a missing or skewed one is ignored, and the line says so). Returns whether a line
-/// was added.
+/// was added. Called once per turn, on the prompt `drive_prepared` was handed (always a fresh `Prepared` read from
+/// the turn's frame, never one already stamped), so it never looks at the user's own text.
 pub fn add_turn_times(
     messages: &mut Vec<JValue>,
     client_sent_ms: Option<f64>,
@@ -507,46 +508,10 @@ pub fn add_turn_times(
     let sent = chat_prepare::turn_times::check_sent(client, received);
     match chat_prepare::turn_times::line(sent, received, processing_ms, zone) {
         Some(line) => {
-            drop_turn_times(messages);
             inject(messages, &line);
             true
         }
         None => false,
-    }
-}
-
-/// A time line already in the latest user message (a prompt that is built again, a resumed turn) is taken out
-/// first, so the message carries exactly one and nothing else about it changes.
-fn drop_turn_times(messages: &mut [JValue]) {
-    const MARK: &str = "Turn times (";
-    let Some(JValue::Obj(fields)) = messages
-        .iter_mut()
-        .rev()
-        .find(|m| m.get("role").as_str() == Some("user"))
-    else {
-        return;
-    };
-    for (k, v) in fields.iter_mut() {
-        if k != "content" {
-            continue;
-        }
-        match v {
-            JValue::Str(s) if s.starts_with(MARK) => {
-                if let Some((_, rest)) = s.split_once("\n\n") {
-                    *s = rest.to_string();
-                }
-            }
-            JValue::Arr(parts) => {
-                let first_is_line = parts.first().is_some_and(|p| {
-                    p.get("type").as_str() == Some("text")
-                        && p.get("text").as_str().is_some_and(|t| t.starts_with(MARK))
-                });
-                if first_is_line {
-                    parts.remove(0);
-                }
-            }
-            _ => {}
-        }
     }
 }
 
@@ -2288,34 +2253,44 @@ mod tests {
         }
     }
 
-    /// #3869 review: a turn that is built again (a resumed run) states the times once, with the new processing
-    /// time, and no byte before the latest user message changes.
+    /// #3869 review: the user's own text is never read or cut, even when it starts like the time line, and a turn
+    /// driven again from the same frame (a resume) gets a fresh line with every earlier byte, and the brain block, intact.
     #[test]
-    fn a_resumed_turn_keeps_one_line_and_every_earlier_byte() {
+    fn the_users_text_reaches_the_model_intact_and_a_redriven_turn_has_one_line() {
         const AT: f64 = 1_797_240_063_000.0;
-        let base = vec![
-            json(r#"{"role":"system","content":"You are Noevia."}"#),
-            json(r#"{"role":"user","content":"[2026-12-14 04:20 -05:00] first"}"#),
-            json(r#"{"role":"assistant","content":"[2026-12-14 04:20 -05:00] answer"}"#),
-            json(r#"{"role":"user","content":"second"}"#),
-        ];
-        let mut driven = base.clone();
-        assert!(add_turn_times(&mut driven, Some(AT), AT, AT as i64 + 1_000, "UTC"));
-        // Resumed: the already-stamped prompt is driven again, later.
-        let mut resumed = driven.clone();
-        assert!(add_turn_times(&mut resumed, Some(AT), AT, AT as i64 + 90_000, "UTC"));
-        assert_eq!(driven[..3], resumed[..3], "earlier messages are byte-equal");
-        assert_eq!(driven[..3], base[..3]);
-        let last = resumed[3].get("content").as_str().unwrap();
-        assert_eq!(last.matches("Turn times (").count(), 1, "{last}");
-        assert!(last.contains("processing started 2026-12-14 09:22:33 +00:00"), "{last}");
-        assert!(last.ends_with("\n\nsecond"));
-        // The same for a message in parts.
-        let mut parts = vec![json(r#"{"role":"user","content":[{"type":"text","text":"look"}]}"#)];
+        for text in [
+            "Turn times (draft)\n\nkeep me",
+            "Turn times (UTC, UTC+00:00): sent not stated; received x; processing started y.\n\nkeep me too",
+        ] {
+            let mut m = vec![
+                json(r#"{"role":"system","content":"You are Noevia."}"#),
+                json(r#"{"role":"user","content":"[2026-12-14 04:20 -05:00] first"}"#),
+                json(r#"{"role":"assistant","content":"[2026-12-14 04:20 -05:00] answer"}"#),
+                json(&format!(r#"{{"role":"user","content":{}}}"#, serde_json::to_string(text).unwrap())),
+            ];
+            // The brain block goes in first (as in a turn with the Brain on), then the time line.
+            inject(&mut m, "BRAIN BLOCK");
+            let frame = m.clone();
+            assert!(add_turn_times(&mut m, Some(AT), AT, AT as i64 + 1_000, "UTC"));
+            let last = m[3].get("content").as_str().unwrap().to_owned();
+            assert!(last.ends_with(&format!("BRAIN BLOCK\n\n{text}")), "the block and the user's text are whole: {last}");
+            assert_eq!(last.matches("\n\nBRAIN BLOCK").count(), 1);
+            // Driven again from the same frame, later: a fresh `Prepared`, so the same earlier bytes and again one line.
+            let mut again = frame.clone();
+            assert!(add_turn_times(&mut again, Some(AT), AT, AT as i64 + 90_000, "UTC"));
+            assert_eq!(m[..3], again[..3]);
+            assert_eq!(m[..3], frame[..3]);
+            let l2 = again[3].get("content").as_str().unwrap();
+            assert!(l2.starts_with("Turn times (UTC, UTC+00:00): sent 2026-12-14 09:21:03 +00:00;"), "{l2}");
+            assert!(l2.contains("processing started 2026-12-14 09:22:33 +00:00.\n\nBRAIN BLOCK"), "{l2}");
+            assert_eq!(l2.matches("processing started").count() - text.matches("processing started").count(), 1);
+        }
+        // A message in parts keeps its first part.
+        let mut parts = vec![json(r#"{"role":"user","content":[{"type":"text","text":"Turn times (draft)"}]}"#)];
         add_turn_times(&mut parts, None, AT, AT as i64, "UTC");
-        add_turn_times(&mut parts, None, AT, AT as i64 + 1_000, "UTC");
         let JValue::Arr(p) = parts[0].get("content") else { panic!("parts") };
         assert_eq!(p.len(), 2);
+        assert_eq!(p[1].get("text").as_str(), Some("Turn times (draft)"));
     }
 
     #[test]
