@@ -87,3 +87,4 @@
 .journal-sheet { padding: 4px 16px 16px; overflow-y: auto; }
 @media (hover: hover) { .journal-summary-days button:hover { background: var(--hover); } }
 .journal-column.journal-wide [role="tabpanel"] > :not(.journal-calendar):not(.journal-view) { width: 100%; max-width: var(--diary-max); }
+.journal-legend .journal-keys { margin-inline-start: auto; color: var(--text-subtle); font-size: 12px }

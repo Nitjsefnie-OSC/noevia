@@ -172,6 +172,7 @@ export function DiaryCalendar({ month, months, today, days, error, retry, change
       </div>
       <div className="journal-legend">
         {lengths.map((label, i) => <span key={label}><span aria-hidden="true">{'•'.repeat(i + 1)}</span> {label}</span>)}
+        <span className="journal-keys" aria-hidden="true">{t('diary.cal.keys')}</span>
       </div>
       </div>
       {summaryReady && (
