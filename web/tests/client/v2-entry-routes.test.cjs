@@ -226,105 +226,23 @@ test('review B6: /models?section= lands on the Engine page; measuring and fittin
 });
 
 // Only the bare entry can use a preferred workspace. Commands and old bookmarks always win.
-test('the first permitted visit opens Agent, and choosing Classic changes the next bare visit', async () => {
-  await withDom(server, { hash: '', handler }, async (d) => {
-    await shell(d);
-    await d.waitFor(() => d.q('[data-mode="agent"][aria-pressed="true"]'), { what: 'Agent selected on entry' });
-    assert.equal(d.w.location.hash, '#/agents');
-    await d.click(d.q('[data-mode="classic"]'));
-    await d.waitFor(() => d.q('[data-mode="classic"][aria-pressed="true"]'), { what: 'Classic selected' });
-    assert.equal(d.w.location.hash, '#/chat');
-    assert.equal(d.w.localStorage.getItem('noevia.v2.startMode.u1'), '"classic"');
-    await d.mount(null);
-    d.w.history.replaceState(null, '', '/');
-    await shell(d);
-    assert.ok(d.q('[data-mode="classic"][aria-pressed="true"]'));
-    assert.equal(d.w.location.hash, '');
+test('unified shell removes Classic mode toggle while preserving direct native routes', async () => {
+  await withDom(server, { role: 'admin', hash: '#/agents', handler: () => undefined }, async (d) => {
+    const { AppShell } = await d.ssr('/src/v2/shell/AppShell.tsx');
+    const { ActiveTasksProvider } = await d.ssr('/src/v2/data/active-tasks.tsx');
+    const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
+    await d.mount(d.React.createElement(WorkspaceProvider, null, d.React.createElement(ActiveTasksProvider, null, d.React.createElement(AppShell))));
+    await d.waitFor(() => d.q('[data-agent-rail]'), { what: 'unified agent rail' });
+    assert.equal(d.q('[data-mode="classic"]'), null, 'Classic mode toggle removed');
+    assert.equal(d.q('[data-agent-rail-more]'), null, 'More in Classic toggle removed');
   });
-});
-
-test('the mode switch restores both subroutes without persisting either address', async () => {
-  await withDom(server, { hash: '#/projects', handler }, async (d) => {
-    await shell(d);
-    assert.ok(d.q('[data-mode="classic"][aria-pressed="true"]'));
-    await d.click(d.q('[data-mode="agent"]'));
-    await d.waitFor(() => d.w.location.hash === '#/agents');
-    await d.act(async () => { d.w.location.hash = '#/agents/tasks'; });
-    await d.settle(50);
-    await d.click(d.q('[data-mode="classic"]'));
-    await d.waitFor(() => d.w.location.hash === '#/projects');
-    await d.settle(50);
-    await d.click(d.q('[data-mode="agent"]'));
-    await d.waitFor(() => d.w.location.hash === '#/agents/tasks');
-    assert.equal(d.w.localStorage.getItem('noevia.v2.startMode.u1'), '"agent"');
-  });
-});
-
-test('a saved choice cannot grant a member access to Agents', async () => {
-  await withDom(server, { role: 'member', hash: '', handler }, async (d) => {
-    d.w.localStorage.setItem('noevia.v2.startMode.u1', '"agent"');
-    await shell(d);
-    assert.equal(d.w.location.hash, '');
-    assert.equal(d.q('[data-mode="agent"]'), null);
-    assert.equal(d.q('[data-workspace-frame]'), null);
-  });
-});
-
-test('Machines from the Agent rail opens Engine in Agent mode; Models from the classic list opens it in Classic; the switch follows', async () => {
-  await withDom(server, { role: 'admin', hash: '#/agents', handler }, async (d) => {
-    await shell(d);
-    await d.waitFor(() => d.q('[data-agent-rail]'), { what: 'agent rail' });
-    await d.click(d.byText('[data-agent-rail] button', 'Machines'));
-    await d.waitFor(() => d.w.location.hash === '#/engine', { what: 'Engine opened' });
-    await d.settle(100);
-    assert.ok(d.q('[data-mode="agent"][aria-pressed="true"]'), 'Engine reached as Machines stays in Agent mode');
-    assert.ok(d.q('[data-agent-rail]'), 'the agent rail stays');
-    assert.equal(d.byText('[data-agent-rail] button', 'Machines').getAttribute('aria-current'), 'page');
-    assert.equal((await d.ssr('/src/v2/shell/mode-intent.ts')).getModeIntent(), 'agent', 'the way in is remembered for this tab');
-    await d.click(d.q('[data-mode="classic"]'));
-    await d.settle(100);
-    assert.equal(d.q('[data-agent-rail]'), null);
-    await d.click(d.byText('nav button', 'Models'));
-    await d.waitFor(() => d.w.location.hash === '#/engine', { what: 'Engine opened from the classic list' });
-    await d.settle(100);
-    assert.ok(d.q('[data-mode="classic"][aria-pressed="true"]'), 'Engine reached as Models is Classic');
-    assert.equal(d.q('[data-agent-rail]'), null);
-    await d.click(d.q('[data-mode="agent"]'));
-    await d.settle(100);
-    assert.ok(d.q('[data-mode="agent"][aria-pressed="true"]') && d.q('[data-agent-rail]'), 'choosing Agent brings back Machines');
-    assert.equal(d.w.location.hash, '#/engine');
-  });
-});
-
-test('a bare #/engine link with no way in recorded opens as Models in Classic, as before', async () => {
-  await withDom(server, { role: 'admin', hash: '#/engine', handler }, async (d) => {
-    d.w.sessionStorage.removeItem('noevia.v2.modeIntent');
-    (await d.ssr('/src/v2/shell/mode-intent.ts')).setModeIntent('classic');
-    await shell(d);
-    await d.settle(100);
-    assert.ok(d.q('[data-mode="classic"][aria-pressed="true"]'));
-    assert.equal(d.q('[data-agent-rail]'), null);
-  });
-});
-
-test('a member whose Agents access is confirmed after the first paint still lands on Agent, not on Chat first', async () => {
-  let answer;
-  const late = new Promise((r) => { answer = r; });
-  const memberHandler = (rel) => {
-    if (rel === '/api/workspace') return WS;
-    if (rel === '/api/features') return { flags: { agents: true }, features: [] };
-    if (rel.startsWith('/api/agents/summary')) return late.then(() => ({ needsYou: 0, unread: 0, running: 0, since: Date.now(), away: { finished: 0, outputs: 0, needs: 0, lines: [] }, agent: { name: 'Noevia agent', status: 'idle', last: null } }));
-    return undefined;
-  };
-  await withDom(server, { role: 'member', hash: '', handler: memberHandler }, async (d) => {
-    const seen = [];
-    d.w.addEventListener('hashchange', () => seen.push(d.w.location.hash));
-    await shell(d);
-    assert.equal(d.w.location.hash, '', 'nothing is decided while the probe is out');
-    assert.equal(d.q('[data-surface="chat"] textarea, main textarea'), null, 'Chat is not shown in the meantime');
-    answer();
-    await d.waitFor(() => d.w.location.hash === '#/agents', { what: 'the member lands on Agent' });
-    assert.ok(!seen.includes('#/chat'), 'the address never went through Chat');
-    await d.waitFor(() => d.q('[data-mode="agent"][aria-pressed="true"]'), { what: 'Agent selected' });
+  await withDom(server, { role: 'admin', hash: '#/engine', handler: () => undefined }, async (d) => {
+    const { AppShell } = await d.ssr('/src/v2/shell/AppShell.tsx');
+    const { ActiveTasksProvider } = await d.ssr('/src/v2/data/active-tasks.tsx');
+    const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
+    await d.mount(d.React.createElement(WorkspaceProvider, null, d.React.createElement(ActiveTasksProvider, null, d.React.createElement(AppShell))));
+    await d.settle(120);
+    assert.equal(d.w.location.hash, '#/engine', 'direct #/engine route preserved');
+    assert.equal(d.q('[data-mode="classic"]'), null);
   });
 });
