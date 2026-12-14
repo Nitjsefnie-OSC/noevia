@@ -154,28 +154,10 @@ function ColorField({ label, value, onChange }: { label: string; value: string; 
 
 function PresetCard({ id, label, mode, active, onPick }: { id: string; label: string; mode: 'light' | 'dark'; active: boolean; onPick: () => void }) {
   return (
-    <button
-      type="button"
-      aria-pressed={active}
-      onClick={onPick}
-      className="tile left group"
-    >
-      {/* The preview resolves the preset's own tokens: tokens.css [data-theme][data-preset] blocks match any element. */}
-      <span data-theme={mode} data-preset={id} className="flex h-16 w-full flex-col gap-1.5 overflow-hidden rounded-md bg-bg p-2">
-        <span className="flex items-center gap-1.5">
-          <span className="size-2.5 rounded-full bg-brand" />
-          <span className="h-1.5 w-10 rounded-full bg-fg" />
-        </span>
-        <span className="h-1.5 w-16 rounded-full bg-fg-muted" />
-        <span className="mt-auto flex items-center justify-between rounded-sm bg-surface px-1.5 py-1">
-          <span className="h-1 w-8 rounded-full bg-fg-subtle" />
-          <span className="h-2 w-4 rounded-sm bg-brand" />
-        </span>
-      </span>
-      <span className="flex items-center justify-between gap-2 px-0.5">
-        <span className="truncate">{label}</span>
-        {active && <Check className="size-3.5 shrink-0 text-brand" strokeWidth={2} />}
-      </span>
+    <button type="button" aria-pressed={active} onClick={onPick} className="swatch">
+      {/* The dot resolves the preset's own brand token: tokens.css [data-theme][data-preset] blocks match any element. */}
+      <i data-theme={mode} data-preset={id} aria-hidden />
+      <span className="truncate">{label}</span>
     </button>
   );
 }
@@ -239,7 +221,7 @@ function AppearancePane({ themeState }: { themeState: ReturnType<typeof useTheme
       <ScreenLayout />
 
       <Section title={t('settings.theme.title')} hint={t('settings.theme.hint')}>
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+        <div className="preset-grid">
           {PRESETS.map((p) => (
             <PresetCard
               key={p.id}
