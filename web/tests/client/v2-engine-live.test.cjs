@@ -408,7 +408,9 @@ test('a live region announces the engine state politely, bars and lines are imag
     assert.equal(status.textContent, '', 'the first reading is not a change: nothing is announced for it');
     for (const img of region.querySelectorAll('[role="img"]')) assert.ok(img.getAttribute('aria-label'), 'every image-role element has a text equivalent');
     assert.ok(region.querySelectorAll('h2, h3').length >= 3, 'headings for the screen-reader outline');
-    assert.equal(region.querySelectorAll('button, a, input, select').length, 0, 'read only: nothing to press');
+    assert.equal(region.querySelectorAll('a, input, select').length, 0, 'read only: no links or inputs');
+    const nonViewButtons = [...region.querySelectorAll('button')].filter((b) => !b.matches('[data-anim-tab], [data-inf-pause], [data-inf-full]'));
+    assert.equal(nonViewButtons.length, 0, 'read only: only view controls inside the animation panel');
   });
 });
 
