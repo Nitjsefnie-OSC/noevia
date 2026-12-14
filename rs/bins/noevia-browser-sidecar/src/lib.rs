@@ -611,7 +611,11 @@ impl SessionManager {
         } else if kind == "click" {
             if let Some(live) = entry.live.as_ref() {
                 // Click primary button on page via CDP locator
-                if let Ok(Some(h)) = live.page.locate("button", Duration::from_secs(3)) { let _ = h.click(Duration::from_secs(3)); }
+                let selector = target_url.filter(|v| !v.trim().is_empty()).unwrap_or("button, a");
+                if let Ok(Some(h)) = live.page.locate(selector, Duration::from_secs(3)) {
+                    let _ = h.click(Duration::from_secs(3));
+                    std::thread::sleep(Duration::from_millis(1500));
+                }
             }
             entry.meta.click_count = entry.meta.click_count.saturating_add(1);
         } else if kind == "reload" {
