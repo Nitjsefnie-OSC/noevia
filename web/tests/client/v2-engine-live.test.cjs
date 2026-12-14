@@ -190,11 +190,13 @@ test('the speed line is drawn once enough readings exist, and says its numbers i
     const { clearRequestCache } = await d.ssr('/src/shared/request-cache.ts');
     clearRequestCache();
     const { EngineLive } = await d.ssr('/src/v2/surfaces/EngineLive.tsx');
-    await d.mount(d.React.createElement(EngineLive, { isAdmin: true, models: st.models, intervals: { stats: 25, machines: 600_000, slow: 600_000 } }));
+    await d.mount(d.React.createElement(EngineLive, { isAdmin: true, models: st.models, intervals: { stats: 200, machines: 600_000, slow: 600_000 } }));
+    // The line joins only readings closer together than a few polls and waits for ten polls of span (both counted in real time), so the poll interval must be
+    // long enough that a loaded host stalling for a moment does not split the run (#3888); the wait below ends when the line is drawn, not after a set time.
     await d.waitFor(() => d.q('[data-spark-collecting]'), { what: 'the collecting note' });
     assert.equal(d.q('svg[role="img"]'), null, 'only a few readings so far: still collecting');
     // Each wait ends React's act scope, which is what draws the readings that arrived in it: a run of short waits is a run of separate readings.
-    const spark = await d.waitFor(() => d.q('svg[role="img"]'), { what: 'enough readings for the line', interval: 30 });
+    const spark = await d.waitFor(() => d.q('svg[role="img"]'), { what: 'enough readings for the line', interval: 50, timeout: 60000 });
     assert.ok(spark, 'enough readings: the line is drawn');
     assert.equal(d.q('[data-spark-collecting]'), null);
     assert.match(spark.getAttribute('aria-label'), /Reply speed over the last 5 minutes: now 41\.2 tok\/s, lowest 41\.2 tok\/s, highest 41\.2 tok\/s/);
