@@ -186,6 +186,9 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
     let rest = segs.get(2..).unwrap_or_default();
     let result = match (m, rest) {
         (Method::GET, ["feed"]) => feed(svc, user, q).await,
+        (Method::GET, ["outputs"]) => outputs(svc, user, q).await,
+        (Method::GET, ["briefing", "schedule"]) => briefing_schedule_get(app, user).await,
+        (Method::PUT, ["briefing", "schedule"]) => briefing_schedule_put(app, user, body).await,
         (Method::POST, ["feed", id, action @ ("read" | "dismiss")]) => {
             mark(svc, user, (*id).to_owned(), *action == "dismiss", body).await
         }
@@ -1054,4 +1057,179 @@ async fn attachments_upload(svc: Arc<Service>, user: String, id: String, body: B
         &json!({"name": name, "bytes": decoded.len(), "contentType": ct}),
         true,
     ))
+}
+
+
+async fn outputs(svc: Arc<Service>, user: String, q: Vec<(String, String)>) -> Answer {
+    let before = int(&q, "before")?;
+    let n = limit(&q)?;
+    let (items, states) = blocking(move || {
+        let items = svc.store.feed(&user, None, before, n)?;
+        let states = svc.store.states_of(&user, &link_ids(&items))?;
+        Ok((items, states))
+    })
+    .await?;
+    let list: Vec<Value> = items
+        .iter()
+        .filter(|i| i.kind == "briefing" || i.kind == "output")
+        .map(|i| feed_json(i, &states))
+        .collect();
+    let next = (i64::try_from(items.len()).unwrap_or(0) == n)
+        .then(|| items.last().map(|i| i.created_at))
+        .flatten();
+    let mut out = json!({ "outputs": list });
+    if let (Some(next), Some(o)) = (next, out.as_object_mut()) {
+        o.insert("next".into(), json!(next));
+    }
+    Ok(ok(out))
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+struct BriefingSchedule {
+    enabled: bool,
+    hour: u8,
+    minute: u8,
+    timezone: String,
+}
+
+impl Default for BriefingSchedule {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            hour: 8,
+            minute: 0,
+            timezone: "UTC".to_owned(),
+        }
+    }
+}
+
+fn briefing_schedule_path(data_dir: &std::path::Path) -> std::path::PathBuf {
+    data_dir.join("agents-briefing-schedules.json")
+}
+
+fn read_briefing_schedule(data_dir: &std::path::Path, user: &str) -> BriefingSchedule {
+    let path = briefing_schedule_path(data_dir);
+    let Ok(bytes) = std::fs::read(&path) else {
+        return BriefingSchedule::default();
+    };
+    let Ok(map) = serde_json::from_slice::<std::collections::HashMap<String, BriefingSchedule>>(&bytes) else {
+        return BriefingSchedule::default();
+    };
+    map.get(user).cloned().unwrap_or_default()
+}
+
+fn write_briefing_schedule(
+    data_dir: &std::path::Path,
+    user: &str,
+    sched: &BriefingSchedule,
+) -> std::io::Result<()> {
+    let path = briefing_schedule_path(data_dir);
+    let mut map: std::collections::HashMap<String, BriefingSchedule> = std::fs::read(&path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    map.insert(user.to_owned(), sched.clone());
+    let tmp = path.with_extension("json.tmp");
+    let bytes = serde_json::to_vec_pretty(&map)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, &path)?;
+    Ok(())
+}
+
+fn parse_briefing_schedule_patch(
+    current: &BriefingSchedule,
+    o: &serde_json::Map<String, Value>,
+) -> Result<BriefingSchedule, (&'static str, &'static str)> {
+    if o.keys().any(|k| !matches!(k.as_str(), "enabled" | "hour" | "minute" | "timezone")) {
+        return Err(("unknown schedule field", "bad_body"));
+    }
+    let mut next = current.clone();
+    if let Some(v) = o.get("enabled") {
+        next.enabled = v.as_bool().ok_or(("enabled must be a boolean", "bad_body"))?;
+    }
+    if let Some(v) = o.get("hour") {
+        let h = v.as_u64().ok_or(("hour must be 0..=23", "bad_body"))?;
+        if h > 23 {
+            return Err(("hour must be 0..=23", "bad_body"));
+        }
+        next.hour = h as u8;
+    }
+    if let Some(v) = o.get("minute") {
+        let m = v.as_u64().ok_or(("minute must be 0..=59", "bad_body"))?;
+        if m > 59 {
+            return Err(("minute must be 0..=59", "bad_body"));
+        }
+        next.minute = m as u8;
+    }
+    if let Some(v) = o.get("timezone") {
+        let tz = v.as_str().ok_or(("timezone must be a string", "bad_body"))?.trim();
+        if tz.is_empty() || tz.len() > 64 || !tz.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(("invalid timezone", "bad_body"));
+        }
+        next.timezone = tz.to_owned();
+    }
+    Ok(next)
+}
+
+async fn briefing_schedule_get(app: &Arc<App>, user: String) -> Answer {
+    let Some(dir) = app.config.data_dir.clone() else { return Err(Box::new(unavailable())); };
+    let sched = tokio::task::spawn_blocking(move || read_briefing_schedule(&dir, &user))
+        .await
+        .map_err(|_| Box::new(unavailable()))?;
+    Ok(ok(json!({ "schedule": sched })))
+}
+
+async fn briefing_schedule_put(app: &Arc<App>, user: String, body: Body) -> Answer {
+    let o = object(body).await?;
+    let Some(dir) = app.config.data_dir.clone() else { return Err(Box::new(unavailable())); };
+    let user_c = user.clone();
+    let current = tokio::task::spawn_blocking(move || read_briefing_schedule(&dir, &user_c))
+        .await
+        .map_err(|_| Box::new(unavailable()))?;
+    let next = parse_briefing_schedule_patch(&current, &o)
+        .map_err(|(msg, code)| Box::new(bad(msg, code)))?;
+    let Some(dir) = app.config.data_dir.clone() else { return Err(Box::new(unavailable())); };
+    let next_c = next.clone();
+    tokio::task::spawn_blocking(move || write_briefing_schedule(&dir, &user, &next_c))
+        .await
+        .map_err(|_| Box::new(unavailable()))?
+        .map_err(|_| Box::new(unavailable()))?;
+    Ok(ok(json!({ "schedule": next })))
+}
+
+#[cfg(test)]
+mod briefing_schedule_tests {
+    use super::*;
+
+    #[test]
+    fn schedule_default_and_roundtrip() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let def = read_briefing_schedule(tmp.path(), "u1");
+        assert_eq!(def, BriefingSchedule::default());
+
+        let patch: serde_json::Map<String, Value> =
+            serde_json::from_value(json!({ "enabled": false, "hour": 7, "minute": 30, "timezone": "America/New_York" }))
+                .unwrap();
+        let updated = parse_briefing_schedule_patch(&def, &patch).expect("valid patch");
+        write_briefing_schedule(tmp.path(), "u1", &updated).expect("write");
+
+        let reloaded = read_briefing_schedule(tmp.path(), "u1");
+        assert_eq!(reloaded, updated);
+        assert_eq!(read_briefing_schedule(tmp.path(), "u2"), BriefingSchedule::default());
+    }
+
+    #[test]
+    fn schedule_rejects_invalid_fields() {
+        let def = BriefingSchedule::default();
+        for bad_json in [
+            json!({ "hour": 24 }),
+            json!({ "minute": 60 }),
+            json!({ "timezone": "" }),
+            json!({ "unknown": 1 }),
+        ] {
+            let map: serde_json::Map<String, Value> = serde_json::from_value(bad_json).unwrap();
+            assert!(parse_briefing_schedule_patch(&def, &map).is_err());
+        }
+    }
 }
