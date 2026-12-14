@@ -162,13 +162,7 @@ async fn main() {
     let bind = std::env::var("BROWSER_SIDECAR_BIND").unwrap_or_else(|_| "0.0.0.0:8060".to_owned());
     let token = std::env::var("BROWSER_SIDECAR_TOKEN").unwrap_or_default();
     let chromium_bin = std::env::var("CHROMIUM_BIN")
-        .ok()
-        .filter(|s| !s.trim().is_empty());
     let egress_proxy = std::env::var("BROWSER_EGRESS_PROXY")
-        .ok()
-        .filter(|s| !s.trim().is_empty());
-        .ok()
-        .is_some_and(|v| v == "1");
     let allow: Vec<String> = std::env::var("BROWSER_EGRESS_ALLOWLIST")
         .unwrap_or_default()
         .split(',')
