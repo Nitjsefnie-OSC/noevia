@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { Maximize2, Pause, Play } from 'lucide-react';
 import { cn } from '../lib/utils';
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../components/ui/dialog';
 import { useT } from '../i18n';
 import { formatFixed } from '../i18n/format';
 import '../i18n/engine';
@@ -256,47 +258,111 @@ function BrainView({ graph, reduced }: { graph: BrainGraph; reduced: boolean }) 
   );
 }
 
-/** The panel: the engine picture and facts, plus a Brain tab that appears only once the server answers for it. `reading` comes from the caller (the side panel's
- *  shared stream, or Engine Live's own reading) so a page never asks twice. */
+type AnimTab = 'engine' | 'brain' | 'facts';
+
+/** The panel: the engine picture and facts, a Facts-only tab, plus a Brain tab that appears only once the server answers for it, with pause and full-screen controls.
+ *  `reading` comes from the caller (the side panel's shared stream, or Engine Live's own reading) so a page never asks twice. */
 export function EngineAnimation({ available, reading, live, className }: { available: boolean | null; reading: DevicesReading | null; live: boolean; className?: string }) {
   const t = useT();
   const reduced = useReducedMotion();
-  const [tab, setTab] = useState<'engine' | 'brain'>('engine');
+  const [tab, setTab] = useState<AnimTab>('engine');
+  const [paused, setPaused] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const brain = useBrain(true, tab === 'brain');
   const frame = useMemo(() => siliconFrame(reading, live), [reading, live]);
   const brainOn = brain.shown;
-  const active = brainOn ? tab : 'engine';
+  const active: AnimTab = tab === 'brain' && !brainOn ? 'engine' : tab;
+  const tabs: readonly AnimTab[] = brainOn ? ['engine', 'brain', 'facts'] : ['engine', 'facts'];
+  const still = reduced || paused;
+
+  const tabLabel = (id: AnimTab) => (
+    id === 'engine' ? t('engine.anim.tabEngine')
+      : id === 'brain' ? t('engine.anim.tabBrain')
+        : t('engine.anim.tabFacts')
+  );
+
+  const controls = (inDialog: boolean) => (
+    <div className="flex flex-wrap items-center gap-1.5">
+      <div role="group" aria-label={t('engine.anim.title')} className="flex gap-0.5 rounded-md bg-seg-track p-0.5 text-xs">
+        {tabs.map((id) => (
+          <button
+            key={id}
+            type="button"
+            data-anim-tab={id}
+            aria-pressed={active === id}
+            onClick={() => setTab(id)}
+            className={cn('rounded px-2 py-1 outline-none focus-visible:ring-2 focus-visible:ring-ring', active === id ? 'bg-surface font-medium text-fg' : 'text-fg-muted hover:text-fg')}
+          >
+            {tabLabel(id)}
+          </button>
+        ))}
+      </div>
+      {active !== 'facts' && (
+        <button
+          type="button"
+          data-inf-pause
+          aria-pressed={paused}
+          aria-label={paused ? t('engine.anim.resume') : t('engine.anim.pause')}
+          title={paused ? t('engine.anim.resume') : t('engine.anim.pause')}
+          onClick={() => setPaused((p) => !p)}
+          className={cn(
+            'inline-flex h-7 w-7 items-center justify-center rounded-md text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring',
+            paused ? 'bg-brand-soft text-brand' : 'bg-seg-track text-fg-muted hover:text-fg',
+          )}
+        >
+          {paused ? <Play className="h-3.5 w-3.5" aria-hidden /> : <Pause className="h-3.5 w-3.5" aria-hidden />}
+        </button>
+      )}
+      {!inDialog && (
+        <button
+          type="button"
+          data-inf-full
+          aria-label={t('engine.anim.expand')}
+          title={t('engine.anim.expand')}
+          onClick={() => setExpanded(true)}
+          className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-seg-track text-fg-muted outline-none hover:text-fg focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <Maximize2 className="h-3.5 w-3.5" aria-hidden />
+        </button>
+      )}
+    </div>
+  );
+
+  const body = (
+    active === 'brain' ? <BrainView graph={brain.graph} reduced={still} />
+      : available === false ? <p data-anim-note="unavailable" className="text-sm text-fg-muted">{t('engine.now.unavailable')}</p>
+      : available == null || !reading ? <p data-anim-note="reading" className="text-sm text-fg-muted">{t('engine.tel.reading')}</p>
+      : frame.state === 'none' ? <p data-anim-note="none" className="text-sm text-fg-muted">{t('engine.now.nothing')}</p>
+      : active === 'facts' ? (
+        <div data-anim-facts-tab className="flex flex-col gap-2">
+          <Facts frame={frame} live={live} />
+        </div>
+      ) : (
+        <>
+          <SiliconCanvas frame={frame} reduced={still} />
+          {paused && <p data-anim-paused className="text-xs text-fg-muted">{t('engine.anim.paused')}</p>}
+          <Facts frame={frame} live={live} />
+        </>
+      )
+  );
+
   return (
     <section aria-labelledby="v2-anim-title" data-engine-animation className={cn('flex min-w-0 flex-col gap-2', className)}>
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 id="v2-anim-title" className="text-sm font-medium text-fg">{t('engine.anim.title')}</h2>
-        {brainOn && (
-          <div role="group" aria-label={t('engine.anim.title')} className="flex gap-0.5 rounded-md bg-seg-track p-0.5 text-xs">
-            {(['engine', 'brain'] as const).map((id) => (
-              <button
-                key={id}
-                type="button"
-                data-anim-tab={id}
-                aria-pressed={active === id}
-                onClick={() => setTab(id)}
-                className={cn('rounded px-2 py-1 outline-none focus-visible:ring-2 focus-visible:ring-ring', active === id ? 'bg-surface font-medium text-fg' : 'text-fg-muted hover:text-fg')}
-              >
-                {id === 'engine' ? t('engine.anim.tabEngine') : t('engine.anim.tabBrain')}
-              </button>
-            ))}
-          </div>
-        )}
+        {controls(false)}
       </div>
-      {active === 'brain' ? <BrainView graph={brain.graph} reduced={reduced} />
-        : available === false ? <p data-anim-note="unavailable" className="text-sm text-fg-muted">{t('engine.now.unavailable')}</p>
-        : available == null || !reading ? <p data-anim-note="reading" className="text-sm text-fg-muted">{t('engine.tel.reading')}</p>
-        : frame.state === 'none' ? <p data-anim-note="none" className="text-sm text-fg-muted">{t('engine.now.nothing')}</p>
-        : (
-          <>
-            <SiliconCanvas frame={frame} reduced={reduced} />
-            <Facts frame={frame} live={live} />
-          </>
-        )}
+      {body}
+      <Dialog open={expanded} onOpenChange={setExpanded}>
+        <DialogContent data-inf-dialog className="max-w-2xl bg-surface p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 pr-8">
+            <DialogTitle className="text-base font-medium text-fg">{t('engine.anim.title')}</DialogTitle>
+            {controls(true)}
+          </div>
+          <DialogDescription className="sr-only">{t('engine.anim.dialogDesc')}</DialogDescription>
+          <div className="mt-2 flex flex-col gap-3">{body}</div>
+        </DialogContent>
+      </Dialog>
     </section>
   );
 }

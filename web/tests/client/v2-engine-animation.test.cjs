@@ -168,7 +168,7 @@ test('Brain tab: absent until the server has it switched on; then an empty graph
   void status;
   await run(handler, async (d) => {
     await mount(d, { available: true, reading: reading(idle), live: true });
-    assert.equal(d.q('[data-anim-tab]'), null, 'the server answered 404: no tab');
+    assert.equal(d.q('[data-anim-tab="brain"]'), null, 'the server answered 404: no Brain tab');
   });
   on = true;
   await run(handler, async (d) => {
@@ -190,7 +190,7 @@ test('Brain tab: switched off on the server (enabled false) means no tab', async
   await run(handler, async (d) => {
     await mount(d, { available: true, reading: reading(idle), live: true });
     await d.settle(150);
-    assert.equal(d.q('[data-anim-tab]'), null);
+    assert.equal(d.q('[data-anim-tab="brain"]'), null);
   });
 });
 
@@ -226,5 +226,37 @@ test('the shared stream does not start a new request when a reader re-renders (a
     await d.settle(600);
     assert.equal(reads, 1, 'many re-renders, one request');
     M.resetDevicesStream();
+  });
+});
+
+test('Facts tab, pause toggle, and full-screen dialog work on live readings', async () => {
+  await run(null, async (d) => {
+    await mount(d, { available: true, reading: reading(busy), live: true });
+    assert.ok(d.q('[data-anim-tab="engine"]'));
+    assert.ok(d.q('[data-anim-tab="facts"]'));
+    assert.equal(svg(d).getAttribute('data-silicon-motion'), 'moving');
+
+    // Pause stops motion; resume restores it.
+    await d.click(d.q('[data-inf-pause]'));
+    assert.equal(d.q('[data-inf-pause]').getAttribute('aria-pressed'), 'true');
+    assert.equal(svg(d).getAttribute('data-silicon-motion'), 'still');
+    assert.ok(d.q('[data-anim-paused]'));
+    await d.click(d.q('[data-inf-pause]'));
+    assert.equal(d.q('[data-inf-pause]').getAttribute('aria-pressed'), 'false');
+    assert.equal(svg(d).getAttribute('data-silicon-motion'), 'moving');
+
+    // Facts tab hides canvas and shows facts breakdown.
+    await d.click(d.q('[data-anim-tab="facts"]'));
+    assert.equal(svg(d), null);
+    assert.ok(d.q('[data-anim-facts-tab]'));
+    assert.match(d.q('[data-anim-facts-tab]').textContent, /41\.2/);
+    assert.equal(d.q('[data-inf-pause]'), null);
+    await d.click(d.q('[data-anim-tab="engine"]'));
+    assert.ok(svg(d));
+
+    // Full-screen dialog opens with the live view.
+    await d.click(d.q('[data-inf-full]'));
+    await d.waitFor(() => d.q('[data-inf-dialog]'), { what: 'full-screen inference dialog' });
+    assert.ok(d.q('[data-inf-dialog] [data-silicon]'));
   });
 });
