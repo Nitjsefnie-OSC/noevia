@@ -838,3 +838,43 @@ fn recover_flags_needs_reconcile_on_events_without_counter_and_counter_without_e
     assert_eq!(r_plain.reason, None);
     assert!(r_plain.summary_json(63).get("reason").is_none());
 }
+
+#[test]
+fn recover_resuming_keeps_a_waiting_run_and_interrupts_a_started_one() {
+    let d = tempfile::tempdir().unwrap();
+    // One live run at a time: first a run that was only waiting for a model.
+    {
+        let s = Store::open(d.path()).unwrap();
+        let w = s.create_run(A, "brief", "manual", "brief", "waiting", 1).unwrap().unwrap();
+        let (n, kept) = s.recover_resuming(100).unwrap();
+        assert_eq!((n, kept), (0, Some((A.to_owned(), w.clone()))));
+        assert_eq!(s.run(A, &w).unwrap().unwrap().state, "queued", "the waiting run survives the restart");
+        // The plain recovery (a front that found orphans) is unchanged: it interrupts it.
+        assert_eq!(s.recover(101).unwrap(), 1);
+        assert_eq!(s.run(A, &w).unwrap().unwrap().state, "interrupted");
+    }
+    // Then a run that had started: interrupted, never resumed.
+    let s = Store::open(d.path()).unwrap();
+    let r = s.create_run(B, "brief", "manual", "brief", "started", 200).unwrap().unwrap();
+    assert!(s.set_state(B, &r, "running", None, 201).unwrap());
+    let (n, kept) = s.recover_resuming(300).unwrap();
+    assert_eq!((n, kept), (1, None));
+    assert_eq!(s.run(B, &r).unwrap().unwrap().state, "interrupted");
+}
+
+#[test]
+fn recover_resuming_never_resumes_a_run_that_used_a_tool() {
+    let d = tempfile::tempdir().unwrap();
+    let s = Store::open(d.path()).unwrap();
+    let id = s.create_run(A, "brief", "manual", "brief", "t", 1).unwrap().unwrap();
+    s.append_event(
+        A,
+        &id,
+        2,
+        NewEvent { event: "tool.started", step: Some("act"), tool: Some("external_send"), arg: Some("k"), ok: None },
+    )
+    .unwrap();
+    let (n, kept) = s.recover_resuming(10).unwrap();
+    assert_eq!((n, kept), (1, None), "a run with tool activity is held for reconciliation, never resumed");
+    assert_eq!(s.run(A, &id).unwrap().unwrap().reason.as_deref(), Some("needs_reconcile"));
+}
