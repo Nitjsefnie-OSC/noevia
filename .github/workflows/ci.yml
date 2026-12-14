@@ -128,13 +128,15 @@ jobs:
         include:
           - {group: rest}
           - {group: supervisor}
-          - {group: assemble, shard: 1, of: 6}
-          - {group: assemble, shard: 2, of: 6}
-          - {group: assemble, shard: 3, of: 6}
-          - {group: assemble, shard: 4, of: 6}
-          - {group: assemble, shard: 5, of: 6}
-          - {group: assemble, shard: 6, of: 6}
           - {group: kitweb}
+          - {group: assemble, shard: 1, of: 8}
+          - {group: assemble, shard: 2, of: 8}
+          - {group: assemble, shard: 3, of: 8}
+          - {group: assemble, shard: 4, of: 8}
+          - {group: assemble, shard: 5, of: 8}
+          - {group: assemble, shard: 6, of: 8}
+          - {group: assemble, shard: 7, of: 8}
+          - {group: assemble, shard: 8, of: 8}
           - {group: webkit, shard: 1, of: 4}
           - {group: webkit, shard: 2, of: 4}
           - {group: webkit, shard: 3, of: 4}
@@ -256,12 +258,12 @@ jobs:
             "$shell" deploy/tools/test-rs-capability.sh
           done
       # test-assemble-release.sh is one chain of scenarios on a shared synthetic repository, so it is not cut apart: every
-      # job replays all of it and evaluates its own blocks of 60 checks, skipping the assemble-release.sh calls of the others.
+      # job replays all of it and evaluates its own blocks of 12 checks, skipping the assemble-release.sh calls of the others.
       - name: Assemble-release test, part ${{ matrix.shard }}/${{ matrix.of }}
         if: env.RUN_JOB == 'true' && matrix.group == 'assemble'
         env:
           TMPDIR: /dev/shm
-        run: bash deploy/tools/stride-shard-test-script.sh deploy/tools/test-assemble-release.sh ${{ matrix.shard }} ${{ matrix.of }} 60
+        run: bash deploy/tools/stride-shard-test-script.sh deploy/tools/test-assemble-release.sh ${{ matrix.shard }} ${{ matrix.of }} 12
       - run: bash deploy/tools/test-residual-fallback-pairing.sh
         if: env.RUN_JOB == 'true' && matrix.group == 'supervisor'
       - run: bash deploy/tools/test-web-supervisor.sh
