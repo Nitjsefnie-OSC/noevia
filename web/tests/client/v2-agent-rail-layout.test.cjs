@@ -47,7 +47,7 @@ async function mountRail(d, agentNav) {
     h(Rail, { surface: 'agents', collapsed: false, rail: DEFAULT_LAYOUT.rail, onToggle() {}, onSettings() {}, agentNav }))))));
   await d.settle();
 }
-const rowText = (d) => d.qa('[data-agent-rail] section:first-child button').map((b) => b.textContent.trim());
+const rowText = (d) => d.qa('[data-agent-rail] > section:first-child button').map((b) => b.textContent.trim());
 
 test('rail: the rows follow the saved order and visibility, New task stays first, and Recent can be switched off', async () => {
   await withDom(server, { hash: '#/agents', handler }, async (d) => {
@@ -57,7 +57,7 @@ test('rail: the rows follow the saved order and visibility, New task stays first
     assert.deepEqual(rowText(d), ['New task', 'Activity', 'Tasks', 'Workflows', 'Hermes']);
     await d.settle(150);
     assert.equal(d.q('[data-agent-recent]'), null, 'Recent is off');
-    assert.ok(d.q('[data-agent-rail-more]'), 'More in Classic stays');
+    assert.equal(d.q('[data-agent-rail-more]'), null, 'More in Classic toggle removed');
   });
   await withDom(server, { hash: '#/agents', handler }, async (d) => {
     await mountRail(d, { health: { noevia: true, hermes: false, n8n: true }, active: null, onPick() {} });
