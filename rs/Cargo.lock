@@ -2487,9 +2487,12 @@ name = "noevia-browser-sidecar"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "browser-cdp",
+ "browser-task",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "url",
 ]

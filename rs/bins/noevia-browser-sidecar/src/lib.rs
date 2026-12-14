@@ -484,7 +484,7 @@ impl SessionManager {
         } else if kind == "click" {
             if let Some(live) = entry.live.as_ref() {
                 // Click primary button on page via CDP locator
-                let _ = live.page.locator("button").click(Duration::from_secs(3));
+                if let Ok(Some(h)) = live.page.locate("button", Duration::from_secs(3)) { let _ = h.click(Duration::from_secs(3)); }
             }
             entry.meta.click_count = entry.meta.click_count.saturating_add(1);
         } else if kind == "reload" {
