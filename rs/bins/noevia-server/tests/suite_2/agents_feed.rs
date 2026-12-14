@@ -748,3 +748,207 @@ async fn a_restart_marks_an_unfinished_run_interrupted() {
     assert_eq!(detail["errorCode"], "restart");
     let _ = stop.send(());
 }
+
+#[tokio::test]
+async fn free_text_task_dispatch_validates_scopes_audits_and_runs() {
+    let d = tempfile::tempdir().unwrap();
+    seed_database(d.path());
+    let (addr, stop) = start(d.path(), &[ON]).await;
+    allow_a(addr).await;
+
+    // Validation failures
+    let (s, v) = call(
+        addr,
+        "POST",
+        "/api/agents/runs",
+        COOKIE_A,
+        r#"{"kind":"task","prompt":"   "}"#,
+    )
+    .await;
+    assert_eq!(s, 400, "{v}");
+    assert_eq!(v["code"], "bad_prompt");
+
+    let (s, v) = call(
+        addr,
+        "POST",
+        "/api/agents/runs",
+        COOKIE_A,
+        r#"{"kind":"task","prompt":"ok","extra":1}"#,
+    )
+    .await;
+    assert_eq!(s, 400, "{v}");
+    assert_eq!(v["code"], "bad_field");
+
+    let (s, v) = call(
+        addr,
+        "POST",
+        "/api/agents/runs",
+        COOKIE_A,
+        r#"{"kind":"task","prompt":"ok","effort":"turbo"}"#,
+    )
+    .await;
+    assert_eq!(s, 400, "{v}");
+    assert_eq!(v["code"], "bad_effort");
+
+    let (s, v) = call(
+        addr,
+        "POST",
+        "/api/agents/runs",
+        COOKIE_A,
+        r#"{"kind":"task","prompt":"ok","approval":"yolo"}"#,
+    )
+    .await;
+    assert_eq!(s, 400, "{v}");
+    assert_eq!(v["code"], "bad_approval");
+
+    // Disallowed user gets 404
+    let (s, _) = call(
+        addr,
+        "POST",
+        "/api/agents/runs",
+        COOKIE_B,
+        r#"{"kind":"task","prompt":"ok"}"#,
+    )
+    .await;
+    assert_eq!(s, 404);
+
+    // Valid free-text task dispatch
+    let (s, v) = call(
+        addr,
+        "POST",
+        "/api/agents/runs",
+        COOKIE_A,
+        r#"{"kind":"task","prompt":"Summarise weekly priorities\nInclude open tasks","harness":"auto","effort":"low","approval":"ask"}"#,
+    )
+    .await;
+    assert_eq!(s, 202, "{v}");
+    let run_id = v["runId"].as_str().expect("runId").to_owned();
+
+    // Owner sees run; other user gets 404
+    let (s, detail) = call(
+        addr,
+        "GET",
+        &format!("/api/agents/runs/{run_id}"),
+        COOKIE_A,
+        "",
+    )
+    .await;
+    assert_eq!(s, 200, "{detail}");
+    assert_eq!(detail["kind"], "task");
+    assert_eq!(detail["title"], "Summarise weekly priorities");
+
+    let (s, _) = call(
+        addr,
+        "GET",
+        &format!("/api/agents/runs/{run_id}"),
+        COOKIE_B,
+        "",
+    )
+    .await;
+    assert_eq!(s, 404);
+
+    // Audit records task.create
+    let (s, audit) = call(addr, "GET", "/api/agents/audit", COOKIE_A, "").await;
+    assert_eq!(s, 200, "{audit}");
+    let entries = audit["entries"].as_array().expect("entries");
+    assert!(
+        entries
+            .iter()
+            .any(|e| e["action"] == "task.create" && e["runId"] == run_id),
+        "expected task.create audit entry, got {entries:?}"
+    );
+
+    let _ = stop.send(());
+}
+
+#[tokio::test]
+async fn task_attachments_upload_list_enforce_owner_limits_and_types() {
+    let d = tempfile::tempdir().unwrap();
+    seed_database(d.path());
+    let (addr, stop) = start(d.path(), &[ON]).await;
+    allow_a(addr).await;
+
+    let (s, v) = call(
+        addr,
+        "POST",
+        "/api/agents/runs",
+        COOKIE_A,
+        r#"{"kind":"task","prompt":"Review notes","approval":"ask"}"#,
+    )
+    .await;
+    assert_eq!(s, 202, "{v}");
+    let run_id = v["runId"].as_str().expect("runId").to_owned();
+    let att_path = format!("/api/agents/runs/{run_id}/attachments");
+
+    // Path traversal rejected
+    let (s, v) = call(
+        addr,
+        "POST",
+        &att_path,
+        COOKIE_A,
+        r#"{"name":"../secret.txt","contentType":"text/plain","dataBase64":"SGVsbG8="}"#,
+    )
+    .await;
+    assert_eq!(s, 400, "{v}");
+    assert_eq!(v["code"], "bad_name");
+
+    // Disallowed file type rejected
+    let (s, v) = call(
+        addr,
+        "POST",
+        &att_path,
+        COOKIE_A,
+        r#"{"name":"payload.exe","contentType":"application/octet-stream","dataBase64":"SGVsbG8="}"#,
+    )
+    .await;
+    assert_eq!(s, 400, "{v}");
+    assert_eq!(v["code"], "bad_type");
+
+    // Disallowed user gets 404
+    let (s, _) = call(
+        addr,
+        "POST",
+        &att_path,
+        COOKIE_B,
+        r#"{"name":"notes.md","contentType":"text/markdown","dataBase64":"SGVsbG8gd29ybGQ="}"#,
+    )
+    .await;
+    assert_eq!(s, 404);
+
+    // Valid upload succeeds (201)
+    let (s, v) = call(
+        addr,
+        "POST",
+        &att_path,
+        COOKIE_A,
+        r#"{"name":"notes.md","contentType":"text/markdown","dataBase64":"SGVsbG8gd29ybGQ="}"#,
+    )
+    .await;
+    assert_eq!(s, 201, "{v}");
+    assert_eq!(v["name"], "notes.md");
+    assert_eq!(v["bytes"], 11);
+
+    // Owner lists attachments; other user gets 404
+    let (s, list) = call(addr, "GET", &att_path, COOKIE_A, "").await;
+    assert_eq!(s, 200, "{list}");
+    let items = list["attachments"].as_array().expect("attachments");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["name"], "notes.md");
+    assert_eq!(items[0]["bytes"], 11);
+
+    let (s, _) = call(addr, "GET", &att_path, COOKIE_B, "").await;
+    assert_eq!(s, 404);
+
+    // Audit records task.attach
+    let (s, audit) = call(addr, "GET", "/api/agents/audit", COOKIE_A, "").await;
+    assert_eq!(s, 200, "{audit}");
+    let entries = audit["entries"].as_array().expect("entries");
+    assert!(
+        entries
+            .iter()
+            .any(|e| e["action"] == "task.attach" && e["runId"] == run_id),
+        "expected task.attach audit entry, got {entries:?}"
+    );
+
+    let _ = stop.send(());
+}

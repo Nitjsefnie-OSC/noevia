@@ -194,6 +194,15 @@ pub struct Service {
     lock: Option<PathBuf>,
 }
 
+/// Validated free-text task dispatch parameters from `POST /api/agents/runs` (`kind: "task"`).
+#[derive(Debug, Clone)]
+pub struct TaskSpec {
+    pub prompt: String,
+    pub harness: String,
+    pub effort: String,
+    pub approval: String,
+}
+
 /// How a run stopped before it was done.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stop {
@@ -501,6 +510,71 @@ impl Service {
                 c.remove(&run);
             }
         });
+    }
+
+    /// Directory where a run's uploaded attachments are stored.
+    pub fn attachments_dir(&self, run_id: &str) -> PathBuf {
+        let base = self
+            .lock
+            .as_deref()
+            .and_then(|p| p.parent())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| std::env::temp_dir().join("noevia-agents-runs"));
+        base.join("agents-runs").join(run_id).join("attachments")
+    }
+
+    /// Create and start a free-text task run through the same owner-scoped rate/concurrency gates
+    /// as `create`, recording a `task.create` audit entry.
+    pub fn create_task(
+        self: &Arc<Self>,
+        user: &str,
+        title: &str,
+        spec: TaskSpec,
+    ) -> Result<Result<String, server_agents::Refusal>, server_agents::Error> {
+        let now = crate::identity::now_ms();
+        let _handoff = match self.lock.as_deref() {
+            None => None,
+            Some(p) => match open_lock(&handoff_path(p), Duration::from_secs(5)) {
+                Ok(f) => Some(f),
+                Err(_) => return Ok(Err(server_agents::Refusal::Busy)),
+            },
+        };
+        let (made, lock_opt) = match self.lock.clone() {
+            None => (
+                self.store
+                    .create_run_with(user, "task", "manual", "tasks", title, now, true, true)?,
+                None,
+            ),
+            Some(path) => match open_lock(&path, Duration::ZERO) {
+                Ok(lock) => {
+                    self.store.recover(now)?;
+                    (
+                        self.store.create_run_with(
+                            user, "task", "manual", "tasks", title, now, false, true,
+                        )?,
+                        Some(lock),
+                    )
+                }
+                Err(_) => return Ok(Err(server_agents::Refusal::Busy)),
+            },
+        };
+        let _ = (&spec.prompt, &spec.effort);
+        Ok(made.map(|(id, _)| {
+            let _ = self.store.audit(
+                user,
+                now,
+                &server_agents::Audit {
+                    run_id: Some(&id),
+                    actor: user,
+                    action: "task.create",
+                    target: Some(&spec.harness),
+                    outcome: "accepted",
+                    detail_code: Some(&spec.approval),
+                },
+            );
+            self.spawn_with(user.to_owned(), id.clone(), lock_opt);
+            id
+        }))
     }
 
     /// Cancels one active run of `user` (the cancel route). `None`: no such run of this user.
