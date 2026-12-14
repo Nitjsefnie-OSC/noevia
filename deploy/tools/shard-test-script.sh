@@ -88,7 +88,7 @@ for s, e, o in segs:
             m = assign.match(t)
             if m and '$(' not in t and '`' not in t:
                 names = [x for x in re.findall(r'\$\{?([A-Za-z_][A-Za-z0-9_]*)', t)]
-                if all(x in defined for x in names) and not re.search(r'\$[0-9@*#?]', t):
+                if all(x in defined for x in names) and '$' not in re.sub(r'\$\{?[A-Za-z_][A-Za-z0-9_]*', '', t):
                     out.append(t)
                     defined.add(m.group(1))
         l += 1
