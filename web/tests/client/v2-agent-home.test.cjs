@@ -238,8 +238,8 @@ test('agent home preserves Feed, Tasks and Access subroutes and translates in Ge
   };
   await withDom(server, { role: 'admin', hash: '#/agents', language: 'de-DE', handler }, async (d) => {
     await mountAgents(d, '#/agents');
-    const h1 = await d.waitFor(() => d.q('[data-agent-hero] h1'), { what: 'German hero' });
-    assert.doesNotMatch(h1.textContent, /What should Noevia/, 'hero heading is translated in de-DE');
+    // The heading mounts before the lazy German catalogue and the empty feed have both resolved.
+    await d.waitFor(() => d.q('[data-agent-hero] h1')?.textContent === 'Was soll Noevia erledigen?', { what: 'German empty-state heading' });
     // Subroute #/agents/tasks still opens TasksTab with back-to-home link.
     await mountAgents(d, '#/agents/tasks');
     await d.waitFor(() => d.qa('[role="tab"]').length >= 2, { what: 'existing subroute tabs preserved' });
