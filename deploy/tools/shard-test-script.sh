@@ -1,65 +1,88 @@
 #!/usr/bin/env bash
 # Run shard I of N of a long, sequential shell test script, on one CI runner.
 #
-#   shard-test-script.sh <script> <I> <N> <boundary-regex>
+#   shard-test-script.sh <script> <I> <N> <boundary-regex>      run it
+#   shard-test-script.sh --emit <script> <I> <N> <boundary-regex>   print the shard's script instead
+#   shard-test-script.sh --list <script> <N> <boundary-regex>   print "<first line> <last line> <shard>" per scenario
 #
 # The slow deploy test scripts are one long file of independent scenarios: each starts from a fresh fixture
 # (`setup <name>`, `env_ <name>`) and nothing after it reads what an earlier scenario left. <boundary-regex> names the
-# line that opens such a scenario (matched at column 0). The script is cut there: the lines before the first boundary
-# (the preamble) and the trailing summary always run; the scenarios are dealt to the N shards by size. In a scenario
-# that is not this shard's, only the top-level shell function definitions are kept, so a helper defined mid-file still
-# exists for the scenarios that are. Every `check` of the script runs in exactly one shard.
-#
-# `--list <script> <N> <regex>` prints "<shard> <first line> <last line>" for every scenario (for review).
+# line that opens such a scenario (matched at column 0, and only where everything above it is a complete script, so a
+# loop or function is never cut). The preamble (before the first boundary) and the final report always run; the
+# scenarios are dealt to the N shards by size. Of a scenario that is not this shard's, only the top-level function
+# definitions and plain variable assignments are kept, because helpers defined mid-file are used by later scenarios.
+# Every `check` of the script runs in exactly one shard (deploy/tools/test-shard-test-script.sh proves the tiling).
 set -euo pipefail
 mode=run
-if [ "${1:-}" = --list ]; then mode=list; shift; fi
-script=$1; if [ "$mode" = list ]; then n=$2; re=$3; i=0; else i=$2; n=$3; re=$4; fi
+case "${1:-}" in --list) mode=list; shift ;; --emit) mode=emit; shift ;; esac
+script=$1
+if [ "$mode" = list ]; then n=$2; re=$3; i=0; else i=$2; n=$3; re=$4; fi
 [ -f "$script" ] || { echo "no such script: $script" >&2; exit 2; }
 
-# Segment table: "<start> <end> <shard>" per scenario, balanced by line count (greedy, deterministic).
-plan() {
-  awk -v re="$re" -v n="$n" '
-    { lines[NR] = $0 }
-    END {
-      total = NR; k = 0
-      for (l = 1; l <= total; l++) if (lines[l] ~ re) { k++; start[k] = l }
-      if (k == 0) { print "no scenario boundary matches" > "/dev/stderr"; exit 2 }
-      # The trailing summary: from the last line that starts the final report (a line beginning with echo and a count).
-      tail = total + 1
-      for (l = total; l > start[k]; l--) if (lines[l] ~ /^echo "[^"]*(passed|failed)/) { tail = l; break }
-      for (a = 1; a <= k; a++) { e[a] = (a < k ? start[a+1] - 1 : tail - 1); sz[a] = e[a] - start[a] + 1; ord[a] = a }
-      for (a = 1; a <= k; a++) { m = a; for (b = a + 1; b <= k; b++) if (sz[ord[b]] > sz[ord[m]]) m = b; t = ord[a]; ord[a] = ord[m]; ord[m] = t }
-      for (s = 1; s <= n; s++) load[s] = 0
-      for (a = 1; a <= k; a++) { s = 1; for (c = 2; c <= n; c++) if (load[c] < load[s]) s = c; load[s] += sz[ord[a]]; own[ord[a]] = s }
-      for (a = 1; a <= k; a++) print start[a], e[a], own[a]
-    }' "$script"
+gen() {
+  python3 -I - "$script" "$i" "$n" "$re" "$mode" <<'PY'
+import re, subprocess, sys
+script, i, n, regex, mode = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4], sys.argv[5]
+lines = open(script).read().split('\n')
+if lines and lines[-1] == '':
+    lines.pop()
+total = len(lines)
+
+def complete(text):
+    return subprocess.run(['bash', '-n'], input=text, text=True, capture_output=True).returncode == 0
+
+rx = re.compile(regex)
+cands = [l for l in range(1, total + 1) if rx.search(lines[l - 1]) and complete('\n'.join(lines[:l - 1]) + '\n')]
+if not cands:
+    sys.exit('no scenario boundary matches')
+tail = total + 1
+for l in range(total, cands[-1], -1):
+    if re.match(r'^echo "[^"]*(passed|failed)', lines[l - 1]):
+        tail = l
+        break
+segs = []
+for a, s in enumerate(cands):
+    e = (cands[a + 1] - 1) if a + 1 < len(cands) else tail - 1
+    segs.append([s, e, 0])
+# greedy by size, heaviest first, deterministic
+order = sorted(range(len(segs)), key=lambda a: (-(segs[a][1] - segs[a][0] + 1), segs[a][0]))
+load = [0] * (n + 1)
+for a in order:
+    s = min(range(1, n + 1), key=lambda c: (load[c], c))
+    load[s] += segs[a][1] - segs[a][0] + 1
+    segs[a][2] = s
+if mode == 'list':
+    for s, e, o in segs:
+        print(s, e, o)
+    sys.exit(0)
+
+fn = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*\(\) *\{')
+assign = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*=')
+out = lines[:segs[0][0] - 1]
+for s, e, o in segs:
+    if o == i:
+        out += lines[s - 1:e]
+        continue
+    l = s
+    while l <= e:
+        t = lines[l - 1]
+        if fn.match(t):
+            acc = [t]
+            while not complete('\n'.join(acc) + '\n') and l < e:
+                l += 1
+                acc.append(lines[l - 1])
+            out += acc
+        elif assign.match(t) and '$(' not in t and '`' not in t and '<<' not in t and complete(t + '\n'):
+            out.append(t)
+        l += 1
+out += lines[tail - 1:]
+print('\n'.join(out))
+PY
 }
 
-if [ "$mode" = list ]; then plan; exit 0; fi
-
+if [ "$mode" = list ]; then gen; exit 0; fi
+if [ "$mode" = emit ]; then gen; exit 0; fi
 tmp="$(dirname "$script")/.shard-$i-of-$n.$$.$(basename "$script")"
 trap 'rm -f "$tmp"' EXIT
-plan > "$tmp.plan"; trap 'rm -f "$tmp" "$tmp.plan"' EXIT
-awk -v i="$i" -v plan="$tmp.plan" '
-  BEGIN { k = 0; while ((getline line < plan) > 0) { split(line, p, " "); k++; s[k] = p[1] + 0; e[k] = p[2] + 0; o[k] = p[3] + 0 } seg = 0; infn = 0 }
-  { lines[NR] = $0 }
-  END {
-    first = s[1]
-    for (l = 1; l < first; l++) print lines[l]
-    for (a = 1; a <= k; a++) {
-      if (o[a] == i) { for (l = s[a]; l <= e[a]; l++) print lines[l]; continue }
-      infn = 0
-      for (l = s[a]; l <= e[a]; l++) {
-        t = lines[l]
-        if (infn) { print t; if (t ~ /^\}/) infn = 0; continue }
-        if (t ~ /^[A-Za-z_][A-Za-z0-9_]*\(\) *\{/) {
-          print t
-          if (t !~ /\}[ ;]*$/) infn = 1
-        }
-      }
-    }
-    for (l = e[k] + 1; l <= NR; l++) print lines[l]
-  }' "$script" > "$tmp"
-chmod +x "$tmp"
+gen > "$tmp"
 bash "$tmp"
