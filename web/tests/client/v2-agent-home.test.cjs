@@ -110,6 +110,9 @@ test('agent home renders hook contract, ordered sections, deduplicated rows, and
     const options = [...picker.querySelectorAll('input[type="radio"]')];
     assert.deepEqual(options.map(o => o.value), ['auto', 'low', 'high']);
     assert.ok(options[0].checked);
+    for (const b of picker.querySelectorAll('[data-draft-harness]')) {
+      if (b.getAttribute('data-draft-harness') !== 'auto') assert.ok(b.disabled, 'tasks run on Auto only: other harnesses are not selectable');
+    }
     await d.click(options[2]);
     assert.deepEqual(options.map(o => o.checked), [false, false, true]);
     await d.click(provider);

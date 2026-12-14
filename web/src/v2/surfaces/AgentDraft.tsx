@@ -43,7 +43,9 @@ export function AgentDraft({ onStarted }: { onStarted?: (runId: string) => void 
   const [startedRunId, setStartedRunId] = useState<string | null>(null);
   const [registry, retry] = useHarnesses();
   const choices = registry.kind === 'ready' ? registry.harnesses : [];
-  const selected = choices.find(h => h.id === provider && h.available && (h.signedIn || h.localEndpoint));
+  // Task dispatch runs on Auto only (POST /api/agents/runs rejects any other harness with harness_unsupported).
+  const taskHarnessOk = (id: string) => id === 'auto';
+  const selected = choices.find(h => h.id === provider && taskHarnessOk(h.id) && h.available && (h.signedIn || h.localEndpoint));
   const providerName = selected?.label ?? t('agents.draft.auto');
   const efforts = { auto: t('agents.draft.auto'), low: t('agents.draft.low'), high: t('agents.draft.high') };
 
@@ -57,21 +59,27 @@ export function AgentDraft({ onStarted }: { onStarted?: (runId: string) => void 
     try {
       const { runId } = await startTaskRun({
         prompt,
-        harness: selected?.id ?? 'auto',
+        harness: 'auto',
         effort: effort === 'auto' ? 'medium' : effort,
         approval: 'ask',
       });
+      const failed: string[] = [];
       for (const file of files) {
-        const dataBase64 = await fileToBase64(file);
-        await uploadRunAttachment(runId, {
-          name: file.name,
-          contentType: file.type || 'application/octet-stream',
-          dataBase64,
-        });
+        try {
+          const dataBase64 = await fileToBase64(file);
+          await uploadRunAttachment(runId, {
+            name: file.name,
+            contentType: file.type || 'application/octet-stream',
+            dataBase64,
+          });
+        } catch {
+          failed.push(file.name);
+        }
       }
       setDraft('');
       setFiles([]);
       setStartedRunId(runId);
+      if (failed.length) setError(t('agents.draft.attachFailed', { names: failed.join(', ') }));
       window.dispatchEvent(new Event('noevia:agents-changed'));
       onStarted?.(runId);
     } catch (e) {
@@ -158,13 +166,13 @@ export function AgentDraft({ onStarted }: { onStarted?: (runId: string) => void 
               {registry.kind === 'error' && <><p role="alert">{t('agents.harness.failed')}</p><button type="button" onClick={retry}>{t('common.tryAgain')}</button></>}
               {registry.kind === 'ready' && !choices.length && <p>{t('agents.harness.empty')}</p>}
               {choices.map(h => <button key={h.id} type="button" data-draft-harness={h.id}
-                disabled={!h.available || !(h.signedIn || h.localEndpoint)} aria-pressed={h.id === selected?.id}
+                disabled={!taskHarnessOk(h.id) || !h.available || !(h.signedIn || h.localEndpoint)} aria-pressed={h.id === selected?.id}
                 onClick={() => setProvider(h.id)}>
                 <span data-draft-mark="" aria-hidden>
                   {initials(h.label)}
                 </span>
                 <span><bdi>{h.label}</bdi>
-                  <small>{!h.available ? harnessReasonText(h.reason) : h.signedIn ? t('agents.harness.signedIn')
+                  <small>{!taskHarnessOk(h.id) ? t('agents.draft.autoOnly') : !h.available ? harnessReasonText(h.reason) : h.signedIn ? t('agents.harness.signedIn')
                     : h.localEndpoint ? t('agents.harness.localEndpoint') : t('agents.harness.signedOut')}</small>
                 </span>{h.id === selected?.id && <Check aria-hidden />}
               </button>)}

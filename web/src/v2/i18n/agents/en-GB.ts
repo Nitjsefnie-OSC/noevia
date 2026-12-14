@@ -370,6 +370,8 @@ export const EN_GB_AGENTS = {
   "agents.draft.started": "Task started",
   "agents.draft.openTask": "Open task",
   "agents.draft.sendFailed": "Could not start the task.",
+  "agents.draft.autoOnly": "Tasks run on Auto for now.",
+  "agents.draft.attachFailed": "Task started, but these files were not attached: {names}",
   "agents.activity.title": "Activity",
   "agents.activity.period": "Loaded activity · last 12 weeks",
   "agents.activity.empty": "No loaded runs or updates yet. Activity appears here as updates arrive.",

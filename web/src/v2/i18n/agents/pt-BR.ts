@@ -371,6 +371,8 @@ export const PT_BR_AGENTS: Record<AgentsKey, string> = {
   "agents.draft.started": "Tarefa iniciada",
   "agents.draft.openTask": "Abrir tarefa",
   "agents.draft.sendFailed": "Não foi possível iniciar a tarefa.",
+  "agents.draft.autoOnly": "Por enquanto, as tarefas usam Auto.",
+  "agents.draft.attachFailed": "Tarefa iniciada, mas estes arquivos não foram anexados: {names}",
   "agents.activity.title": "Atividade",
   "agents.activity.period": "Atividade carregada · últimas 12 semanas",
   "agents.activity.empty": "Nenhuma execução ou atualização carregada ainda. A atividade aparece aqui conforme chega.",

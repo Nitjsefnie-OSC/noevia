@@ -371,6 +371,8 @@ export const IT_IT_AGENTS: Record<AgentsKey, string> = {
   "agents.draft.started": "Attività avviata",
   "agents.draft.openTask": "Apri attività",
   "agents.draft.sendFailed": "Impossibile avviare l'attività.",
+  "agents.draft.autoOnly": "Per ora le attività usano Auto.",
+  "agents.draft.attachFailed": "Attività avviata, ma questi file non sono stati allegati: {names}",
   "agents.activity.title": "Attività",
   "agents.activity.period": "Attività caricata · ultime 12 settimane",
   "agents.activity.empty": "Nessuna esecuzione o aggiornamento caricato. L’attività apparirà qui.",

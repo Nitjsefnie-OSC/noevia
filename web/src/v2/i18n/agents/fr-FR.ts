@@ -371,6 +371,8 @@ export const FR_FR_AGENTS: Record<AgentsKey, string> = {
   "agents.draft.started": "Tâche démarrée",
   "agents.draft.openTask": "Ouvrir la tâche",
   "agents.draft.sendFailed": "Impossible de démarrer la tâche.",
+  "agents.draft.autoOnly": "Pour l'instant, les tâches utilisent Auto.",
+  "agents.draft.attachFailed": "Tâche démarrée, mais ces fichiers n'ont pas été joints : {names}",
   "agents.activity.title": "Activité",
   "agents.activity.period": "Activité chargée · 12 dernières semaines",
   "agents.activity.empty": "Aucune exécution ni mise à jour chargée pour l’instant. L’activité apparaîtra ici.",

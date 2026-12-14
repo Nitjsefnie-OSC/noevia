@@ -371,6 +371,8 @@ export const SV_SE_AGENTS: Record<AgentsKey, string> = {
   "agents.draft.started": "Uppgift startad",
   "agents.draft.openTask": "Öppna uppgift",
   "agents.draft.sendFailed": "Kunde inte starta uppgiften.",
+  "agents.draft.autoOnly": "Uppgifter körs med Auto tills vidare.",
+  "agents.draft.attachFailed": "Uppgiften startades, men de här filerna bifogades inte: {names}",
   "agents.activity.title": "Aktivitet",
   "agents.activity.period": "Inläst aktivitet · senaste 12 veckorna",
   "agents.activity.empty": "Inga inlästa körningar eller uppdateringar ännu. Aktivitet visas här när uppdateringar kommer in.",

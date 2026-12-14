@@ -371,6 +371,8 @@ export const NB_NO_AGENTS: Record<AgentsKey, string> = {
   "agents.draft.started": "Oppgave startet",
   "agents.draft.openTask": "Åpne oppgave",
   "agents.draft.sendFailed": "Kunne ikke starte oppgaven.",
+  "agents.draft.autoOnly": "Oppgaver kjører med Auto foreløpig.",
+  "agents.draft.attachFailed": "Oppgaven er startet, men disse filene ble ikke lagt ved: {names}",
   "agents.activity.title": "Aktivitet",
   "agents.activity.period": "Lastet aktivitet · siste 12 uker",
   "agents.activity.empty": "Ingen lastede kjøringer eller oppdateringer ennå. Aktivitet vises her når oppdateringer kommer.",

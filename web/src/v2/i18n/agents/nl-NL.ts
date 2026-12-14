@@ -371,6 +371,8 @@ export const NL_NL_AGENTS: Record<AgentsKey, string> = {
   "agents.draft.started": "Taak gestart",
   "agents.draft.openTask": "Taak openen",
   "agents.draft.sendFailed": "Kon de taak niet starten.",
+  "agents.draft.autoOnly": "Taken draaien voorlopig op Auto.",
+  "agents.draft.attachFailed": "Taak gestart, maar deze bestanden zijn niet bijgevoegd: {names}",
   "agents.activity.title": "Activiteit",
   "agents.activity.period": "Geladen activiteit · laatste 12 weken",
   "agents.activity.empty": "Nog geen geladen taken of updates. Activiteit verschijnt hier zodra updates binnenkomen.",
