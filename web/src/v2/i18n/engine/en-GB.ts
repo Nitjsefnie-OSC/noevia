@@ -397,6 +397,7 @@ export const EN_GB_ENGINE = {
   "engine.who.missing": "Not on this server",
   "engine.del3.systemFolder": "{name} is kept in the models folder, and the system model can only be deleted by name, which removes downloaded models only. Nothing will be removed. To remove it, delete its file by hand.",
   "engine.tab.live": "Live",
+  "engine.live.heading": "Inference live",
   "engine.live.lede": "How the engine is doing right now. This view only reads; it changes nothing.",
   "engine.live.memberNote": "You can see how the engine is doing. Administrators also see each machine.",
   "engine.live.regionAria": "Live engine state",

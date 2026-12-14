@@ -88,7 +88,7 @@ function useNow(ms: number): number {
 
 function Tile({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <div className="flex min-w-0 flex-col gap-1 rounded-lg bg-surface p-3">
+    <div className="die flex min-w-0 flex-col gap-1">
       <dt className="text-xs text-fg-muted">{label}</dt>
       <dd className="flex min-w-0 flex-col gap-1 text-lg font-heading tabular-nums">{children}</dd>
     </div>
@@ -115,7 +115,7 @@ function Summary({ stats, failed, series, budgetGib, intervals }: { stats: Stats
         {stats ? <span className="flex items-center gap-2 text-base font-medium"><span aria-hidden className="flex"><StatusDot state={stats.up ? 'running' : 'disconnected'} /></span>{stats.up ? t('engine.live.up') : t('engine.live.down')}</span> : missing}
       </Tile>
       <Tile label={t('engine.live.speed')}>
-        <span className="text-xl">{!stats ? missing : stats.tokPerSec != null ? tok(stats.tokPerSec) : stats.up ? <span className="text-base font-medium text-fg-muted">{t('engine.tel.idle')}</span> : empty}</span>
+        <span className="tps-fig">{!stats ? missing : stats.tokPerSec != null ? tok(stats.tokPerSec) : stats.up ? <span className="text-base font-medium text-fg-muted">{t('engine.tel.idle')}</span> : empty}</span>
         <Sparkline points={series} windowMs={SPARK_WINDOW_MS} gapMs={intervals.stats * SPARK_GAP_POLLS} minSpanMs={minSpanMs} label={sparkLabel} collecting={t('engine.live.sparkCollecting')} />
         {spark && drawn && <span className="text-xs font-normal text-fg-muted">{t('engine.live.sparkRange', { min: tok(spark.min), max: tok(spark.max) })}</span>}
       </Tile>
@@ -308,18 +308,18 @@ export function EngineLive({ isAdmin, models: pageModels, intervals = NOW_INTERV
 
   return (
     <div role="region" aria-label={t('engine.live.regionAria')} data-engine-live className="inf flex flex-col gap-4">
-      <p className="where max-w-prose text-sm text-fg-muted">{isAdmin ? t('engine.live.lede') : t('engine.live.memberNote')}</p>
+      <div className="inf-head"><h2>{t('engine.live.heading')}</h2><span className="where">{isAdmin ? t('engine.live.lede') : t('engine.live.memberNote')}</span></div>
       <p role="status" aria-live="polite" className="sr-only">{announced}</p>
       <Summary stats={reading} failed={failedStats} series={series} budgetGib={budget.data?.budgetGib ?? null} intervals={intervals} />
       {failedStats && <p role="alert" className="rounded-lg bg-danger/10 p-3 text-sm text-danger">{stats.error}</p>}
       {stats.error !== '' && reading && <p className="text-xs text-fg-muted">{t('engine.live.stale')}</p>}
       {/* The same live readings twice: as words and bars on the left, as the animation beside them (wide screens; below that it follows). */}
-      <div className="grid gap-4 lg:grid-cols-now-anim lg:items-start">
+      <div className="inf-grid lg:items-start">
         <EngineNow available={devices.data ? devices.data.available : null} loading={devices.error === ''} activity={activity} live={live} placementMissing={isAdmin && placement.data?.available === false} />
         <EngineAnimation available={devices.data ? devices.data.available : null} reading={deviceReading} live={live} className="rounded-lg bg-surface p-3" />
       </div>
       <section aria-labelledby="v2-live-machines" className="flex flex-col gap-3">
-        <h2 id="v2-live-machines" className="text-sm font-medium text-fg">{t('engine.live.machines')}</h2>
+        <h2 id="v2-live-machines" className="sec-label"><b>{t('engine.live.machines')}</b>{cards.length > 0 && <span> · {cards.length}</span>}</h2>
         {deviceNote && <p data-devices-note className="text-xs text-fg-muted">{deviceNote}</p>}
         {age && ageUnits && (
           <p className="flex flex-wrap items-baseline gap-x-2 text-xs text-fg-muted">

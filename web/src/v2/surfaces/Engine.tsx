@@ -198,11 +198,11 @@ function ModelRow({ model, roles, admin, open, helper = false, onToggle, onChang
   return (
     <li data-model={model.name} data-helper={helper ? 'true' : undefined} className={cn(loadFailed && 'bg-danger/10')}>
       <button type="button" aria-expanded={open} aria-controls={panel} onClick={onToggle}
-        className="flex min-h-touch w-full min-w-0 items-center gap-3 rounded-lg px-3 py-2.5 text-left outline-none transition-colors duration-fast hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring">
+        className="lrow outline-none transition-colors duration-fast hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring">
         {!helper && <StatusDot state={dotFor(model)} />}
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="truncate text-sm font-medium text-fg" title={model.name}>{model.name}</span>
-          <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-subtle">
+          <span className="t truncate" title={model.name}>{model.name}</span>
+          <span className="m flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
             <span className="tabular-nums">{meta}</span>
             {helper && <Badge variant="outline">{helperBadgeText(model, t)}</Badge>}
             {held.map((r) => <Badge key={r} variant="default">{t(ROLE_KEY[r])}</Badge>)}

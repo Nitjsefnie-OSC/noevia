@@ -398,6 +398,7 @@ export const NL_NL_ENGINE: Record<EngineKey, string> = {
   "engine.who.missing": "Niet op deze server",
   "engine.del3.systemFolder": "{name} staat in de modellenmap, en het systeemmodel kan alleen op naam worden verwijderd, wat alleen gedownloade modellen verwijdert. Er wordt niets verwijderd. Verwijder het bestand met de hand om het te verwijderen.",
   "engine.tab.live": "Live",
+  "engine.live.heading": "Inferentie live",
   "engine.live.lede": "Hoe het met de engine gaat op dit moment. Deze weergave leest alleen en wijzigt niets.",
   "engine.live.memberNote": "Je ziet hoe het met de engine gaat. Beheerders zien ook elke machine.",
   "engine.live.regionAria": "Live status van de engine",
