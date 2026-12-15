@@ -3,7 +3,7 @@ import { cn } from '../lib/utils';
 import { useShell } from '../shell/shell-context';
 import { go } from '../shell/routes';
 import { useEngineStats } from '../data/engine-status';
-import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './ui/tooltip';
 import '../i18n/chat';
 import { useT } from '../i18n';
 
@@ -35,11 +35,14 @@ function TogglePill({ label, hint, icon: Icon, on, onChange, compact, plain }: {
       <span aria-hidden className={cn('size-1.5 rounded-full', plain ? 'bg-danger' : on ? 'bg-success' : 'border border-fg-subtle')} />
     </button>
   );
+  // Its own provider: the pill is drawn on every page for everyone, so it never depends on a page having mounted one above it.
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>{pill}</TooltipTrigger>
-      <TooltipContent side="bottom">{hint}</TooltipContent>
-    </Tooltip>
+    <TooltipProvider>
+      <Tooltip>
+        <TooltipTrigger asChild>{pill}</TooltipTrigger>
+        <TooltipContent side="bottom">{hint}</TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
   );
 }
 
