@@ -2,8 +2,10 @@ import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type React
 import {
   ArrowUp,
   ArrowUpRight,
+  CalendarClock,
   Check,
   Coffee,
+  CornerDownRight,
   FileText,
   Hash,
   ListChecks,
@@ -44,12 +46,21 @@ import { useShell } from '../shell/shell-context';
 import { useActiveTasks } from '../data/active-tasks';
 import {
   AgentsApiError,
-  startTaskRun,
   uploadRunAttachment,
   type AgentsBackendState,
   type AgentsSummary,
   type ApprovalState,
 } from '../data/agents-api';
+import {
+  fetchFeedMessages,
+  sendFeedReply,
+  type PersistedFeedMessage,
+} from '../data/agents-feed-reply';
+import {
+  createAgentSchedule,
+  viewerTimeZone,
+  type ScheduleProposal,
+} from '../data/agents-schedules-api';
 import type { AgentTask, TaskLink } from '../data/agents-types';
 import { updateAgentChannelPersona, type AgentChannel } from '../data/agents-channels';
 import { useT } from '../i18n';
@@ -313,6 +324,90 @@ function FeedCheckInCard({
   );
 }
 
+function FeedScheduleProposalCard({
+  id,
+  body,
+  proposal,
+}: {
+  id: string;
+  body: string;
+  proposal: ScheduleProposal;
+}) {
+  const t = useT();
+  const [status, setStatus] = useState<'pending' | 'confirmed' | 'cancelled'>('pending');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const confirm = async () => {
+    if (busy || status !== 'pending') return;
+    setBusy(true);
+    setError(null);
+    try {
+      await createAgentSchedule({
+        kind: proposal.kind,
+        rule: proposal.rule,
+        timezone: proposal.timezone || viewerTimeZone(),
+        ...(proposal.task ? { prompt: proposal.task, title: proposal.task } : {}),
+      });
+      setStatus('confirmed');
+      window.dispatchEvent(new Event('noevia:agents-changed'));
+    } catch (err) {
+      setError(err instanceof Error && err.message ? err.message : t('agents.reply.scheduleFailed'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <article
+      data-feed-card="schedule-proposal"
+      data-feed-id={id}
+      className="flex w-full flex-col gap-3 rounded-2xl bg-surface px-5 py-4"
+    >
+      <header className="flex items-start gap-2.5">
+        <CalendarClock className="mt-0.5 size-4 shrink-0 text-brand" strokeWidth={1.75} aria-hidden />
+        <div className="min-w-0 flex-1">
+          <h3 className="text-sm font-semibold text-fg">{t('agents.reply.scheduleAskTitle')}</h3>
+          <p className="mt-0.5 text-sm text-fg-muted">{proposal.confirm || body}</p>
+        </div>
+      </header>
+      {error && <p role="alert" className="text-xs text-danger">{error}</p>}
+      <div className="flex flex-wrap items-center gap-2">
+        {status === 'pending' ? (
+          <>
+            <button
+              type="button"
+              data-feed-schedule-confirm=""
+              disabled={busy}
+              onClick={() => void confirm()}
+              className="btn sm ink"
+            >
+              {t('agents.reply.scheduleConfirm')}
+            </button>
+            <button
+              type="button"
+              data-feed-schedule-cancel=""
+              disabled={busy}
+              onClick={() => setStatus('cancelled')}
+              className="btn sm ghost"
+            >
+              {t('common.cancel')}
+            </button>
+          </>
+        ) : status === 'confirmed' ? (
+          <Badge variant="success" data-feed-schedule-confirmed="">
+            {t('agents.reply.scheduleConfirmed')}
+          </Badge>
+        ) : (
+          <Badge variant="outline" data-feed-schedule-cancelled="">
+            {t('agents.reply.scheduleCancelled')}
+          </Badge>
+        )}
+      </div>
+    </article>
+  );
+}
+
 /**
  * Phone only (L38 PR 4): "Stop all agents" stays one tap away on the Agents page while a run is active.
  * Uses the same confirmed control as the desktop rail (useAgentStop).
@@ -376,9 +471,24 @@ export function EverythingFeed({
   const [plusOpen, setPlusOpen] = useState(false);
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
-  // Session turns are strictly partitioned by channel scope so switching channels never bleeds context.
+  // Session turns & persisted feed messages are strictly partitioned by channel scope so switching channels never bleeds context.
   const [turnsByScope, setTurnsByScope] = useState<Record<string, SessionTurn[]>>({});
+  const [messagesByScope, setMessagesByScope] = useState<Record<string, PersistedFeedMessage[]>>({});
   const sessionTurns = turnsByScope[scopeKey] ?? [];
+  const persistedMessages = messagesByScope[scopeKey] ?? [];
+
+  useEffect(() => {
+    let cancelled = false;
+    const ch = activeChannel?.name ?? null;
+    const targetScope = ch ? `channel:${ch}` : '__everything__';
+    void fetchFeedMessages(ch)
+      .then((msgs) => {
+        if (cancelled) return;
+        setMessagesByScope((prev) => ({ ...prev, [targetScope]: msgs }));
+      })
+      .catch(() => { /* leave current scope messages intact on transient error */ });
+    return () => { cancelled = true; };
+  }, [activeChannel?.name]);
 
   // Channel specialty editor state
   const [editingPersona, setEditingPersona] = useState(false);
@@ -416,8 +526,8 @@ export function EverythingFeed({
   );
 
   const timeline = useMemo(
-    () => buildEverythingTimeline(scopedFeedItems, sessionTurns, (ms) => formatClock(new Date(ms), t.locale)),
-    [scopedFeedItems, sessionTurns, t.locale],
+    () => buildEverythingTimeline(scopedFeedItems, sessionTurns, (ms) => formatClock(new Date(ms), t.locale), persistedMessages),
+    [scopedFeedItems, sessionTurns, persistedMessages, t.locale],
   );
   useEffect(() => {
     const el = scrollRef.current;
@@ -433,7 +543,8 @@ export function EverythingFeed({
 
   const errorText = backend.error || (!activeChannel ? liveCode.error : null) || null;
   const paused = backend.settings?.paused === true;
-  const initialLoading = backend.loading && !summary && timeline.length === 0 && !errorText;
+  // Show a loading state while switching channels or on initial fetch (never flash empty placeholder while loading).
+  const initialLoading = backend.loading && timeline.length === 0 && !errorText;
   const isEmpty = !initialLoading && !errorText && timeline.length === 0;
   const compactDrawer = shell.isMobile || shell.isTablet;
   // Stop all agents is always global: keep it one tap away on phones whenever ANY run is active across any channel.
@@ -450,32 +561,50 @@ export function EverythingFeed({
     setSendError(null);
     const targetScope = scopeKey;
     try {
-      const { runId } = await startTaskRun({
-        prompt,
+      const res = await sendFeedReply({
+        text: prompt,
+        channel: activeChannel?.name ?? null,
+        timezone: viewerTimeZone(),
         harness: 'auto',
         effort: effort === 'auto' ? 'medium' : effort,
         approval,
-        ...(activeChannel ? { channel: activeChannel.name } : {}),
       });
       const failedFiles: string[] = [];
-      for (const file of files) {
-        try {
-          const dataBase64 = await fileToBase64(file);
-          await uploadRunAttachment(runId, {
-            name: file.name,
-            contentType: file.type || 'application/octet-stream',
-            dataBase64,
-          });
-        } catch {
-          failedFiles.push(file.name);
+      if (res.runId) {
+        for (const file of files) {
+          try {
+            const dataBase64 = await fileToBase64(file);
+            await uploadRunAttachment(res.runId, {
+              name: file.name,
+              contentType: file.type || 'application/octet-stream',
+              dataBase64,
+            });
+          } catch {
+            failedFiles.push(file.name);
+          }
         }
       }
       setDraft('');
       setFiles([]);
-      setTurnsByScope((prev) => ({
-        ...prev,
-        [targetScope]: [...(prev[targetScope] ?? []), { id: `${runId}-${Date.now()}`, prompt, createdAt: Date.now(), runId }],
-      }));
+      const incoming = [res.userMessage, res.replyMessage].filter(
+        (m): m is PersistedFeedMessage => Boolean(m),
+      );
+      if (incoming.length > 0) {
+        setMessagesByScope((prev) => {
+          const existing = prev[targetScope] ?? [];
+          const seen = new Set(existing.map((m) => m.id));
+          return {
+            ...prev,
+            [targetScope]: [...existing, ...incoming.filter((m) => !seen.has(m.id))],
+          };
+        });
+      } else if (res.runId) {
+        const rid = res.runId;
+        setTurnsByScope((prev) => ({
+          ...prev,
+          [targetScope]: [...(prev[targetScope] ?? []), { id: `${rid}-${Date.now()}`, prompt, createdAt: Date.now(), runId: rid }],
+        }));
+      }
       if (failedFiles.length) setSendError(t('agents.draft.attachFailed', { names: failedFiles.join(', ') }));
       window.dispatchEvent(new Event('noevia:agents-changed'));
       void backend.refresh();
@@ -657,7 +786,11 @@ export function EverythingFeed({
             </header>
           )}
 
-          {isEmpty ? (
+          {initialLoading ? (
+            <section data-feed-loading="" role="status" className="flex flex-col items-center gap-2 py-14 text-center">
+              <p className="text-sm text-fg-muted">{activeChannel ? t('agents.channel.loading') : t('agents.feed.loading')}</p>
+            </section>
+          ) : isEmpty ? (
             <section data-everything-empty="" className="flex flex-col items-center gap-3 py-14 text-center">
               {!activeChannel && <NoeviaMark data-agent-mark="" className="size-7 text-fg" />}
               {activeChannel ? (
@@ -717,22 +850,75 @@ export function EverythingFeed({
                       </div>
                     )}
 
+                    {entry.kind === 'schedule-proposal' && (
+                      <FeedScheduleProposalCard
+                        id={entry.id}
+                        body={entry.body}
+                        proposal={entry.proposal}
+                      />
+                    )}
+
+                    {entry.kind === 'agent-steer' && (
+                      <div
+                        data-feed-card="agent-steer"
+                        role="status"
+                        className="flex w-full flex-wrap items-center gap-2 rounded-2xl bg-surface px-5 py-3.5 text-sm text-fg-muted"
+                      >
+                        <CornerDownRight className="size-4 shrink-0 text-brand" aria-hidden />
+                        <span>{t('agents.reply.steered')}</span>
+                        {!activeChannel && entry.targetChannel && (
+                          <button
+                            type="button"
+                            data-feed-channel-link={entry.targetChannel}
+                            onClick={() => goPath('agents', 'channels', entry.targetChannel!)}
+                            className="inline-flex min-h-7 phone:min-h-touch items-center gap-1 rounded-full bg-elevated px-2.5 py-0.5 text-xs font-medium text-fg-muted hover:bg-hover hover:text-fg"
+                          >
+                            <Hash className="size-3 shrink-0" aria-hidden />
+                            <span>{entry.targetChannel}</span>
+                          </button>
+                        )}
+                        {entry.runId && (
+                          <a
+                            href={`#/agents/tasks/${encodeURIComponent(entry.runId)}`}
+                            data-draft-open-task=""
+                            onClick={(ev) => { ev.preventDefault(); onTask(entry.runId!); }}
+                            className="font-medium text-brand underline underline-offset-2 hover:text-fg"
+                          >
+                            {t('agents.feed.inspectRun')}
+                          </a>
+                        )}
+                      </div>
+                    )}
+
                     {entry.kind === 'agent-route' && (
                       <div
                         data-feed-card="agent-route"
                         role="status"
-                        className="w-full rounded-2xl bg-surface px-5 py-3.5 text-sm text-fg-muted"
+                        className="flex w-full flex-wrap items-center gap-2 rounded-2xl bg-surface px-5 py-3.5 text-sm text-fg-muted"
                       >
-                        {t('agents.feed.routedStarted')}{' '}
-                        <a
-                          href={`#/agents/tasks/${encodeURIComponent(entry.runId)}`}
-                          data-draft-open-task=""
-                          onClick={(ev) => { ev.preventDefault(); onTask(entry.runId); }}
-                          className="font-medium text-brand underline underline-offset-2 hover:text-fg"
-                        >
-                          {t('agents.draft.openTask')}
-                        </a>
-                        .
+                        {!activeChannel && entry.targetChannel && (
+                          <button
+                            type="button"
+                            data-feed-channel-link={entry.targetChannel}
+                            onClick={() => goPath('agents', 'channels', entry.targetChannel!)}
+                            className="inline-flex min-h-7 phone:min-h-touch items-center gap-1 rounded-full bg-elevated px-2.5 py-0.5 text-xs font-medium text-fg-muted hover:bg-hover hover:text-fg"
+                          >
+                            <Hash className="size-3 shrink-0" aria-hidden />
+                            <span>{entry.targetChannel}</span>
+                          </button>
+                        )}
+                        <span>
+                          {t('agents.feed.routedStarted')}{' '}
+                          <a
+                            href={`#/agents/tasks/${encodeURIComponent(entry.runId)}`}
+                            data-draft-open-task=""
+                            onClick={(ev) => { ev.preventDefault(); onTask(entry.runId); }}
+                            className="font-medium text-brand underline underline-offset-2 hover:text-fg"
+                          >
+                            {t('agents.draft.openTask')}
+                          </a>
+                          .
+                        </span>
                       </div>
                     )}
                   </div>

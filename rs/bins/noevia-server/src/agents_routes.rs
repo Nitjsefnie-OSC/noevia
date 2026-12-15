@@ -250,6 +250,8 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
     let rest = segs.get(2..).unwrap_or_default();
     let result = match (m, rest) {
         (Method::GET, ["feed"]) => feed(svc, user, q).await,
+        (Method::GET, ["feed", "messages"]) => feed_messages(svc, user, q).await,
+        (Method::POST, ["feed", "reply"]) => feed_reply(svc, user, body).await,
         (Method::GET, ["outputs"]) => outputs(svc, user, q).await,
         (Method::GET, ["browser", "sessions"]) => browser_sessions_list(user).await,
         (Method::POST, ["browser", "sessions"]) => browser_sessions_create(user, body).await,
@@ -2003,6 +2005,476 @@ async fn channels_delete(svc: Arc<Service>, user: String, id: String) -> Answer 
     Ok(ok(json!({ "deleted": true })))
 }
 
+fn feed_message_json(m: &server_agents::FeedMessage) -> Value {
+    let mut obj = json!({
+        "id": m.id,
+        "channel": m.channel,
+        "role": m.role,
+        "body": m.body,
+        "action": m.action,
+        "runId": m.run_id,
+        "targetChannel": m.target_channel,
+        "createdAt": m.created_at,
+    });
+    if let (Some(map), Some(proposal)) = (obj.as_object_mut(), m.meta.get("proposal")) {
+        map.insert("proposal".into(), proposal.clone());
+    }
+    obj
+}
+
+/// Extracts a `#channel` mention from an `Everything` reply (never used when already scoped inside a channel).
+fn extract_channel_mention(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'#' && (i == 0 || bytes[i - 1].is_ascii_whitespace() || bytes[i - 1] == b'(') {
+            let start = i + 1;
+            let mut end = start;
+            while end < bytes.len()
+                && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'-' || bytes[end] == b'_')
+            {
+                end += 1;
+            }
+            let len = end - start;
+            if (1..=40).contains(&len) {
+                return Some(text[start..end].to_ascii_lowercase());
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Normalises conversational schedule-change phrasing (e.g. "Move my brief to weekdays at 7am")
+/// into a form `agent_schedules::propose_by_rules` can read as a proposal (always asks first, never writes).
+fn parse_reply_schedule(text: &str) -> Option<schedules::Proposal> {
+    let trimmed = text.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    for prefix in [
+        "move my daily brief to ",
+        "move my brief to ",
+        "move brief to ",
+        "reschedule my daily brief to ",
+        "reschedule my brief to ",
+        "reschedule brief to ",
+        "change my daily brief to ",
+        "change my brief to ",
+        "set my daily brief to ",
+        "set my brief to ",
+        "brief me ",
+    ] {
+        if lower.starts_with(prefix) {
+            let rest = trimmed[prefix.len()..].trim();
+            if !rest.is_empty() {
+                if let Ok(mut p) = schedules::propose_by_rules(rest) {
+                    p.kind = agent_schedule::Kind::Brief;
+                    p.task = None;
+                    return Some(p);
+                }
+            }
+        }
+    }
+    schedules::propose_by_rules(trimmed).ok()
+}
+
+/// Whether an `Everything` reply looks like a mid-run steering redirect rather than a brand-new task.
+fn is_explicit_steer(text: &str) -> bool {
+    let lower = text.trim().to_ascii_lowercase();
+    [
+        "hold off",
+        "wait until",
+        "focus on",
+        "instead",
+        "actually",
+        "skip ",
+        "steer ",
+        "switch to ",
+        "prioritise ",
+        "prioritize ",
+        "stop checking",
+        "don't ",
+        "do not ",
+    ]
+    .iter()
+    .any(|cue| lower.contains(cue))
+}
+
+async fn feed_messages(svc: Arc<Service>, user: String, q: Vec<(String, String)>) -> Answer {
+    let channel = param(&q, "channel")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    if let Some(ref ch) = channel {
+        if !is_valid_channel_slug(ch) {
+            return Err(Box::new(bad("Invalid channel name.", "bad_channel")));
+        }
+        let s_ch = Arc::clone(&svc);
+        let u_ch = user.clone();
+        let lookup = ch.clone();
+        if blocking(move || s_ch.store.channel_by_name(&u_ch, &lookup))
+            .await?
+            .is_none()
+        {
+            return Err(Box::new(reply::json(
+                StatusCode::NOT_FOUND,
+                &json!({"error": "Channel not found.", "code": "channel_not_found"}),
+                true,
+            )));
+        }
+    }
+    let n = limit(&q)?;
+    let list = blocking(move || svc.store.list_feed_messages(&user, channel.as_deref(), n)).await?;
+    Ok(ok(json!({
+        "messages": list.iter().map(feed_message_json).collect::<Vec<_>>()
+    })))
+}
+
+async fn feed_reply(svc: Arc<Service>, user: String, body: Body) -> Answer {
+    let o = object(body).await?;
+    for k in o.keys() {
+        if !matches!(
+            k.as_str(),
+            "text" | "channel" | "timezone" | "approval" | "effort" | "harness" | "clientSentAt" | "clientTimeZone"
+        ) {
+            return Err(Box::new(bad("Unknown field in reply request.", "bad_field")));
+        }
+    }
+    let text = o
+        .get("text")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if text.is_empty() || text.chars().count() > 8192 {
+        return Err(Box::new(bad(
+            "Reply text must be between 1 and 8192 characters.",
+            "bad_text",
+        )));
+    }
+    let zone = match o
+        .get("timezone")
+        .or_else(|| o.get("clientTimeZone"))
+        .and_then(Value::as_str)
+    {
+        Some(z) if agent_schedule::parse_zone(z).is_some() => z.to_owned(),
+        _ => "UTC".to_owned(),
+    };
+    let harness = match o.get("harness") {
+        None | Some(Value::Null) => "auto".to_owned(),
+        Some(Value::String(h)) if h == "auto" => "auto".to_owned(),
+        _ => {
+            return Err(Box::new(bad(
+                "Only the automatic local harness is supported.",
+                "harness_unsupported",
+            )));
+        }
+    };
+    let effort = match o.get("effort") {
+        None | Some(Value::Null) => "medium".to_owned(),
+        Some(Value::String(e)) if matches!(e.as_str(), "low" | "medium" | "high") => e.clone(),
+        _ => return Err(Box::new(bad("Effort must be low, medium or high.", "bad_effort"))),
+    };
+    let approval = match o.get("approval") {
+        None | Some(Value::Null) => "ask".to_owned(),
+        Some(Value::String(a)) if matches!(a.as_str(), "ask" | "auto") => a.clone(),
+        _ => return Err(Box::new(bad("Approval must be ask or auto.", "bad_approval"))),
+    };
+
+    // Rule 1: Replies inside a #channel stay strictly in that channel (400 if invalid/reserved, 404 if unknown or another user's).
+    let scope_channel: Option<server_agents::Channel> = match o.get("channel") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if s.trim().is_empty() => None,
+        Some(Value::String(raw_ch)) => {
+            let norm = raw_ch.trim().to_ascii_lowercase();
+            if !is_valid_channel_slug(&norm) {
+                return Err(Box::new(bad("Invalid channel name.", "bad_channel")));
+            }
+            let s_ch = Arc::clone(&svc);
+            let u_ch = user.clone();
+            let lookup = norm.clone();
+            let Some(found) = blocking(move || s_ch.store.channel_by_name(&u_ch, &lookup)).await?
+            else {
+                return Err(Box::new(reply::json(
+                    StatusCode::NOT_FOUND,
+                    &json!({"error": "Channel not found.", "code": "channel_not_found"}),
+                    true,
+                )));
+            };
+            Some(found)
+        }
+        _ => return Err(Box::new(bad("Invalid channel name.", "bad_channel"))),
+    };
+
+    let scope_name = scope_channel.as_ref().map(|c| c.name.as_str()).unwrap_or("");
+    let now = identity::now_ms();
+
+    // Rule 2: A reply that changes or creates a schedule ALWAYS asks first (never silently saves).
+    if let Some(proposal) = parse_reply_schedule(text) {
+        let parsed = schedules::proposal_view(&proposal, None, &zone, now).map_err(problem)?;
+        let confirm_text = parsed
+            .get("confirmation")
+            .and_then(Value::as_str)
+            .unwrap_or("Confirm this schedule?")
+            .to_owned();
+        let meta = json!({ "proposal": parsed });
+        let s_msg = Arc::clone(&svc);
+        let u_msg = user.clone();
+        let sc = scope_name.to_owned();
+        let txt = text.to_owned();
+        let reply_txt = confirm_text.clone();
+        let target_ch = scope_channel.as_ref().map(|c| c.name.clone());
+        let meta_clone = meta.clone();
+        let (user_msg, reply_msg) = blocking(move || {
+            let empty = json!({});
+            let um = s_msg.store.add_feed_message(
+                &u_msg,
+                server_agents::NewFeedMessage {
+                    channel: &sc,
+                    role: "user",
+                    body: &txt,
+                    action: "",
+                    run_id: None,
+                    target_channel: target_ch.as_deref(),
+                    meta: &empty,
+                },
+                now,
+            )?;
+            let rm = s_msg.store.add_feed_message(
+                &u_msg,
+                server_agents::NewFeedMessage {
+                    channel: &sc,
+                    role: "agent",
+                    body: &reply_txt,
+                    action: "schedule_proposal",
+                    run_id: None,
+                    target_channel: target_ch.as_deref(),
+                    meta: &meta_clone,
+                },
+                now + 1,
+            )?;
+            Ok((um, rm))
+        })
+        .await?;
+        return Ok(ok(json!({
+            "action": "schedule_proposal",
+            "needsConfirmation": true,
+            "proposal": parsed,
+            "channel": scope_channel.as_ref().map(|c| c.name.as_str()),
+            "userMessage": feed_message_json(&user_msg),
+            "replyMessage": feed_message_json(&reply_msg),
+        })));
+    }
+
+    // Target channel resolution:
+    // - Inside a #channel: ALWAYS locked to `scope_channel` (even if `text` mentions `#other`).
+    // - In Everything: an explicit `#slug` mention matching one of this user's channels routes there.
+    let target_channel: Option<server_agents::Channel> = if scope_channel.is_some() {
+        scope_channel.clone()
+    } else if let Some(mentioned) = extract_channel_mention(text) {
+        let s_ch = Arc::clone(&svc);
+        let u_ch = user.clone();
+        blocking(move || s_ch.store.channel_by_name(&u_ch, &mentioned)).await?
+    } else {
+        None
+    };
+
+    // Rule 3: Mid-run per-channel steering when an active run is running in the target channel/scope.
+    let active_lookup_channel = target_channel.as_ref().map(|c| c.name.clone());
+    let s_act = Arc::clone(&svc);
+    let u_act = user.clone();
+    let active_run =
+        blocking(move || s_act.store.active_run_in_channel(&u_act, active_lookup_channel.as_deref()))
+            .await?;
+    if let Some(run) = active_run {
+        let should_steer = scope_channel.is_some() || is_explicit_steer(text);
+        if should_steer {
+            let steer_channel = target_channel
+                .as_ref()
+                .map(|c| c.name.clone())
+                .unwrap_or_else(|| run.channel.clone());
+            let worker_lane = target_channel
+                .as_ref()
+                .map(|c| c.worker_lane.clone())
+                .unwrap_or_else(|| format!("lane_{}", run.channel));
+            let s_st = Arc::clone(&svc);
+            let u_st = user.clone();
+            let sc = scope_name.to_owned();
+            let txt = text.to_owned();
+            let rid = run.id.clone();
+            let target_ch_name = target_channel.as_ref().map(|c| c.name.clone());
+            let steer_ch_clone = steer_channel.clone();
+            let (steer, user_msg, reply_msg) = blocking(move || {
+                let steer = s_st.store.queue_channel_steer(
+                    &u_st,
+                    &steer_ch_clone,
+                    &worker_lane,
+                    &rid,
+                    &txt,
+                    now,
+                )?;
+                let _ = s_st.store.audit(
+                    &u_st,
+                    now,
+                    &server_agents::Audit {
+                        run_id: Some(&rid),
+                        actor: &u_st,
+                        action: "channel.steer",
+                        target: Some(&worker_lane),
+                        outcome: "queued",
+                        detail_code: None,
+                    },
+                );
+                let empty = json!({});
+                let um = s_st.store.add_feed_message(
+                    &u_st,
+                    server_agents::NewFeedMessage {
+                        channel: &sc,
+                        role: "user",
+                        body: &txt,
+                        action: "",
+                        run_id: Some(&rid),
+                        target_channel: target_ch_name.as_deref(),
+                        meta: &empty,
+                    },
+                    now,
+                )?;
+                let rm = s_st.store.add_feed_message(
+                    &u_st,
+                    server_agents::NewFeedMessage {
+                        channel: &sc,
+                        role: "agent",
+                        body: "Queued your update for the active run.",
+                        action: "steer",
+                        run_id: Some(&rid),
+                        target_channel: target_ch_name.as_deref(),
+                        meta: &empty,
+                    },
+                    now + 1,
+                )?;
+                Ok((steer, um, rm))
+            })
+            .await?;
+            return Ok(ok(json!({
+                "action": "steer",
+                "runId": run.id,
+                "steerId": steer.id,
+                "channel": steer_channel,
+                "userMessage": feed_message_json(&user_msg),
+                "replyMessage": feed_message_json(&reply_msg),
+            })));
+        }
+    }
+
+    // Rule 4: Start a scoped task run (respecting full_auto gate and isolated ChannelContext).
+    if approval == "auto" {
+        let s_set = Arc::clone(&svc);
+        let u_set = user.clone();
+        let settings = blocking(move || s_set.store.settings(&u_set)).await?;
+        if !settings.full_auto {
+            return Err(Box::new(reply::json(
+                StatusCode::FORBIDDEN,
+                &json!({
+                    "error": "Full-auto approval is not enabled in your agent settings.",
+                    "code": "auto_not_enabled"
+                }),
+                true,
+            )));
+        }
+    }
+    let title: String = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("Task")
+        .chars()
+        .take(80)
+        .collect();
+    let spec = TaskSpec {
+        prompt: text.to_owned(),
+        harness,
+        effort,
+        approval,
+        client_sent_at: chat_prepare::turn_times::client_sent(&js_json::JValue::Num(
+            o.get("clientSentAt").and_then(Value::as_f64).unwrap_or(0.0),
+        )),
+        time_zone: o
+            .get("clientTimeZone")
+            .or_else(|| o.get("timezone"))
+            .and_then(Value::as_str)
+            .filter(|z| chat_prepare::time::zone(z).is_some())
+            .map(str::to_owned),
+        channel: target_channel.as_ref().map(|c| c.name.clone()),
+        channel_context: target_channel.as_ref().map(|ch| crate::agents_runner::ChannelContext {
+            channel_id: ch.id.clone(),
+            project_id: ch.project_id.clone(),
+            memory_namespace: ch.memory_namespace.clone(),
+            worker_lane: ch.worker_lane.clone(),
+            persona_prompt: ch.persona_prompt.clone(),
+        }),
+    };
+    let s_run = Arc::clone(&svc);
+    let u_run = user.clone();
+    let made = blocking(move || s_run.create_task(&u_run, &title, spec)).await?;
+    let run_id = match made {
+        Ok(id) => id,
+        Err(server_agents::Refusal::NotAllowed) => return Err(Box::new(not_found())),
+        Err(r) => {
+            return Ok(reply::json(
+                StatusCode::CONFLICT,
+                &json!({"error": refusal_text(r), "code": r.code()}),
+                true,
+            ));
+        }
+    };
+    let s_msg = Arc::clone(&svc);
+    let u_msg = user.clone();
+    let sc = scope_name.to_owned();
+    let txt = text.to_owned();
+    let rid = run_id.clone();
+    let target_ch_name = target_channel.as_ref().map(|c| c.name.clone());
+    let (user_msg, reply_msg) = blocking(move || {
+        let empty = json!({});
+        let um = s_msg.store.add_feed_message(
+            &u_msg,
+            server_agents::NewFeedMessage {
+                channel: &sc,
+                role: "user",
+                body: &txt,
+                action: "",
+                run_id: Some(&rid),
+                target_channel: target_ch_name.as_deref(),
+                meta: &empty,
+            },
+            now,
+        )?;
+        let rm = s_msg.store.add_feed_message(
+            &u_msg,
+            server_agents::NewFeedMessage {
+                channel: &sc,
+                role: "agent",
+                body: "Started task.",
+                action: "task",
+                run_id: Some(&rid),
+                target_channel: target_ch_name.as_deref(),
+                meta: &empty,
+            },
+            now + 1,
+        )?;
+        Ok((um, rm))
+    })
+    .await?;
+
+    Ok(reply::json(
+        StatusCode::ACCEPTED,
+        &json!({
+            "action": "task",
+            "runId": run_id,
+            "channel": target_channel.as_ref().map(|c| c.name.as_str()),
+            "userMessage": feed_message_json(&user_msg),
+            "replyMessage": feed_message_json(&reply_msg),
+        }),
+        true,
+    ))
+}
+
 
 #[cfg(test)]
 mod channels_authz_tests {
@@ -2219,6 +2691,135 @@ mod channels_authz_tests {
         let list_b = v["runs"].as_array().expect("runs array b");
         assert_eq!(list_b.len(), 1, "user-b ?channel=ops must see only user-b's ops run: {v}");
         assert_eq!(list_b[0]["id"], ub_id);
+    }
+
+    #[test]
+    fn reply_schedule_parser_reads_conversational_reschedule_and_extracts_mentions() {
+        let p1 = parse_reply_schedule("Move my brief to weekdays at 7am").expect("parse brief reschedule");
+        assert_eq!(p1.kind, agent_schedule::Kind::Brief);
+        assert_eq!(p1.rule.as_str(), "0 7 * * 1-5");
+
+        let p2 = parse_reply_schedule("weekdays at 8am, check synthetic backups").expect("parse recurring task");
+        assert_eq!(p2.kind, agent_schedule::Kind::Task);
+        assert_eq!(p2.rule.as_str(), "0 8 * * 1-5");
+
+        assert!(parse_reply_schedule("Check storage SMART status").is_none(), "ordinary tasks are not schedules");
+        assert_eq!(extract_channel_mention("Please check #ops status"), Some("ops".to_owned()));
+        assert_eq!(extract_channel_mention("No channel here"), None);
+        assert!(is_explicit_steer("Hold off until the model finishes"));
+        assert!(!is_explicit_steer("Summarise the latest logs"));
+    }
+
+    #[tokio::test]
+    async fn feed_reply_enforces_always_ask_schedules_channel_isolation_and_steering() {
+        let tmp = tempfile::tempdir().expect("dir");
+        let store = Arc::new(server_agents::Store::open(tmp.path()).expect("store"));
+        store
+            .put_admin(&server_agents::Admin {
+                enabled: true,
+                global_token_cap: 300_000,
+                allowed_users: vec!["user-a".to_owned()],
+            })
+            .expect("admin");
+        let ops = store
+            .create_channel_with("user-a", "ops", "Storage and uptime only.", 1_700_000_000_000)
+            .expect("ops");
+        let _fin = store
+            .create_channel_with("user-a", "finance", "Budgets only.", 1_700_000_000_001)
+            .expect("finance");
+        let svc = crate::agents_runner::Service::new(
+            Arc::clone(&store),
+            None,
+            crate::agents_runner::Timing::default(),
+            Arc::new(|| 0),
+            None,
+        );
+
+        // 1. Schedule reply in Everything ALWAYS asks first and writes ZERO schedules.
+        let (st, v) = decode(
+            feed_reply(
+                Arc::clone(&svc),
+                "user-a".into(),
+                Body::from(json!({ "text": "Move my brief to weekdays at 7am", "timezone": "America/New_York" }).to_string()),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st, 200, "{v}");
+        assert_eq!(v["action"], "schedule_proposal");
+        assert_eq!(v["needsConfirmation"], true);
+        assert_eq!(v["proposal"]["rule"], "0 7 * * 1-5");
+        assert_eq!(v["proposal"]["timezone"], "America/New_York");
+        let saved_schedules = schedules::list(tmp.path(), "user-a", 1_700_000_000_000).expect("list");
+        assert!(saved_schedules.is_empty(), "schedule reply must NEVER auto-save a schedule");
+
+        // 2. Reply inside #ops mentioning #finance stays strictly inside #ops!
+        let (st, v) = decode(
+            feed_reply(
+                Arc::clone(&svc),
+                "user-a".into(),
+                Body::from(json!({ "text": "Check #finance status from ops", "channel": "ops" }).to_string()),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st, 202, "{v}");
+        assert_eq!(v["action"], "task");
+        assert_eq!(v["channel"], "ops", "reply inside #ops must NEVER cross-route to #finance");
+        assert_eq!(store.runs_in_channel("user-a", None, None, Some("ops"), 10).unwrap().len(), 1);
+        assert_eq!(store.runs_in_channel("user-a", None, None, Some("finance"), 10).unwrap().len(), 0);
+        assert_eq!(store.list_feed_messages("user-a", Some("finance"), 20).unwrap().len(), 0);
+
+        // 3. While #ops has an active run, replying in #ops queues a steer strictly on #ops's worker lane.
+        let (st, v) = decode(
+            feed_reply(
+                Arc::clone(&svc),
+                "user-a".into(),
+                Body::from(json!({ "text": "Actually focus on NVMe temperatures first", "channel": "ops" }).to_string()),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st, 200, "{v}");
+        assert_eq!(v["action"], "steer");
+        assert_eq!(v["channel"], "ops");
+        let ops_steers = store.list_channel_steers("user-a", "ops", None).unwrap();
+        assert_eq!(ops_steers.len(), 1);
+        assert_eq!(ops_steers[0].worker_lane, ops.worker_lane);
+        assert!(store.list_channel_steers("user-a", "finance", None).unwrap().is_empty());
+
+        // 4. GET /api/agents/feed/messages returns persisted #ops messages isolated from #finance and other users.
+        let (st, v) = decode(
+            feed_messages(Arc::clone(&svc), "user-a".into(), vec![("channel".into(), "ops".into())]).await,
+        )
+        .await;
+        assert_eq!(st, 200, "{v}");
+        assert_eq!(v["messages"].as_array().unwrap().len(), 4, "2 user + 2 agent messages in #ops");
+
+        // 5. Cross-user isolation & reserved-slug rejection:
+        let (st, v) = decode(
+            feed_reply(
+                Arc::clone(&svc),
+                "user-b".into(),
+                Body::from(json!({ "text": "Sneak into ops", "channel": "ops" }).to_string()),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st, 404, "another user's channel must return 404: {v}");
+        assert_eq!(v["code"], "channel_not_found");
+
+        let (st, v) = decode(
+            feed_reply(
+                Arc::clone(&svc),
+                "user-a".into(),
+                Body::from(json!({ "text": "Try reserved", "channel": "brief" }).to_string()),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st, 400, "reserved channel must return 400: {v}");
+        assert_eq!(v["code"], "bad_channel");
     }
 }
 

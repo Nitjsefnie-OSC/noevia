@@ -47,7 +47,7 @@ async function runViewport(browser, opts) {
   const errors = [];
   p.on('pageerror', (e) => errors.push(e.message));
   const posts = [];
-  p.on('request', (r) => { if (r.method() === 'POST' && /\/api\/agents\/runs$/.test(r.url())) posts.push(r.postData()); });
+  p.on('request', (r) => { if (r.method() === 'POST' && /\/api\/agents\/(runs|feed\/reply)$/.test(r.url())) posts.push(r.postData()); });
   // The stub keeps no schedule: answer it here with 08:00 stored in UTC, and record any write.
   const scheduleWrites = [];
   await p.route('**/api/agents/briefing/schedule', async (route) => {
@@ -57,7 +57,7 @@ async function runViewport(browser, opts) {
 
   // A brief with three points on the first finished run: the home row holds one line, the run's own page must hold all three.
   await p.route('**/api/agents/feed*', async (route) => {
-    if (route.request().method() !== 'GET') { await route.continue(); return; }
+    if (route.request().method() !== 'GET' || !/\/api\/agents\/feed(\?|$)/.test(route.request().url())) { await route.continue(); return; }
     const res = await route.fetch();
     let body = {};
     try { body = await res.json(); } catch { /* keep empty */ }

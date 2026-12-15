@@ -376,4 +376,11 @@ export const NL_NL_AGENTS: Record<AgentsKey, string> = {
   "agents.channel.loading": "Kanaal laden…",
   "agents.channel.loadFailed": "Kan kanalen nu niet laden.",
   "agents.tasksPanel.schedulesGlobalNote": "Schema's gelden voor alle kanalen.",
+  "agents.feed.loading": "Feed laden…",
+  "agents.reply.steered": "Je update staat in de wachtrij voor de actieve taak",
+  "agents.reply.scheduleAskTitle": "Schemawijziging bevestigen",
+  "agents.reply.scheduleConfirm": "Schema bevestigen",
+  "agents.reply.scheduleConfirmed": "Schema opgeslagen",
+  "agents.reply.scheduleCancelled": "Schemawijziging geannuleerd",
+  "agents.reply.scheduleFailed": "Kan dat schema niet opslaan.",
 };

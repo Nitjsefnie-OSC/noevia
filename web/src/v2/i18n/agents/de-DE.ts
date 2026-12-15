@@ -376,4 +376,11 @@ export const DE_DE_AGENTS: Record<AgentsKey, string> = {
   "agents.channel.loading": "Kanal wird geladen…",
   "agents.channel.loadFailed": "Kanäle konnten gerade nicht geladen werden.",
   "agents.tasksPanel.schedulesGlobalNote": "Zeitpläne gelten kanalübergreifend.",
+  "agents.feed.loading": "Feed wird geladen…",
+  "agents.reply.steered": "Dein Hinweis wurde für den aktiven Lauf eingereiht",
+  "agents.reply.scheduleAskTitle": "Zeitplanänderung bestätigen",
+  "agents.reply.scheduleConfirm": "Zeitplan bestätigen",
+  "agents.reply.scheduleConfirmed": "Zeitplan gespeichert",
+  "agents.reply.scheduleCancelled": "Zeitplanänderung abgebrochen",
+  "agents.reply.scheduleFailed": "Dieser Zeitplan konnte nicht gespeichert werden.",
 };

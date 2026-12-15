@@ -2533,6 +2533,131 @@ http.createServer(async (req, res) => {
       state.agentsCalls = (state.agentsCalls || []).concat(`${m[2]}:${m[1]}`);
       return json({ ok: true });
     }
+    if (p === '/api/agents/feed/messages' && req.method === 'GET') {
+      if (!state.agentsFeedMessages) state.agentsFeedMessages = [];
+      const ch = (url.searchParams.get('channel') || '').trim().toLowerCase();
+      const limit = Number(url.searchParams.get('limit') || 50);
+      const msgs = state.agentsFeedMessages
+        .filter((msg) => (msg.channel || '') === ch)
+        .sort((x, y) => x.createdAt - y.createdAt)
+        .slice(-limit);
+      return json({ messages: msgs });
+    }
+    if (p === '/api/agents/feed/reply' && req.method === 'POST') {
+      if (!state.agentsFeedMessages) state.agentsFeedMessages = [];
+      if (!state.agentsChannelSteers) state.agentsChannelSteers = [];
+      if (!state.agentsChannels) {
+        state.agentsChannels = [
+          {
+            id: 'ch_qa_ops', name: 'ops', createdAt: Date.now() - 86400000,
+            projectId: 'chanproj_ch_qa_ops', memoryNamespace: 'chan:qa:ch_qa_ops',
+            personaPrompt: 'Monitor synthetic health and storage backups.', workerLane: 'lane_ch_qa_ops',
+          },
+          {
+            id: 'ch_qa_research', name: 'research', createdAt: Date.now() - 43200000,
+            projectId: 'chanproj_ch_qa_research', memoryNamespace: 'chan:qa:ch_qa_research',
+            personaPrompt: 'Summarise synthetic notes and open questions.', workerLane: 'lane_ch_qa_research',
+          },
+        ];
+      }
+      const text = typeof b.text === 'string' ? b.text.trim() : '';
+      if (!text) return json({ error: 'Reply text is required.', code: 'bad_text' }, 400);
+      const rawCh = typeof b.channel === 'string' ? b.channel.trim().toLowerCase() : '';
+      if (rawCh && (rawCh.length > 40 || !/^[a-z0-9_-]+$/.test(rawCh) || ['brief', 'tasks', 'all', 'everything'].includes(rawCh))) {
+        return json({ error: 'Invalid channel name.', code: 'bad_channel' }, 400);
+      }
+      const scopeCh = rawCh ? state.agentsChannels.find((c) => c.name === rawCh) : null;
+      if (rawCh && !scopeCh) return json({ error: 'Channel not found.', code: 'channel_not_found' }, 404);
+      const scopeName = scopeCh ? scopeCh.name : '';
+      const zone = typeof b.timezone === 'string' && b.timezone.trim() ? b.timezone.trim() : 'UTC';
+      const now = Date.now();
+      const lower = text.toLowerCase();
+      // Rule 2: Conversational schedule reply ALWAYS asks first and writes zero schedules.
+      const schedMatch = /^(?:move my (?:daily )?brief to|reschedule my (?:daily )?brief to|change my (?:daily )?brief to|set my (?:daily )?brief to|daily brief|weekdays at|every day at)\b/i.test(text);
+      if (schedMatch) {
+        const isBrief = /\bbrief\b/i.test(text);
+        const isWeekdays = /\bweekdays?\b/i.test(text);
+        const timeMatch = /(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/i.exec(text);
+        let hour = timeMatch ? Number(timeMatch[1]) : 8;
+        const minute = timeMatch && timeMatch[2] ? Number(timeMatch[2]) : 0;
+        const ampm = timeMatch && timeMatch[3] ? timeMatch[3].toLowerCase() : '';
+        if (ampm === 'pm' && hour < 12) hour += 12;
+        if (ampm === 'am' && hour === 12) hour = 0;
+        const rule = `${minute} ${hour} * * ${isWeekdays ? '1-5' : '*'}`;
+        const desc = `${isWeekdays ? 'Weekdays' : 'Every day'} at ${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+        const proposal = {
+          kind: isBrief ? 'brief' : 'task',
+          task: isBrief ? null : text,
+          rule,
+          timezone: zone,
+          description: desc,
+          nextRunAt: now + 3600 * 1000,
+          nextRun: `${desc} (${zone})`,
+          method: 'rules',
+          needsConfirmation: true,
+          confirmation: `${desc} (${zone}): ${isBrief ? 'your daily brief' : `"${text}"`}.`,
+        };
+        const userMessage = { id: `fm_${hex().slice(0, 12)}`, channel: scopeName, role: 'user', body: text, action: '', runId: null, targetChannel: scopeName || null, createdAt: now };
+        const replyMessage = { id: `fm_${hex().slice(0, 12)}`, channel: scopeName, role: 'agent', body: proposal.confirmation, action: 'schedule_proposal', runId: null, targetChannel: scopeName || null, proposal, createdAt: now + 1 };
+        state.agentsFeedMessages.push(userMessage, replyMessage);
+        return json({ action: 'schedule_proposal', needsConfirmation: true, proposal, channel: scopeName || null, userMessage, replyMessage });
+      }
+      // Rule 1: Replies inside a #channel stay strictly in that channel; Everything may route by #mention.
+      let targetCh = scopeCh;
+      if (!targetCh) {
+        const mention = /(?:^|\s|\()#([a-z0-9_-]{1,40})\b/i.exec(text);
+        if (mention) targetCh = state.agentsChannels.find((c) => c.name === mention[1].toLowerCase()) || null;
+      }
+      const targetName = targetCh ? targetCh.name : null;
+      const activeRun = state.agentsRuns.find((r) => !r.archived && (r.state === 'running' || r.state === 'queued') && (!targetName || r.channel === targetName));
+      const explicitSteer = ['hold off', 'wait until', 'focus on', 'instead', 'actually', 'skip ', 'steer ', 'switch to '].some((c) => lower.includes(c));
+      if (activeRun && (scopeCh || explicitSteer)) {
+        const steerId = `st_${hex().slice(0, 12)}`;
+        state.agentsChannelSteers.push({ id: steerId, channel: targetName || activeRun.channel, runId: activeRun.id, instruction: text, createdAt: now });
+        const userMessage = { id: `fm_${hex().slice(0, 12)}`, channel: scopeName, role: 'user', body: text, action: '', runId: activeRun.id, targetChannel: targetName, createdAt: now };
+        const replyMessage = { id: `fm_${hex().slice(0, 12)}`, channel: scopeName, role: 'agent', body: 'Queued your update for the active run.', action: 'steer', runId: activeRun.id, targetChannel: targetName, createdAt: now + 1 };
+        state.agentsFeedMessages.push(userMessage, replyMessage);
+        return json({ action: 'steer', runId: activeRun.id, steerId, channel: targetName || activeRun.channel, userMessage, replyMessage });
+      }
+      const runId = hex();
+      state.agentsRuns.unshift({
+        id: runId, kind: 'task', title: text.slice(0, 80), state: 'queued', bucket: 'active',
+        channel: targetName || 'tasks', createdAt: now, startedAt: now, elapsedMs: 0,
+        archived: false, steps: [{ id: 's1', name: 'Starting', state: 'queued', detail: text.slice(0, 60) }],
+      });
+      const userMessage = { id: `fm_${hex().slice(0, 12)}`, channel: scopeName, role: 'user', body: text, action: '', runId, targetChannel: targetName, createdAt: now };
+      const replyMessage = { id: `fm_${hex().slice(0, 12)}`, channel: scopeName, role: 'agent', body: 'Started task.', action: 'task', runId, targetChannel: targetName, createdAt: now + 1 };
+      state.agentsFeedMessages.push(userMessage, replyMessage);
+      return json({ action: 'task', runId, channel: targetName, userMessage, replyMessage }, 202);
+    }
+    if (p === '/api/agents/schedules' && req.method === 'GET') {
+      if (!state.agentsSchedules) state.agentsSchedules = [];
+      return json({ schedules: state.agentsSchedules });
+    }
+    if (p === '/api/agents/schedules' && req.method === 'POST') {
+      if (!state.agentsSchedules) state.agentsSchedules = [];
+      const kind = b.kind === 'brief' ? 'brief' : 'task';
+      const rule = typeof b.rule === 'string' && b.rule.trim() ? b.rule.trim() : '0 8 * * 1-5';
+      const timezone = typeof b.timezone === 'string' && b.timezone.trim() ? b.timezone.trim() : 'UTC';
+      const sched = {
+        id: `sch_${hex().slice(0, 10)}`,
+        kind,
+        title: typeof b.title === 'string' && b.title.trim() ? b.title.trim() : (kind === 'brief' ? 'Daily brief' : 'Scheduled task'),
+        prompt: typeof b.prompt === 'string' ? b.prompt.trim() : '',
+        rule,
+        timezone,
+        enabled: b.enabled !== false,
+        description: `${rule} (${timezone})`,
+        nextRunAt: Date.now() + 3600 * 1000,
+        nextRun: `${rule} (${timezone})`,
+        lastRunAt: null,
+        lastResult: null,
+        origin: 'api',
+        note: null,
+      };
+      state.agentsSchedules.unshift(sched);
+      return json({ created: true, schedule: sched }, 201);
+    }
     if (p === '/api/channels' && req.method === 'GET') {
       if (!state.agentsChannels) {
         state.agentsChannels = [

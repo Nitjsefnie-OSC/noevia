@@ -376,4 +376,11 @@ export const NB_NO_AGENTS: Record<AgentsKey, string> = {
   "agents.channel.loading": "Laster kanal…",
   "agents.channel.loadFailed": "Kunne ikke laste kanaler akkurat nå.",
   "agents.tasksPanel.schedulesGlobalNote": "Tidsplaner gjelder på tvers av alle kanaler.",
+  "agents.feed.loading": "Laster feed…",
+  "agents.reply.steered": "Oppdateringen er lagt i kø for den aktive kjøringen",
+  "agents.reply.scheduleAskTitle": "Bekreft endring i tidsplan",
+  "agents.reply.scheduleConfirm": "Bekreft tidsplan",
+  "agents.reply.scheduleConfirmed": "Tidsplan lagret",
+  "agents.reply.scheduleCancelled": "Endring i tidsplan avbrutt",
+  "agents.reply.scheduleFailed": "Kunne ikke lagre den tidsplanen.",
 };

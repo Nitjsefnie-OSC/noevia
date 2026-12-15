@@ -589,7 +589,12 @@ impl Service {
                 }
                 Err(Stop::Failed(code)) => {
                     let spec = svc.load_task_spec(&run);
-                    let is_task = spec.is_some();
+                    let is_task = svc
+                        .store
+                        .run(&user, &run)
+                        .ok()
+                        .flatten()
+                        .map_or_else(|| spec.is_some(), |r| r.kind == "task");
                     let fail_channel = svc.resolve_run_channel(&user, &run, spec.as_ref());
                     let (title, body_text, link_title) = if is_task {
                         ("The task did not finish", task_failure_text(code), "Task run")
@@ -644,9 +649,18 @@ impl Service {
     /// Persist a task's validated parameters alongside the run.
     pub fn save_task_spec(&self, run_id: &str, spec: &TaskSpec) {
         let dir = self.run_dir(run_id);
-        if std::fs::create_dir_all(&dir).is_ok() {
-            if let Ok(bytes) = serde_json::to_vec(spec) {
-                let _ = std::fs::write(dir.join("task.json"), bytes);
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            eprintln!("[agents] save_task_spec mkdir failed for {run_id}: {e}");
+            return;
+        }
+        match serde_json::to_vec(spec) {
+            Ok(bytes) => {
+                if let Err(e) = std::fs::write(dir.join("task.json"), bytes) {
+                    eprintln!("[agents] save_task_spec write failed for {run_id}: {e}");
+                }
+            }
+            Err(e) => {
+                eprintln!("[agents] save_task_spec serialize failed for {run_id}: {e}");
             }
         }
     }
@@ -1111,8 +1125,18 @@ impl Service {
             Duration::from_secs(u64::try_from(settings.max_run_secs.max(1)).unwrap_or(600));
         let mut running = Duration::ZERO;
         let mut noticed = false;
-        let spec = self.load_task_spec(run);
-        let is_task = spec.is_some();
+        // Decide task vs brief strictly from the DB run row so a missing task.json fails cleanly
+        // with Stop::Failed("spec") rather than silently falling back to the cross-channel brief path.
+        let is_task = self
+            .store
+            .run(user, run)
+            .map_err(|_| Stop::Failed("store"))?
+            .is_some_and(|r| r.kind == "task");
+        let spec = if is_task {
+            Some(self.load_task_spec(run).ok_or(Stop::Failed("spec"))?)
+        } else {
+            None
+        };
         let run_channel = self.resolve_run_channel(user, run, spec.as_ref());
         let mut facts: Option<brief::Facts> = None;
         loop {
@@ -1542,6 +1566,7 @@ fn task_failure_text(code: &str) -> &'static str {
         "busy" => "The task stopped: the engine stayed busy with chats.",
         "model-changed" => "The task stopped: the engine answered with another model.",
         "other-front" => "The task did not start: another server instance runs agents.",
+        "spec" => "The task stopped: its request details could not be read.",
         _ => "The task stopped because of an error.",
     }
 }
@@ -1704,7 +1729,7 @@ mod task_tests {
             self.calls.lock().unwrap().push(body);
             Box::pin(async {
                 Ok(json!({
-                    "choices": [{"message": {"content": "Task completed."}}],
+                    "choices": [{"message": {"content": "All drives healthy (34C)."}}],
                     "usage": {"total_tokens": 12}
                 }))
             })
@@ -1878,7 +1903,7 @@ mod task_tests {
         let ops_feed = store.feed("alice", Some("ops"), None, 20).unwrap();
         assert_eq!(ops_feed.len(), 1, "expected 1 feed card in #ops");
         let ops_body = ops_feed[0].body.to_string();
-        assert!(ops_body.contains("Task completed."), "real task output missing: {ops_body}");
+        assert!(ops_body.contains("All drives healthy (34C)."), "real task output missing: {ops_body}");
         assert!(!ops_body.contains("Secret finance budget"), "cross-channel title leaked: {ops_body}");
         assert!(!ops_body.contains(&fin_id), "cross-channel run id leaked: {ops_body}");
 
@@ -1906,8 +1931,8 @@ mod task_tests {
                 poll: Duration::from_millis(10),
                 poll_max: Duration::from_millis(20),
                 no_model_notice: Duration::from_millis(10),
-                no_model_max: Duration::from_millis(60),
-                max_wait: Duration::from_millis(120),
+                no_model_max: Duration::from_millis(80),
+                max_wait: Duration::from_millis(160),
             },
             Arc::new(|| 0),
             Some(dir.path().join("agents.lock")),
@@ -1930,10 +1955,66 @@ mod task_tests {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
         let ops_feed = store.feed("alice", Some("ops"), None, 20).unwrap();
-        assert!(!ops_feed.is_empty(), "failure/wait notices must land in #ops");
+        let titles: Vec<&str> = ops_feed.iter().map(|i| i.title.as_str()).collect();
+        assert!(
+            titles.iter().any(|t| t.contains("Task delayed: no model loaded")),
+            "waiting notice must land in #ops: {titles:?}"
+        );
+        assert!(
+            titles.iter().any(|t| t.contains("The task did not finish")),
+            "failure notice must land in #ops: {titles:?}"
+        );
         assert!(
             store.feed("alice", Some(BRIEF_CHANNEL), None, 20).unwrap().is_empty(),
             "channel task failure/wait notices must NOT leak into brief channel"
         );
+    }
+
+    #[tokio::test]
+    async fn missing_task_spec_fails_with_spec_error_and_never_runs_brief_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        let _ = store.update_admin(|a| {
+            a.enabled = true;
+            a.allowed_users.push("alice".to_owned());
+        });
+        let eng = Arc::new(CapturingEngine {
+            ready: AtomicBool::new(true),
+            calls: StdMutex::new(Vec::new()),
+        });
+        let svc = Service::new(
+            Arc::clone(&store),
+            Some(eng.clone()),
+            Timing {
+                quiet: Duration::ZERO,
+                poll: Duration::from_millis(10),
+                poll_max: Duration::from_millis(20),
+                no_model_notice: Duration::from_secs(5),
+                no_model_max: Duration::from_secs(10),
+                max_wait: Duration::from_secs(10),
+            },
+            Arc::new(|| 0),
+            Some(dir.path().join("agents.lock")),
+        );
+        // Create a kind="task" row in #ops directly WITHOUT writing task.json, then spawn it.
+        let (run_id, _) = store
+            .create_run_with("alice", "task", "manual", "ops", "Missing spec task", 1_700_000_000_000, true, true)
+            .unwrap()
+            .unwrap();
+        svc.spawn("alice".to_owned(), run_id.clone());
+        for _ in 0..100 {
+            if store.run("alice", &run_id).unwrap().is_some_and(|r| !r.active()) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let finished = store.run("alice", &run_id).unwrap().unwrap();
+        assert_eq!(finished.state, "failed");
+        assert_eq!(finished.error_code.as_deref(), Some("spec"));
+        assert!(eng.calls.lock().unwrap().is_empty(), "must never invoke model or brief fallback when task.json is missing");
+        let ops_feed = store.feed("alice", Some("ops"), None, 20).unwrap();
+        assert_eq!(ops_feed.len(), 1, "spec failure notice lands in #ops");
+        assert_eq!(ops_feed[0].title, "The task did not finish");
+        assert!(store.feed("alice", Some(BRIEF_CHANNEL), None, 20).unwrap().is_empty());
     }
 }

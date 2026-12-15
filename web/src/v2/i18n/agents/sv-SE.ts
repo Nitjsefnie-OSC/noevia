@@ -376,4 +376,11 @@ export const SV_SE_AGENTS: Record<AgentsKey, string> = {
   "agents.channel.loading": "Läser in kanal…",
   "agents.channel.loadFailed": "Kunde inte läsa in kanaler just nu.",
   "agents.tasksPanel.schedulesGlobalNote": "Scheman gäller över alla kanaler.",
+  "agents.feed.loading": "Läser in flöde…",
+  "agents.reply.steered": "Din uppdatering har köats för den aktiva körningen",
+  "agents.reply.scheduleAskTitle": "Bekräfta schemaändring",
+  "agents.reply.scheduleConfirm": "Bekräfta schema",
+  "agents.reply.scheduleConfirmed": "Schema sparat",
+  "agents.reply.scheduleCancelled": "Schemaändring avbruten",
+  "agents.reply.scheduleFailed": "Kunde inte spara det schemat.",
 };

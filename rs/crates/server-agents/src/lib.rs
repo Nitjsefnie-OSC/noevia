@@ -21,7 +21,7 @@ use std::sync::Mutex;
 /// The file in UI_DATA_DIR.
 pub const FILE: &str = "agents.db";
 /// The schema this build writes (`PRAGMA user_version`); a newer file is refused, never changed.
-pub const SCHEMA: i64 = 3;
+pub const SCHEMA: i64 = 4;
 /// The one built-in agent of v1 (PLAN.md section 2: one per user, custom agents later).
 pub const AGENT_ID: &str = "noevia";
 pub const AGENT_NAME: &str = "Noevia agent";
@@ -346,6 +346,17 @@ CREATE TABLE IF NOT EXISTS agent_channels(
   persona_prompt TEXT NOT NULL DEFAULT '', worker_lane TEXT NOT NULL DEFAULT '',
   UNIQUE(user_id, name));
 CREATE INDEX IF NOT EXISTS agent_channels_user_idx ON agent_channels(user_id, created_at);
+CREATE TABLE IF NOT EXISTS agent_feed_messages(
+  id TEXT PRIMARY KEY, user_id TEXT NOT NULL, channel TEXT NOT NULL DEFAULT '',
+  role TEXT NOT NULL, body TEXT NOT NULL, action TEXT NOT NULL DEFAULT '',
+  run_id TEXT, target_channel TEXT, meta_json TEXT NOT NULL DEFAULT '{}',
+  created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS agent_feed_messages_user_ch_idx ON agent_feed_messages(user_id, channel, created_at);
+CREATE TABLE IF NOT EXISTS agent_channel_steers(
+  id TEXT PRIMARY KEY, user_id TEXT NOT NULL, channel TEXT NOT NULL,
+  worker_lane TEXT NOT NULL, run_id TEXT NOT NULL, instruction TEXT NOT NULL,
+  created_at INTEGER NOT NULL, applied_at INTEGER);
+CREATE INDEX IF NOT EXISTS agent_channel_steers_user_ch_idx ON agent_channel_steers(user_id, channel, created_at);
 ";
 
 const RUN_COLS: &str =
@@ -1406,7 +1417,7 @@ impl Store {
                 worker_lane,
             }),
             Err(rusqlite::Error::SqliteFailure(err, _))
-                if err.code == rusqlite::ErrorCode::ConstraintViolation =>
+                if err.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE =>
             {
                 Err(Error::Conflict)
             }
@@ -1446,6 +1457,206 @@ impl Store {
             Ok(n > 0)
         })
     }
+
+    pub fn add_feed_message(
+        &self,
+        user: &str,
+        msg: NewFeedMessage<'_>,
+        now: i64,
+    ) -> Result<FeedMessage> {
+        let id = format!("fm_{}", new_id());
+        let meta_json = msg.meta.to_string();
+        self.with(|conn| {
+            conn.execute(
+                "INSERT INTO agent_feed_messages(id, user_id, channel, role, body, action, run_id, target_channel, meta_json, created_at) \
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                rusqlite::params![
+                    id,
+                    user,
+                    msg.channel,
+                    msg.role,
+                    msg.body,
+                    msg.action,
+                    msg.run_id,
+                    msg.target_channel,
+                    meta_json,
+                    now,
+                ],
+            )?;
+            Ok(FeedMessage {
+                id,
+                user_id: user.to_owned(),
+                channel: msg.channel.to_owned(),
+                role: msg.role.to_owned(),
+                body: msg.body.to_owned(),
+                action: msg.action.to_owned(),
+                run_id: msg.run_id.map(str::to_owned),
+                target_channel: msg.target_channel.map(str::to_owned),
+                meta: msg.meta.clone(),
+                created_at: now,
+            })
+        })
+    }
+
+    /// Lists conversational feed messages strictly scoped to `(user, channel)` (empty string = `Everything`), oldest first.
+    pub fn list_feed_messages(
+        &self,
+        user: &str,
+        channel: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<FeedMessage>> {
+        let ch = channel.unwrap_or("");
+        let n = limit.clamp(1, 200);
+        self.with(|conn| {
+            let mut st = conn.prepare(
+                "SELECT id, user_id, channel, role, body, action, run_id, target_channel, meta_json, created_at \
+                 FROM agent_feed_messages \
+                 WHERE user_id = ?1 AND channel = ?2 \
+                 ORDER BY created_at DESC, rowid DESC \
+                 LIMIT ?3",
+            )?;
+            let rows = st.query_map(rusqlite::params![user, ch, n], |r| {
+                let raw_meta: String = r.get(8)?;
+                Ok(FeedMessage {
+                    id: r.get(0)?,
+                    user_id: r.get(1)?,
+                    channel: r.get(2)?,
+                    role: r.get(3)?,
+                    body: r.get(4)?,
+                    action: r.get(5)?,
+                    run_id: r.get(6)?,
+                    target_channel: r.get(7)?,
+                    meta: serde_json::from_str(&raw_meta).unwrap_or_else(|_| json!({})),
+                    created_at: r.get(9)?,
+                })
+            })?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            out.reverse();
+            Ok(out)
+        })
+    }
+
+    /// Returns the newest active (`queued`/`running`) run for `(user, channel)` when steering is eligible.
+    pub fn active_run_in_channel(
+        &self,
+        user: &str,
+        channel: Option<&str>,
+    ) -> Result<Option<Run>> {
+        self.with(|conn| {
+            conn.query_row(
+                &format!(
+                    "SELECT {RUN_COLS} FROM runs \
+                     WHERE user_id = ?1 AND archived = 0 AND state IN ('queued','running') \
+                       AND (?2 IS NULL OR channel = ?2) \
+                     ORDER BY created_at DESC LIMIT 1"
+                ),
+                rusqlite::params![user, channel],
+                run_of,
+            )
+            .optional()
+        })
+    }
+
+    pub fn queue_channel_steer(
+        &self,
+        user: &str,
+        channel: &str,
+        worker_lane: &str,
+        run_id: &str,
+        instruction: &str,
+        now: i64,
+    ) -> Result<ChannelSteer> {
+        let id = format!("st_{}", new_id());
+        self.with(|conn| {
+            conn.execute(
+                "INSERT INTO agent_channel_steers(id, user_id, channel, worker_lane, run_id, instruction, created_at, applied_at) \
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL)",
+                rusqlite::params![id, user, channel, worker_lane, run_id, instruction, now],
+            )?;
+            Ok(ChannelSteer {
+                id,
+                user_id: user.to_owned(),
+                channel: channel.to_owned(),
+                worker_lane: worker_lane.to_owned(),
+                run_id: run_id.to_owned(),
+                instruction: instruction.to_owned(),
+                created_at: now,
+                applied_at: None,
+            })
+        })
+    }
+
+    pub fn list_channel_steers(
+        &self,
+        user: &str,
+        channel: &str,
+        run_id: Option<&str>,
+    ) -> Result<Vec<ChannelSteer>> {
+        self.with(|conn| {
+            let mut st = conn.prepare(
+                "SELECT id, user_id, channel, worker_lane, run_id, instruction, created_at, applied_at \
+                 FROM agent_channel_steers \
+                 WHERE user_id = ?1 AND channel = ?2 AND (?3 IS NULL OR run_id = ?3) \
+                 ORDER BY created_at ASC, rowid ASC",
+            )?;
+            let rows = st.query_map(rusqlite::params![user, channel, run_id], |r| {
+                Ok(ChannelSteer {
+                    id: r.get(0)?,
+                    user_id: r.get(1)?,
+                    channel: r.get(2)?,
+                    worker_lane: r.get(3)?,
+                    run_id: r.get(4)?,
+                    instruction: r.get(5)?,
+                    created_at: r.get(6)?,
+                    applied_at: r.get(7)?,
+                })
+            })?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            Ok(out)
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FeedMessage {
+    pub id: String,
+    pub user_id: String,
+    pub channel: String,
+    pub role: String,
+    pub body: String,
+    pub action: String,
+    pub run_id: Option<String>,
+    pub target_channel: Option<String>,
+    pub meta: Value,
+    pub created_at: i64,
+}
+
+pub struct NewFeedMessage<'a> {
+    pub channel: &'a str,
+    pub role: &'a str,
+    pub body: &'a str,
+    pub action: &'a str,
+    pub run_id: Option<&'a str>,
+    pub target_channel: Option<&'a str>,
+    pub meta: &'a Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChannelSteer {
+    pub id: String,
+    pub user_id: String,
+    pub channel: String,
+    pub worker_lane: String,
+    pub run_id: String,
+    pub instruction: String,
+    pub created_at: i64,
+    pub applied_at: Option<i64>,
 }
 
 #[cfg(test)]
@@ -1555,5 +1766,75 @@ mod channel_migration_tests {
         assert_eq!(ch.memory_namespace, "chan:u1:ch_legacy1");
         assert_eq!(ch.worker_lane, "lane_ch_legacy1");
         assert_eq!(ch.persona_prompt, "");
+    }
+
+    #[test]
+    fn feed_messages_and_channel_steers_are_strictly_isolated_per_user_and_channel() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let store = Store::open(tmp.path()).expect("open v4");
+        let empty = json!({});
+        store
+            .add_feed_message(
+                "u1",
+                NewFeedMessage {
+                    channel: "",
+                    role: "user",
+                    body: "Move my brief to 7am",
+                    action: "",
+                    run_id: None,
+                    target_channel: None,
+                    meta: &empty,
+                },
+                1_700_000_000_000,
+            )
+            .expect("everything msg");
+        store
+            .add_feed_message(
+                "u1",
+                NewFeedMessage {
+                    channel: "ops",
+                    role: "user",
+                    body: "Focus on NVMe health",
+                    action: "",
+                    run_id: Some("r1"),
+                    target_channel: Some("ops"),
+                    meta: &empty,
+                },
+                1_700_000_000_010,
+            )
+            .expect("ops msg");
+        store
+            .add_feed_message(
+                "u2",
+                NewFeedMessage {
+                    channel: "ops",
+                    role: "user",
+                    body: "Other user ops msg",
+                    action: "",
+                    run_id: None,
+                    target_channel: Some("ops"),
+                    meta: &empty,
+                },
+                1_700_000_000_020,
+            )
+            .expect("u2 ops msg");
+
+        let ev = store.list_feed_messages("u1", None, 20).expect("ev");
+        assert_eq!(ev.len(), 1);
+        assert_eq!(ev[0].body, "Move my brief to 7am");
+        let u1_ops = store.list_feed_messages("u1", Some("ops"), 20).expect("u1 ops");
+        assert_eq!(u1_ops.len(), 1);
+        assert_eq!(u1_ops[0].body, "Focus on NVMe health");
+        assert!(store.list_feed_messages("u1", Some("finance"), 20).expect("fin").is_empty());
+        let u2_ops = store.list_feed_messages("u2", Some("ops"), 20).expect("u2 ops");
+        assert_eq!(u2_ops.len(), 1);
+        assert_eq!(u2_ops[0].body, "Other user ops msg");
+
+        store
+            .queue_channel_steer("u1", "ops", "lane_ops", "r1", "Check NVMe first", 1_700_000_000_100)
+            .expect("steer");
+        assert_eq!(store.list_channel_steers("u1", "ops", Some("r1")).expect("ops steers").len(), 1);
+        assert!(store.list_channel_steers("u1", "finance", None).expect("fin steers").is_empty());
+        assert!(store.list_channel_steers("u2", "ops", None).expect("u2 steers").is_empty());
     }
 }

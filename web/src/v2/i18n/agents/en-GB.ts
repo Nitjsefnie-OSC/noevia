@@ -375,5 +375,12 @@ export const EN_GB_AGENTS = {
   "agents.channel.loading": "Loading channel…",
   "agents.channel.loadFailed": "Couldn't load channels right now.",
   "agents.tasksPanel.schedulesGlobalNote": "Schedules apply across all channels.",
+  "agents.feed.loading": "Loading feed…",
+  "agents.reply.steered": "Queued your update for the active run",
+  "agents.reply.scheduleAskTitle": "Confirm schedule change",
+  "agents.reply.scheduleConfirm": "Confirm schedule",
+  "agents.reply.scheduleConfirmed": "Schedule saved",
+  "agents.reply.scheduleCancelled": "Schedule change cancelled",
+  "agents.reply.scheduleFailed": "Couldn't save that schedule.",
 };
 export type AgentsKey = keyof typeof EN_GB_AGENTS;

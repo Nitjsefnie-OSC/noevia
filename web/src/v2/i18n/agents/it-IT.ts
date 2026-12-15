@@ -376,4 +376,11 @@ export const IT_IT_AGENTS: Record<AgentsKey, string> = {
   "agents.channel.loading": "Caricamento canale…",
   "agents.channel.loadFailed": "Impossibile caricare i canali al momento.",
   "agents.tasksPanel.schedulesGlobalNote": "Le pianificazioni valgono per tutti i canali.",
+  "agents.feed.loading": "Caricamento feed…",
+  "agents.reply.steered": "Aggiornamento accodato per l'esecuzione attiva",
+  "agents.reply.scheduleAskTitle": "Conferma modifica pianificazione",
+  "agents.reply.scheduleConfirm": "Conferma pianificazione",
+  "agents.reply.scheduleConfirmed": "Pianificazione salvata",
+  "agents.reply.scheduleCancelled": "Modifica pianificazione annullata",
+  "agents.reply.scheduleFailed": "Impossibile salvare questa pianificazione.",
 };
