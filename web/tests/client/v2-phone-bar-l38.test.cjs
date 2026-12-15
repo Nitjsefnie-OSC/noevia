@@ -176,6 +176,24 @@ test('Stop all agents is one tap away on a phone, not in More: the Agents page m
   });
 });
 
+test('while an agent is running, the Running section header on the Agents page carries Stop all agents (phone only), and it asks first', async () => {
+  const now = Date.now();
+  const running = { id: 'r-live', title: 'Synthetic running task', channel: 'tasks', state: 'running', bucket: 'active', elapsedMs: 1000, createdAt: now - 1000, archived: false };
+  const withRun = (rel) => (rel.startsWith('/api/agents/runs') ? { runs: [running] } : handler(rel));
+  await withDom(server, { role: 'admin', hash: '#/agents', handler: withRun }, async (d) => {
+    await phoneShell(d, { settled: 600 });
+    await d.waitFor(() => d.q('[data-agent-section="running"]'), { what: 'the Running section' });
+    const stop = await d.waitFor(() => d.q('[data-agent-section="running"] [data-agent-section-head] [data-running-stop]'), { what: 'Stop all agents in the Running header' });
+    assert.match(stop.textContent, /Stop all agents/);
+    await d.click(stop);
+    await d.waitFor(() => d.q('[role="alertdialog"]'), { what: 'the confirmation' });
+    assert.match(d.q('[role="alertdialog"]').textContent, /Stop all agents/i, 'it asks before stopping');
+  });
+  // Not on a wide screen: the rail already has it, and the home page must not repeat it.
+  const src = fs.readFileSync(path.join(V2, 'surfaces', 'AgentHome.tsx'), 'utf8');
+  assert.match(src, /\{isMobile && <RunningStop \/>\}/, 'drawn only on a phone');
+});
+
 test('the Simple preset has the same bar (no Chat / Tasks / Make bar) and keeps Make in More', async () => {
   await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
     d.w.localStorage.setItem('noevia.v2.layout', JSON.stringify({ preset: 'simple' }));
