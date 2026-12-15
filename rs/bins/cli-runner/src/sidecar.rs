@@ -61,7 +61,8 @@ fn is_socket(path: &Path) -> bool {
 
 /// Whether the peer of a connection to `ep` is that account's sidecar.
 pub fn peer_is_sidecar(peer_pid: Option<i32>, peer_uid: u32, ep: &Endpoint) -> bool {
-    peer_pid.and_then(|p| u32::try_from(p).ok()) == Some(ep.pid) && (!ep.check_uid || peer_uid == ep.uid)
+    peer_pid.and_then(|p| u32::try_from(p).ok()) == Some(ep.pid)
+        && (!ep.check_uid || peer_uid == ep.uid)
 }
 
 /// The sidecar's environment: a fixed list, nothing inherited.
@@ -148,6 +149,15 @@ struct Proc {
 }
 
 impl Proc {
+    /// Stops it: SIGKILL to its process group only while the child is not yet reaped (a reaped child's pid may already
+    /// belong to someone else; T2 #3966 round 2), then reaps it.
+    fn end(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            crate::spawn::kill_group(self.child.id());
+        }
+        let _ = self.child.wait();
+    }
+
     fn endpoint(&self, uid: u32) -> Endpoint {
         Endpoint {
             socket: self.socket.clone(),
@@ -181,8 +191,7 @@ impl Sidecars {
                 let mut old = procs
                     .remove(&uid)
                     .ok_or_else(|| std::io::Error::other("gone"))?;
-                crate::spawn::kill_group(old.child.id());
-                let _ = old.child.wait();
+                old.end();
             }
             let _ = std::fs::remove_file(&socket);
             let child = command(cfg, uid, home).spawn()?;
@@ -238,8 +247,7 @@ impl Sidecars {
     pub fn stop(&self, uid: u32) {
         let p = self.procs.lock().ok().and_then(|mut m| m.remove(&uid));
         if let Some(mut p) = p {
-            crate::spawn::kill_group(p.child.id());
-            let _ = p.child.wait();
+            p.end();
             let _ = std::fs::remove_file(&p.socket);
         }
     }
@@ -393,11 +401,23 @@ mod tests {
             check_uid,
         };
         assert!(super::peer_is_sidecar(Some(4242), 20001, &ep(true)));
-        assert!(!super::peer_is_sidecar(Some(4243), 20001, &ep(true)), "another process");
+        assert!(
+            !super::peer_is_sidecar(Some(4243), 20001, &ep(true)),
+            "another process"
+        );
         assert!(!super::peer_is_sidecar(None, 20001, &ep(true)), "no pid");
-        assert!(!super::peer_is_sidecar(Some(-1), 20001, &ep(true)), "a bad pid");
-        assert!(!super::peer_is_sidecar(Some(4242), 20002, &ep(true)), "another account's uid");
-        assert!(super::peer_is_sidecar(Some(4242), 1000, &ep(false)), "unprivileged: everything runs as one uid");
+        assert!(
+            !super::peer_is_sidecar(Some(-1), 20001, &ep(true)),
+            "a bad pid"
+        );
+        assert!(
+            !super::peer_is_sidecar(Some(4242), 20002, &ep(true)),
+            "another account's uid"
+        );
+        assert!(
+            super::peer_is_sidecar(Some(4242), 1000, &ep(false)),
+            "unprivileged: everything runs as one uid"
+        );
     }
 
     use super::*;

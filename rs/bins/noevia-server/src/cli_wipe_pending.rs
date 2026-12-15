@@ -187,7 +187,10 @@ fn account_exists(app: &crate::App, id: &str) -> Option<bool> {
 }
 
 /// [`account_exists`] for a given writer (or the error getting one).
-fn exists_with<E>(writer: Result<std::sync::Arc<server_store::Writer>, E>, id: &str) -> Option<bool> {
+fn exists_with<E>(
+    writer: Result<std::sync::Arc<server_store::Writer>, E>,
+    id: &str,
+) -> Option<bool> {
     let row = match writer {
         Ok(w) => w
             .read(|r| {
@@ -249,7 +252,9 @@ mod tests {
     /// never "gone", for any account: the sweep must not wipe on it.
     #[test]
     fn a_server_without_a_database_never_calls_an_account_gone() {
-        let no_writer = Err(server_store::StoreError::NotReady("no data directory".into()));
+        let no_writer = Err(server_store::StoreError::NotReady(
+            "no data directory".into(),
+        ));
         assert_eq!(exists_with(no_writer, "u_alpha"), None);
     }
 

@@ -410,7 +410,13 @@ async fn a_deleted_account_s_cli_wipe_is_on_disk_before_its_row_goes() {
     let now = noevia_server::identity::now_ms();
     db.execute(
         "INSERT INTO sessions VALUES(?1,?2,?3,?4,?4,?5,'ua','127.0.0.1')",
-        (hex("delta-admin-token"), D, hex("csrf"), now, now + 86_400_000),
+        (
+            hex("delta-admin-token"),
+            D,
+            hex("csrf"),
+            now,
+            now + 86_400_000,
+        ),
     )
     .unwrap();
     let pending = d.path().join("cli-wipe-pending");
@@ -424,7 +430,11 @@ async fn a_deleted_account_s_cli_wipe_is_on_disk_before_its_row_goes() {
     let cookie = "cowork_session=delta-admin-token; cowork_csrf=csrf";
     let (s, body) = delete(&f, B, cookie, true, r#"{"username":"Beta"}"#).await;
     assert_eq!(users(&db), vec![A, C, D], "{s} {body}");
-    let before = seen.lock().unwrap().clone().expect("the delete reached its transaction");
+    let before = seen
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("the delete reached its transaction");
     assert!(
         before.lines().any(|l| l == B),
         "the CLI wipe was not on disk before the row went: {before:?}"

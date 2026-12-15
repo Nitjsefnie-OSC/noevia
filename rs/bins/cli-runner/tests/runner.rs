@@ -1045,13 +1045,22 @@ fn a_symlinked_sidecar_socket_never_reaches_another_account() {
     let new_a = sidecar_pid(t.path(), 20001);
     cleanup.0.push(new_a);
     let b_log = std::fs::read_to_string(t.path().join("homes/20002/claude/turns.jsonl")).unwrap();
-    assert!(!b_log.contains("a-steals"), "A's prompt reached B's sidecar");
+    assert!(
+        !b_log.contains("a-steals"),
+        "A's prompt reached B's sidecar"
+    );
     assert!(a.ok, "{a:?}");
     assert_eq!(evs[1]["text"], "echo:a-steals", "A's own sidecar answered");
     assert_ne!(new_a, pid_a, "a fresh sidecar of A's own");
-    assert!(gone_within(pid_a, Duration::from_secs(5)), "the old one is stopped");
+    assert!(
+        gone_within(pid_a, Duration::from_secs(5)),
+        "the old one is stopped"
+    );
     assert!(alive(pid_b), "B's sidecar is untouched");
-    assert!(!std::fs::symlink_metadata(&a_sock).unwrap().file_type().is_symlink());
+    assert!(!std::fs::symlink_metadata(&a_sock)
+        .unwrap()
+        .file_type()
+        .is_symlink());
 }
 
 /// T2 #3966 H1: a socket on the account's path that is not its sidecar (another process listening there, as after a
@@ -1078,9 +1087,14 @@ fn a_socket_whose_peer_is_not_the_sidecar_gets_nothing() {
     });
     let (a, _, _) = turn(&r, A, Cli::Claude, prompt("a-secret"));
     assert!(!a.ok, "{a:?}");
-    let got = rx.recv_timeout(Duration::from_secs(5)).expect("the runner connected");
+    let got = rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the runner connected");
     assert_eq!(got, 0, "the impostor received part of the request");
-    assert!(gone_within(pid_a, Duration::from_secs(5)), "the account's sidecar is stopped");
+    assert!(
+        gone_within(pid_a, Duration::from_secs(5)),
+        "the account's sidecar is stopped"
+    );
     let (a, evs, _) = turn(&r, A, Cli::Claude, prompt("a-again"));
     cleanup.0.push(sidecar_pid(t.path(), 20001));
     assert!(a.ok && evs[1]["text"] == "echo:a-again", "{a:?}");
@@ -1100,8 +1114,14 @@ fn a_wipe_stops_the_account_s_sidecar() {
     assert!(alive(pid));
     let (a, _, raw) = r.call(&r.req(A, Op::Wipe, None));
     assert!(a.ok, "{raw}");
-    assert!(gone_within(pid, Duration::from_secs(2)), "the wipe left the sidecar running");
-    assert!(!t.path().join("homes/20001").exists(), "the home is deleted");
+    assert!(
+        gone_within(pid, Duration::from_secs(2)),
+        "the wipe left the sidecar running"
+    );
+    assert!(
+        !t.path().join("homes/20001").exists(),
+        "the home is deleted"
+    );
 }
 
 /// Cancel reaches the running turn's sidecar; logout stops the account's sidecar before its home is deleted.
