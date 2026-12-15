@@ -122,6 +122,13 @@ async function desktop(browser, base) {
   await p.waitForTimeout(500);
   const hits = await p.locator('[data-palette-item]').allInnerTexts();
   check(hits.some((t) => /Settings/.test(t)), `typing finds Settings pages by name (${hits.slice(0, 4).join(' | ').replace(/\n/g, ' ')})`);
+  // T2 L3: the page names themselves are found too ("sett" -> Settings, "model" -> Models), not only while the box is empty.
+  for (const [q, want] of [['sett', 'Settings'], ['model', 'Models']]) {
+    await field.fill(q);
+    await p.waitForTimeout(400);
+    const labels = await p.locator('[data-palette-item] [data-testid="palette-label"]').allInnerTexts();
+    check(labels.map((t) => t.trim()).includes(want), `typing "${q}" lists ${want} (${labels.slice(0, 5).join(' | ')})`);
+  }
   await p.keyboard.press('Escape');
 
   // One profile button opens Settings; Settings from Agents keeps the Agents rail.
@@ -149,7 +156,7 @@ async function phone(browser, base) {
     userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1',
   });
   await p.goto(`${base}/ui-v2.html#/chat`);
-  const open = p.locator('button[aria-label="Chats and projects"]');
+  const open = p.locator('button[aria-label="Chats"]');
   await open.waitFor({ state: 'visible', timeout: 15000 });
   await p.waitForTimeout(500);
   await shot(p, 'chat-390');

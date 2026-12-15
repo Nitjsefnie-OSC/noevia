@@ -177,7 +177,7 @@ for (const [label, mkPayload, engineId] of [
       };
       await d.mount(d.React.createElement(WorkspaceProvider, null, d.React.createElement(Inner)));
       await d.settle(200);
-      await d.click(d.q('button[aria-label^="Model"]'));
+      await d.click(d.q('button[aria-label^="Model "]'));
       await d.settle(200);
 
       const select = d.q('select[aria-label="Where the model runs"]');

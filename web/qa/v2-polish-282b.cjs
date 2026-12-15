@@ -118,7 +118,7 @@ async function runViewport(browser, opts) {
   await p.waitForTimeout(150);
 
   // 2. Open model picker and check disambiguation
-  const chip = p.locator('button[aria-label^="Model"]').first();
+  const chip = p.locator('button[aria-label^="Model "]').first();
   if (isMobile) await chip.tap(); else await chip.click();
   const menuContainer = isMobile ? p.locator('[role="dialog"]') : p.locator('[role="menu"]');
   await menuContainer.waitFor({ state: 'visible', timeout: 5000 });

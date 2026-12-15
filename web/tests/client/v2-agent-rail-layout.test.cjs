@@ -23,7 +23,7 @@ const handler = (rel) => {
 test('model: the Agent rail rows default to the Standard order, and a stored list is made safe', async () => {
   await withDom(server, { role: 'admin' }, async (d) => {
     const m = await d.ssr('/src/v2/shell/layout-model.ts');
-    assert.deepEqual(m.DEFAULT_LAYOUT.agentRail.map((e) => e.id), ['workflows'], 'the Agents list has one movable row (Tasks is New task, Models is the Engine pill, Hermes is in the top bar)');
+    assert.deepEqual(m.DEFAULT_LAYOUT.agentRail.map((e) => e.id), ['workflows'], 'the Agents list has one movable row (Tasks is a fixed row, Models is the Engine pill, Hermes is in the top bar)');
     assert.equal(m.DEFAULT_LAYOUT.agentRecent, 'show');
     const safe = m.normalizeLayout({ agentRail: [{ id: 'activity' }, { id: 'nope' }, { id: 'machines', visible: false }, { id: 'workflows', visible: false }], agentRecent: 'weird' });
     assert.deepEqual(safe.agentRail, [{ id: 'workflows', visible: false }], 'rows an earlier rail had are dropped from a saved layout');

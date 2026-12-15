@@ -76,12 +76,16 @@ export function CommandPalette() {
     const live = chats.filter((c) => !c.archived);
     const out: { label: string; items: Item[] }[] = [];
     const chatItem = (c: (typeof live)[number]): Item => ({ key: `chat:${c.id}`, label: c.title || t('rail.untitledChat'), hint: projects.find((p) => p.id === c.projectId)?.name, icon: MessageCircle, run: () => go('chat', c.id) });
+    // The things you do and the Settings front door: listed when nothing is typed, and found by their name when something is (so "sett" finds Settings).
+    const newChat: Item = { key: 'new-chat', label: t('rail.newChat'), icon: SquarePen, run: () => go('chat') };
+    const newTask: Item[] = surfaceVisible('agents', facts) ? [{ key: 'new-task', label: t('rail.agent.newTask'), icon: SquarePen, run: () => go('agents') }] : [];
+    const settingsRoot: Item = { key: 'settings', label: t('common.settings'), icon: Settings, run: () => { if (shell) shell.openSettings(); else window.location.hash = '/settings'; } };
     if (!q) {
       const jump: Item[] = [
-        { key: 'new-chat', label: t('rail.newChat'), icon: SquarePen, run: () => go('chat') },
-        ...(surfaceVisible('agents', facts) ? [{ key: 'new-task', label: t('rail.agent.newTask'), icon: SquarePen, run: () => go('agents') } as Item] : []),
+        newChat,
+        ...newTask,
         ...places.map((id): Item => ({ key: `place:${id}`, label: surfaceLabel(t, id), icon: PLACE_ICON[id], run: () => go(id) })),
-        { key: 'settings', label: t('common.settings'), icon: Settings, run: () => { if (shell) shell.openSettings(); else window.location.hash = '/settings'; } },
+        settingsRoot,
       ];
       out.push({ label: t('rail.goTo'), items: jump });
       const recent = [...live].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, MAX_CHATS).map(chatItem);
@@ -97,7 +101,8 @@ export function CommandPalette() {
       .map((d): Item => d.kind === 'place'
         ? { key: `place:${d.id}`, label: d.label, icon: PLACE_ICON[d.id], run: () => go(d.id) }
         : { key: `settings:${d.id}`, label: d.label, hint: d.via ? t('rail.matchesWord', { word: d.via }) : undefined, icon: Settings, run: () => openSettings(d.slug) });
-    if (dest.length) out.push({ label: t('rail.goTo'), items: dest });
+    const actions = q.length >= 2 ? [newChat, ...newTask, settingsRoot].filter((i) => i.label.toLowerCase().includes(q)) : [];
+    if (actions.length || dest.length) out.push({ label: t('rail.goTo'), items: [...actions, ...dest] });
     const files = fileHits(projects, q).map((f): Item => ({ key: `file:${f.projectId}:${f.file}`, label: f.file, hint: f.projectName, title: t('rail.fileInProject', { file: f.file, project: f.projectName }), icon: FileText, run: () => go('projects', f.projectId) }));
     if (files.length) out.push({ label: t('rail.filesInProjects'), items: files });
     return out;

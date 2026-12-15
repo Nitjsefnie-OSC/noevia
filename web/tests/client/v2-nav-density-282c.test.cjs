@@ -1,7 +1,7 @@
 'use strict';
 // #282 slice C: mobile nav, Settings discoverability, reply density, and ModelPicker project default label.
 // One test per item that fails on origin/main and passes after:
-// 1. History button aria-label and visible SheetTitle read "Chats and projects";
+// 1. History button aria-label and visible SheetTitle read "Chats";
 // 2. AccountRow (with Settings gear, the sheet's one Settings control) is pinned to the history sheet footer;
 // 3. More sheet has visible heading "More" and two groups: Workspace (Projects, Assistants) and System (AI, Models, Settings);
 // 4. Desktop rail has one Settings control, a row above AccountRow that calls openSettings (no second gear);
@@ -45,17 +45,17 @@ async function mountMobileShell(d) {
   await d.settle(200);
 }
 
-test('1. mobile history button and sheet title read "Chats and projects"', async () => {
+test('1. mobile history button and sheet title read "Chats"', async () => {
   await withDom(server, { role: 'admin', hash: '#/chat', handler: (rel) => (rel === '/api/workspace' ? WS : undefined) }, async (d) => {
     await mountMobileShell(d);
-    const btn = d.q('button[aria-label="Chats and projects"]');
-    assert.ok(btn, 'top-left button has aria-label="Chats and projects"');
+    const btn = d.q('button[aria-label="Chats"]');
+    assert.ok(btn, 'top-left button has aria-label="Chats"');
     await d.click(btn);
     const dlg = d.q('[role="dialog"]');
     assert.ok(dlg, 'history sheet opens');
     const title = dlg.querySelector('h2');
     assert.ok(title, 'history sheet has a visible heading');
-    assert.equal(title.textContent.trim(), 'Chats and projects');
+    assert.equal(title.textContent.trim(), 'Chats');
     assert.equal(title.className.split(/\s+/).includes('sr-only'), false, 'SheetTitle is visible');
   });
 });
@@ -63,7 +63,7 @@ test('1. mobile history button and sheet title read "Chats and projects"', async
 test('2. history sheet footer pins the one profile button (its menu holds Settings); there is no gear beside it', async () => {
   await withDom(server, { role: 'admin', hash: '#/chat', handler: (rel) => (rel === '/api/workspace' ? WS : undefined) }, async (d) => {
     await mountMobileShell(d);
-    await d.click(d.q('button[aria-label="Chats and projects"]'));
+    await d.click(d.q('button[aria-label="Chats"]'));
     const dlg = d.q('[role="dialog"]');
     assert.ok(dlg, 'history sheet opens');
     const accountBtn = dlg.querySelector('button[aria-label^="Account:"]');
@@ -108,7 +108,8 @@ test('3. More sheet has visible heading "More" and Workspace / System groups', a
     assert.ok(workspace.includes('Assistants'), `Workspace holds Assistants: ${workspace.join('|')}`);
     assert.ok(system.includes('Models'), `System holds Models: ${system.join('|')}`);
     assert.ok(system.includes('Models'), `System holds Models: ${system.join('|')}`);
-    assert.ok(system.includes('Settings'), `System holds Settings: ${system.join('|')}`);
+    assert.ok(!system.includes('Settings'), `no Settings row in System: ${system.join('|')}`);
+    assert.equal(dlg.querySelectorAll('[data-profile-button]').length, 1, 'the profile button is the one way to Settings');
     assert.equal(dlg.querySelector('button[aria-label="Settings"]'), null, 'no second Settings control beside the name');
   });
 });
@@ -276,7 +277,7 @@ test('8. ModelPicker projectName uses displayNamer for disambiguated inherited p
       E(WorkspaceProvider, null,
         E(ModelPicker, { project, chatModel: { choice: { routing: 'manual', model: 'Synth3.5-4B-Q6_K.gguf' }, onChoose() {}, onClear() {} } })),
     );
-    await d.click(d.q('button[aria-label^="Model"]'));
+    await d.click(d.q('button[aria-label^="Model "]'));
     await d.waitFor(() => d.qa('[role="menuitem"]').length >= 1, { what: 'use project default item' });
     const inherited = d.qa('[role="menuitem"]').find((el) => el.textContent.includes('Use the project default'));
     assert.ok(inherited, 'Use the project default row is rendered');

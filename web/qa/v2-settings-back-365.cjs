@@ -74,7 +74,7 @@ async function startLongReply(p, tap, text) {
   return decodeURIComponent(new URL(p.url()).hash.replace(/^#\/chat\//, ''));
 }
 
-const dialog = (p) => p.locator('[role="dialog"]:visible');
+const onSettings = async (p) => (await p.evaluate(() => window.location.hash)).startsWith('#/settings');
 const hashOf = (p) => p.evaluate(() => window.location.hash);
 const back = async (p) => { await p.goBack(); await p.waitForTimeout(600); };
 
@@ -85,12 +85,14 @@ async function openSettings(p, phone) {
   if (phone) await profile.tap(); else await profile.click();
   const item = p.getByRole('menuitem', { name: 'Settings', exact: true });
   if (phone) await item.tap(); else await item.click();
-  await dialog(p).locator('input[type="search"]:visible').first().waitFor({ state: 'visible', timeout: 15000 });
-  await p.waitForTimeout(400);
+  // Settings is a page, not a dialog: the address becomes #/settings and the chat is no longer on screen. Escape (or Back) leaves it.
+  await p.waitForFunction(() => window.location.hash.startsWith('#/settings'), null, { timeout: 15000 });
+  await p.locator('h1:visible, h2:visible', { hasText: /Settings|General|Appearance/ }).first().waitFor({ state: 'visible', timeout: 15000 });
+  await p.waitForTimeout(700);
 }
 
 async function inChat(p, tag, when, id, text) {
-  const closed = await dialog(p).first().waitFor({ state: 'hidden', timeout: 5000 }).then(() => true, () => false);
+  const closed = await p.waitForFunction(() => !window.location.hash.startsWith('#/settings'), null, { timeout: 5000 }).then(() => true, () => false);
   check(closed, `${tag} ${when}: Settings is closed`);
   check((await hashOf(p)) === `#/chat/${id}`, `${tag} ${when}: still the same chat (${await hashOf(p)})`);
   check(await p.locator('[data-role="user"]', { hasText: text }).first().isVisible(), `${tag} ${when}: its message is on screen`);
@@ -108,14 +110,14 @@ async function runPage(p, opts) {
 
   await openSettings(p, phone);
   await shot(p, `365-settings-open-${tag}`);
-  check((await hashOf(p)) === `#/chat/${id}`, `${tag} open: the address stays on the chat`);
+  check(await onSettings(p), `${tag} open: the address is the Settings page (${await hashOf(p)})`);
   await back(p);
   await shot(p, `365-after-back-${tag}`);
   await inChat(p, tag, 'Back', id, text);
 
-  // Closed by its own button: no extra entry is left, so one Back leaves the chat.
+  // Closed with Escape (its own way out): no extra entry is left, so one Back leaves the chat.
   await openSettings(p, phone);
-  await tap(dialog(p).getByRole('button', { name: 'Close' }).first());
+  await p.keyboard.press('Escape');
   await p.waitForTimeout(600);
   await inChat(p, tag, 'Close', id, text);
   await back(p);
@@ -126,10 +128,11 @@ async function runPage(p, opts) {
   await p.locator('[data-role="user"]', { hasText: text }).first().waitFor({ state: 'visible', timeout: 10000 });
   await openSettings(p, phone);
   await p.reload({ waitUntil: 'domcontentloaded' });
-  await p.locator('[data-role="user"]', { hasText: text }).first().waitFor({ state: 'visible', timeout: 15000 });
+  await p.locator('h1:visible, h2:visible', { hasText: /Settings|General|Appearance/ }).first().waitFor({ state: 'visible', timeout: 15000 });
   await p.waitForTimeout(600);
+  check(await onSettings(p), `${tag} reload: Settings is still open (${await hashOf(p)})`);
   await back(p);
-  check((await hashOf(p)) !== `#/chat/${id}`, `${tag} reload then Back: leaves the chat at once (${await hashOf(p) || 'home'})`);
+  await inChat(p, tag, 'reload then Back', id, text);
 }
 
 async function runViewport(browser, opts) {

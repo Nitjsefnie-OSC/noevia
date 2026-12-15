@@ -73,14 +73,16 @@ test('desktop rail: top-left Noevia logo is a real <a href="#/agents"> link and 
   }
 });
 
-test('phone: top-left Noevia logo in WorkspaceBar is a real <a href="#/agents"> link and clicking it navigates home from Chat, Diary and Settings', async () => {
+test('phone: the Noevia logo link (the first row of More, with the apps) is a real <a href="#/agents"> link and clicking it navigates home from Chat, Diary and Settings', async () => {
   const handler = makeHandler({ agents: true, workspaces: true });
   for (const startHash of ['#/chat', '#/diary', '#/settings']) {
     await withDom(server, { role: 'admin', hash: startHash, handler }, async (d) => {
       await mountShell(d, { mobile: true });
       assert.equal(d.q('nav[data-rail-mode]'), null, `${startHash}: desktop rail is absent on phone`);
+      // L38 PR 4: a phone has no workspace row at the top; the Noevia logo link is the first row of More, with the apps.
+      await d.click(await d.waitFor(() => d.q('button[data-phone-tab="more"]'), { what: 'the More tab' }));
       const link = await d.waitFor(() => {
-        const el = d.q('a[data-workspace="noevia"][data-brand-home]');
+        const el = d.q('[data-more-sheet] a[data-workspace="noevia"][data-brand-home]');
         return el && el.getAttribute('href') === '#/agents' ? el : null;
       }, { what: `phone Noevia logo link settling to #/agents from ${startHash}` });
       assert.equal(link.tagName, 'A');

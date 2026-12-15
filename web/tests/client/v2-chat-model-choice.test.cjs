@@ -54,7 +54,8 @@ async function screen(d) {
   await d.mount(d.React.createElement(WorkspaceProvider, null, d.React.createElement(ChatSurface)));
   await d.settle(300);
 }
-const chip = (d) => d.q('button[aria-label^="Model"]');
+// "Model Auto" (English) or "Modell Auto" (German); the Models page pill ("Models off", "Modelle aus") is a different button.
+const chip = (d) => d.qa('button[aria-label]').find((b) => /^Modell? /.test(b.getAttribute('aria-label')));
 const pop = (d) => d.q('[data-slot="popover-content"]');
 const rows = (d) => d.qa('[data-slot="popover-content"] [role="menuitemradio"]');
 const rowText = (el) => el.querySelector('span span').textContent.trim();

@@ -49,7 +49,7 @@ async function main() {
             if (await m.count()) await m.click();
           }
           await page.waitForTimeout(300);
-          const row = width >= 600 ? page.locator('[data-agent-rail]').getByText('Workflows', { exact: true }) : page.locator('[data-agent-tab="workflows"]');
+          const row = width >= 600 ? page.locator('[data-agent-rail]').getByText('Workflows', { exact: true }) : page.locator('[data-rail-list="agents"]').getByText('Workflows', { exact: true });
           await row.first().waitFor({ timeout: 8000 });
           assert.ok(await row.first().isVisible(), 'Workflows rail/tab entry visible');
           console.log(`rail workflows entry visible (${width})`);

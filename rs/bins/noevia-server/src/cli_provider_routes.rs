@@ -45,10 +45,21 @@ const PING: Duration = Duration::from_secs(20);
 const CAP_MS: i64 = 30_000;
 /// The most an input or resize body may be before it is refused unread.
 const BODY_LIMIT: usize = 16 * 1024;
-/// The most a turn body may be (the prompt's own limit is checked after parsing).
-const TURN_BODY_LIMIT: usize = MAX_TURN_PROMPT + 4 * 1024;
+/// The most a turn body may be: a prompt of [`MAX_TURN_PROMPT`] bytes with every byte JSON-escaped (`\u00XX`), plus
+/// the other fields. The prompt's own limit is checked after parsing, on the prompt itself (T2 #3975).
+pub(crate) const TURN_BODY_LIMIT: usize = 6 * MAX_TURN_PROMPT + 4 * 1024;
 /// A turn's keep-alive: short, because a write is how a browser that went away is noticed (and its turn cancelled).
 const TURN_PING: Duration = Duration::from_secs(1);
+/// A frame the reader has not taken within this long means it is gone: a connected reader that stopped reading
+/// would otherwise hold the turn, its runner connection and an admission permit (T2 #3975 L1).
+const TURN_SEND_TIMEOUT: Duration = Duration::from_secs(30);
+/// No turn runs longer: it is cancelled and its stream ends with `{"t":"end","error":"too_long"}` (T2 #3975 L1).
+const TURN_MAX: Duration = Duration::from_secs(30 * 60);
+const TURN_LIMITS: TurnLimits = TurnLimits {
+    ping: TURN_PING,
+    send: TURN_SEND_TIMEOUT,
+    max: TURN_MAX,
+};
 /// How long a turn may take to start: the runner may first start the account's sidecar (up to 15 s), then the CLI.
 const TURN_START_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -640,58 +651,104 @@ async fn turn_stream(
         Ok(c) => return refused(c.answer.refusal.unwrap_or(Refusal::Internal)),
         Err(e) => return call_failed(e),
     };
+    let turn_id = conn.answer.turn_id;
     let (tx, rx) = tokio::sync::mpsc::channel::<bytes::Bytes>(32);
     let (paths, user) = (paths.clone(), user.to_owned());
     tokio::spawn(async move {
         let mut lines = conn.rest.lines();
-        let mut ping = tokio::time::interval(TURN_PING);
-        ping.tick().await;
-        let (mut ended, mut gone) = (false, false);
-        loop {
-            tokio::select! {
-                line = lines.next_line() => {
-                    let Ok(Some(line)) = line else { break };
-                    let Ok(l) = serde_json::from_str::<TurnLine>(&line) else { break };
-                    let data = match l {
-                        TurnLine::Turn { ev } => json!({"t": "turn", "ev": ev}),
-                        TurnLine::End => {
-                            ended = true;
-                            json!({"t": "end"})
-                        }
-                    };
-                    if tx.send(bytes::Bytes::from(format!("data: {data}\n\n"))).await.is_err() {
-                        gone = true;
-                        break;
-                    }
-                    if ended {
-                        break;
-                    }
-                }
-                _ = ping.tick() => {
-                    if tx.send(bytes::Bytes::from_static(b": ping\n\n")).await.is_err() {
-                        gone = true;
-                        break;
-                    }
-                }
-                () = tx.closed() => {
-                    gone = true;
-                    break;
-                }
-            }
-        }
+        let how = relay(&mut lines, &tx, TURN_LIMITS).await;
         drop(lines);
-        if gone && !ended {
+        drop(tx);
+        if how != Relayed::Ended {
+            // Only this turn: a cancel that arrives after it ended never stops the account's next one (L2).
             let _ = call(
                 &paths,
                 &user,
                 Op::TurnCancel,
                 Some(cli),
-                RunnerRequest::default(),
+                RunnerRequest {
+                    turn_id,
+                    ..RunnerRequest::default()
+                },
             )
             .await;
         }
     });
     sse_response(rx)
+}
+
+#[derive(Clone, Copy)]
+struct TurnLimits {
+    ping: Duration,
+    send: Duration,
+    max: Duration,
+}
+
+/// How a relayed turn finished. Anything but `Ended` cancels the turn in the runner.
+#[derive(Debug, PartialEq, Eq)]
+enum Relayed {
+    /// The runner's `End` reached the reader.
+    Ended,
+    /// The reader went away, or stopped reading for `send` (L1).
+    Gone,
+    /// It ran for `max`: the stream ends with `{"t":"end","error":"too_long"}` (L1).
+    TooLong,
+    /// The runner's lines stopped with no `End` (it restarted, or a line did not parse): the stream ends with
+    /// `{"t":"end","error":"interrupted"}`, never silently (L3).
+    Interrupted,
+}
+
+fn sse_frame(data: &Value) -> bytes::Bytes {
+    bytes::Bytes::from(format!("data: {data}\n\n"))
+}
+
+/// Relays the runner's turn lines to `tx` as SSE frames, with a keep-alive, until the turn ends one way or another.
+/// Every write is bounded by `limits.send`, and the whole turn by `limits.max`.
+async fn relay<R: tokio::io::AsyncBufRead + Unpin>(
+    lines: &mut tokio::io::Lines<R>,
+    tx: &tokio::sync::mpsc::Sender<bytes::Bytes>,
+    limits: TurnLimits,
+) -> Relayed {
+    let put = |b: bytes::Bytes| async move { tx.send_timeout(b, limits.send).await.is_ok() };
+    let deadline = tokio::time::sleep(limits.max);
+    tokio::pin!(deadline);
+    let mut ping = tokio::time::interval(limits.ping);
+    ping.tick().await;
+    let why = loop {
+        tokio::select! {
+            line = lines.next_line() => {
+                let Ok(Some(line)) = line else { break Relayed::Interrupted };
+                let Ok(l) = serde_json::from_str::<TurnLine>(&line) else { break Relayed::Interrupted };
+                let (data, end) = match l {
+                    TurnLine::Turn { ev } => (json!({"t": "turn", "ev": ev}), false),
+                    TurnLine::End => (json!({"t": "end"}), true),
+                };
+                if !put(sse_frame(&data)).await {
+                    return Relayed::Gone;
+                }
+                if end {
+                    return Relayed::Ended;
+                }
+            }
+            _ = ping.tick() => {
+                if !put(bytes::Bytes::from_static(b": ping\n\n")).await {
+                    return Relayed::Gone;
+                }
+            }
+            () = tx.closed() => return Relayed::Gone,
+            () = &mut deadline => break Relayed::TooLong,
+        }
+    };
+    let error = if why == Relayed::TooLong {
+        "too_long"
+    } else {
+        "interrupted"
+    };
+    if put(sse_frame(&json!({"t": "end", "error": error}))).await {
+        why
+    } else {
+        Relayed::Gone
+    }
 }
 
 /// An SSE response fed by `rx`.
@@ -810,6 +867,124 @@ async fn events(
     sse_response(rx)
 }
 
+/// The body of Node's internal turn call: the account and exactly what its owner typed (`deny_unknown_fields`).
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InternalTurnBody {
+    #[serde(rename = "userId")]
+    user_id: String,
+    prompt: String,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    effort: Option<String>,
+}
+
+/// `POST /v1/cli/turn` on the internal store listener (project_store.rs: loopback, `x-noevia-store-token`; slice 3c).
+/// Node's chat calls it for a chat on the account's Claude subscription row, with the signed-in person's own account
+/// and only the message they typed; Rust-native dispatch will call the same path once the native executor runs chats.
+/// The same rules as `POST …/claude/turn`: `cliSignIn` and `cliTurns` on (404 otherwise), the body exactly `{userId,
+/// prompt, model?, effort?}` (400 otherwise), and the same SSE answer; the caller going away cancels the turn.
+pub async fn internal_turn(app: &App, headers: &HeaderMap, raw: &[u8]) -> Response<Body> {
+    if !app.config.cli_sign_in || !app.config.cli_turns {
+        return not_found();
+    }
+    let Some(paths) = app.config.cli_runner.clone() else {
+        return unavailable();
+    };
+    if raw.len() > TURN_BODY_LIMIT {
+        return too_large();
+    }
+    let Ok(b) = serde_json::from_slice::<InternalTurnBody>(raw) else {
+        return refused(Refusal::BadRequest);
+    };
+    if b.user_id.is_empty() || b.user_id.len() > 200 || b.user_id.chars().any(char::is_control) {
+        return refused(Refusal::BadRequest);
+    }
+    // Owner-started only (T2 #3997 H1): Node forwards the browser's own session cookie and nothing else; the turn runs
+    // only when that is a browser session of exactly this account. A device or service token's turn carries none.
+    if !browser_session_of(app, headers, &b.user_id).await {
+        return identity::Rejection::Refused(server_auth::Refusal::BrowserOnly).into_response();
+    }
+    let turn = TurnRequest {
+        prompt: b.prompt,
+        model: b.model,
+        effort: b.effort,
+    };
+    if !turn.is_valid() {
+        return refused(Refusal::BadRequest);
+    }
+    turn_stream(&paths, &b.user_id, Cli::Claude, turn).await
+}
+
+/// Whether `headers` carry a browser session (a `cowork_session` cookie, never a device or service token) of `user`.
+/// Read as a GET on the browser turn path: Node's own gate checked the original request's Origin and CSRF.
+async fn browser_session_of(app: &App, headers: &HeaderMap, user: &str) -> bool {
+    let cookies: Vec<Vec<u8>> = headers
+        .get_all(header::COOKIE)
+        .iter()
+        .map(|v| v.as_bytes().to_vec())
+        .collect();
+    if cookies.is_empty() {
+        return false;
+    }
+    let creds = server_auth::request::Creds::from_headers(
+        "GET",
+        cookies.iter().map(|v| ("cookie", v.as_slice())),
+    );
+    let (layer, user) = (Arc::clone(&app.identity), user.to_owned());
+    tokio::task::spawn_blocking(move || {
+        layer
+            .gate_blocking(&creds, BROWSER_TURN_PATH, identity::now_ms())
+            .is_ok_and(|id| {
+                !id.is_device()
+                    && matches!(
+                        id.credential,
+                        server_auth::identity::Credential::Session { .. }
+                    )
+                    && id.user.id == user
+            })
+    })
+    .await
+    .unwrap_or(false)
+}
+
+/// The browser turn path (the session check above reads as a request to it).
+const BROWSER_TURN_PATH: &str = "/api/cli-providers/claude/turn";
+
+/// How long the provider listing waits for the runner's answer about Claude (a slow or down runner hides the row).
+const LISTING_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Whether `user` may see the Claude subscription row (sign-in slice 3c): `cliSignIn` and `cliTurns` on, a runner
+/// configured, and the runner says this account is signed in to Claude Code. Anything else, the runner down or slow
+/// included, is `false`.
+pub(crate) async fn claude_signed_in(app: &App, user: &str) -> bool {
+    if !app.config.cli_sign_in || !app.config.cli_turns {
+        return false;
+    }
+    let Some(paths) = app.config.cli_runner.as_ref() else {
+        return false;
+    };
+    match call_within(
+        LISTING_TIMEOUT,
+        paths,
+        user,
+        Op::Status,
+        Some(Cli::Claude),
+        RunnerRequest::default(),
+    )
+    .await
+    {
+        Ok(c) if c.answer.ok => c
+            .answer
+            .providers
+            .unwrap_or_default()
+            .iter()
+            .any(|f| f.cli == Cli::Claude && f.state == "signed_in"),
+        _ => false,
+    }
+}
+
 /// The runner could not wipe an account (unreachable, or it refused).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WipeFailed;
@@ -828,9 +1003,93 @@ pub async fn wipe(app: &App, user: &str) -> Result<(), WipeFailed> {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+
+    const QUICK: TurnLimits = TurnLimits {
+        ping: Duration::from_secs(60),
+        send: Duration::from_millis(100),
+        max: Duration::from_secs(60),
+    };
+
+    /// Runs `relay` over `input` (the runner's side stays open while `hold`), giving up after 5 s; the frames sent, as
+    /// JSON (`null` for a keep-alive).
+    async fn relayed(
+        input: &str,
+        hold: bool,
+        limits: TurnLimits,
+        cap: usize,
+    ) -> (Relayed, Vec<Value>) {
+        let (mut runner, ours) = tokio::io::duplex(1 << 20);
+        runner.write_all(input.as_bytes()).await.unwrap();
+        let _keep = hold.then_some(runner);
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<bytes::Bytes>(cap);
+        let mut lines = tokio::io::BufReader::new(ours).lines();
+        let how = tokio::time::timeout(Duration::from_secs(5), relay(&mut lines, &tx, limits))
+            .await
+            .expect("relay returns");
+        drop(tx);
+        let mut frames = Vec::new();
+        while let Some(b) = rx.recv().await {
+            let text = String::from_utf8(b.to_vec()).unwrap();
+            frames.push(
+                text.strip_prefix("data: ")
+                    .map_or(Value::Null, |d| serde_json::from_str(d.trim_end()).unwrap()),
+            );
+        }
+        (how, frames)
+    }
+
+    #[tokio::test]
+    async fn a_turn_ends_with_end_and_a_runner_that_stops_without_it_says_interrupted() {
+        let ev = r#"{"t":"turn","ev":{"type":"text","text":"hi"}}"#;
+        let (how, frames) = relayed(&format!("{ev}\n{{\"t\":\"end\"}}\n"), true, QUICK, 32).await;
+        assert_eq!(how, Relayed::Ended);
+        assert_eq!(
+            frames,
+            [
+                json!({"t": "turn", "ev": {"type": "text", "text": "hi"}}),
+                json!({"t": "end"})
+            ]
+        );
+        // L3: lines that stop with no End (EOF), or a line that does not parse: an end frame with a reason, never
+        // silence.
+        for input in [format!("{ev}\n"), format!("{ev}\nnot json\n")] {
+            let (how, frames) = relayed(&input, false, QUICK, 32).await;
+            assert_eq!(how, Relayed::Interrupted, "{input}");
+            assert_eq!(frames.len(), 2, "{frames:?}");
+            assert_eq!(frames[1], json!({"t": "end", "error": "interrupted"}));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_turn_past_its_limit_ends_too_long() {
+        let limits = TurnLimits {
+            max: Duration::from_millis(150),
+            ..QUICK
+        };
+        let (how, frames) = relayed("", true, limits, 32).await;
+        assert_eq!(how, Relayed::TooLong);
+        assert_eq!(frames, [json!({"t": "end", "error": "too_long"})]);
+    }
+
+    #[tokio::test]
+    async fn a_reader_that_stops_reading_is_gone_within_the_send_limit() {
+        // A connected reader that takes nothing: a one-frame channel fills, and the next write gives up after `send`.
+        let many: String = (0..50)
+            .map(|i| format!("{{\"t\":\"turn\",\"ev\":{{\"type\":\"text\",\"text\":\"{i}\"}}}}\n"))
+            .collect();
+        let started = std::time::Instant::now();
+        let (how, frames) = relayed(&many, true, QUICK, 1).await;
+        assert_eq!(how, Relayed::Gone);
+        assert_eq!(frames.len(), 1, "only what the channel held");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+    }
 
     #[test]
     fn turns_are_claude_s_two_post_paths_and_take_exactly_three_fields() {

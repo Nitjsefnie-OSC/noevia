@@ -37,23 +37,23 @@ const bar = (d) => d.q('nav[aria-label="Main"]');
 const barButton = (d, label) => [...bar(d).querySelectorAll('button')].find((b) => b.textContent.trim() === label);
 const trimmed = (el) => [...el.querySelectorAll('button')].map((b) => b.textContent.trim());
 
-test('phone: the bottom bar is Chat, Agents, Diary and More, in that order', async () => {
+test('phone: the bottom bar is Agents, Chat, Diary and More, in that order (the desktop switch order, L38 PR 4)', async () => {
   await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
     await phone(d);
     assert.ok(bar(d), 'the bottom bar is there');
-    assert.deepEqual(trimmed(bar(d)), ['Chat', 'Agents', 'Diary', 'More']);
+    assert.deepEqual(trimmed(bar(d)), ['Agents', 'Chat', 'Diary', 'More']);
   });
 });
 
-test('phone: on #/projects More is the current page and Chat is not', async () => {
+test('phone: on #/projects the mode you came from stays lit and More is not a place (L38 PR 4)', async () => {
   await withDom(server, { role: 'admin', hash: '#/projects', handler }, async (d) => {
     await phone(d);
-    assert.equal(barButton(d, 'More').getAttribute('aria-current'), 'page');
-    assert.equal(barButton(d, 'Chat').getAttribute('aria-current'), null);
+    assert.equal(barButton(d, 'More').getAttribute('aria-current'), null);
+    assert.equal(bar(d).querySelectorAll('[aria-current]').length, 1, 'exactly one tab is lit');
   });
 });
 
-test('phone: More lists Projects under Workspace and Models and Settings under System', async () => {
+test('phone: More lists Projects under Workspace and Models under System, with the profile button as the one way to Settings', async () => {
   await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
     await phone(d);
     await d.click(barButton(d, 'More'));
@@ -66,7 +66,8 @@ test('phone: More lists Projects under Workspace and Models and Settings under S
     const system = items.slice(at('System') + 1);
     // The Engine page is called Models (Models & connections) in the navigation since 2026-12-01.
     assert.ok(workspace.includes('Projects'), `Workspace holds Projects: ${workspace.join('|')}`);
-    assert.ok(system.includes('Models') && system.includes('Settings'), `System holds Models and Settings: ${system.join('|')}`);
+    assert.ok(system.includes('Models') && !system.includes('Settings'), `System holds Models and no Settings row: ${system.join('|')}`);
+    assert.equal(dlg.querySelectorAll('[data-profile-button]').length, 1, 'one profile button');
     assert.ok(!workspace.includes('Models') && !system.includes('Projects'));
   });
 });
@@ -74,7 +75,7 @@ test('phone: More lists Projects under Workspace and Models and Settings under S
 test('phone: the sidebar (hamburger) has no Chat, Agents, Diary or Engine entries', async () => {
   await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
     await phone(d);
-    await d.click(d.q('button[aria-label="Chats and projects"]'));
+    await d.click(d.q('button[aria-label="Chats"]'));
     const dlg = d.q('[role="dialog"]');
     assert.ok(dlg, 'the sidebar sheet is open');
     assert.match(dlg.textContent, /Live chat/, 'it still lists chats');
@@ -86,10 +87,16 @@ test('phone: the sidebar (hamburger) has no Chat, Agents, Diary or Engine entrie
 // The Settings page is its own lazy chunk: wait for it instead of a fixed pause, so a slow build box does not fail the test.
 const until = (d, check, what) => d.waitFor(check, { what });
 const searchBox = (d) => d.q('input[type="search"][aria-label="Search settings"]');
+// Settings is the profile button's menu in the More sheet (the one way in, L38 PR 3).
+async function chooseSettingsInMore(d) {
+  await d.click(barButton(d, 'More'));
+  const profile = await d.waitFor(() => d.q('[role="dialog"] [data-profile-button]'), { what: 'the profile button in More' });
+  await d.act(async () => { profile.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); });
+  await d.click(await d.waitFor(() => d.byText('[role=menuitem]', 'Settings'), { what: 'Settings in the profile menu' }));
+}
 async function openSettingsFromMore(d) {
   await phone(d);
-  await d.click(barButton(d, 'More'));
-  await d.click(d.byText('[role="dialog"] button', 'Settings'));
+  await chooseSettingsInMore(d);
   await until(d, () => searchBox(d), 'the Settings search field');
 }
 
@@ -109,8 +116,7 @@ test('phone: a Settings search with no match says so and shows no stale page; re
     // Leave with Escape, then reopen.
     await d.act(async () => { d.w.document.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
     await d.waitFor(() => !searchBox(d), { what: 'Settings to close' });
-    await d.click(barButton(d, 'More'));
-    await d.click(d.byText('[role="dialog"] button', 'Settings'));
+    await chooseSettingsInMore(d);
     await until(d, () => searchBox(d), 'the Settings search field after reopening');
     assert.equal(searchBox(d).value, '', 'the search field is empty after reopening');
   });

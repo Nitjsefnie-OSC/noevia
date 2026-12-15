@@ -38,7 +38,7 @@ test('A8: empty Chat shows unreachable-model banner when /api/health reports inf
     await mountChat(d);
     const banner = await d.waitFor(() => d.q('[data-chat-health-banner="down"]'), { what: 'unreachable banner on empty chat', timeout: 2500 });
     assert.match(banner.textContent, /not responding/i);
-    assert.ok(d.byText('[data-chat-health-banner="down"] button', 'Open Engine'), 'admin sees Open Engine link');
+    assert.ok(d.byText('[data-chat-health-banner="down"] button', 'Open Models'), 'admin sees Open Models link');
     const retry = d.byText('[data-chat-health-banner="down"] button', 'Retry');
     assert.ok(retry, 'Retry button present');
     const beforeHits = healthHits;
@@ -61,7 +61,7 @@ test('A8: member sees unreachable banner without admin Open Engine button; healt
   await withDom(server, { role: 'member', hash: '#/chat', handler }, async (d) => {
     await mountChat(d);
     await d.waitFor(() => d.q('[data-chat-health-banner="down"]'), { what: 'member sees banner', timeout: 2500 });
-    assert.equal(d.byText('[data-chat-health-banner="down"] button', 'Open Engine'), undefined, 'member does not see Open Engine');
+    assert.equal(d.byText('[data-chat-health-banner="down"] button', 'Open Models'), undefined, 'member does not see Open Models');
   });
 
   up = true;

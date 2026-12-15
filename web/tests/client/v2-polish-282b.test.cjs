@@ -112,7 +112,7 @@ test('item 7: ModelPicker disambiguates rows that share a display name by quanti
       E(WorkspaceProvider, null,
         E(ModelPicker, { chatModel: { choice: null, onChoose() {} } })),
     );
-    const trigger = d.q('button[aria-label^="Model"]');
+    const trigger = d.q('button[aria-label^="Model "]');
     assert.ok(trigger, 'ModelPicker trigger renders');
     await d.click(trigger);
     await d.waitFor(() => d.qa('[role="menuitemradio"]').length >= 4, { what: 'model picker menu items' });

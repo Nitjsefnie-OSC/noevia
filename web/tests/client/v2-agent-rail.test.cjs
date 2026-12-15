@@ -1,6 +1,6 @@
 'use strict';
 // The Agents list of the one rail (L38 PR 3, after redesign 1G slice 09): the primary New task entry, then Workflows while n8n answers, Recent and Stop.
-// There is no separate Tasks row, no Hermes or Models row, and no More fold; Chat mode keeps the Chat list. The rail's shared parts are in v2-one-rail-l38.
+// New task is followed by its own Tasks row (the task list page); there is no Hermes or Models row and no More fold; Chat mode keeps the Chat list. The rail's shared parts are in v2-one-rail-l38.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

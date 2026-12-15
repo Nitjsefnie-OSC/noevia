@@ -70,8 +70,8 @@ async function runViewport(browser, opts) {
   await signIn(p);
 
   if (isMobile) {
-    // 1. History sheet: "Chats and projects" + AccountRow in footer
-    const histBtn = p.locator('button[aria-label="Chats and projects"]');
+    // 1. History sheet: "Chats" + AccountRow in footer
+    const histBtn = p.locator('button[aria-label="Chats"]');
     await histBtn.waitFor({ state: 'visible', timeout: 5000 });
     await histBtn.tap();
     const dlg = p.locator('[role="dialog"]');
@@ -80,7 +80,7 @@ async function runViewport(browser, opts) {
     const titleText = await dlg.locator('h2').first().innerText();
     const hasAccount = (await dlg.locator('button[aria-label^="Account:"]').count()) > 0;
     const hasGear = (await dlg.locator('button[aria-label="Settings"]').count()) > 0;
-    check(titleText.trim() === 'Chats and projects' && hasAccount && !hasGear, `${tag}: history sheet shows "Chats and projects" and the one profile button (no second Settings control)`);
+    check(titleText.trim() === 'Chats' && hasAccount && !hasGear, `${tag}: history sheet shows "Chats" and the one profile button (no second Settings control)`);
     await shot(p, `${tag}-history-sheet`);
     await p.keyboard.press('Escape');
     await p.waitForTimeout(250);

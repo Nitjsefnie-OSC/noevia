@@ -104,9 +104,13 @@ async function widthsAndFlow(browser, base) {
   const phone = await signedInPage(browser, base, { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, colorScheme: 'light',
     userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1' });
   await phone.p.goto(`${base}/ui-v2.html#/chat`);
-  await phone.p.locator('.mode-switch').waitFor({ state: 'visible', timeout: 15000 });
-  const pb = await box(phone.p);
-  check(Math.abs(pb.x + pb.width / 2 - 195) <= 1 && pb.x >= 0 && pb.x + pb.width <= 390, `390: the switch is centred and fits the screen (x ${pb.x.toFixed(1)}, width ${pb.width.toFixed(1)})`);
+  await phone.p.locator('nav[data-phone-tabs]').waitFor({ state: 'visible', timeout: 15000 });
+  await phone.p.waitForTimeout(500);
+  // L38 PR 4: below the desktop breakpoint the bottom bar is the one mode control; the top switch is not drawn.
+  check(await phone.p.locator('.mode-switch').count() === 0, '390: no top mode switch (the bottom bar is the one mode control)');
+  const barNames = (await phone.p.locator('nav[data-phone-tabs] button').allInnerTexts()).map((x) => x.trim().split('\n')[0]);
+  // The same order in every mode; a mode the account does not have (Agents off, Diary off) has no tab.
+  check(['Agents', 'Chat', 'Diary', 'More'].filter((n) => barNames.includes(n)).join() === barNames.join() && barNames.includes('Chat') && barNames.at(-1) === 'More', `390: the bar reads ${barNames.join(', ')} (Agents, Chat, Diary, More in that order)`);
   await shot(phone.p, 'fix-f1-switch-390');
   await phone.ctx.close();
 }
@@ -125,6 +129,19 @@ async function workspaces(browser, base) {
       requestAnimationFrame(tick);
     });
     await p.goto(`${base}/ui-v2.html#/chat`);
+    if (width < 768) {
+      // Phone layout (L38 PR 4): no top switch and no workspace row; the apps are rows in More.
+      await p.locator('nav[data-phone-tabs]').waitFor({ state: 'visible', timeout: 15000 });
+      await p.waitForTimeout(900);
+      check(await p.locator('.mode-switch').count() === 0 && await p.locator('.mode-header').count() === 0, `${width}: no top switch and no header row`);
+      check(await p.locator('[data-workspace]').count() === 0, `${width}: the workspace row is not at the top`);
+      await p.locator('button[data-phone-tab="more"]').click();
+      await p.locator('[data-more-workspaces]').waitFor({ state: 'visible', timeout: 15000 });
+      check(await p.locator('[data-more-workspace]').count() === 3, `${width}: Noevia, Hermes and n8n are rows in More`);
+      if (width === 390) await shot(p, 'fix-f1-ws-390');
+      await ctx.close();
+      continue;
+    }
     await p.locator('.mode-switch [data-mode]').first().waitFor({ state: 'visible', timeout: 15000 });
     await p.locator('[data-workspace]').nth(2).waitFor({ state: 'visible', timeout: 15000 });
     await p.waitForTimeout(900);
