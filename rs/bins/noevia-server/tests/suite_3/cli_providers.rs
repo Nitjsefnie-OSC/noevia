@@ -152,6 +152,8 @@ async fn front_with(w: &World, flag: bool, turns: bool) -> std::net::SocketAddr 
             "NOEVIA_FEATURE_CLI_TURNS",
             if turns { "1" } else { "0" }.to_string(),
         ),
+        // Device (native client) tokens are accepted, so the tests can show they never reach a subscription.
+        ("NOEVIA_FEATURE_NATIVE_CLIENT_AUTH", "1".to_string()),
         (
             "NOEVIA_CLI_RUNNER_SOCKET",
             w.run.join("runner.sock").display().to_string(),
@@ -1268,6 +1270,8 @@ fn store_router(w: &World, turns: bool) -> axum::Router {
             "NOEVIA_FEATURE_CLI_TURNS",
             if turns { "1" } else { "0" }.to_string(),
         ),
+        // Device (native client) tokens are accepted, so the tests can show they never reach a subscription.
+        ("NOEVIA_FEATURE_NATIVE_CLIENT_AUTH", "1".to_string()),
         (
             "NOEVIA_CLI_RUNNER_SOCKET",
             w.run.join("runner.sock").display().to_string(),
@@ -1444,8 +1448,6 @@ async fn only_the_account_s_own_browser_session_runs_or_sees_a_subscription_turn
     let db = Connection::open(w.data.join("cowork.db")).unwrap();
     db.execute("INSERT INTO device_grants(id,user_id,client_name,created_at,last_used_at,expires_at,ip,user_agent) VALUES('l40-grant',?1,'Synthetic',?2,?2,?3,'127.0.0.1','ua')", (B, now, now + 86_400_000)).unwrap();
     db.execute("INSERT INTO device_tokens(token_hash,grant_id,kind,created_at,expires_at) VALUES(?1,'l40-grant','access',?2,?3)", (hex("nva_l40-synthetic-device"), now, now + 86_400_000)).unwrap();
-    db.execute_batch("INSERT OR REPLACE INTO settings VALUES('feature:nativeClientAuth','true')")
-        .unwrap();
     drop(db);
     let (login, _) = sign_in(on, MEMBER, "claude", "good-code").await;
     let (_, done) = sse(
