@@ -133,9 +133,32 @@ where
     false
 }
 
+/// The account deletion's write-ahead (T2 F2, #3961 N1): `id`'s pending CLI wipe is on disk before `delete` runs, so a
+/// crash or a dropped request between the row's deletion and the wipe cannot lose it; `Err` (and `delete` never runs)
+/// when it cannot be written down. It never forgets: whatever `delete` answers (done, refused, a duplicate request for
+/// an account another request already deleted) the line stays. A line for an account that still exists is harmless,
+/// since the sweep skips it, while forgetting it here could erase a concurrent deletion's pending wipe. An id the list
+/// cannot hold is no account id: it goes ahead unrecorded, and the deletion refuses it. `dir` is `None` when no CLI
+/// runner is configured.
+pub async fn write_ahead<T, D, Fut>(dir: Option<&Path>, id: &str, delete: D) -> std::io::Result<T>
+where
+    D: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = T>,
+{
+    if let Some(dir) = dir {
+        match record(dir, id) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(delete().await)
+}
+
 /// One pass: for every waiting id whose account row is gone (`exists` = `Some(false)`), asks `wipe` and forgets the
 /// ones it acknowledged. An account that still exists, or a database that cannot answer (`None`), is skipped. Returns
-/// how many are still waiting.
+/// how many gone accounts still wait for the runner (a live account's line, left by a refused or duplicate deletion,
+/// is not counted: nothing waits on it; #3961 N2).
 pub async fn sweep_with<E, F, Fut>(dir: &Path, exists: E, mut wipe: F) -> usize
 where
     E: Fn(&str) -> Option<bool>,
@@ -145,7 +168,6 @@ where
     let mut left = 0;
     for id in list(dir) {
         if exists(&id) != Some(false) {
-            left += 1;
             continue;
         }
         if wipe(id.clone()).await {
@@ -159,16 +181,25 @@ where
     left
 }
 
-/// Whether the account row exists: `None` when the database cannot answer.
+/// Whether the account row exists: `None` when the database cannot answer (no writer, a failed read).
 fn account_exists(app: &crate::App, id: &str) -> Option<bool> {
-    let w = app.writes.writer().ok()?;
-    w.read(|r| {
-        r.row("SELECT 1 FROM users WHERE id=?1", [id], |row| {
-            row.get::<_, i64>(0)
-        })
-    })
-    .ok()
-    .map(|row| row.is_some())
+    let row = match app.writes.writer() {
+        Ok(w) => w
+            .read(|r| {
+                r.row("SELECT 1 FROM users WHERE id=?1", [id], |row| {
+                    row.get::<_, i64>(0)
+                })
+            })
+            .map_err(drop),
+        Err(_) => Err(()),
+    };
+    answer(row)
+}
+
+/// The database's answer about one account row. A database that could not answer is never "gone" (#3961 Y8): the
+/// sweep would wipe a live account's sign-ins.
+fn answer(row: Result<Option<i64>, ()>) -> Option<bool> {
+    row.ok().map(|r| r.is_some())
 }
 
 /// The sweep the server runs: at start (after a short wait for the runner) and every [`TICK`].
@@ -367,8 +398,116 @@ mod tests {
             panic!("wiped {id}");
         })
         .await;
-        assert_eq!(left, 2);
+        assert_eq!(
+            left, 0,
+            "a live or unknown account is not waiting on the runner (#3961 N2)"
+        );
         assert_eq!(list(d.path()).len(), 2);
+        record(d.path(), "u_gone").unwrap();
+        let left = sweep_with(
+            d.path(),
+            |id| {
+                if id == "u_gone" {
+                    Some(false)
+                } else {
+                    exists(id)
+                }
+            },
+            |_| async { false },
+        )
+        .await;
+        assert_eq!(left, 1, "only the gone account still waits");
+    }
+
+    /// #3961 Y8: a database that cannot answer is never "gone".
+    #[test]
+    fn only_a_database_answer_of_no_row_means_gone() {
+        assert_eq!(answer(Err(())), None);
+        assert_eq!(answer(Ok(None)), Some(false));
+        assert_eq!(answer(Ok(Some(1))), Some(true));
+    }
+
+    /// #3961 Y3/Y7: the pending wipe is on disk before the delete runs, and stays whatever the delete answers.
+    #[tokio::test]
+    async fn the_write_ahead_is_on_disk_before_the_delete_and_is_never_forgotten() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().to_path_buf();
+        for answer in ["done", "refused"] {
+            let got = write_ahead(Some(&dir), "u_del", || {
+                let seen = list(&dir);
+                async move {
+                    assert_eq!(
+                        seen,
+                        vec!["u_del".to_string()],
+                        "written before the delete ran"
+                    );
+                    answer
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(got, answer);
+            assert_eq!(
+                list(&dir),
+                vec!["u_del".to_string()],
+                "still there after a {answer} delete"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn no_write_ahead_no_delete_and_no_runner_no_record() {
+        let d = tempfile::tempdir().unwrap();
+        // A data directory that cannot hold the list (a file where the directory should be).
+        let file = d.path().join("not-a-dir");
+        std::fs::write(&file, b"x").unwrap();
+        let ran = std::sync::atomic::AtomicBool::new(false);
+        let r = write_ahead(Some(&file), "u_del", || async {
+            ran.store(true, std::sync::atomic::Ordering::SeqCst)
+        })
+        .await;
+        assert!(r.is_err());
+        assert!(
+            !ran.load(std::sync::atomic::Ordering::SeqCst),
+            "nothing is deleted without its write-ahead"
+        );
+        // An id the list cannot hold goes ahead unrecorded (the deletion refuses it); no runner: nothing recorded.
+        assert_eq!(
+            write_ahead(Some(d.path()), "../etc", || async { 1 })
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(write_ahead(None, "u_x", || async { 2 }).await.unwrap(), 2);
+        assert!(list(d.path()).is_empty());
+    }
+
+    /// #3961 N1 (T2's reproduction): request A deleted the account and is retrying the wipe while the runner is down; a
+    /// duplicate request B for the same account goes through the write-ahead and is refused (the row is gone). B must
+    /// not erase A's pending wipe, or nothing would be left for the sweep.
+    #[tokio::test]
+    async fn a_refused_duplicate_delete_never_erases_the_pending_wipe() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().to_path_buf();
+        let mut first = true;
+        let done = wipe_now(&dir, "u_a", || {
+            let b = std::mem::replace(&mut first, false);
+            let dir = dir.clone();
+            async move {
+                if b {
+                    let refused = write_ahead(Some(&dir), "u_a", || async { "refused" }).await;
+                    assert_eq!(refused.unwrap(), "refused");
+                }
+                false
+            }
+        })
+        .await;
+        assert!(!done);
+        assert_eq!(
+            list(&dir),
+            vec!["u_a".to_string()],
+            "the sweep still has it"
+        );
     }
 
     #[test]
