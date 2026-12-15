@@ -43,11 +43,19 @@ async function runViewport(browser, base, opts) {
   const errors = [];
   p.on('pageerror', (e) => errors.push(e.message));
   const posts = [];
-  p.on('request', (r) => { if (r.method() === 'POST' && /\/api\/agents\/runs$/.test(r.url())) posts.push(r.postData()); });
+  const schedulePosts = [];
+  p.on('request', (r) => {
+    if (r.method() === 'POST' && /\/api\/agents\/(runs|feed\/reply)$/.test(r.url())) posts.push(r.postData());
+    if (r.method() === 'POST' && /\/api\/agents\/(schedules$|feed\/proposals\/[^/]+\/confirm$)/.test(r.url())) schedulePosts.push(r.postData());
+  });
 
-  // Serve synthetic schedules for the Scheduled tab
+  // Serve synthetic schedules for the Scheduled tab while passing POST /api/agents/schedules through to the stub
   await p.route('**/api/agents/schedules*', async (route) => {
     if (route.request().method() === 'GET') {
+      const res = await route.fetch();
+      let body = {};
+      try { body = await res.json(); } catch { /* ignore */ }
+      const extra = Array.isArray(body.schedules) ? body.schedules : [];
       await route.fulfill({
         status: 200, contentType: 'application/json',
         body: JSON.stringify({
@@ -57,6 +65,7 @@ async function runViewport(browser, base, opts) {
               enabled: true, description: 'Weekdays at 08:00', nextRunAt: Date.now() + 3600000, nextRun: 'Tomorrow 08:00',
               lastRunAt: null, lastResult: null, origin: 'migrated_briefing', note: null,
             },
+            ...extra,
           ],
         }),
       });
@@ -65,9 +74,12 @@ async function runViewport(browser, base, opts) {
     await route.continue();
   });
 
-  // Add a synthetic morning check-in brief so both briefing check-ins and inline approvals render in the Everything feed
+  // Add a synthetic morning check-in brief to GET /api/agents/feed (never intercept /feed/messages or /feed/reply)
   await p.route('**/api/agents/feed*', async (route) => {
-    if (route.request().method() !== 'GET') { await route.continue(); return; }
+    if (route.request().method() !== 'GET' || !/\/api\/agents\/feed(\?|$)/.test(route.request().url())) {
+      await route.continue();
+      return;
+    }
     const res = await route.fetch();
     let body = {};
     try { body = await res.json(); } catch { /* ignore */ }
@@ -150,13 +162,46 @@ async function runViewport(browser, base, opts) {
   await p.locator('[data-feed-card="agent-route"] [data-draft-open-task]').waitFor({ state: 'visible', timeout: 10000 });
   check(posts.length === 1, `${tag}: bare composer started one real task`);
 
+  // D4: conversational schedule reply in Everything ALWAYS asks first (0 writes before confirm), shows local time (not UTC), then saves on confirm and persists across reload
+  await p.locator('textarea#agent-home-draft').fill('Move my brief to weekdays at 7am');
+  await tap(p.locator('[data-bare-composer] [data-draft-send]'));
+  const propCard = p.locator('[data-feed-card="schedule-proposal"]');
+  await propCard.waitFor({ state: 'visible', timeout: 10000 });
+  const propText = await propCard.innerText();
+  check(/7:00 AM\s+(EST|EDT|ET)/.test(propText) && !propText.includes('(UTC)'), `${tag}: schedule proposal shows local Eastern time, not UTC (${propText.replace(/\s+/g, ' ').trim()})`);
+  check(schedulePosts.length === 0, `${tag}: schedule reply never auto-saves before confirmation`);
+  await shot(p, phone ? `fix-l41-d4-mobile-${tag}` : `fix-l41-d4-schedule-${tag}`);
+  await tap(p.locator('[data-feed-schedule-confirm]'));
+  await p.locator('[data-feed-schedule-confirmed]').waitFor({ state: 'visible', timeout: 10000 });
+  check(schedulePosts.length === 1, `${tag}: confirming schedule writes once`);
+  // Reload Everything and verify confirmed badge persists from server
+  await p.reload();
+  await p.locator('[data-feed-schedule-confirmed]').waitFor({ state: 'visible', timeout: 10000 });
+  check(await p.locator('[data-feed-schedule-confirm]').count() === 0, `${tag}: confirmed schedule state persists across reload`);
+
   if (!phone) {
-    // D3: clicking #ops opens isolated channel view (scoped header + composer placeholder + zero leakage)
+    // D3 + D4: clicking #ops opens isolated channel view, sends a channel reply, persists across reload, and never leaks
     await tap(p.locator('[data-rail-channel="ops"]'));
     await p.locator('[data-channel-header="ops"]').waitFor({ state: 'visible', timeout: 10000 });
     check(await p.locator('textarea#agent-home-draft').getAttribute('placeholder') === 'Message #ops', `${tag}: #ops composer placeholder scoped`);
     check(await p.locator('[data-feed-card="user"]').count() === 0, `${tag}: Everything session turn does not bleed into #ops`);
-    await shot(p, `fix-l41-d3-channel-${tag}`);
+
+    await p.locator('textarea#agent-home-draft').fill('Check ops disk health');
+    await tap(p.locator('[data-bare-composer] [data-draft-send]'));
+    await p.locator('[data-feed-card="user"]').waitFor({ state: 'visible', timeout: 10000 });
+    // Reload #ops to verify server-persisted channel feed messages
+    await p.reload();
+    await p.locator('[data-channel-header="ops"]').waitFor({ state: 'visible', timeout: 10000 });
+    await p.locator('[data-feed-card="user"]').waitFor({ state: 'visible', timeout: 10000 });
+    const opsUserText = await p.locator('[data-feed-card="user"]').first().innerText();
+    check(opsUserText.includes('Check ops disk health'), `${tag}: #ops reply persisted across reload`);
+    await shot(p, `fix-l41-d4-desktop-${tag}`);
+
+    // Switching to #research must NOT show #ops persisted messages
+    await tap(p.locator('[data-rail-channel="research"]'));
+    await p.locator('[data-channel-header="research"]').waitFor({ state: 'visible', timeout: 10000 });
+    await p.waitForTimeout(300);
+    check(await p.locator('[data-feed-card="user"]').count() === 0, `${tag}: #ops persisted messages never bleed into #research`);
 
     // D3 polish #2: Usage today is reachable in Models > Usage (#/engine/usage)
     await p.goto(`${base}/ui-v2.html#/engine/usage`);
@@ -187,9 +232,9 @@ async function withStub(port, fn) {
   let browser;
   try {
     browser = await chromium.launch(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {});
-    await withStub(PORT, (base) => runViewport(browser, base, { viewport: { width: 1440, height: 900 }, colorScheme: 'dark' }));
+    await withStub(PORT, (base) => runViewport(browser, base, { viewport: { width: 1440, height: 900 }, colorScheme: 'dark', timezoneId: 'America/New_York' }));
     await withStub(PORT + 1, (base) => runViewport(browser, base, {
-      viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, colorScheme: 'dark',
+      viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, colorScheme: 'dark', timezoneId: 'America/New_York',
       userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
     }));
   } catch (e) {

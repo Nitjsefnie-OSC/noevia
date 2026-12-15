@@ -21,7 +21,7 @@ fn run_requests_carry_the_three_times() {
     .unwrap();
     for mut body in [
         request_body("m", &brief::Facts::default()),
-        task_request_body("m", &spec, &[]),
+        task_request_body("m", &spec, &[], &[]),
     ] {
         let system = body["messages"][0].clone();
         let plain = body["messages"][1]["content"].as_str().unwrap().to_owned();
@@ -954,6 +954,8 @@ async fn a_scheduled_task_is_recorded_with_the_schedule_trigger() {
         title: "Scheduled".to_owned(),
         prompt: "water the plants".to_owned(),
         timezone: "America/New_York".to_owned(),
+        channel: None,
+        channel_id: None,
     };
     let svc2 = Arc::clone(&svc);
     let result = tokio::task::spawn_blocking(move || start_scheduled(&svc2, &due)).await.unwrap();
