@@ -177,7 +177,7 @@ test('a stored layout is normalized: bad values fall back, rail ids dedupe and m
   assert.deepEqual(l.rail, [
     { id: 'recents', visible: false }, { id: 'quick', visible: true }, { id: 'surfaces', visible: true }, { id: 'projects', visible: true },
   ]);
-  assert.equal(l.modeSwitch, 'topbar');
+  assert.equal('modeSwitch' in l, false, 'the Chat | Agent switcher setting is gone; an old stored value is ignored');
   assert.equal(l.suggestions, 'show');
   assert.equal(l.quickPills, 'hide');
   assert.equal(l.inspector, 'pinned');
@@ -217,8 +217,7 @@ test('layout modules are wired: rail order, switcher placement, suggestions, pil
   assert.ok(tokens.includes(':root[data-density="compact"] {'));
   assert.match(read('shell', 'Rail.tsx'), /visibleRailSections\(rail, collapsed\)/);
   const chat = read('surfaces', 'Chat.tsx');
-  assert.match(chat, /center=\{segmentInTopbar \? <ModeSegment \/> : undefined\}/);
-  assert.match(chat, /layout\.modeSwitch !== 'hidden' && !segmentInTopbar && <ModeSegment \/>/);
+  assert.doesNotMatch(chat, /ModeSegment|segmentInTopbar|layout\.modeSwitch/, 'one mode switch only (the top one): Chat has no second Chat | Agent segment');
   assert.match(chat, /layout\.suggestions === 'show' && <ul aria-label=\{t\('chat\.suggestions'\)\}/);
   assert.match(read('shell', 'SurfaceLayout.tsx'), /layout\.quickPills === 'show' && <QuickToggles \/>/);
   assert.match(read('shell', 'AppShell.tsx'), /layout\.inspector === 'pinned'\) setInspectorOpen\(true\)/);
@@ -240,28 +239,6 @@ test('the rail offers no Daily brief or Spaces entry, one desktop Settings contr
   const routes = fs.readFileSync(path.join(V2, 'shell', 'routes.ts'), 'utf8');
   assert.match(routes, /export function go\(surface: Surface, sub\?: string\)/);
   assert.match(routes, /export function useSubroute\(\)/);
-});
-
-test('Agents is a hub with Feed (default), Tasks, Outputs and Access sub-tabs; without the backend only Tasks and Access, both real', () => {
-  const agents = fs.readFileSync(path.join(V2, 'surfaces', 'Agents.tsx'), 'utf8');
-  assert.match(agents, /export const AGENT_TABS = \['feed', 'tasks', 'outputs', 'access'\] as const/);
-  assert.match(agents, /: tabs\[0\];/, 'the first tab is the default');
-  assert.match(agents, /live \? AGENT_TABS : \['tasks', 'access'\]/, 'Feed and Outputs need the real backend');
-  for (const tab of ['feed', 'tasks', 'outputs', 'access']) assert.match(agents, new RegExp(`<TabsContent value="${tab}"`));
-  // Feed: channel pills, proactive cards, AG-UI approvals (answered through the real API only).
-  assert.match(agents, /agents\.ch\.everything/);
-  assert.match(agents, /t\('agents\.openBrowser'\)/);
-  assert.match(agents, />\{t\('agents\.approve'\)\}<\/button>[\s\S]*>\{t\('agents\.deny'\)\}<\/button>/);
-  // Tasks: filters, statuses with the amber half-dot.
-  for (const f of ['fActive', 'fAll', 'fFinished', 'fArchived']) assert.match(agents, new RegExp(`key: 'agents\\.tasks\\.${f}'`));
-  assert.match(agents, /running: 'agents\.state\.running', 'needs-input': 'agents\.state\.needsInput', queued: 'agents\.state\.queued', done: 'agents\.state\.done',\s+failed: 'agents\.state\.failed', cancelled: 'agents\.state\.cancelled'/);
-  assert.match(agents, /border-warning">\s*<span className="absolute inset-y-0 left-0 w-1\/2 bg-warning"/);
-  // Outputs open in the inspector; the remote browser tab is shown only when the server says it is on.
-  assert.match(agents, /openInspector\('output'\)/);
-  assert.match(agents, /<TabsTrigger value="desktop">\{t\('agents\.insp\.browser'\)\}<\/TabsTrigger>/);
-  assert.match(agents, /t\('agents\.desktop\.start'\)/);
-  assert.match(agents, /t\('agents\.desktop\.end'\)/);
-  assert.ok(!fs.existsSync(path.join(V2, 'data', 'mock.ts')), 'the sample data file is gone');
 });
 
 test('legacy parity: chat search, pin, rename, move, export, archive and delete; web search and connectors in the composer', () => {
@@ -322,34 +299,6 @@ test('npm run build is the v2 build only: it empties dist/ and also writes the s
 });
 
 // Round 2 (2026-11-28): Agent Workspace Mode, away summary, AG-UI cards, parity fixes.
-test('Agent Workspace Mode: three presets, normalized, default Briefing Hub, picked in Settings → Layout', () => {
-  const { AGENT_MODES, DEFAULT_LAYOUT, normalizeLayout } = layoutModel();
-  assert.deepEqual(AGENT_MODES.map((m) => m.id), ['briefing', 'stream', 'console']);
-  assert.deepEqual(AGENT_MODES.map((m) => m.label), ['Briefing Hub', 'Minimal Stream', 'Operator Console']);
-  assert.equal(DEFAULT_LAYOUT.agentMode, 'briefing');
-  assert.equal(normalizeLayout({ agentMode: 'console' }).agentMode, 'console');
-  assert.equal(normalizeLayout({ agentMode: 'bogus' }).agentMode, 'briefing');
-  const settings = fs.readFileSync(path.join(V2, 'shell', 'SettingsPage.tsx'), 'utf8');
-  assert.match(settings, /<Section title="Agent workspace mode"[\s\S]*<AgentModePicker value=\{layout\.agentMode\}/);
-  assert.match(settings, /role="radiogroup" aria-label="Agent workspace mode"/);
-  const agents = fs.readFileSync(path.join(V2, 'surfaces', 'Agents.tsx'), 'utf8');
-  assert.match(agents, /if \(mode === 'stream'\)[\s\S]*<StreamView/);
-  assert.match(agents, /if \(mode === 'console'\)[\s\S]*<ConsoleView/);
-  assert.match(agents, /setLayout\(\{ \.\.\.layout, agentMode: m\.id \}\)/, 'header switcher writes the same setting');
-  assert.match(agents, /<BackgroundDots/);
-  for (const pane of ['agents.console.sessions', 'agents.console.workspace']) assert.ok(agents.includes(`t('${pane}')`), pane);
-  assert.match(agents, /mode === 'stream' \? t\('agents\.pages\.backStream'\) : t\('agents\.pages\.backConsole'\)/, 'Tasks/Outputs/Access stay reachable in every mode');
-});
-
-test('Briefing Hub opens with what matters: away summary, approvals first, diff and gate cards', () => {
-  const agents = fs.readFileSync(path.join(V2, 'surfaces', 'Agents.tsx'), 'utf8');
-  assert.match(agents, /agents\.away\.title/);
-  assert.match(agents, /aria-label=\{t\('agents\.feed\.needsAria'\)\} role="feed"[\s\S]*aria-label=\{t\('agents\.feed\.updatesAria'\)\} role="feed"/);
-  assert.match(agents, /\{item\.diff && <DiffBlock diff=\{item\.diff\} \/>\}/);
-  assert.match(agents, /\{item\.browser && onBrowser && <(?:Button|button)[^>]*>.*t\('agents\.openBrowser'\)/, 'remote browser only where it is needed (and only with the switch on)');
-  assert.ok(!fs.existsSync(path.join(V2, 'data', 'mock.ts')), 'no sample gate or diff data');
-});
-
 test('parity: Stop generating, global shortcuts, one Search chats button in the rail', () => {
   const composer = fs.readFileSync(path.join(V2, 'components', 'Composer.tsx'), 'utf8');
   assert.match(composer, /aria-label=\{t\('chat\.composer\.stop'\)\} onClick=\{onStop\}/);

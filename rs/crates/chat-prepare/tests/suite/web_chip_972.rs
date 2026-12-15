@@ -69,6 +69,7 @@ fn offered(mode: &str, message: &str, web_chip: Option<bool>) -> Vec<String> {
     let ready = |_: &Toolbox| true;
     let account_ready = |_: &str| true;
     let turn = ToolTurn {
+        policy: Default::default(),
         project: &project,
         diary_extras_id: Some("qa-972-diary-extras"),
         message,

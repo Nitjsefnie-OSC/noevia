@@ -10,11 +10,6 @@ export const RAIL_SECTIONS = [
 export type RailSectionId = (typeof RAIL_SECTIONS)[number]['id'];
 export type RailEntry = { id: RailSectionId; visible: boolean };
 
-export const MODE_SWITCH = [
-  { id: 'composer', label: 'Below composer' },
-  { id: 'topbar', label: 'Top bar' },
-  { id: 'hidden', label: 'Hidden' },
-] as const;
 export const SHOW_HIDE = [
   { id: 'show', label: 'Show' },
   { id: 'hide', label: 'Hide' },
@@ -76,22 +71,12 @@ export const LAYOUT_STATUS_ITEMS = [
 ] as const;
 export type LayoutStatusItem = (typeof LAYOUT_STATUS_ITEMS)[number]['id'];
 
-/** Agent Workspace Mode: how the Agents surface is laid out (choose-your-own-style preset). */
-export const AGENT_MODES = [
-  { id: 'briefing', label: 'Briefing Hub', hint: 'Opens with what matters: away summary, approvals, channels and task chips' },
-  { id: 'stream', label: 'Minimal Stream', hint: 'One quiet stream; background work shows as small status dots' },
-  { id: 'console', label: 'Operator Console', hint: 'Three panes: sessions, the live subagent run tree, workspace files with previews' },
-] as const;
-export type AgentMode = (typeof AGENT_MODES)[number]['id'];
-
 export type Layout = {
   rail: RailEntry[];
-  modeSwitch: (typeof MODE_SWITCH)[number]['id'];
   suggestions: (typeof SHOW_HIDE)[number]['id'];
   quickPills: (typeof SHOW_HIDE)[number]['id'];
   inspector: (typeof INSPECTOR_DEFAULT)[number]['id'];
   density: (typeof DENSITY)[number]['id'];
-  agentMode: AgentMode;
   agentRail: AgentRailEntry[];
   agentRecent: (typeof SHOW_HIDE)[number]['id'];
   preset: LayoutPreset;
@@ -102,12 +87,10 @@ export type Layout = {
 
 export const DEFAULT_LAYOUT: Layout = {
   rail: RAIL_SECTIONS.map((s) => ({ id: s.id, visible: true })),
-  modeSwitch: 'composer',
   suggestions: 'show',
   quickPills: 'show',
   inspector: 'auto',
   density: 'comfortable',
-  agentMode: 'briefing',
   agentRail: AGENT_RAIL_ITEMS.map((s) => ({ id: s.id, visible: true })),
   agentRecent: 'show',
   preset: 'standard',
@@ -152,12 +135,10 @@ export function normalizeLayout(stored: unknown): Layout {
   for (const id of ids) if (!seen.has(id)) rail.push({ id: id as RailSectionId, visible: true });
   return {
     rail,
-    modeSwitch: pick(MODE_SWITCH, s.modeSwitch, DEFAULT_LAYOUT.modeSwitch),
     suggestions: pick(SHOW_HIDE, s.suggestions, DEFAULT_LAYOUT.suggestions),
     quickPills: pick(SHOW_HIDE, s.quickPills, DEFAULT_LAYOUT.quickPills),
     inspector: pick(INSPECTOR_DEFAULT, s.inspector, DEFAULT_LAYOUT.inspector),
     density: normalizeDensity(s.density),
-    agentMode: pick(AGENT_MODES, s.agentMode, DEFAULT_LAYOUT.agentMode),
     agentRail: normalizeEntries(s.agentRail, AGENT_RAIL_ITEMS.map((r) => r.id)),
     agentRecent: pick(SHOW_HIDE, s.agentRecent, DEFAULT_LAYOUT.agentRecent),
     preset: pick(LAYOUT_PRESETS, s.preset, DEFAULT_LAYOUT.preset),

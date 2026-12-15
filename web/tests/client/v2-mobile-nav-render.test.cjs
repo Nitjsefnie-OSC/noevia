@@ -11,7 +11,14 @@ test.before(async () => { server = await startServer(); });
 test.after(async () => { await server.close(); });
 
 const WS = { projects: [], freeChats: [{ id: 'c1', title: 'Live chat', updatedAt: 2, createdAt: 1 }] };
-const handler = (rel) => (rel === '/api/workspace' ? WS : undefined);
+const SUMMARY = { needsYou: 0, unread: 0, running: 0, since: 1, away: { finished: 0, outputs: 0, needs: 0, lines: [] }, agent: { name: 'Noevia agent', status: 'idle', last: null } };
+// Agents is on for this account (the features flag and the summary probe both answer): the bottom bar offers it.
+const handler = (rel) => {
+  if (rel === '/api/workspace') return WS;
+  if (rel === '/api/features') return { flags: { agents: true }, features: [] };
+  if (rel.startsWith('/api/agents/summary')) return SUMMARY;
+  return undefined;
+};
 
 async function phone(d) {
   d.w.matchMedia = (query) => ({ matches: /max-width:\s*767px/.test(query), media: query, addEventListener() {}, removeEventListener() {} });

@@ -42,7 +42,12 @@ test('agent rail: the agent places come first, apps show only while they answer,
     await d.waitFor(() => d.q('[data-agent-rail]'), { what: 'agent rail' });
     assert.deepEqual(rowText(d), ['New task', 'Tasks', 'Workflows', 'Models'], 'Hermes is absent while it does not answer');
     const tasks = d.byText('[data-agent-rail] button', 'Tasks');
-    assert.equal(tasks.getAttribute('aria-current'), 'page', 'Tasks is current on the Agents home');
+    assert.equal(d.byText('[data-agent-rail] button', 'New task').getAttribute('aria-current'), 'page', 'New task is current on the Agents home');
+    assert.notEqual(tasks.getAttribute('aria-current'), 'page', 'Tasks is not the home page, so it is not current there');
+    await d.click(tasks);
+    await d.settle(60);
+    assert.equal(d.w.location.hash, '#/agents/tasks', 'Tasks opens the task list, a different page from New task');
+    assert.equal(d.byText('[data-agent-rail] button', 'Tasks').getAttribute('aria-current'), 'page', 'Tasks is current on the task list');
 
 
 

@@ -1,8 +1,6 @@
 // CHAT strings, es-ES.
 import type { ChatKey } from './en-GB';
 export const ES_ES_CHAT: Record<ChatKey, string> = {
-  "chat.mode.label": "Modo",
-  "chat.mode.chat": "Chat",
   "chat.stepper.previousAnswer": "Respuesta anterior",
   "chat.stepper.nextAnswer": "Respuesta siguiente",
   "chat.tool.running": "En ejecución",
@@ -113,7 +111,6 @@ export const ES_ES_CHAT: Record<ChatKey, string> = {
   "chat.starter.explain": "Explícame algo de forma sencilla",
   "chat.starter.write": "Ayúdame a escribir un mensaje",
   "chat.starter.week": "Planifica mi semana",
-  "chat.mode.agent": "Agente",
   "chat.copyChat": "Copiar el chat",
   "chat.stepper.previousVersion": "Versión anterior",
   "chat.stepper.nextVersion": "Versión siguiente",
@@ -157,7 +154,6 @@ export const ES_ES_CHAT: Record<ChatKey, string> = {
   "chat.askAdminToAdd": "Pide a un administrador que añada uno.",
   "chat.homePlaceholder": "¿Cómo puedo ayudarte hoy?",
   "chat.suggestions": "Sugerencias",
-  "chat.sample": "Ejemplo",
   "chat.loadingChat": "Cargando el chat…",
   "chat.dropFiles": "Suelta archivos o imágenes para adjuntarlos a tu próximo mensaje",
   "chat.newSession.title": "¿Empezar una sesión nueva de {mode}?",
@@ -329,8 +325,6 @@ export const ES_ES_CHAT: Record<ChatKey, string> = {
   "chat.task.signedOut": "Se cerró tu sesión, así que la tarea no se inició. Inicia sesión e inténtalo de nuevo.",
   "chat.task.startFailed": "La tarea no se inició. No se cambió nada. Inténtalo de nuevo.",
   "chat.approval.answerFailed": "Tu respuesta no llegó. Inténtalo de nuevo.",
-  "chat.genui.preview": "Vista previa",
-  "chat.genui.previewTitle": "El modelo aún no puede crearlos; esto es solo una vista previa de la interfaz.",
   "chat.genui.confirm": "Confirmar",
   "chat.genui.required": "Obligatorio",
   "chat.genui.enterNumber": "Introduce un número",

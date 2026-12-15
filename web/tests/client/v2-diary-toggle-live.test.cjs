@@ -103,7 +103,7 @@ test('phone: the Diary tab appears right after the switch is turned on', async (
   await withDom(server, { handler }, async (d) => {
     d.w.matchMedia = (q) => ({ matches: /max-width: 767px/.test(q), addEventListener() {}, removeEventListener() {} });
     await mountApp(d);
-    const tab = () => d.qa('nav button').filter((b) => b.textContent.trim() === 'Diary');
+    const tab = () => d.qa('nav:not(.mode-switch) button').filter((b) => b.textContent.trim() === 'Diary');
     assert.equal(tab().length, 0, 'Diary off: no Diary tab');
     const settings = d.qa('button').find((b) => /^Settings$/.test(b.getAttribute('aria-label') || '') || b.textContent.trim() === 'Settings');
     assert.ok(settings || d.byText('button', 'More'), 'a way to reach Settings on the phone');

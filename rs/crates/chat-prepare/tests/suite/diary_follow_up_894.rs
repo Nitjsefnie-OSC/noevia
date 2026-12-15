@@ -78,6 +78,7 @@ fn run(message: &str, history: &[Entry], local: bool, cloud_ungranted: bool) -> 
     let connected: Vec<String> = Vec::new();
     let oauth_ids: Vec<String> = Vec::new();
     let turn = ToolTurn {
+        policy: Default::default(),
         project: &project,
         diary_extras_id: None,
         message,

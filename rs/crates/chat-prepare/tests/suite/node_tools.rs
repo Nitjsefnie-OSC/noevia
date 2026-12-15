@@ -610,6 +610,7 @@ fn replay(f: &JValue, c: &JValue) -> Result<(), String> {
     };
     let extras = text(f.get("patterns").get("DIARY_EXTRAS_ID"));
     let turn = ToolTurn {
+        policy: Default::default(),
         project,
         diary_extras_id: (c.get("noExtras") != &JValue::Bool(true)).then_some(extras),
         message: text(c.get("message")),
@@ -941,6 +942,7 @@ fn routed_turn_pins_diary_even_when_router_topk_picks_three_other_boxes() {
     let connected = vec!["gdrive".to_string()];
     let oauth_ids: Vec<String> = Vec::new();
     let turn = ToolTurn {
+        policy: Default::default(),
         project: &project,
         diary_extras_id: None,
         message: "list all the people mentioned in my diary",
@@ -1028,6 +1030,7 @@ fn diary_pins_on_cloud_turn_with_diary_selected() {
     let connected = vec!["gdrive".to_string()];
     let oauth_ids: Vec<String> = Vec::new();
     let turn = ToolTurn {
+        policy: Default::default(),
         project: &project,
         diary_extras_id: None,
         message: "list all the people mentioned in my diary",
@@ -1110,6 +1113,7 @@ fn diary_pins_in_manual_mode() {
     let connected = vec!["gdrive".to_string()];
     let oauth_ids: Vec<String> = Vec::new();
     let turn = ToolTurn {
+        policy: Default::default(),
         project: &project,
         diary_extras_id: None,
         message: "list all the people mentioned in my diary",
