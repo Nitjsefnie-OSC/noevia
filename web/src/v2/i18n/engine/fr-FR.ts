@@ -927,6 +927,7 @@ export const FR_FR_ENGINE: Record<EngineKey, string> = {
   "ai.cli.refresh": "Vérifier à nouveau",
   "ai.cli.refreshFailed": "Impossible de vérifier la connexion.",
   "ai.cli.signIn": "Se connecter",
+  "ai.cli.useNext": "Vous êtes connecté. Les discussions avec votre compte {account} arrivent ici dans la prochaine mise à jour.",
   "ai.cli.resume": "Afficher la connexion",
   "ai.cli.signOut": "Se déconnecter",
   "ai.cli.signOutTitle": "Se déconnecter de {provider} ?",
