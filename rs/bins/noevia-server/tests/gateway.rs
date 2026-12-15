@@ -2177,7 +2177,14 @@ async fn chat_forwards_allowlisted_chat_template_kwargs_and_drops_junk() {
     let r3 = status(addr, "POST", "/v1/chat/completions", &token, &body_arr).await;
     assert_eq!(r3.status, 200, "{}", r3.body);
 
-    let reqs = seen.lock().unwrap().reqs.clone();
+    let reqs: Vec<_> = seen
+        .lock()
+        .unwrap()
+        .reqs
+        .iter()
+        .filter(|(head, _)| head.contains("/v1/chat/completions"))
+        .cloned()
+        .collect();
     assert_eq!(reqs.len(), 3);
     let sent1: Value = serde_json::from_str(&reqs[0].1).unwrap();
     assert_eq!(
@@ -2869,7 +2876,7 @@ async fn contract_gateway_and_web_class_headers_activate_real_gate_owner_hold() 
 }
 
 #[tokio::test]
-async fn chat_retries_once_without_template_kwargs_on_effort_rejection() {
+async fn chat_maps_effort_and_preserves_enable_thinking_on_retry_and_clamp() {
     use std::sync::{Arc, Mutex};
 
     let dir = tempfile::tempdir().unwrap();
@@ -2890,35 +2897,68 @@ async fn chat_retries_once_without_template_kwargs_on_effort_rejection() {
                 let mut buf = vec![0u8; 65536];
                 let n = s.read(&mut buf).await.unwrap_or(0);
                 let text = String::from_utf8_lossy(&buf[..n]);
+                let first_line = text.lines().next().unwrap_or("");
+                let target = first_line.split_whitespace().nth(1).unwrap_or("/");
                 let body_str = text.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
-                let parsed: Value = serde_json::from_str(body_str).unwrap_or(Value::Null);
-                let is_stream = parsed.get("stream").and_then(Value::as_bool).unwrap_or(false);
-                let effort = parsed
-                    .get("chat_template_kwargs")
-                    .and_then(|k| k.get("reasoning_effort"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                let msg = parsed
-                    .get("messages")
-                    .and_then(|m| m.get(0))
-                    .and_then(|m| m.get("content"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned();
-                seen_c.lock().unwrap().push(parsed);
 
-                let resp = if msg == "trigger-unrelated-400" {
-                    let b = r#"{"error":{"code":400,"message":"context length exceeded","type":"invalid_request_error"}}"#;
-                    format!("HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len())
-                } else if effort.as_deref() == Some("medium") {
-                    let b = r#"{"error":{"code":400,"message":"reasoning_effort \"medium\" is not supported by the chat template, supported levels: low, high, xhigh","type":"invalid_request_error"}}"#;
-                    format!("HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len())
-                } else if is_stream {
-                    let b = "data: {\"id\":\"c1\",\"model\":\"qa-smart-real\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok-stream\"}}]}\n\ndata: [DONE]\n\n";
-                    format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len())
+                let resp = if target == "/models" || target == "/v1/models" {
+                    let b = r#"{"data":[{"id":"qa-smart-real","status":{"value":"loaded"}}]}"#;
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                        b.len()
+                    )
+                } else if target.starts_with("/props") {
+                    let b = r#"{"error":"not found"}"#;
+                    format!(
+                        "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                        b.len()
+                    )
                 } else {
-                    let b = r#"{"id":"c1","model":"qa-smart-real","choices":[{"index":0,"message":{"role":"assistant","content":"ok-json"}}]}"#;
-                    format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len())
+                    let parsed: Value = serde_json::from_str(body_str).unwrap_or(Value::Null);
+                    let is_stream = parsed
+                        .get("stream")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let effort = parsed
+                        .get("chat_template_kwargs")
+                        .and_then(|k| k.get("reasoning_effort"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                    let msg = parsed
+                        .get("messages")
+                        .and_then(|m| m.get(0))
+                        .and_then(|m| m.get("content"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    seen_c.lock().unwrap().push(parsed);
+
+                    if msg == "trigger-unrelated-400" {
+                        let b = r#"{"error":{"code":400,"message":"context length exceeded","type":"invalid_request_error"}}"#;
+                        format!(
+                            "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                            b.len()
+                        )
+                    } else if effort.as_deref() == Some("medium") {
+                        let b = r#"{"error":{"code":400,"message":"reasoning_effort \"medium\" is not supported by the chat template, supported levels: low, high, xhigh","type":"invalid_request_error"}}"#;
+                        format!(
+                            "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                            b.len()
+                        )
+                    } else if is_stream {
+                        let b = "data: {\"id\":\"c1\",\"model\":\"qa-smart-real\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok-stream\"}}]}\n\ndata: [DONE]\n\n";
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                            b.len()
+                        )
+                    } else {
+                        let b = r#"{"id":"c1","model\":\"qa-smart-real","choices":[{"index":0,"message":{"role":"assistant","content":"ok-json"}}]}"#;
+                        let b = b.replace("\\\"", "\"");
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                            b.len()
+                        )
+                    }
                 };
                 let _ = s.write_all(resp.as_bytes()).await;
             });
@@ -2927,48 +2967,60 @@ async fn chat_retries_once_without_template_kwargs_on_effort_rejection() {
 
     let (addr, _stop, token) = chat_app(dir.path(), engine_addr, &[]).await;
 
-    // 1. Non-streaming: rejects reasoning_effort=medium, retries once without chat_template_kwargs -> 200 OK.
-    let body_json = json!({
+    // 1. Non-owner xhigh is clamped to high (even before /props is known) and reported via header.
+    let body_xhigh = json!({
         "model": "smart",
         "stream": false,
         "messages": [{"role": "user", "content": "hi"}],
-        "chat_template_kwargs": {"reasoning_effort": "medium"}
+        "chat_template_kwargs": {"enable_thinking": false, "reasoning_effort": "xhigh"}
     })
     .to_string();
-    let r1 = status(addr, "POST", "/v1/chat/completions", &token, &body_json).await;
-    assert_eq!(r1.status, 200, "{}", r1.body);
-    assert_eq!(r1.json()["choices"][0]["message"]["content"], "ok-json");
+    let r_clamp = status(addr, "POST", "/v1/chat/completions", &token, &body_xhigh).await;
+    assert_eq!(r_clamp.status, 200, "{}", r_clamp.body);
+    assert_eq!(r_clamp.header("x-noevia-reasoning-effort").as_deref(), Some("high"));
 
-    // 2. Streaming: rejects reasoning_effort=medium, retries once without chat_template_kwargs -> 200 SSE.
+    // 2. Fallback 400 supported levels: remaps medium -> low and PRESERVES enable_thinking: false.
+    let body_med = json!({
+        "model": "smart",
+        "stream": false,
+        "messages": [{"role": "user", "content": "hi"}],
+        "chat_template_kwargs": {"enable_thinking": false, "reasoning_effort": "medium"}
+    })
+    .to_string();
+    let r_med = status(addr, "POST", "/v1/chat/completions", &token, &body_med).await;
+    assert_eq!(r_med.status, 200, "{}", r_med.body);
+    assert_eq!(r_med.header("x-noevia-reasoning-effort").as_deref(), Some("low"));
+
+    // 3. Cached caps from (2) now remap streaming medium -> low on the first try, keeping enable_thinking: false.
     let body_stream = json!({
         "model": "smart",
         "stream": true,
         "messages": [{"role": "user", "content": "hi"}],
-        "chat_template_kwargs": {"reasoning_effort": "medium"}
+        "chat_template_kwargs": {"enable_thinking": false, "reasoning_effort": "medium"}
     })
     .to_string();
-    let r2 = status(addr, "POST", "/v1/chat/completions", &token, &body_stream).await;
-    assert_eq!(r2.status, 200, "{}", r2.body);
-    assert!(r2.body.contains("ok-stream"), "{}", r2.body);
+    let r_stream = status(addr, "POST", "/v1/chat/completions", &token, &body_stream).await;
+    assert_eq!(r_stream.status, 200, "{}", r_stream.body);
+    assert!(r_stream.body.contains("ok-stream"), "{}", r_stream.body);
+    assert_eq!(r_stream.header("x-noevia-reasoning-effort").as_deref(), Some("low"));
 
-    // 3. Unrelated 400 (context length exceeded) must NOT retry and must not leak engine error words.
+    // 4. Unrelated 400 does NOT retry and never leaks engine words.
     let body_unrelated = json!({
         "model": "smart",
         "stream": false,
         "messages": [{"role": "user", "content": "trigger-unrelated-400"}],
-        "chat_template_kwargs": {"reasoning_effort": "xhigh"}
+        "chat_template_kwargs": {"reasoning_effort": "low"}
     })
     .to_string();
-    let r3 = status(addr, "POST", "/v1/chat/completions", &token, &body_unrelated).await;
-    assert_eq!(r3.status, 400, "{}", r3.body);
-    assert!(!r3.body.contains("context length"), "{}", r3.body);
+    let r_bad = status(addr, "POST", "/v1/chat/completions", &token, &body_unrelated).await;
+    assert_eq!(r_bad.status, 400, "{}", r_bad.body);
+    assert!(!r_bad.body.contains("context length"), "{}", r_bad.body);
 
     let reqs = seen.lock().unwrap();
-    // 2 calls for non-stream + 2 calls for stream + 1 call for unrelated 400 = 5 total.
-    assert_eq!(reqs.len(), 5, "unexpected upstream call count: {:?}", *reqs);
-    assert_eq!(reqs[0]["chat_template_kwargs"]["reasoning_effort"], "medium");
-    assert!(reqs[1].get("chat_template_kwargs").is_none());
-    assert_eq!(reqs[2]["chat_template_kwargs"]["reasoning_effort"], "medium");
-    assert!(reqs[3].get("chat_template_kwargs").is_none());
-    assert_eq!(reqs[4]["chat_template_kwargs"]["reasoning_effort"], "xhigh");
+    // 1 (clamped xhigh->high) + 2 (med 400 -> retry low) + 1 (cached stream low) + 1 (unrelated 400) = 5.
+    assert_eq!(reqs.len(), 5, "unexpected upstream calls: {:?}", *reqs);
+    assert_eq!(reqs[0]["chat_template_kwargs"], json!({"enable_thinking": false, "reasoning_effort": "high"}));
+    assert_eq!(reqs[1]["chat_template_kwargs"], json!({"enable_thinking": false, "reasoning_effort": "medium"}));
+    assert_eq!(reqs[2]["chat_template_kwargs"], json!({"enable_thinking": false, "reasoning_effort": "low"}));
+    assert_eq!(reqs[3]["chat_template_kwargs"], json!({"enable_thinking": false, "reasoning_effort": "low"}));
 }

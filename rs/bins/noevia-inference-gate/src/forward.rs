@@ -113,9 +113,12 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                         }
                         guard.set_session(conv_id);
                     }
-                    send(&gate, &parts, outgoing, Some(guard), permit).await
+                    send_model_request(&gate, &parts, &path, &model, outgoing, Some(guard), permit)
+                        .await
                 }
-                Ok(None) => send(&gate, &parts, outgoing, None, permit).await,
+                Ok(None) => {
+                    send_model_request(&gate, &parts, &path, &model, outgoing, None, permit).await
+                }
                 Err(refusal) => refuse(&gate, refusal),
             }
         }
@@ -202,7 +205,8 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                     Ok(response) => crate::unload_outcome(response.status().as_u16()),
                     Err(_) => UnloadOutcome::Failed,
                 };
-                task_gate.with(|inner, now| inner.sched.unload_result(now, &canonical, outcome));
+                task_gate.effort_caps.invalidate(&canonical);
+            task_gate.with(|inner, now| inner.sched.unload_result(now, &canonical, outcome));
                 task_gate.kick();
                 let response = match answer {
                     Ok(upstream) => respond_with(upstream, None),
@@ -220,6 +224,7 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
             {
                 return respond::refusal(refusal);
             }
+            gate.effort_caps.clear();
             log("gate.reload", &[("forced", force.into())]);
             // The reload runs on its own task and holds the maintenance state until the router
             // has answered (bounded), whatever happens to the client: the router unloads changed
@@ -373,6 +378,171 @@ fn connection_listed(headers: &HeaderMap) -> Vec<String> {
 fn forwardable(name: &HeaderName, listed: &[String]) -> bool {
     let name = name.as_str();
     !HOP_BY_HOP.contains(&name) && !listed.iter().any(|l| l == name)
+}
+
+async fn send_model_request(
+    gate: &Arc<Gate>,
+    parts: &Parts,
+    path: &str,
+    model: &str,
+    outgoing: Outgoing,
+    guard: Option<InflightGuard>,
+    permit: Option<OwnedSemaphorePermit>,
+) -> Response {
+    use axum::http::HeaderValue;
+    use chat_template_caps::reasoning_effort::{
+        clamp_without_caps, rewrite_top_level_effort, EffortCaps, MappedEffort, EFFORT_HEADER,
+        MAX_ERROR_SNIFF,
+    };
+
+    if !path.ends_with("/chat/completions") {
+        return send(gate, parts, outgoing, guard, permit).await;
+    }
+    let Outgoing::Buffered(raw_bytes) = outgoing else {
+        return send(gate, parts, outgoing, guard, permit).await;
+    };
+    let Ok(mut body_val) = serde_json::from_slice::<serde_json::Value>(&raw_bytes) else {
+        return send(gate, parts, Outgoing::Buffered(raw_bytes), guard, permit).await;
+    };
+    let Some(requested_effort) = body_val
+        .get("reasoning_effort")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+    else {
+        return send(gate, parts, Outgoing::Buffered(raw_bytes), guard, permit).await;
+    };
+
+    let allow_above_high = gate.admin(&parts.headers);
+    let canon = gate.canon_model(model);
+    let caps = gate.fetch_effort_caps(&canon).await;
+    let had_caps = caps.is_some();
+    let mut effort_header: Option<String> = None;
+    let mut effective_requested = requested_effort.clone();
+
+    if let Some(ref c) = caps {
+        if let Some(rw) = rewrite_top_level_effort(&mut body_val, c, allow_above_high) {
+            if rw.mapped.was_changed() {
+                log(
+                    "gate.reasoning_effort_remap",
+                    &[
+                        ("model", canon.as_str().into()),
+                        ("requested", rw.requested.as_str().into()),
+                        ("applied", rw.mapped.header_value().into()),
+                    ],
+                );
+            }
+            if let Some(applied) = rw.mapped.applied_str() {
+                effective_requested = applied.to_owned();
+            }
+            effort_header = Some(rw.mapped.header_value().to_owned());
+        }
+    } else {
+        let clamped = clamp_without_caps(&requested_effort, allow_above_high);
+        if let MappedEffort::Remapped(ref new_lvl) = clamped {
+            if let Some(obj) = body_val.as_object_mut() {
+                obj.insert(
+                    "reasoning_effort".to_owned(),
+                    serde_json::Value::String(new_lvl.clone()),
+                );
+            }
+            log(
+                "gate.reasoning_effort_remap",
+                &[
+                    ("model", canon.as_str().into()),
+                    ("requested", requested_effort.as_str().into()),
+                    ("applied", new_lvl.as_str().into()),
+                ],
+            );
+            effective_requested = new_lvl.clone();
+        }
+        effort_header = Some(clamped.header_value().to_owned());
+    }
+
+    let send_bytes = match serde_json::to_vec(&body_val) {
+        Ok(v) => Bytes::from(v),
+        Err(_) => raw_bytes.clone(),
+    };
+
+    let upstream = match forward(
+        gate,
+        parts,
+        Outgoing::Buffered(send_bytes),
+        permit,
+        gate.cfg.header_timeout,
+    )
+    .await
+    {
+        Ok(u) => u,
+        Err(refusal) => return refuse(gate, refusal),
+    };
+
+    let mut final_resp = if !had_caps && upstream.status() == StatusCode::BAD_REQUEST {
+        let (up_parts, up_body) = upstream.into_parts();
+        let collected = tokio::time::timeout(
+            Duration::from_secs(5),
+            http_body_util::Limited::new(up_body, MAX_ERROR_SNIFF).collect(),
+        )
+        .await;
+        let err_bytes = match collected {
+            Ok(Ok(c)) => c.to_bytes(),
+            _ => Bytes::new(),
+        };
+        if let Some(parsed_caps) =
+            EffortCaps::from_supported_levels_error(&err_bytes, &effective_requested)
+        {
+            gate.effort_caps.insert(canon.clone(), parsed_caps.clone());
+            if let Some(rw) =
+                rewrite_top_level_effort(&mut body_val, &parsed_caps, allow_above_high)
+            {
+                log(
+                    "gate.reasoning_effort_remap",
+                    &[
+                        ("model", canon.as_str().into()),
+                        ("requested", requested_effort.as_str().into()),
+                        ("applied", rw.mapped.header_value().into()),
+                    ],
+                );
+                effort_header = Some(rw.mapped.header_value().to_owned());
+            }
+            let retry_bytes = match serde_json::to_vec(&body_val) {
+                Ok(v) => Bytes::from(v),
+                Err(_) => raw_bytes,
+            };
+            match forward(
+                gate,
+                parts,
+                Outgoing::Buffered(retry_bytes),
+                None,
+                gate.cfg.header_timeout,
+            )
+            .await
+            {
+                Ok(u2) => respond_with(u2, guard),
+                Err(refusal) => refuse(gate, refusal),
+            }
+        } else {
+            let mut resp = Response::new(Body::from(err_bytes));
+            *resp.status_mut() = up_parts.status;
+            let listed = connection_listed(&up_parts.headers);
+            for (name, value) in &up_parts.headers {
+                if forwardable(name, &listed) && name != "content-length" {
+                    resp.headers_mut().append(name.clone(), value.clone());
+                }
+            }
+            resp
+        }
+    } else {
+        respond_with(upstream, guard)
+    };
+
+    if let Some(hdr) = effort_header {
+        if let Ok(val) = HeaderValue::from_str(&hdr) {
+            final_resp
+                .headers_mut()
+                .insert(HeaderName::from_static(EFFORT_HEADER), val);
+        }
+    }
+    final_resp
 }
 
 async fn send(
