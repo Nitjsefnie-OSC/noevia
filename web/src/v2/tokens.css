@@ -793,7 +793,9 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 .more-label { padding: var(--sp-4) var(--sp-4) var(--sp-2); font-size: var(--fs-label); font-weight: 500; color: var(--text-subtle) }
 .more-group { display: flex; flex-direction: column; border-radius: var(--radius-lg); background: var(--field); overflow: hidden }
 .more-group + .more-group { margin-top: var(--sp-3) }
-.more-row, .more-group [data-more-agent-stop] > button { position: relative; display: flex; align-items: center; gap: var(--sp-3); width: 100%; min-height: 48px; height: auto; padding: 0 var(--sp-4); border-radius: 0; font-size: 16px; text-align: left; color: var(--text); -webkit-tap-highlight-color: transparent; transition: background-color var(--dur-fast) ease }
+.more-row, .more-group [data-more-agent-stop] > button { position: relative; display: flex; align-items: center; gap: var(--sp-3); width: 100%; min-height: 48px; height: auto; padding: 0 var(--sp-4); border-radius: 0; font-size: 16px; text-align: left; -webkit-tap-highlight-color: transparent; transition: background-color var(--dur-fast) ease }
+.more-row { color: var(--text) } /* the agent Stop row keeps its own danger colour (text-danger) */
+.more-group [data-more-agent-stop] { gap: 0 } .more-group [data-more-agent-stop] > p:empty { display: none } .more-group [data-more-agent-stop] > p { padding: var(--sp-1) var(--sp-4) var(--sp-2) }
 .more-row .i { width: 20px; height: 20px; color: var(--text-muted) }
 .more-row:active, .more-group [data-more-agent-stop] > button:active { background: var(--selected) }
 .more-group > * + *::before { content: ""; position: absolute; top: 0; right: 0; left: calc(var(--sp-4) + 20px + var(--sp-3)); height: 1px; background: var(--border); pointer-events: none }

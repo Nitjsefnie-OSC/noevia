@@ -53,7 +53,8 @@ function usePhoneBar(enabled: boolean) {
     const find = () => [...root.querySelectorAll('h1')].find((h) => !h.classList.contains('sr-only') && h.getClientRects().length > 0) ?? null;
     const bind = () => {
       const next = find();
-      if (next === watched) return;
+      // No heading now and none before: still say so (the state starts as "heading on screen").
+      if (next === watched) { if (!next) setHeadingVisible(false); return; }
       if (watched) io.unobserve(watched);
       watched = next;
       if (next) io.observe(next); else setHeadingVisible(false);
@@ -69,7 +70,7 @@ function usePhoneBar(enabled: boolean) {
     if (!enabled) return;
     const el = e.target as HTMLElement;
     // A sideways strip (tabs, chips) scrolling says nothing about what is under the bar.
-    if (typeof el.scrollTop !== 'number' || el.scrollHeight <= el.clientHeight) return;
+    if (typeof el.scrollTop !== 'number' || el.scrollHeight <= el.clientHeight || el.tagName === 'TEXTAREA') return;
     setScrolled(el.scrollTop > 2);
   }, [enabled]);
   return { canvas, headingVisible, scrolled, onScrollCapture };

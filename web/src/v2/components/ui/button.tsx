@@ -19,8 +19,8 @@ const buttonVariants = cva(
       size: {
         // #230: on the phone layout every size has a 44 x 44 px box (the min-h-touch and min-w-touch utilities under the phone variant); desktop sizes are unchanged.
         // L31: on a phone every button is a capsule (the iOS shape); an 8 px corner on a 44 px button read as an old web form.
-        default: 'h-control px-4 phone:min-h-touch phone:min-w-touch max-md:rounded-full max-md:px-5 max-md:press',
-        sm: 'h-8 px-3 phone:min-h-touch phone:min-w-touch max-md:rounded-full max-md:px-4 max-md:press',
+        default: 'h-control px-4 phone:min-h-touch phone:min-w-touch max-md:rounded-full max-md:press',
+        sm: 'h-8 px-3 phone:min-h-touch phone:min-w-touch max-md:rounded-full max-md:press',
         lg: 'h-11 px-6 phone:min-w-touch max-md:rounded-full max-md:press',
         icon: 'size-control phone:min-h-touch phone:min-w-touch max-md:rounded-full',
         'icon-sm': 'size-8 phone:min-h-touch phone:min-w-touch max-md:rounded-full',
