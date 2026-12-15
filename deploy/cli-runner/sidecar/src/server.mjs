@@ -16,8 +16,9 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync
 import { join } from "node:path";
 import { checkedToolList, runTurn, turnEnv } from "./turn-claude.mjs";
 
-const BODY_LIMIT = 256 * 1024;
 const PROMPT_LIMIT = 200 * 1024;
+// A prompt of PROMPT_LIMIT bytes still fits with every byte JSON-escaped (\u00XX): the cap is on the prompt itself.
+const BODY_LIMIT = 6 * PROMPT_LIMIT + 16 * 1024;
 const EFFORTS = new Set(["low", "medium", "high", "xhigh", "max"]);
 const MODEL = /^[A-Za-z0-9._:\-\[\]]{1,80}$/;
 const CONFIG_LIMIT = 8 * 1024;

@@ -73,7 +73,11 @@ async function* sseData(body) {
 /** The relayed turn as /chat/completions events: {content}, {finish, usage}, {error}. */
 async function* turnParts(body) {
   for await (const f of sseData(body)) {
-    if (f.t === 'end') return;
+    if (f.t === 'end') {
+      if (f.error === 'too_long') yield { error: 'Claude ran too long and was stopped.' };
+      else if (f.error) yield { error: 'The Claude turn was interrupted.' };
+      return;
+    }
     if (f.t !== 'turn' || !f.ev || typeof f.ev !== 'object') continue;
     const ev = f.ev;
     if (ev.type === 'text' && typeof ev.text === 'string') yield { content: ev.text };

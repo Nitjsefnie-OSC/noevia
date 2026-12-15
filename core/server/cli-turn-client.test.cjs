@@ -85,6 +85,13 @@ test('a non-streamed request gets one completion; an error event is an error', a
     const e = await f(`${cliTurn.BASE_URL}/chat/completions`, { method: 'POST', body: chatBody({ stream: false }) });
     assert.equal(e.status, 502);
     assert.match((await e.json()).error.message, /cancelled/);
+    // The front ends a turn with a reason when it ran too long or the runner stopped: an error, never a silent end.
+    for (const [error, words] of [['too_long', /ran too long/], ['interrupted', /interrupted/]]) {
+      frames = [{ t: 'turn', ev: { type: 'text', text: 'Hel' } }, { t: 'end', error }];
+      const x = await f(`${cliTurn.BASE_URL}/chat/completions`, { method: 'POST', body: chatBody({ stream: false }) });
+      assert.equal(x.status, 502, error);
+      assert.match((await x.json()).error.message, words);
+    }
   } finally { store.server.close(); }
 });
 

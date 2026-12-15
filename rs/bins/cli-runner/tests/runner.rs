@@ -1172,6 +1172,113 @@ fn cancel_reaches_the_sidecar_and_logout_stops_it() {
     );
 }
 
+/// Starts a turn and returns its answer and the open stream (for a turn the test ends itself).
+fn start_turn(r: &Runner, user: &str, t: TurnRequest) -> (Answer, BufReader<UnixStream>) {
+    let mut q = r.req(user, Op::Turn, Some(Cli::Claude));
+    q.turn = Some(t);
+    let mut s = UnixStream::connect(r.sock()).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    let mut line = serde_json::to_vec(&q).unwrap();
+    line.push(b'\n');
+    s.write_all(&line).unwrap();
+    let mut rd = BufReader::new(s);
+    let mut raw = String::new();
+    rd.read_line(&mut raw).unwrap();
+    (serde_json::from_str(raw.trim_end()).unwrap(), rd)
+}
+
+/// The rest of a started turn: its events until `End`.
+fn finish_turn(mut rd: BufReader<UnixStream>) -> (Vec<serde_json::Value>, bool) {
+    let mut evs = Vec::new();
+    loop {
+        let mut l = String::new();
+        if rd.read_line(&mut l).unwrap_or(0) == 0 {
+            return (evs, false);
+        }
+        match serde_json::from_str::<TurnLine>(l.trim_end()).unwrap() {
+            TurnLine::Turn { ev } => evs.push(ev),
+            TurnLine::End => return (evs, true),
+        }
+    }
+}
+
+fn cancel_turn(r: &Runner, user: &str, id: Option<u64>) {
+    let mut q = r.req(user, Op::TurnCancel, Some(Cli::Claude));
+    q.turn_id = id;
+    let (a, _, raw) = r.call(&q);
+    assert!(a.ok, "{raw}");
+}
+
+fn appears_within(p: &Path, d: Duration) -> bool {
+    let end = Instant::now() + d;
+    while Instant::now() < end {
+        if p.exists() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    p.exists()
+}
+
+/// T2 #3975 L4 and L2: the runner itself runs one turn per account (a second is Busy and never reaches the sidecar;
+/// another account is not held up), each turn has an id, and a cancel naming a turn stops that turn only: one for a
+/// turn that already ended never reaches the account's next turn.
+#[test]
+fn one_turn_per_account_and_a_cancel_stops_only_the_turn_it_names() {
+    let py = python3().expect("python3 is needed for the sidecar tests");
+    let t = tempfile::tempdir().unwrap();
+    let side = fake_sidecar();
+    let env = [
+        ("CLI_RUNNER_NODE", py.as_str()),
+        ("CLI_RUNNER_SIDECAR", side.as_str()),
+        ("CLI_RUNNER_SIDECAR_ALLOW_NO_PROXY", "1"),
+    ];
+    let r = Runner::start_with(t.path(), &env);
+    let home = t.path().join("homes/20001/claude");
+    let cancelled = home.join("cancelled");
+    let (a, first) = start_turn(&r, A, prompt("slow"));
+    assert!(a.ok, "{a:?}");
+    let first_id = a.turn_id.expect("a turn has an id");
+    let mut cleanup = KillOnDrop(vec![sidecar_pid(t.path(), 20001)]);
+    // L4: the account's second turn is Busy in the runner; the sidecar only ever saw the first.
+    assert_eq!(
+        turn(&r, A, Cli::Claude, prompt("hello")).0.refusal,
+        Some(Refusal::Busy)
+    );
+    let seen = || std::fs::read_to_string(home.join("turns.jsonl")).unwrap().lines().count();
+    assert_eq!(seen(), 1);
+    // Another account is not held up.
+    let (b, evs, ended) = turn(&r, B, Cli::Claude, prompt("b"));
+    assert!(b.ok && ended && evs[1]["text"] == "echo:b", "{b:?} {evs:?}");
+    cleanup.0.push(sidecar_pid(t.path(), 20002));
+    // L2: a cancel naming another turn does nothing; the one naming this turn stops it.
+    cancel_turn(&r, A, Some(first_id + 1000));
+    assert!(
+        !appears_within(&cancelled, Duration::from_millis(400)),
+        "a cancel for another turn reached the sidecar"
+    );
+    cancel_turn(&r, A, Some(first_id));
+    assert!(appears_within(&cancelled, Duration::from_secs(5)));
+    let (evs, ended) = finish_turn(first);
+    assert!(ended);
+    assert_eq!(evs.last().unwrap()["type"], "error");
+    // The account is free again; a late cancel for the ended turn never reaches its next one.
+    std::fs::remove_file(&cancelled).unwrap();
+    let (a, second) = start_turn(&r, A, prompt("slow"));
+    assert!(a.ok, "{a:?}");
+    let second_id = a.turn_id.unwrap();
+    assert_ne!(second_id, first_id);
+    cancel_turn(&r, A, Some(first_id));
+    assert!(
+        !appears_within(&cancelled, Duration::from_millis(400)),
+        "the ended turn's cancel stopped the next turn"
+    );
+    // Without an id (the owner's own stop), whatever turn the account runs now.
+    cancel_turn(&r, A, None);
+    assert!(appears_within(&cancelled, Duration::from_secs(5)));
+    assert!(finish_turn(second).1);
+}
+
 /// Kernel isolation (plan §E4): account B's process cannot read account A's home. Needs root (the
 /// runner must setuid); without it this test does not run and says so.
 #[test]

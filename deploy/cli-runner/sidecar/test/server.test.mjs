@@ -64,6 +64,18 @@ test("bad input is refused before anything runs", async () => {
   s.server.close();
 });
 
+test("the prompt cap is on the prompt itself: one at the limit with every byte JSON-escaped is taken, one more is refused", async () => {
+  const seen = [];
+  const s = await setup(async function* (args) { seen.push(args.prompt.length); yield { type: "result", ok: true, usage: {} }; });
+  const at = "\u0001".repeat(200 * 1024);
+  assert.ok(JSON.stringify({ prompt: at }).length >= 6 * at.length, "every byte escaped");
+  assert.equal((await call(s.socket, "POST", "/turn", { prompt: at })).status, 200);
+  assert.deepEqual(seen, [at.length]);
+  assert.equal((await call(s.socket, "POST", "/turn", { prompt: at + "x" })).status, 400);
+  assert.equal(seen.length, 1, "the refused one never ran");
+  s.server.close();
+});
+
 test("a second turn while one runs is refused (busy), and cancel ends the first", async () => {
   let release;
   const gate = new Promise((r) => (release = r));

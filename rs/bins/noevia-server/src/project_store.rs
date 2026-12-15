@@ -947,7 +947,7 @@ pub fn router_with_app(
             }
         })
         .layer(DefaultBodyLimit::max(
-            cli_runner_proto::MAX_TURN_PROMPT + 4 * 1024,
+            crate::cli_provider_routes::TURN_BODY_LIMIT,
         )),
     );
     // Row V: the code-sandbox egress control (code_egress.rs), same secret.
