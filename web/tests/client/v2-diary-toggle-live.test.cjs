@@ -35,7 +35,7 @@ async function mountApp(d) {
   const { SettingsPage } = await d.ssr('/src/v2/shell/SettingsPage.tsx');
   const h = d.React.createElement;
   await d.mount(h(SessionGate, { signIn: () => h('p', null, 'sign in') }, h(UnfinishedProvider, null, h(WorkspaceProvider, null, h(ActiveTasksProvider, null, h(AgentsAvailabilityProvider, null, h(AreasProvider, null, h(AppShell))))))));
-  await d.settle(200);
+  await d.waitFor(() => d.qa('button').some((b) => b.getAttribute('aria-label') === 'Settings' || ['Settings', 'More'].includes(b.textContent.trim())), { timeout: 30000, what: 'the shell with its Settings (or phone More) button' });
   void SettingsPage;
 }
 
@@ -46,8 +46,17 @@ const toAccount = async (d) => {
   await d.click(btn);
 };
 const openSettings = async (d) => { await d.click(d.qa('button').find((b) => b.getAttribute('aria-label') === 'Settings' || b.textContent.trim() === 'Settings')); await toAccount(d); await d.waitFor(() => d.q('[role="switch"][aria-label="Diary"]'), { what: 'the Diary switch' }); };
-const closeSettings = async (d) => { await d.act(async () => { d.w.document.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); }); await d.settle(150); };
-const flip = async (d) => { await d.click(d.q('[role="switch"][aria-label="Diary"]')); await d.settle(200); };
+// On a phone Settings is the whole screen and Escape does not leave it, so the caller waits on what it wants to see instead.
+const closeSettings = async (d, waitClosed = true) => { await d.act(async () => { d.w.document.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); }); if (waitClosed) await d.waitFor(() => !d.q('[data-settings-page]'), { what: 'Settings closed' }); };
+// Waits for the outcome of the save: the switch changed, or the refused save said so.
+const flip = async (d) => {
+  const sw = () => d.q('[role="switch"][aria-label="Diary"]');
+  const before = sw().getAttribute('aria-checked');
+  const puts = () => d.requests.filter((r) => r.url === '/api/profile/features' && r.method === 'PUT').length;
+  const was = puts();
+  await d.click(sw());
+  await d.waitFor(() => puts() > was && (sw().getAttribute('aria-checked') !== before || d.qa('[role="status"]').some((n) => n.textContent.trim().length > 0)), { timeout: 30000, what: 'the save answered' });
+};
 const profileReads = (d) => d.requests.filter((r) => r.url === '/api/profile' && r.method === 'GET').length;
 
 test('desktop: Diary on shows the sidebar entry straight away, off removes it, with no reload', async () => {
@@ -61,10 +70,12 @@ test('desktop: Diary on shows the sidebar entry straight away, off removes it, w
     assert.equal(d.requests.filter((r) => r.url === '/api/auth/session').length, 1, 'the session is not read again');
     assert.ok(profileReads(d) <= 2, 'the profile is read again at most once after the save, not in a storm: ' + profileReads(d));
     await closeSettings(d);
+    await d.waitFor(() => diaryButtons(d).length > 0, { what: 'the Diary entry' });
     assert.ok(diaryButtons(d).length > 0, 'Diary on: the entry is in the sidebar without a reload');
     await openSettings(d);
     await flip(d);
     await closeSettings(d);
+    await d.waitFor(() => diaryButtons(d).length === 0, { what: 'the Diary entry gone' });
     assert.equal(diaryButtons(d).length, 0, 'Diary off again: the entry is gone');
   });
 });
@@ -76,7 +87,6 @@ test('desktop: turning Diary off while on the Diary page moves to Chat', async (
     assert.match(d.w.location.hash, /^#\/diary/, 'starts on the Diary page');
     await openSettings(d);
     await flip(d);
-    await d.settle(200);
     // Settings is a page of its own, so the person stays on it; leaving it must not land back on the Diary page that has just been switched off.
     assert.match(d.w.location.hash, /^#\/settings/, 'the person stays in Settings');
     await closeSettings(d);
@@ -111,7 +121,8 @@ test('phone: the Diary tab appears right after the switch is turned on', async (
     await toAccount(d);
     await d.waitFor(() => d.q('[role="switch"][aria-label="Diary"]'), { what: 'the Diary switch' });
     await flip(d);
-    await closeSettings(d);
+    await closeSettings(d, false);
+    await d.waitFor(() => tab().length === 1, { what: 'the Diary tab' });
     assert.equal(tab().length, 1, 'the Diary tab is there without a reload');
   });
 });
