@@ -94,7 +94,8 @@
   .mode-header[data-workspace-bar] { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); }
   .mode-header [data-workspace] { padding-inline: 4px; }
   .mode-header .workspace-mark { display: block; width: 20px; height: 20px; }
-  .mode-header .workspace-name { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
+  .mode-header .workspace-name,
+  .mode-header .workspace-new-tab-label { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
 }
 /* Three workspace tabs (44px each) plus the 4-segment switch need about 42rem on one row; below that the switch takes its own centred row and the tabs sit under it. */
 @container (max-width: 42rem) {

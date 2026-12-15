@@ -819,7 +819,7 @@ export function RailSearch({ collapsed }: { collapsed: boolean }) {
  */
 export function Rail({
   surface, mode, collapsed, rail, onToggle, onSettings, agentNav, homeHref = '#/agents',
-}: { surface: Surface | null; mode: RailMode; collapsed: boolean; rail: RailEntry[]; onToggle: () => void; onSettings: () => void; agentNav: AgentNav; /** Where the top-left brand link opens (default landing: Agents home, or Chat when Agents is off). */ homeHref?: string; /** The live engine panel's switch (shown only where there is room for the panel). */ livePanel?: { open: boolean; onToggle: () => void } }) {
+}: { surface: Surface | null; mode: RailMode; collapsed: boolean; rail: RailEntry[]; onToggle: () => void; onSettings: () => void; agentNav: AgentNav; /** Where the top-left brand link opens (default landing: Agents home, or Chat when Agents is off). */ homeHref?: string }) {
   const t = useT();
   return (
     <nav

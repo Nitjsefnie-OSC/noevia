@@ -485,7 +485,7 @@ export function AppShell() {
                   </div>
                   <div className="more-label">{t('shell.more.app')}</div>
                   <div className="more-group">
-                    <button type="button" className="more-row" data-more-engine onClick={() => { go('engine'); setMoreOpen(false); }}>
+                    <button type="button" className="more-row" data-more-engine onClick={() => { setMoreOpen(false); setEngineDrawerOpen(true); }}>
                       <Cpu className="i" strokeWidth={1.75} /> {surfaceLabel(t, 'engine')}
                     </button>
                   </div>

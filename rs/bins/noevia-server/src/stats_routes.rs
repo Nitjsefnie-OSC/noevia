@@ -78,19 +78,24 @@ impl HostSource {
         let me = Arc::clone(&self);
         self.read
             .get(move || async move {
-                let mut host = match tokio::time::timeout(HOST_TIMEOUT, me.loader.backends()).await
-                {
+                let deadline = tokio::time::Instant::now() + HOST_TIMEOUT;
+                let mut host = match tokio::time::timeout_at(deadline, me.loader.backends()).await {
                     Ok(Some(backends)) => host_from_backends(&backends, &me.containers),
-                    _ => Host::default(),
+                    Ok(None) => Host::default(),
+                    // Skip the devices fallback when backends() timed out so a slow/down model
+                    // manager never doubles the worst-case /api/stats stall.
+                    Err(_) => return Host::default(),
                 };
                 // Backends only sample AMD sysfs cards; fall back to /api/v1/devices (which reads
-                // Intel xe GPUs, CPU and RAM) whenever GPU, VRAM or CPU figures are still missing.
-                if host.gpu_percent.is_none()
+                // Intel xe GPUs, CPU and RAM) within the same shared HOST_TIMEOUT deadline
+                // whenever GPU, VRAM or CPU figures are still missing.
+                if (host.gpu_percent.is_none()
                     || host.vram_gb.is_none()
-                    || host.cpu_percent.is_none()
+                    || host.cpu_percent.is_none())
+                    && tokio::time::Instant::now() < deadline
                 {
                     if let Ok(Some(devices)) =
-                        tokio::time::timeout(HOST_TIMEOUT, me.loader.devices()).await
+                        tokio::time::timeout_at(deadline, me.loader.devices()).await
                     {
                         host = merge_host(host, host_from_devices(&devices));
                     }
@@ -176,7 +181,10 @@ pub fn host_from_devices(raw: &JValue) -> Host {
         let kind = d.get("kind").as_str().unwrap_or_default();
         match kind {
             "gpu" | "igpu" => {
-                if let Some(u) = finite(d.get("utilPct")).filter(|n| *n >= 0.0) {
+                if let Some(u) = finite(d.get("utilPct"))
+                    .filter(|n| *n >= 0.0)
+                    .map(|n| n.min(100.0))
+                {
                     gpu_percent = Some(gpu_percent.map_or(u, |s| s.max(u)));
                 }
                 if let Some(bytes) = finite(d.get("memUsedBytes")).filter(|n| *n >= 0.0) {
@@ -189,7 +197,10 @@ pub fn host_from_devices(raw: &JValue) -> Host {
                 }
             }
             "cpu" => {
-                if let Some(u) = finite(d.get("utilPct")).filter(|n| *n >= 0.0) {
+                if let Some(u) = finite(d.get("utilPct"))
+                    .filter(|n| *n >= 0.0)
+                    .map(|n| n.min(100.0))
+                {
                     cpu_percent = Some(cpu_percent.map_or(u, |s| s.max(u)));
                 }
             }
@@ -507,5 +518,66 @@ mod tests {
         assert_eq!(from_util_only.vram_gb, None);
         assert_eq!(from_util_only.cpu_percent, Some(9.0));
         assert_eq!(host_from_devices(&JValue::Null), Host::default());
+    }
+
+    #[test]
+    fn devices_util_pct_is_clamped_to_100() {
+        let devices = wtf16::parse(
+            r#"{"windowMs":500,"devices":[
+                {"id":"gpu0","kind":"gpu","utilPct":142.5},
+                {"id":"cpu","kind":"cpu","utilPct":215.0}
+            ]}"#,
+        )
+        .unwrap();
+        let host = host_from_devices(&devices);
+        assert_eq!(host.gpu_percent, Some(100.0));
+        assert_eq!(host.cpu_percent, Some(100.0));
+    }
+
+    #[tokio::test]
+    async fn host_source_read_skips_devices_when_backends_times_out() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::AsyncReadExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let reqs_bg = Arc::clone(&requests);
+        let server = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                reqs_bg.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 512];
+                let _ = sock.read(&mut buf).await;
+                // Hold the connection open longer than HOST_TIMEOUT so backends() times out.
+                tokio::time::sleep(HOST_TIMEOUT + Duration::from_secs(2)).await;
+            }
+        });
+
+        let url = format!("http://{addr}");
+        let loader = crate::model_manager_scan::Loader::from_lookup(|k| match k {
+            "MODEL_LOADER_URL" => Some(url.clone()),
+            _ => None,
+        })
+        .unwrap();
+        let src = Arc::new(HostSource {
+            loader,
+            containers: Vec::new(),
+            read: SharedRead::new(HOST_TTL),
+        });
+        let started = tokio::time::Instant::now();
+        let host = Arc::clone(&src).read().await;
+        let elapsed = started.elapsed();
+        server.abort();
+
+        assert_eq!(host, Host::default());
+        assert!(
+            elapsed < HOST_TIMEOUT + Duration::from_millis(600),
+            "read() must share one HOST_TIMEOUT deadline (took {elapsed:?})"
+        );
+        assert_eq!(
+            requests.load(Ordering::SeqCst),
+            1,
+            "devices() must not be requested after backends() times out"
+        );
     }
 }

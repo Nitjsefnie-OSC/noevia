@@ -127,10 +127,12 @@ export function WorkspaceBar({ health, active, onPick, isMobile, modeSwitch, rig
               href={current.path}
               target="_blank"
               rel="noopener"
-              className="inline-flex h-8 items-center gap-1.5 rounded-md px-2 text-xs text-fg-muted hover:bg-hover hover:text-fg"
+              title={t('shell.workspaces.newTab')}
+              aria-label={t('shell.workspaces.newTab')}
+              className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-xs text-fg-muted hover:bg-hover hover:text-fg"
             >
-              <ExternalLink className="size-3.5" strokeWidth={1.75} />
-              <span className={cn(isMobile && 'sr-only')}>{t('shell.workspaces.newTab')}</span>
+              <ExternalLink className="size-3.5 shrink-0" strokeWidth={1.75} />
+              <span className={cn('workspace-new-tab-label', isMobile && 'sr-only')}>{t('shell.workspaces.newTab')}</span>
             </a>
           )}
           {right}

@@ -5,7 +5,7 @@ import { Button } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
 import { Progress } from '../components/ui/progress';
 import { Sheet, SheetClose, SheetContent, SheetDescription, SheetTitle } from '../components/ui/sheet';
-import { Drawer, DrawerContent, DrawerDescription, DrawerTitle } from '../components/ui/drawer';
+import { Drawer, DrawerClose, DrawerContent, DrawerDescription, DrawerTitle } from '../components/ui/drawer';
 import { StatusDot } from '../components/StatusDot';
 import { EngineAnimation } from './EngineAnimation';
 import { useDevicesStream } from '../data/engine-devices-stream';
@@ -41,110 +41,117 @@ import '../i18n/common';
 type Effort = 'default' | 'low' | 'high';
 
 function compactTokens(n: number): string {
-  if (n >= 1_000_000) return `${formatFixed(n / 1_000_000, n % 1_000_000 === 0 ? 0 : 1)}M`;
-  if (n >= 1024) return `${Math.round(n / 1024)}K`;
-  return formatCount(n, activeLocale(), 0);
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${Math.round(n / 1_000)}K`;
+  return String(n);
 }
 
-/** Right-side Engine drawer (bottom sheet on phone) opened by the top-right Engine pill on every page.
- *  Holds: (1) live hardware & inference animation with real GPU/VRAM, CPU, RAM, storage, tok/s & context,
- *  (2) quick model settings backed by real model APIs, and (3) a bottom "Model settings" button to #/engine. */
+/**
+ * Right-side Engine drawer (bottom sheet on phone), opened from the single top-right Engine pill
+ * on every page without navigating away. Holds:
+ *  1. Live hardware/inference animation + real GPU/VRAM, CPU/RAM, storage, tok/s and context metrics.
+ *  2. Quick model settings: routing for new chats (Auto vs Manual), default chat model (Smart role
+ *     only), per-model Load/Unload list for installed local chat models, and reasoning effort.
+ *  3. Sticky bottom "Model settings" CTA that opens the full Models & connections page (#/engine).
+ */
 export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const t = useT();
   const locale = activeLocale();
   const { isMobile } = useShell();
-  const isAdmin = useContext(SessionContext)?.user.role === 'admin';
+  const session = useContext(SessionContext);
+  const isAdmin = session?.user.role === 'admin';
 
-  // Live telemetry streams: poll only while the drawer is open.
+  // Live hardware stream & stats poll strictly while the drawer is open (no background polling
+  // and no extra fetch fired when closing).
   const devices = useDevicesStream(open);
-  const { stats } = useEngineStatsState(open ? 4000 : 60_000);
-  const [placement, setPlacement] = useState<PlacementReading | null>(null);
-  const [modelsDir, setModelsDir] = useState<{ path: string | null; free: number | null } | null>(null);
-  const [engineHost, setEngineHost] = useState<string | null>(null);
+  const { stats } = useEngineStatsState(4000, open);
 
-  // Quick model settings state
+  // Quick-settings & model/storage state loaded when opened.
   const [models, setModels] = useState<InstalledModel[] | null>(null);
   const [rolesReply, setRolesReply] = useState<RolesReply | null>(null);
-  const [routing, setRouting] = useState<'auto' | 'manual' | null>(null);
-  const [effort, setEffort] = useState<{ value: Effort; admin: boolean } | null>(null);
   const [selectedModel, setSelectedModel] = useState<string>('');
-  const [opBusy, setOpBusy] = useState<'load' | 'unload' | 'routing' | 'model' | 'effort' | null>(null);
-  const [inUsePrompt, setInUsePrompt] = useState<{ name: string; canForce: boolean } | null>(null);
+  const [routing, setRouting] = useState<'auto' | 'manual'>('auto');
+  const [effort, setEffort] = useState<{ value: Effort; admin: boolean } | null>(null);
+  const [modelsDir, setModelsDir] = useState<{ path: string | null; free: number | null } | null>(null);
+  const [engineHost, setEngineHost] = useState<string | null>(null);
+  const [placement, setPlacement] = useState<PlacementReading | null>(null);
+
+  const [opBusy, setOpBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [inUsePrompt, setInUsePrompt] = useState<{ name: string; canForce: boolean } | null>(null);
 
   const refreshQuick = useCallback(async () => {
-    const [mRes, rRes, rtRes, effRes] = await Promise.allSettled([
-      fetchInstalledModels(),
-      fetchAutoRoles(),
-      fetchRoutingDefault(),
-      fetchReasoningSettings(null),
+    await Promise.allSettled([
+      fetchInstalledModels().then((rows) => setModels(rows)),
+      fetchAutoRoles().then((raw) => {
+        const parsed = parseRolesReply(raw);
+        setRolesReply(parsed);
+        setSelectedModel(parsed.roles.smart || '');
+      }),
+      fetchRoutingDefault().then((r) => setRouting(r.routing)),
+      fetchReasoningSettings().then((ef) => {
+        const d = ef.default;
+        setEffort({ value: d === 'low' || d === 'high' ? d : 'default', admin: ef.admin });
+      }),
+      ...(isAdmin ? [
+        fetchModelsDir().then((d) => setModelsDir(d)),
+        fetchMachines().then((v) => setEngineHost(engineHostName(v))),
+        fetchPlacement().then((p) => { if (p.available) setPlacement(p.reading); }),
+      ] : []),
     ]);
-    const list = mRes.status === 'fulfilled' ? mRes.value : null;
-    if (list) setModels(list);
-    if (rRes.status === 'fulfilled') setRolesReply(parseRolesReply(rRes.value));
-    if (rtRes.status === 'fulfilled') setRouting(rtRes.value.routing);
-    if (effRes.status === 'fulfilled') {
-      const v = effRes.value.default;
-      setEffort({ value: v === 'low' || v === 'high' ? v : 'default', admin: effRes.value.admin });
-    }
-  }, []);
-
-  const onModelsChanged = useCallback(() => { if (open) void refreshQuick(); }, [open, refreshQuick]);
-  useModelsChanged(onModelsChanged);
+  }, [isAdmin]);
 
   useEffect(() => {
     if (!open) return;
-    let alive = true;
     setNotice(null);
     setInUsePrompt(null);
     void refreshQuick();
-    if (isAdmin) {
-      fetchModelsDir().then((d) => { if (alive) setModelsDir(d); }).catch(() => undefined);
-      fetchMachines().then((v) => { if (alive) setEngineHost(engineHostName(v)); }).catch(() => undefined);
-      fetchPlacement().then((p) => { if (alive && p.available) setPlacement(p.reading); }).catch(() => undefined);
-    }
-    return () => { alive = false; };
-  }, [open, isAdmin, refreshQuick]);
+  }, [open, refreshQuick]);
 
+  useModelsChanged(useCallback(() => {
+    if (open) void refreshQuick();
+  }, [open, refreshQuick]));
+
+  // Local chat models installed on this host (excludes missing files and models served elsewhere).
   const chatModels = useMemo(
-    () => (models ?? []).filter((m) => !m.system && !m.failed && !m.missingFile && isChatModelRow(m)),
+    () => (models ?? []).filter((m) => !m.missingFile && !m.servedElsewhere && isChatModelRow(m)),
     [models],
   );
   const loadedChatModels = useMemo(() => chatModels.filter((m) => isResident(m)), [chatModels]);
 
-  // Keep selectedModel aligned with the active default role or first loaded chat model.
-  useEffect(() => {
-    if (!chatModels.length) { setSelectedModel(''); return; }
-    if (selectedModel && chatModels.some((m) => m.name === selectedModel)) return;
-    const roleDefault = rolesReply?.roles.fast || rolesReply?.roles.smart || '';
-    const pick = (roleDefault && chatModels.some((m) => m.name === roleDefault) ? roleDefault : null)
-      ?? loadedChatModels[0]?.name
-      ?? chatModels[0].name;
-    setSelectedModel(pick);
-  }, [chatModels, loadedChatModels, rolesReply, selectedModel]);
-
-  // Derive real hardware readings by merging /api/engine/devices, /api/engine/placement, and /api/stats.
+  // Real telemetry computed consistently with EngineAnimation:
+  // - Prefer gpuGroups.inference (falling back to gpuGroups.other only when inference is empty).
+  // - Sum VRAM used/total only across GPUs that report both, so denominators are never inflated.
+  // - Keep host CPU distinct from container CPU fallback ("Engine CPU") so cards never contradict
+  //   EngineAnimation's "Processor: Not measured".
   const telemetry = useMemo(() => {
-    const machine = engineMachine(devices.reading, null);
-    const gpuGroups = machine ? engineGpus(machine) : null;
-    const gpus = gpuGroups ? [...gpuGroups.inference, ...gpuGroups.other] : [];
-    const cpuDev = machine?.devices.find((d) => d.kind === 'cpu') ?? null;
-    const ramDev = machine ? engineRam(machine) : null;
+    const engine = engineMachine(devices.reading, null);
+    const gpuGroups = engine ? engineGpus(engine) : { inference: [], other: [], marked: false };
+    const activeGpus = gpuGroups.inference.length > 0 ? gpuGroups.inference : gpuGroups.other;
+    const cpuDev = engine?.devices.find((d) => d.kind === 'cpu') ?? null;
+    const ramDev = engine ? engineRam(engine) : null;
 
-    const deviceGpuUtils = gpus.map((g) => g.readouts.util).filter((n): n is number => n != null);
-    const gpuPct = deviceGpuUtils.length ? Math.max(...deviceGpuUtils) : (stats?.gpuPercent ?? null);
+    const gpuUtils = activeGpus.map((g) => g.readouts.util).filter((n): n is number => n != null);
+    const gpuPct = gpuUtils.length ? Math.max(...gpuUtils) : (stats?.gpuPercent ?? null);
 
-    // VRAM: prefer /api/engine/devices memUsedBytes/memTotalBytes; fall back to /api/stats vramGb or placement bytes.
-    const gpuUsedList = gpus.map((g) => g.memUsedBytes).filter((n): n is number => n != null);
-    const gpuTotalList = gpus.map((g) => g.memTotalBytes).filter((n): n is number => n != null);
-    const deviceVramUsed = gpuUsedList.length ? gpuUsedList.reduce((a, b) => a + b, 0) : null;
-    const deviceVramTotal = gpuTotalList.length ? gpuTotalList.reduce((a, b) => a + b, 0) : null;
+    // Combined VRAM used / total only across active GPUs that report both fields.
+    const pairedGpus = activeGpus.filter((g) => g.memUsedBytes != null && g.memTotalBytes != null);
+    let deviceVramUsed: number | null = null;
+    let deviceVramTotal: number | null = null;
+    if (pairedGpus.length > 0) {
+      deviceVramUsed = pairedGpus.reduce((acc, g) => acc + (g.memUsedBytes ?? 0), 0);
+      deviceVramTotal = pairedGpus.reduce((acc, g) => acc + (g.memTotalBytes ?? 0), 0);
+    } else {
+      const usedOnly = activeGpus.map((g) => g.memUsedBytes).filter((n): n is number => n != null);
+      if (usedOnly.length > 0) deviceVramUsed = usedOnly.reduce((a, b) => a + b, 0);
+    }
+
     let placementGpuBytes: number | null = null;
-    if (placement?.models.length) {
+    if (placement) {
       let sum = 0;
       let any = false;
-      for (const pm of placement.models) {
-        for (const part of pm.parts) {
+      for (const m of placement.models) {
+        for (const part of m.parts) {
           if (!/^gpu/i.test(part.deviceId)) continue;
           const b = (part.weightsBytes ?? 0) + (part.kvBytes ?? 0) + (part.computeBytes ?? 0);
           if (b > 0) { sum += b; any = true; }
@@ -153,12 +160,14 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
       if (any) placementGpuBytes = sum;
     }
     const vramUsedBytes = deviceVramUsed ?? (stats?.vramGb != null ? stats.vramGb * 1024 ** 3 : placementGpuBytes);
-    const vramTotalBytes = deviceVramTotal;
+    const vramTotalBytes = deviceVramUsed != null ? deviceVramTotal : null;
     const vramPct = vramUsedBytes != null && vramTotalBytes != null && vramTotalBytes > 0
       ? Math.min(100, Math.max(0, (vramUsedBytes / vramTotalBytes) * 100))
       : null;
 
-    const cpuPct = cpuDev?.readouts.util ?? stats?.cpuPercent ?? null;
+    const deviceCpuPct = cpuDev?.readouts.util ?? null;
+    const cpuPct = deviceCpuPct ?? stats?.cpuPercent ?? null;
+    const cpuIsEngineFallback = deviceCpuPct == null && stats?.cpuPercent != null;
     const ramUsedBytes = ramDev?.memUsedBytes ?? null;
     const ramTotalBytes = ramDev?.memTotalBytes ?? null;
     const ramPct = ramUsedBytes != null && ramTotalBytes != null && ramTotalBytes > 0
@@ -189,6 +198,7 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
       vramTotalBytes,
       vramPct,
       cpuPct,
+      cpuIsEngineFallback,
       ramUsedBytes,
       ramTotalBytes,
       ramPct,
@@ -202,9 +212,6 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
       contextPct,
     };
   }, [devices.reading, placement, stats, models, loadedChatModels]);
-
-  const activeObj = chatModels.find((m) => m.name === selectedModel) ?? null;
-  const activeLoaded = activeObj ? isResident(activeObj) : false;
 
   const handleRouting = async (next: 'auto' | 'manual') => {
     if (opBusy || next === routing) return;
@@ -222,16 +229,18 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
     }
   };
 
-  const handlePickModel = async (name: string) => {
+  // Changes only the primary chat default role ("smart") without overwriting "fast" or other roles.
+  const handlePickDefaultModel = async (name: string) => {
+    if (!rolesReply || !models || !name || opBusy !== null) return;
+    const prev = selectedModel;
     setSelectedModel(name);
-    setInUsePrompt(null);
-    if (!rolesReply || !models) return;
-    setOpBusy('model');
     setNotice(null);
+    setOpBusy('model');
     try {
-      const nextDraft = { ...rolesReply.roles, fast: name, smart: name };
+      const nextDraft = { ...rolesReply.roles, smart: name };
       const plan = buildRolesBody(nextDraft, rolesReply, models);
-      if (plan.unresolved.length > 0) {
+      if (plan.unresolved.length > 0 || plan.body.smart !== name) {
+        setSelectedModel(prev);
         setNotice({ ok: false, text: t('engine.row.roleFailed') });
         return;
       }
@@ -241,6 +250,7 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
       await refreshQuick();
       setNotice({ ok: true, text: t('engine.drawer.saved') });
     } catch (e) {
+      setSelectedModel(prev);
       setNotice({ ok: false, text: plainError(e, t('engine.row.roleFailed')) });
     } finally {
       setOpBusy(null);
@@ -249,7 +259,7 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
 
   const handleLoadToggle = async (verb: 'load' | 'unload', name: string, force = false) => {
     if (!isAdmin || opBusy) return;
-    setOpBusy(verb);
+    setOpBusy(`${verb}:${name}`);
     setNotice(null);
     setInUsePrompt(null);
     try {
@@ -325,6 +335,9 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
       ? t('engine.drawer.contextMax', { max: compactTokens(telemetry.maxContext) })
       : t('engine.live.notMeasured');
 
+  const pickerReady = rolesReply != null && models != null;
+  const selectedInOptions = selectedModel !== '' && chatModels.some((m) => m.name === selectedModel);
+
   const inner = (
     <div id="v2-engine-drawer" data-engine-drawer="" className="flex min-h-0 flex-1 flex-col">
       <div className="flex items-center gap-2 border-b border-border px-4 py-3">
@@ -341,8 +354,12 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
             {t('engine.tune.tokS', { n: formatFixed(telemetry.tokPerSec, 1) })}
           </Badge>
         )}
-        {!isMobile && (
-          <SheetClose className="icon-btn" aria-label={t('common.close')}>
+        {isMobile ? (
+          <DrawerClose className="icon-btn" data-engine-drawer-close="" aria-label={t('common.close')}>
+            <X className="i" strokeWidth={1.75} />
+          </DrawerClose>
+        ) : (
+          <SheetClose className="icon-btn" data-engine-drawer-close="" aria-label={t('common.close')}>
             <X className="i" strokeWidth={1.75} />
           </SheetClose>
         )}
@@ -371,12 +388,14 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
 
             <div className="flex flex-col gap-1 rounded-lg bg-bg p-2.5">
               <div className="flex items-baseline justify-between gap-2 text-xs">
-                <span className="font-medium text-fg">{t('engine.anim.cpu')}</span>
+                <span className="font-medium text-fg" data-metric-label="cpu">
+                  {telemetry.cpuIsEngineFallback ? t('engine.drawer.engineCpu') : t('engine.anim.cpu')}
+                </span>
                 <span className="font-mono tabular-nums text-fg-muted" data-metric="cpu">
                   {telemetry.cpuPct != null ? `${Math.round(telemetry.cpuPct)}%` : t('engine.live.notMeasured')}
                 </span>
               </div>
-              {telemetry.cpuPct != null && <Progress value={Math.min(100, Math.max(0, telemetry.cpuPct))} aria-label={t('engine.anim.cpu')} />}
+              {telemetry.cpuPct != null && <Progress value={Math.min(100, Math.max(0, telemetry.cpuPct))} aria-label={telemetry.cpuIsEngineFallback ? t('engine.drawer.engineCpu') : t('engine.anim.cpu')} />}
               <span className="truncate font-mono text-xs tabular-nums text-fg-subtle" data-metric="ram">
                 {t('engine.anim.ram')}: {ramText}
               </span>
@@ -386,7 +405,7 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
               <div className="flex items-baseline justify-between gap-2 text-xs">
                 <span className="font-medium text-fg">{t('engine.drawer.throughput')}</span>
                 <span className="font-mono tabular-nums text-fg-muted" data-metric="toks">
-                  {telemetry.tokPerSec != null ? t('engine.tune.tokS', { n: formatFixed(telemetry.tokPerSec, 1) }) : t('engine.now.idle')}
+                  {telemetry.tokPerSec != null ? t('engine.tune.tokS', { n: formatFixed(telemetry.tokPerSec, 1) }) : t('engine.tel.idle')}
                 </span>
               </div>
               <span className="truncate font-mono text-xs tabular-nums text-fg-subtle" data-metric="context">
@@ -396,12 +415,17 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
             </div>
 
             <div className="flex flex-col gap-1 rounded-lg bg-bg p-2.5">
-              <span className="text-xs font-medium text-fg">{t('engine.drawer.storage')}</span>
-              <span className="truncate font-mono text-xs tabular-nums text-fg-muted" data-metric="storage">
+              <div className="flex items-baseline justify-between gap-2 text-xs">
+                <span className="font-medium text-fg">{t('engine.drawer.storage')}</span>
+                <span className="font-mono tabular-nums text-fg-muted" data-metric="loaded-count">
+                  {models != null ? `${formatCount(loadedChatModels.length)} ${t('engine.st.loaded')}` : '—'}
+                </span>
+              </div>
+              <span className="truncate font-mono text-xs tabular-nums text-fg-subtle" data-metric="storage">
                 {storageParts.length ? storageParts.join(' · ') : t('engine.live.notMeasured')}
               </span>
               {telemetry.ttft != null && (
-                <span className="truncate text-xs tabular-nums text-fg-subtle">
+                <span className="truncate font-mono text-xs tabular-nums text-fg-subtle">
                   {t('engine.tel.firstToken', { s: formatFixed(telemetry.ttft, 1) })}
                 </span>
               )}
@@ -410,47 +434,62 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
         </section>
 
         {/* 2. Quick model settings */}
-        <section data-engine-drawer-quick-settings="" className="flex flex-col gap-3 border-t border-border pt-4">
-          <h3 className="text-xs font-semibold uppercase tracking-wide text-fg-muted">{t('engine.drawer.quickSettings')}</h3>
+        <section data-engine-drawer-quick="" className="flex flex-col gap-4 border-t border-border pt-4">
+          <h2 className="text-xs font-semibold uppercase tracking-wide text-fg-subtle">{t('engine.drawer.quickSettings')}</h2>
 
-          {/* Auto-route vs Pin */}
+          {/* Default routing for new chats: Auto vs Manual */}
           <div className="flex items-center justify-between gap-2">
             <span className="text-sm text-fg">{t('engine.drawer.routing')}</span>
             <div role="group" aria-label={t('engine.drawer.routing')} data-drawer-routing="" className="inline-flex rounded-lg bg-bg p-0.5 text-xs">
-              {([['auto', t('engine.drawer.routeAuto')], ['manual', t('engine.drawer.routePin')]] as const).map(([val, label]) => (
-                <button
-                  key={val}
-                  type="button"
-                  data-routing-option={val}
-                  aria-pressed={routing === val}
-                  disabled={routing == null || opBusy !== null}
-                  onClick={() => void handleRouting(val)}
-                  className={cn(
-                    'rounded-md px-2.5 py-1 transition-colors duration-instant focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                    routing === val ? 'bg-selected font-medium text-fg' : 'text-fg-muted hover:text-fg',
-                  )}
-                >
-                  {label}
-                </button>
-              ))}
+              <button
+                type="button"
+                data-routing-option="auto"
+                aria-pressed={routing === 'auto'}
+                disabled={opBusy !== null}
+                onClick={() => void handleRouting('auto')}
+                className={cn(
+                  'rounded-md px-2.5 py-1 transition-colors duration-instant focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                  routing === 'auto' ? 'bg-selected font-medium text-fg' : 'text-fg-muted hover:text-fg',
+                )}
+              >
+                {t('engine.drawer.routeAuto')}
+              </button>
+              <button
+                type="button"
+                data-routing-option="manual"
+                aria-pressed={routing === 'manual'}
+                disabled={opBusy !== null}
+                onClick={() => void handleRouting('manual')}
+                className={cn(
+                  'rounded-md px-2.5 py-1 transition-colors duration-instant focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                  routing === 'manual' ? 'bg-selected font-medium text-fg' : 'text-fg-muted hover:text-fg',
+                )}
+              >
+                {t('engine.drawer.routePin')}
+              </button>
             </div>
           </div>
 
-          {/* Active / default model picker + Load/Unload */}
+          {/* Default chat model picker (updates Smart role only; never overwrites Fast) */}
           <div className="flex flex-col gap-2">
-            <label className="flex flex-col gap-1 text-xs text-fg-muted">
+            <label className="flex flex-col gap-1.5 text-sm text-fg">
               <span>{t('engine.drawer.activeModel')}</span>
               {chatModels.length > 0 ? (
                 <select
                   data-drawer-model-picker=""
                   value={selectedModel}
-                  disabled={opBusy !== null}
-                  onChange={(e) => void handlePickModel(e.target.value)}
-                  className="min-h-touch w-full rounded-md bg-field px-2.5 text-sm text-fg outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  disabled={!pickerReady || opBusy !== null}
+                  onChange={(e) => void handlePickDefaultModel(e.target.value)}
+                  className="min-h-touch w-full rounded-md bg-field px-2.5 text-sm text-fg outline-none focus-visible:ring-2 focus-visible:ring-brand disabled:opacity-50"
                 >
+                  {!selectedInOptions && (
+                    <option value={selectedModel} disabled>
+                      {selectedModel ? modelDisplayName(selectedModel) : t('common.loading')}
+                    </option>
+                  )}
                   {chatModels.map((m) => (
                     <option key={m.name} value={m.name}>
-                      {modelDisplayName(m.name)}{isResident(m) ? ` (${t('engine.drawer.loadedBadge')})` : ''}{m.sizeGB != null ? ` · ${formatSizeGB(m.sizeGB)}` : ''}
+                      {modelDisplayName(m.name)}{isResident(m) ? ` · ${t('engine.st.loaded')}` : ''}
                     </option>
                   ))}
                 </select>
@@ -458,39 +497,63 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
                 <span className="text-xs text-fg-subtle">{models == null ? t('common.loading') : t('engine.drawer.noChatModels')}</span>
               )}
             </label>
-
-            {activeObj && (
-              <div className="flex items-center justify-between gap-2">
-                <Badge variant={activeLoaded ? 'default' : 'outline'} className="text-xs">
-                  {activeLoaded ? t('engine.drawer.loadedBadge') : t('engine.drawer.readyBadge')}
-                </Badge>
-                {isAdmin && (
-                  <Button
-                    size="sm"
-                    variant={activeLoaded ? 'outline' : 'secondary'}
-                    data-drawer-load-toggle={activeLoaded ? 'unload' : 'load'}
-                    disabled={opBusy !== null}
-                    onClick={() => void handleLoadToggle(activeLoaded ? 'unload' : 'load', activeObj.name)}
-                  >
-                    {opBusy === 'load' ? t('engine.drawer.loading')
-                      : opBusy === 'unload' ? t('engine.drawer.unloading')
-                      : activeLoaded ? t('engine.drawer.unload') : t('engine.drawer.load')}
-                  </Button>
-                )}
-              </div>
-            )}
-
-            {inUsePrompt && (
-              <div role="alert" className="flex flex-col gap-2 rounded-md bg-danger/10 p-2.5 text-xs text-fg">
-                <p>{t('engine.drawer.inUse')}</p>
-                {inUsePrompt.canForce && (
-                  <Button size="sm" variant="destructive" className="self-start" onClick={() => void handleLoadToggle('unload', inUsePrompt.name, true)}>
-                    {t('engine.drawer.forceUnload')}
-                  </Button>
-                )}
-              </div>
-            )}
           </div>
+
+          {/* Installed local models with independent per-model Load / Unload */}
+          {chatModels.length > 0 && (
+            <div className="flex flex-col gap-2">
+              <span className="text-xs font-medium text-fg-muted">{t('engine.drawer.modelsList')}</span>
+              <ul data-drawer-models-list="" className="flex flex-col gap-1.5">
+                {chatModels.map((m) => {
+                  const resident = isResident(m);
+                  const rowBusyLoad = opBusy === `load:${m.name}`;
+                  const rowBusyUnload = opBusy === `unload:${m.name}`;
+                  return (
+                    <li key={m.name} data-drawer-model-row={m.name} className="flex flex-col gap-2 rounded-lg bg-bg px-2.5 py-2">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <StatusDot state={resident ? 'running' : 'idle'} />
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-xs font-medium text-fg" title={m.name}>{modelDisplayName(m.name)}</div>
+                          <div className="text-xs tabular-nums text-fg-subtle">
+                            {resident ? t('engine.drawer.loadedBadge') : t('engine.drawer.readyBadge')}
+                            {m.sizeGB != null ? ` · ${formatSizeGB(m.sizeGB)}` : ''}
+                          </div>
+                        </div>
+                        {isAdmin ? (
+                          <Button
+                            size="sm"
+                            variant={resident ? 'outline' : 'secondary'}
+                            data-drawer-load-toggle={resident ? 'unload' : 'load'}
+                            data-drawer-model-action={m.name}
+                            disabled={opBusy !== null}
+                            onClick={() => void handleLoadToggle(resident ? 'unload' : 'load', m.name)}
+                          >
+                            {rowBusyLoad ? t('engine.drawer.loading')
+                              : rowBusyUnload ? t('engine.drawer.unloading')
+                              : resident ? t('engine.drawer.unload') : t('engine.drawer.load')}
+                          </Button>
+                        ) : (
+                          <Badge variant={resident ? 'default' : 'outline'} className="shrink-0 text-xs">
+                            {resident ? t('engine.drawer.loadedBadge') : t('engine.drawer.readyBadge')}
+                          </Badge>
+                        )}
+                      </div>
+                      {inUsePrompt && inUsePrompt.name === m.name && (
+                        <div role="alert" className="flex flex-col gap-2 rounded-md bg-danger/10 p-2 text-xs text-fg">
+                          <p>{t('engine.drawer.inUse')}</p>
+                          {inUsePrompt.canForce && (
+                            <Button size="sm" variant="destructive" className="self-start" onClick={() => void handleLoadToggle('unload', inUsePrompt.name, true)}>
+                              {t('engine.drawer.forceUnload')}
+                            </Button>
+                          )}
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          )}
 
           {/* Reasoning effort */}
           <div className="flex items-center justify-between gap-2">
@@ -546,7 +609,7 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
   if (isMobile) {
     return (
       <Drawer open={open} onOpenChange={onOpenChange}>
-        <DrawerContent className="flex max-h-dvh flex-col p-0">
+        <DrawerContent className="flex max-h-sheet flex-col p-0">
           <DrawerTitle className="sr-only">{t('engine.drawer.title')}</DrawerTitle>
           <DrawerDescription className="sr-only">{t('engine.drawer.desc')}</DrawerDescription>
           {inner}
