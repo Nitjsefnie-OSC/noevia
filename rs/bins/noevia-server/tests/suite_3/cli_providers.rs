@@ -92,10 +92,21 @@ impl World {
     }
 
     async fn runner(&self) -> cli_runner::Handle {
+        self.runner_with(false).await
+    }
+
+    /// With the account sidecars of slice 3a: the fake sidecar under python3 (no egress proxy in tests).
+    async fn runner_with(&self, sidecar: bool) -> cli_runner::Handle {
         let mut cfg =
             cli_runner::config::Config::defaults(self.homes.clone(), self.run.clone(), fixtures());
         cfg.admission.meminfo = self.meminfo.clone();
         cfg.admission.cgroup_dir = self.run.join("no-cgroup");
+        if sidecar {
+            cfg.sidecar_node = python3();
+            cfg.sidecar_script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../cli-runner/tests/fixtures/sidecar/fake-sidecar.py");
+            cfg.sidecar_allow_no_proxy = true;
+        }
         cli_runner::start(cfg).await.unwrap()
     }
 
@@ -104,7 +115,21 @@ impl World {
     }
 }
 
+fn python3() -> PathBuf {
+    for d in ["/usr/bin", "/usr/local/bin", "/bin"] {
+        let p = Path::new(d).join("python3");
+        if p.is_file() {
+            return p;
+        }
+    }
+    panic!("python3 is needed for the turn tests");
+}
+
 async fn front(w: &World, flag: bool) -> std::net::SocketAddr {
+    front_with(w, flag, false).await
+}
+
+async fn front_with(w: &World, flag: bool, turns: bool) -> std::net::SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let env = HashMap::from([
@@ -122,6 +147,10 @@ async fn front(w: &World, flag: bool) -> std::net::SocketAddr {
         (
             "NOEVIA_FEATURE_CLI_SIGN_IN",
             if flag { "1" } else { "0" }.to_string(),
+        ),
+        (
+            "NOEVIA_FEATURE_CLI_TURNS",
+            if turns { "1" } else { "0" }.to_string(),
         ),
         (
             "NOEVIA_CLI_RUNNER_SOCKET",
@@ -927,4 +956,230 @@ async fn deleting_an_account_wipes_its_sign_ins() {
     );
     let state = std::fs::read_to_string(w.homes.join(".runner/state.json")).unwrap();
     assert!(!state.contains(&hex(B)), "the uid is retired");
+}
+
+// ---- Slice 3b: owner-started Claude turns (`cliTurns`) ----
+
+const TURN: &str = "/api/cli-providers/claude/turn";
+
+/// Shuts the runner down when dropped, a failing test's panic included, so no account sidecar outlives its test.
+struct Shutdown(Option<cli_runner::Handle>);
+
+impl Drop for Shutdown {
+    fn drop(&mut self) {
+        if let Some(h) = self.0.take() {
+            h.shutdown();
+        }
+    }
+}
+
+/// A turn POST read as SSE until `until` arrives (or the stream ends, or `secs`). Returns the status and the text.
+async fn turn_sse(
+    addr: std::net::SocketAddr,
+    cookie: &str,
+    body: &str,
+    until: &str,
+    secs: u64,
+) -> (u16, String) {
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    s.write_all(request(addr, "POST", TURN, cookie, "", body, true).as_bytes())
+        .await
+        .unwrap();
+    read_until(&mut s, until, secs).await
+}
+
+async fn read_until(s: &mut TcpStream, until: &str, secs: u64) -> (u16, String) {
+    let mut got = Vec::new();
+    let end = Instant::now() + Duration::from_secs(secs);
+    let mut buf = [0u8; 8192];
+    while Instant::now() < end {
+        match tokio::time::timeout(Duration::from_millis(100), s.read(&mut buf)).await {
+            Ok(Ok(0)) => break,
+            Ok(Ok(n)) => {
+                got.extend_from_slice(&buf[..n]);
+                if String::from_utf8_lossy(&got).contains(until) {
+                    break;
+                }
+            }
+            Ok(Err(_)) => break,
+            Err(_) => {}
+        }
+    }
+    let text = String::from_utf8_lossy(&got).into_owned();
+    let status = text
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    (status, text)
+}
+
+/// The `data:` payloads of an SSE text.
+fn data_frames(text: &str) -> Vec<Value> {
+    text.lines()
+        .filter_map(|l| l.strip_prefix("data: "))
+        .filter_map(|v| serde_json::from_str(v).ok())
+        .collect()
+}
+
+fn sidecar_home(w: &World) -> PathBuf {
+    w.homes.join(format!("{FIRST_UID}/claude"))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn turns_need_their_own_flag_a_post_and_exactly_the_typed_prompt() {
+    let w = World::new();
+    let _runner = Shutdown(Some(w.runner_with(true).await));
+    let sign_in_only = front_with(&w, true, false).await;
+    let turns_without_sign_in = front_with(&w, false, true).await;
+    let on = front_with(&w, true, true).await;
+    // No session: 401 first; no CSRF: 403; then the flags.
+    assert_eq!(
+        call(on, "POST", TURN, ANON, r#"{"prompt":"x"}"#)
+            .await
+            .status,
+        401
+    );
+    assert_eq!(
+        raw(on, "POST", TURN, MEMBER, r#"{"prompt":"x"}"#, false)
+            .await
+            .status,
+        403
+    );
+    for addr in [sign_in_only, turns_without_sign_in] {
+        for p in [TURN, "/api/cli-providers/claude/turn/cancel"] {
+            let r = call(addr, "POST", p, MEMBER, r#"{"prompt":"x"}"#).await;
+            assert_eq!(r.status, 404, "{p}: {}", r.body);
+        }
+    }
+    // Both flags on: Claude only, POST only.
+    assert_eq!(
+        call(
+            on,
+            "POST",
+            "/api/cli-providers/agy/turn",
+            MEMBER,
+            r#"{"prompt":"x"}"#
+        )
+        .await
+        .status,
+        404
+    );
+    let r = call(on, "GET", TURN, MEMBER, "").await;
+    assert_eq!(r.status, 405);
+    assert!(r.headers.contains("allow: post"), "{}", r.headers);
+    // Exactly the prompt the person typed (and model, effort): any other field, an empty prompt or a bad effort is 400,
+    // and nothing reaches the sidecar.
+    for body in [
+        r#"{"prompt":"x","space":"diary"}"#,
+        r#"{"prompt":"x","projectId":"p1"}"#,
+        r#"{"prompt":"x","chatId":"c1"}"#,
+        r#"{"prompt":""}"#,
+        r#"{"prompt":"x","effort":"turbo"}"#,
+        r#"{"prompt":"x","model":"bad model"}"#,
+        r#"{}"#,
+        "not json",
+    ] {
+        let r = call(on, "POST", TURN, MEMBER, body).await;
+        assert_eq!(r.status, 400, "{body}: {}", r.body);
+    }
+    assert!(
+        !sidecar_home(&w).join("turns.jsonl").exists(),
+        "nothing reached a sidecar"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_started_turn_streams_only_the_glue_s_events_then_end() {
+    let w = World::new();
+    let _runner = Shutdown(Some(w.runner_with(true).await));
+    let on = front_with(&w, true, true).await;
+    let (status, text) = turn_sse(
+        on,
+        MEMBER,
+        r#"{"prompt":"hello","model":"sonnet","effort":"low"}"#,
+        r#""t":"end""#,
+        20,
+    )
+    .await;
+    assert_eq!(status, 200, "{text}");
+    assert!(
+        text.to_ascii_lowercase()
+            .contains("content-type: text/event-stream"),
+        "{text}"
+    );
+    let frames = data_frames(&text);
+    let kinds: Vec<String> = frames
+        .iter()
+        .map(|f| match f["t"].as_str().unwrap() {
+            "turn" => f["ev"]["type"].as_str().unwrap().to_owned(),
+            t => t.to_owned(),
+        })
+        .collect();
+    assert_eq!(kinds, ["init", "text", "result", "end"], "{text}");
+    assert_eq!(frames[0]["ev"]["model"], "sonnet");
+    assert_eq!(frames[1]["ev"]["text"], "echo:hello");
+    assert!(
+        !text.contains("never relayed"),
+        "an unknown event kind is dropped"
+    );
+    let sent = std::fs::read_to_string(sidecar_home(&w).join("turns.jsonl")).unwrap();
+    let sent: Value = serde_json::from_str(sent.lines().next().unwrap()).unwrap();
+    assert_eq!(sent["prompt"], "hello");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancel_stops_a_running_turn_and_a_closed_browser_cancels_it_too() {
+    let w = World::new();
+    let _runner = Shutdown(Some(w.runner_with(true).await));
+    let on = front_with(&w, true, true).await;
+    let cancelled = sidecar_home(&w).join("cancelled");
+    // Cancel through the route.
+    let slow = tokio::spawn(turn_sse(
+        on,
+        MEMBER,
+        r#"{"prompt":"slow"}"#,
+        r#""t":"end""#,
+        20,
+    ));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !sidecar_home(&w).join("turns.jsonl").exists() {
+        assert!(
+            Instant::now() < deadline,
+            "the turn never reached the sidecar"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let r = call(
+        on,
+        "POST",
+        "/api/cli-providers/claude/turn/cancel",
+        MEMBER,
+        "{}",
+    )
+    .await;
+    assert_eq!(r.status, 204, "{}", r.body);
+    let (status, text) = slow.await.unwrap();
+    assert_eq!(status, 200);
+    let frames = data_frames(&text);
+    assert_eq!(frames.last().unwrap()["t"], "end", "{text}");
+    assert!(frames.iter().any(|f| f["ev"]["type"] == "error"), "{text}");
+    assert!(cancelled.exists());
+    std::fs::remove_file(&cancelled).unwrap();
+    // A browser that goes away mid-turn: the turn is cancelled in the runner.
+    let mut s = TcpStream::connect(on).await.unwrap();
+    s.write_all(request(on, "POST", TURN, MEMBER, "", r#"{"prompt":"slow"}"#, true).as_bytes())
+        .await
+        .unwrap();
+    let (status, text) = read_until(&mut s, r#""type":"init""#, 20).await;
+    assert_eq!(status, 200, "{text}");
+    drop(s);
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while !cancelled.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "closing the browser did not cancel the turn"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }

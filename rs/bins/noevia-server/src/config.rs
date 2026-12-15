@@ -31,6 +31,9 @@ pub const MEMORY_SETTINGS: &str = "NOEVIA_FEATURE_MEMORY_SETTINGS";
 /// pinned 23-flag catalog (that catalog and the front/core feature wire are fixed to noevia-core's
 /// registry), so like `aiProviders` it is this operator switch only.
 pub const CLI_SIGN_IN: &str = "NOEVIA_FEATURE_CLI_SIGN_IN";
+/// The `cliTurns` flag (sign-in slice 3b, see [`Config::cli_turns`]): owner-started turns through the account's own
+/// signed-in CLI. An operator switch only, default off; it needs `cliSignIn` too.
+pub const CLI_TURNS: &str = "NOEVIA_FEATURE_CLI_TURNS";
 /// The CLI runner's Unix socket (cli_provider_routes.rs); unset: the routes answer 503.
 pub const CLI_RUNNER_SOCKET: &str = "NOEVIA_CLI_RUNNER_SOCKET";
 /// The runner's capability key file (default: `cap.key` beside the socket).
@@ -149,6 +152,9 @@ pub struct Config {
     /// `NOEVIA_FEATURE_CLI_SIGN_IN` (the `cliSignIn` flag, default off): `/api/cli-providers/*`
     /// (cli_provider_routes.rs); off, every method there is 404 after the session gate.
     pub cli_sign_in: bool,
+    /// `NOEVIA_FEATURE_CLI_TURNS` (the `cliTurns` flag, default off): `POST /api/cli-providers/claude/turn` and
+    /// `…/turn/cancel`; off (or `cliSignIn` off), both are 404 after the session gate.
+    pub cli_turns: bool,
     /// The CLI runner's socket and key file (`NOEVIA_CLI_RUNNER_SOCKET`, `NOEVIA_CLI_RUNNER_KEY_FILE`).
     pub cli_runner: Option<crate::cli_provider_routes::RunnerPaths>,
     /// `NOEVIA_WORKSPACE_N8N_UPSTREAM` (`http://<service name or loopback IP>:<port>`): the n8n workspace
@@ -935,6 +941,9 @@ impl Config {
         let cli_sign_in = server_features::parse_env(get(CLI_SIGN_IN).as_deref())
             .map_err(|e| format!("{CLI_SIGN_IN}: {e}"))?
             .unwrap_or(false);
+        let cli_turns = server_features::parse_env(get(CLI_TURNS).as_deref())
+            .map_err(|e| format!("{CLI_TURNS}: {e}"))?
+            .unwrap_or(false);
         let cli_runner = crate::cli_provider_routes::RunnerPaths::from_env(
             get(CLI_RUNNER_SOCKET),
             get(CLI_RUNNER_KEY_FILE),
@@ -1032,6 +1041,7 @@ impl Config {
             gateway_total_s,
             gateway_idle_s,
             cli_sign_in,
+            cli_turns,
             cli_runner,
             workspace_n8n,
             n8n_api_key,
