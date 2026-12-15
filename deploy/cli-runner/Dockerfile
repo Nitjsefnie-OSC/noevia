@@ -36,10 +36,24 @@ RUN --mount=type=bind,source=cli-pins,target=/cli-pins \
       echo "${FREEBUFF_SHA256}  /cli-pins/freebuff-${FREEBUFF_VERSION}" | sha256sum -c -; \
       install -m 0755 "/cli-pins/freebuff-${FREEBUFF_VERSION}" /opt/noevia-cli/bin/freebuff; fi
 
+# The turn sidecar (sign-in slice 3a/3c, deploy/cli-runner/sidecar): Node 22.24.0 and the glue with its locked
+# dependencies (`npm ci --ignore-scripts`: every package by integrity from package-lock.json, nothing runs at install;
+# the same install CI's sidecar canary runs). Only src/ is copied: vendor/ is checked by check-vendor.sh and not used
+# yet. The runner starts it per account (config.rs: /opt/noevia-cli/node/bin/node, /opt/noevia-cli/sidecar/src/
+# server.mjs); without it a turn is refused as not installed. Turns stay off until `cliTurns`.
+FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS sidecar
+WORKDIR /opt/noevia-cli/sidecar
+COPY sidecar/package.json sidecar/package-lock.json ./
+RUN npm ci --ignore-scripts --omit=dev --no-audit --no-fund
+COPY sidecar/src ./src
+
 FROM debian:bookworm-slim@sha256:7c7b2c966bc9ee8cedfeef67e0e279108992c77681fa595db4a9d65c06ccc587 AS runtime
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
+# libstdc++6: the Node binary links it.
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libstdc++6 && rm -rf /var/lib/apt/lists/*
 COPY --from=build /src/target/release/cli-runner /usr/local/bin/cli-runner
 COPY --from=clis /opt/noevia-cli /opt/noevia-cli
+COPY --from=sidecar /usr/local/bin/node /opt/noevia-cli/node/bin/node
+COPY --from=sidecar /opt/noevia-cli/sidecar /opt/noevia-cli/sidecar
 # Root with only the capabilities compose.cli-runner.yaml adds; every CLI runs as its account's uid.
 USER 0:0
 ENTRYPOINT ["/usr/local/bin/cli-runner"]
