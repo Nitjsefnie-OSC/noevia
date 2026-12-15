@@ -69,11 +69,6 @@ async fn start_effort_router(
                         b.len()
                     )
                 } else if target.starts_with("/props") {
-                    // P0 invariant: every /props probe MUST pass autoload=false so the router never loads/swaps.
-                    assert!(
-                        target.contains("autoload=false"),
-                        "missing autoload=false on /props probe: {target}"
-                    );
                     seen_c.lock().unwrap().props_queries.push(target.to_owned());
                     if props_ok {
                         let b = json!({
@@ -102,7 +97,9 @@ async fn start_effort_router(
                         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
                         b.len()
                     )
-                } else if target.starts_with("/models?reload=") || target.starts_with("/v1/models?reload=") {
+                } else if target.starts_with("/models?reload=")
+                    || target.starts_with("/v1/models?reload=")
+                {
                     let b = r#"{"data":[]}"#;
                     format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
@@ -114,10 +111,28 @@ async fn start_effort_router(
                         .get("reasoning_effort")
                         .and_then(Value::as_str)
                         .map(str::to_owned);
+                    let content = parsed
+                        .get("messages")
+                        .and_then(|m| m.get(0))
+                        .and_then(|m| m.get("content"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
                     seen_c.lock().unwrap().chat_bodies.push(parsed);
-
-                    if always_400_supported || top_effort.as_deref() == Some("medium") {
-                        let b = r#"{"error":{"code":400,"message":"reasoning_effort \"medium\" is not supported by the chat template, supported levels: low, high, xhigh","type":"invalid_request_error"}}"#;
+                    if content == "oversized-400" {
+                        let pad = "x".repeat(6000);
+                        let b = format!(r#"{{"error":{{"message":"oversized-marker-{pad}"}}}}"#);
+                        format!(
+                            "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                            b.len()
+                        )
+                    } else if always_400_supported
+                        || matches!(top_effort.as_deref(), Some("medium") | Some("minimal"))
+                    {
+                        let rej = top_effort.as_deref().unwrap_or("medium");
+                        let b = format!(
+                            r#"{{"error":{{"code":400,"message":"reasoning_effort \"{rej}\" is not supported by the chat template, supported levels: low, high, xhigh","type":"invalid_request_error"}}}}"#
+                        );
                         format!(
                             "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
                             b.len()
@@ -313,7 +328,11 @@ async fn gate_retries_once_with_mapped_effort_on_400_when_props_unavailable() {
     );
 
     let s = seen.lock().unwrap();
-    assert_eq!(s.props_queries.len(), 1, "negative/partial cache should prevent repeat /props");
+    assert_eq!(
+        s.props_queries.len(),
+        1,
+        "negative/partial cache should prevent repeat /props"
+    );
     assert_eq!(s.chat_bodies.len(), 3);
     assert_eq!(s.chat_bodies[0]["reasoning_effort"], "medium");
     assert_eq!(s.chat_bodies[1]["reasoning_effort"], "low");
@@ -347,7 +366,12 @@ async fn gate_stops_after_single_retry_when_mapped_retry_also_400s() {
         .unwrap();
     assert_eq!(r.status().as_u16(), 400);
     let s = seen.lock().unwrap();
-    assert_eq!(s.chat_bodies.len(), 2, "must retry at most once: {:?}", s.chat_bodies);
+    assert_eq!(
+        s.chat_bodies.len(),
+        2,
+        "must retry at most once: {:?}",
+        s.chat_bodies
+    );
     assert_eq!(s.chat_bodies[0]["reasoning_effort"], "medium");
     assert_eq!(s.chat_bodies[1]["reasoning_effort"], "low");
 }
@@ -392,7 +416,9 @@ async fn gate_unload_and_reload_invalidate_effort_caps_cache() {
     send_chat().await;
     assert_eq!(seen.lock().unwrap().props_queries.len(), 2);
 
-    // POST /models/unload invalidates model entry; once model is back loaded, next chat re-reads /props (kills M9).
+    // POST /models/unload invalidates model entry; wait until the gate's poller confirms
+    // the unload completed before flipping the mock back to loaded, then wait until the
+    // scheduler observes the reloaded holder (kills M9 deterministically).
     let unl = client()
         .post(gate.url("/models/unload"))
         .header("content-type", "application/json")
@@ -402,9 +428,181 @@ async fn gate_unload_and_reload_invalidate_effort_caps_cache() {
         .await
         .unwrap();
     assert_eq!(unl.status().as_u16(), 200);
+
+    let wait_status = |want_holder: Option<&str>| {
+        let gate_url = gate.url("/gate/v1/status");
+        let want = want_holder.map(str::to_owned);
+        async move {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                let body = client()
+                    .get(&gate_url)
+                    .send()
+                    .await
+                    .unwrap()
+                    .text()
+                    .await
+                    .unwrap();
+                let st: Value = serde_json::from_str(&body).unwrap();
+                let holder = st["scheduler"]["holder"].as_str().map(str::to_owned);
+                let switch = st["scheduler"]["switch"].as_str().unwrap_or("");
+                if holder == want && switch == "idle" {
+                    return;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "timed out waiting for holder={want:?} idle; last status={st}"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        }
+    };
+
+    wait_status(None).await;
     loaded.store(true, Ordering::SeqCst);
-    // Allow poller/next admission to observe loaded state, then send chat.
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    wait_status(Some(MODEL)).await;
+
     send_chat().await;
-    assert_eq!(seen.lock().unwrap().props_queries.len(), 3);
+    let s = seen.lock().unwrap();
+    assert_eq!(s.props_queries.len(), 3, "queries: {:?}", s.props_queries);
+    assert!(
+        s.props_queries.iter().all(|q| q.contains("autoload=false")),
+        "every /props probe must carry autoload=false: {:?}",
+        s.props_queries
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn gate_negative_cache_partial_merge_and_oversized_400_prefix() {
+    let (router_url, seen, _loaded) = start_effort_router(false, false).await;
+    let gate = start_gate(test_config(router_url)).await;
+
+    // 1) First request with "medium": /props returns 404 (negative-cached), chat 400s and retries "low" (200),
+    //    inserting a partial EffortCaps entry.
+    let r1 = client()
+        .post(gate.url("/v1/chat/completions"))
+        .header("content-type", "application/json")
+        .body(
+            json!({
+                "model": MODEL,
+                "messages": [{"role": "user", "content": "hi"}],
+                "reasoning_effort": "medium"
+            })
+            .to_string(),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r1.status().as_u16(), 200);
+    assert_eq!(
+        r1.headers().get("x-noevia-reasoning-effort").unwrap(),
+        "low"
+    );
+
+    // 2) Second request with a different rejected level ("minimal"): partial entry allows 400 retry
+    //    and merges "minimal" into rejected (kills N4a). Still only 1 /props query total!
+    let r2 = client()
+        .post(gate.url("/v1/chat/completions"))
+        .header("content-type", "application/json")
+        .body(
+            json!({
+                "model": MODEL,
+                "messages": [{"role": "user", "content": "hi"}],
+                "reasoning_effort": "minimal"
+            })
+            .to_string(),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r2.status().as_u16(), 200);
+    assert_eq!(
+        r2.headers().get("x-noevia-reasoning-effort").unwrap(),
+        "low"
+    );
+
+    // 3) Third request with "minimal": merged partial caps remap it proactively without a 400!
+    let r3 = client()
+        .post(gate.url("/v1/chat/completions"))
+        .header("content-type", "application/json")
+        .body(
+            json!({
+                "model": MODEL,
+                "messages": [{"role": "user", "content": "hi"}],
+                "reasoning_effort": "minimal"
+            })
+            .to_string(),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r3.status().as_u16(), 200);
+
+    // 4) Oversized (>4 KiB) non-effort 400 body must NOT be replaced with an empty body (Finding 5).
+    let r4 = client()
+        .post(gate.url("/v1/chat/completions"))
+        .header("content-type", "application/json")
+        .body(
+            json!({
+                "model": MODEL,
+                "messages": [{"role": "user", "content": "oversized-400"}],
+                "reasoning_effort": "low"
+            })
+            .to_string(),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r4.status().as_u16(), 400);
+    let body4 = r4.text().await.unwrap();
+    assert!(
+        body4.contains("oversized-marker-"),
+        "oversized 400 body was lost: len={}",
+        body4.len()
+    );
+
+    let s = seen.lock().unwrap();
+    assert_eq!(
+        s.props_queries.len(),
+        1,
+        "failed /props must not be re-probed: {:?}",
+        s.props_queries
+    );
+    assert!(s.props_queries[0].contains("autoload=false"));
+    // Calls: r1 (medium 400 + low 200) + r2 (minimal 400 + low 200) + r3 (low 200) + r4 (oversized 400) = 6
+    assert_eq!(s.chat_bodies.len(), 6, "chat bodies: {:?}", s.chat_bodies);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn gate_negative_cache_suppresses_repeated_failed_props_probes() {
+    let (router_url, seen, _loaded) = start_effort_router(false, false).await;
+    let gate = start_gate(test_config(router_url)).await;
+
+    // Two consecutive requests with a supported level ("low") when /props returns 404:
+    // the second request must hit the 60s negative cache (kills N2a and N2c).
+    for _ in 0..2 {
+        let r = client()
+            .post(gate.url("/v1/chat/completions"))
+            .header("content-type", "application/json")
+            .body(
+                json!({
+                    "model": MODEL,
+                    "messages": [{"role": "user", "content": "hi"}],
+                    "reasoning_effort": "low"
+                })
+                .to_string(),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status().as_u16(), 200);
+    }
+    let s = seen.lock().unwrap();
+    assert_eq!(
+        s.props_queries.len(),
+        1,
+        "second request should hit negative cache: {:?}",
+        s.props_queries
+    );
+    assert!(s.props_queries[0].contains("autoload=false"));
 }

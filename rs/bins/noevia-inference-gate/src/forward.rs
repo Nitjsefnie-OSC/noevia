@@ -206,7 +206,7 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                     Err(_) => UnloadOutcome::Failed,
                 };
                 task_gate.effort_caps.invalidate(&canonical);
-            task_gate.with(|inner, now| inner.sched.unload_result(now, &canonical, outcome));
+                task_gate.with(|inner, now| inner.sched.unload_result(now, &canonical, outcome));
                 task_gate.kick();
                 let response = match answer {
                     Ok(upstream) => respond_with(upstream, None),
@@ -492,16 +492,23 @@ async fn send_model_request(
             .map_or(Duration::from_secs(5), |ms| {
                 Duration::from_millis(ms).min(Duration::from_secs(5))
             });
-        let (up_parts, up_body) = upstream.into_parts();
-        let collected = tokio::time::timeout(
-            sniff_timeout,
-            http_body_util::Limited::new(up_body, MAX_ERROR_SNIFF).collect(),
-        )
+        let (up_parts, mut up_body) = upstream.into_parts();
+        let mut sniff_buf = Vec::new();
+        let _ = tokio::time::timeout(sniff_timeout, async {
+            while sniff_buf.len() < MAX_ERROR_SNIFF {
+                match up_body.frame().await {
+                    Some(Ok(frame)) => {
+                        if let Ok(data) = frame.into_data() {
+                            let take = (MAX_ERROR_SNIFF - sniff_buf.len()).min(data.len());
+                            sniff_buf.extend_from_slice(&data[..take]);
+                        }
+                    }
+                    _ => break,
+                }
+            }
+        })
         .await;
-        let err_bytes = match collected {
-            Ok(Ok(c)) => c.to_bytes(),
-            _ => Bytes::new(),
-        };
+        let err_bytes = Bytes::from(sniff_buf);
         if let Some(parsed_caps) =
             EffortCaps::from_supported_levels_error(&err_bytes, &effective_requested)
         {

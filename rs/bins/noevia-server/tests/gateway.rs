@@ -2977,7 +2977,10 @@ async fn chat_maps_effort_and_preserves_enable_thinking_on_retry_and_clamp() {
     .to_string();
     let r_clamp = status(addr, "POST", "/v1/chat/completions", &token, &body_xhigh).await;
     assert_eq!(r_clamp.status, 200, "{}", r_clamp.body);
-    assert_eq!(r_clamp.header("x-noevia-reasoning-effort").as_deref(), Some("high"));
+    assert_eq!(
+        r_clamp.header("x-noevia-reasoning-effort").as_deref(),
+        Some("high")
+    );
 
     // 2. Fallback 400 supported levels: remaps medium -> low and PRESERVES enable_thinking: false.
     let body_med = json!({
@@ -2989,7 +2992,10 @@ async fn chat_maps_effort_and_preserves_enable_thinking_on_retry_and_clamp() {
     .to_string();
     let r_med = status(addr, "POST", "/v1/chat/completions", &token, &body_med).await;
     assert_eq!(r_med.status, 200, "{}", r_med.body);
-    assert_eq!(r_med.header("x-noevia-reasoning-effort").as_deref(), Some("low"));
+    assert_eq!(
+        r_med.header("x-noevia-reasoning-effort").as_deref(),
+        Some("low")
+    );
 
     // 3. Cached caps from (2) now remap streaming medium -> low on the first try, keeping enable_thinking: false.
     let body_stream = json!({
@@ -3002,7 +3008,10 @@ async fn chat_maps_effort_and_preserves_enable_thinking_on_retry_and_clamp() {
     let r_stream = status(addr, "POST", "/v1/chat/completions", &token, &body_stream).await;
     assert_eq!(r_stream.status, 200, "{}", r_stream.body);
     assert!(r_stream.body.contains("ok-stream"), "{}", r_stream.body);
-    assert_eq!(r_stream.header("x-noevia-reasoning-effort").as_deref(), Some("low"));
+    assert_eq!(
+        r_stream.header("x-noevia-reasoning-effort").as_deref(),
+        Some("low")
+    );
 
     // 4. Unrelated 400 does NOT retry and never leaks engine words.
     let body_unrelated = json!({
@@ -3012,17 +3021,36 @@ async fn chat_maps_effort_and_preserves_enable_thinking_on_retry_and_clamp() {
         "chat_template_kwargs": {"reasoning_effort": "low"}
     })
     .to_string();
-    let r_bad = status(addr, "POST", "/v1/chat/completions", &token, &body_unrelated).await;
+    let r_bad = status(
+        addr,
+        "POST",
+        "/v1/chat/completions",
+        &token,
+        &body_unrelated,
+    )
+    .await;
     assert_eq!(r_bad.status, 400, "{}", r_bad.body);
     assert!(!r_bad.body.contains("context length"), "{}", r_bad.body);
 
     let reqs = seen.lock().unwrap();
     // 1 (clamped xhigh->high) + 2 (med 400 -> retry low) + 1 (cached stream low) + 1 (unrelated 400) = 5.
     assert_eq!(reqs.len(), 5, "unexpected upstream calls: {:?}", *reqs);
-    assert_eq!(reqs[0]["chat_template_kwargs"], json!({"enable_thinking": false, "reasoning_effort": "high"}));
-    assert_eq!(reqs[1]["chat_template_kwargs"], json!({"enable_thinking": false, "reasoning_effort": "medium"}));
-    assert_eq!(reqs[2]["chat_template_kwargs"], json!({"enable_thinking": false, "reasoning_effort": "low"}));
-    assert_eq!(reqs[3]["chat_template_kwargs"], json!({"enable_thinking": false, "reasoning_effort": "low"}));
+    assert_eq!(
+        reqs[0]["chat_template_kwargs"],
+        json!({"enable_thinking": false, "reasoning_effort": "high"})
+    );
+    assert_eq!(
+        reqs[1]["chat_template_kwargs"],
+        json!({"enable_thinking": false, "reasoning_effort": "medium"})
+    );
+    assert_eq!(
+        reqs[2]["chat_template_kwargs"],
+        json!({"enable_thinking": false, "reasoning_effort": "low"})
+    );
+    assert_eq!(
+        reqs[3]["chat_template_kwargs"],
+        json!({"enable_thinking": false, "reasoning_effort": "low"})
+    );
 }
 
 #[tokio::test]
@@ -3114,7 +3142,10 @@ async fn chat_props_probe_uses_autoload_false_maps_effort_and_honors_owner_grant
     )
     .await;
     assert_eq!(r1.status, 200, "{}", r1.body);
-    assert_eq!(r1.header("x-noevia-reasoning-effort").as_deref(), Some("low"));
+    assert_eq!(
+        r1.header("x-noevia-reasoning-effort").as_deref(),
+        Some("low")
+    );
 
     // 2. Owner-scope token keeps xhigh (kills M13b).
     let r2 = status(
@@ -3155,7 +3186,12 @@ async fn chat_props_probe_uses_autoload_false_maps_effort_and_honors_owner_grant
     assert_eq!(r3.status, 200, "{}", r3.body);
 
     let props = props_seen.lock().unwrap();
-    assert_eq!(props.len(), 1, "expected only 1 /props for loaded model: {:?}", *props);
+    assert_eq!(
+        props.len(),
+        1,
+        "expected only 1 /props for loaded model: {:?}",
+        *props
+    );
     assert!(props[0].contains("qa-smart-real") && props[0].contains("autoload=false"));
 
     let chats = chats_seen.lock().unwrap();
@@ -3164,7 +3200,10 @@ async fn chat_props_probe_uses_autoload_false_maps_effort_and_honors_owner_grant
         chats[0]["chat_template_kwargs"],
         json!({"enable_thinking": false, "reasoning_effort": "low"})
     );
-    assert_eq!(chats[1]["chat_template_kwargs"], json!({"reasoning_effort": "xhigh"}));
+    assert_eq!(
+        chats[1]["chat_template_kwargs"],
+        json!({"reasoning_effort": "xhigh"})
+    );
 }
 
 #[tokio::test]
@@ -3189,14 +3228,20 @@ async fn chat_stream_fallback_retries_once_and_double_400_stops_at_two_calls() {
                 let mut buf = vec![0u8; 65536];
                 let n = s.read(&mut buf).await.unwrap_or(0);
                 let text = String::from_utf8_lossy(&buf[..n]);
-                let target = text.lines().next().unwrap_or("").split_whitespace().nth(1).unwrap_or("/");
+                let target = text
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("/");
                 let body_str = text.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
                 let resp = if target == "/models" || target == "/v1/models" {
                     let b = r#"{"data":[{"id":"qa-smart-real","status":{"value":"loaded"}}]}"#;
                     format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len())
                 } else if target.starts_with("/props") {
-                    assert!(target.contains("autoload=false"), "missing autoload=false: {target}");
-                    "HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".to_owned()
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"
+                        .to_owned()
                 } else {
                     let parsed: Value = serde_json::from_str(body_str).unwrap_or(Value::Null);
                     let effort = parsed
@@ -3234,7 +3279,11 @@ async fn chat_stream_fallback_retries_once_and_double_400_stops_at_two_calls() {
     )
     .await;
     assert_eq!(r_stream.status, 200, "{}", r_stream.body);
-    assert!(r_stream.body.contains("ok-stream-fallback"), "{}", r_stream.body);
+    assert!(
+        r_stream.body.contains("ok-stream-fallback"),
+        "{}",
+        r_stream.body
+    );
     let sa = seen_a.lock().unwrap();
     assert_eq!(sa.len(), 2, "stream fallback must retry once: {:?}", *sa);
     assert_eq!(
@@ -3260,14 +3309,20 @@ async fn chat_stream_fallback_retries_once_and_double_400_stops_at_two_calls() {
                 let mut buf = vec![0u8; 65536];
                 let n = s.read(&mut buf).await.unwrap_or(0);
                 let text = String::from_utf8_lossy(&buf[..n]);
-                let target = text.lines().next().unwrap_or("").split_whitespace().nth(1).unwrap_or("/");
+                let target = text
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("/");
                 let body_str = text.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
                 let resp = if target == "/models" || target == "/v1/models" {
                     let b = r#"{"data":[{"id":"qa-smart-real","status":{"value":"loaded"}}]}"#;
                     format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len())
                 } else if target.starts_with("/props") {
-                    assert!(target.contains("autoload=false"), "missing autoload=false: {target}");
-                    "HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".to_owned()
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"
+                        .to_owned()
                 } else {
                     let parsed: Value = serde_json::from_str(body_str).unwrap_or(Value::Null);
                     sc.lock().unwrap().push(parsed);
@@ -3296,5 +3351,186 @@ async fn chat_stream_fallback_retries_once_and_double_400_stops_at_two_calls() {
     .await;
     assert_eq!(r_dbl.status, 400, "{}", r_dbl.body);
     let sb = seen_b.lock().unwrap();
-    assert_eq!(sb.len(), 2, "double 400 must stop at exactly 2 calls: {:?}", *sb);
+    assert_eq!(
+        sb.len(),
+        2,
+        "double 400 must stop at exactly 2 calls: {:?}",
+        *sb
+    );
+}
+
+#[tokio::test]
+async fn chat_effort_negative_cache_and_partial_merge() {
+    use std::sync::{Arc, Mutex};
+
+    // Part A: negative cache suppresses repeated failed /props probes within 60s (kills N2b).
+    let dir_a = tempfile::tempdir().unwrap();
+    let _db_a = seed(dir_a.path());
+    let props_a: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let props_a_srv = Arc::clone(&props_a);
+    let listener_a = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let engine_a = listener_a.local_addr().unwrap();
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = listener_a.accept().await else {
+                break;
+            };
+            let pc = Arc::clone(&props_a_srv);
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 65536];
+                let n = s.read(&mut buf).await.unwrap_or(0);
+                let text = String::from_utf8_lossy(&buf[..n]);
+                let target = text
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("/");
+                let resp = if target == "/models" || target == "/v1/models" {
+                    let b = r#"{"data":[{"id":"qa-smart-real","status":{"value":"loaded"}}]}"#;
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                        b.len()
+                    )
+                } else if target.starts_with("/props") {
+                    pc.lock().unwrap().push(target.to_owned());
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"
+                        .to_owned()
+                } else {
+                    let b = r#"{"id":"c1","choices":[{"index":0,"message":{"role":"assistant","content":"ok"}}]}"#;
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                        b.len()
+                    )
+                };
+                let _ = s.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let (addr_a, _stop_a, token_a) = chat_app(dir_a.path(), engine_a, &[]).await;
+    for _ in 0..2 {
+        let r = status(
+            addr_a,
+            "POST",
+            "/v1/chat/completions",
+            &token_a,
+            &json!({
+                "model": "smart",
+                "stream": false,
+                "messages": [{"role": "user", "content": "hi"}],
+                "chat_template_kwargs": {"reasoning_effort": "low"}
+            })
+            .to_string(),
+        )
+        .await;
+        assert_eq!(r.status, 200, "{}", r.body);
+    }
+    let pa = props_a.lock().unwrap();
+    assert_eq!(
+        pa.len(),
+        1,
+        "expected 1 /props probe due to negative cache: {:?}",
+        *pa
+    );
+    assert!(
+        pa[0].contains("autoload=false"),
+        "missing autoload=false: {:?}",
+        *pa
+    );
+
+    // Part B: partial 400-derived caps allow retrying a second rejected level and merge it (kills N4b).
+    let dir_b = tempfile::tempdir().unwrap();
+    let _db_b = seed(dir_b.path());
+    let chats_b: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let chats_b_srv = Arc::clone(&chats_b);
+    let listener_b = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let engine_b = listener_b.local_addr().unwrap();
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = listener_b.accept().await else {
+                break;
+            };
+            let cc = Arc::clone(&chats_b_srv);
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 65536];
+                let n = s.read(&mut buf).await.unwrap_or(0);
+                let text = String::from_utf8_lossy(&buf[..n]);
+                let target = text
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("/");
+                let body_str = text.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+                let resp = if target == "/models" || target == "/v1/models" {
+                    let b = r#"{"data":[{"id":"qa-smart-real","status":{"value":"loaded"}}]}"#;
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                        b.len()
+                    )
+                } else if target.starts_with("/props") {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"
+                        .to_owned()
+                } else {
+                    let parsed: Value = serde_json::from_str(body_str).unwrap_or(Value::Null);
+                    let effort = parsed
+                        .get("chat_template_kwargs")
+                        .and_then(|k| k.get("reasoning_effort"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                    cc.lock().unwrap().push(parsed);
+                    if matches!(effort.as_deref(), Some("medium") | Some("minimal")) {
+                        let rej = effort.as_deref().unwrap_or("medium");
+                        let b = format!(
+                            r#"{{"error":{{"code":400,"message":"reasoning_effort \"{rej}\" is not supported by the chat template, supported levels: low, high, xhigh","type":"invalid_request_error"}}}}"#
+                        );
+                        format!(
+                            "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                            b.len()
+                        )
+                    } else {
+                        let b = r#"{"id":"c1","choices":[{"index":0,"message":{"role":"assistant","content":"ok"}}]}"#;
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                            b.len()
+                        )
+                    }
+                };
+                let _ = s.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let (addr_b, _stop_b, token_b) = chat_app(dir_b.path(), engine_b, &[]).await;
+    for lvl in ["medium", "minimal", "minimal"] {
+        let r = status(
+            addr_b,
+            "POST",
+            "/v1/chat/completions",
+            &token_b,
+            &json!({
+                "model": "smart",
+                "stream": false,
+                "messages": [{"role": "user", "content": "hi"}],
+                "chat_template_kwargs": {"reasoning_effort": lvl}
+            })
+            .to_string(),
+        )
+        .await;
+        assert_eq!(r.status, 200, "lvl={lvl} body={}", r.body);
+    }
+    let cb = chats_b.lock().unwrap();
+    // 1st "medium" (400 + retry low) + 2nd "minimal" (400 + retry low) + 3rd "minimal" (cached -> low directly) = 5 calls
+    assert_eq!(
+        cb.len(),
+        5,
+        "expected 5 upstream calls with partial merge: {:?}",
+        *cb
+    );
+    assert_eq!(cb[4]["chat_template_kwargs"]["reasoning_effort"], "low");
 }

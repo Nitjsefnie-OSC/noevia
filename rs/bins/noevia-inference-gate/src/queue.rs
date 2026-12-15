@@ -265,7 +265,11 @@ pub(crate) fn user_waiting_endpoint(gate: &Arc<Gate>, headers: &HeaderMap) -> Re
     let given = single(headers, CLASS_TOKEN_HEADER);
     let admin = gate.admin(headers);
     if given.is_none() && !admin {
-        return refuse(401, "token_required", "This endpoint needs the agent token.");
+        return refuse(
+            401,
+            "token_required",
+            "This endpoint needs the agent token.",
+        );
     }
     let agent = given
         .zip(gate.cfg.agent_token.as_deref())
@@ -280,7 +284,11 @@ pub(crate) fn user_waiting_endpoint(gate: &Arc<Gate>, headers: &HeaderMap) -> Re
     }
     if inner.uw_window.1 >= USER_WAITING_PER_SECOND {
         drop(inner);
-        let mut response = refuse(429, "rate_limited", "Too many requests; ask again in a second.");
+        let mut response = refuse(
+            429,
+            "rate_limited",
+            "Too many requests; ask again in a second.",
+        );
         response
             .headers_mut()
             .insert("retry-after", axum::http::HeaderValue::from_static("1"));
@@ -290,9 +298,10 @@ pub(crate) fn user_waiting_endpoint(gate: &Arc<Gate>, headers: &HeaderMap) -> Re
     let waiting = inner.sched.queue_status(now).user_waiting;
     drop(inner);
     let mut response = respond::json(200, &serde_json::json!({ "userWaiting": waiting }));
-    response
-        .headers_mut()
-        .insert("cache-control", axum::http::HeaderValue::from_static("no-store"));
+    response.headers_mut().insert(
+        "cache-control",
+        axum::http::HeaderValue::from_static("no-store"),
+    );
     response
 }
 

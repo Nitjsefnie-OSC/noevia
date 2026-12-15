@@ -384,7 +384,18 @@ impl EffortCapsCache {
             return CacheLookup::Miss;
         };
         match entry {
-            CacheEntry::Hit(caps) if at.elapsed() < CACHE_TTL => CacheLookup::Hit(caps.clone()),
+            CacheEntry::Hit(caps) => {
+                let ttl = if caps.partial {
+                    NEGATIVE_TTL
+                } else {
+                    CACHE_TTL
+                };
+                if at.elapsed() < ttl {
+                    CacheLookup::Hit(caps.clone())
+                } else {
+                    CacheLookup::Miss
+                }
+            }
             CacheEntry::Negative if at.elapsed() < NEGATIVE_TTL => CacheLookup::NegativeHit,
             _ => CacheLookup::Miss,
         }
@@ -409,7 +420,7 @@ impl EffortCapsCache {
         if let Ok(mut map) = self.entries.lock() {
             let merged = match map.get(&key) {
                 Some((at, CacheEntry::Hit(existing)))
-                    if at.elapsed() < CACHE_TTL && existing.partial =>
+                    if at.elapsed() < NEGATIVE_TTL && existing.partial =>
                 {
                     let mut next = existing.clone();
                     next.merge_from(&parsed);
@@ -610,5 +621,27 @@ mod tests {
     #[test]
     fn encode_query_component_encodes_reserved_chars() {
         assert_eq!(encode_query_component("model/a b+c"), "model%2Fa%20b%2Bc");
+    }
+
+    #[test]
+    fn rewrite_kwargs_normalizes_case_on_keep() {
+        let caps = EffortCaps {
+            supports_reasoning_effort: true,
+            levels: vec!["low".into(), "high".into(), "xhigh".into()],
+            rejected: vec!["medium".into()],
+            partial: false,
+        };
+        let mut body = json!({
+            "chat_template_kwargs": {
+                "enable_thinking": false,
+                "reasoning_effort": "HIGH"
+            }
+        });
+        let rw = rewrite_chat_template_kwargs_effort(&mut body, &caps, false).unwrap();
+        assert_eq!(rw.mapped, MappedEffort::Keep("high".into()));
+        assert_eq!(
+            body["chat_template_kwargs"],
+            json!({"enable_thinking": false, "reasoning_effort": "high"})
+        );
     }
 }

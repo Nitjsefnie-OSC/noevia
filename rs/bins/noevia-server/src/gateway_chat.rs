@@ -416,25 +416,39 @@ async fn fetch_effort_caps(
     if cap_budget.is_zero() {
         return None;
     }
+    let started = Instant::now();
+    // Check loaded state BEFORE negative-caching so an unloaded model is never negative-cached.
+    let is_loaded = match known_loaded {
+        Some(set) => set.contains(model),
+        None => match tokio::time::timeout(cap_budget, loaded_models(app)).await {
+            Ok(set) => set.contains(model),
+            Err(_) => return None,
+        },
+    };
+    if !is_loaded {
+        return None;
+    }
+    let remaining = cap_budget.saturating_sub(started.elapsed());
+    if remaining.is_zero() {
+        return None;
+    }
     let probe = async {
-        let is_loaded = match known_loaded {
-            Some(set) => set.contains(model),
-            None => loaded_models(app).await.contains(model),
-        };
-        if !is_loaded {
-            return None;
-        }
         let router = app.config.maint.router.as_ref()?;
-        let path = format!("/props?model={}&autoload=false", encode_query_component(model));
-        let reply = router.get(&path, None, cap_budget).await.ok()?;
+        let path = format!(
+            "/props?model={}&autoload=false",
+            encode_query_component(model)
+        );
+        let reply = router.get(&path, None, remaining).await.ok()?;
         if !(200..300).contains(&reply.status) {
             return None;
         }
         EffortCaps::from_props_json(reply.body.as_ref()?)
     };
-    match tokio::time::timeout(cap_budget, probe).await {
+    match tokio::time::timeout(remaining, probe).await {
         Ok(Some(caps)) => {
-            app.gateway.effort_caps.insert(model.to_owned(), caps.clone());
+            app.gateway
+                .effort_caps
+                .insert(model.to_owned(), caps.clone());
             Some(caps)
         }
         _ => {
@@ -616,9 +630,13 @@ pub async fn chat(
     if let Some(ref req_effort) = plan.requested_effort {
         if let Ok(mut body_val) = serde_json::from_slice::<Value>(&plan.body) {
             let probe_budget = max_wait.saturating_sub(started.elapsed());
-            if let Some(caps) =
-                fetch_effort_caps(app, &plan.resolved_model, known_loaded.as_ref(), probe_budget)
-                    .await
+            if let Some(caps) = fetch_effort_caps(
+                app,
+                &plan.resolved_model,
+                known_loaded.as_ref(),
+                probe_budget,
+            )
+            .await
             {
                 can_retry_400 = caps.partial;
                 if let Some(rw) =
@@ -629,7 +647,12 @@ pub async fn chat(
                     )
                 {
                     if rw.mapped.was_changed() {
-                        eprintln!("[gateway] reasoning_effort_remapped model={} requested={} applied={}", plan.resolved_model, rw.requested, rw.mapped.header_value());
+                        eprintln!(
+                            "[gateway] reasoning_effort_remapped model={} requested={} applied={}",
+                            plan.resolved_model,
+                            rw.requested,
+                            rw.mapped.header_value()
+                        );
                     }
                     effective_requested = rw.mapped.applied_str().map(str::to_owned);
                     effort_header = Some(rw.mapped.header_value().to_owned());
@@ -649,10 +672,8 @@ pub async fn chat(
                             .get_mut("chat_template_kwargs")
                             .and_then(Value::as_object_mut)
                         {
-                            kwargs.insert(
-                                "reasoning_effort".to_owned(),
-                                Value::String(norm.clone()),
-                            );
+                            kwargs
+                                .insert("reasoning_effort".to_owned(), Value::String(norm.clone()));
                         }
                         effective_requested = Some(norm.clone());
                         if let Ok(bytes) = serde_json::to_vec(&body_val) {
@@ -672,7 +693,10 @@ pub async fn chat(
                             Value::String(new_lvl.clone()),
                         );
                     }
-                    eprintln!("[gateway] reasoning_effort_remapped model={} requested={} applied={}", plan.resolved_model, req_effort, new_lvl);
+                    eprintln!(
+                        "[gateway] reasoning_effort_remapped model={} requested={} applied={}",
+                        plan.resolved_model, req_effort, new_lvl
+                    );
                     effective_requested = Some(new_lvl.clone());
                     if let Ok(bytes) = serde_json::to_vec(&body_val) {
                         plan.body = bytes;
@@ -738,7 +762,12 @@ pub async fn chat(
                             allow_above_high,
                         )
                     {
-                        eprintln!("[gateway] reasoning_effort_remapped model={} requested={} applied={}", plan.resolved_model, eff_req, rw.mapped.header_value());
+                        eprintln!(
+                            "[gateway] reasoning_effort_remapped model={} requested={} applied={}",
+                            plan.resolved_model,
+                            eff_req,
+                            rw.mapped.header_value()
+                        );
                         effort_header = Some(rw.mapped.header_value().to_owned());
                     }
                     if let Ok(retry_body) = serde_json::to_vec(&body_val) {
@@ -1508,5 +1537,65 @@ mod tests {
                 "expected chat_template_kwargs to be omitted for junk={junk}, got {sent_junk}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn fetch_effort_caps_respects_short_budget_and_skips_negcache_when_unloaded() {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(600)).await;
+                    let _ = s
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                        )
+                        .await;
+                });
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let router_url = format!("http://{addr}");
+        let config = crate::config::Config::from_lookup(|key| match key {
+            "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
+            "UI_DATA_DIR" => Some(dir.path().to_string_lossy().into_owned()),
+            "NOEVIA_START_ID" => Some("11111111111111111111111111111111".into()),
+            "PUBLIC_ORIGIN" => Some("https://noevia.example.test".into()),
+            "CHAT_ENGINE_URL" => Some(router_url.clone()),
+            _ => None,
+        })
+        .unwrap();
+        let app = crate::App::new(config);
+        // Unloaded model must return None without inserting a negative cache entry.
+        let empty = std::collections::HashSet::new();
+        assert!(
+            fetch_effort_caps(&app, "qa-model", Some(&empty), Duration::from_millis(200))
+                .await
+                .is_none()
+        );
+        assert_eq!(
+            app.gateway.effort_caps.lookup("qa-model"),
+            chat_template_caps::reasoning_effort::CacheLookup::Miss
+        );
+        // Loaded model with slow /props must return within the 80ms budget (kills N8).
+        let mut loaded = std::collections::HashSet::new();
+        loaded.insert("qa-model".to_owned());
+        let t0 = Instant::now();
+        assert!(
+            fetch_effort_caps(&app, "qa-model", Some(&loaded), Duration::from_millis(80))
+                .await
+                .is_none()
+        );
+        assert!(
+            t0.elapsed() < Duration::from_millis(300),
+            "probe exceeded short budget: {:?}",
+            t0.elapsed()
+        );
+        assert_eq!(
+            app.gateway.effort_caps.lookup("qa-model"),
+            chat_template_caps::reasoning_effort::CacheLookup::NegativeHit
+        );
     }
 }

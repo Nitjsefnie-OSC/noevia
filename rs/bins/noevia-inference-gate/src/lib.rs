@@ -503,7 +503,9 @@ impl Gate {
         &self,
         model: &str,
     ) -> Option<chat_template_caps::reasoning_effort::EffortCaps> {
-        use chat_template_caps::reasoning_effort::{encode_query_component, CacheLookup, EffortCaps};
+        use chat_template_caps::reasoning_effort::{
+            encode_query_component, CacheLookup, EffortCaps,
+        };
         use http_body_util::BodyExt as _;
 
         let canon = self.canon_model(model);
@@ -1463,7 +1465,6 @@ pub(crate) fn client_label(headers: &HeaderMap) -> String {
         .unwrap_or("relay")
         .to_owned()
 }
-
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
