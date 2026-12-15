@@ -148,3 +148,11 @@ test("the MCP config file is accepted only inside the account's tmp, private, an
   assert.equal(checkedConfigFile(join(a.tmp, "../home/../x.json"), a.tmp), null);
   assert.equal(checkedConfigFile(join(a.tmp, "missing.json"), a.tmp), null);
 });
+
+test("CLAUDE_CONFIG_DIR is the home itself, the directory the runner signs in to (slice 3a)", () => {
+  // bins/cli-runner/src/spawn.rs runs `claude auth login` with CLAUDE_CONFIG_DIR=<home>; a turn reading <home>/.claude
+  // would find no sign-in.
+  const env = turnEnv({ home: "/homes/20001/claude", tmp: "/homes/20001/claude/.tmp" });
+  assert.equal(env.CLAUDE_CONFIG_DIR, "/homes/20001/claude");
+  assert.equal(env["HOME"], "/homes/20001/claude");
+});

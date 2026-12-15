@@ -121,6 +121,14 @@ struct Front {
 }
 
 async fn front(dir: &Path, diary: Option<SocketAddr>) -> Front {
+    front_with(dir, diary, &[]).await
+}
+
+async fn front_with(
+    dir: &Path,
+    diary: Option<SocketAddr>,
+    extra: &[(&'static str, String)],
+) -> Front {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let mut env: HashMap<&str, String> = HashMap::from([
@@ -132,6 +140,9 @@ async fn front(dir: &Path, diary: Option<SocketAddr>) -> Front {
         env.insert("DIARY_BASE_URL", format!("http://{d}"));
         env.insert("DIARY_AUTH_TOKEN", "synthetic-diary-token".into());
         env.insert("DIARY_TENANT_KEY", TENANT_KEY.into());
+    }
+    for (k, v) in extra {
+        env.insert(k, v.clone());
     }
     let app = noevia_server::App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
     tokio::spawn(serve(
@@ -381,6 +392,43 @@ async fn the_last_active_administrator_stays_and_a_sidecar_that_is_down_does_not
         (400, Some("cannot delete the last active administrator"))
     );
     assert_eq!(users(&db), vec![A, B]);
+}
+
+/// #3961 Z5: with a CLI runner configured (here one that is down), the CLI wipe of an account is on disk, in the data
+/// directory, before the account row is deleted: the handler looks just before its transaction opens. Its own
+/// administrator (Delta), because the hook is keyed by the actor and the other tests run beside this one.
+#[tokio::test]
+async fn a_deleted_account_s_cli_wipe_is_on_disk_before_its_row_goes() {
+    const D: &str = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+    let d = tempfile::tempdir().unwrap();
+    let db = seed(d.path());
+    db.execute(
+        "INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at) VALUES(?1,'Delta','delta','Delta','admin','x',?1,1,1)",
+        [D],
+    )
+    .unwrap();
+    let now = noevia_server::identity::now_ms();
+    db.execute(
+        "INSERT INTO sessions VALUES(?1,?2,?3,?4,?4,?5,'ua','127.0.0.1')",
+        (hex("delta-admin-token"), D, hex("csrf"), now, now + 86_400_000),
+    )
+    .unwrap();
+    let pending = d.path().join("cli-wipe-pending");
+    let seen = Arc::new(Mutex::new(None::<String>));
+    let at_write = Arc::clone(&seen);
+    noevia_server::admin_user_routes::hooks::on_before_write(D, move || {
+        *at_write.lock().unwrap() = Some(std::fs::read_to_string(&pending).unwrap_or_default());
+    });
+    let sock = d.path().join("no-runner.sock").display().to_string();
+    let f = front_with(d.path(), None, &[("NOEVIA_CLI_RUNNER_SOCKET", sock)]).await;
+    let cookie = "cowork_session=delta-admin-token; cowork_csrf=csrf";
+    let (s, body) = delete(&f, B, cookie, true, r#"{"username":"Beta"}"#).await;
+    assert_eq!(users(&db), vec![A, C, D], "{s} {body}");
+    let before = seen.lock().unwrap().clone().expect("the delete reached its transaction");
+    assert!(
+        before.lines().any(|l| l == B),
+        "the CLI wipe was not on disk before the row went: {before:?}"
+    );
 }
 
 #[tokio::test]

@@ -183,7 +183,12 @@ where
 
 /// Whether the account row exists: `None` when the database cannot answer (no writer, a failed read).
 fn account_exists(app: &crate::App, id: &str) -> Option<bool> {
-    let row = match app.writes.writer() {
+    exists_with(app.writes.writer(), id)
+}
+
+/// [`account_exists`] for a given writer (or the error getting one).
+fn exists_with<E>(writer: Result<std::sync::Arc<server_store::Writer>, E>, id: &str) -> Option<bool> {
+    let row = match writer {
         Ok(w) => w
             .read(|r| {
                 r.row("SELECT 1 FROM users WHERE id=?1", [id], |row| {
@@ -239,6 +244,14 @@ mod tests {
     use super::*;
 
     const GONE: fn(&str) -> Option<bool> = |_| Some(false);
+
+    /// #3961 Z4: a server whose database cannot answer (here: no writer to read with) says "unknown",
+    /// never "gone", for any account: the sweep must not wipe on it.
+    #[test]
+    fn a_server_without_a_database_never_calls_an_account_gone() {
+        let no_writer = Err(server_store::StoreError::NotReady("no data directory".into()));
+        assert_eq!(exists_with(no_writer, "u_alpha"), None);
+    }
 
     #[tokio::test]
     async fn a_failed_wipe_is_remembered_and_wiped_when_the_runner_answers() {
