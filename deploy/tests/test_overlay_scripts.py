@@ -989,7 +989,9 @@ exec "@REAL_SED@" "$@"
         shutil.copy(ROOT / 'deploy/preflight/diary-models-check.sh', src / 'diary-models-check.sh')
         full = subprocess.run(['bash', str(src / 'install.sh'), str(dest)], capture_output=True, text=True, timeout=30)
         self.assertEqual(full.returncode, 0, full.stderr)
-        self.assertEqual(sorted(p.name for p in dest.iterdir()), ['check.php', 'diary-image-guard.sh', 'diary-models-check.sh', 'up.sh'])
+        # empty-bind is the bind-guard's checked, empty, read-only fallback source (up.sh points an unset optional bind at it)
+        self.assertEqual(sorted(p.name for p in dest.iterdir()), ['check.php', 'diary-image-guard.sh', 'diary-models-check.sh', 'empty-bind', 'up.sh'])
+        self.assertEqual(list((dest / 'empty-bind').iterdir()), [], 'the fallback directory is empty')
 
     def test_a_failed_rollback_up_still_starts_the_unchanged_diary_container(self):
         # The recreate fails and so does the rollback's up.sh; Diary must not be left stopped.
