@@ -456,4 +456,5 @@ export const IT_IT_AGENTS: Record<AgentsKey, string> = {
   "agents.off.admin": "Sei un amministratore: Agenti è disattivato su questo server o non è aperto al tuo account. Gli interruttori del server sono in Impostazioni › Funzionalità.",
   "agents.off.features": "Apri Funzionalità",
   "agents.off.chat": "Torna alla chat",
+  "agents.unreachable.title": "Impossibile raggiungere Agenti.",
 };

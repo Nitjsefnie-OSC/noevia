@@ -456,4 +456,5 @@ export const DE_DE_AGENTS: Record<AgentsKey, string> = {
   "agents.off.admin": "Du bist Administrator: Agenten ist auf diesem Server aus oder für dein Konto nicht freigegeben. Die Schalter des Servers findest du unter Einstellungen › Funktionen.",
   "agents.off.features": "Funktionen öffnen",
   "agents.off.chat": "Zurück zum Chat",
+  "agents.unreachable.title": "Agenten sind gerade nicht erreichbar.",
 };

@@ -456,4 +456,5 @@ export const FR_FR_AGENTS: Record<AgentsKey, string> = {
   "agents.off.admin": "Vous êtes administrateur : Agents est désactivé sur ce serveur ou n’est pas ouvert à votre compte. Les interrupteurs du serveur se trouvent dans Réglages › Fonctionnalités.",
   "agents.off.features": "Ouvrir Fonctionnalités",
   "agents.off.chat": "Retour au chat",
+  "agents.unreachable.title": "Impossible de joindre Agents.",
 };

@@ -25,7 +25,7 @@ const handler = (rel) => {
   return {};
 };
 
-async function mountShell(d, role = 'admin') {
+async function mountShell(d, role = 'admin', pin = null) {
   if (!globalThis.DOMRect) { globalThis.DOMRect = class { constructor(x = 0, y = 0, w = 0, h = 0) { this.x = x; this.y = y; this.width = w; this.height = h; this.top = y; this.left = x; this.right = x + w; this.bottom = y + h; } }; }
   if (!globalThis.ResizeObserver) { globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} }; }
   if (!d.w.ResizeObserver) d.w.ResizeObserver = globalThis.ResizeObserver;
@@ -35,7 +35,7 @@ async function mountShell(d, role = 'admin') {
   const { UnfinishedProvider } = await d.ssr('/src/v2/lib/unfinished.tsx');
   const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
   const { ActiveTasksProvider } = await d.ssr('/src/v2/data/active-tasks.tsx');
-  const { AgentsAvailabilityProvider } = await d.ssr('/src/v2/data/agents-availability.tsx');
+  const { AgentsAvailabilityProvider, AgentsAvailabilityOverride } = await d.ssr('/src/v2/data/agents-availability.tsx');
   const h = d.React.createElement;
   const session = { user: { id: 'admin-1', username: 'qaadmin', role, displayName: 'QA User' }, authenticated: true };
   await d.mount(
@@ -43,8 +43,9 @@ async function mountShell(d, role = 'admin') {
       h(UnfinishedProvider, null,
         h(WorkspaceProvider, null,
           h(ActiveTasksProvider, null,
-            h(AgentsAvailabilityProvider, null,
-              h(AppShell, null))))))
+            pin ? h(AgentsAvailabilityOverride, { value: pin }, h(AppShell, null))
+              : h(AgentsAvailabilityProvider, null,
+                h(AppShell, null))))))
   );
   await d.settle();
 }
@@ -59,8 +60,8 @@ for (const route of ['#/agents', '#/agents/tasks', '#/chat']) {
       assert.ok(agentBtn, `agent switch present on ${route}`);
       assert.ok(chatBtn, `chat switch present on ${route}`);
       const expectAgent = route.startsWith('#/agents');
-      assert.equal(agentBtn.getAttribute('aria-pressed'), String(expectAgent));
-      assert.equal(chatBtn.getAttribute('aria-pressed'), String(!expectAgent));
+      assert.equal(agentBtn.getAttribute('aria-current'), expectAgent ? 'page' : null);
+      assert.equal(chatBtn.getAttribute('aria-current'), expectAgent ? null : 'page');
     });
   });
 }
@@ -72,19 +73,19 @@ test('#3872: clicking classic then agent switches route and pressed state', asyn
     await d.click(d.q('[data-mode="classic"]'));
     await d.settle();
     assert.equal(d.w.location.hash, '#/chat', 'clicking Chat switches from #/agents to #/chat');
-    assert.equal(d.q('[data-mode="classic"]').getAttribute('aria-pressed'), 'true');
-    assert.equal(d.q('[data-mode="agent"]').getAttribute('aria-pressed'), 'false');
+    assert.equal(d.q('[data-mode="classic"]').getAttribute('aria-current'), 'page');
+    assert.equal(d.q('[data-mode="agent"]').getAttribute('aria-current'), null);
 
     await d.click(d.q('[data-mode="agent"]'));
     await d.settle();
     assert.equal(d.w.location.hash, '#/agents', 'clicking Agents switches back to #/agents');
-    assert.equal(d.q('[data-mode="agent"]').getAttribute('aria-pressed'), 'true');
-    assert.equal(d.q('[data-mode="classic"]').getAttribute('aria-pressed'), 'false');
+    assert.equal(d.q('[data-mode="agent"]').getAttribute('aria-current'), 'page');
+    assert.equal(d.q('[data-mode="classic"]').getAttribute('aria-current'), null);
   });
 });
 
 const modes = (d) => d.qa('.mode-switch [data-mode]').map((b) => b.getAttribute('data-mode'));
-const pressed = (d) => d.qa('.mode-switch [data-mode][aria-pressed="true"]').map((b) => b.getAttribute('data-mode'));
+const pressed = (d) => d.qa('.mode-switch [data-mode][aria-current]').map((b) => b.getAttribute('data-mode'));
 const go = async (d, hash) => { d.w.location.hash = hash; await d.settle(150); };
 
 test('L38-006/010: the one switch is Agents | Chat | Diary, in that order', async () => {
@@ -138,6 +139,7 @@ test('L38-048: Engine and Settings keep the mode you came from and show it', asy
     await d.waitFor(() => modes(d).length === 3, { what: 'the switch' });
     await go(d, '#/engine');
     assert.deepEqual(pressed(d), ['classic'], 'Models opened from Chat is in Chat');
+    assert.equal(d.q('[data-mode="classic"]').getAttribute('aria-current'), 'true', 'Engine belongs to no mode: Chat is the mode you came from, not the current page');
     await go(d, '#/settings/layout');
     assert.deepEqual(pressed(d), ['classic'], 'Settings opened from Chat is in Chat');
     await go(d, '#/agents');
@@ -168,6 +170,37 @@ test('the switch is centred and the same size whatever the width (CSS rules)', (
   assert.match(css, /grid-template-columns: minmax\(0, 1fr\) auto minmax\(0, 1fr\);/, 'equal outer columns put the switch in the middle');
   assert.doesNotMatch(css, /grid-template-columns: 1fr 10rem auto/, 'the narrow rule no longer pushes the switch sideways');
   assert.match(css, /width: calc\(var\(--mode-count\) \* 5\.5rem\);/, 'a fixed width per segment');
+  // Hermes + n8n on a phone: the workspace tabs stay on one row, and the two-row layout starts before three tabs and the switch stop fitting side by side.
+  assert.match(css, /@container \(max-width: 36rem\)/, 'the two-row header starts at 36rem');
+  assert.doesNotMatch(css, /max-width: 23rem/);
+  assert.match(css, /\.mode-header nav:not\(\.mode-switch\) \{[^}]*flex-wrap: nowrap/, 'the workspace tabs never wrap onto a second and third row');
+});
+
+test('the switch is a nav with aria-current, not a group of toggle buttons; it holds its full width, empty, until the Agents check has answered', async () => {
+  await withDom(server, { hash: '#/chat', handler }, async (d) => {
+    await mountShell(d);
+    await d.waitFor(() => modes(d).length === 3, { what: 'the switch' });
+    const sw = d.q('.mode-switch');
+    assert.equal(sw.tagName, 'NAV');
+    assert.ok(sw.getAttribute('aria-label'));
+    assert.equal(d.qa('.mode-switch [aria-pressed]').length, 0, 'no toggle semantics');
+    assert.equal(d.q('.mode-switch[role="group"]'), null);
+  });
+  // Before the check answers: one placeholder with all three slots reserved and no buttons, so nothing grows or slides afterwards.
+  await withDom(server, { hash: '#/chat', handler }, async (d) => {
+    await mountShell(d, 'admin', { available: false, settled: false });
+    const pending = await d.waitFor(() => d.q('.mode-switch[data-pending]'), { what: 'the placeholder' });
+    assert.equal(pending.style.getPropertyValue('--mode-count'), '3');
+    assert.equal(d.qa('.mode-switch button').length, 0);
+    assert.equal(pending.getAttribute('aria-hidden'), 'true');
+  });
+  // Answered, Agents on: the real switch has the same three slots the placeholder held.
+  await withDom(server, { hash: '#/chat', handler }, async (d) => {
+    await mountShell(d, 'admin', { available: true, settled: true });
+    const real = await d.waitFor(() => d.q('.mode-switch[data-mode-count]'), { what: 'the real switch' });
+    assert.equal(real.getAttribute('data-mode-count'), '3');
+    assert.equal(d.q('.mode-switch[data-pending]'), null);
+  });
 });
 
 // ── L38-063: Agents only where the server says it is on for the account ─────────────────────
@@ -186,6 +219,7 @@ test('L38-063: Agents is off for the account: no Agents segment, and a link open
     assert.match(panel.textContent, /Agents isn't switched on for this account/);
     assert.equal(d.qa('[data-agents-off]').length, 1, 'ONE panel');
     assert.ok(d.q('[data-agents-off-admin]'), 'an administrator is pointed at Features');
+    assert.doesNotMatch(panel.textContent, /Ask an administrator/, 'an administrator is not told to ask one');
     assert.ok(!modes(d).includes('agent') || pressed(d).includes('agent'), 'the switch does not offer Agents from elsewhere');
     assert.equal(d.requests.filter((r) => r.url.startsWith('/api/agents/')).length, 0, 'nothing asks the server for agents data');
     await go(d, '#/chat');
@@ -197,6 +231,37 @@ test('L38-063: Agents is off for the account: no Agents segment, and a link open
     const panel = await d.waitFor(() => d.q('[data-agents-off]'), { what: 'the panel for a member' });
     assert.match(panel.textContent, /Agents isn't switched on for this account/);
     assert.equal(d.q('[data-agents-off-admin]'), null, 'a member is not told about administrator settings');
+    assert.match(panel.textContent, /Ask an administrator/);
+    // The mode never stays Agents for an account that cannot open it: on Engine the switch shows Chat, and offers no Agents segment.
+    await go(d, '#/engine');
+    assert.deepEqual(modes(d), ['classic', 'diary']);
+    assert.deepEqual(pressed(d), ['classic']);
+    await go(d, '#/settings/layout');
+    assert.deepEqual(pressed(d), ['classic']);
+  });
+});
+
+test('a server error from the Agents check is not "Agents isn\'t switched on": it says it could not reach Agents and offers Retry, which asks again', async () => {
+  let down = true;
+  const flaky = (rel, method, body) => {
+    if (rel.startsWith('/api/agents/summary') && down) return new Response('boom', { status: 500 });
+    return handler(rel, method, body);
+  };
+  await withDom(server, { hash: '#/agents', role: 'admin', handler: flaky }, async (d) => {
+    await mountShell(d, 'admin');
+    const panel = await d.waitFor(() => d.q('[data-agents-unreachable]'), { what: 'the could-not-reach panel' });
+    assert.equal(d.q('[data-agents-off]'), null, 'not the off panel');
+    assert.match(panel.textContent, /Couldn't reach Agents/);
+    const retry = panel.querySelector('button');
+    assert.match(retry.textContent, /Try again/);
+    const before = d.requests.filter((r) => r.url.startsWith('/api/agents/summary')).length;
+    down = false;
+    await d.click(retry);
+    await d.settle(250);
+    assert.ok(d.requests.filter((r) => r.url.startsWith('/api/agents/summary')).length > before, 'Retry asks again');
+    assert.equal(d.q('[data-agents-unreachable]'), null);
+    assert.equal(d.q('[data-agents-off]'), null);
+    assert.ok(modes(d).includes('agent'));
   });
 });
 

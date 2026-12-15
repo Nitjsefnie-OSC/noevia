@@ -456,4 +456,5 @@ export const NB_NO_AGENTS: Record<AgentsKey, string> = {
   "agents.off.admin": "Du er administrator: Agenter er av på denne serveren eller ikke åpent for kontoen din. Serverens brytere finner du under Innstillinger › Funksjoner.",
   "agents.off.features": "Åpne Funksjoner",
   "agents.off.chat": "Tilbake til chat",
+  "agents.unreachable.title": "Fikk ikke kontakt med Agenter.",
 };

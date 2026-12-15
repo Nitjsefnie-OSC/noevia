@@ -36,7 +36,7 @@ async function startStub(port, env) {
 }
 
 const segments = (p) => p.locator('.mode-switch [data-mode]').evaluateAll((els) => els.map((e) => e.getAttribute('data-mode')));
-const pressed = (p) => p.locator('.mode-switch [data-mode][aria-pressed="true"]').evaluateAll((els) => els.map((e) => e.getAttribute('data-mode')));
+const pressed = (p) => p.locator('.mode-switch [data-mode][aria-current]').evaluateAll((els) => els.map((e) => e.getAttribute('data-mode')));
 const box = (p) => p.locator('.mode-switch').boundingBox();
 const hashOf = (p) => p.evaluate(() => window.location.hash);
 const nav = async (p, hash) => { await p.evaluate((h) => { window.location.hash = h; }, hash); await p.waitForTimeout(350); };
@@ -81,6 +81,8 @@ async function widthsAndFlow(browser, base) {
   await shot(p, 'fix-f1-switch-chat-1440');
   await nav(p, '#/engine');
   check((await pressed(p)).join() === 'classic', 'Models opened from Chat shows Chat as the current mode');
+  check(await p.locator('.mode-switch[aria-label]').evaluate((e) => e.tagName === 'NAV') && await p.locator('.mode-switch [aria-pressed]').count() === 0, 'the switch is a nav with no toggle buttons');
+  check(await p.locator('.mode-switch [data-mode="classic"]').getAttribute('aria-current') === 'true', 'on Engine (no mode of its own) Chat is aria-current="true", not "page"');
   await shot(p, 'fix-f1-switch-engine-1440');
   await p.locator('.mode-switch [data-mode="agent"]').click();
   await p.waitForTimeout(500);
@@ -109,6 +111,46 @@ async function widthsAndFlow(browser, base) {
   await phone.ctx.close();
 }
 
+// ── Hermes + n8n set up (the owner's phone): the workspace tabs stay on one row and the switch does not grow or slide ──
+async function workspaces(browser, base) {
+  const phoneUA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
+  for (const width of [360, 375, 390, 430, 520, 600, 820, 1440]) {
+    const phone = width <= 430;
+    const opts = phone ? { viewport: { width, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, colorScheme: 'light', userAgent: phoneUA } : { viewport: { width, height: 900 }, colorScheme: 'light' };
+    const { ctx, p } = await signedInPage(browser, base, opts);
+    // Sample the switch's width from the first paint on: it must never change (no 2 -> 3 segment grow).
+    await p.addInitScript(() => {
+      window.__w = new Set();
+      const tick = () => { const e = document.querySelector('.mode-switch'); if (e) window.__w.add(Math.round(e.getBoundingClientRect().width)); requestAnimationFrame(tick); };
+      requestAnimationFrame(tick);
+    });
+    await p.goto(`${base}/ui-v2.html#/chat`);
+    await p.locator('.mode-switch [data-mode]').first().waitFor({ state: 'visible', timeout: 15000 });
+    await p.locator('[data-workspace]').nth(2).waitFor({ state: 'visible', timeout: 15000 });
+    await p.waitForTimeout(900);
+    const ys = await p.locator('[data-workspace]').evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().y)));
+    check(ys.length === 3 && Math.max(...ys) - Math.min(...ys) <= 1, `${width}: Noevia, Hermes and n8n share one row (y ${ys.join(', ')})`);
+    const header = await p.locator('.mode-header').boundingBox();
+    check(header.height <= 100, `${width}: the header is at most two rows (${header.height.toFixed(0)} px)`);
+    const widths = await p.evaluate(() => [...window.__w]);
+    check(widths.length === 1 && widths[0] === 264, `${width}: the switch is one width from the first paint (${widths.join(', ')} px)`);
+    const b = await box(p);
+    check(Math.abs(b.x + b.width / 2 - width / 2) <= 1 && b.x >= 0 && b.x + b.width <= width, `${width}: the switch is centred and on screen (x ${b.x.toFixed(1)})`);
+    // Not clipped, squeezed or hidden under the switch: each tab is on screen, at least 44 px wide, and does not overlap the switch.
+    const bad = await p.evaluate(() => {
+      const sw = document.querySelector('.mode-switch').getBoundingClientRect();
+      return [...document.querySelectorAll('[data-workspace]')].filter((e) => {
+        const r = e.getBoundingClientRect();
+        const overlap = r.left < sw.right && r.right > sw.left && r.top < sw.bottom && r.bottom > sw.top;
+        return r.left < 0 || r.right > window.innerWidth + 0.5 || r.width < 43.5 || r.height < 43.5 || overlap;
+      }).length;
+    });
+    check(bad === 0, `${width}: no workspace tab is clipped, squeezed or under the switch`);
+    if (width === 390 || width === 1440) await shot(p, `fix-f1-ws-${width}`);
+    await ctx.close();
+  }
+}
+
 async function offState(browser, base) {
   for (const [name, opts] of [['1440', { viewport: { width: 1440, height: 900 }, colorScheme: 'light' }], ['390', { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, colorScheme: 'light' }]]) {
     const { ctx, p } = await signedInPage(browser, base, opts);
@@ -131,16 +173,18 @@ async function offState(browser, base) {
 (async () => {
   const on = await startStub(31851, { AGENTS_BACKEND: '1', QA_AGENT_STATES: '1' });
   const off = await startStub(31852, {});
+  const ws = await startStub(31853, { AGENTS_BACKEND: '1', QA_AGENT_STATES: '1', QA_WORKSPACES: 'hermes,n8n' });
   let browser;
   try {
     browser = await chromium.launch(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {});
     await widthsAndFlow(browser, 'http://127.0.0.1:31851');
+    await workspaces(browser, 'http://127.0.0.1:31853');
     await offState(browser, 'http://127.0.0.1:31852');
   } catch (e) {
     fail(String((e && e.stack) || e));
   } finally {
     if (browser) await browser.close();
-    on.kill(); off.kill();
+    on.kill(); off.kill(); ws.kill();
   }
   console.log(failed ? `${failed} FAILED` : 'ALL PASSED');
   process.exit(failed ? 1 : 0);

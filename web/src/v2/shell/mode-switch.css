@@ -11,9 +11,10 @@
   background: var(--bg);
   border-bottom: 1px solid var(--border);
 }
-.mode-header nav {
+/* The workspace tabs stay on one row; the two-row layout below takes over before they would not fit. */
+.mode-header nav:not(.mode-switch) {
   grid-area: 1 / 1;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   height: auto;
   padding-block: 0;
   gap: 0;
@@ -78,14 +79,15 @@
   overflow-wrap: anywhere;
   touch-action: manipulation;
 }
-.mode-switch button[aria-pressed="true"] { color: var(--text); font-weight: 600; }
+.mode-switch button[aria-current] { color: var(--text); font-weight: 600; }
+.mode-switch[data-pending] { visibility: hidden; min-block-size: 44px; }
 .mode-switch button:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; }
 .mode-switch button:active { color: var(--accent); }
 @media (hover: hover) and (pointer: fine) {
   .mode-switch button:hover { color: var(--text); }
 }
 @media (forced-colors: active) {
-  .mode-switch button[aria-pressed="true"], .mode-header [data-workspace][aria-current] { text-decoration: underline; }
+  .mode-switch button[aria-current], .mode-header [data-workspace][aria-current] { text-decoration: underline; }
 }
 @container (max-width: 48rem) {
   .mode-header[data-workspace-bar] { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); }
@@ -93,9 +95,10 @@
   .mode-header .workspace-mark { display: block; width: 20px; height: 20px; }
   .mode-header .workspace-name { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
 }
-@container (max-width: 23rem) {
+/* Three workspace tabs (44px each) plus the switch (264px) need about 36rem on one row; below that the switch takes its own centred row and the tabs sit under it. */
+@container (max-width: 36rem) {
   .mode-header, .mode-header[data-workspace-bar] { grid-template-columns: 1fr auto; }
   .mode-switch { grid-area: 1 / 1 / 2 / -1; justify-self: center; width: min(100%, calc(var(--mode-count) * 5.5rem)); }
-  .mode-header nav { grid-area: 2 / 1; }
+  .mode-header nav:not(.mode-switch) { grid-area: 2 / 1; }
   .mode-header [data-workspace-new-tab] { grid-area: 2 / 2; }
 }

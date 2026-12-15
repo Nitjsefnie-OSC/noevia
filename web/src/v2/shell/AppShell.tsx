@@ -15,8 +15,8 @@ import { hashCommand, renamedHash, requestArchivedList, entryNotice, setEntryNot
 import { go, hashIsUnknownSurface, useSubroute, useSurface, type Surface } from './routes';
 import { resolveSurface, surfaceVisible } from '../lib/unfinished-model';
 import { useNavFacts } from './nav-facts';
-import { useAgentsAvailable, useAgentsProbeSettled } from '../data/agents-availability';
-import { AgentsOff } from '../surfaces/AgentsOff';
+import { useAgentsAvailable, useAgentsProbeError, useAgentsProbeSettled } from '../data/agents-availability';
+import { AgentsOff, AgentsUnreachable } from '../surfaces/AgentsOff';
 import { useAiProbeSettled } from '../data/ai-availability';
 import { useAreas } from '../data/areas';
 import { ShellContext, type ShellState } from './shell-context';
@@ -30,7 +30,7 @@ import { ChatSurface } from '../surfaces/Chat';
 import { EngineAnimation } from '../surfaces/EngineAnimation';
 import { useDevicesStream } from '../data/engine-devices-stream';
 import { useFeature } from '../data/features';
-import { ModeSwitch, useStartMode } from './ModeSwitch';
+import { ModeSwitch, ModeSwitchPending, useStartMode } from './ModeSwitch';
 import { MoreAgentStop } from './AgentStop';
 import { AGENT_MODE, CLASSIC_MODE, DIARY_MODE, isAgentView, modeOfRoute, setModeIntent, useModeIntent } from './mode-intent';
 import { WorkspaceBar, WorkspaceFrame, useActiveWorkspace, useWorkspaceHealth } from './WorkspaceBar';
@@ -66,7 +66,10 @@ const MORE_SURFACES: Surface[] = ['projects', 'engine', 'spaces', 'assistants'];
 function AgentsRoute() {
   const available = useAgentsAvailable();
   const settled = useAgentsProbeSettled();
+  const { failed } = useAgentsProbeError();
   if (available) return <AgentsSurface />;
+  // An error is not "off": a 5xx or a gateway error says nothing about the account, so it gets a retry, not the off panel.
+  if (failed) return <AgentsUnreachable />;
   return settled ? <AgentsOff /> : null;
 }
 
@@ -107,10 +110,11 @@ export function AppShell() {
   const modeIntent = useModeIntent();
   // The top switch: the mode of the page you are on (Agents, Chat or Diary). Engine, Settings, Assistants and the like belong to no mode, so they show the one you were in.
   const routedMode = modeOfRoute(surface, activeApp);
-  useEffect(() => { if (routedMode) setModeIntent(routedMode); }, [routedMode]);
-  const switchMode = routedMode ?? modeIntent ?? CLASSIC_MODE;
+  // An account that cannot open Agents never keeps Agents as its mode, so the switch, the rail and the phone bar agree: on Engine or Settings it shows Chat.
+  useEffect(() => { if (routedMode && (routedMode !== AGENT_MODE || canOpenAgent)) setModeIntent(routedMode); }, [routedMode, canOpenAgent]);
+  const switchMode = routedMode ?? (modeIntent === AGENT_MODE && !canOpenAgent ? CLASSIC_MODE : modeIntent) ?? CLASSIC_MODE;
   const switchModes = [
-    ...(canOpenAgent || switchMode === AGENT_MODE ? [AGENT_MODE] : []),
+    ...(canOpenAgent || surface === 'agents' ? [AGENT_MODE] : []),
     CLASSIC_MODE,
     ...(surfaceVisible('diary', facts) || switchMode === DIARY_MODE ? [DIARY_MODE] : []),
   ];
@@ -292,7 +296,7 @@ export function AppShell() {
               active={activeApp ?? 'noevia'}
               onPick={pickWorkspace}
               isMobile={isMobile}
-              modeSwitch={switchModes.length > 1 ? <ModeSwitch mode={switchMode} modes={switchModes} choose={startMode.choose} /> : null}
+              modeSwitch={!agentsProbed ? <ModeSwitchPending /> : switchModes.length > 1 ? <ModeSwitch mode={switchMode} modes={switchModes} choose={startMode.choose} onModePage={routedMode !== null} /> : null}
             />
           </div>
           <div className={cn('flex min-h-0 w-full flex-1 flex-col print:block', isMobile ? '' : 'md:flex-row')}>

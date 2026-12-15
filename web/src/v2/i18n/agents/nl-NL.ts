@@ -456,4 +456,5 @@ export const NL_NL_AGENTS: Record<AgentsKey, string> = {
   "agents.off.admin": "Je bent beheerder: Agenten staat uit op deze server of is niet open voor je account. De schakelaars van de server vind je onder Instellingen › Functies.",
   "agents.off.features": "Functies openen",
   "agents.off.chat": "Terug naar chat",
+  "agents.unreachable.title": "Agents is niet te bereiken.",
 };

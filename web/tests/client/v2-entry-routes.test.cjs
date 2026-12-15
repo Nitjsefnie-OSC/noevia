@@ -248,7 +248,8 @@ test('unified shell removes Classic mode toggle while preserving direct native r
     const { AppShell } = await d.ssr('/src/v2/shell/AppShell.tsx');
     const { ActiveTasksProvider } = await d.ssr('/src/v2/data/active-tasks.tsx');
     const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
-    await d.mount(d.React.createElement(WorkspaceProvider, null, d.React.createElement(ActiveTasksProvider, null, d.React.createElement(AppShell))));
+    const { AgentsAvailabilityOverride } = await d.ssr('/src/v2/data/agents-availability.tsx');
+    await d.mount(d.React.createElement(AgentsAvailabilityOverride, { value: { available: false, settled: true } }, d.React.createElement(WorkspaceProvider, null, d.React.createElement(ActiveTasksProvider, null, d.React.createElement(AppShell)))));
     await d.settle(120);
     assert.equal(d.w.location.hash, '#/engine', 'direct #/engine route preserved');
     assert.ok(d.q('[data-mode="classic"]'));

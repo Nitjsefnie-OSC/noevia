@@ -456,4 +456,5 @@ export const PT_BR_AGENTS: Record<AgentsKey, string> = {
   "agents.off.admin": "Você é administrador: Agentes está desativado neste servidor ou não está aberto à sua conta. As chaves do servidor ficam em Configurações › Recursos.",
   "agents.off.features": "Abrir Recursos",
   "agents.off.chat": "Voltar ao chat",
+  "agents.unreachable.title": "Não foi possível acessar os Agentes.",
 };

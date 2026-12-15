@@ -17,7 +17,7 @@ const modeLabel = (t: Translate, m: Mode) => (m === 'diary' ? surfaceLabel(t, 'd
  * start page. Return addresses stay in this tab and never enter preferences.
  * Each mode returns to the last page OF THAT MODE: Chat to a chat or a project, Agents to an Agents page, Diary to a Diary page. Engine, Settings,
  * Assistants and the other pages that belong to no mode are never a return target (they used to be stored as the Chat target).
- * `settled` says whether `canOpen` is final: an administrator knows at once, a member only once the Agents probe has answered,
+ * `settled` says whether `canOpen` is final: it is once the Agents probe has answered (for anyone, an administrator included),
  * so a bare visit waits for it instead of landing on Chat once before the answer arrives. */
 export function useStartMode(userId: string, canOpen: boolean, settled = true) {
   const key = 'startMode.' + userId;
@@ -61,20 +61,27 @@ export function useStartMode(userId: string, canOpen: boolean, settled = true) {
   return { landing, choose, key };
 }
 
+/** Until the Agents check has answered the switch does not know how many segments it has. It holds the place of all three, empty and invisible, so the header
+ *  does not move and the switch does not grow or slide when the answer arrives. */
+export function ModeSwitchPending() {
+  return <div className="mode-switch" data-pending="" aria-hidden="true" style={{ '--mode-count': 3, '--mode-index': 0 } as CSSProperties} />;
+}
+
 /** `Agents | Chat | Diary`, in that order, centred and a fixed width (the header gives it its own column), so it does not move when a segment is missing
- *  for another account or the window changes size. `mode` is the current mode, which on Engine, Settings and Assistants is the mode you came from. */
-export function ModeSwitch({ mode, modes, choose }: { mode: Mode; modes: readonly Mode[]; choose: (mode: Mode) => void }) {
+ *  for another account or the window changes size. `mode` is the current mode, which on Engine, Settings and Assistants is the mode you came from
+ *  (`onModePage` false: the page itself belongs to no mode). These are links between places, so the segments are navigation with `aria-current`, not toggles. */
+export function ModeSwitch({ mode, modes, choose, onModePage = true }: { mode: Mode; modes: readonly Mode[]; choose: (mode: Mode) => void; onModePage?: boolean }) {
   const t = useT();
   const index = Math.max(0, modes.indexOf(mode));
   return (
-    <div className="mode-switch" role="group" aria-label={t('shell.mode.label')} data-mode-count={modes.length} data-current={mode}
+    <nav className="mode-switch" aria-label={t('shell.mode.label')} data-mode-count={modes.length} data-current={mode}
       style={{ '--mode-count': modes.length, '--mode-index': index } as CSSProperties}>
       <span className="mode-track" aria-hidden="true" />
       {modes.map((m) => (
-        <button key={m} type="button" data-mode={m} aria-pressed={m === mode} onClick={() => choose(m)}>
+        <button key={m} type="button" data-mode={m} aria-current={m === mode ? (onModePage ? 'page' : 'true') : undefined} onClick={() => choose(m)}>
           {modeLabel(t, m)}
         </button>
       ))}
-    </div>
+    </nav>
   );
 }

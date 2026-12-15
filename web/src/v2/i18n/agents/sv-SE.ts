@@ -456,4 +456,5 @@ export const SV_SE_AGENTS: Record<AgentsKey, string> = {
   "agents.off.admin": "Du är administratör: Agenter är avstängt på den här servern eller inte öppet för ditt konto. Serverns reglage finns under Inställningar › Funktioner.",
   "agents.off.features": "Öppna Funktioner",
   "agents.off.chat": "Tillbaka till chatten",
+  "agents.unreachable.title": "Det gick inte att nå Agenter.",
 };

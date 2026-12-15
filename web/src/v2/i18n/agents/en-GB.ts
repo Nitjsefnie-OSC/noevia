@@ -455,5 +455,6 @@ export const EN_GB_AGENTS = {
   "agents.off.admin": "You are an administrator: Agents is off on this server or not open to your account. The server's switches are under Settings › Features.",
   "agents.off.features": "Open Features",
   "agents.off.chat": "Back to Chat",
+  "agents.unreachable.title": "Couldn't reach Agents.",
 };
 export type AgentsKey = keyof typeof EN_GB_AGENTS;
