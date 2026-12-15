@@ -86,7 +86,7 @@ test('dead code is gone: the agent-mode layout setting, markRead; Tasks (rail an
   assert.doesNotMatch(read('shell', 'layout-model.ts'), /AGENT_MODES|agentMode|AgentMode/);
   assert.doesNotMatch(read('data', 'agents-api.ts'), /markRead|markFeedRead/);
   assert.match(read('shell', 'Rail.tsx'), /label=\{t\('rail\.agent\.tasks'\)\}[\s\S]{0,200}onClick=\{\(\) => nav\('agents', 'tasks'\)\}/, 'the rail Tasks row opens #/agents/tasks');
-  assert.match(read('shell', 'AppShell.tsx'), /data-agent-tab="tasks" onClick=\{\(\) => go\('agents', 'tasks'\)\}/, 'the phone Tasks tab opens #/agents/tasks');
+  assert.match(read('shell', 'Rail.tsx'), /nav\('agents', 'tasks'\)/, 'the Tasks row (rail and the phone drawer, which draws the same list) opens #/agents/tasks');
   assert.match(read('shell', 'AppShell.tsx'), /!onAgentsHome && <Later fallback=\{null\}><ActiveTasksBanner \/>/, 'the active-tasks banner does not repeat the Agents page\'s own Needs you rows');
 });
 

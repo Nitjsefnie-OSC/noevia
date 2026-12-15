@@ -45,7 +45,7 @@ async function openPicker(d, picks, { pane = true, choice = null } = {}) {
   const tree = d.React.createElement(ModelPicker, { chatModel: { choice, onChoose: (c) => picks.push(c) } });
   await d.mount(d.React.createElement(WorkspaceProvider, null, pane ? d.React.createElement(AiAvailabilityOverride, { value: { available: true, settled: true } }, tree) : tree));
   await d.settle(200);
-  await d.click(d.q('button[aria-label^="Model"]'));
+  await d.click(d.q('button[aria-label^="Model "]'));
   await d.waitFor(() => d.q('[data-slot="popover-content"] [role="menuitemradio"]'), { what: 'the model list' });
   await d.settle(200);
 }
@@ -97,7 +97,7 @@ test('a chosen cloud model is ticked and shows its own name; the words exist in 
     await openPicker(d, picks, { choice: { routing: 'manual', model: 'provider:synth-cloud/synth-big' } });
     assert.equal(d.q('[data-model-cloud-row]').getAttribute('aria-checked'), 'true');
     assert.equal(d.qa('[role="menu"] [role="menuitemradio"][aria-checked="true"]').length, 1);
-    assert.match(d.q('button[aria-label^="Model"]').textContent, /synth-big/);
+    assert.match(d.q('button[aria-label^="Model "]').textContent, /synth-big/);
   });
   const de = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'v2', 'i18n', 'chat', 'de-DE.ts'), 'utf8');
   for (const k of ['chat.model.cloud', 'chat.model.cloudNote', 'chat.cloud.brainOff']) assert.ok(de.includes(`"${k}"`), k);

@@ -102,6 +102,24 @@ const frameText = (p) => p.frameLocator('[data-workspace-frame]').locator('h1').
       for (const scheme of ['light', 'dark']) {
         const at = `${size} ${scheme}`;
         const { ctx, p, seen } = await open(browser, size, scheme, '#/diary');
+        if (size === 'phone') {
+          // L38 PR 4: on a phone the workspace row is in More (no strip at the top); an app opens from its row.
+          await p.locator('nav[data-phone-tabs]').waitFor({ state: 'visible', timeout: 20000 });
+          check(await p.locator('[data-workspace-bar]').count() === 0, `${at}: no workspace strip at the top`);
+          await p.locator('button[data-phone-tab="more"]').tap();
+          await p.locator('[data-more-workspaces]').waitFor({ state: 'visible', timeout: 15000 });
+          const rows = await p.locator('[data-more-workspace]').evaluateAll((els) => els.map((e) => e.getAttribute('data-more-workspace')));
+          check(JSON.stringify(rows) === JSON.stringify(['noevia', 'hermes', 'n8n']), `${at}: More lists Noevia, Hermes, n8n (${rows.join(', ')})`);
+          await shot(p, `switcher-${size}-${scheme}-more`);
+          await p.locator('[data-more-workspace="hermes"]').tap();
+          await p.locator('[data-workspace-frame="hermes"]').waitFor({ state: 'visible', timeout: 15000 });
+          check(await hashOf(p) === '#/workspace/hermes', `${at}: Hermes opens at #/workspace/hermes (${await hashOf(p)})`);
+          check(/Synthetic hermes workspace/.test(await frameText(p)), `${at}: the Hermes page is shown inside the shell`);
+          check(await overflow(p) <= 0, `${at}: no sideways scroll (${await overflow(p)})`);
+          await shot(p, `switcher-${size}-${scheme}-hermes`);
+          await ctx.close();
+          continue;
+        }
         await p.locator('[data-workspace-bar]').waitFor({ state: 'visible', timeout: 20000 });
         check(JSON.stringify(await tabs(p)) === JSON.stringify(['noevia', 'hermes', 'n8n']), `${at}: tabs read Noevia, Hermes, n8n (${(await tabs(p)).join(', ')})`);
         check((await p.locator('[data-workspace="noevia"]').getAttribute('aria-current')) === 'page', `${at}: Noevia is the active tab`);

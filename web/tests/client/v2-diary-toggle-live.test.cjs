@@ -108,11 +108,13 @@ test('phone: the Diary tab appears right after the switch is turned on', async (
   await withDom(server, { handler }, async (d) => {
     d.w.matchMedia = (q) => ({ matches: /max-width: 767px/.test(q), addEventListener() {}, removeEventListener() {} });
     await mountApp(d);
-    const tab = () => d.qa('nav:not(.mode-switch) button').filter((b) => b.textContent.trim() === 'Diary');
+    const tab = () => d.qa('nav[data-phone-tabs] button').filter((b) => b.textContent.trim() === 'Diary');
     assert.equal(tab().length, 0, 'Diary off: no Diary tab');
-    const settings = d.qa('button').find((b) => /^Settings$/.test(b.getAttribute('aria-label') || '') || b.textContent.trim() === 'Settings');
-    assert.ok(settings || d.byText('button', 'More'), 'a way to reach Settings on the phone');
-    if (settings) await d.click(settings); else { await d.click(d.byText('button', 'More')); await d.click(d.byText('button', 'Settings')); }
+    // Settings on a phone is the profile button in the More sheet (the one way in).
+    await d.click(d.q('button[data-phone-tab="more"]'));
+    const profile = await d.waitFor(() => d.q('[data-more-sheet] [data-profile-button]'), { what: 'the profile button in More' });
+    await d.act(async () => { profile.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); });
+    await d.click(await d.waitFor(() => d.byText('[role=menuitem]', 'Settings'), { what: 'Settings in the profile menu' }));
     await toAccount(d);
     await d.waitFor(() => d.q('[role="switch"][aria-label="Diary"]'), { what: 'the Diary switch' });
     await flip(d);

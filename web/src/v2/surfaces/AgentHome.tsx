@@ -14,6 +14,8 @@ import {
 import { buttonVariants } from '../components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../components/ui/collapsible';
 import { go } from '../shell/routes';
+import { useAgentStop } from '../shell/AgentStop';
+import { useIsMobile } from '../lib/use-mobile';
 import { cn } from '../lib/utils';
 import { plainError } from '../lib/errors';
 import { useActiveTasks } from '../data/active-tasks';
@@ -27,6 +29,7 @@ import { surfaceLabel } from '../i18n/labels';
 import { formatCount } from '../i18n/format';
 import '../i18n/agents';
 import '../i18n/common';
+import '../i18n/shell';
 import './agent-home.css';
 import { AgentDraft } from './AgentDraft';
 import { BriefingScheduleLine } from './BriefingScheduleLine';
@@ -169,6 +172,22 @@ function ApprovalHomeRow({
   );
 }
 
+/**
+ * Phone only (L38 PR 4): "Stop all agents" is not in the More sheet, so it sits in the Running section header, where the person sees the activity.
+ * The same confirmed control as the rail's (useAgentStop); it is a child so the settings read happens only on a phone.
+ */
+function RunningStop() {
+  const t = useT();
+  const stop = useAgentStop();
+  if (!stop.shown || stop.paused) return null;
+  return (
+    <>
+      <button type="button" data-running-stop="" className="btn sm danger" style={{ marginLeft: 'auto' }} disabled={stop.busy} onClick={stop.askStop}>{t('rail.agent.stop')}</button>
+      {stop.dialog}
+    </>
+  );
+}
+
 export function AgentHome({
   live,
   backend,
@@ -182,6 +201,7 @@ export function AgentHome({
   workflowsAvailable = false,
 }: AgentHomeProps) {
   const t = useT();
+  const isMobile = useIsMobile();
   const liveCode = useActiveTasks();
   const [ctlBusy, setCtlBusy] = useState<'brief' | 'pause' | 'stop' | null>(null);
   const [ctlNote, setCtlNote] = useState<{ tone: 'ok' | 'error'; text: string; runId?: string } | null>(null);
@@ -579,6 +599,7 @@ export function AgentHome({
           <header data-agent-section-head="" className="sec-label">
             <h2>{t('agents.state.running')}</h2>
             <span data-agent-count="">· {runningCount}</span>
+            {isMobile && <RunningStop />}
           </header>
           <ul data-agent-list="" className="list">
             {runningRuns.map((run) => {
@@ -612,10 +633,11 @@ export function AgentHome({
                     <button
                       type="button"
                       data-agent-action="ghost" className="btn sm ghost"
+                      aria-label={t('agents.home.stopRunNamed', { name: feedMatch?.title ?? run.title })}
                       disabled={rowBusy === run.id}
                       onClick={() => void handleCancelRun(run.id)}
                     >
-                      {t('common.cancel')}
+                      {t('agents.home.stopRun')}
                     </button>
                   </div>
                 </li>
@@ -641,10 +663,11 @@ export function AgentHome({
                     <button
                       type="button"
                       data-agent-action="ghost" className="btn sm ghost"
+                      aria-label={t('agents.home.stopRunNamed', { name: task.title || t('agents.code.untitled') })}
                       disabled={rowBusy === task.id}
                       onClick={() => void handleCancelCodeTask(task)}
                     >
-                      {t('common.cancel')}
+                      {t('agents.home.stopRun')}
                     </button>
                   </div>
                 </li>
