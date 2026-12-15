@@ -257,6 +257,20 @@ test('member: Sign in starts the login, links only the claude.ai address, sends 
     await d.click(d.q('[data-cli-close]'));
     await soon(d, () => !has(d, '[data-cli-sheet]'), 'sheet closes');
     assert.equal(d.q('[data-cli-email]')?.textContent, 's…@gmail.com');
+    // Signed in: plain words say chats with this account come next (no dead "Use" button).
+    assert.equal(d.q('[data-cli-use-next]')?.textContent,
+      "You're signed in. Chatting with your Claude account here is coming in the next update.");
+    assert.equal(d.qa('button').some((b) => /^Use\b/.test(b.textContent.trim())), false, 'no dead Use button');
+  });
+});
+
+test('not signed in: no "coming next" line, only Sign in', async () => {
+  const r = runner();
+  await withDom(server, { role: 'member', hash: '#/ai', handler: r.handler }, async (d) => {
+    await openPane(d);
+    await d.click(await need(d, '[data-cli-row="claude"]', 'claude row'));
+    await need(d, '[data-cli-signin]', 'Sign in');
+    assert.equal(has(d, '[data-cli-use-next]'), false);
   });
 });
 

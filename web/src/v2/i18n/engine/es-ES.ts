@@ -927,6 +927,7 @@ export const ES_ES_ENGINE: Record<EngineKey, string> = {
   "ai.cli.refresh": "Comprobar de nuevo",
   "ai.cli.refreshFailed": "No se pudo comprobar el inicio de sesión.",
   "ai.cli.signIn": "Iniciar sesión",
+  "ai.cli.useNext": "Has iniciado sesión. Chatear con tu cuenta de {account} aquí llegará en la próxima actualización.",
   "ai.cli.resume": "Ver inicio de sesión",
   "ai.cli.signOut": "Cerrar sesión",
   "ai.cli.signOutTitle": "¿Cerrar sesión en {provider}?",
