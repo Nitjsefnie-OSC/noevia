@@ -37,7 +37,7 @@ function makeServer({ schedule = { enabled: true, hour: 8, minute: 0, timezone: 
     if (rel.startsWith('/api/agents/feed')) return { items: feed, next: null };
     if (rel.startsWith('/api/agents/briefing/schedule')) { if (method !== 'GET') writes.push({ rel, method, body }); return { schedule }; }
     if (rel === '/api/agents/runs' && method === 'POST') { posts.push({ rel, body }); return { runId: 'run-new' }; }
-    if (rel.startsWith('/api/agents/runs') && method === 'GET') return { runs };
+    if (rel.startsWith('/api/agents/runs') && method === 'GET') return { runs: typeof runs === 'function' ? runs() : runs };
     if (rel === '/api/agents/settings') return state.settings;
     if (rel === '/api/agents/browser/sessions') return { enabled: false, sessions: [] };
     if (rel.startsWith('/api/agents/audit')) return { entries: [] };
@@ -223,6 +223,41 @@ test('the token counter is under a details line, not in the status line', async 
     assert.ok(!/tokens/.test(d.q('[data-agent-status]').textContent), 'the main line has no token counter');
     const details = d.q('details[data-agent-usage]');
     assert.ok(details && /0 of 300,000 tokens/.test(details.textContent), 'the counter is folded under "Usage today"');
+  });
+});
+
+test('every row on All tasks opens that run\'s page, an archived run too (no "Show unfinished" needed)', async () => {
+  const archived = { id: 'r-arch', title: 'Pelican archived run', channel: 'brief', state: 'done', bucket: 'finished', elapsedMs: 3000, createdAt: now - 99000, archived: true };
+  const { handler } = makeServer({ runs: [...RUNS, archived], feed: [{ id: 'f-arch', kind: 'update', runId: 'r-arch', channel: 'brief', createdAt: now - 98000, title: 'Archived update', body: 'The archived result, in full.', links: [], readAt: null, dismissedAt: null }] });
+  await withDom(server, { role: 'admin', hash: '#/agents/tasks', handler }, async (d) => {
+    await mountAgents(d, '#/agents/tasks');
+    const seg = await d.waitFor(() => d.qa('[role="radio"], [role="tab"], button').find((b) => /^Archived$/.test(b.textContent.trim())), { what: 'the Archived filter' });
+    await d.click(seg);
+    const row = await d.waitFor(() => d.qa('ul[aria-label] li button').find((b) => /Pelican archived run/.test(b.textContent)), { what: 'the archived row' });
+    await d.click(row);
+    await d.waitFor(() => d.q('[data-run-detail="r-arch"]'), { what: 'the archived run\'s page' });
+    assert.equal(d.w.location.hash, '#/agents/tasks/r-arch');
+    assert.match(d.q('[data-run-detail-result]').textContent, /The archived result, in full\./);
+  });
+});
+
+test('"Open task" right after a task starts never says the task is gone: the page reads the lists again first', async () => {
+  const state = { fresh: false };
+  const fresh = { id: 'run-new', title: 'Tidy the downloads folder', channel: 'tasks', state: 'running', bucket: 'active', elapsedMs: 100, createdAt: now, archived: false };
+  const { handler } = makeServer({ runs: () => (state.fresh ? [...RUNS, fresh] : RUNS) });
+  await withDom(server, { role: 'admin', hash: '#/agents', handler }, async (d) => {
+    await mountAgents(d);
+    await d.setValue(await d.waitFor(() => d.q('textarea#agent-home-draft'), { what: 'the task box' }), 'Tidy the downloads folder');
+    await d.click(d.q('[data-draft-send]'));
+    const open = await d.waitFor(() => d.q('[data-draft-open-task]'), { what: 'the started notice' });
+    state.fresh = true; // the server lists the new run from the next read on
+    await d.click(open);
+    const outcome = await d.waitFor(() => {
+      const missing = d.q('[data-run-detail-missing]');
+      if (missing && /isn't here any more/.test(missing.textContent)) return 'gone';
+      return d.q('[data-run-detail="run-new"]') ? 'page' : null;
+    }, { what: 'the run page or the not-found note' });
+    assert.equal(outcome, 'page', 'it showed "isn\'t here any more" for a task that was just started');
   });
 });
 

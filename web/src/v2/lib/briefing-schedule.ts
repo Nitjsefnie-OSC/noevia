@@ -41,15 +41,41 @@ export function briefInstantOnDay(schedule: Pick<StoredSchedule, 'hour' | 'minut
   return null;
 }
 
-export type DaysKind = { kind: 'daily' } | { kind: 'weekdays' } | { kind: 'weekends' } | { kind: 'some'; days: number[] } | { kind: 'none' };
+/** The weekday (0 = Sunday ... 6) an instant falls on in a time zone: the viewer's own when none is given. Read from Intl, never from an offset sum. */
+function weekdayIn(at: Date, timeZone?: string): number {
+  const name = new Intl.DateTimeFormat('en-US', { weekday: 'short', ...(timeZone ? { timeZone } : {}) }).format(at);
+  return ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(name);
+}
 
-/** How the stored weekday list reads: every day, Monday to Friday, the weekend, or a list. */
+/** Each stored weekday turned into the day it really falls on for the viewer (a 02:00 UTC brief on Monday is Sunday evening in New York), with the moment it fires. */
+export function viewerBriefDays(schedule: Pick<StoredSchedule, 'hour' | 'minute' | 'timezone' | 'days'>, now: Date = new Date(), viewerZone?: string): { day: number; at: Date }[] {
+  const out: { day: number; at: Date }[] = [];
+  for (const stored of new Set(schedule.days.filter((d) => Number.isInteger(d) && d >= 0 && d <= 6))) {
+    const at = briefInstantOnDay(schedule, stored, now);
+    if (at) out.push({ day: weekdayIn(at, viewerZone), at });
+  }
+  return out;
+}
+
+export type DaysKind =
+  | { kind: 'daily' } | { kind: 'weekdays' } | { kind: 'weekends' } | { kind: 'none' }
+  /** A run of three or more days in a row (Sunday to Thursday): said as "first-last". */
+  | { kind: 'range'; first: number; last: number }
+  | { kind: 'some'; days: number[] };
+
+/** How a list of weekdays (as the viewer lives them) reads: every day, Monday to Friday, the weekend, one run of days, or a list. Monday first, Sunday last. */
 export function describeDays(days: readonly number[]): DaysKind {
   const set = [...new Set(days.filter((d) => Number.isInteger(d) && d >= 0 && d <= 6))].sort((a, b) => a - b);
   if (set.length === 0) return { kind: 'none' };
   if (set.length === 7) return { kind: 'daily' };
   if (set.join() === '1,2,3,4,5') return { kind: 'weekdays' };
   if (set.join() === '0,6') return { kind: 'weekends' };
-  // Monday first, Sunday last.
+  const has = new Set(set);
+  // One run around the week ends at the day whose next day is missing and starts at the day whose previous day is missing.
+  const starts = set.filter((d) => !has.has((d + 6) % 7));
+  if (set.length >= 3 && starts.length === 1) {
+    const first = starts[0]!;
+    return { kind: 'range', first, last: (first + set.length - 1) % 7 };
+  }
   return { kind: 'some', days: [...set].sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7)) };
 }

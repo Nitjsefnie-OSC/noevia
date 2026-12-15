@@ -37,7 +37,7 @@ async function phoneShell(d) {
 const bar = (d) => d.q('nav.h-tabbar, nav[class*="h-tabbar"]');
 const tabNames = (d) => [...bar(d).querySelectorAll('button')].map((b) => b.textContent.trim());
 
-test('phone, Agent mode: the bar shows Tasks, Activity and More; Activity opens the Feed and is then the current tab', async () => {
+test('phone, Agent mode: the bar shows Tasks and More (no Activity tab); Tasks opens the task list and is then the current tab', async () => {
   await withDom(server, { role: 'admin', hash: '#/agents', handler }, async (d) => {
     await phoneShell(d);
     await d.waitFor(() => bar(d) && d.q('[data-agent-tab="tasks"]'), { what: 'agent tabs' });

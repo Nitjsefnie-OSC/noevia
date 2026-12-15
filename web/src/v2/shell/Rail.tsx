@@ -29,7 +29,7 @@ import { DEFAULT_LAYOUT, visibleRailSections, type AgentRailEntry, type AgentRai
 import { surfaceVisible, type QuickActionId } from '../lib/unfinished-model';
 import { useNavFacts } from './nav-facts';
 import { useAgentStop } from './AgentStop';
-import { FOCUS_RUN_EVENT, useRecentRuns } from './agent-recent';
+import { useRecentRuns } from './agent-recent';
 import { ARCHIVED_EVENT, takeArchivedRequest } from '../lib/entry-routes';
 import { destinationHits, fileHits, type Place } from '../lib/rail-search';
 import { SETTINGS_ADMIN_ONLY, SETTINGS_PAGE_LIST } from '../lib/settings-search';
@@ -604,7 +604,7 @@ export function AgentRailSections({
           <div className="side-label"><span>{t('rail.recent')}</span></div>
           {recent.map((r) => (
             <button key={r.id} type="button" data-recent-run={r.id} aria-current={openRun === r.id ? 'page' : undefined}
-              onClick={() => { goPath('agents', 'tasks', r.id); window.dispatchEvent(new CustomEvent(FOCUS_RUN_EVENT, { detail: r.id })); onNavigate?.(); }}
+              onClick={() => { goPath('agents', 'tasks', r.id); onNavigate?.(); }}
               className="recent">
               <span className="ell">{r.title}</span>
               {r.createdAt ? <span className="end">{shortAge(r.createdAt)}</span> : null}
