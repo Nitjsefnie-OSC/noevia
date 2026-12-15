@@ -47,7 +47,7 @@ test('agent rail: the agent places come first, apps show only while they answer,
 
 
     await d.click(d.byText('[data-agent-rail] button', 'Workflows'));
-    assert.deepEqual(picked, ['n8n'], 'Workflows opens n8n the same way the workspace strip does');
+    assert.equal(window.location.hash, '#/agents/workflows', 'Workflows opens the native #/agents/workflows surface');
 
     await d.click(d.byText('[data-agent-rail] button', 'New task'));
     assert.equal(d.w.location.hash, '#/agents');

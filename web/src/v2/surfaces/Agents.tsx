@@ -28,6 +28,7 @@ import { HarnessChooser } from './AgentHarnesses';
 import { AgentHome } from './AgentHome';
 import { RunTimeline } from './RunTimeline';
 import { AgentActivityCard } from './AgentActivityCard';
+import { WorkflowsSurface } from './Workflows';
 import { FOCUS_RUN_EVENT } from '../shell/agent-recent';
 import { go, goPath, useHashParts, useSubroute } from '../shell/routes';
 import { useShell } from '../shell/shell-context';
@@ -2139,6 +2140,14 @@ export function AgentsSurface() {
       {tabBody(tab)}
     </Column>
   );
+
+  if (sub === 'workflows') {
+    return (
+      <SurfaceLayout title={t('agents.workflows.title')}>
+        <WorkflowsSurface />
+      </SurfaceLayout>
+    );
+  }
 
   if (mode === 'stream') {
     return (

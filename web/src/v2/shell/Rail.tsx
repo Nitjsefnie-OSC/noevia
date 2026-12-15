@@ -555,7 +555,7 @@ export function AgentRailSections({
         icon={ListChecks}
         label={t('rail.agent.tasks')}
         collapsed={collapsed}
-        active={onAgents && !onActivity && !openRun}
+        active={onAgents && !onActivity && parts[0] !== 'workflows' && !openRun}
         onClick={() => nav('agents')}
         trailing={needsYou > 0 ? <span aria-label={t('rail.waiting', { count: needsYou })} className="badge">{needsYou}</span> : null}
       />
@@ -563,7 +563,7 @@ export function AgentRailSections({
     workflows: (
       <>
         {workflows && agentNav.health.n8n && (
-          <RailRow icon={Workflow} label={t('rail.agent.workflows')} collapsed={collapsed} active={agentNav.active === 'n8n'} onClick={() => pick('n8n')} />
+          <RailRow icon={Workflow} label={t('rail.agent.workflows')} collapsed={collapsed} active={onAgents && parts[0] === 'workflows'} onClick={() => nav('agents', 'workflows')} />
         )}
         {hermes && agentNav.health.hermes && (
           <RailRow icon={Bot} label={hermes.name} collapsed={collapsed} active={agentNav.active === 'hermes'} onClick={() => pick('hermes')} />

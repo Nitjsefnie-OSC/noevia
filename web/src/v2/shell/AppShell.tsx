@@ -407,15 +407,15 @@ export function AppShell() {
                 </>
               ) : agentView && (
                 <>
-                  <button type="button" data-agent-tab="tasks" onClick={() => go('agents')} aria-current={onAgentsHome && subroute !== 'feed' ? 'page' : undefined}
-                    className={cn('tab', onAgentsHome && subroute !== 'feed' && 'cur')}>
+                  <button type="button" data-agent-tab="tasks" onClick={() => go('agents')} aria-current={onAgentsHome && subroute !== 'feed' && subroute !== 'workflows' ? 'page' : undefined}
+                    className={cn('tab', onAgentsHome && subroute !== 'feed' && subroute !== 'workflows' && 'cur')}>
                     <ListChecks className="i" strokeWidth={1.6} />
                     <span>{t('rail.agent.tasks')}</span>
                     {activeTasks.needsYou > 0 && <span className="tbadge" aria-hidden="true">{activeTasks.needsYou}</span>}
                   </button>
                   {health.n8n && (
-                    <button type="button" data-agent-tab="workflows" onClick={() => pickWorkspace('n8n')} aria-current={activeApp === 'n8n' ? 'page' : undefined}
-                      className={cn('tab', activeApp === 'n8n' && 'cur')}>
+                    <button type="button" data-agent-tab="workflows" onClick={() => go('agents', 'workflows')} aria-current={onAgentsHome && subroute === 'workflows' ? 'page' : undefined}
+                      className={cn('tab', onAgentsHome && subroute === 'workflows' && 'cur')}>
                       <Workflow className="i" strokeWidth={1.6} />
                       <span>{t('rail.agent.workflows')}</span>
                     </button>
