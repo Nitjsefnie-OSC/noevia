@@ -265,20 +265,23 @@ impl Service {
                         .unwrap_or(now - 60_000)
                         .max(now - crate::agents_routes::CATCH_UP_MS)
                         .min(now - 60_000);
-                    let due = crate::agents_routes::tick_briefing_schedules_since(
+                    // Schedules (agent_schedules.rs): the daily brief and the tasks a person or the agent set.
+                    // This also takes over each user's old briefing row the first time it looks.
+                    let due = crate::agent_schedules::tick_since(
                         &dir_tick,
                         since,
                         now,
                         &mut state.fired,
                         |u| store_check.settings(u).map(|st| st.paused).unwrap_or(true),
-                        |_| {},
                     );
                     state.last_tick_ms = Some(now);
                     let _ = crate::agents_routes::save_scheduler_state(&dir_tick, &state);
-                    for user in due {
+                    for d in due {
                         let s = Arc::clone(&svc_tick);
+                        let dir_fire = dir_tick.clone();
                         let _ = tokio::task::spawn_blocking(move || {
-                            let _ = s.create(&user, "Scheduled briefing");
+                            let result = start_scheduled(&s, &d);
+                            crate::agent_schedules::record_fire(&dir_fire, &d.user, &d.id, now, result);
                         })
                         .await;
                     }
@@ -361,6 +364,37 @@ impl Service {
         self.inflight.fetch_add(1, Ordering::SeqCst);
         self.interactive.notify_waiters();
         InflightGuard(Arc::clone(self), true)
+    }
+
+    /// One short completion on the chat model that is already loaded (never loads one), for a request a person is
+    /// waiting on (reading "every fortnight, tell me the news" into a schedule). The agent runs step aside for it, as
+    /// for a chat turn. `None` when no engine or loaded model is there, or it did not answer.
+    pub async fn complete_short(
+        self: &Arc<Self>,
+        system: &str,
+        user: &str,
+        max_tokens: i64,
+    ) -> Option<String> {
+        let engine = self.engine.as_ref()?;
+        let _guard = self.interactive_guard();
+        let rows = engine.models().await?;
+        let model = pick_model(&rows, engine.preferred().as_deref())?;
+        let body = json!({
+            "model": model,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            "max_tokens": max_tokens,
+            "temperature": 0,
+            "stream": false,
+            "response_format": {"type": "json_object"},
+        });
+        let answer = engine.complete(body, Duration::from_secs(30)).await.ok()?;
+        answer
+            .pointer("/choices/0/message/content")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
     }
 
     /// Whether interactive inference is in flight or was asked for within the quiet window.
@@ -1283,6 +1317,33 @@ impl Drop for InflightGuard {
             self.0.note_interactive(crate::identity::now_ms());
         }
         self.0.inflight.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Starts what a schedule that came due runs: the daily brief, or its task with "ask before acting" (a schedule never
+/// acts unasked). What came of it, for the schedule's `lastResult`: `started`, or why not (`paused`, `busy`, `cap`,
+/// `not_allowed`, `error`).
+fn start_scheduled(svc: &Arc<Service>, due: &crate::agent_schedules::Due) -> &'static str {
+    let made = if due.kind == "brief" {
+        svc.create(&due.user, "Scheduled briefing")
+    } else {
+        svc.create_task(
+            &due.user,
+            &due.title,
+            TaskSpec {
+                prompt: due.prompt.clone(),
+                harness: "auto".to_owned(),
+                effort: "medium".to_owned(),
+                approval: "ask".to_owned(),
+                client_sent_at: None,
+                time_zone: Some(due.timezone.clone()),
+            },
+        )
+    };
+    match made {
+        Ok(Ok(_)) => "started",
+        Ok(Err(refusal)) => refusal.code(),
+        Err(_) => "error",
     }
 }
 

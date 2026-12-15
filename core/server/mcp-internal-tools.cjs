@@ -106,6 +106,57 @@ const STORAGE_TOOL_DEFINITIONS = {
   },
 };
 
+// L38 PR 6: the agent schedule tools. Listed only when the deployment passes ports.schedules
+// (NOEVIA_AGENT_SCHEDULE_TOOLS=1: index.cjs asks the Rust server's private /v1/agent-schedules route, which holds
+// the schedules and does the reading of the phrase). This process never parses a time or stores a schedule.
+// schedule_preview reads nothing and writes nothing; schedule_create is a write, so it stops at the approval card,
+// where the person sees the exact words and the time zone they are about to approve.
+const SCHEDULE_TOOL_DEFINITIONS = {
+  schedule_preview: {
+    description: "Work out when a recurring schedule would run, without saving anything. Give the person's own words for the time, for example \"every weekday at 8\". Returns the reading, the rule in words and the next run in local time, or says what is unclear.",
+    schema: { type: 'object', properties: {
+      when: { type: 'string', description: 'The time in plain words, e.g. "every weekday at 8", "every Monday 9:30", "brief me every day at 7am".' },
+      task: { type: 'string', description: 'What the agent should do each time (leave out for the daily brief).' },
+      timeZone: { type: 'string', description: 'IANA time zone of the person, e.g. America/New_York. Omit to use the zone of their existing schedules.' },
+    }, required: ['when'], additionalProperties: false },
+  },
+  schedule_create: {
+    description: 'Create a recurring scheduled agent task, or set the time of the daily brief. Changes their schedules; needs their approval. Use schedule_preview first when the time is not clear.',
+    write: true,
+    schema: { type: 'object', properties: {
+      when: { type: 'string', description: 'The time in plain words, e.g. "every weekday at 8", "every Monday 9:30", "brief me every day at 7am".' },
+      task: { type: 'string', description: 'What the agent should do each time (leave out for the daily brief).' },
+      timeZone: { type: 'string', description: 'IANA time zone of the person, e.g. America/New_York. Omit to use the zone of their existing schedules.' },
+    }, required: ['when'], additionalProperties: false },
+  },
+};
+
+/** The answer as text for the model: the reading and the next run, or what would settle an unclear phrase. */
+function scheduleText(out, created) {
+  if (!out || typeof out !== 'object') throw new Error('the schedules are not available on this server right now');
+  if (out.ok !== true) {
+    const hints = Array.isArray(out.suggestions) && out.suggestions.length ? ` Try: ${out.suggestions.join(' / ')}.` : '';
+    return `Nothing was scheduled. ${String(out.error || 'That could not be read as a schedule.')}${hints}`;
+  }
+  if (created) {
+    const s = out.schedule || {};
+    return `Scheduled: ${s.description || s.rule}. Next run ${s.nextRun || 'not set'}. The person can pause or change it on the Agents page.`;
+  }
+  const p = out.parsed || {};
+  return `${p.confirmation || p.description || 'Read as a schedule.'} Next run ${p.nextRun || 'not set'}. Nothing is saved until schedule_create is approved.`;
+}
+
+function scheduleTools(ports) {
+  const call = (op) => async (args) => {
+    const when = String(args.when == null ? '' : args.when).trim();
+    if (!when) throw new Error('when must not be empty');
+    const clean = (v, max) => (v == null ? undefined : String(v).trim().slice(0, max) || undefined);
+    const out = await ports.schedules({ op, when: when.slice(0, 600), task: clean(args.task, 2000), timeZone: clean(args.timeZone, 64) });
+    return scheduleText(out, op === 'create');
+  };
+  return Object.fromEntries(Object.entries(SCHEDULE_TOOL_DEFINITIONS).map(([name, d]) => [name, { ...d, handler: call(name === 'schedule_create' ? 'create' : 'preview') }]));
+}
+
 function storageTools() {
   return Object.fromEntries(Object.entries(STORAGE_TOOL_DEFINITIONS).map(([name, d]) => [name, {
     ...d,
@@ -350,6 +401,7 @@ function createInternalTools(ports) {
     },
 
     ...(ports.storageTools === true ? storageTools() : {}),
+    ...(typeof ports.schedules === 'function' ? scheduleTools(ports) : {}),
   };
 }
 
@@ -373,4 +425,4 @@ function formatIso(date, offsetMinutes) {
   return `${local.toISOString().slice(0, 19)}${sign}${String(Math.floor(abs / 60)).padStart(2, '0')}:${String(abs % 60).padStart(2, '0')}`;
 }
 
-module.exports = { createInternalTools, MAX_TEXT_BYTES, isoWithOffset, STORAGE_TOOL_DEFINITIONS };
+module.exports = { createInternalTools, MAX_TEXT_BYTES, isoWithOffset, STORAGE_TOOL_DEFINITIONS, SCHEDULE_TOOL_DEFINITIONS };

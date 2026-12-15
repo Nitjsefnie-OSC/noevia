@@ -4,6 +4,7 @@
 
 pub mod account_routes;
 pub mod admin_user_routes;
+pub mod agent_schedules;
 pub mod agents_routes;
 pub mod agents_runner;
 #[cfg(feature = "rust-storage-reads")]
