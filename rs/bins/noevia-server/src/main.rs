@@ -897,6 +897,3 @@ mod tests {
         assert!(!writer.flushed);
     }
 }
-// ci timing rs1
-// ci timing rs2
-// ci timing rs3
