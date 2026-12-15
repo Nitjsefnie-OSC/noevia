@@ -26,7 +26,7 @@
 //! second line.
 
 use std::collections::hash_map::DefaultHasher;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 use prompt_framing::js::units;
@@ -232,11 +232,34 @@ fn shingle_hash(w: &[char]) -> u64 {
     h.finish()
 }
 
+/// Strings of up to this many characters are matched by rolling hash; longer ones (whole withheld
+/// texts) by substring search, and only a few of those are kept.
+const MAX_HASHED_LEN: usize = 256;
+/// Most long strings kept. A host that withholds more than this much long text makes the send
+/// refuse (`overflow`) instead of paying a substring search per string.
+const MAX_LONG_DENY: usize = 256;
+/// Base of the polynomial rolling hash (odd, so it is invertible mod 2^64).
+const HASH_BASE: u64 = 0x0000_0100_0000_01B3;
+/// A purely numeric credential value (a card number, say) is listed only from this length.
+const MIN_NUMERIC_VALUE_LEN: usize = 8;
+
+fn poly_hash(chars: &[char]) -> u64 {
+    chars.iter().fold(0u64, |h, c| {
+        h.wrapping_mul(HASH_BASE).wrapping_add(u64::from(*c))
+    })
+}
+
 /// Text that must never reach the wire, kept in normalised form as the full text, its long tokens,
 /// credential values and 24-character shingles. `Debug` hides everything.
+///
+/// Matching costs one pass over the scanned text per distinct string length (at most 253), not one
+/// per string: strings are grouped by length and looked up by rolling hash.
 #[derive(Clone, Default)]
 pub(crate) struct Deny {
-    strings: HashSet<String>,
+    /// Normalised strings of up to [`MAX_HASHED_LEN`] characters: length -> hashes.
+    by_len: HashMap<usize, HashSet<u64>>,
+    /// Longer normalised strings.
+    long: Vec<String>,
     shingles: HashSet<u64>,
     /// A denied text was too large to put on the list in full.
     pub(crate) overflow: bool,
@@ -249,6 +272,22 @@ impl std::fmt::Debug for Deny {
 }
 
 impl Deny {
+    fn insert(&mut self, n: String) {
+        let chars: Vec<char> = n.chars().collect();
+        if chars.len() <= MAX_HASHED_LEN {
+            self.by_len
+                .entry(chars.len())
+                .or_default()
+                .insert(poly_hash(&chars));
+        } else if self.long.contains(&n) {
+            // already listed
+        } else if self.long.len() >= MAX_LONG_DENY {
+            self.overflow = true;
+        } else {
+            self.long.push(n);
+        }
+    }
+
     fn add(&mut self, text: &str) {
         let n = normalize(text);
         let chars: Vec<char> = n.chars().collect();
@@ -257,7 +296,7 @@ impl Deny {
             return;
         }
         if chars.len() >= MIN_DENY_LEN {
-            self.strings.insert(n);
+            self.insert(n);
         }
         for raw in text.split_whitespace() {
             let raw = raw.trim_matches(|c: char| !c.is_alphanumeric());
@@ -270,7 +309,7 @@ impl Deny {
             }
             let tok = normalize(raw);
             if tok.chars().count() >= MIN_TOKEN_LEN {
-                self.strings.insert(tok);
+                self.insert(tok);
             }
         }
         for w in chars.windows(SHINGLE) {
@@ -278,11 +317,14 @@ impl Deny {
         }
     }
 
-    /// A credential value goes on the list even when it is short.
+    /// A credential value goes on the list even when it is short, but not when it is a bare short
+    /// number: a flagged "max_token_count = 4096" must not withhold every item that says 4096.
     fn add_value(&mut self, value: &str) {
         let n = normalize(value);
-        if n.chars().count() >= MIN_VALUE_LEN {
-            self.strings.insert(n);
+        let len = n.chars().count();
+        let numeric = n.chars().all(|c| c.is_ascii_digit());
+        if len >= MIN_NUMERIC_VALUE_LEN || (len >= MIN_VALUE_LEN && !numeric) {
+            self.insert(n);
         }
     }
 
@@ -293,8 +335,32 @@ impl Deny {
         if chars.len() > MAX_SCAN_CHARS {
             return Err(());
         }
-        if self.strings.iter().any(|d| n.contains(d.as_str())) {
+        if self.long.iter().any(|d| n.contains(d.as_str())) {
             return Ok(true);
+        }
+        for (len, set) in &self.by_len {
+            let len = *len;
+            if len == 0 || len > chars.len() {
+                continue;
+            }
+            // pow = BASE^(len-1), to take the outgoing character off the front of the window.
+            let pow = (1..len).fold(1u64, |p, _| p.wrapping_mul(HASH_BASE));
+            let mut h = poly_hash(chars.get(..len).unwrap_or_default());
+            if set.contains(&h) {
+                return Ok(true);
+            }
+            for i in len..chars.len() {
+                let (Some(out), Some(inn)) = (chars.get(i - len), chars.get(i)) else {
+                    break;
+                };
+                h = h
+                    .wrapping_sub(u64::from(*out).wrapping_mul(pow))
+                    .wrapping_mul(HASH_BASE)
+                    .wrapping_add(u64::from(*inn));
+                if set.contains(&h) {
+                    return Ok(true);
+                }
+            }
         }
         Ok(!self.shingles.is_empty()
             && chars
@@ -384,6 +450,52 @@ pub fn compile(req: &BorrowRequest, grant: &BorrowGrant, policy: &Policy) -> Pac
             }
         }
     }
+    // A credential can be cut across neighbouring items (a card number split at a line break, a
+    // key wrapped between two notes): each half is clean alone. Windows of two and three
+    // neighbouring items are scanned joined with a line break, and every item of a window that
+    // holds a credential is withheld. The windows follow the order the items were offered in. A
+    // window of three is only tried where no pair inside it already held one, so an innocent
+    // neighbour is not withheld along with a split pair.
+    let mut split: HashSet<usize> = HashSet::new();
+    let mut pairs: HashSet<usize> = HashSet::new();
+    for width in 2..=3usize {
+        for w in 0..passed.len().saturating_sub(width - 1) {
+            let Some(group) = passed.get(w..w + width) else {
+                continue;
+            };
+            if width == 3 && (pairs.contains(&w) || pairs.contains(&(w + 1))) {
+                continue;
+            }
+            let joined = group
+                .iter()
+                .map(|i| i.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            if let Some(vals) = credential_values(&joined) {
+                split.extend(w..w + width);
+                if width == 2 {
+                    pairs.insert(w);
+                }
+                for v in &vals {
+                    deny.add_value(v);
+                }
+            }
+        }
+    }
+    let mut passed_clean: Vec<&ContextItem> = Vec::with_capacity(passed.len());
+    for (i, it) in passed.into_iter().enumerate() {
+        if split.contains(&i) {
+            withheld.push(Withheld {
+                id: it.id.clone(),
+                category: it.category,
+                reason: WithheldReason::Credential,
+            });
+            deny.add(&it.text);
+        } else {
+            passed_clean.push(it);
+        }
+    }
+    let passed = passed_clean;
     // A passed item that quotes anything on the deny list is withheld. The list is complete before
     // this pass starts and quoting items do not extend it, so the result does not depend on the
     // order of the items. It is deliberately blunt: the whole item goes, not only the span.
@@ -459,17 +571,39 @@ impl Packet {
 pub fn credential_values(text: &str) -> Option<Vec<String>> {
     let mut found = false;
     let mut values: Vec<String> = Vec::new();
+    scan_credentials(text, &mut found, &mut values);
+    // The same scan on the text as a reader sees it: invisible characters out (zero-width space,
+    // soft hyphen), NFKC (full-width letters and colon, no-break space). Without it a label or a
+    // token only has to carry one invisible character to pass.
+    let seen = scan_form(text);
+    if seen != text {
+        scan_credentials(&seen, &mut found, &mut values);
+    }
+    found.then_some(values)
+}
+
+/// The text without invisible characters, in NFKC, with every whitespace character a plain space.
+fn scan_form(text: &str) -> String {
+    text.chars()
+        .filter(|c| c.is_whitespace() || !is_ignorable(*c))
+        .nfkc()
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .filter(|c| *c == ' ' || !is_ignorable(*c))
+        .collect()
+}
+
+fn scan_credentials(text: &str, found: &mut bool, values: &mut Vec<String>) {
     let lower = text.to_ascii_lowercase();
 
     if lower.contains("-----begin ") {
-        found = true;
+        *found = true;
     }
     // "bearer <token>"
     let mut from = 0;
     while let Some(p) = lower.get(from..).and_then(|t| t.find("bearer ")) {
         let at = from + p + "bearer ".len();
-        found = true;
-        push_value(&mut values, value_at(text, at));
+        *found = true;
+        push_value(values, value_at(text, at));
         from = at;
     }
     // "label: value" and "label=value", optionally quoted. A label counts wherever it sits in a
@@ -489,15 +623,19 @@ pub fn credential_values(text: &str) -> Option<Vec<String>> {
                 .bytes()
                 .any(|b| b.is_ascii_lowercase());
             let mut pos = end;
+            let mut suffix_ok = true;
             loop {
+                let seg_from;
                 match bytes.get(pos) {
                     Some(b'_') => {
                         pos += 1;
+                        seg_from = pos;
                         while bytes.get(pos).is_some_and(u8::is_ascii_alphanumeric) {
                             pos += 1;
                         }
                     }
                     Some(b) if b.is_ascii_uppercase() && !all_caps => {
+                        seg_from = pos;
                         pos += 1;
                         while bytes
                             .get(pos)
@@ -508,6 +646,16 @@ pub fn credential_values(text: &str) -> Option<Vec<String>> {
                     }
                     _ => break,
                 }
+                // Only a word that names a credential extends a label: `password_db`,
+                // `passwordHash`, `secret_access_key`. `token_count`, `password_policy` and
+                // `secret_santa` are settings and prose, not secrets.
+                let seg = lower.get(seg_from..pos).unwrap_or_default();
+                if !SUFFIX_WORDS.contains(&seg) {
+                    suffix_ok = false;
+                }
+            }
+            if !suffix_ok {
+                continue;
             }
             let rest = text.get(pos..).unwrap_or_default();
             let skip = rest
@@ -517,13 +665,14 @@ pub fn credential_values(text: &str) -> Option<Vec<String>> {
                 rest.get(skip..).and_then(|r| r.chars().next()),
                 Some(':' | '=')
             ) {
-                found = true;
-                push_value(&mut values, value_at(text, pos + skip + 1));
+                *found = true;
+                push_value(values, value_at(text, pos + skip + 1));
             }
         }
     }
     // PIN and card verification codes: a short digit string right after the label ("PIN: 4821",
-    // "cvv 123"), the label standing alone as a word.
+    // "PIN4821", "cvv 123"), the label standing alone as a word. A lower-case `pin` needs a `:`
+    // or `=` ("pin 2048" is a hardware part or a port); `PIN` in capitals, and `cvv`, do not.
     for label in SHORT_CODE_LABELS {
         let mut from = 0;
         while let Some(p) = lower.get(from..).and_then(|t| t.find(label)) {
@@ -534,10 +683,16 @@ pub fn credential_values(text: &str) -> Option<Vec<String>> {
                 .get(..start)
                 .and_then(|s| s.chars().next_back())
                 .is_none_or(|c| !c.is_ascii_alphanumeric());
+            let all_caps = !text
+                .get(start..end)
+                .unwrap_or_default()
+                .bytes()
+                .any(|b| b.is_ascii_lowercase());
             let rest = text.get(end..).unwrap_or_default();
             let gap = rest
                 .find(|c: char| !matches!(c, ' ' | '\t' | ':' | '=' | '"' | '\'' | '#'))
                 .unwrap_or(rest.len());
+            let marked = rest.get(..gap).is_some_and(|g| g.contains([':', '=', '#']));
             let digits: String = rest
                 .get(gap..)
                 .unwrap_or_default()
@@ -545,15 +700,77 @@ pub fn credential_values(text: &str) -> Option<Vec<String>> {
                 .take_while(char::is_ascii_digit)
                 .collect();
             let after_ok = rest
-                .get(..gap)
-                .is_some_and(|g| !g.is_empty() || digits.is_empty())
-                && rest
-                    .get(gap + digits.len()..)
-                    .and_then(|r| r.chars().next())
-                    .is_none_or(|c| !c.is_ascii_alphanumeric());
-            if before_ok && after_ok && (3..=8).contains(&digits.len()) {
-                found = true;
+                .get(gap + digits.len()..)
+                .and_then(|r| r.chars().next())
+                .is_none_or(|c| !c.is_ascii_alphanumeric());
+            let wanted = *label != "pin" || marked || all_caps;
+            let (lo, hi) = if *label == "pin" { (4, 8) } else { (3, 8) };
+            if before_ok && after_ok && wanted && (lo..=hi).contains(&digits.len()) {
+                *found = true;
                 values.push(digits);
+            }
+        }
+    }
+    // Credentials in a URL: scheme://user:password@host
+    let mut from = 0;
+    while let Some(p) = text.get(from..).and_then(|t| t.find("://")) {
+        let at = from + p + 3;
+        from = at;
+        let auth = text
+            .get(at..)
+            .unwrap_or_default()
+            .split(|c: char| matches!(c, '/' | '?' | '#') || c.is_whitespace())
+            .next()
+            .unwrap_or_default();
+        if let Some((userinfo, _host)) = auth.rsplit_once('@') {
+            if let Some((_user, pass)) = userinfo.split_once(':') {
+                if !pass.is_empty() {
+                    *found = true;
+                    values.push(pass.to_owned());
+                }
+            }
+        }
+    }
+    // A chat webhook URL is a credential in its path.
+    if let Some(p) = lower.find("hooks.slack.com/services/") {
+        let tail = text
+            .get(p..)
+            .unwrap_or_default()
+            .split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ')'))
+            .next()
+            .unwrap_or_default();
+        *found = true;
+        if let Some(last) = tail.rsplit('/').next().filter(|l| l.len() >= 8) {
+            values.push(last.to_owned());
+        }
+    }
+    for tok in text.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))) {
+        // Dotted chat-bot token: id . timestamp . hmac, in base64url.
+        let segs: Vec<&str> = tok.split('.').collect();
+        if let [a, b, c] = segs.as_slice() {
+            if a.len() >= 20 && (5..=8).contains(&b.len()) && c.len() >= 25 {
+                *found = true;
+                values.push(tok.to_owned());
+            }
+        }
+    }
+    // NAME=<40+ hex digits>: a key in an environment assignment. Commit and file digests are
+    // spelled the same way, so a name that says so is left alone.
+    for word in text.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',')) {
+        if let Some((name, val)) = word.split_once('=') {
+            let upper = name.len() >= 2
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
+            let digestish = [
+                "SHA", "HASH", "COMMIT", "REV", "CHECKSUM", "DIGEST", "SUM", "ID",
+            ]
+            .iter()
+            .any(|w| name.contains(w));
+            if upper && !digestish && val.len() >= 40 && val.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                *found = true;
+                values.push(val.to_owned());
             }
         }
     }
@@ -570,7 +787,7 @@ pub fn credential_values(text: &str) -> Option<Vec<String>> {
                 .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
                 .collect();
             if run.len() >= *min_run {
-                found = true;
+                *found = true;
                 values.push(format!("{prefix}{run}"));
             }
         }
@@ -588,23 +805,22 @@ pub fn credential_values(text: &str) -> Option<Vec<String>> {
         from = start + 3;
         let segs: Vec<&str> = tok.split('.').collect();
         if segs.len() == 3 && segs.iter().all(|s| s.len() >= 4) {
-            found = true;
+            *found = true;
             values.push(tok);
         }
     }
     for card in card_numbers(text) {
-        found = true;
+        *found = true;
         values.push(card);
     }
     for tok in text
         .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=' | '_' | '-')))
     {
         if high_entropy_secret(tok) {
-            found = true;
+            *found = true;
             values.push(tok.to_owned());
         }
     }
-    found.then_some(values)
 }
 
 /// Whether the text holds a credential. See [`credential_values`].
@@ -613,6 +829,12 @@ pub fn looks_like_credential(text: &str) -> bool {
 }
 
 /// Labels whose value is a short digit string.
+/// Words that may follow a credential label and still name a credential.
+const SUFFIX_WORDS: &[&str] = &[
+    "key", "hash", "db", "access", "value", "prod", "dev", "test", "live", "staging", "new", "old",
+    "admin", "root", "default",
+];
+
 const SHORT_CODE_LABELS: &[&str] = &["pin", "cvv", "cvc", "cvn"];
 
 const LABELS: &[&str] = &[
@@ -655,6 +877,13 @@ const PREFIXES: &[(&str, usize)] = &[
     ("ASIA", 16),
     ("AIza", 30),
     ("glpat-", 20),
+    ("shpat_", 24),
+    ("shpca_", 24),
+    ("shppa_", 24),
+    ("dop_v1_", 40),
+    ("rk_live_", 16),
+    ("rk_test_", 16),
+    ("xapp-", 10),
     ("hf_", 30),
     ("npm_", 30),
 ];
@@ -737,7 +966,7 @@ fn card_numbers(text: &str) -> Vec<String> {
         }
         // An unbroken run of 13 to 19 digits is a candidate on its own.
         for g in &groups {
-            if (13..=19).contains(&g.len()) && luhn(g) {
+            if (13..=19).contains(&g.len()) && luhn(g) && !epoch_millis(g) {
                 out.push(g.iter().filter_map(|d| char::from_digit(*d, 10)).collect());
             }
         }
@@ -767,6 +996,13 @@ fn card_numbers(text: &str) -> Vec<String> {
         i = j.max(i + 1);
     }
     out
+}
+
+/// A 13-digit run in the range of Unix millisecond timestamps (the years 2000 to 2100). One in ten
+/// 13-digit numbers passes the Luhn check, and timestamps are everywhere in logs and metadata.
+fn epoch_millis(digits: &[u32]) -> bool {
+    let n = digits.iter().fold(0u64, |n, d| n * 10 + u64::from(*d));
+    digits.len() == 13 && (946_684_800_000..=4_102_444_800_000).contains(&n)
 }
 
 /// The longest digit group in a card number written in groups (Amex: 4-6-5).
@@ -814,15 +1050,17 @@ fn high_entropy_secret(tok: &str) -> bool {
         return false;
     }
     // A hyphenated token is a secret only when its pieces look random too: most of its characters
-    // sit in pieces that mix letters with digits or capitals with lower case. Words joined by
-    // hyphens around one code ("SYNTH-MARKER-TOOLOUTPUT-5c09aa17") are an identifier.
+    // sit in pieces that mix letters with digits, or have a capital inside lower case. Words joined
+    // by hyphens around one code ("SYNTH-MARKER-TOOLOUTPUT-5c09aa17", "Quarterly-Business-Review")
+    // are an identifier or a title.
     if tok.contains('-') {
         let mixed: usize = tok
             .split('-')
             .filter(|p| {
                 let has = |f: fn(&u8) -> bool| p.bytes().any(|b| f(&b));
+                let inner_capital = p.bytes().skip(1).any(|b| b.is_ascii_uppercase());
                 (has(u8::is_ascii_digit) && has(u8::is_ascii_alphabetic))
-                    || (has(u8::is_ascii_uppercase) && has(u8::is_ascii_lowercase))
+                    || (inner_capital && has(u8::is_ascii_lowercase))
             })
             .map(str::len)
             .sum();

@@ -250,14 +250,18 @@ pub fn nonce_from(random: &[u8; 16]) -> String {
 }
 
 /// Signs a grant. Returns None when the grant breaks a field rule, or carries an `iat` later than
-/// `now_ms` plus [`MAX_CLOCK_SKEW_MS`]. A grant is therefore never issued ahead of time: its `exp`
-/// is at most `now + skew + lifetime`, which is what the ledger's revocation and pruning rules
-/// depend on ("revoke-all" covers every grant that exists, and a nonce revocation outlives the
-/// grant it names). Any other minter, such as the server-side one, must refuse the same way.
+/// `now_ms`. A grant is therefore never issued ahead of time: its `exp` is at most
+/// `now + lifetime`, which is what the ledger's revocation and pruning rules depend on
+/// ("revoke-all" covers every grant that exists, and a nonce revocation outlives the grant it
+/// names). The minter's own clock gets no skew allowance: [`MAX_CLOCK_SKEW_MS`] is the budget for
+/// the difference between the minter's clock and the ledger's, and the ledger spends all of it
+/// (a revocation covers `iat <= at + skew`), so a grant minted at the limit of a clock that runs
+/// ahead would otherwise escape a revoke made just after. Any other minter, such as the
+/// server-side one, must refuse the same way.
 /// The noevia server mints in production (as for `ngr1`); here minting serves the settings flow
 /// and the tests.
 pub fn mint(key: &BorrowKey, g: &BorrowGrant, now_ms: u64) -> Option<String> {
-    if !well_formed(g) || g.iat > now_ms.saturating_add(MAX_CLOCK_SKEW_MS) {
+    if !well_formed(g) || g.iat > now_ms {
         return None;
     }
     let signed = format!(

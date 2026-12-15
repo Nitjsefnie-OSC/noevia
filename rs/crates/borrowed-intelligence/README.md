@@ -17,9 +17,9 @@ Design source: `sources/BORROWED-INTELLIGENCE.md` (owner idea and endorsed desig
 | Smallest relevant packet from goal, evidence, constraints, prior attempts, expected result | `packet::compile`, closed `Category` list |
 | Consent before context, attachments, tool results, retries; a fallback needs its own grant | `boundary::Borrower::dispatch`, one path for every attempt; a grant serves one attempt per `run`, a `window` grant included |
 | On denial or expiry continue locally; revocation cancels pending sends | `Borrower::run`; `Ledger::send_gate` makes the last check and the write one critical section against `revoke` |
-| Revocation and use survive a restart | `Ledger::open` with a `Persist` sink: consume and revoke are written inside the lock before they return; a failed write refuses the send. `open` holds an exclusive lock on the file (`FileStore`: `flock` on `<path>.lock`) until the ledger drops, so a second open of the same file fails: **one owner per ledger file** (give it to one worker; a second one would double-spend a once grant and lose revocations) |
+| Revocation and use survive a restart | `Ledger::open` with a `Persist` sink: consume and revoke are written inside the lock before they return; a failed write refuses the send. `open` holds an exclusive lock until the ledger drops (`Persist::acquire`, required: a sink that cannot be shared says so itself). `FileStore` takes an `flock` on the ledger's **directory**, by its real path, so there is no lock file to delete and `.`, `..` or a symlinked directory reach the same lock; a ledger file that is a symlink or has a second hard link is refused. **One ledger per directory**, one owner per ledger (a second would double-spend a once grant and lose revocations) |
 | Record decision metadata without payloads | `Decision`, `Ledger::snapshot`; `Debug` of items, requests, packets and attempts is redacted |
-| Existing Brain egress and sealed Diary rules stay binding | required `Source` on every item (`Unknown`, `Diary`, held `Brain` are withheld); `provider_egress::egress_refusal`; origin project must equal the grant's project. `Policy` has no `Default`: the Diary project id is required, items from that project are withheld, and `Borrower::prepare` refuses any grant or request that names it (and any policy with an empty id) |
+| Existing Brain egress and sealed Diary rules stay binding | required `Source` on every item (`Unknown`, `Diary`, held `Brain` are withheld); `provider_egress::egress_refusal`; origin project must equal the grant's project. `Policy` has no `Default`: the Diary project id is required, items from that project are withheld, and `Borrower::prepare` refuses any grant or request that names it (and any policy whose id is not a plain identifier: empty, or with a space, newline or non-ASCII character) |
 | Never expose passwords, card details, raw credentials | `packet::credential_values` (labelled values in any case, glued or suffixed; PIN and CVV codes; card numbers in any whitespace, `-` or `/` separation, NFKC; prefixed keys; JWTs; entropy incl. base64url); values are also deny-listed |
 
 ## Reuse of the `ngr1` egress grants
@@ -38,8 +38,11 @@ on purpose:
   cannot escape. A new grant for a revoked scope needs `iat` after that
   (`Ledger::grants_allowed_after`).
 - **Contract for every minter** (this crate's `mint(key, grant, now)` and the server-side one):
-  refuse an `iat` later than `now + 60 s`. A grant is never issued ahead of time, so a revocation
-  made at time T covers every grant that exists at T, and `exp <= now + skew + lifetime`.
+  refuse an `iat` later than the minter's own `now` (no skew allowance: the 60 s skew is the budget
+  for the difference between the minter's clock and the ledger's, and the ledger spends all of it).
+  A grant is never issued ahead of time, so a revocation made at time T covers every grant that
+  exists at T, and `exp <= now + skew + lifetime`. A revocation never moves the ledger's clock
+  mark, so a revoke at a wrong future time cannot make later grants read as expired.
   Revocations are kept until `revoke time + skew + lifetime` (a nonce revoked from the grant,
   `Ledger::revoke_grant`, until that grant's own `exp`).
 
@@ -52,6 +55,17 @@ skipped. It catches verbatim text and excerpts of 24+ characters or 12+ characte
 spacing or wrapping. It does **not** catch paraphrase, look-alike (confusable) characters from other
 scripts, or an encoding such as base64. The category grant and the source rules are the primary
 controls; the scan is the second line. A quoting item is withheld whole, not redacted to a span.
+
+The credential detector runs on the raw text and again on the text as a reader sees it (invisible
+characters out, NFKC, so a zero-width character, a soft hyphen, full-width letters or a no-break
+space cannot hide a label or a token). A credential cut across two or three neighbouring items is
+found by scanning those windows joined; the items of the window are withheld. The deny list is
+hashed by length (cost is the text length times the number of distinct entry lengths, not the
+number of entries) and the list of long entries is capped; past the cap the send is refused as
+incomplete. A short bare number from a flagged value (`max_token_count = 4096`) is not added to
+the list, so one false positive cannot withhold every item that mentions the number.
+A send has an overall deadline (30 s for the request, head and body together): a remote that stops
+reading cannot hold the send gate.
 
 ## Provenance, verification and rollback (1F: "retain only independently verified procedures")
 
