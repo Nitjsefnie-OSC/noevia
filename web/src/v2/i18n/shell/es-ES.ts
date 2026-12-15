@@ -211,6 +211,8 @@ export const ES_ES_SHELL: Record<ShellKey, string> = {
   "shell.make.editPage": "Editar página",
   "shell.make.pageLoading": "Cargando páginas…",
   "shell.make.pageEmptyBody": "Esta página está vacía. Abre el editor para empezar a escribir.",
+  "shell.make.pageLoadError": "No se pudo cargar esta página.",
+  "shell.make.backlinksPartial": "Los enlaces entrantes se muestran para las páginas más recientes de este espacio.",
   "shell.make.linksLabel": "Enlaces",
   "shell.make.backlinksLabel": "Enlazada desde",
   "shell.make.backlinkCount.one": "1 enlace entrante",

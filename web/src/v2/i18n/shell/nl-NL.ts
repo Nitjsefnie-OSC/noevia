@@ -211,6 +211,8 @@ export const NL_NL_SHELL: Record<ShellKey, string> = {
   "shell.make.editPage": "Pagina bewerken",
   "shell.make.pageLoading": "Pagina's laden…",
   "shell.make.pageEmptyBody": "Deze pagina is leeg. Open de editor om te beginnen met schrijven.",
+  "shell.make.pageLoadError": "Kan deze pagina niet laden.",
+  "shell.make.backlinksPartial": "Terugverwijzingen worden getoond voor de meest recente pagina’s in deze ruimte.",
   "shell.make.linksLabel": "Links",
   "shell.make.backlinksLabel": "Gelinkt vanuit",
   "shell.make.backlinkCount.one": "1 backlink",

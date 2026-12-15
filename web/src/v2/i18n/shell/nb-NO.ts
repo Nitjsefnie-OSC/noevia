@@ -211,6 +211,8 @@ export const NB_NO_SHELL: Record<ShellKey, string> = {
   "shell.make.editPage": "Rediger side",
   "shell.make.pageLoading": "Laster sider…",
   "shell.make.pageEmptyBody": "Denne siden er tom. Åpne redigereren for å begynne å skrive.",
+  "shell.make.pageLoadError": "Kunne ikke laste denne siden.",
+  "shell.make.backlinksPartial": "Tilbakelenker vises for de nyeste sidene i dette området.",
   "shell.make.linksLabel": "Lenker",
   "shell.make.backlinksLabel": "Lenket fra",
   "shell.make.backlinkCount.one": "1 tilbakekobling",

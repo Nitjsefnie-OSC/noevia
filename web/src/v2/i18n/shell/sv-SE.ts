@@ -211,6 +211,8 @@ export const SV_SE_SHELL: Record<ShellKey, string> = {
   "shell.make.editPage": "Redigera sida",
   "shell.make.pageLoading": "Läser in sidor…",
   "shell.make.pageEmptyBody": "Den här sidan är tom. Öppna redigeraren för att börja skriva.",
+  "shell.make.pageLoadError": "Kunde inte läsa in den här sidan.",
+  "shell.make.backlinksPartial": "Bakåtlänkar visas för de senaste sidorna i det här utrymmet.",
   "shell.make.linksLabel": "Länkar",
   "shell.make.backlinksLabel": "Länkad från",
   "shell.make.backlinkCount.one": "1 bakåtlänk",

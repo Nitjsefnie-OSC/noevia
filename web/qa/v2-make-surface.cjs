@@ -71,7 +71,54 @@ async function runViewport(browser, base, opts) {
 
   check(await p.locator('[data-make-page-card]').count() >= 1, `${tag}: real Spaces pages rendered in Make`);
   check(await p.locator('[data-make-sandbox-row]').count() >= 1, `${tag}: live code sandbox rows rendered in Make`);
+
+  if (phone) {
+    const overflow = await p.evaluate(() => ({
+      scrollWidth: document.documentElement.scrollWidth,
+      clientWidth: document.documentElement.clientWidth,
+    }));
+    check(
+      overflow.scrollWidth <= overflow.clientWidth,
+      `${tag}: zero horizontal overflow (${overflow.scrollWidth} <= ${overflow.clientWidth})`,
+    );
+
+    const targets = await p.evaluate(() => {
+      const selectors = [
+        '[data-make-space-select]',
+        '[data-make-page-create]',
+        '[data-make-page-card]',
+        '[data-make-save-output]',
+        '[data-channel-create]',
+      ];
+      return selectors.map((sel) => {
+        const el = document.querySelector(sel);
+        if (!el) return { sel, missing: true, height: 0 };
+        const r = el.getBoundingClientRect();
+        return { sel, missing: false, height: Math.round(r.height) };
+      });
+    });
+    for (const item of targets) {
+      if (!item.missing) {
+        check(item.height >= 44, `${tag}: ${item.sel} touch target >= 44px (got ${item.height}px)`);
+      }
+    }
+  }
+
   await shot(p, phone ? `fix-l41-d5-make-mobile-${tag}` : `fix-l41-d5-make-${tag}`);
+
+  if (phone) {
+    // Open a page preview on phone and verify preview also causes zero horizontal overflow
+    await tap(p.locator('[data-make-page-card]').first());
+    await p.locator('[data-make-page-preview]').waitFor({ state: 'visible', timeout: 10000 });
+    const previewOverflow = await p.evaluate(() => ({
+      scrollWidth: document.documentElement.scrollWidth,
+      clientWidth: document.documentElement.clientWidth,
+    }));
+    check(
+      previewOverflow.scrollWidth <= previewOverflow.clientWidth,
+      `${tag}: preview zero horizontal overflow (${previewOverflow.scrollWidth} <= ${previewOverflow.clientWidth})`,
+    );
+  }
 
   if (!phone) {
     // Create a page with a [[wikilink]] to an existing stub page, verify preview + backlink + reload persistence
@@ -124,7 +171,7 @@ async function withStub(port, fn) {
     await withStub(PORT, (base) => runViewport(browser, base, { viewport: { width: 1440, height: 900 }, colorScheme: 'dark', timezoneId: 'America/New_York' }));
     await withStub(PORT + 1, (base) => runViewport(browser, base, {
       viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, colorScheme: 'dark', timezoneId: 'America/New_York',
-      userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+      userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17_0 Mobile/15E148 Safari/604.1',
     }));
   } catch (e) {
     fail(String((e && e.stack) || e));

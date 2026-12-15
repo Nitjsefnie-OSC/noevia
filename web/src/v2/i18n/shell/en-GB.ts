@@ -210,6 +210,8 @@ export const EN_GB_SHELL = {
   "shell.make.editPage": "Edit page",
   "shell.make.pageLoading": "Loading pages…",
   "shell.make.pageEmptyBody": "This page is empty. Open the editor to start writing.",
+  "shell.make.pageLoadError": "Could not load this page.",
+  "shell.make.backlinksPartial": "Backlinks are shown for the most recent pages in this space.",
   "shell.make.linksLabel": "Links",
   "shell.make.backlinksLabel": "Linked from",
   "shell.make.backlinkCount.one": "1 backlink",

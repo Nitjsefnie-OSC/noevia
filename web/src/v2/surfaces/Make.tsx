@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   ArrowUpRight,
   BookOpen,
@@ -37,9 +37,11 @@ import {
 import { useMakeOutputs, useMakeSpaces } from '../data/make-data';
 import {
   buildBacklinkIndex,
+  buildPageIndexes,
   extractWikiLinks,
   formatOutputMarkdown,
   outputDownloadName,
+  pageKey,
   resolveWikiLinkTarget,
   type MakeOutputItem,
   type MakePageEntry,
@@ -62,7 +64,7 @@ function downloadMarkdown(title: string, markdown: string): void {
   document.body.appendChild(a);
   a.click();
   a.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }
 
 /**
@@ -76,13 +78,12 @@ export function MakeSurface() {
   const { projects, chats } = useWorkspace();
   const liveCodeTasks = useOptionalActiveTasks()?.tasks ?? [];
   const { channels, allowed: chAllowed, error: chLoadError } = useAgentChannels();
-  const spacesState = useMakeSpaces(Boolean(facts.spacesAvailable));
-  const outputsState = useMakeOutputs(agentsAvailable);
-
   const [query, setQuery] = useState('');
 
   // Pages & Spaces quick-create + preview state
   const [selectedSpaceId, setSelectedSpaceId] = useState('');
+  const spacesState = useMakeSpaces(Boolean(facts.spacesAvailable), selectedSpaceId);
+  const outputsState = useMakeOutputs(agentsAvailable);
   const [newSpaceName, setNewSpaceName] = useState('');
   const [creatingSpace, setCreatingSpace] = useState(false);
   const [pageTitle, setPageTitle] = useState('');
@@ -91,10 +92,13 @@ export function MakeSurface() {
   const [pageError, setPageError] = useState<string | null>(null);
   const [previewKey, setPreviewKey] = useState<{ spaceId: string; pageId: string } | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const previewSeqRef = useRef(0);
+  const previewAbortRef = useRef<AbortController | null>(null);
 
   // Outputs save-to-space state
   const [savingOutputId, setSavingOutputId] = useState<string | null>(null);
-  const [savedOutputNote, setSavedOutputNote] = useState<{ id: string; spaceId: string; pageId: string } | null>(null);
+  const [savedOutputIds, setSavedOutputIds] = useState<Record<string, { spaceId: string; pageId: string }>>({});
   const [outputActionError, setOutputActionError] = useState<string | null>(null);
 
   // Channels state
@@ -113,23 +117,41 @@ export function MakeSurface() {
     }
   }, [spacesState.spaces, selectedSpaceId]);
 
-  const backlinkIndex = useMemo(() => buildBacklinkIndex(spacesState.pages), [spacesState.pages]);
+  useEffect(() => () => {
+    previewSeqRef.current += 1;
+    previewAbortRef.current?.abort();
+  }, []);
+
+  const pageIndexes = useMemo(() => buildPageIndexes(spacesState.pages), [spacesState.pages]);
+  const backlinkIndex = useMemo(() => buildBacklinkIndex(spacesState.pages, pageIndexes), [spacesState.pages, pageIndexes]);
 
   const previewPage: MakePageEntry | null = useMemo(() => {
     if (!previewKey) return null;
-    return spacesState.pages.find((p) => p.spaceId === previewKey.spaceId && p.id === previewKey.pageId) ?? null;
-  }, [previewKey, spacesState.pages]);
+    return pageIndexes.byKey.get(pageKey(previewKey.spaceId, previewKey.pageId)) ?? null;
+  }, [previewKey, pageIndexes]);
 
   const openPreview = async (entry: MakePageEntry) => {
+    const seq = ++previewSeqRef.current;
+    previewAbortRef.current?.abort();
     setPreviewKey({ spaceId: entry.spaceId, pageId: entry.id });
-    if (entry.content !== undefined) return;
+    setPreviewError(null);
+    if (entry.content !== undefined) {
+      previewAbortRef.current = null;
+      setPreviewLoading(false);
+      return;
+    }
+    const ac = new AbortController();
+    previewAbortRef.current = ac;
     setPreviewLoading(true);
     try {
-      await spacesState.loadPageContent(entry.spaceId, entry.id);
+      await spacesState.loadPageContent(entry.spaceId, entry.id, ac.signal);
     } catch {
-      /* keep metadata card visible */
+      if (ac.signal.aborted || seq !== previewSeqRef.current) return;
+      setPreviewError(t('shell.make.pageLoadError'));
     } finally {
-      setPreviewLoading(false);
+      if (!ac.signal.aborted && seq === previewSeqRef.current) {
+        setPreviewLoading(false);
+      }
     }
   };
 
@@ -160,6 +182,10 @@ export function MakeSurface() {
       const created = await spacesState.createNewPage(selectedSpaceId, title, pageBody.trim());
       setPageTitle('');
       setPageBody('');
+      previewSeqRef.current += 1;
+      previewAbortRef.current?.abort();
+      setPreviewError(null);
+      setPreviewLoading(false);
       setPreviewKey({ spaceId: created.spaceId, pageId: created.id });
     } catch {
       setPageError(t('shell.make.pageCreateError'));
@@ -174,7 +200,11 @@ export function MakeSurface() {
     setOutputActionError(null);
     try {
       const created = await spacesState.createNewPage(selectedSpaceId, output.title, formatOutputMarkdown(output));
-      setSavedOutputNote({ id: output.id, spaceId: created.spaceId, pageId: created.id });
+      setSavedOutputIds((prev) => ({ ...prev, [output.id]: { spaceId: created.spaceId, pageId: created.id } }));
+      previewSeqRef.current += 1;
+      previewAbortRef.current?.abort();
+      setPreviewError(null);
+      setPreviewLoading(false);
       setPreviewKey({ spaceId: created.spaceId, pageId: created.id });
     } catch {
       setOutputActionError(t('shell.make.pageCreateError'));
@@ -239,9 +269,13 @@ export function MakeSurface() {
     (task) => !needle || (task.title ?? '').toLowerCase().includes(needle) || (task.projectName ?? '').toLowerCase().includes(needle),
   );
 
-  const previewLinks = previewPage?.content ? extractWikiLinks(previewPage.content) : [];
-  const previewBacklinks = previewPage ? (backlinkIndex.get(previewPage.title.trim().toLowerCase()) ?? []) : [];
-  const showOutputsSection = agentsAvailable || liveCodeTasks.length > 0;
+  const previewLinks = useMemo(
+    () => (previewPage?.content ? extractWikiLinks(previewPage.content) : []),
+    [previewPage?.content],
+  );
+  const previewBacklinks = previewPage ? (backlinkIndex.get(pageKey(previewPage.spaceId, previewPage.id)) ?? []) : [];
+  const showAgentOutputs = agentsAvailable && outputsState.allowed;
+  const showOutputsSection = showAgentOutputs || liveCodeTasks.length > 0;
   const locale = activeLocale();
 
   return (
@@ -305,7 +339,7 @@ export function MakeSurface() {
                     aria-label={t('shell.make.spacePlaceholder')}
                     className="min-w-48 flex-1"
                   />
-                  <button type="submit" data-make-space-create="" disabled={creatingSpace || !newSpaceName.trim()} className="btn sm ink">
+                  <button type="submit" data-make-space-create="" disabled={creatingSpace || !newSpaceName.trim()} className="btn sm ink phone:min-h-touch">
                     {t('shell.make.spaceCreate')}
                   </button>
                 </form>
@@ -322,7 +356,7 @@ export function MakeSurface() {
                       aria-label={t('shell.make.spacePickerLabel')}
                       value={selectedSpaceId}
                       onChange={(e) => setSelectedSpaceId(e.target.value)}
-                      className="h-control rounded-md bg-field px-2.5 text-xs text-fg outline-none focus:ring-2 focus:ring-brand"
+                      className="h-control phone:min-h-touch max-w-full min-w-0 rounded-md bg-field px-2.5 text-xs text-fg outline-none focus:ring-2 focus:ring-brand"
                     >
                       {spacesState.spaces.map((sp) => (
                         <option key={sp.id} value={sp.id}>{sp.name}</option>
@@ -335,13 +369,13 @@ export function MakeSurface() {
                       onChange={(e) => setPageTitle(e.target.value)}
                       placeholder={t('shell.make.pageTitlePlaceholder')}
                       aria-label={t('shell.make.pageTitlePlaceholder')}
-                      className="min-w-48 flex-1"
+                      className="min-w-40 flex-1"
                     />
                     <button
                       type="submit"
                       data-make-page-create=""
                       disabled={pageBusy || !selectedSpaceId || !pageTitle.trim()}
-                      className="btn sm ink"
+                      className="btn sm ink phone:min-h-touch"
                     >
                       {t('shell.make.pageCreate')}
                     </button>
@@ -361,16 +395,16 @@ export function MakeSurface() {
               {pageError && <p role="alert" data-make-page-error="" className="text-xs text-danger">{pageError}</p>}
 
               {previewPage && (
-                <article data-make-page-preview={previewPage.id} className="flex flex-col gap-3 rounded-xl bg-surface p-4">
+                <article data-make-page-preview={previewPage.id} className="flex min-w-0 flex-col gap-3 rounded-xl bg-surface p-4">
                   <header className="flex flex-wrap items-center gap-2">
                     <FileText className="size-4 shrink-0 text-brand" aria-hidden />
                     <h3 className="min-w-0 flex-1 truncate text-sm font-semibold text-fg">{previewPage.title}</h3>
-                    <Badge variant="outline">{previewPage.spaceName}</Badge>
+                    <Badge variant="outline" className="max-w-40 truncate">{previewPage.spaceName}</Badge>
                     <button
                       type="button"
                       data-make-open-editor=""
                       onClick={() => goPath('spaces', previewPage.spaceId, previewPage.id)}
-                      className="btn sm ink"
+                      className="btn sm ink phone:min-h-touch"
                     >
                       {t('shell.make.editPage')}
                     </button>
@@ -379,7 +413,13 @@ export function MakeSurface() {
                       variant="ghost"
                       size="icon-sm"
                       aria-label={t('common.close')}
-                      onClick={() => setPreviewKey(null)}
+                      onClick={() => {
+                        previewSeqRef.current += 1;
+                        previewAbortRef.current?.abort();
+                        setPreviewKey(null);
+                        setPreviewError(null);
+                        setPreviewLoading(false);
+                      }}
                     >
                       <X className="size-3.5" aria-hidden />
                     </Button>
@@ -387,35 +427,48 @@ export function MakeSurface() {
 
                   {previewLoading ? (
                     <p role="status" className="text-xs text-fg-muted">{t('shell.make.pageLoading')}</p>
+                  ) : previewError ? (
+                    <div role="alert" data-make-preview-error="" className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-danger/10 px-3.5 py-2.5 text-xs text-danger">
+                      <span>{previewError}</span>
+                      <Button type="button" size="sm" variant="ghost" onClick={() => void openPreview(previewPage)}>
+                        <RotateCw className="size-3.5" aria-hidden /> {t('common.tryAgain')}
+                      </Button>
+                    </div>
                   ) : previewPage.content?.trim() ? (
-                    <div className="rounded-lg bg-elevated px-3.5 py-3 text-sm text-fg">
-                      <MarkdownPreview text={previewPage.content} />
+                    <div className="min-w-0 break-words overflow-x-auto rounded-lg bg-elevated px-3.5 py-3 text-sm text-fg">
+                      <MarkdownPreview
+                        text={previewPage.content}
+                        wikiLink={({ target }) => {
+                          const dest = resolveWikiLinkTarget(target, spacesState.pages, previewPage.spaceId, pageIndexes);
+                          return dest ? () => { void openPreview(dest); } : undefined;
+                        }}
+                      />
                     </div>
                   ) : (
                     <p className="text-xs text-fg-muted">{t('shell.make.pageEmptyBody')}</p>
                   )}
 
                   {previewLinks.length > 0 && (
-                    <div data-make-wikilinks="" className="flex flex-wrap items-center gap-1.5 text-xs">
+                    <div data-make-wikilinks="" className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs">
                       <span className="inline-flex items-center gap-1 text-fg-subtle">
                         <Link2 className="size-3.5" aria-hidden />
                         {t('shell.make.linksLabel')}:
                       </span>
                       {previewLinks.map((target) => {
-                        const resolved = resolveWikiLinkTarget(target, spacesState.pages, previewPage.spaceId);
+                        const resolved = resolveWikiLinkTarget(target, spacesState.pages, previewPage.spaceId, pageIndexes);
                         return resolved ? (
                           <button
                             key={target}
                             type="button"
                             data-make-wikilink={resolved.id}
                             onClick={() => void openPreview(resolved)}
-                            className="inline-flex min-h-7 phone:min-h-touch items-center gap-1 rounded-full bg-elevated px-2.5 py-0.5 text-xs font-medium text-brand hover:bg-hover"
+                            className="inline-flex max-w-full min-w-0 min-h-7 phone:min-h-touch items-center gap-1 rounded-full bg-elevated px-2.5 py-0.5 text-xs font-medium text-brand hover:bg-hover"
                           >
-                            <span>{resolved.title}</span>
+                            <span className="truncate">{resolved.title}</span>
                           </button>
                         ) : (
-                          <span key={target} className="rounded-full bg-elevated px-2.5 py-0.5 text-xs text-fg-muted">
-                            {target}
+                          <span key={target} className="inline-flex max-w-full min-w-0 rounded-full bg-elevated px-2.5 py-0.5 text-xs text-fg-muted">
+                            <span className="truncate">{target}</span>
                           </span>
                         );
                       })}
@@ -423,25 +476,31 @@ export function MakeSurface() {
                   )}
 
                   {previewBacklinks.length > 0 && (
-                    <div data-make-backlinks="" className="flex flex-wrap items-center gap-1.5 text-xs">
+                    <div data-make-backlinks="" className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs">
                       <span className="text-fg-subtle">{t('shell.make.backlinksLabel')}:</span>
                       {previewBacklinks.map((ref) => {
-                        const targetEntry = spacesState.pages.find((p) => p.spaceId === ref.spaceId && p.id === ref.pageId);
+                        const targetEntry = pageIndexes.byKey.get(pageKey(ref.spaceId, ref.pageId));
                         return (
                           <button
-                            key={`${ref.spaceId}:${ref.pageId}`}
+                            key={pageKey(ref.spaceId, ref.pageId)}
                             type="button"
                             data-make-backlink={ref.pageId}
                             onClick={() => { if (targetEntry) void openPreview(targetEntry); else goPath('spaces', ref.spaceId, ref.pageId); }}
-                            className="inline-flex min-h-7 phone:min-h-touch items-center gap-1 rounded-full bg-elevated px-2.5 py-0.5 text-xs font-medium text-fg hover:bg-hover"
+                            className="inline-flex max-w-full min-w-0 min-h-7 phone:min-h-touch items-center gap-1 rounded-full bg-elevated px-2.5 py-0.5 text-xs font-medium text-fg hover:bg-hover"
                           >
-                            <span>{ref.title}</span>
+                            <span className="truncate">{ref.title}</span>
                           </button>
                         );
                       })}
                     </div>
                   )}
                 </article>
+              )}
+
+              {spacesState.backlinksPartial && spacesState.pages.length > 0 && (
+                <p data-make-backlinks-partial="" className="text-xs text-fg-subtle">
+                  {t('shell.make.backlinksPartial')}
+                </p>
               )}
 
               {spacesState.loading && spacesState.pages.length === 0 ? (
@@ -453,11 +512,11 @@ export function MakeSurface() {
               ) : (
                 <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                   {visiblePages.map((pg) => {
-                    const blCount = (backlinkIndex.get(pg.title.trim().toLowerCase()) ?? []).length;
+                    const blCount = (backlinkIndex.get(pageKey(pg.spaceId, pg.id)) ?? []).length;
                     const isSelected = previewPage?.id === pg.id && previewPage?.spaceId === pg.spaceId;
                     return (
                       <button
-                        key={`${pg.spaceId}:${pg.id}`}
+                        key={pageKey(pg.spaceId, pg.id)}
                         type="button"
                         data-make-page-card={pg.id}
                         aria-pressed={isSelected}
@@ -467,7 +526,7 @@ export function MakeSurface() {
                         <div className="flex min-w-0 w-full items-center gap-2">
                           <FileText className="size-4 shrink-0 text-brand" strokeWidth={1.75} aria-hidden />
                           <span className="min-w-0 flex-1 truncate text-sm font-medium text-fg">{pg.title}</span>
-                          <span className="shrink-0 text-xs text-fg-subtle">{pg.spaceName}</span>
+                          <span className="max-w-32 shrink-0 truncate text-xs text-fg-subtle">{pg.spaceName}</span>
                         </div>
                         <div className="flex flex-wrap items-center gap-2 text-xs text-fg-muted">
                           <span>{relativeTime(pg.updatedAt, locale)}</span>
@@ -495,17 +554,20 @@ export function MakeSurface() {
             <section data-make-outputs="" className="flex flex-col gap-3" aria-label={t('shell.make.outputsTitle')}>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-sm font-medium text-fg-muted">{t('shell.make.outputsTitle')}</h2>
-                <button
-                  type="button"
-                  onClick={() => go('agents', 'tasks')}
-                  className="inline-flex min-h-7 phone:min-h-touch items-center gap-1 rounded-md px-2 text-xs text-fg-muted hover:bg-hover hover:text-fg"
-                >
-                  <span>{t('shell.make.starter.tasksTitle')}</span>
-                  <ArrowUpRight className="size-3.5" aria-hidden />
-                </button>
+                {showAgentOutputs && (
+                  <button
+                    type="button"
+                    data-make-open-tasks=""
+                    onClick={() => go('agents', 'tasks')}
+                    className="inline-flex min-h-7 phone:min-h-touch items-center gap-1 rounded-md px-2 text-xs text-fg-muted hover:bg-hover hover:text-fg"
+                  >
+                    <span>{t('shell.make.starter.tasksTitle')}</span>
+                    <ArrowUpRight className="size-3.5" aria-hidden />
+                  </button>
+                )}
               </div>
 
-              {outputsState.error && (
+              {showAgentOutputs && outputsState.error && (
                 <div role="alert" className="flex items-center justify-between gap-2 rounded-lg bg-danger/10 px-4 py-3 text-xs text-danger">
                   <span>{t('shell.make.outputsLoadError')}</span>
                   <Button type="button" size="sm" variant="ghost" onClick={() => void outputsState.reload()}>
@@ -520,10 +582,10 @@ export function MakeSurface() {
                   <h3 className="text-xs font-medium text-fg-subtle">{t('shell.make.sandboxTitle')}</h3>
                   <ul className="flex flex-col gap-2">
                     {visibleSandbox.map((task) => (
-                      <li key={task.id} data-make-sandbox-row={task.id} className="flex items-center gap-3 rounded-lg bg-surface px-3.5 py-2.5 text-sm">
+                      <li key={task.id} data-make-sandbox-row={task.id} className="flex min-w-0 flex-wrap items-center gap-3 overflow-hidden rounded-lg bg-surface px-3.5 py-2.5 text-sm">
                         <Code2 className="size-4 shrink-0 text-brand" aria-hidden />
                         <div className="min-w-0 flex-1">
-                          <p className="truncate font-medium text-fg">{task.title}</p>
+                          <p className="truncate font-medium text-fg">{task.title || task.projectName || t('shell.make.sandboxTitle')}</p>
                           {task.projectName && <p className="truncate text-xs text-fg-muted">{task.projectName}</p>}
                         </div>
                         <Badge variant={task.status === 'waiting_approval' ? 'warning' : 'outline'}>
@@ -549,14 +611,14 @@ export function MakeSurface() {
                 </div>
               )}
 
-              {visibleOutputs.length === 0 && visibleSandbox.length === 0 && !outputsState.loading ? (
+              {showAgentOutputs && visibleOutputs.length === 0 && visibleSandbox.length === 0 && !outputsState.loading ? (
                 <p data-make-outputs-empty="" className="rounded-lg bg-surface p-4 text-sm text-fg-subtle">
                   {needle ? t('shell.make.noMatch') : t('shell.make.outputsEmpty')}
                 </p>
-              ) : visibleOutputs.length > 0 && (
+              ) : showAgentOutputs && visibleOutputs.length > 0 && (
                 <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                   {visibleOutputs.map((out) => (
-                    <article key={out.id} data-make-output-card={out.id} className="flex flex-col gap-2 rounded-lg bg-surface p-4">
+                    <article key={out.id} data-make-output-card={out.id} className="flex min-w-0 flex-col gap-2 overflow-hidden rounded-lg bg-surface p-4">
                       <header className="flex items-start gap-2">
                         <Sparkles className="mt-0.5 size-4 shrink-0 text-brand" aria-hidden />
                         <div className="min-w-0 flex-1">
@@ -600,12 +662,12 @@ export function MakeSurface() {
                           <button
                             type="button"
                             data-make-save-output={out.id}
-                            disabled={savingOutputId === out.id}
+                            disabled={savingOutputId !== null}
                             onClick={() => void handleSaveOutputToSpace(out)}
                             className="ml-auto inline-flex min-h-7 phone:min-h-touch items-center gap-1 rounded-md bg-elevated px-2.5 text-xs font-medium text-fg hover:bg-hover disabled:opacity-50"
                           >
                             <FilePlus2 className="size-3.5" aria-hidden />
-                            <span>{savedOutputNote?.id === out.id ? t('shell.make.savedToSpace') : t('shell.make.saveToSpace')}</span>
+                            <span>{savedOutputIds[out.id] ? t('shell.make.savedToSpace') : t('shell.make.saveToSpace')}</span>
                           </button>
                         )}
                       </div>
@@ -669,7 +731,7 @@ export function MakeSurface() {
                   aria-label={t('shell.make.channelsPlaceholder')}
                   className="min-w-48 flex-1"
                 />
-                <button type="submit" data-channel-create="" disabled={chBusy || !isValidChannelName(newChannel)} className="btn sm">
+                <button type="submit" data-channel-create="" disabled={chBusy || !isValidChannelName(newChannel)} className="btn sm phone:min-h-touch">
                   {t('shell.make.channelsCreate')}
                 </button>
               </form>
@@ -685,21 +747,21 @@ export function MakeSurface() {
                       <button
                         type="button"
                         onClick={() => goPath('agents', 'channels', ch.name)}
-                        className="truncate font-medium text-fg hover:text-brand"
+                        className="min-w-0 flex-1 truncate text-left font-medium text-fg hover:text-brand phone:min-h-touch"
                       >
                         #{ch.name}
                       </button>
                       {confirmDel === ch.id ? (
                         <span className="flex items-center gap-2">
-                          <button type="button" data-channel-confirm-delete={ch.id} disabled={chBusy} onClick={() => void removeChannel(ch.id)} className="btn sm danger">
+                          <button type="button" data-channel-confirm-delete={ch.id} disabled={chBusy} onClick={() => void removeChannel(ch.id)} className="btn sm danger phone:min-h-touch">
                             {t('shell.make.channelsConfirmDelete')}
                           </button>
-                          <button type="button" onClick={() => setConfirmDel(null)} className="btn sm ghost">
+                          <button type="button" onClick={() => setConfirmDel(null)} className="btn sm ghost phone:min-h-touch">
                             {t('shell.make.channelsCancel')}
                           </button>
                         </span>
                       ) : (
-                        <button type="button" data-channel-delete={ch.id} onClick={() => setConfirmDel(ch.id)} className="btn sm ghost">
+                        <button type="button" data-channel-delete={ch.id} onClick={() => setConfirmDel(ch.id)} className="btn sm ghost phone:min-h-touch">
                           {t('shell.make.channelsDelete')}
                         </button>
                       )}

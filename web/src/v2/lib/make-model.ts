@@ -1,6 +1,6 @@
-// Pure helpers for the Make surface: real [[wikilink]] extraction, backlink indexing,
-// defensive /api/agents/outputs parsing, and Markdown artifact formatting.
-// Zero DOM or i18n imports so unit tests can import directly.
+// Pure helpers for the Make surface: real [[wikilink]] extraction (including #Heading and |Alias),
+// (spaceId, pageId)-keyed backlink indexing, O(1) page lookup indexes, defensive /api/agents/outputs
+// parsing, and safe Markdown artifact formatting. Zero DOM or i18n imports so unit tests load directly.
 
 export interface MakePageEntry {
   spaceId: string;
@@ -29,7 +29,19 @@ export interface BacklinkRef {
   title: string;
 }
 
-const WIKILINK_RE = /\[\[([^[\]|#\n]+?)(?:\|[^[\]\n]+)?\]\]/g;
+export interface PageIndexes {
+  byKey: Map<string, MakePageEntry>;
+  bySpaceTitle: Map<string, Map<string, MakePageEntry>>;
+  byTitle: Map<string, MakePageEntry>;
+}
+
+/** Stable composite key identifying one page uniquely across Spaces. */
+export function pageKey(spaceId: string, pageId: string): string {
+  return `${spaceId}:${pageId}`;
+}
+
+// Supports [[Page]], [[Page|Alias]], [[Page#Heading]], and [[Page#Heading|Alias]].
+const WIKILINK_RE = /\[\[([^[\]|#\n]+?)(?:#[^[\]|\n]+)?(?:\|[^[\]\n]+)?\]\]/g;
 
 /** Extracts unique trimmed `[[Page Title]]` targets from Markdown content in appearance order. */
 export function extractWikiLinks(markdown: string): string[] {
@@ -47,19 +59,66 @@ export function extractWikiLinks(markdown: string): string[] {
   return out;
 }
 
+/** Pre-indexes pages by `(spaceId, pageId)` and normalized title for O(1) resolution. */
+export function buildPageIndexes(pages: readonly MakePageEntry[]): PageIndexes {
+  const byKey = new Map<string, MakePageEntry>();
+  const bySpaceTitle = new Map<string, Map<string, MakePageEntry>>();
+  const byTitle = new Map<string, MakePageEntry>();
+  for (const page of pages) {
+    byKey.set(pageKey(page.spaceId, page.id), page);
+    const norm = page.title.trim().toLowerCase();
+    if (!norm) continue;
+    let spaceMap = bySpaceTitle.get(page.spaceId);
+    if (!spaceMap) {
+      spaceMap = new Map<string, MakePageEntry>();
+      bySpaceTitle.set(page.spaceId, spaceMap);
+    }
+    if (!spaceMap.has(norm)) spaceMap.set(norm, page);
+    if (!byTitle.has(norm)) byTitle.set(norm, page);
+  }
+  return { byKey, bySpaceTitle, byTitle };
+}
+
+/** Resolves a `[[Target]]` wikilink title against loaded pages (preferring the same Space) in O(1) when indexed. */
+export function resolveWikiLinkTarget(
+  targetTitle: string,
+  pages: readonly MakePageEntry[],
+  preferredSpaceId?: string,
+  indexes?: PageIndexes,
+): MakePageEntry | null {
+  const key = targetTitle.trim().toLowerCase();
+  if (!key) return null;
+  if (indexes) {
+    if (preferredSpaceId) {
+      const inSpace = indexes.bySpaceTitle.get(preferredSpaceId)?.get(key);
+      if (inSpace) return inSpace;
+    }
+    return indexes.byTitle.get(key) ?? null;
+  }
+  if (preferredSpaceId) {
+    const inSpace = pages.find((p) => p.spaceId === preferredSpaceId && p.title.trim().toLowerCase() === key);
+    if (inSpace) return inSpace;
+  }
+  return pages.find((p) => p.title.trim().toLowerCase() === key) ?? null;
+}
+
 /**
- * Builds a case-insensitive backlink map (`targetTitle.toLowerCase() -> referencing pages`)
- * across loaded Space pages. A page never lists itself as its own backlink.
+ * Builds a backlink map keyed strictly by resolved target `pageKey(spaceId, pageId)` (`${spaceId}:${pageId}`),
+ * preventing cross-Space misattribution when two Spaces share a page title and avoiding false self-link skips.
  */
-export function buildBacklinkIndex(pages: readonly MakePageEntry[]): Map<string, BacklinkRef[]> {
+export function buildBacklinkIndex(
+  pages: readonly MakePageEntry[],
+  indexes: PageIndexes = buildPageIndexes(pages),
+): Map<string, BacklinkRef[]> {
   const index = new Map<string, BacklinkRef[]>();
   for (const page of pages) {
     if (!page.content) continue;
-    const selfKey = page.title.trim().toLowerCase();
     const links = extractWikiLinks(page.content);
-    for (const target of links) {
-      const key = target.toLowerCase();
-      if (key === selfKey) continue;
+    for (const targetTitle of links) {
+      const resolved = resolveWikiLinkTarget(targetTitle, pages, page.spaceId, indexes);
+      if (!resolved) continue;
+      if (resolved.spaceId === page.spaceId && resolved.id === page.id) continue;
+      const key = pageKey(resolved.spaceId, resolved.id);
       const list = index.get(key) ?? [];
       if (!list.some((ref) => ref.spaceId === page.spaceId && ref.pageId === page.id)) {
         list.push({ spaceId: page.spaceId, pageId: page.id, title: page.title });
@@ -68,21 +127,6 @@ export function buildBacklinkIndex(pages: readonly MakePageEntry[]): Map<string,
     }
   }
   return index;
-}
-
-/** Resolves a `[[Target]]` wikilink title against loaded pages (preferring the same Space). */
-export function resolveWikiLinkTarget(
-  targetTitle: string,
-  pages: readonly MakePageEntry[],
-  preferredSpaceId?: string,
-): MakePageEntry | null {
-  const key = targetTitle.trim().toLowerCase();
-  if (!key) return null;
-  if (preferredSpaceId) {
-    const inSpace = pages.find((p) => p.spaceId === preferredSpaceId && p.title.trim().toLowerCase() === key);
-    if (inSpace) return inSpace;
-  }
-  return pages.find((p) => p.title.trim().toLowerCase() === key) ?? null;
 }
 
 /** Defensively parses `GET /api/agents/outputs` (`{ outputs: [...] }`). */
@@ -130,7 +174,7 @@ export function formatOutputMarkdown(output: MakeOutputItem): string {
   return lines.join('\n').trim() + '\n';
 }
 
-/** Produces a safe ASCII `.md` filename slug from an artifact title. */
+/** Produces a safe ASCII `.md` filename slug from an artifact title (strips traversal, control chars, and CRLF). */
 export function outputDownloadName(title: string): string {
   const slug = title
     .toLowerCase()

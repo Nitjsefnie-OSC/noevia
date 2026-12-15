@@ -28,9 +28,10 @@ function ensureDomShims(d) {
   if (!d.w.ResizeObserver) d.w.ResizeObserver = globalThis.ResizeObserver;
 }
 
-async function mountMake(d, { agents = true, withCodeTasks = true } = {}) {
+async function mountMake(d, { role = 'admin', agents = true, withCodeTasks = true, withAreas = true } = {}) {
   ensureDomShims(d);
   (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+  (await d.ssr('/src/v2/data/make-data.ts')).clearMakeDataCache();
   const { MakeSurface } = await d.ssr('/src/v2/surfaces/Make.tsx');
   const { SessionContext } = await d.ssr('/src/v2/data/session.tsx');
   const { AreasProvider } = await d.ssr('/src/v2/data/areas.tsx');
@@ -39,33 +40,48 @@ async function mountMake(d, { agents = true, withCodeTasks = true } = {}) {
   const { ActiveTasksProvider } = await d.ssr('/src/v2/data/active-tasks.tsx');
   const { AgentsAvailabilityOverride } = await d.ssr('/src/v2/data/agents-availability.tsx');
   const h = d.React.createElement;
-  const session = { user: { id: 'admin-1', username: 'qaadmin', role: 'admin', displayName: 'QA Admin' }, authenticated: true };
+  const session = {
+    user: { id: `${role}-1`, username: `qa${role}`, role, displayName: `QA ${role}` },
+    authenticated: true,
+  };
   const inner = h(AgentsAvailabilityOverride, { value: { available: agents, settled: true } }, h(MakeSurface, null));
   const body = withCodeTasks ? h(ActiveTasksProvider, null, inner) : inner;
-  await d.mount(
-    h(SessionContext.Provider, { value: session },
-      h(AreasProvider, null,
-        h(UnfinishedProvider, null,
-          h(WorkspaceProvider, null, body)))),
-  );
+  const wrapped = h(UnfinishedProvider, null, h(WorkspaceProvider, null, body));
+  const tree = withAreas ? h(AreasProvider, null, wrapped) : wrapped;
+  await d.mount(h(SessionContext.Provider, { value: session }, tree));
   await d.settle(200);
 }
 
-test('pure model: extractWikiLinks, buildBacklinkIndex, parseMakeOutputs, and formatOutputMarkdown', async () => {
+test('pure model: [[Page#Heading]], cross-Space same-title backlink isolation, outputs, and safe download names', async () => {
   await withDom(server, { role: 'admin', hash: '#/make' }, async (d) => {
     const m = await d.ssr('/src/v2/lib/make-model.ts');
     assert.deepEqual(
-      m.extractWikiLinks('See [[Home Architecture]] and [[Backup Checklist|Backups]] and [[home architecture]].'),
-      ['Home Architecture', 'Backup Checklist'],
+      m.extractWikiLinks('See [[Home Architecture]], [[Backup Checklist|Backups]], [[Runbook#Step 2]], [[Runbook#Step 3|Three]] and [[home architecture]].'),
+      ['Home Architecture', 'Backup Checklist', 'Runbook'],
     );
     const pages = [
-      { spaceId: 'sp1', spaceName: 'Docs', id: 'p1', title: 'Home Architecture', bytes: 100, updatedAt: 10, content: 'Overview of nodes.' },
-      { spaceId: 'sp1', spaceName: 'Docs', id: 'p2', title: 'Backup Checklist', bytes: 120, updatedAt: 20, content: 'Refers to [[Home Architecture]] and [[Backup Checklist]].' },
+      { spaceId: 'sp-work', spaceName: 'Work', id: 'p-work-notes', title: 'Notes', bytes: 100, updatedAt: 10, content: 'Work notes.' },
+      { spaceId: 'sp-pers', spaceName: 'Personal', id: 'p-pers-notes', title: 'Notes', bytes: 100, updatedAt: 15, content: 'Personal notes.' },
+      { spaceId: 'sp-work', spaceName: 'Work', id: 'p-work-sprint', title: 'Sprint', bytes: 120, updatedAt: 20, content: 'Refers to [[Notes#Summary|Summary]] and [[Sprint]].' },
     ];
     const idx = m.buildBacklinkIndex(pages);
-    assert.deepEqual(idx.get('home architecture'), [{ spaceId: 'sp1', pageId: 'p2', title: 'Backup Checklist' }]);
-    assert.equal(idx.get('backup checklist'), undefined, 'a page never backlinks to itself');
-    assert.equal(m.resolveWikiLinkTarget('Home Architecture', pages, 'sp1')?.id, 'p1');
+    assert.deepEqual(
+      idx.get(m.pageKey('sp-work', 'p-work-notes')),
+      [{ spaceId: 'sp-work', pageId: 'p-work-sprint', title: 'Sprint' }],
+      'Work/Sprint [[Notes]] must backlink Work/Notes',
+    );
+    assert.equal(
+      idx.get(m.pageKey('sp-pers', 'p-pers-notes')),
+      undefined,
+      'Work/Sprint [[Notes]] must NOT leak a backlink onto Personal/Notes',
+    );
+    assert.equal(
+      idx.get(m.pageKey('sp-work', 'p-work-sprint')),
+      undefined,
+      'a page never backlinks to itself',
+    );
+    assert.equal(m.resolveWikiLinkTarget('Notes', pages, 'sp-work')?.id, 'p-work-notes');
+    assert.equal(m.resolveWikiLinkTarget('Notes', pages, 'sp-pers')?.id, 'p-pers-notes');
 
     const parsed = m.parseMakeOutputs({
       outputs: [
@@ -76,6 +92,9 @@ test('pure model: extractWikiLinks, buildBacklinkIndex, parseMakeOutputs, and fo
     assert.equal(parsed.length, 1);
     assert.match(m.formatOutputMarkdown(parsed[0]), /^# Morning Report\n\n- Point A\n- Point B\n$/);
     assert.equal(m.outputDownloadName('Morning Report (v2)!'), 'morning-report-v2.md');
+    const safeTraversal = m.outputDownloadName('../../etc/passwd\r\nX-Injected: 1');
+    assert.doesNotMatch(safeTraversal, /\.\.|\/|\\|\r|\n|:/, 'download filename must strip path traversal and CRLF');
+    assert.match(safeTraversal, /^[a-z0-9-]+\.md$/);
   });
 });
 
@@ -142,7 +161,7 @@ test('Make surface creates real Space pages, computes live [[wikilink]] backlink
 
     // 1. Create a real page linking to [[Cluster Architecture]]
     await d.setValue(d.q('[data-make-page-title]'), 'Backup Runbook');
-    await d.setValue(d.q('[data-make-page-body]'), 'Uses [[Cluster Architecture]] layout.');
+    await d.setValue(d.q('[data-make-page-body]'), 'Uses [[Cluster Architecture#Topology|Topology]] layout.');
     await d.click(d.q('[data-make-page-create]'));
     await d.waitFor(() => pagePosts.length === 1, { what: 'POST /api/spaces/sp-docs/pages' });
     assert.equal(pagePosts[0].title, 'Backup Runbook');
@@ -159,6 +178,241 @@ test('Make surface creates real Space pages, computes live [[wikilink]] backlink
     await d.waitFor(() => pagePosts.length === 2, { what: 'output saved as Space page' });
     assert.equal(pagePosts[1].title, 'Synthetic Morning Brief');
     assert.match(pagePosts[1].content, /Storage check green/);
+  });
+});
+
+test('Make preview handles read failure with Retry (never fake empty) and drops stale in-flight reads', async () => {
+  const now = Date.now();
+  let failAttempts = 0;
+  let resolveSlowRead = null;
+  let slowReadStarted = false;
+  const pageRows = [
+    { id: 'pg-cached', title: 'Cached Page', version: 'v1', bytes: 20, createdAt: now - 30_000, updatedAt: now - 10_000, savedBy: 'you' },
+    { id: 'pg-fail', title: 'Flaky Page', version: 'v1', bytes: 20, createdAt: now - 25_000, updatedAt: now - 20_000, savedBy: 'you' },
+    { id: 'pg-slow', title: 'Slow Page', version: 'v1', bytes: 20, createdAt: now - 20_000, updatedAt: now - 30_000, savedBy: 'you' },
+  ];
+
+  const handler = (rel, method) => {
+    const p = new URL(rel, 'http://localhost').pathname;
+    if (p === '/api/features') return { flags: { agents: false }, features: [] };
+    if (p === '/api/workspace') return { projects: [], freeChats: [] };
+    if (p === '/api/specialists') return { revision: 1, specialists: [] };
+    if (p === '/api/spaces' && method === 'GET') {
+      return { revision: 1, spaces: [{ id: 'sp-1', name: 'Docs', createdAt: now, updatedAt: now }] };
+    }
+    if (p === '/api/spaces/sp-1/pages' && method === 'GET') {
+      return { pages: pageRows, truncated: false };
+    }
+    if (p === '/api/spaces/sp-1/pages/pg-cached' && method === 'GET') {
+      return { page: pageRows[0], content: 'Already hydrated body text.' };
+    }
+    if (p === '/api/spaces/sp-1/pages/pg-fail' && method === 'GET') {
+      failAttempts += 1;
+      // Fail hydration (1) and first click (2), then succeed on Retry (3).
+      if (failAttempts <= 2) {
+        return new Response(JSON.stringify({ error: 'read_failed' }), {
+          status: 500,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return { page: pageRows[1], content: 'Recovered content after retry.' };
+    }
+    if (p === '/api/spaces/sp-1/pages/pg-slow' && method === 'GET') {
+      // Fail mount hydration once so clicking pg-slow triggers an on-demand read that stays pending.
+      if (!slowReadStarted) {
+        slowReadStarted = true;
+        return new Response(JSON.stringify({ error: 'skip_hydrate' }), {
+          status: 503,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Promise((resolve) => {
+        resolveSlowRead = () => resolve(new Response(JSON.stringify({ page: pageRows[2], content: 'Stale slow content' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }));
+      });
+    }
+    return undefined;
+  };
+
+  await withDom(server, { role: 'admin', hash: '#/make', handler }, async (d) => {
+    await mountMake(d, { agents: false, withCodeTasks: false });
+    await d.waitFor(() => d.q('[data-make-page-card="pg-fail"]'), { what: 'flaky page card' });
+
+    // 1. Clicking pg-fail when read fails shows error + Retry, NEVER "This page is empty"
+    await d.click(d.q('[data-make-page-card="pg-fail"]'));
+    const errBox = await d.waitFor(() => d.q('[data-make-preview-error]'), { what: 'preview error alert' });
+    assert.doesNotMatch(d.q('[data-make-page-preview="pg-fail"]').textContent, /This page is empty/i);
+    await d.click(errBox.querySelector('button'));
+    await d.waitFor(
+      () => /Recovered content after retry\./.test(d.q('[data-make-page-preview="pg-fail"]')?.textContent || ''),
+      { what: 'retry recovered preview content' },
+    );
+
+    // 2. Start slow uncached read, then immediately switch to cached page: loading clears & stale read is dropped
+    await d.click(d.q('[data-make-page-card="pg-slow"]'));
+    await d.waitFor(() => resolveSlowRead !== null, { what: 'slow read started' });
+    await d.click(d.q('[data-make-page-card="pg-cached"]'));
+    await d.waitFor(
+      () => /Already hydrated body text\./.test(d.q('[data-make-page-preview="pg-cached"]')?.textContent || ''),
+      { what: 'cached preview renders immediately' },
+    );
+    assert.equal(d.q('[data-make-page-preview="pg-cached"] [role="status"]'), null, 'cached page must not stay stuck loading');
+
+    // Resolve the stale slow read and verify preview still displays pg-cached
+    resolveSlowRead();
+    await d.settle(120);
+    assert.ok(d.q('[data-make-page-preview="pg-cached"]'), 'stale read must not hijack active preview');
+    assert.doesNotMatch(d.q('[data-make-page-preview="pg-cached"]').textContent, /Stale slow content/);
+  });
+});
+
+test('Make surface neutralizes XSS payloads in page title, Markdown body, and [[wikilinks]]', async () => {
+  const now = Date.now();
+  const xssTitle = '<script>window.__xss=1</script>Safe Title';
+  const xssBody = '<img src=x onerror=window.__xss=2> [click](javascript:alert(1)) [[javascript:alert(1)]]';
+  const pageRow = { id: 'pg-xss', title: xssTitle, version: 'v1', bytes: xssBody.length, createdAt: now, updatedAt: now, savedBy: 'you' };
+
+  const handler = (rel, method) => {
+    const p = new URL(rel, 'http://localhost').pathname;
+    if (p === '/api/features') return { flags: { agents: false }, features: [] };
+    if (p === '/api/workspace') return { projects: [], freeChats: [] };
+    if (p === '/api/specialists') return { revision: 1, specialists: [] };
+    if (p === '/api/spaces' && method === 'GET') return { revision: 1, spaces: [{ id: 'sp-1', name: 'Docs', createdAt: now, updatedAt: now }] };
+    if (p === '/api/spaces/sp-1/pages' && method === 'GET') return { pages: [pageRow], truncated: false };
+    if (p === '/api/spaces/sp-1/pages/pg-xss' && method === 'GET') return { page: pageRow, content: xssBody };
+    return undefined;
+  };
+
+  await withDom(server, { role: 'admin', hash: '#/make', handler }, async (d) => {
+    await mountMake(d, { agents: false, withCodeTasks: false });
+    const card = await d.waitFor(() => d.q('[data-make-page-card="pg-xss"]'), { what: 'xss page card' });
+    await d.click(card);
+    const preview = await d.waitFor(() => d.q('[data-make-page-preview="pg-xss"]'), { what: 'xss page preview' });
+    assert.equal(d.w.document.querySelectorAll('script').length, 0, 'no <script> elements injected');
+    assert.equal(preview.querySelectorAll('[onerror]').length, 0, 'no onerror attributes injected');
+    for (const a of preview.querySelectorAll('a[href]')) {
+      assert.doesNotMatch(a.getAttribute('href') || '', /^\s*javascript:/i, 'no javascript: links rendered');
+    }
+    assert.ok(preview.textContent.includes('<script>window.__xss=1</script>Safe Title'), 'title rendered safely as text');
+  });
+});
+
+test('Make surface authz & gating: member with agents off makes 0 output calls, 403 hides outputs, spacesAvailable=false makes 0 spaces calls', async () => {
+  const now = Date.now();
+
+  // Case A: member with agents=false and spacesAvailable=false -> 0 calls to /api/agents/outputs and /api/spaces
+  const callsOff = [];
+  const handlerOff = (rel) => {
+    const p = new URL(rel, 'http://localhost').pathname;
+    callsOff.push(p);
+    if (p === '/api/features') return { flags: { agents: false }, features: [] };
+    if (p === '/api/workspace') return { projects: [], freeChats: [] };
+    if (p === '/api/specialists') return { revision: 1, specialists: [] };
+    return undefined;
+  };
+  await withDom(server, { role: 'member', hash: '#/make', handler: handlerOff }, async (d) => {
+    await mountMake(d, { role: 'member', agents: false, withCodeTasks: false, withAreas: false });
+    assert.equal(callsOff.filter((p) => p.startsWith('/api/agents/outputs')).length, 0, '0 /api/agents/outputs calls when agents off');
+    assert.equal(callsOff.filter((p) => p.startsWith('/api/spaces')).length, 0, '0 /api/spaces calls when spacesAvailable=false');
+    assert.equal(d.q('[data-make-outputs]'), null, 'outputs section hidden when agents off');
+    assert.equal(d.q('[data-make-pages]'), null, 'pages section hidden when spacesAvailable=false');
+  });
+
+  // Case B: server returns HTTP 403 on /api/agents/outputs -> outputs empty state and Tasks link stay hidden
+  const handler403 = (rel) => {
+    const p = new URL(rel, 'http://localhost').pathname;
+    if (p === '/api/features') return { flags: { agents: true }, features: [] };
+    if (p === '/api/workspace') return { projects: [], freeChats: [] };
+    if (p === '/api/specialists') return { revision: 1, specialists: [] };
+    if (p === '/api/spaces') return { revision: 1, spaces: [{ id: 'sp-1', name: 'Docs', createdAt: now, updatedAt: now }] };
+    if (p === '/api/spaces/sp-1/pages') return { pages: [], truncated: false };
+    if (p === '/api/channels') return new Response(JSON.stringify({ error: 'forbidden' }), { status: 403, headers: { 'content-type': 'application/json' } });
+    if (p === '/api/agents/outputs') return new Response(JSON.stringify({ error: 'forbidden' }), { status: 403, headers: { 'content-type': 'application/json' } });
+    return undefined;
+  };
+  await withDom(server, { role: 'member', hash: '#/make', handler: handler403 }, async (d) => {
+    await mountMake(d, { role: 'member', agents: true, withCodeTasks: false });
+    assert.equal(d.q('[data-make-outputs-empty]'), null, '403 must not show outputs empty state');
+    assert.equal(d.q('[data-make-open-tasks]'), null, '403 must hide Tasks header link');
+    assert.equal(d.q('[data-make-outputs]'), null, '403 hides outputs section when no sandbox tasks exist');
+  });
+});
+
+test('Make surface creates Spaces inline and loads other Spaces on demand when switching selector', async () => {
+  const now = Date.now();
+  const createdSpaces = [];
+
+  // Case A: empty Spaces -> create first Space inline
+  const handlerEmpty = (rel, method, body) => {
+    const p = new URL(rel, 'http://localhost').pathname;
+    if (p === '/api/features') return { flags: { agents: false }, features: [] };
+    if (p === '/api/workspace') return { projects: [], freeChats: [] };
+    if (p === '/api/specialists') return { revision: 1, specialists: [] };
+    if (p === '/api/spaces' && method === 'GET') return { revision: 1, spaces: [...createdSpaces] };
+    if (p === '/api/spaces' && method === 'POST') {
+      const sp = { id: 'sp-created-1', name: body.name, createdAt: now, updatedAt: now };
+      createdSpaces.push(sp);
+      return { space: sp };
+    }
+    if (p === '/api/spaces/sp-created-1/pages' && method === 'GET') return { pages: [], truncated: false };
+    return undefined;
+  };
+  await withDom(server, { role: 'admin', hash: '#/make', handler: handlerEmpty }, async (d) => {
+    await mountMake(d, { agents: false, withCodeTasks: false });
+    const nameInput = await d.waitFor(() => d.q('[data-make-space-name]'), { what: 'inline space creation form' });
+    await d.setValue(nameInput, 'Ops Notes');
+    await d.click(d.q('[data-make-space-create]'));
+    await d.waitFor(() => d.q('[data-make-page-form]'), { what: 'page form after space creation' });
+    assert.equal(createdSpaces.length, 1);
+    assert.equal(createdSpaces[0].name, 'Ops Notes');
+  });
+
+  // Case B: switching Space loads Space #2 on demand (without prefetching Space #2 on mount)
+  const spacePageFetches = [];
+  const handlerMulti = (rel, method) => {
+    const p = new URL(rel, 'http://localhost').pathname;
+    if (p === '/api/features') return { flags: { agents: false }, features: [] };
+    if (p === '/api/workspace') return { projects: [], freeChats: [] };
+    if (p === '/api/specialists') return { revision: 1, specialists: [] };
+    if (p === '/api/spaces' && method === 'GET') {
+      return {
+        revision: 1,
+        spaces: [
+          { id: 'sp-1', name: 'Primary', createdAt: now, updatedAt: now },
+          { id: 'sp-2', name: 'Archive', createdAt: now, updatedAt: now },
+        ],
+      };
+    }
+    if (p === '/api/spaces/sp-1/pages' && method === 'GET') {
+      spacePageFetches.push('sp-1');
+      return { pages: [{ id: 'pg-1', title: 'Primary Doc', version: 'v1', bytes: 12, createdAt: now, updatedAt: now, savedBy: 'you' }], truncated: false };
+    }
+    if (p === '/api/spaces/sp-1/pages/pg-1' && method === 'GET') {
+      return { page: { id: 'pg-1', title: 'Primary Doc', version: 'v1', bytes: 12, createdAt: now, updatedAt: now, savedBy: 'you' }, content: 'Primary body' };
+    }
+    if (p === '/api/spaces/sp-2/pages' && method === 'GET') {
+      spacePageFetches.push('sp-2');
+      return { pages: [{ id: 'pg-2', title: 'Archive Doc', version: 'v1', bytes: 12, createdAt: now, updatedAt: now, savedBy: 'you' }], truncated: false };
+    }
+    if (p === '/api/spaces/sp-2/pages/pg-2' && method === 'GET') {
+      return { page: { id: 'pg-2', title: 'Archive Doc', version: 'v1', bytes: 12, createdAt: now, updatedAt: now, savedBy: 'you' }, content: 'Archive body' };
+    }
+    return undefined;
+  };
+  await withDom(server, { role: 'admin', hash: '#/make', handler: handlerMulti }, async (d) => {
+    await mountMake(d, { agents: false, withCodeTasks: false });
+    await d.waitFor(() => d.q('[data-make-page-card="pg-1"]'), { what: 'first space page card' });
+    assert.equal(spacePageFetches.includes('sp-2'), false, 'second Space must not be eagerly fetched on mount');
+
+    const sel = d.q('[data-make-space-select]');
+    const selectSetter = Object.getOwnPropertyDescriptor(d.w.HTMLSelectElement.prototype, 'value').set;
+    selectSetter.call(sel, 'sp-2');
+    sel.dispatchEvent(new d.w.Event('change', { bubbles: true }));
+    await d.settle(150);
+    await d.waitFor(() => d.q('[data-make-page-card="pg-2"]'), { what: 'second space page loaded on demand' });
+    assert.ok(spacePageFetches.includes('sp-2'), 'switching Space fetches Space #2 pages on demand');
   });
 });
 

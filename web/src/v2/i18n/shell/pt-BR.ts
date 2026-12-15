@@ -211,6 +211,8 @@ export const PT_BR_SHELL: Record<ShellKey, string> = {
   "shell.make.editPage": "Editar página",
   "shell.make.pageLoading": "Carregando páginas…",
   "shell.make.pageEmptyBody": "Esta página está vazia. Abra o editor para começar a escrever.",
+  "shell.make.pageLoadError": "Não foi possível carregar esta página.",
+  "shell.make.backlinksPartial": "Os backlinks são exibidos para as páginas mais recentes deste espaço.",
   "shell.make.linksLabel": "Links",
   "shell.make.backlinksLabel": "Vinculada de",
   "shell.make.backlinkCount.one": "1 backlink",
