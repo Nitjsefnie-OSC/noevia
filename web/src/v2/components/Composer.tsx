@@ -1,5 +1,5 @@
 import { useRef, type ReactNode, type RefObject } from 'react';
-import { ArrowUp, CornerDownRight, FileText, Square, FolderOpen, Globe, ListPlus, Paperclip, Plug, Plus, Wrench } from 'lucide-react';
+import { ArrowUp, CornerDownRight, Square, FolderOpen, Globe, ListPlus, Paperclip, Plug, Plus } from 'lucide-react';
 import { useWebChip } from '../data/web-chip';
 import { useLoopAdapter, useLoopDepth } from '../data/loop-depth';
 import { activeModelName } from '../lib/active-model';
@@ -16,7 +16,6 @@ import '../i18n/common';
 import '../i18n/chat';
 import { useT } from '../i18n';
 import { sendHint, steerHint } from '../i18n/hints';
-import { useShowUnfinished } from '../lib/unfinished';
 import { useShell } from '../shell/shell-context';
 import { UploadList } from './UploadList';
 import { Later, lazyNamed } from '../shell/lazy';
@@ -75,7 +74,6 @@ export function Composer({ placeholder, onSend, topBar, aboveBox, chips, inline,
   const t = useT();
   const { text, setText, clear: clearText } = useDraft(draftKey);
   const { sendKey } = useAccountPreferences();
-  const unfinished = useShowUnfinished();
   const { openSettings } = useShell();
   const fileInput = useRef<HTMLInputElement>(null);
   // Chats with a queue or steer submit on its way, by draft key: this composer stays mounted when another chat opens.
@@ -207,20 +205,8 @@ export function Composer({ placeholder, onSend, topBar, aboveBox, chips, inline,
                   <DropdownMenuSeparator />
                 </>
               )}
-              {unfinished ? (
-                <>
-                  {/* Outside a project nothing can be attached yet: shown disabled (switch ON only) so nothing here is a dead click. */}
-                  {!project && !attachments && <DropdownMenuItem disabled title="Open a project to add files"><Paperclip /> Add files</DropdownMenuItem>}
-                  {!project && <DropdownMenuItem disabled title="Not available in v2 yet"><FolderOpen /> Project context</DropdownMenuItem>}
-                  <DropdownMenuItem disabled title="Not available in v2 yet"><FileText /> From the vault</DropdownMenuItem>
-                  <DropdownMenuItem onSelect={() => go('agents', 'access')}><Wrench /> Tools</DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem onSelect={() => go('agents', 'access')}><Plug /> Connectors (MCP)…</DropdownMenuItem>
-                </>
-              ) : (
-                // Normal view: only what works. Storage, ChatGPT and providers are managed in Settings.
-                <DropdownMenuItem onSelect={() => openSettings('Integrations')}><Plug /> {t('chat.composer.toolsConnections')}</DropdownMenuItem>
-              )}
+              {/* Only what works. Storage, ChatGPT and providers are managed in Settings. */}
+              <DropdownMenuItem onSelect={() => openSettings('Integrations')}><Plug /> {t('chat.composer.toolsConnections')}</DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
           {webChat && <WebChip chatId={webChat.chatId} home={webChat.home} />}

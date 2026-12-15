@@ -1,6 +1,6 @@
 import { useCallback, useContext, useEffect, useRef, useState, type MouseEvent } from 'react';
 import {
-  ArrowDown, CalendarDays, Check, Cloud, ChevronLeft, ChevronRight, Copy, Info, Lightbulb, Pencil, PenLine, Play, RotateCcw, Server, Square, UtensilsCrossed, Wifi, Wrench, type LucideIcon,
+  ArrowDown, CalendarDays, Check, Cloud, ChevronLeft, ChevronRight, Copy, Info, Lightbulb, Pencil, PenLine, Play, RotateCcw, Square, Wrench, type LucideIcon,
 } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Composer } from '../components/Composer';
@@ -49,7 +49,6 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../componen
 import { SurfaceLayout } from '../shell/SurfaceLayout';
 import { go, useSubroute } from '../shell/routes';
 import { ShellContext, useShell } from '../shell/shell-context';
-import { SUGGESTIONS } from '../data/mock';
 import { useSession } from '../data/session';
 import { fetchHealth, fetchInstalledModels } from '../../shared/api';
 import { useShowUnfinished } from '../lib/unfinished';
@@ -63,17 +62,16 @@ import '../i18n/common';
 import '../i18n/chat';
 import { useT, type Translate } from '../i18n';
 import { MarkdownPreview } from '../../shared/markdown-preview';
-import { Badge } from '../components/ui/badge';
 import { linkParts, parseSearchResults, publicRead, readableResult, sourceChips, webSources } from '../../shared/source-chips';
 import { GenUi } from '../genui/Renderer';
 import { validateSpec } from '../genui/schema';
 import type { Message, Project, ToolCallView } from '../../shared/types';
 
-const SUGGESTION_ICON: Record<(typeof SUGGESTIONS)[number]['icon'] | 'explain' | 'write' | 'week', LucideIcon> = {
-  lab: Server, plan: UtensilsCrossed, fix: Wifi, explain: Lightbulb, write: PenLine, week: CalendarDays,
+const SUGGESTION_ICON: Record<(typeof STARTERS)[number]['icon'], LucideIcon> = {
+  explain: Lightbulb, write: PenLine, week: CalendarDays,
 };
 
-/** What a new person sees on the chat home: generic starters. The sample rows about one person's HomeLab, meals and Wi-Fi (data/mock.ts) come back only with "Show unfinished features". */
+/** What a person sees on the chat home: generic starters. */
 export const STARTERS = [
   { id: 's1', icon: 'explain', text: 'chat.starter.explain' },
   { id: 's2', icon: 'write', text: 'chat.starter.write' },
@@ -278,27 +276,25 @@ export function ThinkingPanel({ m, live }: { m: { content?: string; reasoning?: 
 }
 
 /** The card a reply carries (plan §4.4, §5). With the `generativeUi` switch on it is drawn and can be answered while its reply is the last
- *  turn; once another turn follows, or the server closed it, it reads "Not answered". With the switch off it is its plain text (a
- *  front-end preview with Show unfinished). A spec that does not pass the check shows the text too. */
+ *  turn; once another turn follows, or the server closed it, it reads "Not answered". With the switch off it is its plain text.
+ *  A spec that does not pass the check shows the text too. */
 function ReplyCard({ m, last, live, chat }: { m: Message; last: boolean; live: boolean; chat: ChatApi }) {
   const t = useT();
-  const unfinished = useShowUnfinished();
   const ui = m.ui!;
   const drawable = ui.v === 1 && ui.spec !== undefined;
   // #342: a card this page does not draw (the switch is off) is unavailable here, not broken.
   const fallback = ui.fallback || (m.content ? undefined : t(drawable && !chat.genUi ? 'chat.ui.unavailable' : 'chat.ui.failed'));
   if (drawable && chat.genUi) {
-    return <GenUi uiId={ui.uiId} spec={ui.spec} fallback={fallback} untrusted={ui.untrusted} experimental={unfinished}
+    return <GenUi uiId={ui.uiId} spec={ui.spec} fallback={fallback} untrusted={ui.untrusted}
       answer={m.uiAnswered} answerPending={m.uiAnswerPending} closed={m.uiClosed || (!last && !m.uiAnswered)} waiting={live}
       onAnswer={(answer, line) => chat.answerUi(m.id, answer, line)} />;
   }
-  if (drawable && unfinished) return <GenUi uiId={ui.uiId} spec={ui.spec} fallback={fallback} untrusted={ui.untrusted} experimental preview />;
   return fallback ? <div data-genui="fallback" dir="auto" className="whitespace-pre-wrap break-words text-sm text-fg-muted">{fallback}</div> : null;
 }
 
 /** What the chat's polite announcer says when a card arrives: one line, never the card's content. */
-function cardAnnouncement(t: Translate, spec: unknown, experimental: boolean): string {
-  const r = validateSpec(spec, { experimental });
+function cardAnnouncement(t: Translate, spec: unknown): string {
+  const r = validateSpec(spec);
   if (!r.ok) return '';
   const types = r.spec.nodes.map((n) => n.type);
   if (types.some((x) => x === 'choices' || x === 'confirm' || x === 'form')) return t('chat.genui.announce.question');
@@ -560,10 +556,10 @@ export function ChatSurface() {
     for (const m of messages) {
       if (m.role !== 'assistant' || !m.ui || announced.current.ids.has(m.ui.uiId)) continue;
       announced.current.ids.add(m.ui.uiId);
-      const line = m.uiLive ? cardAnnouncement(t, m.ui.spec, unfinished) : '';
+      const line = m.uiLive ? cardAnnouncement(t, m.ui.spec) : '';
       if (line) setAnnouncement(line);
     }
-  }, [chatId, messages, chat.genUi, unfinished, t]);
+  }, [chatId, messages, chat.genUi, t]);
   // C28: a skill pinned to the next message. Reset when the chat or its project changes, after a send, and when the skill is no longer offered.
   const [skillPin, setSkillPin] = useState('');
   const skillOptions = useSkillPinOptions(project?.id ?? null, `${project?.updatedAt ?? ''}:${chat.streaming}`, true);
@@ -769,9 +765,9 @@ export function ChatSurface() {
               <Composer placeholder={t('chat.homePlaceholder')} onSend={send} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} webChat={{ chatId, home: chatHome }} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} chips={<ModeToggle mode={mode} access={access} projectId={taskProjectId} disabled={chat.streaming || context.busy} onChoose={chooseMode} />} inline={<ModeCaption mode={mode} access={access} projectId={taskProjectId} repository={repository} disabled={chat.streaming} onRepository={setRepoChoice} freeChatHint />} />
               {unfinished && layout.modeSwitch !== 'hidden' && !segmentInTopbar && <ModeSegment />}
               {layout.suggestions === 'show' && <ul aria-label={t('chat.suggestions')} className="suggest">
-                {(unfinished ? SUGGESTIONS : STARTERS).map((g) => {
+                {STARTERS.map((g) => {
                   const Icon = SUGGESTION_ICON[g.icon];
-                  const text = 'text' in g && g.text.startsWith('chat.') ? t(g.text as Parameters<typeof t>[0]) : g.text;
+                  const text = t(g.text);
                   return (
                     <li key={g.id}>
                       <button
@@ -780,7 +776,6 @@ export function ChatSurface() {
                       >
                         <Icon className="i" strokeWidth={1.6} />
                         <span className="grow">{text}</span>
-                        {unfinished && <Badge variant="outline">{t('chat.sample')}</Badge>}
                       </button>
                     </li>
                   );

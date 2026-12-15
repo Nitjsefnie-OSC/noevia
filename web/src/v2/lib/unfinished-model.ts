@@ -1,6 +1,7 @@
 // "Show unfinished features" (docs/qa/v2-ia-proposal-2026-11-29.md): pure rules, no imports, so the
 // unit tests in tests/client/v2-unfinished.test.cjs load this file directly (Node type stripping).
-// Anything that looks real but does nothing stays hidden unless an administrator switches this on.
+// The switch only ever gates a real feature that is still in beta (for example the Stream and Console Agents layouts and the Run panel).
+// Nothing with sample data, and nothing that looks real but does nothing, is behind it: those controls are removed, not hidden.
 
 /** Stored under the shared `noevia.v2.` prefix (lib/persist.ts): the full key is `noevia.v2.showUnfinished`. */
 export const SHOW_UNFINISHED_PREF = 'showUnfinished';
@@ -42,7 +43,7 @@ export interface NavFacts {
  */
 export function surfaceVisible(surface: SurfaceId, f: NavFacts): boolean {
   switch (surface) {
-    case 'agents': return f.unfinished || f.agentsAvailable || f.isAdmin;
+    case 'agents': return f.agentsAvailable || f.isAdmin;
     case 'diary': return f.unfinished || f.diaryEnabled;
     case 'spaces': return f.spacesAvailable === true;
     case 'assistants': return f.assistantsAvailable === true;
@@ -63,10 +64,4 @@ export function resolveSurface(surface: SurfaceId, f: NavFacts): SurfaceId {
   return surfaceVisible(surface, f) ? surface : 'chat';
 }
 
-export type QuickActionId = 'new' | 'scheduled';
-
-/** The rail's quick actions: New chat always; Scheduled has no backend at all yet. */
-export function quickActionVisible(id: QuickActionId, f: Pick<NavFacts, 'unfinished'>): boolean {
-  if (id === 'new') return true;
-  return f.unfinished;
-}
+export type QuickActionId = 'new';
