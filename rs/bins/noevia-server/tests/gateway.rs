@@ -2867,3 +2867,147 @@ async fn contract_gateway_and_web_class_headers_activate_real_gate_owner_hold() 
 
     let _ = gate_stop.send(());
 }
+
+#[tokio::test]
+async fn local_catalogue_uses_native_listing_when_auto_roles_native_enabled() {
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    // Intentionally do NOT write auto-roles-snapshot.json: under NOEVIA_RUST_AUTO_ROLES_NATIVE=1
+    // the /v1 gateway must read the native listing directly instead of an aged-out Node snapshot.
+    let (engine, _seen) = stub_engine("mload", 0).await;
+    let (addr, _stop, _full) = chat_app(
+        dir.path(),
+        engine,
+        &[("NOEVIA_RUST_AUTO_ROLES_NATIVE", "1")],
+    )
+    .await;
+    let local_tok = token_of(&issue(addr, "gw-local-native", &["inference:local"]).await);
+    let list = status(addr, "GET", "/v1/models", &local_tok, "").await;
+    assert_eq!(list.status, 200, "{}", list.body);
+    assert!(
+        list.body.contains("local:qa-local-a"),
+        "expected local:qa-local-a from native listing without snapshot file: {}",
+        list.body
+    );
+    let r = status(
+        addr,
+        "POST",
+        "/v1/chat/completions",
+        &local_tok,
+        &ask("local:qa-local-a", false),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+}
+
+#[tokio::test]
+async fn local_catalogue_wakes_stale_snapshot_via_demand_marker() {
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    // Write an expired auto-roles-snapshot.json (> 2 * everyMs old) as happens after UI idle > 60 s.
+    let stale_body = json!({
+        "version": 1,
+        "kind": "auto-roles",
+        "writtenAt": now().saturating_sub(3_600_000),
+        "everyMs": 60_000,
+        "catalogue": [{"name": "qa-stale-only", "missingFile": false}],
+        "machineRoles": [],
+        "machineModels": []
+    });
+    std::fs::write(
+        dir.path().join("auto-roles-snapshot.json"),
+        stale_body.to_string(),
+    )
+    .unwrap();
+
+    // Simulate Node's demand-driven publisher: once snapshot-demand appears, publish fresh catalogue.
+    let watch_dir = dir.path().to_path_buf();
+    let publisher = tokio::spawn(async move {
+        let marker = watch_dir.join("snapshot-demand");
+        for _ in 0..80 {
+            if marker.exists() {
+                publish_catalogue(&watch_dir, &["qa-local-a", "qa-local-b"]);
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        false
+    });
+
+    let (engine, _seen) = stub_engine("mload", 0).await;
+    let (addr, _stop, _full) = chat_app(dir.path(), engine, &[]).await;
+    let local_tok = token_of(&issue(addr, "gw-local-demand", &["inference:local"]).await);
+    let list = status(addr, "GET", "/v1/models", &local_tok, "").await;
+    assert_eq!(list.status, 200, "{}", list.body);
+    assert!(
+        publisher.await.unwrap(),
+        "gateway GET /v1/models must touch snapshot-demand to wake the publisher"
+    );
+    assert!(
+        list.body.contains("local:qa-local-a") && list.body.contains("local:qa-local-b"),
+        "expected fresh local catalogue after demand wake: {}",
+        list.body
+    );
+    let r = status(
+        addr,
+        "POST",
+        "/v1/chat/completions",
+        &local_tok,
+        &ask("local:qa-local-a", false),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+}
+
+#[tokio::test]
+async fn local_catalogue_bounded_wait_when_publisher_never_refreshes() {
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    // Stale snapshot on disk and NO publisher running: GET /v1/models must touch snapshot-demand
+    // and return cleanly within a bounded wait instead of hanging.
+    let stale_body = json!({
+        "version": 1,
+        "kind": "auto-roles",
+        "writtenAt": now().saturating_sub(3_600_000),
+        "everyMs": 60_000,
+        "catalogue": [{"name": "qa-stale-only", "missingFile": false}],
+        "machineRoles": [],
+        "machineModels": []
+    });
+    std::fs::write(
+        dir.path().join("auto-roles-snapshot.json"),
+        stale_body.to_string(),
+    )
+    .unwrap();
+
+    let (engine, _seen) = stub_engine("mload", 0).await;
+    let (addr, _stop, _full) = chat_app(dir.path(), engine, &[]).await;
+    let local_tok = token_of(&issue(addr, "gw-local-timeout", &["inference:local"]).await);
+    let t0 = std::time::Instant::now();
+    let list = tokio::time::timeout(
+        Duration::from_secs(5),
+        status(addr, "GET", "/v1/models", &local_tok, ""),
+    )
+    .await
+    .unwrap();
+    let elapsed = t0.elapsed();
+    assert_eq!(list.status, 200, "{}", list.body);
+    assert!(
+        dir.path().join("snapshot-demand").exists(),
+        "snapshot-demand marker must be touched"
+    );
+    assert!(
+        elapsed < Duration::from_secs(4),
+        "expected bounded demand wait, took {elapsed:?}"
+    );
+    assert!(
+        !list.body.contains("local:qa-stale-only"),
+        "stale local entries must not be served: {}",
+        list.body
+    );
+    assert!(
+        list.body.contains("\"auto\""),
+        "configured roles must still be served: {}",
+        list.body
+    );
+}

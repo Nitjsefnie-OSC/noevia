@@ -138,6 +138,26 @@ pub struct Published {
     pub machine_models: Vec<JValue>,
 }
 
+/// Reads the current published catalogue and machine roles for `GET /api/auto-roles` and the
+/// `/v1` inference gateway. Under `NOEVIA_RUST_AUTO_ROLES_NATIVE=1` this queries the native
+/// listing directly; otherwise it wakes Node's demand-driven snapshot publisher via
+/// `snapshot-demand` so idle periods never cause `local:<id>` entries to vanish.
+pub(crate) async fn read_published(app: &Arc<App>, data_dir: &Path) -> Published {
+    if app.config.auto_roles_native {
+        published_native(app, data_dir).await
+    } else {
+        // Asks Node to publish (the demand marker); when it was idle the snapshot is waited for, up to
+        // two seconds, while the roles file is read.
+        let published_dir = data_dir.to_path_buf();
+        app.demand
+            .read(data_dir.to_path_buf(), move |now| {
+                published_checked(&published_dir, now)
+            })
+            .await
+            .unwrap_or_default()
+    }
+}
+
 /// The published state at `now_ms`; the default (catalogue unknown, nothing on machines) when the
 /// snapshot is unusable or its shape is not the one Node writes.
 pub fn published(data_dir: &Path, now_ms: i64) -> Published {
@@ -412,19 +432,7 @@ pub async fn serve(
         )
         .await;
     }
-    let state = if app.config.auto_roles_native {
-        published_native(app, &data_dir).await
-    } else {
-        // Asks Node to publish (the demand marker); when it was idle the snapshot is waited for, up to
-        // two seconds, while the roles file is read.
-        let published_dir = data_dir.clone();
-        app.demand
-            .read(data_dir.clone(), move |now| {
-                published_checked(&published_dir, now)
-            })
-            .await
-            .unwrap_or_default()
-    };
+    let state = read_published(app, &data_dir).await;
     let writer = app.auto_roles.user(&user);
     let done = tokio::task::spawn_blocking(move || {
         let dir = server_projects::store::user_dir(&data_dir, &user).ok()?;
