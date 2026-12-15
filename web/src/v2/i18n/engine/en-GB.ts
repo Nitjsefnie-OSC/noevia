@@ -756,6 +756,7 @@ export const EN_GB_ENGINE = {
   "ai.slots.problem.device_conflict": "Another slot already uses that placement, so chat skips this slot and uses the hand-over list instead.",
   "ai.slots.problem.unknown": "Something about this slot needs a look, so chat skips it for now.",
   "ai.slots.problem.cloud_hold": "Cloud is not allowed on this server, so this is skipped.",
+  "ai.slots.problem.overflow_unavailable": "A cloud provider in the hand-over list can't be used here any more, so chat skips it. Remove it from the list.",
   "ai.slots.error.unknown_provider": "That provider is not available.",
   "ai.slots.error.provider_disabled": "That provider is turned off. Turn it on under Providers first.",
   "ai.slots.error.model_missing": "That model is not on the provider.",

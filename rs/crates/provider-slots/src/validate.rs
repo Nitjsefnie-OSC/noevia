@@ -264,11 +264,7 @@ fn check_overflow(
             return Err(bad());
         }
         if let Some(pid) = entry.strip_prefix(CLOUD_PREFIX) {
-            let ok = !reserved_provider(pid)
-                && facts
-                    .provider(pid)
-                    .is_some_and(|p| p.selectable && p.enabled && p.cloud);
-            if !ok {
+            if !cloud_overflow_usable(pid, facts) {
                 return Err(bad());
             }
             continue;
@@ -282,6 +278,16 @@ fn check_overflow(
         return Err(bad());
     }
     Ok(())
+}
+
+/// Whether a `cloud:<pid>` overflow entry may serve: a selectable (never a sign-in row, #3977), enabled cloud
+/// provider row that is not reserved. The one rule for a write (`overflow_invalid`), a read (`overflow_unavailable`)
+/// and a router.
+pub fn cloud_overflow_usable(pid: &str, facts: &Facts) -> bool {
+    !reserved_provider(pid)
+        && facts
+            .provider(pid)
+            .is_some_and(|p| p.selectable && p.enabled && p.cloud)
 }
 
 /// Whether following overflow edges from `from`'s targets comes back to `goal`.

@@ -514,22 +514,28 @@ fn context(app: &App, data_dir: &Path, who: &Who) -> Result<Context, ()> {
     })
 }
 
-/// #3977: a binding stored before sign-in rows became unselectable (a slot or a `cloud:` overflow naming one) is
-/// ignored, never used: the views report it as a missing provider and a save of another slot is unaffected. Said in
-/// the log (slot names only), so an operator sees why the slot reads as missing.
+/// #3977: a reference stored before sign-in rows became unselectable (a slot binding or a `cloud:` overflow entry
+/// naming one) is ignored, never used: the views report `provider_missing` / `overflow_unavailable` and a save of
+/// another slot is unaffected. One log line per stale reference, with the slot name only (no row id, no owner).
 fn ignored_sign_in_bindings(stored: &Stored, facts: &Facts) {
     let sign_in = |pid: &str| facts.provider(pid).is_some_and(|p| !p.selectable);
     for (slot, record) in &stored.slots {
-        let bound = record.provider_id.as_deref().is_some_and(sign_in);
-        let overflow = record
+        if record.provider_id.as_deref().is_some_and(sign_in) {
+            eprintln!(
+                "noevia-server: provider slot {} is bound to a sign-in provider row; ignored (#3977)",
+                slot.as_str()
+            );
+        }
+        let stale = record
             .policy
             .overflow_order
             .iter()
             .filter_map(|e| e.strip_prefix(ps::CLOUD_PREFIX))
-            .any(sign_in);
-        if bound || overflow {
+            .filter(|pid| sign_in(pid))
+            .count();
+        for _ in 0..stale {
             eprintln!(
-                "noevia-server: provider slot {} names a sign-in provider row (a personal subscription serves only its owner's own turns, #3977); that binding is ignored",
+                "noevia-server: provider slot {} has a sign-in provider row in its overflow; ignored (#3977)",
                 slot.as_str()
             );
         }

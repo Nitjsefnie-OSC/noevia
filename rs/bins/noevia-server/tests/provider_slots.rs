@@ -1167,8 +1167,6 @@ async fn r9_the_trailing_slash_path_is_not_a_slot_route() {
     assert!(!file_of(&f).exists());
 }
 
-/// R4: a slot bound to an administrator's private row serves that administrator only. Another
-/// administrator binding it is refused exactly like an id that does not exist.
 /// #3977: the account's own (private) ChatGPT sign-in row is never bound to a slot or named in an overflow by `PUT`,
 /// whatever the web client hides: a personal subscription serves only the turns its owner starts.
 #[tokio::test]
@@ -1238,12 +1236,16 @@ async fn a_stored_binding_to_a_sign_in_row_is_ignored_and_blocks_nothing() {
     std::fs::write(&providers, rows.to_string()).unwrap();
     let text = std::fs::read_to_string(file_of(&f)).unwrap();
     assert!(text.contains(&private_id));
-    std::fs::write(file_of(&f), text.replace(&private_id, "chatgpt-oauth")).unwrap();
+    // ... and a `cloud:` overflow entry naming the sign-in row, as an older server could store it.
+    let mut file: Value =
+        serde_json::from_str(&text.replace(&private_id, "chatgpt-oauth")).unwrap();
+    file["slots"]["creative"]["policy"]["overflowOrder"] = json!(["cloud:chatgpt-oauth"]);
+    std::fs::write(file_of(&f), serde_json::to_vec(&file).unwrap()).unwrap();
     let view = get(&f, SLOTS, ADMIN).await;
     assert_eq!(view.status, 200, "{}", view.body);
     assert_eq!(
         row(&view.body, "creative")["problems"],
-        json!(["provider_missing"])
+        json!(["provider_missing", "overflow_unavailable"])
     );
     let status = get(&f, STATUS, ADMIN).await;
     assert_eq!(status.status, 200, "{}", status.body);
@@ -1261,6 +1263,8 @@ async fn a_stored_binding_to_a_sign_in_row_is_ignored_and_blocks_nothing() {
     assert_eq!(other.status, 200, "{}", other.body);
 }
 
+/// R4: a slot bound to an administrator's private row serves that administrator only. Another
+/// administrator binding it is refused exactly like an id that does not exist.
 #[tokio::test]
 async fn r4_a_private_provider_serves_only_its_owner() {
     let dir = tempfile::tempdir().unwrap();

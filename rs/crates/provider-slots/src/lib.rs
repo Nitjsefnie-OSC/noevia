@@ -28,7 +28,7 @@ pub use schema::{
     Residency, Slot, Stored, Write, BODY_LIMIT, CLOUD_PREFIX, FILE, ID_MAX, RESERVED_PROVIDER_IDS,
     SLOTS, VERSION,
 };
-pub use validate::{validate, validate_table};
+pub use validate::{cloud_overflow_usable, validate, validate_table};
 pub use view::{admin_view, member_view, model_known, problems, status_view};
 
 use serde_json::Value;

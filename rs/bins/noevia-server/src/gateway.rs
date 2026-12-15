@@ -327,7 +327,7 @@ async fn cached_provider_models(
         let mut out = Vec::new();
         for row in crate::provider_routes::view(&data, &user, None, &dep) {
             let id = row.raw.get("id").as_str().unwrap_or("").to_owned();
-            if id == dep.id || !row_id_ok(&id) || crate::provider_routes::is_chatgpt(&row.raw) {
+            if id == dep.id || !row_id_ok(&id) || crate::provider_routes::is_sign_in_row(&row.raw) {
                 continue;
             }
             if !server_reasoning_settings::read::is_provider_enabled(
