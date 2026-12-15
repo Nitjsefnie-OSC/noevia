@@ -30,6 +30,7 @@ import { Column, SurfaceLayout } from '../shell/SurfaceLayout';
 import { RunDetail } from './RunDetail';
 
 import { AgentHome } from './AgentHome';
+import { TasksPanel } from './TasksPanel';
 
 import { WorkflowsSurface } from './Workflows';
 import { go, goPath, useHashParts, useSubroute } from '../shell/routes';
@@ -815,8 +816,23 @@ export function AgentsSurface() {
   }
 
   // Everything else (the old Feed and Outputs addresses included) is the home page.
+  const tasksPanel = live ? (
+    <TasksPanel
+      runs={liveRuns}
+      feedItems={liveFeedItems}
+      onOpenRun={onTask}
+      onCancelRun={backend.cancelRun}
+      onArchiveRun={backend.archiveRun}
+      onRefresh={backend.refresh}
+    />
+  ) : undefined;
+
   return (
-    <SurfaceLayout title={t('agents.title')}>
+    <SurfaceLayout
+      title={t('agents.title')}
+      inspectorTitle={live ? t('agents.tasksPanel.title') : undefined}
+      inspector={tasksPanel}
+    >
       <AgentHome
         live={live}
         backend={backend}
