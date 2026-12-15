@@ -148,8 +148,8 @@ async function mountAgents(d, hash) {
 test('#328 (b) in German the task composer, its approval chip and the started note read in German', async () => {
   await withDom(server, { role: 'admin', hash: '#/agents', language: 'de-DE', handler }, async (d) => {
     await mountAgents(d, '#/agents');
-    const composer = await d.waitFor(() => d.q('textarea'), { what: 'the composer' });
-    assert.equal(composer.getAttribute('placeholder'), de('agents.draft.placeholder'), 'the composer placeholder is German');
+    await d.waitFor(() => d.q('textarea')?.getAttribute('placeholder') === de('agents.draft.placeholder'), { what: 'the German composer placeholder' });
+    const composer = d.q('textarea');
     const chip = d.q('[data-draft-approval]');
     assert.ok(chip, 'the approval chip');
     assert.equal(chip.textContent.trim(), de('agents.draft.ask'), 'the approval chip reads German');

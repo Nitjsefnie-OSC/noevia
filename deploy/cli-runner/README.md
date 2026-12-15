@@ -35,13 +35,28 @@ every kit step through `kit_conf`; the cutover runs `scan` on itself and `snapsh
 
 ## Unlock after a host reboot: unattended
 
-Unraid starts the Compose project when the array starts. Add one Unraid **User Scripts** entry, schedule **At Startup
-of Array**:
+Unraid starts the Compose project when the array starts. `array-hooks.sh` hooks the homes into the array's own events
+(no plugin needed), the same way as the host's other emhttp event hooks. emhttp waits for every event script, so every
+step is bounded and every failure also raises an Unraid notification (the log is in RAM):
 
-```
-#!/bin/bash
-bash /mnt/docker/appdata/cowork/tools/cli-runner/release-hooks.sh start
-```
+- `array-hooks.sh install` writes `/usr/local/emhttp/plugins/noevia-cli/event/{started,stopping_docker,unmounting_disks}`
+  and the executable backup entry `/usr/local/emhttp/plugins/noevia-cli/backup-prerun`. Call it from `/boot/config/go`
+  (before `emhttp` starts), because `/usr/local` is rebuilt at every boot.
+- **started:** runs in the background (the array start never waits on it); waits for Docker (at most 120 s), then
+  `release-hooks.sh start`, logged to `/var/log/noevia-cli-hooks.log`.
+- **stopping_docker:** `release-hooks.sh stop`, at most 150 s. If it fails or hangs: `docker stop -t 10` of the two
+  containers, then `cli-homes.sh close` again, so the open LUKS loop file never keeps the array from stopping.
+- **unmounting_disks:** last chance: if the homes are still open, close them.
+- **backup-prerun:** Appdata Backup's pre-run script (`preRunScript` names it). The plugin skips a script that is not
+  executable (nothing on the vfat flash is) and ignores its exit code, so this entry runs `backup-prerun.sh` and, when
+  that refuses, makes sure the homes are closed before it returns, and notifies.
+- Settings live in `array-hooks.conf` next to it (`CLI_RUNNER_COMPOSE=`, `CLI_RUNNER_PROJECT_DIR=`; the last line
+  wins), read, never sourced.
+- Root runs these at every array start and stop and before every backup, so they refuse unless their directory, every
+  script and the settings are root-owned, not symlinks and not group- or world-writable, and no path holds a quote.
+  Keep them on the flash (`/boot/config/noevia-cli`, root-only), never in a path a container maps.
+- A Docker-only restart (Settings → Docker) probably fires none of these events: the homes then simply stay open
+  (checked by the release-gate row R-ARRAY).
 
 The key is on the persistent pool, readable by root at array start, so no person is needed. Until the script has run,
 `cli-runner` restarts and refuses to start (no marker); web's rows read "Unavailable". The trade-off, plainly: the key
