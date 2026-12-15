@@ -29,7 +29,7 @@ function makeServer({ schedule = { enabled: true, hour: 8, minute: 0, timezone: 
   const writes = [];
   const posts = [];
   const state = { settings };
-  const handler = (rel, method, body) => {
+  const handler = async (rel, method, body) => {
     if (rel === '/api/features') return { flags, features: [] };
     if (rel === '/api/specialists') return assistants ? { specialists: [] } : undefined;
     if (rel === '/api/spaces') return undefined;
@@ -37,7 +37,7 @@ function makeServer({ schedule = { enabled: true, hour: 8, minute: 0, timezone: 
     if (rel.startsWith('/api/agents/feed')) return { items: feed, next: null };
     if (rel.startsWith('/api/agents/briefing/schedule')) { if (method !== 'GET') writes.push({ rel, method, body }); return { schedule }; }
     if (rel === '/api/agents/runs' && method === 'POST') { posts.push({ rel, body }); return { runId: 'run-new' }; }
-    if (rel.startsWith('/api/agents/runs') && method === 'GET') return { runs: typeof runs === 'function' ? runs() : runs };
+    if (rel.startsWith('/api/agents/runs') && method === 'GET') { if (state.hold) await state.hold; return { runs: typeof runs === 'function' ? runs() : runs }; }
     if (rel === '/api/agents/settings') return state.settings;
     if (rel === '/api/agents/browser/sessions') return { enabled: false, sessions: [] };
     if (rel.startsWith('/api/agents/audit')) return { entries: [] };
@@ -234,7 +234,17 @@ test('every row on All tasks opens that run\'s page, an archived run too (no "Sh
     const seg = await d.waitFor(() => d.qa('[role="radio"], [role="tab"], button').find((b) => /^Archived$/.test(b.textContent.trim())), { what: 'the Archived filter' });
     await d.click(seg);
     const row = await d.waitFor(() => d.qa('ul[aria-label] li button').find((b) => /Pelican archived run/.test(b.textContent)), { what: 'the archived row' });
-    await d.click(row);
+    // The row's actions menu carries an "Open run" item too, and it opens the same page.
+    const menuBtn = d.q('[data-run-actions="r-arch"]');
+    await d.act(async () => { menuBtn.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); });
+    const item = await d.waitFor(() => d.qa('[role="menuitem"]').find((m) => /Open run/.test(m.textContent)), { what: 'the Open run menu item' });
+    await d.click(item);
+    await d.waitFor(() => d.q('[data-run-detail="r-arch"]'), { what: 'the page opened from the menu' });
+    assert.equal(d.w.location.hash, '#/agents/tasks/r-arch');
+    d.w.location.hash = '#/agents/tasks';
+    await d.click(await d.waitFor(() => d.qa('button, [role="radio"]').find((b) => /^Archived$/.test(b.textContent.trim())), { what: 'the Archived filter again' }));
+    const row2 = await d.waitFor(() => d.qa('ul[aria-label] li button').find((b) => /Pelican archived run/.test(b.textContent)), { what: 'the archived row again' });
+    await d.click(row2);
     await d.waitFor(() => d.q('[data-run-detail="r-arch"]'), { what: 'the archived run\'s page' });
     assert.equal(d.w.location.hash, '#/agents/tasks/r-arch');
     assert.match(d.q('[data-run-detail-result]').textContent, /The archived result, in full\./);
@@ -244,14 +254,21 @@ test('every row on All tasks opens that run\'s page, an archived run too (no "Sh
 test('"Open task" right after a task starts never says the task is gone: the page reads the lists again first', async () => {
   const state = { fresh: false };
   const fresh = { id: 'run-new', title: 'Tidy the downloads folder', channel: 'tasks', state: 'running', bucket: 'active', elapsedMs: 100, createdAt: now, archived: false };
-  const { handler } = makeServer({ runs: () => (state.fresh ? [...RUNS, fresh] : RUNS) });
+  const { handler, state: srv } = makeServer({ runs: () => (state.fresh ? [...RUNS, fresh] : RUNS) });
   await withDom(server, { role: 'admin', hash: '#/agents', handler }, async (d) => {
     await mountAgents(d);
     await d.setValue(await d.waitFor(() => d.q('textarea#agent-home-draft'), { what: 'the task box' }), 'Tidy the downloads folder');
     await d.click(d.q('[data-draft-send]'));
     const open = await d.waitFor(() => d.q('[data-draft-open-task]'), { what: 'the started notice' });
-    state.fresh = true; // the server lists the new run from the next read on
+    // The server lists the new run from the next read on, but that read is held open: while it is out the page must say it is reading, never that the task is gone.
+    state.fresh = true;
+    let release; srv.hold = new Promise((r) => { release = r; });
     await d.click(open);
+    await d.waitFor(() => d.q('[data-run-detail-missing]'), { what: 'the reading note' });
+    await d.settle(100);
+    assert.match(d.q('[data-run-detail-missing]').textContent, /Reading/, 'while the lists are being read it says Reading…');
+    assert.ok(!/isn't here any more/.test(d.q('[data-run-detail-missing]').textContent), 'it must not say the task is gone while reading');
+    srv.hold = null; release();
     const outcome = await d.waitFor(() => {
       const missing = d.q('[data-run-detail-missing]');
       if (missing && /isn't here any more/.test(missing.textContent)) return 'gone';

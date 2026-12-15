@@ -27,18 +27,18 @@ function instantOfWall(wallAsUtc: number, zone: string): Date | null {
   return new Date(at);
 }
 
-/** The moment today's brief fires: the stored hour and minute read on the clock of the STORED zone, not the browser's. */
-export function nextBriefInstant(schedule: Pick<StoredSchedule, 'hour' | 'minute' | 'timezone'>, now: Date = new Date()): Date | null {
-  return instantOfWall(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate(), schedule.hour, schedule.minute), schedule.timezone || 'UTC');
+/** The calendar date (year, month, day) an instant shows in a zone: the viewer's own when none is given. */
+function calendarDateIn(at: Date, timeZone?: string): { y: number; m: number; d: number } {
+  if (!timeZone) return { y: at.getFullYear(), m: at.getMonth(), d: at.getDate() };
+  const parts = new Intl.DateTimeFormat('en-US', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(at);
+  const n = (type: string): number => Number(parts.find((p) => p.type === type)?.value ?? 0);
+  return { y: n('year'), m: n('month') - 1, d: n('day') };
 }
 
-/** The brief's moment on one stored weekday (0 = Sunday ... 6 = Saturday, counted on the stored zone's calendar) within the coming week, on the viewer's clock. */
-export function briefInstantOnDay(schedule: Pick<StoredSchedule, 'hour' | 'minute' | 'timezone'>, day: number, now: Date = new Date()): Date | null {
-  for (let k = 0; k < 7; k += 1) {
-    const wall = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate() + k, schedule.hour, schedule.minute);
-    if (new Date(wall).getUTCDay() === day) return instantOfWall(wall, schedule.timezone || 'UTC');
-  }
-  return null;
+/** The moment today's brief fires: the stored hour and minute read on the clock of the STORED zone, not the browser's. "Today" is the viewer's date (their zone when one is named). */
+export function nextBriefInstant(schedule: Pick<StoredSchedule, 'hour' | 'minute' | 'timezone'>, now: Date = new Date(), viewerZone?: string): Date | null {
+  const { y, m, d } = calendarDateIn(now, viewerZone);
+  return instantOfWall(Date.UTC(y, m, d, schedule.hour, schedule.minute), schedule.timezone || 'UTC');
 }
 
 /** The weekday (0 = Sunday ... 6) an instant falls on in a time zone: the viewer's own when none is given. Read from Intl, never from an offset sum. */
@@ -47,12 +47,22 @@ function weekdayIn(at: Date, timeZone?: string): number {
   return ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(name);
 }
 
-/** Each stored weekday turned into the day it really falls on for the viewer (a 02:00 UTC brief on Monday is Sunday evening in New York), with the moment it fires. */
+/**
+ * The stored weekdays as the viewer lives them (a 02:00 UTC brief on Monday is Sunday evening in New York).
+ * ONE shift is read from the instant whose time the line shows (today's brief) and applied to every day, so the days and the time always agree
+ * and a clock change inside the week cannot move some days by one offset and others by another.
+ * `at` is a noon on that weekday, for naming it in the viewer's language.
+ */
 export function viewerBriefDays(schedule: Pick<StoredSchedule, 'hour' | 'minute' | 'timezone' | 'days'>, now: Date = new Date(), viewerZone?: string): { day: number; at: Date }[] {
+  const shown = nextBriefInstant(schedule, now, viewerZone);
+  if (!shown) return [];
+  const { y, m, d } = calendarDateIn(now, viewerZone);
+  const storedWeekday = new Date(Date.UTC(y, m, d)).getUTCDay();
+  const shift = (weekdayIn(shown, viewerZone) - storedWeekday + 7) % 7;
   const out: { day: number; at: Date }[] = [];
-  for (const stored of new Set(schedule.days.filter((d) => Number.isInteger(d) && d >= 0 && d <= 6))) {
-    const at = briefInstantOnDay(schedule, stored, now);
-    if (at) out.push({ day: weekdayIn(at, viewerZone), at });
+  for (const stored of new Set(schedule.days.filter((x) => Number.isInteger(x) && x >= 0 && x <= 6))) {
+    const day = (stored + shift) % 7;
+    out.push({ day, at: new Date(2024, 0, 7 + day, 12) }); // 7 Jan 2024 was a Sunday
   }
   return out;
 }

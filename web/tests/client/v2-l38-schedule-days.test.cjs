@@ -83,3 +83,47 @@ test('the day maths in the library, with the viewer zone given', async () => {
     assert.deepEqual(describeDays([5, 6, 0, 1]), { kind: 'range', first: 5, last: 1 });
   });
 });
+
+// A clock change inside the week must not move some days by one offset and others by another: ONE shift, read from the instant the line shows.
+const MON_FRI_2330 = { hour: 23, minute: 30, timezone: 'UTC', days: [1, 2, 3, 4, 5] };
+async function kindFor(schedule, now, viewerZone) {
+  let out;
+  await withDom(server, { role: 'admin', hash: '#/agents', handler: handlerFor({}) }, async (d) => {
+    const { viewerBriefDays, describeDays } = await d.ssr('/src/v2/lib/briefing-schedule.ts');
+    out = describeDays(viewerBriefDays(schedule, now, viewerZone).map((x) => x.day));
+  });
+  return out;
+}
+
+test('London, 23:30 UTC Mon-Fri: the week BST starts (Thu 26 Mar 2026) still reads Weekdays; from Mon 30 Mar it is Tue-Sat', async () => {
+  assert.deepEqual(await kindFor(MON_FRI_2330, new Date('2026-03-26T12:00:00Z'), 'Europe/London'), { kind: 'weekdays' });
+  assert.deepEqual(await kindFor(MON_FRI_2330, new Date('2026-03-30T12:00:00Z'), 'Europe/London'), { kind: 'range', first: 2, last: 6 });
+  assert.deepEqual(await kindFor(MON_FRI_2330, new Date('2026-03-10T12:00:00Z'), 'Europe/London'), { kind: 'weekdays' });
+});
+
+test('Sydney, 13:30 UTC Mon-Fri: the weeks around the AEDT changes each read as one consistent label', async () => {
+  const sched = { hour: 13, minute: 30, timezone: 'UTC', days: [1, 2, 3, 4, 5] };
+  assert.deepEqual(await kindFor(sched, new Date('2026-04-02T12:00:00Z'), 'Australia/Sydney'), { kind: 'range', first: 2, last: 6 });
+  assert.deepEqual(await kindFor(sched, new Date('2026-04-07T12:00:00Z'), 'Australia/Sydney'), { kind: 'weekdays' });
+  // AEDT starts Sun 4 Oct 2026: the week before it is still Weekdays at 23:30, the week after is Tue-Sat, each as one consistent label.
+  assert.deepEqual(await kindFor(sched, new Date('2026-10-01T12:00:00Z'), 'Australia/Sydney'), { kind: 'weekdays' });
+  assert.deepEqual(await kindFor(sched, new Date('2026-10-06T12:00:00Z'), 'Australia/Sydney'), { kind: 'range', first: 2, last: 6 });
+});
+
+test('the answer does not change with the browser zone of the process (the viewer zone is the one given)', async () => {
+  const cases = [
+    [MON_FRI_2330, '2026-03-26T12:00:00Z', 'Europe/London'],
+    [MON_FRI_2330, '2026-03-30T12:00:00Z', 'Europe/London'],
+    [{ hour: 13, minute: 30, timezone: 'UTC', days: [1, 2, 3, 4, 5] }, '2026-04-02T12:00:00Z', 'Australia/Sydney'],
+    [{ hour: 2, minute: 0, timezone: 'UTC', days: [1, 2, 3, 4, 5] }, '2026-12-15T12:00:00Z', 'America/New_York'],
+  ];
+  const before = process.env.TZ;
+  try {
+    const answers = [];
+    for (const zone of ['America/New_York', 'Australia/Sydney', 'Asia/Kolkata', 'Pacific/Auckland']) {
+      process.env.TZ = zone;
+      answers.push(JSON.stringify(await Promise.all(cases.map(([s, now, v]) => kindFor(s, new Date(now), v)))));
+    }
+    assert.equal(new Set(answers).size, 1, answers.join('\n'));
+  } finally { process.env.TZ = before; }
+});
