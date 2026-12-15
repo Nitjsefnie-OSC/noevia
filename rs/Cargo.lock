@@ -416,6 +416,7 @@ dependencies = [
  "hmac",
  "prompt-framing",
  "provider-egress",
+ "rustix",
  "serde_json",
  "sha2",
  "unicode-normalization",

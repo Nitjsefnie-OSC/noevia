@@ -136,6 +136,8 @@ pub enum Refusal {
     /// This grant already served an attempt in this run.
     GrantReusedInRun,
     Transport(String),
+    /// The run's time budget was spent before this attempt could start.
+    RunDeadline,
     /// The remote answered with an error status.
     Remote(u16),
     /// The remote refused for quota (429).
@@ -158,6 +160,7 @@ impl Refusal {
             Refusal::DeniedDataInWire => "denied_data_in_wire".into(),
             Refusal::GrantReusedInRun => "grant_reused_in_run".into(),
             Refusal::Transport(_) => "transport".into(),
+            Refusal::RunDeadline => "run_deadline".into(),
             Refusal::Remote(s) => format!("remote:{s}"),
             Refusal::Quota => "quota".into(),
         }
@@ -254,6 +257,9 @@ pub trait Conn: Send {
     fn write_request(&mut self, body: &[u8]) -> Result<(), String>;
     /// The status code and body of the reply.
     fn read_reply(&mut self) -> Result<(u16, String), String>;
+    /// A time this connection must not outlast, whatever its own deadlines are: the end of a
+    /// [`Borrower::run`]'s time budget. The default ignores it.
+    fn set_deadline(&mut self, _by: Instant) {}
 }
 
 /// The whole request (head and body) must be written within this time. A per-write timeout alone
@@ -267,6 +273,9 @@ const WRITE_STEP: Duration = Duration::from_secs(1);
 /// `send`, and with it the local fallback in `run`, for as long as it likes.
 pub const REPLY_DEADLINE: Duration = Duration::from_secs(30);
 const READ_STEP: Duration = Duration::from_secs(1);
+/// Time for a whole [`Borrower::run`], every attempt together (connect, write and reply). Without
+/// it N attempts could take N times the per-attempt limits before the local fallback began.
+pub const RUN_BUDGET: Duration = Duration::from_secs(60);
 /// The most reply bytes read.
 const MAX_REPLY_BYTES: usize = 1 << 20;
 
@@ -277,6 +286,7 @@ fn read_by<R: Read>(
     cap: usize,
     deadline: Instant,
     mut before_read: impl FnMut(Duration) -> std::io::Result<()>,
+    complete: impl Fn(&[u8]) -> bool,
 ) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     let mut buf = [0u8; 8192];
@@ -290,7 +300,12 @@ fn read_by<R: Read>(
         let want = buf.len().min(cap - out.len());
         match r.read(buf.get_mut(..want).unwrap_or_default()) {
             Ok(0) => break,
-            Ok(n) => out.extend_from_slice(buf.get(..n).unwrap_or_default()),
+            Ok(n) => {
+                out.extend_from_slice(buf.get(..n).unwrap_or_default());
+                if complete(&out) {
+                    break;
+                }
+            }
             Err(e)
                 if matches!(
                     e.kind(),
@@ -302,6 +317,27 @@ fn read_by<R: Read>(
         }
     }
     Ok(out)
+}
+
+/// Where the head of an HTTP reply ends (the offset of the body) and its `Content-Length`, once
+/// the whole head has arrived.
+fn reply_head(raw: &[u8]) -> Option<(usize, Option<usize>)> {
+    let end = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let head = String::from_utf8_lossy(raw.get(..end)?);
+    let length = head.lines().skip(1).find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        k.trim()
+            .eq_ignore_ascii_case("content-length")
+            .then(|| v.trim().parse::<usize>().ok())
+            .flatten()
+    });
+    Some((end + 4, length))
+}
+
+/// Whether the reply is whole: a `Content-Length` body that has fully arrived. A reply without one
+/// is read to the end of the stream, as before.
+fn reply_complete(raw: &[u8]) -> bool {
+    matches!(reply_head(raw), Some((body, Some(n))) if raw.len() >= body.saturating_add(n))
 }
 
 /// Writes all of `data`, giving up when `deadline` has passed.
@@ -330,7 +366,18 @@ fn write_by(w: &mut impl Write, data: &[u8], deadline: Instant) -> Result<(), St
 /// Plain TCP to a loopback address; it refuses any other address itself as well.
 pub struct TcpTransport;
 
-struct TcpConn(TcpStream);
+struct TcpConn {
+    s: TcpStream,
+    /// The end of the run's time budget, when the borrower set one.
+    limit: Option<Instant>,
+}
+
+impl TcpConn {
+    /// `by`, or the run's limit if that comes first.
+    fn within(&self, by: Instant) -> Instant {
+        self.limit.map_or(by, |l| l.min(by))
+    }
+}
 
 impl Transport for TcpTransport {
     fn connect(&self, addr: &SocketAddr) -> Result<Box<dyn Conn>, String> {
@@ -342,7 +389,7 @@ impl Transport for TcpTransport {
         s.set_read_timeout(Some(Duration::from_secs(10)))
             .map_err(t)?;
         s.set_write_timeout(Some(WRITE_STEP)).map_err(t)?;
-        Ok(Box::new(TcpConn(s)))
+        Ok(Box::new(TcpConn { s, limit: None }))
     }
 }
 
@@ -354,23 +401,31 @@ impl Conn for TcpConn {
             "POST /v1/borrow HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             body.len()
         );
-        let deadline = Instant::now() + SEND_DEADLINE;
-        write_by(&mut self.0, head.as_bytes(), deadline)?;
-        write_by(&mut self.0, body, deadline)?;
-        self.0.flush().map_err(t)
+        let deadline = self.within(Instant::now() + SEND_DEADLINE);
+        write_by(&mut self.s, head.as_bytes(), deadline)?;
+        write_by(&mut self.s, body, deadline)?;
+        self.s.flush().map_err(t)
     }
 
     fn read_reply(&mut self) -> Result<(u16, String), String> {
-        self.read_reply_by(Instant::now() + REPLY_DEADLINE)
+        self.read_reply_by(self.within(Instant::now() + REPLY_DEADLINE))
+    }
+
+    fn set_deadline(&mut self, by: Instant) {
+        self.limit = Some(by);
     }
 }
 
 impl TcpConn {
     fn read_reply_by(&mut self, deadline: Instant) -> Result<(u16, String), String> {
-        let stream = &self.0;
-        let raw = read_by(&mut &*stream, MAX_REPLY_BYTES, deadline, |d| {
-            stream.set_read_timeout(Some(d))
-        })?;
+        let stream = &self.s;
+        let raw = read_by(
+            &mut &*stream,
+            MAX_REPLY_BYTES,
+            deadline,
+            |d| stream.set_read_timeout(Some(d)),
+            reply_complete,
+        )?;
         let text = String::from_utf8_lossy(&raw);
         let status: u16 = text
             .lines()
@@ -378,11 +433,14 @@ impl TcpConn {
             .and_then(|l| l.split_whitespace().nth(1))
             .and_then(|c| c.parse().ok())
             .ok_or_else(|| "bad status line".to_owned())?;
-        let body = text
-            .split_once("\r\n\r\n")
-            .map(|(_, b)| b)
-            .unwrap_or("")
-            .to_owned();
+        // The body is what follows the head, cut at `Content-Length` when there is one.
+        let body = reply_head(&raw)
+            .map(|(at, length)| {
+                let rest = raw.get(at..).unwrap_or_default();
+                let rest = length.map_or(rest, |n| rest.get(..n).unwrap_or(rest));
+                String::from_utf8_lossy(rest).into_owned()
+            })
+            .unwrap_or_default();
         Ok((status, body))
     }
 }
@@ -409,6 +467,7 @@ pub struct Borrower {
     clock: Clock,
     registry: Registry,
     transport: Arc<dyn Transport>,
+    run_budget: Duration,
 }
 
 /// A request that passed every check but the ledger, held until [`Borrower::dispatch`] so a
@@ -484,7 +543,15 @@ impl Borrower {
             clock,
             registry,
             transport,
+            run_budget: RUN_BUDGET,
         }
+    }
+
+    /// The time budget of one [`Borrower::run`], all attempts together ([`RUN_BUDGET`] by default).
+    #[must_use]
+    pub fn with_run_budget(mut self, budget: Duration) -> Self {
+        self.run_budget = budget;
+        self
     }
 
     fn now(&self) -> u64 {
@@ -546,12 +613,18 @@ impl Borrower {
 
     /// Consumes the grant and sends, or refuses without writing a byte.
     pub fn dispatch(&self, p: Prepared) -> Result<RemoteReply, Refusal> {
-        self.dispatch_traced(p, &mut false)
+        self.dispatch_traced(p, &mut false, None)
     }
 
     /// [`Borrower::dispatch`], also telling whether any byte was, or began to be, written to the
     /// remote (`wrote`), whatever happened after: the audit record needs it.
-    fn dispatch_traced(&self, p: Prepared, wrote: &mut bool) -> Result<RemoteReply, Refusal> {
+    /// `limit` is the end of the run's time budget, if this dispatch is part of a run.
+    fn dispatch_traced(
+        &self,
+        p: Prepared,
+        wrote: &mut bool,
+        limit: Option<Instant>,
+    ) -> Result<RemoteReply, Refusal> {
         if p.borrower != self.id {
             return Err(Refusal::WrongBorrower);
         }
@@ -570,6 +643,9 @@ impl Borrower {
             .transport
             .connect(&p.endpoint.addr)
             .map_err(Refusal::Transport)?;
+        if let Some(l) = limit {
+            conn.set_deadline(l);
+        }
         {
             // From the authoritative check to the end of the write, a revocation cannot interleave.
             let _gate = self.ledger.send_gate();
@@ -599,6 +675,7 @@ impl Borrower {
         let mut decisions = Vec::new();
         let mut last = Refusal::FeatureOff;
         let mut used: HashSet<String> = HashSet::new();
+        let limit = Instant::now() + self.run_budget;
         if attempts.is_empty() {
             last = Refusal::Grant(GrantError::NotAGrant);
         }
@@ -606,11 +683,14 @@ impl Borrower {
             let mut counts = (0, 0);
             let mut wrote = false;
             let result = self.prepare(req, a).and_then(|p| {
+                if Instant::now() >= limit {
+                    return Err(Refusal::RunDeadline);
+                }
                 counts = (p.packet.items.len(), p.packet.withheld.len());
                 if !used.insert(p.grant.nonce.clone()) {
                     return Err(Refusal::GrantReusedInRun);
                 }
-                self.dispatch_traced(p, &mut wrote)
+                self.dispatch_traced(p, &mut wrote, Some(limit))
             });
             let (provider, intermediary, model) = match self.registry.get(&a.endpoint_id) {
                 Some(e) => (e.provider.clone(), e.intermediary.clone(), e.model.clone()),
@@ -746,6 +826,7 @@ mod deadline_tests {
             1 << 20,
             Instant::now() + Duration::from_millis(150),
             |_| Ok(()),
+            |_| false,
         );
         assert_eq!(out, Err("reply deadline exceeded".to_owned()));
         assert!(
@@ -764,6 +845,7 @@ mod deadline_tests {
             1 << 20,
             Instant::now() + Duration::from_secs(5),
             |_| Ok(()),
+            |_| false,
         )
         .unwrap();
         assert_eq!(out.len(), 20_000);
@@ -772,6 +854,7 @@ mod deadline_tests {
             100,
             Instant::now() + Duration::from_secs(5),
             |_| Ok(()),
+            |_| false,
         )
         .unwrap();
         assert_eq!(capped.len(), 100);
@@ -790,12 +873,77 @@ mod deadline_tests {
                 std::thread::sleep(Duration::from_millis(400));
             }
         });
-        let mut c = TcpConn(TcpStream::connect(addr).unwrap());
+        let mut c = TcpConn {
+            s: TcpStream::connect(addr).unwrap(),
+            limit: None,
+        };
         let t = Instant::now();
         let r = c.read_reply_by(Instant::now() + Duration::from_millis(1500));
         assert_eq!(r, Err("reply deadline exceeded".to_owned()));
         assert!(
             t.elapsed() < Duration::from_secs(4),
+            "took {:?}",
+            t.elapsed()
+        );
+    }
+
+    #[test]
+    fn a_reply_with_content_length_is_whole_at_its_last_byte() {
+        let head =
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\ncontent-length: 5\r\n\r\n";
+        let mut raw = head.to_vec();
+        assert!(!reply_complete(&raw));
+        raw.extend_from_slice(b"12");
+        assert!(!reply_complete(&raw));
+        raw.extend_from_slice(b"345");
+        assert!(reply_complete(&raw));
+        // No Content-Length: only the end of the stream completes it.
+        assert!(!reply_complete(b"HTTP/1.1 200 OK\r\n\r\nbody"));
+        assert!(!reply_complete(b"HTTP/1.1 200 OK\r\nContent-Len"));
+    }
+
+    #[test]
+    fn a_complete_reply_on_an_open_socket_is_returned_at_once() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+                .unwrap();
+            std::thread::sleep(Duration::from_secs(10)); // keeps the socket open
+        });
+        let mut c = TcpConn {
+            s: TcpStream::connect(addr).unwrap(),
+            limit: None,
+        };
+        let t = Instant::now();
+        let r = c.read_reply_by(Instant::now() + Duration::from_secs(8));
+        assert_eq!(r, Ok((200, "{}".to_owned())));
+        assert!(
+            t.elapsed() < Duration::from_secs(3),
+            "took {:?}",
+            t.elapsed()
+        );
+    }
+
+    #[test]
+    fn a_connection_never_outlasts_the_runs_limit() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (_s, _) = l.accept().unwrap();
+            std::thread::sleep(Duration::from_secs(10));
+        });
+        let mut c = TcpConn {
+            s: TcpStream::connect(addr).unwrap(),
+            limit: None,
+        };
+        c.set_deadline(Instant::now() + Duration::from_millis(600));
+        let t = Instant::now();
+        let r = c.read_reply();
+        assert_eq!(r, Err("reply deadline exceeded".to_owned()));
+        assert!(
+            t.elapsed() < Duration::from_secs(3),
             "took {:?}",
             t.elapsed()
         );

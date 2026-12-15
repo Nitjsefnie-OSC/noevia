@@ -56,19 +56,32 @@ pub trait Persist: Send + Sync {
 /// ownership is an `flock` on the ledger's directory (see [`Persist::acquire`]): **one ledger per
 /// directory**.
 ///
-/// The directory is resolved to its real path **once**, at the first use, and that path serves the
-/// lock, every read and every write. A symlink in the configured path that is repointed later (a
-/// blue/green deploy flipping `current`) cannot move an open ledger into another directory, where
-/// a second owner could lock it. Keep the ledger in a directory that does not change between
-/// releases; a new process that opens the repointed path gets the new directory's own ledger.
+/// The directory is resolved to its real path **once**, at the first use, and opened once for the
+/// lock. On Unix every read and write is then made *relative to that open directory* (`openat`,
+/// `renameat`, `fsync`), so a directory swapped or renamed at any moment cannot land a snapshot in
+/// a directory this store never locked. A path that no longer leads to the locked directory stops
+/// the writes (fail closed). A symlink in the configured path that is repointed later (a
+/// blue/green deploy flipping `current`) therefore cannot move an open ledger. Keep the ledger in
+/// a directory that does not change between releases; a new process that opens the repointed path
+/// gets the new directory's own ledger.
 #[derive(Debug, Clone)]
 pub struct FileStore {
     path: PathBuf,
     /// The real directory, resolved once and shared by clones.
     real: Arc<OnceLock<PathBuf>>,
-    /// The identity of the directory the lock is on, so a replaced directory is noticed.
+    /// The locked directory, once [`Persist::acquire`] has run. Weak: the guard `acquire` returns
+    /// holds the directory (and so the lock), so the lock ends with the ledger, not with a clone
+    /// of this store.
     #[cfg(unix)]
-    locked: Arc<Mutex<Option<(u64, u64)>>>,
+    held: Arc<Mutex<Option<Held>>>,
+}
+
+#[cfg(unix)]
+#[derive(Debug, Clone)]
+struct Held {
+    dir: std::sync::Weak<std::fs::File>,
+    dev: u64,
+    ino: u64,
 }
 
 impl FileStore {
@@ -77,7 +90,7 @@ impl FileStore {
             path: path.into(),
             real: Arc::new(OnceLock::new()),
             #[cfg(unix)]
-            locked: Arc::new(Mutex::new(None)),
+            held: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -101,25 +114,95 @@ impl FileStore {
         Ok(self.real.get_or_init(|| real))
     }
 
-    /// The ledger file inside the resolved directory.
-    fn file(&self) -> Result<PathBuf, String> {
-        Ok(self.real_dir()?.join(self.file_name()?))
-    }
-
-    /// The directory the lock is on must still be the directory this store writes into.
+    /// The locked directory, if this store holds it; its path must still lead to it.
     #[cfg(unix)]
-    fn check_dir(&self, dir: &std::path::Path) -> Result<(), String> {
+    fn locked_dir(&self) -> Result<Option<Arc<std::fs::File>>, String> {
         use std::os::unix::fs::MetadataExt;
-        let guard = self.locked.lock().unwrap_or_else(|e| e.into_inner());
-        let Some((dev, ino)) = *guard else {
-            return Ok(());
+        let guard = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(held) = guard.as_ref() else {
+            return Ok(None);
         };
-        let m = std::fs::metadata(dir)
+        let dir = held
+            .dir
+            .upgrade()
+            .ok_or_else(|| "ledger is closed".to_owned())?;
+        let m = std::fs::metadata(self.real_dir()?)
             .map_err(|e| format!("ledger directory unavailable: {}", e.kind()))?;
-        if m.dev() != dev || m.ino() != ino {
+        if m.dev() != held.dev || m.ino() != held.ino {
             return Err("ledger directory was replaced".into());
         }
+        Ok(Some(dir))
+    }
+}
+
+/// The reads and writes of a ledger file, relative to an open directory.
+#[cfg(unix)]
+mod dirio {
+    use std::ffi::OsStr;
+    use std::fs::File;
+    use std::io::{Read, Write};
+
+    use rustix::fs::{fsync, openat, renameat, statat, unlinkat, AtFlags, FileType, Mode, OFlags};
+    use rustix::io::Errno;
+
+    pub fn read(dir: &File, name: &OsStr) -> std::io::Result<Option<String>> {
+        match openat(
+            dir,
+            name,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(fd) => {
+                let mut text = String::new();
+                File::from(fd).read_to_string(&mut text)?;
+                Ok(Some(text))
+            }
+            Err(Errno::NOENT) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Writes `data` to `name` in `dir`: a fresh temp file `tmp`, fsync, rename, fsync of `dir`.
+    pub fn write(dir: &File, name: &OsStr, tmp: &OsStr, data: &[u8]) -> std::io::Result<()> {
+        // Whatever sits at the temp name (a stale file from a crash, or a planted symlink) is
+        // removed, not opened: `unlinkat` unlinks a symlink itself, and O_EXCL never follows one.
+        match unlinkat(dir, tmp, AtFlags::empty()) {
+            Ok(()) | Err(Errno::NOENT) => {}
+            Err(e) => return Err(e.into()),
+        }
+        let fd = openat(
+            dir,
+            tmp,
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        )?;
+        let mut f = File::from(fd);
+        f.write_all(data)?;
+        f.sync_all()?;
+        drop(f);
+        renameat(dir, tmp, dir, name)?;
+        fsync(dir)?;
         Ok(())
+    }
+
+    /// `Ok(None)`: no such file. `Ok(Some(links))`: a plain file with that many names. An error
+    /// for anything else (a symlink, a directory).
+    pub fn plain_file_links(dir: &File, name: &OsStr) -> Result<Option<u64>, String> {
+        match statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(st) => {
+                if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
+                    return Err("ledger path is not a plain file (symlink or other)".into());
+                }
+                // `st_nlink` is narrower than u64 on some platforms.
+                #[allow(clippy::useless_conversion)]
+                Ok(Some(u64::from(st.st_nlink)))
+            }
+            Err(Errno::NOENT) => Ok(None),
+            Err(e) => Err(format!(
+                "ledger file unavailable: {}",
+                std::io::Error::from(e).kind()
+            )),
+        }
     }
 }
 
@@ -134,24 +217,6 @@ impl Persist for FileStore {
         if dm.permissions().readonly() {
             return Err("ledger directory is read-only".into());
         }
-        // The ledger file must be a plain file with one name. A symlink or a hard link from
-        // another directory would give the same state a second name, hence a second lock.
-        match std::fs::symlink_metadata(dir.join(&name)) {
-            Ok(m) => {
-                if !m.is_file() {
-                    return Err("ledger path is not a plain file (symlink or other)".into());
-                }
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::MetadataExt;
-                    if m.nlink() > 1 {
-                        return Err("ledger file has more than one name".into());
-                    }
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(err("ledger file unavailable", e)),
-        }
         let f = std::fs::File::open(&dir).map_err(|e| err("ledger directory unavailable", e))?;
         f.try_lock().map_err(|e| match e {
             std::fs::TryLockError::WouldBlock => "ledger file is already open elsewhere".to_owned(),
@@ -160,57 +225,103 @@ impl Persist for FileStore {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            let m = f
+            // The directory just opened must be the one the path leads to.
+            let opened = f
                 .metadata()
                 .map_err(|e| err("ledger directory unavailable", e))?;
-            *self.locked.lock().unwrap_or_else(|e| e.into_inner()) = Some((m.dev(), m.ino()));
+            if std::fs::metadata(&dir)
+                .map_or(true, |m| m.dev() != opened.dev() || m.ino() != opened.ino())
+            {
+                return Err("ledger directory was replaced".into());
+            }
+            // The ledger file must be a plain file with one name. A symlink or a hard link from
+            // another directory would give the same state a second name, hence a second lock.
+            if let Some(links) = dirio::plain_file_links(&f, &name)? {
+                if links > 1 {
+                    return Err("ledger file has more than one name".into());
+                }
+            }
+            let f = Arc::new(f);
+            *self.held.lock().unwrap_or_else(|e| e.into_inner()) = Some(Held {
+                dir: Arc::downgrade(&f),
+                dev: opened.dev(),
+                ino: opened.ino(),
+            });
+            // The OS drops the lock when the directory closes, so the ledger holding this box is
+            // the lock.
+            Ok(Box::new(f))
         }
-        // The OS drops the lock when the file closes, so the ledger holding this box is the lock.
-        Ok(Box::new(f))
+        #[cfg(not(unix))]
+        {
+            match std::fs::symlink_metadata(dir.join(&name)) {
+                Ok(m) if !m.is_file() => {
+                    return Err("ledger path is not a plain file (symlink or other)".into())
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(err("ledger file unavailable", e)),
+            }
+            Ok(Box::new(f))
+        }
     }
 
     fn load(&self) -> Result<Option<String>, String> {
-        match std::fs::read_to_string(self.file()?) {
+        let unreadable = |e: std::io::Error| format!("ledger file unreadable: {}", e.kind());
+        #[cfg(unix)]
+        {
+            let dir = match self.locked_dir()? {
+                Some(d) => d,
+                None => Arc::new(
+                    std::fs::File::open(self.real_dir()?)
+                        .map_err(|e| format!("ledger directory unavailable: {}", e.kind()))?,
+                ),
+            };
+            dirio::read(&dir, self.file_name()?).map_err(unreadable)
+        }
+        #[cfg(not(unix))]
+        match std::fs::read_to_string(self.real_dir()?.join(self.file_name()?)) {
             Ok(t) => Ok(Some(t)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(format!("ledger file unreadable: {}", e.kind())),
+            Err(e) => Err(unreadable(e)),
         }
     }
 
     fn store(&self, snapshot: &str) -> Result<(), String> {
-        use std::io::Write;
         let err = |e: std::io::Error| format!("ledger write failed: {}", e.kind());
-        let dir = self.real_dir()?;
-        #[cfg(unix)]
-        self.check_dir(dir)?;
-        let target = dir.join(self.file_name()?);
-        let mut tmp = target.clone().into_os_string();
+        let name = self.file_name()?;
+        let mut tmp = name.to_owned();
         tmp.push(".tmp");
-        let tmp = PathBuf::from(tmp);
-        // The temp name is predictable, so whatever sits there (a stale file from a crash, or a
-        // planted symlink) is removed, not opened: `remove_file` unlinks a symlink itself, and
-        // `create_new` (O_EXCL) never follows one.
-        match std::fs::remove_file(&tmp) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(err(e)),
-        }
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create_new(true);
         #[cfg(unix)]
         {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
+            let dir = match self.locked_dir()? {
+                Some(d) => d,
+                None => Arc::new(
+                    std::fs::File::open(self.real_dir()?)
+                        .map_err(|e| format!("ledger directory unavailable: {}", e.kind()))?,
+                ),
+            };
+            dirio::write(&dir, name, &tmp, snapshot.as_bytes()).map_err(err)
         }
-        let mut f = opts.open(&tmp).map_err(err)?;
-        f.write_all(snapshot.as_bytes()).map_err(err)?;
-        f.sync_all().map_err(err)?;
-        drop(f);
-        std::fs::rename(&tmp, &target).map_err(err)?;
-        std::fs::File::open(dir)
-            .and_then(|d| d.sync_all())
-            .map_err(err)?;
-        Ok(())
+        #[cfg(not(unix))]
+        {
+            use std::io::Write;
+            let dir = self.real_dir()?;
+            let (target, tmp) = (dir.join(name), dir.join(&tmp));
+            match std::fs::remove_file(&tmp) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(err(e)),
+            }
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)
+                .map_err(err)?;
+            f.write_all(snapshot.as_bytes()).map_err(err)?;
+            f.sync_all().map_err(err)?;
+            drop(f);
+            std::fs::rename(&tmp, &target).map_err(err)
+        }
     }
 }
 
@@ -609,5 +720,80 @@ impl Ledger {
     /// The state as saved: consumed nonces, revocations, last uses. No payloads, no tokens.
     pub fn snapshot(&self) -> String {
         self.lock().snapshot()
+    }
+}
+
+#[cfg(all(test, unix))]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+mod dirio_tests {
+    use super::dirio;
+    use std::ffi::OsStr;
+
+    fn scratch(tag: &str) -> std::path::PathBuf {
+        let p = std::env::temp_dir().join(format!("bi-dirio-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    /// The write goes into the directory that was opened, not into whatever the path leads to now.
+    #[test]
+    fn a_write_follows_the_open_directory_when_the_path_is_swapped() {
+        let base = scratch("swap");
+        let d = base.join("data");
+        std::fs::create_dir_all(&d).unwrap();
+        let handle = std::fs::File::open(&d).unwrap();
+        std::fs::rename(&d, base.join("moved")).unwrap();
+        std::fs::create_dir_all(&d).unwrap(); // another directory at the old name
+        dirio::write(
+            &handle,
+            OsStr::new("ledger.json"),
+            OsStr::new("ledger.json.tmp"),
+            b"state",
+        )
+        .unwrap();
+        assert!(!d.join("ledger.json").exists());
+        assert_eq!(
+            std::fs::read_to_string(base.join("moved").join("ledger.json")).unwrap(),
+            "state"
+        );
+        assert_eq!(
+            dirio::read(&handle, OsStr::new("ledger.json")).unwrap(),
+            Some("state".to_owned())
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_stale_temp_symlink_is_replaced_and_a_symlinked_ledger_is_refused() {
+        let base = scratch("link");
+        let d = base.join("data");
+        std::fs::create_dir_all(&d).unwrap();
+        let handle = std::fs::File::open(&d).unwrap();
+        let victim = base.join("victim");
+        std::fs::write(&victim, "keep").unwrap();
+        std::os::unix::fs::symlink(&victim, d.join("ledger.json.tmp")).unwrap();
+        dirio::write(
+            &handle,
+            OsStr::new("ledger.json"),
+            OsStr::new("ledger.json.tmp"),
+            b"x",
+        )
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
+        assert_eq!(
+            dirio::plain_file_links(&handle, OsStr::new("ledger.json")).unwrap(),
+            Some(1)
+        );
+        std::fs::remove_file(d.join("ledger.json")).unwrap();
+        std::os::unix::fs::symlink(&victim, d.join("ledger.json")).unwrap();
+        assert!(dirio::plain_file_links(&handle, OsStr::new("ledger.json")).is_err());
+        assert!(dirio::read(&handle, OsStr::new("ledger.json")).is_err());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

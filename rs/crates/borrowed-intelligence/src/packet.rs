@@ -603,7 +603,8 @@ fn scan_credentials(text: &str, found: &mut bool, values: &mut Vec<String>) {
                 .bytes()
                 .any(|b| b.is_ascii_lowercase());
             let mut pos = end;
-            let mut suffix_ok = true;
+            // Whether the LAST word of the label is a harmless one (`token_count`).
+            let mut last_harmless = false;
             loop {
                 let seg_from;
                 match bytes.get(pos) {
@@ -626,18 +627,15 @@ fn scan_credentials(text: &str, found: &mut bool, values: &mut Vec<String>) {
                     }
                     _ => break,
                 }
-                // A word that says the field is a setting, a size or a name, not the secret itself
-                // (`token_count`, `password_policy`, `secret_santa`), voids the label. Any other
-                // ending keeps it: `password_confirmation`, `secret_key_base`, `PASSWORD_PRIMARY`,
-                // `api_key_v2`. The list names the harmless words, so a new kind of credential
-                // field is caught by default and a new kind of setting is a false positive.
+                // Only the last word decides, and only together with the value: a label that ends
+                // in a word for a setting, a size or a name (`token_count`, `password_policy`,
+                // `secret_santa`) is a setting when its value looks like one (a number, a flag, a
+                // path or URL, a plain word). Any other ending keeps the label
+                // (`password_confirmation`, `secret_key_base`, `PASSWORD_PRIMARY`, `api_key_v2`,
+                // `db_password_policy_value`), and so does a value that does not look like a
+                // setting (`password_policy: Summer2024!x`).
                 let seg = lower.get(seg_from..pos).unwrap_or_default();
-                if HARMLESS_SUFFIX_WORDS.contains(&seg) {
-                    suffix_ok = false;
-                }
-            }
-            if !suffix_ok {
-                continue;
+                last_harmless = HARMLESS_SUFFIX_WORDS.contains(&seg);
             }
             let rest = text.get(pos..).unwrap_or_default();
             let skip = rest
@@ -647,8 +645,12 @@ fn scan_credentials(text: &str, found: &mut bool, values: &mut Vec<String>) {
                 rest.get(skip..).and_then(|r| r.chars().next()),
                 Some(':' | '=')
             ) {
+                let value = value_at(text, pos + skip + 1);
+                if last_harmless && value.as_deref().is_none_or(looks_like_setting) {
+                    continue;
+                }
                 *found = true;
-                push_value(values, value_at(text, pos + skip + 1));
+                push_value(values, value);
             }
         }
     }
@@ -768,29 +770,10 @@ fn scan_credentials(text: &str, found: &mut bool, values: &mut Vec<String>) {
                 && name
                     .bytes()
                     .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
-            // Long words match anywhere in the name; short ones only as a whole `_`-separated
-            // part, so `OIDC_SIGNING` (ID) and `SUMO_KEY_RAW` (SUM) are not taken for digests.
-            let digestish = ["COMMIT", "CHECKSUM", "DIGEST", "HASH"]
-                .iter()
-                .any(|w| name.contains(w))
-                || name.split('_').any(|part| {
-                    matches!(
-                        part,
-                        "SHA"
-                            | "SHA1"
-                            | "SHA256"
-                            | "SHA512"
-                            | "SUM"
-                            | "REV"
-                            | "REF"
-                            | "ID"
-                            | "TAG"
-                            | "BASE"
-                            | "HEAD"
-                            | "VERSION"
-                    )
-                });
-            if upper && !digestish && val.len() >= 40 && val.bytes().all(|b| b.is_ascii_hexdigit())
+            if upper
+                && !digest_name_exempts(name, val)
+                && val.len() >= 40
+                && val.bytes().all(|b| b.is_ascii_hexdigit())
             {
                 *found = true;
                 values.push(val.to_owned());
@@ -879,14 +862,53 @@ const HARMLESS_SUFFIX_WORDS: &[&str] = &[
     "format",
     "regex",
     "pattern",
-    "field",
-    "label",
     "placeholder",
-    "hint",
     "help",
     "strength",
     "required",
 ];
+
+/// Whether a value after a harmless-ending label reads as a setting rather than a secret: a
+/// number, a duration (`30s`), a URL or a path, or a plain word (`Bearer`, `true`, `deploy`).
+/// Anything with a digit and a letter or a symbol mixed in (`Summer2024!x`) is not.
+fn looks_like_setting(v: &str) -> bool {
+    let number = !v.is_empty()
+        && v.bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'.' | b',' | b'_'));
+    let digits = v.bytes().take_while(u8::is_ascii_digit).count();
+    let unit = v.get(digits..).unwrap_or_default();
+    let duration = digits > 0
+        && (1..=3).contains(&unit.len())
+        && unit.bytes().all(|b| b.is_ascii_alphabetic());
+    let location = v.contains("://") || ["/", "./", "../", "~/"].iter().any(|p| v.starts_with(p));
+    let word = !v.is_empty()
+        && v.len() <= 32
+        && v.bytes()
+            .all(|b| b.is_ascii_alphabetic() || matches!(b, b'-' | b'_'));
+    number || duration || location || word
+}
+
+/// Whether an uppercase `NAME=<hex>` assignment is a digest, not a key. Names with a digest word
+/// (`COMMIT_SHA`, `FILE_CHECKSUM`, `IMAGE_DIGEST`) are skipped whatever the length. Names with a
+/// reference word (`IMAGE_TAG`, `GIT_REF`, `BASE`, `SOURCE_VERSION`, `BUILD_ID`) only when the
+/// value is a git or sha256 id, 40 or 64 digits: a 128-digit value under `SIGNING_BASE` is a key.
+/// Short words match only as a whole `_`-separated part, so `OIDC_SIGNING` (ID) and `SUMO_KEY_RAW`
+/// (SUM) are checked.
+fn digest_name_exempts(name: &str, val: &str) -> bool {
+    let digest_word = ["COMMIT", "CHECKSUM", "DIGEST", "HASH"]
+        .iter()
+        .any(|w| name.contains(w))
+        || name
+            .split('_')
+            .any(|p| matches!(p, "SHA" | "SHA1" | "SHA256" | "SHA512" | "SUM"));
+    let ref_word = name.split('_').any(|p| {
+        matches!(
+            p,
+            "REV" | "REF" | "ID" | "TAG" | "BASE" | "HEAD" | "VERSION"
+        )
+    });
+    digest_word || (ref_word && matches!(val.len(), 40 | 64))
+}
 
 /// Labels whose value is a short digit string.
 const SHORT_CODE_LABELS: &[&str] = &["pin", "cvv", "cvc", "cvn"];
@@ -1112,7 +1134,11 @@ fn high_entropy_secret(tok: &str) -> bool {
             && name
                 .bytes()
                 .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
-        if upper && !val.is_empty() && val.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if upper
+            && !val.is_empty()
+            && val.bytes().all(|b| b.is_ascii_hexdigit())
+            && digest_name_exempts(name, val)
+        {
             return false;
         }
     }
