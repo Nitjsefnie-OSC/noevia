@@ -782,6 +782,14 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
    sits 16 px under the bar (Column max-md:pt-4). */
 @media (max-width: 767px) { .text-display { font-size: var(--fs-h1m); line-height: 1.15 } }
 :root[data-layout="mobile"] .text-display { font-size: var(--fs-h1m); line-height: 1.15 }
+/* L31: on a phone in the dark ladder, --surface (#0a0a0a under true black) is one step too close to the page: segment tracks vanished
+   (the chosen pill floated on nothing) and grouped cards read as bare lists. Tracks, the Settings groups and project cards take the next
+   step (--elevated), as the More sheet's groups do. Light themes keep their ladder. */
+@media (max-width: 767px) {
+  [data-theme="dark"] :is(.rounded-full.bg-surface, .seg, [data-slot="tabs-list"], .pcard) { background: var(--elevated) }
+  [data-theme="dark"] .snav button { background: var(--elevated) }
+  [data-theme="dark"] .snav button:active { background: color-mix(in oklab, var(--text) 12%, var(--elevated)) }
+}
 /* L31 phone chats drawer: its header is a bar row like the page bar (title, Search, Close on one centre line, the notch inset counted). */
 .history-head { display: flex; flex: none; align-items: center; gap: 0; height: var(--topbar-h); padding: 0 var(--sp-2) 0 var(--sp-4) }
 .history-head .icon-btn { border-radius: var(--radius-full) }
