@@ -64,3 +64,36 @@ class PinsEnvTracked(unittest.TestCase):
         root = pathlib.Path(__file__).resolve().parents[2]
         r = subprocess.run(["git", "check-ignore", "-q", "deploy/cli-runner/pins.env"], cwd=root)
         self.assertEqual(r.returncode, 1, "deploy/cli-runner/pins.env is gitignored")
+
+
+class Pins(unittest.TestCase):
+    """deploy/cli-runner/pins.env names real official releases: claude from Anthropic's release bucket (sha256 from
+    its signed manifest), agy from Google's Antigravity bucket (sha512 from its updater manifest)."""
+
+    def pins(self):
+        out = {}
+        for line in (ROOT / 'deploy/cli-runner/pins.env').read_text().splitlines():
+            if line and not line.startswith('#'):
+                k, _, v = line.partition('=')
+                out[k] = v
+        return out
+
+    def test_claude_and_agy_are_pinned_to_official_urls_with_digests(self):
+        import re
+        p = self.pins()
+        self.assertRegex(p['CLAUDE_VERSION'], r'^\d+\.\d+\.\d+$')
+        self.assertEqual(p['CLAUDE_URL'],
+                         'https://downloads.claude.ai/claude-code-releases/%s/linux-x64/claude' % p['CLAUDE_VERSION'])
+        self.assertRegex(p['CLAUDE_SHA256'], r'^[0-9a-f]{64}$')
+        self.assertRegex(p['AGY_VERSION'], r'^\d+\.\d+\.\d+$')
+        self.assertTrue(re.fullmatch(
+            r'https://storage\.googleapis\.com/antigravity-public/antigravity-cli/%s-\d+/linux-x64/cli_linux_x64\.tar\.gz'
+            % re.escape(p['AGY_VERSION']), p['AGY_URL']), p['AGY_URL'])
+        self.assertRegex(p['AGY_SHA512'], r'^[0-9a-f]{128}$')
+        # freebuff stays out (terminal only; its terms are re-read before it ships).
+        self.assertEqual(p['FREEBUFF_VERSION'], '')
+
+    def test_staged_clis_are_never_committed(self):
+        gi = (ROOT / '.gitignore').read_text().splitlines()
+        self.assertIn('/deploy/cli-runner/cli-pins/', gi)
+        self.assertIn('/deploy/cli-runner/rs-pins/', gi)
