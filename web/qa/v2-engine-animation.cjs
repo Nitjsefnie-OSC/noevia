@@ -74,41 +74,43 @@ const motion = (p, sel) => p.locator(`${sel} [data-silicon]`).first().getAttribu
     server = await startStub({ QA_ENGINE_VIEW: '1', QA_ENGINE_PLACEMENT: 'measured' });
 
     for (const scheme of ['light', 'dark']) {
-      // Side panel on a wide screen.
+      // Right-side Engine drawer opened from the single top-right Engine pill.
       const { ctx, p, seen } = await open(browser, 'wide', scheme, '#/chat');
-      await p.locator('[data-live-panel] [data-silicon]').waitFor({ state: 'visible', timeout: 30000 });
+      await p.locator('[data-engine-entry] button').first().click();
+      await p.locator('[data-engine-drawer] [data-silicon]').waitFor({ state: 'visible', timeout: 30000 });
       const at = `wide ${scheme}`;
-      check(await p.locator('[data-live-panel]').count() === 1, `${at}: the side panel is there`);
-      const m = await motion(p, '[data-live-panel]');
+      check(await p.locator('[data-engine-drawer]').count() === 1, `${at}: the Engine drawer is open`);
+      const m = await motion(p, '[data-engine-drawer]');
       check(m === 'moving' || m === 'still', `${at}: it draws (${m})`);
       check(await p.locator('[data-anim-tab]').count() === 0, `${at}: no Brain tab (the server has no Brain)`);
-      const words = await p.locator('[data-live-panel]').innerText();
+      const words = await p.locator('[data-engine-drawer]').innerText();
       check(/Busy|Idle|Not measured/.test(words), `${at}: the state is in words ("${words.split('\n')[1] || ''}")`);
       check(await overflow(p) <= 0, `${at}: no sideways scroll`);
       await shot(p, `anim-side-${scheme}`);
-      // The switch hides it and the choice is remembered.
-      await p.locator('[data-live-panel-toggle]').click();
-      check(await p.locator('[data-live-panel]').count() === 0, `${at}: the switch hides the panel`);
-      await p.reload();
-      await p.waitForTimeout(1500);
-      check(await p.locator('[data-live-panel]').count() === 0 && await p.locator('[data-live-panel-toggle]').count() === 1, `${at}: hidden stays hidden after a reload, the switch stays`);
-      await p.locator('[data-live-panel-toggle]').click();
-      await p.locator('[data-live-panel] [data-silicon]').waitFor({ state: 'visible', timeout: 15000 });
-      check(true, `${at}: the switch brings it back`);
-      // Not drawn twice on the Engine page.
+      // Close button hides the drawer, Engine pill opens it again.
+      await p.locator('[data-engine-drawer-close]').click();
+      check(await p.locator('[data-engine-drawer]').count() === 0, `${at}: close hides the Engine drawer`);
+      await p.locator('[data-engine-entry] button').first().click();
+      await p.locator('[data-engine-drawer] [data-silicon]').waitFor({ state: 'visible', timeout: 15000 });
+      check(true, `${at}: the Engine pill opens it again`);
+      await p.locator('[data-engine-drawer-close]').click();
+      // Not drawn twice on the Engine Live page.
       await p.goto(`${BASE}/#/engine/live`);
       await p.locator('[data-engine-live] [data-engine-animation] [data-silicon]').waitFor({ state: 'visible', timeout: 30000 });
-      check(await p.locator('[data-live-panel]').count() === 0, `${at}: the side panel steps aside on the Engine page`);
+      check(await p.locator('[data-engine-drawer]').count() === 0, `${at}: the drawer is closed on the Engine Live page`);
       check(await p.locator('[data-engine-animation]').count() === 1, `${at}: Engine Live shows the animation once, beside its readings`);
       await shot(p, `anim-engine-${scheme}`);
       check(seen.errors.length === 0, `${at}: no page errors (${seen.errors.join(' | ') || 'none'})`);
       await ctx.close();
     }
 
-    // Narrow desktop and phone: no side panel, no switch; the Engine page still has it.
+    // Narrow desktop and phone: no docked panel or waveform toggle; Engine drawer opens on demand and Engine Live still has it.
     for (const size of ['desktop', 'phone']) {
       const { ctx, p, seen } = await open(browser, size, 'dark', '#/chat');
-      check(await p.locator('[data-live-panel]').count() === 0 && await p.locator('[data-live-panel-toggle]').count() === 0, `${size}: no side panel and no switch (hidden, not squeezed)`);
+      check(await p.locator('[data-live-panel]').count() === 0 && await p.locator('[data-live-panel-toggle]').count() === 0, `${size}: no docked side panel or sidebar waveform switch`);
+      await p.locator('[data-engine-entry] button').first().click();
+      await p.locator('[data-engine-drawer] [data-silicon]').waitFor({ state: 'visible', timeout: 15000 });
+      await p.locator('[data-engine-drawer-close]').click();
       check(await overflow(p) <= 0, `${size}: no sideways scroll on chat`);
       await p.goto(`${BASE}/#/engine/live`);
       await p.locator('[data-engine-animation] [data-silicon]').waitFor({ state: 'visible', timeout: 30000 });

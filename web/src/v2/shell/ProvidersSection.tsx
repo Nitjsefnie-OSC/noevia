@@ -104,26 +104,32 @@ export function ProviderForm({ provider, allowShared, onSaved, onCancel }: { pro
 }
 
 /** Settings > Integrations > AI services: list, add, change and remove. */
-export function ProvidersSection({ onChanged, title, hint, addLabel, only, reloadKey = 0 }: {
+export function ProvidersSection({ onChanged, title, hint, addLabel, only, reloadKey = 0, external }: {
   onChanged?: () => void;
   /** Models & connections shows this list under its own heading, without the providers its account cards already show. */
   title?: string; hint?: string; addLabel?: string; only?: (rows: Provider[]) => Provider[]; reloadKey?: number;
+  /** When the parent already fetched /api/providers (Connections), reuse that snapshot instead of issuing a second read. */
+  external?: { providers: Provider[] | null; error: string; onRetry: () => void };
 }) {
   const t = useT();
   const isAdmin = useContext(SessionContext)?.user.role === 'admin';
-  const [providers, setProviders] = useState<Provider[] | null>(null);
-  const [error, setError] = useState('');
+  const [ownProviders, setOwnProviders] = useState<Provider[] | null>(null);
+  const [ownError, setOwnError] = useState('');
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
   const [removing, setRemoving] = useState<Provider | null>(null);
   const [status, setStatus] = useState('');
   const [tick, setTick] = useState(0);
+  const managedExternally = external !== undefined;
   useEffect(() => {
+    if (managedExternally) return;
     let live = true;
-    fetchProviders().then((v) => { if (live) { setProviders(v.providers); setError(''); } }).catch(() => { if (live) setError(providerFailure('load')); });
+    fetchProviders().then((v) => { if (live) { setOwnProviders(v.providers); setOwnError(''); } }).catch(() => { if (live) setOwnError(providerFailure('load')); });
     return () => { live = false; };
-  }, [tick, reloadKey]);
-  const refresh = () => setTick((n) => n + 1);
+  }, [tick, reloadKey, managedExternally]);
+  const providers = managedExternally ? external.providers : ownProviders;
+  const error = managedExternally ? external.error : ownError;
+  const refresh = () => { if (managedExternally) external.onRetry(); else setTick((n) => n + 1); };
   // A ChatGPT connection is its own card; the server is the authority on who may change a shared row, this only hides the button.
   const all = (providers ?? []).filter((p) => p.kind !== 'chatgpt-oauth');
   const rows = only ? only(all) : all;

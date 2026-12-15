@@ -21,8 +21,9 @@ use sha2::Sha256;
 pub const KEY_LEN: usize = 32;
 /// The longest a capability may live (web signs 30 s; the runner refuses anything longer).
 pub const MAX_CAP_MS: i64 = 5 * 60 * 1000;
-/// The largest request line the runner reads (an `input` of 4 KiB, JSON-escaped, fits).
-pub const MAX_REQUEST_LINE: usize = 256 * 1024;
+/// The largest request line the runner reads: a `turn` whose prompt is [`MAX_TURN_PROMPT`] bytes still fits when every
+/// byte is JSON-escaped (`\u00XX`, 6 bytes), so the prompt cap is measured on the prompt itself, never on its encoding.
+pub const MAX_REQUEST_LINE: usize = 6 * MAX_TURN_PROMPT + 16 * 1024;
 /// The longest prompt a `turn` carries (the sidecar takes 200 KiB; the request line must still fit after JSON escaping).
 pub const MAX_TURN_PROMPT: usize = 160 * 1024;
 /// An `input` body over this many bytes is refused (contract §5.2: 413 `too_large`).
@@ -176,6 +177,10 @@ pub struct Request {
     /// `turn`: what the owner asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<TurnRequest>,
+    /// `turn_cancel`: cancel only this turn (the id the `turn` answer carried); a cancel for a turn that already ended
+    /// does nothing, so it can never stop the next one. Without it, whatever turn the account runs now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<u64>,
 }
 
 /// One owner-started turn. `prompt` is what the owner sent (at most [`MAX_TURN_PROMPT`] bytes); `model` and `effort`
@@ -192,8 +197,9 @@ pub struct TurnRequest {
 impl TurnRequest {
     /// The runner's own checks (the sidecar repeats them).
     pub fn is_valid(&self) -> bool {
+        // A model name starts with a letter or digit (never `-`: it reaches the CLI's options).
         let name = |s: &str, max: usize| {
-            !s.is_empty()
+            s.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric())
                 && s.len() <= max
                 && s.bytes().all(|b| {
                     b.is_ascii_alphanumeric()
@@ -268,6 +274,9 @@ pub struct Answer {
     pub login_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<i64>,
+    /// `turn`: this turn's id, for a `turn_cancel` that must stop this turn only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<u64>,
 }
 
 impl Answer {

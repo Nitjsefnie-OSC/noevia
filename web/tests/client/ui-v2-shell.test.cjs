@@ -92,9 +92,9 @@ test('the five core surfaces, the server-gated ones (Spaces, Assistants, AI), an
   const routes = fs.readFileSync(path.join(V2, 'shell', 'routes.ts'), 'utf8');
   assert.match(routes, /\['chat', 'agents', 'projects', 'diary', 'engine', 'spaces', 'assistants', 'ai', 'make', 'settings'\]/);
   const shell = fs.readFileSync(path.join(V2, 'shell', 'AppShell.tsx'), 'utf8');
-  // Mobile bottom bar (owner, 2026-11-30): Chat, Agents, Diary and More; Projects sits under More with the other surfaces.
-  assert.match(shell, /const TABS: Surface\[\] = \['chat', 'agents', 'diary'\]/);
-  assert.match(shell, /const MORE_SURFACES: Surface\[\] = \['projects', 'engine', 'spaces', 'assistants'\]/);
+  // Mobile bottom bar (L38 PR 4): Agents, Chat, Diary and More, the same in every mode; Projects sits under More with the other surfaces.
+  assert.match(shell, /const PHONE_TABS = \[/);
+  assert.match(shell, /data-phone-tab="more"/);
   assert.match(shell, /More/);
 });
 
@@ -329,7 +329,7 @@ test('QA batch: replies render Markdown, the Thinking panel folds, sample-data p
   assert.match(projects, /deleteProject\(/);
   assert.doesNotMatch(projects, /PROJECTS\b/);
   // The turn says whether web search was pinned (webMode) and carries no tool list: the server decides what to offer.
-  assert.match(read('data', 'chat-streams.ts'), /webMode: webModeFor\(chatId\),/);
+  assert.match(read('data', 'chat-streams.ts'), /\.\.\.webModeRequest\(chatId\),/);
   assert.doesNotMatch(read('data', 'chat-streams.ts'), /turnToolboxes|turnBoxesFor|fetchPermittedTools/);
   // "Add files" is real inside a project (it uploads into the project); the disabled entries remain only for the unfinished switch.
   assert.match(read('components', 'Composer.tsx'), /chat\.composer\.addToProject/);

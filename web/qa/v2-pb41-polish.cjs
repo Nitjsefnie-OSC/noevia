@@ -63,11 +63,11 @@ async function runViewport(browser, opts) {
   const tag = `${opts.colorScheme}-${opts.viewport.width}`;
   const phone = !!opts.hasTouch;
   const tap = (loc) => (phone ? loc.tap() : loc.click());
-  // On the phone the chat list lives in the "Chats and projects" sheet.
+  // On the phone the chat list lives in the "Chats" sheet.
   const openList = async (p) => {
     if (!phone) return;
     if (await p.locator('section[aria-label="All chats"]').isVisible().catch(() => false)) return;
-    await tap(p.getByRole('button', { name: 'Chats and projects' }).first());
+    await tap(p.getByRole('button', { name: 'Chats' }).first());
     await p.locator('section[aria-label="All chats"]').waitFor({ state: 'visible', timeout: 10000 });
   };
   const rowMenu = async (p, title, item) => {

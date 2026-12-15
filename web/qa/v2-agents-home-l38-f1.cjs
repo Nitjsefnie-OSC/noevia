@@ -47,7 +47,7 @@ async function runViewport(browser, opts) {
   const errors = [];
   p.on('pageerror', (e) => errors.push(e.message));
   const posts = [];
-  p.on('request', (r) => { if (r.method() === 'POST' && /\/api\/agents\/runs$/.test(r.url())) posts.push(r.postData()); });
+  p.on('request', (r) => { if (r.method() === 'POST' && /\/api\/agents\/(runs|feed\/reply)$/.test(r.url())) posts.push(r.postData()); });
   // The stub keeps no schedule: answer it here with 08:00 stored in UTC, and record any write.
   const scheduleWrites = [];
   await p.route('**/api/agents/briefing/schedule', async (route) => {
@@ -57,7 +57,7 @@ async function runViewport(browser, opts) {
 
   // A brief with three points on the first finished run: the home row holds one line, the run's own page must hold all three.
   await p.route('**/api/agents/feed*', async (route) => {
-    if (route.request().method() !== 'GET') { await route.continue(); return; }
+    if (route.request().method() !== 'GET' || !/\/api\/agents\/feed(\?|$)/.test(route.request().url())) { await route.continue(); return; }
     const res = await route.fetch();
     let body = {};
     try { body = await res.json(); } catch { /* keep empty */ }
@@ -87,14 +87,17 @@ async function runViewport(browser, opts) {
   check(line === 'Daily brief · 13:30 your time', `${tag}: the schedule line reads the stored UTC time on the viewer's clock (${line})`);
   check(await p.locator('[data-briefing-hour], [data-briefing-save], [data-briefing-enabled]').count() === 0, `${tag}: no edit control on the schedule`);
 
-  // ── Cards ──
-  check(await p.locator('[data-agent-card="personas"]').count() === 1, `${tag}: Personas card`);
-  check(await p.locator('[data-agent-card="workflows"]').count() === 1, `${tag}: Workflows card`);
+  // ── The + menu holds approval, Personas and Workflows ──
+  await tap(p.locator('[data-bare-plus]'));
+  await p.locator('[data-bare-menu]').waitFor({ state: 'visible', timeout: 5000 });
+  const approval = (await p.locator('[data-draft-approval]').innerText()).trim();
+  check(await p.locator('[data-agent-card="personas"]').count() === 1, `${tag}: Personas shortcut in + menu`);
+  check(await p.locator('[data-agent-card="workflows"]').count() === 1, `${tag}: Workflows shortcut in + menu`);
+  await tap(p.locator('[data-bare-plus]'));
   await shot(p, `fix-f1-agents-home-${tag}`);
 
   // ── A task starts with no project, with the approval shown ──
   await box.fill('Tidy the downloads folder');
-  const approval = (await p.locator('[data-draft-approval]').innerText()).trim();
   await tap(p.locator('[data-draft-send]'));
   await p.locator('[data-draft-open-task]').waitFor({ state: 'visible', timeout: 10000 });
   check(posts.length === 1, `${tag}: one task request`);
@@ -102,20 +105,20 @@ async function runViewport(browser, opts) {
   check(!('projectId' in body) && !('project' in body), `${tag}: the request has no project (${Object.keys(body).join(', ')})`);
   check(body.approval === 'ask' && /ask/i.test(approval), `${tag}: the approval sent (${body.approval}) is the one shown ("${approval}")`);
   const notice = (await p.locator('[data-draft-open-task]').evaluate((a) => a.parentElement.textContent)).trim();
-  check(/Task started\s+Open task/.test(notice), `${tag}: "Task started" and "Open task" have a space between them (${JSON.stringify(notice)})`);
+  check(/Open task/.test(notice), `${tag}: routing reply includes Open task link (${JSON.stringify(notice)})`);
   await shot(p, `fix-f1-agents-started-${tag}`);
 
   // ── Nothing repeats itself or leaks a channel name ──
+  check(await p.locator('[data-agent-section="needs"], [data-agent-section="running"]').count() === 0, `${tag}: no duplicate Needs you / Running lists in centre`);
   check(await p.getByText(/needs your decision/).count() === 0, `${tag}: no banner repeating a Needs you row`);
-  check(!/#(tasks|brief|mail)\b/.test(await p.locator('[data-agent-row]').allInnerTexts().then((a) => a.join(' | '))), `${tag}: no "#channel" text in the rows`);
-  check(await p.locator('[data-agent-status]').innerText().then((x) => !/tokens/.test(x)), `${tag}: the token counter is not in the status line`);
+  check(!/#(tasks|brief|mail)\b/.test(await p.locator('[data-feed-card]').allInnerTexts().then((a) => a.join(' | '))), `${tag}: no "#channel" text in the feed cards`);
 
-  // ── A Recent row opens the run detail ──
-  const recent = p.locator('[data-agent-section="earlier"] [data-agent-row-open]').first();
-  if (await recent.count()) {
-    await tap(recent);
+  // ── Inline brief link opens the run detail ──
+  const briefLink = p.locator('[data-feed-card="briefing"] [data-feed-task-link="qa-pelican-denied"]').first();
+  if (await briefLink.count()) {
+    await tap(briefLink);
     await p.waitForTimeout(400);
-    check(/^#\/agents\/tasks\/.+/.test(await p.evaluate(() => window.location.hash)), `${tag}: a Recent row opens the run detail (${await p.evaluate(() => window.location.hash)})`);
+    check(/^#\/agents\/tasks\/.+/.test(await p.evaluate(() => window.location.hash)), `${tag}: brief link opens the run detail (${await p.evaluate(() => window.location.hash)})`);
     // The run view's own Run / Desktop switch (wide screens) is fine; the old page tabs are not.
     const tabNames = await p.locator('[role="tab"]').allInnerTexts();
     check(!tabNames.some((n) => /^(feed|tasks|outputs|access|stream|console)$/i.test(n.trim())), `${tag}: the run page has none of the old page tabs (${tabNames.map((n) => n.trim()).join(', ') || 'no tabs'})`);
@@ -128,25 +131,30 @@ async function runViewport(browser, opts) {
     await shot(p, `fix-f1-agents-result-${tag}`);
     await tap(p.getByRole('button', { name: /Agent home/ }));
     await p.waitForTimeout(400);
-    // Tasks (rail on a wide screen, bottom tab on a phone) opens the task list, not the home page it is already on.
-    await tap(phone ? p.locator('[data-agent-tab="tasks"]') : p.locator('[data-rail-list="agents"] button').filter({ hasText: /^\s*Tasks/ }).first());
+    // Tasks (a row of the Agents list: the rail on a wide screen, the drawer on a phone) opens the task list, not the home page it is already on.
+    if (phone) await tap(p.locator('button.menu-btn'));
+    await tap(p.locator('[data-rail-list="agents"] button').filter({ hasText: /^\s*Tasks/ }).first());
     await p.waitForTimeout(400);
     check(await p.evaluate(() => window.location.hash) === '#/agents/tasks', `${tag}: Tasks opens #/agents/tasks`);
     await p.goto(`${BASE}/ui-v2.html#/agents`);
     await p.locator('textarea#agent-home-draft').waitFor({ state: 'visible', timeout: 15000 });
   } else {
-    fail(`${tag}: the stub shows no finished run under Recent`);
+    fail(`${tag}: the stub shows no brief link in the feed`);
   }
 
-  // ── The cards open their pages ──
+  // ── The + menu shortcuts open their pages ──
+  await tap(p.locator('[data-bare-plus]'));
+  await p.locator('[data-agent-card="workflows"]').waitFor({ state: 'visible', timeout: 10000 });
   await tap(p.locator('[data-agent-card="workflows"]'));
   await p.waitForTimeout(400);
-  check(await p.evaluate(() => window.location.hash) === '#/agents/workflows', `${tag}: the Workflows card opens Workflows`);
+  check(await p.evaluate(() => window.location.hash) === '#/agents/workflows', `${tag}: the Workflows shortcut opens Workflows`);
   await p.goto(`${BASE}/ui-v2.html#/agents`);
+  await p.locator('[data-bare-plus]').waitFor({ state: 'visible', timeout: 10000 });
+  await tap(p.locator('[data-bare-plus]'));
   await p.locator('[data-agent-card="personas"]').waitFor({ state: 'visible', timeout: 10000 });
   await tap(p.locator('[data-agent-card="personas"]'));
   await p.waitForTimeout(400);
-  check((await p.evaluate(() => window.location.hash)).startsWith('#/assistants'), `${tag}: the Personas card opens Assistants`);
+  check((await p.evaluate(() => window.location.hash)).startsWith('#/assistants'), `${tag}: the Personas shortcut opens Assistants`);
 
   check(scheduleWrites.length === 0, `${tag}: the schedule was never written (${scheduleWrites.length} writes)`);
   check(errors.length === 0, `${tag}: no page errors${errors.length ? ` (${errors[0]})` : ''}`);

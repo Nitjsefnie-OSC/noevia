@@ -10,7 +10,6 @@ import {
 import {
   DENSITY, INSPECTOR_DEFAULT, RAIL_SECTIONS, SHOW_HIDE,
   moveRailSection, reorderRail, setRailVisible, type Layout, type RailSectionId, type useLayout,
-  moveAgentRail, reorderAgentRail, setAgentRailVisible, type AgentRailId,
 } from './layout';
 import {
   AMBIENTS, CUSTOM_KEYS, DISPLAY_FONTS, MONO_FONTS, PRESETS, RADII, UI_FONTS,
@@ -337,17 +336,6 @@ function LayoutPane({ layoutState }: { layoutState: ReturnType<typeof useLayout>
     return { ...m, label, hint: t(`settings.rail.hint.${id}` as V2Key) };
   };
   const onOff = SHOW_HIDE.map((o) => ({ id: o.id, label: t(o.id === 'show' ? 'settings.opt.show' : 'settings.opt.hide') }));
-  // Agent rail rows (slice 11): the same arrows, drag and switches as the classic rail list, for the rows Agent mode shows.
-  const [agentDrag, setAgentDrag] = useState<number | null>(null);
-  const agentLabel = (_id: AgentRailId) => t('settings.agentRail.workflows');
-  const moveAgent = (id: AgentRailId, dir: -1 | 1) => {
-    set('agentRail', moveAgentRail(layout.agentRail, id, dir));
-    requestAnimationFrame(() => {
-      const pressed = document.querySelector<HTMLButtonElement>(`[data-agent-rail-move="${id}:${dir === -1 ? 'up' : 'down'}"]`);
-      if (pressed && !pressed.disabled) return;
-      document.querySelector<HTMLButtonElement>(`[data-agent-rail-move="${id}:${dir === -1 ? 'down' : 'up'}"]`)?.focus();
-    });
-  };
 
   return (
     <>
@@ -418,37 +406,10 @@ function LayoutPane({ layoutState }: { layoutState: ReturnType<typeof useLayout>
 
       {surfaceVisible('agents', facts) && (
         <Section title={t('settings.agentRail.title')} hint={t('settings.agentRail.hint')}>
-          <ol aria-label={t('settings.agentRail.list')} data-agent-rail-settings="" className="flex flex-col gap-1.5">
-            {layout.agentRail.map((entry, i) => {
-              const label = agentLabel(entry.id);
-              return (
-                <li
-                  key={entry.id}
-                  draggable
-                  onDragStart={(e) => { setAgentDrag(i); e.dataTransfer.effectAllowed = 'move'; }}
-                  onDragOver={(e) => { if (agentDrag !== null) e.preventDefault(); }}
-                  onDrop={(e) => { e.preventDefault(); if (agentDrag !== null) set('agentRail', reorderAgentRail(layout.agentRail, agentDrag, i)); setAgentDrag(null); }}
-                  onDragEnd={() => setAgentDrag(null)}
-                  className={cn('flex min-h-touch items-center gap-2 rounded-lg bg-surface p-2 transition-colors duration-fast', agentDrag === i && 'ring-2 ring-brand', entry.visible === false && 'text-fg-subtle')}
-                >
-                  <GripVertical aria-hidden className="size-4 shrink-0 cursor-grab text-fg-subtle" strokeWidth={1.75} />
-                  <span className="flex min-w-0 flex-1 flex-col">
-                    <span className="truncate text-sm">{label}</span>
-                    {entry.id === 'workflows' && <span className="text-xs text-fg-subtle">{t('settings.agentRail.workflowsHint')}</span>}
-                  </span>
-                  <Button variant="ghost" size="icon-sm" aria-label={t('settings.rail.moveUp', { name: label })} disabled={i === 0} data-agent-rail-move={`${entry.id}:up`} onClick={() => moveAgent(entry.id, -1)}>
-                    <ArrowUp strokeWidth={1.75} />
-                  </Button>
-                  <Button variant="ghost" size="icon-sm" aria-label={t('settings.rail.moveDown', { name: label })} disabled={i === layout.agentRail.length - 1} data-agent-rail-move={`${entry.id}:down`} onClick={() => moveAgent(entry.id, 1)}>
-                    <ArrowDown strokeWidth={1.75} />
-                  </Button>
-                  <Switch aria-label={t('settings.rail.show', { name: label })} checked={entry.visible} onCheckedChange={(v) => set('agentRail', setAgentRailVisible(layout.agentRail, entry.id, v))} />
-                </li>
-              );
-            })}
-          </ol>
-          <Segmented label={t('settings.agentRail.recent')} options={onOff} value={layout.agentRecent} onChange={(v) => set('agentRecent', v)} />
-          <p className="text-xs text-fg-subtle">{t('settings.agentRail.locked')}</p>
+          <div data-agent-rail-settings="" className="flex flex-col gap-2">
+            <Segmented label={t('settings.agentRail.recent')} options={onOff} value={layout.agentRecent} onChange={(v) => set('agentRecent', v)} />
+            <p className="text-xs text-fg-subtle">{t('settings.agentRail.locked')}</p>
+          </div>
         </Section>
       )}
 

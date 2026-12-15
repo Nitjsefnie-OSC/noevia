@@ -33,6 +33,8 @@ function fixture({ search, cardAnswer, extra } = {}) {
     if (own !== undefined) return own;
     if (p === '/api/models/installed') return [];
     if (p === '/api/stats') return { up: true };
+    if (p === '/api/providers') return { providers: [] };
+    if (p === '/api/models/machines') return { machines: [], services: [] };
     if (p === '/api/engine/devices') return DEVICES;
     if (p === '/api/models/hardware') return HARDWARE;
     if (p === '/api/models/inference-budget') return BUDGET;

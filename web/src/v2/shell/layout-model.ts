@@ -25,7 +25,7 @@ export const DENSITY = [
 ] as const;
 
 /** The Agents list's one movable row. New task, Recent and the agent controls (Stop all agents) are fixed. Workflows shows only while n8n answers;
- *  Hermes is in the top app bar only (L38-011), Models is the Engine pill, and Tasks is New task (L38-018). */
+ *  Hermes is in the top app bar only (L38-011), Models is the Engine pill, and Tasks is its own fixed row next to New task (the task list page; New task is the composer). */
 export const AGENT_RAIL_ITEMS = [{ id: 'workflows' }] as const;
 export type AgentRailId = (typeof AGENT_RAIL_ITEMS)[number]['id'];
 export type AgentRailEntry = { id: AgentRailId; visible: boolean };

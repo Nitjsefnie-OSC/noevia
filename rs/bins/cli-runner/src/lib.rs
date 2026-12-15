@@ -84,7 +84,34 @@ struct Inner {
     versions: Mutex<HashMap<Cli, String>>,
     /// Slice 3a: each account's sidecar (sidecar.rs).
     sidecars: sidecar::Sidecars,
+    /// The turn each account runs now (account hash -> turn id): one at a time per account, enforced here and not
+    /// only by the sidecar (T2 #3975 L4).
+    turns: Mutex<HashMap<String, u64>>,
+    turn_seq: std::sync::atomic::AtomicU64,
+    /// Held while a turn is registered and while a cancel checks its id and reaches the sidecar, so a cancel meant for
+    /// a turn that just ended can never reach the account's next turn (T2 #3975 L2).
+    turn_gate: tokio::sync::Mutex<()>,
 }
+
+/// The account's turn while it runs: dropping it (the turn ended, however) frees the account for its next turn.
+struct TurnGuard {
+    inner: Arc<Inner>,
+    hash: String,
+    id: u64,
+}
+
+impl Drop for TurnGuard {
+    fn drop(&mut self) {
+        if let Ok(mut turns) = self.inner.turns.lock() {
+            if turns.get(&self.hash) == Some(&self.id) {
+                turns.remove(&self.hash);
+            }
+        }
+    }
+}
+
+/// How long a cancel may wait for the account's sidecar (it holds the turn gate meanwhile).
+const TURN_CANCEL_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A running runner (tests stop it with [`Handle::shutdown`]; the binary runs until killed).
 pub struct Handle {
@@ -186,6 +213,9 @@ pub async fn start(mut cfg: Config) -> std::io::Result<Handle> {
         in_flight: Mutex::new(HashSet::new()),
         versions: Mutex::new(HashMap::new()),
         sidecars: sidecar::Sidecars::default(),
+        turns: Mutex::new(HashMap::new()),
+        turn_seq: std::sync::atomic::AtomicU64::new(0),
+        turn_gate: tokio::sync::Mutex::new(()),
     });
     let socket = inner.cfg.socket.clone();
     let key_file = inner.cfg.key_file.clone();
@@ -382,10 +412,22 @@ impl Inner {
             }
             (Op::Refresh, Some(cli)) => self.refresh_answer(hash, cli).await,
             (Op::TurnCancel, Some(Cli::Claude)) => {
-                if let Some(ep) = self.uid_of(hash).and_then(|u| self.sidecars.running(u)) {
-                    if let Err(e) = sidecar::request(&ep, "POST", "/turn/cancel", b"{}").await {
-                        if e.kind() == std::io::ErrorKind::PermissionDenied {
-                            self.sidecars.stop(ep.uid);
+                // A cancel naming a turn reaches the sidecar only while that turn is the account's turn; the gate
+                // keeps the account's next turn from starting until this cancel is done (T2 #3975 L2).
+                let _gate = self.turn_gate.lock().await;
+                let active = self.turns.lock().ok().and_then(|t| t.get(hash).copied());
+                let this_turn = active.is_some_and(|a| req.turn_id.is_none_or(|id| id == a));
+                if this_turn {
+                    if let Some(ep) = self.uid_of(hash).and_then(|u| self.sidecars.running(u)) {
+                        let sent = tokio::time::timeout(
+                            TURN_CANCEL_TIMEOUT,
+                            sidecar::request(&ep, "POST", "/turn/cancel", b"{}"),
+                        )
+                        .await;
+                        if let Ok(Err(e)) = sent {
+                            if e.kind() == std::io::ErrorKind::PermissionDenied {
+                                self.sidecars.stop(ep.uid);
+                            }
                         }
                     }
                 }
@@ -920,6 +962,9 @@ impl Inner {
             else {
                 break 'pre Err(refuse(Refusal::Internal));
             };
+            let Some(guard) = self.begin_turn(hash).await else {
+                break 'pre Err(refuse(Refusal::Busy));
+            };
             let Ok(permit) = self.gate.admit(Cli::Claude) else {
                 break 'pre Err(refuse(Refusal::Busy));
             };
@@ -930,7 +975,7 @@ impl Inner {
                 break 'pre Err(refuse(Refusal::Internal));
             };
             match sidecar::request(&ep, "POST", "/turn", &body).await {
-                Ok((200, r)) => Ok((r, permit, uid)),
+                Ok((200, r)) => Ok((r, permit, uid, guard)),
                 Ok((409, _)) => Err(refuse(Refusal::Busy)),
                 Ok((503, _)) => Err(refuse(Refusal::Unavailable)),
                 Ok((400, _)) => Err(refuse(Refusal::BadRequest)),
@@ -943,14 +988,18 @@ impl Inner {
                 _ => Err(refuse(Refusal::Internal)),
             }
         };
-        let (mut r, permit, uid) = match answer {
+        let (mut r, permit, uid, guard) = match answer {
             Ok(x) => x,
             Err(a) => {
                 write_line(w, &a).await;
                 return;
             }
         };
-        if !write_line(w, &Answer::ok()).await {
+        let ok = Answer {
+            turn_id: Some(guard.id),
+            ..Answer::ok()
+        };
+        if !write_line(w, &ok).await {
             return;
         }
         while let Ok(Some(line)) = sidecar::next_line(&mut r).await {
@@ -963,7 +1012,28 @@ impl Inner {
         }
         drop(r);
         drop(permit);
+        drop(guard);
         write_line(w, &cli_runner_proto::TurnLine::End).await;
+    }
+
+    /// The account's turn, unless it already runs one (then `None`: Busy). Registered under the turn gate, so it
+    /// waits for a cancel that is still reaching the sidecar.
+    async fn begin_turn(self: &Arc<Self>, hash: &str) -> Option<TurnGuard> {
+        let _gate = self.turn_gate.lock().await;
+        let mut turns = self.turns.lock().ok()?;
+        if turns.contains_key(hash) {
+            return None;
+        }
+        let id = self
+            .turn_seq
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            + 1;
+        turns.insert(hash.to_owned(), id);
+        Some(TurnGuard {
+            inner: Arc::clone(self),
+            hash: hash.to_owned(),
+            id,
+        })
     }
 
     async fn events(

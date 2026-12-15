@@ -16,10 +16,12 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync
 import { join } from "node:path";
 import { checkedToolList, runTurn, turnEnv } from "./turn-claude.mjs";
 
-const BODY_LIMIT = 256 * 1024;
 const PROMPT_LIMIT = 200 * 1024;
+// A prompt of PROMPT_LIMIT bytes still fits with every byte JSON-escaped (\u00XX): the cap is on the prompt itself.
+const BODY_LIMIT = 6 * PROMPT_LIMIT + 16 * 1024;
 const EFFORTS = new Set(["low", "medium", "high", "xhigh", "max"]);
-const MODEL = /^[A-Za-z0-9._:\-\[\]]{1,80}$/;
+// A model name starts with a letter or digit (never "-": it reaches the CLI's options).
+const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:\-\[\]]{0,79}$/;
 const CONFIG_LIMIT = 8 * 1024;
 /** Hosts the MCP server may be on unless the runner names the gate address (SIDECAR_MCP_HOSTS). */
 export const LOOPBACK_HOSTS = Object.freeze(["127.0.0.1", "localhost", "[::1]"]);

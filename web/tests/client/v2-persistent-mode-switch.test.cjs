@@ -88,13 +88,14 @@ const modes = (d) => d.qa('.mode-switch [data-mode]').map((b) => b.getAttribute(
 const pressed = (d) => d.qa('.mode-switch [data-mode][aria-current]').map((b) => b.getAttribute('data-mode'));
 const go = async (d, hash) => { d.w.location.hash = hash; await d.settle(150); };
 
-test('L38-006/010: the one switch is Agents | Chat | Diary, in that order', async () => {
+test('L38-006/010 + L43: the single top switch is Agents | Chat | Diary | Make, in that order, with no second mode row', async () => {
   await withDom(server, { hash: '#/chat', handler }, async (d) => {
     await mountShell(d);
-    await d.waitFor(() => modes(d).length === 3, { what: 'three segments' });
-    assert.deepEqual(modes(d), ['agent', 'classic', 'diary']);
-    assert.deepEqual(d.qa('.mode-switch button').map((b) => b.textContent.trim()), ['Agents', 'Chat', 'Diary']);
+    await d.waitFor(() => modes(d).length === 4, { what: 'four segments' });
+    assert.deepEqual(modes(d), ['agent', 'classic', 'diary', 'make']);
+    assert.deepEqual(d.qa('.mode-switch button').map((b) => b.textContent.trim()), ['Agents', 'Chat', 'Diary', 'Make']);
     assert.equal(d.qa('.mode-switch').length, 1, 'one switch, not two');
+    assert.equal(d.q('[data-simple-bar]'), null, 'no duplicate second mode bar');
     assert.equal(d.q('[role="tablist"][aria-label="Chat or Agent"]'), null, 'no second Chat | Agent segment in the chat');
   });
 });
@@ -117,7 +118,7 @@ test('L38-004: Chat -> Models -> Agents -> Chat ends on a chat page, not on Mode
 test('L38-004: from Diary, Chat leaves Diary; and Diary comes back to the Diary page you left', async () => {
   await withDom(server, { hash: '#/diary', handler }, async (d) => {
     await mountShell(d);
-    await d.waitFor(() => modes(d).length === 3, { what: 'the switch' });
+    await d.waitFor(() => modes(d).length === 4, { what: 'the switch' });
     assert.deepEqual(pressed(d), ['diary']);
     await d.click(d.q('[data-mode="classic"]'));
     await d.settle(150);
@@ -136,7 +137,7 @@ test('L38-004: from Diary, Chat leaves Diary; and Diary comes back to the Diary 
 test('L38-048: Engine and Settings keep the mode you came from and show it', async () => {
   await withDom(server, { hash: '#/chat', handler }, async (d) => {
     await mountShell(d);
-    await d.waitFor(() => modes(d).length === 3, { what: 'the switch' });
+    await d.waitFor(() => modes(d).length === 4, { what: 'the switch' });
     await go(d, '#/engine');
     assert.deepEqual(pressed(d), ['classic'], 'Models opened from Chat is in Chat');
     assert.equal(d.q('[data-mode="classic"]').getAttribute('aria-current'), 'true', 'Engine belongs to no mode: Chat is the mode you came from, not the current page');
@@ -171,7 +172,7 @@ test('the switch is centred and the same size whatever the width (CSS rules)', (
   assert.doesNotMatch(css, /grid-template-columns: 1fr 10rem auto/, 'the narrow rule no longer pushes the switch sideways');
   assert.match(css, /width: calc\(var\(--mode-count\) \* 5\.5rem\);/, 'a fixed width per segment');
   // Hermes + n8n on a phone: the workspace tabs stay on one row, and the two-row layout starts before three tabs and the switch stop fitting side by side.
-  assert.match(css, /@container \(max-width: 36rem\)/, 'the two-row header starts at 36rem');
+  assert.match(css, /@container \(max-width: 44rem\)/, 'the two-row header starts at 44rem for 4 segments');
   assert.doesNotMatch(css, /max-width: 23rem/);
   assert.match(css, /\.mode-header nav:not\(\.mode-switch\) \{[^}]*flex-wrap: nowrap/, 'the workspace tabs never wrap onto a second and third row');
   assert.match(css, /\.mode-header \[data-workspace\], \.mode-header \[data-workspace-new-tab\] \{[^}]*flex-shrink: 0/, 'a workspace tab never shrinks below its label');
@@ -180,7 +181,7 @@ test('the switch is centred and the same size whatever the width (CSS rules)', (
 test('the switch is a nav with aria-current, not a group of toggle buttons; it holds its full width, empty, until the Agents check has answered', async () => {
   await withDom(server, { hash: '#/chat', handler }, async (d) => {
     await mountShell(d);
-    await d.waitFor(() => modes(d).length === 3, { what: 'the switch' });
+    await d.waitFor(() => modes(d).length === 4, { what: 'the switch' });
     const sw = d.q('.mode-switch');
     assert.equal(sw.tagName, 'NAV');
     assert.ok(sw.getAttribute('aria-label'));
@@ -191,7 +192,7 @@ test('the switch is a nav with aria-current, not a group of toggle buttons; it h
   await withDom(server, { hash: '#/chat', handler }, async (d) => {
     await mountShell(d, 'admin', { available: false, settled: false });
     const pending = await d.waitFor(() => d.q('.mode-switch[data-pending]'), { what: 'the placeholder' });
-    assert.equal(pending.style.getPropertyValue('--mode-count'), '3');
+    assert.equal(pending.style.getPropertyValue('--mode-count'), '4');
     assert.equal(d.qa('.mode-switch button').length, 0);
     assert.equal(pending.getAttribute('aria-hidden'), 'true');
   });
@@ -199,7 +200,7 @@ test('the switch is a nav with aria-current, not a group of toggle buttons; it h
   await withDom(server, { hash: '#/chat', handler }, async (d) => {
     await mountShell(d, 'admin', { available: true, settled: true });
     const real = await d.waitFor(() => d.q('.mode-switch[data-mode-count]'), { what: 'the real switch' });
-    assert.equal(real.getAttribute('data-mode-count'), '3');
+    assert.equal(real.getAttribute('data-mode-count'), '4');
     assert.equal(d.q('.mode-switch[data-pending]'), null);
   });
 });
@@ -224,7 +225,7 @@ test('L38-063: Agents is off for the account: no Agents segment, and a link open
     assert.ok(!modes(d).includes('agent') || pressed(d).includes('agent'), 'the switch does not offer Agents from elsewhere');
     assert.equal(d.requests.filter((r) => r.url.startsWith('/api/agents/')).length, 0, 'nothing asks the server for agents data');
     await go(d, '#/chat');
-    assert.deepEqual(modes(d), ['classic', 'diary'], 'from Chat there is no Agents segment');
+    assert.deepEqual(modes(d), ['classic', 'diary', 'make'], 'from Chat there is no Agents segment');
     assert.equal(d.q('[data-agents-off]'), null);
   });
   await withDom(server, { hash: '#/agents', role: 'member', handler: offHandler }, async (d) => {
@@ -235,7 +236,7 @@ test('L38-063: Agents is off for the account: no Agents segment, and a link open
     assert.match(panel.textContent, /Ask an administrator/);
     // The mode never stays Agents for an account that cannot open it: on Engine the switch shows Chat, and offers no Agents segment.
     await go(d, '#/engine');
-    assert.deepEqual(modes(d), ['classic', 'diary']);
+    assert.deepEqual(modes(d), ['classic', 'diary', 'make']);
     assert.deepEqual(pressed(d), ['classic']);
     await go(d, '#/settings/layout');
     assert.deepEqual(pressed(d), ['classic']);

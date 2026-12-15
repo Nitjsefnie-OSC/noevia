@@ -131,9 +131,12 @@ test('approval: with full auto off it is a plain "Ask first" label (nothing to c
     const { handler, posts } = agentsServer({ settings: { ...AGENT_SETTINGS, fullAuto: false } });
     await withDom(server, { hash: '#/agents', handler }, async (d) => {
       await mountAgents(d);
+      const plus = await d.waitFor(() => d.q('[data-bare-plus]'), { what: 'composer + menu button' });
+      await d.click(plus);
       await d.waitFor(() => d.q('[data-draft-approval]'), { what: 'the approval label' });
       assert.equal(d.q('[data-draft-approval]').tagName, 'SPAN', 'a label, not a button');
       assert.ok(!/Read only/i.test(d.text()), 'Read-only was never sent and the server has no such mode');
+      await d.click(plus);
       await d.setValue(d.q('textarea#agent-home-draft'), 'Summarise my week');
       await d.click(d.q('[data-draft-send]'));
       await d.waitFor(() => posts.length === 1, { what: 'the request' });
@@ -145,10 +148,11 @@ test('approval: with full auto off it is a plain "Ask first" label (nothing to c
     const { handler, posts } = agentsServer({ settings: { ...AGENT_SETTINGS, fullAuto: true } });
     await withDom(server, { hash: '#/agents', handler }, async (d) => {
       await mountAgents(d);
-      const chip = await d.waitFor(() => d.q('button[data-draft-approval]'), { what: 'the approval chip' });
-      await d.click(chip);
+      const plus = await d.waitFor(() => d.q('[data-bare-plus]'), { what: 'composer + menu button' });
+      await d.click(plus);
       await d.waitFor(() => d.q('[data-draft-approval-choice="auto"]'), { what: 'the approval choices' });
       await d.click(d.q('[data-draft-approval-choice="auto"]'));
+      await d.click(plus);
       await d.setValue(d.q('textarea#agent-home-draft'), 'Summarise my week');
       await d.click(d.q('[data-draft-send]'));
       await d.waitFor(() => posts.length === 1, { what: 'the request' });

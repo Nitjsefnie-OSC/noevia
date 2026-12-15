@@ -1,5 +1,5 @@
 'use strict';
-// #357: on a phone there was no touch way to search chats (the chat filter opened only with Ctrl/Cmd+K). The phone drawer ("Chats and projects") now
+// #357: on a phone there was no touch way to search chats (the chat filter opened only with Ctrl/Cmd+K). The phone drawer ("Chats") now
 // has its own Search chats button. Rendered, not read as source: the real AppShell in jsdom with matchMedia reporting the mobile breakpoint (same
 // harness as v2-mobile-nav-render.test.cjs). jsdom has no layout, so the 44 px touch target is asserted from the classes that give it; the real size
 // is measured in a browser by qa/v2-phone-search-357.cjs.
@@ -27,15 +27,15 @@ async function phone(d) {
   const { UnfinishedProvider } = await d.ssr('/src/v2/lib/unfinished.tsx');
   const E = d.React.createElement;
   await d.mount(E(UnfinishedProvider, null, E(WorkspaceProvider, null, E(ActiveTasksProvider, null, E(AgentsAvailabilityProvider, null, E(AppShell))))));
-  await d.waitFor(() => d.q('button[aria-label="Chats and projects"]'), { what: 'the Chats and projects button' });
+  await d.waitFor(() => d.q('button[aria-label="Chats"]'), { what: 'the Chats button' });
   await d.settle(300);
 }
 const drawer = (d) => d.q('[role="dialog"]');
 const searchButton = (d) => drawer(d).querySelector('button[aria-label="Search chats"]');
 const field = (d) => drawer(d).querySelector('input[aria-label^="Search chats"]');
-const openDrawer = async (d) => { await d.click(d.q('button[aria-label="Chats and projects"]')); assert.ok(drawer(d), 'the drawer is open'); };
+const openDrawer = async (d) => { await d.click(d.q('button[aria-label="Chats"]')); assert.ok(drawer(d), 'the drawer is open'); };
 
-test('phone: the Chats and projects drawer has a Search chats button with a name and a 44 px touch target', async () => {
+test('phone: the Chats drawer has a Search chats button with a name and a 44 px touch target', async () => {
   await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
     await phone(d);
     await openDrawer(d);

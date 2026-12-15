@@ -83,7 +83,7 @@ function usePhoneBar(enabled: boolean) {
  */
 export function SurfaceLayout({ title, actions, center, inspectorTitle, inspector, preview, bare, back, compose, children }: Props) {
   const t = useT();
-  const { isMobile, isTablet, inspectorOpen, setInspectorOpen, openHistory } = useShell();
+  const { isMobile, isTablet, inspectorOpen, setInspectorOpen, openHistory, historyLabel } = useShell();
   const bar = usePhoneBar(isMobile);
   const desktopInspector = inspector && !isMobile && !isTablet && inspectorOpen;
   // The tab and history entry name the page; a page whose title is not plain text falls back to the base title.
@@ -105,7 +105,7 @@ export function SurfaceLayout({ title, actions, center, inspectorTitle, inspecto
           <span>{back.label}</span>
         </button>
       ) : isMobile && (
-        <button type="button" className="icon-btn menu-btn" aria-label={t('shell.openHistory')} onClick={openHistory}>
+        <button type="button" className="icon-btn menu-btn" aria-label={historyLabel ?? t('shell.openHistory')} onClick={openHistory}>
           <Menu className="i" strokeWidth={1.75} />
         </button>
       )}

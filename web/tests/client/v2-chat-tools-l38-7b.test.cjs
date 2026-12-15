@@ -287,7 +287,8 @@ test('(b) the sheet only writes preferences (tools.off, tools.personal) and a pe
     for (const put of w.puts) assert.deepEqual(Object.keys(put), ['tools'], 'a save holds only the tools preference');
     const body = await send(d, 'Use whatever you need');
     assert.equal(body.webMode, 'on');
-    for (const field of ['turnToolboxes', 'toolboxes', 'tools', 'webChip']) assert.equal(field in body, false, `no ${field}`);
+    assert.equal(body.webChip, true, '#3992 compat: On also sends webChip: true');
+    for (const field of ['turnToolboxes', 'toolboxes', 'tools']) assert.equal(field in body, false, `no ${field}`);
     const requests = d.requests.filter((r) => r.url === '/api/chat').map((r) => JSON.stringify(r.body));
     assert.ok(requests.every((r) => !/diary|project-docs|web-search/.test(r)), 'no tool id travels in a chat request');
   });
@@ -301,11 +302,23 @@ test('(c) the build holds no per-turn tool list and no personal tool is ever add
   assert.match(sheet, /checked=\{tools\.prefs\.personal\.includes\(b\.id\)\}/, 'a personal tool shows on only when saved on');
 });
 
-test('the old Web chip module is gone from the build and nothing sends webChip', () => {
+test('the old Web chip UI module is gone from the build and webChip only exists as the #3992 wire compat bridge', () => {
   const ROOT = path.join(__dirname, '..', '..');
   assert.equal(fs.existsSync(path.join(ROOT, 'src', 'v2', 'data', 'web-chip.ts')), false);
-  const hits = [];
-  const walk = (dir) => { for (const e of fs.readdirSync(dir, { withFileTypes: true })) { const p = path.join(dir, e.name); if (e.isDirectory()) walk(p); else if (/\.(ts|tsx)$/.test(e.name) && /\bwebChip\b|WebChip|web-chip/.test(fs.readFileSync(p, 'utf8'))) hits.push(path.relative(ROOT, p)); } };
+  const uiHits = [];
+  const fieldHits = [];
+  const walk = (dir) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const fp = path.join(dir, e.name);
+      if (e.isDirectory()) walk(fp);
+      else if (/\.(ts|tsx)$/.test(e.name)) {
+        const text = fs.readFileSync(fp, 'utf8');
+        if (/WebChip|web-chip/.test(text)) uiHits.push(path.relative(ROOT, fp));
+        if (/\bwebChip\b/.test(text)) fieldHits.push(path.relative(ROOT, fp));
+      }
+    }
+  };
   walk(path.join(ROOT, 'src'));
-  assert.deepEqual(hits, []);
+  assert.deepEqual(uiHits, []);
+  assert.deepEqual(fieldHits.sort(), ['src/shared/api.ts', 'src/v2/data/chat-tools.ts']);
 });

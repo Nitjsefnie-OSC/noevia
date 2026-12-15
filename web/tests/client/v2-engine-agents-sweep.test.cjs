@@ -87,11 +87,10 @@ test('engine strip: the surface shows the failure as an alert and keeps the load
 
 // --- 2. Auto-tune is an administrator control: members are not offered the tab at all (the page's admin gate).
 // Since the 2026-12-01 redesign Auto-tune is a secondary area (a quieter link, not a tab beside the model list), still administrators only.
-test('auto-tune: only administrators get the Auto-tune link and its content', () => {
+test('auto-tune: only administrators get the Auto-tune disclosure and its content', () => {
   assert.match(engine, /const isAdmin = session \? session\.user\.role === 'admin' : false;/);
   assert.match(engine, /MEMBER_ENGINE_TABS = \['models', 'live', 'connections', 'usage'\]/, 'autotune is not a member area');
-  assert.match(engine, /\['autotune', t\('engine\.tab\.autotune'\)\][\s\S]*?\.filter\(\(\[id\]\) => allowedTabs\.includes\(id\)\)/);
-  assert.match(engine, /\{tab === 'autotune' && isAdmin && \(\s*<div[^>]*>\s*<AutoTunePicker /);
+  assert.match(engine, /\{isAdmin && \(\s*<UnifiedDisclosure\s+id="autotune"[\s\S]*?<AutoTunePicker /);
 });
 
 // --- 3. Model list states and the error are translated.
@@ -131,11 +130,12 @@ test('tool list retry: LiveTools uses the capped rule and shows the stalled mess
   assert.ok(EN_GB['agents.tools.stillPreparing']);
 });
 
-// --- 6. Token usage sentence is translated and locale-formatted.
+// --- 6. Token usage sentence is translated and locale-formatted (standalone AgentsUsageCard rendered in Models > Usage).
 test('agents token usage: one translated sentence, numbers formatted in the interface locale', () => {
-  const home = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'v2', 'surfaces', 'AgentHome.tsx'), 'utf8');
-  assert.match(home, /t\('agents\.ctl\.tokens', \{ used: formatCount\(backend\.settings\.usedToday\), cap: formatCount\(backend\.settings\.dailyTokenCap\) \}\)/);
-  assert.doesNotMatch(home, /tokens today<\/span>/);
+  const usageCard = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'v2', 'surfaces', 'AgentsUsageCard.tsx'), 'utf8');
+  assert.match(usageCard, /t\('agents\.ctl\.tokens', \{ used: formatCount\(settings\.usedToday\), cap: formatCount\(settings\.dailyTokenCap\) \}\)/);
+  assert.doesNotMatch(usageCard, /tokens today<\/span>/);
+  assert.match(engine, /<AgentsUsageTodayCard \/>/, 'Engine.tsx mounts the extracted AgentsUsageTodayCard');
   assert.equal(EN_GB['agents.ctl.tokens'], '{used} of {cap} tokens today');
 });
 

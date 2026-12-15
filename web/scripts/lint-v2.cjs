@@ -11,6 +11,7 @@
 //   inline-style    no style={{ … }} with colour, z-index or position outside components/ui/
 //   transition-all  no transition: all / `transition-all`
 //   100vh           no 100vh / h-screen (use 100dvh via h-dvh-shell)
+//   container-min-w @container flex/grid containers must include min-w-0 so nowrap children cannot widen CSS grid tracks (#3993)
 // Usage: node scripts/lint-v2.cjs [root]   (exits 1 with one line per finding)
 const fs = require('node:fs');
 const path = require('node:path');
@@ -70,6 +71,10 @@ for (const file of walk(root)) {
       }
       // Tailwind's important modifier (`!flex`, `flex!`).
       if (/(?:^|\s)![a-z]|[a-z0-9]!(?:\s|$)/.test(cls)) report(file, src.slice(0, m.index).split('\n').length, 'important', cls);
+      // #3993: an @container flex/grid element inside a CSS Grid needs min-w-0 or nowrap/truncate children stretch the column.
+      if (/(?:^|\s)@container(?:\s|$)/.test(cls) && /(?:^|\s)(?:flex|grid)(?:\s|$)/.test(cls) && !/(?:^|\s)min-w-0(?:\s|$)/.test(cls)) {
+        report(file, src.slice(0, m.index).split('\n').length, 'container-min-w', cls);
+      }
     }
   }
 }

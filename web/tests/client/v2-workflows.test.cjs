@@ -40,12 +40,12 @@ test('Workflows surface implements list, toggle, manual run, executions, error/d
   assert.doesNotMatch(src, /<iframe/i, 'Workflows surface must not be an iframe escape hatch');
 });
 
-test('Agents, Rail, and AppShell route Workflows to #/agents/workflows while preserving workspace switcher', () => {
+test('Agents, EverythingFeed, and AppShell route Workflows to #/agents/workflows while preserving workspace switcher', () => {
   const agents = read('src/v2/surfaces/Agents.tsx');
-  const rail = read('src/v2/shell/Rail.tsx');
+  const feed = read('src/v2/surfaces/EverythingFeed.tsx');
   const shell = read('src/v2/shell/AppShell.tsx');
   assert.match(agents, /sub === 'workflows'/);
   assert.match(agents, /<WorkflowsSurface \/>/);
-  assert.match(rail, /nav\('agents', 'workflows'\)/);
-  assert.match(shell, /go\('agents', 'workflows'\)/);
+  assert.match(feed, /go\('agents', 'workflows'\)/);
+  assert.doesNotMatch(shell, /go\('agents', 'workflows'\)/, 'the phone bar has no Workflows tab any more (L38 PR 4)');
 });

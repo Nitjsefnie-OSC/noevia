@@ -65,12 +65,12 @@ async function signIn(p) {
     await p.waitForTimeout(600);
     await signIn(p);
 
-    const chip = p.locator('button[aria-label^="Model"]').first();
+    const chip = p.locator('button[aria-label^="Model "]').first();
     await chip.waitFor({ state: 'visible', timeout: 10000 });
     await p.waitForTimeout(400);
 
     const hitOk = await p.evaluate(() => {
-      const b = document.querySelector('button[aria-label^="Model"]');
+      const b = document.querySelector('button[aria-label^="Model "]');
       if (!b) return false;
       const r = b.getBoundingClientRect();
       const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
@@ -82,7 +82,7 @@ async function signIn(p) {
 
     await p.evaluate(() => {
       window.__chipTapRects = {};
-      const b = document.querySelector('button[aria-label^="Model"]');
+      const b = document.querySelector('button[aria-label^="Model "]');
       document.addEventListener('pointerdown', () => {
         window.__chipTapRects.pointerdownTop = Math.round(b.getBoundingClientRect().top);
       }, true);

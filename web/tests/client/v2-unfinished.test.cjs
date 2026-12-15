@@ -116,7 +116,7 @@ test('rail, mobile tabs and route use the same visibility rules, and a hidden de
   const shell = read('shell', 'AppShell.tsx');
   assert.match(shell, /resolveSurface\(urlSurface, facts\)/);
   assert.match(read('shell', 'CommandPalette.tsx'), /filter\(\(id\) => surfaceVisible\(id, facts\)\)/, 'the search palette offers only the places this person can open');
-  assert.match(shell, /TABS\.filter\(\(s\) => surfaceVisible\(s, facts\)\)/);
+  assert.match(shell, /PHONE_TABS\.filter\(\(m\) => surfaceVisible\(m\.surface, facts\)\)/);
   assert.match(shell, /window\.location\.replace\('#\/chat'\)/);
 });
 
@@ -125,10 +125,10 @@ test('top-bar pills: no Remote Browser pill anywhere; the one Engine pill is alw
     const { QuickToggles } = await load('/src/v2/components/QuickToggles.tsx');
     const off = render(React.createElement(QuickToggles), false);
     assert.doesNotMatch(off, /Remote Browser/);
-    assert.match(off, /Engine/, 'the Engine pill is the one way into Engine: always drawn');
+    assert.match(off, /Models/, 'the Models pill is the one way into the Models page: always drawn');
     const on = render(React.createElement(QuickToggles), true);
     assert.doesNotMatch(on, /Remote Browser/, 'the pill was a fake switch and a duplicate door');
-    assert.match(on, /Engine/);
+    assert.match(on, /Models/);
   });
 });
 
@@ -331,16 +331,16 @@ test('whole shell, rendered: the rail offers only what is real, and the one top 
     for (const re of [/Scheduled/, /Daily brief/, /Agents/, /Diary/]) assert.doesNotMatch(member, re, `a member sees no ${re}`);
     assert.doesNotMatch(member, /Models/, 'the rail has no Models row: the Engine pill at the top right is the one way in (L38 PR 3)');
     assert.doesNotMatch(member, />Chat</, 'New chat is the one chat door in the rail');
-    assert.deepEqual(modes(memberHtml), [], 'one mode, so no switch');
+    assert.deepEqual(modes(memberHtml), ['classic', 'make'], 'Chat and Make stay reachable in the top switch');
     // The same member once the Agents backend answers: the switch is Agents | Chat | Diary, in that order. The rail has no Agents or Diary row: the switch is the way in.
     const withBackendHtml = render(shell(), false, { user: { role: 'member', diaryEnabled: true }, agentsAvailable: true });
-    assert.deepEqual(modes(withBackendHtml), ['agent', 'classic', 'diary']);
+    assert.deepEqual(modes(withBackendHtml), ['agent', 'classic', 'diary', 'make']);
     for (const re of [/Agents/, /Daily brief/, /Diary/, /Scheduled/]) assert.doesNotMatch(rail(withBackendHtml), re, `the rail has no ${re} row`);
     // An administrator alone does not get Agents: the server has to say it is on for the account.
-    assert.deepEqual(modes(render(shell(), false, { user: { role: 'admin' } })), ['classic', 'diary']);
+    assert.deepEqual(modes(render(shell(), false, { user: { role: 'admin' } })), ['classic', 'diary', 'make']);
     // Switch ON: the real beta piece comes back (Diary for an account that has it off), nothing with sample data.
-    assert.deepEqual(modes(render(shell(), true, { user: { role: 'admin', diaryEnabled: false } })), ['classic', 'diary']);
-    assert.deepEqual(modes(render(shell(), false, { user: { role: 'admin', diaryEnabled: false } })), [], 'Diary off for the account and the switch off: nothing to switch to');
+    assert.deepEqual(modes(render(shell(), true, { user: { role: 'admin', diaryEnabled: false } })), ['classic', 'diary', 'make']);
+    assert.deepEqual(modes(render(shell(), false, { user: { role: 'admin', diaryEnabled: false } })), ['classic', 'make'], 'Diary off for the account and the switch off: Chat and Make only');
     for (const re of [/Scheduled/, /Daily brief/]) assert.doesNotMatch(rail(render(shell(), true, { user: { role: 'admin' } })), re, `ON does not show ${re}`);
   });
 });
@@ -430,10 +430,10 @@ test('compactCount never prints 1000.0 K and the shell fixes an unknown hash typ
 test('members get a read-only Models page: Models, their own Connections and Usage; administrators keep every area', () => {
   const src = read('surfaces', 'Engine.tsx');
   assert.match(src, /MEMBER_ENGINE_TABS = \['models', 'live', 'connections', 'usage'\]/);
-  assert.match(src, /allowedTabs\.includes\(sub\)/, 'a member deep link to #/engine/autotune falls back to Models');
-  // The main sections are filtered by the same allowed list (Get a model is not a member area).
-  assert.match(src, /\['get', t\('engine\.tab\.get'\)\][\s\S]*?\.filter\(\(\[id\]\) => allowedTabs\.includes\(id\)\)/);
-  for (const t of ['get', 'autotune', 'memory']) assert.match(src, new RegExp(`\\{tab === '${t}' && isAdmin && `), t);
+  assert.match(src, /const \[getOpen, setGetOpen\] = useState\(\(\) => isAdmin && initialFocus === 'get'\);/);
+  assert.match(src, /const \[tuneOpen, setTuneOpen\] = useState\(\(\) => isAdmin && initialFocus === 'autotune'\);/);
+  assert.match(src, /const \[memoryOpen, setMemoryOpen\] = useState\(\(\) => isAdmin && initialFocus === 'memory'\);/);
+  assert.match(src, /\{isAdmin && getOpen && \(/);
   assert.match(src, /engine\.memberNote/);
   assert.doesNotMatch(src, /ClassicModelsLink|href="\/models"/, 'no link to the classic Models page');
   assert.match(src, /session \? session\.user\.role === 'admin' : false/, 'no session = member, the safe side');

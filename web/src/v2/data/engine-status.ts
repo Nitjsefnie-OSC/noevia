@@ -10,9 +10,10 @@ export interface EngineStatsState {
 }
 
 /** The real engine state from GET /api/stats, with whether the latest poll failed. */
-export function useEngineStatsState(pollMs = 30_000): EngineStatsState {
+export function useEngineStatsState(pollMs = 30_000, enabled = true): EngineStatsState {
   const [state, setState] = useState<EngineStatsState>({ stats: null, failed: false });
   useEffect(() => {
+    if (!enabled) return;
     let live = true;
     const read = () => {
       if (document.visibilityState !== 'visible') return;
@@ -23,7 +24,7 @@ export function useEngineStatsState(pollMs = 30_000): EngineStatsState {
     read();
     const timer = window.setInterval(read, pollMs);
     return () => { live = false; window.clearInterval(timer); };
-  }, [pollMs]);
+  }, [pollMs, enabled]);
   return state;
 }
 

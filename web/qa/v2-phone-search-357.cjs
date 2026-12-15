@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Playwright check for noevia-web#357: on a phone there was no touch way to search chats (the chat filter opened only with Ctrl/Cmd+K).
-// The phone drawer "Chats and projects" now has a Search chats button. At 390x844 (touch) this checks, against the offline stub server
+// The phone drawer "Chats" now has a Search chats button. At 390x844 (touch) this checks, against the offline stub server
 // (synthetic data only): the button is in the drawer with its name and a hit area of at least 44x44 px; a tap opens the filter field and
 // focuses it; typing narrows the chat list; no keyboard shortcut is used. At 1280x800 the desktop rail's own Search button still opens it
 // and the drawer button is not there.
@@ -62,7 +62,7 @@ async function phoneRun(browser) {
   await p.waitForTimeout(600);
   await signIn(p);
 
-  const histBtn = p.locator('button[aria-label="Chats and projects"]');
+  const histBtn = p.locator('button[aria-label="Chats"]');
   await histBtn.waitFor({ state: 'visible', timeout: 5000 });
   await histBtn.tap();
   const dlg = p.locator('[role="dialog"]');
@@ -106,7 +106,7 @@ async function desktopRun(browser) {
   await signIn(p);
   const nav = p.locator('nav[aria-label="Main"]');
   await nav.waitFor({ state: 'visible', timeout: 5000 });
-  check((await p.locator('button[aria-label="Chats and projects"]').count()) === 0, '1280: no phone drawer button on the desktop layout');
+  check((await p.locator('button[aria-label="Chats"]').count()) === 0, '1280: no phone drawer button on the desktop layout');
   const railSearch = nav.getByRole('button', { name: 'Search chats' });
   check((await railSearch.count()) === 1, '1280: exactly one Search chats button (the rail header), none added by the phone drawer');
   await railSearch.click();
