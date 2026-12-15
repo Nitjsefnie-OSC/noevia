@@ -908,6 +908,26 @@ pub fn router_with_app(
         })
         .layer(DefaultBodyLimit::max(BODY_LIMIT)),
     );
+    // Sign-in slice 3c: Node's chat runs a turn on the account's Claude subscription (cli_provider_routes.rs).
+    let (turn_store, turn_app) = (store.clone(), app.clone());
+    router = router.route(
+        "/v1/cli/turn",
+        post(move |headers: HeaderMap, raw: Bytes| {
+            let (store, app) = (turn_store.clone(), turn_app.clone());
+            async move {
+                if !authorised(&store, &headers) {
+                    return error(StatusCode::UNAUTHORIZED, "unauthorised");
+                }
+                let Some(app) = app else {
+                    return error(StatusCode::SERVICE_UNAVAILABLE, "unavailable");
+                };
+                crate::cli_provider_routes::internal_turn(&app, &raw).await
+            }
+        })
+        .layer(DefaultBodyLimit::max(
+            cli_runner_proto::MAX_TURN_PROMPT + 4 * 1024,
+        )),
+    );
     // Row V: the code-sandbox egress control (code_egress.rs), same secret.
     for op in ["status", "grant", "activity", "revoke", "forget"] {
         let (store, app) = (store.clone(), app.clone());

@@ -359,7 +359,7 @@ pub(crate) fn view(
         from_shared_file: false,
     }];
     for raw in provider_rows::read_shared(data_dir).unwrap_or_default() {
-        if has_string_id(&raw, &dep.id) {
+        if has_string_id(&raw, &dep.id) || is_claude_cli(&raw) {
             continue;
         }
         let (key, unreadable) = open_key(&raw, raw.get("id"), keys, KeyFile::Shared);
@@ -386,7 +386,7 @@ pub(crate) fn view(
                 continue;
             }
             seen.push(id);
-            if raw.get("shared").truthy() || has_string_id(&raw, &dep.id) {
+            if raw.get("shared").truthy() || has_string_id(&raw, &dep.id) || is_claude_cli(&raw) {
                 continue;
             }
             let (key, unreadable) = open_key(&raw, &stored_id, keys, KeyFile::User(user));
@@ -403,6 +403,31 @@ pub(crate) fn view(
 
 pub(crate) fn is_chatgpt(raw: &JValue) -> bool {
     raw.get("kind").as_str() == Some(CHATGPT_KIND)
+}
+
+/// The id and kind of the account's own Claude subscription row (sign-in slice 3c). It is never stored: the listing
+/// adds it for an account signed in to Claude Code through the CLI runner while `cliSignIn` and `cliTurns` are on.
+pub(crate) const CLAUDE_CLI: &str = "claude-cli";
+
+/// Whether a stored row claims to be the Claude subscription row (by id or kind). Such a row is dropped from every
+/// view (listing, slots, `/v1`): the real one is never on disk, so a stored one is only ever hand-made.
+pub(crate) fn is_claude_cli(raw: &JValue) -> bool {
+    raw.get("id").as_str() == Some(CLAUDE_CLI) || raw.get("kind").as_str() == Some(CLAUDE_CLI)
+}
+
+/// The Claude subscription row as the listing shows it: the account's own, private, a frontier cloud model reached
+/// through the account's own signed-in CLI, for turns its owner starts in a browser only.
+fn claude_cli_row() -> JValue {
+    JValue::obj([
+        ("id", JValue::Str(CLAUDE_CLI.into())),
+        ("label", JValue::Str("Claude (your subscription)".into())),
+        ("kind", JValue::Str(CLAUDE_CLI.into())),
+        ("external", JValue::Bool(true)),
+        ("shared", JValue::Bool(false)),
+        ("connection", JValue::Str("connected".into())),
+        ("class", JValue::Str("cloud_frontier".into())),
+        ("interactiveOnly", JValue::Bool(true)),
+    ])
 }
 
 /// Whether a row is shared: the file it lives in says so, or its own flag does. A row in
@@ -962,6 +987,7 @@ async fn list(app: &Arc<App>, data_dir: PathBuf, who: Who) -> Response<Body> {
             eprintln!("noevia-server: ChatGPT provider row not written ({e})");
         }
     }
+    let claude_cli = crate::cli_provider_routes::claude_signed_in(app, &who.user).await;
     let user = who.user.clone();
     let admin = who.admin;
     let ai_providers = app.config.ai_providers;
@@ -992,7 +1018,12 @@ async fn list(app: &Arc<App>, data_dir: PathBuf, who: Who) -> Response<Body> {
     })
     .await;
     match rows {
-        Ok(rows) => answer(200, &JValue::obj([("providers", JValue::Arr(rows))])),
+        Ok(mut rows) => {
+            if claude_cli {
+                rows.push(claude_cli_row());
+            }
+            answer(200, &JValue::obj([("providers", JValue::Arr(rows))]))
+        }
         Err(_) => failed(),
     }
 }

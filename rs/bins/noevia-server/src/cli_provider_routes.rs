@@ -810,6 +810,84 @@ async fn events(
     sse_response(rx)
 }
 
+/// The body of Node's internal turn call: the account and exactly what its owner typed (`deny_unknown_fields`).
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InternalTurnBody {
+    #[serde(rename = "userId")]
+    user_id: String,
+    prompt: String,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    effort: Option<String>,
+}
+
+/// `POST /v1/cli/turn` on the internal store listener (project_store.rs: loopback, `x-noevia-store-token`; slice 3c).
+/// Node's chat calls it for a chat on the account's Claude subscription row, with the signed-in person's own account
+/// and only the message they typed; Rust-native dispatch will call the same path once the native executor runs chats.
+/// The same rules as `POST …/claude/turn`: `cliSignIn` and `cliTurns` on (404 otherwise), the body exactly `{userId,
+/// prompt, model?, effort?}` (400 otherwise), and the same SSE answer; the caller going away cancels the turn.
+pub async fn internal_turn(app: &App, raw: &[u8]) -> Response<Body> {
+    if !app.config.cli_sign_in || !app.config.cli_turns {
+        return not_found();
+    }
+    let Some(paths) = app.config.cli_runner.clone() else {
+        return unavailable();
+    };
+    if raw.len() > TURN_BODY_LIMIT {
+        return too_large();
+    }
+    let Ok(b) = serde_json::from_slice::<InternalTurnBody>(raw) else {
+        return refused(Refusal::BadRequest);
+    };
+    if b.user_id.is_empty() || b.user_id.len() > 200 || b.user_id.chars().any(char::is_control) {
+        return refused(Refusal::BadRequest);
+    }
+    let turn = TurnRequest {
+        prompt: b.prompt,
+        model: b.model,
+        effort: b.effort,
+    };
+    if !turn.is_valid() {
+        return refused(Refusal::BadRequest);
+    }
+    turn_stream(&paths, &b.user_id, Cli::Claude, turn).await
+}
+
+/// How long the provider listing waits for the runner's answer about Claude (a slow or down runner hides the row).
+const LISTING_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Whether `user` may see the Claude subscription row (sign-in slice 3c): `cliSignIn` and `cliTurns` on, a runner
+/// configured, and the runner says this account is signed in to Claude Code. Anything else, the runner down or slow
+/// included, is `false`.
+pub(crate) async fn claude_signed_in(app: &App, user: &str) -> bool {
+    if !app.config.cli_sign_in || !app.config.cli_turns {
+        return false;
+    }
+    let Some(paths) = app.config.cli_runner.as_ref() else {
+        return false;
+    };
+    match call_within(
+        LISTING_TIMEOUT,
+        paths,
+        user,
+        Op::Status,
+        Some(Cli::Claude),
+        RunnerRequest::default(),
+    )
+    .await
+    {
+        Ok(c) if c.answer.ok => c
+            .answer
+            .providers
+            .unwrap_or_default()
+            .iter()
+            .any(|f| f.cli == Cli::Claude && f.state == "signed_in"),
+        _ => false,
+    }
+}
+
 /// The runner could not wipe an account (unreachable, or it refused).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WipeFailed;

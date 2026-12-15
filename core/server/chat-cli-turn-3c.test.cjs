@@ -1,0 +1,103 @@
+'use strict';
+// Needs dav-parse.wasm: provider egress is Rust-only since #1071. Skipped without it unless DAV_PARSE_WASM_REQUIRED=1.
+if (!require('node:fs').existsSync(process.env.DAV_PARSE_WASM || require('./dav-parse-wasm.cjs').DEFAULT_WASM) && process.env.DAV_PARSE_WASM_REQUIRED !== '1') {
+  require('node:test').test('needs dav-parse.wasm (not built)', { skip: 'dav-parse.wasm not built' }, () => {});
+  return;
+}
+
+// Sign-in slice 3c through the chat handler: a chat on the account's Claude subscription row sends only the message
+// the person typed, to the Rust front's internal turn path, never to a provider URL; a Diary chat on it sends nothing
+// anywhere. Synthetic only: a fake internal store listener stands in for the Rust front.
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const http = require('node:http');
+const os = require('node:os');
+const path = require('node:path');
+const { EventEmitter } = require('node:events');
+const { createChatHandler } = require('./chat.cjs');
+const { createToolExchange } = require('./tool-exchange.cjs');
+const { createVisionProbe } = require('./vision.cjs');
+const cliTurn = require('./cli-turn-client.cjs');
+
+const TOKEN = 'synthetic-store-token-0123456789abcdef';
+
+async function fakeStore(t) {
+  const seen = [];
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      seen.push({ url: req.url, body });
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.end(['{"t":"turn","ev":{"type":"text","text":"from claude"}}', '{"t":"turn","ev":{"type":"result","usage":{}}}', '{"t":"end"}'].map((d) => `data: ${d}\n\n`).join(''));
+    });
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const saved = { port: process.env.NOEVIA_PROJECT_STORE_PORT, token: process.env.NOEVIA_PROJECT_STORE_TOKEN };
+  process.env.NOEVIA_PROJECT_STORE_PORT = String(server.address().port);
+  process.env.NOEVIA_PROJECT_STORE_TOKEN = TOKEN;
+  t.after(() => {
+    server.close();
+    for (const [k, v] of [['NOEVIA_PROJECT_STORE_PORT', saved.port], ['NOEVIA_PROJECT_STORE_TOKEN', saved.token]]) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+  });
+  return seen;
+}
+
+async function run(t, body, extra = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-cli-turn-3c-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const events = [], res = new EventEmitter(), replies = [];
+  res.writeHead = () => {}; res.write = (line) => { try { events.push(JSON.parse(line.slice(6))); } catch { events.push(line); } }; res.end = () => { res.writableEnded = true; res.emit('finish'); };
+  const requests = [];
+  const fetch = async (url, init) => { requests.push({ url: String(url), body: init?.body }); throw new Error('a provider URL was fetched'); };
+  const project = { id: 'fixture-project', name: 'Synthetic', model: 'claude-cli', provider: 'claude-cli', routing: 'manual', assets: [], files: [], ...extra.project };
+  const { handleChat } = createChatHandler({
+    modelManager: { enabled: true, props: async () => ({ ok: false, status: 404 }), health: async () => ({ ok: true, body: { all_models_loaded: [] } }) },
+    reasoningEffort: require('./reasoning-effort.cjs'), authService: { audit() {} }, crypto: require('node:crypto'), path, fs, fetch,
+    HISTORY_CAP: 20, DEFAULT_PROVIDER_ID: 'default', createToolExchange,
+    currentWorkspace: () => ({ userId: 'synthetic-user', dir, assetDir: () => '/synthetic-only' }),
+    getProject: () => project, getProvider: (id) => (id === cliTurn.PROVIDER_ID ? { ...cliTurn.providerRow(), capabilities: {} } : { id: 'default', baseUrl: 'http://default.invalid' }), providerHeaders: () => ({}),
+    autoRoles: () => null, classifyFastOrSmart: async () => 'fast', servedCatalogue: async () => [], modelsInstalled: async () => [],
+    missingRoles: () => [], staleRolesError: () => null, lastLoadedModel: () => null,
+    skillsIndexFor: () => [], visionDescriptions: new Map(), visionProbe: createVisionProbe({ fetchImpl: fetch }),
+    chatSkillRouter: { select: async () => ({ loaded: [] }) }, oauthServerIds: () => new Set(), accountReady: () => true, mcpOAuth: { connected: () => false },
+    chatToolRouter: { select: async (ids) => ({ ids, routed: false }) }, DEFAULT_TOOLBOXES: ['core'], CONNECTOR_BOXES: new Set(['gdrive']), connectedBoxes: () => [],
+    toolPolicy: { mode: () => 'allow' }, requestScope: { getStore: () => ({}) },
+    resolveTools: () => ({ tools: [], dropped: [], routes: [] }), isWriteTool: () => false, allToolboxes: () => [],
+    rag: { filesContext: async () => null }, prefill: { recordSample() {} }, reduceToolResult: () => ({ text: 'reduced' }), diaryExtras: require('./diary-extras.cjs'),
+    DIARY_BASE: 'http://fixture.invalid', TOOL_RESULT_CAP: 8000, json: (r, status, payload) => { replies.push({ status, payload }); }, saveChats() {}, endpointApproved: () => true, diaryHeaders: () => ({}),
+    ...extra.deps,
+    grantContext: async raw => require('../tests/server/chat-grant-fixture.cjs').context(raw, { holder: { kind: 'absent' } }), chatWideApproved: () => false, recordUsage() {}, recordToolUse() {}, executeToolCall: async () => 'unused', awaitApproval: async () => 'decline',
+  });
+  await handleChat({}, res, { projectId: project.id, chatId: 'fixture-chat', message: 'What I typed for Claude', ...body }, { user: { id: 'synthetic-user' } });
+  return { events, requests, replies };
+}
+
+test('a chat on the Claude subscription row sends only the typed message to the internal turn path', async (t) => {
+  const seen = await fakeStore(t);
+  const r = await run(t, {});
+  assert.equal(r.requests.length, 0, `no provider URL was fetched: ${JSON.stringify(r.requests)}`);
+  assert.equal(seen.length, 1, JSON.stringify(r.replies));
+  assert.equal(seen[0].url, '/v1/cli/turn');
+  const sent = JSON.parse(seen[0].body);
+  assert.deepEqual(Object.keys(sent).sort(), ['prompt', 'userId']);
+  assert.equal(sent.prompt, 'What I typed for Claude');
+  assert.equal(sent.userId, 'synthetic-user');
+  assert.ok(JSON.stringify(r.events).includes('from claude'), JSON.stringify(r.events).slice(0, 400));
+});
+
+test('a Diary chat, or the Diary project, on the Claude subscription row sends nothing anywhere', async (t) => {
+  const seen = await fakeStore(t);
+  for (const [label, body, extra] of [
+    ['diary space', { spaceId: 'diary' }, {}],
+    ['diary project', {}, { project: { id: require('./diary-extras.cjs').PROJECT_ID } }],
+  ]) {
+    const r = await run(t, body, extra);
+    assert.equal(seen.length, 0, `${label}: nothing reached Claude`);
+    assert.equal(r.requests.length, 0, `${label}: no provider URL was fetched`);
+    assert.ok(r.replies.some((x) => x.status >= 400) || r.events.length === 0, `${label}: refused ${JSON.stringify(r.replies)}`);
+  }
+});

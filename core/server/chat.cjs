@@ -1112,6 +1112,21 @@ function createChatHandler({
       }
       providerFetch = chatgptOAuth.fetchFor(ownerId, { conversation: chatId || spaceId || null });
     }
+    // Sign-in slice 3c: the account's own Claude subscription, through its signed-in Claude Code (cli-turn-client.cjs).
+    // Its owner's own chat only; the Rust front checks cliSignIn, cliTurns and the body again. Diary spaces and projects
+    // were refused above (egressRefusal: the row is external).
+    const cliTurn = require('./cli-turn-client.cjs');
+    if (cliTurn.isCliTurnProvider(provider)) {
+      // Diary hard hold: a subscription never sees a Diary chat, its extras or the Diary project, whatever else allows.
+      if (spaceId === 'diary' || spaceId === 'diary-extras' || (project?.id && project.id === diaryExtras.PROJECT_ID)) {
+        return json(res, 403, { error: 'Your Claude subscription is not available in Diary chats. Choose another provider in the model popup.' });
+      }
+      const ownerId = authn?.user?.id || null;
+      if (provider.shared || !ownerId || (chatWorkspace?.userId && chatWorkspace.userId !== ownerId)) {
+        return json(res, 403, { error: 'A Claude subscription belongs to one account and cannot be used here.' });
+      }
+      providerFetch = cliTurn.fetchFor(ownerId);
+    }
 
     // #1816/#1840: whether a creative turn moves to the Creative role. On this machine: only when it costs no model swap.
     // On an Inference machine: no local swap at all, so only when that machine answers; an unreachable one keeps the

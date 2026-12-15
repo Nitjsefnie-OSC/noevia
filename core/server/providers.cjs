@@ -18,6 +18,10 @@
  */
 function createProviderRegistry({ PROVIDERS, DEFAULT_PROVIDER_ID }) {
   function getProvider(id) {
+    // Sign-in slice 3c: the account's Claude subscription row is never stored (cli-turn-client.cjs); a stored row
+    // claiming its id is never used in its place.
+    const cliTurn = require('./cli-turn-client.cjs');
+    if (id === cliTurn.PROVIDER_ID) return { ...cliTurn.providerRow(), capabilities: {} };
     const normalized = id === 'lemonade' ? DEFAULT_PROVIDER_ID : id;
     const row = PROVIDERS.find((pr) => pr.id === normalized) || PROVIDERS.find((pr) => pr.id === DEFAULT_PROVIDER_ID) || null;
     // Effective capabilities travel on the row the chat sees, so consumers read data only.

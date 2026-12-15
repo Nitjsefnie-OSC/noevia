@@ -1183,3 +1183,174 @@ async fn cancel_stops_a_running_turn_and_a_closed_browser_cancels_it_too() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
+
+// ---- Slice 3c (server half): the account's Claude subscription row ----
+
+async fn claude_rows(addr: std::net::SocketAddr, cookie: &str) -> Vec<Value> {
+    let r = call(addr, "GET", "/api/providers", cookie, "").await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    r.json()["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["id"] == "claude-cli" || p["kind"] == "claude-cli")
+        .cloned()
+        .collect()
+}
+
+/// The row is listed only for an account signed in to Claude Code through the runner, only with `cliSignIn` and
+/// `cliTurns` on, and only to that account. A row stored on disk under that id or kind is never listed (and so never
+/// reaches slots or `/v1`, which read the same view).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_claude_subscription_row_is_its_signed_in_owner_s_only_with_both_flags() {
+    let w = World::new();
+    let _runner = Shutdown(Some(w.runner().await));
+    let on = front_with(&w, true, true).await;
+    let sign_in_only = front_with(&w, true, false).await;
+    // A hand-made stored row claiming the id, and another claiming the kind, in the member's own file.
+    std::fs::write(
+        w.data.join("users").join(B).join("providers.json"),
+        r#"{"providers":[{"id":"claude-cli","label":"planted","baseUrl":"http://127.0.0.1:9/v1"},{"id":"prov-planted","kind":"claude-cli","label":"planted too","baseUrl":"http://127.0.0.1:9/v1"}]}"#,
+    )
+    .unwrap();
+    assert!(
+        claude_rows(on, MEMBER).await.is_empty(),
+        "not signed in: no row, and no stored one"
+    );
+    let (login, _) = sign_in(on, MEMBER, "claude", "good-code").await;
+    let (_, done) = sse(
+        on,
+        &events_path("claude", &login),
+        MEMBER,
+        "",
+        "\"t\":\"status\"",
+        15,
+    )
+    .await;
+    assert!(done.contains("\"state\":\"signed_in\""), "{done}");
+    let rows = claude_rows(on, MEMBER).await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let row = &rows[0];
+    assert_eq!(row["id"], "claude-cli");
+    assert_eq!(row["label"], "Claude (your subscription)");
+    assert_eq!(row["shared"], false);
+    assert_eq!(row["interactiveOnly"], true);
+    assert_eq!(row["class"], "cloud_frontier");
+    assert!(
+        row.get("baseUrl").is_none() && row.get("apiKeyMasked").is_none(),
+        "{row}"
+    );
+    assert!(
+        claude_rows(sign_in_only, MEMBER).await.is_empty(),
+        "cliTurns off: no row"
+    );
+    assert!(
+        claude_rows(on, ADMIN).await.is_empty(),
+        "another account (not signed in): no row"
+    );
+}
+
+// ---- Slice 3c: Node's internal turn path (POST /v1/cli/turn on the store listener) ----
+
+const STORE_TOKEN: &str = "synthetic-store-token-0123456789abcdef";
+
+fn store_router(w: &World, turns: bool) -> axum::Router {
+    let env = HashMap::from([
+        ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9".to_string()),
+        ("UI_DATA_DIR", w.data.display().to_string()),
+        (
+            "NOEVIA_START_ID",
+            "0123456789abcdef0123456789abcdef".to_string(),
+        ),
+        ("NOEVIA_PROJECT_STORE_TOKEN", STORE_TOKEN.to_string()),
+        ("NOEVIA_FEATURE_CLI_SIGN_IN", "1".to_string()),
+        (
+            "NOEVIA_FEATURE_CLI_TURNS",
+            if turns { "1" } else { "0" }.to_string(),
+        ),
+        (
+            "NOEVIA_CLI_RUNNER_SOCKET",
+            w.run.join("runner.sock").display().to_string(),
+        ),
+    ]);
+    let app = App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
+    let store = noevia_server::project_store::Store {
+        data_dir: w.data.clone(),
+        token: STORE_TOKEN.into(),
+        switch: server_store::RustProjects::owned(),
+        start_id: "0123456789abcdef0123456789abcdef".into(),
+    };
+    noevia_server::project_store::router_with_app(store, None, Some(app))
+}
+
+async fn internal_turn(router: &axum::Router, token: Option<&str>, body: &str) -> (u16, String) {
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+    let mut req = axum::http::Request::builder()
+        .method("POST")
+        .uri("/v1/cli/turn")
+        .header("content-type", "application/json");
+    if let Some(t) = token {
+        req = req.header(noevia_server::project_store::TOKEN_HEADER, t);
+    }
+    let res = router
+        .clone()
+        .oneshot(req.body(axum::body::Body::from(body.to_owned())).unwrap())
+        .await
+        .unwrap();
+    let status = res.status().as_u16();
+    let bytes = tokio::time::timeout(Duration::from_secs(20), res.into_body().collect())
+        .await
+        .expect("the answer ended")
+        .unwrap()
+        .to_bytes();
+    (status, String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The internal path Node's chat uses: the store secret, both flags, exactly `{userId, prompt, model?, effort?}`, and
+/// the same SSE answer as the browser route, in the named account's own sidecar.
+#[tokio::test(flavor = "multi_thread")]
+async fn node_s_internal_turn_needs_the_secret_both_flags_and_exactly_the_typed_prompt() {
+    let w = World::new();
+    let _runner = Shutdown(Some(w.runner_with(true).await));
+    let on = store_router(&w, true);
+    let off = store_router(&w, false);
+    let ok = format!(r#"{{"userId":"{B}","prompt":"hi"}}"#);
+    assert_eq!(internal_turn(&on, None, &ok).await.0, 401);
+    assert_eq!(
+        internal_turn(&on, Some("wrong-token-0123456789abcdef0123"), &ok)
+            .await
+            .0,
+        401
+    );
+    assert_eq!(internal_turn(&off, Some(STORE_TOKEN), &ok).await.0, 404);
+    for bad in [
+        format!(r#"{{"userId":"{B}","prompt":"hi","space":"diary"}}"#),
+        format!(r#"{{"userId":"{B}","prompt":"hi","messages":[]}}"#),
+        format!(r#"{{"userId":"{B}","prompt":""}}"#),
+        r#"{"userId":"","prompt":"hi"}"#.to_owned(),
+        r#"{"prompt":"hi"}"#.to_owned(),
+        "not json".to_owned(),
+    ] {
+        assert_eq!(
+            internal_turn(&on, Some(STORE_TOKEN), &bad).await.0,
+            400,
+            "{bad}"
+        );
+    }
+    assert!(
+        !sidecar_home(&w).join("turns.jsonl").exists(),
+        "nothing reached a sidecar"
+    );
+    let (status, text) = internal_turn(&on, Some(STORE_TOKEN), &ok).await;
+    assert_eq!(status, 200, "{text}");
+    let frames = data_frames(&text);
+    assert_eq!(frames.last().unwrap()["t"], "end", "{text}");
+    assert!(
+        frames.iter().any(|f| f["ev"]["text"] == "echo:hi"),
+        "{text}"
+    );
+    let sent = std::fs::read_to_string(sidecar_home(&w).join("turns.jsonl")).unwrap();
+    let sent: Value = serde_json::from_str(sent.lines().next().unwrap()).unwrap();
+    assert_eq!(sent["prompt"], "hi");
+}
