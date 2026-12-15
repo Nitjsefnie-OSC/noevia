@@ -563,8 +563,8 @@ export function RailSearch({ collapsed }: { collapsed: boolean }) {
  * Only the list changes with the mode, and a page that belongs to no mode (Settings, Engine) keeps the mode you were in.
  */
 export function Rail({
-  surface, mode, collapsed, rail, onToggle, onSettings, livePanel, agentNav,
-}: { surface: Surface | null; mode: RailMode; collapsed: boolean; rail: RailEntry[]; onToggle: () => void; onSettings: () => void; agentNav: AgentNav; /** The live engine panel's switch (shown only where there is room for the panel). */ livePanel?: { open: boolean; onToggle: () => void } }) {
+  surface, mode, collapsed, rail, onToggle, onSettings, livePanel, agentNav, homeHref = '#/agents',
+}: { surface: Surface | null; mode: RailMode; collapsed: boolean; rail: RailEntry[]; onToggle: () => void; onSettings: () => void; agentNav: AgentNav; /** Where the top-left brand link opens (default landing: Agents home, or Chat when Agents is off). */ homeHref?: string; /** The live engine panel's switch (shown only where there is room for the panel). */ livePanel?: { open: boolean; onToggle: () => void } }) {
   const t = useT();
   return (
     <nav
@@ -573,7 +573,7 @@ export function Rail({
       className={cn('side print:hidden transition-width duration-sheet ease-snap', collapsed ? 'collapsed w-rail-collapsed' : 'w-rail')}
     >
       <div className="side-head">
-        {!collapsed && <span className="brand"><NoeviaMark className="logo" />Noevia</span>}
+        {!collapsed && <a href={homeHref} data-brand-home="" aria-label={t('shell.nav.homeLink')} className="brand"><NoeviaMark className="logo" />Noevia</a>}
         {!collapsed && <span className="sp" />}
         {livePanel && !collapsed && (
           <button type="button" className="icon-btn" data-live-panel-toggle aria-pressed={livePanel.open} aria-label={livePanel.open ? t('engine.anim.toggleHide') : t('engine.anim.toggleShow')} title={livePanel.open ? t('engine.anim.toggleHide') : t('engine.anim.toggleShow')} onClick={livePanel.onToggle}>
