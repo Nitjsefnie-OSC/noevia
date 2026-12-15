@@ -13,6 +13,7 @@ nobody else types or sees a code, a token or a password.
 
 | Row | How | Pass |
 |---|---|---|
+| R-START | Right after the runner's first start in the real container: `docker logs <runner>` and `R <runner> sh -c 'ls -l /proc/$(pgrep -o -f "cli-runner$")/fd'` | the log has `cli-runner: listening` and no `refusing to start`; the runner holds no descriptor it did not open itself. The runner refuses to start while it holds an inherited descriptor without close-on-exec (Docker, tini or a wrapper could pass one), and says which (`inherited descriptor N -> target`): fix the start, never the check |
 | R-CRED | CI credential guard + canary at the release head | guard rc 0; canary test passes |
 | R-FRESH | Owner, fresh account state: open the page, press **Sign in** on Claude Code | the terminal opens with the CLI's own login already running; zero setup |
 | R-LOGIN-claude | Owner completes Anthropic's own page and pastes the code into the terminal | row shows "Signed in" with the plan |
