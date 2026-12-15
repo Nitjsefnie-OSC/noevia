@@ -5,7 +5,8 @@
 #
 #   check-cli-homes.sh scan <script>...       exit 1 naming file:line when a script would (real comments are skipped: a `#` that
 #                                             is unquoted and starts a word; a backslash continuation is one command)
-#   check-cli-homes.sh snapshot <state-file>  record the image, mount point and key (device:inode, owner, mode)
+#   check-cli-homes.sh snapshot <state-file>  record the image, mount point and key (device:inode, owner, mode); once the
+#                                             image exists, first run the host's cli-homes.sh backup-check (refuses on failure)
 #   check-cli-homes.sh verify <state-file>    exit 1 when any of them is gone, replaced, re-owned or re-moded since
 #
 # lib.sh kit_conf runs `scan` over the kit's own scripts before any kit step; cutover-run.sh runs `scan` on itself and
@@ -17,7 +18,7 @@ IMG=${CLI_HOMES_IMG:-/mnt/docker/appdata/cowork/cli-homes.img}
 MNT=${CLI_HOMES_MNT:-/mnt/docker/appdata/cowork/cli-homes}
 KEY=${CLI_HOMES_KEY:-/mnt/docker/noevia-secrets/cli-homes.key}
 # A line that names the homes, its image or its key, or the variables that hold them.
-NAMES='cli-homes|CLI_HOMES|noevia-cli-homes'
+NAMES='cli-homes|CLI_HOMES|noevia-cli-homes|noevia-secrets'
 # What such a line must never do to them.
 VERBS='(^|[^A-Za-z0-9_.-])(rm|rmdir|unlink|mv|shred|truncate|dd|chown|chgrp|chmod|setfacl|chattr|install|mkdir|cp|rsync|tar|mkfs(\.[a-z0-9]+)?|wipefs|luksFormat|luksErase|erase|create)([^A-Za-z0-9_-]|$)|--delete|-delete|>[^&]'
 # Removing Compose or Docker volumes. Matched on ONE simple command at a time (split_cmds), with its quotes taken out, so a
@@ -181,6 +182,13 @@ case "${1:-}" in
   scan) shift; [ $# -gt 0 ] || { echo "usage: check-cli-homes.sh scan <script>..." >&2; exit 64; }
     scan "$@"; rc=$?; [ $rc -eq 0 ] && echo "cli_homes_scan=ok files=$#"; exit $rc ;;
   snapshot) [ -n "${2:-}" ] || { echo "usage: check-cli-homes.sh snapshot <state-file>" >&2; exit 64; }
+    # T2 F7: once the homes exist, every cutover also proves that no backup can copy them (the host's copy of
+    # deploy/cli-runner/cli-homes.sh, CLI_HOMES_TOOL). No homes yet: nothing to check.
+    if [ -e "$IMG" ]; then
+      TOOL=${CLI_HOMES_TOOL:-/mnt/docker/appdata/cowork/tools/cli-runner/cli-homes.sh}
+      [ -f "$TOOL" ] || { echo "cli_homes_backup=REFUSED (no $TOOL to check the backup settings)"; exit 1; }
+      bash "$TOOL" backup-check || { echo "cli_homes_backup=REFUSED"; exit 1; }
+    fi
     if ident > "$2"; then echo "cli_homes_snapshot=$2"; exit 0; fi
     echo "check-cli-homes: cannot write $2" >&2; exit 1 ;;
   verify) [ -f "${2:-}" ] || { echo "usage: check-cli-homes.sh verify <state-file>" >&2; exit 64; }

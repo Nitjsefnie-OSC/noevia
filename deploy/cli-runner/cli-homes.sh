@@ -7,7 +7,8 @@
 #   cli-homes.sh close    unmount and lock (idempotent): the release stop; refuses while cli-runner runs
 #   cli-homes.sh status   one line: image, key, open, mounted, marker
 #   cli-homes.sh backup-check   refuses (exit 1) unless no backup can hold the plaintext homes or the key (SEC-1 K1/K3);
-#                         `create` and release-hooks.sh `start` run it first
+#                         `create`, `open`, release-hooks.sh `start`, the kit's check-cli-homes.sh `snapshot` and
+#                         backup-prerun.sh (the Appdata Backup pre-run script) run it first
 #
 # Paths (environment, defaults for the production host's appdata root):
 #   CLI_HOMES_IMG    /mnt/docker/appdata/cowork/cli-homes.img   the LUKS2 image (not backed up: see README "Backup")
@@ -39,44 +40,100 @@ MKFS=${CLI_HOMES_MKFS:-mkfs.ext4}
 MOUNTPOINT=${CLI_HOMES_MOUNTPOINT:-mountpoint}
 DOCKER=${CLI_HOMES_DOCKER:-docker}
 JQ=${CLI_HOMES_JQ:-jq}
+# Test hooks only (deploy/release-kit/tests): the owner the key and its directory must have (root on the host).
+export CLI_HOMES_ROOT_UID=${CLI_HOMES_ROOT_UID:-0} CLI_HOMES_ROOT_GID=${CLI_HOMES_ROOT_GID:-0}
 
 die() { echo "cli-homes: $*" >&2; exit 1; }
 is_open() { [ -e "$DEV" ] || "$CRYPTSETUP" status "$NAME" >/dev/null 2>&1; }
 is_mounted() { "$MOUNTPOINT" -q "$MNT"; }
-# `$1` is `$2` or inside it (path components, not string prefixes).
+# `$1` is `$2` or inside it, by whole path components (never a string prefix: /bootstrap is not under /boot).
 under() { case "${1%/}/" in "${2%/}"/*) return 0 ;; esac; return 1; }
 
-# SEC-1 K1/K3: no backup may hold the plaintext homes, and none may hold the key (a backup set with the key next to
-# the image would make the encryption worthless). The image itself is not backed up either: losing the disk means
-# signing in again. Reads the Appdata Backup settings; prints no value from them.
+# A path as the host resolves it (T2 F5): surrounding blanks trimmed, `..`, `.` and `//` folded and symlinks of existing
+# components followed (`realpath -m`). Empty input fails.
+canon() {
+  local p
+  p=$(printf '%s' "$1" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+  [ -n "$p" ] || return 1
+  realpath -m -- "$p"
+}
+
+# The Unraid name of a canonical path, so aliases compare equal (T2 F5): the same file is
+# /mnt/user/<share>/r, /mnt/user0/<share>/r, /mnt/cache/<share>/r, /mnt/diskN/<share>/r and /mnt/<pool>/<share>/r.
+#   share:<share>/r   a path inside a share, under any of those roots
+#   root:<name>       a root itself (/mnt/user, /mnt/cache, /mnt/disk1, a pool): it holds every share
+#   all:              /mnt itself
+#   abs:<path>        anything else (/boot/..., /var/...)
+share_rel() {
+  case "$1" in
+    /mnt) echo "all:" ;;
+    /mnt/*/*) local r=${1#/mnt/}; echo "share:${r#*/}" ;;
+    /mnt/*) echo "root:${1#/mnt/}" ;;
+    *) echo "abs:$1" ;;
+  esac
+}
+
+# Whether a backed-up path `$1` (canonical) holds `$2` (canonical), across aliases.
+covers() {
+  local a b; a=$(share_rel "$1"); b=$(share_rel "$2")
+  case "$a" in
+    all:) case "$b" in share:*|root:*|all:) return 0 ;; esac; return 1 ;;
+    root:*) case "$b" in share:*) return 0 ;; root:*) [ "$a" = "$b" ]; return ;; esac; return 1 ;;
+  esac
+  [ "${a%%:*}" = "${b%%:*}" ] || return 1
+  under "${b#*:}" "${a#*:}"
+}
+
+# Owner uid, group uid and mode (octal) of a path; the test suite may set the owner it expects (CLI_HOMES_ROOT_UID).
+ident_of() { stat -c '%u %g %a' -- "$1" 2>/dev/null; }
+
+# SEC-1 K1/K3, T2 F5-F8: no backup may hold the plaintext homes, and none may hold the key (a backup set with the key
+# next to the image would make the encryption worthless). The image itself is not backed up either: losing the disk
+# means signing in again. Reads the Appdata Backup settings; prints paths from them, never anything else.
 backup_check() {
-  for bad in /boot /mnt/docker/appdata /mnt/user/appdata /mnt/cache/appdata; do
-    under "$KEY" "$bad" && die "refused: the key $KEY is under $bad, which a backup covers (flash or appdata); put it in a root-only directory outside both (README \"Key\")"
-  done
+  local root_uid=${CLI_HOMES_ROOT_UID:-0} cmnt cimg ckey kdir line c
+  cmnt=$(canon "$MNT") && cimg=$(canon "$IMG") && ckey=$(canon "$KEY") || die "refused: an empty path"
+  kdir=$(dirname "$ckey")
+  # The key: never on the flash (flash backup copies all of /boot; Unraid Connect may copy it off the host), never in
+  # the appdata share on any /mnt root (array disk, cache or pool).
+  under "$ckey" /boot && die "refused: the key $KEY is on the flash (/boot), which a backup covers"
+  case "$(share_rel "$ckey")" in share:appdata|share:appdata/*) die "refused: the key $KEY is in the appdata share, which a backup covers" ;; esac
+  # T2 F6: the key's directory is a user share on this host, so New Permissions or a share export could open it up.
+  # Root-only it must be, every time (a file that exists must be root:root 0400, its directory root 0700).
+  if [ -e "$kdir" ]; then
+    case "$(ident_of "$kdir")" in "$root_uid "*" 700") ;; *) die "refused: $kdir must be owned by root with mode 0700 (it is $(ident_of "$kdir"))" ;; esac
+  fi
+  if [ -e "$ckey" ]; then
+    [ "$(ident_of "$ckey")" = "$root_uid ${CLI_HOMES_ROOT_GID:-0} 400" ] || die "refused: the key must be root:root 0400 (it is $(ident_of "$ckey"))"
+  fi
   if [ ! -e "$BACKUP_CONF" ]; then
     [ "${CLI_HOMES_NO_APPDATA_BACKUP:-}" = 1 ] \
       || die "refused: no Appdata Backup settings at $BACKUP_CONF (set CLI_HOMES_NO_APPDATA_BACKUP=1 only when no backup plugin runs)"
     echo "cli-homes: backup_check=ok (no Appdata Backup)"; return 0
   fi
   command -v "$JQ" >/dev/null 2>&1 || die "refused: jq is needed to read $BACKUP_CONF"
-  local excl incl line
-  excl=$("$JQ" -r '.globalExclusions // "" | if type == "string" then . else join("\n") end' "$BACKUP_CONF" 2>/dev/null | tr -d '\r') \
+  local excl incl
+  excl=$("$JQ" -r '.globalExclusions // "" | if type == "string" then . else join("\n") end' "$BACKUP_CONF" 2>/dev/null | tr '\r' '\n') \
     || die "refused: cannot read the exclusions in $BACKUP_CONF"
-  incl=$("$JQ" -r '.includeFiles // "" | if type == "string" then . else join("\n") end' "$BACKUP_CONF" 2>/dev/null | tr -d '\r') \
+  incl=$("$JQ" -r '.includeFiles // "" | if type == "string" then . else join("\n") end' "$BACKUP_CONF" 2>/dev/null | tr '\r' '\n') \
     || die "refused: cannot read the extra files in $BACKUP_CONF"
+  # The plugin splits these lists on /\r?\n|\r/: a lone CR separates entries too, so CR becomes a newline (deleting it
+  # would merge two entries into one path that is neither). Empty lines are skipped below.
+  # T2 F8: the plugin compares the container mapping's host path with its exclusions as written; a parent or an alias
+  # is not proven to work. Only the exact mount point (as the compose bind names it) counts.
   local found=0
   while IFS= read -r line; do
-    [ -n "$line" ] || continue
-    if [ "${line%/}" = "${MNT%/}" ] || under "$MNT" "$line"; then found=1; fi
+    c=$(canon "$line") || continue
+    [ "$c" = "$cmnt" ] && found=1
   done <<<"$excl"
-  [ "$found" = 1 ] || die "refused: add $MNT to Appdata Backup's global exclusions first (the plugin backs up container mappings, and this one is the plaintext homes)"
+  [ "$found" = 1 ] || die "refused: add exactly $MNT to Appdata Backup's global exclusions first (the plugin backs up container mappings, and this one is the plaintext homes)"
   while IFS= read -r line; do
-    [ -n "$line" ] || continue
-    for p in "$MNT" "$IMG" "$KEY"; do
-      under "$p" "$line" && die "refused: $p is inside the backed-up extra path $line"
+    c=$(canon "$line") || continue
+    for p in "$cmnt" "$cimg" "$ckey"; do
+      covers "$c" "$p" && die "refused: $p is inside the backed-up extra path $line"
     done
-    under "$line" "$MNT" && die "refused: the backed-up extra path $line is inside the homes"
-    under "$line" "$(dirname "$KEY")" && die "refused: the backed-up extra path $line is inside the key's directory"
+    covers "$cmnt" "$c" && die "refused: the backed-up extra path $line is inside the homes"
+    covers "$kdir" "$c" && die "refused: the backed-up extra path $line is inside the key's directory"
   done <<<"$incl"
   echo "cli-homes: backup_check=ok"
 }
@@ -99,6 +156,8 @@ case "${1:-}" in
     echo "cli-homes: created and open at $MNT"
     ;;
   open)
+    # T2 F7: the array-start hook runs this too; Docker restarts cli-runner as soon as the homes are mounted.
+    backup_check
     [ -f "$IMG" ] || die "no image at $IMG (run create once)"
     [ -r "$KEY" ] || die "no key at $KEY: the homes stay locked (a person restores the key; see README)"
     is_open || "$CRYPTSETUP" open --type luks2 --key-file "$KEY" "$IMG" "$NAME"

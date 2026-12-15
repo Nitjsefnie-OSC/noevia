@@ -60,11 +60,26 @@ person signs in again (one click and the provider's own page); no backup can eve
 - The plugin's **extra files** must not contain the mount point, the image or the key (today they include
   `/mnt/docker/appdata/cowork/config`, so nothing of ours may live there).
 - The key is not on the flash (`flashBackup` copies all of `/boot`, and Unraid Connect may copy it off the host)
-  and not under appdata.
-- `cli-homes.sh backup-check` checks all of this from `/boot/config/plugins/appdata.backup/config.json` (read only,
-  prints no values). `cli-homes.sh create` and `release-hooks.sh start` run it first and refuse to go on. With no
+  and not in the `appdata` share.
+- The key's directory is on a user share (any top-level directory of a pool is one), so the share is not what keeps
+  it private: the owner and mode are. `backup-check` refuses unless the directory is root-owned 0700 and the key is
+  root:root 0400; file shares then cannot read it, whatever the share settings say. Turn the share's export off as
+  well (release prep).
+- Paths are compared as shares, not as strings: each path is trimmed and canonicalised (`realpath -m`), and
+  `/mnt/user/S`, `/mnt/cache/S`, `/mnt/disk1/S` or any pool's `/mnt/<pool>/S` all count as share `S`. So an
+  exclusion or an extra path written through another alias is still matched, and a longer look-alike name
+  (`cli-homes2`) is not.
+- The exclusion must be **exactly** the mount point (in any alias). An excluded parent is not accepted: whether the
+  plugin applies a directory exclusion to container mappings below it is not proven, so the check asks for the path
+  it can prove.
+- `cli-homes.sh backup-check` checks all of this from `/boot/config/plugins/appdata.backup/config.json` (read only;
+  it prints paths and modes, never the key or other settings). It runs first in `create`, `open`,
+  `release-hooks.sh start` and the release kit's `check-cli-homes.sh snapshot`, which all refuse to go on. With no
   Appdata Backup plugin at all, set `CLI_HOMES_NO_APPDATA_BACKUP=1`.
-- No pre-run/post-run hook is needed: the volume can stay open during the backup because nothing of it is copied.
+- **Pre-run script:** set `deploy/cli-runner/backup-prerun.sh` (as installed on the host) as the plugin's pre-run
+  script, so the check also runs every night right before the backup. If it refuses, it stops cli-runner and locks
+  the homes (the mount point is then an empty directory) and exits 1, so the backup copies nothing of ours even if
+  the plugin carries on.
 
 ## Image and pins
 
