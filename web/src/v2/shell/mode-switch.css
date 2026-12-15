@@ -90,8 +90,8 @@
 @media (forced-colors: active) {
   .mode-switch button[aria-current], .mode-header [data-workspace][aria-current] { text-decoration: underline; }
 }
-/* Hide the "Open in a new tab" text label below 60rem so [data-workspace-right] never collides with the centred 4-segment mode switch in English or longer locales. */
-@container (max-width: 60rem) {
+/* Hide the "Open in a new tab" text label below 64rem so [data-workspace-right] never collides with the centred 4-segment mode switch in English, German, French, Dutch, or Spanish. */
+@container (max-width: 64rem) {
   .mode-header .workspace-new-tab-label { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
 }
 @container (max-width: 48rem) {

@@ -397,7 +397,7 @@ function WhoAnswers({ machines, roles, models, routing, providers }: { machines:
   );
 }
 
-export function Connections({ isAdmin, models, roles }: { isAdmin: boolean; models: InstalledModel[] | null; roles: AutoRoles | null }) {
+export function Connections({ isAdmin, models, roles, onMachines }: { isAdmin: boolean; models: InstalledModel[] | null; roles: AutoRoles | null; onMachines?: (v: MachinesView) => void }) {
   const t = useT();
   // One read of the saved providers and the routing for the account cards and the role table; the services list below reads its own and
   // re-reads when either side changes, so a provider moving between a card and the list shows in both.
@@ -421,10 +421,11 @@ export function Connections({ isAdmin, models, roles }: { isAdmin: boolean; mode
         hint={t('engine.conn.otherHint')}
         addLabel={t('engine.conn.addOther')}
         only={(rows) => otherProviders(rows, isAdmin)}
+        external={{ providers, error, onRetry: reload }}
         reloadKey={tick}
         onChanged={reload}
       />
-      {isAdmin && <MachinesPanel onChanged={setMachines} />}
+      {isAdmin && <MachinesPanel onChanged={(v) => { setMachines(v); onMachines?.(v); }} />}
       {isAdmin && <WhoAnswers machines={machines} roles={roles} models={models} routing={routing} providers={providers} />}
       {/* Members see who answers each kind of work (slots, read only); administrators edit it on the AI page. Nothing when the server has no slots. */}
       {!isAdmin && <SlotEditor admin={false} />}

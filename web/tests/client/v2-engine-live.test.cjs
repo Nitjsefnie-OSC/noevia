@@ -89,7 +89,7 @@ test('switch off (and unknown): nothing about Live is visible, its address falls
       assert.equal(d.q('[data-engine-live]'), null);
       assert.equal(d.q('[data-section="live"]'), null, 'no Live button in the page navigation');
       assert.doesNotMatch(d.text(), /Live/);
-      assert.ok(d.q('[data-section="models"][aria-current="page"]'), 'the address lands on the model list');
+      assert.ok(d.q('[data-engine-section="models"]'), 'the address lands on the model list');
       assert.ok(d.q('[data-model="synth-chat-big"]'), 'the model list is there');
       const own = paths(d).filter((p) => ['/api/models/assignments', '/api/models/inference-budget'].includes(p));
       assert.deepEqual(own, [], 'no request that only Live makes');
@@ -99,17 +99,16 @@ test('switch off (and unknown): nothing about Live is visible, its address falls
   }
 });
 
-test('switch on: Live is in the navigation, and a member sees it too', async () => {
+test('switch on: Live view button is available on the unified page, and a member sees it too', async () => {
   for (const role of ['admin', 'member']) {
     const st = world({ role });
     await withDom(server, { role, hash: '#/engine', handler: st.handler }, async (d) => {
       await page(d, '#/engine');
-      const btn = d.q('[data-section="live"]');
-      assert.ok(btn, `${role}: the Live button`);
+      const btn = d.q('[data-engine-open-live]');
+      assert.ok(btn, `${role}: the Live view button`);
       await d.click(btn);
       await d.waitFor(() => d.q('[data-engine-live]'), { what: 'the Live section' });
       assert.ok(d.q('[data-engine-live]'));
-      assert.equal(d.q('[data-section="live"]').getAttribute('aria-current'), 'page');
     });
   }
 });

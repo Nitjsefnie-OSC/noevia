@@ -430,10 +430,10 @@ test('compactCount never prints 1000.0 K and the shell fixes an unknown hash typ
 test('members get a read-only Models page: Models, their own Connections and Usage; administrators keep every area', () => {
   const src = read('surfaces', 'Engine.tsx');
   assert.match(src, /MEMBER_ENGINE_TABS = \['models', 'live', 'connections', 'usage'\]/);
-  assert.match(src, /allowedTabs\.includes\(sub\)/, 'a member deep link to #/engine/autotune falls back to Models');
-  // The main sections are filtered by the same allowed list (Get a model is not a member area).
-  assert.match(src, /\['get', t\('engine\.tab\.get'\)\][\s\S]*?\.filter\(\(\[id\]\) => allowedTabs\.includes\(id\)\)/);
-  for (const t of ['get', 'autotune', 'memory']) assert.match(src, new RegExp(`\\{tab === '${t}' && isAdmin && `), t);
+  assert.match(src, /const \[getOpen, setGetOpen\] = useState\(\(\) => isAdmin && initialFocus === 'get'\);/);
+  assert.match(src, /const \[tuneOpen, setTuneOpen\] = useState\(\(\) => isAdmin && initialFocus === 'autotune'\);/);
+  assert.match(src, /const \[memoryOpen, setMemoryOpen\] = useState\(\(\) => isAdmin && initialFocus === 'memory'\);/);
+  assert.match(src, /\{isAdmin && getOpen && \(/);
   assert.match(src, /engine\.memberNote/);
   assert.doesNotMatch(src, /ClassicModelsLink|href="\/models"/, 'no link to the classic Models page');
   assert.match(src, /session \? session\.user\.role === 'admin' : false/, 'no session = member, the safe side');

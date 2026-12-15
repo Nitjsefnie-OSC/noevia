@@ -1,6 +1,6 @@
 import { useCallback, useContext, useEffect, useId, useRef, useState } from 'react';
 import { plainError } from '../lib/errors';
-import { CheckCircle2, ChevronDown, ChevronRight, Circle, Loader2, TriangleAlert, X } from 'lucide-react';
+import { Activity, CheckCircle2, ChevronDown, ChevronRight, Circle, Loader2, Plus, TriangleAlert, X } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Button, buttonVariants } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
@@ -32,7 +32,6 @@ import { CleanUpMissing, MemoryAndIdle, ModelAdminControls, type Notice } from '
 import { GetModel } from './EngineGet';
 import { Connections } from './EngineConnections';
 import { AiSurface } from './Ai';
-import { surfaceLabel } from '../i18n/labels';
 import { useNavFacts } from '../shell/nav-facts';
 import { surfaceVisible } from '../lib/unfinished-model';
 import { SessionContext } from '../data/session';
@@ -42,6 +41,9 @@ import { fetchTuneQueue, startQueuedTune } from '../data/model-catalog';
 import { compactCount, usageGrid } from '../data/usage-grid';
 import { EngineCalibration } from './EngineCalibration';
 import { useEngineStatsState } from '../data/engine-status';
+import { fetchDevices } from '../data/engine-devices';
+import type { DevicesReading } from '../data/engine-devices-parse';
+import { engineGpus, engineMachine } from '../data/engine-health';
 import { usePolled } from '../data/poll';
 import { AgentsUsageTodayCard } from './AgentsUsageCard';
 import { useFeature } from '../data/features';
@@ -202,7 +204,7 @@ function ModelRow({ model, roles, admin, open, helper = false, onToggle, onChang
   const canHold = !helper && offeredForRole(model); // a chat model by the server's rule (not a helper, system, embedding or reranking model) whose file is here and that this engine runs
   return (
     <li data-model={model.name} data-helper={helper ? 'true' : undefined} className={cn(loadFailed && 'bg-danger/10')}>
-      <button type="button" aria-expanded={open} aria-controls={panel} onClick={onToggle}
+      <button type="button" aria-expanded={open} aria-controls={open ? panel : undefined} onClick={onToggle}
         className="lrow outline-none transition-colors duration-fast hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring">
         {!helper && <StatusDot state={dotFor(model)} />}
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -277,9 +279,9 @@ export function Models({ models, error, roles, admin, onChanged, onNotice }: { m
             </button>
           </h2>
           <p className="text-xs text-fg-subtle">{t('engine.grp.helpersExplain')}</p>
-          {showHelpers && (
-            <ul id="v2-models-helpers-list" className="list">{helpers.map((m) => row(m, true))}</ul>
-          )}
+          <div id="v2-models-helpers-list" hidden={!showHelpers}>
+            {showHelpers && <ul className="list">{helpers.map((m) => row(m, true))}</ul>}
+          </div>
         </section>
       )}
       {missing.length > 0 && (
@@ -292,12 +294,14 @@ export function Models({ models, error, roles, admin, onChanged, onNotice }: { m
             </button>
           </h2>
           <p className="text-xs text-fg-subtle">{t('engine.nf.explain')}</p>
-          {showMissing && (
-            <div id="v2-models-notFound-list" className="flex flex-col gap-2">
-              {admin && <CleanUpMissing models={models} onChanged={onChanged} onNotice={onNotice} />}
-              <ul className="flex flex-col gap-1.5">{missing.map((m) => row(m, false))}</ul>
-            </div>
-          )}
+          <div id="v2-models-notFound-list" hidden={!showMissing} className="flex flex-col gap-2">
+            {showMissing && (
+              <>
+                {admin && <CleanUpMissing models={models} onChanged={onChanged} onNotice={onNotice} />}
+                <ul className="flex flex-col gap-1.5">{missing.map((m) => row(m, false))}</ul>
+              </>
+            )}
+          </div>
         </section>
       )}
     </div>
@@ -682,13 +686,37 @@ function AutoTunePicker({ models, roles }: { models: InstalledModel[] | null; ro
 export function Machines() { return <RealMachines />; }
 export function Usage({ isAdmin = false }: { isAdmin?: boolean } = {}) { return <RealUsage isAdmin={isAdmin} />; }
 
-/** The live engine strip, from GET /api/stats: host name + up or down, tokens per second, GPU load, VRAM and engine process memory. */
-function TelemetryStrip({ engineHost }: { engineHost: string | null }) {
+/** The live engine strip, from GET /api/stats (with /api/engine/devices fallback for GPU hosts whose /api/v1/backends omits GPU util):
+ *  host name + up or down, tokens per second, GPU load, VRAM and engine process memory, plus a Live view trigger. */
+function TelemetryStrip({
+  engineHost, liveOn, isAdmin, onOpenLive, onOpenFullLive,
+}: { engineHost: string | null; liveOn: boolean; isAdmin: boolean; onOpenLive?: () => void; onOpenFullLive?: () => void }) {
   const t = useT();
   const { stats, failed } = useEngineStatsState(15_000);
+  // Only read /api/engine/devices when engineView is enabled for admins and /api/stats omitted GPU load;
+  // re-reads on the same cadence as stats so GPU% never stays stale.
+  const [devicesReading, setDevicesReading] = useState<DevicesReading | null>(null);
+  const needDeviceGpu = liveOn && isAdmin && stats != null && stats.gpuPercent == null;
+  useEffect(() => {
+    if (!needDeviceGpu) return;
+    let live = true;
+    fetchDevices()
+      .then((res) => { if (live && res.available) setDevicesReading(res.reading); })
+      .catch(() => undefined);
+    return () => { live = false; };
+  }, [needDeviceGpu, stats]);
+  const deviceGpuPct = (() => {
+    const m = engineMachine(devicesReading, null);
+    if (!m) return null;
+    const g = engineGpus(m);
+    const active = g.inference.length > 0 ? g.inference : g.other;
+    const utils = active.map((d) => d.readouts.util).filter((n): n is number => n != null);
+    return utils.length ? Math.max(...utils) : null;
+  })();
   if (!stats) return failed
     ? <p role="alert" className="rounded-lg bg-danger/10 p-3 text-sm text-danger">{t('engine.tel.failed')}</p>
     : <p className="rounded-lg bg-surface p-3 text-sm text-fg-subtle">{t('engine.tel.reading')}</p>;
+  const gpuPct = stats.gpuPercent ?? deviceGpuPct;
   const cell = (label: string, value: string, pct: number | null, tip?: string) => (
     <div className="flex flex-col justify-center gap-1.5">
       <span className={cn('flex gap-x-3 text-xs tabular-nums', pct == null ? 'flex-col gap-y-1' : 'justify-between')}>
@@ -701,7 +729,7 @@ function TelemetryStrip({ engineHost }: { engineHost: string | null }) {
   const statusHeadline = stats.up
     ? (engineHost ? t('engine.tel.hostUp', { host: engineHost }) : t('engine.tel.up'))
     : (engineHost ? t('engine.tel.hostDown', { host: engineHost }) : t('engine.tel.down'));
-  const noReadings = stats.gpuPercent == null && stats.vramGb == null && stats.memoryGb == null;
+  const noReadings = gpuPct == null && stats.vramGb == null && stats.memoryGb == null;
   return (
     <div className="grid gap-3 rounded-lg bg-surface p-3 md:grid-cols-3">
       <div className="flex flex-col justify-center gap-0.5">
@@ -713,22 +741,42 @@ function TelemetryStrip({ engineHost }: { engineHost: string | null }) {
             </Badge>
           )}
         </span>
-        <span className="text-xs text-fg-subtle">{stats.requestCount != null ? t.plural('engine.tel.requests', stats.requestCount) : t('engine.tel.live')}{stats.timeToFirstToken != null ? ` · ${t('engine.tel.firstToken', { s: formatFixed(stats.timeToFirstToken, 1) })}` : ''}</span>
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="text-xs text-fg-subtle">{stats.requestCount != null ? t.plural('engine.tel.requests', stats.requestCount) : t('engine.tel.live')}{stats.timeToFirstToken != null ? ` · ${t('engine.tel.firstToken', { s: formatFixed(stats.timeToFirstToken, 1) })}` : ''}</span>
+          {onOpenLive && (
+            <button
+              type="button"
+              data-engine-open-live=""
+              onClick={onOpenLive}
+              className="inline-flex items-center gap-1 text-xs font-medium text-fg-muted underline-offset-2 hover:text-fg hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <Activity className="size-3" strokeWidth={1.75} aria-hidden />
+              {t('engine.unified.openLive')}
+            </button>
+          )}
+          {onOpenFullLive && (
+            <button
+              type="button"
+              data-engine-open-full-live=""
+              onClick={onOpenFullLive}
+              className="inline-flex items-center gap-1 text-xs font-medium text-fg-muted underline-offset-2 hover:text-fg hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {t('engine.unified.fullLive')}
+            </button>
+          )}
+        </div>
       </div>
       {noReadings
         ? <p className="flex items-center text-xs text-fg-subtle md:col-span-2">{t('engine.tel.noReadings')}</p>
-        : stats.gpuPercent != null
-          ? cell(t('engine.tel.gpu'), `${Math.round(stats.gpuPercent)}%`, stats.gpuPercent)
+        : gpuPct != null
+          ? cell(t('engine.tel.gpu'), `${Math.round(gpuPct)}%`, gpuPct)
           : cell(t('engine.tel.gpu'), t('engine.tel.gpuNotMeasured'), null, t('engine.tel.gpuNotMeasuredTip'))}
       {!noReadings && cell(t('engine.tel.memory'), stats.vramGb != null || stats.memoryGb != null ? [stats.vramGb != null ? `VRAM ${formatSizeGB(stats.vramGb)}` : null, stats.memoryGb != null ? `RAM ${formatSizeGB(stats.memoryGb)}` : null].filter(Boolean).join(' · ') : '—', null)}
     </div>
   );
 }
 
-/** The page's places: three main sections, then the secondary areas (reached from the "More" links, not tabs of the same weight). The
- *  old addresses still land: #/engine/downloads opens Get a model, #/engine/machines opens Connections. */
-const MAIN_TABS = ['models', 'live', 'get', 'connections', 'ai'] as const;
-const ENGINE_TABS = ['models', 'live', 'get', 'connections', 'ai', 'autotune', 'memory', 'usage'];
+/** Legacy deep-link aliases kept working on the unified page: #/engine/downloads opens Get a model, #/engine/machines opens Connections. */
 const ALIASES: Record<string, string> = { downloads: 'get', machines: 'connections' };
 /** Members see the models (read only), their own cloud accounts and their usage; everything else stays with administrators. */
 export const MEMBER_ENGINE_TABS = ['models', 'live', 'connections', 'usage'];
@@ -755,7 +803,7 @@ function CapabilitiesCard() {
     { id: 'modelManagement', label: t('engine.caps.modelManagement'), on: !!caps.modelManagement },
   ];
   return (
-    <section data-engine-capabilities="" aria-label={t('engine.caps.title')} className="mt-4 flex flex-col gap-3 rounded-lg bg-surface p-4">
+    <section data-engine-capabilities="" aria-label={t('engine.caps.title')} className="mt-2 flex flex-col gap-3 rounded-lg bg-surface p-4">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h2 className="text-sm font-medium text-fg">{t('engine.caps.title')}</h2>
         <span className="text-xs text-fg-subtle">{t('engine.caps.backend', { kind: kindLabel })}</span>
@@ -772,6 +820,33 @@ function CapabilitiesCard() {
   );
 }
 
+/** Calm collapsible disclosure row used on the unified Models & connections page so secondary capabilities stay one click away without 8 sub-tabs. */
+function UnifiedDisclosure({
+  id, title, open, onToggle, children,
+}: { id: string; title: string; open: boolean; onToggle: () => void; children: React.ReactNode }) {
+  const panelId = `v2-engine-panel-${id}`;
+  return (
+    <div data-engine-disclosure={id} className="rounded-lg bg-surface">
+      <button
+        type="button"
+        data-engine-toggle={id}
+        aria-expanded={open}
+        aria-controls={open ? panelId : undefined}
+        onClick={onToggle}
+        className="flex min-h-touch w-full items-center justify-between gap-3 px-4 py-3 text-left text-sm font-medium text-fg transition-colors duration-instant hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <span>{title}</span>
+        {open ? <ChevronDown className="size-4 shrink-0 text-fg-muted" aria-hidden /> : <ChevronRight className="size-4 shrink-0 text-fg-muted" aria-hidden />}
+      </button>
+      {open && (
+        <div id={panelId} className="border-t border-border px-4 py-4">
+          {children}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function EngineSurface({ defaultTab }: { defaultTab?: string } = {}) {
   const t = useT();
   const [models, setModels] = useState<InstalledModel[] | null>(null);
@@ -782,18 +857,45 @@ export function EngineSurface({ defaultTab }: { defaultTab?: string } = {}) {
   const [engineHost, setEngineHost] = useState<string | null>(null);
   const raw = useSubroute();
   const sub = ALIASES[raw] ?? raw;
-  // No session around the screen counts as a member (the safe side); the real app always has one.
   const session = useContext(SessionContext);
+  const shell = useContext(ShellContext);
   const isAdmin = session ? session.user.role === 'admin' : false;
-  // The Live section is behind the server's `engineView` switch (off until the server says yes): with it off the section is not in the page's
-  // navigation, its address falls back to the model list, and it asks for nothing.
   const liveOn = useFeature('engineView').on;
   const navFacts = useNavFacts();
   const aiOn = isAdmin || surfaceVisible('ai', navFacts);
-  const baseTabs = isAdmin ? ENGINE_TABS : (aiOn ? [...MEMBER_ENGINE_TABS, 'ai'] : MEMBER_ENGINE_TABS);
-  const allowedTabs = baseTabs.filter((id) => id !== 'live' || liveOn);
-  const tab = allowedTabs.includes(sub) ? sub : (defaultTab && allowedTabs.includes(defaultTab) ? defaultTab : 'models');
-  const setTab = (next: string) => go('engine', next === 'models' ? undefined : next);
+
+  // Target section from deep link (e.g. #/engine/get, #/engine/ai, #/engine/autotune, #/engine/memory, #/engine/usage, #/engine/live).
+  // When defaultTab is set (e.g. #/ai/models or #/ai/who where sub belongs to AiSurface), defaultTab wins.
+  const KNOWN_SECTIONS = ['models', 'live', 'get', 'connections', 'ai', 'autotune', 'memory', 'usage'];
+  const initialFocus = defaultTab || (KNOWN_SECTIONS.includes(sub) ? sub : '');
+  const showLiveView = initialFocus === 'live' && liveOn;
+
+  const [getOpen, setGetOpen] = useState(() => isAdmin && initialFocus === 'get');
+  const [aiOpen, setAiOpen] = useState(() => aiOn && initialFocus === 'ai');
+  const [tuneOpen, setTuneOpen] = useState(() => isAdmin && initialFocus === 'autotune');
+  const [memoryOpen, setMemoryOpen] = useState(() => isAdmin && initialFocus === 'memory');
+  const [usageOpen, setUsageOpen] = useState(() => initialFocus === 'usage');
+
+  // When a deep link opens or changes, expand the matching section and scroll it into view.
+  useEffect(() => {
+    const target = defaultTab || (KNOWN_SECTIONS.includes(sub) ? sub : '');
+    if (target === 'get' && isAdmin) setGetOpen(true);
+    else if (target === 'ai' && aiOn) setAiOpen(true);
+    else if (target === 'autotune' && isAdmin) setTuneOpen(true);
+    else if (target === 'memory' && isAdmin) setMemoryOpen(true);
+    else if (target === 'usage') setUsageOpen(true);
+    const selector = target === 'connections'
+      ? '[data-engine-section="connections"]'
+      : target === 'get' && isAdmin
+        ? '[data-engine-toggle="get"]'
+        : (target === 'ai' && aiOn) || (target === 'autotune' && isAdmin) || (target === 'memory' && isAdmin) || target === 'usage'
+          ? `[data-engine-disclosure="${target}"]`
+          : null;
+    if (selector && typeof document !== 'undefined') {
+      document.querySelector(selector)?.scrollIntoView?.({ block: 'nearest' });
+    }
+  }, [sub, defaultTab, isAdmin, aiOn]);
+
   // Read the list (again) after a load, unload, delete, role change or clean-up. A failed re-read keeps the list that is on screen.
   const asked = useRef(0);
   const haveList = useRef(false);
@@ -803,81 +905,123 @@ export function EngineSurface({ defaultTab }: { defaultTab?: string } = {}) {
       if (mine !== asked.current) return;
       haveList.current = true; setModels(rows); setError(null);
     }).catch((e: unknown) => { if (mine === asked.current && !haveList.current) setError(plainError(e, t('engine.listFailed'))); });
-    // The chat roles each model holds (administrators set them here); a member's page does not ask.
     if (isAdmin) fetchAutoRoles().then((r) => { if (mine === asked.current) setRoles(r.roles); }).catch(() => undefined);
   }, [isAdmin]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { refresh(); return () => { asked.current += 1; }; }, [refresh]);
-  // Read the engine host name for the header strip (administrators only; Live reads machines itself).
-  useEffect(() => {
-    if (!isAdmin || tab === 'live') return;
-    let live = true;
-    fetchMachines().then((v) => { if (live) setEngineHost(engineHostName(v)); }).catch(() => undefined);
-    return () => { live = false; };
-  }, [isAdmin, tab]);
-  // Something else changed the list (a download finished, a model was registered): ask again.
+  const handleMachines = useCallback((v: MachinesView) => { setEngineHost(engineHostName(v)); }, []);
   useModelsChanged(refresh);
+
   const counts = models ? { loaded: models.filter((m) => !m.missingFile && isResident(m)).length, all: models.filter((m) => !m.missingFile).length } : null;
-  const main = ([['models', t('engine.tab.models')], ['live', t('engine.tab.live')], ['get', t('engine.tab.get')], ['connections', t('engine.tab.connections')], ['ai', surfaceLabel(t, 'ai')]] as const).filter(([id]) => allowedTabs.includes(id));
-  const more = ([['autotune', t('engine.tab.autotune')], ['memory', t('engine.tab.memory')], ['usage', t('engine.tab.usage')]] as const).filter(([id]) => allowedTabs.includes(id));
-  const secondary = !(MAIN_TABS as readonly string[]).includes(tab);
+  const openLive = liveOn
+    ? (shell?.setEngineDrawerOpen ? () => shell.setEngineDrawerOpen!(true) : () => go('engine', 'live'))
+    : undefined;
+  const openFullLive = liveOn && shell?.setEngineDrawerOpen ? () => go('engine', 'live') : undefined;
+
   return (
     <SurfaceLayout title={t('engine.page.title')}>
-      <Column width="page" className={cn('flex flex-col gap-6 py-10', tab === 'get' && 'max-sm:gap-4 max-sm:py-4')}>
-        {/* On a phone "Get a model" starts at its bar: the top bar already names the page, so the heading and the live strip step aside there. */}
-        <header className={cn('flex flex-col gap-2', tab === 'get' && 'max-sm:sr-only')}>
+      <Column width="page" className="py-10 max-sm:py-4">
+        <div data-engine-unified="" className="flex flex-col gap-8 max-sm:gap-6">
+        <header className="flex flex-col gap-2">
           <h1 className="display h1">{t('engine.page.title')}</h1>
           <p className="lede">{isAdmin ? t('engine.page.lede') : t('engine.memberNote')}</p>
           {counts && <p className="text-xs tabular-nums text-fg-subtle">{t('engine.page.counts', { loaded: String(counts.loaded), all: String(counts.all) })}</p>}
         </header>
-        {/* The Live section shows the same reading itself (and polls it faster), so the strip steps aside there. */}
-        <div className={tab === 'get' ? 'max-sm:hidden' : 'contents'}>{tab !== 'live' && <TelemetryStrip engineHost={engineHost} />}</div>
-        {/* Page navigation, not tabs: each section is its own address (#/engine/<section>) and only the open one is rendered, so these are
-            buttons with aria-current rather than tab roles whose aria-controls would point at panels that do not exist. */}
-        <nav aria-label={t('engine.page.navAria')} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-          <span data-engine-pill-tabs="" className="inline-flex w-fit max-w-full items-center gap-1 rounded-full bg-surface p-1 max-md:w-full max-md:flex-wrap max-md:gap-0.5 max-md:rounded-xl">
-            {main.map(([id, label]) => (
-              <button key={id} type="button" data-section={id} aria-current={tab === id ? 'page' : undefined} onClick={() => setTab(id)}
-                className={cn('inline-flex h-8 shrink-0 items-center justify-center whitespace-nowrap rounded-full px-3 text-sm text-fg-muted outline-none transition-colors duration-fast hover:text-fg focus-visible:ring-2 focus-visible:ring-ring max-md:px-2.5 max-md:text-xs', tab === id && 'bg-selected font-medium text-fg')}>
-                {label}
-              </button>
-            ))}
-          </span>
-          <span className="flex flex-wrap items-center gap-1 text-xs text-fg-subtle">
-            <span className="mr-1">{t('engine.page.more')}</span>
-            {more.map(([id, label]) => (
-              <Button key={id} size="sm" variant="ghost" data-more={id} aria-current={tab === id ? 'page' : undefined} className={cn('px-2 text-xs font-normal', tab === id && 'bg-selected text-fg')} onClick={() => setTab(id)}>{label}</Button>
-            ))}
-          </span>
-        </nav>
-        {secondary && (
-          <Button variant="link" className="-mt-3 h-auto self-start px-0 text-xs" onClick={() => setTab('models')}>{t('engine.page.back')}</Button>
-        )}
-        {tab === 'models' && (
-          <div className="flex flex-col gap-3">
-            {/* Where focus lands after a delete or clean-up dialog closes (the row that opened it may be gone). */}
-            {isAdmin && notice && <p id="v2-engine-notice" tabIndex={-1} role={notice.ok ? 'status' : 'alert'} className={cn('break-words text-sm outline-none', notice.ok ? 'text-fg-muted' : 'text-danger')}>{notice.text}</p>}
-            {isAdmin && <p className="text-xs text-fg-subtle">{t('engine.selectHint2')}</p>}
-            <Models models={models} error={error} roles={roles} admin={isAdmin} onChanged={refresh} onNotice={setNotice} />
-            <CapabilitiesCard />
+
+        {!showLiveView && <TelemetryStrip engineHost={engineHost} liveOn={liveOn} isAdmin={isAdmin} onOpenLive={openLive} onOpenFullLive={openFullLive} />}
+
+        {showLiveView ? (
+          <div className="flex flex-col gap-4">
+            <Button variant="link" className="h-auto self-start px-0 text-xs" onClick={() => go('engine')}>{t('engine.page.back')}</Button>
+            <Later><EngineLive isAdmin={isAdmin} models={models} /></Later>
           </div>
+        ) : (
+          <>
+            {/* 1. Installed models + inline Get a model */}
+            <section data-engine-section="models" aria-labelledby="v2-engine-models-h" className="flex flex-col gap-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 id="v2-engine-models-h" className="text-base font-semibold text-fg">{t('engine.unified.modelsHeading')}</h2>
+                {isAdmin && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={getOpen ? 'secondary' : 'outline'}
+                    data-engine-toggle="get"
+                    aria-expanded={getOpen}
+                    onClick={() => setGetOpen((v) => !v)}
+                  >
+                    <Plus className="mr-1.5 size-3.5" strokeWidth={1.75} aria-hidden />
+                    {getOpen ? t('engine.unified.getModelHide') : t('engine.tab.get')}
+                  </Button>
+                )}
+              </div>
+
+              {isAdmin && getOpen && (
+                <div data-engine-get-panel="" className="flex flex-col gap-6 rounded-lg bg-surface p-4">
+                  <GetModel machine={engineHost} onQueued={() => setQueuedCount((n) => n + 1)} />
+                  <Downloads refreshKey={queuedCount} onFinished={refresh} />
+                </div>
+              )}
+
+              {isAdmin && notice && <p id="v2-engine-notice" tabIndex={-1} role={notice.ok ? 'status' : 'alert'} className={cn('break-words text-sm outline-none', notice.ok ? 'text-fg-muted' : 'text-danger')}>{notice.text}</p>}
+              {isAdmin && <p className="text-xs text-fg-subtle">{t('engine.selectHint2')}</p>}
+              <Models models={models} error={error} roles={roles} admin={isAdmin} onChanged={refresh} onNotice={setNotice} />
+              <CapabilitiesCard />
+            </section>
+
+            {/* 2. Connections & Cloud AI */}
+            <section data-engine-section="connections" aria-labelledby="v2-engine-conn-h" className="flex flex-col gap-4 border-t border-border pt-6">
+              <h2 id="v2-engine-conn-h" className="text-base font-semibold text-fg">{t('engine.unified.connectionsHeading')}</h2>
+              <Connections isAdmin={isAdmin} models={models} roles={roles} onMachines={handleMachines} />
+              {aiOn && (
+                <UnifiedDisclosure
+                  id="ai"
+                  title={t('engine.unified.aiProviders')}
+                  open={aiOpen}
+                  onToggle={() => setAiOpen((v) => !v)}
+                >
+                  <div data-engine-ai-tab=""><AiSurface embedded /></div>
+                </UnifiedDisclosure>
+              )}
+            </section>
+
+            {/* 3. Tuning, Memory & Usage (collapsed by default, one click to expand) */}
+            <section data-engine-section="advanced" aria-labelledby="v2-engine-adv-h" className="flex flex-col gap-3 border-t border-border pt-6">
+              <h2 id="v2-engine-adv-h" className="text-base font-semibold text-fg">{t('engine.unified.advancedHeading')}</h2>
+              {isAdmin && (
+                <UnifiedDisclosure
+                  id="autotune"
+                  title={t('engine.tab.autotune')}
+                  open={tuneOpen}
+                  onToggle={() => setTuneOpen((v) => !v)}
+                >
+                  <div className="flex flex-col gap-8">
+                    <AutoTunePicker models={models} roles={roles} />
+                    <TuneQueue />
+                  </div>
+                </UnifiedDisclosure>
+              )}
+              {isAdmin && (
+                <UnifiedDisclosure
+                  id="memory"
+                  title={t('engine.tab.memory')}
+                  open={memoryOpen}
+                  onToggle={() => setMemoryOpen((v) => !v)}
+                >
+                  <MemoryAndIdle onChanged={refresh} />
+                </UnifiedDisclosure>
+              )}
+              <UnifiedDisclosure
+                id="usage"
+                title={t('engine.tab.usage')}
+                open={usageOpen}
+                onToggle={() => setUsageOpen((v) => !v)}
+              >
+                <Usage isAdmin={isAdmin} />
+              </UnifiedDisclosure>
+            </section>
+          </>
         )}
-        {tab === 'get' && isAdmin && (
-          <div className="flex flex-col gap-8">
-            <GetModel machine={engineHost} onQueued={() => setQueuedCount((n) => n + 1)} />
-            <Downloads refreshKey={queuedCount} onFinished={refresh} />
-          </div>
-        )}
-        {tab === 'live' && <Later><EngineLive isAdmin={isAdmin} models={models} /></Later>}
-        {tab === 'ai' && <div data-engine-ai-tab=""><AiSurface embedded /></div>}
-        {tab === 'connections' && <Connections isAdmin={isAdmin} models={models} roles={roles} />}
-        {tab === 'autotune' && isAdmin && (
-          <div className="flex flex-col gap-8">
-            <AutoTunePicker models={models} roles={roles} />
-            <TuneQueue />
-          </div>
-        )}
-        {tab === 'memory' && isAdmin && <MemoryAndIdle onChanged={refresh} />}
-        {tab === 'usage' && <Usage isAdmin={isAdmin} />}
+        </div>
       </Column>
     </SurfaceLayout>
   );

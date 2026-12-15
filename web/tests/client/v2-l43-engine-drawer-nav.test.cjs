@@ -269,6 +269,23 @@ test('L43 D3 role guards: backfills unset fast on fresh accounts, blocks remote-
     assert.equal(d.q('[data-drawer-role-picker="fast"]').value, 'synth-fast', 'picker reverted');
   });
 
+  // 2b. Remote-machine REQUIRED role (smart on Box B, sits in plan.unresolved): shows machine-blocked message
+  const remoteRequired = makeHandler({
+    admin: true,
+    initialRoles: { fast: 'synth-fast', smart: 'remote-smart' },
+    machineModels: [{ model: 'remote-smart', roles: ['smart'], machine: { name: 'Box B' } }],
+  });
+  await withDom(server, { role: 'admin', hash: '#/chat', handler: remoteRequired.handler }, async (d) => {
+    await mountShell(d);
+    await d.click(d.q('[data-engine-entry] button'));
+    await d.waitFor(() => d.q('[data-drawer-role-picker="fast"]') && !d.q('[data-drawer-role-picker="fast"]').disabled, { what: 'fast picker ready' });
+    await selectValue(d, d.q('[data-drawer-role-picker="fast"]'), 'synth-smart');
+    await d.waitFor(() => d.q('[data-engine-drawer] [role="alert"]'), { what: 'remote required-role block alert' });
+    assert.match(d.q('[data-engine-drawer] [role="alert"]').textContent, /Model settings/);
+    assert.equal(remoteRequired.calls.roles.length, 0, 'PUT /api/auto-roles blocked for remote required role');
+    assert.equal(d.q('[data-drawer-role-picker="fast"]').value, 'synth-fast', 'picker reverted');
+  });
+
   // 3. Server PUT failure reverts picker + modelErrorText formats 503 engine_unavailable cleanly (never raw HTTP 503)
   const failing = makeHandler({ admin: true, failRolesPut: true, failLoadCode: 'engine_unavailable' });
   await withDom(server, { role: 'admin', hash: '#/chat', handler: failing.handler }, async (d) => {

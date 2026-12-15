@@ -1016,7 +1016,6 @@ export const EN_GB_ENGINE = {
   "engine.drawer.manualHint": "New manual chats use the loaded model — load one below.",
   "engine.drawer.roleMachineBlocked": "Another machine serves some roles. Change them in Model settings.",
   "engine.drawer.loadFailed": "Could not load current model settings.",
-  "engine.drawer.activeModel": "Default chat model",
   "engine.drawer.noChatModels": "No chat models installed.",
   "engine.drawer.load": "Load",
   "engine.drawer.unload": "Unload",
@@ -1041,5 +1040,12 @@ export const EN_GB_ENGINE = {
   "engine.drawer.throughput": "Speed",
   "engine.drawer.saved": "Saved.",
   "engine.drawer.saveFailed": "Could not save change. Try again.",
+  "engine.unified.openLive": "Live view",
+  "engine.unified.fullLive": "Full live view",
+  "engine.unified.modelsHeading": "Models on this server",
+  "engine.unified.connectionsHeading": "Connections & cloud AI",
+  "engine.unified.advancedHeading": "Tuning, memory & usage",
+  "engine.unified.aiProviders": "AI providers & sign-ins",
+  "engine.unified.getModelHide": "Hide add model",
 };
 export type EngineKey = keyof typeof EN_GB_ENGINE;
