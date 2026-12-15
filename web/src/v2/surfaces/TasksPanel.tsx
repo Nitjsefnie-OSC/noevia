@@ -1,0 +1,872 @@
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import {
+  Archive,
+  ArchiveRestore,
+  ArrowUpRight,
+  ChevronRight,
+  Clock,
+  CornerDownLeft,
+  ListFilter,
+  Minus,
+  MoreHorizontal,
+  Pause,
+  Play,
+  Plus,
+  RotateCw,
+  Search,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { cn } from '../lib/utils';
+import { plainError } from '../lib/errors';
+import { Button } from '../components/ui/button';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../components/ui/collapsible';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../components/ui/dropdown-menu';
+import { cancelTask } from '../../shared/code/api';
+import { useActiveTasks } from '../data/active-tasks';
+import { startTaskRun } from '../data/agents-api';
+import {
+  createAgentSchedule,
+  deleteAgentSchedule,
+  fetchAgentSchedules,
+  parseSchedulePhrase,
+  setAgentScheduleEnabled,
+  viewerTimeZone,
+  type AgentSchedule,
+  type ScheduleProposal,
+} from '../data/agents-schedules-api';
+import { describeInterruptedReason, describeQueuedReason } from '../data/agents-parse';
+import { shortAge } from '../data/workspace';
+import type { AgentTask } from '../data/agents-types';
+import { go } from '../shell/routes';
+import { useT } from '../i18n';
+import { formatClock, formatMonthDay } from '../i18n/format';
+import '../i18n/agents';
+import '../i18n/common';
+import type { AgentHomeFeedItem } from './AgentHome';
+import {
+  buildTasksPanelGroups,
+  type TaskRingKind,
+  type TasksPanelFilter,
+  type TasksPanelItem,
+  type TasksPanelTab,
+} from './tasks-panel-model';
+
+export interface TasksPanelProps {
+  runs: AgentTask[];
+  feedItems: AgentHomeFeedItem[];
+  onOpenRun: (id: string) => void;
+  onCancelRun: (id: string) => Promise<void>;
+  onArchiveRun: (id: string, archived?: boolean) => Promise<void>;
+  onRefresh: () => Promise<void>;
+}
+
+const TABS: readonly { id: TasksPanelTab; key: 'agents.tasksPanel.tabAll' | 'agents.tasksPanel.tabSuggested' | 'agents.tasksPanel.tabScheduled' }[] = [
+  { id: 'all', key: 'agents.tasksPanel.tabAll' },
+  { id: 'suggested', key: 'agents.tasksPanel.tabSuggested' },
+  { id: 'scheduled', key: 'agents.tasksPanel.tabScheduled' },
+];
+
+const FILTERS: readonly { id: TasksPanelFilter; key: 'agents.tasksPanel.filterAll' | 'agents.tasksPanel.filterNeedsInput' | 'agents.tasksPanel.filterRunning' | 'agents.tasksPanel.filterReady' }[] = [
+  { id: 'all', key: 'agents.tasksPanel.filterAll' },
+  { id: 'needs-input', key: 'agents.tasksPanel.filterNeedsInput' },
+  { id: 'running', key: 'agents.tasksPanel.filterRunning' },
+  { id: 'ready-for-review', key: 'agents.tasksPanel.filterReady' },
+];
+
+function StatusRing({ ring }: { ring: TaskRingKind }) {
+  if (ring === 'needs-input') {
+    return (
+      <svg viewBox="0 0 16 16" className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" data-status-ring="needs-input">
+        <circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" strokeWidth="1.75" strokeDasharray="24 11" strokeLinecap="round" />
+      </svg>
+    );
+  }
+  if (ring === 'running') {
+    return (
+      <svg viewBox="0 0 16 16" className="mt-0.5 size-4 shrink-0 text-brand motion-safe:animate-spin" aria-hidden="true" data-status-ring="running">
+        <circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" strokeWidth="1.75" strokeDasharray="3.2 3.2" strokeLinecap="round" />
+      </svg>
+    );
+  }
+  if (ring === 'ready-for-review') {
+    return (
+      <svg viewBox="0 0 16 16" className="mt-0.5 size-4 shrink-0 text-success" aria-hidden="true" data-status-ring="ready-for-review">
+        <circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" strokeWidth="1.75" />
+      </svg>
+    );
+  }
+  if (ring === 'failed') {
+    return (
+      <svg viewBox="0 0 16 16" className="mt-0.5 size-4 shrink-0 text-danger" aria-hidden="true" data-status-ring="failed">
+        <circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" strokeWidth="1.75" strokeDasharray="16 5" />
+      </svg>
+    );
+  }
+  return (
+    <svg viewBox="0 0 16 16" className="mt-0.5 size-4 shrink-0 text-fg-subtle" aria-hidden="true" data-status-ring="resolved">
+      <circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" strokeWidth="1.5" />
+      <path d="M5.5 8.2L7.2 9.8L10.6 6.4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+const STATUS_TONE: Record<TaskRingKind, string> = {
+  'needs-input': 'text-warning',
+  running: 'text-fg-muted',
+  'ready-for-review': 'text-success',
+  failed: 'text-danger',
+  resolved: 'text-fg-subtle',
+};
+
+function TaskRow({
+  item,
+  busy,
+  onOpen,
+  onCancel,
+  onArchiveRun,
+}: {
+  item: TasksPanelItem;
+  busy: boolean;
+  onOpen: (item: TasksPanelItem) => void;
+  onCancel: (item: TasksPanelItem) => void;
+  onArchiveRun: (id: string, archived: boolean) => void;
+}) {
+  const t = useT();
+  const title = item.title || (item.source === 'code' ? t('agents.code.untitled') : item.runId);
+  const age = item.age || (item.updatedAt ? shortAge(item.updatedAt) : '');
+  const statusLabel = (() => {
+    if (item.ring === 'needs-input') return t('agents.tasksPanel.ringNeedsInput');
+    if (item.ring === 'running') return item.state === 'queued' ? t('agents.tasksPanel.ringQueued') : t('agents.tasksPanel.ringRunning');
+    if (item.ring === 'ready-for-review') return t('agents.tasksPanel.ringReady');
+    if (item.ring === 'failed') return t('agents.tasksPanel.ringFailed');
+    return t('agents.tasksPanel.ringResolved');
+  })();
+
+  const detail = (() => {
+    if (item.approvalDetail) return item.approvalDetail;
+    if (item.state === 'queued' && (item.reason === 'busy' || item.reason === 'no-model')) return describeQueuedReason(item.reason) ?? '';
+    if (item.state === 'interrupted' && item.reason === 'needs_reconcile') return describeInterruptedReason(item.reason) ?? '';
+    if (item.excerpt && item.excerpt.lines[0]) return item.excerpt.lines[0];
+    return '';
+  })();
+
+  const canCancel = !item.archived && (item.state === 'running' || item.state === 'queued' || item.state === 'needs-input');
+  const canArchive = item.source === 'run' && !item.archived && (item.state === 'done' || item.state === 'failed' || item.state === 'cancelled' || item.state === 'interrupted');
+  const channelLabel = item.channel && item.channel !== 'brief' && item.channel !== 'general' ? item.channel : '';
+
+  return (
+    <li data-tasks-panel-row={item.id} data-task-ring={item.ring} className="group flex flex-col gap-1.5 py-1.5">
+      <div className="flex items-start gap-2.5">
+        <button
+          type="button"
+          data-tasks-row-open={item.runId}
+          onClick={() => onOpen(item)}
+          className="flex min-h-8 phone:min-h-touch min-w-0 flex-1 items-start gap-2.5 rounded-md px-1.5 py-1 text-left transition-colors duration-instant hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <StatusRing ring={item.ring} />
+          <span className="min-w-0 flex-1">
+            <span className="flex items-baseline gap-2">
+              <span className="min-w-0 flex-1 truncate text-sm font-medium text-fg">{title}</span>
+              {age && <span className="shrink-0 text-xs text-fg-subtle tabular-nums">{age}</span>}
+            </span>
+            <span className="mt-0.5 flex items-baseline gap-1.5 text-xs">
+              <span className={cn('shrink-0 font-medium', STATUS_TONE[item.ring])}>{statusLabel}</span>
+              {detail && <span className="min-w-0 flex-1 truncate text-fg-subtle">· {detail}</span>}
+              {channelLabel && <span className="ml-auto shrink-0 text-fg-subtle">{channelLabel}</span>}
+            </span>
+          </span>
+        </button>
+
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              disabled={busy}
+              aria-label={t('agents.tasks.actions', { title })}
+              className="mt-0.5 shrink-0 opacity-70 hover:opacity-100 focus-visible:opacity-100"
+            >
+              <MoreHorizontal className="size-4" aria-hidden />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem onSelect={() => onOpen(item)}>
+              <ArrowUpRight className="size-4" aria-hidden /> {t('agents.tasksPanel.openDetails')}
+            </DropdownMenuItem>
+            {canCancel && (
+              <DropdownMenuItem onSelect={() => onCancel(item)}>
+                <Minus className="size-4" aria-hidden /> {t('common.cancel')}
+              </DropdownMenuItem>
+            )}
+            {canArchive && (
+              <DropdownMenuItem onSelect={() => onArchiveRun(item.runId, true)}>
+                <Archive className="size-4" aria-hidden /> {t('agents.tasks.archive')}
+              </DropdownMenuItem>
+            )}
+            {item.source === 'run' && item.archived && (
+              <DropdownMenuItem onSelect={() => onArchiveRun(item.runId, false)}>
+                <ArchiveRestore className="size-4" aria-hidden /> {t('agents.tasks.unarchive')}
+              </DropdownMenuItem>
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+
+      {item.ring === 'ready-for-review' && item.excerpt && (
+        <div className="ml-3.5 border-l border-border pl-4">
+          <button
+            type="button"
+            data-tasks-excerpt={item.runId}
+            aria-label={t('agents.tasksPanel.excerptAria', { title })}
+            onClick={() => onOpen(item)}
+            className="flex w-full flex-col gap-1 rounded-md bg-elevated p-2.5 text-left text-xs text-fg-muted transition-colors duration-instant hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {item.excerpt.lines.map((line, i) => (
+              <span key={`${i}-${line}`} className="line-clamp-1 block text-fg-muted">{line}</span>
+            ))}
+          </button>
+        </div>
+      )}
+    </li>
+  );
+}
+
+/**
+ * Collapsible right Tasks panel for Agents mode:
+ * - All | Suggested | Scheduled switcher + filter + search
+ * - One-line quick-add (starts a real task run with safe ask default, or parses + confirms a plain-language schedule)
+ * - Grouped rows (Important, Resolved accordion, Archived accordion) across agent runs, approvals, and active code tasks
+ *   so the panel always matches AgentHome's Needs you and Running lists
+ * - Every row opens the full inspectable RunDetail or Project task view so background work is never a black box.
+ */
+export function TasksPanel({
+  runs,
+  feedItems,
+  onOpenRun,
+  onCancelRun,
+  onArchiveRun,
+  onRefresh,
+}: TasksPanelProps) {
+  const t = useT();
+  const liveCode = useActiveTasks();
+  const [tab, setTab] = useState<TasksPanelTab>('all');
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [filter, setFilter] = useState<TasksPanelFilter>('all');
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [query, setQuery] = useState('');
+
+  const [importantOpen, setImportantOpen] = useState(true);
+  const [resolvedOpen, setResolvedOpen] = useState(false);
+  const [archivedOpen, setArchivedOpen] = useState(false);
+
+  const [draft, setDraft] = useState('');
+  const [addBusy, setAddBusy] = useState(false);
+  const [addError, setAddError] = useState<string | null>(null);
+  const [startedRunId, setStartedRunId] = useState<string | null>(null);
+
+  const [rowBusy, setRowBusy] = useState<string | null>(null);
+  const [rowError, setRowError] = useState<string | null>(null);
+
+  const [schedules, setSchedules] = useState<AgentSchedule[] | null>(null);
+  const [schedulesAvailable, setSchedulesAvailable] = useState(true);
+  const [schedulesLoading, setSchedulesLoading] = useState(false);
+  const [schedulesError, setSchedulesError] = useState<string | null>(null);
+  const [scheduleDraft, setScheduleDraft] = useState('');
+  const [scheduleBusy, setScheduleBusy] = useState(false);
+  const [proposal, setProposal] = useState<ScheduleProposal | null>(null);
+  const [scheduleActionError, setScheduleActionError] = useState<string | null>(null);
+  const [scheduleRowBusy, setScheduleRowBusy] = useState<string | null>(null);
+
+  const loadSchedules = useCallback(async () => {
+    setSchedulesLoading(true);
+    setSchedulesError(null);
+    try {
+      const list = await fetchAgentSchedules();
+      if (list === null) {
+        setSchedulesAvailable(false);
+        setSchedules([]);
+      } else {
+        setSchedulesAvailable(true);
+        setSchedules(list);
+      }
+    } catch (e) {
+      setSchedulesError(e instanceof Error ? e.message : t('agents.tasksPanel.scheduleLoadError'));
+    } finally {
+      setSchedulesLoading(false);
+    }
+  }, [t]);
+
+  useEffect(() => {
+    if (tab === 'scheduled' && schedules === null && !schedulesLoading && !schedulesError) {
+      void loadSchedules();
+    }
+  }, [tab, schedules, schedulesLoading, schedulesError, loadSchedules]);
+
+  const groups = useMemo(
+    () => buildTasksPanelGroups(runs, feedItems, { query, filter, codeTasks: liveCode.tasks }),
+    [runs, feedItems, query, filter, liveCode.tasks],
+  );
+
+  const filteredSchedules = useMemo(() => {
+    const list = schedules ?? [];
+    const needle = query.trim().toLowerCase();
+    if (!needle) return list;
+    return list.filter(
+      (s) => s.title.toLowerCase().includes(needle)
+        || s.description.toLowerCase().includes(needle)
+        || s.prompt.toLowerCase().includes(needle),
+    );
+  }, [schedules, query]);
+
+  const submitQuickTask = async (e: FormEvent) => {
+    e.preventDefault();
+    const prompt = draft.trim();
+    if (!prompt || addBusy) return;
+    setAddBusy(true);
+    setAddError(null);
+    setStartedRunId(null);
+    try {
+      const { runId } = await startTaskRun({ prompt, harness: 'auto', approval: 'ask' });
+      setDraft('');
+      setStartedRunId(runId);
+      setImportantOpen(true);
+      await onRefresh();
+    } catch (err) {
+      setAddError(err instanceof Error ? err.message : t('agents.tasksPanel.addFailed'));
+    } finally {
+      setAddBusy(false);
+    }
+  };
+
+  const submitSchedulePhrase = async (e: FormEvent) => {
+    e.preventDefault();
+    const text = scheduleDraft.trim();
+    if (!text || scheduleBusy) return;
+    setScheduleBusy(true);
+    setScheduleActionError(null);
+    setProposal(null);
+    try {
+      const parsed = await parseSchedulePhrase(text, viewerTimeZone(), true);
+      setProposal(parsed);
+    } catch (err) {
+      setScheduleActionError(err instanceof Error ? err.message : t('agents.tasksPanel.scheduleParseError'));
+    } finally {
+      setScheduleBusy(false);
+    }
+  };
+
+  const confirmScheduleProposal = async () => {
+    if (!proposal || scheduleBusy) return;
+    setScheduleBusy(true);
+    setScheduleActionError(null);
+    try {
+      await createAgentSchedule({
+        rule: proposal.rule,
+        timezone: proposal.timezone || viewerTimeZone(),
+        kind: proposal.kind,
+        prompt: proposal.task ?? undefined,
+        enabled: true,
+      });
+      setProposal(null);
+      setScheduleDraft('');
+      await loadSchedules();
+    } catch (err) {
+      setScheduleActionError(err instanceof Error ? err.message : t('agents.tasksPanel.scheduleSaveError'));
+    } finally {
+      setScheduleBusy(false);
+    }
+  };
+
+  const handleOpenItem = (item: TasksPanelItem) => {
+    if (item.codeTask) {
+      go('projects', item.codeTask.projectId);
+      return;
+    }
+    onOpenRun(item.runId);
+  };
+
+  const handleCancelItem = async (item: TasksPanelItem) => {
+    setRowBusy(item.id);
+    setRowError(null);
+    try {
+      if (item.codeTask) {
+        await cancelTask(item.codeTask.projectId, item.codeTask.id);
+        await liveCode.refresh();
+      } else {
+        await onCancelRun(item.runId);
+      }
+    } catch (err) {
+      setRowError(
+        item.codeTask
+          ? plainError(err, t('agents.code.cancelFailed'))
+          : err instanceof Error ? err.message : t('agents.tasks.actionFailed'),
+      );
+    } finally {
+      setRowBusy(null);
+    }
+  };
+
+  const handleArchiveRun = async (id: string, archived: boolean) => {
+    setRowBusy(id);
+    setRowError(null);
+    try {
+      await onArchiveRun(id, archived);
+    } catch (err) {
+      setRowError(err instanceof Error ? err.message : t('agents.tasks.actionFailed'));
+    } finally {
+      setRowBusy(null);
+    }
+  };
+
+  const handleToggleSchedule = async (s: AgentSchedule) => {
+    setScheduleRowBusy(s.id);
+    setScheduleActionError(null);
+    try {
+      const updated = await setAgentScheduleEnabled(s.id, !s.enabled);
+      setSchedules((prev) => (prev ? prev.map((x) => (x.id === updated.id ? updated : x)) : prev));
+    } catch (err) {
+      setScheduleActionError(err instanceof Error ? err.message : t('agents.tasksPanel.scheduleUpdateError'));
+    } finally {
+      setScheduleRowBusy(null);
+    }
+  };
+
+  const handleDeleteSchedule = async (id: string) => {
+    setScheduleRowBusy(id);
+    setScheduleActionError(null);
+    try {
+      await deleteAgentSchedule(id);
+      setSchedules((prev) => (prev ? prev.filter((x) => x.id !== id) : prev));
+    } catch (err) {
+      setScheduleActionError(err instanceof Error ? err.message : t('agents.tasksPanel.scheduleUpdateError'));
+    } finally {
+      setScheduleRowBusy(null);
+    }
+  };
+
+  const formatScheduleNext = (s: AgentSchedule): string | null => {
+    if (!s.enabled) return null;
+    if (s.nextRunAt !== null) {
+      const dt = new Date(s.nextRunAt);
+      return `${formatMonthDay(dt, t.locale)} ${formatClock(dt, t.locale)}`;
+    }
+    return s.nextRun;
+  };
+
+  const hasFilterOrQuery = query.trim().length > 0 || filter !== 'all';
+
+  return (
+    <div data-tasks-panel="" className="flex flex-col gap-3">
+      <div className="flex items-center gap-1.5">
+        <div
+          role="radiogroup"
+          aria-label={t('agents.tasksPanel.tabsAria')}
+          className="inline-flex min-w-0 flex-1 items-center gap-0.5 rounded-md bg-field p-0.5 text-xs"
+          onKeyDown={(e) => {
+            const idx = TABS.findIndex((o) => o.id === tab);
+            const next = e.key === 'ArrowRight' || e.key === 'ArrowDown'
+              ? (idx + 1) % TABS.length
+              : e.key === 'ArrowLeft' || e.key === 'ArrowUp'
+                ? (idx - 1 + TABS.length) % TABS.length
+                : e.key === 'Home'
+                  ? 0
+                  : e.key === 'End'
+                    ? TABS.length - 1
+                    : -1;
+            if (next < 0) return;
+            e.preventDefault();
+            setTab(TABS[next].id);
+            (e.currentTarget.querySelectorAll('[role=radio]')[next] as HTMLElement | undefined)?.focus();
+          }}
+        >
+          {TABS.map((opt) => {
+            const selected = tab === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                role="radio"
+                data-tasks-tab={opt.id}
+                aria-checked={selected}
+                tabIndex={selected ? 0 : -1}
+                onClick={() => setTab(opt.id)}
+                className={cn(
+                  'min-h-7 phone:min-h-touch flex-1 truncate rounded-sm px-2 py-1 text-center font-medium transition-colors duration-instant focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                  selected ? 'bg-selected text-fg' : 'text-fg-muted hover:text-fg',
+                )}
+              >
+                {t(opt.key)}
+              </button>
+            );
+          })}
+        </div>
+
+        {tab === 'all' && (
+          <Button
+            type="button"
+            variant={filterOpen || filter !== 'all' ? 'secondary' : 'ghost'}
+            size="icon-sm"
+            data-tasks-filter-toggle=""
+            aria-label={t('agents.tasksPanel.filterAria')}
+            aria-expanded={filterOpen}
+            onClick={() => setFilterOpen((v) => !v)}
+          >
+            <ListFilter className="size-4" aria-hidden />
+          </Button>
+        )}
+
+        <Button
+          type="button"
+          variant={searchOpen || query ? 'secondary' : 'ghost'}
+          size="icon-sm"
+          data-tasks-search-toggle=""
+          aria-label={t('agents.tasksPanel.searchAria')}
+          aria-expanded={searchOpen}
+          onClick={() => setSearchOpen((v) => !v)}
+        >
+          <Search className="size-4" aria-hidden />
+        </Button>
+      </div>
+
+      {searchOpen && (
+        <div className="flex items-center gap-1.5 rounded-md bg-field px-2.5 py-1.5 focus-within:ring-2 focus-within:ring-ring">
+          <Search className="size-3.5 shrink-0 text-fg-subtle" aria-hidden />
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={t('agents.tasksPanel.searchPlaceholder')}
+            aria-label={t('agents.tasksPanel.searchAria')}
+            data-tasks-search=""
+            className="min-w-0 flex-1 bg-transparent text-xs text-fg outline-none placeholder:text-fg-subtle"
+          />
+          {query && (
+            <button
+              type="button"
+              aria-label={t('agents.tasksPanel.clearSearch')}
+              onClick={() => setQuery('')}
+              className="rounded-sm p-0.5 text-fg-subtle hover:text-fg"
+            >
+              <X className="size-3.5" aria-hidden />
+            </button>
+          )}
+        </div>
+      )}
+
+      {tab === 'all' && filterOpen && (
+        <div role="group" aria-label={t('agents.tasksPanel.filterAria')} data-tasks-filters="" className="flex flex-wrap gap-1">
+          {FILTERS.map((f) => (
+            <button
+              key={f.id}
+              type="button"
+              data-tasks-filter={f.id}
+              aria-pressed={filter === f.id}
+              onClick={() => setFilter(f.id)}
+              className={cn(
+                'min-h-7 rounded-full px-2.5 py-0.5 text-xs transition-colors duration-instant focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                filter === f.id ? 'bg-selected font-medium text-fg' : 'bg-field text-fg-muted hover:bg-hover hover:text-fg',
+              )}
+            >
+              {t(f.key)}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {tab !== 'scheduled' ? (
+        <div className="flex flex-col gap-1.5">
+          <form
+            data-tasks-quick-add=""
+            onSubmit={(e) => void submitQuickTask(e)}
+            className="flex items-center gap-2 rounded-lg bg-field px-2.5 py-1.5 focus-within:ring-2 focus-within:ring-ring"
+          >
+            <Plus className="size-4 shrink-0 text-fg-subtle" aria-hidden />
+            <input
+              type="text"
+              value={draft}
+              disabled={addBusy}
+              onChange={(e) => { setDraft(e.target.value); if (addError) setAddError(null); }}
+              placeholder={t('agents.tasksPanel.addPlaceholder')}
+              aria-label={t('agents.tasksPanel.addAria')}
+              data-tasks-add-input=""
+              className="min-h-7 min-w-0 flex-1 bg-transparent text-sm text-fg outline-none placeholder:text-fg-subtle"
+            />
+            <button
+              type="submit"
+              disabled={!draft.trim() || addBusy}
+              data-tasks-add-submit=""
+              aria-label={t('agents.tasksPanel.addSubmit')}
+              className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-fg-subtle transition-colors duration-instant hover:bg-hover hover:text-fg disabled:opacity-40"
+            >
+              <CornerDownLeft className="size-3.5" aria-hidden />
+            </button>
+          </form>
+          {addError && <p role="alert" data-tasks-add-error="" className="px-1 text-xs text-danger">{addError}</p>}
+          {startedRunId && (
+            <p role="status" data-tasks-add-started="" className="px-1 text-xs text-fg-muted">
+              {t('agents.tasksPanel.addStarted')}{' '}
+              <button
+                type="button"
+                data-tasks-add-open=""
+                onClick={() => onOpenRun(startedRunId)}
+                className="underline hover:text-fg"
+              >
+                {t('agents.tasksPanel.openDetails')}
+              </button>
+            </p>
+          )}
+        </div>
+      ) : (
+        schedulesAvailable && (
+          <div className="flex flex-col gap-2">
+            <form
+              data-tasks-schedule-add=""
+              onSubmit={(e) => void submitSchedulePhrase(e)}
+              className="flex items-center gap-2 rounded-lg bg-field px-2.5 py-1.5 focus-within:ring-2 focus-within:ring-ring"
+            >
+              <Plus className="size-4 shrink-0 text-fg-subtle" aria-hidden />
+              <input
+                type="text"
+                value={scheduleDraft}
+                disabled={scheduleBusy}
+                onChange={(e) => { setScheduleDraft(e.target.value); if (scheduleActionError) setScheduleActionError(null); }}
+                placeholder={t('agents.tasksPanel.schedulePlaceholder')}
+                aria-label={t('agents.tasksPanel.scheduleAria')}
+                data-tasks-schedule-input=""
+                className="min-h-7 min-w-0 flex-1 bg-transparent text-sm text-fg outline-none placeholder:text-fg-subtle"
+              />
+              <button
+                type="submit"
+                disabled={!scheduleDraft.trim() || scheduleBusy}
+                data-tasks-schedule-submit=""
+                aria-label={t('agents.tasksPanel.scheduleSubmit')}
+                className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-fg-subtle transition-colors duration-instant hover:bg-hover hover:text-fg disabled:opacity-40"
+              >
+                <CornerDownLeft className="size-3.5" aria-hidden />
+              </button>
+            </form>
+
+            {proposal && (
+              <div data-schedule-proposal="" className="flex flex-col gap-2 rounded-md bg-elevated p-2.5 text-xs">
+                <p className="text-fg">{proposal.confirm}</p>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={scheduleBusy}
+                    data-schedule-confirm=""
+                    onClick={() => void confirmScheduleProposal()}
+                  >
+                    {t('agents.tasksPanel.scheduleConfirmSave')}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    disabled={scheduleBusy}
+                    onClick={() => setProposal(null)}
+                  >
+                    {t('common.cancel')}
+                  </Button>
+                </div>
+              </div>
+            )}
+            {scheduleActionError && (
+              <p role="alert" data-schedule-action-error="" className="px-1 text-xs text-danger">{scheduleActionError}</p>
+            )}
+          </div>
+        )
+      )}
+
+      {rowError && <p role="alert" data-tasks-row-error="" className="px-1 text-xs text-danger">{rowError}</p>}
+
+      {tab === 'all' && (
+        <div data-tasks-view="all" className="flex flex-col gap-3">
+          <Collapsible open={importantOpen} onOpenChange={setImportantOpen} data-tasks-group="important">
+            <CollapsibleTrigger asChild>
+              <button
+                type="button"
+                className="flex min-h-7 phone:min-h-touch w-full items-center gap-1.5 px-1 text-left text-xs font-medium text-fg-muted hover:text-fg"
+              >
+                <span>{t('agents.tasksPanel.groupImportant')}</span>
+                <span className="text-fg-subtle tabular-nums">· {groups.important.length}</span>
+                <ChevronRight className={cn('size-3.5 text-fg-subtle transition-transform duration-fast', importantOpen && 'rotate-90')} aria-hidden />
+              </button>
+            </CollapsibleTrigger>
+            <CollapsibleContent>
+              {groups.important.length === 0 ? (
+                <p data-tasks-empty="important" className="px-1.5 py-3 text-xs text-fg-subtle">
+                  {hasFilterOrQuery ? t('agents.tasksPanel.emptySearch') : t('agents.tasksPanel.emptyImportant')}
+                </p>
+              ) : (
+                <ul aria-label={t('agents.tasksPanel.groupImportant')} className="mt-1 flex flex-col divide-y divide-border/50">
+                  {groups.important.map((item) => (
+                    <TaskRow
+                      key={item.id}
+                      item={item}
+                      busy={rowBusy === item.id}
+                      onOpen={handleOpenItem}
+                      onCancel={(it) => void handleCancelItem(it)}
+                      onArchiveRun={(id, archived) => void handleArchiveRun(id, archived)}
+                    />
+                  ))}
+                </ul>
+              )}
+            </CollapsibleContent>
+          </Collapsible>
+
+          {groups.totalCounts.resolved > 0 && (
+            <Collapsible open={resolvedOpen} onOpenChange={setResolvedOpen} data-tasks-group="resolved" className="border-t border-border pt-2">
+              <CollapsibleTrigger asChild>
+                <button
+                  type="button"
+                  data-tasks-accordion="resolved"
+                  className="flex min-h-7 phone:min-h-touch w-full items-center gap-1.5 px-1 text-left text-xs font-medium text-fg-muted hover:text-fg"
+                >
+                  <span>{t('agents.tasksPanel.groupResolved')}</span>
+                  <span className="text-fg-subtle tabular-nums">· {groups.resolved.length}</span>
+                  <ChevronRight className={cn('size-3.5 text-fg-subtle transition-transform duration-fast', resolvedOpen && 'rotate-90')} aria-hidden />
+                </button>
+              </CollapsibleTrigger>
+              <CollapsibleContent>
+                <ul aria-label={t('agents.tasksPanel.groupResolved')} className="mt-1 flex flex-col divide-y divide-border/50">
+                  {groups.resolved.map((item) => (
+                    <TaskRow
+                      key={item.id}
+                      item={item}
+                      busy={rowBusy === item.id}
+                      onOpen={handleOpenItem}
+                      onCancel={(it) => void handleCancelItem(it)}
+                      onArchiveRun={(id, archived) => void handleArchiveRun(id, archived)}
+                    />
+                  ))}
+                </ul>
+              </CollapsibleContent>
+            </Collapsible>
+          )}
+
+          {groups.totalCounts.archived > 0 && (
+            <Collapsible open={archivedOpen} onOpenChange={setArchivedOpen} data-tasks-group="archived" className="border-t border-border pt-2">
+              <CollapsibleTrigger asChild>
+                <button
+                  type="button"
+                  data-tasks-accordion="archived"
+                  className="flex min-h-7 phone:min-h-touch w-full items-center gap-1.5 px-1 text-left text-xs font-medium text-fg-muted hover:text-fg"
+                >
+                  <span>{t('agents.tasksPanel.groupArchived')}</span>
+                  <span className="text-fg-subtle tabular-nums">· {groups.archived.length}</span>
+                  <ChevronRight className={cn('size-3.5 text-fg-subtle transition-transform duration-fast', archivedOpen && 'rotate-90')} aria-hidden />
+                </button>
+              </CollapsibleTrigger>
+              <CollapsibleContent>
+                <ul aria-label={t('agents.tasksPanel.groupArchived')} className="mt-1 flex flex-col divide-y divide-border/50">
+                  {groups.archived.map((item) => (
+                    <TaskRow
+                      key={item.id}
+                      item={item}
+                      busy={rowBusy === item.id}
+                      onOpen={handleOpenItem}
+                      onCancel={(it) => void handleCancelItem(it)}
+                      onArchiveRun={(id, archived) => void handleArchiveRun(id, archived)}
+                    />
+                  ))}
+                </ul>
+              </CollapsibleContent>
+            </Collapsible>
+          )}
+        </div>
+      )}
+
+      {tab === 'suggested' && (
+        <section data-tasks-view="suggested" aria-label={t('agents.tasksPanel.tabSuggested')} className="flex flex-col items-start gap-2 rounded-lg bg-elevated p-3.5 text-xs">
+          <div className="flex items-center gap-2 text-sm font-medium text-fg">
+            <Sparkles className="size-4 text-fg-muted" aria-hidden />
+            <span>{t('agents.tasksPanel.suggestedTitle')}</span>
+          </div>
+          <p className="text-fg-muted">{t('agents.tasksPanel.suggestedBody')}</p>
+          <Button type="button" size="sm" variant="ghost" onClick={() => go('agents', 'access')}>
+            {t('agents.tasksPanel.suggestedAction')}
+          </Button>
+        </section>
+      )}
+
+      {tab === 'scheduled' && (
+        <section data-tasks-view="scheduled" aria-label={t('agents.tasksPanel.tabScheduled')} className="flex flex-col gap-2">
+          {schedulesLoading && schedules === null && (
+            <p role="status" className="px-1 py-3 text-xs text-fg-subtle">{t('agents.tasksPanel.scheduleLoading')}</p>
+          )}
+          {schedulesError && (
+            <div role="alert" data-schedules-error="" className="flex items-center justify-between gap-2 rounded-md bg-elevated p-2.5 text-xs text-danger">
+              <span>{schedulesError}</span>
+              <Button type="button" size="sm" variant="ghost" onClick={() => void loadSchedules()}>
+                <RotateCw className="size-3.5" aria-hidden /> {t('common.tryAgain')}
+              </Button>
+            </div>
+          )}
+          {!schedulesLoading && !schedulesError && !schedulesAvailable && (
+            <p data-schedules-unavailable="" className="px-1 py-3 text-xs text-fg-subtle">
+              {t('agents.tasksPanel.scheduleUnavailable')}
+            </p>
+          )}
+          {!schedulesLoading && !schedulesError && schedulesAvailable && filteredSchedules.length === 0 && (
+            <p data-schedules-empty="" className="px-1 py-3 text-xs text-fg-subtle">
+              {query.trim() ? t('agents.tasksPanel.emptySearch') : t('agents.tasksPanel.scheduleEmpty')}
+            </p>
+          )}
+          {schedulesAvailable && filteredSchedules.length > 0 && (
+            <ul aria-label={t('agents.tasksPanel.tabScheduled')} className="flex flex-col divide-y divide-border/50">
+              {filteredSchedules.map((s) => {
+                const nextWhen = formatScheduleNext(s);
+                const isBusy = scheduleRowBusy === s.id;
+                return (
+                  <li key={s.id} data-schedule-row={s.id} className="flex items-start gap-2.5 py-2">
+                    <Clock className={cn('mt-0.5 size-4 shrink-0', s.enabled ? 'text-success' : 'text-fg-subtle')} aria-hidden />
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-medium text-fg">{s.title}</p>
+                      <p className="text-xs text-fg-muted">{s.description}</p>
+                      <p className="mt-0.5 text-xs text-fg-subtle">
+                        {s.enabled && nextWhen
+                          ? t('agents.tasksPanel.scheduleNext', { when: nextWhen })
+                          : t('agents.tasksPanel.schedulePaused')}
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <Button
+                        type="button"
+                        size="icon-sm"
+                        variant="ghost"
+                        disabled={isBusy}
+                        data-schedule-toggle={s.id}
+                        aria-label={s.enabled ? t('agents.tasksPanel.schedulePause') : t('agents.tasksPanel.scheduleResume')}
+                        title={s.enabled ? t('agents.tasksPanel.schedulePause') : t('agents.tasksPanel.scheduleResume')}
+                        onClick={() => void handleToggleSchedule(s)}
+                      >
+                        {s.enabled ? <Pause className="size-3.5" aria-hidden /> : <Play className="size-3.5" aria-hidden />}
+                      </Button>
+                      {s.kind !== 'brief' && (
+                        <Button
+                          type="button"
+                          size="icon-sm"
+                          variant="ghost"
+                          disabled={isBusy}
+                          data-schedule-delete={s.id}
+                          aria-label={t('agents.tasksPanel.scheduleRemove')}
+                          title={t('agents.tasksPanel.scheduleRemove')}
+                          onClick={() => void handleDeleteSchedule(s.id)}
+                        >
+                          <Trash2 className="size-3.5" aria-hidden />
+                        </Button>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+      )}
+    </div>
+  );
+}
