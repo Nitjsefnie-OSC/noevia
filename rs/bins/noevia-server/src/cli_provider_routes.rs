@@ -444,8 +444,9 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
             .insert(header::ALLOW, HeaderValue::from_static(target.allow()));
         return res;
     }
-    // A subscription sign-in needs a person at a browser, never a device token.
-    if id.is_device() {
+    // A subscription sign-in needs a person at a browser: a session, never a device token or the legacy shared
+    // token (which skips CSRF; T2 #4006 M1).
+    if !crate::provider_routes::is_browser(&id.credential) {
         return identity::Rejection::Refused(server_auth::Refusal::BrowserOnly).into_response();
     }
     let Some(paths) = app.config.cli_runner.clone() else {

@@ -1785,7 +1785,7 @@ async fn disconnect(app: &Arc<App>, data_dir: PathBuf, who: Who) -> Response<Bod
 }
 
 /// A person at a browser: a session only, neither a device token nor the legacy shared token (T2 nit on #3997).
-fn is_browser(c: &server_auth::identity::Credential) -> bool {
+pub(crate) fn is_browser(c: &server_auth::identity::Credential) -> bool {
     matches!(c, server_auth::identity::Credential::Session { .. })
 }
 

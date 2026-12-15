@@ -471,7 +471,8 @@ function CliSignInSheet({ provider, title, account, onClose, onProvider, reload,
     term.current = handle;
     if (handle) { for (const d of early.current) handle.write(d); early.current = []; }
   }, []);
-  const onData = useCallback((d: string) => { pump.current?.push(d); }, []);
+  // codex's device-code sign-in reads nothing (the runner refuses input): typing there sends nothing and shows no error.
+  const onData = useCallback((d: string) => { if (cli !== 'codex') pump.current?.push(d); }, [cli]);
   const onResize = useCallback((cols: number, rows: number) => {
     size.current = { cols, rows };
     const loginId = loginRef.current;

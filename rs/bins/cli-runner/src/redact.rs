@@ -18,6 +18,8 @@ fn shapes() -> &'static [Regex] {
             r"1//[A-Za-z0-9_\-]{8,}",
             // OpenAI keys (`sk-…`, `sk-proj-…`); `sk-ant-` is caught above first.
             r"sk-[A-Za-z0-9_\-]{20,}",
+            // OpenAI OAuth refresh tokens (`rt_…`), in case an upstream error ever echoes one.
+            r"rt_[A-Za-z0-9_\-\.]{20,}",
             // A bearer header.
             r"(?i)bearer\s+[A-Za-z0-9_\-\.=+/]{8,}",
             // A JWT.
@@ -123,6 +125,20 @@ mod tests {
         }
         assert!(r.starts_with("a [redacted] b"));
         assert_eq!(redact("Paste code here > "), "Paste code here > ");
+    }
+
+    #[test]
+    fn openai_key_and_refresh_token_shapes_are_redacted() {
+        let s = "k sk-proj-AbCdEf0123456789_xyz-ABCDEFGH o sk-0123456789abcdefghijKL r rt_0123456789abcdef.ghij-KLMN e";
+        let r = redact(s);
+        for t in ["sk-proj-", "sk-0123", "rt_0123"] {
+            assert!(!r.contains(t), "{t} in {r}");
+        }
+        assert_eq!(r.matches(MARK).count(), 3, "{r}");
+        // Short look-alikes and the device code stay readable.
+        for keep in ["sk-short", "rt_short", "SYNT-H3TIC", "https://auth.openai.com/codex/device"] {
+            assert_eq!(redact(keep), keep);
+        }
     }
 
     #[test]

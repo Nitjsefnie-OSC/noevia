@@ -130,9 +130,19 @@ async fn front(w: &World, flag: bool) -> std::net::SocketAddr {
 }
 
 async fn front_with(w: &World, flag: bool, turns: bool) -> std::net::SocketAddr {
+    front_env(w, flag, turns, &[]).await
+}
+
+/// [`front_with`] with more settings (`extra`).
+async fn front_env(
+    w: &World,
+    flag: bool,
+    turns: bool,
+    extra: &[(&'static str, String)],
+) -> std::net::SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let env = HashMap::from([
+    let mut env = HashMap::from([
         ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9".to_string()),
         ("UI_DATA_DIR", w.data.display().to_string()),
         ("PUBLIC_ORIGIN", format!("http://{addr}")),
@@ -157,6 +167,7 @@ async fn front_with(w: &World, flag: bool, turns: bool) -> std::net::SocketAddr 
             w.run.join("runner.sock").display().to_string(),
         ),
     ]);
+    env.extend(extra.iter().cloned());
     let app = App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
     {
         use server_account::feature_context::{
@@ -1453,4 +1464,53 @@ async fn a_model_name_that_starts_with_a_dash_is_refused() {
         );
     }
     assert!(!sidecar_home(&w).join("turns.jsonl").exists());
+}
+
+/// T2 #4006 M1: the legacy shared token (UI_AUTH_TOKEN with LEGACY_AUTH_COMPAT; it skips CSRF and acts as the oldest
+/// admin) never reaches a subscription sign-in: no list, no Codex login (its one-time code), no logout. A wrong token
+/// is 401, so the 403 is the browser-only rule, not a failed sign-in.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_legacy_shared_token_never_reaches_a_sign_in() {
+    const LEGACY: &str = "synthetic-legacy-shared-token-0123456789";
+    let w = World::new();
+    let _runner = Shutdown(Some(w.runner().await));
+    let addr = front_env(
+        &w,
+        true,
+        true,
+        &[
+            ("UI_AUTH_TOKEN", LEGACY.to_owned()),
+            ("LEGACY_AUTH_COMPAT", "true".to_owned()),
+        ],
+    )
+    .await;
+    let bearer = |token: &str| format!("Authorization: Bearer {token}\r\n");
+    let send = |method: &'static str, path: &'static str, extra: String| async move {
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        s.write_all(request(addr, method, path, "", &extra, "{}", false).as_bytes())
+            .await
+            .unwrap();
+        let mut bytes = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(20), s.read_to_end(&mut bytes)).await;
+        let text = String::from_utf8(bytes).unwrap();
+        let (h, b) = text.split_once("\r\n\r\n").unwrap();
+        let status: u16 = h.split_whitespace().nth(1).unwrap().parse().unwrap();
+        (status, b.to_owned())
+    };
+    let (st, body) = send("GET", "/api/cli-providers", bearer("not-the-token")).await;
+    assert_eq!(st, 401, "a wrong token is not signed in: {body}");
+    for (m, p) in [
+        ("GET", "/api/cli-providers"),
+        ("POST", "/api/cli-providers/codex/login"),
+        ("POST", "/api/cli-providers/claude/login"),
+        ("POST", "/api/cli-providers/codex/logout"),
+        ("POST", "/api/cli-providers/codex/refresh"),
+    ] {
+        let (st, body) = send(m, p, bearer(LEGACY)).await;
+        assert_eq!(st, 403, "{m} {p}: {body}");
+        assert!(!body.contains("loginId") && !body.contains("providers"), "{m} {p}: {body}");
+    }
+    // The same routes still work for a person at a browser.
+    let r = call(addr, "GET", "/api/cli-providers", ADMIN, "").await;
+    assert_eq!(r.status, 200, "{}", r.body);
 }

@@ -52,7 +52,7 @@ jobs:
       - name: Sidecar tests (stub CLI canary)
         working-directory: deploy/cli-runner/sidecar
         run: |
-          npm ci --ignore-scripts --no-audit --no-fund
+          npm ci --ignore-scripts --omit=dev --omit=optional --no-audit --no-fund
           node --test "test/*.test.mjs"
       # The repo split (#952): the client, server and sidecars live in their own repos. This covers
       # all of apps/web, so the retired apps/web/Dockerfile cannot return either.

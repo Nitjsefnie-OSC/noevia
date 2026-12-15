@@ -213,6 +213,8 @@ mod tests {
         );
         assert!(a.values().all(|t| token_ok(t)));
         assert_ne!(a[&Cli::Claude], a[&Cli::Agy]);
+        assert_ne!(a[&Cli::Codex], a[&Cli::Claude]);
+        assert_ne!(a[&Cli::Codex], a[&Cli::Agy]);
         let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&path), 0o640);
         assert_eq!(mode(path.parent().unwrap()), 0o750);

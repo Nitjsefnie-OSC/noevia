@@ -306,14 +306,15 @@ fn codex_args<'a>(tail: &[&'a str]) -> Vec<&'a str> {
         .collect()
 }
 
-/// `codex login status` (on stderr): exactly `Logged in using ChatGPT` is a subscription sign-in; `Not logged in` is
-/// signed out. Anything else (an API key, an access token, an error) is not a sign-in this page made: needs attention.
+/// `codex login status` (on stderr): exactly one line `Logged in using ChatGPT` (exit 0) is a subscription sign-in;
+/// exactly `Not logged in` (exit 1) is signed out (codex 0.177.4 prints one line for each, cli/src/login.rs). Anything
+/// else (an API key, an access token, an error, any extra line) is not a sign-in this page made: needs attention.
 fn parse_codex_status(code: Option<i32>, stderr: &[u8]) -> Known {
     let text = String::from_utf8_lossy(stderr);
-    let first = text.lines().map(str::trim).find(|l| !l.is_empty());
-    let state = match (code, first) {
-        (Some(0), Some("Logged in using ChatGPT")) => "signed_in",
-        (Some(1), Some("Not logged in")) => "signed_out",
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    let state = match (code, lines.next(), lines.next()) {
+        (Some(0), Some("Logged in using ChatGPT"), None) => "signed_in",
+        (Some(1), Some("Not logged in"), None) => "signed_out",
         _ => "needs_attention",
     };
     Known {
@@ -806,6 +807,7 @@ impl Inner {
             Stream::Stdout => Box::new(child.stdout.take()?),
             Stream::Stderr => Box::new(child.stderr.take()?),
         };
+        let waiting = &mut child;
         let run = async {
             let mut out = Vec::new();
             let mut buf = [0u8; 4096];
@@ -819,17 +821,21 @@ impl Inner {
                     }
                 }
             }
-            let status = child.wait().await.ok();
+            let status = waiting.wait().await.ok();
             (status.and_then(|s| s.code()), out)
         };
         let res = tokio::time::timeout(limit, run).await.ok();
-        if let Some(pid) = pid {
-            // Too long: the CLI and its group; done: whatever it left behind in its group.
-            if res.is_none() {
+        // Too long: the CLI's group is killed while the CLI is still unreaped (its pid cannot be reused yet), then it
+        // is reaped here, never by the runtime later (T2 #4006 L3).
+        if res.is_none() {
+            if let Some(pid) = pid {
                 spawn::kill_group(pid);
-            } else {
-                spawn::kill_leftovers(pid);
             }
+            let _ = child.wait().await;
+        }
+        // Whatever it left behind in its group.
+        if let Some(pid) = pid {
+            spawn::kill_leftovers(pid);
         }
         res
     }
@@ -1311,13 +1317,13 @@ impl Inner {
         }
     }
 
-    /// Contract §9: an idle signed-in claude row is re-read every 30 minutes.
+    /// Contract §9: an idle signed-in claude or codex row is re-read every 30 minutes (agy has no status command).
     async fn recheck(self: &Arc<Self>) {
         let due: Vec<(u32, Cli)> = match self.state.lock() {
             Ok(s) => s
                 .signed_in()
                 .into_iter()
-                .filter(|(_, cli, at)| *cli == Cli::Claude && now_ms() - at > RECHECK_MS)
+                .filter(|(_, cli, at)| matches!(*cli, Cli::Claude | Cli::Codex) && now_ms() - at > RECHECK_MS)
                 .map(|(u, c, _)| (u, c))
                 .collect(),
             Err(_) => return,
@@ -1399,6 +1405,10 @@ mod tests {
             (Some(0), b"Not logged in\n"),
             (None, b""),
             (Some(0), b"Logged in using ChatGPT (forged)\n"),
+            (Some(0), b"Logged in using ChatGPT\nextra\n"),
+            (Some(1), b"Not logged in\nextra\n"),
+            (Some(0), b"Logged in using workload identity\nAccount email: Logged in using ChatGPT\n"),
+            (Some(0), b"Logged in using ChatGPT\nLogged in using ChatGPT\n"),
         ] {
             assert_eq!(st(code, err), "needs_attention", "{code:?} {:?}", String::from_utf8_lossy(err));
         }

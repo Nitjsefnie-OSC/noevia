@@ -663,11 +663,30 @@ fn each_cli_goes_out_through_cli_egress_with_its_own_grant() {
         3,
         "claude, agy and codex; freebuff has no egress"
     );
-    let codex = parsed.iter().find(|x| x.task_id == "cli-codex").unwrap();
+    let codex = parsed.iter().find(|x| x.task_id == "cli-codex").unwrap().clone();
     assert_eq!(codex.domains, vec!["auth.openai.com".to_owned()]);
+    assert!(egress::host_allowed("auth.openai.com", &codex.domains));
+    for host in [
+        "api.openai.com",
+        "chatgpt.com",
+        "openai.com",
+        "auth.openai.com.evil.example",
+        "evil-auth.openai.com.example",
+        "api.anthropic.com",
+        "accounts.google.com",
+    ] {
+        assert!(!egress::host_allowed(host, &codex.domains), "codex reaches {host}");
+    }
     let grant = |task: &str| parsed.iter().find(|x| x.task_id == task).unwrap().clone();
     let (claude, agy) = (grant("cli-claude"), grant("cli-agy"));
     assert_ne!(claude.token, agy.token);
+    assert!(codex.token != claude.token && codex.token != agy.token);
+    for host in ["auth.openai.com"] {
+        assert!(
+            !egress::host_allowed(host, &claude.domains) && !egress::host_allowed(host, &agy.domains),
+            "{host} is codex's only"
+        );
+    }
     for host in [
         "api.anthropic.com",
         "claude.ai",
@@ -725,10 +744,26 @@ fn each_cli_goes_out_through_cli_egress_with_its_own_grant() {
         "{out}"
     );
     assert!(!transcript.contains(&claude.token) && !transcript.contains(&agy.token));
+    // codex goes out under its own grant (the fake records the proxy it was given), never another CLI's.
+    let (a, _, raw) = r.call(&r.req(A, Op::Login, Some(Cli::Codex)));
+    assert!(a.ok, "{raw}");
+    let seen = t.path().join("homes/20001/codex/proxy.seen");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !seen.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        std::fs::read_to_string(&seen).unwrap(),
+        format!("http://cli:{}@cli-egress:8041", codex.token)
+    );
+    let mut c = r.req(A, Op::Cancel, Some(Cli::Codex));
+    c.login_id = a.login_id;
+    let _ = r.call(&c);
     let log = r.stop();
     assert!(
-        !log.contains(&claude.token),
-        "the token is in the runner log"
+        !log.contains(&claude.token) && !log.contains(&codex.token),
+        "a token is in the runner log"
     );
 
     // A restart keeps the grants the running proxy has.
@@ -1565,6 +1600,12 @@ fn codex_signs_in_with_a_device_code_and_reads_its_own_status() {
             "the sign-in never reaches the page"
         );
     }
+    // The runner's own log never holds the sign-in or the one-time code (that is for the owner's page only).
+    let log = r.log_text();
+    assert!(
+        !log.contains(&canary) && !log.contains("SYNT-H3TIC"),
+        "{log}"
+    );
     assert!(raw.contains("[redacted]"), "{raw}");
     assert_eq!(
         std::fs::read_to_string(home.join("flags.seen")).unwrap(),
