@@ -862,7 +862,8 @@ pub async fn serve(
     let who = Who {
         user: id.user.id.clone(),
         admin: id.user.role == server_auth::Role::Admin,
-        browser: !id.is_device(),
+        // A session only: neither a device token nor the legacy shared token (T2 nit on #3997).
+        browser: matches!(id.credential, server_auth::identity::Credential::Session { .. }),
     };
     // Node's workspace load made the account's directory on its first request, whichever route it
     // was; the stores here never do, so a new account's first provider write would find none
