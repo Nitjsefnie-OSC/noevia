@@ -178,6 +178,7 @@ pub mod toolboxes;
 pub mod turn_times;
 pub mod tools_mode;
 pub mod vision;
+pub mod web_need;
 
 pub use history::{Entry, ReplayOptions};
 use js_json::JValue;

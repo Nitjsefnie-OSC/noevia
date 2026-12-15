@@ -181,31 +181,29 @@ export function Composer({ placeholder, onSend, topBar, aboveBox, chips, inline,
         {webChat && <LoopDepthRow chatId={webChat.chatId} model={activeModelName(chatModel?.choice ?? null, project)} />}
         <div className={showSteerQueueActions ? 'comp-row flex-wrap justify-between gap-y-1 @lg:flex-nowrap' : 'comp-row'}>
           <div className={showSteerQueueActions ? 'flex min-w-0 flex-1 flex-nowrap items-center gap-0 @lg:gap-1.5 max-md:shrink-0 max-md:basis-auto' : 'flex min-w-0 flex-1 flex-nowrap items-center gap-0 @lg:gap-1.5'}>
+          {/* Attach: a chat's own files, or, on a project's page, the project's files. Other surfaces have nowhere to put a file, so nothing is drawn. */}
           {attachments && (
-            <button type="button" className="icon-btn" aria-label={t('chat.composer.attach')} title={t('chat.composer.attachHint')} disabled={streaming || attachments.busy} onClick={() => fileInput.current?.click()}>
+            <button type="button" data-control="attach" className="icon-btn" aria-label={t('chat.composer.attach')} title={t('chat.composer.attachHint')} disabled={streaming || attachments.busy} onClick={() => fileInput.current?.click()}>
+              <Paperclip className="i" strokeWidth={1.6} />
+            </button>
+          )}
+          {project && !attachments && (
+            <button type="button" data-control="attach" className="icon-btn" aria-label={t('chat.composer.addToProject')} title={t('chat.composer.addToProject')} onClick={() => fileInput.current?.click()}>
               <Paperclip className="i" strokeWidth={1.6} />
             </button>
           )}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <button type="button" className="icon-btn" aria-label={t('chat.composer.add')}><Plus className="i" strokeWidth={1.6} /></button>
+              <button type="button" data-control="plus" className="icon-btn" aria-label={t('chat.composer.add')}><Plus className="i" strokeWidth={1.6} /></button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start">
+              {/* Only what works. A project's own page is already "Project files", so the item shows in a chat inside a project. */}
               {project && attachments && (
                 <>
                   <DropdownMenuItem onSelect={() => go('projects', project.id)}><FolderOpen /> {t('chat.composer.projectFiles')}</DropdownMenuItem>
                   <DropdownMenuSeparator />
                 </>
               )}
-              {project && !attachments && (
-                <>
-                  {/* In a project the files go into the project, where every chat in it can read them. */}
-                  <DropdownMenuItem onSelect={() => fileInput.current?.click()}><Paperclip /> {t('chat.composer.addToProject')}</DropdownMenuItem>
-                  <DropdownMenuItem onSelect={() => go('projects', project.id)}><FolderOpen /> {t('chat.composer.projectFiles')}</DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                </>
-              )}
-              {/* Only what works. Storage, ChatGPT and providers are managed in Settings. */}
               <DropdownMenuItem onSelect={() => openSettings('Integrations')}><Plug /> {t('chat.composer.toolsConnections')}</DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
@@ -214,7 +212,7 @@ export function Composer({ placeholder, onSend, topBar, aboveBox, chips, inline,
           {chips}
           </div>
           <div className={showSteerQueueActions ? 'ml-auto flex min-w-0 shrink-0 items-center gap-0.5 @lg:gap-1.5' : 'flex min-w-0 shrink items-center gap-0.5 @lg:gap-1.5'}>
-          {showModel && <ModelPicker project={project} chatModel={chatModel} />}
+          {showModel && <span data-control="model" className="contents"><ModelPicker project={project} chatModel={chatModel} /></span>}
           {streaming ? (
             showSteerQueueActions ? (
               <div className="flex items-center gap-1">
@@ -256,7 +254,7 @@ export function Composer({ placeholder, onSend, topBar, aboveBox, chips, inline,
               </button>
             )
           ) : (
-            <button type="button" className="send" aria-label={t('common.send')} onClick={send} disabled={!text.trim() || busy || !!attachments?.busy || steerQueueBusy}>
+            <button type="button" data-control="send" className="send" aria-label={t('common.send')} onClick={send} disabled={!text.trim() || busy || !!attachments?.busy || steerQueueBusy}>
               <ArrowUp className="i s" />
             </button>
           )}
@@ -281,6 +279,7 @@ function WebChip({ chatId, home }: { chatId: string; home: string | null }) {
   return (
     <button
       type="button"
+      data-control="web"
       aria-pressed={on}
       aria-label={on ? t('chat.composer.webOn') : t('chat.composer.webOff')}
       title={on ? t('chat.composer.webOn') : t('chat.composer.webOff')}

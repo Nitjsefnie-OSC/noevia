@@ -29,7 +29,7 @@ function makeServer({ schedule = { enabled: true, hour: 8, minute: 0, timezone: 
   const writes = [];
   const posts = [];
   const state = { settings };
-  const handler = (rel, method, body) => {
+  const handler = async (rel, method, body) => {
     if (rel === '/api/features') return { flags, features: [] };
     if (rel === '/api/specialists') return assistants ? { specialists: [] } : undefined;
     if (rel === '/api/spaces') return undefined;
@@ -37,7 +37,7 @@ function makeServer({ schedule = { enabled: true, hour: 8, minute: 0, timezone: 
     if (rel.startsWith('/api/agents/feed')) return { items: feed, next: null };
     if (rel.startsWith('/api/agents/briefing/schedule')) { if (method !== 'GET') writes.push({ rel, method, body }); return { schedule }; }
     if (rel === '/api/agents/runs' && method === 'POST') { posts.push({ rel, body }); return { runId: 'run-new' }; }
-    if (rel.startsWith('/api/agents/runs') && method === 'GET') return { runs };
+    if (rel.startsWith('/api/agents/runs') && method === 'GET') { if (state.hold) await state.hold; return { runs: typeof runs === 'function' ? runs() : runs }; }
     if (rel === '/api/agents/settings') return state.settings;
     if (rel === '/api/agents/browser/sessions') return { enabled: false, sessions: [] };
     if (rel.startsWith('/api/agents/audit')) return { entries: [] };
@@ -127,8 +127,8 @@ test('a task starts with no project: the request carries the approval mode and n
     await d.click(d.q('[data-draft-send]'));
     await d.waitFor(() => posts.length === 1, { what: 'the task request' });
     assert.equal(posts[0].body.kind, 'task');
-    assert.equal(posts[0].body.approval, 'ask', 'the approval shown ("Ask me") is the approval sent');
-    assert.match(d.q('[data-draft-approval]').textContent, /Ask me/);
+    assert.equal(posts[0].body.approval, 'ask', 'the approval shown ("Ask first") is the approval sent');
+    assert.match(d.q('[data-draft-approval]').textContent, /Ask first/);
     assert.ok(!('projectId' in posts[0].body) && !('project' in posts[0].body), 'no project is needed or sent');
   });
 });
@@ -226,6 +226,58 @@ test('the token counter is under a details line, not in the status line', async 
   });
 });
 
+test('every row on All tasks opens that run\'s page, an archived run too (no "Show unfinished" needed)', async () => {
+  const archived = { id: 'r-arch', title: 'Pelican archived run', channel: 'brief', state: 'done', bucket: 'finished', elapsedMs: 3000, createdAt: now - 99000, archived: true };
+  const { handler } = makeServer({ runs: [...RUNS, archived], feed: [{ id: 'f-arch', kind: 'update', runId: 'r-arch', channel: 'brief', createdAt: now - 98000, title: 'Archived update', body: 'The archived result, in full.', links: [], readAt: null, dismissedAt: null }] });
+  await withDom(server, { role: 'admin', hash: '#/agents/tasks', handler }, async (d) => {
+    await mountAgents(d, '#/agents/tasks');
+    const seg = await d.waitFor(() => d.qa('[role="radio"], [role="tab"], button').find((b) => /^Archived$/.test(b.textContent.trim())), { what: 'the Archived filter' });
+    await d.click(seg);
+    const row = await d.waitFor(() => d.qa('ul[aria-label] li button').find((b) => /Pelican archived run/.test(b.textContent)), { what: 'the archived row' });
+    // The row's actions menu carries an "Open run" item too, and it opens the same page.
+    const menuBtn = d.q('[data-run-actions="r-arch"]');
+    await d.act(async () => { menuBtn.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); });
+    const item = await d.waitFor(() => d.qa('[role="menuitem"]').find((m) => /Open run/.test(m.textContent)), { what: 'the Open run menu item' });
+    await d.click(item);
+    await d.waitFor(() => d.q('[data-run-detail="r-arch"]'), { what: 'the page opened from the menu' });
+    assert.equal(d.w.location.hash, '#/agents/tasks/r-arch');
+    d.w.location.hash = '#/agents/tasks';
+    await d.click(await d.waitFor(() => d.qa('button, [role="radio"]').find((b) => /^Archived$/.test(b.textContent.trim())), { what: 'the Archived filter again' }));
+    const row2 = await d.waitFor(() => d.qa('ul[aria-label] li button').find((b) => /Pelican archived run/.test(b.textContent)), { what: 'the archived row again' });
+    await d.click(row2);
+    await d.waitFor(() => d.q('[data-run-detail="r-arch"]'), { what: 'the archived run\'s page' });
+    assert.equal(d.w.location.hash, '#/agents/tasks/r-arch');
+    assert.match(d.q('[data-run-detail-result]').textContent, /The archived result, in full\./);
+  });
+});
+
+test('"Open task" right after a task starts never says the task is gone: the page reads the lists again first', async () => {
+  const state = { fresh: false };
+  const fresh = { id: 'run-new', title: 'Tidy the downloads folder', channel: 'tasks', state: 'running', bucket: 'active', elapsedMs: 100, createdAt: now, archived: false };
+  const { handler, state: srv } = makeServer({ runs: () => (state.fresh ? [...RUNS, fresh] : RUNS) });
+  await withDom(server, { role: 'admin', hash: '#/agents', handler }, async (d) => {
+    await mountAgents(d);
+    await d.setValue(await d.waitFor(() => d.q('textarea#agent-home-draft'), { what: 'the task box' }), 'Tidy the downloads folder');
+    await d.click(d.q('[data-draft-send]'));
+    const open = await d.waitFor(() => d.q('[data-draft-open-task]'), { what: 'the started notice' });
+    // The server lists the new run from the next read on, but that read is held open: while it is out the page must say it is reading, never that the task is gone.
+    state.fresh = true;
+    let release; srv.hold = new Promise((r) => { release = r; });
+    await d.click(open);
+    await d.waitFor(() => d.q('[data-run-detail-missing]'), { what: 'the reading note' });
+    await d.settle(100);
+    assert.match(d.q('[data-run-detail-missing]').textContent, /Reading/, 'while the lists are being read it says Reading…');
+    assert.ok(!/isn't here any more/.test(d.q('[data-run-detail-missing]').textContent), 'it must not say the task is gone while reading');
+    srv.hold = null; release();
+    const outcome = await d.waitFor(() => {
+      const missing = d.q('[data-run-detail-missing]');
+      if (missing && /isn't here any more/.test(missing.textContent)) return 'gone';
+      return d.q('[data-run-detail="run-new"]') ? 'page' : null;
+    }, { what: 'the run page or the not-found note' });
+    assert.equal(outcome, 'page', 'it showed "isn\'t here any more" for a task that was just started');
+  });
+});
+
 test('the old Feed and Outputs addresses land on the home page, not on a tab', async () => {
   const { handler } = makeServer();
   for (const hash of ['#/agents/feed', '#/agents/outputs']) {
@@ -237,7 +289,7 @@ test('the old Feed and Outputs addresses land on the home page, not on a tab', a
   }
 });
 
-test('picked "Approve for me", then full auto is turned off: the label says "Ask me" and the request sends ask', async () => {
+test('picked "Approve for me", then full auto is turned off: the label says "Ask first" and the request sends ask', async () => {
   const { handler, posts, state } = makeServer({ settings: { ...SETTINGS, fullAuto: true } });
   await withDom(server, { role: 'admin', hash: '#/agents', handler }, async (d) => {
     await mountAgents(d);
@@ -248,8 +300,8 @@ test('picked "Approve for me", then full auto is turned off: the label says "Ask
     // The server turns full auto off; the page learns it on its next read.
     state.settings = { ...SETTINGS, fullAuto: false };
     d.w.dispatchEvent(new d.w.Event('noevia:agents-changed'));
-    await d.waitFor(() => d.q('span[data-draft-approval="ask"]'), { what: 'the plain "Ask me" label' });
-    assert.match(d.q('[data-draft-approval]').textContent, /Ask me/);
+    await d.waitFor(() => d.q('span[data-draft-approval="ask"]'), { what: 'the plain "Ask first" label' });
+    assert.match(d.q('[data-draft-approval]').textContent, /Ask first/);
     await d.setValue(d.q('textarea#agent-home-draft'), 'Summarise my week');
     await d.click(d.q('[data-draft-send]'));
     await d.waitFor(() => posts.length === 1, { what: 'the request' });

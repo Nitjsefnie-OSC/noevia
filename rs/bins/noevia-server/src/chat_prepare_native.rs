@@ -42,7 +42,9 @@ use chat_prepare::roles::{
 use chat_prepare::shadow::{ShadowRetrieval, CODE_ROUTE_NOTE};
 use chat_prepare::toolboxes::{Toolbox, Writes};
 use chat_prepare::tools_mode::{is_public_tool_name, PRIVATE_CORE_TOOLS};
-use chat_prepare::{account, effort, frame, history, memory, prepare, router, sampling, sources};
+use chat_prepare::{
+    account, effort, frame, history, memory, prepare, router, sampling, sources, web_need,
+};
 use chat_prepare::{PartKind, ProjectTurn, Turn};
 use js_json::{wtf16, JValue};
 use project_retrieval::context::{self as ret_ctx, FileIn};
@@ -2622,6 +2624,58 @@ async fn serve(
         connected_boxes(app, authn),
         nextcloud_usable_for(app, authn, &cat, wanted)
     );
+    // L38 F8: the person's saved tool choices, and the turn's web search decided per request (no composer chip).
+    let tool_prefs = server_account::tool_prefs(&user_dir);
+    // Diary turns reach this point only as the Diary-extras project (a `diary*` space is deferred to Core above).
+    let diary_context = project_for_prep
+        .is_some_and(|p| offer::is_diary_extras_project(p, retrieval::DIARY_EXTRAS_PROJECT));
+    let web_plan = web_need::plan(&web_need::Inputs {
+        web_mode: body.get("webMode").as_str(),
+        web_chip: body.get("webChip").as_bool(),
+        user_off: tool_prefs
+            .off
+            .iter()
+            .any(|id| id == chat_prepare::tools_mode::WEB_SEARCH_BOX),
+        diary_context,
+        compact,
+        has_web_box: cat
+            .boxes
+            .iter()
+            .any(|b| b.id == chat_prepare::tools_mode::WEB_SEARCH_BOX),
+        // A model whose template rejects tools gets none (unless an Automatic turn moves to one that takes them).
+        tools_possible: wants_auto || template_allows_tools(&model),
+    });
+    let started = Instant::now();
+    let answer = if web_need::needs_model(&web_plan, message) {
+        ask_web_need(app, message).await
+    } else {
+        None
+    };
+    let web_decided = web_need::conclude(
+        &web_plan,
+        message,
+        answer.as_ref().map(|(id, c)| (id.as_str(), *c)),
+    );
+    if let Some(verdict) = web_decided.verdict {
+        decision_logs.push((
+            "web-need",
+            JValue::obj([
+                ("event", JValue::from("decision")),
+                ("source", JValue::from(verdict.source)),
+                ("reason", JValue::from(verdict.reason)),
+                ("web", JValue::Bool(verdict.web)),
+                ("ms", JValue::Num(started.elapsed().as_millis() as f64)),
+            ]),
+        ));
+    }
+    // What the offer and the tool gate read as the chip: ON opens the search box, OFF (and an automatic "no")
+    // is no web egress at all.
+    let web_chip = web_decided.chip;
+    let tool_policy = offer::ToolPolicy::for_turn(
+        diary_context,
+        tool_prefs.personal.clone(),
+        tool_prefs.off.clone(),
+    );
     let mapped_history = history::map_history(body.get("history"), HISTORY_CAP);
     let known_tool =
         |name: &str| PRIVATE_CORE_TOOLS.contains(&name) || cat.boxes.iter().any(|b| b.offers(name));
@@ -2639,6 +2693,7 @@ async fn serve(
         let account_ready = |_id: &str| false;
         let automatic_ready = |b: &Toolbox| toolbox_ready(b, &cat.oauth_ids, nextcloud_usable);
         let tool_turn = ToolTurn {
+            policy: tool_policy.clone(),
             project: project_for_prep.unwrap_or(&JValue::Null),
             diary_extras_id: Some(retrieval::DIARY_EXTRAS_PROJECT),
             message,
@@ -2646,7 +2701,7 @@ async fn serve(
             turn_toolboxes: body.get("turnToolboxes"),
             // noevia-rs#924: the composer's Web chip (`webChip`, a boolean the web client sends on every
             // turn). OFF removes every web box, even a saved one; missing or not a boolean = an older client.
-            web_chip: body.get("webChip").as_bool(),
+            web_chip,
             compact_only: compact,
             boxes: &cat.boxes,
             connected: &connected,
@@ -2755,10 +2810,7 @@ async fn serve(
                 timeout_ms: &timeout,
                 bias: frame::gate_bias(stored_frame.as_ref()),
                 // noevia-rs#995: the chip as the offer reads it (`webChip`, else an older client's pick).
-                web_chip: offer::web_chip_on(
-                    body.get("webChip").as_bool(),
-                    body.get("turnToolboxes"),
-                ),
+                web_chip: offer::web_chip_on(web_chip, body.get("turnToolboxes")),
             };
             let gate = match crate::chat_decision_native::gate_evaluate(
                 message,
@@ -3324,10 +3376,7 @@ async fn serve(
                 #[allow(clippy::cast_precision_loss)]
                 client_sent.map_or(JValue::Null, |n| JValue::Num(n as f64)),
             ),
-            (
-                "timeZone",
-                JValue::from(user_zone.as_str()),
-            ),
+            ("timeZone", JValue::from(user_zone.as_str())),
             (
                 "sources",
                 JValue::obj([
@@ -3479,6 +3528,43 @@ fn set_turn_fence(frame_fields: &mut [(String, JValue)], token: String) {
         if let Some((_, v)) = chat.iter_mut().find(|(k, _)| k == "turnFence") {
             *v = JValue::Str(token);
         }
+    }
+}
+
+/// L38 F8: ask the decision service whether this message needs the web (`web.need`): `(selected id, confidence)`,
+/// or `None` for no answer (the service is unconfigured or down, it timed out or fell back). The message goes to
+/// the decision model only, which is local (the request forbids a cloud backend).
+async fn ask_web_need(app: &Arc<App>, message: &str) -> Option<(String, f64)> {
+    let (backend, timeout) = read_decision(app).await?;
+    let backend = backend?;
+    // The configured deadline, at most 3 s: this decision sits in front of the turn's first token.
+    let ms = match timeout {
+        JValue::Num(n) if n.is_finite() && n >= 1.0 => n.min(3000.0),
+        _ => 1500.0,
+    };
+    let state: String = message.chars().take(1000).collect();
+    let options = web_need::options();
+    let request = crate::chat_decision_native::Request {
+        purpose: web_need::PURPOSE,
+        question: web_need::QUESTION,
+        state_text: &state,
+        options: &options,
+        deadline_ms: &JValue::Num(ms),
+        temperature: Some(0.0),
+    };
+    let outer = Duration::from_secs_f64((ms + 250.0) / 1000.0);
+    match tokio::time::timeout(
+        outer,
+        crate::chat_decision_native::decide(&backend, &request),
+    )
+    .await
+    {
+        Ok(Ok(crate::chat_decision_native::Decided::Answered {
+            selected,
+            confidence,
+            ..
+        })) => Some((selected, confidence)),
+        _ => None,
     }
 }
 

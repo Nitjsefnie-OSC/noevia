@@ -66,6 +66,7 @@ fn run(
     let ready = |_: &Toolbox| true;
     let account_ready = |_: &str| true;
     let turn = ToolTurn {
+        policy: Default::default(),
         project: &project,
         diary_extras_id: Some("qa-924-diary-extras"),
         message,
