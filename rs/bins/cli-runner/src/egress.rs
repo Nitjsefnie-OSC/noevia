@@ -189,7 +189,11 @@ mod tests {
                 assert!(
                     !matches!(
                         *h,
-                        "googleapis.com" | "google.com" | "anthropic.com" | "googleusercontent.com" | "openai.com"
+                        "googleapis.com"
+                            | "google.com"
+                            | "anthropic.com"
+                            | "googleusercontent.com"
+                            | "openai.com"
                     ),
                     "{h}"
                 );

@@ -658,7 +658,11 @@ fn each_cli_goes_out_through_cli_egress_with_its_own_grant() {
     let r = Runner::start_with(t.path(), &env);
     let text = std::fs::read_to_string(&grants).unwrap();
     let parsed = egress_proxy::parse_grants(&text).expect("the proxy accepts the grants file");
-    assert_eq!(parsed.len(), 3, "claude, agy and codex; freebuff has no egress");
+    assert_eq!(
+        parsed.len(),
+        3,
+        "claude, agy and codex; freebuff has no egress"
+    );
     let codex = parsed.iter().find(|x| x.task_id == "cli-codex").unwrap();
     assert_eq!(codex.domains, vec!["auth.openai.com".to_owned()]);
     let grant = |task: &str| parsed.iter().find(|x| x.task_id == task).unwrap().clone();
@@ -1392,7 +1396,11 @@ fn codex_signs_in_with_a_device_code_and_reads_its_own_status() {
     let t = tempfile::tempdir().unwrap();
     let r = Runner::start(t.path());
     let (a, _, raw) = r.call(&r.req(A, Op::Status, Some(Cli::Codex)));
-    assert_eq!(a.providers.unwrap()[0].state, "signed_out", "no home yet: {raw}");
+    assert_eq!(
+        a.providers.unwrap()[0].state,
+        "signed_out",
+        "no home yet: {raw}"
+    );
     let (a, _, raw0) = r.call(&r.req(A, Op::Login, Some(Cli::Codex)));
     assert!(a.ok, "login: {raw0}");
     let id = a.login_id.unwrap();
@@ -1413,7 +1421,10 @@ fn codex_signs_in_with_a_device_code_and_reads_its_own_status() {
         assert!(Instant::now() < deadline, "no code: {got}");
         std::thread::sleep(Duration::from_millis(100));
     };
-    assert!(shown.contains("https://auth.openai.com/codex/device"), "{shown}");
+    assert!(
+        shown.contains("https://auth.openai.com/codex/device"),
+        "{shown}"
+    );
     // Typing into the terminal is refused: codex's device sign-in reads nothing.
     let mut q = r.req(A, Op::Input, Some(Cli::Codex));
     q.login_id = Some(id.clone());
@@ -1429,13 +1440,18 @@ fn codex_signs_in_with_a_device_code_and_reads_its_own_status() {
         "the device link is a sign-in link: {raw}"
     );
     assert!(
-        events.iter().any(|e| matches!(e, Event::Exit { code: 0, .. })),
+        events
+            .iter()
+            .any(|e| matches!(e, Event::Exit { code: 0, .. })),
         "{raw}"
     );
     let canary = std::fs::read_to_string(home.join("auth.canary")).unwrap();
     assert_eq!(canary.len(), 24);
     for text in [&raw, &shown, &raw0] {
-        assert!(!text.contains(&canary), "the sign-in never reaches the page");
+        assert!(
+            !text.contains(&canary),
+            "the sign-in never reaches the page"
+        );
     }
     assert!(raw.contains("[redacted]"), "{raw}");
     assert_eq!(
@@ -1445,7 +1461,10 @@ fn codex_signs_in_with_a_device_code_and_reads_its_own_status() {
     let (a, _, raw) = r.call(&r.req(A, Op::Status, Some(Cli::Codex)));
     let f = &a.providers.unwrap()[0];
     assert_eq!(f.state, "signed_in", "{raw}");
-    assert!(!raw.contains(&canary), "status output on stdout is never read");
+    assert!(
+        !raw.contains(&canary),
+        "status output on stdout is never read"
+    );
     // B never sees A's sign-in.
     let (a, _, raw) = r.call(&r.req(B, Op::Status, Some(Cli::Codex)));
     assert_eq!(a.providers.unwrap()[0].state, "signed_out", "{raw}");

@@ -269,7 +269,11 @@ const CODEX_FLAGS: [&str; 10] = [
 ];
 
 fn codex_args<'a>(tail: &[&'a str]) -> Vec<&'a str> {
-    CODEX_FLAGS.iter().copied().chain(tail.iter().copied()).collect()
+    CODEX_FLAGS
+        .iter()
+        .copied()
+        .chain(tail.iter().copied())
+        .collect()
 }
 
 /// `codex login status` (on stderr): exactly `Logged in using ChatGPT` is a subscription sign-in; `Not logged in` is
@@ -747,7 +751,10 @@ impl Inner {
             Stream::Stdout => (std::process::Stdio::piped(), std::process::Stdio::null()),
             Stream::Stderr => (std::process::Stdio::null(), std::process::Stdio::piped()),
         };
-        std_cmd.stdin(std::process::Stdio::null()).stdout(out).stderr(err);
+        std_cmd
+            .stdin(std::process::Stdio::null())
+            .stdout(out)
+            .stderr(err);
         let mut child = tokio::process::Command::from(std_cmd)
             .kill_on_drop(true)
             .spawn()
