@@ -10,11 +10,6 @@ export const RAIL_SECTIONS = [
 export type RailSectionId = (typeof RAIL_SECTIONS)[number]['id'];
 export type RailEntry = { id: RailSectionId; visible: boolean };
 
-export const MODE_SWITCH = [
-  { id: 'composer', label: 'Below composer' },
-  { id: 'topbar', label: 'Top bar' },
-  { id: 'hidden', label: 'Hidden' },
-] as const;
 export const SHOW_HIDE = [
   { id: 'show', label: 'Show' },
   { id: 'hide', label: 'Hide' },
@@ -86,7 +81,6 @@ export type AgentMode = (typeof AGENT_MODES)[number]['id'];
 
 export type Layout = {
   rail: RailEntry[];
-  modeSwitch: (typeof MODE_SWITCH)[number]['id'];
   suggestions: (typeof SHOW_HIDE)[number]['id'];
   quickPills: (typeof SHOW_HIDE)[number]['id'];
   inspector: (typeof INSPECTOR_DEFAULT)[number]['id'];
@@ -102,7 +96,6 @@ export type Layout = {
 
 export const DEFAULT_LAYOUT: Layout = {
   rail: RAIL_SECTIONS.map((s) => ({ id: s.id, visible: true })),
-  modeSwitch: 'composer',
   suggestions: 'show',
   quickPills: 'show',
   inspector: 'auto',
@@ -152,7 +145,6 @@ export function normalizeLayout(stored: unknown): Layout {
   for (const id of ids) if (!seen.has(id)) rail.push({ id: id as RailSectionId, visible: true });
   return {
     rail,
-    modeSwitch: pick(MODE_SWITCH, s.modeSwitch, DEFAULT_LAYOUT.modeSwitch),
     suggestions: pick(SHOW_HIDE, s.suggestions, DEFAULT_LAYOUT.suggestions),
     quickPills: pick(SHOW_HIDE, s.quickPills, DEFAULT_LAYOUT.quickPills),
     inspector: pick(INSPECTOR_DEFAULT, s.inspector, DEFAULT_LAYOUT.inspector),

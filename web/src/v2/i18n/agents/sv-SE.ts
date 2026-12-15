@@ -451,4 +451,9 @@ export const SV_SE_AGENTS: Record<AgentsKey, string> = {
   "agents.workflows.keyMissing.steps": "Öppna n8n, gå till Inställningar → n8n API och skapa en API-nyckel.",
   "agents.workflows.keyMissing.note": "När den är skapad lägger L0 till nyckeln i serverkonfigurationen så att arbetsflöden visas här.",
   "agents.workflows.keyMissing.open": "Öppna n8n",
+  "agents.off.title": "Agenter är inte påslaget för det här kontot",
+  "agents.off.body": "Be en administratör slå på det åt dig. Chatten och resten av Noevia fungerar som vanligt.",
+  "agents.off.admin": "Du är administratör: Agenter är avstängt på den här servern eller inte öppet för ditt konto. Serverns reglage finns under Inställningar › Funktioner.",
+  "agents.off.features": "Öppna Funktioner",
+  "agents.off.chat": "Tillbaka till chatten",
 };

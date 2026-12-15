@@ -451,4 +451,9 @@ export const FR_FR_AGENTS: Record<AgentsKey, string> = {
   "agents.workflows.keyMissing.steps": "Ouvrez n8n, allez dans Paramètres → n8n API et créez une clé API.",
   "agents.workflows.keyMissing.note": "Une fois créée, L0 ajoute la clé à la configuration du serveur pour afficher les workflows ici.",
   "agents.workflows.keyMissing.open": "Ouvrir n8n",
+  "agents.off.title": "Agents n’est pas activé pour ce compte",
+  "agents.off.body": "Demandez à un administrateur de l’activer pour vous. Le chat et le reste de Noevia fonctionnent comme d’habitude.",
+  "agents.off.admin": "Vous êtes administrateur : Agents est désactivé sur ce serveur ou n’est pas ouvert à votre compte. Les interrupteurs du serveur se trouvent dans Réglages › Fonctionnalités.",
+  "agents.off.features": "Ouvrir Fonctionnalités",
+  "agents.off.chat": "Retour au chat",
 };

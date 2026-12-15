@@ -1,0 +1,147 @@
+#!/usr/bin/env node
+// L38 PR 2 "Fix mode return + add Diary to the switch" (and L38-063). Playwright against the built app and the synthetic stub server.
+// Checks: the switch is Agents | Chat | Diary and sits in the same place (centred, same width) at 820 / 1280 / 1700; Chat -> Models -> Agents -> Chat ends on a chat page;
+// from Diary, Chat leaves Diary; the switch shows the current mode on Engine and Settings; there is one switch (no second Chat | Agent segment in the chat);
+// with Agents off for the account, a link to #/agents opens one plain panel. Screenshots at 1440 and 390 (mobile UA) when QA_SHOTS is set.
+//   npm run build && QA_SHOTS=<dir> node qa/v2-mode-switch-l38-f1.cjs
+'use strict';
+const path = require('node:path');
+const fs = require('node:fs');
+const { spawn } = require('node:child_process');
+
+const ROOT = path.join(__dirname, '..');
+const DIST = path.resolve(process.env.QA_DIST || path.join(ROOT, 'dist'));
+const SHOTS = process.env.QA_SHOTS || process.env.QA_SCREENSHOTS || '';
+const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
+
+let failed = 0;
+const pass = (m) => console.log(`PASS: ${m}`);
+const fail = (m) => { failed++; console.log(`FAIL: ${m}`); };
+const check = (ok, m) => (ok ? pass(m) : fail(m));
+const shot = async (p, name) => {
+  if (!SHOTS) return;
+  fs.mkdirSync(SHOTS, { recursive: true });
+  await p.screenshot({ path: path.join(SHOTS, `${name}.png`) });
+  console.log(`SHOT: ${name}.png`);
+};
+
+async function startStub(port, env) {
+  const server = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST, QA_CODE: '1', ...env }, stdio: ['ignore', 'inherit', 'inherit'] });
+  for (let i = 0; i < 100; i++) {
+    try { if ((await fetch(`http://127.0.0.1:${port}/api/ready`)).status < 500) return server; } catch { /* not yet */ }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  server.kill();
+  throw new Error('stub server did not start');
+}
+
+const segments = (p) => p.locator('.mode-switch [data-mode]').evaluateAll((els) => els.map((e) => e.getAttribute('data-mode')));
+const pressed = (p) => p.locator('.mode-switch [data-mode][aria-pressed="true"]').evaluateAll((els) => els.map((e) => e.getAttribute('data-mode')));
+const box = (p) => p.locator('.mode-switch').boundingBox();
+const hashOf = (p) => p.evaluate(() => window.location.hash);
+const nav = async (p, hash) => { await p.evaluate((h) => { window.location.hash = h; }, hash); await p.waitForTimeout(350); };
+
+async function signedInPage(browser, base, opts) {
+  const ctx = await browser.newContext(opts);
+  const login = await ctx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
+  if (login.status() !== 200) throw new Error(`login ${login.status()}`);
+  const p = await ctx.newPage();
+  p.on('pageerror', (e) => fail(`page error: ${e.message}`));
+  return { ctx, p };
+}
+
+async function widthsAndFlow(browser, base) {
+  // ── The switch holds its place at 820 / 1280 / 1700 ──
+  const found = [];
+  for (const width of [820, 1280, 1700]) {
+    const { ctx, p } = await signedInPage(browser, base, { viewport: { width, height: 900 }, colorScheme: 'light' });
+    for (const hash of ['#/chat', '#/agents', '#/engine']) {
+      await p.goto(`${base}/ui-v2.html${hash}`);
+      await p.locator('.mode-switch').waitFor({ state: 'visible', timeout: 15000 });
+      await p.waitForTimeout(400);
+      const b = await box(p);
+      found.push({ width, hash, left: b.x, width_: b.width, centre: b.x + b.width / 2 });
+      check(Math.abs(b.x + b.width / 2 - width / 2) <= 1, `${width} ${hash}: the switch is centred in the window (centre ${(b.x + b.width / 2).toFixed(1)} of ${width / 2})`);
+    }
+    await p.goto(`${base}/ui-v2.html#/chat`);
+    await p.locator('.mode-switch').waitFor({ state: 'visible' });
+    await shot(p, `fix-f1-switch-${width}`);
+    await ctx.close();
+  }
+  check(new Set(found.map((f) => f.width_.toFixed(1))).size === 1, `the switch is the same width at every size and on every page (${[...new Set(found.map((f) => f.width_.toFixed(1)))].join(', ')} px)`);
+
+  // ── Flow at 1440 ──
+  const { ctx, p } = await signedInPage(browser, base, { viewport: { width: 1440, height: 900 }, colorScheme: 'light' });
+  await p.goto(`${base}/ui-v2.html#/chat`);
+  await p.locator('.mode-switch').waitFor({ state: 'visible', timeout: 15000 });
+  check(JSON.stringify(await segments(p)) === JSON.stringify(['agent', 'classic', 'diary']), 'the switch is Agents | Chat | Diary');
+  check(await p.locator('.mode-switch').count() === 1, 'one switch on the page');
+  check(await p.locator('[role="tablist"][aria-label="Chat or Agent"]').count() === 0, 'no second Chat | Agent segment under the composer');
+  await p.locator('textarea[aria-label="Message"]').waitFor({ state: 'visible', timeout: 10000 }).catch(() => undefined);
+  await shot(p, 'fix-f1-switch-chat-1440');
+  await nav(p, '#/engine');
+  check((await pressed(p)).join() === 'classic', 'Models opened from Chat shows Chat as the current mode');
+  await shot(p, 'fix-f1-switch-engine-1440');
+  await p.locator('.mode-switch [data-mode="agent"]').click();
+  await p.waitForTimeout(500);
+  check((await hashOf(p)).startsWith('#/agents'), `Agents opens (${await hashOf(p)})`);
+  await p.locator('.mode-switch [data-mode="classic"]').click();
+  await p.waitForTimeout(500);
+  check((await hashOf(p)).startsWith('#/chat'), `Chat -> Models -> Agents -> Chat ends on a chat page (${await hashOf(p)})`);
+  await nav(p, '#/settings/layout');
+  check((await pressed(p)).join() === 'classic', 'Settings shows the mode you were in');
+  await nav(p, '#/diary');
+  check((await pressed(p)).join() === 'diary', 'Diary shows Diary as the current mode');
+  await shot(p, 'fix-f1-switch-diary-1440');
+  await p.locator('.mode-switch [data-mode="classic"]').click();
+  await p.waitForTimeout(500);
+  check(!(await hashOf(p)).startsWith('#/diary') && (await hashOf(p)).startsWith('#/chat'), `from Diary, Chat leaves Diary (${await hashOf(p)})`);
+  await ctx.close();
+
+  // ── Phone (mobile UA) ──
+  const phone = await signedInPage(browser, base, { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, colorScheme: 'light',
+    userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1' });
+  await phone.p.goto(`${base}/ui-v2.html#/chat`);
+  await phone.p.locator('.mode-switch').waitFor({ state: 'visible', timeout: 15000 });
+  const pb = await box(phone.p);
+  check(Math.abs(pb.x + pb.width / 2 - 195) <= 1 && pb.x >= 0 && pb.x + pb.width <= 390, `390: the switch is centred and fits the screen (x ${pb.x.toFixed(1)}, width ${pb.width.toFixed(1)})`);
+  await shot(phone.p, 'fix-f1-switch-390');
+  await phone.ctx.close();
+}
+
+async function offState(browser, base) {
+  for (const [name, opts] of [['1440', { viewport: { width: 1440, height: 900 }, colorScheme: 'light' }], ['390', { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, colorScheme: 'light' }]]) {
+    const { ctx, p } = await signedInPage(browser, base, opts);
+    const agentCalls = [];
+    p.on('request', (r) => { if (/\/api\/agents\//.test(r.url())) agentCalls.push(r.url()); });
+    await p.goto(`${base}/ui-v2.html#/agents`);
+    const panel = p.locator('[data-agents-off]');
+    await panel.waitFor({ state: 'visible', timeout: 15000 });
+    check(/Agents isn't switched on for this account/.test(await panel.innerText()), `${name}: Agents off for the account: one plain panel says so`);
+    check(await panel.count() === 1, `${name}: exactly one panel`);
+    check(agentCalls.length === 0, `${name}: no /api/agents request at all (${agentCalls.length})`);
+    await shot(p, `fix-f1-agents-off-${name}`);
+    await p.goto(`${base}/ui-v2.html#/chat`);
+    await p.locator('textarea[aria-label="Message"]').waitFor({ state: 'visible', timeout: 10000 });
+    check(!(await segments(p)).includes('agent'), `${name}: from Chat the switch offers no Agents segment`);
+    await ctx.close();
+  }
+}
+
+(async () => {
+  const on = await startStub(31851, { AGENTS_BACKEND: '1', QA_AGENT_STATES: '1' });
+  const off = await startStub(31852, {});
+  let browser;
+  try {
+    browser = await chromium.launch(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {});
+    await widthsAndFlow(browser, 'http://127.0.0.1:31851');
+    await offState(browser, 'http://127.0.0.1:31852');
+  } catch (e) {
+    fail(String((e && e.stack) || e));
+  } finally {
+    if (browser) await browser.close();
+    on.kill(); off.kill();
+  }
+  console.log(failed ? `${failed} FAILED` : 'ALL PASSED');
+  process.exit(failed ? 1 : 0);
+})();

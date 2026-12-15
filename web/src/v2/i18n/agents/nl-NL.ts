@@ -451,4 +451,9 @@ export const NL_NL_AGENTS: Record<AgentsKey, string> = {
   "agents.workflows.keyMissing.steps": "Open n8n, ga naar Instellingen → n8n API en maak een API-sleutel aan.",
   "agents.workflows.keyMissing.note": "Zodra aangemaakt voegt L0 de sleutel toe aan de serverconfiguratie zodat workflows hier verschijnen.",
   "agents.workflows.keyMissing.open": "n8n openen",
+  "agents.off.title": "Agenten staat niet aan voor dit account",
+  "agents.off.body": "Vraag een beheerder het voor je aan te zetten. Chat en de rest van Noevia werken zoals altijd.",
+  "agents.off.admin": "Je bent beheerder: Agenten staat uit op deze server of is niet open voor je account. De schakelaars van de server vind je onder Instellingen › Functies.",
+  "agents.off.features": "Functies openen",
+  "agents.off.chat": "Terug naar chat",
 };
