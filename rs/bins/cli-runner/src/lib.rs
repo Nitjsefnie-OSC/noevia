@@ -307,17 +307,23 @@ fn login_id() -> std::io::Result<String> {
     ))
 }
 
+/// Who may talk to the runner: web (its uid) or root, never an account's CLI (uid_base and up). SEC-1 R4: fail
+/// closed, a peer whose credentials cannot be read is not served. Without privileges (the unprivileged test mode)
+/// every peer that can open the 0600 socket is the test itself.
+pub fn peer_allowed(cfg: &Config, peer_uid: std::io::Result<u32>) -> bool {
+    let Ok(uid) = peer_uid else {
+        return false;
+    };
+    if !cfg.privileged {
+        return true;
+    }
+    (uid == 0 || cfg.peer_uid == Some(uid)) && uid < cfg.uid_base
+}
+
 impl Inner {
     async fn connection(self: Arc<Self>, stream: UnixStream) {
         // Only web (or root) may talk to the runner; never an account's CLI.
-        // SEC-1 R4: fail closed. A peer whose credentials cannot be read is not served.
-        let Ok(cred) = stream.peer_cred() else {
-            return;
-        };
-        let uid = cred.uid();
-        let allowed =
-            !self.cfg.privileged || uid == 0 || self.cfg.peer_uid.is_some_and(|p| p == uid);
-        if !allowed || (self.cfg.privileged && uid >= self.cfg.uid_base) {
+        if !peer_allowed(&self.cfg, stream.peer_cred().map(|c| c.uid())) {
             return;
         }
         let (read, mut write) = stream.into_split();
@@ -1075,6 +1081,30 @@ fn op_name(op: Op) -> &'static str {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_peer_without_readable_credentials_is_refused() {
+        let mut cfg = Config::defaults(
+            PathBuf::from("/h"),
+            PathBuf::from("/r"),
+            PathBuf::from("/b"),
+        );
+        let err = || Err(std::io::Error::other("no peer credentials"));
+        // SEC-1 R4: an unreadable peer is refused, privileged or not.
+        assert!(!peer_allowed(&cfg, err()));
+        cfg.privileged = true;
+        cfg.peer_uid = Some(1000);
+        assert!(!peer_allowed(&cfg, err()));
+        // Root and web's uid pass; another uid, and every account's uid, do not.
+        assert!(peer_allowed(&cfg, Ok(0)));
+        assert!(peer_allowed(&cfg, Ok(1000)));
+        assert!(!peer_allowed(&cfg, Ok(1001)));
+        assert!(!peer_allowed(&cfg, Ok(cfg.uid_base)));
+        assert!(!peer_allowed(&cfg, Ok(cfg.uid_base + 1)));
+        // A web uid set inside the account range is still refused.
+        cfg.peer_uid = Some(cfg.uid_base + 5);
+        assert!(!peer_allowed(&cfg, Ok(cfg.uid_base + 5)));
+    }
 
     #[test]
     fn claude_status_reads_only_its_three_fields() {
