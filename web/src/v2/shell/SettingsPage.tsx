@@ -8,7 +8,7 @@ import {
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
 } from '../components/ui/alert-dialog';
 import {
-  AGENT_MODES, DENSITY, INSPECTOR_DEFAULT, MODE_SWITCH, RAIL_SECTIONS, SHOW_HIDE, type AgentMode,
+  AGENT_MODES, DENSITY, INSPECTOR_DEFAULT, RAIL_SECTIONS, SHOW_HIDE, type AgentMode,
   moveRailSection, reorderRail, setRailVisible, type Layout, type RailSectionId, type useLayout,
   moveAgentRail, reorderAgentRail, setAgentRailVisible, type AgentRailId,
 } from './layout';
@@ -518,7 +518,6 @@ function LayoutPane({ layoutState }: { layoutState: ReturnType<typeof useLayout>
       )}
 
       <Section title={t('settings.workspace.title')}>
-        {unfinished && <Segmented label="Chat | Agent switcher" options={MODE_SWITCH} value={layout.modeSwitch} onChange={(v) => set('modeSwitch', v)} />}
         <Segmented label={t('settings.workspace.suggestions')} options={onOff} value={layout.suggestions} onChange={(v) => set('suggestions', v)} />
         <Segmented label={unfinished ? 'Top-right Engine pill' : t('settings.workspace.status')} options={onOff} value={layout.quickPills} onChange={(v) => set('quickPills', v)} />
         <Segmented label={t('settings.workspace.inspector')} options={INSPECTOR_DEFAULT.map((o) => ({ id: o.id, label: t(o.id === 'auto' ? 'settings.opt.inspectorAuto' : o.id === 'pinned' ? 'settings.opt.inspectorPinned' : 'settings.opt.inspectorCollapsed') }))} value={layout.inspector} onChange={(v) => set('inspector', v)} />

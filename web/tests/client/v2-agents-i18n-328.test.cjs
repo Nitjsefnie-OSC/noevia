@@ -92,7 +92,7 @@ test('#328 (a) every agents.* key Agents.tsx asks for is in all nine catalogues,
   }
   const value = (text, key) => { const m = new RegExp(`"${key.replace(/\./g, '\\.')}": ("(?:[^"\\\\]|\\\\.)*")`).exec(text); return m && JSON.parse(m[1]); };
   const en = cat('en-GB'); const de = cat('de-DE');
-  for (const key of ['agents.draft.placeholder', 'agents.draft.ask', 'agents.draft.askLong', 'agents.draft.send', 'agents.draft.started']) {
+  for (const key of ['agents.draft.placeholder', 'agents.draft.ask', 'agents.draft.askHint', 'agents.draft.send', 'agents.draft.started']) {
     assert.ok(value(en, key), `en-GB ${key}`);
     assert.notEqual(value(de, key), value(en, key), `de-DE ${key} is translated`);
   }
@@ -148,8 +148,8 @@ async function mountAgents(d, hash) {
 test('#328 (b) in German the task composer, its approval chip and the started note read in German', async () => {
   await withDom(server, { role: 'admin', hash: '#/agents', language: 'de-DE', handler }, async (d) => {
     await mountAgents(d, '#/agents');
-    const composer = await d.waitFor(() => d.q('textarea'), { what: 'the composer' });
-    assert.equal(composer.getAttribute('placeholder'), de('agents.draft.placeholder'), 'the composer placeholder is German');
+    await d.waitFor(() => d.q('textarea')?.getAttribute('placeholder') === de('agents.draft.placeholder'), { what: 'the German composer placeholder' });
+    const composer = d.q('textarea');
     const chip = d.q('[data-draft-approval]');
     assert.ok(chip, 'the approval chip');
     assert.equal(chip.textContent.trim(), de('agents.draft.ask'), 'the approval chip reads German');

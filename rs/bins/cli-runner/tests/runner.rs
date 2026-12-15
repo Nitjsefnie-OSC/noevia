@@ -576,7 +576,7 @@ fn the_agy_sign_in_terminal_takes_a_code_only() {
         "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/new\",\"params\":{\"cwd\":\"/\",\"mcpServers\":[]}}\n",
         "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"session/prompt\",\"params\":{}}\n",
         "good code\n",
-        "\u{1b}[200~good-code\u{1b}[201~",
+        "\u{1b}[200~{\"id\":5}\u{1b}[201~",
     ] {
         let mut q = r.req(A, Op::Input, Some(Cli::Agy));
         q.login_id = Some(id.clone());
@@ -600,6 +600,32 @@ fn the_agy_sign_in_terminal_takes_a_code_only() {
     );
     let (a, _, raw) = r.call(&r.req(A, Op::Status, Some(Cli::Agy)));
     assert_eq!(a.providers.unwrap()[0].state, "signed_in", "{raw}");
+}
+
+/// T2 N2: a real paste arrives wrapped in bracketed-paste markers when agy turns that mode on; the wrapper (and padding)
+/// is removed and the code signs in.
+#[test]
+fn a_bracketed_paste_of_the_agy_code_signs_in() {
+    let t = tempfile::tempdir().unwrap();
+    let r = Runner::start(t.path());
+    let id = start_login_at_prompt(&r, A, Cli::Agy);
+    let mut q = r.req(A, Op::Input, Some(Cli::Agy));
+    q.login_id = Some(id.clone());
+    q.d = Some("\u{1b}[200~ good-code \u{1b}[201~".into());
+    let (a, _, raw) = r.call(&q);
+    assert!(a.ok, "{raw}");
+    q.d = Some("\r".into());
+    let (a, _, raw) = r.call(&q);
+    assert!(a.ok, "{raw}");
+    let mut ev = r.req(A, Op::Events, Some(Cli::Agy));
+    ev.login_id = Some(id);
+    let (_, events, raw) = r.call(&ev);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::Exit { code: 0, .. })),
+        "the unwrapped code signed in: {raw}"
+    );
 }
 
 /// The filter is agy's only: Claude's sign-in terminal still takes any text (the CLI's own prompt reads it).

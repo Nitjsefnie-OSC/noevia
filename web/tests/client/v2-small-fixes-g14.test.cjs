@@ -66,7 +66,7 @@ test('Settings > Layout lists only the surfaces this person can open', async () 
   const { surfaceListHint } = await server.ssrLoadModule('/src/v2/lib/unfinished-model.ts');
   const base = { unfinished: false, agentsAvailable: false, isAdmin: false, diaryEnabled: true, spacesAvailable: false, assistantsAvailable: false };
   assert.equal(surfaceListHint(base), 'Chat, Projects, Diary, Engine', 'a member with no agent backend: no Agents');
-  assert.equal(surfaceListHint({ ...base, isAdmin: true }), 'Chat, Agents, Projects, Diary, Engine');
+  assert.equal(surfaceListHint({ ...base, isAdmin: true }), 'Chat, Projects, Diary, Engine', 'an administrator alone does not get Agents: the server has to say it is on')
   assert.equal(surfaceListHint({ ...base, agentsAvailable: true, diaryEnabled: false, spacesAvailable: true, assistantsAvailable: true }), 'Chat, Agents, Projects, Assistants, Engine');
   const dialog = read('v2', 'shell', 'SettingsPage.tsx');
   assert.match(dialog, /surfaceListHint\(facts/, 'the page uses it');

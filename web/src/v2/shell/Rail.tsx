@@ -61,7 +61,8 @@ export const SURFACE_META: Record<Surface, { icon: LucideIcon }> = {
 };
 
 const ORDER: Surface[] = ['chat', 'agents', 'projects', 'diary', 'assistants', 'engine'];
-const RAIL_ORDER: Surface[] = [...ORDER];
+// Agents and Diary are reached from the top switch (Agents | Chat | Diary), not from a sidebar row (L38-006, L38-010).
+const RAIL_ORDER: Surface[] = ORDER.filter((s) => s !== 'agents' && s !== 'diary');
 
 type Nav = (s: Surface, sub?: string) => void;
 

@@ -177,7 +177,7 @@ test('a stored layout is normalized: bad values fall back, rail ids dedupe and m
   assert.deepEqual(l.rail, [
     { id: 'recents', visible: false }, { id: 'quick', visible: true }, { id: 'surfaces', visible: true }, { id: 'projects', visible: true },
   ]);
-  assert.equal(l.modeSwitch, 'topbar');
+  assert.equal('modeSwitch' in l, false, 'the Chat | Agent switcher setting is gone; an old stored value is ignored');
   assert.equal(l.suggestions, 'show');
   assert.equal(l.quickPills, 'hide');
   assert.equal(l.inspector, 'pinned');
@@ -217,8 +217,7 @@ test('layout modules are wired: rail order, switcher placement, suggestions, pil
   assert.ok(tokens.includes(':root[data-density="compact"] {'));
   assert.match(read('shell', 'Rail.tsx'), /visibleRailSections\(rail, collapsed\)/);
   const chat = read('surfaces', 'Chat.tsx');
-  assert.match(chat, /center=\{segmentInTopbar \? <ModeSegment \/> : undefined\}/);
-  assert.match(chat, /layout\.modeSwitch !== 'hidden' && !segmentInTopbar && <ModeSegment \/>/);
+  assert.doesNotMatch(chat, /ModeSegment|segmentInTopbar|layout\.modeSwitch/, 'one mode switch only (the top one): Chat has no second Chat | Agent segment');
   assert.match(chat, /layout\.suggestions === 'show' && <ul aria-label=\{t\('chat\.suggestions'\)\}/);
   assert.match(read('shell', 'SurfaceLayout.tsx'), /layout\.quickPills === 'show' && <QuickToggles \/>/);
   assert.match(read('shell', 'AppShell.tsx'), /layout\.inspector === 'pinned'\) setInspectorOpen\(true\)/);
@@ -273,8 +272,10 @@ test('legacy parity: chat search, pin, rename, move, export, archive and delete;
   const composer = fs.readFileSync(path.join(V2, 'components', 'Composer.tsx'), 'utf8');
   assert.match(composer, /useWebChip\(chatId, home\)/);
   assert.doesNotMatch(composer, /usePref\('webSearch'/);
-  assert.doesNotMatch(composer, /Connectors \(MCP\)/, 'no disabled sample menu entry');
-  assert.match(composer, /chat\.composer\.addToProject/);
+  // L38 PR 7a: the + menu holds only working items (no disabled Add files / Project context / From the vault, one Tools and connections link); attach is the paperclip.
+  assert.doesNotMatch(composer, /Connectors \(MCP\)|Add files|From the vault|Project context/);
+  assert.match(composer, /chat\.composer\.toolsConnections/);
+  assert.match(composer, /data-control="attach"/);
   const chat = fs.readFileSync(path.join(V2, 'surfaces', 'Chat.tsx'), 'utf8');
   // Phase 2: Pin and Export live once, in the chat's rail menu; the chat header keeps only Copy chat.
   assert.ok(chat.includes('Copy chat'));
