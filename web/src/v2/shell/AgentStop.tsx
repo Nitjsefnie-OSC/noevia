@@ -5,6 +5,7 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '../components/ui/alert-dialog';
 import { buttonVariants } from '../components/ui/button';
+import { useAgentsAvailable } from '../data/agents-availability';
 import { AGENTS_CHANGED, announceAgentsChanged, fetchAgentsSettings, putAgentsSettings, stopAllAgents, type AgentsSettings } from '../data/agents-api';
 import { useT } from '../i18n';
 import '../i18n/common';
@@ -30,6 +31,8 @@ export interface AgentStop {
  */
 export function useAgentStop(): AgentStop {
   const t = useT();
+  // Nothing is requested until the availability probe says the agents API answers for this account (no request that can only be a 404).
+  const available = useAgentsAvailable();
   const [settings, setSettings] = useState<AgentsSettings | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(false);
@@ -38,12 +41,13 @@ export function useAgentStop(): AgentStop {
     try { setSettings(await fetchAgentsSettings()); } catch { /* keep what was read last */ }
   }, []);
   useEffect(() => {
+    if (!available) { setSettings(null); return; }
     void load();
     const on = () => void load();
     window.addEventListener(AGENTS_CHANGED, on);
     window.addEventListener('focus', on);
     return () => { window.removeEventListener(AGENTS_CHANGED, on); window.removeEventListener('focus', on); };
-  }, [load]);
+  }, [available, load]);
 
   const stop = async () => {
     setBusy(true); setNote(null);

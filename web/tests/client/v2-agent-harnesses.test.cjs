@@ -184,12 +184,9 @@ test('policy: a refused save puts the old choice back and says so; a 404 says th
 });
 
 test('the mock harness list is gone, and the chooser code names no vendor or model', () => {
-  const mock = read('src', 'v2', 'data', 'mock.ts');
-  assert.doesNotMatch(mock, /\bHARNESSES\b/, 'mock HARNESSES deleted');
-  assert.doesNotMatch(mock, /export const MODELS\b/, 'the chooser-only mock MODELS list deleted');
+  assert.ok(!fs.existsSync(path.join(__dirname, '..', '..', 'src', 'v2', 'data', 'mock.ts')), 'the sample data file is gone');
   const agents = read('src', 'v2', 'surfaces', 'Agents.tsx');
   assert.doesNotMatch(agents, /\bHARNESSES\b|\bMODELS\b/);
-  assert.match(agents, /import \{ HarnessChooser \} from '\.\/AgentHarnesses'/);
   for (const file of [['src', 'v2', 'surfaces', 'AgentHarnesses.tsx'], ['src', 'shared', 'harnesses-api.ts'], ['src', 'shared', 'answered-by.ts']]) {
     assert.doesNotMatch(read(...file), /claude|gemini|codex|openai|chatgpt|qwen|goose|opencode|deepseek|anthropic|google|hermes|llama|mistral/i, `${file.join('/')} names no vendor or model`);
     assert.doesNotMatch(read(...file), /auth\.json|\.credentials|oauth_creds|google_accounts|\.codex\/auth|\.gemini\/oauth/, `${file.join('/')} names no token file`);
