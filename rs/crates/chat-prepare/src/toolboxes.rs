@@ -44,8 +44,11 @@ pub const PAGE_SAVE: &str = "space_page_save";
 /// specialist-page-save.cjs `neverStanding(name)` (`NEVER_STANDING`): asked about on every call,
 /// never under a chat-wide grant or an account policy.
 pub fn never_standing(name: &str) -> bool {
-    name == PAGE_SAVE
+    name == PAGE_SAVE || name == SCHEDULE_CREATE
 }
+/// The in-app schedule write (core mcp-internal-tools.cjs `schedule_create`): it makes a recurring task, so it is asked
+/// about on every call too (core specialist-page-save.cjs `NEVER_STANDING`).
+pub const SCHEDULE_CREATE: &str = "schedule_create";
 /// `specialist-page-save.cjs` `PROJECT_PREFIX`.
 pub const SPECIALIST_PREFIX: &str = "specialist-";
 

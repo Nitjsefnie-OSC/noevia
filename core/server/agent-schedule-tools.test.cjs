@@ -3,7 +3,9 @@
 // Rust server's private schedules route. Synthetic data only; nothing is read, no account, no network.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createInternalTools, SCHEDULE_TOOL_DEFINITIONS } = require('./mcp-internal-tools.cjs');
+const { createInternalTools, SCHEDULE_TOOL_DEFINITIONS, stripHidden } = require('./mcp-internal-tools.cjs');
+const { neverStanding } = require('./specialist-page-save.cjs');
+const { createApprovals } = require('../tests/server/approvals-reference.cjs');
 const { catalogueOf, writeToolNames } = require('./mcp-internal.cjs');
 const { buildToolboxManifest } = require('./mcp-toolbox-manifest.cjs');
 const { createScheduleClient } = require('./agent-schedules-client.cjs');
@@ -126,4 +128,27 @@ test('the client refuses without an account or a configured route, and on any an
   await assert.rejects(createScheduleClient({ port: 4321, token: TOKEN, fetchImpl: fakeFetch({ status: 401, body: { error: 'unauthorized' } }) })({ userId: 'u', op: 'preview', when: 'x' }), /not available/);
   await assert.rejects(createScheduleClient({ port: 4321, token: TOKEN, fetchImpl: fakeFetch({ body: { nope: 1 } }) })({ userId: 'u', op: 'preview', when: 'x' }), /not available/);
   await assert.rejects(createScheduleClient({ port: 4321, token: TOKEN, fetchImpl: async () => { throw new Error('down'); } })({ userId: 'u', op: 'preview', when: 'x' }), /not available/);
+});
+
+test('schedule_create is never standing-approved: not by "Allow for this chat", not by a policy of allow', () => {
+  assert.equal(neverStanding('schedule_create'), true);
+  assert.equal(neverStanding('schedule_preview'), false, 'the read is not asked about');
+  assert.equal(neverStanding('diary_append'), false, 'other writes keep their usual approvals');
+  // approve_all on its card approves that call and stores no chat grant, even with a full binding (as the page save).
+  const gate = createApprovals();
+  const binding = { user: 'u', scope: 'proj-1', canonicalChatId: 'c', context: { holder: { kind: 'project', id: 'proj-1' } } };
+  const waiting = gate.awaitApproval({ id: 'ap-s1', userId: 'u', chatId: 'c', scope: 'proj-1', binding, abortSignal: new AbortController().signal, once: neverStanding('schedule_create') });
+  assert.equal(gate.pendingApprovals.get('ap-s1').decide('approve_all'), true);
+  return waiting.then((answer) => {
+    assert.equal(answer, 'approve');
+    assert.equal(gate.chatWideApproved('u', 'c', 'proj-1', binding), false, 'no standing grant came of it');
+  });
+});
+
+test('control and direction characters are removed from what is sent, so the card and the saved task match', async () => {
+  assert.equal(stripHidden('pay\u202Egnp.exe\u202C\u200B\u0000\u0007\tnow\nline\u2066!\uFEFF'), 'paygnp.exe\tnow\nline!');
+  const seen = [];
+  const defs = createInternalTools({ ...base, schedules: async (a) => { seen.push(a); return { ok: true, created: false, parsed: {} }; } });
+  await defs.schedule_create.handler({ when: 'every day\u202E at 8am', task: 'water\u200B the plants\u0000', timeZone: 'UTC' });
+  assert.deepEqual(seen[0], { op: 'create', when: 'every day at 8am', task: 'water the plants', timeZone: 'UTC' });
 });

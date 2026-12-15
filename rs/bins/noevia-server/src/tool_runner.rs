@@ -49,6 +49,12 @@ pub const INVALID: &str =
     "NOEVIA_RUST_TOOL_EXEC must be unset, 0 or a comma list of: drive, page-save, mcp";
 /// specialist-page-save.cjs `NAME`.
 pub const PAGE_SAVE: &str = "space_page_save";
+
+/// A call asked about every time, never under "Allow for this chat" or an account policy (the coworker page save and
+/// the schedule write): chat-prepare's `never_standing`, which core's `neverStanding` mirrors.
+fn never_standing_call(name: &str) -> bool {
+    chat_prepare::toolboxes::never_standing(name)
+}
 /// gdrive-tools.cjs: what the model is told when this front could not run a Drive tool.
 pub const DRIVE_UNAVAILABLE: &str =
     "ERROR: Google Drive is unavailable right now. Try again in a moment.";
@@ -614,7 +620,7 @@ async fn run_planned(call: Call, plan: Plan, mcp_ctx: McpContext) -> Ended {
         user: user.clone(),
         chat_key: run.chat_key.clone().filter(|k| !k.is_empty()),
         write,
-        never_standing: run.name == PAGE_SAVE,
+        never_standing: never_standing_call(&run.name),
         held,
         fence: fence.as_ref().map(|f| ExecuteFence {
             chat: safe_chat_id(&f.chat),
@@ -1675,5 +1681,27 @@ mod tests {
             &|id| id == "core",
             "get_current_time"
         ));
+    }
+}
+
+#[cfg(test)]
+mod never_standing_tests {
+    use super::*;
+
+    #[test]
+    fn the_schedule_write_and_the_page_save_are_never_standing_and_reads_are_not() {
+        assert!(never_standing_call("schedule_create"));
+        assert!(never_standing_call(PAGE_SAVE));
+        for name in ["schedule_preview", "drive_create_file", "diary_append", "get_current_time"] {
+            assert!(!never_standing_call(name), "{name}");
+        }
+    }
+
+    /// The executor must ask the helper (not a name of its own), so a new never-standing tool cannot be left out.
+    #[test]
+    fn the_executor_asks_the_never_standing_helper() {
+        let source = include_str!("tool_runner.rs");
+        assert!(source.contains("never_standing: never_standing_call(&run.name),"));
+        assert!(!source.contains(&format!("never_standing: run.name == {}", "PAGE_SAVE")));
     }
 }

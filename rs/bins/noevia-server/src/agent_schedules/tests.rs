@@ -601,8 +601,15 @@ fn the_old_put_keeps_the_stored_zone_unless_it_says_it_means_to_change_it() {
     assert_eq!(brief_of(d.path(), "u1").unwrap().timezone, "UTC");
     // An explicit change is applied, and a flag that is not a boolean is refused without changing anything.
     let explicit: Map<String, Value> =
-        serde_json::from_value(json!({"timezone": "Europe/Paris", "timezoneExplicit": true})).unwrap();
-    assert_eq!(legacy_put(d.path(), "u1", &explicit, NOW).unwrap().unwrap().timezone, "Europe/Paris");
+        serde_json::from_value(json!({"timezone": "Europe/Paris", "timezoneExplicit": true}))
+            .unwrap();
+    assert_eq!(
+        legacy_put(d.path(), "u1", &explicit, NOW)
+            .unwrap()
+            .unwrap()
+            .timezone,
+        "Europe/Paris"
+    );
     let bad: Map<String, Value> =
         serde_json::from_value(json!({"timezone": "UTC", "timezoneExplicit": "yes"})).unwrap();
     assert!(legacy_put(d.path(), "u1", &bad, NOW).unwrap().is_err());
@@ -615,9 +622,76 @@ fn a_store_that_cannot_be_read_is_an_error_and_the_tick_moves_nothing() {
     std::fs::write(d.path().join(FILE), b"{not json").unwrap();
     let mut fired = std::collections::HashMap::new();
     let r = try_tick_since(d.path(), NOW - 60_000, NOW, &mut fired, |_| false);
-    assert!(r.is_err(), "the caller learns the store was unreadable (so it keeps its mark)");
+    assert!(
+        r.is_err(),
+        "the caller learns the store was unreadable (so it keeps its mark)"
+    );
     assert!(fired.is_empty());
     // The plain form has nothing due for it, and the file is left alone.
     assert!(tick_since(d.path(), NOW - 60_000, NOW, &mut fired, |_| false).is_empty());
     assert_eq!(std::fs::read(d.path().join(FILE)).unwrap(), b"{not json");
+}
+
+#[test]
+fn control_and_direction_characters_are_stripped_on_create_and_update_so_the_card_shows_what_is_saved(
+) {
+    let d = tempfile::tempdir().unwrap();
+    let made = create(
+        d.path(),
+        "u1",
+        &Input {
+            kind: Kind::Task,
+            title: Some("Pay\u{202E}gnp\u{200B} bill\u{0}".to_owned()),
+            prompt: Some("pay the\u{202E} bill\u{2066}\u{7}\nthen stop\u{FEFF}".to_owned()),
+            rule: "0 9 * * *".to_owned(),
+            timezone: "UTC".to_owned(),
+            enabled: true,
+            origin: "agent",
+        },
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(
+        (made.title.as_str(), made.prompt.as_str()),
+        ("Paygnp bill", "pay the bill\nthen stop")
+    );
+    // The title made from the prompt is cut from the clean text too.
+    let untitled = create(
+        d.path(),
+        "u1",
+        &Input {
+            kind: Kind::Task,
+            title: None,
+            prompt: Some("\u{202E}water the plants".to_owned()),
+            rule: "0 9 * * *".to_owned(),
+            timezone: "UTC".to_owned(),
+            enabled: true,
+            origin: "agent",
+        },
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(untitled.title, "water the plants");
+    let patch = Patch {
+        title: Some("new\u{202E}name".to_owned()),
+        prompt: Some("do\u{200F} it\u{1B}".to_owned()),
+        ..Patch::default()
+    };
+    let edited = update(d.path(), "u1", &made.id, &patch, NOW + 1).unwrap();
+    assert_eq!(
+        (edited.title.as_str(), edited.prompt.as_str()),
+        ("newname", "do it")
+    );
+    // Text that is nothing but hidden characters is empty, so it is refused like empty text.
+    let nothing = Patch {
+        prompt: Some("\u{202E}\u{200B}".to_owned()),
+        ..Patch::default()
+    };
+    assert!(matches!(
+        update(d.path(), "u1", &made.id, &nothing, NOW + 2),
+        Err(Problem::Invalid {
+            code: "bad_prompt",
+            ..
+        })
+    ));
 }

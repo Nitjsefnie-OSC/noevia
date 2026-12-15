@@ -150,16 +150,22 @@ function scheduleText(out, created) {
 const MAX_SCHEDULE_WHEN = 600;
 const MAX_SCHEDULE_TASK = 8192;
 
+// Controls (other than a new line and a tab), zero-width and direction marks, bidi overrides and isolates, line and paragraph
+// separators and the byte-order mark: never in what is sent or saved, so the approval card shows what is saved (the server
+// strips the same set: agent_schedules.rs `strip_hidden`).
+const HIDDEN = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u061C\u200B-\u200F\u2028-\u202E\u2060-\u2069\uFEFF]/g;
+const stripHidden = (v) => String(v).replace(HIDDEN, '');
+
 function scheduleTools(ports) {
   const call = (op) => async (args) => {
-    const when = String(args.when == null ? '' : args.when).trim();
+    const when = stripHidden(args.when == null ? '' : args.when).trim();
     if (!when) throw new Error('when must not be empty');
     const timeZone = args.timeZone == null ? '' : String(args.timeZone).trim();
     if (!timeZone) throw new Error('timeZone is required: the IANA time zone of the person, e.g. America/New_York. Ask them if you do not know it.');
     if (timeZone.length > 64) throw new Error('timeZone is not a time zone name');
     // Nothing is cut: a task or time longer than the server takes is refused, so what is saved is what the approval card showed.
     if (when.length > MAX_SCHEDULE_WHEN) throw new Error(`when is too long (at most ${MAX_SCHEDULE_WHEN} characters)`);
-    const task = args.task == null ? '' : String(args.task).trim();
+    const task = args.task == null ? '' : stripHidden(args.task).trim();
     if (task.length > MAX_SCHEDULE_TASK) throw new Error(`task is too long (${task.length} characters; at most ${MAX_SCHEDULE_TASK})`);
     const out = await ports.schedules({ op, when, task: task || undefined, timeZone });
     return scheduleText(out, op === 'create');
@@ -435,4 +441,4 @@ function formatIso(date, offsetMinutes) {
   return `${local.toISOString().slice(0, 19)}${sign}${String(Math.floor(abs / 60)).padStart(2, '0')}:${String(abs % 60).padStart(2, '0')}`;
 }
 
-module.exports = { createInternalTools, MAX_TEXT_BYTES, isoWithOffset, STORAGE_TOOL_DEFINITIONS, SCHEDULE_TOOL_DEFINITIONS };
+module.exports = { createInternalTools, MAX_TEXT_BYTES, isoWithOffset, STORAGE_TOOL_DEFINITIONS, SCHEDULE_TOOL_DEFINITIONS, stripHidden };
