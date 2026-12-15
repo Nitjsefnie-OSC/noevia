@@ -381,11 +381,17 @@ impl Inner {
                     return Answer::refused(Refusal::NotFound);
                 };
                 // SEC-1 R1: agy's sign-in terminal is the stdin of `agy acp --login`, an ACP JSON-RPC channel. Only
-                // what a person types for the sign-in code may reach it (login::agy_input_allowed).
-                if cli == Cli::Agy && !login::agy_input_allowed(d.as_bytes()) {
-                    return Answer::refused(Refusal::BadRequest);
-                }
-                let res = tokio::task::spawn_blocking(move || l.input(d.as_bytes())).await;
+                // what a person types or pastes for the sign-in code may reach it (login::agy_input). Keyed on the
+                // login's own cli, not the request's (T2 N3).
+                let bytes = if l.cli == Cli::Agy {
+                    match login::agy_input(d.as_bytes()) {
+                        Some(b) => b,
+                        None => return Answer::refused(Refusal::BadRequest),
+                    }
+                } else {
+                    d.into_bytes()
+                };
+                let res = tokio::task::spawn_blocking(move || l.input(&bytes)).await;
                 match res {
                     Ok(Ok(())) => Answer::ok(),
                     Ok(Err(InputError::Ended)) => Answer::refused(Refusal::LoginEnded),
@@ -1092,6 +1098,8 @@ mod tests {
         let err = || Err(std::io::Error::other("no peer credentials"));
         // SEC-1 R4: an unreadable peer is refused, privileged or not.
         assert!(!peer_allowed(&cfg, err()));
+        // Unprivileged test mode: any readable peer (only the socket's owner can open the 0600 socket).
+        assert!(peer_allowed(&cfg, Ok(4242)));
         cfg.privileged = true;
         cfg.peer_uid = Some(1000);
         assert!(!peer_allowed(&cfg, err()));
