@@ -2157,6 +2157,7 @@ mod tests {
             ("GET", "/api/brain/status", Native::Brain),
             ("GET", "/api/brain/activity", Native::Brain),
             ("GET", "/api/brain/views", Native::Brain),
+            ("POST", "/api/brain/views/change", Native::Brain),
             ("GET", "/api/brain/pages/Garden", Native::Brain),
             (
                 "GET",
