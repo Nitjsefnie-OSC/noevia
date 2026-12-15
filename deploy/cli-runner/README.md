@@ -110,8 +110,8 @@ person signs in again (one click and the provider's own page); no backup can eve
 `Dockerfile` builds `cli-runner` from an `rs-pins/` snapshot (sha256-checked) and copies the CLIs staged by
 `stage-cli-pins.sh` from `pins.env` (each sha256/sha512 checked at staging and again in the build). Nothing is
 downloaded at run time; auto-update is off. Empty pins leave a CLI out of the image ("Not installed").
-`assemble-release.sh` does not stage this context yet: the pin pull request that sets `NOEVIA_RS_REF` to the merged
-noevia-rs commit adds `noevia/deploy/cli-runner` to its context list.
+`NOEVIA_RS_REF` pins the `rs/` subtree (`ARG NOEVIA_RS_SUBTREE=rs`) of a main commit of this repo; `assemble-release.sh`
+stages it with the other image contexts, and `deploy/tools/stage-rs-pins.sh deploy/cli-runner` stages it by hand.
 
 ## Network (slice 1b)
 

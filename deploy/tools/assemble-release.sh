@@ -51,8 +51,8 @@
 # with git archive into rs-pins/<ref>/, which build/web.Dockerfile copies instead of downloading. Locks without
 # NOEVIA_LAYOUT (every commit from before the consolidation) assemble exactly as before, for rollback.
 # Phase 2: every other image build context that builds from rs-pins/ (services/<sidecar>, core/code-sandbox,
-# noevia/deploy/egress-proxy) gets each snapshot it pins as <context>/rs-pins/<ref>.tar, a git archive of a commit in
-# this repo's history whose sha256 must equal the one its Dockerfile (or lock) declares (lib/context-pins.sh). Those
+# noevia/deploy/egress-proxy, noevia/deploy/cli-runner) gets each snapshot it pins as <context>/rs-pins/<ref>.tar,
+# a git archive of a commit in this repo's history whose sha256 must equal the one its Dockerfile (or lock) declares (lib/context-pins.sh). Those
 # tars are hard links to one copy. A context whose Dockerfile does not mention rs-pins/ (a monorepo commit from before
 # phase 2) is left alone: it still downloads its pin with the gh_read secret, as before. The non-monorepo codeload
 # path below (fetch_remote) is kept only to re-assemble pre-consolidation commits (rollback).
@@ -517,7 +517,7 @@ fi
 context_pins=""
 if [ "$layout" = monorepo ]; then
   for ctx in services/diary services/docling services/laya services/model-manager services/ocr core/code-sandbox \
-             noevia/deploy/egress-proxy; do
+             noevia/deploy/egress-proxy noevia/deploy/cli-runner; do
     [ -f "$tree/$ctx/Dockerfile" ] || continue  # a missing sidecar is refused below ("assembled tree lacks")
     staged="$(ctx_pins_stage "$repo" "$full_sha" "$work/context-pins" "$tree/$ctx" 2>"$work/context-pins.err")" \
       || die "image context pins: $(sed "s#$tree/##g" "$work/context-pins.err")"
