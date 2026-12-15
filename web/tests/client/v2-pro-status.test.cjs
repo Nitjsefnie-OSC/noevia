@@ -37,7 +37,8 @@ test('10d: Pro preset renders live status bar and opens Settings > Layout; Stand
     await mountShell(d);
     const bar = await d.waitFor(() => d.q('[data-pro-status-bar]'), { what: 'Pro status bar', timeout: 2500 });
     assert.ok(bar.querySelector('[data-pro-status-layout]'));
-    assert.ok(bar.querySelector('[data-pro-status-engine]'));
+    assert.equal(bar.querySelector('[data-pro-status-engine]'), null, 'the bar has no Engine entry of its own: the top-right Engine pill is the one entry (L38 PR 3)');
+    assert.ok(d.q('[data-engine-entry] button'), 'the one Engine entry is drawn');
     assert.ok(bar.querySelector('[data-pro-status-tasks]'));
     await d.click(bar.querySelector('[data-pro-status-layout]'));
     await d.waitFor(() => d.q('[data-layout-history]'), { what: 'Settings > Layout opened', timeout: 3000 });
@@ -50,12 +51,12 @@ test('10d: Pro preset renders live status bar and opens Settings > Layout; Stand
     assert.equal(d.q('[data-pro-status-bar]'), null, 'Standard preset does not show Pro status bar');
   });
 
-  // The Engine entry is a link, not a health claim, and it only appears where the Engine view is switched on.
+  // The status bar claims no engine health and has no Engine entry; the one Engine pill is always drawn.
   await withDom(server, { role: 'admin', hash: '#/chat', handler: handlerWith(false) }, async (d) => {
     d.w.localStorage.setItem('noevia.v2.layout', JSON.stringify({ preset: 'pro' }));
     await mountShell(d);
     const bar = await d.waitFor(() => d.q('[data-pro-status-bar]'), { what: 'Pro status bar', timeout: 2500 });
-    assert.equal(bar.querySelector('[data-pro-status-engine]'), null, 'no Engine entry when engineView is off');
+    assert.equal(bar.querySelector('[data-pro-status-engine]'), null, 'no Engine entry in the bar');
     assert.doesNotMatch(bar.textContent || '', /live/i, 'the bar claims no engine health');
   });
 });

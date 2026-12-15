@@ -111,22 +111,21 @@ test('surfaces with nothing real behind them are hidden, and a hidden surface fa
 
 test('rail, mobile tabs and route use the same visibility rules, and a hidden deep link is rewritten to Chat', () => {
   const rail = read('shell', 'Rail.tsx');
-  assert.match(rail, /surfaceVisible\(s, facts\)/);
-  assert.doesNotMatch(rail, /quickActionVisible|rail\.scheduled/, 'no Scheduled row: it opened a page with no schedules');
+  assert.doesNotMatch(rail, /surfaceVisible|quickActionVisible|rail\.scheduled/, 'no Scheduled row: it opened a page with no schedules');
   assert.match(rail, /onClick=\{\(\) => nav\('projects', p\.id\)\}/, 'a project row opens that project');
   const shell = read('shell', 'AppShell.tsx');
   assert.match(shell, /resolveSurface\(urlSurface, facts\)/);
+  assert.match(read('shell', 'CommandPalette.tsx'), /filter\(\(id\) => surfaceVisible\(id, facts\)\)/, 'the search palette offers only the places this person can open');
   assert.match(shell, /TABS\.filter\(\(s\) => surfaceVisible\(s, facts\)\)/);
   assert.match(shell, /window\.location\.replace\('#\/chat'\)/);
 });
 
-test('top-bar pills: no Remote Browser pill anywhere; OFF shows no Engine pill while the model is up; ON keeps the Engine pill', async () => {
+test('top-bar pills: no Remote Browser pill anywhere; the one Engine pill is always drawn, whatever the switch or the engine says (L38 PR 3)', async () => {
   await withV2(async ({ React, load, render }) => {
     const { QuickToggles } = await load('/src/v2/components/QuickToggles.tsx');
     const off = render(React.createElement(QuickToggles), false);
     assert.doesNotMatch(off, /Remote Browser/);
-    assert.doesNotMatch(off, /Engine/);
-    assert.equal(off, '', 'engine state is not known yet, so nothing is drawn');
+    assert.match(off, /Engine/, 'the Engine pill is the one way into Engine: always drawn');
     const on = render(React.createElement(QuickToggles), true);
     assert.doesNotMatch(on, /Remote Browser/, 'the pill was a fake switch and a duplicate door');
     assert.match(on, /Engine/);
@@ -311,9 +310,7 @@ test('Settings > Integrations lists Google Drive from GET /api/connectors', asyn
 
 test('dedupe: the Chat row goes while New chat is in the rail, the Feed tab carries no second needs-you counter, and the Remote Browser pill is gone', () => {
   const rail = read('shell', 'Rail.tsx');
-  assert.match(rail, /!\(hideChat && s === 'chat'\)/);
-  assert.match(rail, /const newChatShown = ids\.includes\('quick'\)/);
-  assert.match(rail, /hideChat=\{newChatShown\}/);
+  assert.doesNotMatch(rail, /hideChat|newChatShown/, 'there is no Chat row to dedupe any more: the rail has one New chat entry (L38 PR 3)');
   assert.doesNotMatch(read('surfaces', 'Agents.tsx'), /<TabsTrigger value="feed">/, 'the Feed tab is gone with the tabs (L38 PR 5)');
   assert.doesNotMatch(read('components', 'QuickToggles.tsx'), /Remote Browser|Globe|quickRemoteBrowser/);
 });
@@ -323,7 +320,7 @@ test('whole shell, rendered: the rail offers only what is real, and the one top 
     const { AppShell } = await load('/src/v2/shell/AppShell.tsx');
     const { WorkspaceProvider } = await load('/src/v2/data/workspace.tsx');
     const shell = () => React.createElement(WorkspaceProvider, null, React.createElement(AppShell));
-    const rail = (html) => html.slice(html.indexOf('aria-label="Quick actions"'), html.indexOf('aria-label="Projects"'));
+    const rail = (html) => { const i = html.indexOf('data-rail-mode'); return i < 0 ? '' : html.slice(i, html.indexOf('</nav>', i)); };
     const modes = (html) => [...html.matchAll(/<button[^>]*data-mode="(\w+)"/g)].map((m) => m[1]);
     // Classic mode: this checks which classic surfaces the rail offers. With no address, a person who can open Agents lands in Agent mode, whose rail is checked in v2-agent-rail.test.cjs.
     window.location.hash = '#/chat';
@@ -332,7 +329,7 @@ test('whole shell, rendered: the rail offers only what is real, and the one top 
     const member = rail(memberHtml);
     assert.match(member, /New chat/);
     for (const re of [/Scheduled/, /Daily brief/, /Agents/, /Diary/]) assert.doesNotMatch(member, re, `a member sees no ${re}`);
-    assert.match(member, />Models</, 'the Engine page is called Models in the navigation (2026-12-01)');
+    assert.doesNotMatch(member, /Models/, 'the rail has no Models row: the Engine pill at the top right is the one way in (L38 PR 3)');
     assert.doesNotMatch(member, />Chat</, 'New chat is the one chat door in the rail');
     assert.deepEqual(modes(memberHtml), [], 'one mode, so no switch');
     // The same member once the Agents backend answers: the switch is Agents | Chat | Diary, in that order. The rail has no Agents or Diary row: the switch is the way in.

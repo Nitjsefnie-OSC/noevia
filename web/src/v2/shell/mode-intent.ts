@@ -49,7 +49,3 @@ export function modeOfRoute(surface: Surface | null, activeApp: string | null): 
   return null;
 }
 
-/** Agent mode: the Agents surface, an embedded app, or Engine reached as Machines. Anything else, including Engine with no intent, is Classic. */
-export function isAgentView(surface: Surface | null, activeApp: string | null, intent: ModeIntent | null): boolean {
-  return !!activeApp || surface === 'agents' || (surface === 'engine' && intent === 'agent');
-}

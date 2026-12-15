@@ -129,7 +129,7 @@ async function runViewport(browser, opts) {
     await tap(p.getByRole('button', { name: /Agent home/ }));
     await p.waitForTimeout(400);
     // Tasks (rail on a wide screen, bottom tab on a phone) opens the task list, not the home page it is already on.
-    await tap(phone ? p.locator('[data-agent-tab="tasks"]') : p.locator('[data-agent-rail] button, [data-agent-rail] a').filter({ hasText: /^\s*Tasks/ }).first());
+    await tap(phone ? p.locator('[data-agent-tab="tasks"]') : p.locator('[data-rail-list="agents"] button').filter({ hasText: /^\s*Tasks/ }).first());
     await p.waitForTimeout(400);
     check(await p.evaluate(() => window.location.hash) === '#/agents/tasks', `${tag}: Tasks opens #/agents/tasks`);
     await p.goto(`${BASE}/ui-v2.html#/agents`);
