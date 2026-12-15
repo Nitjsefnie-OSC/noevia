@@ -633,6 +633,8 @@ export interface HealthStatus {
   diaryUp?: boolean | null;
   ragAvailable?: boolean;
   retrieval?: 'available' | 'degraded' | 'off' | 'unavailable';
+  /** Present only when the Code egress gate is configured; false means the gate is not answering. */
+  egressUp?: boolean;
 }
 
 /** Read /api/health (rs/bins/noevia-server/src/health_routes.rs). */

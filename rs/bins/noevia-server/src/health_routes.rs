@@ -136,14 +136,55 @@ pub fn retrieval_checked(data_dir: &Path, now_ms: i64) -> Option<(bool, &'static
     }
 }
 
-fn body(inference: bool, diary: Option<bool>, rag: bool, retrieval: &str) -> String {
+fn body(
+    inference: bool,
+    diary: Option<bool>,
+    rag: bool,
+    retrieval: &str,
+    egress: Option<bool>,
+) -> String {
     let diary = match diary {
         Some(true) => "true",
         Some(false) => "false",
         None => "null",
     };
+    // `egressUp` is a key core never had: present only when the Code egress gate is configured, so
+    // every other deployment keeps core's exact body. `false` is the degraded state the UI shows.
+    let egress = match egress {
+        Some(up) => format!(",\"egressUp\":{up}"),
+        None => String::new(),
+    };
     format!(
-        "{{\"inferenceUp\":{inference},\"lemonadeUp\":{inference},\"diaryUp\":{diary},\"ragAvailable\":{rag},\"retrieval\":\"{retrieval}\"}}"
+        "{{\"inferenceUp\":{inference},\"lemonadeUp\":{inference},\"diaryUp\":{diary},\"ragAvailable\":{rag},\"retrieval\":\"{retrieval}\"{egress}}}"
+    )
+}
+
+/// Where the Code egress gate listens, from the environment, or `None` when no gate is configured
+/// (`CODE_EGRESS_IMPL` unset or `none`).
+fn egress_target(env: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    let imp = env("CODE_EGRESS_IMPL")?;
+    if imp.trim().is_empty() || imp.trim() == "none" {
+        return None;
+    }
+    let host = env("CODE_EGRESS_RUST_HOST")
+        .filter(|h| !h.trim().is_empty())
+        .or_else(|| env("CODE_EGRESS_HOST").filter(|h| !h.trim().is_empty()))?;
+    let port = env("CODE_EGRESS_PORT")
+        .and_then(|p| p.trim().parse::<u16>().ok())
+        .unwrap_or(8040);
+    Some(format!("{}:{port}", host.trim()))
+}
+
+/// The gate answers a TCP connect within two seconds. A refused or timed-out connect is "down".
+async fn egress_up(target: String) -> bool {
+    let _counted = Counted::new();
+    matches!(
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            tokio::net::TcpStream::connect(target)
+        )
+        .await,
+        Ok(Ok(_))
     )
 }
 
@@ -200,6 +241,7 @@ pub async fn serve(
     };
     let (url, bearer) = default_provider_probe(&|k| std::env::var(k).ok());
     let inference = tokio::spawn(provider_up(url, bearer));
+    let egress = egress_target(&|k| std::env::var(k).ok()).map(|t| tokio::spawn(egress_up(t)));
     let diary = if diary_on {
         let sidecar = app.diary.clone();
         let task = tokio::spawn(async move {
@@ -230,12 +272,16 @@ pub async fn serve(
         Some(task) => Some(task.await.unwrap_or(false)),
         None => None,
     };
+    let egress = match egress {
+        Some(task) => Some(task.await.unwrap_or(false)),
+        None => None,
+    };
     let (rag, retrieval) = match (snap, alone) {
         (Some(snap), _) => snap.await.unwrap_or((false, "unavailable")),
         (None, Some(alone)) => alone.await.unwrap_or((false, "unavailable")),
         (None, None) => (false, "unavailable"),
     };
-    reply::json_text(StatusCode::OK, body(inference, diary, rag, retrieval), true)
+    reply::json_text(StatusCode::OK, body(inference, diary, rag, retrieval, egress), true)
 }
 
 #[cfg(test)]
@@ -294,12 +340,61 @@ mod tests {
     #[test]
     fn the_body_has_cores_keys_in_cores_order() {
         assert_eq!(
-            body(true, None, false, "unavailable"),
+            body(true, None, false, "unavailable", None),
             r#"{"inferenceUp":true,"lemonadeUp":true,"diaryUp":null,"ragAvailable":false,"retrieval":"unavailable"}"#
         );
         assert_eq!(
-            body(false, Some(true), true, "degraded"),
+            body(false, Some(true), true, "degraded", None),
             r#"{"inferenceUp":false,"lemonadeUp":false,"diaryUp":true,"ragAvailable":true,"retrieval":"degraded"}"#
         );
+    }
+
+    #[test]
+    fn egress_up_is_added_only_when_a_gate_is_configured() {
+        assert_eq!(
+            body(true, None, false, "off", Some(false)),
+            r#"{"inferenceUp":true,"lemonadeUp":true,"diaryUp":null,"ragAvailable":false,"retrieval":"off","egressUp":false}"#
+        );
+        assert!(body(true, None, false, "off", Some(true)).ends_with(r#""egressUp":true}"#));
+        assert!(!body(true, None, false, "off", None).contains("egressUp"));
+    }
+
+    fn target(env: &[(&str, &str)]) -> Option<String> {
+        let map: HashMap<_, _> = env.iter().copied().collect();
+        egress_target(&|k| map.get(k).map(|v| (*v).to_owned()))
+    }
+
+    #[test]
+    fn the_gate_address_follows_the_code_egress_settings() {
+        assert_eq!(target(&[]), None);
+        assert_eq!(target(&[("CODE_EGRESS_IMPL", "none")]), None);
+        assert_eq!(target(&[("CODE_EGRESS_IMPL", "rust")]), None);
+        assert_eq!(
+            target(&[
+                ("CODE_EGRESS_IMPL", "rust"),
+                ("CODE_EGRESS_RUST_HOST", "gate"),
+                ("CODE_EGRESS_HOST", "old")
+            ])
+            .as_deref(),
+            Some("gate:8040")
+        );
+        assert_eq!(
+            target(&[
+                ("CODE_EGRESS_IMPL", "rust"),
+                ("CODE_EGRESS_HOST", "old"),
+                ("CODE_EGRESS_PORT", "9000")
+            ])
+            .as_deref(),
+            Some("old:9000")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_connect_is_down_and_a_listener_is_up() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        assert!(egress_up(addr.clone()).await);
+        drop(listener);
+        assert!(!egress_up(addr).await);
     }
 }
