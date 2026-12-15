@@ -25,14 +25,9 @@ import { Later, lazyNamed } from '../shell/lazy';
 const TaskCard = lazyNamed(() => import('../components/TaskCard'), 'TaskCard');
 const PageSaveCard = lazyNamed(() => import('../components/PageSaveCard'), 'PageSaveCard');
 const StoppedPageSaveNote = lazyNamed(() => import('../components/PageSaveCard'), 'StoppedPageSaveNote');
-import { ModeCaption, ModeToggle } from '../components/ModeSwitch';
-import { useTaskAccess } from '../data/task-access';
-import { decideDispatch, modeWithAccess, sessionMode, switchNeedsNewSession, wireMode, type ChatMode } from '../../shared/chat-mode';
 import { senderLabelText } from '../lib/sender-label';
 import { isEmptyAnswer } from '../lib/reply-retry';
-import { modeName } from '../components/ModeSwitch';
 import { showDirectionControls } from '../../shared/visible-controls';
-import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '../components/ui/alert-dialog';
 import { FrameChips } from '../components/FrameChips';
 import { useChatFrame } from '../data/chat-frame';
 import { useFeature } from '../data/features';
@@ -482,11 +477,11 @@ export function ChatSurface() {
   const t = useT();
   const { layout, isMobile } = useShell();
   const { user } = useSession();
-  const { chats, projects, loaded, refresh, patchChat } = useWorkspace();
+  const { chats, projects, loaded, refresh } = useWorkspace();
   const sub = useSubroute();
   const [freshId, setFreshId] = useState(uid);
-  // C27: a new session started from a chat that had messages (to switch Chat/Task) keeps the project and mode it was started for.
-  const [fresh, setFresh] = useState<{ chatId: string; projectId: string | null; mode: ChatMode } | null>(null);
+  // A new session started from a chat that is too long to save more of keeps its project.
+  const [fresh, setFresh] = useState<{ chatId: string; projectId: string | null } | null>(null);
   const keepFresh = useRef(false);
   useEffect(() => { if (!sub) { if (keepFresh.current) keepFresh.current = false; else setFreshId(uid()); } }, [sub]);
   const chatId = sub || freshId;
@@ -565,26 +560,12 @@ export function ChatSurface() {
   const skillOptions = useSkillPinOptions(project?.id ?? null, `${project?.updatedAt ?? ''}:${chat.streaming}`, true);
   useEffect(() => { setSkillPin(''); }, [chatId, project?.id]);
   useEffect(() => { if (skillPin && !skillOptions.some((o) => o.value === skillPin)) setSkillPin(''); }, [skillOptions, skillPin]);
-  // C27: Chat or Task for the next message (administrators, code harness on, inside a project).
-  const taskProjectId = row?.projectId ?? started?.projectId ?? freshHere?.projectId ?? null;
-  const access = useTaskAccess(taskProjectId);
-  const [askedMode, setAskedMode] = useState<ChatMode | undefined>(undefined);
-  useEffect(() => { setAskedMode(undefined); }, [chatId]);
-  const mode = modeWithAccess(sessionMode(row?.mode, askedMode ?? freshHere?.mode), access);
-  const [repoChoice, setRepoChoice] = useState<string | null>(null);
-  const repository = repoChoice && access.repositories.includes(repoChoice) ? repoChoice : access.repositories[0] ?? null;
-  const [confirmMode, setConfirmMode] = useState<ChatMode | null>(null);
-  const chooseMode = (next: ChatMode) => {
-    if (next === mode) return;
-    if (switchNeedsNewSession(messages.length, mode, next)) { setConfirmMode(next); return; }
-    setAskedMode(next);
-    if (row) void patchChat(row, { mode: wireMode(next) }).catch(() => undefined);
-  };
-  const startNewSession = (next: ChatMode) => {
-    setConfirmMode(null);
+  // The project a new session started from the "too long" notice stays in.
+  const sessionProjectId = row?.projectId ?? started?.projectId ?? freshHere?.projectId ?? null;
+  const startNewSession = () => {
     const id = uid();
     keepFresh.current = true;
-    setFresh({ chatId: id, projectId: taskProjectId, mode: next });
+    setFresh({ chatId: id, projectId: sessionProjectId });
     setFreshId(id);
     go('chat');
   };
@@ -660,12 +641,9 @@ export function ChatSurface() {
     if (!sub) window.history.replaceState(window.history.state, '', `#/chat/${chatId}`);
     stick.current = true;
     away.current = false;
-    // C27: a Task starts a coding task in the chosen repository instead of a chat reply. A Task that cannot run is sent as Chat, with a note.
-    const decision = decideDispatch({ mode, harnessEnabled: access.harnessEnabled, canUseCode: access.canUseCode, projectId: taskProjectId, repository });
-    if (decision.harness === 'codeTask' && repository && taskProjectId) { void chat.sendTask(text, repository, taskProjectId); return; }
     // C17: a new chat's first message also asks for a suggested project and tags; it never delays the reply.
     if (messages.length === 0) void frame.suggest(chatId, text, project?.id ?? started?.projectId ?? null);
-    void chat.send(text, undefined, { ...turn, ...(skillPin ? { skill: skillPin as SkillPin } : {}), ...(decision.notice ? { notice: decision.notice } : {}) });
+    void chat.send(text, undefined, { ...turn, ...(skillPin ? { skill: skillPin as SkillPin } : {}), });
     setSkillPin('');
   };
   // The queue's own sends go through send() too, and are told whether a turn actually began (so nothing leaves the queue unsent).
@@ -762,7 +740,7 @@ export function ChatSurface() {
                 </p>
               )}
               {healthBanner}
-              <Composer placeholder={t('chat.homePlaceholder')} onSend={send} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} webChat={{ chatId, home: chatHome }} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} chips={<ModeToggle mode={mode} access={access} projectId={taskProjectId} disabled={chat.streaming || context.busy} onChoose={chooseMode} />} inline={<ModeCaption mode={mode} access={access} projectId={taskProjectId} repository={repository} disabled={chat.streaming} onRepository={setRepoChoice} freeChatHint />} />
+              <Composer placeholder={t('chat.homePlaceholder')} onSend={send} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} webChat={{ chatId, home: chatHome }} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} />
               {unfinished && layout.modeSwitch !== 'hidden' && !segmentInTopbar && <ModeSegment />}
               {layout.suggestions === 'show' && <ul aria-label={t('chat.suggestions')} className="suggest">
                 {STARTERS.map((g) => {
@@ -823,14 +801,14 @@ export function ChatSurface() {
             // #311: the server will not save more of this chat. Not an error: the chat is kept; the next message goes to a new chat (same project).
             <div role="status" className="flex flex-wrap items-center justify-center gap-x-3 gap-y-2 px-4 pb-2 text-center text-sm text-fg-muted">
               <p>{t('chat.tooLong')}</p>
-              <Button size="sm" variant="secondary" onClick={() => startNewSession(mode)}>{t('chat.startNew')}</Button>
+              <Button size="sm" variant="secondary" onClick={() => startNewSession()}>{t('chat.startNew')}</Button>
             </div>
           ) : chat.saveError && <p role="status" className="px-4 pb-1 text-center text-xs text-danger">{chat.saveError}</p>}
           <div className="dock print:hidden">
             {/* A chat whose history did not load, or that is too long to save more of, cannot take a message: inert, so nothing typed here is sent and lost. The line above says why. */}
             {healthBanner && <div className="mb-2">{healthBanner}</div>}
             <div inert={chat.historyFailed || chat.tooLong} className={chat.historyFailed || chat.tooLong ? 'opacity-50' : undefined}>
-              <ContextMeter state={context} /><Composer onSend={send} streaming={chat.streaming} onStop={chat.stop} textareaRef={composerTextareaRef} onBeforeStop={steerQueueActive ? steerQueue.pauseDrain : undefined} onQueue={steerQueueActive ? steerQueue.enqueue : undefined} onSteer={steerQueueActive ? steerQueue.steer : undefined} steerQueueBusy={steerQueueActive ? steerQueue.busy : false} aboveBox={steerQueueActive ? <QueueStrip enabled={steerQueueActive} chatKey={chatId} items={steerQueue.items} paused={steerQueue.paused} streaming={chat.streaming} busy={steerQueue.busy} status={steerQueue.status} error={steerQueue.error} onEditingChange={steerQueue.setEditing} onFocusComposer={focusComposer} onEdit={steerQueue.editItem} onMove={steerQueue.moveItem} onPromote={steerQueue.promoteItem} onRemove={steerQueue.removeItem} onClear={steerQueue.clearAll} onDrainNext={steerQueue.drainNext} /> : undefined} busy={context.busy} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} webChat={{ chatId, home: chatHome }} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} chips={<ModeToggle mode={mode} access={access} projectId={taskProjectId} disabled={chat.streaming || context.busy} onChoose={chooseMode} />} inline={<ModeCaption mode={mode} access={access} projectId={taskProjectId} repository={repository} disabled={chat.streaming} onRepository={setRepoChoice} />} />
+              <ContextMeter state={context} /><Composer onSend={send} streaming={chat.streaming} onStop={chat.stop} textareaRef={composerTextareaRef} onBeforeStop={steerQueueActive ? steerQueue.pauseDrain : undefined} onQueue={steerQueueActive ? steerQueue.enqueue : undefined} onSteer={steerQueueActive ? steerQueue.steer : undefined} steerQueueBusy={steerQueueActive ? steerQueue.busy : false} aboveBox={steerQueueActive ? <QueueStrip enabled={steerQueueActive} chatKey={chatId} items={steerQueue.items} paused={steerQueue.paused} streaming={chat.streaming} busy={steerQueue.busy} status={steerQueue.status} error={steerQueue.error} onEditingChange={steerQueue.setEditing} onFocusComposer={focusComposer} onEdit={steerQueue.editItem} onMove={steerQueue.moveItem} onPromote={steerQueue.promoteItem} onRemove={steerQueue.removeItem} onClear={steerQueue.clearAll} onDrainNext={steerQueue.drainNext} /> : undefined} busy={context.busy} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} webChat={{ chatId, home: chatHome }} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} />
             </div>
           </div>
         </>
@@ -841,18 +819,6 @@ export function ChatSurface() {
         </div>
       )}
       </div>
-      <AlertDialog open={confirmMode !== null} onOpenChange={(o) => { if (!o) setConfirmMode(null); }}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('chat.newSession.title', { mode: confirmMode ? modeName(t, confirmMode) : '' })}</AlertDialogTitle>
-            <AlertDialogDescription>{t('chat.newSession.body', { mode: confirmMode ? modeName(t, confirmMode) : '', current: modeName(t, mode) })}</AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t('chat.newSession.keep', { mode: modeName(t, mode) })}</AlertDialogCancel>
-            <AlertDialogAction onClick={() => { if (confirmMode) startNewSession(confirmMode); }}>{t('chat.newSession.start')}</AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
     </SurfaceLayout>
   );
 }

@@ -547,7 +547,7 @@ const CONVERTED = [
   { file: 'shell/AppShell.tsx' }, { file: 'shell/Rail.tsx' }, { file: 'shell/WorkspaceBar.tsx' }, { file: 'shell/ModeSwitch.tsx' }, { file: 'shell/SurfaceLayout.tsx' }, { file: 'shell/SignedIn.tsx' }, { file: 'data/workspace.tsx' },
   { file: 'surfaces/Chat.tsx' }, { file: 'components/QueueStrip.tsx' }, { file: 'data/use-steer-queue.ts' }, { file: 'data/use-chat.ts' }, { file: 'data/chat-streams.ts' }, { file: 'data/context-meter.ts' }, { file: 'data/chat-attachments.ts' },
   { file: 'components/Composer.tsx' },
-  { file: 'components/ContextMeter.tsx' }, { file: 'components/ModelPicker.tsx' }, { file: 'components/ModelTierRows.tsx' }, { file: 'components/LoopDepthSwitch.tsx' }, { file: 'components/ModelSources.tsx' }, { file: 'components/ModeSwitch.tsx' },
+  { file: 'components/ContextMeter.tsx' }, { file: 'components/ModelPicker.tsx' }, { file: 'components/ModelTierRows.tsx' }, { file: 'components/LoopDepthSwitch.tsx' }, { file: 'components/ModelSources.tsx' },
   { file: 'components/FrameChips.tsx' }, { file: 'components/ChatLinks.tsx' }, { file: 'components/AttachmentChips.tsx' },
   { file: 'components/SecretInput.tsx' }, { file: 'components/SkillPin.tsx' }, { file: 'components/RouteWhy.tsx' }, { file: 'components/QuickToggles.tsx' }, { file: 'components/ui/dialog.tsx' }, { file: 'components/ui/sheet.tsx' },
   { file: 'lib/context-model.ts' }, { file: 'lib/model-pick.ts' }, { file: 'lib/chat-attach.ts' }, { file: 'lib/route-why.ts' }, { file: 'lib/reply-stats.ts' }, { file: 'lib/sender-label.ts' },

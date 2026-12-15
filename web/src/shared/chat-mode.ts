@@ -61,7 +61,7 @@ export interface DispatchDecision {
 export type FallbackReason = 'harnessOff' | 'freeChat' | 'adminOnly' | 'noRepository';
 const REASON_TEXT: Record<FallbackReason, string> = {
   harnessOff: 'the coding harness is off on this server',
-  freeChat: 'Task runs inside a project, and this is a free chat',
+  freeChat: 'a Task needs a project, and this is a free chat',
   adminOnly: 'the coding harness is limited to administrators',
   noRepository: 'no repository is selected',
 };
