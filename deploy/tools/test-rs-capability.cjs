@@ -36,6 +36,20 @@ const featureCases = [
   ['missing build refuses', deriveFeatures('',cargo) === null],
   ['missing manifest refuses', deriveFeatures(build,'') === null],
 ];
+// The front stage may carry BuildKit cache mounts on cargo's registry and target directory (and the source-touching find);
+// anything else in that position still refuses.
+const front = 'RUN set -e; mkdir -p /out; \\\n';
+const cacheMount = (flag) => build.replace(front, 'RUN ' + flag + ' \\\n    set -e; mkdir -p /out; \\\n');
+const touched = (b) => b.replace('mkdir -p /out; \\\n', 'mkdir -p /out; \\\n    find /src -path /src/target -prune -o -type f -exec touch {} +; \\\n');
+const sameAsPlain = (b) => { const d = deriveFeatures(b, cargo); return d instanceof Set && [...d].sort().join() === [...derived].sort().join(); };
+featureCases.push(['cache mounts and the source touch derive the same features', sameAsPlain(touched(cacheMount('--mount=type=cache,id=a,target=/usr/local/cargo/registry --mount=type=cache,id=b,target=/src/target')))]);
+featureCases.push(['a cache mount alone derives the same features', sameAsPlain(cacheMount('--mount=type=cache,id=a,target=/src/target'))]);
+featureCases.push(['a bind mount refuses', deriveFeatures(cacheMount('--mount=type=bind,source=/x,target=/src/bins'), cargo) === null]);
+featureCases.push(['a secret mount refuses', deriveFeatures(cacheMount('--mount=type=secret,id=s,target=/src/s'), cargo) === null]);
+featureCases.push(['a cache mount on another target refuses', deriveFeatures(cacheMount('--mount=type=cache,id=a,target=/out'), cargo) === null]);
+featureCases.push(['a cache mount on the sources refuses', deriveFeatures(cacheMount('--mount=type=cache,id=a,target=/src'), cargo) === null]);
+featureCases.push(['another RUN flag refuses', deriveFeatures(cacheMount('--network=host'), cargo) === null]);
+featureCases.push(['a different find refuses', deriveFeatures(build.replace('mkdir -p /out; \\\n', 'mkdir -p /out; \\\n    find /src -name x -delete; \\\n'), cargo) === null]);
 const graph = '[features]\ndefault = ["via-default"]\nvia-default = ["transitive"]\ntransitive = []\nrust-reasoning-settings=[]\nrust-routing-mode=[]\n';
 const transitive = deriveFeatures(build,graph);
 featureCases.push(['default feature closure', transitive?.has('transitive')]);

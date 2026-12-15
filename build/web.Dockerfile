@@ -33,7 +33,12 @@ FROM rust:1.99-slim-bookworm AS front
 ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never
 COPY rs/ /src/
 WORKDIR /src
-RUN set -e; mkdir -p /out; \
+# Cache mounts: the crates and the compiled third-party dependencies are kept between builds (CI restores them). The find
+# touches every source first, so cargo reuses only dependencies, never an artifact of this tree's own code.
+RUN --mount=type=cache,id=noevia-cargo-registry,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=noevia-front-target,target=/src/target \
+    set -e; mkdir -p /out; \
+    find /src -path /src/target -prune -o -type f -exec touch {} +; \
     if [ -f bins/noevia-server/Cargo.toml ]; then \
       features=rust-reasoning-settings,rust-routing-mode; \
       if grep -qx 'rust-project-chats = \[\]' bins/noevia-server/Cargo.toml; then features="$features,rust-project-chats"; fi; \
@@ -60,7 +65,10 @@ FROM rust:1.99-slim-bookworm AS planner
 ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never
 COPY rs/ /src/
 WORKDIR /src
-RUN set -e; mkdir -p /opt/autoengine/share; \
+RUN --mount=type=cache,id=noevia-cargo-registry,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=noevia-planner-target,target=/src/vendor/ae-plan/target \
+    set -e; mkdir -p /opt/autoengine/share; \
+    find /src -path /src/vendor/ae-plan/target -prune -o -type f -exec touch {} +; \
     if [ -f vendor/ae-plan/Cargo.toml ]; then \
       (cd vendor/ae-plan && sha256sum -c --quiet SHA256SUMS); \
       cargo build --release --locked --manifest-path vendor/ae-plan/Cargo.toml; \
