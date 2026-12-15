@@ -913,3 +913,67 @@ async fn a_first_save_through_the_old_form_is_in_the_zone_its_label_says() {
     assert_eq!(put["schedule"]["timezone"], "UTC", "{put}");
     let _ = stop.send(());
 }
+
+/// `/parse`, unconfirmed create, and the internal preview route all strip RLO, ZWSP and Unicode tag
+/// characters from `parsed.task` and `parsed.confirmation`, and an all-tag task is rejected with `bad_prompt`.
+#[tokio::test]
+async fn schedule_parse_preview_and_create_strip_hidden_and_tag_characters() {
+    let d = tempfile::tempdir().unwrap();
+    seed_database(d.path());
+    let (addr, stop) = start(d.path(), &[ON]).await;
+    allow_a(addr).await;
+
+    let tag_ignore = "\u{E0049}\u{E0047}\u{E004E}\u{E004F}\u{E0052}\u{E0045}";
+    let dirty_task = format!("pay \u{202E}gnp.exe\u{202C}\u{200B}{tag_ignore}");
+
+    // 1. /api/agents/schedules/parse strips hidden chars from phrase task and confirmation.
+    let parsed = json_ok(
+        addr,
+        "POST",
+        "/api/agents/schedules/parse",
+        json!({"text": format!("every day at 8am {dirty_task}"), "timezone": "UTC"}),
+    )
+    .await;
+    assert_eq!(parsed["parsed"]["task"], "pay gnp.exe", "{parsed}");
+    let parse_confirm = parsed["parsed"]["confirmation"].as_str().unwrap();
+    for bad in ['\u{202E}', '\u{200B}', '\u{E0049}'] {
+        assert!(
+            !parse_confirm.contains(bad),
+            "parse confirmation leaked {bad:?}: {parse_confirm}"
+        );
+    }
+
+    // 2. Unconfirmed POST /api/agents/schedules (confirm: false) strips explicit prompt too.
+    let unconfirmed = json_ok(
+        addr,
+        "POST",
+        "/api/agents/schedules",
+        json!({"text": "every day at 8am", "prompt": dirty_task, "timezone": "UTC", "confirm": false}),
+    )
+    .await;
+    assert_eq!(
+        unconfirmed["parsed"]["task"], "pay gnp.exe",
+        "{unconfirmed}"
+    );
+    assert!(!unconfirmed["parsed"]["confirmation"]
+        .as_str()
+        .unwrap()
+        .contains('\u{202E}'));
+
+    // 3. Confirmed create with an all-tag prompt returns 400 bad_prompt.
+    let (status, err) = call(
+        addr,
+        "POST",
+        "/api/agents/schedules",
+        COOKIE_A,
+        &json!({"rule": "0 8 * * *", "prompt": tag_ignore, "timezone": "UTC"}).to_string(),
+    )
+    .await;
+    assert_eq!(
+        (status, err["code"].as_str()),
+        (400, Some("bad_prompt")),
+        "{err}"
+    );
+
+    let _ = stop.send(());
+}

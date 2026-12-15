@@ -497,7 +497,16 @@ impl Exchange {
             ("type", js::s("tool")),
             ("index", js::n(self.tool_offset + i)),
             ("name", js::s(slot.name.clone())),
-            ("args", js::s(clean_args(&slot.name, &slot.args))),
+            (
+                "args",
+                js::s(
+                    crate::gate::clean_schedule_args(
+                        &slot.name,
+                        &clean_args(&slot.name, &slot.args),
+                    )
+                    .into_owned(),
+                ),
+            ),
         ]);
         match at {
             Some(p) => {

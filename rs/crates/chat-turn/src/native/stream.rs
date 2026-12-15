@@ -508,7 +508,11 @@ impl<H: Host> Turn<'_, H> {
                         js::s(if too_large {
                             String::new()
                         } else {
-                            (self.helpers.clean_search_args)(&name, &args)
+                            crate::gate::clean_schedule_args(
+                                &name,
+                                &(self.helpers.clean_search_args)(&name, &args),
+                            )
+                            .into_owned()
                         }),
                     ),
                 ],

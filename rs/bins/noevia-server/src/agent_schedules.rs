@@ -539,12 +539,18 @@ fn title_from(prompt: &str) -> String {
 }
 
 /// The characters that make text show as something other than what is stored: controls (other than a new line and a
-/// tab), zero-width and direction marks, bidi overrides and isolates, line and paragraph separators, the byte-order mark.
+/// tab), zero-width and direction marks, bidi overrides and isolates, line and paragraph separators, the byte-order mark
+/// and Unicode tag characters (U+E0000..=U+E007F).
 fn hidden(c: char) -> bool {
     (c.is_control() && c != '\n' && c != '\t')
         || matches!(
             c,
-            '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}'
+            '\u{061C}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{2069}'
+                | '\u{FEFF}'
+                | '\u{E0000}'..='\u{E007F}'
         )
 }
 
@@ -937,10 +943,16 @@ pub fn proposal_view(
     let next = sch::next_run(&p.rule, tz, now);
     let description = sch::describe(&p.rule);
     let task = task
-        .map(str::trim)
+        .map(strip_hidden)
+        .map(|t| t.trim().to_owned())
         .filter(|t| !t.is_empty())
-        .map(str::to_owned)
-        .or_else(|| p.task.clone());
+        .or_else(|| {
+            p.task
+                .as_deref()
+                .map(strip_hidden)
+                .map(|t| t.trim().to_owned())
+                .filter(|t| !t.is_empty())
+        });
     let next_text = next.and_then(|at| sch::local_text(tz, at));
     let what = match (p.kind, &task) {
         (Kind::Brief, _) => "your daily brief".to_owned(),

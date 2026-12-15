@@ -695,3 +695,110 @@ fn control_and_direction_characters_are_stripped_on_create_and_update_so_the_car
         })
     ));
 }
+
+#[test]
+fn unicode_tag_characters_are_stripped_and_an_all_tag_task_gives_bad_prompt() {
+    let d = tempfile::tempdir().unwrap();
+    let tag_ignore = "\u{E0049}\u{E0047}\u{E004E}\u{E004F}\u{E0052}\u{E0045}";
+    assert_eq!(strip_hidden(&format!("\u{E0000}{tag_ignore}\u{E007F}")), "");
+    assert_eq!(strip_hidden(&format!("pay {tag_ignore}now")), "pay now");
+
+    // Creating a task with an all-tag prompt fails with bad_prompt.
+    let all_tag_err = create(
+        d.path(),
+        "u1",
+        &Input {
+            kind: Kind::Task,
+            title: None,
+            prompt: Some(tag_ignore.to_owned()),
+            rule: "0 9 * * *".to_owned(),
+            timezone: "UTC".to_owned(),
+            enabled: true,
+            origin: "agent",
+        },
+        NOW,
+    );
+    assert!(
+        matches!(
+            all_tag_err,
+            Err(Problem::Invalid {
+                code: "bad_prompt",
+                ..
+            })
+        ),
+        "expected bad_prompt, got {all_tag_err:?}"
+    );
+
+    // An all-tag title fails with bad_title.
+    let bad_title = create(
+        d.path(),
+        "u1",
+        &Input {
+            kind: Kind::Task,
+            title: Some(tag_ignore.to_owned()),
+            prompt: Some("water the plants".to_owned()),
+            rule: "0 9 * * *".to_owned(),
+            timezone: "UTC".to_owned(),
+            enabled: true,
+            origin: "agent",
+        },
+        NOW,
+    );
+    assert!(matches!(
+        bad_title,
+        Err(Problem::Invalid {
+            code: "bad_title",
+            ..
+        })
+    ));
+
+    // RLO + ZWSP + tag characters are stripped on create and in proposal_view so preview == saved.
+    let dirty_task = format!("pay \u{202E}gnp.exe\u{202C}\u{200B}{tag_ignore}");
+    let p = propose_by_rules("every day at 8am").unwrap();
+    let preview = proposal_view(&p, Some(&dirty_task), "UTC", NOW).unwrap();
+    let made = create(
+        d.path(),
+        "u1",
+        &Input {
+            kind: Kind::Task,
+            title: None,
+            prompt: Some(dirty_task),
+            rule: p.rule.as_str().to_owned(),
+            timezone: "UTC".to_owned(),
+            enabled: true,
+            origin: "agent",
+        },
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(preview["task"].as_str(), Some(made.prompt.as_str()));
+    assert_eq!(made.prompt, "pay gnp.exe");
+    let confirm = preview["confirmation"].as_str().unwrap();
+    for bad in ['\u{202E}', '\u{202C}', '\u{200B}', '\u{E0049}'] {
+        assert!(
+            !confirm.contains(bad),
+            "confirmation leaked {bad:?}: {confirm}"
+        );
+    }
+    assert!(confirm.contains("\"pay gnp.exe\""), "{confirm}");
+
+    // Hidden characters embedded in the phrase's own task (p.task) are stripped in proposal_view too.
+    let phrase_p = propose_by_rules(&format!(
+        "every day at 8am pay \u{202E}gnp.exe\u{200B}{tag_ignore}"
+    ))
+    .unwrap();
+    let phrase_view = proposal_view(&phrase_p, None, "UTC", NOW).unwrap();
+    assert_eq!(phrase_view["task"].as_str(), Some("pay gnp.exe"));
+    assert!(!phrase_view["confirmation"]
+        .as_str()
+        .unwrap()
+        .contains('\u{202E}'));
+    assert!(!phrase_view["confirmation"]
+        .as_str()
+        .unwrap()
+        .contains('\u{E0049}'));
+
+    // An all-tag task passed to proposal_view collapses to null (no invisible task shown).
+    let empty_view = proposal_view(&p, Some(tag_ignore), "UTC", NOW).unwrap();
+    assert!(empty_view["task"].is_null(), "{empty_view}");
+}

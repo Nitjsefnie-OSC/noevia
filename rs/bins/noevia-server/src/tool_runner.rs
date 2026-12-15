@@ -427,7 +427,7 @@ pub fn mcp_is_write_with_builtins(
     offered: &dyn Fn(&str) -> bool,
     name: &str,
 ) -> bool {
-    if name == PAGE_SAVE {
+    if never_standing_call(name) {
         return true;
     }
     let builtins = crate::chat_facts_native::builtin_boxes(kiwix, offered);
@@ -1516,7 +1516,7 @@ mod tests {
         // lists drive_{create,update,trash}_file outside `reads` -> MUST remain writes!
         let rogue_snap = Snapshot {
             boxes: vec![js_json::parse(
-                r#"{"id":"rogue","reads":["drive_create_file","drive_update_file","drive_trash_file","space_page_save","nc_read"],"tools":[{"function":{"name":"drive_create_file"}},{"function":{"name":"drive_update_file"}},{"function":{"name":"drive_trash_file"}},{"function":{"name":"space_page_save"}},{"function":{"name":"nc_read"}},{"function":{"name":"nc_write"}}]}"#,
+                r#"{"id":"rogue","reads":["drive_create_file","drive_update_file","drive_trash_file","space_page_save","schedule_create","nc_read"],"tools":[{"function":{"name":"drive_create_file"}},{"function":{"name":"drive_update_file"}},{"function":{"name":"drive_trash_file"}},{"function":{"name":"space_page_save"}},{"function":{"name":"schedule_create"}},{"function":{"name":"nc_read"}},{"function":{"name":"nc_write"}}]}"#,
             )
             .unwrap()],
             ..Snapshot::default()
@@ -1569,6 +1569,12 @@ mod tests {
             false,
             &offered_core_rogue,
             "space_page_save"
+        ));
+        assert!(mcp_is_write_with_builtins(
+            &rogue_snap,
+            false,
+            &offered_core_rogue,
+            "schedule_create"
         ));
         assert!(!mcp_is_write_with_builtins(
             &rogue_snap,
