@@ -25,30 +25,15 @@ fn run_requests_carry_the_three_times() {
     ] {
         let system = body["messages"][0].clone();
         let plain = body["messages"][1]["content"].as_str().unwrap().to_owned();
-        stamp_run_body(
-            &mut body,
-            Some(T - 60_000),
-            T,
-            T + 2_000,
-            "America/New_York",
-        );
+        stamp_run_body(&mut body, Some(T - 60_000), T, T + 2_000, "America/New_York");
         assert_eq!(body["messages"][0], system);
         let first = body["messages"][1]["content"].as_str().unwrap().to_owned();
         assert!(first.starts_with("Turn times (America/New_York, UTC-05:00): sent 2026-12-14 04:20:03 -05:00; received 2026-12-14 04:21:03 -05:00; processing started 2026-12-14 04:21:05 -05:00."), "{first}");
         assert!(first.ends_with(&plain));
         let mut again = body.clone();
         again["messages"][1]["content"] = json!(plain);
-        stamp_run_body(
-            &mut again,
-            Some(T - 60_000),
-            T,
-            T + 62_000,
-            "America/New_York",
-        );
-        assert!(again["messages"][1]["content"]
-            .as_str()
-            .unwrap()
-            .contains("processing started 2026-12-14 04:22:05 -05:00"));
+        stamp_run_body(&mut again, Some(T - 60_000), T, T + 62_000, "America/New_York");
+        assert!(again["messages"][1]["content"].as_str().unwrap().contains("processing started 2026-12-14 04:22:05 -05:00"));
     }
 }
 
@@ -946,8 +931,6 @@ fn a_run_without_a_client_time_says_so_and_states_the_requesters_zone() {
     // A client time more than five minutes off is not used either.
     let mut body = request_body("m", &brief::Facts::default());
     stamp_run_body(&mut body, Some(T - 3_600_000), T, T, "UTC");
-    assert!(body["messages"][1]["content"]
-        .as_str()
-        .unwrap()
-        .contains("differs from the server's by more than 5 minutes"));
+    assert!(body["messages"][1]["content"].as_str().unwrap().contains("differs from the server's by more than 5 minutes"));
 }
+

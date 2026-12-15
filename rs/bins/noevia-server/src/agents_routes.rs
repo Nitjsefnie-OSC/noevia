@@ -18,15 +18,15 @@
 //! `POST /api/agents/runs/{id}/cancel|archive`, `GET|PUT /api/agents/settings`,
 //! `POST /api/agents/stop`, `GET /api/agents/audit?before=&limit=`,
 //! `GET|PUT /api/admin/agents`, `POST /api/admin/agents/stop`.
-use crate::agents_runner::{Service, TaskSpec, BRIEF_STEPS};
-use crate::{identity, reply, App};
+use crate::agents_runner::{BRIEF_STEPS, Service, TaskSpec};
+use crate::{App, identity, reply};
 use axum::{
     body::Body,
     http::{Method, Request, Response, StatusCode},
     response::IntoResponse,
 };
 use base64::Engine as _;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use server_agents::{Admin, Run, Settings};
 use server_auth::Role;
 use std::sync::Arc;
@@ -207,11 +207,7 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
     };
     if let Some(code) = check_allowed_status(&path, allowed) {
         if code == StatusCode::FORBIDDEN {
-            return reply::error(
-                StatusCode::FORBIDDEN,
-                "Agents access is not enabled for this account.",
-                true,
-            );
+            return reply::error(StatusCode::FORBIDDEN, "Agents access is not enabled for this account.", true);
         }
         return not_found();
     }
@@ -231,15 +227,9 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         (Method::GET, ["outputs"]) => outputs(svc, user, q).await,
         (Method::GET, ["browser", "sessions"]) => browser_sessions_list(user).await,
         (Method::POST, ["browser", "sessions"]) => browser_sessions_create(user, body).await,
-        (Method::GET, ["browser", "sessions", id, "stream"]) => {
-            browser_session_stream(user, (*id).to_owned()).await
-        }
-        (Method::POST, ["browser", "sessions", id, "action"]) => {
-            browser_session_action(user, (*id).to_owned(), body).await
-        }
-        (Method::DELETE, ["browser", "sessions", id]) => {
-            browser_session_delete(user, (*id).to_owned()).await
-        }
+        (Method::GET, ["browser", "sessions", id, "stream"]) => browser_session_stream(user, (*id).to_owned()).await,
+        (Method::POST, ["browser", "sessions", id, "action"]) => browser_session_action(user, (*id).to_owned(), body).await,
+        (Method::DELETE, ["browser", "sessions", id]) => browser_session_delete(user, (*id).to_owned()).await,
         (Method::GET, ["briefing", "schedule"]) => briefing_schedule_get(app, user).await,
         (Method::PUT, ["briefing", "schedule"]) => briefing_schedule_put(app, user, body).await,
         (Method::POST, ["feed", id, action @ ("read" | "dismiss")]) => {
@@ -522,13 +512,7 @@ async fn create(svc: Arc<Service>, user: String, body: Body) -> Answer {
             for k in o.keys() {
                 if !matches!(
                     k.as_str(),
-                    "kind"
-                        | "prompt"
-                        | "harness"
-                        | "effort"
-                        | "approval"
-                        | "clientSentAt"
-                        | "clientTimeZone"
+                    "kind" | "prompt" | "harness" | "effort" | "approval" | "clientSentAt" | "clientTimeZone"
                 ) {
                     return Err(Box::new(bad("Unknown field in task request.", "bad_field")));
                 }
@@ -1118,6 +1102,7 @@ async fn attachments_upload(svc: Arc<Service>, user: String, id: String, body: B
     ))
 }
 
+
 async fn outputs(svc: Arc<Service>, user: String, q: Vec<(String, String)>) -> Answer {
     let before = int(&q, "before")?;
     let n = limit(&q)?;
@@ -1250,19 +1235,12 @@ fn parse_briefing_schedule_patch(
     current: &BriefingSchedule,
     o: &serde_json::Map<String, Value>,
 ) -> Result<BriefingSchedule, (&'static str, &'static str)> {
-    if o.keys().any(|k| {
-        !matches!(
-            k.as_str(),
-            "enabled" | "hour" | "minute" | "days" | "timezone"
-        )
-    }) {
+    if o.keys().any(|k| !matches!(k.as_str(), "enabled" | "hour" | "minute" | "days" | "timezone")) {
         return Err(("unknown schedule field", "bad_body"));
     }
     let mut next = current.clone();
     if let Some(v) = o.get("enabled") {
-        next.enabled = v
-            .as_bool()
-            .ok_or(("enabled must be a boolean", "bad_body"))?;
+        next.enabled = v.as_bool().ok_or(("enabled must be a boolean", "bad_body"))?;
     }
     if let Some(v) = o.get("hour") {
         let h = v.as_u64().ok_or(("hour must be 0..=23", "bad_body"))?;
@@ -1279,9 +1257,7 @@ fn parse_briefing_schedule_patch(
         next.minute = m as u8;
     }
     if let Some(v) = o.get("days") {
-        let arr = v
-            .as_array()
-            .ok_or(("days must be an array of 0..=6", "bad_body"))?;
+        let arr = v.as_array().ok_or(("days must be an array of 0..=6", "bad_body"))?;
         let mut parsed = Vec::with_capacity(arr.len());
         for item in arr {
             let d = item.as_u64().ok_or(("days must be 0..=6", "bad_body"))?;
@@ -1295,10 +1271,7 @@ fn parse_briefing_schedule_patch(
         next.days = parsed;
     }
     if let Some(v) = o.get("timezone") {
-        let tz = v
-            .as_str()
-            .ok_or(("timezone must be a string", "bad_body"))?
-            .trim();
+        let tz = v.as_str().ok_or(("timezone must be a string", "bad_body"))?.trim();
         if tz.is_empty() || tz.len() > 64 || tz.parse::<chrono_tz::Tz>().is_err() {
             return Err(("unknown IANA timezone", "bad_body"));
         }
@@ -1308,9 +1281,7 @@ fn parse_briefing_schedule_patch(
 }
 
 async fn briefing_schedule_get(app: &Arc<App>, user: String) -> Answer {
-    let Some(dir) = app.config.data_dir.clone() else {
-        return Err(Box::new(unavailable()));
-    };
+    let Some(dir) = app.config.data_dir.clone() else { return Err(Box::new(unavailable())); };
     let sched = tokio::task::spawn_blocking(move || read_briefing_schedule(&dir, &user))
         .await
         .map_err(|_| Box::new(unavailable()))?;
@@ -1319,18 +1290,14 @@ async fn briefing_schedule_get(app: &Arc<App>, user: String) -> Answer {
 
 async fn briefing_schedule_put(app: &Arc<App>, user: String, body: Body) -> Answer {
     let o = object(body).await?;
-    let Some(dir) = app.config.data_dir.clone() else {
-        return Err(Box::new(unavailable()));
-    };
+    let Some(dir) = app.config.data_dir.clone() else { return Err(Box::new(unavailable())); };
     let user_c = user.clone();
     let current = tokio::task::spawn_blocking(move || read_briefing_schedule(&dir, &user_c))
         .await
         .map_err(|_| Box::new(unavailable()))?;
     let next = parse_briefing_schedule_patch(&current, &o)
         .map_err(|(msg, code)| Box::new(bad(msg, code)))?;
-    let Some(dir) = app.config.data_dir.clone() else {
-        return Err(Box::new(unavailable()));
-    };
+    let Some(dir) = app.config.data_dir.clone() else { return Err(Box::new(unavailable())); };
     let next_c = next.clone();
     tokio::task::spawn_blocking(move || write_briefing_schedule(&dir, &user, &next_c))
         .await
@@ -1363,10 +1330,7 @@ mod briefing_schedule_tests {
 
         let reloaded = read_briefing_schedule(tmp.path(), "u1");
         assert_eq!(reloaded, updated);
-        assert_eq!(
-            read_briefing_schedule(tmp.path(), "u2"),
-            BriefingSchedule::default()
-        );
+        assert_eq!(read_briefing_schedule(tmp.path(), "u2"), BriefingSchedule::default());
     }
 
     #[test]
@@ -1381,12 +1345,8 @@ mod briefing_schedule_tests {
             json!({ "timezone": "Not/A_Zone" }),
             json!({ "unknown": 1 }),
         ] {
-            let map: serde_json::Map<String, Value> =
-                serde_json::from_value(bad_json.clone()).unwrap();
-            assert!(
-                parse_briefing_schedule_patch(&def, &map).is_err(),
-                "expected err for {bad_json}"
-            );
+            let map: serde_json::Map<String, Value> = serde_json::from_value(bad_json.clone()).unwrap();
+            assert!(parse_briefing_schedule_patch(&def, &map).is_err(), "expected err for {bad_json}");
         }
     }
 
@@ -1407,52 +1367,20 @@ mod briefing_schedule_tests {
         let mut enqueued = Vec::new();
 
         // Winter Monday 2026-01-05: 08:00Z is 03:00 EST -> must NOT fire
-        tick_briefing_schedules(
-            tmp.path(),
-            ms("2026-01-05T08:00:00Z"),
-            &mut last_fired,
-            |_| false,
-            |u| enqueued.push(u.to_owned()),
-        );
+        tick_briefing_schedules(tmp.path(), ms("2026-01-05T08:00:00Z"), &mut last_fired, |_| false, |u| enqueued.push(u.to_owned()));
         assert!(enqueued.is_empty(), "must not fire at 08:00Z in winter");
 
         // Winter Monday 2026-01-05: 13:00Z is 08:00 EST -> fires once
-        tick_briefing_schedules(
-            tmp.path(),
-            ms("2026-01-05T13:00:00Z"),
-            &mut last_fired,
-            |_| false,
-            |u| enqueued.push(u.to_owned()),
-        );
-        assert_eq!(
-            enqueued.len(),
-            1,
-            "must fire at 13:00Z in winter (08:00 EST)"
-        );
+        tick_briefing_schedules(tmp.path(), ms("2026-01-05T13:00:00Z"), &mut last_fired, |_| false, |u| enqueued.push(u.to_owned()));
+        assert_eq!(enqueued.len(), 1, "must fire at 13:00Z in winter (08:00 EST)");
 
         // Summer Monday 2026-07-06: 08:00Z is 04:00 EDT -> must NOT fire
-        tick_briefing_schedules(
-            tmp.path(),
-            ms("2026-07-06T08:00:00Z"),
-            &mut last_fired,
-            |_| false,
-            |u| enqueued.push(u.to_owned()),
-        );
+        tick_briefing_schedules(tmp.path(), ms("2026-07-06T08:00:00Z"), &mut last_fired, |_| false, |u| enqueued.push(u.to_owned()));
         assert_eq!(enqueued.len(), 1, "must not fire at 08:00Z in summer");
 
         // Summer Monday 2026-07-06: 12:00Z is 08:00 EDT -> fires once
-        tick_briefing_schedules(
-            tmp.path(),
-            ms("2026-07-06T12:00:00Z"),
-            &mut last_fired,
-            |_| false,
-            |u| enqueued.push(u.to_owned()),
-        );
-        assert_eq!(
-            enqueued.len(),
-            2,
-            "must fire at 12:00Z in summer (08:00 EDT)"
-        );
+        tick_briefing_schedules(tmp.path(), ms("2026-07-06T12:00:00Z"), &mut last_fired, |_| false, |u| enqueued.push(u.to_owned()));
+        assert_eq!(enqueued.len(), 2, "must fire at 12:00Z in summer (08:00 EDT)");
     }
 
     #[test]
@@ -1491,11 +1419,7 @@ mod briefing_schedule_tests {
             |u| u == "u_paused",
             |u| enqueued.push(u.to_owned()),
         );
-        assert_eq!(
-            enqueued,
-            vec!["u1".to_owned()],
-            "DST fall-back must fire only once"
-        );
+        assert_eq!(enqueued, vec!["u1".to_owned()], "DST fall-back must fire only once");
     }
 
     #[test]
@@ -1505,14 +1429,8 @@ mod briefing_schedule_tests {
         let admin_cfg = store.admin().expect("admin");
         let allowed = admin_cfg.allows("member-no-agents");
         assert!(!allowed, "member without Agents access is not allowed");
-        assert_eq!(
-            check_allowed_status("/api/agents/outputs", allowed),
-            Some(StatusCode::FORBIDDEN)
-        );
-        assert_eq!(
-            check_allowed_status("/api/agents/briefing/schedule", allowed),
-            Some(StatusCode::FORBIDDEN)
-        );
+        assert_eq!(check_allowed_status("/api/agents/outputs", allowed), Some(StatusCode::FORBIDDEN));
+        assert_eq!(check_allowed_status("/api/agents/briefing/schedule", allowed), Some(StatusCode::FORBIDDEN));
         assert_eq!(check_allowed_status("/api/agents/outputs", true), None);
 
         let b_items = store.feed("user-b", None, None, 50).expect("feed b");
@@ -1530,20 +1448,17 @@ fn channel_json(c: &server_agents::Channel) -> Value {
 
 async fn channels_list(svc: Arc<Service>, user: String) -> Answer {
     let list = blocking(move || svc.store.list_channels(&user)).await?;
-    Ok(ok(
-        json!({ "channels": list.iter().map(channel_json).collect::<Vec<_>>() }),
-    ))
+    Ok(ok(json!({ "channels": list.iter().map(channel_json).collect::<Vec<_>>() })))
 }
 
 async fn channels_create(svc: Arc<Service>, user: String, body: Body) -> Answer {
     let o = object(body).await?;
-    let raw = o.get("name").and_then(Value::as_str).unwrap_or("").trim();
-    if raw.is_empty()
-        || raw.len() > 40
-        || !raw
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    {
+    let raw = o
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if raw.is_empty() || raw.len() > 40 || !raw.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
         return Err(Box::new(bad(
             "channel name must be 1..=40 ASCII letters, digits, hyphens or underscores",
             "bad_channel_name",
@@ -1552,11 +1467,7 @@ async fn channels_create(svc: Arc<Service>, user: String, body: Body) -> Answer 
     let name = raw.to_ascii_lowercase();
     let now = identity::now_ms();
     let created = blocking(move || svc.store.create_channel(&user, &name, now)).await?;
-    Ok(reply::json(
-        StatusCode::CREATED,
-        &json!({ "channel": channel_json(&created) }),
-        true,
-    ))
+    Ok(reply::json(StatusCode::CREATED, &json!({ "channel": channel_json(&created) }), true))
 }
 
 async fn channels_delete(svc: Arc<Service>, user: String, id: String) -> Answer {
@@ -1566,6 +1477,7 @@ async fn channels_delete(svc: Arc<Service>, user: String, id: String) -> Answer 
     }
     Ok(ok(json!({ "deleted": true })))
 }
+
 
 #[cfg(test)]
 mod channels_authz_tests {
@@ -1577,24 +1489,17 @@ mod channels_authz_tests {
         let store = server_agents::Store::open(tmp.path()).expect("open");
         let allowed = store.admin().expect("admin").allows("member-no-agents");
         assert!(!allowed);
-        assert_eq!(
-            check_channels_allowed("/api/channels", allowed),
-            Some(StatusCode::FORBIDDEN)
-        );
-        assert_eq!(
-            check_channels_allowed("/api/channels/ch_1", allowed),
-            Some(StatusCode::FORBIDDEN)
-        );
+        assert_eq!(check_channels_allowed("/api/channels", allowed), Some(StatusCode::FORBIDDEN));
+        assert_eq!(check_channels_allowed("/api/channels/ch_1", allowed), Some(StatusCode::FORBIDDEN));
         assert_eq!(check_channels_allowed("/api/channels", true), None);
 
-        let ch = store
-            .create_channel("user-a", "alerts", 1_700_000_000_000)
-            .expect("create");
+        let ch = store.create_channel("user-a", "alerts", 1_700_000_000_000).expect("create");
         assert!(store.list_channels("user-b").expect("list b").is_empty());
         assert!(!store.delete_channel("user-b", &ch.id).expect("del b"));
         assert_eq!(store.list_channels("user-a").expect("list a").len(), 1);
     }
 }
+
 
 fn browser_executor_enabled() -> bool {
     matches!(
@@ -1689,6 +1594,7 @@ async fn browser_sessions_list(user: String) -> Answer {
     Ok(ok(json!({ "enabled": true, "sessions": sessions })))
 }
 
+
 fn load_browser_egress_grant_key() -> Option<egress::GrantKey> {
     if let Ok(path) = std::env::var("CODE_EGRESS_GRANT_KEY_FILE") {
         let p = path.trim();
@@ -1724,8 +1630,7 @@ fn browser_session_ttl_ms() -> u64 {
 }
 
 async fn send_browser_egress_revoke(task_id: &str) {
-    let (Some(key), Some(proxy_url)) =
-        (load_browser_egress_grant_key(), browser_egress_proxy_url())
+    let (Some(key), Some(proxy_url)) = (load_browser_egress_grant_key(), browser_egress_proxy_url())
     else {
         return;
     };
@@ -1766,20 +1671,9 @@ async fn browser_sessions_create(user: String, body: Body) -> Answer {
         mint_browser_egress_grant(&key, &task_id, &hosts, now_u64, browser_session_ttl_ms())
     });
     let sess = global_browser_manager()
-        .create_with_token(
-            &user,
-            run_id,
-            url,
-            Some(task_id),
-            egress_tok.as_deref(),
-            now,
-        )
+        .create_with_token(&user, run_id, url, Some(task_id), egress_tok.as_deref(), now)
         .map_err(map_browser_err)?;
-    Ok(reply::json(
-        StatusCode::CREATED,
-        &json!({ "session": sess }),
-        true,
-    ))
+    Ok(reply::json(StatusCode::CREATED, &json!({ "session": sess }), true))
 }
 
 async fn browser_session_stream(user: String, id: String) -> Answer {
@@ -1828,6 +1722,7 @@ async fn browser_session_delete(user: String, id: String) -> Answer {
     Ok(ok(json!({ "deleted": true })))
 }
 
+
 /// Mint a signed `ngr1.` egress grant for a remote browser session using the
 /// server-only `CODE_EGRESS_GRANT_KEY_FILE` / `CODE_EGRESS_GRANT_KEY`.
 /// The sidecar never sees the signing key or any writable grants file.
@@ -1870,9 +1765,7 @@ pub(crate) fn mint_browser_egress_revoke(
 #[cfg(test)]
 mod browser_sidecar_tests {
     use super::*;
-    use noevia_browser_sidecar::{
-        validate_url, SessionError, SessionManager, UrlError, IDLE_TTL_MS,
-    };
+    use noevia_browser_sidecar::{IDLE_TTL_MS, SessionError, SessionManager, UrlError, validate_url};
 
     #[test]
     fn member_without_agents_access_gets_403_on_browser_routes() {
@@ -1888,10 +1781,7 @@ mod browser_sidecar_tests {
             check_allowed_status("/api/agents/browser/sessions/bs_1/action", false),
             Some(StatusCode::FORBIDDEN)
         );
-        assert_eq!(
-            check_allowed_status("/api/agents/browser/sessions", true),
-            None
-        );
+        assert_eq!(check_allowed_status("/api/agents/browser/sessions", true), None);
     }
 
     #[test]
@@ -1909,42 +1799,23 @@ mod browser_sidecar_tests {
             Err(UrlError::SsrfBlocked)
         );
 
-        let s1 = mgr
-            .create("user-a", None, Some("https://example.com/"), t0)
-            .ok();
+        let s1 = mgr.create("user-a", None, Some("https://example.com/"), t0).ok();
         let s1_id = s1.map(|s| s.id).unwrap_or_default();
         assert!(mgr.create("user-a", None, None, t0 + 1000).is_ok());
         // Session cap = 2
-        assert_eq!(
-            mgr.create("user-a", None, None, t0 + 2000),
-            Err(SessionError::CapReached)
-        );
+        assert_eq!(mgr.create("user-a", None, None, t0 + 2000), Err(SessionError::CapReached));
 
         // Cross-user stream/action/delete -> 403 Forbidden
-        assert_eq!(
-            mgr.get_for_user("user-b", &s1_id, t0 + 3000),
-            Err(SessionError::Forbidden)
-        );
-        assert_eq!(
-            mgr.action("user-b", &s1_id, "click", None, t0 + 3000),
-            Err(SessionError::Forbidden)
-        );
-        assert_eq!(
-            mgr.delete("user-b", &s1_id, t0 + 3000),
-            Err(SessionError::Forbidden)
-        );
+        assert_eq!(mgr.get_for_user("user-b", &s1_id, t0 + 3000), Err(SessionError::Forbidden));
+        assert_eq!(mgr.action("user-b", &s1_id, "click", None, t0 + 3000), Err(SessionError::Forbidden));
+        assert_eq!(mgr.delete("user-b", &s1_id, t0 + 3000), Err(SessionError::Forbidden));
 
         // DELETE teardown
         assert_eq!(mgr.delete("user-a", &s1_id, t0 + 4000), Ok(()));
-        assert_eq!(
-            mgr.get_for_user("user-a", &s1_id, t0 + 4000),
-            Err(SessionError::NotFound)
-        );
+        assert_eq!(mgr.get_for_user("user-a", &s1_id, t0 + 4000), Err(SessionError::NotFound));
 
         // Idle TTL expires remaining session
-        assert!(mgr
-            .list_for_user("user-a", t0 + 4000 + IDLE_TTL_MS + 1)
-            .is_empty());
+        assert!(mgr.list_for_user("user-a", t0 + 4000 + IDLE_TTL_MS + 1).is_empty());
     }
 
     #[test]

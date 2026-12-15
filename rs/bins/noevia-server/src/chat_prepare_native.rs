@@ -3324,7 +3324,10 @@ async fn serve(
                 #[allow(clippy::cast_precision_loss)]
                 client_sent.map_or(JValue::Null, |n| JValue::Num(n as f64)),
             ),
-            ("timeZone", JValue::from(user_zone.as_str())),
+            (
+                "timeZone",
+                JValue::from(user_zone.as_str()),
+            ),
             (
                 "sources",
                 JValue::obj([

@@ -2224,25 +2224,15 @@ mod tests {
         let zone = "America/New_York";
         let history = |n: usize| {
             let all = r#"[{"role":"user","content":"first question","at":1797240000000},{"role":"assistant","content":"first answer","at":1797240030000},{"role":"user","content":"second question","at":1797240060000}]"#;
-            let JValue::Arr(items) = json(all) else {
-                panic!("arr")
-            };
+            let JValue::Arr(items) = json(all) else { panic!("arr") };
             JValue::Arr(items.into_iter().take(n).collect())
         };
         let system = json(r#"{"role":"system","content":"You are Noevia."}"#);
         let turn = |n: usize, text: &str| {
-            let JValue::Arr(mut m) = stamp_history(&history(n), zone) else {
-                panic!("arr")
-            };
+            let JValue::Arr(mut m) = stamp_history(&history(n), zone) else { panic!("arr") };
             m.insert(0, system.clone());
             m.push(json(&format!(r#"{{"role":"user","content":"{text}"}}"#)));
-            assert!(add_turn_times(
-                &mut m,
-                Some(AT - 1_000.0),
-                AT,
-                AT as i64 + 2_000,
-                zone
-            ));
+            assert!(add_turn_times(&mut m, Some(AT - 1_000.0), AT, AT as i64 + 2_000, zone));
             m
         };
         let (r1, r2) = (turn(2, "second question"), turn(3, "third question"));
@@ -2252,29 +2242,13 @@ mod tests {
         // Earlier turns: stamped, and the same bytes in both replays.
         assert_eq!(r1[1], r2[1]);
         assert_eq!(r1[2], r2[2]);
-        assert_eq!(
-            r1[1].get("content").as_str(),
-            Some("[2026-12-14 04:20 -05:00] first question")
-        );
+        assert_eq!(r1[1].get("content").as_str(), Some("[2026-12-14 04:20 -05:00] first question"));
         // The line is in the latest user message only, in the user's zone with the offset.
         let want = "Turn times (America/New_York, UTC-05:00): sent 2026-12-14 04:21:02 -05:00; received 2026-12-14 04:21:03 -05:00; processing started 2026-12-14 04:21:05 -05:00.";
         for r in [&r1, &r2] {
-            let last = r
-                .last()
-                .unwrap()
-                .get("content")
-                .as_str()
-                .unwrap()
-                .to_owned();
+            let last = r.last().unwrap().get("content").as_str().unwrap().to_owned();
             assert!(last.starts_with(want), "{last}");
-            let with_line = r
-                .iter()
-                .filter(|m| {
-                    m.get("content")
-                        .as_str()
-                        .is_some_and(|c| c.contains("Turn times"))
-                })
-                .count();
+            let with_line = r.iter().filter(|m| m.get("content").as_str().is_some_and(|c| c.contains("Turn times"))).count();
             assert_eq!(with_line, 1);
         }
     }
@@ -2312,13 +2286,9 @@ mod tests {
             assert_eq!(l2.matches("processing started").count() - text.matches("processing started").count(), 1);
         }
         // A message in parts keeps its first part.
-        let mut parts = vec![json(
-            r#"{"role":"user","content":[{"type":"text","text":"Turn times (draft)"}]}"#,
-        )];
+        let mut parts = vec![json(r#"{"role":"user","content":[{"type":"text","text":"Turn times (draft)"}]}"#)];
         add_turn_times(&mut parts, None, AT, AT as i64, "UTC");
-        let JValue::Arr(p) = parts[0].get("content") else {
-            panic!("parts")
-        };
+        let JValue::Arr(p) = parts[0].get("content") else { panic!("parts") };
         assert_eq!(p.len(), 2);
         assert_eq!(p[1].get("text").as_str(), Some("Turn times (draft)"));
     }
@@ -2328,19 +2298,9 @@ mod tests {
         const AT: f64 = 1_797_240_063_000.0;
         let mut a = system_prompt();
         assert!(add_turn_times(&mut a, None, AT, AT as i64, "UTC"));
-        assert!(a[1]
-            .get("content")
-            .as_str()
-            .unwrap()
-            .contains("sent not stated (the client sent no time)"));
+        assert!(a[1].get("content").as_str().unwrap().contains("sent not stated (the client sent no time)"));
         let mut b = system_prompt();
-        assert!(add_turn_times(
-            &mut b,
-            Some(AT - 600_000.0),
-            AT,
-            AT as i64,
-            "UTC"
-        ));
+        assert!(add_turn_times(&mut b, Some(AT - 600_000.0), AT, AT as i64, "UTC"));
         let c = b[1].get("content").as_str().unwrap();
         assert!(c.contains("sent not stated (the client's send time differs from the server's by more than 5 minutes"), "{c}");
         assert!(c.ends_with("\n\nhi"));
