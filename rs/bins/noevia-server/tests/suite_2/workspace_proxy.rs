@@ -128,7 +128,36 @@ async fn front_with(
     upstream: Option<SocketAddr>,
     hermes: Option<SocketAddr>,
 ) -> SocketAddr {
+    front_full(data, upstream, hermes, None).await
+}
+
+async fn front_full(
+    data: &Path,
+    upstream: Option<SocketAddr>,
+    hermes: Option<SocketAddr>,
+    hermes_token_file: Option<&Path>,
+) -> SocketAddr {
+    front_x(data, upstream, hermes, hermes_token_file, None).await
+}
+
+/// `recheck_ms` shortens how often an open Hermes websocket re-checks its session (tests only).
+async fn front_x(
+    data: &Path,
+    upstream: Option<SocketAddr>,
+    hermes: Option<SocketAddr>,
+    hermes_token_file: Option<&Path>,
+    recheck_ms: Option<u64>,
+) -> SocketAddr {
     let mut env: HashMap<&str, String> = HashMap::new();
+    if let Some(ms) = recheck_ms {
+        env.insert("NOEVIA_WORKSPACE_HERMES_WS_RECHECK_MS", ms.to_string());
+    }
+    if let Some(p) = hermes_token_file {
+        env.insert(
+            "NOEVIA_WORKSPACE_HERMES_TOKEN_FILE",
+            p.display().to_string(),
+        );
+    }
     env.insert("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9".into());
     env.insert("UI_PORT", "1".into());
     env.insert("UI_DATA_DIR", data.display().to_string());
@@ -744,4 +773,485 @@ async fn a_bad_hermes_upstream_refuses_startup_naming_its_variable() {
         .unwrap()
         .workspace_hermes
         .is_none());
+}
+
+// ---- Hermes: prefix header, bearer, WebSocket relay, SSE, 502 ----
+
+const TOKEN: &str = "t0ken-0123456789-0123456789-0123456789-abcdef";
+
+fn token_file(dir: &Path) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let p = dir.join("hermes.token");
+    std::fs::write(&p, format!("{TOKEN}\n")).unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+    p
+}
+
+type BodyOut = http_body_util::combinators::BoxBody<Bytes, std::convert::Infallible>;
+
+/// A stand-in Hermes dashboard: records every request; `/sse` streams one event, waits for `release`,
+/// then a second; `/ws` completes a WebSocket handshake and echoes the bytes upper-cased;
+/// `/ws-denied` answers an upgrade with 401.
+async fn hermes_standin(release: Arc<tokio::sync::Notify>) -> (SocketAddr, Seen) {
+    let seen: Seen = Arc::default();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let s = Arc::clone(&seen);
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            let (s, release) = (Arc::clone(&s), Arc::clone(&release));
+            tokio::spawn(async move {
+                let svc = hyper::service::service_fn(move |mut r: Request<Incoming>| {
+                    let (s, release) = (Arc::clone(&s), Arc::clone(&release));
+                    async move {
+                        let path = r.uri().path_and_query().unwrap().as_str().to_string();
+                        let headers: HashMap<String, String> = r
+                            .headers()
+                            .iter()
+                            .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").to_string()))
+                            .collect();
+                        s.lock().unwrap().push((path.clone(), headers));
+                        let res: Response<BodyOut> = if path == "/sse" {
+                            let (mut tx, body) = http_body_util::channel::Channel::<Bytes>::new(4);
+                            tokio::spawn(async move {
+                                let _ = tx.send_data(Bytes::from_static(b"data: one\n\n")).await;
+                                release.notified().await;
+                                let _ = tx.send_data(Bytes::from_static(b"data: two\n\n")).await;
+                            });
+                            Response::builder()
+                                .header("content-type", "text/event-stream")
+                                .body(body.boxed())
+                                .unwrap()
+                        } else if path == "/ws" {
+                            let on = hyper::upgrade::on(&mut r);
+                            tokio::spawn(async move {
+                                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                                let Ok(up) = on.await else { return };
+                                let mut io = hyper_util::rt::TokioIo::new(up);
+                                let mut buf = [0u8; 256];
+                                while let Ok(n) = io.read(&mut buf).await {
+                                    if n == 0 {
+                                        return;
+                                    }
+                                    let up = buf[..n].to_ascii_uppercase();
+                                    if io.write_all(&up).await.is_err() {
+                                        return;
+                                    }
+                                }
+                            });
+                            Response::builder()
+                                .status(101)
+                                .header("connection", "upgrade")
+                                .header("upgrade", "websocket")
+                                .header("sec-websocket-accept", "stand-in-accept")
+                                .body(Full::new(Bytes::new()).boxed())
+                                .unwrap()
+                        } else if path == "/ws-denied" {
+                            Response::builder()
+                                .status(401)
+                                .body(Full::new(Bytes::from_static(b"no")).boxed())
+                                .unwrap()
+                        } else {
+                            Response::builder()
+                                .body(Full::new(Bytes::from_static(b"ok")).boxed())
+                                .unwrap()
+                        };
+                        Ok::<_, std::convert::Infallible>(res)
+                    }
+                });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(hyper_util::rt::TokioIo::new(stream), svc)
+                    .with_upgrades()
+                    .await;
+            });
+        }
+    });
+    (addr, seen)
+}
+
+/// A WebSocket handshake over a raw socket; returns the status, the response head and the socket.
+async fn ws_open(addr: SocketAddr, path: &str, extra: &[(&str, &str)]) -> (u16, String, TcpStream) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    let mut req = format!(
+        "GET {path} HTTP/1.1\r\nhost: front.test\r\nconnection: Upgrade\r\nupgrade: websocket\r\n\
+         sec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\nsec-websocket-version: 13\r\n"
+    );
+    for (k, v) in extra {
+        req.push_str(&format!("{k}: {v}\r\n"));
+    }
+    req.push_str("\r\n");
+    s.write_all(req.as_bytes()).await.unwrap();
+    let mut head = Vec::new();
+    let mut b = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        let n = tokio::time::timeout(std::time::Duration::from_secs(5), s.read(&mut b))
+            .await
+            .expect("handshake answer")
+            .unwrap();
+        assert_eq!(n, 1, "closed before the head ended: {head:?}");
+        head.push(b[0]);
+    }
+    let head = String::from_utf8(head).unwrap().to_ascii_lowercase();
+    let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+    (status, head, s)
+}
+
+const OWN: (&str, &str) = ("origin", "http://front.test");
+
+#[tokio::test]
+async fn hermes_is_told_its_prefix_and_given_its_own_token_and_nothing_of_noevia() {
+    let data = tempfile::tempdir().unwrap();
+    seed(data.path());
+    let tf = token_file(data.path());
+    let (n8n, n8n_seen) = workspace().await;
+    let (hermes, seen) = hermes_standin(Arc::default()).await;
+    let front = front_full(data.path(), Some(n8n), Some(hermes), Some(&tf)).await;
+
+    // Refused callers never cause a request, so the token never leaves the front for them.
+    assert_eq!(call(front, "GET", "/app/hermes/", &[]).await.0, 401);
+    assert_eq!(
+        call(front, "GET", "/app/hermes/", &[("cookie", MEMBER)])
+            .await
+            .0,
+        403
+    );
+    assert!(seen.lock().unwrap().is_empty());
+
+    let ok = call(
+        front,
+        "GET",
+        "/app/hermes/sessions",
+        &[
+            ("cookie", ADMIN),
+            ("authorization", "Bearer from-the-browser"),
+            ("x-forwarded-prefix", "/evil"),
+        ],
+    )
+    .await;
+    assert_eq!(ok.0, 200);
+    {
+        let seen = seen.lock().unwrap();
+        let (path, h) = &seen[0];
+        assert_eq!(path, "/sessions");
+        assert_eq!(
+            h.get("authorization").map(String::as_str),
+            Some(&*format!("Bearer {TOKEN}"))
+        );
+        assert_eq!(
+            h.get("x-forwarded-prefix").map(String::as_str),
+            Some("/app/hermes")
+        );
+        assert!(
+            !h.get("cookie").is_some_and(|c| c.contains("cowork_")),
+            "{h:?}"
+        );
+        assert!(!h.keys().any(|k| k.starts_with("x-noevia-")));
+    }
+    // Nothing of it comes back to the browser, and n8n gets neither the token nor the prefix.
+    let blob = format!("{:?} {}", ok.1, ok.2);
+    assert!(!blob.contains(TOKEN), "the token reached the browser");
+    let _ = call(front, "GET", "/app/n8n/rest/settings", &[("cookie", ADMIN)]).await;
+    let n8n_seen = n8n_seen.lock().unwrap();
+    assert!(!n8n_seen[0].1.contains_key("x-forwarded-prefix"));
+    assert!(!n8n_seen[0].1.contains_key("authorization"));
+}
+
+#[tokio::test]
+async fn a_hermes_that_is_down_is_a_502_for_the_owner_and_never_leaks_to_others() {
+    let data = tempfile::tempdir().unwrap();
+    seed(data.path());
+    let dead = {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        l.local_addr().unwrap()
+    }; // closed again: nothing listens there
+    let front = front_with(data.path(), None, Some(dead)).await;
+    assert_eq!(call(front, "GET", "/app/hermes/", &[]).await.0, 401);
+    assert_eq!(
+        call(front, "GET", "/app/hermes/", &[("cookie", MEMBER)])
+            .await
+            .0,
+        403
+    );
+    let down = call(front, "GET", "/app/hermes/", &[("cookie", ADMIN)]).await;
+    assert_eq!(down.0, 502);
+    assert!(down.2.contains("not answering"), "{}", down.2);
+    // A websocket to a Hermes that is down is a 502 too, and frees its slot.
+    for _ in 0..(8 + 2) {
+        let (st, _, _) = ws_open(front, "/app/hermes/ws", &[("cookie", ADMIN), OWN]).await;
+        assert_eq!(st, 502);
+    }
+}
+
+#[tokio::test]
+async fn server_sent_events_arrive_event_by_event() {
+    let data = tempfile::tempdir().unwrap();
+    seed(data.path());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let (hermes, _) = hermes_standin(Arc::clone(&release)).await;
+    let front = front_with(data.path(), None, Some(hermes)).await;
+
+    let stream = TcpStream::connect(front).await.unwrap();
+    let (mut send, conn) =
+        hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream))
+            .await
+            .unwrap();
+    tokio::spawn(conn);
+    let req = Request::builder()
+        .uri("/app/hermes/sse")
+        .header("host", "front.test")
+        .header("cookie", ADMIN)
+        .body(Full::new(Bytes::new()).boxed())
+        .unwrap();
+    let mut res = send.send_request(req).await.unwrap();
+    assert_eq!(res.status(), 200);
+    assert_eq!(
+        res.headers().get("content-type").unwrap(),
+        "text/event-stream"
+    );
+    let wait = std::time::Duration::from_secs(5);
+    // The first event reaches the browser while the upstream is still holding the second back.
+    let one = tokio::time::timeout(wait, res.body_mut().frame())
+        .await
+        .expect("first event before the stream ends")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        one.into_data().unwrap(),
+        Bytes::from_static(b"data: one\n\n")
+    );
+    release.notify_one();
+    let two = tokio::time::timeout(wait, res.body_mut().frame())
+        .await
+        .expect("second event")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        two.into_data().unwrap(),
+        Bytes::from_static(b"data: two\n\n")
+    );
+}
+
+#[tokio::test]
+async fn the_owner_gets_a_hermes_websocket_and_nobody_else_does() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let data = tempfile::tempdir().unwrap();
+    seed(data.path());
+    let tf = token_file(data.path());
+    let (n8n, n8n_seen) = workspace().await;
+    let (hermes, seen) = hermes_standin(Arc::default()).await;
+    let front = front_full(data.path(), Some(n8n), Some(hermes), Some(&tf)).await;
+
+    // No session: 401. A member: 403. Neither reaches Hermes.
+    assert_eq!(ws_open(front, "/app/hermes/ws", &[OWN]).await.0, 401);
+    assert_eq!(
+        ws_open(front, "/app/hermes/ws", &[("cookie", MEMBER), OWN])
+            .await
+            .0,
+        403
+    );
+    // The owner's session from another site, or without an Origin, or with a foreign one: 403.
+    for extra in [
+        vec![("cookie", ADMIN)],
+        vec![("cookie", ADMIN), ("origin", "https://evil.test")],
+        vec![("cookie", ADMIN), ("origin", "http://front.test.evil.test")],
+        vec![("cookie", ADMIN), OWN, ("sec-fetch-site", "cross-site")],
+    ] {
+        let (st, _, _) = ws_open(front, "/app/hermes/ws", &extra).await;
+        assert_eq!(st, 403, "{extra:?}");
+    }
+    assert!(seen.lock().unwrap().is_empty(), "nothing reached Hermes");
+
+    // The owner, from this site: a 101, and bytes pass both ways.
+    let (st, head, mut sock) = ws_open(
+        front,
+        "/app/hermes/ws",
+        &[("cookie", ADMIN), OWN, ("sec-fetch-site", "same-origin")],
+    )
+    .await;
+    assert_eq!(st, 101, "{head}");
+    assert!(
+        head.contains("sec-websocket-accept: stand-in-accept"),
+        "{head}"
+    );
+    sock.write_all(b"hello").await.unwrap();
+    let mut got = [0u8; 5];
+    tokio::time::timeout(std::time::Duration::from_secs(5), sock.read_exact(&mut got))
+        .await
+        .expect("echo")
+        .unwrap();
+    assert_eq!(&got, b"HELLO");
+    {
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        let (path, h) = &seen[0];
+        assert_eq!(path, "/ws");
+        assert_eq!(h.get("upgrade").map(String::as_str), Some("websocket"));
+        assert_eq!(
+            h.get("origin").map(String::as_str),
+            Some("http://front.test")
+        );
+        assert_eq!(
+            h.get("authorization").map(String::as_str),
+            Some(&*format!("Bearer {TOKEN}"))
+        );
+        assert_eq!(
+            h.get("x-forwarded-prefix").map(String::as_str),
+            Some("/app/hermes")
+        );
+        assert_eq!(
+            h.get("cookie").map(String::as_str),
+            Some("n8n-auth=wk"),
+            "no cowork_* cookie"
+        );
+    }
+    drop(sock);
+
+    // Hermes refusing the upgrade is its own answer, not a 101.
+    let (st, _, _) = ws_open(front, "/app/hermes/ws-denied", &[("cookie", ADMIN), OWN]).await;
+    assert_eq!(st, 401);
+    // Not a complete handshake (no key), and the n8n workspace, stay plain HTTP only.
+    let up = call(
+        front,
+        "GET",
+        "/app/hermes/ws",
+        &[
+            ("cookie", ADMIN),
+            ("connection", "upgrade"),
+            ("upgrade", "websocket"),
+            OWN,
+        ],
+    )
+    .await;
+    assert_eq!(up.0, 501);
+    let (st, _, _) = ws_open(front, "/app/n8n/rest/push", &[("cookie", ADMIN), OWN]).await;
+    assert_eq!(st, 501);
+    assert!(n8n_seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_hermes_token_file_needs_its_upstream_and_a_private_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let data = tempfile::tempdir().unwrap();
+    let tf = token_file(data.path());
+    let base = |extra: &[(&'static str, String)]| {
+        let mut env: HashMap<&str, String> = HashMap::from([
+            ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9".to_string()),
+            ("UI_DATA_DIR", data.path().display().to_string()),
+            ("PUBLIC_ORIGIN", "http://127.0.0.1:18021".to_string()),
+        ]);
+        for (k, v) in extra {
+            env.insert(k, v.clone());
+        }
+        Config::from_lookup(|k| env.get(k).cloned())
+    };
+    let file = tf.display().to_string();
+    let up = (
+        "NOEVIA_WORKSPACE_HERMES_UPSTREAM",
+        "http://hermes:9119".to_string(),
+    );
+    let tok = ("NOEVIA_WORKSPACE_HERMES_TOKEN_FILE", file.clone());
+    assert!(base(&[up.clone(), tok.clone()]).is_ok());
+    // A token without a Hermes to send it to.
+    let err = base(&[tok.clone()]).err().unwrap();
+    assert!(err.contains("NOEVIA_WORKSPACE_HERMES_TOKEN_FILE"), "{err}");
+    // A file others can read.
+    std::fs::set_permissions(&tf, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let err = base(&[up, tok]).err().unwrap();
+    assert!(
+        err.contains("NOEVIA_WORKSPACE_HERMES_TOKEN_FILE") && !err.contains(TOKEN),
+        "{err}"
+    );
+}
+
+#[tokio::test]
+async fn an_open_hermes_websocket_closes_when_the_owner_session_is_revoked() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let data = tempfile::tempdir().unwrap();
+    seed(data.path());
+    let tf = token_file(data.path());
+    let (hermes, _seen) = hermes_standin(Arc::default()).await;
+    // Re-check every 100 ms instead of every 60 s.
+    let front = front_x(data.path(), None, Some(hermes), Some(&tf), Some(100)).await;
+    let extra = [("cookie", ADMIN), OWN, ("sec-fetch-site", "same-origin")];
+    let (st, head, mut sock) = ws_open(front, "/app/hermes/ws", &extra).await;
+    assert_eq!(st, 101, "{head}");
+
+    // While the session is valid the socket outlives several re-checks and still carries bytes.
+    tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+    sock.write_all(b"hello").await.unwrap();
+    let mut got = [0u8; 5];
+    tokio::time::timeout(std::time::Duration::from_secs(5), sock.read_exact(&mut got))
+        .await
+        .expect("echo after several re-checks")
+        .unwrap();
+    assert_eq!(&got, b"HELLO");
+
+    // Revoke the owner's session (as sign-out or an admin revoke does): the socket must close on its own.
+    let db = Connection::open(data.path().join("cowork.db")).unwrap();
+    db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+    let gone = db
+        .execute(
+            "DELETE FROM sessions WHERE id_hash=?1",
+            [hex("admin-token")],
+        )
+        .unwrap();
+    assert_eq!(gone, 1, "the owner's session row was revoked");
+    let mut buf = [0u8; 16];
+    let closed = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            match sock.read(&mut buf).await {
+                Ok(0) | Err(_) => return,
+                Ok(_) => {}
+            }
+        }
+    })
+    .await;
+    assert!(
+        closed.is_ok(),
+        "the socket closed within the re-check interval"
+    );
+    // A new socket with the revoked session is refused at the gate too.
+    assert_eq!(ws_open(front, "/app/hermes/ws", &extra).await.0, 401);
+}
+
+#[tokio::test]
+async fn the_websocket_recheck_interval_must_be_sane() {
+    let data = tempfile::tempdir().unwrap();
+    let base = |ms: &str| -> HashMap<&'static str, String> {
+        [
+            ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9".to_string()),
+            ("UI_PORT", "1".to_string()),
+            ("UI_DATA_DIR", data.path().display().to_string()),
+            (
+                "NOEVIA_WEB_DIST",
+                data.path().join("dist").display().to_string(),
+            ),
+            ("PUBLIC_ORIGIN", "http://127.0.0.1:18021".to_string()),
+            ("NOEVIA_WORKSPACE_HERMES_WS_RECHECK_MS", ms.to_string()),
+        ]
+        .into_iter()
+        .collect()
+    };
+    for bad in ["1", "9", "3600001", "soon"] {
+        let env = base(bad);
+        let err = Config::from_lookup(|k| env.get(k).cloned())
+            .err()
+            .unwrap_or_else(|| panic!("{bad} is refused"));
+        assert!(
+            err.contains("NOEVIA_WORKSPACE_HERMES_WS_RECHECK_MS"),
+            "{bad}: {err}"
+        );
+    }
+    for good in ["10", "100", "3600000"] {
+        let env = base(good);
+        let cfg = Config::from_lookup(|k| env.get(k).cloned()).unwrap();
+        assert_eq!(
+            cfg.workspace_ws_recheck,
+            std::time::Duration::from_millis(good.parse().unwrap())
+        );
+    }
 }

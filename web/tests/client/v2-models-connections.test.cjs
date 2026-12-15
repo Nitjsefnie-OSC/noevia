@@ -835,7 +835,7 @@ test('page navigation is buttons with aria-current, not tabs: no tab roles and n
     await page(d);
     assert.equal(d.qa('[role="tab"], [role="tablist"], [role="tabpanel"]').length, 0);
     for (const el of d.qa('nav [aria-controls]')) assert.ok(d.w.document.getElementById(el.getAttribute('aria-controls')), el.outerHTML);
-    assert.deepEqual(d.qa('nav [data-section]').map((b) => [b.textContent.trim(), b.getAttribute('aria-current')]), [['Models', 'page'], ['Get a model', null], ['Connections', null]]);
+    assert.deepEqual(d.qa('nav [data-section]').map((b) => [b.textContent.trim(), b.getAttribute('aria-current')]), [['Models', 'page'], ['Get a model', null], ['Connections', null], ['AI', null]]);
     await d.click(d.q('nav [data-section="connections"]'));
     assert.equal(d.w.location.hash, '#/engine/connections');
   });

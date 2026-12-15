@@ -34,6 +34,7 @@ pub fn device_route(path: &str) -> bool {
     device::is_device_api(path) || matches!(path, "/device" | "/device/")
 }
 mod files;
+pub mod mfa;
 mod framing_preferences;
 pub mod memory_settings;
 mod open;
@@ -203,6 +204,7 @@ pub struct Account {
     rate: Mutex<rate::RateLimiter>,
     device_rate: Mutex<rate::RateLimiter>,
     decoy_key: Mutex<Option<Vec<u8>>>,
+    mfa_keys: Mutex<Option<Arc<server_auth::secrets::SecretKeys>>>,
     feature_context: Option<Arc<feature_context::Controller>>,
 }
 
@@ -213,6 +215,7 @@ pub const PUBLIC_AUTH_ROUTES: &[&str] = &[
     "/api/auth/login/password",
     "/api/auth/login/passkey/options",
     "/api/auth/login/passkey/verify",
+    "/api/auth/login/mfa",
     "/api/auth/invitations/accept",
     "/api/auth/recovery/complete",
 ];
@@ -241,6 +244,7 @@ impl Account {
             rate: Mutex::new(rate::RateLimiter::new(now)),
             device_rate: Mutex::new(rate::RateLimiter::new(now)),
             decoy_key: Mutex::new(None),
+            mfa_keys: Mutex::new(None),
             feature_context: None,
         }
     }
@@ -399,10 +403,34 @@ impl Account {
         if let Some(o) = sharing::sharing(self, req, &authn, now)? {
             return Ok(o);
         }
+        if let Some(o) = mfa::handle(self, req, &authn, current)? {
+            return Ok(o);
+        }
         if let Some(o) = account::account(self, req, &authn, now)? {
             return Ok(o);
         }
         Ok(Outcome::Pass)
+    }
+
+    /// The server's credential-encryption key, loaded on first use (never created here).
+    fn mfa_keys(&self) -> Result<Arc<server_auth::secrets::SecretKeys>, Fault> {
+        let mut held = self.mfa_keys.lock().map_err(|_| Fault::Internal)?;
+        if let Some(k) = held.as_ref() {
+            return Ok(Arc::clone(k));
+        }
+        let previous = std::env::var("SECRETS_KEY_PREVIOUS").ok();
+        let loaded =
+            server_auth::secrets::load_existing(&self.settings.data_dir, previous.as_deref())
+                .map_err(|_| {
+                    Fault::Status(
+                        503,
+                        "Two-factor sign-in needs the server's credential-encryption key, which is not available."
+                            .into(),
+                    )
+                })?;
+        let k = Arc::new(loaded);
+        *held = Some(Arc::clone(&k));
+        Ok(k)
     }
 
     /// `features.enabled('nativeClientAuth')`, read per request.

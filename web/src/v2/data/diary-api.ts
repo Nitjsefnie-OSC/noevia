@@ -1,7 +1,9 @@
 import { apiFetch, fetchStorage } from '../../shared/api';
 import { diaryRequest } from '../../shared/diary-workspace';
 import type { Project } from '../../shared/types';
+import { readSuggestions, type TagSuggestion } from '../lib/diary-tag-suggest';
 import { readPreview, readStatus, type ImportPreview, type StorageStatus } from '../lib/diary-storage-model';
+import { browserZone, readOnThisDay, type OnThisDayEntry } from '../lib/diary-on-this-day';
 import { t } from '../i18n';
 import '../i18n/diary';
 
@@ -186,4 +188,28 @@ export async function setUpExtras(): Promise<Project> {
   const v = (await r.json().catch(() => null)) as { project?: Project | null } | null;
   if (!v?.project || typeof v.project.id !== 'string') throw new Error('attachments unreadable');
   return v.project;
+}
+
+/**
+ * POST /api/diary/tag-suggestions: tags for one SAVED Diary file, made on the server from the file's own words (no model, nothing sent
+ * out, nothing written). An empty list is a real answer ("nothing stands out"); a failed or unreadable call throws, so the screen can say so.
+ */
+export async function suggestDiaryTags(path: string, signal?: AbortSignal): Promise<TagSuggestion[]> {
+  const r = await apiFetch('/api/diary/tag-suggestions', { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ path }), signal });
+  if (!r.ok) return fail(r, 'tag suggestions');
+  const list = readSuggestions(await r.json().catch(() => null));
+  if (!list) throw new Error('tag suggestions unreadable');
+  return list;
+}
+
+// ── On this day (the entries of this month and day in earlier years) ──────────────────────────────
+
+/** GET /api/diary/on-this-day?tz=: the date is taken in the browser's time zone. An answer that is not a list of entries is a failed read. */
+export async function fetchOnThisDay(thisYear: number): Promise<OnThisDayEntry[]> {
+  const zone = browserZone();
+  const r = await apiFetch(`/api/diary/on-this-day${zone ? `?tz=${encodeURIComponent(zone)}` : ''}`);
+  if (!r.ok) return fail(r, 'on this day');
+  const cards = readOnThisDay(await r.json().catch(() => null), thisYear);
+  if (!cards) throw new Error('on this day unreadable');
+  return cards;
 }

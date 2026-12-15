@@ -81,6 +81,7 @@ pub mod decision_state;
 pub mod delete_model;
 pub mod diary_backup;
 pub mod diary_routes;
+pub mod diary_tag_suggest;
 pub mod document_workers;
 pub mod edit_target_native;
 pub mod embedding_admin_routes;
@@ -94,6 +95,8 @@ pub mod feature_context_native;
 pub mod framing_settings_routes;
 pub mod gdrive;
 pub mod gdrive_tools;
+#[cfg(feature = "harness-client")]
+pub mod harness_bridge;
 pub mod health;
 pub mod health_routes;
 pub mod identity;

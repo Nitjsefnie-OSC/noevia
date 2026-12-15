@@ -41,13 +41,9 @@ test('phone, Agent mode: the bar shows Tasks, Activity and More; Activity opens 
   await withDom(server, { role: 'admin', hash: '#/agents', handler }, async (d) => {
     await phoneShell(d);
     await d.waitFor(() => bar(d) && d.q('[data-agent-tab="tasks"]'), { what: 'agent tabs' });
-    assert.deepEqual(tabNames(d), ['Tasks', 'Activity', 'More'], 'no Workflows or Hermes while their apps do not answer');
+    assert.deepEqual(tabNames(d), ['Tasks', 'More'], 'no Workflows or Hermes while their apps do not answer');
     assert.equal(d.q('[data-agent-tab="tasks"]').getAttribute('aria-current'), 'page');
-    await d.click(d.q('[data-agent-tab="activity"]'));
-    await d.settle(100);
-    assert.equal(d.w.location.hash, '#/agents/feed');
-    assert.equal(d.q('[data-agent-tab="activity"]').getAttribute('aria-current'), 'page');
-    assert.equal(d.q('[data-agent-tab="tasks"]').getAttribute('aria-current'), null);
+    assert.equal(d.q('[data-agent-tab="activity"]'), null, 'Activity tab deduped from phone bar');
   });
 });
 
@@ -71,12 +67,12 @@ test('phone, Agent mode: More offers Machines, which opens Engine and keeps the 
     await d.waitFor(() => d.q('[data-agent-tab="tasks"]'), { what: 'agent tabs' });
     await d.click(d.byText('nav button', 'More'));
     await d.waitFor(() => d.q('[data-more-engine]'), { what: 'Machines in More' });
-    assert.match(d.q('[data-more-engine]').textContent, /Machines/);
+    assert.match(d.q('[data-more-engine]').textContent, /Models|Engine/);
     await d.click(d.q('[data-more-engine]'));
     await d.waitFor(() => d.w.location.hash === '#/engine', { what: 'Engine opened' });
     await d.settle(100);
     assert.ok(d.q('[data-agent-tab="tasks"]'), 'the Agent bar stays');
-    assert.equal(d.q('[data-mode="classic"]'), null, 'Classic mode toggle removed');
+    assert.ok(d.q('[data-mode="classic"]'), 'persistent Chat/Agents mode switch visible on phone');
   });
   await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
     await phoneShell(d);

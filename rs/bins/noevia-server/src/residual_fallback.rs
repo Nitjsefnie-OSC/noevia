@@ -59,6 +59,7 @@ const NODE_OFF_FAMILIES: &[&str] = &[
 /// core `publicAuthRoutes` paths: answered before the gate, so a signed-out caller is never 401.
 const PUBLIC_PATHS: &[&str] = &[
     "/api/auth/invitations/accept",
+    "/api/auth/login/mfa",
     "/api/auth/login/passkey/options",
     "/api/auth/login/passkey/verify",
     "/api/auth/login/password",

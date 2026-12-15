@@ -22,6 +22,9 @@ js-json = { path = "../js-json" }
 argon2 = { version = "0.5", default-features = false, features = ["alloc", "password-hash"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 hmac = "0.12"
+sha1 = "0.10"
+subtle = "2"
+zeroize = { version = "=1.9.1", default-features = false, features = ["alloc"] }
 sha2 = "0.10"
 uuid = { version = "1", features = ["v4"] }
 url = "2.5"

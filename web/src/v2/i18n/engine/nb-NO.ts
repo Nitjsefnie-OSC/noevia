@@ -596,6 +596,7 @@ export const NB_NO_ENGINE: Record<EngineKey, string> = {
   "ai.page.scopeFallback": "Leverandører, modeller og maskinruting.",
   "ai.page.navAria": "KI-faner",
   "ai.tab.providers": "Leverandører",
+  "ai.tab.library": "Library",
   "ai.tab.models": "Modeller",
   "ai.libraryOnly.note": "Ingen leverandører er satt opp på denne serveren. Her er modellene i modellmappen, etter type og spesialitet.",
   "ai.tab.whoAnswers": "Hvem svarer hva",

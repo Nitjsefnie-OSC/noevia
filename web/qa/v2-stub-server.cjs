@@ -576,6 +576,11 @@ const state = {
     'Notes/Reading list.md': { content: '# Reading list\n\n- A synthetic book\n', version: 'v1' },
     'Notes/Deep/Deeper.md': { content: '# Deeper\n\nA note three folders down.\n', version: 'v1' },
     ...Object.fromEntries(Array.from({ length: 150 }, (_, i) => [`Archive/note-${String(i + 1).padStart(3, '0')}.md`, { content: `# Archive note ${i + 1}\n\nSynthetic.\n`, version: 'v1' }])),
+    // QA_DIARY_OTD=cards: synthetic entries dated today's month and day (UTC) in earlier years, for the "On this day" cards; =fail makes that read answer 503.
+    ...(process.env.QA_DIARY_OTD === 'cards' ? Object.fromEntries([[1, 'A synthetic walk along the harbour, then tea with a neighbour.'], [2, 'Synthetic: planted beans and wrote a long list of herbs for the garden.'], [4, 'Quiet synthetic day. Read for an hour, cooked soup, and went to bed early.']].map(([ago, text]) => {
+      const t = new Date(); const y = t.getUTCFullYear() - ago; const md = `${String(t.getUTCMonth() + 1).padStart(2, '0')}-${String(t.getUTCDate() === 29 && t.getUTCMonth() === 1 ? 28 : t.getUTCDate()).padStart(2, '0')}`;
+      return [`Entries/${y}-${md}.md`, { content: `# ${y}-${md}\n\n${text}\n`, version: 'v1' }];
+    })) : {}),
     'Entries/2026-11-20.md': { content: '# 2026-11-20\n\nSynthetic entry about a walk by the river.\n', version: 'v1' }, 'Entries/2026-10-31.md': { content: '# 2026-10-31\n\nSynthetic entry from the end of October.\n', version: 'v1' } }, counter: 1, failNext: null },
 };
 // The assistant's ongoing conversation. Like noevia-rs (sbstndalton/noevia#2446), its backing project `specialist-<id>` is hidden: it is in no project list
@@ -2415,6 +2420,18 @@ http.createServer(async (req, res) => {
   if (p === '/api/diary/source' && req.method === 'GET') {
     const ids = [...new Set(Object.keys(state.diary.files).map((f) => /^Entries\/(\d{4}-\d{2})-\d{2}\.md$/.exec(f)).filter(Boolean).map((m) => m[1]))].sort().reverse();
     return json({ source: 'synthetic', months: ids.map((id) => ({ id, label: new Date(`${id}-01T12:00:00`).toLocaleDateString('en-US', { month: 'long', year: 'numeric' }) })) });
+  }
+  if (p === '/api/diary/on-this-day' && req.method === 'GET') {
+    // Synthetic: the saved days that share today's month and day (in the zone the page names) with an earlier year.
+    if (process.env.QA_DIARY_OTD === 'fail') return json({ error: 'The Diary is unavailable right now. Try again shortly.', code: 'diaryUnavailable' }, 503);
+    let zone = url.searchParams.get('tz') || 'UTC';
+    try { new Intl.DateTimeFormat('en-US', { timeZone: zone }); } catch { return json({ error: 'Unknown time zone' }, 400); }
+    const [y, m, d] = new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()).split('-');
+    const entries = Object.keys(state.diary.files).map((f) => /^Entries\/((\d{4})-(\d{2})-(\d{2}))\.md$/.exec(f)).filter((x) => x && x[3] === m && x[4] === d && Number(x[2]) < Number(y)).sort((a, b) => b[1].localeCompare(a[1])).map((x) => ({
+      year: Number(x[2]), day: x[1],
+      excerpt: state.diary.files[x[0]].content.replace(/^#.*\n/, '').replace(/\s+/g, ' ').trim().slice(0, 200),
+    }));
+    return json({ today: `${y}-${m}-${d}`, timezone: zone, entries });
   }
   if (p === '/api/diary/today' && req.method === 'GET') {
     const month = url.searchParams.get('month') || '';

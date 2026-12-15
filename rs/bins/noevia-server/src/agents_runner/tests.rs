@@ -779,25 +779,28 @@ async fn a_front_that_holds_no_run_recovers_the_runs_a_dead_front_left() {
     let d = tempfile::tempdir().unwrap();
     let store = Arc::new(Store::open(d.path()).unwrap());
     allow(&store);
+    let now = crate::identity::now_ms();
+    // One run was working when the process died; one was waiting for a model and never started.
+    let working = store.create_run(A, "brief", "manual", BRIEF_CHANNEL, "t", now).unwrap().unwrap();
+    assert!(store.set_state(A, &working, "running", None, now).unwrap());
+    let svc = Service::new(Arc::clone(&store), None, timing(), Arc::new(|| 0), Some(d.path().join(LOCK_FILE)));
+    assert_eq!(state(&svc, &working), "interrupted");
+}
+
+#[tokio::test]
+async fn a_task_that_was_waiting_for_a_model_runs_again_after_a_restart() {
+    let d = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(d.path()).unwrap());
+    allow(&store);
     let id = store
-        .create_run(
-            A,
-            "brief",
-            "manual",
-            BRIEF_CHANNEL,
-            "t",
-            crate::identity::now_ms(),
-        )
+        .create_run(A, "brief", "manual", BRIEF_CHANNEL, "t", crate::identity::now_ms())
         .unwrap()
         .unwrap();
-    let svc = Service::new(
-        Arc::clone(&store),
-        None,
-        timing(),
-        Arc::new(|| 0),
-        Some(d.path().join(LOCK_FILE)),
-    );
-    assert_eq!(state(&svc, &id), "interrupted");
+    let mock = Mock::new(chat_rows(), answer(&good_brief(), "qa-chat-model", 5, 5), Duration::ZERO);
+    let svc = Service::new(Arc::clone(&store), Some(mock as Arc<dyn Engine>), timing(), Arc::new(|| 0), Some(d.path().join(LOCK_FILE)));
+    assert_eq!(state(&svc, &id), "queued", "a run that never started is not lost by the restart");
+    svc.resume_waiting();
+    until("the resumed run finishes", || state(&svc, &id) == "done").await;
 }
 
 #[test]

@@ -16,20 +16,28 @@
 //!   `nosniff`, no CORS, strict-transport) in place of the app's; redirects are kept inside the subpath.
 //! - The upstream is one operator-set `http://<single-label name or loopback IP>:<port>` (a compose service
 //!   name on a private network, or loopback): never a dotted name, never a public host. Unset, the feature is
-//!   off and its subpath (`/app/n8n/`, `/app/hermes/`) is an ordinary path. No WebSocket upgrade is relayed (n8n pushes over SSE).
+//!   off and its subpath (`/app/n8n/`, `/app/hermes/`) is an ordinary path. n8n pushes over SSE, so no upgrade is
+//!   relayed for it. The Hermes dashboard chats over WebSocket (`/api/pty`, `/api/ws`, `/api/events`), so `/app/hermes/`
+//!   alone relays a WebSocket handshake, after the same owner-session gate and only from this site's own origin (see
+//!   [`serve`]). Toward Hermes the front also sends `X-Forwarded-Prefix: /app/hermes` (the dashboard then serves its
+//!   assets and base path under the subpath) and, when `NOEVIA_WORKSPACE_HERMES_TOKEN_FILE` is set, the dashboard's
+//!   own session token as `Authorization: Bearer`; the token never reaches the browser.
 //! - Bodies stream in both directions; a request body is capped at 33 MiB; the connection is closed when the
 //!   client goes away.
 
 use crate::legacy_proxy::{strip_hop_by_hop, AbortOnDrop, UpstreamBody};
 use crate::{identity, reply, App};
 use axum::body::Body;
-use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Request, Response, StatusCode};
+use axum::http::{
+    header, HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode,
+};
 use axum::response::IntoResponse;
 use http_body_util::Limited;
 use serde_json::json;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 /// The n8n upstream: `http://<name or loopback IP>:<port>`. Unset or empty: the feature is off.
 pub const N8N_ENV: &str = "NOEVIA_WORKSPACE_N8N_UPSTREAM";
@@ -39,6 +47,15 @@ pub const N8N_PREFIX: &str = "/app/n8n";
 pub const HERMES_ENV: &str = "NOEVIA_WORKSPACE_HERMES_UPSTREAM";
 /// The Hermes subpath.
 pub const HERMES_PREFIX: &str = "/app/hermes";
+/// Absolute path of a 0600 file holding the Hermes dashboard's session token (sent as a bearer to Hermes only).
+pub const HERMES_TOKEN_FILE_ENV: &str = "NOEVIA_WORKSPACE_HERMES_TOKEN_FILE";
+/// The longest one relayed WebSocket lives. The session is checked when it opens, so this bounds how long a
+/// signed-out or revoked session could keep a socket; the Hermes page reconnects on its own.
+const WS_MAX_LIFETIME: Duration = Duration::from_secs(60 * 60);
+/// Names the knob for how often an open websocket re-checks its owner session (milliseconds; tests shorten it).
+pub const WS_RECHECK_ENV: &str = "NOEVIA_WORKSPACE_HERMES_WS_RECHECK_MS";
+/// WebSockets open at once across the Hermes workspace (a chat uses two or three).
+const WS_MAX_OPEN: usize = 8;
 
 const BODY_CAP: usize = 33 * 1024 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -326,8 +343,151 @@ fn wants_upgrade(h: &HeaderMap) -> bool {
         })
 }
 
+/// The Hermes dashboard's session token from its file: an absolute path, owner-only permissions, one
+/// printable-ASCII token of 32 to 512 characters. Anything else refuses startup (never a silent fallback).
+pub fn read_token_file(path: &str) -> Result<zeroize::Zeroizing<String>, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let bad = |why: &str| format!("{HERMES_TOKEN_FILE_ENV}: {why}");
+    let p = std::path::Path::new(path);
+    if !p.is_absolute() {
+        return Err(bad("must be an absolute path"));
+    }
+    let meta = std::fs::metadata(p).map_err(|_| bad("cannot read the file"))?;
+    if !meta.is_file() || meta.permissions().mode() & 0o077 != 0 {
+        return Err(bad(
+            "must be a regular file readable by its owner only (0600)",
+        ));
+    }
+    let raw = zeroize::Zeroizing::new(
+        std::fs::read_to_string(p).map_err(|_| bad("cannot read the file"))?,
+    );
+    let t = raw.trim();
+    if !(32..=512).contains(&t.len()) || !t.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
+        return Err(bad("must hold one token of 32 to 512 printable characters"));
+    }
+    Ok(zeroize::Zeroizing::new(t.to_owned()))
+}
+
+/// A WebSocket opening handshake (RFC 6455 §4.1): a GET with the upgrade tokens, a key and version 13.
+fn is_ws_handshake(method: &Method, h: &HeaderMap) -> bool {
+    let token = |name: HeaderName, want: &str| {
+        h.get_all(name).iter().any(|v| {
+            v.to_str()
+                .is_ok_and(|s| s.split(',').any(|t| t.trim().eq_ignore_ascii_case(want)))
+        })
+    };
+    *method == Method::GET
+        && token(header::UPGRADE, "websocket")
+        && token(header::CONNECTION, "upgrade")
+        && h.get(header::SEC_WEBSOCKET_VERSION)
+            .is_some_and(|v| v.as_bytes() == b"13")
+        && h.get(header::SEC_WEBSOCKET_KEY)
+            .is_some_and(|v| !v.as_bytes().is_empty())
+}
+
+/// The browser's `Origin` names this very site (same authority as `Host`). A WebSocket is not covered by
+/// CORS or by the CSRF token, so a handshake without a matching `Origin` is refused whatever the cookie says.
+fn origin_is_own(h: &HeaderMap) -> bool {
+    let (Some(origin), Some(host)) = (
+        h.get(header::ORIGIN).and_then(|v| v.to_str().ok()),
+        h.get(header::HOST).and_then(|v| v.to_str().ok()),
+    ) else {
+        return false;
+    };
+    let authority = origin
+        .strip_prefix("https://")
+        .or_else(|| origin.strip_prefix("http://"));
+    !host.is_empty() && authority.is_some_and(|a| a.eq_ignore_ascii_case(host))
+}
+
+fn ws_slots() -> &'static Arc<Semaphore> {
+    static SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
+    SLOTS.get_or_init(|| Arc::new(Semaphore::new(WS_MAX_OPEN)))
+}
+
+/// What an open websocket needs to ask again whether its session is still the owner's: the same identity layer
+/// and the credentials of the handshake request, which are never sent upstream.
+struct Recheck {
+    layer: Arc<identity::IdentityLayer>,
+    creds: server_auth::Creds,
+    every: Duration,
+}
+
+/// True while the session is still a valid owner (Admin) session, by the same gate as the HTTP requests.
+/// Fails closed: a store that cannot answer ends the socket (the dashboard reconnects on its own).
+async fn still_owner(r: &Recheck) -> bool {
+    let layer = Arc::clone(&r.layer);
+    let creds = r.creds.clone();
+    let now = identity::now_ms();
+    matches!(
+        tokio::task::spawn_blocking(move || layer.gate_embedded_blocking(&creds, now)).await,
+        Ok(Ok(id)) if id.user.role == server_auth::Role::Admin
+    )
+}
+
+/// Answers the client's handshake with Hermes's 101 and joins the two upgraded sockets. Only the handshake
+/// answer headers cross; the relay copies bytes both ways until either side closes, the lifetime ends, or a
+/// periodic re-check finds the session is no longer a valid owner session (sign-out, revoke, demotion): then
+/// both sides are closed.
+fn relay_websocket(
+    mut res: Response<hyper::body::Incoming>,
+    on_client: hyper::upgrade::OnUpgrade,
+    guard: AbortOnDrop,
+    permit: OwnedSemaphorePermit,
+    recheck: Recheck,
+) -> Response<Body> {
+    let Some(accept) = res.headers().get(header::SEC_WEBSOCKET_ACCEPT).cloned() else {
+        return deny(
+            StatusCode::BAD_GATEWAY,
+            "the workspace did not complete the handshake",
+        );
+    };
+    let mut out = Response::new(Body::empty());
+    *out.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
+    let h = out.headers_mut();
+    h.insert(header::SEC_WEBSOCKET_ACCEPT, accept);
+    for name in [
+        header::SEC_WEBSOCKET_PROTOCOL,
+        header::SEC_WEBSOCKET_EXTENSIONS,
+    ] {
+        if let Some(v) = res.headers().get(&name) {
+            h.insert(name, v.clone());
+        }
+    }
+    h.insert(header::CONNECTION, HeaderValue::from_static("upgrade"));
+    h.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
+    let on_up = hyper::upgrade::on(&mut res);
+    tokio::spawn(async move {
+        let _keep = (guard, permit);
+        let (Ok(client), Ok(up)) = tokio::join!(on_client, on_up) else {
+            return;
+        };
+        let mut client = hyper_util::rt::TokioIo::new(client);
+        let mut up = hyper_util::rt::TokioIo::new(up);
+        let copy = tokio::io::copy_bidirectional(&mut client, &mut up);
+        tokio::pin!(copy);
+        let end = tokio::time::sleep(WS_MAX_LIFETIME);
+        tokio::pin!(end);
+        let mut tick =
+            tokio::time::interval_at(tokio::time::Instant::now() + recheck.every, recheck.every);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                _ = &mut copy => return,
+                _ = &mut end => return,
+                _ = tick.tick() => {
+                    if !still_owner(&recheck).await {
+                        return;
+                    }
+                }
+            }
+        }
+    });
+    out
+}
+
 /// The request to the workspace: Noevia credentials out, forwarding headers rebuilt.
-fn upstream_headers(app: &App, peer: SocketAddr, h: &HeaderMap) -> HeaderMap {
+fn upstream_headers(app: &App, peer: SocketAddr, h: &HeaderMap, prefix: &str) -> HeaderMap {
     let own_host = h.get(header::HOST).cloned();
     let https = app.config.trust_proxy
         && h.get("x-forwarded-proto")
@@ -368,6 +528,18 @@ fn upstream_headers(app: &App, peer: SocketAddr, h: &HeaderMap) -> HeaderMap {
         "x-forwarded-proto",
         HeaderValue::from_static(if https { "https" } else { "http" }),
     );
+    if prefix == HERMES_PREFIX {
+        out.insert(
+            "x-forwarded-prefix",
+            HeaderValue::from_static(HERMES_PREFIX),
+        );
+        if let Some(token) = app.config.workspace_hermes_token.as_ref() {
+            if let Ok(mut v) = HeaderValue::from_str(&format!("Bearer {}", token.as_str())) {
+                v.set_sensitive(true);
+                out.insert(header::AUTHORIZATION, v);
+            }
+        }
+    }
     out
 }
 
@@ -453,8 +625,16 @@ pub async fn serve(
     {
         return deny(StatusCode::BAD_REQUEST, "bad path");
     }
+    let mut req = req;
+    // Only the Hermes workspace may upgrade; take the client's upgrade handle before the request is split.
+    let on_client = (prefix == HERMES_PREFIX).then(|| hyper::upgrade::on(&mut req));
     let (parts, body) = req.into_parts();
     let creds = identity::creds_of(&parts);
+    let recheck = Recheck {
+        layer: Arc::clone(&app.identity),
+        creds: creds.clone(),
+        every: app.config.workspace_ws_recheck,
+    };
     let layer = Arc::clone(&app.identity);
     let now = identity::now_ms();
     let who = match tokio::task::spawn_blocking(move || layer.gate_embedded_blocking(&creds, now))
@@ -476,19 +656,35 @@ pub async fn serve(
         reply::security_headers(res.headers_mut(), false);
         return res;
     }
+    let mut ws_permit = None;
     if wants_upgrade(&parts.headers) {
-        return deny(
-            StatusCode::NOT_IMPLEMENTED,
-            "this workspace is reached over plain HTTP and server-sent events only",
-        );
+        if prefix != HERMES_PREFIX || !is_ws_handshake(&parts.method, &parts.headers) {
+            return deny(
+                StatusCode::NOT_IMPLEMENTED,
+                "this workspace is reached over plain HTTP and server-sent events only",
+            );
+        }
+        if !origin_is_own(&parts.headers) {
+            return deny(StatusCode::FORBIDDEN, "cross-origin websocket refused");
+        }
+        match Arc::clone(ws_slots()).try_acquire_owned() {
+            Ok(p) => ws_permit = Some(p),
+            Err(_) => return deny(StatusCode::SERVICE_UNAVAILABLE, "too many open sessions"),
+        }
     }
+    let ws = ws_permit.is_some();
     let own_host = parts
         .headers
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
     let mut up_parts = parts;
-    let headers = upstream_headers(app, peer, &up_parts.headers);
+    let mut headers = upstream_headers(app, peer, &up_parts.headers, prefix);
+    if ws {
+        // Hop-by-hop headers were stripped above; this one request is a deliberate upgrade.
+        headers.insert(header::CONNECTION, HeaderValue::from_static("upgrade"));
+        headers.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
+    }
     up_parts.headers = headers;
     up_parts.version = axum::http::Version::HTTP_11;
     let target_uri = up_parts
@@ -525,12 +721,22 @@ pub async fn serve(
     else {
         return unavailable();
     };
-    let guard = AbortOnDrop::new(tokio::spawn(conn).abort_handle());
+    let driver = if ws {
+        tokio::spawn(conn.with_upgrades())
+    } else {
+        tokio::spawn(conn)
+    };
+    let guard = AbortOnDrop::new(driver.abort_handle());
     let res = match tokio::time::timeout(HEADER_TIMEOUT, sender.send_request(upstream_req)).await {
         Ok(Ok(res)) => res,
         Ok(Err(_)) => return unavailable(),
         Err(_) => return deny(StatusCode::GATEWAY_TIMEOUT, "the workspace took too long"),
     };
+    if let (true, StatusCode::SWITCHING_PROTOCOLS, Some(on_client), Some(permit)) =
+        (ws, res.status(), on_client, ws_permit)
+    {
+        return relay_websocket(res, on_client, guard, permit, recheck);
+    }
     let (mut rparts, incoming) = res.into_parts();
     strip_hop_by_hop(&mut rparts.headers);
     pin_response(
@@ -660,6 +866,100 @@ mod tests {
         ] {
             assert!(!path_is_plain(bad), "{bad}");
         }
+    }
+
+    fn hm(pairs: &[(&str, &str)]) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        for (k, v) in pairs {
+            h.append(
+                HeaderName::from_bytes(k.as_bytes()).unwrap(),
+                HeaderValue::from_str(v).unwrap(),
+            );
+        }
+        h
+    }
+
+    #[test]
+    fn only_a_complete_websocket_handshake_counts() {
+        let ok = [
+            ("connection", "keep-alive, Upgrade"),
+            ("upgrade", "WebSocket"),
+            ("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ=="),
+            ("sec-websocket-version", "13"),
+        ];
+        assert!(is_ws_handshake(&Method::GET, &hm(&ok)));
+        assert!(!is_ws_handshake(&Method::POST, &hm(&ok)));
+        for drop in 0..ok.len() {
+            let some: Vec<_> = ok
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i != drop)
+                .map(|(_, p)| *p)
+                .collect();
+            assert!(!is_ws_handshake(&Method::GET, &hm(&some)), "without {drop}");
+        }
+        let mut other = ok.to_vec();
+        other[1] = ("upgrade", "h2c");
+        assert!(!is_ws_handshake(&Method::GET, &hm(&other)));
+        other = ok.to_vec();
+        other[3] = ("sec-websocket-version", "8");
+        assert!(!is_ws_handshake(&Method::GET, &hm(&other)));
+    }
+
+    #[test]
+    fn a_websocket_origin_must_be_this_site() {
+        let own = |o: &str, host: &str| origin_is_own(&hm(&[("origin", o), ("host", host)]));
+        assert!(own("https://noevia.test", "noevia.test"));
+        assert!(own("http://127.0.0.1:8080", "127.0.0.1:8080"));
+        assert!(own("https://NOEVIA.test", "noevia.test"));
+        for (o, h) in [
+            ("https://evil.test", "noevia.test"),
+            ("https://noevia.test.evil.test", "noevia.test"),
+            ("https://noevia.test:444", "noevia.test"),
+            ("null", "noevia.test"),
+            ("noevia.test", "noevia.test"),
+        ] {
+            assert!(!own(o, h), "{o} vs {h}");
+        }
+        assert!(!origin_is_own(&hm(&[("host", "noevia.test")])), "no Origin");
+        assert!(
+            !origin_is_own(&hm(&[("origin", "https://noevia.test")])),
+            "no Host"
+        );
+    }
+
+    #[test]
+    fn the_token_file_must_be_private_and_well_formed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("hermes-token-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |name: &str, body: &str, mode: u32| {
+            let p = dir.join(name);
+            std::fs::write(&p, body).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
+            p.display().to_string()
+        };
+        let good = "A".repeat(43);
+        assert_eq!(
+            read_token_file(&write("ok", &format!("{good}\n"), 0o600))
+                .unwrap()
+                .as_str(),
+            good
+        );
+        let spaced = format!("{good} x");
+        for (name, body, mode, why) in [
+            ("open", good.as_str(), 0o644, "group/world readable"),
+            ("short", "tooshort", 0o600, "short"),
+            ("space", spaced.as_str(), 0o600, "inner space"),
+            ("empty", "", 0o600, "empty"),
+        ] {
+            let err = read_token_file(&write(name, body, mode)).unwrap_err();
+            assert!(err.starts_with(HERMES_TOKEN_FILE_ENV), "{why}: {err}");
+            assert!(!err.contains(&good), "{why}: the error leaks the token");
+        }
+        assert!(read_token_file("relative/token").is_err());
+        assert!(read_token_file(&dir.join("missing").display().to_string()).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

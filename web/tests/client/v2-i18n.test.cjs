@@ -34,7 +34,7 @@ const ssr = (p) => { if (!loaded.has(p)) loaded.set(p, server.ssrLoadModule(p));
 // ── 1. The catalogues ───────────────────────────────────────────────────────────────────────
 
 test('the v2 areas exist and are big enough that an empty comparison cannot pass', () => {
-  assert.deepEqual(areas, ['account', 'agents', 'auth', 'chat', 'common', 'diary', 'engine', 'projects', 'settings', 'setup', 'shell', 'spaces', 'uploads']);
+  assert.deepEqual(areas, ['account', 'agents', 'auth', 'chat', 'common', 'diary', 'engine', 'mfa', 'projects', 'settings', 'setup', 'shell', 'spaces', 'uploads']);
   const total = areas.reduce((n, a) => n + Object.keys(table(a, 'en-GB')).length, 0);
   assert.ok(total > 600, `${total} strings in en-GB`);
 });
@@ -542,6 +542,7 @@ test('the connection, device and data helper sentences, and the import summary, 
 /** Files whose text is fully routed through t(). A new phase adds its files here when they are converted (and `node scripts/v2-i18n-todo.cjs` shows 0 for them).
  *  `only` limits the check to named top-level functions of a file converted one pane at a time. `allow` are sentences that are meant to stay English, with why. */
 const CONVERTED = [
+  { file: 'shell/MfaSection.tsx' }, { file: 'shell/MfaChallenge.tsx' },
   { file: 'shell/SignIn.tsx' }, { file: 'shell/AgentPane.tsx' }, { file: 'shell/ProvidersPane.tsx' }, { file: 'shell/AgentProvidersCard.tsx' }, { file: 'shell/MorePanes.tsx' }, { file: 'shell/settings-ui.tsx' }, { file: 'shell/EnvironmentsPane.tsx' }, { file: 'shell/GetIn.tsx' }, { file: 'lib/get-in-model.ts' }, { file: 'data/session.tsx' },
   { file: 'shell/AppShell.tsx' }, { file: 'shell/Rail.tsx' }, { file: 'shell/WorkspaceBar.tsx' }, { file: 'shell/ModeSwitch.tsx' }, { file: 'shell/SurfaceLayout.tsx' }, { file: 'shell/SignedIn.tsx' }, { file: 'data/workspace.tsx' },
   { file: 'surfaces/Chat.tsx' }, { file: 'components/QueueStrip.tsx' }, { file: 'data/use-steer-queue.ts' }, { file: 'data/use-chat.ts' }, { file: 'data/chat-streams.ts' }, { file: 'data/context-meter.ts' }, { file: 'data/chat-attachments.ts' },
@@ -569,8 +570,8 @@ const CONVERTED = [
   { file: 'components/UploadList.tsx' }, { file: 'lib/upload-words.ts' }, { file: 'lib/task-start-failure.ts' }, { file: 'components/ActiveTasksBanner.tsx' }, { file: 'lib/projects-model.ts' }, { file: 'lib/code-tab-model.ts' }, { file: 'lib/research-model.ts' }, { file: 'lib/browser-model.ts' },
   { file: 'lib/skills-model.ts' }, { file: 'lib/pipeline-model.ts' }, { file: 'lib/task-model.ts' }, { file: 'data/project-uploads.ts' }, { file: 'data/active-tasks.tsx' },
   // Phase C: the Diary (all tabs), Agents, Engine (and its administrator controls), Spaces and Assistants, with their model, API and rule files.
-  { file: 'surfaces/Diary.tsx' }, { file: 'surfaces/DiaryCalendar.tsx' }, { file: 'surfaces/DiaryEditor.tsx' }, { file: 'surfaces/DiaryExtras.tsx' }, { file: 'surfaces/DiaryFileEditor.tsx' }, { file: 'surfaces/DiaryFiles.tsx' },
-  { file: 'surfaces/DiaryLinks.tsx' }, { file: 'surfaces/DiaryShare.tsx' }, { file: 'surfaces/DiaryStorage.tsx' }, { file: 'surfaces/DiaryTransfer.tsx' }, { file: 'surfaces/DiaryTrash.tsx' },
+  { file: 'surfaces/Diary.tsx' }, { file: 'surfaces/DiaryCalendar.tsx' }, { file: 'surfaces/DiaryEditor.tsx' }, { file: 'surfaces/DiaryOnThisDay.tsx' }, { file: 'surfaces/DiaryExtras.tsx' }, { file: 'surfaces/DiaryFileEditor.tsx' }, { file: 'surfaces/DiaryFiles.tsx' },
+  { file: 'surfaces/DiaryLinks.tsx' }, { file: 'surfaces/DiaryTagSuggestions.tsx' }, { file: 'surfaces/DiaryShare.tsx' }, { file: 'surfaces/DiaryStorage.tsx' }, { file: 'surfaces/DiaryTransfer.tsx' }, { file: 'surfaces/DiaryTrash.tsx' },
   { file: 'lib/diary-model.ts' }, { file: 'lib/diary-files-model.ts' }, { file: 'lib/diary-storage-model.ts' }, { file: 'data/diary-api.ts' },
   // The Agents sample screens (run, plan, remote browser, routines, outputs, access rules, console, stream) are translated too (#328): nothing in Agents.tsx stays English.
   { file: 'surfaces/Agents.tsx' }, { file: 'surfaces/AgentActivityCard.tsx' }, { file: 'surfaces/AgentHome.tsx' }, { file: 'surfaces/AgentDraft.tsx' }, { file: 'components/PreviewNote.tsx' },

@@ -1,7 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
-import { acceptInvitation, completeRecovery, logout, passwordLogin, probeSession, type AuthUser } from '../../shared/api';
+import { acceptInvitation, completeRecovery, logout, mfaLogin, passwordLogin, probeSession, type AuthUser } from '../../shared/api';
 import { plainError } from '../lib/errors';
 import '../i18n/auth';
+import '../i18n/mfa';
 import { t } from '../i18n';
 import { addressWithoutEntryParams, currentPasskeySupport, entryLinkErrorMessage, hasEntryParams, readEntryLink, type EntryLink, type PasskeySupport } from '../lib/get-in-model';
 import { passkeyStepDeferred } from '../../shared/passkey-later';
@@ -40,6 +41,8 @@ type Phase =
   | { kind: 'checking' }
   | { kind: 'signed-out'; error?: string; notice?: string }
   | { kind: 'signed-in'; user: AuthUser }
+  // The password was right and this account has two-factor on: the page waits for the code, with no session yet.
+  | { kind: 'mfa'; mfaToken: string; error?: string }
   // The server says it has never been set up: the first-run wizard. Only reachable through the server's own answer.
   | { kind: 'setup'; publicOrigin: string }
   // Signed in, but this account has not finished its start (an invited member, or an administrator who left setup half done).
@@ -71,6 +74,8 @@ export interface SignInProps {
   onResetPassword: (password: string) => Promise<void>;
   /** Leave an invitation or reset link and use the ordinary sign-in form. */
   onLeaveLink: () => void;
+  /** Set while a password sign-in waits for its second factor. */
+  mfa?: { onSubmit: (code: string) => Promise<void>; onCancel: () => void; error?: string };
   error?: string;
   notice?: string;
   checking: boolean;
@@ -96,6 +101,9 @@ export function SessionGate({ signIn, guided, children }: { signIn: (props: Sign
   const hasGuided = useRef(!!guided);
   const phaseKind = useRef<Phase['kind']>('checking');
   phaseKind.current = phase.kind;
+  // The challenge the code step answers, read by the callbacks above without re-creating them on every state change.
+  const mfaToken = useRef('');
+  if (phase.kind === 'mfa') mfaToken.current = phase.mfaToken;
   // The invitation or recovery token lives only here: it is read from the address once and the address is cleaned.
   const [link, setLink] = useState<EntryLink>(() => (typeof window === 'undefined' ? null : readEntryLink(window.location.search)));
   // Read by the effect that runs once: the link the page was opened with, which the session check must not throw away.
@@ -128,7 +136,7 @@ export function SessionGate({ signIn, guided, children }: { signIn: (props: Sign
       if (phaseKind.current === 'setup' || phaseKind.current === 'account-changed') return;
       // On the sign-in screen there is no session to lose: a refused credential is a 401 too, and wiping the tab's marker here
       // would undo the restore the sign-in itself does (the tab's previous account must stay named for the other tabs).
-      if (phaseKind.current === 'signed-out') return;
+      if (phaseKind.current === 'signed-out' || phaseKind.current === 'mfa') return;
       // The session is gone, so what this account typed or opened must not wait on the device for the next person (as signing out does).
       clearDeviceState();
       clearChatStreams();
@@ -157,13 +165,36 @@ export function SessionGate({ signIn, guided, children }: { signIn: (props: Sign
     // #1643: from the credential request on, other tabs of this browser send nothing; a refused credential puts the old marker back.
     const restore = beginSignIn();
     try {
-      const { user } = await passwordLogin(username, password);
-      setPhase(nextPhase(user, hasGuided.current, passkeys === 'ok'));
+      const result = await passwordLogin(username, password);
+      if ('mfaRequired' in result) {
+        // No session yet: the previous tab marker stands until the code is accepted.
+        restore();
+        setPhase({ kind: 'mfa', mfaToken: result.mfaToken });
+        return;
+      }
+      setPhase(nextPhase(result.user, hasGuided.current, passkeys === 'ok'));
     } catch (e) {
       restore();
       failed(plainError(e, t('auth.session.signInFailed')));
     }
   }, [passkeys]);
+
+  // The second step: the code from the app, or a recovery code. A refused code keeps the page on the code; a challenge that
+  // is gone (five minutes passed, or it was used) sends the person back to the password.
+  const onMfa = useCallback(async (code: string) => {
+    if (phaseKind.current !== 'mfa') return;
+    const restore = beginSignIn();
+    try {
+      const token = mfaToken.current;
+      const { user } = await mfaLogin(token, code);
+      setPhase(nextPhase(user, hasGuided.current, passkeys === 'ok'));
+    } catch (e) {
+      restore();
+      if ((e as { status?: number }).status === 401) { failed(t('mfa.signin.expired')); return; }
+      setPhase({ kind: 'mfa', mfaToken: mfaToken.current, error: plainError(e, t('mfa.badCode')) });
+    }
+  }, [passkeys]);
+  const onMfaCancel = useCallback(() => setPhase({ kind: 'signed-out' }), []);
 
   const onPasskey = useCallback(async (username: string) => {
     const restore = beginSignIn();
@@ -228,7 +259,8 @@ export function SessionGate({ signIn, guided, children }: { signIn: (props: Sign
   }
   if (phase.kind !== 'signed-in') {
     const out = phase.kind === 'signed-out' ? phase : undefined;
-    return <>{signIn({ onSubmit, onPasskey, onAcceptInvite, onResetPassword, onLeaveLink, error: out?.error, notice: out?.notice, checking: phase.kind === 'checking', passkeys, link })}</>;
+    const mfa = phase.kind === 'mfa' ? { onSubmit: onMfa, onCancel: onMfaCancel, error: phase.error } : undefined;
+    return <>{signIn({ onSubmit, onPasskey, onAcceptInvite, onResetPassword, onLeaveLink, mfa, error: out?.error, notice: out?.notice, checking: phase.kind === 'checking', passkeys, link })}</>;
   }
   return <SessionContext.Provider value={{ user: phase.user, signOut, setDiaryEnabled }}><CodeActor admin={phase.user.role === 'admin'} userId={phase.user.id} />{children}</SessionContext.Provider>;
 }

@@ -1,7 +1,8 @@
+import { apiFetch } from '../../shared/api';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  Archive, ArrowLeft, ArrowUpRight, BarChart3, Braces, Columns3, Coffee, LayoutList, Minus, ScrollText, Waves, Calendar, Camera, Check, ChevronRight, Copy, Download, FileText, FolderOpen, Globe, Hand,
-  KeyRound, Lock, Mail, Monitor, MoreHorizontal, Palette, Plug, Plus, RotateCw, Search, Server, Shield, ShieldCheck, ShieldOff,
+  Archive, ArrowLeft, ArrowUpRight, BarChart3, Braces, Columns3, Coffee, LayoutList, Minus, ScrollText, Waves, Calendar, Check, ChevronRight, Copy, Download, FileText, FolderOpen, Globe,
+  KeyRound, Lock, Mail, Monitor, MoreHorizontal, Palette, Plug, Plus, RotateCw, Server, Shield, ShieldCheck, ShieldOff,
   Pause, Play, Square, Sun, Terminal, TriangleAlert, Wrench, X, type LucideIcon,
 } from 'lucide-react';
 import { cn } from '../lib/utils';
@@ -151,58 +152,125 @@ function TreeNode({ node, depth = 0, selected, onSelect }: { node: RunNode; dept
 }
 
 /** Right-inspector Remote Browser / Desktop Container panel. */
-function RemoteDesktop() {
+export function RemoteDesktop() {
   const t = useT();
-  const [control, setControl] = useState(false);
-  const [snapshotNote, setSnapshotNote] = useState<string | null>(null);
+  const [enabled, setEnabled] = useState<boolean | null>(null);
+  const [sessions, setSessions] = useState<Array<{ id: string; url: string; title: string; status: string; click_count?: number; frame_png_b64?: string }>>([]);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  const load = useCallback(() => {
+    apiFetch('/api/agents/browser/sessions')
+      .then((r) => (r.ok ? r.json() : { enabled: false, sessions: [] }))
+      .then((data) => {
+        setEnabled(Boolean(data?.enabled));
+        setSessions(Array.isArray(data?.sessions) ? data.sessions : []);
+      })
+      .catch(() => { setEnabled(false); setSessions([]); });
+  }, []);
+
+  useEffect(() => { load(); }, [load]);
+
+  const startSession = async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      const r = await apiFetch('/api/agents/browser/sessions', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      if (!r.ok) { setErr(t('agents.desktop.actionError')); return; }
+      const data = await r.json();
+      if (data?.session) setSessions((prev) => [...prev, data.session]);
+    } catch {
+      setErr(t('agents.desktop.actionError'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const sendAction = async (id: string, kind: string) => {
+    setBusy(true);
+    setErr(null);
+    try {
+      const r = await apiFetch(`/api/agents/browser/sessions/${encodeURIComponent(id)}/action`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ kind }),
+      });
+      if (!r.ok) { setErr(t('agents.desktop.actionError')); return; }
+      const data = await r.json();
+      if (data?.session) {
+        setSessions((prev) => prev.map((x) => (x.id === id ? data.session : x)));
+      }
+    } catch {
+      setErr(t('agents.desktop.actionError'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const endSession = async (id: string) => {
+    setBusy(true);
+    setErr(null);
+    try {
+      const r = await apiFetch(`/api/agents/browser/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      if (!r.ok) { setErr(t('agents.desktop.actionError')); return; }
+      setSessions((prev) => prev.filter((x) => x.id !== id));
+    } catch {
+      setErr(t('agents.desktop.actionError'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const active = sessions[0] ?? null;
+
   return (
-    <div className="flex flex-col gap-3">
-      <p className="flex items-center gap-1.5 text-xs text-fg-muted"><Badge variant="outline">{t('agents.sample.badge')}</Badge> {t('agents.desktop.note')}</p>
+    <div data-remote-browser="" className="flex flex-col gap-3">
       <div className="flex items-center gap-2 text-sm">
         <Monitor className="size-4 text-fg-muted" strokeWidth={1.75} />
         <span className="flex-1 font-medium">{t('agents.desktop.title')}</span>
-        <Badge variant={control ? 'warning' : 'outline'}>{control ? t('agents.desktop.youControl') : t('agents.desktop.agentDriving')}</Badge>
       </div>
-      <div className={cn('flex aspect-video flex-col overflow-hidden rounded-md bg-bg transition-colors duration-fast', control ? 'bg-warning/10' : '')}>
-        <div className="flex h-8 shrink-0 items-center gap-1.5 border-b border-border bg-surface px-2 text-xs text-fg-subtle">
-          <StatusDot state={control ? 'waiting' : 'running'} />
-          <Globe className="size-3 shrink-0" />
-          <span className="min-w-0 flex-1 truncate font-mono">searx.local/search?q=llama.cpp+--fit</span>
-          <Button variant="ghost" size="icon-sm" aria-label={t('agents.desktop.reload')} className="size-6" disabled title={t('agents.desktop.notConnected')}>
-            <RotateCw className="size-3" />
-          </Button>
+      {err && <p role="alert" data-remote-browser-error="" className="text-xs text-danger">{err}</p>}
+      {enabled === false ? (
+        <p data-remote-browser-off="" className="rounded-lg bg-surface p-4 text-xs text-fg-muted">{t('agents.desktop.flagOff')}</p>
+      ) : !active ? (
+        <div data-remote-browser-empty="" className="flex flex-col items-start gap-2 rounded-lg bg-surface p-4 text-xs text-fg-muted">
+          <span>{t('agents.desktop.empty')}</span>
+          <button type="button" data-remote-browser-start="" disabled={busy} onClick={() => void startSession()} className="btn sm">
+            {t('agents.desktop.start')}
+          </button>
         </div>
-        <div className="flex flex-1 flex-col items-center justify-center gap-1.5 p-4 text-center">
-          <span className="text-xs text-fg-muted">{control ? t('agents.desktop.forwarded') : t('agents.desktop.later')}</span>
-          <span className="font-mono text-xs text-fg-subtle">{t('agents.desktop.size')}</span>
+      ) : (
+        <div data-remote-browser-frame="" className="flex flex-col gap-2 overflow-hidden rounded-md bg-bg">
+          <div className="flex h-8 shrink-0 items-center gap-1.5 bg-surface px-2 text-xs text-fg-subtle">
+            <StatusDot state="running" />
+            <Globe className="size-3 shrink-0" />
+            <span className="min-w-0 flex-1 truncate font-mono">{active.url}</span>
+            <Button variant="ghost" size="icon-sm" aria-label={t('agents.desktop.reload')} className="size-6" disabled={busy} onClick={() => void sendAction(active.id, 'reload')}>
+              <RotateCw className="size-3" />
+            </Button>
+          </div>
+          <div className="flex aspect-video flex-col items-center justify-center gap-1.5 overflow-hidden bg-surface p-2 text-center">
+            {active.frame_png_b64 ? (
+              <img data-remote-browser-img="" src={`data:image/png;base64,${active.frame_png_b64}`} alt={active.title} className="max-h-full max-w-full object-contain" />
+            ) : (
+              <span className="text-xs font-medium text-fg">{active.title}</span>
+            )}
+            <span data-remote-browser-clicks="" className="font-mono text-xs text-fg-subtle tabular-nums">{active.click_count ?? 0}</span>
+          </div>
+          <div className="flex items-center gap-2 px-1 pb-1">
+            <button type="button" data-remote-browser-click="" disabled={busy} onClick={() => void sendAction(active.id, 'click')} className="btn sm ghost">
+              {t('agents.desktop.click')}
+            </button>
+            <button type="button" data-remote-browser-end="" disabled={busy} onClick={() => void endSession(active.id)} className="btn sm danger ml-auto">
+              {t('agents.desktop.end')}
+            </button>
+          </div>
         </div>
-      </div>
-      <div className="flex min-h-touch items-center justify-between gap-2 rounded-md bg-bg px-3 py-2">
-        <label className="flex flex-1 cursor-pointer items-center justify-between gap-3 text-sm">
-          <span className="flex items-center gap-2"><Hand className="size-4 text-fg-muted" strokeWidth={1.75} /> {control ? t('agents.desktop.youControl') : t('agents.desktop.takeControl')}</span>
-          <Switch checked={control} onCheckedChange={setControl} aria-label={t('agents.desktop.youControl')} />
-        </label>
-      </div>
-      <div className="flex items-center gap-2">
-        <Button
-          variant="outline"
-          size="sm"
-          className="flex-1"
-          onClick={() => {
-            setSnapshotNote(t('agents.desktop.snapshotNote'));
-            window.setTimeout(() => setSnapshotNote(null), 2000);
-          }}
-        >
-          <Camera /> {t('agents.desktop.snapshot')}
-        </Button>
-      </div>
-      {snapshotNote && <p className="text-xs text-fg-muted">{snapshotNote}</p>}
-      <div className="flex items-center gap-2 rounded-md bg-bg px-3 py-2 text-xs text-fg-muted">
-        <Search className="size-3.5 shrink-0" />
-        <span className="min-w-0 flex-1 truncate">{t('agents.desktop.search')}</span>
-        <StatusDot state="connected" />
-        <span className="shrink-0">{t('agents.desktop.noKey')}</span>
-      </div>
+      )}
     </div>
   );
 }
@@ -1124,9 +1192,161 @@ const OUTPUT_FILTERS = [
 ] as const;
 const OUTPUT_KIND_KEY = { page: 'agents.out.kPage', design: 'agents.out.kDesign', report: 'agents.out.kReport', script: 'agents.out.kScript' } as const satisfies Record<OutputKind, string>;
 
-function OutputsTab({ onOpen, selected }: { onOpen: (o: AgentOutput) => void; selected: string | null }) {
+function BriefingScheduleCard() {
+  const t = useT();
+  const browserTz = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; } catch { return 'UTC'; } })();
+  const [enabled, setEnabled] = useState(true);
+  const [hour, setHour] = useState(8);
+  const [minute, setMinute] = useState(0);
+  const [timezone, setTimezone] = useState(browserTz);
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    apiFetch('/api/agents/briefing/schedule')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!active || !data?.schedule) return;
+        setEnabled(Boolean(data.schedule.enabled));
+        if (typeof data.schedule.hour === 'number') setHour(data.schedule.hour);
+        if (typeof data.schedule.minute === 'number') setMinute(data.schedule.minute);
+        if (typeof data.schedule.timezone === 'string' && data.schedule.timezone && data.schedule.timezone !== 'UTC') setTimezone(data.schedule.timezone);
+      })
+      .catch(() => undefined);
+    return () => { active = false; };
+  }, []);
+
+  const save = async () => {
+    setBusy(true);
+    setStatus(null);
+    try {
+      const r = await apiFetch('/api/agents/briefing/schedule', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ enabled, hour, minute, timezone }),
+      });
+      if (!r.ok) {
+        setStatus({ tone: 'err', text: t('agents.briefing.saveError') });
+        return;
+      }
+      setStatus({ tone: 'ok', text: t('agents.briefing.saved') });
+    } catch {
+      setStatus({ tone: 'err', text: t('agents.briefing.saveError') });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section data-briefing-schedule="" className="flex flex-wrap items-center gap-3 rounded-lg bg-surface p-3 text-xs">
+      <span className="font-medium text-fg">{t('agents.briefing.scheduleTitle')}</span>
+      <label className="flex items-center gap-1.5 text-fg-muted">
+        <input type="checkbox" data-briefing-enabled="" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
+        <span>{t('agents.briefing.enabled')}</span>
+      </label>
+      <label className="flex items-center gap-1 text-fg-muted">
+        <span>{t('agents.briefing.hour')}</span>
+        <input type="number" min={0} max={23} data-briefing-hour="" value={hour} onChange={(e) => setHour(Number(e.target.value))} className="w-14 rounded bg-bg px-1.5 py-0.5 text-fg tabular-nums" />
+      </label>
+      <label className="flex items-center gap-1 text-fg-muted">
+        <span>{t('agents.briefing.minute')}</span>
+        <input type="number" min={0} max={59} data-briefing-minute="" value={minute} onChange={(e) => setMinute(Number(e.target.value))} className="w-14 rounded bg-bg px-1.5 py-0.5 text-fg tabular-nums" />
+      </label>
+      <button type="button" data-briefing-save="" disabled={busy} onClick={() => void save()} className="btn sm">
+        {t('agents.briefing.save')}
+      </button>
+      {status && (
+        <span role={status.tone === 'err' ? 'alert' : 'status'} data-briefing-status={status.tone} className={status.tone === 'err' ? 'text-danger' : 'text-fg-muted'}>
+          {status.text}
+        </span>
+      )}
+    </section>
+  );
+}
+
+function OutputsTab({ onOpen, selected, live }: { onOpen: (o: AgentOutput) => void; selected: string | null; live?: boolean }) {
   const t = useT();
   const [kind, setKind] = useState<(typeof OUTPUT_FILTERS)[number]['id']>('all');
+  const [liveOutputs, setLiveOutputs] = useState<AgentOutput[] | null>(null);
+  const [loadErr, setLoadErr] = useState(false);
+
+  const loadOutputs = useCallback(() => {
+    if (!live) return;
+    setLoadErr(false);
+    apiFetch('/api/agents/outputs')
+      .then((r) => {
+        if (!r.ok) throw new Error('status ' + r.status);
+        return r.json();
+      })
+      .then((data) => {
+        const rows = Array.isArray(data?.outputs) ? data.outputs : [];
+        setLiveOutputs(rows.map((row: Record<string, unknown>, i: number): AgentOutput => ({
+          id: String(row.id ?? `out-${i}`),
+          kind: 'report',
+          title: String(row.title ?? ''),
+          agent: 'Noevia agent',
+          channel: String(row.channel ?? 'brief'),
+          when: row.createdAt ? new Date(Number(row.createdAt)).toISOString().slice(0, 16).replace('T', ' ') : '',
+          preview: String(row.body ?? row.summary ?? ''),
+        })));
+      })
+      .catch(() => {
+        setLoadErr(true);
+        setLiveOutputs([]);
+      });
+  }, [live]);
+
+  useEffect(() => { loadOutputs(); }, [loadOutputs]);
+
+  if (live) {
+    if (loadErr) {
+      return (
+        <div data-outputs-error="" role="alert" className="flex items-center gap-3 rounded-lg bg-surface p-4 text-xs text-danger">
+          <span>{t('agents.out.loadError')}</span>
+          <button type="button" className="btn sm ghost" onClick={loadOutputs}>{t('agents.out.retry')}</button>
+        </div>
+      );
+    }
+    const items = liveOutputs ?? [];
+    if (items.length === 0) {
+      return <p data-outputs-empty="" className="px-2 py-6 text-sm text-fg-muted">{t('agents.out.empty')}</p>;
+    }
+    return (
+      <div data-outputs-list="" className="grid gap-3 sm:grid-cols-2">
+        {items.map((o) => {
+          const Icon = OUTPUT_ICON[o.kind];
+          return (
+            <button
+              key={o.id}
+              type="button"
+              data-output-item={o.id}
+              onClick={() => onOpen(o)}
+              aria-pressed={selected === o.id}
+              className={cn(
+                'flex flex-col gap-2 rounded-lg bg-surface p-3 text-left transition-colors duration-instant',
+                selected === o.id ? 'ring-2 ring-brand' : '',
+              )}
+            >
+              <span className="flex items-center gap-2">
+                <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-selected"><Icon className="size-4 text-brand" strokeWidth={1.75} /></span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-sm font-medium text-fg">{o.title}</span>
+                  <span className="block text-xs text-fg-subtle capitalize">{t(OUTPUT_KIND_KEY[o.kind])} · {o.agent}</span>
+                </span>
+              </span>
+              <span className="line-clamp-2 font-mono text-xs text-fg-muted">{o.preview}</span>
+              <span className="flex items-center gap-2 text-xs text-fg-subtle">
+                <ChannelTag channel={o.channel} />
+                <span className="ml-auto tabular-nums">{o.when}</span>
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    );
+  }
+
   const shown = kind === 'all' ? OUTPUTS : OUTPUTS.filter((o) => o.kind === kind);
   return (
     <div className="flex flex-col gap-4">
@@ -1333,9 +1553,50 @@ function OutputPreview({ output }: { output: AgentOutput }) {
   );
 }
 
-function Inspector({ tab, onTab, output }: { tab: InspectorTab; onTab: (tab: InspectorTab) => void; output: AgentOutput | null }) {
+function buildLiveRunTree(run: AgentTask, events: Array<{ id?: string; kind?: string; detail?: string }>): RunNode {
+  const toStatus = (st: TaskState): RunNode['status'] =>
+    st === 'running' ? 'running' : st === 'needs-input' ? 'waiting' : 'done';
+  const kids: RunNode[] = events.map((ev, idx) => ({
+    id: ev.id || `${run.id}-ev-${idx}`,
+    label: `${ev.kind || 'step'} · ${ev.detail || ''}`.trim(),
+    status: run.state === 'running' && idx === events.length - 1 ? 'running' : 'done',
+    tools: 0,
+    elapsed: '',
+  }));
+  return {
+    id: run.id,
+    label: `${run.title} · #${run.channel}`,
+    status: toStatus(run.state),
+    tools: events.length,
+    elapsed: run.elapsed,
+    children: kids.length > 0 ? kids : undefined,
+  };
+}
+
+function Inspector({ tab, onTab, output, runs, onSelectRun }: { tab: InspectorTab; onTab: (tab: InspectorTab) => void; output: AgentOutput | null; runs: AgentTask[]; onSelectRun?: (id: string) => void }) {
   const t = useT();
-  const [selected, setSelected] = useState(RUN_TREE.id);
+  const activeRuns = runs.filter((r) => !r.archived);
+  const [selectedRunId, setSelectedRunId] = useState<string>('');
+  const [selectedNode, setSelectedNode] = useState<string>('');
+  const [eventsByRun, setEventsByRun] = useState<Record<string, Array<{ id?: string; kind?: string; detail?: string }>>>({});
+  const currentRun = activeRuns.find((r) => r.id === selectedRunId) ?? activeRuns[0] ?? null;
+
+  useEffect(() => {
+    if (!currentRun) return;
+    let cancelled = false;
+    apiFetch(`/api/agents/runs/${encodeURIComponent(currentRun.id)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (cancelled || !data) return;
+        const evs = Array.isArray(data.events) ? data.events : [];
+        setEventsByRun((prev) => ({ ...prev, [currentRun.id]: evs }));
+      })
+      .catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [currentRun?.id]);
+
+  const tree = currentRun ? buildLiveRunTree(currentRun, eventsByRun[currentRun.id] ?? []) : null;
+
   return (
     <Tabs value={tab} onValueChange={(v) => onTab(v as InspectorTab)}>
       <TabsList>
@@ -1343,9 +1604,35 @@ function Inspector({ tab, onTab, output }: { tab: InspectorTab; onTab: (tab: Ins
         <TabsTrigger value="desktop">{t('agents.insp.browser')}</TabsTrigger>
         {output && <TabsTrigger value="output">{t('agents.insp.output')}</TabsTrigger>}
       </TabsList>
-      <TabsContent value="run" className="flex flex-col gap-1">
-        <p className="mb-1 flex items-center gap-1.5 text-xs text-fg-muted"><Badge variant="outline">{t('agents.sample.badge')}</Badge> {t('agents.insp.sampleRun')}</p>
-        <TreeNode node={RUN_TREE} selected={selected} onSelect={setSelected} />
+      <TabsContent value="run" className="flex flex-col gap-2" data-run-rail="">
+        {activeRuns.length === 0 ? (
+          <p data-run-rail-empty="" className="px-2 py-3 text-xs text-fg-muted">{t('agents.insp.emptyRuns')}</p>
+        ) : (
+          <>
+            <ul className="flex flex-col gap-1" data-run-rail-list="">
+              {activeRuns.map((r) => (
+                <li key={r.id}>
+                  <button
+                    type="button"
+                    data-run-rail-item={r.id}
+                    aria-pressed={currentRun?.id === r.id}
+                    onClick={() => { setSelectedRunId(r.id); setSelectedNode(r.id); onSelectRun?.(r.id); }}
+                    className={cn('flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-hover', currentRun?.id === r.id && 'bg-selected')}
+                  >
+                    <TaskDot state={r.state} />
+                    <span className="min-w-0 flex-1 truncate">{r.title}</span>
+                    <span className="shrink-0 font-mono text-xs text-fg-subtle tabular-nums">{r.elapsed}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+            {tree && (
+              <div data-run-rail-tree="" className="border-t border-border pt-2">
+                <TreeNode node={tree} selected={selectedNode || tree.id} onSelect={setSelectedNode} />
+              </div>
+            )}
+          </>
+        )}
       </TabsContent>
       <TabsContent value="desktop"><RemoteDesktop /></TabsContent>
       {output && <TabsContent value="output"><OutputPreview output={output} /></TabsContent>}
@@ -1742,7 +2029,7 @@ export function AgentsSurface() {
   const backend = useAgentsBackend();
   const live = backend.available;
   // Tabs that have something real: the feed needs the backend, Outputs has no backend at all (sample only).
-  const tabs: readonly AgentTab[] = unfinished ? AGENT_TABS : live ? ['feed', 'tasks', 'access'] : ['tasks', 'access'];
+  const tabs: readonly AgentTab[] = unfinished ? AGENT_TABS : live ? ['feed', 'tasks', 'outputs', 'access'] : ['tasks', 'access'];
   const tab: AgentTab = (tabs as readonly string[]).includes(sub) ? (sub as AgentTab) : tabs[0];
   const liveFeedItems = useMemo(() => backend.feed.map(apiFeedToUiFeed), [backend.feed]);
   const liveRuns = useMemo(() => backend.runs.map((r) => ({ ...apiRunToUiTask(r), reason: backend.queuedReasons[r.id] ?? r.reason })), [backend.runs, backend.queuedReasons]);
@@ -1764,7 +2051,7 @@ export function AgentsSurface() {
   const running = live && backend.summary ? backend.summary.running : liveCode.tasks.filter((t) => t.status === 'running').length;
   // The address names the run (#/agents/tasks/<run>), so a reload or a shared link opens the same run.
   const onTask = (id: string) => { setFocusTask(id); goPath('agents', 'tasks', id); };
-  const inspector = unfinished ? <Inspector tab={inspectorTab} onTab={setInspectorTab} output={output} /> : undefined;
+  const inspector = <Inspector tab={inspectorTab} onTab={setInspectorTab} output={output} runs={liveRuns} onSelectRun={onTask} />;
 
   // A failed first read is not "no agent runner": show the real error in place of the sample claim.
   const previewBanner = live || !unfinished
@@ -1825,7 +2112,7 @@ export function AgentsSurface() {
           onFocusRun={onTask}
         />
       )}
-      {which === 'outputs' && <OutputsTab selected={output?.id ?? null} onOpen={(o) => { setOutput(o); openInspector('output'); }} />}
+      {which === 'outputs' && <OutputsTab live={live} selected={output?.id ?? null} onOpen={(o) => { setOutput(o); openInspector('output'); }} />}
       {which === 'access' && <AccessTab lean={!unfinished} />}
     </>
   );
@@ -1895,6 +2182,7 @@ export function AgentsSurface() {
           renderDiff={(diff) => <DiffBlock diff={diff} />}
           renderCodeApproval={(task, onDone) => <CodeApprovalCard task={task} onDone={onDone} />}
         />
+        {live && <div className="mx-auto w-full max-w-3xl px-4 pb-6"><BriefingScheduleCard /></div>}
       </SurfaceLayout>
     );
   }
@@ -1917,6 +2205,7 @@ export function AgentsSurface() {
           </TabsList>
           {tabs.includes('feed') && <TabsContent value="feed">{tabBody('feed')}</TabsContent>}
           <TabsContent value="tasks">{tabBody('tasks')}</TabsContent>
+          {live && <BriefingScheduleCard />}
           {tabs.includes('outputs') && <TabsContent value="outputs">{tabBody('outputs')}</TabsContent>}
           <TabsContent value="access">{tabBody('access')}</TabsContent>
         </Tabs>

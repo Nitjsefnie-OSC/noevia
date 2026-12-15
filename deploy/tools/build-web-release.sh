@@ -158,9 +158,19 @@ docker run --rm --entrypoint cat "$image" /app/dist/version.json
 REMOTE_BUILD
   )"
 else
+  # CI only: WEB_QUALIFY_TESTS=0 leaves the in-image client/server test run to the sharded jobs that run the same
+  # files (deploy/tools/web-qualification.sh); NOEVIA_WEB_BUILD_EXTRA_ARGS adds docker build flags (build cache).
+  # A release build sets neither, so it still runs the whole suite inside the build, as before.
+  extra_args=()
+  if [ "${WEB_QUALIFY_TESTS:-1}" = 0 ]; then extra_args+=(--build-arg WEB_QUALIFY_TESTS=0); fi
+  if [ -n "${NOEVIA_WEB_BUILD_EXTRA_ARGS:-}" ]; then
+    read -r -a more_args <<< "$NOEVIA_WEB_BUILD_EXTRA_ARGS"
+    extra_args+=("${more_args[@]}")
+  fi
   docker build ${secret_args[@]+"${secret_args[@]}"} -f "$dockerfile" \
     --build-arg "COWORK_VERSION=$sha" \
     --build-arg REQUIRE_RELEASE_VERSION=1 \
+    ${extra_args[@]+"${extra_args[@]}"} \
     "${oci_args[@]}" \
     -t "$image" "$tree"
   stamped="$(docker run --rm --entrypoint cat "$image" /app/dist/version.json)"

@@ -94,7 +94,7 @@ test('the five core surfaces, the server-gated ones (Spaces, Assistants, AI), an
   const shell = fs.readFileSync(path.join(V2, 'shell', 'AppShell.tsx'), 'utf8');
   // Mobile bottom bar (owner, 2026-11-30): Chat, Agents, Diary and More; Projects sits under More with the other surfaces.
   assert.match(shell, /const TABS: Surface\[\] = \['chat', 'agents', 'diary'\]/);
-  assert.match(shell, /const MORE_SURFACES: Surface\[\] = \['projects', 'engine', 'spaces', 'assistants', 'ai'\]/);
+  assert.match(shell, /const MORE_SURFACES: Surface\[\] = \['projects', 'engine', 'spaces', 'assistants'\]/);
   assert.match(shell, /More/);
 });
 
@@ -265,8 +265,8 @@ test('Agents is a hub with Feed (default), Tasks, Outputs and Access sub-tabs', 
   assert.match(agents, /t\('agents\.access\.vault'\)/);
   assert.match(agents, /t\('agents\.access\.suggested'\)/);
   assert.match(agents, /<TabsTrigger value="desktop">\{t\('agents\.insp\.browser'\)\}<\/TabsTrigger>/);
-  assert.match(agents, /t\('agents\.desktop\.youControl'\)/);
-  assert.match(agents, /t\('agents\.desktop\.snapshot'\)/);
+  assert.match(agents, /t\('agents\.desktop\.start'\)/);
+  assert.match(agents, /t\('agents\.desktop\.end'\)/);
   const mock = fs.readFileSync(path.join(V2, 'data', 'mock.ts'), 'utf8');
   assert.match(mock, /CHANNELS = \['server-management', 'school', 'small-business'\]/);
   for (const g of ['Files & docs', 'Mail', 'Calendar', 'Server \/ SSH', 'Encrypted credentials vault', 'Remote browser container']) {
@@ -315,7 +315,7 @@ test('Phase 2: v2 runs on the live API (session, chat lists, transcript, stream)
 
 test('Phase 2: the rail lists Projects once (the surface row hides while the Projects section shows)', () => {
   const rail = fs.readFileSync(path.join(V2, 'shell', 'Rail.tsx'), 'utf8');
-  assert.match(rail, /ORDER\.filter\(\(s\) => !\(hideProjects && s === 'projects'\) && !\(hideChat && s === 'chat'\) && surfaceVisible\(s, facts\)\)/);
+  assert.match(rail, /RAIL_ORDER\.filter\(\(s\) => !\(hideProjects && s === 'projects'\) && !\(hideChat && s === 'chat'\) && !\(omitSurfaces && omitSurfaces\.includes\(s\)\) && surfaceVisible\(s, facts\)\)/);
   assert.match(rail, /hideProjects=\{projectsShown\}/);
 });
 

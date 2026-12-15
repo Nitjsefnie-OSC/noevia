@@ -60,7 +60,7 @@ test('10c: Simple preset renders 3-tab bar (Chat / Tasks / Make) and navigates t
     await d.settle(60);
     assert.ok(d.qa('[data-make-card]').length >= 2, 'starter cards restored');
 
-    assert.equal(d.q('[data-make-channels]'), null, 'no local-only mock channels preview');
+    assert.ok(d.q('[data-make-channels]'), 'channels section wired to /api/channels');
   });
 });
 

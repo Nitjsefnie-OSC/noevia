@@ -40,14 +40,11 @@ test('agent rail: the agent places come first, apps show only while they answer,
     const picked = [];
     await mountRail(d, { agentNav: { health: { noevia: true, hermes: false, n8n: true }, active: null, onPick: (id) => picked.push(id) } });
     await d.waitFor(() => d.q('[data-agent-rail]'), { what: 'agent rail' });
-    assert.deepEqual(rowText(d), ['New task', 'Tasks', 'Workflows', 'Machines', 'Activity'], 'Hermes is absent while it does not answer');
+    assert.deepEqual(rowText(d), ['New task', 'Tasks', 'Workflows', 'Models'], 'Hermes is absent while it does not answer');
     const tasks = d.byText('[data-agent-rail] button', 'Tasks');
     assert.equal(tasks.getAttribute('aria-current'), 'page', 'Tasks is current on the Agents home');
 
-    await d.click(d.byText('[data-agent-rail] button', 'Activity'));
-    assert.equal(d.w.location.hash, '#/agents/feed', 'Activity opens the existing Feed');
-    await d.settle();
-    assert.equal(d.byText('[data-agent-rail] button', 'Activity').getAttribute('aria-current'), 'page');
+
 
     await d.click(d.byText('[data-agent-rail] button', 'Workflows'));
     assert.equal(window.location.hash, '#/agents/workflows', 'Workflows opens the native #/agents/workflows surface');

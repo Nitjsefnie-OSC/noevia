@@ -218,6 +218,7 @@ pub async fn serve(
         "/api/diary" => return bare(app, req, path).await,
         "/api/diary/context" => return context(app, conn, req, path).await,
         "/api/diary/local-exchange" => return local_exchange(app, req, path).await,
+        "/api/diary/tag-suggestions" => return tag_suggestions(app, req, path).await,
         _ => {}
     }
     if let Some(id) = path
@@ -232,6 +233,76 @@ pub async fn serve(
         return app.proxy.forward(conn.peer, req).await;
     };
     proxied(app, req, path, route).await
+}
+
+/// `POST /api/diary/tag-suggestions {path}`: tags for one saved Diary file of the signed-in person
+/// (diary_tag_suggest.rs). The file is read through the same per-account Diary read as
+/// `POST /api/diary/file`, so a path is only ever looked up in the caller's own Diary: another
+/// person's file is not found, never answered. Read-only, nothing is written or sent anywhere.
+async fn tag_suggestions(app: &Arc<App>, req: Request<Body>, path: String) -> Response<Body> {
+    let (parts, body) = req.into_parts();
+    let (diary, ctx, request) = match diary_ctx(app, &parts, &path).await {
+        Ok(found) => found,
+        Err(answer) => return *answer,
+    };
+    let _ = request;
+    if parts.method != Method::POST {
+        return error(405, "method not allowed");
+    }
+    let user = ctx.identity.user.id.clone();
+    let limited = app
+        .llm_rate
+        .lock()
+        .map(|mut r| r.limited(&format!("diary-tags:{user}"), 30, 60_000, identity::now_ms()))
+        .unwrap_or(false);
+    if limited {
+        return error(429, "Too many tag suggestions. Wait a minute and try again.");
+    }
+    let object = match read_object(body, 4096).await {
+        Ok(o) => o,
+        Err(answer) => return *answer,
+    };
+    let Some(file) = object
+        .get("path")
+        .as_str()
+        .filter(|p| !p.is_empty() && p.len() <= 1024 && !p.contains('\0'))
+        .map(str::to_owned)
+    else {
+        return error(400, "path required");
+    };
+    let read = server_diary::Request {
+        method: "POST".to_owned(),
+        target: "/api/diary/file".to_owned(),
+        content_length: None,
+    };
+    let wanted = serde_json::json!({ "path": file }).to_string();
+    let reply = diary
+        .serve_proxy(Route::File, ctx, read, Body::from(wanted), false)
+        .await;
+    if reply.status != 200 {
+        return into_response(reply);
+    }
+    let ReplyBody::Json(text) = reply.body else {
+        return error(502, "The Diary file could not be read.");
+    };
+    let content = serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .map(|v| v.get("content").and_then(|c| c.as_str()).map(str::to_owned));
+    let Some(content) = content else {
+        return error(502, "The Diary file could not be read.");
+    };
+    let Some(content) = content else {
+        return error(404, "That Diary file does not exist.");
+    };
+    let suggestions: Vec<serde_json::Value> = crate::diary_tag_suggest::suggest(&content)
+        .into_iter()
+        .map(|s| serde_json::json!({ "tag": s.tag, "score": s.score }))
+        .collect();
+    json_text(
+        200,
+        serde_json::json!({ "path": file, "suggestions": suggestions, "source": "saved-text" })
+            .to_string(),
+    )
 }
 
 /// `/api/diary`: no handler in Node. Past the gate it is the unknown-path answer.

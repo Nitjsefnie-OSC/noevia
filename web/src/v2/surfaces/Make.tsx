@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react';
+import { apiFetch } from '../../shared/api';
+import { useEffect, useMemo, useState } from 'react';
 import { BookOpen, FolderKanban, LayoutGrid, ListChecks, MessageSquare, Search, Users } from 'lucide-react';
 import { Input } from '../components/ui/input';
 import { Column, SurfaceLayout } from '../shell/SurfaceLayout';
@@ -16,6 +17,74 @@ export function MakeSurface() {
   const facts = useNavFacts();
   const { projects, chats } = useWorkspace();
   const [query, setQuery] = useState('');
+  const [channels, setChannels] = useState<Array<{ id: string; name: string; createdAt?: number }>>([]);
+  const [newChannel, setNewChannel] = useState('');
+  const [chBusy, setChBusy] = useState(false);
+  const [chError, setChError] = useState<string | null>(null);
+  const [chAllowed, setChAllowed] = useState(true);
+  const [confirmDel, setConfirmDel] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    apiFetch('/api/channels')
+      .then((r) => {
+        if (r.status === 403) {
+          if (active) setChAllowed(false);
+          return null;
+        }
+        return r.ok ? r.json() : Promise.reject(new Error('status ' + r.status));
+      })
+      .then((data) => {
+        if (!active || data === null) return;
+        setChannels(Array.isArray(data?.channels) ? data.channels : []);
+      })
+      .catch(() => { if (active) setChError(t('shell.make.channelsLoadError')); });
+    return () => { active = false; };
+  }, []);
+
+  const createChannel = async () => {
+    const name = newChannel.trim();
+    if (!name) return;
+    setChBusy(true);
+    setChError(null);
+    try {
+      const r = await apiFetch('/api/channels', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name }),
+      });
+      if (!r.ok) {
+        setChError(t('shell.make.channelsCreateError'));
+        return;
+      }
+      const data = await r.json();
+      if (data?.channel) setChannels((prev) => [...prev, data.channel]);
+      setNewChannel('');
+    } catch {
+      setChError(t('shell.make.channelsCreateError'));
+    } finally {
+      setChBusy(false);
+    }
+  };
+
+  const removeChannel = async (id: string) => {
+    setChBusy(true);
+    setChError(null);
+    try {
+      const r = await apiFetch(`/api/channels/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      if (!r.ok) {
+        setChError(t('shell.make.channelsDeleteError'));
+        return;
+      }
+      setChannels((prev) => prev.filter((c) => c.id !== id));
+      setConfirmDel(null);
+    } catch {
+      setChError(t('shell.make.channelsDeleteError'));
+    } finally {
+      setChBusy(false);
+    }
+  };
+
 
   const starters = useMemo(() => {
     const all: { id: string; surface: SurfaceId; title: string; desc: string; icon: typeof MessageSquare; run: () => void }[] = [
@@ -86,6 +155,60 @@ export function MakeSurface() {
           {(projects.length > 0 || chats.length > 0) && (
             <p className="text-xs text-fg-subtle">{t('shell.make.workspaceCounts', { chats: String(chats.length), projects: String(projects.length) })}</p>
           )}
+
+          {chAllowed && (
+          <section data-make-channels="" className="flex flex-col gap-3" aria-label={t('shell.make.channelsTitle')}>
+            <h2 className="text-sm font-medium text-fg-muted">{t('shell.make.channelsTitle')}</h2>
+            <form
+              className="flex flex-wrap items-center gap-2"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void createChannel();
+              }}
+            >
+              <Input
+                data-channel-input=""
+                value={newChannel}
+                onChange={(e) => setNewChannel(e.target.value)}
+                placeholder={t('shell.make.channelsPlaceholder')}
+                aria-label={t('shell.make.channelsPlaceholder')}
+                className="min-w-48 flex-1"
+              />
+              <button type="submit" data-channel-create="" disabled={chBusy || !newChannel.trim()} className="btn sm">
+                {t('shell.make.channelsCreate')}
+              </button>
+            </form>
+            {chError && (
+              <p role="alert" data-channel-error="" className="text-xs text-danger">{chError}</p>
+            )}
+            {channels.length === 0 ? (
+              <p data-channels-empty="" className="rounded-lg bg-surface p-4 text-sm text-fg-subtle">{t('shell.make.channelsEmpty')}</p>
+            ) : (
+              <ul data-channels-list="" className="flex flex-col gap-2">
+                {channels.map((ch) => (
+                  <li key={ch.id} data-channel-item={ch.id} className="flex items-center justify-between gap-2 rounded-lg bg-surface px-3 py-2 text-sm">
+                    <span className="truncate font-medium text-fg">#{ch.name}</span>
+                    {confirmDel === ch.id ? (
+                      <span className="flex items-center gap-2">
+                        <button type="button" data-channel-confirm-delete={ch.id} disabled={chBusy} onClick={() => void removeChannel(ch.id)} className="btn sm danger">
+                          {t('shell.make.channelsConfirmDelete')}
+                        </button>
+                        <button type="button" onClick={() => setConfirmDel(null)} className="btn sm ghost">
+                          {t('shell.make.channelsCancel')}
+                        </button>
+                      </span>
+                    ) : (
+                      <button type="button" data-channel-delete={ch.id} onClick={() => setConfirmDel(ch.id)} className="btn sm ghost">
+                        {t('shell.make.channelsDelete')}
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+          )}
+
         </div>
       </Column>
     </SurfaceLayout>

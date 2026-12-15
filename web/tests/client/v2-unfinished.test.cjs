@@ -211,8 +211,8 @@ test('Agents Tasks tab: OFF without the backend shows only the live code tasks; 
 test('Agents source: one Briefing layout, no inspector, no composer or run in the normal view; the Feed tab needs the backend', () => {
   const agents = read('surfaces', 'Agents.tsx');
   assert.match(agents, /const mode = unfinished \? layout\.agentMode : 'briefing'/);
-  assert.match(agents, /const tabs: readonly AgentTab\[\] = unfinished \? AGENT_TABS : live \? \['feed', 'tasks', 'access'\] : \['tasks', 'access'\]/);
-  assert.match(agents, /const inspector = unfinished \? <Inspector/);
+  assert.match(agents, /const tabs: readonly AgentTab\[\] = unfinished \? AGENT_TABS : live \? \['feed', 'tasks', 'outputs', 'access'\] : \['tasks', 'access'\]/);
+  assert.match(agents, /const inspector = <Inspector/);
   assert.match(agents, /\{!lean && <Composer/);
   assert.match(agents, /onBrowser=\{unfinished \? \(\) => openInspector\('desktop'\) : undefined\}/);
   assert.match(agents, /onAddChannel=\{unfinished \?/);

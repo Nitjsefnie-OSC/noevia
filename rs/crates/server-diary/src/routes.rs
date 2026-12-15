@@ -25,6 +25,7 @@ use crate::config::DiaryConfig;
 use crate::exchanges;
 use crate::js_raw;
 use crate::local_exchange::{self, ExchangeHold, ExchangeRefusal};
+use crate::on_this_day;
 use crate::tenant::{workspace_dir, Content, StorageIdentity, Tenant};
 use bytes::Bytes;
 use http_body::Body;
@@ -126,10 +127,12 @@ pub enum Route {
     StorageStatus,
     /// `GET` and `POST /api/diary/exchanges` (sbstndalton/noevia#2206).
     Exchanges,
+    /// `GET /api/diary/on-this-day?tz=`: the person's entries from this month and day in earlier years.
+    OnThisDay,
 }
 
 impl Route {
-    pub const PATHS: [&'static str; 14] = [
+    pub const PATHS: [&'static str; 15] = [
         "/api/diary/files",
         "/api/diary/file",
         "/api/diary/workspace-trash",
@@ -144,6 +147,7 @@ impl Route {
         "/api/diary/workspace-import",
         "/api/diary/storage-status",
         "/api/diary/exchanges",
+        "/api/diary/on-this-day",
     ];
 
     /// The exact pathname only: core compares `p === '/api/diary/...'`.
@@ -163,6 +167,7 @@ impl Route {
             "/api/diary/workspace-import" => Some(Route::WorkspaceImport),
             "/api/diary/storage-status" => Some(Route::StorageStatus),
             "/api/diary/exchanges" => Some(Route::Exchanges),
+            "/api/diary/on-this-day" => Some(Route::OnThisDay),
             _ => None,
         }
     }
@@ -407,6 +412,7 @@ struct Query {
     search: String,
     month: Option<String>,
     day: Option<String>,
+    tz: Option<String>,
 }
 
 fn query_of(target: &str) -> Query {
@@ -427,11 +433,16 @@ fn query_of(target: &str) -> Query {
                 .query_pairs()
                 .find(|(k, _)| k == "day")
                 .map(|(_, v)| v.into_owned()),
+            tz: url
+                .query_pairs()
+                .find(|(k, _)| k == "tz")
+                .map(|(_, v)| v.into_owned()),
         },
         None => Query {
             search: String::new(),
             month: None,
             day: None,
+            tz: None,
         },
     }
 }
@@ -715,6 +726,12 @@ impl Diary {
                 self.storage_status(&ctx).await
             }
             Route::Exchanges => self.exchanges(&ctx, method, query.day, body).await,
+            Route::OnThisDay => {
+                if method != "GET" {
+                    return not_allowed();
+                }
+                self.on_this_day_at(&ctx, query.tz.as_deref(), now_ms()).await
+            }
         }
     }
 
@@ -1089,6 +1106,83 @@ impl Diary {
                 ("todayLog", truthy_or(log, &empty).clone()),
                 ("standing", truthy_or(body.get("standing"), &empty).clone()),
             ]),
+        )
+    }
+
+    /// `GET /api/diary/on-this-day`: this person's entries dated today's month and day in earlier years, newest year first,
+    /// each as a short excerpt. "Today" is the date in `tz` at `now_ms`. Only the caller's own tenant is read; a failure of the
+    /// Diary is a failure here (the page says so), never an empty list that would read as "nothing on this day".
+    pub async fn on_this_day_at(&self, ctx: &Ctx, tz: Option<&str>, now_ms: i64) -> Reply {
+        if !ctx.identity.user.diary_enabled {
+            return disabled();
+        }
+        let Some(zone) = on_this_day::parse_zone(tz) else {
+            return error_reply(400, "Unknown time zone");
+        };
+        let Some(today) = on_this_day::today_in(zone, now_ms) else {
+            return internal();
+        };
+        let answer = |entries: Vec<JValue>| {
+            json_reply(
+                200,
+                &JValue::obj([
+                    ("today", JValue::Str(today.format("%Y-%m-%d").to_string())),
+                    ("timezone", JValue::Str(zone.name().to_owned())),
+                    ("entries", JValue::Arr(entries)),
+                ]),
+            )
+        };
+        let listed = match self.read_json(ctx, "/api/months").await {
+            Ok(r) if r.ok => r,
+            Ok(r) if coded(&r).is_some() || r.status >= 500 || matches!(r.status, 401 | 403) => {
+                return relay_failure(&r)
+            }
+            Err(e) => return call_failed(e),
+            Ok(_) => return answer(Vec::new()),
+        };
+        let ids: Vec<String> = month_list(&listed)
+            .iter()
+            .filter_map(|m| m.get("id").as_str().map(str::to_owned))
+            .collect();
+        let mut found: Vec<(chrono::NaiveDate, String)> = Vec::new();
+        for id in on_this_day::months_to_read(today, &ids) {
+            let reply = match self
+                .read_json(ctx, &format!("/api/day?month={}", encode_uri_component(&id)))
+                .await
+            {
+                Ok(r) if r.ok => r,
+                Ok(r) if coded(&r).is_some() || upstream_down(r.status) => return relay_failure(&r),
+                Err(e) => return call_failed(e),
+                Ok(_) => return internal(),
+            };
+            let body = reply.body.unwrap_or(JValue::Undefined);
+            let log = match body.get("log") {
+                JValue::Undefined | JValue::Null => body.get("today_log"),
+                other => other,
+            };
+            let text = log.as_str().unwrap_or("");
+            for (date, day_text) in on_this_day::split_days(text) {
+                if on_this_day::matches_today(today, date) {
+                    if let Some(excerpt) = on_this_day::excerpt(&day_text) {
+                        found.push((date, excerpt));
+                    }
+                }
+            }
+        }
+        found.sort_by(|a, b| b.0.cmp(&a.0));
+        found.dedup_by(|a, b| a.0 == b.0);
+        found.truncate(on_this_day::MAX_ENTRIES);
+        answer(
+            found
+                .into_iter()
+                .map(|(date, excerpt)| {
+                    JValue::obj([
+                        ("year", JValue::Num(f64::from(chrono::Datelike::year(&date)))),
+                        ("day", JValue::Str(date.format("%Y-%m-%d").to_string())),
+                        ("excerpt", JValue::Str(excerpt)),
+                    ])
+                })
+                .collect(),
         )
     }
 
