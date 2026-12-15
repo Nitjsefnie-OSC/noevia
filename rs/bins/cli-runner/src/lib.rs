@@ -301,13 +301,15 @@ fn login_id() -> std::io::Result<String> {
 impl Inner {
     async fn connection(self: Arc<Self>, stream: UnixStream) {
         // Only web (or root) may talk to the runner; never an account's CLI.
-        if let Ok(cred) = stream.peer_cred() {
-            let uid = cred.uid();
-            let allowed =
-                !self.cfg.privileged || uid == 0 || self.cfg.peer_uid.is_some_and(|p| p == uid);
-            if !allowed || (self.cfg.privileged && uid >= self.cfg.uid_base) {
-                return;
-            }
+        // SEC-1 R4: fail closed. A peer whose credentials cannot be read is not served.
+        let Ok(cred) = stream.peer_cred() else {
+            return;
+        };
+        let uid = cred.uid();
+        let allowed =
+            !self.cfg.privileged || uid == 0 || self.cfg.peer_uid.is_some_and(|p| p == uid);
+        if !allowed || (self.cfg.privileged && uid >= self.cfg.uid_base) {
+            return;
         }
         let (read, mut write) = stream.into_split();
         let mut reader =
@@ -363,6 +365,11 @@ impl Inner {
                 let Some(l) = self.find(hash, cli, req.login_id.as_deref()) else {
                     return Answer::refused(Refusal::NotFound);
                 };
+                // SEC-1 R1: agy's sign-in terminal is the stdin of `agy acp --login`, an ACP JSON-RPC channel. Only
+                // what a person types for the sign-in code may reach it (login::agy_input_allowed).
+                if cli == Cli::Agy && !login::agy_input_allowed(d.as_bytes()) {
+                    return Answer::refused(Refusal::BadRequest);
+                }
                 let res = tokio::task::spawn_blocking(move || l.input(d.as_bytes())).await;
                 match res {
                     Ok(Ok(())) => Answer::ok(),

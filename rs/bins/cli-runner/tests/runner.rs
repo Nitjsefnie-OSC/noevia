@@ -458,6 +458,80 @@ fn another_accounts_login_is_not_found() {
     assert_eq!(r.call(&q).0.refusal, Some(Refusal::NotFound));
 }
 
+/// Starts `user`'s login to `cli` and waits for the fake's code prompt. Returns the login id.
+fn start_login_at_prompt(r: &Runner, user: &str, cli: Cli) -> String {
+    let (a, _, raw0) = r.call(&r.req(user, Op::Login, Some(cli)));
+    assert!(a.ok, "login: {raw0}");
+    let id = a.login_id.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let mut q = r.req(user, Op::Events, Some(cli));
+        q.login_id = Some(id.clone());
+        let mut s = UnixStream::connect(r.sock()).unwrap();
+        let mut line = serde_json::to_vec(&q).unwrap();
+        line.push(b'\n');
+        s.write_all(&line).unwrap();
+        let got = read_for(&mut s, Duration::from_millis(500));
+        if got.contains("code") && got.contains("> ") || got.contains("code: ") {
+            return id;
+        }
+        assert!(Instant::now() < deadline, "no prompt: {got}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// SEC-1 R1: the agy sign-in terminal is `agy acp --login`'s JSON-RPC stdin. A JSON-RPC message (or anything but a
+/// sign-in code) is refused before it reaches agy; the code itself still signs in. The fake agy reads the first line
+/// it gets as the code: had the JSON reached it, it would answer "Invalid code." and exit, and the good code after it
+/// would find the login ended.
+#[test]
+fn the_agy_sign_in_terminal_takes_a_code_only() {
+    let t = tempfile::tempdir().unwrap();
+    let r = Runner::start(t.path());
+    let id = start_login_at_prompt(&r, A, Cli::Agy);
+    for bad in [
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/new\",\"params\":{\"cwd\":\"/\",\"mcpServers\":[]}}\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"session/prompt\",\"params\":{}}\n",
+        "good code\n",
+        "\u{1b}[200~good-code\u{1b}[201~",
+    ] {
+        let mut q = r.req(A, Op::Input, Some(Cli::Agy));
+        q.login_id = Some(id.clone());
+        q.d = Some(bad.into());
+        let (a, _, raw) = r.call(&q);
+        assert_eq!(a.refusal, Some(Refusal::BadRequest), "{bad:?}: {raw}");
+    }
+    let mut q = r.req(A, Op::Input, Some(Cli::Agy));
+    q.login_id = Some(id.clone());
+    q.d = Some("good-code\n".into());
+    let (a, _, raw) = r.call(&q);
+    assert!(a.ok, "the code itself is accepted: {raw}");
+    let mut ev = r.req(A, Op::Events, Some(Cli::Agy));
+    ev.login_id = Some(id);
+    let (_, events, raw) = r.call(&ev);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::Exit { code: 0, .. })),
+        "agy signed in with the code, so nothing refused reached it: {raw}"
+    );
+    let (a, _, raw) = r.call(&r.req(A, Op::Status, Some(Cli::Agy)));
+    assert_eq!(a.providers.unwrap()[0].state, "signed_in", "{raw}");
+}
+
+/// The filter is agy's only: Claude's sign-in terminal still takes any text (the CLI's own prompt reads it).
+#[test]
+fn the_claude_sign_in_terminal_is_not_filtered() {
+    let t = tempfile::tempdir().unwrap();
+    let r = Runner::start(t.path());
+    let id = start_login_at_prompt(&r, A, Cli::Claude);
+    let mut q = r.req(A, Op::Input, Some(Cli::Claude));
+    q.login_id = Some(id);
+    q.d = Some("{\"x\": 1} with spaces\n".into());
+    let (a, _, raw) = r.call(&q);
+    assert!(a.ok, "{raw}");
+}
+
 /// Kernel isolation (plan §E4): account B's process cannot read account A's home. Needs root (the
 /// runner must setuid); without it this test does not run and says so.
 #[test]
