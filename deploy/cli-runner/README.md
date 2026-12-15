@@ -107,14 +107,16 @@ person signs in again (one click and the provider's own page); no backup can eve
   when the check refuses is to make sure nothing of the homes is mounted when it returns: `release-hooks.sh stop`, or,
   if that fails (it does not depend on the caller's working directory), `docker stop` of the two containers by name
   and `cli-homes.sh close`; then it verifies the homes are neither open nor mounted, and alerts when they still are.
+  As a last resort it detaches a stuck mount lazily (`umount -l`) and asks for a deferred close of a mapping still
+  held (`cryptsetup close --deferred`); a later `open` reuses that mapping, and the removal fires at the next full close.
 
 ## Image and pins
 
 `Dockerfile` builds `cli-runner` from an `rs-pins/` snapshot (sha256-checked) and copies the CLIs staged by
 `stage-cli-pins.sh` from `pins.env` (each sha256/sha512 checked at staging and again in the build). Nothing is
 downloaded at run time; auto-update is off. Empty pins leave a CLI out of the image ("Not installed").
-`assemble-release.sh` does not stage this context yet: the pin pull request that sets `NOEVIA_RS_REF` to the merged
-noevia-rs commit adds `noevia/deploy/cli-runner` to its context list.
+`NOEVIA_RS_REF` pins the `rs/` subtree (`ARG NOEVIA_RS_SUBTREE=rs`) of a main commit of this repo; `assemble-release.sh`
+stages it with the other image contexts, and `deploy/tools/stage-rs-pins.sh deploy/cli-runner` stages it by hand.
 
 ## Network (slice 1b)
 

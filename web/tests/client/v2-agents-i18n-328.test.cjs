@@ -92,7 +92,7 @@ test('#328 (a) every agents.* key Agents.tsx asks for is in all nine catalogues,
   }
   const value = (text, key) => { const m = new RegExp(`"${key.replace(/\./g, '\\.')}": ("(?:[^"\\\\]|\\\\.)*")`).exec(text); return m && JSON.parse(m[1]); };
   const en = cat('en-GB'); const de = cat('de-DE');
-  for (const key of ['agents.draft.placeholder', 'agents.draft.ask', 'agents.draft.askLong', 'agents.draft.send', 'agents.draft.started']) {
+  for (const key of ['agents.draft.placeholder', 'agents.draft.ask', 'agents.draft.askHint', 'agents.draft.send', 'agents.draft.started']) {
     assert.ok(value(en, key), `en-GB ${key}`);
     assert.notEqual(value(de, key), value(en, key), `de-DE ${key} is translated`);
   }

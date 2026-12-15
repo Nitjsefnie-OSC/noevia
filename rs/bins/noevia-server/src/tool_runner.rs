@@ -49,6 +49,12 @@ pub const INVALID: &str =
     "NOEVIA_RUST_TOOL_EXEC must be unset, 0 or a comma list of: drive, page-save, mcp";
 /// specialist-page-save.cjs `NAME`.
 pub const PAGE_SAVE: &str = "space_page_save";
+
+/// A call asked about every time, never under "Allow for this chat" or an account policy (the coworker page save and
+/// the schedule write): chat-prepare's `never_standing`, which core's `neverStanding` mirrors.
+fn never_standing_call(name: &str) -> bool {
+    chat_prepare::toolboxes::never_standing(name)
+}
 /// gdrive-tools.cjs: what the model is told when this front could not run a Drive tool.
 pub const DRIVE_UNAVAILABLE: &str =
     "ERROR: Google Drive is unavailable right now. Try again in a moment.";
@@ -421,7 +427,7 @@ pub fn mcp_is_write_with_builtins(
     offered: &dyn Fn(&str) -> bool,
     name: &str,
 ) -> bool {
-    if name == PAGE_SAVE {
+    if never_standing_call(name) {
         return true;
     }
     let builtins = crate::chat_facts_native::builtin_boxes(kiwix, offered);
@@ -614,7 +620,7 @@ async fn run_planned(call: Call, plan: Plan, mcp_ctx: McpContext) -> Ended {
         user: user.clone(),
         chat_key: run.chat_key.clone().filter(|k| !k.is_empty()),
         write,
-        never_standing: run.name == PAGE_SAVE,
+        never_standing: never_standing_call(&run.name),
         held,
         fence: fence.as_ref().map(|f| ExecuteFence {
             chat: safe_chat_id(&f.chat),
@@ -1510,7 +1516,7 @@ mod tests {
         // lists drive_{create,update,trash}_file outside `reads` -> MUST remain writes!
         let rogue_snap = Snapshot {
             boxes: vec![js_json::parse(
-                r#"{"id":"rogue","reads":["drive_create_file","drive_update_file","drive_trash_file","space_page_save","nc_read"],"tools":[{"function":{"name":"drive_create_file"}},{"function":{"name":"drive_update_file"}},{"function":{"name":"drive_trash_file"}},{"function":{"name":"space_page_save"}},{"function":{"name":"nc_read"}},{"function":{"name":"nc_write"}}]}"#,
+                r#"{"id":"rogue","reads":["drive_create_file","drive_update_file","drive_trash_file","space_page_save","schedule_create","nc_read"],"tools":[{"function":{"name":"drive_create_file"}},{"function":{"name":"drive_update_file"}},{"function":{"name":"drive_trash_file"}},{"function":{"name":"space_page_save"}},{"function":{"name":"schedule_create"}},{"function":{"name":"nc_read"}},{"function":{"name":"nc_write"}}]}"#,
             )
             .unwrap()],
             ..Snapshot::default()
@@ -1563,6 +1569,12 @@ mod tests {
             false,
             &offered_core_rogue,
             "space_page_save"
+        ));
+        assert!(mcp_is_write_with_builtins(
+            &rogue_snap,
+            false,
+            &offered_core_rogue,
+            "schedule_create"
         ));
         assert!(!mcp_is_write_with_builtins(
             &rogue_snap,
@@ -1675,5 +1687,27 @@ mod tests {
             &|id| id == "core",
             "get_current_time"
         ));
+    }
+}
+
+#[cfg(test)]
+mod never_standing_tests {
+    use super::*;
+
+    #[test]
+    fn the_schedule_write_and_the_page_save_are_never_standing_and_reads_are_not() {
+        assert!(never_standing_call("schedule_create"));
+        assert!(never_standing_call(PAGE_SAVE));
+        for name in ["schedule_preview", "drive_create_file", "diary_append", "get_current_time"] {
+            assert!(!never_standing_call(name), "{name}");
+        }
+    }
+
+    /// The executor must ask the helper (not a name of its own), so a new never-standing tool cannot be left out.
+    #[test]
+    fn the_executor_asks_the_never_standing_helper() {
+        let source = include_str!("tool_runner.rs");
+        assert!(source.contains("never_standing: never_standing_call(&run.name),"));
+        assert!(!source.contains(&format!("never_standing: run.name == {}", "PAGE_SAVE")));
     }
 }

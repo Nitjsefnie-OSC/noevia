@@ -1,6 +1,6 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useActiveTasks } from '../data/active-tasks';
-import { Bot, Cpu, FolderKanban, LayoutGrid, ListChecks, MessageSquare, MoreHorizontal, Search, Settings, Users, Workflow, X } from 'lucide-react';
+import { Bot, BookOpen, Cpu, FolderKanban, LayoutGrid, ListChecks, MessageSquare, MoreHorizontal, Search, Settings, Users, Workflow, X } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Button } from '../components/ui/button';
 import { useIsMobile, useIsTablet, useIsWide } from '../lib/use-mobile';
@@ -10,7 +10,9 @@ import { TooltipProvider } from '../components/ui/tooltip';
 import { Sheet, SheetClose, SheetContent, SheetDescription, SheetTitle } from '../components/ui/sheet';
 import { Drawer, DrawerContent, DrawerDescription, DrawerTitle } from '../components/ui/drawer';
 import { ScrollArea } from '../components/ui/scroll-area';
-import { AccountRow, RAIL_SEARCH_EVENT, Rail, RailSections, SURFACE_META } from './Rail';
+import { ProfileButton, Rail, RailList, RailPrimary, SURFACE_META } from './Rail';
+import { CommandPalette, openPalette } from './CommandPalette';
+import { railModeOf } from './rail-mode';
 import { hashCommand, renamedHash, requestArchivedList, entryNotice, setEntryNotice, subscribeEntryNotice } from '../lib/entry-routes';
 import { go, hashIsUnknownSurface, useSubroute, useSurface, type Surface } from './routes';
 import { resolveSurface, surfaceVisible } from '../lib/unfinished-model';
@@ -30,9 +32,9 @@ import { ChatSurface } from '../surfaces/Chat';
 import { EngineAnimation } from '../surfaces/EngineAnimation';
 import { useDevicesStream } from '../data/engine-devices-stream';
 import { useFeature } from '../data/features';
-import { ModeSwitch, ModeSwitchPending, useStartMode } from './ModeSwitch';
+import { MODE_LABEL, ModeSwitch, ModeSwitchPending, useStartMode } from './ModeSwitch';
 import { MoreAgentStop } from './AgentStop';
-import { AGENT_MODE, CLASSIC_MODE, DIARY_MODE, isAgentView, modeOfRoute, setModeIntent, useModeIntent } from './mode-intent';
+import { AGENT_MODE, CLASSIC_MODE, DIARY_MODE, modeOfRoute, setModeIntent, useModeIntent } from './mode-intent';
 import { WorkspaceBar, WorkspaceFrame, useActiveWorkspace, useWorkspaceHealth } from './WorkspaceBar';
 import { useFeatureFlagState } from '../../shared/features/useFeatureFlags';
 import { WORKSPACES, offeredWorkspaces, visibleWorkspaces, workspaceForKey, workspaceHash, type WorkspaceId } from '../data/workspaces';
@@ -118,10 +120,13 @@ export function AppShell() {
     CLASSIC_MODE,
     ...(surfaceVisible('diary', facts) || switchMode === DIARY_MODE ? [DIARY_MODE] : []),
   ];
-  // One rule for the switch, the rail and the phone bar: Agents, an embedded app, or Engine opened as Machines.
-  const agentView = canOpenAgent && isAgentView(surface, activeApp, modeIntent);
+  // One rule for the switch, the rail and the phone bar: the mode above. A page that belongs to no mode (Settings, Engine) keeps the mode you were in, so opening
+  // Settings from Agents keeps the Agents rail (L38-008).
+  const railMode = railModeOf(switchMode);
+  const agentView = railMode === 'agents';
   const subroute = useSubroute();
   const onAgentsHome = surface === 'agents' && !activeApp;
+  const homeHref = !agentsProbed || canOpenAgent ? '#/agents' : '#/chat';
   const aiProbed = useAiProbeSettled();
   const areasSettled = useAreas().settled;
   // A deep link to a surface the server may not have (Agents, Spaces, Assistants, AI) waits for that surface's probe instead of flashing Chat.
@@ -233,12 +238,8 @@ export function AppShell() {
         return;
       }
       const k = e.key.toLowerCase();
-      if (k === 'k' && !e.shiftKey) {
-        e.preventDefault();
-        if (isMobile) setHistoryOpen(true);
-        if (railCollapsed) setRailCollapsed(false);
-        window.setTimeout(() => window.dispatchEvent(new Event(RAIL_SEARCH_EVENT)), 0);
-      } else if (k === ',') {
+      // ⌘K is the command palette's own (CommandPalette.tsx): the same box in every mode.
+      if (k === ',') {
         e.preventDefault();
         openSettingsPage();
       } else if (k === '/' && !e.shiftKey) {
@@ -251,7 +252,7 @@ export function AppShell() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [isMobile, railCollapsed, setRailCollapsed]);
+  }, []);
 
   /** "Reset UI to default": stock theme, appearance, layout, rail and inspector, live and in storage. */
   const resetUi = () => {
@@ -296,6 +297,7 @@ export function AppShell() {
               active={activeApp ?? 'noevia'}
               onPick={pickWorkspace}
               isMobile={isMobile}
+              homeHref={homeHref}
               modeSwitch={!agentsProbed ? <ModeSwitchPending /> : switchModes.length > 1 ? <ModeSwitch mode={switchMode} modes={switchModes} choose={startMode.choose} onModePage={routedMode !== null} /> : null}
             />
           </div>
@@ -303,34 +305,35 @@ export function AppShell() {
           {!isMobile && (
             <Rail
               surface={navSurface}
+              mode={railMode}
               collapsed={collapsed}
               rail={layout.rail}
               onToggle={() => (isTablet ? setTabletRailOpen(!tabletRailOpen) : setRailCollapsed(!railCollapsed))}
               onSettings={() => openSettingsPage()}
               livePanel={roomForPanel ? { open: livePanel, onToggle: () => setLivePanel(!livePanel) } : undefined}
-              agentNav={agentView ? { health, active: activeApp, onPick: pickWorkspace, items: layout.agentRail, recent: layout.agentRecent } : undefined}
+              agentNav={{ health, items: layout.agentRail, recent: layout.agentRecent }}
+              homeHref={homeHref}
             />
           )}
           <main className="flex min-h-0 min-w-0 flex-1 flex-col">
             {layout.preset === 'simple' && !isMobile && (
+              // The Simple bar speaks the same three modes, in the same order and under the same names, as the top switch (it used to say "Tasks"), plus Make.
               <nav data-simple-bar="desktop" aria-label={t('shell.simple.navAria')} className="flex shrink-0 items-center justify-center gap-1 border-b border-border bg-surface px-4 py-1.5">
-                <button type="button" data-simple-tab="chat" onClick={() => go('chat')} aria-current={navSurface === 'chat' ? 'page' : undefined}
-                  className={cn('inline-flex min-h-9 items-center gap-1.5 rounded-full px-3 text-sm transition-colors duration-instant focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand', navSurface === 'chat' ? 'bg-selected font-medium text-fg' : 'text-fg-muted hover:bg-hover hover:text-fg')}>
-                  <MessageSquare className="size-4" strokeWidth={1.75} aria-hidden />
-                  {t('shell.nav.chat')}
-                </button>
-                {surfaceVisible('agents', facts) && (
-                  <button type="button" data-simple-tab="tasks" onClick={() => go('agents', 'tasks')} aria-current={navSurface === 'agents' ? 'page' : undefined}
-                    className={cn('inline-flex min-h-9 items-center gap-1.5 rounded-full px-3 text-sm transition-colors duration-instant focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand', navSurface === 'agents' ? 'bg-selected font-medium text-fg' : 'text-fg-muted hover:bg-hover hover:text-fg')}>
-                    <ListChecks className="size-4" strokeWidth={1.75} aria-hidden />
-                    {t('rail.agent.tasks')}
-                  </button>
-                )}
-                <button type="button" data-simple-tab="make" onClick={() => go('make')} aria-current={navSurface === 'make' ? 'page' : undefined}
-                  className={cn('inline-flex min-h-9 items-center gap-1.5 rounded-full px-3 text-sm transition-colors duration-instant focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand', navSurface === 'make' ? 'bg-selected font-medium text-fg' : 'text-fg-muted hover:bg-hover hover:text-fg')}>
-                  <LayoutGrid className="size-4" strokeWidth={1.75} aria-hidden />
-                  {t('shell.make.title')}
-                </button>
+                {([
+                  ...(surfaceVisible('agents', facts) ? [{ id: 'agents', mode: 'agents', Icon: Bot, label: t(MODE_LABEL.agent) }] : []),
+                  { id: 'chat', mode: 'chat', Icon: MessageSquare, label: t(MODE_LABEL.classic) },
+                  ...(surfaceVisible('diary', facts) ? [{ id: 'diary', mode: 'diary', Icon: BookOpen, label: surfaceLabel(t, 'diary') }] : []),
+                  { id: 'make', mode: 'make', Icon: LayoutGrid, label: t('shell.make.title') },
+                ] as { id: Surface; mode: string; Icon: typeof Bot; label: string }[]).map(({ id, mode, Icon, label }) => {
+                  const current = mode === 'make' ? navSurface === 'make' : navSurface !== 'make' && railMode === mode;
+                  return (
+                    <button key={id} type="button" data-simple-tab={id} onClick={() => go(id)} aria-current={current ? 'page' : undefined}
+                      className={cn('inline-flex min-h-9 items-center gap-1.5 rounded-full px-3 text-sm transition-colors duration-instant focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand', current ? 'bg-selected font-medium text-fg' : 'text-fg-muted hover:bg-hover hover:text-fg')}>
+                      <Icon className="size-4" strokeWidth={1.75} aria-hidden />
+                      {label}
+                    </button>
+                  );
+                })}
               </nav>
             )}
             {notice && (
@@ -364,18 +367,7 @@ export function AppShell() {
                     <span className="size-1.5 rounded-full bg-brand" aria-hidden />
                     {t('shell.pro.badge')}
                   </button>
-                  {/* A plain link, not a health claim: the live pane and Engine > Live show the real state. */}
-                  {engineOn && (
-                  <button
-                    type="button"
-                    data-pro-status-engine=""
-                    onClick={() => go('engine', 'live')}
-                    className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-fg-muted transition-colors duration-instant hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-                  >
-                    <Cpu className="size-3.5" strokeWidth={1.75} aria-hidden />
-                    {t('shell.pro.engine')}
-                  </button>
-                  )}
+                  {/* Engine has one entry, the pill at the top right (it is also the status light), so this bar does not repeat it. */}
                   {surfaceVisible('agents', facts) && (
                     <button
                       type="button"
@@ -482,6 +474,8 @@ export function AppShell() {
           </div>
         </div>
 
+        <CommandPalette />
+
         {isMobile && (
           <>
             <Sheet open={historyOpen} onOpenChange={setHistoryOpen}>
@@ -490,15 +484,16 @@ export function AppShell() {
                     (the same filter field Ctrl/Cmd+K opens) to show and focus its field. L31: title, Search and Close share one bar row, centred on one line. */}
                 <div className="history-head">
                   <SheetTitle className="min-w-0 flex-1 truncate p-0 text-base font-semibold">{t('shell.openHistory')}</SheetTitle>
-                  <button type="button" className="icon-btn min-h-touch min-w-touch" aria-label={t('rail.searchChats')} data-rail-search onClick={() => window.dispatchEvent(new Event(RAIL_SEARCH_EVENT))}><Search className="i" strokeWidth={1.75} /></button>
+                  <button type="button" className="icon-btn min-h-touch min-w-touch" aria-label={t('rail.searchChats')} data-rail-search onClick={() => { setHistoryOpen(false); openPalette(); }}><Search className="i" strokeWidth={1.75} /></button>
                   <SheetClose className="icon-btn" aria-label={t('common.close')}><X className="i" strokeWidth={1.75} /></SheetClose>
                 </div>
                 <SheetDescription>{t('shell.sheetDescription')}</SheetDescription>
                 <ScrollArea className="flex-1 px-2">
-                  {/* Chat, Agents, Diary and More live in the bottom bar, so the sidebar keeps only chats and projects. */}
-                  <RailSections surface={navSurface} collapsed={false} rail={layout.rail.filter((e) => e.id !== 'surfaces')} onNavigate={() => setHistoryOpen(false)} />
+                  {/* The same rail as on a desktop: the mode's primary action and list. The modes themselves are in the bottom bar. */}
+                  <RailPrimary mode={railMode} collapsed={false} onNavigate={() => setHistoryOpen(false)} />
+                  <RailList mode={railMode} surface={navSurface} collapsed={false} rail={layout.rail} agentNav={{ health, items: layout.agentRail, recent: layout.agentRecent }} onNavigate={() => setHistoryOpen(false)} />
                 </ScrollArea>
-                <div className="border-t border-border p-3"><AccountRow collapsed={false} gear onSettings={() => { setHistoryOpen(false); openSettingsPage(); }} /></div>
+                <div className="border-t border-border p-3"><ProfileButton collapsed={false} onSettings={() => { setHistoryOpen(false); openSettingsPage(); }} /></div>
               </SheetContent>
             </Sheet>
             <Drawer open={moreOpen} onOpenChange={setMoreOpen}>
@@ -545,7 +540,7 @@ export function AppShell() {
                       <Settings className="i" strokeWidth={1.75} /> {t('common.settings')}
                     </button>
                   </div>
-                  <div className="more-group more-account"><AccountRow collapsed={false} onSettings={() => { setMoreOpen(false); openSettingsPage(); }} /></div>
+                  <div className="more-group more-account"><ProfileButton collapsed={false} onSettings={() => { setMoreOpen(false); openSettingsPage(); }} /></div>
                 </div>
               </DrawerContent>
             </Drawer>

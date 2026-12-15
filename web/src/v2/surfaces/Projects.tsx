@@ -372,7 +372,7 @@ export function ProjectHome({ project }: { project: Project }) {
         )}
         <EditProjectDialog project={editing} onClose={() => setEditing(null)} />
         <ArchiveDialog project={confirming} onClose={() => setConfirming(null)} onArchive={(p) => { setConfirming(null); void archive.set(p, true).then((ok) => { if (ok) go('projects'); }); }} />
-        <Composer placeholder={t('projects.home.ask', { name: project.name })} project={project} webChat={nextChatId ? { chatId: nextChatId, home: project.id } : undefined} onSend={(text) => { const id = nextChatId ?? uid(); setNext({ projectId: project.id, chatId: uid() }); queueProjectChat({ chatId: id, projectId: project.id, text }); go('chat', id); }} />
+        <Composer placeholder={t('projects.home.ask', { name: project.name })} project={project} toolsChat={nextChatId ? { chatId: nextChatId, home: project.id } : undefined} onSend={(text) => { const id = nextChatId ?? uid(); setNext({ projectId: project.id, chatId: uid() }); queueProjectChat({ chatId: id, projectId: project.id, text }); go('chat', id); }} />
         <div className="flex flex-col">
           <h2 className="pb-2 text-sm font-medium">{t('projects.home.chats')}</h2>
           {chats.length === 0 && <p className="border-t border-border py-3 text-sm text-fg-subtle">{t('projects.home.noChats')}</p>}

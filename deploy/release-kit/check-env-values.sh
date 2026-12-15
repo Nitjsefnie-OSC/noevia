@@ -32,4 +32,19 @@ dep=$(kit_env_dep_gaps "$E") || { echo "env_values_error=env_unreadable"; exit 6
 ddep=$(diary_env_dep_gaps "$E") || { echo "env_values_error=env_unreadable"; exit 64; }
 dep="$dep${dep:+${ddep:+ }}$ddep"
 if [ -n "$dep" ]; then echo "env_values=REFUSED dependencies=[$dep] (the first key is on without the second one set to its required value; set the required switch first, or remove the dependent line with rollback-switch.sh or diary-rollback-switch.sh)"; exit 1; fi
+# #3958: the inference gate's lane secrets, wherever Compose would take them from: 16 to 256 printable characters, or the
+# gate refuses to start (rs/bins/noevia-inference-gate/src/env.rs). Names only, never a value.
+toks=$(kit_kv_sources "$E" "INFERENCE_GATE_USER_TOKEN INFERENCE_GATE_AGENT_TOKEN INFERENCE_GATE_HERMES_AGENT_TOKEN" "${CF[@]}") \
+  || { echo "env_values_error=env_unreadable"; exit 64; }
+short=" "; LC_ALL=C
+while IFS=$'\t' read -r src k v; do
+  [ -n "$k" ] || continue
+  v=${v%$'\r'}
+  # as Compose reads it: one pair of matching quotes off, then surrounding blanks; a blank value is unset, like the gate
+  [[ "$v" =~ ^\"(.*)\"$ || "$v" =~ ^\'(.*)\'$ ]] && v=${BASH_REMATCH[1]}
+  [[ "$v" =~ ^[[:blank:]]*(.*[^[:blank:]])[[:blank:]]*$ ]] && v=${BASH_REMATCH[1]} || continue
+  [[ "$v" =~ ^[[:graph:]]{16,256}$ ]] || [[ "$short" == *" $k "* ]] || short="$short$k "
+done <<<"$toks"
+short=${short# }; short=${short% }
+if [ -n "$short" ]; then echo "env_values=REFUSED tokens=[$short] (a gate lane token must be 16 to 256 printable characters)"; exit 1; fi
 echo "env_values=ok"

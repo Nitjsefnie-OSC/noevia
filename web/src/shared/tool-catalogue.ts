@@ -12,6 +12,8 @@ export interface PermittedBox {
   /** Shipped with noevia, so the client words it from its catalogue by id (#615). */
   inApp?: boolean;
   state: 'available' | 'unavailable'; reason: string | null; reasonCode?: string | null; active: boolean; tools: PermittedTool[];
+  /** L38 PR 8: reads the signed-in person's own data (Diary, files, Drive, mail). Off outside the Diary unless the person turns it on. Present only when true. */
+  personal?: boolean;
 }
 export interface CatalogueEntry {
   key: string; kind: 'box' | 'tool'; boxId: string; boxLabel: string; name: string; label: string;

@@ -31,6 +31,9 @@ pub const MEMORY_SETTINGS: &str = "NOEVIA_FEATURE_MEMORY_SETTINGS";
 /// pinned 23-flag catalog (that catalog and the front/core feature wire are fixed to noevia-core's
 /// registry), so like `aiProviders` it is this operator switch only.
 pub const CLI_SIGN_IN: &str = "NOEVIA_FEATURE_CLI_SIGN_IN";
+/// The `cliTurns` flag (sign-in slice 3b, see [`Config::cli_turns`]): owner-started turns through the account's own
+/// signed-in CLI. An operator switch only, default off; it needs `cliSignIn` too.
+pub const CLI_TURNS: &str = "NOEVIA_FEATURE_CLI_TURNS";
 /// The CLI runner's Unix socket (cli_provider_routes.rs); unset: the routes answer 503.
 pub const CLI_RUNNER_SOCKET: &str = "NOEVIA_CLI_RUNNER_SOCKET";
 /// The runner's capability key file (default: `cap.key` beside the socket).
@@ -149,6 +152,9 @@ pub struct Config {
     /// `NOEVIA_FEATURE_CLI_SIGN_IN` (the `cliSignIn` flag, default off): `/api/cli-providers/*`
     /// (cli_provider_routes.rs); off, every method there is 404 after the session gate.
     pub cli_sign_in: bool,
+    /// `NOEVIA_FEATURE_CLI_TURNS` (the `cliTurns` flag, default off): `POST /api/cli-providers/claude/turn` and
+    /// `…/turn/cancel`; off (or `cliSignIn` off), both are 404 after the session gate.
+    pub cli_turns: bool,
     /// The CLI runner's socket and key file (`NOEVIA_CLI_RUNNER_SOCKET`, `NOEVIA_CLI_RUNNER_KEY_FILE`).
     pub cli_runner: Option<crate::cli_provider_routes::RunnerPaths>,
     /// `NOEVIA_WORKSPACE_N8N_UPSTREAM` (`http://<service name or loopback IP>:<port>`): the n8n workspace
@@ -156,6 +162,11 @@ pub struct Config {
     pub workspace_n8n: Option<crate::workspace_proxy::Target>,
     /// Optional `NOEVIA_N8N_API_KEY` sent server-side as `X-N8N-API-KEY` to `workspace_n8n` (never exposed to clients).
     pub n8n_api_key: Option<zeroize::Zeroizing<String>>,
+    /// Optional `NOEVIA_WORKSPACE_N8N_LOGIN_FILE` (absolute path, 0600 JSON file holding n8n's owner
+    /// `{"email":"...","password":"..."}`): signs the authenticated Noevia administrator in to n8n
+    /// automatically server-side (workspace_proxy.rs). Neither the password nor n8n's session cookie
+    /// reaches the browser. Requires `NOEVIA_WORKSPACE_N8N_UPSTREAM`.
+    pub workspace_n8n_login: Option<crate::workspace_proxy::N8nLogin>,
     /// `NOEVIA_WORKSPACE_HERMES_UPSTREAM`, same form: the Hermes web UI behind `/app/hermes/`. Unset,
     /// the subpath is not proxied (404 as before). A bad value refuses startup.
     pub workspace_hermes: Option<crate::workspace_proxy::Target>,
@@ -935,6 +946,9 @@ impl Config {
         let cli_sign_in = server_features::parse_env(get(CLI_SIGN_IN).as_deref())
             .map_err(|e| format!("{CLI_SIGN_IN}: {e}"))?
             .unwrap_or(false);
+        let cli_turns = server_features::parse_env(get(CLI_TURNS).as_deref())
+            .map_err(|e| format!("{CLI_TURNS}: {e}"))?
+            .unwrap_or(false);
         let cli_runner = crate::cli_provider_routes::RunnerPaths::from_env(
             get(CLI_RUNNER_SOCKET),
             get(CLI_RUNNER_KEY_FILE),
@@ -950,6 +964,22 @@ impl Config {
             .map(|v| v.trim().to_owned())
             .filter(|v| !v.is_empty())
             .map(zeroize::Zeroizing::new);
+        let workspace_n8n_login = match get(crate::workspace_proxy::N8N_LOGIN_FILE_ENV)
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+        {
+            None => None,
+            Some(path) => {
+                if workspace_n8n.is_none() {
+                    return Err(format!(
+                        "{}: needs {} to be set",
+                        crate::workspace_proxy::N8N_LOGIN_FILE_ENV,
+                        crate::workspace_proxy::N8N_ENV
+                    ));
+                }
+                Some(crate::workspace_proxy::read_n8n_login_file(&path)?)
+            }
+        };
         let workspace_hermes = match get(crate::workspace_proxy::HERMES_ENV)
             .map(|v| v.trim().to_owned())
             .filter(|v| !v.is_empty())
@@ -1032,9 +1062,11 @@ impl Config {
             gateway_total_s,
             gateway_idle_s,
             cli_sign_in,
+            cli_turns,
             cli_runner,
             workspace_n8n,
             n8n_api_key,
+            workspace_n8n_login,
             workspace_hermes,
             workspace_hermes_token,
             workspace_ws_recheck,

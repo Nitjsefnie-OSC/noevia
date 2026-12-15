@@ -240,7 +240,7 @@ test('unified shell removes Classic mode toggle while preserving direct native r
     const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
     const { AgentsAvailabilityOverride } = await d.ssr('/src/v2/data/agents-availability.tsx');
     await d.mount(d.React.createElement(AgentsAvailabilityOverride, { value: { available: true, settled: true } }, d.React.createElement(WorkspaceProvider, null, d.React.createElement(ActiveTasksProvider, null, d.React.createElement(AppShell)))));
-    await d.waitFor(() => d.q('[data-agent-rail]'), { what: 'unified agent rail' });
+    await d.waitFor(() => d.q('[data-rail-list="agents"]'), { what: 'unified agent rail' });
     assert.ok(d.q('[data-mode="classic"]'), 'persistent Chat/Agents mode switch visible');
     assert.equal(d.q('[data-agent-rail-more]'), null, 'More in Classic toggle removed');
   });

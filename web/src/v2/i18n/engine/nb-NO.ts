@@ -757,6 +757,7 @@ export const NB_NO_ENGINE: Record<EngineKey, string> = {
   "ai.slots.problem.device_conflict": "En annen plass bruker allerede den plasseringen, så chatten hopper over denne plassen og bruker overleveringslisten.",
   "ai.slots.problem.unknown": "Noe ved denne plassen må sjekkes, så chatten hopper over den inntil videre.",
   "ai.slots.problem.cloud_hold": "Sky er ikke tillatt på denne serveren, så dette hoppes over.",
+  "ai.slots.problem.overflow_unavailable": "En skyleverandør i overleveringslisten kan ikke brukes her lenger, så chatten hopper over den. Fjern den fra listen.",
   "ai.slots.error.unknown_provider": "Den leverandøren er ikke tilgjengelig.",
   "ai.slots.error.provider_disabled": "Den leverandøren er slått av. Slå den på under Leverandører først.",
   "ai.slots.error.model_missing": "Den modellen finnes ikke hos leverandøren.",

@@ -43,8 +43,58 @@ const MORE_TOOLS_JSON: &str = r#"{"type":"function","function":{"name":"more_too
 /// `automaticHead`: the defaults and the Project documents box, resolved before any addition.
 const HEAD: [&str; 2] = [DEFAULT_TOOLBOXES[0], PROJECT_DOCS_BOX];
 
+/// L38 F8: which personal toolboxes a turn may be offered ([`chat_egress::is_personal_box`]) and which boxes the
+/// person turned off. The default is the legacy behaviour (`personal_gate` false), which the recorded Node
+/// fixtures replay; the live server turns the gate on.
+///
+/// Privacy invariant (with `personal_gate` on): outside the Diary, a personal box is offered only when the
+/// person chose it: the project's own saved list, this turn's `turnToolboxes` pick, or their saved opt-in
+/// (`personal_on`). Automatic, the connected-connector default and the message's wording never add one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ToolPolicy {
+    /// Apply the personal rules and `off`.
+    pub personal_gate: bool,
+    /// The turn is a Diary turn: personal boxes are the default there, and the Diary box is always offered
+    /// (when the add-on is on). On the live Rust path this is only the Diary-extras project: a `diary*` space is
+    /// deferred to Core before preparation, so those turns are not gated here (the Node path gates them).
+    pub diary_context: bool,
+    /// The person's saved opt-in: personal box ids that are on in every chat.
+    pub personal_on: Vec<String>,
+    /// The person's saved opt-out: box ids (never `core`) that are never offered.
+    pub off: Vec<String>,
+}
+
+impl ToolPolicy {
+    /// The live policy (the gate on) for a turn: `diary_context`, and the person's saved `tools` choices.
+    /// The server builds its policy only here, so a test of this is a test of the live gate.
+    pub fn for_turn(diary_context: bool, personal_on: Vec<String>, off: Vec<String>) -> Self {
+        ToolPolicy {
+            personal_gate: true,
+            diary_context,
+            personal_on,
+            off,
+        }
+    }
+
+    /// Whether `id` may be offered given whether the person picked it for this turn or project (`explicit`).
+    pub fn allows(&self, id: &str, explicit: bool) -> bool {
+        if !self.personal_gate {
+            return true;
+        }
+        if id != "core" && self.off.iter().any(|o| o == id) {
+            return false;
+        }
+        !chat_egress::is_personal_box(id)
+            || explicit
+            || self.diary_context
+            || self.personal_on.iter().any(|p| p == id)
+    }
+}
+
 /// What chat.cjs reads for a turn's tools.
 pub struct ToolTurn<'a> {
+    /// L38 F8: the personal-tool and opt-out rules ([`ToolPolicy`]).
+    pub policy: ToolPolicy,
     /// The turn's project record; `null` without one.
     pub project: &'a JValue,
     /// `diaryExtras?.PROJECT_ID` (`None` without the module).
@@ -186,10 +236,26 @@ pub fn request_toolboxes(t: &ToolTurn<'_>, added: &[String]) -> Vec<String> {
         }),
         None => {}
     }
+    // L38 F8: the Diary turn always has the Diary box (it stays subject to the add-on check just below).
+    if t.policy.personal_gate
+        && t.policy.diary_context
+        && t.boxes.iter().any(|b| b.id == "diary")
+        && !selected.iter().any(|s| s == "diary")
+    {
+        selected.push("diary".to_string());
+    }
     // chat.cjs: without the Diary add-on every "diary" entry goes, however often a stored project
     // list names it (noevia#2585; before that core removed only the first).
     if !t.diary_enabled {
         selected.retain(|id| id != "diary");
+    }
+    // L38 F8: personal boxes only where the person chose them (or in the Diary), and nothing they turned off.
+    if t.policy.personal_gate {
+        // This turn's own "web on" (`web_chip` true) beats the saved opt-out of the web search box.
+        selected.retain(|id| {
+            (id == tools_mode::WEB_SEARCH_BOX && t.web_chip == Some(true))
+                || t.policy.allows(id, picked(t, id))
+        });
     }
     selected.retain(|id| !t.oauth_ids.contains(id) || (t.account_ready)(id));
     // #3492: a box on the Nextcloud MCP server reaches only an account whose own Nextcloud connection is usable
@@ -203,6 +269,15 @@ pub fn request_toolboxes(t: &ToolTurn<'_>, added: &[String]) -> Vec<String> {
             .is_none_or(|b| (t.automatic_ready)(b))
     });
     selected
+}
+
+/// Whether the person chose box `id` for this turn or this project: the project's own saved list or the turn's
+/// `turnToolboxes` pick. A connected connector (Google Drive) and Automatic's additions are never a pick.
+fn picked(t: &ToolTurn<'_>, id: &str) -> bool {
+    let listed =
+        |v: &JValue| matches!(v, JValue::Arr(ids) if ids.iter().any(|i| i.as_str() == Some(id)));
+    !CONNECTOR_BOXES.contains(&id)
+        && (listed(t.project.get("toolboxes")) || listed(t.turn_toolboxes))
 }
 
 /// noevia-rs#912/#924: the composer's Web chip is ON for this turn: `body.webChip` when the client
@@ -296,6 +371,12 @@ pub struct Selection {
     pub added: Vec<String>,
     /// `privateStripped`: the ungranted cloud route took a private box (or the project reader).
     pub private_stripped: bool,
+}
+
+/// L38 F8: the turn is a Diary turn the Rust path serves, which is the Diary-extras project's (a `diary*` space
+/// is deferred to Core before this point, so it never reaches the native preparation).
+pub fn is_diary_extras_project(project: &JValue, diary_extras_id: &str) -> bool {
+    project.get("id").as_str() == Some(diary_extras_id)
 }
 
 /// `project?.id !== diaryExtras?.PROJECT_ID`.

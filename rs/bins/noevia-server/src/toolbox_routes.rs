@@ -396,6 +396,11 @@ fn compute(cat: &Catalogue, facts: &Facts, admin: bool, cowork: bool) -> Result<
         }
         pairs.push(("source", s(&l.source)));
         pairs.push(("inApp", JValue::Bool(l.in_app)));
+        // L38 F8: a box that reads the person's own data (the Diary, storage, Drive, Nextcloud): off in an everyday
+        // chat unless they turn it on (preferences `tools.personal`). Set only when true, so the others are as before.
+        if chat_egress::is_personal_box(&l.id) {
+            pairs.push(("personal", JValue::Bool(true)));
+        }
         pairs
     };
     let Some(verdict) = verdict else {
@@ -882,7 +887,55 @@ mod differential {
         // old wording, so it is put back (the frozen file is pinned and is never regenerated through this path).
         let mut out = JValue::Arr(out);
         old_reason_wording(&mut out);
+        check_personal_flag(&mut out);
         Some(out)
+    }
+
+    /// L38 F8 (T2 finding 4): the personal gate denies by default, so every curated box must be classified on
+    /// purpose. A new id in the manifest (or in the frozen catalogue) that `chat_egress` names nowhere fails here,
+    /// and the author decides whether it reads the person's own data.
+    #[test]
+    fn every_curated_box_is_classified_as_personal_or_not() {
+        let manifest = js_json::parse(include_str!("mcp_toolbox_manifest.json")).unwrap();
+        let JValue::Arr(boxes) = manifest else {
+            panic!("manifest is not a list")
+        };
+        assert!(boxes.len() >= 24);
+        for b in &boxes {
+            let id = b.get("id").as_str().unwrap();
+            assert!(
+                chat_egress::is_classified_box(id),
+                "curated box {id:?} is not classified in chat_egress (NON_PERSONAL_BOXES / PERSONAL_BOXES)"
+            );
+        }
+        // The Diary and every Nextcloud box are personal; the project's own documents and the web are not.
+        for b in &boxes {
+            let id = b.get("id").as_str().unwrap();
+            let public = matches!(id, "project-docs" | "web-search" | "web-crawl");
+            assert_eq!(chat_egress::is_personal_box(id), !public, "{id}");
+        }
+        // The two connector boxes the server adds beside the manifest.
+        for id in ["storage-files", "gdrive", "core", "offline-wikipedia"] {
+            assert!(chat_egress::is_classified_box(id), "{id}");
+        }
+    }
+
+    /// L38 F8: every box with a personal id says `personal: true` and no other does; the frozen JS answers do not
+    /// have the key, so it is taken off after the check.
+    fn check_personal_flag(v: &mut JValue) {
+        let JValue::Arr(boxes) = v else { return };
+        for b in boxes.iter_mut() {
+            let id = b.get("id").as_str().unwrap_or_default().to_owned();
+            let flag = b.get("personal").as_bool();
+            assert_eq!(
+                flag,
+                chat_egress::is_personal_box(&id).then_some(true),
+                "box {id}"
+            );
+            if let JValue::Obj(pairs) = b {
+                pairs.retain(|(k, _)| k != "personal");
+            }
+        }
     }
 
     /// #3493: every `reason` text that is one of the two reworded setup sentences, as the frozen JS printed it.

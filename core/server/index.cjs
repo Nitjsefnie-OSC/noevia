@@ -553,7 +553,10 @@ afterNativeReady(() => {
 // tests/mcp-discovery-oracle.cjs) and the tests read; nothing in this process binds boxes from it any more.
 // noevia#2858: the in-app storage file tools, answered by the Rust front only (off unless both are 1).
 const STORAGE_TOOLS = process.env.NOEVIA_RUST_STORAGE_TOOLS === '1' && process.env.NOEVIA_RUST_MCP_CALLS === '1';
-const MCP_TOOLBOX_MANIFEST = require('./mcp-toolbox-manifest.cjs').buildToolboxManifest({ diaryMcpWrite:featureConstruction.diaryMcpWrite, storageTools: STORAGE_TOOLS });
+// L38 PR 6: the agent schedule tools (schedule_preview, schedule_create), answered through the Rust server's private
+// schedules route. Off unless NOEVIA_AGENT_SCHEDULE_TOOLS=1.
+const SCHEDULE_TOOLS = process.env.NOEVIA_AGENT_SCHEDULE_TOOLS === '1';
+const MCP_TOOLBOX_MANIFEST = require('./mcp-toolbox-manifest.cjs').buildToolboxManifest({ diaryMcpWrite:featureConstruction.diaryMcpWrite, storageTools: STORAGE_TOOLS, scheduleTools: SCHEDULE_TOOLS });
 
 // MCP server list and curated-box filter: parsed in mcp-servers.cjs.
 const { parseMcpServers, parseEnabledToolboxes, createToolboxOffered } = require('./mcp-servers.cjs');
@@ -1542,6 +1545,11 @@ if (require.main === module) {
       writeTextFile: writeProjectTextFile,
       // noevia#2858: list the storage file tools (the Rust front answers them).
       storageTools: STORAGE_TOOLS,
+      // L38 PR 6: the agent schedule tools; the account is the token's, never an argument.
+      ...(SCHEDULE_TOOLS ? { schedules: (() => {
+        const ask = require('./agent-schedules-client.cjs').createScheduleClient({ port: process.env.NOEVIA_PROJECT_STORE_PORT, token: FRONT_SECRET });
+        return (args) => ask({ userId: requestScope.getStore()?.workspace?.userId, ...args });
+      })() } : {}),
       // #687: the same storage check the chat loop made for the approval card, for this call's account.
       storageAccount: () => { const userId = requestScope.getStore()?.workspace?.userId; try { const c = userId ? authService.getStorage(userId, true) : null; return c && storageClient.isBrowsable(c) ? require('./project-edit-target.cjs').storageAccount(c) : null; } catch { return null; } },
     });

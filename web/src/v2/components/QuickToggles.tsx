@@ -3,8 +3,7 @@ import { cn } from '../lib/utils';
 import { useShell } from '../shell/shell-context';
 import { go } from '../shell/routes';
 import { useEngineStats } from '../data/engine-status';
-import { useShowUnfinished } from '../lib/unfinished';
-import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './ui/tooltip';
 import '../i18n/chat';
 import { useT } from '../i18n';
 
@@ -36,31 +35,27 @@ function TogglePill({ label, hint, icon: Icon, on, onChange, compact, plain }: {
       <span aria-hidden className={cn('size-1.5 rounded-full', plain ? 'bg-danger' : on ? 'bg-success' : 'border border-fg-subtle')} />
     </button>
   );
+  // Its own provider: the pill is drawn on every page for everyone, so it never depends on a page having mounted one above it.
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>{pill}</TooltipTrigger>
-      <TooltipContent side="bottom">{hint}</TooltipContent>
-    </Tooltip>
+    <TooltipProvider>
+      <Tooltip>
+        <TooltipTrigger asChild>{pill}</TooltipTrigger>
+        <TooltipContent side="bottom">{hint}</TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
   );
 }
 
+/**
+ * The Engine pill: the one way into the Engine page (the sidebar no longer has a Models row, L38-013). It is also the status light, and it is always drawn,
+ * for everyone and whatever the engine is doing, so the way into Engine never depends on a layout switch or on the engine being down.
+ */
 export function QuickToggles() {
   const t = useT();
   const { isMobile } = useShell();
   const stats = useEngineStats();
-  const unfinished = useShowUnfinished();
-  // One pill: the engine's real state. (A second, browser pill only remembered a choice that nothing used.) In the normal view the engine pill also
-  // stays out of the way while the model is up (the Engine page has a rail entry) and shows as a notice when it is down.
-  if (!unfinished) {
-    if (!stats || stats.up) return null;
-    return (
-      <div role="group" aria-label={t('chat.engine.offlineGroup')} className="flex items-center gap-1.5">
-        <TogglePill label={t('chat.engine.offlineLabel')} hint={t('chat.engine.offlineHint')} icon={Cpu} on={false} onChange={() => go('engine')} compact={isMobile} plain />
-      </div>
-    );
-  }
   return (
-    <div role="group" aria-label={t('chat.engine.togglesGroup')} className="flex items-center gap-1.5">
+    <div role="group" aria-label={t('chat.engine.togglesGroup')} className="flex items-center gap-1.5" data-engine-entry="">
       {/* The engine pill shows the server's real state and opens the Engine page; it cannot start or stop the engine from here. */}
       <TogglePill label={t('chat.engine.label')} hint={stats ? (stats.up ? t('chat.engine.hintUp') : t('chat.engine.hintDown')) : t('chat.engine.hintOpen')} icon={Cpu} on={!!stats?.up} onChange={() => go('engine')} compact={isMobile} />
     </div>

@@ -2177,7 +2177,14 @@ async fn chat_forwards_allowlisted_chat_template_kwargs_and_drops_junk() {
     let r3 = status(addr, "POST", "/v1/chat/completions", &token, &body_arr).await;
     assert_eq!(r3.status, 200, "{}", r3.body);
 
-    let reqs = seen.lock().unwrap().reqs.clone();
+    let reqs: Vec<_> = seen
+        .lock()
+        .unwrap()
+        .reqs
+        .iter()
+        .filter(|(h, _)| h.starts_with("post /v1/chat/completions"))
+        .cloned()
+        .collect();
     assert_eq!(reqs.len(), 3);
     let sent1: Value = serde_json::from_str(&reqs[0].1).unwrap();
     assert_eq!(
@@ -2866,4 +2873,1037 @@ async fn contract_gateway_and_web_class_headers_activate_real_gate_owner_hold() 
     );
 
     let _ = gate_stop.send(());
+}
+
+#[tokio::test]
+async fn local_catalogue_uses_native_listing_when_auto_roles_native_enabled() {
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    // Intentionally do NOT write auto-roles-snapshot.json: under NOEVIA_RUST_AUTO_ROLES_NATIVE=1
+    // the /v1 gateway must read the native listing directly instead of an aged-out Node snapshot.
+    let (engine, _seen) = stub_engine("mload", 0).await;
+    let (addr, _stop, _full) = chat_app(
+        dir.path(),
+        engine,
+        &[("NOEVIA_RUST_AUTO_ROLES_NATIVE", "1")],
+    )
+    .await;
+    let local_tok = token_of(&issue(addr, "gw-local-native", &["inference:local"]).await);
+    let list = status(addr, "GET", "/v1/models", &local_tok, "").await;
+    assert_eq!(list.status, 200, "{}", list.body);
+    assert!(
+        list.body.contains("local:qa-local-a"),
+        "expected local:qa-local-a from native listing without snapshot file: {}",
+        list.body
+    );
+    let r = status(
+        addr,
+        "POST",
+        "/v1/chat/completions",
+        &local_tok,
+        &ask("local:qa-local-a", false),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+}
+
+#[tokio::test]
+async fn local_catalogue_wakes_stale_snapshot_via_demand_marker() {
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    // Write an expired auto-roles-snapshot.json (> 2 * everyMs old) as happens after UI idle > 60 s.
+    let stale_body = json!({
+        "version": 1,
+        "kind": "auto-roles",
+        "writtenAt": now().saturating_sub(3_600_000),
+        "everyMs": 60_000,
+        "catalogue": [{"name": "qa-stale-only", "missingFile": false}],
+        "machineRoles": [],
+        "machineModels": []
+    });
+    std::fs::write(
+        dir.path().join("auto-roles-snapshot.json"),
+        stale_body.to_string(),
+    )
+    .unwrap();
+
+    // Simulate Node's demand-driven publisher: once snapshot-demand appears, publish fresh catalogue.
+    let watch_dir = dir.path().to_path_buf();
+    let publisher = tokio::spawn(async move {
+        let marker = watch_dir.join("snapshot-demand");
+        for _ in 0..80 {
+            if marker.exists() {
+                publish_catalogue(&watch_dir, &["qa-local-a", "qa-local-b"]);
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        false
+    });
+
+    let (engine, _seen) = stub_engine("mload", 0).await;
+    let (addr, _stop, _full) = chat_app(dir.path(), engine, &[]).await;
+    let local_tok = token_of(&issue(addr, "gw-local-demand", &["inference:local"]).await);
+    let list = status(addr, "GET", "/v1/models", &local_tok, "").await;
+    assert_eq!(list.status, 200, "{}", list.body);
+    assert!(
+        publisher.await.unwrap(),
+        "gateway GET /v1/models must touch snapshot-demand to wake the publisher"
+    );
+    assert!(
+        list.body.contains("local:qa-local-a") && list.body.contains("local:qa-local-b"),
+        "expected fresh local catalogue after demand wake: {}",
+        list.body
+    );
+    let r = status(
+        addr,
+        "POST",
+        "/v1/chat/completions",
+        &local_tok,
+        &ask("local:qa-local-a", false),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+}
+
+#[tokio::test]
+async fn local_catalogue_bounded_wait_when_publisher_never_refreshes() {
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    // Stale snapshot on disk and NO publisher running: GET /v1/models must touch snapshot-demand
+    // and return cleanly within a bounded wait instead of hanging.
+    let stale_body = json!({
+        "version": 1,
+        "kind": "auto-roles",
+        "writtenAt": now().saturating_sub(3_600_000),
+        "everyMs": 60_000,
+        "catalogue": [{"name": "qa-stale-only", "missingFile": false}],
+        "machineRoles": [],
+        "machineModels": []
+    });
+    std::fs::write(
+        dir.path().join("auto-roles-snapshot.json"),
+        stale_body.to_string(),
+    )
+    .unwrap();
+
+    let (engine, _seen) = stub_engine("mload", 0).await;
+    let (addr, _stop, _full) = chat_app(dir.path(), engine, &[]).await;
+    let local_tok = token_of(&issue(addr, "gw-local-timeout", &["inference:local"]).await);
+    let t0 = std::time::Instant::now();
+    let list = tokio::time::timeout(
+        Duration::from_secs(5),
+        status(addr, "GET", "/v1/models", &local_tok, ""),
+    )
+    .await
+    .unwrap();
+    let elapsed = t0.elapsed();
+    assert_eq!(list.status, 200, "{}", list.body);
+    assert!(
+        dir.path().join("snapshot-demand").exists(),
+        "snapshot-demand marker must be touched"
+    );
+    assert!(
+        elapsed < Duration::from_secs(4),
+        "expected bounded demand wait, took {elapsed:?}"
+    );
+    assert!(
+        !list.body.contains("local:qa-stale-only"),
+        "stale local entries must not be served: {}",
+        list.body
+    );
+    assert!(
+        list.body.contains("\"auto\""),
+        "configured roles must still be served: {}",
+        list.body
+    );
+}
+
+fn write_stale_auto_roles_snapshot(dir: &Path) {
+    let body = json!({
+        "version": 1,
+        "kind": "auto-roles",
+        "writtenAt": now().saturating_sub(3_600_000),
+        "everyMs": 60_000,
+        "catalogue": [{"name": "qa-stale-only", "missingFile": false}],
+        "machineRoles": [],
+        "machineModels": []
+    });
+    std::fs::write(dir.join("auto-roles-snapshot.json"), body.to_string()).unwrap();
+}
+
+/// Role-routed chat and non-local `/v1/models/<id>` must not touch `snapshot-demand` or wait.
+#[tokio::test]
+async fn t2_p1_role_chat_and_non_local_model_get_skip_the_local_lookup() {
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    write_stale_auto_roles_snapshot(dir.path());
+    let (engine, _seen) = stub_engine("mload", 0).await;
+    let (addr, _stop, token) = chat_app(dir.path(), engine, &[]).await;
+    let t0 = std::time::Instant::now();
+    let r = status(
+        addr,
+        "POST",
+        "/v1/chat/completions",
+        &token,
+        &ask("auto", false),
+    )
+    .await;
+    let chat_ms = t0.elapsed().as_millis();
+    assert_eq!(r.status, 200, "{}", r.body);
+    let t1 = std::time::Instant::now();
+    let g = status(addr, "GET", "/v1/models/fast", &token, "").await;
+    let get_ms = t1.elapsed().as_millis();
+    assert_eq!(g.status, 200, "{}", g.body);
+    assert!(
+        !dir.path().join("snapshot-demand").exists(),
+        "role chat / non-local GET must not touch snapshot-demand"
+    );
+    assert!(
+        chat_ms < 1500 && get_ms < 1500,
+        "no bounded wait on role paths (chat={chat_ms}ms, get={get_ms}ms)"
+    );
+}
+
+/// Single-model `GET /v1/models/local:<id>` wakes the demand-driven publisher after idle.
+#[tokio::test]
+async fn t2_p2_get_local_model_by_id_wakes_publisher() {
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    write_stale_auto_roles_snapshot(dir.path());
+    let watch = dir.path().to_path_buf();
+    let publisher = tokio::spawn(async move {
+        for _ in 0..80 {
+            if watch.join("snapshot-demand").exists() {
+                publish_catalogue(&watch, &["qa-local-a"]);
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        false
+    });
+    let (engine, _seen) = stub_engine("mload", 0).await;
+    let (addr, _stop, token) = chat_app(dir.path(), engine, &[]).await;
+    let g = status(addr, "GET", "/v1/models/local:qa-local-a", &token, "").await;
+    assert!(publisher.await.unwrap());
+    assert_eq!(g.status, 200, "{}", g.body);
+}
+
+/// Concurrent native `/v1/models` calls coalesce to one engine listing via single-flight cache.
+#[tokio::test]
+async fn native_models_listing_coalesces_concurrent_requests_single_flight() {
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    let (engine, seen) = stub_engine("mload", 0).await;
+    let (addr, _stop, _full) = chat_app(
+        dir.path(),
+        engine,
+        &[("NOEVIA_RUST_AUTO_ROLES_NATIVE", "1")],
+    )
+    .await;
+    let token = token_of(&issue(addr, "gw-native-sf", &["inference:local"]).await);
+    let before = seen.lock().unwrap().reqs.len();
+
+    let mut handles = Vec::new();
+    for _ in 0..20 {
+        let tok = token.clone();
+        handles.push(tokio::spawn(async move {
+            status(addr, "GET", "/v1/models", &tok, "").await
+        }));
+    }
+    for h in handles {
+        let r = h.await.unwrap();
+        assert_eq!(r.status, 200, "{}", r.body);
+        assert!(r.body.contains("local:qa-local-a"), "{}", r.body);
+    }
+
+    let reqs: Vec<String> = seen.lock().unwrap().reqs[before..]
+        .iter()
+        .map(|(h, _)| h.lines().next().unwrap_or("").to_owned())
+        .collect();
+    let listing_hits = reqs
+        .iter()
+        .filter(|r| r.starts_with("get /models") || r.starts_with("get /v1/models"))
+        .count();
+    assert_eq!(
+        listing_hits, 1,
+        "20 concurrent native /v1/models calls must coalesce into 1 engine listing, got {reqs:?}"
+    );
+    assert!(
+        !reqs
+            .iter()
+            .any(|r| r.starts_with("post") || r.contains("load") || r.contains("swap")),
+        "models listing must never load, unload, or swap: {reqs:?}"
+    );
+
+    // Follow-up local:<id> chat turn within the TTL reuses the cached catalogue (only 1 listing for loaded_models).
+    let before_chat = seen.lock().unwrap().reqs.len();
+    let r = status(
+        addr,
+        "POST",
+        "/v1/chat/completions",
+        &token,
+        &ask("local:qa-local-a", false),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let chat_listing_hits = seen.lock().unwrap().reqs[before_chat..]
+        .iter()
+        .map(|(h, _)| h.lines().next().unwrap_or(""))
+        .filter(|r| r.starts_with("get /models") || r.starts_with("get /v1/models"))
+        .count();
+    assert_eq!(
+        chat_listing_hits, 1,
+        "pinned local chat within TTL should only query loaded_models, not re-list the catalogue"
+    );
+}
+
+/// A failed native engine listing (`catalogue: None`) must not be cached for the TTL window:
+/// the next request immediately recovers once the engine answers, and that healthy read is cached.
+#[tokio::test]
+async fn native_models_listing_does_not_cache_transient_engine_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let engine = listener.local_addr().unwrap();
+    let fail_listing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let listing_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let fl = fail_listing.clone();
+    let lc = listing_calls.clone();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = listener.accept().await {
+            let fl = fl.clone();
+            let lc = lc.clone();
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                loop {
+                    let n = s.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    if String::from_utf8_lossy(&buf).contains("\r\n\r\n") {
+                        break;
+                    }
+                }
+                let head = String::from_utf8_lossy(&buf).to_lowercase();
+                let resp = if head.starts_with("get /models") || head.starts_with("get /v1/models")
+                {
+                    lc.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if fl.load(std::sync::atomic::Ordering::SeqCst) {
+                        "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_owned()
+                    } else {
+                        let b = json!({"data":[{"id":"qa-local-a","status":{"value":"loaded",
+                            "args":["--model","/srv/qa/qa-local-a.gguf"]}}]})
+                        .to_string();
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                            b.len()
+                        )
+                    }
+                } else {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_owned()
+                };
+                let _ = s.write_all(resp.as_bytes()).await;
+                let _ = s.shutdown().await;
+            });
+        }
+    });
+
+    let (addr, _stop, _full) = chat_app(
+        dir.path(),
+        engine,
+        &[("NOEVIA_RUST_AUTO_ROLES_NATIVE", "1")],
+    )
+    .await;
+    let token = token_of(&issue(addr, "gw-native-err", &["inference:local"]).await);
+
+    let first = status(addr, "GET", "/v1/models", &token, "").await;
+    assert_eq!(first.status, 200, "{}", first.body);
+    assert!(
+        !first.body.contains("local:qa-local-a"),
+        "503 engine listing must fail closed with no local models: {}",
+        first.body
+    );
+    assert_eq!(listing_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    // Engine recovers immediately (well within the 3 s TTL): next call must not see a cached error.
+    fail_listing.store(false, std::sync::atomic::Ordering::SeqCst);
+    let second = status(addr, "GET", "/v1/models", &token, "").await;
+    assert_eq!(second.status, 200, "{}", second.body);
+    assert!(
+        second.body.contains("local:qa-local-a"),
+        "transient engine error must not be cached: {}",
+        second.body
+    );
+    assert_eq!(listing_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+    // Subsequent call within TTL reuses the healthy cached listing.
+    let third = status(addr, "GET", "/v1/models", &token, "").await;
+    assert_eq!(third.status, 200, "{}", third.body);
+    assert!(third.body.contains("local:qa-local-a"), "{}", third.body);
+    assert_eq!(listing_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn chat_maps_effort_and_preserves_enable_thinking_on_retry_and_clamp() {
+    use std::sync::{Arc, Mutex};
+
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+
+    let seen: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_srv = Arc::clone(&seen);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let engine_addr = listener.local_addr().unwrap();
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = listener.accept().await else {
+                break;
+            };
+            let seen_c = Arc::clone(&seen_srv);
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 65536];
+                let n = s.read(&mut buf).await.unwrap_or(0);
+                let text = String::from_utf8_lossy(&buf[..n]);
+                let first_line = text.lines().next().unwrap_or("");
+                let target = first_line.split_whitespace().nth(1).unwrap_or("/");
+                let body_str = text.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+
+                let resp = if target == "/models" || target == "/v1/models" {
+                    let b = r#"{"data":[{"id":"qa-smart-real","status":{"value":"loaded"}}]}"#;
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                        b.len()
+                    )
+                } else if target.starts_with("/props") {
+                    let b = r#"{"error":"not found"}"#;
+                    format!(
+                        "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                        b.len()
+                    )
+                } else {
+                    let parsed: Value = serde_json::from_str(body_str).unwrap_or(Value::Null);
+                    let is_stream = parsed
+                        .get("stream")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let effort = parsed
+                        .get("chat_template_kwargs")
+                        .and_then(|k| k.get("reasoning_effort"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                    let msg = parsed
+                        .get("messages")
+                        .and_then(|m| m.get(0))
+                        .and_then(|m| m.get("content"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    seen_c.lock().unwrap().push(parsed);
+
+                    if msg == "trigger-unrelated-400" {
+                        let b = r#"{"error":{"code":400,"message":"context length exceeded","type":"invalid_request_error"}}"#;
+                        format!(
+                            "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                            b.len()
+                        )
+                    } else if effort.as_deref() == Some("medium") {
+                        let b = r#"{"error":{"code":400,"message":"reasoning_effort \"medium\" is not supported by the chat template, supported levels: low, high, xhigh","type":"invalid_request_error"}}"#;
+                        format!(
+                            "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                            b.len()
+                        )
+                    } else if is_stream {
+                        let b = "data: {\"id\":\"c1\",\"model\":\"qa-smart-real\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok-stream\"}}]}\n\ndata: [DONE]\n\n";
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                            b.len()
+                        )
+                    } else {
+                        let b = r#"{"id":"c1","model\":\"qa-smart-real","choices":[{"index":0,"message":{"role":"assistant","content":"ok-json"}}]}"#;
+                        let b = b.replace("\\\"", "\"");
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                            b.len()
+                        )
+                    }
+                };
+                let _ = s.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let (addr, _stop, token) = chat_app(dir.path(), engine_addr, &[]).await;
+
+    // 1. Non-owner xhigh is clamped to high (even before /props is known) and reported via header.
+    let body_xhigh = json!({
+        "model": "smart",
+        "stream": false,
+        "messages": [{"role": "user", "content": "hi"}],
+        "chat_template_kwargs": {"enable_thinking": false, "reasoning_effort": "xhigh"}
+    })
+    .to_string();
+    let r_clamp = status(addr, "POST", "/v1/chat/completions", &token, &body_xhigh).await;
+    assert_eq!(r_clamp.status, 200, "{}", r_clamp.body);
+    assert_eq!(
+        r_clamp.header("x-noevia-reasoning-effort").as_deref(),
+        Some("high")
+    );
+
+    // 2. Fallback 400 supported levels: remaps medium -> low and PRESERVES enable_thinking: false.
+    let body_med = json!({
+        "model": "smart",
+        "stream": false,
+        "messages": [{"role": "user", "content": "hi"}],
+        "chat_template_kwargs": {"enable_thinking": false, "reasoning_effort": "medium"}
+    })
+    .to_string();
+    let r_med = status(addr, "POST", "/v1/chat/completions", &token, &body_med).await;
+    assert_eq!(r_med.status, 200, "{}", r_med.body);
+    assert_eq!(
+        r_med.header("x-noevia-reasoning-effort").as_deref(),
+        Some("low")
+    );
+
+    // 3. Cached caps from (2) now remap streaming medium -> low on the first try, keeping enable_thinking: false.
+    let body_stream = json!({
+        "model": "smart",
+        "stream": true,
+        "messages": [{"role": "user", "content": "hi"}],
+        "chat_template_kwargs": {"enable_thinking": false, "reasoning_effort": "medium"}
+    })
+    .to_string();
+    let r_stream = status(addr, "POST", "/v1/chat/completions", &token, &body_stream).await;
+    assert_eq!(r_stream.status, 200, "{}", r_stream.body);
+    assert!(r_stream.body.contains("ok-stream"), "{}", r_stream.body);
+    assert_eq!(
+        r_stream.header("x-noevia-reasoning-effort").as_deref(),
+        Some("low")
+    );
+
+    // 4. Unrelated 400 does NOT retry and never leaks engine words.
+    let body_unrelated = json!({
+        "model": "smart",
+        "stream": false,
+        "messages": [{"role": "user", "content": "trigger-unrelated-400"}],
+        "chat_template_kwargs": {"reasoning_effort": "low"}
+    })
+    .to_string();
+    let r_bad = status(
+        addr,
+        "POST",
+        "/v1/chat/completions",
+        &token,
+        &body_unrelated,
+    )
+    .await;
+    assert_eq!(r_bad.status, 400, "{}", r_bad.body);
+    assert!(!r_bad.body.contains("context length"), "{}", r_bad.body);
+
+    let reqs = seen.lock().unwrap();
+    // 1 (clamped xhigh->high) + 2 (med 400 -> retry low) + 1 (cached stream low) + 1 (unrelated 400) = 5.
+    assert_eq!(reqs.len(), 5, "unexpected upstream calls: {:?}", *reqs);
+    assert_eq!(
+        reqs[0]["chat_template_kwargs"],
+        json!({"enable_thinking": false, "reasoning_effort": "high"})
+    );
+    assert_eq!(
+        reqs[1]["chat_template_kwargs"],
+        json!({"enable_thinking": false, "reasoning_effort": "medium"})
+    );
+    assert_eq!(
+        reqs[2]["chat_template_kwargs"],
+        json!({"enable_thinking": false, "reasoning_effort": "low"})
+    );
+    assert_eq!(
+        reqs[3]["chat_template_kwargs"],
+        json!({"enable_thinking": false, "reasoning_effort": "low"})
+    );
+}
+
+#[tokio::test]
+async fn chat_props_probe_uses_autoload_false_maps_effort_and_honors_owner_grant() {
+    use std::sync::{Arc, Mutex};
+
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+
+    let props_seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let chats_seen: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let props_srv = Arc::clone(&props_seen);
+    let chats_srv = Arc::clone(&chats_seen);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let engine_addr = listener.local_addr().unwrap();
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = listener.accept().await else {
+                break;
+            };
+            let p_c = Arc::clone(&props_srv);
+            let c_c = Arc::clone(&chats_srv);
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 65536];
+                let n = s.read(&mut buf).await.unwrap_or(0);
+                let text = String::from_utf8_lossy(&buf[..n]);
+                let first_line = text.lines().next().unwrap_or("");
+                let target = first_line.split_whitespace().nth(1).unwrap_or("/");
+                let body_str = text.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+
+                let resp = if target == "/models" || target == "/v1/models" {
+                    let b = r#"{"data":[{"id":"qa-smart-real","status":{"value":"loaded"}},{"id":"qa-fast-real","status":{"value":"unloaded"}}]}"#;
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                        b.len()
+                    )
+                } else if target.starts_with("/props") {
+                    assert!(
+                        target.contains("autoload=false"),
+                        "gateway /props probe must carry autoload=false: {target}"
+                    );
+                    p_c.lock().unwrap().push(target.to_owned());
+                    let b = r#"{"chat_template_caps":{"supports_reasoning_effort":true,"reasoning_effort_levels":["low","high","xhigh"],"reasoning_effort_rejected":["none","minimal","medium","max"]}}"#;
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                        b.len()
+                    )
+                } else {
+                    let parsed: Value = serde_json::from_str(body_str).unwrap_or(Value::Null);
+                    c_c.lock().unwrap().push(parsed);
+                    let b = r#"{"id":"c1","model":"qa-smart-real","choices":[{"index":0,"message":{"role":"assistant","content":"ok"}}]}"#;
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                        b.len()
+                    )
+                };
+                let _ = s.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let (addr, _stop, agent_token) = chat_app(
+        dir.path(),
+        engine_addr,
+        &[("INFERENCE_GATE_USER_TOKEN", "qa-user-secret-0123456789")],
+    )
+    .await;
+    let owner_token = issue(addr, "owner-effort", &["inference", "inference:owner"]).await["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // 1. Loaded model: /props?model=qa-smart-real&autoload=false remaps medium -> low in 1 call,
+    //    preserving enable_thinking: false (kills M7).
+    let r1 = status(
+        addr,
+        "POST",
+        "/v1/chat/completions",
+        &agent_token,
+        &json!({
+            "model": "smart",
+            "stream": false,
+            "messages": [{"role": "user", "content": "hi"}],
+            "chat_template_kwargs": {"enable_thinking": false, "reasoning_effort": "medium"}
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(r1.status, 200, "{}", r1.body);
+    assert_eq!(
+        r1.header("x-noevia-reasoning-effort").as_deref(),
+        Some("low")
+    );
+
+    // 2. Owner-scope token keeps xhigh (kills M13b).
+    let r2 = status(
+        addr,
+        "POST",
+        "/v1/chat/completions",
+        &owner_token,
+        &json!({
+            "model": "smart",
+            "stream": false,
+            "messages": [{"role": "user", "content": "hi"}],
+            "chat_template_kwargs": {"reasoning_effort": "xhigh"}
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(r2.status, 200, "{}", r2.body);
+    assert_eq!(
+        r2.header("x-noevia-reasoning-effort").as_deref(),
+        Some("xhigh")
+    );
+
+    // 3. Unloaded model (fast -> qa-fast-real) gets NO /props call (kills M4b).
+    let r3 = status(
+        addr,
+        "POST",
+        "/v1/chat/completions",
+        &agent_token,
+        &json!({
+            "model": "fast",
+            "stream": false,
+            "messages": [{"role": "user", "content": "hi"}],
+            "chat_template_kwargs": {"reasoning_effort": "medium"}
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(r3.status, 200, "{}", r3.body);
+
+    let props = props_seen.lock().unwrap();
+    assert_eq!(
+        props.len(),
+        1,
+        "expected only 1 /props for loaded model: {:?}",
+        *props
+    );
+    assert!(props[0].contains("qa-smart-real") && props[0].contains("autoload=false"));
+
+    let chats = chats_seen.lock().unwrap();
+    assert_eq!(chats.len(), 3);
+    assert_eq!(
+        chats[0]["chat_template_kwargs"],
+        json!({"enable_thinking": false, "reasoning_effort": "low"})
+    );
+    assert_eq!(
+        chats[1]["chat_template_kwargs"],
+        json!({"reasoning_effort": "xhigh"})
+    );
+}
+
+#[tokio::test]
+async fn chat_stream_fallback_retries_once_and_double_400_stops_at_two_calls() {
+    use std::sync::{Arc, Mutex};
+
+    // Part A: fresh uncached streaming request hitting 400 triggers stream fallback retry (kills M6).
+    let dir_a = tempfile::tempdir().unwrap();
+    let _db_a = seed(dir_a.path());
+    let seen_a: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_a_srv = Arc::clone(&seen_a);
+    let listener_a = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let engine_a = listener_a.local_addr().unwrap();
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = listener_a.accept().await else {
+                break;
+            };
+            let sc = Arc::clone(&seen_a_srv);
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 65536];
+                let n = s.read(&mut buf).await.unwrap_or(0);
+                let text = String::from_utf8_lossy(&buf[..n]);
+                let target = text
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("/");
+                let body_str = text.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+                let resp = if target == "/models" || target == "/v1/models" {
+                    let b = r#"{"data":[{"id":"qa-smart-real","status":{"value":"loaded"}}]}"#;
+                    format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len())
+                } else if target.starts_with("/props") {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"
+                        .to_owned()
+                } else {
+                    let parsed: Value = serde_json::from_str(body_str).unwrap_or(Value::Null);
+                    let effort = parsed
+                        .get("chat_template_kwargs")
+                        .and_then(|k| k.get("reasoning_effort"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                    sc.lock().unwrap().push(parsed);
+                    if effort.as_deref() == Some("medium") {
+                        let b = r#"{"error":{"code":400,"message":"reasoning_effort \"medium\" is not supported by the chat template, supported levels: low, high, xhigh","type":"invalid_request_error"}}"#;
+                        format!("HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len())
+                    } else {
+                        let b = "data: {\"id\":\"c1\",\"model\":\"qa-smart-real\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok-stream-fallback\"}}]}\n\ndata: [DONE]\n\n";
+                        format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len())
+                    }
+                };
+                let _ = s.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let (addr_a, _stop_a, token_a) = chat_app(dir_a.path(), engine_a, &[]).await;
+    let r_stream = status(
+        addr_a,
+        "POST",
+        "/v1/chat/completions",
+        &token_a,
+        &json!({
+            "model": "smart",
+            "stream": true,
+            "messages": [{"role": "user", "content": "hi"}],
+            "chat_template_kwargs": {"enable_thinking": false, "reasoning_effort": "medium"}
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(r_stream.status, 200, "{}", r_stream.body);
+    assert!(
+        r_stream.body.contains("ok-stream-fallback"),
+        "{}",
+        r_stream.body
+    );
+    let sa = seen_a.lock().unwrap();
+    assert_eq!(sa.len(), 2, "stream fallback must retry once: {:?}", *sa);
+    assert_eq!(
+        sa[1]["chat_template_kwargs"],
+        json!({"enable_thinking": false, "reasoning_effort": "low"})
+    );
+
+    // Part B: double-400 (retry also returns 400) stops at exactly 2 upstream calls and returns 400 (kills M5b).
+    let dir_b = tempfile::tempdir().unwrap();
+    let _db_b = seed(dir_b.path());
+    let seen_b: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_b_srv = Arc::clone(&seen_b);
+    let listener_b = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let engine_b = listener_b.local_addr().unwrap();
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = listener_b.accept().await else {
+                break;
+            };
+            let sc = Arc::clone(&seen_b_srv);
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 65536];
+                let n = s.read(&mut buf).await.unwrap_or(0);
+                let text = String::from_utf8_lossy(&buf[..n]);
+                let target = text
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("/");
+                let body_str = text.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+                let resp = if target == "/models" || target == "/v1/models" {
+                    let b = r#"{"data":[{"id":"qa-smart-real","status":{"value":"loaded"}}]}"#;
+                    format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len())
+                } else if target.starts_with("/props") {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"
+                        .to_owned()
+                } else {
+                    let parsed: Value = serde_json::from_str(body_str).unwrap_or(Value::Null);
+                    sc.lock().unwrap().push(parsed);
+                    let b = r#"{"error":{"code":400,"message":"reasoning_effort \"medium\" is not supported by the chat template, supported levels: low, high, xhigh","type":"invalid_request_error"}}"#;
+                    format!("HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len())
+                };
+                let _ = s.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let (addr_b, _stop_b, token_b) = chat_app(dir_b.path(), engine_b, &[]).await;
+    let r_dbl = status(
+        addr_b,
+        "POST",
+        "/v1/chat/completions",
+        &token_b,
+        &json!({
+            "model": "smart",
+            "stream": false,
+            "messages": [{"role": "user", "content": "hi"}],
+            "chat_template_kwargs": {"reasoning_effort": "medium"}
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(r_dbl.status, 400, "{}", r_dbl.body);
+    let sb = seen_b.lock().unwrap();
+    assert_eq!(
+        sb.len(),
+        2,
+        "double 400 must stop at exactly 2 calls: {:?}",
+        *sb
+    );
+}
+
+#[tokio::test]
+async fn chat_effort_negative_cache_and_partial_merge() {
+    use std::sync::{Arc, Mutex};
+
+    // Part A: negative cache suppresses repeated failed /props probes within 60s (kills N2b).
+    let dir_a = tempfile::tempdir().unwrap();
+    let _db_a = seed(dir_a.path());
+    let props_a: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let props_a_srv = Arc::clone(&props_a);
+    let listener_a = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let engine_a = listener_a.local_addr().unwrap();
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = listener_a.accept().await else {
+                break;
+            };
+            let pc = Arc::clone(&props_a_srv);
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 65536];
+                let n = s.read(&mut buf).await.unwrap_or(0);
+                let text = String::from_utf8_lossy(&buf[..n]);
+                let target = text
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("/");
+                let resp = if target == "/models" || target == "/v1/models" {
+                    let b = r#"{"data":[{"id":"qa-smart-real","status":{"value":"loaded"}}]}"#;
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                        b.len()
+                    )
+                } else if target.starts_with("/props") {
+                    pc.lock().unwrap().push(target.to_owned());
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"
+                        .to_owned()
+                } else {
+                    let b = r#"{"id":"c1","choices":[{"index":0,"message":{"role":"assistant","content":"ok"}}]}"#;
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                        b.len()
+                    )
+                };
+                let _ = s.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let (addr_a, _stop_a, token_a) = chat_app(dir_a.path(), engine_a, &[]).await;
+    for _ in 0..2 {
+        let r = status(
+            addr_a,
+            "POST",
+            "/v1/chat/completions",
+            &token_a,
+            &json!({
+                "model": "smart",
+                "stream": false,
+                "messages": [{"role": "user", "content": "hi"}],
+                "chat_template_kwargs": {"reasoning_effort": "low"}
+            })
+            .to_string(),
+        )
+        .await;
+        assert_eq!(r.status, 200, "{}", r.body);
+    }
+    let pa = props_a.lock().unwrap();
+    assert_eq!(
+        pa.len(),
+        1,
+        "expected 1 /props probe due to negative cache: {:?}",
+        *pa
+    );
+    assert!(
+        pa[0].contains("autoload=false"),
+        "missing autoload=false: {:?}",
+        *pa
+    );
+
+    // Part B: partial 400-derived caps allow retrying a second rejected level and merge it (kills N4b).
+    let dir_b = tempfile::tempdir().unwrap();
+    let _db_b = seed(dir_b.path());
+    let chats_b: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let chats_b_srv = Arc::clone(&chats_b);
+    let listener_b = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let engine_b = listener_b.local_addr().unwrap();
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = listener_b.accept().await else {
+                break;
+            };
+            let cc = Arc::clone(&chats_b_srv);
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 65536];
+                let n = s.read(&mut buf).await.unwrap_or(0);
+                let text = String::from_utf8_lossy(&buf[..n]);
+                let target = text
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("/");
+                let body_str = text.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+                let resp = if target == "/models" || target == "/v1/models" {
+                    let b = r#"{"data":[{"id":"qa-smart-real","status":{"value":"loaded"}}]}"#;
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                        b.len()
+                    )
+                } else if target.starts_with("/props") {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"
+                        .to_owned()
+                } else {
+                    let parsed: Value = serde_json::from_str(body_str).unwrap_or(Value::Null);
+                    let effort = parsed
+                        .get("chat_template_kwargs")
+                        .and_then(|k| k.get("reasoning_effort"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                    cc.lock().unwrap().push(parsed);
+                    if matches!(effort.as_deref(), Some("medium") | Some("minimal")) {
+                        let rej = effort.as_deref().unwrap_or("medium");
+                        let b = format!(
+                            r#"{{"error":{{"code":400,"message":"reasoning_effort \"{rej}\" is not supported by the chat template, supported levels: low, high, xhigh","type":"invalid_request_error"}}}}"#
+                        );
+                        format!(
+                            "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                            b.len()
+                        )
+                    } else {
+                        let b = r#"{"id":"c1","choices":[{"index":0,"message":{"role":"assistant","content":"ok"}}]}"#;
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                            b.len()
+                        )
+                    }
+                };
+                let _ = s.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let (addr_b, _stop_b, token_b) = chat_app(dir_b.path(), engine_b, &[]).await;
+    for lvl in ["medium", "minimal", "minimal"] {
+        let r = status(
+            addr_b,
+            "POST",
+            "/v1/chat/completions",
+            &token_b,
+            &json!({
+                "model": "smart",
+                "stream": false,
+                "messages": [{"role": "user", "content": "hi"}],
+                "chat_template_kwargs": {"reasoning_effort": lvl}
+            })
+            .to_string(),
+        )
+        .await;
+        assert_eq!(r.status, 200, "lvl={lvl} body={}", r.body);
+    }
+    let cb = chats_b.lock().unwrap();
+    // 1st "medium" (400 + retry low) + 2nd "minimal" (400 + retry low) + 3rd "minimal" (cached -> low directly) = 5 calls
+    assert_eq!(
+        cb.len(),
+        5,
+        "expected 5 upstream calls with partial merge: {:?}",
+        *cb
+    );
+    assert_eq!(cb[4]["chat_template_kwargs"]["reasoning_effort"], "low");
 }

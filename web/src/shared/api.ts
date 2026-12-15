@@ -822,9 +822,9 @@ export async function* streamChat(
     exchangeId?: string; recoveryId?: string; preparationId?: string; files?: Record<string,string>; entryTime?: string; entryDay?: string; sessionId?: string; /** #3867: when this message was sent (ms, the client's clock) and the user's IANA zone; the server checks the time and tells the model. */ clientSentAt?: number; clientTimeZone?: string; message: string; history: ModelHistoryEntry[]; projectId?: string | null; chatId?: string | null;
     /** #236/#237: the session's harness, and boxes added for this turn only. */
     mode?: 'chat'; turnToolboxes?: string[];
-    /** noevia-rs#924: the composer's Web chip for this turn. Chat turns always send it; `false` makes the server leave web search out
-     *  even when the chat's saved tools list holds it. Compaction-only requests leave it out. */
-    webChip?: boolean;
+    /** L38 PR 8: whether web search is pinned for this chat: 'on' or 'off' is the person's choice, 'auto' (the default) lets the server decide for each message.
+     *  Chat turns always send it; compaction-only requests leave it out. */
+    webMode?: 'auto' | 'on' | 'off';
     /** Looped Depth (shared/loop-adapter.ts): how many times the model loops its middle layers this turn, 1 = off. Sent only for a chat whose composer shows the Deep Loop switch. */
     loop_depth?: number;
     /** #1512: the project image sources this message attaches. Always sent (`[]` when none), so the

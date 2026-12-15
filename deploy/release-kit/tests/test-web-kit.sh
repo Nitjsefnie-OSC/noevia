@@ -245,6 +245,17 @@ cp "$S/env.keep" "$A/config/.env"; mv "$K/web-switches.txt" "$K/ws.off"; run bas
 check "#3208: a missing switch table refuses (a check without its table never passes)" '[ $rc = 64 ] && grep -q env_values_error=table_or_env_unreadable <<<"$out"'
 mv "$K/ws.off" "$K/web-switches.txt"; run bash "$K/check-env-values.sh" "$S/none.env"
 check "#3208: a missing .env refuses" '[ $rc = 64 ] && grep -q env_values_error=env_unreadable <<<"$out"'
+# #3958: the gate's lane tokens are 16 to 256 printable characters (the gate refuses to start otherwise); names only.
+setup tk; cp "$A/config/.env" "$S/env.keep"
+for good in "INFERENCE_GATE_AGENT_TOKEN=qa-agent-lane-0123" "INFERENCE_GATE_HERMES_AGENT_TOKEN=$(printf 'h%.0s' $(seq 256))" "INFERENCE_GATE_USER_TOKEN="; do
+  cp "$S/env.keep" "$A/config/.env"; printf '%s\n' "$good" >>"$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
+  check "#3958: ${good%%=*}=<${#good}> is accepted" '[ $rc = 0 ] && grep -qx env_values=ok <<<"$out"'
+done
+for bad in "INFERENCE_GATE_AGENT_TOKEN=qa-short-012345" "INFERENCE_GATE_HERMES_AGENT_TOKEN=$(printf 'h%.0s' $(seq 257))" "INFERENCE_GATE_USER_TOKEN=qa user lane 0123456"; do
+  cp "$S/env.keep" "$A/config/.env"; printf '%s\n' "$bad" >>"$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"
+  check "#3958: ${bad%%=*}=<${#bad}> is refused by name, the value is not printed" '[ $rc = 1 ] && grep -qF "env_values=REFUSED tokens=[${bad%%=*}]" <<<"$out" && ! grep -qF "${bad#*=}" <<<"$out"'
+done
+cp "$S/env.keep" "$A/config/.env"
 setup v2; printf 'NOEVIA_RUST_DRIVE_TOOLS=true\n' >>"$A/config/.env"; before=$(h "$A/config/.env" "$C/docker-compose.override.yml")
 run env DRY=1 bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -
 check "#3208: switch.sh refuses a forward flip while another switch holds a non-strict value, before any edit" '[ $rc != 0 ] && grep -q "switch_error=env_switch_value_not_strict:NOEVIA_RUST_DRIVE_TOOLS" <<<"$out" && [ "$(h "$A/config/.env" "$C/docker-compose.override.yml")" = "$before" ]'

@@ -47,31 +47,19 @@ test('phone: the Chats and projects drawer has a Search chats button with a name
   });
 });
 
-test('phone: tapping Search chats shows and focuses the filter field, and typing narrows the chat list', async () => {
+test('phone: tapping Search chats closes the drawer and opens the one search palette with its box focused, and typing narrows the chats', async () => {
   await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
     await phone(d);
     await openDrawer(d);
     assert.match(drawer(d).textContent, /Alpha plan/);
     assert.match(drawer(d).textContent, /Beta notes/);
     await d.click(searchButton(d));
-    await d.waitFor(() => field(d), { what: 'the filter field' });
-    assert.equal(d.w.document.activeElement, field(d), 'the field has focus, so a phone keyboard opens');
-    await d.setValue(field(d), 'beta');
-    await d.waitFor(() => !/Alpha plan/.test(drawer(d).textContent), { what: 'the list to narrow' });
-    assert.match(drawer(d).textContent, /Beta notes/);
-    assert.doesNotMatch(drawer(d).textContent, /Alpha plan/);
-  });
-});
-
-test('phone: a second tap on Search chats puts focus back in an already open field', async () => {
-  await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
-    await phone(d);
-    await openDrawer(d);
-    await d.click(searchButton(d));
-    await d.waitFor(() => field(d), { what: 'the filter field' });
-    searchButton(d).focus();
-    assert.notEqual(d.w.document.activeElement, field(d));
-    await d.click(searchButton(d));
-    assert.equal(d.w.document.activeElement, field(d), 'focus is back in the field');
+    const box = await d.waitFor(() => d.q('[role="dialog"] input[data-palette-input]'), { what: 'the palette box' });
+    assert.equal(d.w.document.activeElement, box, 'the box has focus, so a phone keyboard opens');
+    assert.equal(d.qa('[role="dialog"]').length, 1, 'the drawer closed: only the palette is open');
+    await d.setValue(box, 'beta');
+    await d.waitFor(() => !/Alpha plan/.test(d.q('[role="dialog"]').textContent), { what: 'the list to narrow' });
+    assert.match(d.q('[role="dialog"]').textContent, /Beta notes/);
+    assert.doesNotMatch(d.q('[role="dialog"]').textContent, /Alpha plan/);
   });
 });

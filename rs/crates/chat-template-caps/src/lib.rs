@@ -16,6 +16,7 @@
 //! not the variable. The input is untrusted; nothing here panics or recurses.
 
 pub mod markup;
+pub mod reasoning_effort;
 
 use provider_error::{classify, Kind};
 use serde_json::Value;

@@ -130,10 +130,15 @@ test('the rail search still finds Assistants by its old name', async () => {
 test('persisted state: no saved key or saved layout entry ever named the feature, so an old saved layout loads unchanged', async () => {
   const { normalizeLayout, RAIL_SECTIONS } = await load('/src/v2/shell/layout-model.ts');
   assert.ok(RAIL_SECTIONS.every((s) => !/assist|cowork/i.test(s.id)), 'the layout stores rail sections, not surfaces');
-  const saved = { rail: [{ id: 'recents', visible: true }, { id: 'surfaces', visible: true }, { id: 'quick', visible: false }, { id: 'projects', visible: true }], density: 'compact' };
+  const saved = { rail: [{ id: 'recents', visible: true }, { id: 'projects', visible: false }], density: 'compact' };
   assert.deepEqual(normalizeLayout(saved).rail, saved.rail, 'order and hidden sections are kept');
-  // The rail's surface order is fixed in code: Assistants sits where the old entry did, between Diary and Engine.
+  // A layout saved before the one-rail change still names the Surfaces and Quick actions sections; they are dropped, the rest keeps its order.
+  const old = { rail: [{ id: 'recents', visible: true }, { id: 'surfaces', visible: true }, { id: 'quick', visible: false }, { id: 'projects', visible: true }] };
+  assert.deepEqual(normalizeLayout(old).rail, [{ id: 'recents', visible: true }, { id: 'projects', visible: true }]);
+  // Assistants has no rail row any more (L38 PR 3): it is reached from the ⌘K palette and, on a phone, More, until it becomes Personas inside Agents.
   const fs = require('node:fs');
   const rail = fs.readFileSync(require('node:path').join(__dirname, '..', '..', 'src/v2/shell/Rail.tsx'), 'utf8');
-  assert.match(rail, /const ORDER: Surface\[\] = \['chat', 'agents', 'projects', 'diary', 'assistants', 'engine'\];/);
+  assert.doesNotMatch(rail, /'assistants'/);
+  const palette = fs.readFileSync(require('node:path').join(__dirname, '..', '..', 'src/v2/shell/CommandPalette.tsx'), 'utf8');
+  assert.match(palette, /QUICK_PLACES: Place\[\] = \['agents', 'chat', 'diary', 'projects', 'assistants', 'engine'\]/);
 });

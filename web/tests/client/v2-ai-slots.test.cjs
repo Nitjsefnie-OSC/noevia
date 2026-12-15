@@ -50,10 +50,10 @@ const PSTATUS = { providers: [{ id: 'default', status: 'ready', checkedAt: 1, mo
 ] }] };
 const DRIVERS = { drivers: [{ id: 'noevia-engine', label: 'Engine', icon: 'cpu', featured: true, defaultBaseUrl: null, defaultPort: null, fields: [], keyRequired: false }] };
 
-function makeHandler({ flags = { aiPane: true, aiProviders: true }, slots = () => adminBody(), put, del, status = () => STATUS } = {}) {
+function makeHandler({ flags = { aiPane: true, aiProviders: true }, slots = () => adminBody(), put, del, status = () => STATUS, providers = PROVIDERS } = {}) {
   return (rel, method, body) => {
     if (rel === '/api/features') return { flags };
-    if (rel === '/api/providers' && method === 'GET') return PROVIDERS;
+    if (rel === '/api/providers' && method === 'GET') return providers;
     if (rel === '/api/providers/drivers') return DRIVERS;
     if (rel === '/api/providers/status') return PSTATUS;
     if (rel === '/api/models/machines') return { machines: [], services: [] };
@@ -326,6 +326,27 @@ test('device_conflict with another problem: the conflict is the one placement no
     assert.ok(box && box.querySelector('[data-slot-problem="model_missing"]'), 'the other problem keeps its box');
     assert.equal(box.querySelector('[data-slot-problem="device_conflict"]'), null, 'the conflict is not repeated in the box');
     assert.equal(d.q('[data-slot-force="code_rag"]'), null);
+  });
+});
+
+test('#3977: a personal sign-in row is never offered as a provider or as a cloud hand-over; another cloud row is, and overflow_unavailable has words', async () => {
+  const providers = { providers: [...PROVIDERS.providers,
+    { id: 'chatgpt-oauth', label: 'ChatGPT sign-in', kind: 'chatgpt-oauth', driver: 'chatgpt', enabled: true, external: true },
+    { id: 'cloud-key', label: 'Cloud key', baseUrl: 'https://cloud.invalid/v1', driver: 'openai', enabled: true, external: true },
+  ] };
+  const body = adminBody();
+  Object.assign(body.slots.find((r) => r.slot === 'fast_worker'), { problems: ['overflow_unavailable'] });
+  await withDom(server, { role: 'admin', hash: '#/ai/who', handler: makeHandler({ slots: () => body, providers }) }, async (d) => {
+    await openAiWho(d);
+    await d.waitFor(() => d.q('[data-slot-overflow-add="creative"]'), { what: 'the hand-over picker' });
+    const values = (sel) => [...d.q(sel).options].map((o) => o.value).filter(Boolean);
+    const overflow = values('[data-slot-overflow-add="creative"]');
+    assert.ok(overflow.includes('cloud:cloud-key'), 'a cloud key row is offered');
+    assert.ok(!overflow.includes('cloud:chatgpt-oauth'), 'the sign-in row is not offered as a hand-over');
+    assert.ok(!values('[data-slot-provider="cloud_frontier"]').includes('chatgpt-oauth'), 'nor as a provider');
+    const line = d.q('[data-slot-row="fast_worker"] [data-slot-problem="overflow_unavailable"]');
+    assert.ok(line, 'the problem line');
+    assert.match(line.textContent, /hand-over list can't be used here any more/);
   });
 });
 

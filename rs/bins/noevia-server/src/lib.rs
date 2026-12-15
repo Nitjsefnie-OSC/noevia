@@ -4,6 +4,7 @@
 
 pub mod account_routes;
 pub mod admin_user_routes;
+pub mod agent_schedules;
 pub mod agents_routes;
 pub mod agents_runner;
 #[cfg(feature = "rust-storage-reads")]
@@ -791,6 +792,9 @@ pub struct App {
     pub specialist_runs: Arc<specialist_runs::RunRegistry>,
     /// The inbound gateway's rate windows and running-request counts (gateway.rs).
     pub gateway: gateway::State,
+    /// Server-side n8n owner auto-login session cache (workspace_proxy.rs); `None` when
+    /// `NOEVIA_WORKSPACE_N8N_LOGIN_FILE` is unset.
+    pub workspace_n8n_auth: Option<Arc<workspace_proxy::N8nAuthBridge>>,
     /// port-15 step B: the turn fences' single owner, only with `NOEVIA_RUST_TURN_FENCE=1`
     /// (turn_fence_routes.rs; core step C calls them under the same switch).
     pub turn_fences: Option<Arc<turn_fence_routes::Owner>>,
@@ -1033,6 +1037,10 @@ impl App {
             machines: Arc::new(machine_service::Service::default()),
             specialist_runs: Arc::new(specialist_runs::RunRegistry::new()),
             gateway: gateway::State::default(),
+            workspace_n8n_auth: config
+                .workspace_n8n_login
+                .clone()
+                .map(|login| Arc::new(workspace_proxy::N8nAuthBridge::new(login))),
             demand: Arc::new(snapshot::Demand::default()),
             retrieval_health: retrieval_health::State::default(),
             drive,

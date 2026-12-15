@@ -36,8 +36,17 @@ if bash "$here/cli-homes.sh" status 2>&1 | grep -q 'mounted=yes'; then
   echo "backup-prerun: the homes are still mounted: detaching them (umount -l) so the backup sees an empty directory" >&2
   timeout -k 5 30 "${CLI_HOMES_UMOUNT:-umount}" -l "${CLI_HOMES_MNT:-/mnt/docker/appdata/cowork/cli-homes}" && detached=1
 fi
-if [ "$detached" = 1 ] && ! bash "$here/cli-homes.sh" status 2>&1 | grep -qE 'open=yes|mounted=yes'; then
-  msg="backup-check refused and the CLI homes would not unmount: they were detached lazily (umount -l), so the backup sees an empty directory; check the host and close them"
+if [ "$detached" = 1 ] && bash "$here/cli-homes.sh" status 2>&1 | grep -q 'open=yes'; then
+  # Whatever holds the detached mount also holds the encrypted mapping: ask for it to close as soon as that lets go
+  # (non-destructive; the kernel closes it once nothing uses it).
+  timeout -k 5 30 "${CLI_HOMES_CRYPTSETUP:-cryptsetup}" close --deferred "${CLI_HOMES_NAME:-noevia-cli-homes}" >/dev/null 2>&1 || true
+fi
+if [ "$detached" = 1 ] && ! bash "$here/cli-homes.sh" status 2>&1 | grep -q 'mounted=yes'; then
+  if bash "$here/cli-homes.sh" status 2>&1 | grep -q 'open=yes'; then
+    msg="backup-check refused and the CLI homes would not unmount: they were detached lazily (umount -l), so the backup sees an empty directory, but the encrypted mapping is STILL OPEN (a deferred close is requested); check the host and close it"
+  else
+    msg="backup-check refused and the CLI homes would not unmount: they were detached lazily (umount -l), so the backup sees an empty directory; check the host and close them"
+  fi
   echo "backup-prerun: $msg" >&2
   if [ -x "$NOTIFY" ]; then timeout 10 "$NOTIFY" -e "Noevia CLI homes" -s "CLI homes need attention" -d "$msg" -i alert >/dev/null 2>&1 || true; fi
   exit 2

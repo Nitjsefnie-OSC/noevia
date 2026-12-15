@@ -1,11 +1,10 @@
-import { Fragment, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   Archive, ArchiveRestore, ArrowLeft, Bot, BookOpen, LogOut, Cpu, Download, FolderInput, FolderKanban, LayoutGrid, ListFilter,
-  MessageCircle, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Pencil, Pin, PinOff, Plus, Search, Settings, ChevronDown,
-  SlidersHorizontal, SquarePen, Trash2, ChevronRight, Code2, Hash, Library, Users, type LucideIcon, Activity, ListChecks, Workflow, OctagonX, Play } from 'lucide-react';
+  MessageCircle, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Pencil, Pin, PinOff, Plus, Search, Settings, SlidersHorizontal, SquarePen, Trash2,
+  ChevronRight, Code2, FileText, Hash, Library, Users, type LucideIcon, Activity, ListChecks, Workflow, OctagonX, Play } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { plainError } from '../lib/errors';
-import { Button } from '../components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../components/ui/tooltip';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '../components/ui/dropdown-menu';
 import {
@@ -25,26 +24,20 @@ import { useFeature } from '../data/features';
 import { FILTER_TAG_EVENT } from '../components/ChatLinks';
 import { currentRoute, go, goPath, useHashParts, useSubroute, useSurface, type Surface } from './routes';
 import { NoeviaMark } from '../components/NoeviaMark';
-import { DEFAULT_LAYOUT, visibleRailSections, type AgentRailEntry, type AgentRailId, type RailEntry } from './layout-model';
-import { surfaceVisible, type QuickActionId } from '../lib/unfinished-model';
-import { useNavFacts } from './nav-facts';
+import { DEFAULT_LAYOUT, visibleRailSections, type AgentRailEntry, type RailEntry } from './layout-model';
 import { useAgentStop } from './AgentStop';
-import { FOCUS_RUN_EVENT, useRecentRuns } from './agent-recent';
+import { useRecentRuns } from './agent-recent';
 import { ARCHIVED_EVENT, takeArchivedRequest } from '../lib/entry-routes';
-import { destinationHits, fileHits, type Place } from '../lib/rail-search';
-import { SETTINGS_ADMIN_ONLY, SETTINGS_PAGE_LIST } from '../lib/settings-search';
-import { surfaceVisible as placeVisible } from '../lib/unfinished-model';
 import '../i18n/common';
 import '../i18n/shell';
 import { useT } from '../i18n';
 import '../i18n/engine';
-import { settingsPageLabel, surfaceLabel } from '../i18n/labels';
+import '../i18n/diary';
+import { surfaceLabel } from '../i18n/labels';
 import { WIRE_CODE_TASK_MODE } from '../../shared/legacy-wire-names';
-import { ShellContext } from './shell-context';
-import { WORKSPACES, type Health, type WorkspaceId } from '../data/workspaces';
-import { AGENT_MODE, CLASSIC_MODE, setModeIntent } from './mode-intent';
-import { SETTINGS_PAGES } from '../lib/entry-routes';
-import { readPref, writePref } from '../lib/persist';
+import type { Health } from '../data/workspaces';
+import { openPalette } from './CommandPalette';
+import type { RailMode } from './rail-mode';
 
 /** Each surface's icon. Its name comes from surfaceLabel(t, id): the interface language, not a string kept here. */
 export const SURFACE_META: Record<Surface, { icon: LucideIcon }> = {
@@ -60,15 +53,11 @@ export const SURFACE_META: Record<Surface, { icon: LucideIcon }> = {
   settings: { icon: Settings },
 };
 
-const ORDER: Surface[] = ['chat', 'agents', 'projects', 'diary', 'assistants', 'engine'];
-// Agents and Diary are reached from the top switch (Agents | Chat | Diary), not from a sidebar row (L38-006, L38-010).
-const RAIL_ORDER: Surface[] = ORDER.filter((s) => s !== 'agents' && s !== 'diary');
-
 type Nav = (s: Surface, sub?: string) => void;
 
 function RailRow({
-  icon: Icon, label, active, collapsed, onClick, trailing, danger, disabled,
-}: { icon: LucideIcon; label: string; active?: boolean; collapsed: boolean; onClick?: () => void; trailing?: ReactNode; danger?: boolean; disabled?: boolean }) {
+  icon: Icon, label, active, collapsed, onClick, trailing, danger, disabled, primary,
+}: { icon: LucideIcon; label: string; active?: boolean; collapsed: boolean; onClick?: () => void; trailing?: ReactNode; danger?: boolean; disabled?: boolean; primary?: boolean }) {
   const row = (
     <button
       type="button"
@@ -76,7 +65,7 @@ function RailRow({
       disabled={disabled}
       aria-label={collapsed ? label : undefined}
       aria-current={active ? 'page' : undefined}
-      className={cn('nav-i', danger && 'danger text-danger', disabled && 'pointer-events-none opacity-60')}
+      className={cn('nav-i', primary && 'primary', danger && 'danger text-danger', disabled && 'pointer-events-none opacity-60')}
     >
       <Icon className="i" strokeWidth={1.6} />
       {!collapsed && <span>{label}</span>}
@@ -91,53 +80,6 @@ function RailRow({
     </Tooltip>
   );
 }
-
-/**
- * Compact top action: start a chat.
- * Diary stays a personal journal and nothing here links to it.
- */
-const TOP_ACTIONS: { id: QuickActionId; label: 'rail.newChat'; icon: LucideIcon; to: Surface; sub?: string }[] = [
-  { id: 'new', label: 'rail.newChat', icon: SquarePen, to: 'chat' },
-];
-
-function QuickActions({ collapsed, nav }: { collapsed: boolean; nav: Nav }) {
-  const t = useT();
-  return (
-    <section aria-label={t('rail.quickActions')} className="flex flex-col">
-      {TOP_ACTIONS.map((a) => (
-        <RailRow key={a.id} icon={a.icon} label={t(a.label)} collapsed={collapsed} onClick={() => nav(a.to, a.sub)} />
-      ))}
-    </section>
-  );
-}
-
-function Surfaces({ surface, collapsed, nav, hideProjects, hideChat, omitSurfaces }: { surface: Surface | null; collapsed: boolean; nav: Nav; hideProjects: boolean; hideChat: boolean; omitSurfaces?: Surface[] }) {
-  const { needsYou } = useActiveTasks();
-  const stats = useEngineStats();
-  const busy = !!stats?.up && (stats.gpuPercent ?? 0) >= 20;
-  const facts = useNavFacts();
-  const t = useT();
-  return (
-    <section aria-label={t('rail.surfaces')} className="flex flex-col">
-      {RAIL_ORDER.filter((s) => !(hideProjects && s === 'projects') && !(hideChat && s === 'chat') && !(omitSurfaces && omitSurfaces.includes(s)) && surfaceVisible(s, facts)).map((s) => (
-        <RailRow
-          key={s}
-          icon={SURFACE_META[s].icon}
-          label={surfaceLabel(t, s)}
-          collapsed={collapsed}
-          active={surface === s}
-          onClick={() => nav(s)}
-          trailing={
-            s === 'agents' ? needsYou > 0 ? <span aria-label={t('rail.waiting', { count: needsYou })} className="badge">{needsYou}</span> : null
-            : s === 'engine' ? (stats ? <span aria-label={stats.up === false ? t('rail.engineDown') : busy ? t('rail.gpuBusy') : t('rail.engineIdle')} className={cn('dot ml-auto', stats.up === false ? 'err' : busy ? 'ok' : '')} /> : null)
-            : null
-          }
-        />
-      ))}
-    </section>
-  );
-}
-
 
 function SectionLabel({ children, trailing }: { children: ReactNode; trailing?: ReactNode }) {
   return (
@@ -173,9 +115,6 @@ function ProjectsList({ nav, active }: { nav: Nav; active: boolean }) {
     </section>
   );
 }
-
-/** The rail header's Search button asks the chat list to open its filter (it may be in a drawer). */
-export const RAIL_SEARCH_EVENT = 'noevia:rail-search';
 
 function ChatRowMenu({
   chat, onPin, onRename, onMove, onExport, onArchive, onDelete,
@@ -276,11 +215,6 @@ function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
   const searchRef = useRef<HTMLInputElement>(null);
   const focusSearch = useRef(false);
 
-  useEffect(() => {
-    const open = () => { focusSearch.current = true; setQuery((q) => q ?? ''); if (searchRef.current) { searchRef.current.focus(); focusSearch.current = false; } };
-    window.addEventListener(RAIL_SEARCH_EVENT, open);
-    return () => window.removeEventListener(RAIL_SEARCH_EVENT, open);
-  }, []);
   // A tag chosen in the chat's Links panel filters the list the same way (only while chat organising is on).
   useEffect(() => {
     if (!framing) return;
@@ -332,13 +266,6 @@ function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
     return () => window.clearTimeout(id);
   }, [restoredShown, restored]);
   const tags = framing ? tagTree(rows) : [];
-  // C22: besides chats, typed text finds the places Noevia has, Settings pages (by name or task word) and files in the person's projects.
-  const navFacts = useNavFacts();
-  const shell = useContext(ShellContext);
-  const settingsPages = SETTINGS_PAGE_LIST.filter((n) => navFacts.isAdmin || !(SETTINGS_ADMIN_ONLY as readonly string[]).includes(n));
-  const destinations = !tagQuery && !showArchived ? destinationHits(textQuery, (['chat', 'agents', 'projects', 'diary', 'assistants', 'engine'] as Place[]).filter((id) => placeVisible(id, navFacts)), settingsPages, { place: (id) => surfaceLabel(t, id), settings: (page) => t('rail.settingsDestination', { page: settingsPageLabel(t, page) }), page: (page) => settingsPageLabel(t, page) }) : [];
-  const fileMatches = !tagQuery && !showArchived ? fileHits(projects, textQuery) : [];
-  const openDestination = (d: (typeof destinations)[number]) => { if (d.kind === 'place') go(d.id); else if (shell) shell.openSettings(SETTINGS_PAGES[d.slug]); else window.location.hash = `/settings/${d.slug}`; };
 
   const row = (c: ChatRow) => (
     <div key={c.id} data-chat-row={c.id} data-restored={restoredShown && restored === c.id ? '' : undefined}
@@ -430,32 +357,7 @@ function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
           {!tagsClosed && <TagTree nodes={tags} onPick={(path) => setQuery(`#${path}`)} open={openTags} toggle={(path) => setOpenTags((o) => ({ ...o, [path]: !o[path] }))} />}
         </div>
       )}
-      {destinations.length > 0 && (
-        <div role="group" aria-label={t('rail.goTo')} className="flex flex-col gap-0.5 pb-1">
-          <span className="px-2 pt-1 text-xs text-fg-subtle">{t('rail.goTo')}</span>
-          {destinations.map((d) => (
-            <button key={`${d.kind}:${d.id}`} type="button" onClick={() => openDestination(d)} className={cn(LIST_ROW, 'text-fg-muted')} title={d.kind === 'settings' && d.via ? `${d.label} (${t('rail.matchesWord', { word: d.via })})` : d.label}>
-              <span className="min-w-0 flex-1 truncate text-left">{d.label}{d.kind === 'settings' && d.via ? <span className="text-fg-subtle"> · {t('rail.matchesWord', { word: d.via })}</span> : null}</span>
-            </button>
-          ))}
-        </div>
-      )}
-      {fileMatches.length > 0 && (
-        <div role="group" aria-label={t('rail.filesInProjects')} className="flex flex-col gap-0.5 pb-1">
-          <span className="px-2 pt-1 text-xs text-fg-subtle">{t('rail.filesInProjects')}</span>
-          {fileMatches.map((f) => (
-            <button key={`${f.projectId}:${f.file}`} type="button" onClick={() => go('projects', f.projectId)} className={cn(LIST_ROW_BASE, 'min-h-row py-1.5 text-fg-muted')} title={t('rail.fileInProject', { file: f.file, project: f.projectName })}>
-              {/* noevia#2964: file name and project are stacked, each truncating on its own line, so a long file name never hides the project. */}
-              <span className="flex min-w-0 flex-1 flex-col text-left" data-testid="rail-file-result">
-                <span className="truncate" data-testid="rail-file-name">{f.file}</span>
-                {/* Screen readers would run name and project together; the comma is read, not shown. */}
-                <span className="sr-only">, </span>
-                <span className="truncate text-xs text-fg-subtle" data-testid="rail-file-project">{f.projectName}</span>
-              </span>
-            </button>
-          ))}
-        </div>
-      )}
+
       {pinned.length > 0 && <div className="side-label"><span>{t('rail.pinned')}</span></div>}
       {pinned.map(row)}
       {pinned.length > 0 && rest.length > 0 && <div className="side-label"><span>{t('rail.recent')}</span></div>}
@@ -463,7 +365,7 @@ function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
       {searchFailed && <span role="alert" className="px-2 py-1.5 text-xs text-danger">{t('rail.searchChatsFailed')}</span>}
       {error && <span role="alert" className="px-2 py-1.5 text-xs text-danger">{error}</span>}
       {visible.length === 0 && !error && (
-        <span className="px-2 py-1.5 text-xs text-fg-subtle">{!loaded ? t('rail.loadingChats') : q ? t(destinations.length || fileMatches.length ? 'rail.noMatchSeeAbove' : 'rail.noMatch', { query: query ?? '' }) : showArchived ? t('rail.nothingArchived') : t('rail.noChats')}</span>
+        <span className="px-2 py-1.5 text-xs text-fg-subtle">{!loaded ? t('rail.loadingChats') : q ? t('rail.noMatch', { query: query ?? '' }) : showArchived ? t('rail.nothingArchived') : t('rail.noChats')}</span>
       )}
       <button type="button" onClick={() => setShowArchived(!showArchived)} className={cn(LIST_ROW, 'text-xs text-fg-subtle')}>
         {showArchived ? <ArrowLeft className="size-3.5" strokeWidth={1.75} /> : <Archive className="size-3.5" strokeWidth={1.75} />}
@@ -485,126 +387,63 @@ function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
   );
 }
 
-/**
- * The rail's four sections in the order and visibility chosen in Settings → Layout. Collapsed rails
- * draw only the icon sections (quick actions, surfaces).
- */
-export function RailSections({
-  surface, collapsed, rail, onNavigate, omitSurfaces,
-}: { surface: Surface | null; collapsed: boolean; rail: RailEntry[]; onNavigate?: () => void; omitSurfaces?: Surface[] }) {
-  // The list of every place opens Engine as Models, in Classic mode, wherever the list is shown.
-  const nav: Nav = (s, sub) => { if (s === 'engine') setModeIntent(CLASSIC_MODE); go(s, sub); onNavigate?.(); };
-  const ids = visibleRailSections(rail, collapsed);
-  const projectsShown = ids.includes('projects');
-  // "New chat" and the "Chat" row went to the same place: the row stays only when Quick actions is switched off.
-  const newChatShown = ids.includes('quick');
-  return (
-    <div className="flex flex-col gap-3 pb-3">
-      {ids.map((id) => {
-        switch (id) {
-          case 'quick': return <QuickActions key={id} collapsed={collapsed} nav={nav} />;
-          case 'surfaces': return <Surfaces key={id} surface={surface} collapsed={collapsed} nav={nav} hideProjects={projectsShown} hideChat={newChatShown} omitSurfaces={omitSurfaces} />;
-          case 'projects': return <ProjectsList key={id} nav={nav} active={surface === 'projects'} />;
-          default: return <RecentsList key={id} onOpen={(chatId) => nav('chat', chatId)} />;
-        }
-      })}
-    </div>
-  );
+/** Focus the Agents composer once the page has drawn it (the rail's "New task" goes to the composer, not to a list). */
+function focusComposer(): void {
+  let tries = 0;
+  const tick = () => {
+    const el = document.querySelector<HTMLElement>('main textarea:not([disabled])');
+    if (el) { el.focus(); return; }
+    if (++tries < 30) requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
 }
 
-/** What Agent mode's rail needs from the shell: which embedded apps answer, which one is open, and how to open one (same as the workspace strip). */
+/** What the Agents list needs from the shell: which embedded apps answer (Workflows shows only while n8n does), the Workflows row's switch, and whether Recent shows. */
 export interface AgentNav {
   health: Health;
-  active: Exclude<WorkspaceId, 'noevia'> | null;
-  onPick: (id: WorkspaceId) => void;
-  /** Settings > Layout: the movable rows in order, and whether Recent shows. Defaults: every row, in the Standard order. */
+  /** Settings > Layout: whether the Workflows row shows (default: yes). */
   items?: AgentRailEntry[];
   recent?: 'show' | 'hide';
 }
 
-/**
- * Agent mode's rail (redesign 1G slice 09): the agent's own places first, then everything else one click away in a disclosure below them.
- * Every entry is an existing route or embedded app with its existing gate; nothing here grants access. Workflows (n8n) and Hermes show only
- * while their health check answers, the same rule as the workspace strip. The Classic list is the unchanged RailSections, so no route is lost.
- */
-export function AgentRailSections({
-  surface, collapsed, rail, agentNav, onNavigate,
-}: { surface: Surface | null; collapsed: boolean; rail: RailEntry[]; agentNav: AgentNav; onNavigate?: () => void }) {
+/** Chat's list: projects, then chats, in the order Settings > Layout saved. Collapsed, only the Projects icon is drawn. */
+function ChatList({ surface, collapsed, rail, nav }: { surface: Surface | null; collapsed: boolean; rail: RailEntry[]; nav: Nav }) {
   const t = useT();
-  const facts = useNavFacts();
-  const sub = useSubroute();
-  const { needsYou } = useActiveTasks();
-  const nav: Nav = (s, subroute) => { go(s, subroute); onNavigate?.(); };
-  const pick = (id: WorkspaceId) => { agentNav.onPick(id); onNavigate?.(); };
-  const onAgents = surface === 'agents' && !agentNav.active;
-  const onActivity = onAgents && sub === 'feed';
+  if (collapsed) return <RailRow icon={FolderKanban} label={surfaceLabel(t, 'projects')} collapsed active={surface === 'projects'} onClick={() => nav('projects')} />;
+  return (
+    <>
+      {visibleRailSections(rail).map((id) => id === 'projects'
+        ? <ProjectsList key={id} nav={nav} active={surface === 'projects'} />
+        : <RecentsList key={id} onOpen={(chatId) => nav('chat', chatId)} />)}
+    </>
+  );
+}
+
+/** Agents' list: the one New task entry lives in the primary slot above; here are Workflows (while n8n answers), the recent runs and the global Stop. */
+function AgentsList({ surface, collapsed, agentNav, nav, onNavigate }: { surface: Surface | null; collapsed: boolean; agentNav: AgentNav; nav: Nav; onNavigate?: () => void }) {
+  const t = useT();
   const parts = useHashParts();
-  // A run opened from Recent (#/agents/tasks/<run>) is the current row instead of Tasks, so one row is ever highlighted.
+  const onAgents = surface === 'agents';
   const openRun = onAgents && parts[0] === 'tasks' && parts[1] ? parts[1] : null;
   const recent = useRecentRuns();
-  const workflows = WORKSPACES.find((w) => w.id === 'n8n');
-  const hermes = WORKSPACES.find((w) => w.id === 'hermes');
   const stop = useAgentStop();
-  const [moreOpen, setMoreOpen] = useState(() => readPref<boolean>('railMore', false));
-  const toggleMore = () => { const next = !moreOpen; setMoreOpen(next); writePref('railMore', next); };
-  // Each movable row, drawn in the order Settings > Layout saved (the Standard order by default).
-  const agentRow: Record<AgentRailId, ReactNode> = {
-    tasks: (
-      <RailRow
-        icon={ListChecks}
-        label={t('rail.agent.tasks')}
-        collapsed={collapsed}
-        active={onAgents && !onActivity && parts[0] === 'tasks' && !openRun}
-        onClick={() => nav('agents', 'tasks')}
-        trailing={needsYou > 0 ? <span aria-label={t('rail.waiting', { count: needsYou })} className="badge">{needsYou}</span> : null}
-      />
-    ),
-    workflows: (
-      <>
-        {workflows && agentNav.health.n8n && (
-          <RailRow icon={Workflow} label={t('rail.agent.workflows')} collapsed={collapsed} active={onAgents && parts[0] === 'workflows'} onClick={() => nav('agents', 'workflows')} />
-        )}
-        {hermes && agentNav.health.hermes && (
-          <RailRow icon={Bot} label={hermes.name} collapsed={collapsed} active={agentNav.active === 'hermes'} onClick={() => pick('hermes')} />
-        )}
-      </>
-    ),
-    machines: (
-      <>
-        {surfaceVisible('engine', facts) && (
-          <RailRow icon={Cpu} label={surfaceLabel(t, 'engine')} collapsed={collapsed} active={surface === 'engine' && !agentNav.active}
-            onClick={() => { setModeIntent(AGENT_MODE); nav('engine'); }} />
-        )}
-      </>
-    ),
-    activity: <RailRow icon={Activity} label={t('rail.agent.activity')} collapsed={collapsed} active={onActivity} onClick={() => nav('agents', 'feed')} />,
-  };
+  const { needsYou } = useActiveTasks();
+  const workflowsOn = (agentNav.items ?? DEFAULT_LAYOUT.agentRail).some((e) => e.id === 'workflows' && e.visible);
   return (
-    <div data-agent-rail="" className="flex flex-col gap-3 pb-3">
-      <section aria-label={t('rail.agent.section')} className="flex flex-col">
-        <RailRow icon={SquarePen} label={t('rail.agent.newTask')} collapsed={collapsed} active={onAgents && parts[0] !== 'tasks' && parts[0] !== 'workflows'} onClick={() => nav('agents')} />
-        {(agentNav.items ?? DEFAULT_LAYOUT.agentRail).filter((e) => e.visible && e.id !== 'activity').map((e) => <Fragment key={e.id}>{agentRow[e.id]}</Fragment>)}
-      </section>
-      {collapsed ? (
-        <RailSections surface={null} collapsed={collapsed} rail={rail} omitSurfaces={['agents', 'engine']} onNavigate={onNavigate} />
-      ) : (
-        // The prototype's fold: the primary rows above stay short, every other place is one tap inside "More" (state is remembered).
-        <div className="more-fold">
-          <button type="button" className="nav-i" data-rail-more="" aria-expanded={moreOpen} aria-controls="rail-more" onClick={toggleMore}>
-            {moreOpen ? <ChevronDown className="i" strokeWidth={1.6} /> : <ChevronRight className="i" strokeWidth={1.6} />}
-            <span>{t('shell.nav.more')}</span>
-          </button>
-          <div id="rail-more" hidden={!moreOpen}>
-            <RailSections surface={null} collapsed={collapsed} rail={rail} omitSurfaces={['agents', 'engine']} onNavigate={onNavigate} />
-          </div>
-        </div>
+    <>
+      {/* The task list is its own page (#/agents/tasks), a different one from New task, which is the Agents home with the composer. */}
+      <RailRow icon={ListChecks} label={t('rail.agent.tasks')} collapsed={collapsed} active={onAgents && parts[0] === 'tasks' && !openRun}
+        onClick={() => nav('agents', 'tasks')}
+        trailing={needsYou > 0 ? <span aria-label={t('rail.waiting', { count: needsYou })} className="badge">{needsYou}</span> : null} />
+      {agentNav.health.n8n && workflowsOn && (
+        <RailRow icon={Workflow} label={t('rail.agent.workflows')} collapsed={collapsed} active={onAgents && parts[0] === 'workflows'} onClick={() => nav('agents', 'workflows')} />
       )}
       {!collapsed && agentNav.recent !== 'hide' && recent && recent.length > 0 && (
-        <section aria-label={t('rail.recent')} data-agent-recent="">
+        <section aria-label={t('rail.recent')} data-agent-recent="" className="flex flex-col">
           <div className="side-label"><span>{t('rail.recent')}</span></div>
           {recent.map((r) => (
             <button key={r.id} type="button" data-recent-run={r.id} aria-current={openRun === r.id ? 'page' : undefined}
-              onClick={() => { goPath('agents', 'tasks', r.id); window.dispatchEvent(new CustomEvent(FOCUS_RUN_EVENT, { detail: r.id })); onNavigate?.(); }}
+              onClick={() => { goPath('agents', 'tasks', r.id); onNavigate?.(); }}
               className="recent">
               <span className="ell">{r.title}</span>
               {r.createdAt ? <span className="end">{shortAge(r.createdAt)}</span> : null}
@@ -613,7 +452,7 @@ export function AgentRailSections({
         </section>
       )}
       {stop.shown && (
-        // The global Stop sits in the rail, outside the Agents page's own layout, so it is always one step away in Agent mode.
+        // The global Stop sits in the rail, outside the Agents page's own layout, so it is always one step away in Agents.
         <section aria-label={t('rail.agent.controls')} data-agent-stop={stop.paused ? 'paused' : 'running'} className="flex flex-col gap-0.5 border-t border-border pt-3">
           {stop.paused
             ? <RailRow icon={Play} label={t('rail.agent.resume')} collapsed={collapsed} disabled={stop.busy} onClick={stop.resume}
@@ -623,60 +462,119 @@ export function AgentRailSections({
           {stop.dialog}
         </section>
       )}
+    </>
+  );
+}
+
+/** Diary's list: the two things you do in a diary. Sharing, Extras and Storage are settings, reached from Diary's own page. */
+function DiaryList({ collapsed }: { collapsed: boolean }) {
+  const t = useT();
+  const sub = useSubroute();
+  const onFiles = sub === 'files';
+  return (
+    <>
+      <RailRow icon={BookOpen} label={t('diary.tab.journal')} collapsed={collapsed} active={!onFiles} onClick={() => go('diary')} />
+      <RailRow icon={FileText} label={t('diary.tab.files')} collapsed={collapsed} active={onFiles} onClick={() => go('diary', 'files')} />
+    </>
+  );
+}
+
+/**
+ * The slot under Search that follows the mode: New chat, New task, or nothing in Diary (its list is the two things you do there).
+ * Agents' New task is one entry (it used to be two, "New task" and "Tasks", which went to the same page): it opens the composer.
+ */
+export function RailPrimary({ mode, collapsed, onNavigate }: { mode: RailMode; collapsed: boolean; onNavigate?: () => void }) {
+  const t = useT();
+  const parts = useHashParts();
+  const surface = useSurface();
+  if (mode === 'diary') return null;
+  const agents = mode === 'agents';
+  return (
+    <RailRow
+      icon={SquarePen}
+      label={t(agents ? 'rail.agent.newTask' : 'rail.newChat')}
+      collapsed={collapsed}
+      primary
+      active={agents && surface === 'agents' && parts[0] !== 'tasks' && parts[0] !== 'workflows'}
+      onClick={() => { go(agents ? 'agents' : 'chat'); if (agents) focusComposer(); onNavigate?.(); }}
+    />
+  );
+}
+
+/** The mode's own list: the only part of the rail that differs between Chat, Agents and Diary. */
+export function RailList({ mode, surface, collapsed, rail, agentNav, onNavigate }: {
+  mode: RailMode; surface: Surface | null; collapsed: boolean; rail: RailEntry[]; agentNav: AgentNav; onNavigate?: () => void;
+}) {
+  const nav: Nav = (s, sub) => { go(s, sub); onNavigate?.(); };
+  return (
+    <div data-rail-list={mode} className="flex flex-col gap-3 pb-3">
+      {mode === 'agents' ? <AgentsList surface={surface} collapsed={collapsed} agentNav={agentNav} nav={nav} onNavigate={onNavigate} />
+        : mode === 'diary' ? <DiaryList collapsed={collapsed} />
+        : <ChatList surface={surface} collapsed={collapsed} rail={rail} nav={nav} />}
     </div>
   );
 }
 
 /**
- * The signed-in person and their menu. `gear` adds a Settings button beside the name, only where nothing else in view opens Settings
- * (the phone's history sheet): the rail and the More sheet already have a Settings row.
+ * The one profile button (it replaces the separate Settings row and account row): avatar, name and a small engine status dot. Its menu holds
+ * Settings and Sign out, so exactly one control in the rail opens Settings.
  */
-export function AccountRow({ collapsed, onSettings, gear = false }: { collapsed: boolean; onSettings: () => void; gear?: boolean }) {
+export function ProfileButton({ collapsed, onSettings }: { collapsed: boolean; onSettings: () => void }) {
   const { user, signOut } = useSession();
+  const stats = useEngineStats();
   const t = useT();
   const name = user.displayName || user.username;
+  const status = !stats ? '' : stats.up === false ? 'err' : 'ok';
   return (
-    <div className={cn('flex items-center gap-2', collapsed && 'flex-col')}>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <button type="button" aria-label={t('rail.account', { name })} className="nav-i min-w-0 flex-1">
-            <span aria-hidden className="avatar">{name.slice(0, 1).toUpperCase()}</span>
-            {!collapsed && <span>{name}</span>}
-          </button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="start" side="top">
-          <DropdownMenuLabel>{user.role === 'admin' ? t('rail.userAdmin', { username: user.username }) : user.username}</DropdownMenuLabel>
-          <DropdownMenuItem onSelect={onSettings}><Settings /> {t('common.settings')}</DropdownMenuItem>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem onSelect={() => void signOut().catch(() => window.alert(t('shell.signOutFailed')))}><LogOut /> {t('common.signOut')}</DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
-      {gear && (
-        <Button variant="ghost" size="icon-sm" aria-label={t('common.settings')} onClick={onSettings}>
-          <Settings strokeWidth={1.75} />
-        </Button>
-      )}
-    </div>
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button type="button" data-profile-button="" aria-label={t('rail.account', { name })} className="profile">
+          <span aria-hidden className="avatar">{name.slice(0, 1).toUpperCase()}</span>
+          {!collapsed && <span className="who ell">{name}</span>}
+          {!collapsed && status && <span aria-label={status === 'err' ? t('rail.engineDown') : t('rail.engineIdle')} className={cn('dot ml-auto', status)} />}
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" side="top">
+        <DropdownMenuLabel>{user.role === 'admin' ? t('rail.userAdmin', { username: user.username }) : user.username}</DropdownMenuLabel>
+        <DropdownMenuItem onSelect={onSettings}><Settings /> {t('common.settings')}</DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onSelect={() => void signOut().catch(() => window.alert(t('shell.signOutFailed')))}><LogOut /> {t('common.signOut')}</DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
+/** The search field at the top of the rail: it is the ⌘K palette's door, the same in every mode. */
+export function RailSearch({ collapsed }: { collapsed: boolean }) {
+  const t = useT();
+  const field = (
+    <button type="button" data-rail-search="" className="rail-search" aria-label={t('rail.searchChats')} title={t('rail.searchChatsShortcut', { keys: '⌘K' })} onClick={openPalette}>
+      <Search className="i s" strokeWidth={1.6} aria-hidden />
+      {!collapsed && <span className="ell">{t('rail.searchChats')}</span>}
+      {!collapsed && <kbd aria-hidden>⌘K</kbd>}
+    </button>
+  );
+  if (!collapsed) return field;
+  return <Tooltip><TooltipTrigger asChild>{field}</TooltipTrigger><TooltipContent side="right">{t('rail.searchChats')}</TooltipContent></Tooltip>;
+}
+
+/**
+ * The sidebar, one skeleton in every mode (L38 PR 3): header, Search (⌘K), the mode's primary action, the mode's list, one profile button.
+ * Only the list changes with the mode, and a page that belongs to no mode (Settings, Engine) keeps the mode you were in.
+ */
 export function Rail({
-  surface, collapsed, rail, onToggle, onSettings, livePanel, agentNav,
-}: { surface: Surface | null; collapsed: boolean; rail: RailEntry[]; onToggle: () => void; onSettings: () => void; /** Set in Agent mode: the rail leads with the agent's places. */ agentNav?: AgentNav; /** The live engine panel's switch (shown only where there is room for the panel). */ livePanel?: { open: boolean; onToggle: () => void } }) {
+  surface, mode, collapsed, rail, onToggle, onSettings, livePanel, agentNav, homeHref = '#/agents',
+}: { surface: Surface | null; mode: RailMode; collapsed: boolean; rail: RailEntry[]; onToggle: () => void; onSettings: () => void; agentNav: AgentNav; /** Where the top-left brand link opens (default landing: Agents home, or Chat when Agents is off). */ homeHref?: string; /** The live engine panel's switch (shown only where there is room for the panel). */ livePanel?: { open: boolean; onToggle: () => void } }) {
   const t = useT();
   return (
     <nav
       aria-label={t('shell.nav.main')}
+      data-rail-mode={mode}
       className={cn('side print:hidden transition-width duration-sheet ease-snap', collapsed ? 'collapsed w-rail-collapsed' : 'w-rail')}
     >
       <div className="side-head">
-        {!collapsed && (
-          <>
-            <span className="brand"><NoeviaMark className="logo" />Noevia</span>
-            <span className="sp" />
-            <button type="button" className="icon-btn" aria-label={t('rail.searchChats')} data-rail-search title={t('rail.searchChatsShortcut', { keys: '⌘K' })} onClick={() => window.dispatchEvent(new Event(RAIL_SEARCH_EVENT))}><Search className="i" strokeWidth={1.6} /></button>
-          </>
-        )}
+        {!collapsed && <a href={homeHref} data-brand-home="" aria-label={t('shell.nav.homeLink')} className="brand"><NoeviaMark className="logo" />Noevia</a>}
+        {!collapsed && <span className="sp" />}
         {livePanel && !collapsed && (
           <button type="button" className="icon-btn" data-live-panel-toggle aria-pressed={livePanel.open} aria-label={livePanel.open ? t('engine.anim.toggleHide') : t('engine.anim.toggleShow')} title={livePanel.open ? t('engine.anim.toggleHide') : t('engine.anim.toggleShow')} onClick={livePanel.onToggle}>
             <Activity className={cn('i', livePanel.open && 'text-fg')} strokeWidth={1.6} />
@@ -686,14 +584,15 @@ export function Rail({
           {collapsed ? <PanelLeftOpen className="i" strokeWidth={1.6} /> : <PanelLeftClose className="i" strokeWidth={1.6} />}
         </button>
       </div>
+      <div className="side-top">
+        <RailSearch collapsed={collapsed} />
+        <RailPrimary mode={mode} collapsed={collapsed} />
+      </div>
       <div className="side-scroll">
-        {agentNav
-          ? <AgentRailSections surface={surface} collapsed={collapsed} rail={rail} agentNav={agentNav} />
-          : <RailSections surface={surface} collapsed={collapsed} rail={rail} />}
+        <RailList mode={mode} surface={surface} collapsed={collapsed} rail={rail} agentNav={agentNav} />
       </div>
       <div className="side-foot">
-        <RailRow icon={Settings} label={t('common.settings')} collapsed={collapsed} onClick={onSettings} />
-        <AccountRow collapsed={collapsed} onSettings={onSettings} />
+        <ProfileButton collapsed={collapsed} onSettings={onSettings} />
       </div>
     </nav>
   );

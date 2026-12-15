@@ -32,15 +32,12 @@ import { RunDetail } from './RunDetail';
 import { AgentHome } from './AgentHome';
 
 import { WorkflowsSurface } from './Workflows';
-import { FOCUS_RUN_EVENT } from '../shell/agent-recent';
 import { go, goPath, useHashParts, useSubroute } from '../shell/routes';
-import { useShell } from '../shell/shell-context';
 
 import { useAreas } from '../data/areas';
 import { useActiveTasks } from '../data/active-tasks';
 import { useAgentsAvailable } from '../data/agents-availability';
 import { useFeatureFlagState } from '../../shared/features/useFeatureFlags';
-import { useShowUnfinished } from '../lib/unfinished';
 import { t, useT } from '../i18n';
 import { formatClock, formatMonthDay } from '../i18n/format';
 import '../i18n/agents';
@@ -465,11 +462,10 @@ function LiveCodeTasks() {
 }
 
 export function TasksTab({
-  focus, onOpenRun, live, liveRuns, onCancelRun, onArchiveRun,
+  onOpen, live, liveRuns, onCancelRun, onArchiveRun,
 }: {
-  focus: string | null;
-  /** Opens the run in the inspector. */
-  onOpenRun?: () => void;
+  /** Opens a run's own page (#/agents/tasks/<run>). Always there: every row, an archived one too, opens its result. */
+  onOpen?: (id: string) => void;
   /** The agents backend answered. Without it only the real code tasks are listed. */
   live?: boolean;
   liveRuns?: AgentTask[];
@@ -478,14 +474,10 @@ export function TasksTab({
 }) {
   const t = useT();
   const [filter, setFilter] = useState<TaskFilter>('active');
-  // A focused run (#/agents/tasks/<run>) shows every task, also after the backend finishes loading:
-  // the default "active" view would hide a finished run and land on "No tasks here."
-  useEffect(() => { setFilter(focus ? 'all' : 'active'); }, [live, focus]);
+  useEffect(() => { setFilter('active'); }, [live]);
   const listRef = useRef<HTMLUListElement>(null);
   const focusAfterRef = useRef<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  const focusRef = useRef<HTMLLIElement>(null);
-  useEffect(() => { if (focus) window.setTimeout(() => focusRef.current?.scrollIntoView({ block: 'nearest' }), 0); }, [focus]);
 
   const tasks = liveRuns ?? [];
   const shown = tasks.filter((t) => {
@@ -550,11 +542,10 @@ export function TasksTab({
         {shown.map((row) => (
           <li
             key={row.id}
-            ref={focus === row.id ? focusRef : undefined}
-            className={cn('group flex items-center gap-3 border-b border-border px-3 py-2.5 last:border-b-0', focus === row.id && 'bg-selected')}
+            className="group flex items-center gap-3 border-b border-border px-3 py-2.5 last:border-b-0"
           >
             <TaskDot state={row.state} />
-            <Wrapper onOpen={onOpenRun}>
+            <Wrapper onOpen={onOpen ? () => onOpen(row.id) : undefined}>
               <span className="truncate text-sm text-fg">{row.title}</span>
               <span className="flex flex-wrap items-center gap-x-2 text-xs text-fg-subtle">
                 {row.state === 'failed' || row.state === 'cancelled' || row.state === 'interrupted' ? (
@@ -572,7 +563,7 @@ export function TasksTab({
                 <Button variant="ghost" size="icon-sm" aria-label={t('agents.tasks.actions', { title: row.title })} data-run-actions={row.id}><MoreHorizontal /></Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                {onOpenRun && <DropdownMenuItem onSelect={onOpenRun}><ArrowUpRight /> {t('agents.tasks.openRun')}</DropdownMenuItem>}
+                {onOpen && <DropdownMenuItem onSelect={() => onOpen(row.id)}><ArrowUpRight /> {t('agents.tasks.openRun')}</DropdownMenuItem>}
                 {(row.state === 'running' || row.state === 'queued' || row.state === 'needs-input') && (
                   <DropdownMenuItem onSelect={() => void runAction(() => onCancelRun?.(row.id) ?? Promise.resolve(), row.id)}><Minus /> {t('common.cancel')}</DropdownMenuItem>
                 )}
@@ -764,19 +755,9 @@ function DiffBlock({ diff }: { diff: { file: string; lines: { kind: 'same' | 'ad
 export function AgentsSurface() {
   const t = useT();
   const sub = useSubroute();
-  const unfinished = useShowUnfinished();
-  const { setInspectorOpen } = useShell();
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('run');
-  const [focusTask, setFocusTask] = useState<string | null>(null);
-  // #/agents/tasks/<run> (a Recent row, the rail's Recent list, a shared link) opens that run.
+  // #/agents/tasks/<run> (a Recent row, a row on All tasks, the rail's Recent list, a shared link) is that run's own page.
   const hashParts = useHashParts();
-  useEffect(() => { if (hashParts[0] === 'tasks' && hashParts[1]) setFocusTask(hashParts[1]); }, [hashParts]);
-  // Picking the same Recent row again (the address does not change) still focuses it.
-  useEffect(() => {
-    const on = (e: Event) => { const id = (e as CustomEvent).detail; if (typeof id === 'string' && id) setFocusTask(id); };
-    window.addEventListener(FOCUS_RUN_EVENT, on);
-    return () => window.removeEventListener(FOCUS_RUN_EVENT, on);
-  }, []);
 
   const backend = useAgentsBackend();
   const live = backend.available;
@@ -788,9 +769,8 @@ export function AgentsSurface() {
   const liveRuns = useMemo(() => backend.runs.map((r) => ({ ...apiRunToUiTask(r), reason: backend.queuedReasons[r.id] ?? r.reason })), [backend.runs, backend.queuedReasons]);
   const liveFeedItems = useMemo(() => backend.feed.map(apiFeedToUiFeed), [backend.feed]);
 
-  const openInspector = (tab: InspectorTab) => { setInspectorTab(tab); setInspectorOpen(true); };
   // The address names the run (#/agents/tasks/<run>), so a reload or a shared link opens the same run.
-  const onTask = (id: string) => { setFocusTask(id); goPath('agents', 'tasks', id); };
+  const onTask = (id: string) => goPath('agents', 'tasks', id);
   const inspector = <Inspector tab={inspectorTab} onTab={setInspectorTab} runs={liveRuns} onSelectRun={onTask} remoteBrowser={remoteBrowser} />;
 
   if (sub === 'workflows') {
@@ -806,7 +786,7 @@ export function AgentsSurface() {
   if (openRunId) {
     return (
       <SurfaceLayout title={t('agents.title')}>
-        <RunDetail id={openRunId} runs={liveRuns} feedItems={liveFeedItems} loading={backend.loading} onOpen={onTask} />
+        <RunDetail id={openRunId} runs={liveRuns} feedItems={liveFeedItems} loading={backend.loading} refresh={backend.refresh} onOpen={onTask} />
       </SurfaceLayout>
     );
   }
@@ -822,8 +802,7 @@ export function AgentsSurface() {
           {backend.error && <p role="alert" className="text-sm text-danger">{backend.error}</p>}
           {sub === 'tasks' ? (
             <TasksTab
-              focus={focusTask}
-              onOpenRun={unfinished ? () => openInspector('run') : undefined}
+              onOpen={onTask}
               live={live}
               liveRuns={liveRuns}
               onCancelRun={backend.cancelRun}

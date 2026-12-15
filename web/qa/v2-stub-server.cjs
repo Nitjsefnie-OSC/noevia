@@ -507,7 +507,7 @@ const state = {
     { id: 'qa-nd1', clientName: 'QA Noevia for Mac', createdAt: now - 9 * 86400000, lastUsedAt: now - 2 * 3600000, expiresAt: now + 80 * 86400000, ip: '10.250.0.50', userAgent: 'QA Mac app' },
     { id: 'qa-nd2', clientName: 'QA Noevia for iPhone', createdAt: now - 3 * 86400000, lastUsedAt: now - 86400000, expiresAt: now + 80 * 86400000, ip: null, userAgent: 'QA iPhone app' },
   ],
-  prefs: { notifications: { replyFinished: true, approvalNeeded: true }, sendKey: 'enter', locale: 'system', setupDone: [] },
+  prefs: { notifications: { replyFinished: true, approvalNeeded: true }, sendKey: 'enter', locale: 'system', setupDone: [], tools: { personal: [], off: [] } },
   decisions: [],
   // G2, G3, G5: each account's own records, kept per username (synthetic). QA_FAIL_ACCOUNT=1 makes every /api/account/{memory,instructions,retention} write answer 500 so the failure wording can be seen.
   mine: {},
@@ -536,7 +536,7 @@ const state = {
     { id: '8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e', title: 'Brief run', channel: 'brief', state: 'failed', elapsedMs: 900, bucket: 'finished', trigger: 'manual', kind: 'brief', createdAt: now - 7200000, archived: false },
     { id: '7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f', title: 'Older brief', channel: 'brief', state: 'done', elapsedMs: 3900, bucket: 'finished', trigger: 'schedule', kind: 'brief', createdAt: now - 86400000, archived: true },
   ],
-  agentsSettings: { paused: false, fullAuto: false, dailyTokenCap: 300000, usedToday: 508, runTokenCap: 50000, maxRunSecs: 600 },
+  agentsSettings: { paused: false, fullAuto: process.env.QA_FULL_AUTO === '1', dailyTokenCap: 300000, usedToday: 508, runTokenCap: 50000, maxRunSecs: 600 },
   // QA switches, set with POST /api/qa-agents {noModel,busy,cap,fail500}.
   agentsFlags: { noModel: false, busy: false, cap: false, fail500: false, holdBusy: false },
   agentsLog: { list: [], detail: [], errors: [] },
@@ -1466,7 +1466,7 @@ http.createServer(async (req, res) => {
     }
     if (HARNESSES_ON && msg.includes('cloud-answer')) return streamReply(res, 'A synthetic reply that a cloud account answered.', { answeredBy: { kind: 'cloud', label: 'QA cloud account' } });
     if (HARNESSES_ON && msg.includes('busy-lane')) return streamReply(res, 'A synthetic reply from the quick lane while the usual one was busy.', { overflow: { busyWith: 'image_gen', label: 'QA quick lane' } });
-    if (msg.includes('web343') && process.env.QA_WEB_OFF_REFUSE === '1') return streamReply(res, b.webChip === false ? 'Web search is off, so I could not look that up.' : 'The rovers are still exploring.', { web343: b.webChip === false ? 'off' : 'on' });
+    if (msg.includes('web343') && process.env.QA_WEB_OFF_REFUSE === '1') return streamReply(res, b.webMode === 'off' ? 'Web search is off, so I could not look that up.' : 'The rovers are still exploring.', { web343: b.webMode === 'off' ? 'off' : 'on' });
     if (msg.includes('web307')) return streamReply(res, 'Node.js 26 is the current LTS line.', { web307: msg.includes('prefetch') ? 'prefetch' : 'public' });
     if (msg.includes('review-events')) return streamReply(res, 'A reply with its routing and scope lines.', { review: true });
     if (msg.includes('markdown')) return streamReply(res, MD_REPLY, { md: true, slow: true });
@@ -1476,9 +1476,9 @@ http.createServer(async (req, res) => {
     if (Array.isArray(b.turnImageIds) && b.turnImageIds.length) return streamReply(res, `I can see ${b.turnImageIds.length} attached ${b.turnImageIds.length === 1 ? 'picture' : 'pictures'}.`, {});
     return streamReply(res, `Synthetic reply ${state.chatCalls} to: ${msg.slice(0, 60)}${choiceNote}`, { model: choiceModel, brainOff: typeof choiceModel === 'string' && choiceModel.startsWith('provider:'), tool: msg.includes('tool'), title: b.history?.length ? undefined : 'QA V2 generated title', detach: kept });
   }
-  // noevia-rs#924: QA_WEB_SAVED=1 puts web search in the QA project's saved tools list (an `active` box), so its Web chip starts ON.
-  // Every chat body (with its `webChip`) is kept in state.lastChat and read back at /api/qa-last-chat.
-  if (p === '/api/toolboxes/permitted') return json({ mode: 'chat', boxes: [{ id: 'web-search', label: 'Web search', description: 'Search the web', source: 'builtin', inApp: true, state: 'available', reason: null, active: process.env.QA_WEB_SAVED === '1' && url.searchParams.get('projectId') === 'proj-qa1', tools: [{ name: 'web_search', description: 'Search', write: false, permission: 'allowed', reason: null }] }, { id: 'nextcloud-files', label: 'Nextcloud files', description: 'Read and write files', source: 'builtin', inApp: true, state: 'available', reason: null, active: true, tools: [{ name: 'files_write', description: 'Write', write: true, permission: 'needs-approval', reason: null }] }, { id: 'drive', label: 'Google Drive', description: 'x', source: 'mcp', state: 'unavailable', reason: 'Not connected', active: false, tools: [] }] });
+  // noevia-rs#924: QA_WEB_SAVED=1 puts web search in the QA project's saved tools list (an `active` box), (the Tools sheet does not need it any more; kept for the permitted-list shape).
+  // Every chat body (with its `webMode`) is kept in state.lastChat and read back at /api/qa-last-chat.
+  if (p === '/api/toolboxes/permitted') return json({ mode: 'chat', boxes: [{ id: 'diary', label: 'Diary', description: 'Read and write your diary', source: 'builtin', inApp: true, state: 'available', reason: null, active: false, personal: true, tools: [{ name: 'diary_read', description: 'Read', write: false, permission: 'allowed', reason: null }] }, { id: 'web-search', label: 'Web search', description: 'Search the web', source: 'builtin', inApp: true, state: 'available', reason: null, active: process.env.QA_WEB_SAVED === '1' && url.searchParams.get('projectId') === 'proj-qa1', tools: [{ name: 'web_search', description: 'Search', write: false, permission: 'allowed', reason: null }] }, { id: 'project-docs', label: 'Project documents', description: 'Search and read the documents in a project', source: 'builtin', inApp: true, state: 'available', reason: null, active: true, tools: [{ name: 'project_docs_search', description: 'Search', write: false, permission: 'allowed', reason: null }] }, { id: 'nextcloud-files', label: 'Nextcloud files', description: 'Read and write files', source: 'builtin', inApp: true, state: 'available', reason: null, active: true, personal: true, tools: [{ name: 'files_write', description: 'Write', write: true, permission: 'needs-approval', reason: null }] }, { id: 'drive', label: 'Google Drive', description: 'x', source: 'mcp', state: 'unavailable', reason: 'Not connected', active: false, tools: [] }] });
   if (p === '/api/qa-last-chat') return json(state.lastChat);
   if (p === '/api/qa-release-stream' && req.method === 'POST') {
     const targetId = typeof b.chatId === 'string' && b.chatId ? b.chatId : [...steerQueueState.heldStreams.keys()][0];
@@ -1685,7 +1685,7 @@ http.createServer(async (req, res) => {
     }
     return json({ imported, skipped, projectsCreated: 0 });
   }
-  if (p === '/api/account/preferences') { if (req.method === 'PUT') { if (b.sendKey) state.prefs.sendKey = b.sendKey; if (typeof b.locale === 'string') state.prefs.locale = b.locale; if (b.notifications) Object.assign(state.prefs.notifications, b.notifications); if (Array.isArray(b.setupDone)) state.prefs.setupDone = b.setupDone; } return json({ ...state.prefs, updatedAt: null }); }
+  if (p === '/api/account/preferences') { if (req.method === 'PUT') { if (b.sendKey) state.prefs.sendKey = b.sendKey; if (typeof b.locale === 'string') state.prefs.locale = b.locale; if (b.notifications) Object.assign(state.prefs.notifications, b.notifications); if (Array.isArray(b.setupDone)) state.prefs.setupDone = b.setupDone; if (b.tools && typeof b.tools === 'object') { for (const k of ['personal', 'off']) if (Array.isArray(b.tools[k])) state.prefs.tools[k] = b.tools[k].filter((x) => typeof x === 'string'); } } return json({ ...state.prefs, updatedAt: null }); }
   // ── D8 research, D10 browser, D11 skills, D9 code (see the header: QA_RESEARCH, QA_BROWSER, QA_SKILLS, QA_CODE, QA_PIPELINE) ──
   if ((m = /^\/api\/projects\/proj-qa1\/research(?:\/(plan|[^/]+\/(?:cancel|save)))?$/.exec(p))) {
     if (!['1', 'fail', 'unavailable'].includes(RESEARCH)) return json({ error: 'Not found.' }, 404);

@@ -83,7 +83,7 @@ function usePhoneBar(enabled: boolean) {
  */
 export function SurfaceLayout({ title, actions, center, inspectorTitle, inspector, preview, bare, back, compose, children }: Props) {
   const t = useT();
-  const { isMobile, isTablet, inspectorOpen, setInspectorOpen, openHistory, layout } = useShell();
+  const { isMobile, isTablet, inspectorOpen, setInspectorOpen, openHistory } = useShell();
   const bar = usePhoneBar(isMobile);
   const desktopInspector = inspector && !isMobile && !isTablet && inspectorOpen;
   // The tab and history entry name the page; a page whose title is not plain text falls back to the base title.
@@ -114,7 +114,7 @@ export function SurfaceLayout({ title, actions, center, inspectorTitle, inspecto
       {center && !isMobile && <div className="row">{center}</div>}
       <AiBusyPill />
       {actions}
-      {layout.quickPills === 'show' && <QuickToggles />}
+      <QuickToggles />
       {inspector && (
         <button
           type="button"
