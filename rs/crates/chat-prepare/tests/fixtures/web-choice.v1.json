@@ -566,6 +566,21 @@
         "web-search"
       ],
       "open": false
+    },
+    {
+      "name": "webMode auto ignores a stray chip OFF even when the turn picks the web box",
+      "webMode": "auto",
+      "webChip": false,
+      "userOff": false,
+      "message": "summarise this paragraph",
+      "earlier": [],
+      "diary": false,
+      "choice": "auto",
+      "relayed": "on",
+      "turnToolboxes": [
+        "web-search"
+      ],
+      "open": true
     }
   ],
   "toolKinds": {

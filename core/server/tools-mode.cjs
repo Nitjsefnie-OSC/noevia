@@ -195,8 +195,8 @@ function webChoice({ webMode, webChip, userOff } = {}) {
 function relayedWebChoice({ webMode, webChip, userOff, pickedWeb } = {}) {
   const c = webChoice({ webMode, webChip, userOff });
   if (c !== 'auto') return c;
-  if (pickedWeb === true && webChip !== false) return 'on';
-  return webMode !== 'auto' && webChip === false ? 'off' : 'auto';
+  if (webMode !== 'auto' && webChip === false) return 'off';
+  return pickedWeb === true ? 'on' : 'auto';
 }
 /** Whether the saved opt-out lets web box `id` be offered: only a turn's own On beats it, and only for Web search
  *  (as `web_need::web_box_allowed` and the offer's rule). */

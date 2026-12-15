@@ -33,6 +33,8 @@ test('an older client\'s chip OFF is Off on a relayed turn, and webMode auto sti
   assert.equal(relayedWebChoice({ webChip: false }), 'off');
   assert.equal(relayedWebChoice({ webMode: 'bogus', webChip: false }), 'off');
   assert.equal(relayedWebChoice({ webMode: 'auto', webChip: false }), 'auto');
+  assert.equal(relayedWebChoice({ webMode: 'auto', webChip: false, pickedWeb: true }), 'on');
+  assert.equal(relayedWebChoice({ webChip: false, pickedWeb: true }), 'off');
   assert.equal(relayedWebChoice({ webMode: 'on', webChip: false }), 'on');
   assert.equal(relayedWebChoice({ pickedWeb: true, userOff: true }), 'off');
   assert.equal(relayedWebChoice({ pickedWeb: true }), 'on');

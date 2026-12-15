@@ -93,13 +93,15 @@ pub fn relayed_choice(
     if choice != WebChoice::Auto {
         return choice;
     }
-    if picked_web && web_chip != Some(false) {
-        return WebChoice::On;
-    }
+    // `webMode: "auto"` ignores a stray `webChip: false`; an older client's (no recognised mode) is Off.
     if !matches!(web_mode, Some("auto")) && web_chip == Some(false) {
         return WebChoice::Off;
     }
-    WebChoice::Auto
+    if picked_web {
+        WebChoice::On
+    } else {
+        WebChoice::Auto
+    }
 }
 
 /// Whether the person's saved opt-out lets web box `id` be offered on a turn with `choice`: only a turn's own On
