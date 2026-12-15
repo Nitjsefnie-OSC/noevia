@@ -10,9 +10,9 @@ with `-f compose.cli-runner.yaml --profile cli-runner`, and web serves `/api/cli
 
 | What | Default path (the production host) | Notes |
 |---|---|---|
-| Encrypted backing (LUKS2 image, 4 GiB) | `/mnt/docker/appdata/cowork/cli-homes.img` | persistent appdata storage; the only form that is ever backed up |
+| Encrypted backing (LUKS2 image, 4 GiB) | `/mnt/docker/appdata/cowork/cli-homes.img` | persistent appdata storage; **not backed up** (see Backup) |
 | Its mount point = the homes | `/mnt/docker/appdata/cowork/cli-homes` | bind-mounted into `cli-runner` only (`/homes`), never into web |
-| Unlock key (64 random bytes, 0400) | `/boot/config/noevia/cli-homes.key` | on the flash, outside the appdata share; never in an image, a compose file or the kit |
+| Unlock key (64 random bytes, 0400) | `/mnt/docker/noevia-secrets/cli-homes.key` | root-only directory (0700) on the persistent pool, outside appdata and off the flash, so no backup holds it; never in an image, a compose file or the kit |
 | Per-account homes | `/homes/<uid>/{claude,agy,freebuff}` in the volume | uid 20001+, mode 0700, one uid per account (runner's own map: `/homes/.runner/state.json`) |
 
 The runner refuses to start unless `/homes/.noevia-cli-homes` exists: that marker is inside the encrypted file system,
@@ -58,23 +58,50 @@ step is bounded and every failure also raises an Unraid notification (the log is
 - A Docker-only restart (Settings → Docker) probably fires none of these events: the homes then simply stay open
   (checked by the release-gate row R-ARRAY).
 
-The key is on the flash (`/boot`), which is readable at boot, so no person is needed. Until the script has run,
+The key is on the persistent pool, readable by root at array start, so no person is needed. Until the script has run,
 `cli-runner` restarts and refuses to start (no marker); web's rows read "Unavailable". The trade-off, plainly: the key
 and the image are on the same machine. Encryption protects **backups and removed array disks**; it does not protect
 against someone with the whole server (flash and disks) or root on the running host — the same limit every Noevia
 secret has today.
 
-## Backup (Appdata Backup, 04:10 server time)
+## Backup (Appdata Backup, 04:10 server time) — SEC-1 K1/K3
 
-Stance: **the backup covers the encrypted image only; a plaintext copy of a home is never backed up.**
+Stance: **nothing of the sign-ins is backed up.** No plaintext home, no image, no key. Losing the disk means each
+person signs in again (one click and the provider's own page); no backup can ever leak a sign-in.
 
-- Set the Appdata Backup plugin's **pre-run script** to `release-hooks.sh stop` and its **post-run script** to
-  `release-hooks.sh start`. During the backup the volume is locked: `cli-homes.img` is copied closed and consistent, and
-  the mount point is an empty directory.
-- Also add `/mnt/docker/appdata/cowork/cli-homes` (the mount point) to the plugin's **exclusions**, so a failed pre-run
-  script still never copies plaintext.
-- The key is not under appdata. If the plugin's **flash backup** is turned on, the key lands in that backup too (in its
-  own archive): then a backup set holds both, and only the backup destination's own protection remains. Owner decision.
+- The plugin backs up every container's volume mappings, and `cli-runner`'s mapping is the plaintext mount point.
+  So `/mnt/docker/appdata/cowork/cli-homes` must be in the plugin's **global exclusions** before the profile ever
+  starts.
+- The plugin's **extra files** must not contain the mount point, the image or the key (today they include
+  `/mnt/docker/appdata/cowork/config`, so nothing of ours may live there).
+- The key is not on the flash (`flashBackup` copies all of `/boot`, and Unraid Connect may copy it off the host)
+  and not in the `appdata` share.
+- The key's directory is on a user share (any top-level directory of a pool is one), so the share is not what keeps
+  it private: the owner and mode are. `backup-check` refuses unless the directory is root-owned 0700 and the key is
+  root:root 0400; file shares then cannot read it, whatever the share settings say. Turn the share's export off as
+  well (release prep).
+- **Exclusions are matched as the plugin matches them:** the plugin skips a container mapping only when its host path
+  is, as text, one of the exclusions with trailing `/` stripped, and nothing else. So the exclusion must be **exactly**
+  `/mnt/docker/appdata/cowork/cli-homes` (a trailing `/` is fine). A parent, an alias (`/mnt/user/…`), a padded,
+  tabbed, dotted (`/./`, `..`) or doubled (`//`) spelling is refused: the plugin would back the homes up. When a
+  `cli-runner` is running, its `/homes` bind source must be that same text. The `extra` schedule's own exclusions are
+  checked the same way when `extraGlobalExclusionsOwn` is `yes`.
+- **Extra backed-up paths** (`includeFiles` and `extraIncludeFiles`) are compared the other way, conservatively: each is
+  canonicalised (`realpath -m`) and compared as an Unraid share (`/mnt/user/S`, `/mnt/cache/S`, `/mnt/diskN/S` or any
+  pool's `/mnt/<pool>/S` are all share `S`), so any spelling that reaches the homes, the image, the key or the key's
+  directory is refused, and a longer look-alike name (`cli-homes2`) is not.
+- The lists are split as the plugin splits them (`\r?\n` or a lone `\r`); blank lines are skipped.
+- `cli-homes.sh backup-check` checks all of this from `/boot/config/plugins/appdata.backup/config.json` (read only;
+  it prints paths and modes, never the key or other settings). It runs first in `create`, `open`,
+  `release-hooks.sh start` and the release kit's `check-cli-homes.sh snapshot`, which all refuse to go on. With no
+  Appdata Backup plugin at all, set `CLI_HOMES_NO_APPDATA_BACKUP=1`.
+- **Pre-run script:** the plugin's `preRunScript` (and `extraPreRunScript` when `extraScripts` is `own`) must be the
+  executable entry `/usr/local/emhttp/plugins/noevia-cli/backup-prerun` that `array-hooks.sh install` writes at every
+  boot (the plugin skips a script that is not executable, and nothing on the vfat flash is); `backup-check` refuses
+  otherwise. The plugin **ignores the pre-run script's exit code** and backs up anyway, so `backup-prerun.sh`'s only job
+  when the check refuses is to make sure nothing of the homes is mounted when it returns: `release-hooks.sh stop`, or,
+  if that fails (it does not depend on the caller's working directory), `docker stop` of the two containers by name
+  and `cli-homes.sh close`; then it verifies the homes are neither open nor mounted, and alerts when they still are.
 
 ## Image and pins
 
