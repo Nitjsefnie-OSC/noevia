@@ -5,7 +5,7 @@
 import { apiFetch } from './api';
 import { streamSseFrames } from './agui-sse';
 
-export const CLI_NAMES = ['claude', 'agy', 'freebuff'] as const;
+export const CLI_NAMES = ['claude', 'agy', 'freebuff', 'codex'] as const;
 export type CliName = (typeof CLI_NAMES)[number];
 
 export type CliState = 'checking' | 'not_installed' | 'signed_out' | 'signed_in' | 'needs_attention' | 'unavailable' | 'unknown';
@@ -48,7 +48,7 @@ export type CliApiError = Error & { status: number; code?: string; retryAfter?: 
 export const CLI_INPUT_MAX_BYTES = 4096;
 
 /** The hosts a sign-in page may be on (§6). The server filters too; the page checks again before it makes a link. */
-export const SIGN_IN_HOSTS: readonly string[] = ['claude.ai', 'platform.claude.com', 'console.anthropic.com', 'accounts.google.com'];
+export const SIGN_IN_HOSTS: readonly string[] = ['claude.ai', 'platform.claude.com', 'console.anthropic.com', 'accounts.google.com', 'auth.openai.com'];
 
 /** The address to open for a `url` event, or null when it is not https on an allowed host (or carries a login or a port). */
 export function signInHref(href: unknown): string | null {

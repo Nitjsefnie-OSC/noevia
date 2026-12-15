@@ -16,6 +16,8 @@ fn shapes() -> &'static [Regex] {
             // Google access and refresh tokens.
             r"ya29\.[A-Za-z0-9_\-\.]+",
             r"1//[A-Za-z0-9_\-]{8,}",
+            // OpenAI keys (`sk-…`, `sk-proj-…`); `sk-ant-` is caught above first.
+            r"sk-[A-Za-z0-9_\-]{20,}",
             // A bearer header.
             r"(?i)bearer\s+[A-Za-z0-9_\-\.=+/]{8,}",
             // A JWT.

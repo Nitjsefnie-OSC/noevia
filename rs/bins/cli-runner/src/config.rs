@@ -109,6 +109,16 @@ impl Config {
                     nproc: 64,
                 },
             ),
+            (
+                // codex (Rust, tokio): one worker thread per core, each with its own stack reservation. Measured on the
+                // pinned build in the gate (`login status` and `--version` under this cap); the cgroup bounds memory.
+                Cli::Codex,
+                Limits {
+                    address_space: 4096 * MIB,
+                    nofile: 1024,
+                    nproc: 64,
+                },
+            ),
         ]);
         Config {
             socket: run_dir.join("runner.sock"),
@@ -135,7 +145,12 @@ impl Config {
                 limit_bytes: None,
                 container_pct: 80,
                 host_pct: 70,
-                max_procs: BTreeMap::from([(Cli::Claude, 3), (Cli::Agy, 1), (Cli::Freebuff, 1)]),
+                max_procs: BTreeMap::from([
+                    (Cli::Claude, 3),
+                    (Cli::Agy, 1),
+                    (Cli::Freebuff, 1),
+                    (Cli::Codex, 1),
+                ]),
             },
             login_ttl_ms: cli_runner_proto::LOGIN_TTL_MS,
             homes_marker: None,

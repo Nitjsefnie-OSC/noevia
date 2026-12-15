@@ -52,7 +52,7 @@ import type { CliTerminalHandle } from './CliSignInTerminal';
 
 const CliSignInTerminal = lazyNamed(() => import('./CliSignInTerminal'), 'CliSignInTerminal');
 
-const ICON: Record<CliName, LucideIcon> = { claude: CircleUserRound, agy: CircleUserRound, freebuff: SquareTerminal };
+const ICON: Record<CliName, LucideIcon> = { claude: CircleUserRound, agy: CircleUserRound, freebuff: SquareTerminal, codex: CircleUserRound };
 /** How long to wait before reopening a dropped event stream, and how many times in a row. */
 const RECONNECT_MS = 1000;
 const RECONNECTS = 5;

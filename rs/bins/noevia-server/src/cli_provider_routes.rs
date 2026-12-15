@@ -250,6 +250,7 @@ pub fn provider(f: &Facts) -> Value {
         Cli::Claude => ("Claude (your subscription)", "Claude Code"),
         Cli::Agy => ("Gemini (your Google account)", "Google Antigravity"),
         Cli::Freebuff => ("Freebuff", "terminal only"),
+        Cli::Codex => ("ChatGPT (your subscription)", "OpenAI Codex"),
     };
     let email = f.email.as_deref().and_then(mask);
     json!({

@@ -25,6 +25,8 @@ v=$(val CLAUDE_VERSION); if [ -n "$v" ]; then
   fetch "$(val CLAUDE_URL)" "https://downloads.claude.ai/claude-code-releases/$v/" "$ctx/cli-pins/claude-$v" sha256sum "$(val CLAUDE_SHA256)"; fi
 v=$(val AGY_VERSION); if [ -n "$v" ]; then
   fetch "$(val AGY_URL)" "https://storage.googleapis.com/antigravity-public/antigravity-cli/$v-" "$ctx/cli-pins/agy-$v.tar.gz" sha512sum "$(val AGY_SHA512)"; fi
+v=$(val CODEX_VERSION); if [ -n "$v" ]; then
+  fetch "$(val CODEX_URL)" "https://github.com/openai/codex/releases/download/rust-v$v/" "$ctx/cli-pins/codex-$v.tar.gz" sha256sum "$(val CODEX_SHA256)"; fi
 v=$(val FREEBUFF_VERSION); if [ -n "$v" ]; then
   fp=$(val FREEBUFF_URL_PREFIX); case "$fp" in https://?*/*) ;; *) echo "stage-cli-pins: FREEBUFF_URL_PREFIX must be an https:// URL on the official host, with a path" >&2; exit 1;; esac
   fetch "$(val FREEBUFF_URL)" "$fp" "$ctx/cli-pins/freebuff-$v" sha256sum "$(val FREEBUFF_SHA256)"; fi

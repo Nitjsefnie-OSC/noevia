@@ -3,7 +3,8 @@
 # noevia-rs commit of this repo's history and staged into rs-pins/ by deploy/tools/stage-rs-pins.sh (sha256
 # checked before anything is built), plus the official CLIs staged into cli-pins/ by stage-cli-pins.sh from
 # pins.env (each file's sha256/sha512 checked again here). Nothing is downloaded at run time: no npx, no
-# installer, auto-update off (the runner also sets DISABLE_AUTOUPDATER and AGY_CLI_DISABLE_AUTO_UPDATE).
+# installer, auto-update off (the runner also sets DISABLE_AUTOUPDATER and AGY_CLI_DISABLE_AUTO_UPDATE, and gives codex
+# check_for_update_on_startup=false).
 # A CLI whose pin is empty is simply not in the image (its row reads "Not installed").
 FROM rust:1.99-slim-bookworm@sha256:2c3a22f0a5533ea2dd5a16627bc841228151faa2d4de2644ac9987e4a2f1f2fa AS build
 # The rs/ subtree of one commit of this repo (main, after the sign-in fixes merged), staged by stage-rs-pins.sh as
@@ -32,6 +33,10 @@ RUN --mount=type=bind,source=cli-pins,target=/cli-pins \
       tar -xzf "/cli-pins/agy-${AGY_VERSION}.tar.gz" -C /opt/noevia-cli/agy; \
       ln -s "../agy/$(cd /opt/noevia-cli/agy && find . -type f -name antigravity -perm -u+x | head -n 1)" /opt/noevia-cli/bin/agy; \
       test -x /opt/noevia-cli/bin/agy; fi; \
+    if [ -n "${CODEX_VERSION}" ]; then \
+      echo "${CODEX_SHA256}  /cli-pins/codex-${CODEX_VERSION}.tar.gz" | sha256sum -c -; \
+      mkdir -p /tmp/codex && tar -xzf "/cli-pins/codex-${CODEX_VERSION}.tar.gz" -C /tmp/codex codex-x86_64-unknown-linux-musl; \
+      install -m 0755 /tmp/codex/codex-x86_64-unknown-linux-musl /opt/noevia-cli/bin/codex; rm -rf /tmp/codex; fi; \
     if [ -n "${FREEBUFF_VERSION}" ]; then \
       echo "${FREEBUFF_SHA256}  /cli-pins/freebuff-${FREEBUFF_VERSION}" | sha256sum -c -; \
       install -m 0755 "/cli-pins/freebuff-${FREEBUFF_VERSION}" /opt/noevia-cli/bin/freebuff; fi

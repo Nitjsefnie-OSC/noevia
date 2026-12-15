@@ -1,7 +1,7 @@
 //! The private protocol between `noevia-server` (web) and the CLI runner (`bins/cli-runner`),
 //! subscription sign-in slice 1 (plan 2026-12-04 §D; contract `2026-12-04-cli-runner-contract.md`).
 //!
-//! - [`Cli`]: the three official programs the runner may start (`claude`, `agy`, `freebuff`).
+//! - [`Cli`]: the official programs the runner may start (`claude`, `agy`, `freebuff`, `codex`).
 //! - [`Capability`]: what web signs for every request, `{userId, op, cli, exp}` under an HMAC-SHA256
 //!   key the runner makes at each start ([`sign`], [`verify`]). The runner takes the account only from
 //!   a capability that verifies, never from anything else in a request.
@@ -39,10 +39,12 @@ pub enum Cli {
     Claude,
     Agy,
     Freebuff,
+    /// OpenAI's `codex`, signed in with the person's own ChatGPT account (device code). Sign-in only, no turns yet.
+    Codex,
 }
 
 impl Cli {
-    pub const ALL: [Cli; 3] = [Cli::Claude, Cli::Agy, Cli::Freebuff];
+    pub const ALL: [Cli; 4] = [Cli::Claude, Cli::Agy, Cli::Freebuff, Cli::Codex];
 
     /// The path segment (lower case, exact).
     pub fn parse(segment: &str) -> Option<Cli> {
@@ -50,6 +52,7 @@ impl Cli {
             "claude" => Some(Cli::Claude),
             "agy" => Some(Cli::Agy),
             "freebuff" => Some(Cli::Freebuff),
+            "codex" => Some(Cli::Codex),
             _ => None,
         }
     }
@@ -59,6 +62,7 @@ impl Cli {
             Cli::Claude => "claude",
             Cli::Agy => "agy",
             Cli::Freebuff => "freebuff",
+            Cli::Codex => "codex",
         }
     }
 }
@@ -352,11 +356,13 @@ impl Event {
 }
 
 /// Contract §6: the only hosts a sign-in URL may have.
-pub const SIGN_IN_HOSTS: [&str; 4] = [
+pub const SIGN_IN_HOSTS: [&str; 5] = [
     "claude.ai",
     "platform.claude.com",
     "console.anthropic.com",
     "accounts.google.com",
+    // codex `login --device-auth`: https://auth.openai.com/codex/device (codex-rs login/src/device_code_auth.rs).
+    "auth.openai.com",
 ];
 
 /// Every allowlisted `https` sign-in URL in `text`, as `(href, host)`, in order. A URL is a run of
@@ -444,6 +450,14 @@ mod tests {
     }
 
     #[test]
+    fn codex_is_a_cli_segment() {
+        assert_eq!(Cli::parse("codex"), Some(Cli::Codex));
+        assert_eq!(Cli::Codex.as_str(), "codex");
+        assert_eq!(Cli::parse("Codex"), None);
+        assert!(Cli::ALL.contains(&Cli::Codex));
+    }
+
+    #[test]
     fn only_allowlisted_https_hosts_are_sign_in_urls() {
         let text = "Open https://claude.ai/oauth/authorize?code=true&state=x then\r\n\
                     http://claude.ai/x https://evil.example.com/p https://claude.ai.evil.com/ \
@@ -466,6 +480,8 @@ mod tests {
             assert!(allowed_host(&format!("https://{h}/a")).is_some(), "{h}");
         }
         assert!(allowed_host("https://anthropic.com/").is_none());
+        assert!(allowed_host("https://openai.com/").is_none());
+        assert!(allowed_host("https://auth.openai.com.evil.example/").is_none());
     }
 
     #[test]
