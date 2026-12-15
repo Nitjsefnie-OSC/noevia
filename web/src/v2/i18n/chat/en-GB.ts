@@ -151,7 +151,7 @@ export const EN_GB_CHAT = {
   "chat.tools.desc": "Choose which tools Noevia may use in this chat.",
   "chat.tools.web": "Web search",
   "chat.tools.webHint": "Used automatically when a question needs it.",
-  "chat.tools.webSavedOff": "You turned web search off for every chat. Choose On to use it in this chat.",
+  "chat.tools.webSavedOff": "You turned web search off for every chat. Choose On for this chat, or Auto to clear it.",
   "chat.tools.auto": "Auto",
   "chat.tools.on": "On",
   "chat.tools.off": "Off",

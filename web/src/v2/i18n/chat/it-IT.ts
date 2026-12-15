@@ -152,7 +152,7 @@ export const IT_IT_CHAT: Record<ChatKey, string> = {
   "chat.tools.desc": "Scegli quali strumenti Noevia può usare in questa chat.",
   "chat.tools.web": "Ricerca web",
   "chat.tools.webHint": "Usata automaticamente quando una domanda ne ha bisogno.",
-  "chat.tools.webSavedOff": "Hai disattivato la ricerca web per tutte le chat. Scegli Sì per usarla in questa chat.",
+  "chat.tools.webSavedOff": "Hai disattivato la ricerca web per tutte le chat. Scegli Sì per questa chat, o Auto per rimuovere l’impostazione.",
   "chat.tools.auto": "Auto",
   "chat.tools.on": "Sì",
   "chat.tools.off": "No",

@@ -152,7 +152,7 @@ export const NB_NO_CHAT: Record<ChatKey, string> = {
   "chat.tools.desc": "Velg hvilke verktøy Noevia kan bruke i denne samtalen.",
   "chat.tools.web": "Nettsøk",
   "chat.tools.webHint": "Brukes automatisk når et spørsmål trenger det.",
-  "chat.tools.webSavedOff": "Du har slått av nettsøk for alle samtaler. Velg På for å bruke det i denne samtalen.",
+  "chat.tools.webSavedOff": "Du har slått av nettsøk for alle samtaler. Velg På for denne samtalen, eller Auto for å fjerne innstillingen.",
   "chat.tools.auto": "Auto",
   "chat.tools.on": "På",
   "chat.tools.off": "Av",

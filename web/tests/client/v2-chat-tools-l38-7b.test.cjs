@@ -31,8 +31,8 @@ const BOXES = [
   box('code', 'Code', { source: 'code' }),
 ];
 
-function world({ failFirstChat = false } = {}) {
-  const w = { prefs: { notifications: { replyFinished: true, approvalNeeded: true }, sendKey: 'enter', locale: 'system' }, puts: [], chats: 0 };
+function world({ failFirstChat = false, tools } = {}) {
+  const w = { prefs: { notifications: { replyFinished: true, approvalNeeded: true }, sendKey: 'enter', locale: 'system', ...(tools ? { tools } : {}) }, puts: [], chats: 0 };
   w.handler = (rel, method, body) => {
     if (rel === '/api/workspace') return { projects: [PROJECT], freeChats: [FREE] };
     if (rel === '/api/account/preferences' && method === 'GET') return w.prefs;
@@ -62,6 +62,7 @@ async function mountChat(d) {
   (await d.ssr('/src/v2/data/chat-draft.ts')).resetDraftClaim();
   (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
   (await d.ssr('/src/v2/data/chat-tools.ts')).resetChatTools();
+  (await d.ssr('/src/shared/user-preferences.ts')).clearPreferences(); // each test asks its own account for the saved tools preferences
   const { ChatSurface } = await d.ssr('/src/v2/surfaces/Chat.tsx');
   const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
   await d.mount(d.React.createElement(WorkspaceProvider, null, d.React.createElement(ChatSurface)));
@@ -102,9 +103,10 @@ test('the sheet lists the standard tools with switches (not core, code or unavai
   await withDom(server, { hash: '#/chat/f1', handler: world().handler }, async (d) => {
     await mountChat(d);
     const sheet = await openSheet(d);
-    await d.waitFor(() => d.qa('[data-tools-sheet] section[aria-label="Standard tools"] button[role="switch"]').length === 2, { what: 'the standard switches' });
+    await d.waitFor(() => d.qa('[data-tools-sheet] section[aria-label="Standard tools"] button[role="switch"]').length === 1, { what: 'the standard switches' });
     const standard = d.qa('[data-tools-sheet] section[aria-label="Standard tools"] button[role="switch"]');
-    assert.deepEqual(standard.map((s) => s.getAttribute('aria-label')), ['Web search', 'Project documents']);
+    assert.deepEqual(standard.map((s) => s.getAttribute('aria-label')), ['Project documents'], 'Web search is not a switch here: it is the one choice above');
+    assert.equal([...sheet.querySelectorAll('*')].filter((e) => e.children.length === 0 && e.textContent.trim() === 'Web search').length, 1, 'Web search appears once in the sheet');
     assert.ok(standard.every((s) => s.getAttribute('aria-checked') === 'true'), 'standard tools are on');
     const personal = sheet.querySelector('section[aria-label="Personal tools"]');
     assert.ok(personal, 'a Personal tools section');
@@ -142,6 +144,27 @@ test('web search can be pinned for this chat only; Regenerate and Retry carry th
     await d.click(retry);
     await d.waitFor(() => chatPosts(d).length === before + 1, { what: 'retry POST' });
     assert.equal(chatPosts(d).at(-1).body.webMode, 'on');
+  });
+});
+
+test('an older saved web opt-out (tools.off has web-search) shows as Off for a chat with no choice; On pins this chat; Auto clears the opt-out', async () => {
+  const w = world({ tools: { personal: [], off: ['web-search'] } });
+  await withDom(server, { hash: '#/chat/c1', handler: w.handler }, async (d) => {
+    await mountChat(d);
+    const sheet = await openSheet(d);
+    const checked = () => d.q('[role="radiogroup"][aria-label="Web search"] [aria-checked="true"]').getAttribute('data-choice');
+    await d.waitFor(() => checked() === 'off', { what: 'Off shown for the saved opt-out' });
+    assert.match(sheet.textContent, /turned web search off for every chat/, 'the note explains why it is Off');
+    assert.equal(d.qa('[data-tools-sheet] section[aria-label="Standard tools"] [data-tool="web-search"]').length, 0, 'no second Web search switch');
+    assert.equal((await send(d, 'Anything on the web?')).webMode, 'auto', 'the server honours the saved opt-out when nothing is pinned');
+    await choose(d, 'Web search', 'on');
+    assert.equal(checked(), 'on');
+    assert.equal((await send(d, 'Look it up')).webMode, 'on', 'On pins this chat');
+    assert.equal(w.puts.filter((p) => p.tools).length, 0, 'On leaves the saved opt-out alone');
+    await choose(d, 'Web search', 'auto');
+    await d.waitFor(() => w.puts.some((p) => p.tools && !p.tools.off.includes('web-search')), { what: 'Auto clears the saved opt-out' });
+    assert.deepEqual(w.puts.at(-1).tools, { off: [] });
+    await d.waitFor(() => checked() === 'auto', { what: 'Auto shown' });
   });
 });
 

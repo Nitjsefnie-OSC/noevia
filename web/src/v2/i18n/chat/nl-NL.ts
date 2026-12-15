@@ -152,7 +152,7 @@ export const NL_NL_CHAT: Record<ChatKey, string> = {
   "chat.tools.desc": "Kies welke hulpmiddelen Noevia in dit gesprek mag gebruiken.",
   "chat.tools.web": "Zoeken op het web",
   "chat.tools.webHint": "Wordt automatisch gebruikt als een vraag het nodig heeft.",
-  "chat.tools.webSavedOff": "Je hebt zoeken op het web voor alle gesprekken uitgezet. Kies Aan om het in dit gesprek te gebruiken.",
+  "chat.tools.webSavedOff": "Je hebt zoeken op het web voor alle gesprekken uitgezet. Kies Aan voor dit gesprek, of Auto om de instelling te wissen.",
   "chat.tools.auto": "Auto",
   "chat.tools.on": "Aan",
   "chat.tools.off": "Uit",

@@ -43,7 +43,6 @@ export function ToolsSheet({ chat }: { chat: { chatId: string; home: string | nu
   const [open, setOpen] = useState(false);
   const tools = useChatTools(chatId, home);
   const webOptions: { id: WebMode; text: string }[] = [{ id: 'auto', text: t('chat.tools.auto') }, { id: 'on', text: t('chat.tools.on') }, { id: 'off', text: t('chat.tools.off') }];
-  const webOff = tools.prefs.off.includes('web-search');
   const trigger = (
     <button type="button" data-control="tools" aria-label={t('chat.tools.title')} title={t('chat.tools.title')} aria-expanded={open} className={cn('chip-btn', tools.customised && 'on')}>
       <Wrench className="i s" strokeWidth={1.6} />
@@ -53,7 +52,7 @@ export function ToolsSheet({ chat }: { chat: { chatId: string; home: string | nu
   const body = !open ? null : (
     <div data-tools-sheet className="flex max-h-sheet flex-col gap-3 overflow-y-auto px-4 pb-4 text-fg">
       <section aria-label={t('chat.tools.web')}>
-        <Row title={t('chat.tools.web')} hint={webOff && tools.webMode === 'auto' ? t('chat.tools.webSavedOff') : t('chat.tools.webHint')}>
+        <Row title={t('chat.tools.web')} hint={tools.savedWebOff ? t('chat.tools.webSavedOff') : t('chat.tools.webHint')}>
           <Choice label={t('chat.tools.web')} value={tools.webMode} options={webOptions} onChange={tools.setWebMode} />
         </Row>
       </section>

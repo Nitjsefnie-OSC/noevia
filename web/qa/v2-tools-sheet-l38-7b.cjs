@@ -99,6 +99,7 @@ async function runViewport(browser, opts) {
   const standard = await sheet.locator('section[aria-label="Standard tools"] button[role="switch"]').evaluateAll((els) => els.map((e) => [e.getAttribute('aria-label'), e.getAttribute('aria-checked')]));
   check(standard.length >= 1 && standard.every(([, on]) => on === 'true'), `${tag} standard tools are on: ${JSON.stringify(standard)}`);
   check(!standard.some(([label]) => /core/i.test(label || '')), `${tag} core is not listed`);
+  check(!standard.some(([label]) => /web search/i.test(label || '')), `${tag} Web search is the one choice above, not a second switch`);
   const personal = await sheet.locator('section[aria-label="Personal tools"] button[role="switch"]').evaluateAll((els) => els.map((e) => [e.getAttribute('aria-label'), e.getAttribute('aria-checked')]));
   check(JSON.stringify(personal) === JSON.stringify([['Diary', 'false']]), `${tag} the Diary is a personal tool and is off: ${JSON.stringify(personal)}`);
   check(await sheet.locator('[role="radiogroup"][aria-label="Web search"] [data-choice="auto"][aria-checked="true"]').count() === 1, `${tag} web search is Auto for this chat`);

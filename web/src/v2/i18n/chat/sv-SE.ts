@@ -152,7 +152,7 @@ export const SV_SE_CHAT: Record<ChatKey, string> = {
   "chat.tools.desc": "Välj vilka verktyg Noevia får använda i den här chatten.",
   "chat.tools.web": "Webbsökning",
   "chat.tools.webHint": "Används automatiskt när en fråga behöver den.",
-  "chat.tools.webSavedOff": "Du har stängt av webbsökning för alla chattar. Välj På för att använda den i den här chatten.",
+  "chat.tools.webSavedOff": "Du har stängt av webbsökning för alla chattar. Välj På för den här chatten, eller Auto för att ta bort inställningen.",
   "chat.tools.auto": "Auto",
   "chat.tools.on": "På",
   "chat.tools.off": "Av",
