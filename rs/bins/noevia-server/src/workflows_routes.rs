@@ -381,7 +381,8 @@ pub async fn serve(
                         }),
                     );
                 }
-                let hook_upstream = format!("/app/n8n/webhook/{wh_path}");
+                // n8n serves webhooks at its own root (N8N_PATH only shapes the URLs it generates; see workspace_proxy.rs).
+                let hook_upstream = format!("/webhook/{wh_path}");
                 eprintln!(
                     "[audit] workflows.run user_id={} workflow_id={}",
                     id.user.id, wf_id

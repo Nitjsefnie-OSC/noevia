@@ -115,7 +115,7 @@ async fn start_mock_n8n(
                         "200 OK",
                         r#"{"id":"wf-1","name":"Morning Brief","active":false,"updatedAt":"2026-12-13T09:05:00.000Z"}"#.to_string(),
                     )
-                } else if method == "POST" && path == "/app/n8n/webhook/morning-brief" {
+                } else if method == "POST" && path == "/webhook/morning-brief" {
                     hooks.lock().unwrap().push(path.to_string());
                     if has_key {
                         // The webhook must never receive the n8n API key.
@@ -317,7 +317,7 @@ async fn workflows_routes_enforce_auth_admin_and_proxy_to_n8n() {
     assert_eq!(st, 200, "body: {body}");
     assert!(body.contains("\"active\":true"));
 
-    // 7. POST /api/workflows/wf-1/run -> triggers webhook /app/n8n/webhook/morning-brief
+    // 7. POST /api/workflows/wf-1/run -> triggers webhook /webhook/morning-brief (n8n serves at its own root; the prefixed path is 404 on real n8n 2.49.8)
     let (st, body) = send(
         front,
         "POST",
@@ -331,7 +331,7 @@ async fn workflows_routes_enforce_auth_admin_and_proxy_to_n8n() {
     assert!(body.contains("\"mode\":\"webhook\""));
     assert_eq!(
         seen_hooks.lock().unwrap().as_slice(),
-        ["/app/n8n/webhook/morning-brief"]
+        ["/webhook/morning-brief"]
     );
 
     // 8. POST /api/workflows/7/run (no webhook trigger) -> 501 RUN_UNAVAILABLE
