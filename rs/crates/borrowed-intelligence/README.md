@@ -17,10 +17,10 @@ Design source: `sources/BORROWED-INTELLIGENCE.md` (owner idea and endorsed desig
 | Smallest relevant packet from goal, evidence, constraints, prior attempts, expected result | `packet::compile`, closed `Category` list |
 | Consent before context, attachments, tool results, retries; a fallback needs its own grant | `boundary::Borrower::dispatch`, one path for every attempt; a grant serves one attempt per `run`, a `window` grant included |
 | On denial or expiry continue locally; revocation cancels pending sends | `Borrower::run`; `Ledger::send_gate` makes the last check and the write one critical section against `revoke` |
-| Revocation and use survive a restart | `Ledger::open` with a `Persist` sink: consume and revoke are written inside the lock before they return; a failed write refuses the send |
+| Revocation and use survive a restart | `Ledger::open` with a `Persist` sink: consume and revoke are written inside the lock before they return; a failed write refuses the send. `open` holds an exclusive lock on the file (`FileStore`: `flock` on `<path>.lock`) until the ledger drops, so a second open of the same file fails: **one owner per ledger file** (give it to one worker; a second one would double-spend a once grant and lose revocations) |
 | Record decision metadata without payloads | `Decision`, `Ledger::snapshot`; `Debug` of items, requests, packets and attempts is redacted |
-| Existing Brain egress and sealed Diary rules stay binding | required `Source` on every item (`Unknown`, `Diary`, held `Brain` are withheld); `provider_egress::egress_refusal`; origin project must equal the grant's project |
-| Never expose passwords, card details, raw credentials | `packet::credential_values` (cards in windows, prefixed keys, JWTs, labelled values, entropy); values are also deny-listed |
+| Existing Brain egress and sealed Diary rules stay binding | required `Source` on every item (`Unknown`, `Diary`, held `Brain` are withheld); `provider_egress::egress_refusal`; origin project must equal the grant's project. `Policy` has no `Default`: the Diary project id is required, items from that project are withheld, and `Borrower::prepare` refuses any grant or request that names it (and any policy with an empty id) |
+| Never expose passwords, card details, raw credentials | `packet::credential_values` (labelled values in any case, glued or suffixed; PIN and CVV codes; card numbers in any whitespace, `-` or `/` separation, NFKC; prefixed keys; JWTs; entropy incl. base64url); values are also deny-listed |
 
 ## Reuse of the `ngr1` egress grants
 
@@ -37,6 +37,11 @@ on purpose:
   `iat <= revoke time + clock skew`, so a grant minted just before the revoke with a future `iat`
   cannot escape. A new grant for a revoked scope needs `iat` after that
   (`Ledger::grants_allowed_after`).
+- **Contract for every minter** (this crate's `mint(key, grant, now)` and the server-side one):
+  refuse an `iat` later than `now + 60 s`. A grant is never issued ahead of time, so a revocation
+  made at time T covers every grant that exists at T, and `exp <= now + skew + lifetime`.
+  Revocations are kept until `revoke time + skew + lifetime` (a nonce revoked from the grant,
+  `Ledger::revoke_grant`, until that grant's own `exp`).
 
 ## The scan, and what it cannot do
 

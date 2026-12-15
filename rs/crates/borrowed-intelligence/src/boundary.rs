@@ -123,6 +123,10 @@ pub enum Refusal {
     Ledger(LedgerError),
     /// The grant does not bind this field of the request or endpoint.
     Mismatch(&'static str),
+    /// The policy has no Diary project id, so the Diary-project rule would be off. Nothing is sent.
+    PolicyIncomplete,
+    /// The grant or the request names the Diary project. A grant for it is never honoured.
+    DiaryProject,
     /// Nothing the grant allows is left to send.
     EmptyPacket,
     /// A denied text was too large to scan for.
@@ -147,6 +151,8 @@ impl Refusal {
             Refusal::Grant(e) => format!("grant:{}", e.reason()),
             Refusal::Ledger(e) => format!("ledger:{}", e.reason()),
             Refusal::Mismatch(f) => format!("mismatch:{f}"),
+            Refusal::PolicyIncomplete => "policy_incomplete".into(),
+            Refusal::DiaryProject => "diary_project".into(),
             Refusal::EmptyPacket => "empty_packet".into(),
             Refusal::ScanIncomplete => "scan_incomplete".into(),
             Refusal::DeniedDataInWire => "denied_data_in_wire".into(),
@@ -353,7 +359,7 @@ impl Borrower {
         clock: Clock,
         registry: Registry,
     ) -> Self {
-        Self::with_transport(
+        Self::build(
             flag,
             key,
             ledger,
@@ -364,7 +370,22 @@ impl Borrower {
         )
     }
 
+    /// A borrower over a replaceable [`Transport`]. Test-only: a transport receives the endpoint
+    /// address and could send anywhere, so production code can only build the loopback-only one.
+    #[cfg(any(test, feature = "testing"))]
     pub fn with_transport(
+        flag: Flag,
+        key: BorrowKey,
+        ledger: Arc<Ledger>,
+        policy: Policy,
+        clock: Clock,
+        registry: Registry,
+        transport: Arc<dyn Transport>,
+    ) -> Self {
+        Self::build(flag, key, ledger, policy, clock, registry, transport)
+    }
+
+    fn build(
         flag: Flag,
         key: BorrowKey,
         ledger: Arc<Ledger>,
@@ -400,6 +421,16 @@ impl Borrower {
             .ok_or(Refusal::UnknownEndpoint)?;
         let grant =
             verify(&self.key, attempt.token.as_bytes(), self.now()).map_err(Refusal::Grant)?;
+        // The Diary project is never lent out, whatever the grant says and however the items are
+        // labelled: an item filter alone would leave a grant naming it half-honoured.
+        if self.policy.diary_project_id.is_empty() {
+            return Err(Refusal::PolicyIncomplete);
+        }
+        if self.policy.is_diary_project(&grant.project)
+            || self.policy.is_diary_project(&req.project)
+        {
+            return Err(Refusal::DiaryProject);
+        }
         for (field, ok) in [
             ("endpoint", grant.endpoint == e.id),
             ("provider", grant.provider == e.provider),

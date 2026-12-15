@@ -34,7 +34,7 @@ use prompt_framing::json::Value;
 use provider_egress::{egress_refusal, Provider, PRIVATE_TOOLBOXES};
 use unicode_normalization::UnicodeNormalization;
 
-use crate::grant::{BorrowGrant, Category};
+use crate::grant::{valid_ident, BorrowGrant, Category};
 
 /// Where an item was read from. Required on every item: there is no default, and a source the
 /// harness could not name is `Unknown`, which is never sent.
@@ -108,14 +108,32 @@ impl std::fmt::Debug for BorrowRequest {
     }
 }
 
-/// The hold state of the existing restrictions. The default is the current state of the product:
-/// Brain egress held. Nothing in this crate flips it.
-#[derive(Debug, Clone, Default)]
+/// The hold state of the existing restrictions. There is no `Default`: a host that does not know
+/// the Diary project's id cannot build a policy, so the Diary-project rule can never be left off by
+/// accident. [`Policy::new`] holds Brain egress, the current state of the product; nothing in this
+/// crate flips it.
+#[derive(Debug, Clone)]
 pub struct Policy {
     pub brain_egress_released: bool,
-    /// The Diary project's id, when the host knows it (the second arm of the Diary rule). With
-    /// `None` the rule still holds: an item whose origin project is not the grant's is withheld.
-    pub diary_project_id: Option<String>,
+    /// The Diary project's id (the second arm of the Diary rule). Required and never empty: items
+    /// read from this project are withheld, and [`crate::Borrower::prepare`] refuses a grant that
+    /// names it. An empty id is refused there too, because it would switch the rule off.
+    pub diary_project_id: String,
+}
+
+impl Policy {
+    /// The shipped policy: Brain egress held, Diary project `diary_project_id`.
+    pub fn new(diary_project_id: impl Into<String>) -> Self {
+        Self {
+            brain_egress_released: false,
+            diary_project_id: diary_project_id.into(),
+        }
+    }
+
+    /// Whether `project` is the Diary project (an exact match, or a case variant of it).
+    pub fn is_diary_project(&self, project: &str) -> bool {
+        !self.diary_project_id.is_empty() && project.eq_ignore_ascii_case(&self.diary_project_id)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,6 +152,9 @@ pub enum WithheldReason {
     Quotes,
     /// Too large to scan, so it cannot be shown to be clean.
     TooLarge,
+    /// The item id is not a plain identifier. Ids go on the wire, so one that could carry text
+    /// (spaces, line breaks, quotes) is not sent.
+    BadId,
 }
 
 impl WithheldReason {
@@ -147,6 +168,7 @@ impl WithheldReason {
             WithheldReason::Credential => "credential",
             WithheldReason::Quotes => "quotes_withheld",
             WithheldReason::TooLarge => "too_large",
+            WithheldReason::BadId => "bad_id",
         }
     }
 }
@@ -196,6 +218,14 @@ pub fn normalize(text: &str) -> String {
         .collect()
 }
 
+/// A token that is a name, key or code rather than a word: it holds a digit, a capital after its
+/// first letter, or one of `_ @ / \ : + = # %`.
+fn identifier_like(tok: &str) -> bool {
+    tok.chars()
+        .any(|c| c.is_ascii_digit() || "_@/\\:+=#%".contains(c))
+        || tok.chars().skip(1).any(char::is_uppercase)
+}
+
 fn shingle_hash(w: &[char]) -> u64 {
     let mut h = DefaultHasher::new();
     w.hash(&mut h);
@@ -229,8 +259,16 @@ impl Deny {
         if chars.len() >= MIN_DENY_LEN {
             self.strings.insert(n);
         }
-        for tok in text.split_whitespace() {
-            let tok = normalize(tok.trim_matches(|c: char| !c.is_alphanumeric()));
+        for raw in text.split_whitespace() {
+            let raw = raw.trim_matches(|c: char| !c.is_alphanumeric());
+            // Only identifier-like tokens (a digit, an inner capital, or a symbol). A plain
+            // lower-case word, however long ("configuration"), is common vocabulary: listing it
+            // would withhold every granted item that merely uses the same word. Prose that is
+            // quoted is still caught by the full text and the shingles.
+            if !identifier_like(raw) {
+                continue;
+            }
+            let tok = normalize(raw);
             if tok.chars().count() >= MIN_TOKEN_LEN {
                 self.strings.insert(tok);
             }
@@ -290,11 +328,9 @@ fn is_diary(o: &Origin, policy: &Policy) -> bool {
         external: true,
         ..Provider::default()
     };
-    let diary_project = match &policy.diary_project_id {
-        Some(id) => Value::Str(units(id)),
-        None => Value::Null,
-    };
+    let diary_project = Value::Str(units(&policy.diary_project_id));
     o.source == Source::Diary
+        || policy.is_diary_project(&o.project_id)
         || egress_refusal(
             Some(&external),
             &Value::Str(units(&o.space_id)),
@@ -316,7 +352,9 @@ pub fn compile(req: &BorrowRequest, grant: &BorrowGrant, policy: &Policy) -> Pac
     let mut withheld = Vec::new();
     let mut passed: Vec<&ContextItem> = Vec::new();
     for it in &req.items {
-        let rule = if it.origin.source == Source::Unknown {
+        let rule = if !valid_ident(&it.id) {
+            Some(WithheldReason::BadId)
+        } else if it.origin.source == Source::Unknown {
             Some(WithheldReason::UnknownSource)
         } else if is_diary(&it.origin, policy) {
             Some(WithheldReason::Diary)
@@ -434,21 +472,44 @@ pub fn credential_values(text: &str) -> Option<Vec<String>> {
         push_value(&mut values, value_at(text, at));
         from = at;
     }
-    // "label: value" and "label=value", optionally quoted.
+    // "label: value" and "label=value", optionally quoted. A label counts wherever it sits in a
+    // word (`dbPassword`, `PGPASSWORD`, `clientsecret`) and may carry a suffix (`password_db`,
+    // `aws_secret_access_key`, `passwordHash`); a plural or other word that merely starts with a
+    // label (`tokens: 1500`) does not.
+    let bytes = text.as_bytes();
     for label in LABELS {
         let mut from = 0;
         while let Some(p) = lower.get(from..).and_then(|t| t.find(label)) {
             let start = from + p;
             let end = start + label.len();
             from = end;
-            let prev_ok = lower
-                .get(..start)
-                .and_then(|s| s.chars().next_back())
-                .is_none_or(|c| !c.is_ascii_alphanumeric());
-            if !prev_ok {
-                continue;
+            let all_caps = !text
+                .get(start..end)
+                .unwrap_or_default()
+                .bytes()
+                .any(|b| b.is_ascii_lowercase());
+            let mut pos = end;
+            loop {
+                match bytes.get(pos) {
+                    Some(b'_') => {
+                        pos += 1;
+                        while bytes.get(pos).is_some_and(u8::is_ascii_alphanumeric) {
+                            pos += 1;
+                        }
+                    }
+                    Some(b) if b.is_ascii_uppercase() && !all_caps => {
+                        pos += 1;
+                        while bytes
+                            .get(pos)
+                            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+                        {
+                            pos += 1;
+                        }
+                    }
+                    _ => break,
+                }
             }
-            let rest = lower.get(end..).unwrap_or_default();
+            let rest = text.get(pos..).unwrap_or_default();
             let skip = rest
                 .find(|c: char| !matches!(c, ' ' | '\t' | '"' | '\''))
                 .unwrap_or(rest.len());
@@ -457,7 +518,42 @@ pub fn credential_values(text: &str) -> Option<Vec<String>> {
                 Some(':' | '=')
             ) {
                 found = true;
-                push_value(&mut values, value_at(text, end + skip + 1));
+                push_value(&mut values, value_at(text, pos + skip + 1));
+            }
+        }
+    }
+    // PIN and card verification codes: a short digit string right after the label ("PIN: 4821",
+    // "cvv 123"), the label standing alone as a word.
+    for label in SHORT_CODE_LABELS {
+        let mut from = 0;
+        while let Some(p) = lower.get(from..).and_then(|t| t.find(label)) {
+            let start = from + p;
+            let end = start + label.len();
+            from = end;
+            let before_ok = lower
+                .get(..start)
+                .and_then(|s| s.chars().next_back())
+                .is_none_or(|c| !c.is_ascii_alphanumeric());
+            let rest = text.get(end..).unwrap_or_default();
+            let gap = rest
+                .find(|c: char| !matches!(c, ' ' | '\t' | ':' | '=' | '"' | '\'' | '#'))
+                .unwrap_or(rest.len());
+            let digits: String = rest
+                .get(gap..)
+                .unwrap_or_default()
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect();
+            let after_ok = rest
+                .get(..gap)
+                .is_some_and(|g| !g.is_empty() || digits.is_empty())
+                && rest
+                    .get(gap + digits.len()..)
+                    .and_then(|r| r.chars().next())
+                    .is_none_or(|c| !c.is_ascii_alphanumeric());
+            if before_ok && after_ok && (3..=8).contains(&digits.len()) {
+                found = true;
+                values.push(digits);
             }
         }
     }
@@ -500,8 +596,8 @@ pub fn credential_values(text: &str) -> Option<Vec<String>> {
         found = true;
         values.push(card);
     }
-    for tok in
-        text.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=' | '_')))
+    for tok in text
+        .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=' | '_' | '-')))
     {
         if high_entropy_secret(tok) {
             found = true;
@@ -515,6 +611,9 @@ pub fn credential_values(text: &str) -> Option<Vec<String>> {
 pub fn looks_like_credential(text: &str) -> bool {
     credential_values(text).is_some()
 }
+
+/// Labels whose value is a short digit string.
+const SHORT_CODE_LABELS: &[&str] = &["pin", "cvv", "cvc", "cvn"];
 
 const LABELS: &[&str] = &[
     "x-api-key",
@@ -555,6 +654,9 @@ const PREFIXES: &[(&str, usize)] = &[
     ("AKIA", 16),
     ("ASIA", 16),
     ("AIza", 30),
+    ("glpat-", 20),
+    ("hf_", 30),
+    ("npm_", 30),
 ];
 
 fn push_value(values: &mut Vec<String>, v: Option<String>) {
@@ -574,11 +676,27 @@ fn value_at(text: &str, at: usize) -> Option<String> {
     (!v.is_empty()).then_some(v)
 }
 
-/// Card numbers: every chain of digit groups joined by spaces, dashes or dots is searched in
-/// windows of 13 to 19 digits, so a card next to another number ("4111 1111 1111 1111 2026",
-/// "qty 2 4111 …") is still found. Returns the matching digit windows.
+/// Card numbers. The text is put in NFKC first (full-width digits become ASCII) and every
+/// whitespace character, whatever its kind (double space, line break, no-break space), counts as a
+/// separator, as do `-` and `/`; invisible characters are dropped. A chain of digit groups joined by
+/// separators is searched in windows that start and end on a group boundary and hold 13 to 19
+/// digits, so a card next to another number ("4111 1111 1111 1111 2026", "qty 2 4111 …") is still
+/// found. A `.` never joins groups, and a window only spans groups of at most six digits, so dotted
+/// address lists, version lists and plain numeric columns are not read as cards. An unbroken run
+/// of 13 to 19 digits is one candidate. Returns the matching digit strings.
 fn card_numbers(text: &str) -> Vec<String> {
-    let chars: Vec<char> = text.chars().collect();
+    let chars: Vec<char> = text
+        .nfkc()
+        .filter_map(|c| {
+            if c.is_whitespace() {
+                Some(' ')
+            } else if is_ignorable(c) {
+                None
+            } else {
+                Some(c)
+            }
+        })
+        .collect();
     let mut out = Vec::new();
     let mut i = 0;
     while i < chars.len() {
@@ -586,24 +704,63 @@ fn card_numbers(text: &str) -> Vec<String> {
             i += 1;
             continue;
         }
-        let mut digits: Vec<u32> = Vec::new();
+        // One chain: digit groups, each at most MAX_GROUP digits, joined by 1-3 separator chars.
+        let mut groups: Vec<Vec<u32>> = Vec::new();
         let mut j = i;
-        while let Some(&c) = chars.get(j) {
-            if let Some(d) = c.to_digit(10) {
-                digits.push(d);
+        loop {
+            let mut g: Vec<u32> = Vec::new();
+            while let Some(d) = chars.get(j).and_then(|c| c.to_digit(10)) {
+                g.push(d);
                 j += 1;
-            } else if matches!(c, ' ' | '-' | '.')
-                && chars.get(j + 1).is_some_and(char::is_ascii_digit)
+            }
+            groups.push(g);
+            let mut k = j;
+            while chars
+                .get(k)
+                .is_some_and(|c| matches!(c, ' ' | '-' | '/' | '.'))
+                && k - j < 3
             {
-                j += 1;
+                k += 1;
+            }
+            // A `.` joins only two groups of four or more digits ("4111.1111.1111.1111"), never
+            // the short groups of an address or a version.
+            let dotted = chars.get(j..k).is_some_and(|s| s.contains(&'.'));
+            let next_len = chars
+                .get(k..)
+                .map_or(0, |r| r.iter().take_while(|c| c.is_ascii_digit()).count());
+            let dot_ok = !dotted || (groups.last().is_some_and(|g| g.len() >= 4) && next_len >= 4);
+            if k > j && next_len > 0 && dot_ok {
+                j = k;
             } else {
                 break;
             }
         }
-        for len in 13..=19 {
-            for w in digits.windows(len) {
-                if luhn(w) {
-                    out.push(w.iter().filter_map(|d| char::from_digit(*d, 10)).collect());
+        // An unbroken run of 13 to 19 digits is a candidate on its own.
+        for g in &groups {
+            if (13..=19).contains(&g.len()) && luhn(g) {
+                out.push(g.iter().filter_map(|d| char::from_digit(*d, 10)).collect());
+            }
+        }
+        // Several groups: windows that start and end on a group boundary.
+        for a in 0..groups.len() {
+            let mut digits: Vec<u32> = Vec::new();
+            for (n, g) in groups.iter().skip(a).enumerate() {
+                if g.len() > MAX_CARD_GROUP || digits.len() + g.len() > 19 {
+                    break;
+                }
+                // Every group but the last is a full block of four or more digits: dates, phone
+                // numbers and short numbers in a list are not card blocks.
+                if n > 0 && groups.get(a + n - 1).is_some_and(|p| p.len() < 4) {
+                    break;
+                }
+                digits.extend(g);
+                if n > 0 && digits.len() >= 13 && luhn(&digits) {
+                    out.push(
+                        digits
+                            .iter()
+                            .filter_map(|d| char::from_digit(*d, 10))
+                            .collect(),
+                    );
                 }
             }
         }
@@ -611,6 +768,9 @@ fn card_numbers(text: &str) -> Vec<String> {
     }
     out
 }
+
+/// The longest digit group in a card number written in groups (Amex: 4-6-5).
+const MAX_CARD_GROUP: usize = 6;
 
 fn luhn(digits: &[u32]) -> bool {
     let sum: u32 = digits
@@ -652,6 +812,24 @@ fn high_entropy_secret(tok: &str) -> bool {
     }
     if !(up && lo && dg) {
         return false;
+    }
+    // A hyphenated token is a secret only when its pieces look random too: most of its characters
+    // sit in pieces that mix letters with digits or capitals with lower case. Words joined by
+    // hyphens around one code ("SYNTH-MARKER-TOOLOUTPUT-5c09aa17") are an identifier.
+    if tok.contains('-') {
+        let mixed: usize = tok
+            .split('-')
+            .filter(|p| {
+                let has = |f: fn(&u8) -> bool| p.bytes().any(|b| f(&b));
+                (has(u8::is_ascii_digit) && has(u8::is_ascii_alphabetic))
+                    || (has(u8::is_ascii_uppercase) && has(u8::is_ascii_lowercase))
+            })
+            .map(str::len)
+            .sum();
+        let total = tok.bytes().filter(|b| *b != b'-').count();
+        if mixed * 4 < total * 3 {
+            return false;
+        }
     }
     let n = f64::from(u32::try_from(tok.len()).unwrap_or(u32::MAX));
     let entropy: f64 = counts

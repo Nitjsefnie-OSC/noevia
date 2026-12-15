@@ -47,12 +47,12 @@ fn f1_a_send_is_durable_before_a_crash_between_send_and_snapshot() {
     let a = attempt(&e, &[Category::Goal], Usage::Once, "f1-once");
     {
         let ledger = Arc::new(Ledger::open(Arc::new(FileStore::new(&path))).unwrap());
-        let b = r.borrower_with(Flag::ON, Policy::default(), ledger, &[&e]);
+        let b = r.borrower_with(Flag::ON, diary_policy(), ledger, &[&e]);
         b.send(&request(), &a).unwrap();
         // The process dies here: no snapshot() call, no shutdown hook. Everything is dropped.
     }
     let reopened = Arc::new(Ledger::open(Arc::new(FileStore::new(&path))).unwrap());
-    let b2 = r.borrower_with(Flag::ON, Policy::default(), reopened, &[&e]);
+    let b2 = r.borrower_with(Flag::ON, diary_policy(), reopened, &[&e]);
     assert_eq!(
         b2.send(&request(), &a).unwrap_err(),
         Refusal::Ledger(LedgerError::Replayed),
@@ -81,7 +81,7 @@ fn f1_a_revoke_is_on_disk_before_it_returns() {
         // crash: nothing else is written
     }
     let reopened = Arc::new(Ledger::open(Arc::new(FileStore::new(&path))).unwrap());
-    let b = r.borrower_with(Flag::ON, Policy::default(), reopened, &[&e]);
+    let b = r.borrower_with(Flag::ON, diary_policy(), reopened, &[&e]);
     assert_eq!(
         b.send(&request(), &a).unwrap_err(),
         Refusal::Ledger(LedgerError::Revoked)
@@ -100,7 +100,7 @@ fn f1_a_failed_write_refuses_the_send_and_consumes_nothing() {
     let mock = ok_mock();
     let e = default_ep(&mock);
     let r = rig();
-    let b = r.borrower_with(Flag::ON, Policy::default(), ledger.clone(), &[&e]);
+    let b = r.borrower_with(Flag::ON, diary_policy(), ledger.clone(), &[&e]);
     let a = attempt(&e, &[Category::Goal], Usage::Once, "f1-fail");
     assert_eq!(
         b.send(&request(), &a).unwrap_err(),
@@ -534,8 +534,6 @@ fn f5_an_item_from_another_project_is_withheld_even_when_no_diary_project_is_kno
         },
     ));
     let a = attempt(&e, &Category::ALL, Usage::Once, "f5b");
-    // The default policy has no Diary project id at all.
-    assert!(Policy::default().diary_project_id.is_none());
     r.borrower(Flag::ON, &[&e]).send(&req, &a).unwrap();
     let got = mock.all_bytes();
     assert!(!has(&got, "SYNTH-FOREIGN-PROJECT"));
@@ -686,7 +684,7 @@ fn f8_a_grant_minted_before_the_revoke_with_a_future_iat_does_not_escape() {
     fresh.exp = floor + HOUR;
     let a = Attempt {
         endpoint_id: e.id.clone(),
-        token: tok(&fresh),
+        token: tok_at(&fresh, floor),
     };
     b.send(&request(), &a).unwrap();
 }
@@ -711,11 +709,13 @@ fn n10_a_clock_that_steps_back_cannot_reopen_a_consumed_or_expired_grant() {
     let mock = ok_mock();
     let e = default_ep(&mock);
     let g = grant_for(&e, &[Category::Goal], Usage::Once, "n10");
-    let other = grant_for(&e, &[Category::Goal], Usage::Once, "n10-b");
+    let mut other = grant_for(&e, &[Category::Goal], Usage::Once, "n10-b");
+    other.exp = NOW + 3 * HOUR;
     let ledger = Ledger::new();
     ledger.consume(&g, NOW).unwrap();
-    // The clock jumps two hours ahead for another grant, then steps back to the first send time.
-    ledger.consume(&other, NOW + 2 * HOUR - 1).unwrap_err(); // other expired by then
+    // The clock jumps two hours ahead for another grant (admitted: it is valid for three hours),
+    // then steps back to the first send time. Only an admitted send moves the mark.
+    ledger.consume(&other, NOW + 2 * HOUR - 1).unwrap();
     assert_eq!(
         ledger.consume(&g, NOW),
         Err(LedgerError::Expired),

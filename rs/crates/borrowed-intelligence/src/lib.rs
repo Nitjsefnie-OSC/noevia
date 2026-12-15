@@ -28,7 +28,7 @@ pub use boundary::{
 };
 pub use grant::{
     canonical_payload, mint, nonce_from, verify, BorrowGrant, BorrowKey, Category, GrantError,
-    Usage, BORROW_KEY_LABEL, DIRECT, GRANT_PREFIX, MAX_LIFETIME_MS,
+    Usage, BORROW_KEY_LABEL, DIRECT, GRANT_PREFIX, MAX_CLOCK_SKEW_MS, MAX_LIFETIME_MS,
 };
 pub use ledger::{FileStore, Ledger, LedgerError, Persist, Scope};
 pub use packet::{

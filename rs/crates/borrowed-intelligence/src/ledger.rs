@@ -10,15 +10,23 @@
 //! after a send can never reopen a consumed nonce, and a revoke is on disk before it returns. A
 //! revocation whose write failed still holds in memory (the safe side) and reports the error.
 //!
-//! **The send gate.** A sender holds [`Ledger::send_gate`] (shared) from its last revocation check
+//! **One owner per file.** Whole snapshots are written, last writer wins, so two live ledgers over
+//! one file would double-spend a `once` grant and lose revocations. [`Ledger::open`] therefore takes
+//! the sink's exclusive lock ([`Persist::acquire`]; for [`FileStore`] an exclusive `flock` on a
+//! sibling `.lock` file) and holds it until the ledger is dropped. A second open of the same file,
+//! from this process or another, is refused. A host with several workers must give the ledger to
+//! one of them.
+//!
+//! **The send gate.** A sender holds `Ledger::send_gate` (shared) from its last revocation check
 //! until its bytes are written; [`Ledger::revoke`] takes the same gate exclusively. So a revocation
 //! either happens before the sender's check, which then refuses, or waits for the write to finish
 //! and applies to the next send. There is no window in which a revoked grant's bytes start after
 //! the revoke has returned. Delivered bytes cannot be recalled, as the design says.
 //!
-//! **Time.** The ledger keeps a high-water mark of every `now` it has seen and judges expiry and
-//! pruning by `max(now, mark)`, so a clock that steps backwards cannot resurrect an expired
-//! grant or forget a consumed nonce early.
+//! **Time.** The ledger keeps a high-water mark of the `now` of every send it admitted (and every
+//! revocation) and judges expiry and pruning by `max(now, mark)`, so a clock that steps backwards
+//! cannot resurrect an expired grant or forget a consumed nonce early. A refused call does not move
+//! the mark: one wild reading cannot brick the ledger, in memory or on disk.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -34,10 +42,17 @@ pub trait Persist: Send + Sync {
     /// read is an error, never `None`.
     fn load(&self) -> Result<Option<String>, String>;
     fn store(&self, snapshot: &str) -> Result<(), String>;
+    /// Takes exclusive ownership of the saved state; [`Ledger::open`] calls it first and keeps the
+    /// returned guard for the ledger's lifetime. It must fail, not wait, when another owner holds
+    /// the state. The default is for sinks that cannot be shared (an in-memory test sink).
+    fn acquire(&self) -> Result<Box<dyn Send + Sync>, String> {
+        Ok(Box::new(()))
+    }
 }
 
-/// A file store: write a temp file next to the target (mode 0600), fsync it, rename over the
-/// target, fsync the directory.
+/// A file store: write a temp file next to the target (mode 0600, created fresh, never through an
+/// existing file or symlink), fsync it, rename over the target, fsync the directory. Exclusive
+/// ownership is an `flock` on `<path>.lock` (see [`Persist::acquire`]).
 #[derive(Debug, Clone)]
 pub struct FileStore {
     path: PathBuf,
@@ -50,6 +65,25 @@ impl FileStore {
 }
 
 impl Persist for FileStore {
+    fn acquire(&self) -> Result<Box<dyn Send + Sync>, String> {
+        let mut name = self.path.clone().into_os_string();
+        name.push(".lock");
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let f = opts
+            .open(PathBuf::from(name))
+            .map_err(|e| format!("ledger lock unavailable: {}", e.kind()))?;
+        f.try_lock()
+            .map_err(|_| "ledger file is already open elsewhere".to_owned())?;
+        // The OS drops the lock when the file closes, so the ledger holding this box is the lock.
+        Ok(Box::new(f))
+    }
+
     fn load(&self) -> Result<Option<String>, String> {
         match std::fs::read_to_string(&self.path) {
             Ok(t) => Ok(Some(t)),
@@ -64,8 +98,16 @@ impl Persist for FileStore {
         let mut tmp = self.path.clone().into_os_string();
         tmp.push(".tmp");
         let tmp = PathBuf::from(tmp);
+        // The temp name is predictable, so whatever sits there (a stale file from a crash, or a
+        // planted symlink) is removed, not opened: `remove_file` unlinks a symlink itself, and
+        // `create_new` (O_EXCL) never follows one.
+        match std::fs::remove_file(&tmp) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(err(e)),
+        }
         let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create(true).truncate(true);
+        opts.write(true).create_new(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
@@ -110,6 +152,16 @@ struct Revocation {
     scope: Scope,
     /// The time of the revocation.
     at: u64,
+    /// Kept until this time, never pruned earlier. At least `at + skew + lifetime`, which outlives
+    /// every grant minted by [`crate::mint`] (it refuses an `iat` later than its `now + skew`); a
+    /// revocation made from the grant ([`Ledger::revoke_grant`]) also outlives that grant's `exp`.
+    until: u64,
+}
+
+/// `at + skew + lifetime`: past it no grant minted before `at` can still be alive.
+fn default_until(at: u64) -> u64 {
+    at.saturating_add(MAX_CLOCK_SKEW_MS)
+        .saturating_add(MAX_LIFETIME_MS)
 }
 
 impl Revocation {
@@ -129,11 +181,8 @@ impl Revocation {
         in_scope && g.iat <= self.at.saturating_add(MAX_CLOCK_SKEW_MS)
     }
 
-    /// Past this time no grant can still be alive (`iat <= at + skew`, `exp <= iat + lifetime`).
     fn dead_after(&self) -> u64 {
-        self.at
-            .saturating_add(MAX_CLOCK_SKEW_MS)
-            .saturating_add(MAX_LIFETIME_MS)
+        self.until
     }
 }
 
@@ -193,7 +242,7 @@ impl State {
                     }
                     Scope::Nonce(n) => json!({"k":"nonce","nonce":n}),
                 };
-                json!({"scope":scope,"at":r.at})
+                json!({"scope":scope,"at":r.at,"until":r.until})
             })
             .collect();
         json!({
@@ -237,6 +286,11 @@ impl State {
             .ok_or_else(bad)?
         {
             let at = row.get("at").and_then(Value::as_u64).ok_or_else(bad)?;
+            // Saved before `until` existed: the same bound it was pruned by then.
+            let until = match row.get("until") {
+                None => default_until(at),
+                Some(u) => u.as_u64().ok_or_else(bad)?.max(default_until(at)),
+            };
             let sc = row.get("scope").ok_or_else(bad)?;
             let field = |k: &str| {
                 sc.get(k)
@@ -255,7 +309,7 @@ impl State {
                 "nonce" => Scope::Nonce(field("nonce")?),
                 _ => return Err(bad()),
             };
-            st.revocations.push(Revocation { scope, at });
+            st.revocations.push(Revocation { scope, at, until });
         }
         Ok(st)
     }
@@ -265,6 +319,8 @@ pub struct Ledger {
     gate: RwLock<()>,
     state: Mutex<State>,
     sink: Option<Arc<dyn Persist>>,
+    /// The sink's exclusive ownership, held until the ledger drops.
+    _owner: Option<Box<dyn Send + Sync>>,
 }
 
 impl std::fmt::Debug for Ledger {
@@ -287,12 +343,16 @@ impl Ledger {
             gate: RwLock::new(()),
             state: Mutex::new(State::default()),
             sink: None,
+            _owner: None,
         }
     }
 
-    /// A durable ledger over `sink`, restored from what it holds. Unreadable saved state is an
-    /// error: the caller must not start empty and so forget a revocation.
+    /// A durable ledger over `sink`, restored from what it holds. It takes the sink's exclusive
+    /// lock first and keeps it until it is dropped: a second `open` of the same state fails (see
+    /// the module notes). Unreadable saved state is an error: the caller must not start empty and
+    /// so forget a revocation.
     pub fn open(sink: Arc<dyn Persist>) -> Result<Self, String> {
+        let owner = sink.acquire()?;
         let state = match sink.load()? {
             Some(text) => State::parse(&text)?,
             None => State::default(),
@@ -301,15 +361,19 @@ impl Ledger {
             gate: RwLock::new(()),
             state: Mutex::new(state),
             sink: Some(sink),
+            _owner: Some(owner),
         })
     }
 
-    /// An in-memory ledger rebuilt from [`Ledger::snapshot`].
+    /// An in-memory ledger rebuilt from [`Ledger::snapshot`]. Test-only: it has no sink, so a host
+    /// that used it would lose durability without noticing.
+    #[cfg(any(test, feature = "testing"))]
     pub fn restore(text: &str) -> Result<Self, String> {
         Ok(Self {
             gate: RwLock::new(()),
             state: Mutex::new(State::parse(text)?),
             sink: None,
+            _owner: None,
         })
     }
 
@@ -320,7 +384,7 @@ impl Ledger {
     }
 
     /// Held by a sender from its last revocation check until its bytes are written.
-    pub fn send_gate(&self) -> RwLockReadGuard<'_, ()> {
+    pub(crate) fn send_gate(&self) -> RwLockReadGuard<'_, ()> {
         self.gate.read().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -340,7 +404,28 @@ impl Ledger {
         let mut st = self.lock();
         let now = now_ms.max(st.mark);
         st.mark = now;
-        st.revocations.push(Revocation { scope, at: now });
+        st.revocations.push(Revocation {
+            scope,
+            at: now,
+            until: default_until(now),
+        });
+        self.persist(&st)
+    }
+
+    /// Revokes one grant by its nonce, from the grant itself, so the revocation is kept until the
+    /// grant's own `exp` and never pruned while the grant could still verify. Prefer it to
+    /// `revoke(Scope::Nonce(..))`, which only knows the nonce and so keeps the revocation for
+    /// `at + skew + lifetime` (enough for every grant [`crate::mint`] issues).
+    pub fn revoke_grant(&self, g: &BorrowGrant, now_ms: u64) -> Result<(), LedgerError> {
+        let _gate = self.gate.write().unwrap_or_else(|e| e.into_inner());
+        let mut st = self.lock();
+        let now = now_ms.max(st.mark);
+        st.mark = now;
+        st.revocations.push(Revocation {
+            scope: Scope::Nonce(g.nonce.clone()),
+            at: now,
+            until: default_until(now).max(g.exp),
+        });
         self.persist(&st)
     }
 
@@ -399,8 +484,6 @@ impl Ledger {
     pub fn consume(&self, g: &BorrowGrant, now_ms: u64) -> Result<(), LedgerError> {
         let mut st = self.lock();
         let now = now_ms.max(st.mark);
-        st.mark = now;
-        st.prune(now);
         if st.revocations.iter().any(|r| r.covers(g)) {
             return Err(LedgerError::Revoked);
         }
@@ -410,6 +493,13 @@ impl Ledger {
         if g.usage == Usage::Once && st.consumed.contains_key(&g.nonce) {
             return Err(LedgerError::Replayed);
         }
+        // Only an admitted send moves the high-water mark and prunes. A refused call, with a
+        // reading that is years ahead, must not drag the mark forward (every fresh grant would
+        // then read as expired, and the mark is saved) or prune records that are still live. An
+        // admitted send had `now < exp <= mint time + skew + lifetime`, so the mark can run ahead
+        // of the real clock by about a day at most.
+        st.mark = now;
+        st.prune(now);
         let prev_use = st.last_use.insert(g.nonce.clone(), now);
         if g.usage == Usage::Once {
             st.consumed.insert(g.nonce.clone(), g.exp);

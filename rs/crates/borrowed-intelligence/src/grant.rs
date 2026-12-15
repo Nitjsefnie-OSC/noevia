@@ -183,7 +183,7 @@ impl GrantError {
     }
 }
 
-fn valid_ident(s: &str) -> bool {
+pub(crate) fn valid_ident(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= MAX_IDENT_LEN
         && s.bytes().all(|c| {
@@ -249,10 +249,15 @@ pub fn nonce_from(random: &[u8; 16]) -> String {
     b64url_encode(random)
 }
 
-/// Signs a grant. Returns None when the grant breaks a field rule. The noevia server mints in
-/// production (as for `ngr1`); here minting serves the settings flow and the tests.
-pub fn mint(key: &BorrowKey, g: &BorrowGrant) -> Option<String> {
-    if !well_formed(g) {
+/// Signs a grant. Returns None when the grant breaks a field rule, or carries an `iat` later than
+/// `now_ms` plus [`MAX_CLOCK_SKEW_MS`]. A grant is therefore never issued ahead of time: its `exp`
+/// is at most `now + skew + lifetime`, which is what the ledger's revocation and pruning rules
+/// depend on ("revoke-all" covers every grant that exists, and a nonce revocation outlives the
+/// grant it names). Any other minter, such as the server-side one, must refuse the same way.
+/// The noevia server mints in production (as for `ngr1`); here minting serves the settings flow
+/// and the tests.
+pub fn mint(key: &BorrowKey, g: &BorrowGrant, now_ms: u64) -> Option<String> {
+    if !well_formed(g) || g.iat > now_ms.saturating_add(MAX_CLOCK_SKEW_MS) {
         return None;
     }
     let signed = format!(

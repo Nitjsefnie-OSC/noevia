@@ -34,7 +34,7 @@ fn grant() -> BorrowGrant {
 
 #[test]
 fn round_trip_and_canonical_form() {
-    let t = mint(&key(), &grant()).unwrap();
+    let t = mint(&key(), &grant(), NOW).unwrap();
     assert!(t.starts_with("nbi1."));
     assert_eq!(verify(&key(), t.as_bytes(), NOW + 1).unwrap(), grant());
     assert_eq!(
@@ -80,13 +80,13 @@ fn field_rules_refuse_to_mint() {
         },
     ];
     for g in bad {
-        assert!(mint(&key(), &g).is_none(), "{g:?}");
+        assert!(mint(&key(), &g, NOW).is_none(), "{g:?}");
     }
 }
 
 #[test]
 fn window_and_clock_rules() {
-    let t = mint(&key(), &grant()).unwrap();
+    let t = mint(&key(), &grant(), NOW).unwrap();
     assert_eq!(
         verify(&key(), t.as_bytes(), NOW + 3_600_000),
         Err(GrantError::Expired)
@@ -144,6 +144,6 @@ fn nonce_from_sixteen_bytes_is_a_valid_nonce() {
         nonce: n,
         ..grant()
     };
-    let t = mint(&key(), &g).unwrap();
+    let t = mint(&key(), &g, NOW).unwrap();
     assert_eq!(verify(&key(), t.as_bytes(), NOW + 1).unwrap(), g);
 }

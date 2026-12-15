@@ -204,10 +204,7 @@ fn diary_data_is_never_eligible_whatever_the_grant() {
     ));
     // Every category is granted, so only the Diary rule can keep these out.
     let a = attempt(&e, &Category::ALL, Usage::Once, "diary");
-    let policy = Policy {
-        diary_project_id: Some("diary-proj-9".into()),
-        ..Policy::default()
-    };
+    let policy = Policy::new("diary-proj-9");
     let b = r.borrower_with(Flag::ON, policy, r.ledger.clone(), &[&e]);
     let prepared = b.prepare(&req, &a).unwrap();
     for id in ["d-space", "d-upper", "d-tool", "d-source"] {
@@ -265,7 +262,7 @@ fn brain_data_is_held_by_default_and_flows_only_when_the_policy_releases_it() {
     let a2 = attempt(&e2, &Category::ALL, Usage::Window, "brain2");
     let released = Policy {
         brain_egress_released: true,
-        ..Policy::default()
+        ..diary_policy()
     };
     r.borrower_with(Flag::ON, released, Arc::new(Ledger::new()), &[&e2])
         .send(&req, &a2)
@@ -376,6 +373,7 @@ fn forged_tampered_and_foreign_tokens_are_refused() {
     let other = mint(
         &BorrowKey::from_bytes([1u8; 32]),
         &grant_for(&e, &[Category::Goal], Usage::Window, "forge"),
+        NOW,
     )
     .unwrap();
     // One character of the payload changed.
@@ -561,7 +559,7 @@ fn revocation_and_consumption_survive_a_restart() {
         "a snapshot holds no payload"
     );
     let restored = Arc::new(Ledger::restore(&snap).unwrap());
-    let b2 = r.borrower_with(Flag::ON, Policy::default(), restored, &[&e]);
+    let b2 = r.borrower_with(Flag::ON, diary_policy(), restored, &[&e]);
     assert_eq!(
         b2.send(&request(), &win).unwrap_err(),
         Refusal::Ledger(LedgerError::Revoked)

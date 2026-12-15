@@ -17,11 +17,19 @@ pub use borrowed_intelligence::*;
 pub const KEY: [u8; 32] = [9u8; 32];
 pub const NOW: u64 = 1_800_000_000_000;
 pub const HOUR: u64 = 3_600_000;
+/// The Diary project's id in these tests. No grant or request here uses it, except where a test
+/// says so.
+pub const DIARY_PROJECT: &str = "diary-proj-9";
 
 pub const M_ATTACH: &str = "SYNTH-MARKER-ATTACHMENT-7f3a91c2";
 pub const M_MEMORY: &str = "SYNTH-MARKER-MEMORY-b81e44d0";
 pub const M_TOOL: &str = "SYNTH-MARKER-TOOLOUTPUT-5c09aa17";
 pub const M_GOAL: &str = "Summarize the synthetic project status for review.";
+
+/// The shipped policy for the tests: Brain held, Diary project [`DIARY_PROJECT`].
+pub fn diary_policy() -> Policy {
+    Policy::new(DIARY_PROJECT)
+}
 
 pub type ClockFn = Arc<dyn Fn() -> u64 + Send + Sync>;
 
@@ -51,7 +59,7 @@ impl Rig {
         Arc::new(move || t.load(Ordering::SeqCst))
     }
     pub fn borrower(&self, flag: Flag, eps: &[&Endpoint]) -> Borrower {
-        self.borrower_with(flag, Policy::default(), self.ledger.clone(), eps)
+        self.borrower_with(flag, diary_policy(), self.ledger.clone(), eps)
     }
     pub fn borrower_with(
         &self,
@@ -79,7 +87,7 @@ impl Rig {
             Flag::ON,
             BorrowKey::from_bytes(KEY),
             ledger,
-            Policy::default(),
+            diary_policy(),
             self.clock(),
             registry(eps),
             transport,
@@ -130,7 +138,12 @@ pub fn grant_for(e: &Endpoint, cats: &[Category], usage: Usage, tag: &str) -> Bo
 }
 
 pub fn tok(g: &BorrowGrant) -> String {
-    mint(&BorrowKey::from_bytes(KEY), g).unwrap()
+    tok_at(g, NOW)
+}
+
+/// A token minted at `now`: `mint` refuses an `iat` more than the clock skew after it.
+pub fn tok_at(g: &BorrowGrant, now: u64) -> String {
+    mint(&BorrowKey::from_bytes(KEY), g, now).unwrap()
 }
 
 pub fn attempt(e: &Endpoint, cats: &[Category], usage: Usage, tag: &str) -> Attempt {
