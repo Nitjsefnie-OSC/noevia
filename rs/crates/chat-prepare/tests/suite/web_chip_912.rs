@@ -76,6 +76,7 @@ fn run(message: &str, history: &[Entry], chip_on: bool) -> Turn {
     let ready = |_: &Toolbox| true;
     let account_ready = |_: &str| true;
     let turn = ToolTurn {
+        policy: Default::default(),
         project: &JValue::Null,
         // Production passes the Diary extras project id (chat_prepare_native.rs).
         diary_extras_id: Some("qa-912-diary-extras"),

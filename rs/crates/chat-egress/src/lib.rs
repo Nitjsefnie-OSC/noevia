@@ -74,6 +74,24 @@ pub fn is_private_data_box(id: &str) -> bool {
     !CLOUD_SAFE_BOXES.contains(&id)
 }
 
+/// The toolboxes whose tools read the owner's own personal data (L38 F8, "is_personal").
+///
+/// Personal is narrower than private ([`is_private_data_box`], which is "anything not cloud-safe" and
+/// guards what may leave the box): a personal box is one an everyday chat must never be offered unless
+/// the person chose it. The ids: the Diary, the storage files box, Google Drive (the connector), and every
+/// Nextcloud box (mail, calendar, tasks, notes, contacts, files, talk, tables, deck, collectives, news,
+/// cookbook), because each reads the signed-in person's own account. Not personal: `core` (the clock and
+/// a project's own attached sources), `web-search`, `web-crawl`, `offline-wikipedia` (public data), and
+/// `project-docs` (only the documents the person attached to the project they are working in).
+/// Third-party MCP servers a person installs are never offered automatically; they stay an explicit
+/// per-project or per-turn pick.
+pub const PERSONAL_BOXES: [&str; 3] = ["diary", "storage-files", "gdrive"];
+
+/// Whether toolbox `id` reads the owner's personal data ([`PERSONAL_BOXES`] and every `nextcloud-*` box).
+pub fn is_personal_box(id: &str) -> bool {
+    PERSONAL_BOXES.contains(&id) || id.starts_with("nextcloud-")
+}
+
 /// The system note an ungranted cloud route gets when private tools were taken off it
 /// (`privateStripped`, chat.cjs `:2176`).
 pub const PRIVATE_TOOLS_NOTE: &str = "Tools that read the person's own files, Nextcloud or Google Drive are not available in this reply. If the task needs them, say so and suggest switching this chat to a local model. Do not guess at file contents.";
@@ -349,5 +367,51 @@ impl TurnEgress {
     /// Built from a catalogue (`known_tools` not empty): the executor re-checks it before the first round.
     pub fn ready(&self) -> bool {
         !self.known_tools.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod personal_tests {
+    use super::*;
+
+    /// L38 F8: the personal set is the Diary, storage, Drive and every Nextcloud box, and no public box.
+    #[test]
+    fn personal_boxes_are_exactly_the_owners_own_data() {
+        for id in [
+            "diary",
+            "storage-files",
+            "gdrive",
+            "nextcloud-mail",
+            "nextcloud-mail-send",
+            "nextcloud-calendar",
+            "nextcloud-calendar-admin",
+            "nextcloud-files",
+            "nextcloud-notes",
+            "nextcloud-contacts",
+            "nextcloud-tasks",
+            "nextcloud-deck-workflow",
+            "nextcloud-cookbook",
+        ] {
+            assert!(is_personal_box(id), "{id}");
+        }
+        for id in [
+            "core",
+            "web-search",
+            "web-crawl",
+            "offline-wikipedia",
+            "project-docs",
+            "code",
+            "next",
+        ] {
+            assert!(!is_personal_box(id), "{id}");
+        }
+    }
+
+    /// Every cloud-safe box is public data, so none of them may be personal.
+    #[test]
+    fn no_cloud_safe_box_is_personal() {
+        for id in CLOUD_SAFE_BOXES {
+            assert!(!is_personal_box(id), "{id}");
+        }
     }
 }
