@@ -382,8 +382,12 @@ impl Inner {
             }
             (Op::Refresh, Some(cli)) => self.refresh_answer(hash, cli).await,
             (Op::TurnCancel, Some(Cli::Claude)) => {
-                if let Some(socket) = self.uid_of(hash).and_then(|u| self.sidecars.running(u)) {
-                    let _ = sidecar::request(&socket, "POST", "/turn/cancel", b"{}").await;
+                if let Some(ep) = self.uid_of(hash).and_then(|u| self.sidecars.running(u)) {
+                    if let Err(e) = sidecar::request(&ep, "POST", "/turn/cancel", b"{}").await {
+                        if e.kind() == std::io::ErrorKind::PermissionDenied {
+                            self.sidecars.stop(ep.uid);
+                        }
+                    }
                 }
                 Answer::ok()
             }
@@ -919,17 +923,23 @@ impl Inner {
             let Ok(permit) = self.gate.admit(Cli::Claude) else {
                 break 'pre Err(refuse(Refusal::Busy));
             };
-            let Ok(socket) = self.sidecars.ensure(&self.cfg, uid, &dir).await else {
+            let Ok(ep) = self.sidecars.ensure(&self.cfg, uid, &dir).await else {
                 break 'pre Err(refuse(Refusal::Internal));
             };
             let Ok(body) = serde_json::to_vec(&turn) else {
                 break 'pre Err(refuse(Refusal::Internal));
             };
-            match sidecar::request(&socket, "POST", "/turn", &body).await {
+            match sidecar::request(&ep, "POST", "/turn", &body).await {
                 Ok((200, r)) => Ok((r, permit, uid)),
                 Ok((409, _)) => Err(refuse(Refusal::Busy)),
                 Ok((503, _)) => Err(refuse(Refusal::Unavailable)),
                 Ok((400, _)) => Err(refuse(Refusal::BadRequest)),
+                // Not the account's sidecar on its socket (T2 #3966 H1): nothing was sent; stop it, so the next turn
+                // starts a fresh one.
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                    self.sidecars.stop(uid);
+                    Err(refuse(Refusal::Internal))
+                }
                 _ => Err(refuse(Refusal::Internal)),
             }
         };

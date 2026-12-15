@@ -3,7 +3,10 @@
 //! - One sidecar process per account, started on that account's first turn under the account's own uid (the same
 //!   `__exec` wrapper as every CLI: no new privileges, its own session and process group). It listens on a unix socket
 //!   in the account's claude home (0600, owned by the account); only this runner (root, as web's relay) talks to it.
-//!   Web never sees the homes.
+//!   Web never sees the homes. That path is the account's to write (T2 #3966 H1): the runner never follows it blindly.
+//!   It is looked at with lstat (a symlink or anything but a socket is not the sidecar's), and after connecting the
+//!   peer must be the tracked sidecar process (SO_PEERCRED: its pid, and its uid when CLIs run under their own uids).
+//!   Anything else is refused, logged, and the account's sidecar is stopped (the next turn starts a fresh one).
 //! - Its environment is built here from a fixed list (nothing inherited): the claude home, the pinned `claude`
 //!   binary, and claude's own egress grant (slice 1b). No API key, no other CLI's grant.
 //! - A sidecar idle for [`IDLE`] is stopped; logout and account deletion stop it before the home is deleted.
@@ -16,6 +19,7 @@
 use crate::config::Config;
 use cli_runner_proto::Cli;
 use std::collections::HashMap;
+use std::os::unix::fs::FileTypeExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -36,6 +40,28 @@ pub const MAX_EVENT_LINE: usize = 64 * 1024;
 /// The socket in an account's claude home.
 pub fn socket_path(home: &Path) -> PathBuf {
     home.join(".sidecar.sock")
+}
+
+/// Where an account's sidecar listens, and which process must be listening there.
+#[derive(Debug, Clone)]
+pub struct Endpoint {
+    pub socket: PathBuf,
+    /// The account.
+    pub uid: u32,
+    /// The sidecar's pid (the `__exec` wrapper execs node, so it is the spawned child's).
+    pub pid: u32,
+    /// Whether the peer's uid must be the account's (CLIs run under their own uids).
+    pub check_uid: bool,
+}
+
+/// Whether `path` is itself a socket: lstat, so a symlink the account put there is never followed.
+fn is_socket(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_socket())
+}
+
+/// Whether the peer of a connection to `ep` is that account's sidecar.
+pub fn peer_is_sidecar(peer_pid: Option<i32>, peer_uid: u32, ep: &Endpoint) -> bool {
+    peer_pid.and_then(|p| u32::try_from(p).ok()) == Some(ep.pid) && (!ep.check_uid || peer_uid == ep.uid)
 }
 
 /// The sidecar's environment: a fixed list, nothing inherited.
@@ -117,7 +143,19 @@ fn command(cfg: &Config, uid: u32, home: &Path) -> Command {
 struct Proc {
     child: Child,
     socket: PathBuf,
+    check_uid: bool,
     last_used: Instant,
+}
+
+impl Proc {
+    fn endpoint(&self, uid: u32) -> Endpoint {
+        Endpoint {
+            socket: self.socket.clone(),
+            uid,
+            pid: self.child.id(),
+            check_uid: self.check_uid,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -126,8 +164,9 @@ pub struct Sidecars {
 }
 
 impl Sidecars {
-    /// The account's running sidecar socket, starting the sidecar when there is none (or it died).
-    pub async fn ensure(&self, cfg: &Config, uid: u32, home: &Path) -> std::io::Result<PathBuf> {
+    /// The account's running sidecar, starting one when there is none, it died, or its socket is not a socket (a
+    /// symlink or anything else the account put in its place).
+    pub async fn ensure(&self, cfg: &Config, uid: u32, home: &Path) -> std::io::Result<Endpoint> {
         let socket = socket_path(home);
         {
             let mut procs = self
@@ -135,9 +174,9 @@ impl Sidecars {
                 .lock()
                 .map_err(|_| std::io::Error::other("lock"))?;
             if let Some(p) = procs.get_mut(&uid) {
-                if matches!(p.child.try_wait(), Ok(None)) && p.socket.exists() {
+                if matches!(p.child.try_wait(), Ok(None)) && is_socket(&p.socket) {
                     p.last_used = Instant::now();
-                    return Ok(p.socket.clone());
+                    return Ok(p.endpoint(uid));
                 }
                 let mut old = procs
                     .remove(&uid)
@@ -152,12 +191,13 @@ impl Sidecars {
                 Proc {
                     child,
                     socket: socket.clone(),
+                    check_uid: cfg.privileged,
                     last_used: Instant::now(),
                 },
             );
         }
         let deadline = Instant::now() + START_WAIT;
-        while !socket.exists() {
+        while !is_socket(&socket) {
             if Instant::now() > deadline {
                 self.stop(uid);
                 return Err(std::io::Error::new(
@@ -167,14 +207,18 @@ impl Sidecars {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        Ok(socket)
+        self.procs
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&uid).map(|p| p.endpoint(uid)))
+            .ok_or_else(|| std::io::Error::other("the sidecar went away"))
     }
 
-    /// The running sidecar's socket, if any (a cancel never starts one).
-    pub fn running(&self, uid: u32) -> Option<PathBuf> {
+    /// The running sidecar, if any (a cancel never starts one).
+    pub fn running(&self, uid: u32) -> Option<Endpoint> {
         let mut procs = self.procs.lock().ok()?;
         let p = procs.get_mut(&uid)?;
-        matches!(p.child.try_wait(), Ok(None)).then(|| p.socket.clone())
+        matches!(p.child.try_wait(), Ok(None)).then(|| p.endpoint(uid))
     }
 
     /// The pid of an account's sidecar (tests and logs only).
@@ -231,14 +275,40 @@ impl Sidecars {
     }
 }
 
-/// One HTTP/1.0 request to the sidecar. Returns the status and the body reader (positioned after the headers).
+/// One HTTP/1.0 request to the account's sidecar. Returns the status and the body reader (positioned after the
+/// headers). A socket path that is not a socket, or a peer that is not the tracked sidecar, is refused with
+/// `PermissionDenied` before a byte is sent (T2 #3966 H1).
 pub async fn request(
-    socket: &Path,
+    ep: &Endpoint,
     method: &str,
     path: &str,
     body: &[u8],
 ) -> std::io::Result<(u16, BufReader<UnixStream>)> {
-    let mut s = UnixStream::connect(socket).await?;
+    if !is_socket(&ep.socket) {
+        eprintln!(
+            "cli-runner: refusing the sidecar socket of uid {}: it is not a socket (a symlink or something else)",
+            ep.uid
+        );
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "not the sidecar's socket",
+        ));
+    }
+    let mut s = UnixStream::connect(&ep.socket).await?;
+    let cred = s.peer_cred()?;
+    if !peer_is_sidecar(cred.pid(), cred.uid(), ep) {
+        eprintln!(
+            "cli-runner: refusing the sidecar socket of uid {}: its peer (pid {:?}, uid {}) is not that account's sidecar (pid {})",
+            ep.uid,
+            cred.pid(),
+            cred.uid(),
+            ep.pid
+        );
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "not the sidecar",
+        ));
+    }
     let head = format!(
         "{method} {path} HTTP/1.0\r\nHost: sidecar\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
         body.len()
@@ -314,6 +384,22 @@ pub fn relay_line(line: &[u8]) -> Option<serde_json::Value> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    #[test]
+    fn only_the_tracked_sidecar_is_its_peer() {
+        let ep = |check_uid| super::Endpoint {
+            socket: "/homes/20001/claude/.sidecar.sock".into(),
+            uid: 20001,
+            pid: 4242,
+            check_uid,
+        };
+        assert!(super::peer_is_sidecar(Some(4242), 20001, &ep(true)));
+        assert!(!super::peer_is_sidecar(Some(4243), 20001, &ep(true)), "another process");
+        assert!(!super::peer_is_sidecar(None, 20001, &ep(true)), "no pid");
+        assert!(!super::peer_is_sidecar(Some(-1), 20001, &ep(true)), "a bad pid");
+        assert!(!super::peer_is_sidecar(Some(4242), 20002, &ep(true)), "another account's uid");
+        assert!(super::peer_is_sidecar(Some(4242), 1000, &ep(false)), "unprivileged: everything runs as one uid");
+    }
+
     use super::*;
 
     #[test]

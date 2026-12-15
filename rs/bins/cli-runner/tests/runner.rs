@@ -1012,6 +1012,98 @@ fn a_killed_runner_leaves_no_sidecar_fixture_behind() {
     );
 }
 
+fn sidecar_env_for_tests(py: &str, side: &str) -> [(&'static str, String); 3] {
+    [
+        ("CLI_RUNNER_NODE", py.to_owned()),
+        ("CLI_RUNNER_SIDECAR", side.to_owned()),
+        ("CLI_RUNNER_SIDECAR_ALLOW_NO_PROXY", "1".to_owned()),
+    ]
+}
+
+fn start_with_sidecar(root: &Path) -> Runner {
+    let py = python3().expect("python3 is needed for the sidecar tests");
+    let env = sidecar_env_for_tests(&py, &fake_sidecar());
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    Runner::start_with(root, &env)
+}
+
+/// T2 #3966 H1 (regression): account A replaces its sidecar socket with a symlink to account B's. The runner never
+/// follows it: A's turn runs in a fresh sidecar of A's own, and B's sidecar never sees A's prompt.
+#[test]
+fn a_symlinked_sidecar_socket_never_reaches_another_account() {
+    let t = tempfile::tempdir().unwrap();
+    let r = start_with_sidecar(t.path());
+    assert!(turn(&r, A, Cli::Claude, prompt("a-first")).0.ok);
+    assert!(turn(&r, B, Cli::Claude, prompt("b-first")).0.ok);
+    let (pid_a, pid_b) = (sidecar_pid(t.path(), 20001), sidecar_pid(t.path(), 20002));
+    let mut cleanup = KillOnDrop(vec![pid_a, pid_b]);
+    let a_sock = t.path().join("homes/20001/claude/.sidecar.sock");
+    let b_sock = t.path().join("homes/20002/claude/.sidecar.sock");
+    std::fs::remove_file(&a_sock).unwrap();
+    std::os::unix::fs::symlink(&b_sock, &a_sock).unwrap();
+    let (a, evs, _) = turn(&r, A, Cli::Claude, prompt("a-steals"));
+    let new_a = sidecar_pid(t.path(), 20001);
+    cleanup.0.push(new_a);
+    let b_log = std::fs::read_to_string(t.path().join("homes/20002/claude/turns.jsonl")).unwrap();
+    assert!(!b_log.contains("a-steals"), "A's prompt reached B's sidecar");
+    assert!(a.ok, "{a:?}");
+    assert_eq!(evs[1]["text"], "echo:a-steals", "A's own sidecar answered");
+    assert_ne!(new_a, pid_a, "a fresh sidecar of A's own");
+    assert!(gone_within(pid_a, Duration::from_secs(5)), "the old one is stopped");
+    assert!(alive(pid_b), "B's sidecar is untouched");
+    assert!(!std::fs::symlink_metadata(&a_sock).unwrap().file_type().is_symlink());
+}
+
+/// T2 #3966 H1: a socket on the account's path that is not its sidecar (another process listening there, as after a
+/// swap between the runner's check and its connect) is refused before a byte is sent, logged, and the account's
+/// sidecar is stopped; the next turn starts a fresh one.
+#[test]
+fn a_socket_whose_peer_is_not_the_sidecar_gets_nothing() {
+    use std::os::unix::net::UnixListener;
+    let t = tempfile::tempdir().unwrap();
+    let r = start_with_sidecar(t.path());
+    assert!(turn(&r, A, Cli::Claude, prompt("a-first")).0.ok);
+    let pid_a = sidecar_pid(t.path(), 20001);
+    let mut cleanup = KillOnDrop(vec![pid_a]);
+    let a_sock = t.path().join("homes/20001/claude/.sidecar.sock");
+    std::fs::remove_file(&a_sock).unwrap();
+    let impostor = UnixListener::bind(&a_sock).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        if let Ok((mut s, _)) = impostor.accept() {
+            s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let mut buf = [0u8; 256];
+            let _ = tx.send(s.read(&mut buf).unwrap_or(0));
+        }
+    });
+    let (a, _, _) = turn(&r, A, Cli::Claude, prompt("a-secret"));
+    assert!(!a.ok, "{a:?}");
+    let got = rx.recv_timeout(Duration::from_secs(5)).expect("the runner connected");
+    assert_eq!(got, 0, "the impostor received part of the request");
+    assert!(gone_within(pid_a, Duration::from_secs(5)), "the account's sidecar is stopped");
+    let (a, evs, _) = turn(&r, A, Cli::Claude, prompt("a-again"));
+    cleanup.0.push(sidecar_pid(t.path(), 20001));
+    assert!(a.ok && evs[1]["text"] == "echo:a-again", "{a:?}");
+    let log = r.stop();
+    assert!(log.contains("is not that account's sidecar"), "{log}");
+    assert!(!log.contains("a-secret"), "the prompt is never logged");
+}
+
+/// T2 #3966 X1: deleting an account stops its sidecar before the home goes.
+#[test]
+fn a_wipe_stops_the_account_s_sidecar() {
+    let t = tempfile::tempdir().unwrap();
+    let r = start_with_sidecar(t.path());
+    assert!(turn(&r, A, Cli::Claude, prompt("hello")).0.ok);
+    let pid = sidecar_pid(t.path(), 20001);
+    let _cleanup = KillOnDrop(vec![pid]);
+    assert!(alive(pid));
+    let (a, _, raw) = r.call(&r.req(A, Op::Wipe, None));
+    assert!(a.ok, "{raw}");
+    assert!(gone_within(pid, Duration::from_secs(2)), "the wipe left the sidecar running");
+    assert!(!t.path().join("homes/20001").exists(), "the home is deleted");
+}
+
 /// Cancel reaches the running turn's sidecar; logout stops the account's sidecar before its home is deleted.
 #[test]
 fn cancel_reaches_the_sidecar_and_logout_stops_it() {
