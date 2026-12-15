@@ -676,6 +676,7 @@ impl Host for FrontHost {
         }
     }
     fn preset_reload(&mut self) -> Result<(), Thrown> {
+        self.app.gateway.effort_caps.clear();
         let Some(hold) = self.hold.as_ref() else {
             return Ok(());
         };
@@ -712,6 +713,7 @@ impl Host for FrontHost {
         let Some(name) = id.as_str().map(str::to_string) else {
             return false;
         };
+        self.app.gateway.effort_caps.invalidate(&name);
         let maint = Arc::clone(&self.app.config.maint);
         self.rt.block_on(async move {
             match maint.router.as_ref() {

@@ -484,9 +484,8 @@ impl Gate {
         }
     }
 
-    /// The router's listing poller runs at once.
     /// True when `model` is currently the loaded holder in the gate scheduler.
-    /// Used to guarantee `GET /props?model=` never triggers a model load or swap.
+    /// Used to guarantee `GET /props?model=<id>&autoload=false` never triggers a model load or swap.
     pub(crate) fn is_model_loaded(&self, model: &str) -> bool {
         let inner = self.lock();
         let canon = inner.sched.canon(model);
@@ -498,46 +497,56 @@ impl Gate {
         self.lock().sched.canon(model)
     }
 
-    /// Fetch and cache `EffortCaps` from `GET /props?model=<id>` ONLY when `model` is already loaded.
+    /// Fetch and cache `EffortCaps` from `GET /props?model=<id>&autoload=false` ONLY when `model`
+    /// is already loaded, under a single 1 s total timeout with 60 s negative caching on failure.
     pub(crate) async fn fetch_effort_caps(
         &self,
         model: &str,
     ) -> Option<chat_template_caps::reasoning_effort::EffortCaps> {
+        use chat_template_caps::reasoning_effort::{encode_query_component, CacheLookup, EffortCaps};
         use http_body_util::BodyExt as _;
+
         let canon = self.canon_model(model);
-        if let Some(cached) = self.effort_caps.get(&canon) {
-            return Some(cached);
+        match self.effort_caps.lookup(&canon) {
+            CacheLookup::Hit(cached) => return Some(cached),
+            CacheLookup::NegativeHit => return None,
+            CacheLookup::Miss => {}
         }
         if !self.is_model_loaded(&canon) {
             return None;
         }
         let encoded = encode_query_component(&canon);
-        let uri = format!("{}/props?model={encoded}", self.cfg.upstream);
-        let req = axum::http::Request::builder()
-            .method(axum::http::Method::GET)
-            .uri(uri)
-            .body(Body::empty())
-            .ok()?;
-        let resp = tokio::time::timeout(Duration::from_secs(2), self.client.request(req))
-            .await
-            .ok()?
-            .ok()?;
-        if !resp.status().is_success() {
-            return None;
+        let uri = format!("{}/props?model={encoded}&autoload=false", self.cfg.upstream);
+        let probe = async {
+            let req = axum::http::Request::builder()
+                .method(axum::http::Method::GET)
+                .uri(uri)
+                .body(Body::empty())
+                .ok()?;
+            let resp = self.client.request(req).await.ok()?;
+            if !resp.status().is_success() {
+                return None;
+            }
+            let collected = http_body_util::Limited::new(resp.into_body(), 256 * 1024)
+                .collect()
+                .await
+                .ok()?;
+            let val: serde_json::Value = serde_json::from_slice(&collected.to_bytes()).ok()?;
+            EffortCaps::from_props_json(&val)
+        };
+        match tokio::time::timeout(Duration::from_secs(1), probe).await {
+            Ok(Some(caps)) => {
+                self.effort_caps.insert(canon, caps.clone());
+                Some(caps)
+            }
+            _ => {
+                self.effort_caps.insert_negative(canon);
+                None
+            }
         }
-        let collected = tokio::time::timeout(
-            Duration::from_secs(2),
-            http_body_util::Limited::new(resp.into_body(), 256 * 1024).collect(),
-        )
-        .await
-        .ok()?
-        .ok()?;
-        let val: serde_json::Value = serde_json::from_slice(&collected.to_bytes()).ok()?;
-        let caps = chat_template_caps::reasoning_effort::EffortCaps::from_props_json(&val)?;
-        self.effort_caps.insert(canon, caps.clone());
-        Some(caps)
     }
 
+    /// The router's listing poller runs at once.
     pub(crate) fn kick(&self) {
         self.kick.notify_one();
     }
@@ -1455,18 +1464,6 @@ pub(crate) fn client_label(headers: &HeaderMap) -> String {
         .to_owned()
 }
 
-
-fn encode_query_component(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]

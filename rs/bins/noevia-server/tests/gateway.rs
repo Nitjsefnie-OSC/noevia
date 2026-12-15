@@ -3024,3 +3024,277 @@ async fn chat_maps_effort_and_preserves_enable_thinking_on_retry_and_clamp() {
     assert_eq!(reqs[2]["chat_template_kwargs"], json!({"enable_thinking": false, "reasoning_effort": "low"}));
     assert_eq!(reqs[3]["chat_template_kwargs"], json!({"enable_thinking": false, "reasoning_effort": "low"}));
 }
+
+#[tokio::test]
+async fn chat_props_probe_uses_autoload_false_maps_effort_and_honors_owner_grant() {
+    use std::sync::{Arc, Mutex};
+
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+
+    let props_seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let chats_seen: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let props_srv = Arc::clone(&props_seen);
+    let chats_srv = Arc::clone(&chats_seen);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let engine_addr = listener.local_addr().unwrap();
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = listener.accept().await else {
+                break;
+            };
+            let p_c = Arc::clone(&props_srv);
+            let c_c = Arc::clone(&chats_srv);
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 65536];
+                let n = s.read(&mut buf).await.unwrap_or(0);
+                let text = String::from_utf8_lossy(&buf[..n]);
+                let first_line = text.lines().next().unwrap_or("");
+                let target = first_line.split_whitespace().nth(1).unwrap_or("/");
+                let body_str = text.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+
+                let resp = if target == "/models" || target == "/v1/models" {
+                    let b = r#"{"data":[{"id":"qa-smart-real","status":{"value":"loaded"}},{"id":"qa-fast-real","status":{"value":"unloaded"}}]}"#;
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                        b.len()
+                    )
+                } else if target.starts_with("/props") {
+                    assert!(
+                        target.contains("autoload=false"),
+                        "gateway /props probe must carry autoload=false: {target}"
+                    );
+                    p_c.lock().unwrap().push(target.to_owned());
+                    let b = r#"{"chat_template_caps":{"supports_reasoning_effort":true,"reasoning_effort_levels":["low","high","xhigh"],"reasoning_effort_rejected":["none","minimal","medium","max"]}}"#;
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                        b.len()
+                    )
+                } else {
+                    let parsed: Value = serde_json::from_str(body_str).unwrap_or(Value::Null);
+                    c_c.lock().unwrap().push(parsed);
+                    let b = r#"{"id":"c1","model":"qa-smart-real","choices":[{"index":0,"message":{"role":"assistant","content":"ok"}}]}"#;
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                        b.len()
+                    )
+                };
+                let _ = s.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let (addr, _stop, agent_token) = chat_app(
+        dir.path(),
+        engine_addr,
+        &[("INFERENCE_GATE_USER_TOKEN", "qa-user-secret-0123456789")],
+    )
+    .await;
+    let owner_token = issue(addr, "owner-effort", &["inference", "inference:owner"]).await["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // 1. Loaded model: /props?model=qa-smart-real&autoload=false remaps medium -> low in 1 call,
+    //    preserving enable_thinking: false (kills M7).
+    let r1 = status(
+        addr,
+        "POST",
+        "/v1/chat/completions",
+        &agent_token,
+        &json!({
+            "model": "smart",
+            "stream": false,
+            "messages": [{"role": "user", "content": "hi"}],
+            "chat_template_kwargs": {"enable_thinking": false, "reasoning_effort": "medium"}
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(r1.status, 200, "{}", r1.body);
+    assert_eq!(r1.header("x-noevia-reasoning-effort").as_deref(), Some("low"));
+
+    // 2. Owner-scope token keeps xhigh (kills M13b).
+    let r2 = status(
+        addr,
+        "POST",
+        "/v1/chat/completions",
+        &owner_token,
+        &json!({
+            "model": "smart",
+            "stream": false,
+            "messages": [{"role": "user", "content": "hi"}],
+            "chat_template_kwargs": {"reasoning_effort": "xhigh"}
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(r2.status, 200, "{}", r2.body);
+    assert_eq!(
+        r2.header("x-noevia-reasoning-effort").as_deref(),
+        Some("xhigh")
+    );
+
+    // 3. Unloaded model (fast -> qa-fast-real) gets NO /props call (kills M4b).
+    let r3 = status(
+        addr,
+        "POST",
+        "/v1/chat/completions",
+        &agent_token,
+        &json!({
+            "model": "fast",
+            "stream": false,
+            "messages": [{"role": "user", "content": "hi"}],
+            "chat_template_kwargs": {"reasoning_effort": "medium"}
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(r3.status, 200, "{}", r3.body);
+
+    let props = props_seen.lock().unwrap();
+    assert_eq!(props.len(), 1, "expected only 1 /props for loaded model: {:?}", *props);
+    assert!(props[0].contains("qa-smart-real") && props[0].contains("autoload=false"));
+
+    let chats = chats_seen.lock().unwrap();
+    assert_eq!(chats.len(), 3);
+    assert_eq!(
+        chats[0]["chat_template_kwargs"],
+        json!({"enable_thinking": false, "reasoning_effort": "low"})
+    );
+    assert_eq!(chats[1]["chat_template_kwargs"], json!({"reasoning_effort": "xhigh"}));
+}
+
+#[tokio::test]
+async fn chat_stream_fallback_retries_once_and_double_400_stops_at_two_calls() {
+    use std::sync::{Arc, Mutex};
+
+    // Part A: fresh uncached streaming request hitting 400 triggers stream fallback retry (kills M6).
+    let dir_a = tempfile::tempdir().unwrap();
+    let _db_a = seed(dir_a.path());
+    let seen_a: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_a_srv = Arc::clone(&seen_a);
+    let listener_a = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let engine_a = listener_a.local_addr().unwrap();
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = listener_a.accept().await else {
+                break;
+            };
+            let sc = Arc::clone(&seen_a_srv);
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 65536];
+                let n = s.read(&mut buf).await.unwrap_or(0);
+                let text = String::from_utf8_lossy(&buf[..n]);
+                let target = text.lines().next().unwrap_or("").split_whitespace().nth(1).unwrap_or("/");
+                let body_str = text.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+                let resp = if target == "/models" || target == "/v1/models" {
+                    let b = r#"{"data":[{"id":"qa-smart-real","status":{"value":"loaded"}}]}"#;
+                    format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len())
+                } else if target.starts_with("/props") {
+                    assert!(target.contains("autoload=false"), "missing autoload=false: {target}");
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".to_owned()
+                } else {
+                    let parsed: Value = serde_json::from_str(body_str).unwrap_or(Value::Null);
+                    let effort = parsed
+                        .get("chat_template_kwargs")
+                        .and_then(|k| k.get("reasoning_effort"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                    sc.lock().unwrap().push(parsed);
+                    if effort.as_deref() == Some("medium") {
+                        let b = r#"{"error":{"code":400,"message":"reasoning_effort \"medium\" is not supported by the chat template, supported levels: low, high, xhigh","type":"invalid_request_error"}}"#;
+                        format!("HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len())
+                    } else {
+                        let b = "data: {\"id\":\"c1\",\"model\":\"qa-smart-real\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok-stream-fallback\"}}]}\n\ndata: [DONE]\n\n";
+                        format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len())
+                    }
+                };
+                let _ = s.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let (addr_a, _stop_a, token_a) = chat_app(dir_a.path(), engine_a, &[]).await;
+    let r_stream = status(
+        addr_a,
+        "POST",
+        "/v1/chat/completions",
+        &token_a,
+        &json!({
+            "model": "smart",
+            "stream": true,
+            "messages": [{"role": "user", "content": "hi"}],
+            "chat_template_kwargs": {"enable_thinking": false, "reasoning_effort": "medium"}
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(r_stream.status, 200, "{}", r_stream.body);
+    assert!(r_stream.body.contains("ok-stream-fallback"), "{}", r_stream.body);
+    let sa = seen_a.lock().unwrap();
+    assert_eq!(sa.len(), 2, "stream fallback must retry once: {:?}", *sa);
+    assert_eq!(
+        sa[1]["chat_template_kwargs"],
+        json!({"enable_thinking": false, "reasoning_effort": "low"})
+    );
+
+    // Part B: double-400 (retry also returns 400) stops at exactly 2 upstream calls and returns 400 (kills M5b).
+    let dir_b = tempfile::tempdir().unwrap();
+    let _db_b = seed(dir_b.path());
+    let seen_b: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_b_srv = Arc::clone(&seen_b);
+    let listener_b = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let engine_b = listener_b.local_addr().unwrap();
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = listener_b.accept().await else {
+                break;
+            };
+            let sc = Arc::clone(&seen_b_srv);
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 65536];
+                let n = s.read(&mut buf).await.unwrap_or(0);
+                let text = String::from_utf8_lossy(&buf[..n]);
+                let target = text.lines().next().unwrap_or("").split_whitespace().nth(1).unwrap_or("/");
+                let body_str = text.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+                let resp = if target == "/models" || target == "/v1/models" {
+                    let b = r#"{"data":[{"id":"qa-smart-real","status":{"value":"loaded"}}]}"#;
+                    format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len())
+                } else if target.starts_with("/props") {
+                    assert!(target.contains("autoload=false"), "missing autoload=false: {target}");
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".to_owned()
+                } else {
+                    let parsed: Value = serde_json::from_str(body_str).unwrap_or(Value::Null);
+                    sc.lock().unwrap().push(parsed);
+                    let b = r#"{"error":{"code":400,"message":"reasoning_effort \"medium\" is not supported by the chat template, supported levels: low, high, xhigh","type":"invalid_request_error"}}"#;
+                    format!("HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len())
+                };
+                let _ = s.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let (addr_b, _stop_b, token_b) = chat_app(dir_b.path(), engine_b, &[]).await;
+    let r_dbl = status(
+        addr_b,
+        "POST",
+        "/v1/chat/completions",
+        &token_b,
+        &json!({
+            "model": "smart",
+            "stream": false,
+            "messages": [{"role": "user", "content": "hi"}],
+            "chat_template_kwargs": {"reasoning_effort": "medium"}
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(r_dbl.status, 400, "{}", r_dbl.body);
+    let sb = seen_b.lock().unwrap();
+    assert_eq!(sb.len(), 2, "double 400 must stop at exactly 2 calls: {:?}", *sb);
+}

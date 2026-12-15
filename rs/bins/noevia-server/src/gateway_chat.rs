@@ -397,38 +397,51 @@ async fn loaded_models(app: &App) -> std::collections::HashSet<String> {
     out
 }
 
-fn encode_query_component(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
-
-/// Fetch and cache `EffortCaps` from `GET /props?model=<id>` ONLY when `model` is already loaded.
+/// Fetch and cache `EffortCaps` from `GET /props?model=<id>&autoload=false` ONLY when `model`
+/// is already loaded, bounded by `min(1 s, budget)`, with 60 s negative caching on failure.
 async fn fetch_effort_caps(
     app: &App,
     model: &str,
+    known_loaded: Option<&std::collections::HashSet<String>>,
+    budget: Duration,
 ) -> Option<chat_template_caps::reasoning_effort::EffortCaps> {
-    if let Some(cached) = app.gateway.effort_caps.get(model) {
-        return Some(cached);
+    use chat_template_caps::reasoning_effort::{encode_query_component, CacheLookup, EffortCaps};
+
+    match app.gateway.effort_caps.lookup(model) {
+        CacheLookup::Hit(cached) => return Some(cached),
+        CacheLookup::NegativeHit => return None,
+        CacheLookup::Miss => {}
     }
-    if !loaded_models(app).await.contains(model) {
+    let cap_budget = budget.min(Duration::from_secs(1));
+    if cap_budget.is_zero() {
         return None;
     }
-    let router = app.config.maint.router.as_ref()?;
-    let path = format!("/props?model={}", encode_query_component(model));
-    let reply = router.get(&path, None, Duration::from_secs(2)).await.ok()?;
-    if !(200..300).contains(&reply.status) {
-        return None;
+    let probe = async {
+        let is_loaded = match known_loaded {
+            Some(set) => set.contains(model),
+            None => loaded_models(app).await.contains(model),
+        };
+        if !is_loaded {
+            return None;
+        }
+        let router = app.config.maint.router.as_ref()?;
+        let path = format!("/props?model={}&autoload=false", encode_query_component(model));
+        let reply = router.get(&path, None, cap_budget).await.ok()?;
+        if !(200..300).contains(&reply.status) {
+            return None;
+        }
+        EffortCaps::from_props_json(reply.body.as_ref()?)
+    };
+    match tokio::time::timeout(cap_budget, probe).await {
+        Ok(Some(caps)) => {
+            app.gateway.effort_caps.insert(model.to_owned(), caps.clone());
+            Some(caps)
+        }
+        _ => {
+            app.gateway.effort_caps.insert_negative(model.to_owned());
+            None
+        }
     }
-    let caps = chat_template_caps::reasoning_effort::EffortCaps::from_props_json(reply.body.as_ref()?)?;
-    app.gateway.effort_caps.insert(model.to_owned(), caps.clone());
-    Some(caps)
 }
 
 async fn read_error_prefix(mut response: reqwest::Response) -> Vec<u8> {
@@ -571,6 +584,7 @@ pub async fn chat(
     };
     // A pin may not make the engine swap models (it flushes the owner's cache and takes a minute or two): it must
     // name a model that is loaded now, unless the token holds the allow-swap grant (default off).
+    let mut known_loaded: Option<std::collections::HashSet<String>> = None;
     if let (Some(model), false) = (plan.pinned.as_deref(), swap) {
         let loaded = loaded_models(app).await;
         if !loaded.contains(model) {
@@ -584,6 +598,7 @@ pub async fn chat(
             log_counts(plan.stream, lane, 503, (None, None), started);
             return not_loaded(&alt);
         }
+        known_loaded = Some(loaded);
     }
     // Never go out without the required lane's own secret: the gate would otherwise downgrade the
     // request to its default class (`background`) instead of honouring `user` or `agent`.
@@ -594,13 +609,18 @@ pub async fn chat(
     let Some(slot) = acquire(&app.gateway.live, account, app.config.gateway_streams) else {
         return too_many_streams();
     };
-    let mut had_caps = false;
+    let max_wait = Duration::from_secs(app.config.gateway_max_wait_s);
+    let mut can_retry_400 = true;
     let mut effort_header: Option<String> = None;
     let mut effective_requested = plan.requested_effort.clone();
     if let Some(ref req_effort) = plan.requested_effort {
         if let Ok(mut body_val) = serde_json::from_slice::<Value>(&plan.body) {
-            if let Some(caps) = fetch_effort_caps(app, &plan.resolved_model).await {
-                had_caps = true;
+            let probe_budget = max_wait.saturating_sub(started.elapsed());
+            if let Some(caps) =
+                fetch_effort_caps(app, &plan.resolved_model, known_loaded.as_ref(), probe_budget)
+                    .await
+            {
+                can_retry_400 = caps.partial;
                 if let Some(rw) =
                     chat_template_caps::reasoning_effort::rewrite_chat_template_kwargs_effort(
                         &mut body_val,
@@ -622,8 +642,26 @@ pub async fn chat(
                     req_effort,
                     allow_above_high,
                 );
-                if let chat_template_caps::reasoning_effort::MappedEffort::Remapped(ref new_lvl) =
-                    clamped
+                if let chat_template_caps::reasoning_effort::MappedEffort::Keep(ref norm) = clamped
+                {
+                    if norm != req_effort {
+                        if let Some(kwargs) = body_val
+                            .get_mut("chat_template_kwargs")
+                            .and_then(Value::as_object_mut)
+                        {
+                            kwargs.insert(
+                                "reasoning_effort".to_owned(),
+                                Value::String(norm.clone()),
+                            );
+                        }
+                        effective_requested = Some(norm.clone());
+                        if let Ok(bytes) = serde_json::to_vec(&body_val) {
+                            plan.body = bytes;
+                        }
+                    }
+                } else if let chat_template_caps::reasoning_effort::MappedEffort::Remapped(
+                    ref new_lvl,
+                ) = clamped
                 {
                     if let Some(kwargs) = body_val
                         .get_mut("chat_template_kwargs")
@@ -646,14 +684,13 @@ pub async fn chat(
     }
 
     let ticket = crate::inference_queue::new_ticket();
-    let max_wait = Duration::from_secs(app.config.gateway_max_wait_s);
     if plan.stream {
         return stream(
             app,
             gate,
             plan,
             allow_above_high,
-            had_caps,
+            can_retry_400,
             effective_requested,
             effort_header,
             lane,
@@ -672,7 +709,9 @@ pub async fn chat(
         Ok(Ok(r)) => r,
     };
     let mut status = response.status().as_u16();
-    if !had_caps && status == StatusCode::BAD_REQUEST.as_u16() {
+    // Defensive fallback if an upstream rejects chat_template_kwargs.reasoning_effort with
+    // "supported levels:" when /props was unavailable or partial.
+    if can_retry_400 && status == StatusCode::BAD_REQUEST.as_u16() {
         if let Some(ref eff_req) = effective_requested {
             let remaining = max_wait.saturating_sub(started.elapsed());
             let err_prefix = tokio::time::timeout(
@@ -687,9 +726,10 @@ pub async fn chat(
                     eff_req,
                 )
             {
-                app.gateway
+                let parsed_caps = app
+                    .gateway
                     .effort_caps
-                    .insert(plan.resolved_model.clone(), parsed_caps.clone());
+                    .merge_partial(plan.resolved_model.clone(), parsed_caps);
                 if let Ok(mut body_val) = serde_json::from_slice::<Value>(&plan.body) {
                     if let Some(rw) =
                         chat_template_caps::reasoning_effort::rewrite_chat_template_kwargs_effort(
@@ -816,7 +856,7 @@ fn stream(
     gate: Arc<crate::model_maint::gate::Gate>,
     plan: Plan,
     allow_above_high: bool,
-    had_caps: bool,
+    can_retry_400: bool,
     effective_requested: Option<String>,
     effort_header: Option<String>,
     lane: crate::inference_queue::Lane,
@@ -855,7 +895,7 @@ fn stream(
             }
         };
         let response = match response {
-            Ok(r) if !had_caps && r.status() == StatusCode::BAD_REQUEST => {
+            Ok(r) if can_retry_400 && r.status() == StatusCode::BAD_REQUEST => {
                 if let Some(ref eff_req) = effective_requested {
                     let sniff_end =
                         wait_end.min(tokio::time::Instant::now() + Duration::from_secs(5));
@@ -878,10 +918,10 @@ fn stream(
                             eff_req,
                         )
                     {
-                        app_clone
+                        let parsed_caps = app_clone
                             .gateway
                             .effort_caps
-                            .insert(plan.resolved_model.clone(), parsed_caps.clone());
+                            .merge_partial(plan.resolved_model.clone(), parsed_caps);
                         if let Ok(mut body_val) = serde_json::from_slice::<Value>(&plan.body) {
                             if let Some(rw) =
                                 chat_template_caps::reasoning_effort::rewrite_chat_template_kwargs_effort(

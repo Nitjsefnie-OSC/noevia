@@ -20,8 +20,25 @@ const HIGH_IDX: usize = 4;
 /// Default TTL for cached `/props?model=` capability lookups.
 pub const CACHE_TTL: Duration = Duration::from_secs(600);
 
+/// Short TTL for caching failed `/props` probes so repeated effort requests do not re-probe
+/// on every turn.
+pub const NEGATIVE_TTL: Duration = Duration::from_secs(60);
+
 /// Bounded prefix of an upstream 400 body scanned for `"supported levels: ..."`.
 pub const MAX_ERROR_SNIFF: usize = 4096;
+
+/// Percent-encode a single query parameter value (RFC 3986 unreserved characters pass through).
+pub fn encode_query_component(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
 
 /// Parsed `chat_template_caps` reasoning-effort metadata for one model.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,10 +46,14 @@ pub struct EffortCaps {
     pub supports_reasoning_effort: bool,
     pub levels: Vec<String>,
     pub rejected: Vec<String>,
+    /// True when derived from a 400 `"supported levels: ..."` error (only the failing level is
+    /// known to be rejected, so a future 400 on a second rejected level may still retry once
+    /// and merge the newly rejected level).
+    pub partial: bool,
 }
 
 impl EffortCaps {
-    /// Parse `chat_template_caps` from a llama-server `GET /props?model=<id>` JSON body.
+    /// Parse `chat_template_caps` from a llama-server `GET /props?model=<id>&autoload=false` JSON body.
     pub fn from_props_json(v: &Value) -> Option<Self> {
         let caps = v.get("chat_template_caps")?.as_object()?;
         let supports = caps
@@ -45,6 +66,7 @@ impl EffortCaps {
             supports_reasoning_effort: supports,
             levels,
             rejected,
+            partial: false,
         })
     }
 
@@ -87,7 +109,24 @@ impl EffortCaps {
             supports_reasoning_effort: !levels.is_empty(),
             levels,
             rejected,
+            partial: true,
         })
+    }
+
+    /// Merge another rejected level (and any newly observed levels) from a follow-up 400 into a
+    /// partial entry.
+    pub fn merge_from(&mut self, other: &EffortCaps) {
+        for r in &other.rejected {
+            if !self.rejected.contains(r) {
+                self.rejected.push(r.clone());
+            }
+        }
+        for l in &other.levels {
+            if !self.levels.contains(l) {
+                self.levels.push(l.clone());
+            }
+        }
+        self.supports_reasoning_effort = !self.levels.is_empty();
     }
 }
 
@@ -110,7 +149,7 @@ fn ladder_index(level: &str) -> Option<usize> {
 /// Outcome of mapping a requested `reasoning_effort` against a model's [`EffortCaps`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MappedEffort {
-    /// Keep the requested level unchanged.
+    /// Keep the requested level (normalized to lowercase).
     Keep(String),
     /// Remap to a different level supported by the model (or clamped to `<= high`).
     Remapped(String),
@@ -235,7 +274,8 @@ pub struct RewriteResult {
 }
 
 /// Rewrite ONLY `chat_template_kwargs.reasoning_effort` in `body`, preserving `enable_thinking`
-/// and every other key. Removes `chat_template_kwargs` only if it becomes completely empty.
+/// and every other key. Normalizes case whenever the normalized value differs from what was sent.
+/// Removes `chat_template_kwargs` only if it becomes completely empty.
 pub fn rewrite_chat_template_kwargs_effort(
     body: &mut Value,
     caps: &EffortCaps,
@@ -246,7 +286,11 @@ pub fn rewrite_chat_template_kwargs_effort(
     let requested = kwargs.get("reasoning_effort")?.as_str()?.to_owned();
     let mapped = map_effort(&requested, caps, allow_above_high);
     match &mapped {
-        MappedEffort::Keep(_) => {}
+        MappedEffort::Keep(norm) => {
+            if norm != &requested {
+                kwargs.insert("reasoning_effort".to_owned(), Value::String(norm.clone()));
+            }
+        }
         MappedEffort::Remapped(new_lvl) => {
             kwargs.insert(
                 "reasoning_effort".to_owned(),
@@ -264,6 +308,7 @@ pub fn rewrite_chat_template_kwargs_effort(
 }
 
 /// Rewrite ONLY top-level `reasoning_effort` in `body`, leaving `chat_template_kwargs` untouched.
+/// Normalizes case whenever the normalized value differs from what was sent.
 pub fn rewrite_top_level_effort(
     body: &mut Value,
     caps: &EffortCaps,
@@ -273,7 +318,11 @@ pub fn rewrite_top_level_effort(
     let requested = root.get("reasoning_effort")?.as_str()?.to_owned();
     let mapped = map_effort(&requested, caps, allow_above_high);
     match &mapped {
-        MappedEffort::Keep(_) => {}
+        MappedEffort::Keep(norm) => {
+            if norm != &requested {
+                root.insert("reasoning_effort".to_owned(), Value::String(norm.clone()));
+            }
+        }
         MappedEffort::Remapped(new_lvl) => {
             root.insert(
                 "reasoning_effort".to_owned(),
@@ -301,10 +350,25 @@ pub fn clamp_without_caps(requested: &str, allow_above_high: bool) -> MappedEffo
     MappedEffort::Keep(req)
 }
 
-/// Thread-safe per-model TTL cache for [`EffortCaps`].
+/// Result of consulting [`EffortCapsCache`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CacheLookup {
+    Hit(EffortCaps),
+    /// A recent `/props` probe failed; avoid re-probing until [`NEGATIVE_TTL`] expires.
+    NegativeHit,
+    Miss,
+}
+
+#[derive(Clone, Debug)]
+enum CacheEntry {
+    Hit(EffortCaps),
+    Negative,
+}
+
+/// Thread-safe per-model TTL cache for [`EffortCaps`] with short negative caching for failed probes.
 #[derive(Debug, Default)]
 pub struct EffortCapsCache {
-    entries: Mutex<HashMap<String, (Instant, EffortCaps)>>,
+    entries: Mutex<HashMap<String, (Instant, CacheEntry)>>,
 }
 
 impl EffortCapsCache {
@@ -312,19 +376,56 @@ impl EffortCapsCache {
         Self::default()
     }
 
+    pub fn lookup(&self, model: &str) -> CacheLookup {
+        let Ok(map) = self.entries.lock() else {
+            return CacheLookup::Miss;
+        };
+        let Some((at, entry)) = map.get(model) else {
+            return CacheLookup::Miss;
+        };
+        match entry {
+            CacheEntry::Hit(caps) if at.elapsed() < CACHE_TTL => CacheLookup::Hit(caps.clone()),
+            CacheEntry::Negative if at.elapsed() < NEGATIVE_TTL => CacheLookup::NegativeHit,
+            _ => CacheLookup::Miss,
+        }
+    }
+
     pub fn get(&self, model: &str) -> Option<EffortCaps> {
-        let map = self.entries.lock().ok()?;
-        let (at, caps) = map.get(model)?;
-        if at.elapsed() < CACHE_TTL {
-            Some(caps.clone())
-        } else {
-            None
+        match self.lookup(model) {
+            CacheLookup::Hit(c) => Some(c),
+            _ => None,
         }
     }
 
     pub fn insert(&self, model: impl Into<String>, caps: EffortCaps) {
         if let Ok(mut map) = self.entries.lock() {
-            map.insert(model.into(), (Instant::now(), caps));
+            map.insert(model.into(), (Instant::now(), CacheEntry::Hit(caps)));
+        }
+    }
+
+    /// Merge a 400-derived partial `EffortCaps` into any existing partial entry (or insert it).
+    pub fn merge_partial(&self, model: impl Into<String>, parsed: EffortCaps) -> EffortCaps {
+        let key = model.into();
+        if let Ok(mut map) = self.entries.lock() {
+            let merged = match map.get(&key) {
+                Some((at, CacheEntry::Hit(existing)))
+                    if at.elapsed() < CACHE_TTL && existing.partial =>
+                {
+                    let mut next = existing.clone();
+                    next.merge_from(&parsed);
+                    next
+                }
+                _ => parsed,
+            };
+            map.insert(key, (Instant::now(), CacheEntry::Hit(merged.clone())));
+            return merged;
+        }
+        parsed
+    }
+
+    pub fn insert_negative(&self, model: impl Into<String>) {
+        if let Ok(mut map) = self.entries.lock() {
+            map.insert(model.into(), (Instant::now(), CacheEntry::Negative));
         }
     }
 
@@ -360,6 +461,7 @@ mod tests {
             supports_reasoning_effort: !levels.is_empty(),
             levels: levels.iter().map(|s| (*s).to_owned()).collect(),
             rejected: rejected.iter().map(|s| (*s).to_owned()).collect(),
+            partial: false,
         }
     }
 
@@ -413,6 +515,7 @@ mod tests {
             supports_reasoning_effort: false,
             levels: vec![],
             rejected: vec![],
+            partial: false,
         };
         let mut body = json!({
             "model": "m",
@@ -452,11 +555,13 @@ mod tests {
         });
         let c = EffortCaps::from_props_json(&props).unwrap();
         assert!(c.supports_reasoning_effort);
+        assert!(!c.partial);
         assert_eq!(c.levels, vec!["low", "medium", "xhigh"]);
         assert_eq!(c.rejected, vec!["minimal", "max"]);
 
         let err_400 = br#"{"error":{"code":400,"message":"reasoning_effort \"medium\" is not supported by the chat template, supported levels: low, high, xhigh","type":"invalid_request_error"}}"#;
         let c2 = EffortCaps::from_supported_levels_error(err_400, "medium").unwrap();
+        assert!(c2.partial);
         assert_eq!(c2.levels, vec!["low", "high", "xhigh"]);
         assert_eq!(c2.rejected, vec!["medium"]);
         assert_eq!(
@@ -466,19 +571,44 @@ mod tests {
     }
 
     #[test]
-    fn rewrite_top_level_effort_preserves_chat_template_kwargs() {
+    fn rewrite_top_level_effort_preserves_chat_template_kwargs_and_normalizes_case() {
         let c = caps(&["low", "high", "xhigh"], &["medium"]);
         let mut body = json!({
             "model": "m",
-            "reasoning_effort": "medium",
+            "reasoning_effort": "HIGH",
             "chat_template_kwargs": {"enable_thinking": false}
         });
         let res = rewrite_top_level_effort(&mut body, &c, false).unwrap();
-        assert_eq!(res.mapped, MappedEffort::Remapped("low".into()));
-        assert_eq!(body["reasoning_effort"], "low");
+        assert_eq!(res.mapped, MappedEffort::Keep("high".into()));
+        assert_eq!(body["reasoning_effort"], "high");
         assert_eq!(
             body["chat_template_kwargs"],
             json!({"enable_thinking": false})
         );
+    }
+
+    #[test]
+    fn negative_cache_and_partial_merge_work() {
+        let cache = EffortCapsCache::new();
+        assert_eq!(cache.lookup("m"), CacheLookup::Miss);
+        cache.insert_negative("m");
+        assert_eq!(cache.lookup("m"), CacheLookup::NegativeHit);
+        cache.invalidate("m");
+        assert_eq!(cache.lookup("m"), CacheLookup::Miss);
+
+        let err1 = br#"{"error":{"message":"supported levels: low, high, xhigh"}}"#;
+        let p1 = EffortCaps::from_supported_levels_error(err1, "medium").unwrap();
+        let m1 = cache.merge_partial("m", p1);
+        assert_eq!(m1.rejected, vec!["medium"]);
+
+        let p2 = EffortCaps::from_supported_levels_error(err1, "minimal").unwrap();
+        let m2 = cache.merge_partial("m", p2);
+        assert_eq!(m2.rejected, vec!["medium", "minimal"]);
+        assert!(m2.partial);
+    }
+
+    #[test]
+    fn encode_query_component_encodes_reserved_chars() {
+        assert_eq!(encode_query_component("model/a b+c"), "model%2Fa%20b%2Bc");
     }
 }

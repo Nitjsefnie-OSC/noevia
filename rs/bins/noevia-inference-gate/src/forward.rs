@@ -415,7 +415,7 @@ async fn send_model_request(
     let allow_above_high = gate.admin(&parts.headers);
     let canon = gate.canon_model(model);
     let caps = gate.fetch_effort_caps(&canon).await;
-    let had_caps = caps.is_some();
+    let can_retry_400 = caps.as_ref().is_none_or(|c| c.partial);
     let mut effort_header: Option<String> = None;
     let mut effective_requested = requested_effort.clone();
 
@@ -438,7 +438,17 @@ async fn send_model_request(
         }
     } else {
         let clamped = clamp_without_caps(&requested_effort, allow_above_high);
-        if let MappedEffort::Remapped(ref new_lvl) = clamped {
+        if let MappedEffort::Keep(ref norm) = clamped {
+            if norm != &requested_effort {
+                if let Some(obj) = body_val.as_object_mut() {
+                    obj.insert(
+                        "reasoning_effort".to_owned(),
+                        serde_json::Value::String(norm.clone()),
+                    );
+                }
+                effective_requested = norm.clone();
+            }
+        } else if let MappedEffort::Remapped(ref new_lvl) = clamped {
             if let Some(obj) = body_val.as_object_mut() {
                 obj.insert(
                     "reasoning_effort".to_owned(),
@@ -476,10 +486,15 @@ async fn send_model_request(
         Err(refusal) => return refuse(gate, refusal),
     };
 
-    let mut final_resp = if !had_caps && upstream.status() == StatusCode::BAD_REQUEST {
+    let mut final_resp = if can_retry_400 && upstream.status() == StatusCode::BAD_REQUEST {
+        let sniff_timeout = max_wait_from_headers(gate, &parts.headers)
+            .ok()
+            .map_or(Duration::from_secs(5), |ms| {
+                Duration::from_millis(ms).min(Duration::from_secs(5))
+            });
         let (up_parts, up_body) = upstream.into_parts();
         let collected = tokio::time::timeout(
-            Duration::from_secs(5),
+            sniff_timeout,
             http_body_util::Limited::new(up_body, MAX_ERROR_SNIFF).collect(),
         )
         .await;
@@ -490,7 +505,8 @@ async fn send_model_request(
         if let Some(parsed_caps) =
             EffortCaps::from_supported_levels_error(&err_bytes, &effective_requested)
         {
-            gate.effort_caps.insert(canon.clone(), parsed_caps.clone());
+            let merged_caps = gate.effort_caps.merge_partial(canon.clone(), parsed_caps);
+            let parsed_caps = merged_caps;
             if let Some(rw) =
                 rewrite_top_level_effort(&mut body_val, &parsed_caps, allow_above_high)
             {
