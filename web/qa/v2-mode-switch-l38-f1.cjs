@@ -114,7 +114,7 @@ async function widthsAndFlow(browser, base) {
 // ── Hermes + n8n set up (the owner's phone): the workspace tabs stay on one row and the switch does not grow or slide ──
 async function workspaces(browser, base) {
   const phoneUA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
-  for (const width of [360, 375, 390, 430, 520, 600, 820, 1440]) {
+  for (const width of [360, 375, 390, 430, 520, 577, 583, 589, 600, 820, 1440]) {
     const phone = width <= 430;
     const opts = phone ? { viewport: { width, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, colorScheme: 'light', userAgent: phoneUA } : { viewport: { width, height: 900 }, colorScheme: 'light' };
     const { ctx, p } = await signedInPage(browser, base, opts);
@@ -146,6 +146,15 @@ async function workspaces(browser, base) {
       }).length;
     });
     check(bad === 0, `${width}: no workspace tab is clipped, squeezed or under the switch`);
+    // The label never outgrows its tab (Hermes used to narrow to about 53 px at 577-589 px): only where the name is shown.
+    if (width >= 577) {
+      const tight = await p.evaluate(() => [...document.querySelectorAll('[data-workspace]')].filter((e) => {
+        const n = e.querySelector('.workspace-name') || e;
+        const r = document.createRange(); r.selectNodeContents(n);
+        return r.getBoundingClientRect().width > e.getBoundingClientRect().width - 1;
+      }).length);
+      check(tight === 0, `${width}: every workspace label fits its tab`);
+    }
     if (width === 390 || width === 1440) await shot(p, `fix-f1-ws-${width}`);
     await ctx.close();
   }

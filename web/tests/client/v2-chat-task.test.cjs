@@ -1,6 +1,7 @@
 'use strict';
-// L38 PR 7a: the Chat | Task switch and the "Task runs inside a project" banner are gone; every message goes as a chat message. A chat that already
-// holds a task still shows its card with its status, the permission question (three answers), Cancel and Retry. jsdom through Vite SSR with a fetch stub.
+// C27: Chat or Task for the next message. Task starts a coding task in a project repository and shows it in the chat with its status,
+// the permission question (three answers), Cancel and Retry. Offered only to an administrator while the server's codeHarness feature is on
+// and only inside a project; otherwise nothing is shown and nothing is requested. jsdom through Vite SSR with a fetch stub (not a real browser).
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { startServer, withDom, json } = require('./v2-dom-harness.cjs');
@@ -46,53 +47,100 @@ async function screen(d) {
   await d.settle(250);
 }
 const radios = (d) => d.qa('[role="radiogroup"][aria-label="What the next message does"] [role="radio"]');
+const radio = (d, mode) => radios(d).find((r) => r.getAttribute('data-mode') === mode);
+const dialogButton = (d, label) => [...d.w.document.querySelectorAll('[role="alertdialog"] button')].find((b) => b.textContent.trim() === label);
 const codeRequests = (d) => d.requests.filter((r) => /\/code(\/|$)/.test(r.url));
-const GONE = /Task runs inside a project|Runs a coding task|Open Projects|Start a new Task session/;
-const taskHistory = (repository = 'api') => [{ role: 'user', content: 'Fix it' }, { role: 'assistant', content: `Started a task in **${repository}**.`, coworkTask: { projectId: 'p1', taskId: 't1', repository } }];
 
-test('no role, flag or chat shows a Chat | Task switch, a banner, or an Open Projects link, and none sends a code request', async () => {
-  for (const [role, flags, hash] of [['member', { codeHarness: true }, '#/chat/c1'], ['admin', {}, '#/chat/c1'], ['admin', { codeHarness: true }, '#/chat/c1'], ['admin', { codeHarness: true }, '#/chat/f1'], ['admin', { codeHarness: true }, '#/chat']]) {
-    const w = world({ flags, history: hash === '#/chat' ? [] : undefined });
-    await withDom(server, { role, hash, handler: w.handler }, async (d) => {
+test('gating: a member, or an administrator with the code harness off, sees no Task option, no hint, and sends no code request', async () => {
+  for (const [role, flags] of [['member', { codeHarness: true }], ['admin', {}]]) {
+    const w = world({ flags });
+    await withDom(server, { role, hash: '#/chat/c1', handler: w.handler }, async (d) => {
       await screen(d);
-      const label = `${role} ${JSON.stringify(flags)} ${hash}`;
-      assert.equal(radios(d).length, 0, label);
-      assert.equal(d.q('button[data-mode-trigger]'), null, label);
-      assert.doesNotMatch(d.text(), GONE, label);
-      assert.equal(d.byText('button', 'Open Projects'), undefined, label);
-      assert.deepEqual(codeRequests(d), [], label);
+      assert.equal(radios(d).length, 0, `${role} with ${JSON.stringify(flags)}`);
+      assert.doesNotMatch(d.text(), /Task runs inside a project|Runs a coding task/);
+      assert.deepEqual(codeRequests(d), []);
     });
   }
 });
 
-test('an empty free chat has the plain composer: no Task option, no banner', async () => {
+test('an empty free chat shows Task disabled with why, and Open Projects; no code request is made', async () => {
   const w = world({ history: [] });
   await withDom(server, { role: 'admin', hash: '#/chat/f1', handler: w.handler }, async (d) => {
     await screen(d);
-    assert.ok(d.q('textarea[aria-label="Message"]'));
-    assert.equal(radios(d).length, 0);
-    assert.doesNotMatch(d.text(), GONE);
+    assert.equal(radios(d).length, 2);
+    assert.equal(radio(d, 'codeTask').disabled, true);
+    assert.equal(radio(d, 'chat').getAttribute('aria-checked'), 'true');
+    assert.match(d.text(), /Task runs inside a project\./);
+    assert.ok(d.byText('button', 'Open Projects'));
     assert.deepEqual(codeRequests(d), []);
   });
 });
 
-test('in a project chat an administrator\'s message is a chat message: it is never started as a task', async () => {
+test('web#300: a free chat with messages in Chat mode has no Task hint line; the disabled Task button still says why', async () => {
   const w = world();
-  await withDom(server, { role: 'admin', hash: '#/chat/c1', handler: w.handler }, async (d) => {
+  await withDom(server, { role: 'admin', hash: '#/chat/f1', handler: w.handler }, async (d) => {
     await screen(d);
-    await d.setValue(d.q('textarea[aria-label="Message"]'), 'Fix the failing test');
-    await d.click(d.q('button[aria-label="Send"]'));
-    await d.settle(400);
-    assert.equal(w.starts.length, 0, 'no task started');
-    assert.ok(d.requests.some((r) => r.url === '/api/chat' && r.body.mode === 'chat'));
-    assert.match(d.text(), /A normal reply\./);
+    assert.match(d.text(), /Earlier answer/);
+    assert.equal(radio(d, 'chat').getAttribute('aria-checked'), 'true');
+    assert.equal(radio(d, 'codeTask').disabled, true);
+    assert.equal(radio(d, 'codeTask').getAttribute('title'), 'Task runs inside a project.');
+    assert.doesNotMatch(d.text(), /Task runs inside a project\./);
+    assert.equal(d.byText('button', 'Open Projects'), undefined);
+    assert.deepEqual(codeRequests(d), []);
   });
 });
 
-test('a saved task: the card shows, and the permission question has the three classic answers', async () => {
-  const w = world({ history: taskHistory('web') });
+test('in a project chat with messages, choosing Task asks to start a new session; Keep Chat changes nothing; Start new session opens an empty Task session in the same project', async () => {
+  const w = world();
   await withDom(server, { role: 'admin', hash: '#/chat/c1', handler: w.handler }, async (d) => {
     await screen(d);
+    assert.equal(radio(d, 'codeTask').disabled, false);
+    await d.click(radio(d, 'codeTask'));
+    await d.settle(60);
+    const dialog = d.q('[role="alertdialog"]');
+    assert.ok(dialog);
+    assert.match(dialog.textContent, /Start a new Task session\?/);
+    assert.match(dialog.textContent, /this conversation stays as it is/);
+    await d.click(dialogButton(d, 'Keep Chat'));
+    await d.settle(60);
+    assert.equal(radio(d, 'chat').getAttribute('aria-checked'), 'true');
+    assert.match(d.text(), /Earlier answer/);
+    await d.click(radio(d, 'codeTask'));
+    await d.settle(60);
+    await d.click(dialogButton(d, 'Start new session'));
+    await d.settle(300);
+    assert.equal(radio(d, 'codeTask').getAttribute('aria-checked'), 'true', 'the new session is a Task session');
+    assert.doesNotMatch(d.text(), /Earlier answer/, 'an empty session');
+    assert.match(d.text(), /Runs a coding task in/);
+    const repo = d.q('select[aria-label="Repository"]');
+    assert.deepEqual([...repo.options].map((o) => o.value), ['api', 'web']);
+  });
+});
+
+async function newTaskSession(d) {
+  await d.click(radio(d, 'codeTask'));
+  await d.settle(60);
+  await d.click(dialogButton(d, 'Start new session'));
+  await d.settle(300);
+}
+const choose = (d, el, value) => d.act(async () => { Object.getOwnPropertyDescriptor(d.w.HTMLSelectElement.prototype, 'value').set.call(el, value); el.dispatchEvent(new d.w.Event('change', { bubbles: true })); });
+
+test('sending in Task mode starts a task in the chosen repository, shows the card, and the permission question has the three classic answers', async () => {
+  const w = world();
+  await withDom(server, { role: 'admin', hash: '#/chat/c1', handler: w.handler }, async (d) => {
+    await screen(d);
+    await newTaskSession(d);
+    await choose(d, d.q('select[aria-label="Repository"]'), 'web');
+    await d.setValue(d.q('textarea[aria-label="Message"]'), 'Fix the failing test');
+    await d.click(d.q('button[aria-label="Send"]'));
+    await d.settle(400);
+    assert.equal(w.starts.length, 1);
+    // #3867: the request also carries the client's send time (ms) and zone.
+    const { clientSentAt, clientTimeZone, ...start } = { ...w.starts[0] };
+    assert.equal(typeof clientSentAt, 'number');
+    assert.ok(clientTimeZone === undefined || typeof clientTimeZone === 'string');
+    assert.deepEqual(start, { projectId: 'p1', chatId: w.starts[0].chatId, repository: 'web', message: 'Fix the failing test', mode: 'cowork', spaceId: 'p1' });
+    assert.equal(d.requests.some((r) => r.url === '/api/chat' && r.body.mode === 'chat'), false, 'not also sent as chat');
     const card = d.q('section[aria-label="Task in web"]');
     assert.ok(card, 'the task card shows');
     assert.match(card.textContent, /Waiting for your approval/);
@@ -100,6 +148,10 @@ test('a saved task: the card shows, and the permission question has the three cl
     assert.match(card.textContent, /npm test/);
     assert.ok(d.byText('button', 'Allow once') && d.byText('button', 'Decline') && d.byText('button', 'Allow for this task'));
     assert.match(d.text(), /Branch task\/x/);
+    // the chat keeps the task reference so it survives a reload
+    const last = w.saved[w.saved.length - 1];
+    const reply = last.history.find((h) => h.coworkTask);
+    assert.deepEqual(reply.coworkTask, { projectId: 'p1', taskId: 't1', repository: 'web' });
     await d.click(d.byText('button', 'Allow once'));
     await d.settle(250);
     assert.deepEqual(w.decisions, [{ decision: 'approve', approvalId: 'a1' }]);
@@ -109,10 +161,14 @@ test('a saved task: the card shows, and the permission question has the three cl
   });
 });
 
-test('Cancel stops a running task; Retry starts a task again, never a chat reply; a start refused by the server reads as a fixed sentence', async () => {
-  const w = world({ state: task({ status: 'running' }), history: taskHistory('api') });
+test('Cancel stops a running task; a start refused by the server reads as a fixed sentence and Retry starts a task again, never a chat reply', async () => {
+  const w = world({ state: task({ status: 'running' }) });
   await withDom(server, { role: 'admin', hash: '#/chat/c1', handler: w.handler }, async (d) => {
     await screen(d);
+    await newTaskSession(d);
+    await d.setValue(d.q('textarea[aria-label="Message"]'), 'Tidy the code');
+    await d.click(d.q('button[aria-label="Send"]'));
+    await d.settle(400);
     assert.match(d.q('section[aria-label="Task in api"]').textContent, /Running/);
     await d.click(d.byText('button', 'Cancel task'));
     await d.settle(100);
@@ -121,21 +177,15 @@ test('Cancel stops a running task; Retry starts a task again, never a chat reply
     assert.ok(d.byText('button', 'Retry as a new task'), 'a stopped task can be retried');
     await d.click(d.byText('button', 'Retry as a new task'));
     await d.settle(300);
-    assert.equal(w.starts.length, 1);
-    assert.equal(w.starts[0].message, 'Fix it');
-    // The start request keeps its shape (projectId, chatId, repository, message, wire mode, spaceId, client time), and the chat keeps the task reference so it survives a reload.
-    const { clientSentAt, clientTimeZone, ...start } = { ...w.starts[0] };
-    assert.ok(clientSentAt && clientTimeZone, 'the client time travels with the start');
-    assert.deepEqual(start, { projectId: 'p1', chatId: w.starts[0].chatId, repository: 'api', message: 'Fix it', mode: 'cowork', spaceId: 'p1' });
-    const last = w.saved[w.saved.length - 1];
-    const reply = last.history.find((h) => h.coworkTask);
-    assert.deepEqual(reply.coworkTask, { projectId: 'p1', taskId: 't1', repository: 'api' });
-    assert.equal(d.requests.some((r) => r.url === '/api/chat' && r.body.mode === 'chat'), false, 'not also sent as chat');
+    assert.equal(w.starts.length, 2);
+    assert.equal(w.starts[1].message, 'Tidy the code');
   });
-  const refused = world({ startStatus: 409, state: task({ status: 'cancelled', stage: null }), history: taskHistory('api') });
+  const refused = world({ startStatus: 409 });
   await withDom(server, { role: 'admin', hash: '#/chat/c1', handler: refused.handler }, async (d) => {
     await screen(d);
-    await d.click(d.byText('button', 'Retry as a new task'));
+    await newTaskSession(d);
+    await d.setValue(d.q('textarea[aria-label="Message"]'), 'Do it');
+    await d.click(d.q('button[aria-label="Send"]'));
     await d.settle(300);
     assert.match(d.text(), /The coding harness is off on this server, so the task did not start\./);
     assert.doesNotMatch(d.text(), /secret words|HTTP 409|\/api\//);

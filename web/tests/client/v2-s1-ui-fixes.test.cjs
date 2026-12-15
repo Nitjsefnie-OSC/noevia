@@ -26,8 +26,9 @@ async function resetCaches(d) {
 
 // ── 1.1 Composer toolbar (#247) ─────────────────────────────────────────────────────────────
 
-test('1.1 (#247): Composer uses @container, flex-nowrap left cluster and ModelPicker max-w + truncate; the Chat | Task switch is gone', async () => {
+test('1.1 (#247): Composer uses @container, flex-nowrap left cluster, ModelPicker max-w + truncate, and ModeToggle collapses to a 2-item icon menu below breakpoint', async () => {
   const composerSrc = read('src', 'v2', 'components', 'Composer.tsx');
+  const modeSrc = read('src', 'v2', 'components', 'ModeSwitch.tsx');
   const pickerSrc = read('src', 'v2', 'components', 'ModelPicker.tsx');
 
   assert.match(composerSrc, /@container\b/, 'Composer card establishes a CSS container');
@@ -35,14 +36,17 @@ test('1.1 (#247): Composer uses @container, flex-nowrap left cluster and ModelPi
   assert.doesNotMatch(composerSrc, /flex min-w-0 flex-1 flex-wrap/, 'left cluster no longer wraps');
   assert.match(pickerSrc, /max-w-/, 'ModelPicker trigger has a max-w cap');
   assert.match(pickerSrc, /truncate/, 'ModelPicker trigger truncates long names');
-  assert.equal(fs.existsSync(path.join(ROOT, 'src', 'v2', 'components', 'ModeSwitch.tsx')), false, 'the Chat | Task switch component is deleted');
+  assert.match(modeSrc, /DropdownMenu/, 'ModeToggle provides a 2-item dropdown menu below the container breakpoint');
+  assert.match(modeSrc, /@lg:inline-flex|@\[/, 'ModeToggle switches from menu to segmented control at the measured container breakpoint');
 
   await withDom(server, { role: 'admin', hash: '#/chat' }, async (d) => {
-    const { Composer } = await d.ssr('/src/v2/components/Composer.tsx');
-    await d.mount(d.React.createElement(Composer, { project: null }));
+    const { ModeToggle } = await d.ssr('/src/v2/components/ModeSwitch.tsx');
+    const chosen = [];
+    const access = { harnessEnabled: true, canUseCode: true, repositories: ['repo-a'], offered: true, known: true };
+    await d.mount(d.React.createElement(ModeToggle, { mode: 'chat', access, projectId: 'p1', disabled: false, onChoose: (m) => chosen.push(m) }));
     await d.settle();
-    assert.equal(d.q('[role="radiogroup"]'), null, 'no segmented Chat | Task control');
-    assert.equal(d.q('button[data-mode-trigger]'), null, 'no collapsed Chat | Task menu');
+    assert.ok(d.q('[role="radiogroup"]'), 'segmented control renders above the container breakpoint');
+    assert.ok(d.q('button[data-mode-trigger]'), 'collapsed icon menu trigger renders below the container breakpoint');
   });
 });
 

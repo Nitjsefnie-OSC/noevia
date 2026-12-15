@@ -54,7 +54,7 @@ async function mountAgents(d, { unfinished = true } = {}) {
   const { ShellContext } = await d.ssr('/src/v2/shell/shell-context.tsx');
   const h = d.React.createElement;
   const session = { user: { id: 'admin-1', username: 'qaadmin', role: 'admin', displayName: 'QA Admin' }, authenticated: true };
-  const shell = { setInspectorOpen() {}, inspectorOpen: true, openSettings() {}, layout: { preset: 'standard', agentMode: 'briefing', rail: [], agentRail: [] } };
+  const shell = { setInspectorOpen() {}, inspectorOpen: true, openSettings() {}, layout: { preset: 'standard', rail: [], agentRail: [] } };
   await d.mount(
     h(SessionContext.Provider, { value: session },
       h(UnfinishedOverride, { value: unfinished },
@@ -159,21 +159,28 @@ test('approval: with full auto off it is a plain "Ask me" label (nothing to choo
 
 // ── Remote browser ───────────────────────────────────────────────────────────────────
 
-async function remoteBrowserTabShown(browser) {
+/** What `useRemoteBrowserEnabled` answers (and whether it asked the server at all) for an account where Agents is `available`. */
+async function remoteBrowserProbe(browser, available = true) {
   const { handler } = agentsServer({ browser });
-  let shown;
+  let answer;
+  let asked;
   await withDom(server, { hash: '#/agents', handler }, async (d) => {
-    await mountAgents(d, { unfinished: true });
-    await d.waitFor(() => d.requests.some((r) => r.url === '/api/agents/browser/sessions'), { what: 'the remote browser probe' });
-    await d.settle(200);
-    shown = d.qa('[role="tab"]').some((n) => /remote browser/i.test(n.textContent)) || !!d.q('[data-remote-browser]');
+    (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+    const { useRemoteBrowserEnabled } = await d.ssr('/src/v2/surfaces/Agents.tsx');
+    const { AgentsAvailabilityOverride } = await d.ssr('/src/v2/data/agents-availability.tsx');
+    const h = d.React.createElement;
+    function Pinned() { const v = useRemoteBrowserEnabled(available); answer = v; return null; }
+    await d.mount(h(AgentsAvailabilityOverride, { value: { available, settled: true } }, h(Pinned)));
+    await d.settle(250);
+    asked = d.requests.some((r) => r.url === '/api/agents/browser/sessions');
   });
-  return shown;
+  return { answer, asked };
 }
 
-test('Remote browser is absent while the server says enabled:false, and present when it says enabled:true', async () => {
-  assert.equal(await remoteBrowserTabShown({ enabled: false, sessions: [] }), false);
-  assert.equal(await remoteBrowserTabShown({ enabled: true, sessions: [] }), true);
+test('Remote browser is off while the server says enabled:false, on when it says enabled:true, and never asked about where Agents is not available', async () => {
+  assert.deepEqual(await remoteBrowserProbe({ enabled: false, sessions: [] }), { answer: false, asked: true });
+  assert.deepEqual(await remoteBrowserProbe({ enabled: true, sessions: [] }), { answer: true, asked: true });
+  assert.deepEqual(await remoteBrowserProbe({ enabled: true, sessions: [] }, false), { answer: false, asked: false }, 'no 404 on every visit for an account without Agents (L38 PR 5)');
 });
 
 // ── The 404s: GET /api/agents/runs and GET /api/agents/settings ──────────────────────────────
