@@ -196,6 +196,12 @@ jobs:
         env:
           TMPDIR: ${{ runner.temp }}
         run: bash deploy/release-kit/tests/test-cli-homes.sh
+      # Incident 2026-12-11: archive-step.sh refuses a missing or empty archive before touching the override.
+      - name: Release kit archive step guard
+        if: env.RUN_JOB == 'true' && matrix.group == 'kitweb'
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: bash deploy/release-kit/tests/test-archive-step.sh
       # #1148: build/tag helpers refuse cowork-diary:* outside diary-overlay.sh (stub docker).
       - run: bash deploy/tools/test-diary-image-guard.sh
         if: env.RUN_JOB == 'true' && matrix.group == 'rest'

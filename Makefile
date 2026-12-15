@@ -29,6 +29,7 @@ test-deploy:
 	bash deploy/tools/test-assemble-release.sh
 	bash deploy/tools/test-web-supervisor.sh
 	bash deploy/release-kit/tests/test-cli-homes.sh
+	bash deploy/release-kit/tests/test-archive-step.sh
 	bash deploy/tools/test-sidecar-restart-alert.sh
 	bash deploy/tools/test-flags.sh
 	@if command -v php >/dev/null 2>&1; then php deploy/preflight/test_check.php; else echo "php not installed; skipping deploy/preflight/test_check.php"; fi

@@ -55,8 +55,40 @@ if [[ -f "$preflight_dir/web-env-keys.txt" ]]; then
   expect_args=(--expect-env "$preflight_dir/web-env-keys.txt")
 fi
 # ${arr[@]+...} keeps empty arrays safe under set -u on bash 3.2 (macOS).
-docker compose ${compose_args[@]+"${compose_args[@]}"} config --format json \
-  | php "$preflight_dir/check.php" --config-json - ${expect_args[@]+"${expect_args[@]}"}
+config_json="$(docker compose ${compose_args[@]+"${compose_args[@]}"} config --format json)"
+printf '%s' "$config_json" | php "$preflight_dir/check.php" --config-json - ${expect_args[@]+"${expect_args[@]}"}
+# Bind-source guard (incident 2026-12-11): Docker silently creates a MISSING bind source as an empty root-owned
+# directory, so a service whose data was deleted starts "fine" on an empty mount and nobody notices. Refuse to start
+# when a bind source of a service about to be (re)created does not exist. Services = the names in the up arguments,
+# or every service when none is named. A source that is meant to be created on first start is listed, one absolute
+# path per line, in BIND_SOURCE_ALLOW_FILE (default bind-source-allow.txt beside this script; # comments allowed).
+# BIND_SOURCE_GUARD=off skips the check (the escape hatch is printed, never silent). Needs jq (fails closed without it).
+if [[ "${BIND_SOURCE_GUARD:-on}" == off ]]; then
+  echo "WARN: BIND_SOURCE_GUARD=off; bind sources are NOT checked" >&2
+else
+  command -v jq >/dev/null 2>&1 || { echo "error: jq is required for the bind-source guard (BIND_SOURCE_GUARD=off to skip, not advised)" >&2; exit 2; }
+  allow_file="${BIND_SOURCE_ALLOW_FILE:-$preflight_dir/bind-source-allow.txt}"
+  want_services="$(printf '%s\n' ${up_args[@]+"${up_args[@]}"} | jq -R . | jq -sc .)"
+  missing_lines="$(printf '%s' "$config_json" | jq -r --argjson want "$want_services" '
+      (.services // {}) as $all
+      | ([$want[] | select(. as $n | $all | has($n))]) as $named
+      | ($all | to_entries[] | select(($named | length) == 0 or (.key as $k | $named | index($k) != null)))
+      | .key as $svc | (.value.volumes // [])[]
+      | select(type == "object" and .type == "bind" and (.source | type) == "string")
+      | [$svc, .source, (.target // "")] | @tsv')" || { echo "error: could not read bind sources from the resolved Compose config; not starting" >&2; exit 2; }
+  bind_missing=0
+  while IFS=$'\t' read -r svc src dst; do
+    [[ -n "$src" ]] || continue
+    [[ -e "$src" ]] && continue
+    if [[ -f "$allow_file" ]] && grep -Fxq -- "$src" <(sed -e 's/[[:space:]]*#.*$//' -e '/^[[:space:]]*$/d' "$allow_file"); then
+      echo "WARN: bind source $src (service $svc) is missing but listed in $allow_file; Docker will create it" >&2
+      continue
+    fi
+    echo "error: bind_source_missing service=$svc source=$src target=$dst: Docker would create an empty root-owned directory there; restore the data or list the path in $allow_file; not starting" >&2
+    bind_missing=1
+  done <<<"$missing_lines"
+  [[ "$bind_missing" == 0 ]] || exit 3
+fi
 # #1843: services assigned to another Inference machine. Inert unless NOEVIA_REMOTE_SERVICES is set,
 # advisory only (never blocks, never fatal), and bounded: one health probe per listed service, a few
 # seconds at most, LAN/Tailscale hosts only. A stopped local sidecar is not an error for these.

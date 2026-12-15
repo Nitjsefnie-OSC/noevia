@@ -37,6 +37,21 @@ bash "${PREFLIGHT_INSTALL_DIR:?Select the installed helper}/up.sh" \
   -d --no-build --wait --wait-timeout 120
 ```
 
+## Bind-source guard (incident 2026-12-11)
+
+Docker silently creates a missing bind source as an empty root-owned directory. A service whose data was deleted then
+starts normally on an empty mount and the loss stays hidden. `up.sh` now reads the bind sources of the services it is
+about to (re)create from the resolved Compose JSON and stops with exit 3 and `bind_source_missing service=... source=...
+target=...` before anything starts, when one does not exist (a dangling symlink counts as missing). The services are the
+names in the up arguments (`-- -d --no-deps web` checks web only); with none named, every service is checked.
+
+- A source that is really meant to be created on first start is listed, one absolute path per line, in
+  `bind-source-allow.txt` beside `up.sh` (or `BIND_SOURCE_ALLOW_FILE`); `#` comments are allowed. It still warns.
+- `BIND_SOURCE_GUARD=off` skips the check and says so on stderr. It needs `jq` and fails closed (exit 2) without it.
+- Mount archives and other irreplaceable data with the long syntax and `bind: {create_host_path: false}` so Compose
+  refuses too (`deploy/release-kit/archive-step.sh` does).
+- Tests: `deploy/tests/test_bind_sources_preflight.py`.
+
 ## Diary model settings (#2105)
 
 The Diary refuses to answer when its configured chat or aux model id is not served by the chat

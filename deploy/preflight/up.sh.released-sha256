@@ -3,6 +3,7 @@
 # here; any other installed up.sh carries local edits and the install refuses (see README.md).
 # Append the sha256 of up.sh (and the commit) whenever it changes; test_preflight_install_2113.py
 # fails until the current file is listed.
+2cb0a04bc7435cb10f59f2899254fbf62e5d4fcf60fd6373d10f146d8dd2283b  bind-source-guard 2026-12-15
 6ccd9b3f27daefd6885540281f10acab52b90a47d8cab86e5f0bf8e47cab4ac2  c7b8420d 2026-10-17
 dad4dde38feba162c8724fc5b8b873ce910077095b69b1332335ff6172aaf9eb  6f0ba588 2026-10-15
 a72bf073d8acdddfbd106e0dd16e638728f851172861edfae80305660abe2b89  8b4b85d9 2026-10-12
