@@ -4,7 +4,8 @@ use cli_runner_proto::Cli;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-/// rlimits for one CLI (plan §D: address space 1.5 GiB claude, 2 GiB agy; nofile 1024; nproc 64).
+/// rlimits for one CLI (plan §D: address space 1.5 GiB claude, 4 GiB agy, which reserves about 2.5 GiB
+/// of address space just to start; nofile 1024; nproc 64).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     pub address_space: u64,
