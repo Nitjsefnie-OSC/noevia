@@ -1320,7 +1320,11 @@ impl<H: Host> Turn<'_, H> {
             slot.args = if slot.too_large {
                 "{}".to_string()
             } else {
-                (self.helpers.clean_search_args)(&slot.name, &slot.args)
+                crate::gate::clean_schedule_args(
+                    &slot.name,
+                    &(self.helpers.clean_search_args)(&slot.name, &slot.args),
+                )
+                .into_owned()
             };
         }
         // Every call needs a unique id: the first real one stays, missing, oversized or repeated ones are made.

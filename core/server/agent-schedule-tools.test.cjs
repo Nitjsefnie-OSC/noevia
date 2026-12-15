@@ -3,7 +3,9 @@
 // Rust server's private schedules route. Synthetic data only; nothing is read, no account, no network.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createInternalTools, SCHEDULE_TOOL_DEFINITIONS } = require('./mcp-internal-tools.cjs');
+const { createInternalTools, SCHEDULE_TOOL_DEFINITIONS, stripHidden, cleanScheduleArgs } = require('./mcp-internal-tools.cjs');
+const { neverStanding } = require('./specialist-page-save.cjs');
+const { createApprovals } = require('../tests/server/approvals-reference.cjs');
 const { catalogueOf, writeToolNames } = require('./mcp-internal.cjs');
 const { buildToolboxManifest } = require('./mcp-toolbox-manifest.cjs');
 const { createScheduleClient } = require('./agent-schedules-client.cjs');
@@ -126,4 +128,160 @@ test('the client refuses without an account or a configured route, and on any an
   await assert.rejects(createScheduleClient({ port: 4321, token: TOKEN, fetchImpl: fakeFetch({ status: 401, body: { error: 'unauthorized' } }) })({ userId: 'u', op: 'preview', when: 'x' }), /not available/);
   await assert.rejects(createScheduleClient({ port: 4321, token: TOKEN, fetchImpl: fakeFetch({ body: { nope: 1 } }) })({ userId: 'u', op: 'preview', when: 'x' }), /not available/);
   await assert.rejects(createScheduleClient({ port: 4321, token: TOKEN, fetchImpl: async () => { throw new Error('down'); } })({ userId: 'u', op: 'preview', when: 'x' }), /not available/);
+});
+
+test('schedule_create is never standing-approved: not by "Allow for this chat", not by a policy of allow', () => {
+  assert.equal(neverStanding('schedule_create'), true);
+  assert.equal(neverStanding('schedule_preview'), false, 'the read is not asked about');
+  assert.equal(neverStanding('diary_append'), false, 'other writes keep their usual approvals');
+  // approve_all on its card approves that call and stores no chat grant, even with a full binding (as the page save).
+  const gate = createApprovals();
+  const binding = { user: 'u', scope: 'proj-1', canonicalChatId: 'c', context: { holder: { kind: 'project', id: 'proj-1' } } };
+  const waiting = gate.awaitApproval({ id: 'ap-s1', userId: 'u', chatId: 'c', scope: 'proj-1', binding, abortSignal: new AbortController().signal, once: neverStanding('schedule_create') });
+  assert.equal(gate.pendingApprovals.get('ap-s1').decide('approve_all'), true);
+  return waiting.then((answer) => {
+    assert.equal(answer, 'approve');
+    assert.equal(gate.chatWideApproved('u', 'c', 'proj-1', binding), false, 'no standing grant came of it');
+  });
+});
+
+test('control, direction and Unicode tag characters (U+E0000-U+E007F) are removed from what is sent', async () => {
+  const tagIgnore = '\u{E0049}\u{E0047}\u{E004E}\u{E004F}\u{E0052}\u{E0045}';
+  assert.equal(stripHidden(`pay\u202Egnp.exe\u202C\u200B\u0000\u0007\tnow\nline\u2066!\uFEFF\u{E0000}${tagIgnore}\u{E007F}`), 'paygnp.exe\tnow\nline!');
+  assert.equal(stripHidden(tagIgnore), '');
+  const seen = [];
+  const defs = createInternalTools({ ...base, schedules: async (a) => { seen.push(a); return { ok: true, created: false, parsed: {} }; } });
+  await defs.schedule_create.handler({ when: `every day\u202E at 8am${tagIgnore}`, task: `water\u200B the plants\u0000${tagIgnore}`, timeZone: 'UTC' });
+  assert.deepEqual(seen[0], { op: 'create', when: 'every day at 8am', task: 'water the plants', timeZone: 'UTC' });
+  // An all-tag task strips to empty (never forwarded as invisible tag codepoints).
+  await defs.schedule_create.handler({ when: 'every day at 8am', task: tagIgnore, timeZone: 'UTC' });
+  assert.equal(seen[1].task, undefined);
+});
+
+test('cleanScheduleArgs strips literal and JSON-escaped hidden chars for schedule tools only', () => {
+  const escaped = '{"when":"every day\\u202e at 8am","task":"pay \\u202egnp.exe\\u202c\\u200b\\udb40\\udc49","timeZone":"UTC"}';
+  assert.equal(
+    cleanScheduleArgs('schedule_create', escaped),
+    '{"when":"every day at 8am","task":"pay gnp.exe","timeZone":"UTC"}',
+  );
+  assert.equal(
+    cleanScheduleArgs('schedule_preview', escaped),
+    '{"when":"every day at 8am","task":"pay gnp.exe","timeZone":"UTC"}',
+  );
+  // Malformed JSON still has raw hidden characters stripped.
+  assert.equal(cleanScheduleArgs('schedule_create', '{"task":"pay \u202Egnp.exe\u{E0049}'), '{"task":"pay gnp.exe');
+  // Non-schedule tools are returned byte-for-byte unchanged.
+  assert.equal(cleanScheduleArgs('write_file', escaped), escaped);
+});
+
+test('chat.cjs strips hidden chars (RLO, ZWSP, tags) before emitting tool_pending so card text equals saved text', async (t) => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const os = require('node:os');
+  const { EventEmitter } = require('node:events');
+  const { createChatHandler } = require('./chat.cjs');
+  const { createToolExchange } = require('./tool-exchange.cjs');
+  const { createVisionProbe } = require('./vision.cjs');
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-sched-card-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const tagIgnore = '\u{E0049}\u{E0047}\u{E004E}\u{E004F}\u{E0052}\u{E0045}';
+  const dirtyWhen = `every day\u202E at 8am${tagIgnore}`;
+  const dirtyTask = `pay \u202Egnp.exe\u202C\u200B${tagIgnore}`;
+  const rawArgs = JSON.stringify({ when: dirtyWhen, task: dirtyTask, timeZone: 'UTC' });
+
+  const stream = (...frames) => ({ ok: true, body: (async function* () { for (const f of frames) yield Buffer.from('data: ' + JSON.stringify(f) + '\n\n'); })() });
+  const events = [];
+  const res = new EventEmitter();
+  res.writeHead = () => {};
+  res.write = (line) => { if (typeof line === 'string' && line.startsWith('data: ')) events.push(JSON.parse(line.slice(6))); };
+  res.end = () => { res.writableEnded = true; res.emit('finish'); };
+
+  const saved = [];
+  const defs = createInternalTools({
+    ...base,
+    schedules: async (payload) => {
+      saved.push(payload);
+      return {
+        ok: true,
+        created: payload.op === 'create',
+        schedule: { description: 'Every day at 08:00', timezone: payload.timeZone, nextRun: 'Wed 16 Dec 2026, 08:00 UTC' },
+        parsed: { confirmation: `Every day at 08:00 (${payload.timeZone}): "${payload.task}".`, nextRun: 'Wed 16 Dec 2026, 08:00 UTC' },
+      };
+    },
+  });
+
+  let round = 0;
+  const fetch = async () => {
+    round += 1;
+    if (round === 1) {
+      return stream({
+        choices: [{
+          delta: {
+            tool_calls: [
+              { index: 0, id: 'call-prev', function: { name: 'schedule_preview', arguments: rawArgs } },
+              { index: 1, id: 'call-sched', function: { name: 'schedule_create', arguments: rawArgs } },
+            ],
+          },
+        }],
+      });
+    }
+    return stream({ choices: [{ delta: { content: 'Done.' } }] });
+  };
+
+  const openedCards = [];
+  const { handleChat } = createChatHandler({
+    modelManager: { enabled: true, health: async () => ({ ok: true, body: { all_models_loaded: [{ model_name: 'answer-model', loaded: true, recipe_options: { ctx_size: 32768 } }] } }) },
+    reasoningEffort: require('./reasoning-effort.cjs'), authService: { audit() {} }, crypto: require('node:crypto'), path, fs, fetch,
+    HISTORY_CAP: 20, DEFAULT_PROVIDER_ID: 'default', createToolExchange,
+    currentWorkspace: () => ({ userId: 'synthetic-user', dir, assetDir: () => '/synthetic-only' }),
+    getProject: () => ({ id: 'fixture-project', model: 'answer-model', assets: [] }),
+    skillsIndexFor: () => [], getProvider: () => ({ id: 'default', baseUrl: 'http://default.invalid' }), providerHeaders: () => ({}), autoRoles: () => null,
+    visionDescriptions: new Map(), visionProbe: createVisionProbe({ fetchImpl: fetch }),
+    chatSkillRouter: { select: async () => ({ loaded: [] }) }, oauthServerIds: () => new Set(), accountReady: () => true, mcpOAuth: { connected: () => false },
+    chatToolRouter: { select: async (ids) => ({ ids, routed: false }) }, DEFAULT_TOOLBOXES: [], CONNECTOR_BOXES: new Set(['gdrive']), connectedBoxes: () => [],
+    toolPolicy: { mode: () => 'allow' }, requestScope: { getStore: () => ({ workspace: { userId: 'synthetic-user' } }) },
+    resolveTools: () => ({
+      tools: [
+        { type: 'function', function: { name: 'schedule_preview', parameters: { type: 'object' } } },
+        { type: 'function', function: { name: 'schedule_create', parameters: { type: 'object' } } },
+      ],
+      dropped: [],
+    }),
+    isWriteTool: (n) => n === 'schedule_create',
+    rag: { filesContext: async () => null }, prefill: { recordSample() {} }, reduceToolResult: (x) => ({ text: x }), diaryExtras: require('./diary-extras.cjs'),
+    DIARY_BASE: 'http://fixture.invalid', TOOL_RESULT_CAP: 8000, json: () => {}, saveChats() {}, endpointApproved: () => true, diaryHeaders: () => ({}),
+    lastLoadedModel: () => null, classifyFastOrSmart: async () => 'fast', servedCatalogue: async () => [], modelsInstalled: async () => [], missingRoles: () => [], staleRolesError: () => null,
+    allToolboxes: () => [], grantContext: async (raw) => require('../tests/server/chat-grant-fixture.cjs').context(raw, { holder: { kind: 'absent' } }),
+    chatWideApproved: async () => true, recordUsage() {}, recordToolUse() {},
+    openApproval: async (req) => { openedCards.push(req); req.onCard?.(true); return true; },
+    awaitApproval: async () => 'approve',
+    executeToolCall: async (_project, name, argsStr) => defs[name].handler(JSON.parse(argsStr)),
+  });
+
+  await handleChat({}, res, { projectId: 'fixture-project', chatId: 'fixture-chat', message: 'Schedule this.' });
+
+  const pending = events.find((e) => e.type === 'tool_pending' && e.name === 'schedule_create');
+  assert.ok(pending, `approval card must be shown for schedule_create even under allow + chatWideApproved; events=${JSON.stringify(events)}`);
+  assert.equal(pending.once, true);
+  for (const ch of ['\u202E', '\u202C', '\u200B', '\u{E0049}']) {
+    assert.ok(!pending.args.includes(ch), `tool_pending.args must not contain ${JSON.stringify(ch)}`);
+    assert.ok(!openedCards[0].card.args.includes(ch), `registry card must not contain ${JSON.stringify(ch)}`);
+  }
+  const createSaved = saved.find((s) => s.op === 'create');
+  const previewSaved = saved.find((s) => s.op === 'preview');
+  assert.ok(createSaved && previewSaved);
+  const cardParsed = JSON.parse(pending.args);
+  assert.equal(cardParsed.task, createSaved.task);
+  assert.equal(cardParsed.when, createSaved.when);
+  assert.equal(cardParsed.task, 'pay gnp.exe');
+  assert.equal(cardParsed.when, 'every day at 8am');
+
+  // Streamed `tool` chips for both schedule_preview and schedule_create are clean too.
+  for (const ev of events.filter((e) => e.type === 'tool')) {
+    for (const ch of ['\u202E', '\u202C', '\u200B', '\u{E0049}']) {
+      assert.ok(!ev.args.includes(ch), `tool event for ${ev.name} must not contain hidden char`);
+    }
+  }
 });

@@ -1271,3 +1271,705 @@ async fn the_websocket_recheck_interval_must_be_sane() {
         );
     }
 }
+
+const N8N_EMAIL: &str = "owner@example.test";
+const N8N_PASS: &str = "ServerOnly-Random-Owner-Pass-9876";
+
+fn n8n_login_file(dir: &Path, email: &str, password: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let p = dir.join("n8n-owner-login.json");
+    let body = serde_json::json!({ "email": email, "password": password }).to_string();
+    std::fs::write(&p, body).unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+    p
+}
+
+async fn front_n8n_login(data: &Path, upstream: SocketAddr, login_file: &Path) -> SocketAddr {
+    let mut env: HashMap<&str, String> = HashMap::new();
+    env.insert("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9".into());
+    env.insert("UI_PORT", "1".into());
+    env.insert("UI_DATA_DIR", data.display().to_string());
+    env.insert("NOEVIA_WEB_DIST", data.join("dist").display().to_string());
+    env.insert("PUBLIC_ORIGIN", "http://127.0.0.1:18021".into());
+    env.insert(
+        "NOEVIA_WORKSPACE_N8N_UPSTREAM",
+        format!("http://{upstream}"),
+    );
+    env.insert(
+        "NOEVIA_WORKSPACE_N8N_LOGIN_FILE",
+        login_file.display().to_string(),
+    );
+    let app = noevia_server::App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(serve(
+        listener,
+        app,
+        Limits::default(),
+        std::future::pending(),
+    ));
+    addr
+}
+
+struct MockN8nState {
+    expected_email: String,
+    expected_pass: String,
+    valid_token: String,
+    next_seq: u32,
+    login_posts: u32,
+    login_saw_browser_id: bool,
+    seen_cookies: Vec<(String, Option<String>)>,
+    emit_refresh_on_next: Option<String>,
+}
+
+async fn auth_n8n(
+    expected_email: &str,
+    expected_pass: &str,
+) -> (SocketAddr, Arc<Mutex<MockN8nState>>) {
+    let state = Arc::new(Mutex::new(MockN8nState {
+        expected_email: expected_email.to_string(),
+        expected_pass: expected_pass.to_string(),
+        valid_token: String::new(),
+        next_seq: 0,
+        login_posts: 0,
+        login_saw_browser_id: false,
+        seen_cookies: Vec::new(),
+        emit_refresh_on_next: None,
+    }));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let st = Arc::clone(&state);
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            let st = Arc::clone(&st);
+            tokio::spawn(async move {
+                let svc = hyper::service::service_fn(move |r: Request<Incoming>| {
+                    let st = Arc::clone(&st);
+                    async move {
+                        let method = r.method().clone();
+                        let path = r.uri().path_and_query().unwrap().as_str().to_string();
+                        let cookie_hdr = r
+                            .headers()
+                            .get("cookie")
+                            .and_then(|v| v.to_str().ok())
+                            .map(str::to_string);
+                        let has_browser_id = r.headers().contains_key("browser-id");
+                        let body = r.into_body().collect().await.unwrap().to_bytes();
+
+                        if method == hyper::Method::POST
+                            && (path == "/rest/login" || path == "/rest/login/")
+                        {
+                            let mut g = st.lock().unwrap();
+                            g.login_posts += 1;
+                            if path == "/rest/login/" {
+                                g.seen_cookies.push((path.clone(), cookie_hdr.clone()));
+                            }
+                            if has_browser_id {
+                                g.login_saw_browser_id = true;
+                            }
+                            let parsed: serde_json::Value =
+                                serde_json::from_slice(&body).unwrap_or_default();
+                            let email_ok =
+                                parsed.get("emailOrLdapLoginId").and_then(|v| v.as_str())
+                                    == Some(g.expected_email.as_str());
+                            let pass_ok = parsed.get("password").and_then(|v| v.as_str())
+                                == Some(g.expected_pass.as_str());
+                            if email_ok && pass_ok {
+                                g.next_seq += 1;
+                                let tok = format!("jwt-tok-{}", g.next_seq);
+                                g.valid_token = tok.clone();
+                                let res = Response::builder()
+                                    .status(200)
+                                    .header(
+                                        "set-cookie",
+                                        format!(
+                                            "n8n-auth={tok}; Max-Age=604800; Path=/; HttpOnly; Secure; SameSite=Strict"
+                                        ),
+                                    )
+                                    .body(Full::new(Bytes::from_static(b"{\"data\":{\"id\":\"owner\"}}")))
+                                    .unwrap();
+                                return Ok::<_, std::convert::Infallible>(res);
+                            }
+                            let res = Response::builder()
+                                .status(401)
+                                .body(Full::new(Bytes::from_static(
+                                    b"{\"message\":\"Wrong username or password\"}",
+                                )))
+                                .unwrap();
+                            return Ok(res);
+                        }
+
+                        let mut g = st.lock().unwrap();
+                        g.seen_cookies.push((path.clone(), cookie_hdr.clone()));
+                        if path == "/healthz"
+                            || path == "/healthz/"
+                            || path == "/%68ealthz"
+                            || path.starts_with("/webhook/")
+                            || path.starts_with("/%77ebhook/")
+                        {
+                            let res = Response::builder()
+                                .status(200)
+                                .body(Full::new(Bytes::from_static(b"{\"status\":\"ok\"}")))
+                                .unwrap();
+                            return Ok(res);
+                        }
+                        if path == "/rest/always-401" {
+                            let res = Response::builder()
+                                .status(401)
+                                .header(
+                                    "set-cookie",
+                                    "n8n-auth=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT",
+                                )
+                                .body(Full::new(Bytes::from_static(
+                                    b"{\"message\":\"Unauthorized\"}",
+                                )))
+                                .unwrap();
+                            return Ok(res);
+                        }
+                        let want = format!("n8n-auth={}", g.valid_token);
+                        let authed = !g.valid_token.is_empty()
+                            && cookie_hdr
+                                .as_deref()
+                                .is_some_and(|c| c.split(';').any(|p| p.trim() == want));
+                        if !authed {
+                            let res = Response::builder()
+                                .status(401)
+                                .header(
+                                    "set-cookie",
+                                    "n8n-auth=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT",
+                                )
+                                .body(Full::new(Bytes::from_static(
+                                    b"{\"message\":\"Unauthorized\"}",
+                                )))
+                                .unwrap();
+                            return Ok(res);
+                        }
+                        let mut b = Response::builder()
+                            .status(200)
+                            .header("set-cookie", "n8n-ui=dark; Path=/");
+                        if let Some(refreshed) = g.emit_refresh_on_next.take() {
+                            g.valid_token = refreshed.clone();
+                            b = b.header(
+                                "set-cookie",
+                                format!("n8n-auth={refreshed}; Max-Age=604800; Path=/; HttpOnly; Secure"),
+                            );
+                        }
+                        let body_out = format!("authed:{}", g.valid_token);
+                        Ok(b.body(Full::new(Bytes::from(body_out))).unwrap())
+                    }
+                });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(hyper_util::rt::TokioIo::new(stream), svc)
+                    .await;
+            });
+        }
+    });
+    (addr, state)
+}
+
+async fn call_with_body(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> Reply {
+    let stream = TcpStream::connect(addr).await.unwrap();
+    let (mut send, conn) =
+        hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream))
+            .await
+            .unwrap();
+    tokio::spawn(conn);
+    let mut b = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("host", "front.test");
+    for (k, v) in headers {
+        b = b.header(*k, *v);
+    }
+    let res = send
+        .send_request(
+            b.body(Full::new(Bytes::from(body.to_owned())).boxed())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = res.status().as_u16();
+    let mut h: HashMap<String, Vec<String>> = HashMap::new();
+    for (k, v) in res.headers() {
+        h.entry(k.to_string())
+            .or_default()
+            .push(v.to_str().unwrap().to_string());
+    }
+    let text =
+        String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    (status, h, text)
+}
+
+#[test]
+fn n8n_login_file_needs_its_upstream_and_a_private_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let data = tempfile::tempdir().unwrap();
+    let lf = n8n_login_file(data.path(), N8N_EMAIL, N8N_PASS);
+    let base = |extra: &[(&'static str, String)]| {
+        let mut env: HashMap<&str, String> = HashMap::from([
+            ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9".to_string()),
+            ("UI_DATA_DIR", data.path().display().to_string()),
+            ("PUBLIC_ORIGIN", "http://127.0.0.1:18021".to_string()),
+        ]);
+        for (k, v) in extra {
+            env.insert(k, v.clone());
+        }
+        Config::from_lookup(|k| env.get(k).cloned())
+    };
+    let file = lf.display().to_string();
+    let up = (
+        "NOEVIA_WORKSPACE_N8N_UPSTREAM",
+        "http://n8n:5678".to_string(),
+    );
+    let login = ("NOEVIA_WORKSPACE_N8N_LOGIN_FILE", file);
+    assert!(base(&[up.clone(), login.clone()]).is_ok());
+    // Login file without n8n upstream is refused.
+    let err = base(std::slice::from_ref(&login)).err().unwrap();
+    assert!(err.contains("NOEVIA_WORKSPACE_N8N_LOGIN_FILE"), "{err}");
+    // Group/world-readable login file is refused without leaking secret.
+    std::fs::set_permissions(&lf, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let err = base(&[up, login]).err().unwrap();
+    assert!(
+        err.contains("NOEVIA_WORKSPACE_N8N_LOGIN_FILE")
+            && !err.contains(N8N_PASS)
+            && !err.contains(N8N_EMAIL),
+        "{err}"
+    );
+}
+
+#[tokio::test]
+async fn n8n_auto_login_signs_in_owner_caches_cookie_and_never_exposes_it() {
+    let data = tempfile::tempdir().unwrap();
+    seed(data.path());
+    let lf = n8n_login_file(data.path(), N8N_EMAIL, N8N_PASS);
+    let (up, st) = auth_n8n(N8N_EMAIL, N8N_PASS).await;
+    let front = front_n8n_login(data.path(), up, &lf).await;
+
+    // Anonymous and member requests are refused before touching n8n or the login bridge.
+    assert_eq!(call(front, "GET", "/app/n8n/rest/login", &[]).await.0, 401);
+    assert_eq!(
+        call(front, "GET", "/app/n8n/rest/login", &[("cookie", MEMBER)])
+            .await
+            .0,
+        403
+    );
+    {
+        let g = st.lock().unwrap();
+        assert_eq!(g.login_posts, 0, "no login attempted for anon/member");
+        assert!(g.seen_cookies.is_empty());
+    }
+
+    // Owner request (even carrying a stale n8n-auth cookie from an old browser session) lands signed in.
+    let r1 = call(
+        front,
+        "GET",
+        "/app/n8n/rest/login",
+        &[
+            (
+                "cookie",
+                "cowork_session=admin-token; n8n-auth=stale-old; n8n-browserId=b1",
+            ),
+            ("browser-id", "tab-123"),
+        ],
+    )
+    .await;
+    assert_eq!((r1.0, r1.2.as_str()), (200, "authed:jwt-tok-1"));
+    // n8n-auth must never reach the browser; non-auth cookies still get pinned.
+    let set_cookies = r1.1.get("set-cookie").cloned().unwrap_or_default();
+    assert!(
+        !set_cookies
+            .iter()
+            .any(|c| c.to_ascii_lowercase().contains("n8n-auth")),
+        "n8n-auth must not leak to browser: {set_cookies:?}"
+    );
+    assert!(
+        set_cookies
+            .iter()
+            .any(|c| c.starts_with("n8n-ui=dark;") && c.contains("Path=/app/n8n/")),
+        "non-auth cookies stay pinned: {set_cookies:?}"
+    );
+
+    // Subsequent requests reuse the cached session (no extra POST /rest/login).
+    let r2 = call(
+        front,
+        "GET",
+        "/app/n8n/rest/workflows",
+        &[("cookie", "cowork_session=admin-token")],
+    )
+    .await;
+    assert_eq!((r2.0, r2.2.as_str()), (200, "authed:jwt-tok-1"));
+    {
+        let g = st.lock().unwrap();
+        assert_eq!(g.login_posts, 1, "cached after first login");
+        assert!(!g.login_saw_browser_id, "bridge login must omit browser-id");
+        let first_cookie = g.seen_cookies[0].1.as_deref().unwrap_or("");
+        assert!(!first_cookie.contains("stale-old"), "stale cookie stripped");
+        assert!(first_cookie.contains("n8n-browserId=b1"));
+        assert!(first_cookie.contains("n8n-auth=jwt-tok-1"));
+    }
+
+    // Concurrent cold-start requests perform single-flight login (1 POST /rest/login).
+    let (up2, st2) = auth_n8n(N8N_EMAIL, N8N_PASS).await;
+    let front2 = front_n8n_login(data.path(), up2, &lf).await;
+    let mut handles = Vec::new();
+    for _ in 0..5 {
+        handles.push(tokio::spawn(async move {
+            call(
+                front2,
+                "GET",
+                "/app/n8n/rest/workflows",
+                &[("cookie", "cowork_session=admin-token")],
+            )
+            .await
+        }));
+    }
+    for h in handles {
+        let r = h.await.unwrap();
+        assert_eq!(r.0, 200);
+    }
+    assert_eq!(st2.lock().unwrap().login_posts, 1, "single-flight login");
+}
+
+#[tokio::test]
+async fn n8n_auto_login_recovers_from_401_and_adopts_refreshed_cookie() {
+    tokio::time::pause();
+    let data = tempfile::tempdir().unwrap();
+    seed(data.path());
+    let lf = n8n_login_file(data.path(), N8N_EMAIL, N8N_PASS);
+    let (up, st) = auth_n8n(N8N_EMAIL, N8N_PASS).await;
+    let front = front_n8n_login(data.path(), up, &lf).await;
+
+    let r1 = call(
+        front,
+        "GET",
+        "/app/n8n/rest/login",
+        &[("cookie", "cowork_session=admin-token")],
+    )
+    .await;
+    assert_eq!((r1.0, r1.2.as_str()), (200, "authed:jwt-tok-1"));
+
+    // Advance past N8N_MIN_RELOGIN_INTERVAL (15s), then simulate upstream invalidating the
+    // current JWT (e.g. n8n restart): next GET gets 401 on jwt-tok-1, bridge re-logs in once
+    // and retries seamlessly.
+    tokio::time::advance(std::time::Duration::from_secs(16)).await;
+    st.lock().unwrap().valid_token = "invalidated".to_string();
+    let r2 = call(
+        front,
+        "GET",
+        "/app/n8n/rest/workflows",
+        &[("cookie", "cowork_session=admin-token")],
+    )
+    .await;
+    assert_eq!((r2.0, r2.2.as_str()), (200, "authed:jwt-tok-2"));
+    assert_eq!(st.lock().unwrap().login_posts, 2);
+
+    // Simulate n8n rotating the JWT via Set-Cookie on a normal 200 response:
+    // proxy adopts it and strips n8n-auth from the browser response.
+    st.lock().unwrap().emit_refresh_on_next = Some("jwt-refreshed-99".to_string());
+    let r3 = call(
+        front,
+        "GET",
+        "/app/n8n/rest/workflows",
+        &[("cookie", "cowork_session=admin-token")],
+    )
+    .await;
+    assert_eq!((r3.0, r3.2.as_str()), (200, "authed:jwt-refreshed-99"));
+    assert!(
+        !r3.1
+            .get("set-cookie")
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .any(|c| c.to_ascii_lowercase().contains("n8n-auth")),
+        "refreshed n8n-auth stays server-side"
+    );
+    let r4 = call(
+        front,
+        "GET",
+        "/app/n8n/rest/workflows",
+        &[("cookie", "cowork_session=admin-token")],
+    )
+    .await;
+    assert_eq!((r4.0, r4.2.as_str()), (200, "authed:jwt-refreshed-99"));
+    assert_eq!(
+        st.lock().unwrap().login_posts,
+        2,
+        "no extra login needed after refresh"
+    );
+}
+
+#[tokio::test]
+async fn n8n_auto_login_skips_workflow_pages_healthz_and_explicit_login_post() {
+    let data = tempfile::tempdir().unwrap();
+    seed(data.path());
+    let lf = n8n_login_file(data.path(), N8N_EMAIL, N8N_PASS);
+    let (up, st) = auth_n8n(N8N_EMAIL, N8N_PASS).await;
+    let front = front_n8n_login(data.path(), up, &lf).await;
+
+    let h = call(
+        front,
+        "GET",
+        "/app/n8n/healthz",
+        &[("cookie", "cowork_session=admin-token")],
+    )
+    .await;
+    assert_eq!(h.0, 200);
+
+    let wh = call(
+        front,
+        "GET",
+        "/app/n8n/webhook/demo",
+        &[(
+            "cookie",
+            "cowork_session=admin-token; n8n-auth=client-stale",
+        )],
+    )
+    .await;
+    assert_eq!(wh.0, 200);
+    assert_eq!(
+        first(&wh, "content-security-policy"),
+        "sandbox allow-forms allow-scripts"
+    );
+
+    {
+        let g = st.lock().unwrap();
+        assert_eq!(
+            g.login_posts, 0,
+            "healthz and webhooks do not trigger auto-login"
+        );
+        let wh_cookie = g
+            .seen_cookies
+            .iter()
+            .find(|(p, _)| p == "/webhook/demo")
+            .and_then(|(_, c)| c.as_deref());
+        assert!(
+            wh_cookie.is_none(),
+            "n8n-auth stripped from workflow pages: {wh_cookie:?}"
+        );
+    }
+
+    // Explicit POST /app/n8n/rest/login with a wrong/old password is not bypassed and returns 401.
+    let bad_login = call_with_body(
+        front,
+        "POST",
+        "/app/n8n/rest/login",
+        &[
+            ("cookie", "cowork_session=admin-token"),
+            ("origin", "http://127.0.0.1:18021"),
+            ("sec-fetch-site", "same-origin"),
+            ("content-type", "application/json"),
+        ],
+        r#"{"emailOrLdapLoginId":"owner@example.test","password":"old-password-should-fail"}"#,
+    )
+    .await;
+    assert_eq!(bad_login.0, 401);
+    assert_eq!(
+        st.lock().unwrap().login_posts,
+        1,
+        "only the explicit POST hit /rest/login"
+    );
+}
+
+#[tokio::test]
+async fn n8n_auto_login_wrong_password_fails_closed_with_backoff() {
+    let data = tempfile::tempdir().unwrap();
+    seed(data.path());
+    let lf = n8n_login_file(data.path(), N8N_EMAIL, "Wrong-Password-Not-Matching-N8n");
+    let (up, st) = auth_n8n(N8N_EMAIL, N8N_PASS).await;
+    let front = front_n8n_login(data.path(), up, &lf).await;
+
+    let r1 = call(
+        front,
+        "GET",
+        "/app/n8n/rest/login",
+        &[("cookie", "cowork_session=admin-token")],
+    )
+    .await;
+    assert_eq!(r1.0, 401);
+    let r2 = call(
+        front,
+        "GET",
+        "/app/n8n/rest/login",
+        &[("cookie", "cowork_session=admin-token")],
+    )
+    .await;
+    assert_eq!(r2.0, 401);
+    assert_eq!(
+        st.lock().unwrap().login_posts,
+        1,
+        "failed login backs off instead of hammering /rest/login"
+    );
+}
+
+#[tokio::test]
+async fn n8n_auto_login_repeated_and_parallel_401s_never_storm() {
+    let data = tempfile::tempdir().unwrap();
+    seed(data.path());
+    let lf = n8n_login_file(data.path(), N8N_EMAIL, N8N_PASS);
+    let (up, st) = auth_n8n(N8N_EMAIL, N8N_PASS).await;
+    let front = front_n8n_login(data.path(), up, &lf).await;
+
+    // 8 parallel GETs to a 401-returning endpoint must fire at most 1 POST /rest/login.
+    let mut handles = Vec::new();
+    for _ in 0..8 {
+        handles.push(tokio::spawn(async move {
+            call(
+                front,
+                "GET",
+                "/app/n8n/rest/always-401",
+                &[("cookie", "cowork_session=admin-token")],
+            )
+            .await
+        }));
+    }
+    for h in handles {
+        assert_eq!(h.await.unwrap().0, 401);
+    }
+    assert_eq!(
+        st.lock().unwrap().login_posts,
+        1,
+        "parallel 401s must produce at most 1 login per interval"
+    );
+
+    // 6 sequential GETs to the same 401 endpoint inside the cooldown interval: still 1 login.
+    for _ in 0..6 {
+        let r = call(
+            front,
+            "GET",
+            "/app/n8n/rest/always-401",
+            &[("cookie", "cowork_session=admin-token")],
+        )
+        .await;
+        assert_eq!(r.0, 401);
+    }
+    assert_eq!(
+        st.lock().unwrap().login_posts,
+        1,
+        "repeated GET 401s must not bypass cooldown via acquire()"
+    );
+
+    // 6 sequential POSTs to the same 401 endpoint inside the cooldown interval: still 1 login.
+    for _ in 0..6 {
+        let r = call_with_body(
+            front,
+            "POST",
+            "/app/n8n/rest/always-401",
+            &[
+                ("cookie", "cowork_session=admin-token"),
+                ("origin", "http://127.0.0.1:18021"),
+                ("sec-fetch-site", "same-origin"),
+                ("content-type", "application/json"),
+            ],
+            "{}",
+        )
+        .await;
+        assert_eq!(r.0, 401);
+    }
+    assert_eq!(
+        st.lock().unwrap().login_posts,
+        1,
+        "repeated POST 401s must not bypass cooldown via acquire()"
+    );
+}
+
+#[tokio::test]
+async fn n8n_auto_login_skips_trailing_slash_login_and_percent_encoded_exclusions() {
+    let data = tempfile::tempdir().unwrap();
+    seed(data.path());
+    let lf = n8n_login_file(data.path(), N8N_EMAIL, N8N_PASS);
+    let (up, st) = auth_n8n(N8N_EMAIL, N8N_PASS).await;
+    let front = front_n8n_login(data.path(), up, &lf).await;
+
+    // L3: percent-encoded webhook and healthz paths skip auto-login and keep workflow sandbox CSP.
+    let enc_wh = call(
+        front,
+        "GET",
+        "/app/n8n/%77ebhook/demo",
+        &[(
+            "cookie",
+            "cowork_session=admin-token; n8n-auth=client-stale",
+        )],
+    )
+    .await;
+    assert_eq!(enc_wh.0, 200);
+    assert_eq!(
+        first(&enc_wh, "content-security-policy"),
+        "sandbox allow-forms allow-scripts"
+    );
+
+    let enc_hz = call(
+        front,
+        "GET",
+        "/app/n8n/%68ealthz",
+        &[("cookie", "cowork_session=admin-token")],
+    )
+    .await;
+    assert_eq!(enc_hz.0, 200);
+
+    let slash_hz = call(
+        front,
+        "GET",
+        "/app/n8n/healthz/",
+        &[("cookie", "cowork_session=admin-token")],
+    )
+    .await;
+    assert_eq!(slash_hz.0, 200);
+
+    {
+        let g = st.lock().unwrap();
+        assert_eq!(
+            g.login_posts, 0,
+            "encoded webhook/healthz must not trigger auto-login"
+        );
+        for (path, cookie) in &g.seen_cookies {
+            assert!(
+                cookie.is_none(),
+                "n8n-auth must not reach excluded path {path}: {cookie:?}"
+            );
+        }
+    }
+
+    // M2: POST /app/n8n/rest/login/ (trailing slash) must skip injection and return n8n's 401.
+    let trailing_bad = call_with_body(
+        front,
+        "POST",
+        "/app/n8n/rest/login/",
+        &[
+            (
+                "cookie",
+                "cowork_session=admin-token; n8n-auth=client-stale",
+            ),
+            ("origin", "http://127.0.0.1:18021"),
+            ("sec-fetch-site", "same-origin"),
+            ("content-type", "application/json"),
+        ],
+        r#"{"emailOrLdapLoginId":"owner@example.test","password":"old-password-should-fail"}"#,
+    )
+    .await;
+    assert_eq!(trailing_bad.0, 401);
+    {
+        let g = st.lock().unwrap();
+        assert_eq!(
+            g.login_posts, 1,
+            "only the explicit POST /rest/login/ hit upstream; bridge did not auto-login"
+        );
+        let login_cookie = g
+            .seen_cookies
+            .iter()
+            .find(|(p, _)| p == "/rest/login/")
+            .and_then(|(_, c)| c.as_deref());
+        assert!(
+            login_cookie.is_none(),
+            "explicit POST /rest/login/ must not carry injected or client n8n-auth: {login_cookie:?}"
+        );
+    }
+}

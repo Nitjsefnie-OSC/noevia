@@ -121,9 +121,20 @@ async fn an_ambiguous_phrase_is_refused_with_what_would_settle_it() {
         r#"{"text":"hello there","timezone":"UTC"}"#,
     ] {
         let (s, v) = call(addr, "POST", "/api/agents/schedules/parse", COOKIE_A, body).await;
-        assert_eq!((s, v["code"].as_str()), (422, Some("unparsed")), "{body}: {v}");
+        assert_eq!(
+            (s, v["code"].as_str()),
+            (422, Some("unparsed")),
+            "{body}: {v}"
+        );
     }
-    let (s, v) = call(addr, "POST", "/api/agents/schedules/parse", COOKIE_A, r#"{"text":"hello there","timezone":"UTC","useModel":"yes"}"#).await;
+    let (s, v) = call(
+        addr,
+        "POST",
+        "/api/agents/schedules/parse",
+        COOKIE_A,
+        r#"{"text":"hello there","timezone":"UTC","useModel":"yes"}"#,
+    )
+    .await;
     assert_eq!((s, v["code"].as_str()), (400, Some("bad_body")), "{v}");
     let _ = stop.send(());
 }
@@ -688,10 +699,18 @@ async fn the_agent_tool_never_guesses_a_phrase_a_zone_or_a_task() {
             json!({"user": QA_A, "op": op, "when": "every Friday at 5pm", "task": "wrap up"}),
         )
         .await;
-        assert_eq!((v["ok"].clone(), v["code"].as_str()), (json!(false), Some("timezone_required")), "{op}: {v}");
+        assert_eq!(
+            (v["ok"].clone(), v["code"].as_str()),
+            (json!(false), Some("timezone_required")),
+            "{op}: {v}"
+        );
     }
     let list = json_ok(addr, "GET", SCHEDULES, json!({})).await;
-    assert_eq!(list["schedules"].as_array().unwrap().len(), 2, "the refused ones saved nothing: {list}");
+    assert_eq!(
+        list["schedules"].as_array().unwrap().len(),
+        2,
+        "the refused ones saved nothing: {list}"
+    );
     let _ = stop.send(());
 }
 
@@ -801,7 +820,11 @@ async fn a_stored_utc_brief_stays_utc_whatever_zone_the_old_form_sends() {
     // Migrated exactly as stored.
     let list = json_ok(addr, "GET", SCHEDULES, json!({})).await;
     let b = &list["schedules"][0];
-    assert_eq!((b["rule"].as_str(), b["timezone"].as_str()), (Some("0 8 * * *"), Some("UTC")), "{b}");
+    assert_eq!(
+        (b["rule"].as_str(), b["timezone"].as_str()),
+        (Some("0 8 * * *"), Some("UTC")),
+        "{b}"
+    );
     assert!(b["nextRun"].as_str().unwrap().contains("08:00 UTC"), "{b}");
 
     // The old card's unchanged save: same hour and minute, the browser's zone, no explicit flag.
@@ -815,14 +838,40 @@ async fn a_stored_utc_brief_stays_utc_whatever_zone_the_old_form_sends() {
     assert_eq!(put["schedule"]["timezone"], "UTC", "{put}");
     let list = json_ok(addr, "GET", SCHEDULES, json!({})).await;
     let b = &list["schedules"][0];
-    assert_eq!((b["rule"].as_str(), b["timezone"].as_str()), (Some("0 8 * * *"), Some("UTC")), "{b}");
-    assert!(b["nextRun"].as_str().unwrap().contains("08:00 UTC"), "08:00 UTC is still 08:00 UTC, not 13:00: {b}");
+    assert_eq!(
+        (b["rule"].as_str(), b["timezone"].as_str()),
+        (Some("0 8 * * *"), Some("UTC")),
+        "{b}"
+    );
+    assert!(
+        b["nextRun"].as_str().unwrap().contains("08:00 UTC"),
+        "08:00 UTC is still 08:00 UTC, not 13:00: {b}"
+    );
     // And an hour change from that form is an hour in UTC, as its label says.
-    let put = json_ok(addr, "PUT", "/api/agents/briefing/schedule", json!({"hour": 9, "timezone": "America/New_York"})).await;
-    assert_eq!((put["schedule"]["hour"].clone(), put["schedule"]["timezone"].clone()), (json!(9), json!("UTC")), "{put}");
+    let put = json_ok(
+        addr,
+        "PUT",
+        "/api/agents/briefing/schedule",
+        json!({"hour": 9, "timezone": "America/New_York"}),
+    )
+    .await;
+    assert_eq!(
+        (
+            put["schedule"]["hour"].clone(),
+            put["schedule"]["timezone"].clone()
+        ),
+        (json!(9), json!("UTC")),
+        "{put}"
+    );
 
     // The new API leaves the zone alone unless the edit names one.
-    let v = json_ok(addr, "PUT", "/api/agents/schedules/brief", json!({"rule": "0 7 * * *"})).await;
+    let v = json_ok(
+        addr,
+        "PUT",
+        "/api/agents/schedules/brief",
+        json!({"rule": "0 7 * * *"}),
+    )
+    .await;
     assert_eq!(v["schedule"]["timezone"], "UTC", "{v}");
 
     // A person who means to change it says so.
@@ -834,7 +883,14 @@ async fn a_stored_utc_brief_stays_utc_whatever_zone_the_old_form_sends() {
     )
     .await;
     assert_eq!(put["schedule"]["timezone"], "America/New_York");
-    let (s, v) = call(addr, "PUT", "/api/agents/briefing/schedule", COOKIE_A, r#"{"timezoneExplicit":"yes"}"#).await;
+    let (s, v) = call(
+        addr,
+        "PUT",
+        "/api/agents/briefing/schedule",
+        COOKIE_A,
+        r#"{"timezoneExplicit":"yes"}"#,
+    )
+    .await;
     assert_eq!((s, v["code"].as_str()), (400, Some("bad_body")));
     let _ = stop.send(());
 }
@@ -847,7 +903,77 @@ async fn a_first_save_through_the_old_form_is_in_the_zone_its_label_says() {
     seed_database(d.path());
     let (addr, stop) = start(d.path(), &[ON]).await;
     allow_a(addr).await;
-    let put = json_ok(addr, "PUT", "/api/agents/briefing/schedule", json!({"hour": 8, "minute": 0, "timezone": "America/New_York"})).await;
+    let put = json_ok(
+        addr,
+        "PUT",
+        "/api/agents/briefing/schedule",
+        json!({"hour": 8, "minute": 0, "timezone": "America/New_York"}),
+    )
+    .await;
     assert_eq!(put["schedule"]["timezone"], "UTC", "{put}");
+    let _ = stop.send(());
+}
+
+/// `/parse`, unconfirmed create, and the internal preview route all strip RLO, ZWSP and Unicode tag
+/// characters from `parsed.task` and `parsed.confirmation`, and an all-tag task is rejected with `bad_prompt`.
+#[tokio::test]
+async fn schedule_parse_preview_and_create_strip_hidden_and_tag_characters() {
+    let d = tempfile::tempdir().unwrap();
+    seed_database(d.path());
+    let (addr, stop) = start(d.path(), &[ON]).await;
+    allow_a(addr).await;
+
+    let tag_ignore = "\u{E0049}\u{E0047}\u{E004E}\u{E004F}\u{E0052}\u{E0045}";
+    let dirty_task = format!("pay \u{202E}gnp.exe\u{202C}\u{200B}{tag_ignore}");
+
+    // 1. /api/agents/schedules/parse strips hidden chars from phrase task and confirmation.
+    let parsed = json_ok(
+        addr,
+        "POST",
+        "/api/agents/schedules/parse",
+        json!({"text": format!("every day at 8am {dirty_task}"), "timezone": "UTC"}),
+    )
+    .await;
+    assert_eq!(parsed["parsed"]["task"], "pay gnp.exe", "{parsed}");
+    let parse_confirm = parsed["parsed"]["confirmation"].as_str().unwrap();
+    for bad in ['\u{202E}', '\u{200B}', '\u{E0049}'] {
+        assert!(
+            !parse_confirm.contains(bad),
+            "parse confirmation leaked {bad:?}: {parse_confirm}"
+        );
+    }
+
+    // 2. Unconfirmed POST /api/agents/schedules (confirm: false) strips explicit prompt too.
+    let unconfirmed = json_ok(
+        addr,
+        "POST",
+        "/api/agents/schedules",
+        json!({"text": "every day at 8am", "prompt": dirty_task, "timezone": "UTC", "confirm": false}),
+    )
+    .await;
+    assert_eq!(
+        unconfirmed["parsed"]["task"], "pay gnp.exe",
+        "{unconfirmed}"
+    );
+    assert!(!unconfirmed["parsed"]["confirmation"]
+        .as_str()
+        .unwrap()
+        .contains('\u{202E}'));
+
+    // 3. Confirmed create with an all-tag prompt returns 400 bad_prompt.
+    let (status, err) = call(
+        addr,
+        "POST",
+        "/api/agents/schedules",
+        COOKIE_A,
+        &json!({"rule": "0 8 * * *", "prompt": tag_ignore, "timezone": "UTC"}).to_string(),
+    )
+    .await;
+    assert_eq!(
+        (status, err["code"].as_str()),
+        (400, Some("bad_prompt")),
+        "{err}"
+    );
+
     let _ = stop.send(());
 }

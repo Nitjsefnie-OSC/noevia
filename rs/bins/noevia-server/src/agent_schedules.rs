@@ -538,8 +538,30 @@ fn title_from(prompt: &str) -> String {
         .collect()
 }
 
+/// The characters that make text show as something other than what is stored: controls (other than a new line and a
+/// tab), zero-width and direction marks, bidi overrides and isolates, line and paragraph separators, the byte-order mark
+/// and Unicode tag characters (U+E0000..=U+E007F).
+fn hidden(c: char) -> bool {
+    (c.is_control() && c != '\n' && c != '\t')
+        || matches!(
+            c,
+            '\u{061C}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{2069}'
+                | '\u{FEFF}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
+/// `text` without those characters, so the approval card shows exactly what is saved.
+pub fn strip_hidden(text: &str) -> String {
+    text.chars().filter(|c| !hidden(*c)).collect()
+}
+
 fn clean_title(title: &str) -> Result<String, Problem> {
-    let t = title.trim();
+    let stripped = strip_hidden(title);
+    let t = stripped.trim();
     if t.is_empty() || t.chars().count() > MAX_TITLE {
         return Err(invalid(
             format!("title must be 1 to {MAX_TITLE} characters"),
@@ -550,7 +572,8 @@ fn clean_title(title: &str) -> Result<String, Problem> {
 }
 
 fn clean_prompt(prompt: &str) -> Result<String, Problem> {
-    let p = prompt.trim();
+    let stripped = strip_hidden(prompt);
+    let p = stripped.trim();
     if p.is_empty() || p.chars().count() > MAX_PROMPT {
         return Err(invalid(
             format!("prompt must be 1 to {MAX_PROMPT} characters"),
@@ -781,7 +804,7 @@ fn fired_key(user: &str, id: &str) -> String {
 /// gap). `fired` remembers the last slot of each schedule; only the newest due slot of a schedule fires per call.
 ///
 /// `Err` when the store cannot be read or written (nothing fired, `fired` untouched): the caller must not move its
-/// "looked up to here" mark forward, so the slots are caught up when the store is back. Logged here, once per call.
+/// "looked up to here" mark forward, so the slots are caught up when the store is back, and logs it once per streak.
 pub fn try_tick_since(
     dir: &Path,
     since_ms: i64,
@@ -790,13 +813,7 @@ pub fn try_tick_since(
     is_paused: impl Fn(&str) -> bool,
 ) -> Result<Vec<Due>, Problem> {
     let _g = locked();
-    let store = match load(dir, now_ms) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("noevia-server: agent schedules: the store could not be read or written, so no schedule ran this time ({e:?}); it is tried again on the next tick");
-            return Err(e);
-        }
-    };
+    let store = load(dir, now_ms)?;
     let mut users: Vec<&String> = store.users.keys().collect();
     users.sort();
     let mut due = Vec::new();
@@ -926,10 +943,16 @@ pub fn proposal_view(
     let next = sch::next_run(&p.rule, tz, now);
     let description = sch::describe(&p.rule);
     let task = task
-        .map(str::trim)
+        .map(strip_hidden)
+        .map(|t| t.trim().to_owned())
         .filter(|t| !t.is_empty())
-        .map(str::to_owned)
-        .or_else(|| p.task.clone());
+        .or_else(|| {
+            p.task
+                .as_deref()
+                .map(strip_hidden)
+                .map(|t| t.trim().to_owned())
+                .filter(|t| !t.is_empty())
+        });
     let next_text = next.and_then(|at| sch::local_text(tz, at));
     let what = match (p.kind, &task) {
         (Kind::Brief, _) => "your daily brief".to_owned(),

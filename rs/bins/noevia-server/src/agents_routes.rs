@@ -1280,17 +1280,34 @@ async fn model_proposal(svc: &Arc<Service>, text: &str) -> Option<schedules::Pro
 /// One model reading per person at a time: a second asks the rules only (`ModelTurn`, held while the model works).
 static MODEL_READING: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
 
+/// When each person's last model reading began (a light rate limit: one every `MODEL_GAP`).
+static MODEL_LAST: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>> = std::sync::OnceLock::new();
+const MODEL_GAP: std::time::Duration = std::time::Duration::from_secs(3);
+
 struct ModelTurn(String);
 
 impl ModelTurn {
-    /// The turn, if the request asked for the model (`use_model`) and this person has none running.
+    /// The turn, if the request asked for the model (`use_model`), this person has none running and their last one
+    /// began at least `MODEL_GAP` ago.
     fn take(use_model: bool, user: &str) -> Option<Self> {
         if !use_model {
             return None;
         }
+        let now = std::time::Instant::now();
         let set = MODEL_READING.get_or_init(Default::default);
         let mut held = set.lock().ok()?;
-        held.insert(user.to_owned()).then(|| Self(user.to_owned()))
+        if held.contains(user) {
+            return None;
+        }
+        let mut last = MODEL_LAST.get_or_init(Default::default).lock().ok()?;
+        if last.get(user).is_some_and(|at| now.duration_since(*at) < MODEL_GAP) {
+            return None;
+        }
+        // Forget the people whose gap is long over, so the map stays small.
+        last.retain(|_, at| now.duration_since(*at) < MODEL_GAP);
+        last.insert(user.to_owned(), now);
+        held.insert(user.to_owned());
+        Some(Self(user.to_owned()))
     }
 }
 
@@ -1538,7 +1555,66 @@ mod briefing_schedule_tests {
         assert!(ModelTurn::take(true, "u-model").is_none(), "one reading at a time");
         assert!(ModelTurn::take(true, "u-other").is_some(), "another person is not held up");
         drop(first);
-        assert!(ModelTurn::take(true, "u-model").is_some(), "free again once the reading is done");
+        assert!(ModelTurn::take(true, "u-model").is_none(), "and not again straight away: one reading every few seconds");
+    }
+
+    /// An engine that counts what it is asked and answers a schedule for "odd days".
+    struct CountingEngine {
+        models: std::sync::atomic::AtomicUsize,
+        completions: std::sync::atomic::AtomicUsize,
+    }
+
+    impl crate::agents_runner::Engine for CountingEngine {
+        fn models(&self) -> crate::agents_runner::BoxFut<'_, Option<Vec<Value>>> {
+            self.models.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async { Some(vec![json!({"id": "qa-chat-model", "status": {"value": "loaded", "args": ["-c", "8192"]}})]) })
+        }
+        fn complete(&self, _body: Value, _timeout: std::time::Duration) -> crate::agents_runner::BoxFut<'_, Result<Value, ()>> {
+            self.completions.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async {
+                Ok(json!({"choices": [{"message": {"content": "{\"rule\": \"0 9 */2 * *\", \"kind\": \"task\", \"task\": \"water the plants\"}"}}]}))
+            })
+        }
+    }
+
+    async fn parse_with_engine(user: &str, body: Value) -> (u16, Value, usize) {
+        let d = tempfile::tempdir().expect("dir");
+        let store = Arc::new(server_agents::Store::open(d.path()).expect("store"));
+        let engine = Arc::new(CountingEngine { models: Default::default(), completions: Default::default() });
+        let svc = crate::agents_runner::Service::new(
+            store,
+            Some(Arc::clone(&engine) as Arc<dyn crate::agents_runner::Engine>),
+            crate::agents_runner::Timing::default(),
+            Arc::new(|| 0),
+            None,
+        );
+        let answer = schedules_parse(svc, user.to_owned(), Body::from(body.to_string())).await.unwrap_or_else(|r| *r);
+        let status = answer.status().as_u16();
+        let bytes = axum::body::to_bytes(answer.into_body(), 1 << 20).await.expect("body");
+        (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null), engine.completions.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    /// The handler's wiring, not just the helper: a phrase the rules cannot read goes to the model only when the request
+    /// says `useModel: true`.
+    #[tokio::test]
+    async fn the_parse_handler_asks_the_model_only_when_the_request_says_so() {
+        let (s, v, calls) = parse_with_engine("u-wired-a", json!({"text": "water the plants on odd days", "timezone": "UTC"})).await;
+        assert_eq!((s, v["code"].as_str(), calls), (422, Some("unparsed"), 0), "no flag, no model call: {v}");
+        let (s, v, calls) = parse_with_engine("u-wired-b", json!({"text": "water the plants on odd days", "timezone": "UTC", "useModel": false})).await;
+        assert_eq!((s, calls), (422, 0), "{v}");
+        let (s, v, calls) = parse_with_engine("u-wired-c", json!({"text": "water the plants on odd days", "timezone": "UTC", "useModel": true})).await;
+        assert_eq!((s, calls), (200, 1), "{v}");
+        assert_eq!(v["parsed"]["method"], "model");
+        assert_eq!(v["parsed"]["rule"], "0 9 */2 * *");
+        // A phrase the rules read never asks, flag or not.
+        let (s, _, calls) = parse_with_engine("u-wired-d", json!({"text": "every weekday at 8", "timezone": "UTC", "useModel": true})).await;
+        assert_eq!((s, calls), (200, 0));
+    }
+
+    #[test]
+    fn hidden_and_direction_characters_never_reach_the_stored_text() {
+        let dirty = "pay\u{202E}gnp.exe\u{202C}\u{200B}\u{0}\u{7}\tnow\nline two\u{2066}!\u{FEFF}";
+        assert_eq!(crate::agent_schedules::strip_hidden(dirty), "paygnp.exe\tnow\nline two!");
     }
     use crate::agent_schedules::{self as sc, BriefingSchedule, parse_briefing_schedule_patch, write_briefing_schedule};
 

@@ -329,7 +329,7 @@ test('QA batch: replies render Markdown, the Thinking panel folds, sample-data p
   assert.match(projects, /deleteProject\(/);
   assert.doesNotMatch(projects, /PROJECTS\b/);
   // The turn says whether web search was pinned (webMode) and carries no tool list: the server decides what to offer.
-  assert.match(read('data', 'chat-streams.ts'), /webMode: webModeFor\(chatId\),/);
+  assert.match(read('data', 'chat-streams.ts'), /\.\.\.webModeRequest\(chatId\),/);
   assert.doesNotMatch(read('data', 'chat-streams.ts'), /turnToolboxes|turnBoxesFor|fetchPermittedTools/);
   // "Add files" is real inside a project (it uploads into the project); the disabled entries remain only for the unfinished switch.
   assert.match(read('components', 'Composer.tsx'), /chat\.composer\.addToProject/);
