@@ -35,6 +35,11 @@ function Row({ title, hint, children }: { title: string; hint?: string; children
 
 /** The Tools sheet (L38 PR 7b). Standard tools: on, picked automatically, each can be switched off for good. Personal tools: off outside the Diary,
  *  kept on only when the person switches one on. Web search: automatic, or pinned on or off for this chat. The server decides what it offers; this only records choices. */
+/** #3989: viewport collision padding for the desktop Tools popover.
+ *  Top clears the 48 px top mode bar (`--topbar-h`) with breathing room so opening from the centred New chat
+ *  composer never covers the top navigation; right/bottom/left keep the popover inside the viewport on Project pages too. */
+export const DESKTOP_TOOLS_COLLISION_PADDING = { top: 56, right: 16, bottom: 16, left: 16 } as const;
+
 export function ToolsSheet({ chat }: { chat: { chatId: string; home: string | null } }) {
   const { chatId, home } = chat;
   const t = useT();
@@ -51,45 +56,49 @@ export function ToolsSheet({ chat }: { chat: { chatId: string; home: string | nu
     </button>
   );
   const body = !open ? null : (
-    <div ref={sheetRef} tabIndex={-1} data-tools-sheet className="flex max-h-sheet flex-col gap-3 overflow-y-auto px-4 pb-4 text-fg outline-none">
-      <section aria-label={t('chat.tools.thisChat')}>
-        <h3 className="text-xs font-semibold text-fg">{t('chat.tools.thisChat')}</h3>
-        <Row title={t('chat.tools.web')} hint={t('chat.tools.webHint')}>
-          <Choice label={t('chat.tools.web')} value={tools.webMode} options={webOptions} onChange={tools.setWebMode} />
-        </Row>
-        {tools.savedWebOff && <button type="button" data-web-back-on className="text-xs underline underline-offset-2 text-fg-muted hover:text-fg" onClick={tools.webBackOn}>{t('chat.tools.webBackOn')}</button>}
-      </section>
-      <h3 className="-mb-2 mt-1 text-xs font-semibold text-fg">{t('chat.tools.allChats')}</h3>
-      <section aria-label={t('chat.tools.standard')}>
-        <h3 className="text-xs font-medium text-fg-muted">{t('chat.tools.standard')}</h3>
-        <p className="text-xs text-fg-muted">{t('chat.tools.standardHint')}</p>
-        {tools.loading && <p className="py-2 text-sm text-fg-muted">{t('chat.tools.loading')}</p>}
-        {tools.failed && <p role="alert" className="py-2 text-sm text-fg-muted">{t('chat.tools.failed')}</p>}
-        {tools.standard.map((b) => {
-          const copy = toolboxCopy(sharedT, b);
-          return (
-            <Row key={b.id} title={copy.label} hint={copy.description}>
-              <Switch aria-label={copy.label} data-tool={b.id} checked={!tools.prefs.off.includes(b.id)} onCheckedChange={(v) => tools.setStandard(b.id, v)} />
-            </Row>
-          );
-        })}
-      </section>
-      {tools.personal.length > 0 && (
-        <section aria-label={t('chat.tools.personal')}>
-          <h3 className="text-xs font-medium text-fg-muted">{t('chat.tools.personal')}</h3>
-          <p className="text-xs text-fg-muted">{t('chat.tools.personalHint')}</p>
-          {tools.personal.map((b) => {
+    <div ref={sheetRef} tabIndex={-1} data-tools-sheet className="flex min-h-0 flex-1 flex-col overflow-hidden text-fg outline-none">
+      <div data-tools-scroll className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto px-4 py-3">
+        <section aria-label={t('chat.tools.thisChat')}>
+          <h3 className="text-xs font-semibold text-fg">{t('chat.tools.thisChat')}</h3>
+          <Row title={t('chat.tools.web')} hint={t('chat.tools.webHint')}>
+            <Choice label={t('chat.tools.web')} value={tools.webMode} options={webOptions} onChange={tools.setWebMode} />
+          </Row>
+          {tools.savedWebOff && <button type="button" data-web-back-on className="text-xs underline underline-offset-2 text-fg-muted hover:text-fg" onClick={tools.webBackOn}>{t('chat.tools.webBackOn')}</button>}
+        </section>
+        <h3 className="-mb-1.5 mt-1 text-xs font-semibold text-fg">{t('chat.tools.allChats')}</h3>
+        <section aria-label={t('chat.tools.standard')}>
+          <h3 className="text-xs font-medium text-fg-muted">{t('chat.tools.standard')}</h3>
+          <p className="text-xs text-fg-muted">{t('chat.tools.standardHint')}</p>
+          {tools.loading && <p className="py-2 text-sm text-fg-muted">{t('chat.tools.loading')}</p>}
+          {tools.failed && <p role="alert" className="py-2 text-sm text-fg-muted">{t('chat.tools.failed')}</p>}
+          {tools.standard.map((b) => {
             const copy = toolboxCopy(sharedT, b);
             return (
               <Row key={b.id} title={copy.label} hint={copy.description}>
-                <Switch aria-label={copy.label} data-tool={b.id} checked={tools.prefs.personal.includes(b.id)} onCheckedChange={(v) => tools.setPersonal(b.id, v)} />
+                <Switch aria-label={copy.label} data-tool={b.id} checked={!tools.prefs.off.includes(b.id)} onCheckedChange={(v) => tools.setStandard(b.id, v)} />
               </Row>
             );
           })}
         </section>
-      )}
-      {tools.saveError && <p role="alert" className="text-xs text-danger">{t('chat.tools.saveFailed')}</p>}
-      <button type="button" className="self-start text-xs underline underline-offset-2 text-fg-muted hover:text-fg" onClick={() => { setOpen(false); openSettings('Integrations'); }}>{t('chat.tools.manage')}</button>
+        {tools.personal.length > 0 && (
+          <section aria-label={t('chat.tools.personal')}>
+            <h3 className="text-xs font-medium text-fg-muted">{t('chat.tools.personal')}</h3>
+            <p className="text-xs text-fg-muted">{t('chat.tools.personalHint')}</p>
+            {tools.personal.map((b) => {
+              const copy = toolboxCopy(sharedT, b);
+              return (
+                <Row key={b.id} title={copy.label} hint={copy.description}>
+                  <Switch aria-label={copy.label} data-tool={b.id} checked={tools.prefs.personal.includes(b.id)} onCheckedChange={(v) => tools.setPersonal(b.id, v)} />
+                </Row>
+              );
+            })}
+          </section>
+        )}
+        {tools.saveError && <p role="alert" className="text-xs text-danger">{t('chat.tools.saveFailed')}</p>}
+      </div>
+      <div data-tools-footer className="shrink-0 border-t border-border px-4 py-2.5">
+        <button type="button" className="text-xs underline underline-offset-2 text-fg-muted hover:text-fg" onClick={() => { setOpen(false); openSettings('Integrations'); }}>{t('chat.tools.manage')}</button>
+      </div>
     </div>
   );
   if (mobile) {
@@ -108,8 +117,15 @@ export function ToolsSheet({ chat }: { chat: { chatId: string; home: string | nu
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>{trigger}</PopoverTrigger>
-      <PopoverContent align="start" className="w-96" aria-label={t('chat.tools.title')}>
-        <p className="px-4 pt-3 pb-2 text-sm font-medium">{t('chat.tools.title')}</p>
+      <PopoverContent
+        side="top"
+        align="start"
+        avoidCollisions
+        collisionPadding={DESKTOP_TOOLS_COLLISION_PADDING}
+        className="flex w-96 flex-col overflow-hidden p-0"
+        aria-label={t('chat.tools.title')}
+      >
+        <p className="shrink-0 border-b border-border px-4 py-2.5 text-sm font-medium">{t('chat.tools.title')}</p>
         {body}
       </PopoverContent>
     </Popover>

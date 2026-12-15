@@ -7,13 +7,14 @@ const PopoverTrigger = PopoverPrimitive.Trigger;
 const PopoverAnchor = PopoverPrimitive.Anchor;
 
 // Menus open instantly (C8): no enter animation.
-function PopoverContent({ className, align = 'center', sideOffset = 6, ...props }: React.ComponentProps<typeof PopoverPrimitive.Content>) {
+function PopoverContent({ className, align = 'center', sideOffset = 6, collisionPadding = 12, ...props }: React.ComponentProps<typeof PopoverPrimitive.Content>) {
   return (
     <PopoverPrimitive.Portal>
       <PopoverPrimitive.Content
         data-slot="popover-content"
         align={align}
         sideOffset={sideOffset}
+        collisionPadding={collisionPadding}
         className={cn('z-overlay max-h-(--radix-popover-content-available-height) w-72 overflow-y-auto rounded-lg bg-popover p-2 text-popover-foreground shadow-overlay outline-none', className)}
         {...props}
       />
