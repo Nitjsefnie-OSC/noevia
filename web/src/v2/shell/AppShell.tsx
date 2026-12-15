@@ -15,7 +15,8 @@ import { hashCommand, renamedHash, requestArchivedList, entryNotice, setEntryNot
 import { go, hashIsUnknownSurface, useSubroute, useSurface, type Surface } from './routes';
 import { resolveSurface, surfaceVisible } from '../lib/unfinished-model';
 import { useNavFacts } from './nav-facts';
-import { useAgentsProbeSettled } from '../data/agents-availability';
+import { useAgentsAvailable, useAgentsProbeError, useAgentsProbeSettled } from '../data/agents-availability';
+import { AgentsOff, AgentsUnreachable } from '../surfaces/AgentsOff';
 import { useAiProbeSettled } from '../data/ai-availability';
 import { useAreas } from '../data/areas';
 import { ShellContext, type ShellState } from './shell-context';
@@ -29,9 +30,9 @@ import { ChatSurface } from '../surfaces/Chat';
 import { EngineAnimation } from '../surfaces/EngineAnimation';
 import { useDevicesStream } from '../data/engine-devices-stream';
 import { useFeature } from '../data/features';
-import { ModeSwitch, useStartMode } from './ModeSwitch';
+import { ModeSwitch, ModeSwitchPending, useStartMode } from './ModeSwitch';
 import { MoreAgentStop } from './AgentStop';
-import { AGENT_MODE, CLASSIC_MODE, isAgentView, setModeIntent, useModeIntent } from './mode-intent';
+import { AGENT_MODE, CLASSIC_MODE, DIARY_MODE, isAgentView, modeOfRoute, setModeIntent, useModeIntent } from './mode-intent';
 import { WorkspaceBar, WorkspaceFrame, useActiveWorkspace, useWorkspaceHealth } from './WorkspaceBar';
 import { useFeatureFlagState } from '../../shared/features/useFeatureFlags';
 import { WORKSPACES, offeredWorkspaces, visibleWorkspaces, workspaceForKey, workspaceHash, type WorkspaceId } from '../data/workspaces';
@@ -61,9 +62,20 @@ const TABS: Surface[] = ['chat', 'agents', 'diary'];
 /** Surfaces the phone's More button holds (the tab bar has no room for them). */
 const MORE_SURFACES: Surface[] = ['projects', 'engine', 'spaces', 'assistants'];
 
+/** Agents opens only where the server says it is on for this account; anywhere else, one plain panel says so (L38-063). Nothing is asked of the server until it has answered. */
+function AgentsRoute() {
+  const available = useAgentsAvailable();
+  const settled = useAgentsProbeSettled();
+  const { failed } = useAgentsProbeError();
+  if (available) return <AgentsSurface />;
+  // An error is not "off": a 5xx or a gateway error says nothing about the account, so it gets a retry, not the off panel.
+  if (failed) return <AgentsUnreachable />;
+  return settled ? <AgentsOff /> : null;
+}
+
 function SurfaceView({ surface }: { surface: Surface }) {
   switch (surface) {
-    case 'agents': return <AgentsSurface />;
+    case 'agents': return <AgentsRoute />;
     case 'projects': return <ProjectsSurface />;
     case 'diary': return <DiarySurface />;
     case 'engine': return <EngineSurface />;
@@ -88,13 +100,24 @@ export function AppShell() {
   const sessionUser = useContext(SessionContext)?.user;
   const canOpenAgent = surfaceVisible('agents', facts);
   const agentsProbed = useAgentsProbeSettled();
-  const startMode = useStartMode(sessionUser?.id ?? '', canOpenAgent, facts.isAdmin || agentsProbed);
+  const startMode = useStartMode(sessionUser?.id ?? '', canOpenAgent, agentsProbed);
   const routeSurface = useSurface();
   const urlSurface = startMode.landing ? 'agents' : routeSurface;
-  const surface = resolveSurface(urlSurface, facts);
+  // Agents is the one surface a link may open with nothing behind it: it says so (AgentsRoute) instead of falling back to Chat.
+  const surface = urlSurface === 'agents' ? 'agents' : resolveSurface(urlSurface, facts);
   // While an app is open in the shell nothing in Noevia's own navigation is the current page.
   const navSurface = activeApp ? null : surface;
   const modeIntent = useModeIntent();
+  // The top switch: the mode of the page you are on (Agents, Chat or Diary). Engine, Settings, Assistants and the like belong to no mode, so they show the one you were in.
+  const routedMode = modeOfRoute(surface, activeApp);
+  // An account that cannot open Agents never keeps Agents as its mode, so the switch, the rail and the phone bar agree: on Engine or Settings it shows Chat.
+  useEffect(() => { if (routedMode && (routedMode !== AGENT_MODE || canOpenAgent)) setModeIntent(routedMode); }, [routedMode, canOpenAgent]);
+  const switchMode = routedMode ?? (modeIntent === AGENT_MODE && !canOpenAgent ? CLASSIC_MODE : modeIntent) ?? CLASSIC_MODE;
+  const switchModes = [
+    ...(canOpenAgent || surface === 'agents' ? [AGENT_MODE] : []),
+    CLASSIC_MODE,
+    ...(surfaceVisible('diary', facts) || switchMode === DIARY_MODE ? [DIARY_MODE] : []),
+  ];
   // One rule for the switch, the rail and the phone bar: Agents, an embedded app, or Engine opened as Machines.
   const agentView = canOpenAgent && isAgentView(surface, activeApp, modeIntent);
   const subroute = useSubroute();
@@ -273,7 +296,7 @@ export function AppShell() {
               active={activeApp ?? 'noevia'}
               onPick={pickWorkspace}
               isMobile={isMobile}
-              modeSwitch={canOpenAgent ? <ModeSwitch agent={agentView} choose={startMode.choose} /> : null}
+              modeSwitch={!agentsProbed ? <ModeSwitchPending /> : switchModes.length > 1 ? <ModeSwitch mode={switchMode} modes={switchModes} choose={startMode.choose} onModePage={routedMode !== null} /> : null}
             />
           </div>
           <div className={cn('flex min-h-0 w-full flex-1 flex-col print:block', isMobile ? '' : 'md:flex-row')}>

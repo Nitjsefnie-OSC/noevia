@@ -38,12 +38,13 @@ export interface NavFacts {
 
 /**
  * Which surfaces have something real to show.
- * Agents: the feed and runs need the backend; an administrator keeps it for the live code tasks.
+ * Agents: only where the server confirms it is on for this account (the availability probe answered). Not for an administrator or the switch alone: with the
+ * backend off or the account not allowed, every /api/agents/* call is a 404 by design, so the page opens as one "not switched on" panel instead (AgentsOff).
  * Diary: only for an account that has Diary switched on.
  */
 export function surfaceVisible(surface: SurfaceId, f: NavFacts): boolean {
   switch (surface) {
-    case 'agents': return f.agentsAvailable || f.isAdmin;
+    case 'agents': return f.agentsAvailable;
     case 'diary': return f.unfinished || f.diaryEnabled;
     case 'spaces': return f.spacesAvailable === true;
     case 'assistants': return f.assistantsAvailable === true;
