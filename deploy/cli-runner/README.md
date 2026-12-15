@@ -35,13 +35,19 @@ every kit step through `kit_conf`; the cutover runs `scan` on itself and `snapsh
 
 ## Unlock after a host reboot: unattended
 
-Unraid starts the Compose project when the array starts. Add one Unraid **User Scripts** entry, schedule **At Startup
-of Array**:
+Unraid starts the Compose project when the array starts. `array-hooks.sh` hooks the homes into the array's own events
+(no plugin needed), the same way as the host's other emhttp event hooks:
 
-```
-#!/bin/bash
-bash /mnt/docker/appdata/cowork/tools/cli-runner/release-hooks.sh start
-```
+- `array-hooks.sh install` writes `/usr/local/emhttp/plugins/noevia-cli/event/started` and `.../stopping_docker`. Call
+  it from `/boot/config/go` (before `emhttp` starts), because `/usr/local` is rebuilt at every boot.
+- **started:** waits for Docker (at most 120 s), then `release-hooks.sh start`, in the background, logged to
+  `/var/log/noevia-cli-hooks.log`.
+- **stopping_docker:** `release-hooks.sh stop`, so the open LUKS loop file under the pool never keeps the array from
+  stopping.
+- Settings live in `array-hooks.conf` next to it (`CLI_RUNNER_COMPOSE=`, `CLI_RUNNER_PROJECT_DIR=`), read, never sourced.
+- Root runs these at every array start and stop, so they refuse unless their directory, every script and the settings
+  are root-owned, not symlinks and not group- or world-writable. Keep them on the flash (`/boot/config/noevia-cli`,
+  root-only), never in a path a container maps.
 
 The key is on the flash (`/boot`), which is readable at boot, so no person is needed. Until the script has run,
 `cli-runner` restarts and refuses to start (no marker); web's rows read "Unavailable". The trade-off, plainly: the key
