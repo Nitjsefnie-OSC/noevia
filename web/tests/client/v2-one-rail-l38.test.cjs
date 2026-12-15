@@ -45,15 +45,14 @@ const rail = (d) => d.q('nav[data-rail-mode]');
 const skeleton = (d) => [...rail(d).children].map((c) => c.className.split(' ')[0]);
 const railButtons = (d) => [...rail(d).querySelectorAll('button')].map((b) => (b.getAttribute('aria-label') || b.textContent).trim());
 
-test('model: the rail draws the list of the mode (one mode-of-route function, in mode-intent), and a person who cannot open Agents never gets the Agents rail', async () => {
+test('model: the rail draws the list of the mode (one mode-of-route function, in mode-intent), and the clamp to the modes a person has stays in AppShell', async () => {
   const m = await server.ssrLoadModule('/src/v2/shell/rail-mode.ts');
   const mi = await server.ssrLoadModule('/src/v2/shell/mode-intent.ts');
-  assert.equal(m.railModeOf(mi.modeOfRoute('agents', null), true), 'agents');
-  assert.equal(m.railModeOf(mi.modeOfRoute('diary', null), true), 'diary');
-  for (const s of ['chat', 'projects']) assert.equal(m.railModeOf(mi.modeOfRoute(s, null), true), 'chat', s);
-  assert.equal(m.railModeOf(mi.modeOfRoute('agents', 'hermes'), true), 'agents', 'an embedded app is Agents');
-  assert.equal(m.railModeOf('agent', false), 'chat');
-  assert.equal(m.railModeOf('diary', false), 'diary');
+  assert.equal(m.railModeOf(mi.modeOfRoute('agents', null)), 'agents');
+  assert.equal(m.railModeOf(mi.modeOfRoute('diary', null)), 'diary');
+  for (const s of ['chat', 'projects']) assert.equal(m.railModeOf(mi.modeOfRoute(s, null)), 'chat', s);
+  assert.equal(m.railModeOf(mi.modeOfRoute('agents', 'hermes')), 'agents', 'an embedded app is Agents');
+  assert.equal(m.railModeOf('classic'), 'chat');
 });
 
 test('the rail is one skeleton: the same parts in the same order in Chat, Agents and Diary, with one Search, one primary action slot and one profile button', async () => {

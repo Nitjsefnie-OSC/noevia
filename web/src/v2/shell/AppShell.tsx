@@ -122,7 +122,7 @@ export function AppShell() {
   ];
   // One rule for the switch, the rail and the phone bar: the mode above. A page that belongs to no mode (Settings, Engine) keeps the mode you were in, so opening
   // Settings from Agents keeps the Agents rail (L38-008).
-  const railMode = railModeOf(switchMode, canOpenAgent);
+  const railMode = railModeOf(switchMode);
   const agentView = railMode === 'agents';
   const subroute = useSubroute();
   const onAgentsHome = surface === 'agents' && !activeApp;
