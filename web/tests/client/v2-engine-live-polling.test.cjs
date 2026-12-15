@@ -44,7 +44,8 @@ test('a failing read on a 60 s poll is not asked again before the next 60 s (R6)
       return h('p', null, 'probe');
     }
     await d.mount(h(Probe));
-    await d.settle(300);
+    // Both failures have been seen and each has scheduled its next try: wait for that, not for a set time (#3896).
+    await d.waitFor(() => timers.delays.includes(60_000) && timers.delays.includes(4000), { what: 'both polls to schedule their retries' });
     assert.equal(calls.slow, 1, 'one try, then it waits');
     assert.equal(calls.fast, 1, 'a failing fast poll waits 4 s before its next try, not 25 ms');
     assert.ok(timers.delays.includes(60_000), 'the slow poll waits a whole poll');
@@ -65,11 +66,11 @@ test('the read function is taken from the latest render without restarting the p
       return h('p', { id: 'out' }, data ?? 'none');
     }
     await d.mount(h(Probe, { word: 'first' }));
-    for (let i = 0; i < 3; i++) await d.settle(40);
+    await d.waitFor(() => d.q('#out')?.textContent === 'first', { what: 'the first reading' });
     assert.equal(d.q('#out').textContent, 'first');
     const before = seen.length;
     await d.mount(h(Probe, { word: 'second' }));
-    for (let i = 0; i < 4; i++) await d.settle(40);
+    await d.waitFor(() => d.q('#out')?.textContent === 'second', { what: 'the next look to use the new closure' });
     assert.equal(d.q('#out').textContent, 'second', 'a changed closure is used by the next look');
     assert.ok(seen.length - before <= 8, 'the poll was not restarted into a burst of reads');
     await d.mount(h('p', null, 'gone'));
@@ -77,6 +78,12 @@ test('the read function is taken from the latest render without restarting the p
 });
 
 test('the "Waiting now" tile says in a plain sentence that the server does not report it yet (R7)', async () => {
+  // The German words are loaded lazily through the test server, which can drop that call under load and leave the page in English: load them first (#3896).
+  const fs = require('node:fs'); const path = require('node:path');
+  const areas = path.join(__dirname, '..', '..', 'src', 'v2', 'i18n');
+  for (const area of fs.readdirSync(areas, { withFileTypes: true })) {
+    if (area.isDirectory() && fs.existsSync(path.join(areas, area.name, 'de-DE.ts'))) await server.ssrLoadModule(`/src/v2/i18n/${area.name}/de-DE.ts`);
+  }
   for (const [language, tip] of [['en-GB', 'The server does not report this yet.'], ['de-DE', 'Der Server meldet das noch nicht.']]) {
     await withDom(server, { role: 'admin', language, handler: (rel) => {
       const p = rel.split('?')[0];
@@ -88,9 +95,9 @@ test('the "Waiting now" tile says in a plain sentence that the server does not r
       clearRequestCache();
       const { EngineLive } = await d.ssr('/src/v2/surfaces/EngineLive.tsx');
       await d.mount(d.React.createElement(EngineLive, { isAdmin: true, models: [], intervals: { stats: 600_000, machines: 600_000, slow: 600_000 } }));
-      await d.settle(150);
-      const tile = d.qa('[data-engine-live] dl > div')[2];
-      const note = [...tile.querySelectorAll('[title]')].find((n) => n.getAttribute('title') === tip);
+      const find = () => [...(d.qa('[data-engine-live] dl > div')[2]?.querySelectorAll('[title]') ?? [])].find((n) => n.getAttribute('title') === tip);
+      await d.waitFor(find, { what: `the waiting note in ${language}` });
+      const note = find();
       assert.ok(note, `${language}: the waiting figure carries "${tip}"`);
       assert.doesNotMatch(note.getAttribute('title'), /Not measured|Nicht gemessen|on this machine|dieser Maschine/);
     });
