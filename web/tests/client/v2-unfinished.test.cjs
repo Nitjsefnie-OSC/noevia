@@ -116,7 +116,7 @@ test('rail, mobile tabs and route use the same visibility rules, and a hidden de
   const shell = read('shell', 'AppShell.tsx');
   assert.match(shell, /resolveSurface\(urlSurface, facts\)/);
   assert.match(read('shell', 'CommandPalette.tsx'), /filter\(\(id\) => surfaceVisible\(id, facts\)\)/, 'the search palette offers only the places this person can open');
-  assert.match(shell, /TABS\.filter\(\(s\) => surfaceVisible\(s, facts\)\)/);
+  assert.match(shell, /PHONE_TABS\.filter\(\(m\) => surfaceVisible\(m\.surface, facts\)\)/);
   assert.match(shell, /window\.location\.replace\('#\/chat'\)/);
 });
 

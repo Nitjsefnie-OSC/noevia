@@ -47,5 +47,5 @@ test('Agents, Rail, and AppShell route Workflows to #/agents/workflows while pre
   assert.match(agents, /sub === 'workflows'/);
   assert.match(agents, /<WorkflowsSurface \/>/);
   assert.match(rail, /nav\('agents', 'workflows'\)/);
-  assert.match(shell, /go\('agents', 'workflows'\)/);
+  assert.doesNotMatch(shell, /go\('agents', 'workflows'\)/, 'the phone bar has no Workflows tab any more (L38 PR 4): the drawer draws the Agents list that has the row');
 });

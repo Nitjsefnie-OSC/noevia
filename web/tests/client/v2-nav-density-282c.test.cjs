@@ -108,7 +108,8 @@ test('3. More sheet has visible heading "More" and Workspace / System groups', a
     assert.ok(workspace.includes('Assistants'), `Workspace holds Assistants: ${workspace.join('|')}`);
     assert.ok(system.includes('Models'), `System holds Models: ${system.join('|')}`);
     assert.ok(system.includes('Models'), `System holds Models: ${system.join('|')}`);
-    assert.ok(system.includes('Settings'), `System holds Settings: ${system.join('|')}`);
+    assert.ok(!system.includes('Settings'), `no Settings row in System: ${system.join('|')}`);
+    assert.equal(dlg.querySelectorAll('[data-profile-button]').length, 1, 'the profile button is the one way to Settings');
     assert.equal(dlg.querySelector('button[aria-label="Settings"]'), null, 'no second Settings control beside the name');
   });
 });

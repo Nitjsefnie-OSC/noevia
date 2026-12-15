@@ -37,23 +37,23 @@ const bar = (d) => d.q('nav[aria-label="Main"]');
 const barButton = (d, label) => [...bar(d).querySelectorAll('button')].find((b) => b.textContent.trim() === label);
 const trimmed = (el) => [...el.querySelectorAll('button')].map((b) => b.textContent.trim());
 
-test('phone: the bottom bar is Chat, Agents, Diary and More, in that order', async () => {
+test('phone: the bottom bar is Agents, Chat, Diary and More, in that order (the desktop switch order, L38 PR 4)', async () => {
   await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
     await phone(d);
     assert.ok(bar(d), 'the bottom bar is there');
-    assert.deepEqual(trimmed(bar(d)), ['Chat', 'Agents', 'Diary', 'More']);
+    assert.deepEqual(trimmed(bar(d)), ['Agents', 'Chat', 'Diary', 'More']);
   });
 });
 
-test('phone: on #/projects More is the current page and Chat is not', async () => {
+test('phone: on #/projects the mode you came from stays lit and More is not a place (L38 PR 4)', async () => {
   await withDom(server, { role: 'admin', hash: '#/projects', handler }, async (d) => {
     await phone(d);
-    assert.equal(barButton(d, 'More').getAttribute('aria-current'), 'page');
-    assert.equal(barButton(d, 'Chat').getAttribute('aria-current'), null);
+    assert.equal(barButton(d, 'More').getAttribute('aria-current'), null);
+    assert.equal(bar(d).querySelectorAll('[aria-current]').length, 1, 'exactly one tab is lit');
   });
 });
 
-test('phone: More lists Projects under Workspace and Models and Settings under System', async () => {
+test('phone: More lists Projects under Workspace and Models under System, with the profile button as the one way to Settings', async () => {
   await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
     await phone(d);
     await d.click(barButton(d, 'More'));
@@ -66,7 +66,8 @@ test('phone: More lists Projects under Workspace and Models and Settings under S
     const system = items.slice(at('System') + 1);
     // The Engine page is called Models (Models & connections) in the navigation since 2026-12-01.
     assert.ok(workspace.includes('Projects'), `Workspace holds Projects: ${workspace.join('|')}`);
-    assert.ok(system.includes('Models') && system.includes('Settings'), `System holds Models and Settings: ${system.join('|')}`);
+    assert.ok(system.includes('Models') && !system.includes('Settings'), `System holds Models and no Settings row: ${system.join('|')}`);
+    assert.equal(dlg.querySelectorAll('[data-profile-button]').length, 1, 'one profile button');
     assert.ok(!workspace.includes('Models') && !system.includes('Projects'));
   });
 });

@@ -62,9 +62,9 @@ import { openSettingsPage, closeSettingsPage } from './settings-nav';
 // Mobile bottom bar (owner, 2026-11-30): Chat, Agents, Diary and More. Projects lives under More.
 /** The phone's bottom bar, in the order of the desktop switch: the three modes, then More. The same in every mode and every preset (L38 PR 4). */
 const PHONE_TABS = [
-  { mode: AGENT_MODE, rail: 'agents', surface: 'agents' },
-  { mode: CLASSIC_MODE, rail: 'chat', surface: 'chat' },
-  { mode: DIARY_MODE, rail: 'diary', surface: 'diary' },
+  { mode: AGENT_MODE, rail: 'agents', surface: 'agents', label: MODE_LABEL.agent },
+  { mode: CLASSIC_MODE, rail: 'chat', surface: 'chat', label: MODE_LABEL.classic },
+  { mode: DIARY_MODE, rail: 'diary', surface: 'diary', label: null },
 ] as const;
 /** Surfaces the phone's More button holds (the tab bar has no room for them). */
 
@@ -409,7 +409,7 @@ export function AppShell() {
                 return (
                   <button key={m.mode} type="button" data-phone-tab={m.mode} onClick={() => startMode.choose(m.mode)} aria-current={lit ? 'page' : undefined} className={cn('tab', lit && 'cur')}>
                     <Icon className="i" strokeWidth={1.6} />
-                    <span>{m.mode === DIARY_MODE ? surfaceLabel(t, 'diary') : t(m.mode === AGENT_MODE ? MODE_LABEL.agent : MODE_LABEL.classic)}</span>
+                    <span>{m.label ? t(m.label) : surfaceLabel(t, 'diary')}</span>
                     {m.mode === AGENT_MODE && activeTasks.needsYou > 0 && <span className="tbadge" aria-hidden="true">{activeTasks.needsYou}</span>}
                   </button>
                 );
