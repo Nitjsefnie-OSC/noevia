@@ -28,10 +28,9 @@ function ensureDomShims(d) {
   if (!d.w.ResizeObserver) d.w.ResizeObserver = globalThis.ResizeObserver;
 }
 
-async function mountMake(d, { role = 'admin', agents = true, withCodeTasks = true, withAreas = true } = {}) {
+async function mountMake(d, { role = 'admin', userId, agents = true, withCodeTasks = true, withAreas = true } = {}) {
   ensureDomShims(d);
   (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
-  (await d.ssr('/src/v2/data/make-data.ts')).clearMakeDataCache();
   const { MakeSurface } = await d.ssr('/src/v2/surfaces/Make.tsx');
   const { SessionContext } = await d.ssr('/src/v2/data/session.tsx');
   const { AreasProvider } = await d.ssr('/src/v2/data/areas.tsx');
@@ -40,8 +39,9 @@ async function mountMake(d, { role = 'admin', agents = true, withCodeTasks = tru
   const { ActiveTasksProvider } = await d.ssr('/src/v2/data/active-tasks.tsx');
   const { AgentsAvailabilityOverride } = await d.ssr('/src/v2/data/agents-availability.tsx');
   const h = d.React.createElement;
+  const uid = userId || `${role}-1`;
   const session = {
-    user: { id: `${role}-1`, username: `qa${role}`, role, displayName: `QA ${role}` },
+    user: { id: uid, username: `qa-${uid}`, role, displayName: `QA ${uid}` },
     authenticated: true,
   };
   const inner = h(AgentsAvailabilityOverride, { value: { available: agents, settled: true } }, h(MakeSurface, null));
@@ -166,12 +166,18 @@ test('Make surface creates real Space pages, computes live [[wikilink]] backlink
     await d.waitFor(() => pagePosts.length === 1, { what: 'POST /api/spaces/sp-docs/pages' });
     assert.equal(pagePosts[0].title, 'Backup Runbook');
     await d.waitFor(() => d.q('[data-make-page-preview="pg-new-1"]'), { what: 'newly created page preview' });
-    // Wikilink pill resolves to Cluster Architecture; clicking it shows Backup Runbook in Backlinks!
-    const linkBtn = await d.waitFor(() => d.q('[data-make-wikilink="pg-arch"]'), { what: 'resolved wikilink button' });
-    await d.click(linkBtn);
-    await d.waitFor(() => d.q('[data-make-page-preview="pg-arch"]'), { what: 'Cluster Architecture preview' });
+    // Inline wikilink inside MarkdownPreview navigates directly to Cluster Architecture!
+    const inlineLink = await d.waitFor(
+      () => d.q('[data-make-page-preview="pg-new-1"] .diary-markdown-link'),
+      { what: 'inline wikilink inside MarkdownPreview' },
+    );
+    await d.click(inlineLink);
+    await d.waitFor(() => d.q('[data-make-page-preview="pg-arch"]'), { what: 'Cluster Architecture preview via inline wikilink' });
     const backlinkBtn = await d.waitFor(() => d.q('[data-make-backlink="pg-new-1"]'), { what: 'live backlink from Backup Runbook' });
     assert.match(backlinkBtn.textContent, /Backup Runbook/);
+    // Navigate back to Backup Runbook and verify pill wikilink also resolves
+    await d.click(backlinkBtn);
+    await d.waitFor(() => d.q('[data-make-wikilink="pg-arch"]'), { what: 'resolved wikilink pill button' });
 
     // 2. Save real agent output directly into the Space
     await d.click(d.q('[data-make-save-output="out-1"]'));
@@ -413,6 +419,231 @@ test('Make surface creates Spaces inline and loads other Spaces on demand when s
     await d.settle(150);
     await d.waitFor(() => d.q('[data-make-page-card="pg-2"]'), { what: 'second space page loaded on demand' });
     assert.ok(spacePageFetches.includes('sp-2'), 'switching Space fetches Space #2 pages on demand');
+  });
+});
+
+test('Make surface isolates Spaces/pages across logout and account switch (zero cross-user cache leak) and invalidates stale content on version change', async () => {
+  const now = Date.now();
+  let activeUser = 'alice';
+  const handler = (rel, method) => {
+    const p = new URL(rel, 'http://localhost').pathname;
+    if (p === '/api/features') return { flags: { agents: false }, features: [] };
+    if (p === '/api/workspace') return { projects: [], freeChats: [] };
+    if (p === '/api/specialists') return { revision: 1, specialists: [] };
+    if (p === '/api/spaces' && method === 'GET') {
+      return {
+        revision: 1,
+        spaces: [{ id: 'sp-shared-id', name: activeUser === 'alice' ? 'Alice Private' : 'Bob Space', createdAt: now, updatedAt: now }],
+      };
+    }
+    if (p === '/api/spaces/sp-shared-id/pages' && method === 'GET') {
+      const pg = activeUser === 'alice'
+        ? { id: 'pg-a', title: 'Alice Secret Note', version: 'v1', bytes: 18, createdAt: now, updatedAt: now, savedBy: 'alice' }
+        : { id: 'pg-b', title: 'Bob Public Note', version: 'v1', bytes: 16, createdAt: now, updatedAt: now, savedBy: 'bob' };
+      return { pages: [pg], truncated: false };
+    }
+    if (p === '/api/spaces/sp-shared-id/pages/pg-a' && method === 'GET') {
+      return { page: { id: 'pg-a', title: 'Alice Secret Note', version: 'v1', bytes: 18, createdAt: now, updatedAt: now, savedBy: 'alice' }, content: 'Alice secret body' };
+    }
+    if (p === '/api/spaces/sp-shared-id/pages/pg-b' && method === 'GET') {
+      return { page: { id: 'pg-b', title: 'Bob Public Note', version: 'v1', bytes: 16, createdAt: now, updatedAt: now, savedBy: 'bob' }, content: 'Bob public body' };
+    }
+    return undefined;
+  };
+
+  // Same JS module graph (SPA logout -> sign-in without full reload): Alice mounts, signs out (unmounts Make),
+  // then Bob signs in immediately (<1s). Bob must NEVER see Alice's private page from any module-level cache.
+  await withDom(server, { role: 'admin', hash: '#/make', handler }, async (d) => {
+    ensureDomShims(d);
+    (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+    const md = await d.ssr('/src/v2/data/make-data.ts');
+    // Verify mergePagesPreservingNewer drops cached content when updatedAt or bytes change
+    const merged = md.mergePagesPreservingNewer(
+      [{ spaceId: 'sp1', spaceName: 'Docs', id: 'p1', title: 'T', bytes: 10, updatedAt: 100, content: 'OLD_CONTENT' }],
+      'sp1',
+      [{ spaceId: 'sp1', spaceName: 'Docs', id: 'p1', title: 'T', bytes: 20, updatedAt: 200 }],
+    );
+    assert.equal(merged[0].content, undefined, 'updated page must not retain stale cached content');
+
+    const { MakeSurface } = await d.ssr('/src/v2/surfaces/Make.tsx');
+    const { SessionContext } = await d.ssr('/src/v2/data/session.tsx');
+    const { AreasProvider } = await d.ssr('/src/v2/data/areas.tsx');
+    const { UnfinishedProvider } = await d.ssr('/src/v2/lib/unfinished.tsx');
+    const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
+    const { AgentsAvailabilityOverride } = await d.ssr('/src/v2/data/agents-availability.tsx');
+    const h = d.React.createElement;
+    let setPhase;
+    function AccountSwitchHarness() {
+      const [phase, _setPhase] = d.React.useState('alice');
+      setPhase = _setPhase;
+      if (phase === 'logged-out') return h('div', { 'data-logged-out': '' }, 'Signed out');
+      const session = {
+        user: { id: phase, username: `qa-${phase}`, role: 'admin', displayName: `QA ${phase}` },
+        authenticated: true,
+      };
+      return h(
+        SessionContext.Provider,
+        { value: session },
+        h(AreasProvider, null,
+          h(UnfinishedProvider, null,
+            h(WorkspaceProvider, null,
+              h(AgentsAvailabilityOverride, { value: { available: false, settled: true } }, h(MakeSurface, null))))),
+      );
+    }
+
+    await d.mount(h(AccountSwitchHarness, null));
+    await d.waitFor(() => d.q('[data-make-page-card="pg-a"]'), { what: 'Alice private page card' });
+
+    // Sign out (unmount MakeSurface)
+    d.React.act(() => { setPhase('logged-out'); });
+    await d.waitFor(() => d.q('[data-logged-out]'), { what: 'logged out state' });
+
+    // Sign in as Bob in the exact same JS runtime
+    activeUser = 'bob';
+    d.React.act(() => { setPhase('bob'); });
+    await d.waitFor(() => d.q('[data-make-page-card="pg-b"]'), { what: 'Bob page card after account switch' });
+    assert.equal(d.q('[data-make-page-card="pg-a"]'), null, 'Bob must NEVER see Alice private page after logout/switch');
+  });
+});
+
+test('Make surface handles rapid Space switching without false errors and preserves created pages during in-flight list', async () => {
+  const now = Date.now();
+  let resolveSp1 = null;
+  let resolveSp2 = null;
+  const handler = (rel, method, body) => {
+    const p = new URL(rel, 'http://localhost').pathname;
+    if (p === '/api/features') return { flags: { agents: false }, features: [] };
+    if (p === '/api/workspace') return { projects: [], freeChats: [] };
+    if (p === '/api/specialists') return { revision: 1, specialists: [] };
+    if (p === '/api/spaces' && method === 'GET') {
+      return {
+        revision: 1,
+        spaces: [
+          { id: 'sp-1', name: 'Slow Space', createdAt: now, updatedAt: now },
+          { id: 'sp-2', name: 'Fast Space', createdAt: now, updatedAt: now },
+        ],
+      };
+    }
+    if (p === '/api/spaces/sp-1/pages' && method === 'GET') {
+      return new Promise((resolve) => {
+        resolveSp1 = () => resolve(new Response(JSON.stringify({
+          pages: [{ id: 'pg-slow-existing', title: 'Preexisting Slow Page', version: 'v1', bytes: 12, createdAt: now - 5000, updatedAt: now - 5000, savedBy: 'you' }],
+          truncated: false,
+        }), { status: 200, headers: { 'content-type': 'application/json' } }));
+      });
+    }
+    if (p === '/api/spaces/sp-1/pages' && method === 'POST') {
+      return {
+        page: { id: 'pg-created-inflight', title: body.title, version: 'v1', bytes: 10, createdAt: now, updatedAt: now, savedBy: 'you' },
+      };
+    }
+    if (p === '/api/spaces/sp-1/pages/pg-slow-existing' && method === 'GET') {
+      return { page: { id: 'pg-slow-existing', title: 'Preexisting Slow Page', version: 'v1', bytes: 12, createdAt: now - 5000, updatedAt: now - 5000, savedBy: 'you' }, content: 'Slow body' };
+    }
+    if (p === '/api/spaces/sp-2/pages' && method === 'GET') {
+      return new Promise((resolve) => {
+        resolveSp2 = () => resolve(new Response(JSON.stringify({
+          pages: [{ id: 'pg-fast-2', title: 'Fast Space Doc', version: 'v1', bytes: 12, createdAt: now, updatedAt: now, savedBy: 'you' }],
+          truncated: true,
+        }), { status: 200, headers: { 'content-type': 'application/json' } }));
+      });
+    }
+    if (p === '/api/spaces/sp-2/pages/pg-fast-2' && method === 'GET') {
+      return { page: { id: 'pg-fast-2', title: 'Fast Space Doc', version: 'v1', bytes: 12, createdAt: now, updatedAt: now, savedBy: 'you' }, content: 'Fast body' };
+    }
+    return undefined;
+  };
+
+  await withDom(server, { role: 'admin', hash: '#/make', handler }, async (d) => {
+    await mountMake(d, { agents: false, withCodeTasks: false });
+    await d.waitFor(() => resolveSp1 !== null, { what: 'sp-1 listPages in flight' });
+
+    // 1. Create a page while sp-1 listPages is STILL in flight, then let sp-1 resolve: both pages must appear!
+    await d.setValue(d.q('[data-make-page-title]'), 'Created In Flight');
+    await d.setValue(d.q('[data-make-page-body]'), 'Body text');
+    await d.click(d.q('[data-make-page-create]'));
+    await d.waitFor(() => d.q('[data-make-page-card="pg-created-inflight"]'), { what: 'new page card created while list in flight' });
+    resolveSp1();
+    await d.waitFor(() => d.q('[data-make-page-card="pg-slow-existing"]'), { what: 'in-flight sp-1 list still completed' });
+    assert.ok(d.q('[data-make-page-card="pg-created-inflight"]'), 'created page must survive in-flight list completion');
+    assert.equal(d.q('[data-make-pages-error]'), null, 'no error banner during normal load');
+
+    // 2. Rapidly switch sp-1 -> sp-2 (slow, truncated) -> back to sp-1 before sp-2 resolves:
+    // sp-2 must be aborted, NO error banner shown, and sp-2 stale resolve must NOT merge or flip backlinksPartial!
+    const sel = d.q('[data-make-space-select]');
+    const selectSetter = Object.getOwnPropertyDescriptor(d.w.HTMLSelectElement.prototype, 'value').set;
+    selectSetter.call(sel, 'sp-2');
+    sel.dispatchEvent(new d.w.Event('change', { bubbles: true }));
+    await d.waitFor(() => resolveSp2 !== null, { what: 'sp-2 listPages started' });
+
+    selectSetter.call(sel, 'sp-1');
+    sel.dispatchEvent(new d.w.Event('change', { bubbles: true }));
+    await d.settle(50);
+
+    // Resolve stale sp-2 after switching back to sp-1
+    resolveSp2();
+    await d.settle(150);
+    assert.equal(d.q('[data-make-pages-error]'), null, 'rapid Space switch must NEVER show pagesLoadError');
+    assert.equal(d.q('[data-make-page-card="pg-fast-2"]'), null, 'aborted stale sp-2 response must be dropped');
+    assert.equal(d.q('[data-make-backlinks-partial]'), null, 'aborted stale truncated sp-2 must not flip backlinksPartial');
+  });
+});
+
+test('useMakeOutputs shows 500 error + Retry (and no empty state) after agentsAvailable transitions false -> true', async () => {
+  const now = Date.now();
+  const handler = (rel) => {
+    const p = new URL(rel, 'http://localhost').pathname;
+    if (p === '/api/features') return { flags: { agents: true }, features: [] };
+    if (p === '/api/workspace') return { projects: [], freeChats: [] };
+    if (p === '/api/specialists') return { revision: 1, specialists: [] };
+    if (p === '/api/spaces') return { revision: 1, spaces: [{ id: 'sp-1', name: 'Docs', createdAt: now, updatedAt: now }] };
+    if (p === '/api/spaces/sp-1/pages') return { pages: [], truncated: false };
+    if (p === '/api/channels') return { channels: [] };
+    if (p === '/api/agents/outputs') {
+      return new Response(JSON.stringify({ error: 'internal' }), {
+        status: 500,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    return undefined;
+  };
+
+  await withDom(server, { role: 'admin', hash: '#/make', handler }, async (d) => {
+    ensureDomShims(d);
+    (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+    const { MakeSurface } = await d.ssr('/src/v2/surfaces/Make.tsx');
+    const { SessionContext } = await d.ssr('/src/v2/data/session.tsx');
+    const { AreasProvider } = await d.ssr('/src/v2/data/areas.tsx');
+    const { UnfinishedProvider } = await d.ssr('/src/v2/lib/unfinished.tsx');
+    const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
+    const { AgentsAvailabilityOverride } = await d.ssr('/src/v2/data/agents-availability.tsx');
+    const h = d.React.createElement;
+    const session = { user: { id: 'admin-1', username: 'qaadmin', role: 'admin', displayName: 'QA Admin' }, authenticated: true };
+    let flipAvailable;
+    function Harness() {
+      const [avail, setAvail] = d.React.useState(false);
+      flipAvailable = () => setAvail(true);
+      return h(
+        SessionContext.Provider,
+        { value: session },
+        h(AreasProvider, null,
+          h(UnfinishedProvider, null,
+            h(WorkspaceProvider, null,
+              h(AgentsAvailabilityOverride, { value: { available: avail, settled: avail } }, h(MakeSurface, null))))),
+      );
+    }
+    await d.mount(h(Harness, null));
+    await d.settle(120);
+    assert.equal(d.q('[data-make-outputs]'), null, 'outputs hidden while agentsAvailable is false');
+
+    // Flip agentsAvailable false -> true (real boot path) while /api/agents/outputs returns 500
+    d.React.act(() => { flipAvailable(); });
+    const alert = await d.waitFor(
+      () => d.q('[data-make-outputs] [role="alert"]'),
+      { what: 'outputs 500 error alert after false -> true transition' },
+    );
+    assert.ok(alert.querySelector('button'), 'Retry button must render on 500');
+    assert.equal(d.q('[data-make-outputs-empty]'), null, 'empty state must NOT render alongside 500 error');
   });
 });
 

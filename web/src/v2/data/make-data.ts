@@ -19,27 +19,6 @@ import {
 const MAX_PAGES_PER_SPACE = 100;
 const MAX_HYDRATE_PER_SPACE = 24;
 const READ_CONCURRENCY = 4;
-const MAKE_FRESH_MS = 15_000;
-
-interface CachedSpaces {
-  at: number;
-  spaces: Space[];
-}
-
-interface CachedSpacePages {
-  at: number;
-  pages: MakePageEntry[];
-  backlinksPartial: boolean;
-}
-
-let cachedSpaces: CachedSpaces | null = null;
-const cachedSpacePages = new Map<string, CachedSpacePages>();
-
-/** Clears module-level TTL caches (called in tests or on forced reload). */
-export function clearMakeDataCache(): void {
-  cachedSpaces = null;
-  cachedSpacePages.clear();
-}
 
 async function runPool<T, R>(
   items: readonly T[],
@@ -59,26 +38,43 @@ async function runPool<T, R>(
   return out;
 }
 
-function mergePagesPreservingNewer(
+/**
+ * Merges incoming rows for one Space into the accumulated page list:
+ * - Preserves already-hydrated content ONLY when `updatedAt` and `bytes` still match (never masks edits made in `#/spaces`).
+ * - Preserves any newly created pages in that Space if an older in-flight `listPages` resolves right after `createPage`.
+ */
+export function mergePagesPreservingNewer(
   prev: readonly MakePageEntry[],
   spaceId: string,
   incoming: readonly MakePageEntry[],
+  createdInSpace: readonly MakePageEntry[] = [],
 ): MakePageEntry[] {
   const byKey = new Map<string, MakePageEntry>();
-  for (const p of prev) {
-    if (p.spaceId !== spaceId) byKey.set(pageKey(p.spaceId, p.id), p);
-  }
   const prevInSpace = new Map<string, MakePageEntry>();
   for (const p of prev) {
     if (p.spaceId === spaceId) prevInSpace.set(p.id, p);
+    else byKey.set(pageKey(p.spaceId, p.id), p);
   }
   for (const p of incoming) {
     const old = prevInSpace.get(p.id);
-    // Keep already-hydrated content if the incoming list row doesn't have content yet.
-    const merged = p.content === undefined && old?.content !== undefined
+    const sameVersion = old !== undefined && old.updatedAt === p.updatedAt && old.bytes === p.bytes;
+    const merged = p.content === undefined && sameVersion && old.content !== undefined
       ? { ...p, content: old.content }
       : p;
     byKey.set(pageKey(p.spaceId, p.id), merged);
+  }
+  for (const created of createdInSpace) {
+    const k = pageKey(created.spaceId, created.id);
+    const existing = byKey.get(k);
+    if (!existing) {
+      byKey.set(k, created);
+    } else if (
+      existing.content === undefined
+      && created.content !== undefined
+      && existing.updatedAt <= created.updatedAt
+    ) {
+      byKey.set(k, { ...existing, content: created.content });
+    }
   }
   return Array.from(byKey.values()).sort((a, b) => b.updatedAt - a.updatedAt);
 }
@@ -97,37 +93,54 @@ export interface MakeSpacesState {
 
 /**
  * Loads real Spaces from `/api/spaces` and pages on demand for the selected Space (with concurrency-capped
- * `readPage` hydration and a short TTL cache). Never probes `/api/spaces` when `enabled` is false.
+ * `readPage` hydration). Holds zero module-level cache so logout/account switch can never leak another user's
+ * pages and edits made in `#/spaces` are always reflected on mount/reload. Never probes `/api/spaces` when
+ * `enabled` is false.
  */
-export function useMakeSpaces(enabled: boolean, activeSpaceId = ''): MakeSpacesState {
+export function useMakeSpaces(enabled: boolean, activeSpaceId = '', userId = ''): MakeSpacesState {
   const [spaces, setSpaces] = useState<Space[]>([]);
   const [pages, setPages] = useState<MakePageEntry[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(enabled);
   const [error, setError] = useState<string | null>(null);
-  const [backlinksPartial, setBacklinksPartial] = useState(false);
+  const [truncatedSpaces, setTruncatedSpaces] = useState<Set<string>>(() => new Set());
 
   const seqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
   const spaceLoadSeqRef = useRef(0);
   const spaceAbortRef = useRef<AbortController | null>(null);
   const inFlightSpaceIdRef = useRef<string | null>(null);
+  const loadedSpacesRef = useRef<Set<string>>(new Set());
+  const createdBySpaceRef = useRef<Map<string, MakePageEntry[]>>(new Map());
   const spacesRef = useRef<Space[]>([]);
   spacesRef.current = spaces;
 
+  const markSpaceTruncated = useCallback((spaceId: string, isPartial: boolean) => {
+    setTruncatedSpaces((prev) => {
+      const has = prev.has(spaceId);
+      if (has === isPartial) return prev;
+      const next = new Set(prev);
+      if (isPartial) next.add(spaceId);
+      else next.delete(spaceId);
+      return next;
+    });
+  }, []);
+
   const loadSpacePages = useCallback(async (space: Space, force = false) => {
-    const now = Date.now();
-    const hit = !force ? cachedSpacePages.get(space.id) : undefined;
-    if (hit && now - hit.at < MAKE_FRESH_MS) {
-      setPages((prev) => mergePagesPreservingNewer(prev, space.id, hit.pages));
-      setBacklinksPartial(hit.backlinksPartial);
-      return;
-    }
     if (!force && inFlightSpaceIdRef.current === space.id) {
       return;
     }
 
+    // Always bump sequence and abort any previous Space load BEFORE skipping already-loaded Spaces
+    // so switching A -> slow B -> A cancels B cleanly and never lets B overwrite state.
     const sSeq = ++spaceLoadSeqRef.current;
     spaceAbortRef.current?.abort();
+    spaceAbortRef.current = null;
+    inFlightSpaceIdRef.current = null;
+
+    if (!force && loadedSpacesRef.current.has(space.id)) {
+      return;
+    }
+
     const ac = new AbortController();
     spaceAbortRef.current = ac;
     inFlightSpaceIdRef.current = space.id;
@@ -148,12 +161,13 @@ export function useMakeSpaces(enabled: boolean, activeSpaceId = ''): MakeSpacesS
         .sort((a, b) => b.updatedAt - a.updatedAt);
 
       let partial = listRes.truncated || rows.length > MAX_HYDRATE_PER_SPACE;
-      setPages((prev) => mergePagesPreservingNewer(prev, space.id, rows));
-      setBacklinksPartial(partial);
+      const createdList = createdBySpaceRef.current.get(space.id) ?? [];
+      setPages((prev) => mergePagesPreservingNewer(prev, space.id, rows, createdList));
+      markSpaceTruncated(space.id, partial);
 
       const toRead = rows.slice(0, MAX_HYDRATE_PER_SPACE);
       if (toRead.length === 0) {
-        cachedSpacePages.set(space.id, { at: Date.now(), pages: rows, backlinksPartial: partial });
+        loadedSpacesRef.current.add(space.id);
         return;
       }
 
@@ -177,28 +191,40 @@ export function useMakeSpaces(enabled: boolean, activeSpaceId = ''): MakeSpacesS
         const content = contentById.get(entry.id);
         return content !== undefined ? { ...entry, content } : entry;
       });
-      cachedSpacePages.set(space.id, { at: Date.now(), pages: enriched, backlinksPartial: partial });
-      setPages((prev) => mergePagesPreservingNewer(prev, space.id, enriched));
-      setBacklinksPartial(partial);
+      loadedSpacesRef.current.add(space.id);
+      const latestCreated = createdBySpaceRef.current.get(space.id) ?? [];
+      setPages((prev) => mergePagesPreservingNewer(prev, space.id, enriched, latestCreated));
+      markSpaceTruncated(space.id, partial);
+    } catch (err) {
+      // Swallow aborts and stale loads so rapid Space switching never trips an error banner.
+      if (ac.signal.aborted || sSeq !== spaceLoadSeqRef.current) return;
+      throw err;
     } finally {
       if (sSeq === spaceLoadSeqRef.current && inFlightSpaceIdRef.current === space.id) {
         inFlightSpaceIdRef.current = null;
       }
     }
-  }, []);
+  }, [markSpaceTruncated]);
 
   const reload = useCallback(async (force = true) => {
     abortRef.current?.abort();
     spaceAbortRef.current?.abort();
+    inFlightSpaceIdRef.current = null;
+    if (force) {
+      loadedSpacesRef.current.clear();
+      createdBySpaceRef.current.clear();
+      setTruncatedSpaces(new Set());
+    }
     if (!enabled) {
       seqRef.current += 1;
       spaceLoadSeqRef.current += 1;
-      inFlightSpaceIdRef.current = null;
+      loadedSpacesRef.current.clear();
+      createdBySpaceRef.current.clear();
       setSpaces([]);
       setPages([]);
       setLoading(false);
       setError(null);
-      setBacklinksPartial(false);
+      setTruncatedSpaces(new Set());
       return;
     }
 
@@ -208,17 +234,9 @@ export function useMakeSpaces(enabled: boolean, activeSpaceId = ''): MakeSpacesS
     setLoading(true);
     setError(null);
     try {
-      const now = Date.now();
-      let spaceList: Space[];
-      if (!force && cachedSpaces && now - cachedSpaces.at < MAKE_FRESH_MS) {
-        spaceList = cachedSpaces.spaces;
-      } else {
-        const res = await listSpaces(ac.signal);
-        if (ac.signal.aborted || seq !== seqRef.current) return;
-        spaceList = res.spaces;
-        cachedSpaces = { at: Date.now(), spaces: spaceList };
-      }
+      const res = await listSpaces(ac.signal);
       if (ac.signal.aborted || seq !== seqRef.current) return;
+      const spaceList = res.spaces;
       setSpaces(spaceList);
       setLoading(false);
 
@@ -233,8 +251,14 @@ export function useMakeSpaces(enabled: boolean, activeSpaceId = ''): MakeSpacesS
     }
   }, [enabled, activeSpaceId, loadSpacePages]);
 
+  // Reload whenever availability or signed-in user changes, resetting all per-user state immediately.
   useEffect(() => {
-    void reload(false);
+    loadedSpacesRef.current.clear();
+    createdBySpaceRef.current.clear();
+    setSpaces([]);
+    setPages([]);
+    setTruncatedSpaces(new Set());
+    void reload(true);
     return () => {
       seqRef.current += 1;
       spaceLoadSeqRef.current += 1;
@@ -242,7 +266,7 @@ export function useMakeSpaces(enabled: boolean, activeSpaceId = ''): MakeSpacesS
       abortRef.current?.abort();
       spaceAbortRef.current?.abort();
     };
-  }, [enabled]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [enabled, userId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Load pages on demand whenever the user switches Spaces (including Space #9+).
   useEffect(() => {
@@ -259,7 +283,6 @@ export function useMakeSpaces(enabled: boolean, activeSpaceId = ''): MakeSpacesS
     seqRef.current += 1;
     abortRef.current?.abort();
     const created = await createSpace(name.trim());
-    cachedSpaces = null;
     setSpaces((prev) => {
       const next = prev.some((s) => s.id === created.id) ? prev : [...prev, created];
       spacesRef.current = next;
@@ -269,10 +292,8 @@ export function useMakeSpaces(enabled: boolean, activeSpaceId = ''): MakeSpacesS
   }, []);
 
   const createNewPage = useCallback(async (spaceId: string, title: string, content: string): Promise<MakePageEntry> => {
-    // Cancel any in-flight page list fetch for this Space so it cannot clobber the new page.
-    spaceLoadSeqRef.current += 1;
-    inFlightSpaceIdRef.current = null;
-    spaceAbortRef.current?.abort();
+    // Do NOT abort an in-flight listPages for this Space: record the created entry and merge it cleanly so
+    // existing pages still finish loading and the newly created page is preserved across both states.
     const created = await createPage(spaceId, title.trim(), content);
     const spaceName = spacesRef.current.find((s) => s.id === spaceId)?.name ?? spaceId;
     const entry: MakePageEntry = {
@@ -284,7 +305,8 @@ export function useMakeSpaces(enabled: boolean, activeSpaceId = ''): MakeSpacesS
       updatedAt: created.updatedAt,
       content,
     };
-    cachedSpacePages.delete(spaceId);
+    const prevCreated = createdBySpaceRef.current.get(spaceId) ?? [];
+    createdBySpaceRef.current.set(spaceId, [entry, ...prevCreated.filter((p) => p.id !== entry.id)]);
     setPages((prev) => [entry, ...prev.filter((p) => !(p.spaceId === spaceId && p.id === created.id))]);
     return entry;
   }, []);
@@ -298,21 +320,12 @@ export function useMakeSpaces(enabled: boolean, activeSpaceId = ''): MakeSpacesS
           : entry,
       ),
     );
-    const hit = cachedSpacePages.get(spaceId);
-    if (hit) {
-      cachedSpacePages.set(spaceId, {
-        ...hit,
-        pages: hit.pages.map((entry) =>
-          entry.id === pageId
-            ? { ...entry, title: full.title, bytes: full.bytes, updatedAt: full.updatedAt, content: full.content }
-            : entry,
-        ),
-      });
-    }
     return full;
   }, []);
 
   const forceReload = useCallback(() => reload(true), [reload]);
+  // Honest partial-backlinks signal: true if any loaded Space was truncated OR any visible page lacks content.
+  const backlinksPartial = truncatedSpaces.size > 0 || pages.some((p) => p.content === undefined);
 
   return {
     spaces,
@@ -337,12 +350,13 @@ export interface MakeOutputsState {
 
 /**
  * Loads real agent outputs from `GET /api/agents/outputs` strictly when `enabled` (`useAgentsAvailable()`).
- * Sets `allowed: false` on 403/404 (cancelling the response body) and aborts in-flight calls on disable/unmount.
+ * Sets `allowed: true` whenever `enabled` turns true (flipping `false` only on `!enabled` or `403`/`404` while
+ * cancelling `res.body`), and initializes `loading = enabled` so frame 1 never flashes an empty state.
  */
-export function useMakeOutputs(enabled: boolean): MakeOutputsState {
+export function useMakeOutputs(enabled: boolean, userId = ''): MakeOutputsState {
   const [outputs, setOutputs] = useState<MakeOutputItem[]>([]);
   const [allowed, setAllowed] = useState(enabled);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(enabled);
   const [error, setError] = useState<string | null>(null);
   const seqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
@@ -360,6 +374,7 @@ export function useMakeOutputs(enabled: boolean): MakeOutputsState {
     const seq = ++seqRef.current;
     const ac = new AbortController();
     abortRef.current = ac;
+    setAllowed(true);
     setLoading(true);
     setError(null);
     try {
@@ -389,12 +404,13 @@ export function useMakeOutputs(enabled: boolean): MakeOutputsState {
   }, [enabled]);
 
   useEffect(() => {
+    setOutputs([]);
     void reload();
     return () => {
       seqRef.current += 1;
       abortRef.current?.abort();
     };
-  }, [reload]);
+  }, [reload, userId]);
 
   return { outputs, allowed, loading, error, reload };
 }

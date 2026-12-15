@@ -26,6 +26,7 @@ import { go, goPath } from '../shell/routes';
 import { useNavFacts } from '../shell/nav-facts';
 import { surfaceVisible, type SurfaceId } from '../lib/unfinished-model';
 import { useWorkspace } from '../data/workspace';
+import { useSession } from '../data/session';
 import { useOptionalActiveTasks } from '../data/active-tasks';
 import { useAgentsAvailable } from '../data/agents-availability';
 import {
@@ -74,6 +75,8 @@ function downloadMarkdown(title: string, markdown: string): void {
 export function MakeSurface() {
   const t = useT();
   const facts = useNavFacts();
+  const { user } = useSession();
+  const userId = user?.id ?? '';
   const agentsAvailable = useAgentsAvailable();
   const { projects, chats } = useWorkspace();
   const liveCodeTasks = useOptionalActiveTasks()?.tasks ?? [];
@@ -82,8 +85,8 @@ export function MakeSurface() {
 
   // Pages & Spaces quick-create + preview state
   const [selectedSpaceId, setSelectedSpaceId] = useState('');
-  const spacesState = useMakeSpaces(Boolean(facts.spacesAvailable), selectedSpaceId);
-  const outputsState = useMakeOutputs(agentsAvailable);
+  const spacesState = useMakeSpaces(Boolean(facts.spacesAvailable), selectedSpaceId, userId);
+  const outputsState = useMakeOutputs(agentsAvailable, userId);
   const [newSpaceName, setNewSpaceName] = useState('');
   const [creatingSpace, setCreatingSpace] = useState(false);
   const [pageTitle, setPageTitle] = useState('');
@@ -116,6 +119,17 @@ export function MakeSurface() {
       setSelectedSpaceId(spacesState.spaces[0]!.id);
     }
   }, [spacesState.spaces, selectedSpaceId]);
+
+  useEffect(() => {
+    previewSeqRef.current += 1;
+    previewAbortRef.current?.abort();
+    setPreviewKey(null);
+    setPreviewError(null);
+    setPreviewLoading(false);
+    setSelectedSpaceId('');
+    setSavedOutputIds({});
+    setOutputActionError(null);
+  }, [userId]);
 
   useEffect(() => () => {
     previewSeqRef.current += 1;
@@ -611,7 +625,7 @@ export function MakeSurface() {
                 </div>
               )}
 
-              {showAgentOutputs && visibleOutputs.length === 0 && visibleSandbox.length === 0 && !outputsState.loading ? (
+              {showAgentOutputs && !outputsState.error && visibleOutputs.length === 0 && visibleSandbox.length === 0 && !outputsState.loading ? (
                 <p data-make-outputs-empty="" className="rounded-lg bg-surface p-4 text-sm text-fg-subtle">
                   {needle ? t('shell.make.noMatch') : t('shell.make.outputsEmpty')}
                 </p>
