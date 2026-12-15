@@ -18,15 +18,15 @@
 //! `POST /api/agents/runs/{id}/cancel|archive`, `GET|PUT /api/agents/settings`,
 //! `POST /api/agents/stop`, `GET /api/agents/audit?before=&limit=`,
 //! `GET|PUT /api/admin/agents`, `POST /api/admin/agents/stop`.
-use crate::agents_runner::{BRIEF_STEPS, Service, TaskSpec};
-use crate::{App, identity, reply};
+use crate::agents_runner::{Service, TaskSpec, BRIEF_STEPS};
+use crate::{identity, reply, App};
 use axum::{
     body::Body,
     http::{Method, Request, Response, StatusCode},
     response::IntoResponse,
 };
 use base64::Engine as _;
-use serde_json::{Map, Value, json};
+use serde_json::{json, Map, Value};
 use server_agents::{Admin, Run, Settings};
 use server_auth::Role;
 use std::sync::Arc;

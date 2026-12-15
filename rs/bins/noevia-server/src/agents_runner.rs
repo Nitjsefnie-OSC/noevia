@@ -32,8 +32,8 @@
 //! - The facts reach the model inside prompt-framing's untrusted-data frame; the answer is checked
 //!   strictly (server-agents `brief::parse`) and, when rejected, the plain facts are posted instead.
 //! - Audit: run start/end/cancel, every model call (model id only), settings and stops; no text.
-use serde_json::{Value, json};
-use server_agents::{Audit, NewEvent, Store, brief};
+use serde_json::{json, Value};
+use server_agents::{brief, Audit, NewEvent, Store};
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
@@ -41,7 +41,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tokio::sync::{Notify, watch};
+use tokio::sync::{watch, Notify};
 
 pub type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -1272,8 +1272,8 @@ mod tests;
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod task_tests {
     use super::*;
-    use std::sync::Mutex as StdMutex;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Mutex as StdMutex;
 
     struct CapturingEngine {
         ready: AtomicBool,
