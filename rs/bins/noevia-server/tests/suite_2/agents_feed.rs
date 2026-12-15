@@ -721,24 +721,30 @@ async fn run_brief_now_waits_without_a_model_shows_its_steps_and_the_kill_switch
 }
 
 #[tokio::test]
-async fn a_restart_marks_an_unfinished_run_interrupted() {
+async fn a_restart_resumes_a_queued_run_and_interrupts_a_started_one() {
     let d = tempfile::tempdir().unwrap();
     seed_database(d.path());
     let (addr, stop) = start(d.path(), &[ON]).await;
     allow_a(addr).await;
     let _ = stop.send(());
-    // A run the dead front left behind: queued, and nobody holds the run lock. (A run of a live front
-    // keeps the lock, and a front that starts meanwhile leaves it alone: runner tests.)
-    let run = server_agents::Store::open(d.path())
-        .unwrap()
+    // A run the dead front left behind, and nobody holds the run lock. (A run of a live front keeps the
+    // lock, and a front that starts meanwhile leaves it alone: runner tests.) A user has one active
+    // run at a time, so the two cases go one after the other. First one that had started.
+    let store = server_agents::Store::open(d.path()).unwrap();
+    let started = store
         .create_run(QA_A, "brief", "manual", "brief", "t", 1_000)
         .unwrap()
         .unwrap();
+    assert!(store
+        .set_state(QA_A, &started, "running", None, 1_001)
+        .unwrap());
+    drop(store);
     let (addr, stop) = start(d.path(), &[ON]).await;
+    // It is not replayed: interrupted by the restart.
     let detail = call(
         addr,
         "GET",
-        &format!("/api/agents/runs/{run}"),
+        &format!("/api/agents/runs/{started}"),
         COOKIE_A,
         "",
     )
@@ -746,6 +752,25 @@ async fn a_restart_marks_an_unfinished_run_interrupted() {
     .1;
     assert_eq!(detail["state"], "interrupted");
     assert_eq!(detail["errorCode"], "restart");
+    let _ = stop.send(());
+    // Then one that never started: it changed nothing, so it waits for its turn again (noevia#3897).
+    let queued = server_agents::Store::open(d.path())
+        .unwrap()
+        .create_run(QA_A, "brief", "manual", "brief", "t", 2_000)
+        .unwrap()
+        .unwrap();
+    let (addr, stop) = start(d.path(), &[ON]).await;
+    let detail = call(
+        addr,
+        "GET",
+        &format!("/api/agents/runs/{queued}"),
+        COOKIE_A,
+        "",
+    )
+    .await
+    .1;
+    assert_eq!(detail["state"], "queued");
+    assert!(detail["errorCode"].is_null(), "{detail}");
     let _ = stop.send(());
 }
 
