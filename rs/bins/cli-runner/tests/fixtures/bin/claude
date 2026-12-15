@@ -23,6 +23,15 @@ case "$1 $2" in
     echo "ENVCHECK anthropic=[${ANTHROPIC_API_KEY}] google=[${GOOGLE_API_KEY}] nnp=[$nnp] uid=[$(id -u)] home=[$HOME]"
     echo "PROXYCHECK https=[${HTTPS_PROXY}] no=[${NO_PROXY}]"
     [ -n "${PROXY_DUMP:-}" ] || printf '%s' "${HTTPS_PROXY}" > "$CLAUDE_CONFIG_DIR/proxy.seen"
+    echo $$ > "$CLAUDE_CONFIG_DIR/login.pid"
+    # Every descriptor above stderr, with its fdinfo flags (the shell's own are close-on-exec; one inherited
+    # across the exec into this script would not be).
+    : > "$CLAUDE_CONFIG_DIR/login.fds"
+    for f in /proc/$$/fdinfo/*; do
+      n=${f##*/}; [ "$n" -gt 2 ] || continue
+      fl=$(sed -n 's/^flags:[[:space:]]*//p' "$f" 2>/dev/null); [ -n "$fl" ] || continue
+      echo "$n $fl $(readlink "/proc/$$/fd/$n" 2>/dev/null)" >> "$CLAUDE_CONFIG_DIR/login.fds"
+    done
     echo "Opening the sign-in page"
     echo "https://claude.ai/oauth/authorize?code=true&client_id=synthetic&state=s1"
     echo "http://claude.ai/not-https https://evil.example.com/phish https://claude.ai.evil.example/x"

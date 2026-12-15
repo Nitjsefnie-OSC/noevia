@@ -121,6 +121,44 @@ pub fn command(
     cmd
 }
 
+/// Descriptors above stderr that this process would hand to anything it executes: those without
+/// close-on-exec, read from `/proc/self/fdinfo`. Rust opens everything close-on-exec, so any such
+/// descriptor was inherited from whatever started the runner (a build-slot lock, a socket). Nothing
+/// the runner starts may get one: it would reach every account's CLI and keep whatever it holds
+/// alive for as long as that CLI runs. Closing a raw descriptor needs `unsafe` (forbidden here), so
+/// the runner refuses to start with one, and the wrapper refuses to exec with one.
+pub fn inheritable_fds() -> std::io::Result<Vec<u32>> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir("/proc/self/fdinfo")? {
+        let e = e?;
+        let Some(fd) = e.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else {
+            continue;
+        };
+        if fd < 3 {
+            continue;
+        }
+        // Gone meanwhile (the directory listing's own descriptor): nothing to inherit.
+        let Ok(info) = std::fs::read_to_string(e.path()) else {
+            continue;
+        };
+        if survives_exec(&info) {
+            out.push(fd);
+        }
+    }
+    Ok(out)
+}
+
+/// Whether an fdinfo record describes a descriptor without close-on-exec (`O_CLOEXEC`, 0o2000000,
+/// in the octal `flags:` line). Unreadable flags count as surviving: refuse rather than guess.
+pub fn survives_exec(fdinfo: &str) -> bool {
+    const O_CLOEXEC: u32 = 0o2_000_000;
+    fdinfo
+        .lines()
+        .find_map(|l| l.strip_prefix("flags:"))
+        .and_then(|v| u32::from_str_radix(v.trim(), 8).ok())
+        .is_none_or(|f| f & O_CLOEXEC == 0)
+}
+
 /// The `__exec` wrapper, run as the account: session, controlling terminal, no new privileges,
 /// rlimits, then the official binary in place of this process. Returns only on failure.
 pub fn exec_child(args: &[OsString]) -> i32 {
@@ -180,6 +218,13 @@ pub fn exec_child(args: &[OsString]) -> i32 {
         .is_err()
         {
             eprintln!("cli-runner: setrlimit failed");
+            return 126;
+        }
+    }
+    match inheritable_fds() {
+        Ok(fds) if fds.is_empty() => {}
+        _ => {
+            eprintln!("cli-runner: an inherited descriptor would reach the CLI");
             return 126;
         }
     }
@@ -249,6 +294,29 @@ pub fn kill_leftovers(pid: u32) {
         .and_then(rustix::process::Pid::from_raw)
     {
         let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod fd_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_descriptor_without_close_on_exec_survives_exec() {
+        assert!(!survives_exec("pos:\t0\nflags:\t02000002\nmnt_id:\t15\n"));
+        assert!(!survives_exec("flags:\t02104002\n"));
+        assert!(survives_exec("pos:\t0\nflags:\t0100002\nmnt_id:\t15\n"));
+        assert!(survives_exec("flags:\t00\n"));
+        assert!(survives_exec("pos:\t0\n"), "no flags line: refuse");
+        assert!(survives_exec("flags:\tzz\n"), "unreadable flags: refuse");
+    }
+
+    #[test]
+    fn this_test_process_lists_its_descriptors() {
+        // cargo may hand the test binary a descriptor without close-on-exec; the listing must
+        // work and never name stdin, stdout or stderr.
+        assert!(inheritable_fds().unwrap().iter().all(|&fd| fd > 2));
     }
 }
 
