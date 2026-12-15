@@ -1169,6 +1169,41 @@ async fn r9_the_trailing_slash_path_is_not_a_slot_route() {
 
 /// R4: a slot bound to an administrator's private row serves that administrator only. Another
 /// administrator binding it is refused exactly like an id that does not exist.
+/// #3977: the account's own (private) ChatGPT sign-in row is never bound to a slot or named in an overflow by `PUT`,
+/// whatever the web client hides: a personal subscription serves only the turns its owner starts.
+#[tokio::test]
+async fn a_private_sign_in_row_can_never_serve_a_slot_or_an_overflow() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path());
+    let user_dir = dir.path().join("users").join(A);
+    std::fs::create_dir_all(&user_dir).unwrap();
+    std::fs::write(
+        user_dir.join("providers.json"),
+        r#"{"providers":[{"id":"chatgpt-oauth","kind":"chatgpt-oauth","label":"ChatGPT","shared":false,"external":true,"apiKey":""}]}"#,
+    )
+    .unwrap();
+    let f = front(dir.path(), true, false).await;
+    for slot in ["cloud_frontier", "creative"] {
+        let w = put(
+            &f,
+            SLOTS,
+            json!({"generation": 0, "slots": {slot: {"providerId": "chatgpt-oauth", "modelId": "gpt-x"}}}),
+        )
+        .await;
+        assert_eq!(w.status, 400, "{slot}: {}", w.body);
+        assert_eq!(w.body["code"], "unknown_provider", "{slot}: {}", w.body);
+    }
+    let w = put(
+        &f,
+        SLOTS,
+        json!({"generation": 0, "slots": {"creative": {"policy": {"overflowOrder": ["cloud:chatgpt-oauth"]}}}}),
+    )
+    .await;
+    assert_eq!(w.status, 400, "{}", w.body);
+    assert_eq!(w.body["code"], "overflow_invalid", "{}", w.body);
+    assert!(!file_of(&f).exists(), "nothing was written");
+}
+
 #[tokio::test]
 async fn r4_a_private_provider_serves_only_its_owner() {
     let dir = tempfile::tempdir().unwrap();

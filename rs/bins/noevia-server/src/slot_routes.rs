@@ -607,7 +607,8 @@ fn provider_fact(app: &App, row: &ViewRow, default_id: &str, owner: &str) -> Pro
         driver: driver.to_owned(),
         driver_label,
         enabled,
-        selectable: !(chatgpt && shared),
+        // #3977: a sign-in row, private or shared, never serves a slot or an overflow.
+        selectable: !provider_routes::is_sign_in_row(raw),
         private: !(is_default || shared),
         member_visible: (is_default || shared) && !chatgpt,
         catalogue,
