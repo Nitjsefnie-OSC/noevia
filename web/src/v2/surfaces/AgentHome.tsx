@@ -26,7 +26,6 @@ import type { AgentsBackendState, AgentsSummary, ApprovalState } from '../data/a
 import type { AgentTask, TaskLink, TaskState } from '../data/agents-types';
 import { useT } from '../i18n';
 import { surfaceLabel } from '../i18n/labels';
-import { formatCount } from '../i18n/format';
 import '../i18n/agents';
 import '../i18n/common';
 import '../i18n/shell';
@@ -480,12 +479,6 @@ export function AgentHome({
       )}
 
       {live && <BriefingScheduleLine />}
-      {live && backend.settings && backend.settings.dailyTokenCap > 0 && (
-        <details data-agent-usage="" className="mt-2 text-center text-xs text-fg-subtle">
-          <summary className="cursor-pointer select-none">{t('agents.home.usage')}</summary>
-          <p className="mt-1">{t('agents.ctl.tokens', { used: formatCount(backend.settings.usedToday), cap: formatCount(backend.settings.dailyTokenCap) })}</p>
-        </details>
-      )}
 
       {ctlNote && (
         <p role={ctlNote.tone === 'error' ? 'alert' : 'status'} data-agent-note="" className={cn('under', ctlNote.tone === 'error' && 'text-danger')}>

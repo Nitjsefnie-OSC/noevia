@@ -79,7 +79,7 @@ async function desktop(browser, base) {
   check(same(seen.chat.foot, seen.agents.foot) && same(seen.chat.foot, seen.diary.foot), `the foot is identical in every mode (${seen.chat.foot.join(', ')})`);
   check(seen.chat.foot.length === 1 && /^Account/.test(seen.chat.foot[0]), 'the foot is one profile button');
   check(seen.chat.top[0] === seen.agents.top[0] && /Search/.test(seen.chat.top[0]), `Search is first in the top part in Chat and Agents (${seen.chat.top[0]})`);
-  check(/New chat/i.test(seen.chat.top[1] || '') && /New task/i.test(seen.agents.top[1] || ''), `one primary action, named for the mode (${seen.chat.top[1]} / ${seen.agents.top[1]})`);
+  check(/New chat/i.test(seen.chat.top[1] || '') && /Everything/i.test(seen.agents.top[1] || ''), `one primary action, named for the mode (${seen.chat.top[1]} / ${seen.agents.top[1]})`);
   for (const mode of ['chat', 'agents', 'diary']) {
     const bad = seen[mode].all.filter((l) => OLD_ROWS.test(l));
     check(bad.length === 0, `${mode}: no More fold and no Models / Hermes / Scheduled / Assistants / Settings rows (${bad.join(', ') || 'none'})`);

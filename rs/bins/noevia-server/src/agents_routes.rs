@@ -225,6 +225,7 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         let res = match (m, ch_rest) {
             (Method::GET, []) => channels_list(svc, user).await,
             (Method::POST, []) => channels_create(svc, user, body).await,
+            (Method::PATCH, [id]) => channels_update(svc, user, (*id).to_owned(), body).await,
             (Method::DELETE, [id]) => channels_delete(svc, user, (*id).to_owned()).await,
             _ => Err(Box::new(not_found())),
         };
@@ -417,9 +418,14 @@ async fn runs(svc: Arc<Service>, user: String, q: Vec<(String, String)>) -> Answ
         Some("all") => None,
         Some(_) => return Err(Box::new(bad("archived must be 0, 1 or all", "bad_query"))),
     };
+    let channel = param(&q, "channel").map(str::to_owned);
     let n = limit(&q)?;
     let now = identity::now_ms();
-    let list = blocking(move || svc.store.runs(&user, state.as_deref(), archived, n)).await?;
+    let list = blocking(move || {
+        svc.store
+            .runs_in_channel(&user, state.as_deref(), archived, channel.as_deref(), n)
+    })
+    .await?;
     Ok(ok(
         json!({"runs": list.iter().map(|r| r.summary_json(now)).collect::<Vec<_>>()}),
     ))
@@ -532,7 +538,7 @@ async fn create(svc: Arc<Service>, user: String, body: Body) -> Answer {
             for k in o.keys() {
                 if !matches!(
                     k.as_str(),
-                    "kind" | "prompt" | "harness" | "effort" | "approval" | "clientSentAt" | "clientTimeZone"
+                    "kind" | "prompt" | "harness" | "effort" | "approval" | "clientSentAt" | "clientTimeZone" | "channel"
                 ) {
                     return Err(Box::new(bad("Unknown field in task request.", "bad_field")));
                 }
@@ -610,6 +616,39 @@ async fn create(svc: Arc<Service>, user: String, body: Body) -> Answer {
                     )));
                 }
             }
+            let (channel_name, channel_context) = match o.get("channel") {
+                None | Some(Value::Null) => (None, None),
+                Some(Value::String(raw_ch)) => {
+                    let norm = raw_ch.trim().to_ascii_lowercase();
+                    if norm.is_empty()
+                        || norm.len() > 40
+                        || !norm
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                    {
+                        return Err(Box::new(bad("Invalid channel name.", "bad_channel")));
+                    }
+                    let s_ch = Arc::clone(&svc);
+                    let u_ch = user.clone();
+                    let lookup = norm.clone();
+                    let found =
+                        blocking(move || s_ch.store.channel_by_name(&u_ch, &lookup)).await?;
+                    let Some(ch) = found else {
+                        return Err(Box::new(not_found()));
+                    };
+                    (
+                        Some(ch.name),
+                        Some(crate::agents_runner::ChannelContext {
+                            channel_id: ch.id,
+                            project_id: ch.project_id,
+                            memory_namespace: ch.memory_namespace,
+                            worker_lane: ch.worker_lane,
+                            persona_prompt: ch.persona_prompt,
+                        }),
+                    )
+                }
+                _ => return Err(Box::new(bad("Invalid channel name.", "bad_channel"))),
+            };
             let spec = TaskSpec {
                 prompt: prompt.to_owned(),
                 harness,
@@ -623,6 +662,8 @@ async fn create(svc: Arc<Service>, user: String, body: Body) -> Answer {
                     .and_then(Value::as_str)
                     .filter(|z| chat_prepare::time::zone(z).is_some())
                     .map(str::to_owned),
+                channel: channel_name,
+                channel_context,
             };
             let s = Arc::clone(&svc);
             let u = user.clone();
@@ -1858,6 +1899,10 @@ fn channel_json(c: &server_agents::Channel) -> Value {
         "id": c.id,
         "name": c.name,
         "createdAt": c.created_at,
+        "projectId": c.project_id,
+        "memoryNamespace": c.memory_namespace,
+        "personaPrompt": c.persona_prompt,
+        "workerLane": c.worker_lane,
     })
 }
 
@@ -1879,10 +1924,56 @@ async fn channels_create(svc: Arc<Service>, user: String, body: Body) -> Answer 
             "bad_channel_name",
         )));
     }
+    let persona_prompt = match o.get("personaPrompt") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.chars().count() > 4096 {
+                return Err(Box::new(bad(
+                    "personaPrompt must be at most 4096 characters",
+                    "bad_persona_prompt",
+                )));
+            }
+            trimmed.to_owned()
+        }
+        _ => {
+            return Err(Box::new(bad(
+                "personaPrompt must be a string",
+                "bad_persona_prompt",
+            )));
+        }
+    };
     let name = raw.to_ascii_lowercase();
     let now = identity::now_ms();
-    let created = blocking(move || svc.store.create_channel(&user, &name, now)).await?;
+    let created = blocking(move || svc.store.create_channel_with(&user, &name, &persona_prompt, now)).await?;
     Ok(reply::json(StatusCode::CREATED, &json!({ "channel": channel_json(&created) }), true))
+}
+
+async fn channels_update(svc: Arc<Service>, user: String, id: String, body: Body) -> Answer {
+    let o = object(body).await?;
+    let persona_prompt = match o.get("personaPrompt") {
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.chars().count() > 4096 {
+                return Err(Box::new(bad(
+                    "personaPrompt must be at most 4096 characters",
+                    "bad_persona_prompt",
+                )));
+            }
+            trimmed.to_owned()
+        }
+        _ => {
+            return Err(Box::new(bad(
+                "personaPrompt must be a string",
+                "bad_persona_prompt",
+            )));
+        }
+    };
+    let updated = blocking(move || svc.store.update_channel_persona(&user, &id, &persona_prompt)).await?;
+    let Some(ch) = updated else {
+        return Err(Box::new(not_found()));
+    };
+    Ok(ok(json!({ "channel": channel_json(&ch) })))
 }
 
 async fn channels_delete(svc: Arc<Service>, user: String, id: String) -> Answer {

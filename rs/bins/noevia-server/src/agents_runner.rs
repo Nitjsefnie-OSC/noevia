@@ -196,6 +196,18 @@ pub struct Service {
     resume: Mutex<Option<(String, String)>>,
 }
 
+/// 1:1 isolated backing-store context bound to a task launched inside a `#channel`.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelContext {
+    pub channel_id: String,
+    pub project_id: String,
+    pub memory_namespace: String,
+    pub worker_lane: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub persona_prompt: String,
+}
+
 /// Validated free-text task dispatch parameters from `POST /api/agents/runs` (`kind: "task"`).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct TaskSpec {
@@ -208,6 +220,12 @@ pub struct TaskSpec {
     pub client_sent_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time_zone: Option<String>,
+    /// Optional `#channel` slug that owns this run (defaults to `"tasks"` when omitted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
+    /// Isolated 1:1 backing-store context when dispatched inside a channel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel_context: Option<ChannelContext>,
 }
 
 /// How a run stopped before it was done.
@@ -684,10 +702,11 @@ impl Service {
                 Err(_) => return Ok(Err(server_agents::Refusal::Busy)),
             },
         };
+        let run_channel = spec.channel.as_deref().unwrap_or("tasks");
         let (made, lock_opt) = match self.lock.clone() {
             None => (
                 self.store
-                    .create_run_with(user, "task", trigger, "tasks", title, now, true, true)?,
+                    .create_run_with(user, "task", trigger, run_channel, title, now, true, true)?,
                 None,
             ),
             Some(path) => match open_lock(&path, Duration::ZERO) {
@@ -695,7 +714,7 @@ impl Service {
                     self.store.recover(now)?;
                     (
                         self.store.create_run_with(
-                            user, "task", trigger, "tasks", title, now, false, true,
+                            user, "task", trigger, run_channel, title, now, false, true,
                         )?,
                         Some(lock),
                     )
@@ -1184,6 +1203,10 @@ impl Service {
             let now = crate::identity::now_ms();
             // The brief and the run's end in one transaction: a run that ended meanwhile (cancelled,
             // stopped, interrupted) posts nothing.
+            let post_channel = spec
+                .as_ref()
+                .and_then(|s| s.channel.as_deref())
+                .unwrap_or(BRIEF_CHANNEL);
             let posted = self
                 .store
                 .finish_with_feed(
@@ -1192,7 +1215,7 @@ impl Service {
                     server_agents::NewFeed {
                         run_id: Some(run),
                         kind: "briefing",
-                        channel: BRIEF_CHANNEL,
+                        channel: post_channel,
                         title: &b.title,
                         body: &b.body(source),
                     },
@@ -1382,6 +1405,8 @@ fn start_scheduled(svc: &Arc<Service>, due: &crate::agent_schedules::Due) -> &'s
                 approval: "ask".to_owned(),
                 client_sent_at: None,
                 time_zone: Some(due.timezone.clone()),
+                channel: None,
+                channel_context: None,
             },
             "schedule",
         )
@@ -1420,9 +1445,21 @@ pub fn frame(facts: &Value) -> String {
 }
 
 fn task_request_body(model: &str, spec: &TaskSpec, attachments: &[(String, String)]) -> Value {
+    let mut system_msg = "Execute the user's task carefully and concisely.".to_owned();
+    if let Some(ctx) = &spec.channel_context {
+        if !ctx.persona_prompt.trim().is_empty() {
+            system_msg.push_str("\n\nChannel specialty instructions (isolated to this channel):\n");
+            system_msg.push_str(ctx.persona_prompt.trim());
+        }
+    }
+    let channel_prefix = spec
+        .channel
+        .as_deref()
+        .map(|ch| format!(", channel: #{ch}"))
+        .unwrap_or_default();
     let mut user_msg = format!(
-        "Task (harness: {}, effort: {}, approval: {}):\n{}",
-        spec.harness, spec.effort, spec.approval, spec.prompt
+        "Task (harness: {}, effort: {}, approval: {}{}):\n{}",
+        spec.harness, spec.effort, spec.approval, channel_prefix, spec.prompt
     );
     if !attachments.is_empty() {
         user_msg.push_str("\n\nAttachments:");
@@ -1436,7 +1473,7 @@ fn task_request_body(model: &str, spec: &TaskSpec, attachments: &[(String, Strin
         "max_tokens": MAX_TOKENS,
         "reasoning_effort": spec.effort,
         "messages": [
-            {"role": "system", "content": "Execute the user's task carefully and concisely."},
+            {"role": "system", "content": system_msg},
             {"role": "user", "content": user_msg},
         ],
     })
@@ -1550,6 +1587,8 @@ mod task_tests {
             approval: "ask".to_owned(),
             client_sent_at: None,
             time_zone: None,
+            channel: None,
+            channel_context: None,
         };
         let run_id = svc
             .create_task("alice", "Audit release notes", spec)

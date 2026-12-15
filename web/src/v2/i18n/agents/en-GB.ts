@@ -361,5 +361,15 @@ export const EN_GB_AGENTS = {
   "agents.feed.openTasks": "Tasks",
   "agents.feed.inspectRun": "Inspect run",
   "agents.feed.aria": "Agents feed",
+  "agents.channel.composerPlaceholder": "Message #{name}",
+  "agents.channel.isolatedNote": "Isolated space",
+  "agents.channel.editPersona": "Specialty",
+  "agents.channel.personaPlaceholder": "Describe this channel's specialty, rules, or persona…",
+  "agents.channel.savePersona": "Save specialty",
+  "agents.channel.notFound": "This channel isn't here any more.",
+  "agents.channel.backToEverything": "Back to Everything",
+  "agents.channel.emptyTitle": "Ready in #{name}",
+  "agents.channel.emptyBody": "Work here stays in its own context and memory — it won't interfere with other channels.",
+  "agents.channel.specialtyLabel": "Specialty",
 };
 export type AgentsKey = keyof typeof EN_GB_AGENTS;

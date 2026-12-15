@@ -102,15 +102,27 @@ async function runViewport(browser, base, opts) {
     check(await pill.isVisible(), `${tag}: mobile Tasks pill visible`);
     const pillText = (await pill.innerText()).trim();
     const pillCount = /(\d+)/.exec(pillText)?.[1] ?? '';
-    await shot(p, `fix-l41-d2-mobile-${tag}`);
+    await shot(p, `fix-l41-d3-mobile-${tag}`);
     await tap(pill);
     await p.locator('[data-tasks-panel]').waitFor({ state: 'visible', timeout: 10000 });
     const importantRows = await p.locator('[data-tasks-panel] [data-tasks-group="important"] [data-tasks-panel-row]').count();
     check(pillCount !== '' && Number(pillCount) === importantRows, `${tag}: mobile pill (${pillText}) matches Tasks panel Important row count (${importantRows})`);
-    await shot(p, `fix-l41-d2-mobile-drawer-${tag}`);
+    await shot(p, `fix-l41-d3-mobile-drawer-${tag}`);
   } else {
     await p.locator('[data-tasks-panel]').waitFor({ state: 'visible', timeout: 10000 });
-    await shot(p, `fix-l41-d2-desktop-${tag}`);
+    await p.locator('[data-rail-channel="ops"]').waitFor({ state: 'visible', timeout: 10000 });
+    // D3 rail: exact 3 top items (Everything, Tasks, Make), #Channels, and Sessions
+    const topItems = await p.locator('nav[data-rail-mode="agents"] .side-top button, nav[data-rail-mode="agents"] [data-rail-list="agents"] > .nav-i').evaluateAll((els) =>
+      els.map((e) => (e.textContent || '').trim().replace(/\d+$/, '').trim()).filter((t) => t && !/^Search chats/.test(t)),
+    );
+    check(JSON.stringify(topItems) === JSON.stringify(['Everything', 'Tasks', 'Make']), `${tag}: exact 3 top rail items (${topItems.join(', ')})`);
+    check(await p.locator('[data-rail-channel="ops"]').count() === 1 && await p.locator('[data-rail-channel="research"]').count() === 1, `${tag}: #Channels listed in Agents rail`);
+    check(await p.locator('[data-agent-sessions]').count() === 1, `${tag}: Sessions section rendered in Agents rail`);
+    // D3 polish #1: feed cards match bare composer column width
+    const cardBox = await p.locator('[data-feed-card="approval"]').first().boundingBox();
+    const compBox = await p.locator('[data-bare-composer]').boundingBox();
+    check(Boolean(cardBox && compBox && Math.abs(cardBox.width - compBox.width) <= 2), `${tag}: feed card width (${Math.round(cardBox?.width || 0)}px) matches bare composer width (${Math.round(compBox?.width || 0)}px)`);
+    await shot(p, `fix-l41-d3-desktop-${tag}`);
   }
 
   // Consistency check: single right TasksPanel has all active runs + code tasks
@@ -137,6 +149,21 @@ async function runViewport(browser, base, opts) {
   await p.locator('[data-feed-card="user"]').waitFor({ state: 'visible', timeout: 10000 });
   await p.locator('[data-feed-card="agent-route"] [data-draft-open-task]').waitFor({ state: 'visible', timeout: 10000 });
   check(posts.length === 1, `${tag}: bare composer started one real task`);
+
+  if (!phone) {
+    // D3: clicking #ops opens isolated channel view (scoped header + composer placeholder + zero leakage)
+    await tap(p.locator('[data-rail-channel="ops"]'));
+    await p.locator('[data-channel-header="ops"]').waitFor({ state: 'visible', timeout: 10000 });
+    check(await p.locator('textarea#agent-home-draft').getAttribute('placeholder') === 'Message #ops', `${tag}: #ops composer placeholder scoped`);
+    check(await p.locator('[data-feed-card="user"]').count() === 0, `${tag}: Everything session turn does not bleed into #ops`);
+    await shot(p, `fix-l41-d3-channel-${tag}`);
+
+    // D3 polish #2: Usage today is reachable in Models > Usage (#/engine/usage)
+    await p.goto(`${base}/ui-v2.html#/engine/usage`);
+    await p.locator('[data-models-agent-usage]').waitFor({ state: 'visible', timeout: 10000 });
+    const usageText = await p.locator('[data-models-agent-usage]').innerText();
+    check(/508 of 300,000 tokens today/.test(usageText), `${tag}: Models > Usage shows Agents Usage today (${usageText.replace(/\s+/g, ' ').trim()})`);
+  }
 
   check(errors.length === 0, `${tag}: zero page errors${errors.length ? ` (${errors.join('; ')})` : ''}`);
   await ctx.close();

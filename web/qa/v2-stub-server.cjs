@@ -2471,7 +2471,7 @@ http.createServer(async (req, res) => {
     if (addApproval) state.agentsFeed.unshift({ id: 'abcdefabcdefabcdefabcdefabcdef12', kind: 'approval', channel: 'brief', title: 'QA approval', createdAt: Date.now(), readAt: null, dismissedAt: null, agent: 'Noevia agent', action: 'restart worker', detail: 'Injected by the stub.', approval: { id: 'qa-ap-1', state: 'open' } });
     return json({ ok: true, flags: state.agentsFlags });
   }
-  if (p.startsWith('/api/agents/') || p === '/api/agents') {
+  if (p.startsWith('/api/agents/') || p === '/api/agents' || p === '/api/channels' || p.startsWith('/api/channels/')) {
     const mode = process.env.AGENTS_BACKEND || '';
     // Off or not allowed: every agents path is the same 404 as any unknown path (contract).
     // QA_AGENTS_MEMBERS=1 opens the synthetic agent states to every signed-in account, so a member with Agents access can be tested.
@@ -2533,14 +2533,59 @@ http.createServer(async (req, res) => {
       state.agentsCalls = (state.agentsCalls || []).concat(`${m[2]}:${m[1]}`);
       return json({ ok: true });
     }
+    if (p === '/api/channels' && req.method === 'GET') {
+      if (!state.agentsChannels) {
+        state.agentsChannels = [
+          {
+            id: 'ch_qa_ops', name: 'ops', createdAt: Date.now() - 86400000,
+            projectId: 'chanproj_ch_qa_ops', memoryNamespace: 'chan:qa:ch_qa_ops',
+            personaPrompt: 'Monitor synthetic health and storage backups.', workerLane: 'lane_ch_qa_ops',
+          },
+          {
+            id: 'ch_qa_research', name: 'research', createdAt: Date.now() - 43200000,
+            projectId: 'chanproj_ch_qa_research', memoryNamespace: 'chan:qa:ch_qa_research',
+            personaPrompt: 'Summarise synthetic notes and open questions.', workerLane: 'lane_ch_qa_research',
+          },
+        ];
+      }
+      return json({ channels: state.agentsChannels });
+    }
+    if (p === '/api/channels' && req.method === 'POST') {
+      if (!state.agentsChannels) state.agentsChannels = [];
+      const raw = typeof b.name === 'string' ? b.name.trim().toLowerCase() : '';
+      if (!raw || raw.length > 40 || !/^[a-z0-9_-]+$/.test(raw)) return json({ error: 'bad channel name', code: 'bad_channel_name' }, 400);
+      if (state.agentsChannels.some((c) => c.name === raw)) return json({ error: 'already exists', code: 'conflict' }, 409);
+      const id = `ch_${hex().slice(0, 12)}`;
+      const ch = {
+        id, name: raw, createdAt: Date.now(),
+        projectId: `chanproj_${id}`, memoryNamespace: `chan:qa:${id}`,
+        personaPrompt: typeof b.personaPrompt === 'string' ? b.personaPrompt.trim() : '',
+        workerLane: `lane_${id}`,
+      };
+      state.agentsChannels.push(ch);
+      return json({ channel: ch }, 201);
+    }
+    if ((m = /^\/api\/channels\/([^/]+)$/.exec(p)) && req.method === 'PATCH') {
+      const ch = (state.agentsChannels || []).find((c) => c.id === m[1]);
+      if (!ch) return json({ error: 'not found' }, 404);
+      ch.personaPrompt = typeof b.personaPrompt === 'string' ? b.personaPrompt.trim() : '';
+      return json({ channel: ch });
+    }
+    if ((m = /^\/api\/channels\/([^/]+)$/.exec(p)) && req.method === 'DELETE') {
+      const before = (state.agentsChannels || []).length;
+      state.agentsChannels = (state.agentsChannels || []).filter((c) => c.id !== m[1]);
+      if (state.agentsChannels.length === before) return json({ error: 'not found' }, 404);
+      return json({ deleted: true });
+    }
     if (p === '/api/agents/runs' && req.method === 'GET') {
       state.agentsLog.list.push(Date.now());
       const st = url.searchParams.get('state') || '';
       const arch = url.searchParams.get('archived') || '0';
+      const ch = url.searchParams.get('channel') || '';
       if (st && !['queued', 'running', 'needs-input', 'done', 'failed', 'cancelled', 'interrupted'].includes(st)) return json({ error: 'bad state', code: 'bad_query' }, 400);
       if (!['0', '1', 'all'].includes(arch)) return json({ error: 'bad archived', code: 'bad_query' }, 400);
       const limit = Number(url.searchParams.get('limit') || 50);
-      const runs = state.agentsRuns.filter((r) => (!st || r.state === st) && (arch === 'all' || (arch === '1') === !!r.archived)).sort((x, y) => y.createdAt - x.createdAt).slice(0, limit);
+      const runs = state.agentsRuns.filter((r) => (!st || r.state === st) && (!ch || r.channel === ch) && (arch === 'all' || (arch === '1') === !!r.archived)).sort((x, y) => y.createdAt - x.createdAt).slice(0, limit);
       return json({ runs: runs.map((r) => ({ ...r, elapsedMs: r.state === 'running' ? Date.now() - r.startedAt : r.elapsedMs })) });
     }
     const attMatch = p.match(/^\/api\/agents\/runs\/([^/]+)\/attachments$/);
@@ -2575,10 +2620,11 @@ http.createServer(async (req, res) => {
         const title = prompt.split(/\r?\n/).map((l) => l.trim()).find(Boolean)?.slice(0, 80) || 'Task';
         if (!state.qaTaskAttachments) state.qaTaskAttachments = new Map();
         state.qaTaskAttachments.set(id, []);
+        const runChannel = typeof b.channel === 'string' && b.channel.trim() ? b.channel.trim().toLowerCase() : 'tasks';
         state.agentsRuns.unshift({
-          id, title, channel: 'tasks', state: 'queued', elapsedMs: 0, bucket: 'active', trigger: 'manual', kind: 'task',
+          id, title, channel: runChannel, state: 'queued', elapsedMs: 0, bucket: 'active', trigger: 'manual', kind: 'task',
           createdAt: Date.now(), archived: false, startedAt: 0,
-          task: { prompt, harness: b.harness || 'auto', effort: b.effort || 'medium', approval: b.approval || 'ask' },
+          task: { prompt, harness: b.harness || 'auto', effort: b.effort || 'medium', approval: b.approval || 'ask', channel: runChannel },
         });
         return json({ runId: id }, 202);
       }

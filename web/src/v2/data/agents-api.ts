@@ -129,12 +129,16 @@ export interface StartTaskInput {
   harness?: string;
   effort?: 'low' | 'medium' | 'high';
   approval?: 'ask' | 'auto';
+  channel?: string;
 }
 
 export async function startTaskRun(input: StartTaskInput): Promise<{ runId: string }> {
+  const { channel, ...rest } = input;
+  const payload: Record<string, unknown> = { kind: 'task', ...rest, ...clientTimeFields(undefined) };
+  if (typeof channel === 'string' && channel.trim()) payload.channel = channel.trim().toLowerCase();
   const raw = (await agentsFetch('/api/agents/runs', {
     method: 'POST',
-    json: { kind: 'task', ...input, ...clientTimeFields(undefined) },
+    json: payload,
   })) as { runId?: unknown };
   const runId = typeof raw?.runId === 'string' ? raw.runId : '';
   if (!runId) throw new AgentsApiError('Missing runId', 500, 'bad_response');

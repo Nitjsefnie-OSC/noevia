@@ -21,7 +21,7 @@ use std::sync::Mutex;
 /// The file in UI_DATA_DIR.
 pub const FILE: &str = "agents.db";
 /// The schema this build writes (`PRAGMA user_version`); a newer file is refused, never changed.
-pub const SCHEMA: i64 = 2;
+pub const SCHEMA: i64 = 3;
 /// The one built-in agent of v1 (PLAN.md section 2: one per user, custom agents later).
 pub const AGENT_ID: &str = "noevia";
 pub const AGENT_NAME: &str = "Noevia agent";
@@ -339,6 +339,8 @@ CREATE TABLE IF NOT EXISTS agent_admin(
   allowed_users TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS agent_channels(
   id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, created_at INTEGER NOT NULL,
+  project_id TEXT NOT NULL DEFAULT '', memory_namespace TEXT NOT NULL DEFAULT '',
+  persona_prompt TEXT NOT NULL DEFAULT '', worker_lane TEXT NOT NULL DEFAULT '',
   UNIQUE(user_id, name));
 CREATE INDEX IF NOT EXISTS agent_channels_user_idx ON agent_channels(user_id, created_at);
 ";
@@ -402,6 +404,7 @@ impl Store {
             return Err(Error::SchemaTooNew);
         }
         conn.execute_batch(SCHEMA_SQL)?;
+        migrate_agent_channels_v3(&conn)?;
         conn.pragma_update(None, "user_version", SCHEMA)?;
         Ok(Store {
             conn: Mutex::new(conn),
@@ -670,13 +673,27 @@ impl Store {
         archived: Option<bool>,
         limit: i64,
     ) -> Result<Vec<Run>> {
+        self.runs_in_channel(user, state, archived, None, limit)
+    }
+
+    pub fn runs_in_channel(
+        &self,
+        user: &str,
+        state: Option<&str>,
+        archived: Option<bool>,
+        channel: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<Run>> {
         self.with(|c| {
             let mut stmt = c.prepare(&format!(
                 "SELECT {RUN_COLS} FROM runs WHERE user_id=?1 AND (?2 IS NULL OR state=?2) \
-                 AND (?3 IS NULL OR archived=?3) ORDER BY created_at DESC, id DESC LIMIT ?4"
+                 AND (?3 IS NULL OR archived=?3) AND (?4 IS NULL OR channel=?4) \
+                 ORDER BY created_at DESC, id DESC LIMIT ?5"
             ))?;
-            let rows =
-                stmt.query_map(params![user, state, archived.map(i64::from), limit], run_of)?;
+            let rows = stmt.query_map(
+                params![user, state, archived.map(i64::from), channel, limit],
+                run_of,
+            )?;
             rows.collect()
         })
     }
@@ -1244,28 +1261,80 @@ pub fn valid_allowed_users(v: &[String]) -> bool {
 mod tests;
 
 
+fn migrate_agent_channels_v3(conn: &Connection) -> Result<()> {
+    let mut existing = std::collections::HashSet::new();
+    {
+        let mut st = conn.prepare("PRAGMA table_info(agent_channels)")?;
+        let rows = st.query_map([], |r| r.get::<_, String>(1))?;
+        for col in rows {
+            existing.insert(col?);
+        }
+    }
+    for (col, ddl) in [
+        ("project_id", "ALTER TABLE agent_channels ADD COLUMN project_id TEXT NOT NULL DEFAULT ''"),
+        ("memory_namespace", "ALTER TABLE agent_channels ADD COLUMN memory_namespace TEXT NOT NULL DEFAULT ''"),
+        ("persona_prompt", "ALTER TABLE agent_channels ADD COLUMN persona_prompt TEXT NOT NULL DEFAULT ''"),
+        ("worker_lane", "ALTER TABLE agent_channels ADD COLUMN worker_lane TEXT NOT NULL DEFAULT ''"),
+    ] {
+        if !existing.contains(col) {
+            conn.execute(ddl, [])?;
+        }
+    }
+    // Backfill any pre-v3 channel rows with deterministic 1:1 isolated backing store identifiers.
+    conn.execute(
+        "UPDATE agent_channels SET project_id = 'chanproj_' || id WHERE project_id = ''",
+        [],
+    )?;
+    conn.execute(
+        "UPDATE agent_channels SET memory_namespace = 'chan:' || user_id || ':' || id WHERE memory_namespace = ''",
+        [],
+    )?;
+    conn.execute(
+        "UPDATE agent_channels SET worker_lane = 'lane_' || id WHERE worker_lane = ''",
+        [],
+    )?;
+    Ok(())
+}
+
+const CHANNEL_COLS: &str =
+    "id, user_id, name, created_at, project_id, memory_namespace, persona_prompt, worker_lane";
+
+fn channel_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<Channel> {
+    Ok(Channel {
+        id: r.get(0)?,
+        user_id: r.get(1)?,
+        name: r.get(2)?,
+        created_at: r.get(3)?,
+        project_id: r.get(4)?,
+        memory_namespace: r.get(5)?,
+        persona_prompt: r.get(6)?,
+        worker_lane: r.get(7)?,
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Channel {
     pub id: String,
     pub user_id: String,
     pub name: String,
     pub created_at: i64,
+    /// 1:1 private backing store project/mission folder identifier (never shared with Chat projects).
+    pub project_id: String,
+    /// Isolated memory namespace scoped strictly to this user + channel.
+    pub memory_namespace: String,
+    /// Optional channel specialty / persona instructions.
+    pub persona_prompt: String,
+    /// Dedicated worker lane identifier for isolated execution/steering.
+    pub worker_lane: String,
 }
 
 impl Store {
     pub fn list_channels(&self, user: &str) -> Result<Vec<Channel>> {
         let conn = self.conn.lock().unwrap();
-        let mut st = conn.prepare(
-            "SELECT id, user_id, name, created_at FROM agent_channels WHERE user_id = ?1 ORDER BY created_at ASC, id ASC",
-        )?;
-        let rows = st.query_map([user], |r| {
-            Ok(Channel {
-                id: r.get(0)?,
-                user_id: r.get(1)?,
-                name: r.get(2)?,
-                created_at: r.get(3)?,
-            })
-        })?;
+        let mut st = conn.prepare(&format!(
+            "SELECT {CHANNEL_COLS} FROM agent_channels WHERE user_id = ?1 ORDER BY created_at ASC, id ASC"
+        ))?;
+        let rows = st.query_map([user], channel_of)?;
         let mut out = Vec::new();
         for row in rows {
             out.push(row?);
@@ -1273,19 +1342,82 @@ impl Store {
         Ok(out)
     }
 
+    pub fn channel_by_name(&self, user: &str, name: &str) -> Result<Option<Channel>> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            &format!(
+                "SELECT {CHANNEL_COLS} FROM agent_channels WHERE user_id = ?1 AND name = ?2"
+            ),
+            rusqlite::params![user, name],
+            channel_of,
+        )
+        .optional()
+        .map_err(Error::from)
+    }
+
     pub fn create_channel(&self, user: &str, name: &str, now: i64) -> Result<Channel> {
+        self.create_channel_with(user, name, "", now)
+    }
+
+    pub fn create_channel_with(
+        &self,
+        user: &str,
+        name: &str,
+        persona_prompt: &str,
+        now: i64,
+    ) -> Result<Channel> {
         let id = format!("ch_{}", new_id());
+        let project_id = format!("chanproj_{id}");
+        let memory_namespace = format!("chan:{user}:{id}");
+        let worker_lane = format!("lane_{id}");
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "INSERT INTO agent_channels(id, user_id, name, created_at) VALUES(?1, ?2, ?3, ?4)",
-            rusqlite::params![id, user, name, now],
+            "INSERT INTO agent_channels(id, user_id, name, created_at, project_id, memory_namespace, persona_prompt, worker_lane) \
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            rusqlite::params![
+                id,
+                user,
+                name,
+                now,
+                project_id,
+                memory_namespace,
+                persona_prompt,
+                worker_lane
+            ],
         )?;
         Ok(Channel {
             id,
             user_id: user.to_owned(),
             name: name.to_owned(),
             created_at: now,
+            project_id,
+            memory_namespace,
+            persona_prompt: persona_prompt.to_owned(),
+            worker_lane,
         })
+    }
+
+    pub fn update_channel_persona(
+        &self,
+        user: &str,
+        id: &str,
+        persona_prompt: &str,
+    ) -> Result<Option<Channel>> {
+        let conn = self.conn.lock().unwrap();
+        let n = conn.execute(
+            "UPDATE agent_channels SET persona_prompt = ?1 WHERE id = ?2 AND user_id = ?3",
+            rusqlite::params![persona_prompt, id, user],
+        )?;
+        if n == 0 {
+            return Ok(None);
+        }
+        conn.query_row(
+            &format!("SELECT {CHANNEL_COLS} FROM agent_channels WHERE id = ?1 AND user_id = ?2"),
+            rusqlite::params![id, user],
+            channel_of,
+        )
+        .optional()
+        .map_err(Error::from)
     }
 
     pub fn delete_channel(&self, user: &str, id: &str) -> Result<bool> {
@@ -1303,7 +1435,7 @@ mod channel_migration_tests {
     use super::*;
 
     #[test]
-    fn migrates_populated_v1_to_v2_losslessly_and_is_idempotent() {
+    fn migrates_populated_v1_to_v3_losslessly_and_is_idempotent() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let db_path = tmp.path().join(FILE);
         {
@@ -1317,26 +1449,88 @@ mod channel_migration_tests {
             )
             .expect("seed populated v1");
         }
-        // First open: migrates v1 -> v2
-        let store = Store::open(tmp.path()).expect("migrate v1 -> v2");
+        // First open: migrates v1 -> v3
+        let store = Store::open(tmp.path()).expect("migrate v1 -> v3");
         assert!(store.admin().expect("admin").allows("u1"), "v1 admin row preserved");
         assert_eq!(store.settings("u1").expect("settings").daily_token_cap, 123456, "v1 settings preserved");
 
-        let ch = store.create_channel("u1", "ops", 1_700_000_000_000).expect("create");
-        assert_eq!(ch.name, "ops");
-        // Cross-user isolation: u2 cannot list or delete u1's channel
+        let ch_a = store
+            .create_channel_with("u1", "ops", "Handle infrastructure tasks only.", 1_700_000_000_000)
+            .expect("create ops");
+        let ch_b = store
+            .create_channel_with("u1", "finance", "Track budgets and invoices.", 1_700_000_000_001)
+            .expect("create finance");
+        assert_eq!(ch_a.name, "ops");
+        assert_eq!(ch_a.persona_prompt, "Handle infrastructure tasks only.");
+        assert_ne!(ch_a.project_id, ch_b.project_id, "each channel has its own 1:1 project backing store");
+        assert_ne!(ch_a.memory_namespace, ch_b.memory_namespace, "each channel has its own memory namespace");
+        assert_ne!(ch_a.worker_lane, ch_b.worker_lane, "each channel has its own worker lane");
+
+        // Cross-user isolation: u2 cannot list, look up, update, or delete u1's channel
         assert!(store.list_channels("u2").expect("list u2").is_empty(), "u2 must not see u1 channels");
-        assert!(!store.delete_channel("u2", &ch.id).expect("delete u2"), "u2 must not delete u1 channel");
+        assert!(store.channel_by_name("u2", "ops").expect("lookup u2").is_none());
+        assert!(store.update_channel_persona("u2", &ch_a.id, "hijack").expect("update u2").is_none());
+        assert!(!store.delete_channel("u2", &ch_a.id).expect("delete u2"), "u2 must not delete u1 channel");
+
+        // Persona update works for owner
+        let updated = store
+            .update_channel_persona("u1", &ch_a.id, "Focus on backups and storage health.")
+            .expect("update u1")
+            .expect("channel exists");
+        assert_eq!(updated.persona_prompt, "Focus on backups and storage health.");
+
+        // Cross-channel run isolation: runs_in_channel never mixes channels
+        let mut s = store.settings("u1").expect("settings");
+        s.paused = false;
+        store.put_settings("u1", &s).expect("unpause u1");
+        let (ops_id, _) = store
+            .create_run_with("u1", "task", "manual", "ops", "Ops check", 1_700_000_001_000, true, false)
+            .expect("run ops")
+            .expect("admitted ops");
+        store.finish("u1", &ops_id, "done", None, 1_700_000_001_500).expect("end ops");
+        let (fin_id, _) = store
+            .create_run_with("u1", "task", "manual", "finance", "Budget check", 1_700_000_002_000, true, false)
+            .expect("run fin")
+            .expect("admitted fin");
+        store.finish("u1", &fin_id, "done", None, 1_700_000_002_500).expect("end fin");
+        let ops_runs = store.runs_in_channel("u1", None, None, Some("ops"), 10).expect("ops runs");
+        assert_eq!(ops_runs.len(), 1);
+        assert_eq!(ops_runs[0].title, "Ops check");
+        let fin_runs = store.runs_in_channel("u1", None, None, Some("finance"), 10).expect("fin runs");
+        assert_eq!(fin_runs.len(), 1);
+        assert_eq!(fin_runs[0].title, "Budget check");
         drop(store);
 
         // Second open: running migration twice is a no-op and data persists
-        let reopened = Store::open(tmp.path()).expect("reopen v2 idempotent");
+        let reopened = Store::open(tmp.path()).expect("reopen v3 idempotent");
         assert!(reopened.admin().expect("admin 2").allows("u1"));
         assert_eq!(reopened.settings("u1").expect("settings 2").daily_token_cap, 123456);
         let list = reopened.list_channels("u1").expect("list");
-        assert_eq!(list.len(), 1);
-        assert_eq!(list[0].id, ch.id);
-        assert!(reopened.delete_channel("u1", &ch.id).expect("delete u1"));
-        assert!(reopened.list_channels("u1").expect("list after delete").is_empty());
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].id, ch_a.id);
+        assert_eq!(list[0].project_id, ch_a.project_id);
+        assert!(reopened.delete_channel("u1", &ch_a.id).expect("delete u1"));
+        assert_eq!(reopened.list_channels("u1").expect("list after delete").len(), 1);
+    }
+
+    #[test]
+    fn migrates_v2_channels_table_and_backfills_isolated_backing_store() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db_path = tmp.path().join(FILE);
+        {
+            let conn = rusqlite::Connection::open(&db_path).expect("open v2");
+            conn.pragma_update(None, "user_version", 2i64).expect("set v2");
+            conn.execute_batch(
+                "CREATE TABLE agent_channels(id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, created_at INTEGER NOT NULL, UNIQUE(user_id, name));
+                 INSERT INTO agent_channels(id, user_id, name, created_at) VALUES('ch_legacy1', 'u1', 'ops', 1700000000000);",
+            )
+            .expect("seed v2 channel");
+        }
+        let store = Store::open(tmp.path()).expect("migrate v2 -> v3");
+        let ch = store.channel_by_name("u1", "ops").expect("lookup").expect("legacy channel exists");
+        assert_eq!(ch.project_id, "chanproj_ch_legacy1");
+        assert_eq!(ch.memory_namespace, "chan:u1:ch_legacy1");
+        assert_eq!(ch.worker_lane, "lane_ch_legacy1");
+        assert_eq!(ch.persona_prompt, "");
     }
 }

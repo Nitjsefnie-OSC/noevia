@@ -60,6 +60,8 @@ export interface TasksPanelProps {
   onCancelRun: (id: string) => Promise<void>;
   onArchiveRun: (id: string, archived?: boolean) => Promise<void>;
   onRefresh: () => Promise<void>;
+  /** When set, strictly scopes the panel and quick-add to this `#channel`. */
+  channelName?: string | null;
 }
 
 const TABS: readonly { id: TasksPanelTab; key: 'agents.tasksPanel.tabAll' | 'agents.tasksPanel.tabSuggested' | 'agents.tasksPanel.tabScheduled' }[] = [
@@ -253,6 +255,7 @@ export function TasksPanel({
   onCancelRun,
   onArchiveRun,
   onRefresh,
+  channelName = null,
 }: TasksPanelProps) {
   const t = useT();
   const liveCode = useActiveTasks();
@@ -309,9 +312,21 @@ export function TasksPanel({
     }
   }, [tab, schedules, schedulesLoading, schedulesError, loadSchedules]);
 
+  const scopedRuns = useMemo(
+    () => (channelName ? runs.filter((r) => r.channel === channelName) : runs),
+    [runs, channelName],
+  );
+  const scopedFeed = useMemo(
+    () => (channelName ? feedItems.filter((f) => f.channel === channelName) : feedItems),
+    [feedItems, channelName],
+  );
   const groups = useMemo(
-    () => buildTasksPanelGroups(runs, feedItems, { query, filter, codeTasks: liveCode.tasks }),
-    [runs, feedItems, query, filter, liveCode.tasks],
+    () => buildTasksPanelGroups(scopedRuns, scopedFeed, {
+      query,
+      filter,
+      codeTasks: channelName ? [] : liveCode.tasks,
+    }),
+    [scopedRuns, scopedFeed, query, filter, channelName, liveCode.tasks],
   );
 
   const filteredSchedules = useMemo(() => {
@@ -333,7 +348,12 @@ export function TasksPanel({
     setAddError(null);
     setStartedRunId(null);
     try {
-      const { runId } = await startTaskRun({ prompt, harness: 'auto', approval: 'ask' });
+      const { runId } = await startTaskRun({
+        prompt,
+        harness: 'auto',
+        approval: 'ask',
+        ...(channelName ? { channel: channelName } : {}),
+      });
       setDraft('');
       setStartedRunId(runId);
       setImportantOpen(true);
