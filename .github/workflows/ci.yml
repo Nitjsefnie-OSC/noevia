@@ -534,8 +534,8 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/buildx-cache
-          key: web-image-layers-v2-${{ hashFiles('rs/**', 'web/package-lock.json', 'core/server/dav-parse.lock') }}
-          restore-keys: web-image-layers-v2-
+          key: web-image-layers-v3-${{ hashFiles('rs/**', 'web/package-lock.json', 'core/server/dav-parse.lock', 'build/web.Dockerfile') }}
+          restore-keys: web-image-layers-v3-
       # A change under rs/ misses the layer cache above and recompiles the Rust stages. Their third-party dependencies do not
       # change with it: the Dockerfile keeps them (and the downloaded crates) in BuildKit cache mounts, restored here from
       # actions/cache and injected into the builder (buildkit-cache-dance); only this tree's own crates are compiled.
@@ -548,8 +548,8 @@ jobs:
             cache-cargo-registry
             cache-front-target
             cache-planner-target
-          key: web-rust-deps-v1-${{ hashFiles('rs/Cargo.lock', 'rs/vendor/ae-plan/Cargo.lock') }}
-          restore-keys: web-rust-deps-v1-
+          key: web-rust-deps-v2-${{ hashFiles('rs/Cargo.lock', 'rs/vendor/ae-plan/Cargo.lock') }}
+          restore-keys: web-rust-deps-v2-
       - name: Inject the Rust dependency cache into BuildKit
         if: env.RUN_JOB == 'true'
         uses: reproducible-containers/buildkit-cache-dance@5b6db76d1da5c8b307d5d2e0706d266521b710de # v3.1.2
