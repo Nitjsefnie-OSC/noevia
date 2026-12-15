@@ -216,6 +216,14 @@ class SshProbe(Fixture):
         self.assertEqual(r.returncode, 1, r.stderr)
         self.assertIn('protected_marker', r.stderr)
         self.assertIn('bind_source', r.stderr)
+        # ssh that cannot connect (exit 255) must be a refusal, never "no marker, no mount, nothing there"
+        (fake / 'ssh').write_text('#!/bin/bash\necho "Host key verification failed." >&2\nexit 255\n')
+        down = subprocess.run(CLI + ['check', '--host', 'host-b', str(self.pool / 'OsaurusAI')], env=env, capture_output=True, text=True)
+        self.assertEqual(down.returncode, 1, down.stderr)
+        self.assertIn('fail closed', down.stderr)
+        down = subprocess.run(CLI + ['rm', '--host', 'host-b', str(self.pool / 'OsaurusAI')], env=env, capture_output=True, text=True)
+        self.assertEqual(down.returncode, 1, down.stderr)
+        self.assertTrue((self.pool / 'OsaurusAI').exists())
         bad = subprocess.run(CLI + ['check', '--host', 'host-b', '/tmp/x;rm -rf /*'], env=env, capture_output=True, text=True)
         self.assertNotEqual(bad.returncode, 0)
 

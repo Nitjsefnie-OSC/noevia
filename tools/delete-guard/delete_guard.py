@@ -43,6 +43,10 @@ SAFE_PATH = re.compile(r'^[A-Za-z0-9_@%+=:,.~/*?\[\]\- ]+$')
 # ---------------------------------------------------------------------------------------------------------------------
 # Probes: the only code that looks at a machine. All read-only.
 # ---------------------------------------------------------------------------------------------------------------------
+class ProbeError(RuntimeError):
+    """A probe could not look at the machine. Always a refusal, never a pass."""
+
+
 class Probe:
     """Reads facts about paths. `root` prefixes every filesystem path (tests; a mounted copy of a host)."""
 
@@ -138,11 +142,17 @@ class SshProbe(Probe):
     def __init__(self, host: str, ssh_opts: list[str] | None = None, allow_no_docker: bool = False):
         super().__init__('', ['docker'], allow_no_docker)
         self.host = host
-        self.ssh = ['ssh', '-o', 'BatchMode=yes'] + (ssh_opts or []) + [host]
+        self.ssh = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=20'] + (ssh_opts or []) + [host]
 
     def _run(self, script: str, *args: str) -> subprocess.CompletedProcess:
         remote = 'sh -c ' + shlex.quote(script) + ' guard ' + ' '.join(shlex.quote(a) for a in args)
-        return subprocess.run(self.ssh + [remote], capture_output=True, text=True, timeout=120)
+        try:
+            r = subprocess.run(self.ssh + [remote], capture_output=True, text=True, timeout=120)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ProbeError('cannot run ssh to %s: %s' % (self.host, exc))
+        if r.returncode == 255:  # ssh itself failed: a probe that cannot look must never read as "nothing there"
+            raise ProbeError('ssh to %s failed: %s' % (self.host, r.stderr.strip()[:200]))
+        return r
 
     def exists(self, path):
         return self._run('test -e "$1" || test -L "$1"', path).returncode == 0
@@ -410,6 +420,7 @@ def check_targets(targets: list[str], approved: Approved, probe: Probe | None, g
                         actual = probe.du_bytes(path)
                         if actual > item.bytes * SIZE_SLACK + 4096:
                             v.reasons.append('bigger_than_approved: %d bytes now, owner saw %d' % (actual, item.bytes))
+        v.reasons = list(dict.fromkeys(v.reasons))
         verdicts.append(v)
     return verdicts
 
@@ -506,7 +517,7 @@ def _mk_probe(args) -> Probe | None:
     if getattr(args, 'static', False):
         return None
     if args.host:
-        return SshProbe(args.host, allow_no_docker=args.allow_no_docker)
+        return SshProbe(args.host, args.ssh_opt, allow_no_docker=args.allow_no_docker)
     return Probe(args.root or os.environ.get('DELETE_GUARD_ROOT', ''), docker=shlex.split(os.environ.get('DELETE_GUARD_DOCKER', 'docker')),
                  allow_no_docker=args.allow_no_docker)
 
@@ -534,6 +545,8 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument('--approved', help='owner-approved list (TSV, see README)')
         p.add_argument('--protected', help='guarded roots file (default: built-in ai-models, noevia-backups, backups, archive)')
         p.add_argument('--host', help='check (and act on) another host over ssh; probes are read-only')
+        p.add_argument('--ssh-opt', action='append', default=shlex.split(os.environ.get('DELETE_GUARD_SSH_OPTS', '')),
+                       help='extra ssh option, repeatable (e.g. -oHostKeyAlias=name); env DELETE_GUARD_SSH_OPTS')
         p.add_argument('--root', help='filesystem prefix (tests)')
         p.add_argument('--allow-no-docker', action='store_true', help='this machine has no Docker (a non-container host)')
         p.add_argument('--json', action='store_true')
@@ -555,7 +568,14 @@ def main(argv: list[str] | None = None) -> int:
     guarded = load_protected(args.protected)
     approved = load_approved(args.approved)
     probe = _mk_probe(args)
+    try:
+        return _dispatch(args, guarded, approved, probe)
+    except ProbeError as exc:
+        print('REFUSED: %s (fail closed: nothing deleted)' % exc, file=sys.stderr)
+        return 1
 
+
+def _dispatch(args, guarded, approved, probe) -> int:
     if args.cmd == 'check':
         return _report(check_targets(args.paths, approved, probe, guarded), args.json)
     if args.cmd == 'check-command':
