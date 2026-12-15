@@ -18,6 +18,11 @@ with `-f compose.cli-runner.yaml --profile cli-runner`, and web serves `/api/cli
 The runner refuses to start unless `/homes/.noevia-cli-homes` exists: that marker is inside the encrypted file system,
 so an unmounted (locked) volume never receives homes in plain text on the array.
 
+## Release gate
+
+The live rows that must pass before the sign-in flag is switched on, and the
+known limits, are in [RELEASE-GATE.md](RELEASE-GATE.md).
+
 ## Operations (as root on the host)
 
 ```
