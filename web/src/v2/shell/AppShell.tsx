@@ -32,7 +32,7 @@ import { ChatSurface } from '../surfaces/Chat';
 import { EngineAnimation } from '../surfaces/EngineAnimation';
 import { useDevicesStream } from '../data/engine-devices-stream';
 import { useFeature } from '../data/features';
-import { ModeSwitch, ModeSwitchPending, useStartMode } from './ModeSwitch';
+import { MODE_LABEL, ModeSwitch, ModeSwitchPending, useStartMode } from './ModeSwitch';
 import { MoreAgentStop } from './AgentStop';
 import { AGENT_MODE, CLASSIC_MODE, DIARY_MODE, modeOfRoute, setModeIntent, useModeIntent } from './mode-intent';
 import { WorkspaceBar, WorkspaceFrame, useActiveWorkspace, useWorkspaceHealth } from './WorkspaceBar';
@@ -317,8 +317,8 @@ export function AppShell() {
               // The Simple bar speaks the same three modes, in the same order and under the same names, as the top switch (it used to say "Tasks"), plus Make.
               <nav data-simple-bar="desktop" aria-label={t('shell.simple.navAria')} className="flex shrink-0 items-center justify-center gap-1 border-b border-border bg-surface px-4 py-1.5">
                 {([
-                  ...(surfaceVisible('agents', facts) ? [{ id: 'agents', mode: 'agents', Icon: Bot, label: t('shell.mode.agent') }] : []),
-                  { id: 'chat', mode: 'chat', Icon: MessageSquare, label: t('shell.mode.classic') },
+                  ...(surfaceVisible('agents', facts) ? [{ id: 'agents', mode: 'agents', Icon: Bot, label: t(MODE_LABEL.agent) }] : []),
+                  { id: 'chat', mode: 'chat', Icon: MessageSquare, label: t(MODE_LABEL.classic) },
                   ...(surfaceVisible('diary', facts) ? [{ id: 'diary', mode: 'diary', Icon: BookOpen, label: surfaceLabel(t, 'diary') }] : []),
                   { id: 'make', mode: 'make', Icon: LayoutGrid, label: t('shell.make.title') },
                 ] as { id: Surface; mode: string; Icon: typeof Bot; label: string }[]).map(({ id, mode, Icon, label }) => {

@@ -3,6 +3,7 @@
 // no More fold; no Models / Hermes / Scheduled / Assistants rows; New task and Tasks are one entry; ⌘K opens a visible search box in every mode;
 // one profile button replaces the Settings row and the account row; Settings opened from Agents keeps the Agents rail; the Simple and Pro bars use the
 // same fixed modes and the single Engine entry. jsdom through Vite SSR with a fetch stub (not a real browser); synthetic data only.
+if (!globalThis.DOMRect) { globalThis.DOMRect = class { constructor(x = 0, y = 0, w = 0, h = 0) { this.x = x; this.y = y; this.width = w; this.height = h; this.top = y; this.left = x; this.right = x + w; this.bottom = y + h; } }; }
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -199,7 +200,7 @@ test('the Engine pill is always drawn, for everyone, whether the engine is up or
 
 test('source: the rail has one Settings opener, no Models/Hermes/Scheduled/Assistants entries and no More fold', () => {
   const rail = fs.readFileSync(path.join(V2, 'shell', 'Rail.tsx'), 'utf8');
-  assert.doesNotMatch(rail, /more-fold|rail-more|AgentRailSections|RailSections|AccountRow|RAIL_SEARCH_EVENT/);
+  assert.doesNotMatch(rail, /more-fold|rail-more|\bAgentRailSections|\bRailSections|AccountRow|RAIL_SEARCH_EVENT/);
   assert.doesNotMatch(rail, /'rail\.scheduled'|TOP_ACTIONS|pick\('hermes'\)|setModeIntent/);
   assert.equal((rail.match(/onSelect=\{onSettings\}/g) || []).length, 1, 'exactly one control in the rail opens Settings');
   assert.doesNotMatch(rail, /onClick=\{onSettings\}/, 'and it is not a row or a gear');

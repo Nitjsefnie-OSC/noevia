@@ -28,7 +28,7 @@ const QUICK_PLACES: Place[] = ['agents', 'chat', 'diary', 'projects', 'assistant
 const MAX_CHATS = 8;
 const MAX_PROJECTS = 4;
 
-interface Item { key: string; label: string; hint?: string; icon: LucideIcon; run: () => void }
+interface Item { key: string; label: string; hint?: string; title?: string; icon: LucideIcon; run: () => void }
 
 /**
  * ⌘K / Ctrl+K, in every mode and on every page: one box that finds chats, projects, files in projects, places and Settings pages, and jumps there.
@@ -98,7 +98,7 @@ export function CommandPalette() {
         ? { key: `place:${d.id}`, label: d.label, icon: PLACE_ICON[d.id], run: () => go(d.id) }
         : { key: `settings:${d.id}`, label: d.label, hint: d.via ? t('rail.matchesWord', { word: d.via }) : undefined, icon: Settings, run: () => openSettings(d.slug) });
     if (dest.length) out.push({ label: t('rail.goTo'), items: dest });
-    const files = fileHits(projects, q).map((f): Item => ({ key: `file:${f.projectId}:${f.file}`, label: f.file, hint: f.projectName, icon: FileText, run: () => go('projects', f.projectId) }));
+    const files = fileHits(projects, q).map((f): Item => ({ key: `file:${f.projectId}:${f.file}`, label: f.file, hint: f.projectName, title: t('rail.fileInProject', { file: f.file, project: f.projectName }), icon: FileText, run: () => go('projects', f.projectId) }));
     if (files.length) out.push({ label: t('rail.filesInProjects'), items: files });
     return out;
   }, [q, chats, projects, facts, textHits, t, shell]);
@@ -120,10 +120,11 @@ export function CommandPalette() {
           const Icon = item.icon;
           return (
             <button key={item.key} type="button" id={`palette-opt-${mine}`} role="option" aria-selected={mine === safeActive} data-active={mine === safeActive} data-palette-item=""
-              onMouseMove={() => setActive(mine)} onClick={() => choose(item)} className={cn('palette-row', mine === safeActive && 'on')}>
+              onMouseMove={() => setActive(mine)} onClick={() => choose(item)} title={item.title} className={cn('palette-row', mine === safeActive && 'on')}>
               <Icon className="i s" strokeWidth={1.6} aria-hidden />
-              <span className="ell">{item.label}</span>
-              {item.hint && <span className="hint ell">{item.hint}</span>}
+              <span className="ell" data-testid="palette-label">{item.label}</span>
+              {item.hint && <span className="sr-only">, </span>}
+              {item.hint && <span className="hint ell" data-testid="palette-hint">{item.hint}</span>}
             </button>
           );
         })}

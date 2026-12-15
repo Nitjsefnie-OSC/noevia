@@ -229,7 +229,8 @@ test('the rail offers no Daily brief or Spaces entry, one desktop Settings contr
   assert.doesNotMatch(rail, /(go|goPath|nav)\('spaces'/, 'nothing in the rail opens Spaces');
   assert.match(rail, /<ProfileButton collapsed=\{collapsed\} onSettings=\{onSettings\} \/>/, 'one profile button, no Settings row and no gear');
   assert.doesNotMatch(rail, /TOP_ACTIONS|rail\.scheduled/, 'no Scheduled row: it opened a page with no schedule list (L38-020)');
-  assert.doesNotMatch(rail.replace(/diary: \{ label: 'Diary'[^}]*\}/, ''), /nav\('diary'|go\('diary'|to: 'diary'/);
+  // Diary's own list (Journal, Files) is the one place the rail links into Diary, and only while you are in Diary.
+  assert.doesNotMatch(rail.replace(/function DiaryList[\s\S]*?\n}\n/, '').replace(/diary: \{ label: 'Diary'[^}]*\}/, ''), /nav\('diary'|go\('diary'|to: 'diary'/);
   const diary = fs.readFileSync(path.join(V2, 'surfaces', 'Diary.tsx'), 'utf8');
   assert.doesNotMatch(diary, /brief/i, 'Diary stays a personal journal');
   const routes = fs.readFileSync(path.join(V2, 'shell', 'routes.ts'), 'utf8');
@@ -279,8 +280,8 @@ test('Phase 2: v2 runs on the live API (session, chat lists, transcript, stream)
 
 test('Phase 2: the rail lists Projects once (the surface row hides while the Projects section shows)', () => {
   const rail = fs.readFileSync(path.join(V2, 'shell', 'Rail.tsx'), 'utf8');
-  assert.match(rail, /RAIL_ORDER\.filter\(\(s\) => !\(hideProjects && s === 'projects'\) && !\(hideChat && s === 'chat'\) && !\(omitSurfaces && omitSurfaces\.includes\(s\)\) && surfaceVisible\(s, facts\)\)/);
-  assert.match(rail, /hideProjects=\{projectsShown\}/);
+  assert.doesNotMatch(rail, /RAIL_ORDER|hideProjects/, 'no surface rows: Projects is the one section that lists them (L38 PR 3)');
+  assert.equal((rail.match(/<ProjectsList\b/g) || []).length, 1, 'ProjectsList is drawn in one place');
 });
 
 test('npm run build is the v2 build only: it empties dist/ and also writes the same page as index.html', () => {
