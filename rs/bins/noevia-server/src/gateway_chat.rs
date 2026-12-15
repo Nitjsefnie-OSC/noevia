@@ -45,8 +45,9 @@ const ALLOWED: &[&str] = &[
     "logprobs",
     "top_logprobs",
 ];
-/// Documented `llama-server` `reasoning_effort` values allowed inside `chat_template_kwargs`.
-const ALLOWED_REASONING_EFFORT: &[&str] = &["none", "minimal", "low", "medium", "high"];
+/// Documented `llama-server` `reasoning_effort` ladder values accepted inside `chat_template_kwargs`
+/// before per-model capability mapping and `<= high` clamping.
+const ALLOWED_REASONING_EFFORT: &[&str] = chat_template_caps::reasoning_effort::LADDER;
 /// `auto` picks the first of these the account has configured.
 const AUTO_ORDER: [&str; 4] = ["smart", "fast", "code", "creative"];
 
@@ -54,8 +55,11 @@ const AUTO_ORDER: [&str; 4] = ["smart", "fast", "code", "creative"];
 #[derive(Debug)]
 pub struct Plan {
     pub requested: String,
+    pub resolved_model: String,
     pub stream: bool,
     pub body: Vec<u8>,
+    /// Caller-supplied `chat_template_kwargs.reasoning_effort`, if any, for per-model mapping.
+    pub requested_effort: Option<String>,
     /// The model name when the caller PINNED a local model with a `local:` id (a role or `auto` is not a pin).
     pub pinned: Option<String>,
 }
@@ -244,20 +248,28 @@ pub fn plan(
             out.insert((*key).to_owned(), v.clone());
         }
     }
+    let mut requested_effort = None;
     if let Some(clean_kwargs) = input
         .get("chat_template_kwargs")
         .and_then(sanitize_chat_template_kwargs)
     {
+        requested_effort = clean_kwargs
+            .get("reasoning_effort")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
         out.insert("chat_template_kwargs".into(), Value::Object(clean_kwargs));
     }
+    let resolved_model = model.clone();
     out.insert("model".into(), Value::String(model));
     let stream = out.get("stream").and_then(Value::as_bool).unwrap_or(false);
     let body = serde_json::to_vec(&Value::Object(out))
         .map_err(|_| Box::new(bad("invalid_json", "The body could not be read.")))?;
     Ok(Plan {
         requested: requested.to_owned(),
+        resolved_model,
         stream,
         body,
+        requested_effort,
         pinned,
     })
 }
@@ -385,6 +397,97 @@ async fn loaded_models(app: &App) -> std::collections::HashSet<String> {
     out
 }
 
+/// Fetch and cache `EffortCaps` from `GET /props?model=<id>&autoload=false` ONLY when `model`
+/// is already loaded, bounded by `min(1 s, budget)`, with 60 s negative caching on failure.
+async fn fetch_effort_caps(
+    app: &App,
+    model: &str,
+    known_loaded: Option<&std::collections::HashSet<String>>,
+    budget: Duration,
+) -> Option<chat_template_caps::reasoning_effort::EffortCaps> {
+    use chat_template_caps::reasoning_effort::{encode_query_component, CacheLookup, EffortCaps};
+
+    match app.gateway.effort_caps.lookup(model) {
+        CacheLookup::Hit(cached) => return Some(cached),
+        CacheLookup::NegativeHit => return None,
+        CacheLookup::Miss => {}
+    }
+    let cap_budget = budget.min(Duration::from_secs(1));
+    if cap_budget.is_zero() {
+        return None;
+    }
+    let started = Instant::now();
+    // Check loaded state BEFORE negative-caching so an unloaded model is never negative-cached.
+    let is_loaded = match known_loaded {
+        Some(set) => set.contains(model),
+        None => match tokio::time::timeout(cap_budget, loaded_models(app)).await {
+            Ok(set) => set.contains(model),
+            Err(_) => return None,
+        },
+    };
+    if !is_loaded {
+        return None;
+    }
+    let remaining = cap_budget.saturating_sub(started.elapsed());
+    if remaining.is_zero() {
+        return None;
+    }
+    let probe = async {
+        let router = app.config.maint.router.as_ref()?;
+        let path = format!(
+            "/props?model={}&autoload=false",
+            encode_query_component(model)
+        );
+        let reply = router.get(&path, None, remaining).await.ok()?;
+        if !(200..300).contains(&reply.status) {
+            return None;
+        }
+        EffortCaps::from_props_json(reply.body.as_ref()?)
+    };
+    match tokio::time::timeout(remaining, probe).await {
+        Ok(Some(caps)) => {
+            app.gateway
+                .effort_caps
+                .insert(model.to_owned(), caps.clone());
+            Some(caps)
+        }
+        _ => {
+            app.gateway.effort_caps.insert_negative(model.to_owned());
+            None
+        }
+    }
+}
+
+async fn read_error_prefix(mut response: reqwest::Response) -> Vec<u8> {
+    let cap = chat_template_caps::reasoning_effort::MAX_ERROR_SNIFF;
+    let mut out = Vec::new();
+    while out.len() < cap {
+        match response.chunk().await {
+            Ok(Some(c)) => {
+                let take = (cap - out.len()).min(c.len());
+                if let Some(slice) = c.get(..take) {
+                    out.extend_from_slice(slice);
+                }
+            }
+            _ => break,
+        }
+    }
+    out
+}
+
+fn attach_effort_header(res: &mut Response<Body>, effort_header: Option<&str>) {
+    if let Some(val) = effort_header {
+        if let Ok(hv) = HeaderValue::from_str(val) {
+            res.headers_mut().insert(
+                header::HeaderName::from_static(
+                    chat_template_caps::reasoning_effort::EFFORT_HEADER,
+                ),
+                hv,
+            );
+        }
+    }
+}
+
 /// 503 `model_not_loaded`: a `local:` pin names a model that is not loaded; the ids that are loaded are listed.
 pub fn not_loaded(loaded: &[String]) -> Response<Body> {
     let mut res = crate::reply::json(
@@ -474,17 +577,19 @@ fn json_reply(status: StatusCode, body: &Value) -> Response<Body> {
 }
 
 /// The chat call: `info` is the checked token, `roles` its account's roles, `raw` the request body.
+#[allow(clippy::too_many_arguments)]
 pub async fn chat(
     app: &Arc<App>,
     account: &str,
     roles: &JValue,
     catalog: &crate::gateway::Catalog,
     swap: bool,
+    allow_above_high: bool,
     lane: crate::inference_queue::Lane,
     raw: &Bytes,
 ) -> Response<Body> {
     let started = Instant::now();
-    let plan = match plan(roles, catalog, raw) {
+    let mut plan = match plan(roles, catalog, raw) {
         Ok(p) => p,
         Err(refusal) => return *refusal,
     };
@@ -493,6 +598,7 @@ pub async fn chat(
     };
     // A pin may not make the engine swap models (it flushes the owner's cache and takes a minute or two): it must
     // name a model that is loaded now, unless the token holds the allow-swap grant (default off).
+    let mut known_loaded: Option<std::collections::HashSet<String>> = None;
     if let (Some(model), false) = (plan.pinned.as_deref(), swap) {
         let loaded = loaded_models(app).await;
         if !loaded.contains(model) {
@@ -506,6 +612,7 @@ pub async fn chat(
             log_counts(plan.stream, lane, 503, (None, None), started);
             return not_loaded(&alt);
         }
+        known_loaded = Some(loaded);
     }
     // Never go out without the required lane's own secret: the gate would otherwise downgrade the
     // request to its default class (`background`) instead of honouring `user` or `agent`.
@@ -516,13 +623,108 @@ pub async fn chat(
     let Some(slot) = acquire(&app.gateway.live, account, app.config.gateway_streams) else {
         return too_many_streams();
     };
-    let ticket = crate::inference_queue::new_ticket();
     let max_wait = Duration::from_secs(app.config.gateway_max_wait_s);
+    let mut can_retry_400 = true;
+    let mut effort_header: Option<String> = None;
+    let mut effective_requested = plan.requested_effort.clone();
+    if let Some(ref req_effort) = plan.requested_effort {
+        if let Ok(mut body_val) = serde_json::from_slice::<Value>(&plan.body) {
+            let probe_budget = max_wait.saturating_sub(started.elapsed());
+            if let Some(caps) = fetch_effort_caps(
+                app,
+                &plan.resolved_model,
+                known_loaded.as_ref(),
+                probe_budget,
+            )
+            .await
+            {
+                can_retry_400 = caps.partial;
+                if let Some(rw) =
+                    chat_template_caps::reasoning_effort::rewrite_chat_template_kwargs_effort(
+                        &mut body_val,
+                        &caps,
+                        allow_above_high,
+                    )
+                {
+                    if rw.mapped.was_changed() {
+                        eprintln!(
+                            "[gateway] reasoning_effort_remapped model={} requested={} applied={}",
+                            plan.resolved_model,
+                            rw.requested,
+                            rw.mapped.header_value()
+                        );
+                    }
+                    effective_requested = rw.mapped.applied_str().map(str::to_owned);
+                    effort_header = Some(rw.mapped.header_value().to_owned());
+                    if let Ok(bytes) = serde_json::to_vec(&body_val) {
+                        plan.body = bytes;
+                    }
+                }
+            } else {
+                let clamped = chat_template_caps::reasoning_effort::clamp_without_caps(
+                    req_effort,
+                    allow_above_high,
+                );
+                if let chat_template_caps::reasoning_effort::MappedEffort::Keep(ref norm) = clamped
+                {
+                    if norm != req_effort {
+                        if let Some(kwargs) = body_val
+                            .get_mut("chat_template_kwargs")
+                            .and_then(Value::as_object_mut)
+                        {
+                            kwargs
+                                .insert("reasoning_effort".to_owned(), Value::String(norm.clone()));
+                        }
+                        effective_requested = Some(norm.clone());
+                        if let Ok(bytes) = serde_json::to_vec(&body_val) {
+                            plan.body = bytes;
+                        }
+                    }
+                } else if let chat_template_caps::reasoning_effort::MappedEffort::Remapped(
+                    ref new_lvl,
+                ) = clamped
+                {
+                    if let Some(kwargs) = body_val
+                        .get_mut("chat_template_kwargs")
+                        .and_then(Value::as_object_mut)
+                    {
+                        kwargs.insert(
+                            "reasoning_effort".to_owned(),
+                            Value::String(new_lvl.clone()),
+                        );
+                    }
+                    eprintln!(
+                        "[gateway] reasoning_effort_remapped model={} requested={} applied={}",
+                        plan.resolved_model, req_effort, new_lvl
+                    );
+                    effective_requested = Some(new_lvl.clone());
+                    if let Ok(bytes) = serde_json::to_vec(&body_val) {
+                        plan.body = bytes;
+                    }
+                }
+                effort_header = Some(clamped.header_value().to_owned());
+            }
+        }
+    }
+
+    let ticket = crate::inference_queue::new_ticket();
     if plan.stream {
-        return stream(app, gate, plan, lane, ticket, slot, started);
+        return stream(
+            app,
+            gate,
+            plan,
+            allow_above_high,
+            can_retry_400,
+            effective_requested,
+            effort_header,
+            lane,
+            ticket,
+            slot,
+            started,
+        );
     }
     let call = gate.chat_completions(plan.body.clone(), lane, &ticket);
-    let response = match tokio::time::timeout(max_wait, call).await {
+    let mut response = match tokio::time::timeout(max_wait, call).await {
         Err(_) => {
             log_counts(false, lane, 503, (None, None), started);
             return busy(30);
@@ -530,7 +732,71 @@ pub async fn chat(
         Ok(Err(_)) => return error_after_log(false, lane, 502, started),
         Ok(Ok(r)) => r,
     };
-    let status = response.status().as_u16();
+    let mut status = response.status().as_u16();
+    // Defensive fallback if an upstream rejects chat_template_kwargs.reasoning_effort with
+    // "supported levels:" when /props was unavailable or partial.
+    if can_retry_400 && status == StatusCode::BAD_REQUEST.as_u16() {
+        if let Some(ref eff_req) = effective_requested {
+            let remaining = max_wait.saturating_sub(started.elapsed());
+            let err_prefix = tokio::time::timeout(
+                remaining.min(Duration::from_secs(5)),
+                read_error_prefix(response),
+            )
+            .await
+            .unwrap_or_default();
+            if let Some(parsed_caps) =
+                chat_template_caps::reasoning_effort::EffortCaps::from_supported_levels_error(
+                    &err_prefix,
+                    eff_req,
+                )
+            {
+                let parsed_caps = app
+                    .gateway
+                    .effort_caps
+                    .merge_partial(plan.resolved_model.clone(), parsed_caps);
+                if let Ok(mut body_val) = serde_json::from_slice::<Value>(&plan.body) {
+                    if let Some(rw) =
+                        chat_template_caps::reasoning_effort::rewrite_chat_template_kwargs_effort(
+                            &mut body_val,
+                            &parsed_caps,
+                            allow_above_high,
+                        )
+                    {
+                        eprintln!(
+                            "[gateway] reasoning_effort_remapped model={} requested={} applied={}",
+                            plan.resolved_model,
+                            eff_req,
+                            rw.mapped.header_value()
+                        );
+                        effort_header = Some(rw.mapped.header_value().to_owned());
+                    }
+                    if let Ok(retry_body) = serde_json::to_vec(&body_val) {
+                        let retry_ticket = crate::inference_queue::new_ticket();
+                        let remaining = max_wait.saturating_sub(started.elapsed());
+                        let retry_call = gate.chat_completions(retry_body, lane, &retry_ticket);
+                        response = match tokio::time::timeout(remaining, retry_call).await {
+                            Err(_) => {
+                                log_counts(false, lane, 503, (None, None), started);
+                                return busy(30);
+                            }
+                            Ok(Err(_)) => return error_after_log(false, lane, 502, started),
+                            Ok(Ok(r)) => r,
+                        };
+                        status = response.status().as_u16();
+                    } else {
+                        log_counts(false, lane, status, (None, None), started);
+                        return refused(status);
+                    }
+                } else {
+                    log_counts(false, lane, status, (None, None), started);
+                    return refused(status);
+                }
+            } else {
+                log_counts(false, lane, status, (None, None), started);
+                return refused(status);
+            }
+        }
+    }
     if !(200..300).contains(&status) {
         log_counts(false, lane, status, (None, None), started);
         return refused(status);
@@ -551,7 +817,9 @@ pub async fn chat(
     let usage = usage_of(&answer);
     scrub(&mut answer, &plan.requested);
     log_counts(false, lane, 200, usage, started);
-    json_reply(StatusCode::OK, &answer)
+    let mut reply = json_reply(StatusCode::OK, &answer);
+    attach_effort_header(&mut reply, effort_header.as_deref());
+    reply
 }
 
 fn error_after_log(
@@ -611,10 +879,15 @@ async fn finish_with(
 /// does not time out while the request waits for a swap or the queue; then the engine's chunks follow, scrubbed.
 /// Three clocks end it: `max_wait` (until the engine answers), `idle` (silence from the engine) and `total` (the
 /// whole stream). The account slot and the gate's place are released on every exit: the task owns them.
+#[allow(clippy::too_many_arguments)]
 fn stream(
     app: &Arc<App>,
     gate: Arc<crate::model_maint::gate::Gate>,
     plan: Plan,
+    allow_above_high: bool,
+    can_retry_400: bool,
+    effective_requested: Option<String>,
+    effort_header: Option<String>,
     lane: crate::inference_queue::Lane,
     ticket: String,
     slot: Slot,
@@ -624,6 +897,7 @@ fn stream(
     let max_wait = Duration::from_secs(app.config.gateway_max_wait_s);
     let idle = Duration::from_secs(app.config.gateway_idle_s);
     let total = Duration::from_secs(app.config.gateway_total_s);
+    let app_clone = Arc::clone(app);
     let (tx, rx) = tokio::sync::mpsc::channel::<Bytes>(32);
     tokio::spawn(async move {
         let _slot = slot;
@@ -648,6 +922,85 @@ fn stream(
                     return;
                 }
             }
+        };
+        let response = match response {
+            Ok(r) if can_retry_400 && r.status() == StatusCode::BAD_REQUEST => {
+                if let Some(ref eff_req) = effective_requested {
+                    let sniff_end =
+                        wait_end.min(tokio::time::Instant::now() + Duration::from_secs(5));
+                    let sniff = read_error_prefix(r);
+                    tokio::pin!(sniff);
+                    let err_prefix = loop {
+                        tokio::select! {
+                            bytes = &mut sniff => break bytes,
+                            _ = tick.tick() => {
+                                if !emit(&tx, Bytes::from_static(b": keep-alive\n\n"), SEND_TIMEOUT).await {
+                                    return;
+                                }
+                            }
+                            _ = tokio::time::sleep_until(sniff_end) => break Vec::new(),
+                        }
+                    };
+                    if let Some(parsed_caps) =
+                        chat_template_caps::reasoning_effort::EffortCaps::from_supported_levels_error(
+                            &err_prefix,
+                            eff_req,
+                        )
+                    {
+                        let parsed_caps = app_clone
+                            .gateway
+                            .effort_caps
+                            .merge_partial(plan.resolved_model.clone(), parsed_caps);
+                        if let Ok(mut body_val) = serde_json::from_slice::<Value>(&plan.body) {
+                            if let Some(rw) =
+                                chat_template_caps::reasoning_effort::rewrite_chat_template_kwargs_effort(
+                                    &mut body_val,
+                                    &parsed_caps,
+                                    allow_above_high,
+                                )
+                            {
+                                eprintln!("[gateway] reasoning_effort_remapped model={} requested={} applied={}", plan.resolved_model, eff_req, rw.mapped.header_value());
+                            }
+                            if let Ok(retry_body) = serde_json::to_vec(&body_val) {
+                                let retry_ticket = crate::inference_queue::new_ticket();
+                                let retry_call =
+                                    gate.chat_completions(retry_body, lane, &retry_ticket);
+                                tokio::pin!(retry_call);
+                                loop {
+                                    tokio::select! {
+                                        r2 = &mut retry_call => break r2,
+                                        _ = tick.tick() => {
+                                            if !emit(&tx, Bytes::from_static(b": keep-alive\n\n"), SEND_TIMEOUT).await {
+                                                return;
+                                            }
+                                        }
+                                        _ = tokio::time::sleep_until(wait_end) => {
+                                            log_counts(true, lane, 503, (None, None), started);
+                                            finish_with(&tx, "model_busy", "The model is busy; try again shortly.", Some(30)).await;
+                                            return;
+                                        }
+                                    }
+                                }
+                            } else {
+                                log_counts(true, lane, 400, (None, None), started);
+                                finish_with(&tx, "upstream_error", "The model did not answer.", None).await;
+                                return;
+                            }
+                        } else {
+                            log_counts(true, lane, 400, (None, None), started);
+                            finish_with(&tx, "upstream_error", "The model did not answer.", None).await;
+                            return;
+                        }
+                    } else {
+                        log_counts(true, lane, 400, (None, None), started);
+                        finish_with(&tx, "upstream_error", "The model did not answer.", None).await;
+                        return;
+                    }
+                } else {
+                    Ok(r)
+                }
+            }
+            other => other,
         };
         let mut response = match response {
             Ok(r) if r.status().is_success() => r,
@@ -756,6 +1109,7 @@ fn stream(
     );
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     h.insert("x-accel-buffering", HeaderValue::from_static("no"));
+    attach_effort_header(&mut res, effort_header.as_deref());
     res
 }
 
@@ -1183,5 +1537,81 @@ mod tests {
                 "expected chat_template_kwargs to be omitted for junk={junk}, got {sent_junk}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn fetch_effort_caps_respects_short_budget_and_skips_negcache_when_unloaded() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::AsyncWriteExt;
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&hits);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = listener.accept().await {
+                let hc = Arc::clone(&hits_srv);
+                tokio::spawn(async move {
+                    hc.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(600)).await;
+                    let _ = s
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                        )
+                        .await;
+                });
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let router_url = format!("http://{addr}");
+        let config = crate::config::Config::from_lookup(|key| match key {
+            "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
+            "UI_DATA_DIR" => Some(dir.path().to_string_lossy().into_owned()),
+            "NOEVIA_START_ID" => Some("11111111111111111111111111111111".into()),
+            "PUBLIC_ORIGIN" => Some("https://noevia.example.test".into()),
+            "MODEL_MANAGER_KIND" => Some("llamacpp".into()),
+            "MODEL_MANAGER_BASE_URL" => Some(router_url.clone()),
+            _ => None,
+        })
+        .unwrap();
+        let app = crate::App::new(config);
+        assert!(
+            app.config.maint.router.is_some(),
+            "maint.router must be configured so /props probe reaches the mock"
+        );
+        // Unloaded model must return None without inserting a negative cache entry or hitting mock.
+        let empty = std::collections::HashSet::new();
+        assert!(
+            fetch_effort_caps(&app, "qa-model", Some(&empty), Duration::from_millis(200))
+                .await
+                .is_none()
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            app.gateway.effort_caps.lookup("qa-model"),
+            chat_template_caps::reasoning_effort::CacheLookup::Miss
+        );
+        // Loaded model with slow /props must hit mock once and return within the 80ms budget (kills N8).
+        let mut loaded = std::collections::HashSet::new();
+        loaded.insert("qa-model".to_owned());
+        let t0 = Instant::now();
+        assert!(
+            fetch_effort_caps(&app, "qa-model", Some(&loaded), Duration::from_millis(80))
+                .await
+                .is_none()
+        );
+        assert!(
+            t0.elapsed() < Duration::from_millis(300),
+            "probe exceeded short budget: {:?}",
+            t0.elapsed()
+        );
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "expected slow /props mock to be hit exactly once"
+        );
+        assert_eq!(
+            app.gateway.effort_caps.lookup("qa-model"),
+            chat_template_caps::reasoning_effort::CacheLookup::NegativeHit
+        );
     }
 }

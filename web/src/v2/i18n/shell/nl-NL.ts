@@ -39,6 +39,7 @@ export const NL_NL_SHELL: Record<ShellKey, string> = {
   "settingsPage.advanced": "Geavanceerd",
   "shell.nav.agents": "Agents",
   "shell.nav.main": "Hoofdmenu",
+  "shell.nav.homeLink": "Noevia-start",
   "shell.mode.label": "Modus",
   "shell.mode.agent": "Agent",
   "shell.mode.classic": "Klassiek",

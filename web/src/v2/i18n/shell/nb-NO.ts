@@ -39,6 +39,7 @@ export const NB_NO_SHELL: Record<ShellKey, string> = {
   "settingsPage.advanced": "Avansert",
   "shell.nav.agents": "Agenter",
   "shell.nav.main": "Hovedmeny",
+  "shell.nav.homeLink": "Noevia hjem",
   "shell.mode.label": "Modus",
   "shell.mode.agent": "Agent",
   "shell.mode.classic": "Klassisk",

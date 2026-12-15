@@ -38,6 +38,7 @@ export const EN_GB_SHELL = {
   "settingsPage.advanced": "Advanced",
   "shell.nav.agents": "Agents",
   "shell.nav.main": "Main",
+  "shell.nav.homeLink": "Noevia home",
   "shell.mode.label": "Mode",
   "shell.mode.agent": "Agents",
   "shell.mode.classic": "Chat",

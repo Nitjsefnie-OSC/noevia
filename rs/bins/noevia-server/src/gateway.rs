@@ -116,6 +116,7 @@ pub struct State {
     tokens: Mutex<Windows>,
     accounts: Mutex<Windows>,
     pub live: Arc<crate::gateway_chat::Live>,
+    pub effort_caps: chat_template_caps::reasoning_effort::EffortCapsCache,
 }
 
 /// `Ok` when `token` may make a request at `now_ms`; `Err(seconds)` to wait otherwise (its rate is spent, or the
@@ -653,8 +654,19 @@ pub async fn serve(
                 .unwrap_or(false);
             let catalog = catalog_inner(app, info, need_local).await;
             let swap = info.scopes.contains(&Scope::InferenceSwap);
+            let allow_above_high = info.scopes.contains(&Scope::InferenceOwner);
             let lane = lane_of(info);
-            crate::gateway_chat::chat(app, &info.user_id, &roles, &catalog, swap, lane, &body).await
+            crate::gateway_chat::chat(
+                app,
+                &info.user_id,
+                &roles,
+                &catalog,
+                swap,
+                allow_above_high,
+                lane,
+                &body,
+            )
+            .await
         }
         (Method::POST, "/v1/embeddings") => {
             let verdict = match app.gateway.accounts.lock() {

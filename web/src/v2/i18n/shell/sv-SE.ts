@@ -39,6 +39,7 @@ export const SV_SE_SHELL: Record<ShellKey, string> = {
   "settingsPage.advanced": "Avancerat",
   "shell.nav.agents": "Agenter",
   "shell.nav.main": "Huvudmeny",
+  "shell.nav.homeLink": "Noevia hem",
   "shell.mode.label": "Läge",
   "shell.mode.agent": "Agent",
   "shell.mode.classic": "Klassiskt",
