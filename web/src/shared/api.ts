@@ -825,6 +825,9 @@ export async function* streamChat(
     /** L38 PR 8: whether web search is pinned for this chat: 'on' or 'off' is the person's choice, 'auto' (the default) lets the server decide for each message.
      *  Chat turns always send it; compaction-only requests leave it out. */
     webMode?: 'auto' | 'on' | 'off';
+    /** #3992 compatibility bridge for servers whose relay path still reads the legacy boolean (`web_chip_turns.rs`):
+     *  sent alongside `webMode` when explicitly pinned (`on` -> true, `off` -> false), omitted for `auto`. */
+    webChip?: boolean;
     /** Looped Depth (shared/loop-adapter.ts): how many times the model loops its middle layers this turn, 1 = off. Sent only for a chat whose composer shows the Deep Loop switch. */
     loop_depth?: number;
     /** #1512: the project image sources this message attaches. Always sent (`[]` when none), so the
