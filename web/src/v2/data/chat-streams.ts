@@ -1,7 +1,6 @@
-import { decideToolApproval, fetchChatHistoryRevision, fetchPermittedTools, saveChatHistory, startCodeTask, stopChatTurn, streamChat } from '../../shared/api';
-import { turnBoxesFor, type PermittedBox } from '../../shared/tool-catalogue';
+import { decideToolApproval, fetchChatHistoryRevision, saveChatHistory, startCodeTask, stopChatTurn, streamChat } from '../../shared/api';
 import { safeSession } from '../../shared/safe-storage';
-import { chosenWebChip, webSaved, WEB_BOX } from './web-chip';
+import { webModeFor } from './chat-tools';
 import { parseAnsweredBy, parseOverflow } from '../../shared/answered-by';
 import { turnImageIdsToSend } from '../../shared/turn-images';
 import { storablePin } from '../../shared/skill-pin-store';
@@ -532,18 +531,10 @@ export async function startChatStream(opts: {
     if (!isCurrentRun()) return { started: true };
     if (controller.signal.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
 
-    // noevia-rs#924: the composer's Web chip, sent on every turn. It starts as the saved setting (web search in the project's or home's
-    // saved tools list) unless the person changed it in this chat. ON also adds the web-search toolbox for this turn, when the server
-    // offers it to this account; OFF tells the server to leave web search out even where it is saved. A list that cannot be read counts as OFF.
-    let boxes: PermittedBox[] = [];
-    try { const r = await fetchPermittedTools(home, 'chat'); if (Array.isArray(r?.boxes)) boxes = r.boxes; } catch { /* the reply still goes out, without web search */ }
-    if (!isCurrentRun()) return { started: true };
-    if (controller.signal.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
-    const webChip = chosenWebChip(chatId) ?? webSaved(boxes);
-    const turnToolboxes = webChip ? turnBoxesFor(text, boxes, [WEB_BOX]) : [];
+    // L38 PR 7b: no tool list rides on the turn. The server decides which tools to offer (web search for each message, the saved tools preferences),
+    // and the chat only says when the person pinned web search on or off for it (`webMode`; 'auto' otherwise).
     run.sent = true;
-    for await (const ev of streamChat({ spaceId: home || 'free', message: text, history, projectId: home, chatId, mode: 'chat', turnImageIds: sentImages, webChip, ...clientTimeFields(userMsg.at),
-      ...(turnToolboxes.length ? { turnToolboxes } : {}),
+    for await (const ev of streamChat({ spaceId: home || 'free', message: text, history, projectId: home, chatId, mode: 'chat', turnImageIds: sentImages, webMode: webModeFor(chatId), ...clientTimeFields(userMsg.at),
       ...loopDepthRequest(loopDepthForTurn(chatId)),
       ...(turn.skill ? { skill: turn.skill } : {}),
       ...requestFields(modelPick),

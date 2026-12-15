@@ -53,13 +53,6 @@ export function surfaceVisible(surface: SurfaceId, f: NavFacts): boolean {
   }
 }
 
-const SURFACE_NAMES: [SurfaceId, string][] = [['chat', 'Chat'], ['agents', 'Agents'], ['projects', 'Projects'], ['diary', 'Diary'], ['assistants', 'Assistants'], ['ai', 'AI'], ['engine', 'Engine']];
-
-/** The surfaces this person's navigation offers, in rail order (Spaces is reached by link only), as one line ("Chat, Projects, Diary, Engine"): what Settings > Layout lists under Surfaces. */
-export function surfaceListHint(f: NavFacts, nameOf: (id: SurfaceId) => string = (id) => SURFACE_NAMES.find(([s]) => s === id)?.[1] ?? id): string {
-  return SURFACE_NAMES.filter(([id]) => surfaceVisible(id, f)).map(([id]) => nameOf(id)).join(', ');
-}
-
 /** A surface that is hidden (deep link, old bookmark, switch turned off while open) falls back to Chat. */
 export function resolveSurface(surface: SurfaceId, f: NavFacts): SurfaceId {
   return surfaceVisible(surface, f) ? surface : 'chat';

@@ -33,7 +33,7 @@ async function mountRail(d) {
   const { AgentsAvailabilityOverride } = await d.ssr('/src/v2/data/agents-availability.tsx');
   const h = d.React.createElement;
   await d.mount(h(AgentsAvailabilityOverride, { value: { available: true, settled: true } }, h(UnfinishedProvider, null, h(WorkspaceProvider, null, h(ActiveTasksProvider, null, h(TooltipProvider, null,
-    h(Rail, { surface: 'agents', collapsed: false, rail: DEFAULT_LAYOUT.rail, onToggle() {}, onSettings() {}, agentNav: { health: { noevia: true, hermes: false, n8n: false }, active: null, onPick() {} } })))))));
+    h(Rail, { surface: 'agents', mode: 'agents', collapsed: false, rail: DEFAULT_LAYOUT.rail, onToggle() {}, onSettings() {}, agentNav: { health: { noevia: true, hermes: false, n8n: false } } })))))));
   await d.settle();
 }
 const recentRows = (d) => d.qa('[data-agent-recent] button');
@@ -52,8 +52,8 @@ test('agent rail: Recent lists the five latest runs (titles and ages), not archi
     assert.equal(d.w.location.hash, '#/agents/tasks/run-2');
     await d.settle();
     assert.equal(recentRows(d)[2].getAttribute('aria-current'), 'page');
-    assert.equal(d.byText('[data-agent-rail] button', 'Tasks').getAttribute('aria-current'), null, 'Tasks is not also current');
-    assert.equal(d.qa('[data-agent-rail] [aria-current="page"]').length, 1);
+    assert.equal(d.byText('[data-rail-list="agents"] button', 'Tasks').getAttribute('aria-current'), null, 'Tasks is not also current');
+    assert.equal(d.qa('[data-rail-list="agents"] [aria-current="page"]').length, 1);
     // Picking the same row again (the address is unchanged) leaves the page on that run: its own page is already what the address shows.
     await d.click(recentRows(d)[2]);
     assert.equal(d.w.location.hash, '#/agents/tasks/run-2');

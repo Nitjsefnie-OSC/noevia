@@ -757,6 +757,7 @@ export const IT_IT_ENGINE: Record<EngineKey, string> = {
   "ai.slots.problem.device_conflict": "Un altro slot usa già quella posizione, quindi la chat salta questo slot e usa l’elenco dei passaggi.",
   "ai.slots.problem.unknown": "Qualcosa in questo slot va controllato, quindi la chat lo salta per ora.",
   "ai.slots.problem.cloud_hold": "Il cloud non è consentito su questo server, quindi viene saltato.",
+  "ai.slots.problem.overflow_unavailable": "Un fornitore cloud nell'elenco di passaggio non è più utilizzabile qui, quindi la chat lo salta. Rimuovilo dall'elenco.",
   "ai.slots.error.unknown_provider": "Quel fornitore non è disponibile.",
   "ai.slots.error.provider_disabled": "Quel fornitore è disattivato. Attivalo prima in Fornitori.",
   "ai.slots.error.model_missing": "Quel modello non è sul fornitore.",

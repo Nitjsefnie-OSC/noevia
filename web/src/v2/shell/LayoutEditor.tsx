@@ -18,13 +18,8 @@ import '../i18n/shell';
 import '../i18n/settings';
 import { useT, type Translate } from '../i18n';
 
-function agentItemLabel(t: Translate, id: AgentRailId): string {
-  switch (id) {
-    case 'tasks': return t('rail.agent.tasks');
-    case 'workflows': return t('settings.agentRail.workflows');
-    case 'machines': return t('rail.agent.machines');
-    case 'activity': return t('rail.agent.activity');
-  }
+function agentItemLabel(t: Translate, _id: AgentRailId): string {
+  return t('settings.agentRail.workflows');
 }
 
 function PresetMiniature({ id, active }: { id: LayoutPreset; active: boolean }) {

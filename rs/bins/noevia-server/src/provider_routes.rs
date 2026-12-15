@@ -405,6 +405,13 @@ pub(crate) fn is_chatgpt(raw: &JValue) -> bool {
     raw.get("kind").as_str() == Some(CHATGPT_KIND)
 }
 
+/// Whether a row is a subscription sign-in (the Noevia-held ChatGPT sign-in, private or shared). A sign-in serves only
+/// the turns its owner starts in a browser: it is never selectable for a slot or a `cloud:` overflow, whatever the
+/// web client shows (#3977). The one rule every slot path reads.
+pub(crate) fn is_sign_in_row(raw: &JValue) -> bool {
+    is_chatgpt(raw)
+}
+
 /// Whether a row is shared: the file it lives in says so, or its own flag does. A row in
 /// `shared-providers.json` is shared whatever its flag (a hand-edited or older file may leave it
 /// off), because that file is where an administrator's edit lands and where everyone reads it.

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Playwright verification + screenshots for web#343 at 1280x800 and 390x844 (touch): with the Web chip OFF the stub (QA_WEB_OFF_REFUSE=1)
+// Playwright verification + screenshots for web#343 at 1280x800 and 390x844 (touch): with web search pinned Off for the chat in the Tools sheet the stub (QA_WEB_OFF_REFUSE=1)
 // refuses a web call with `notRun: true, reason: 'webOff'`; the card header reads "Not run (web search is off)", collapsed and opened, live
 // and after a reload. A normal web search still reads "Done". A fresh stub per viewport.
 //   npm run build && QA_SHOTS=<dir> node qa/v2-web-off-not-run-343.cjs
@@ -110,8 +110,12 @@ async function runPage(p, opts) {
 
   await p.goto(`${BASE}/ui-v2.html#/chat`);
   await p.reload({ waitUntil: 'domcontentloaded' });
+  // Web search is decided by the server for each message; here the person pins it Off for this chat in the Tools sheet (L38 PR 7b).
+  await tap(p.locator('.composer button[data-control="tools"]'));
+  await tap(p.locator('[role="radiogroup"][aria-label="Web search"] [data-choice="off"]'));
+  await p.keyboard.press('Escape');
   await send(p, tap, 'QA web343 search the web for the latest news about the Mars rovers', OFF_ANSWER);
-  check(((await (await p.request.get(`${BASE}/api/qa-last-chat`)).json()) || {}).webChip === false, `${tag}: the turn was sent with the Web chip off`);
+  check(((await (await p.request.get(`${BASE}/api/qa-last-chat`)).json()) || {}).webMode === 'off', `${tag}: the turn was sent with web search pinned off`);
   await checkRefused(p, tag, tap, 'live');
   await p.waitForFunction(() => /^#\/chat\/./.test(window.location.hash), null, { timeout: 10000 });
   await savedTranscript(p, OFF_ANSWER); // the transcript save after the reply
