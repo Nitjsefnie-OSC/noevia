@@ -15,6 +15,9 @@ workspace = true
 testing = []
 
 [dependencies]
+# One automaton for the deny list: scan cost is the text length, not the number of strings. Already
+# in the lock file (regex, via other crates); no new package.
+aho-corasick = "1"
 # b64url_encode / b64url_decode, the same strict base64url the ngr1 grants use.
 egress = { path = "../egress" }
 hmac = "0.12"

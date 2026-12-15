@@ -410,6 +410,7 @@ dependencies = [
 name = "borrowed-intelligence"
 version = "0.1.0"
 dependencies = [
+ "aho-corasick",
  "borrowed-intelligence",
  "egress",
  "hmac",

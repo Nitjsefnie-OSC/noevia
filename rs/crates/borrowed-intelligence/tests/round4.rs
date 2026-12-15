@@ -11,7 +11,6 @@ mod common;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
 
 use common::*;
 
@@ -435,27 +434,19 @@ fn r4_a_split_card_never_reaches_the_remote() {
 
 #[test]
 fn r4_a_large_deny_list_against_a_large_item_stays_fast() {
-    let e_mock = ok_mock();
-    let e = default_ep(&e_mock);
-    let g = grant_for(&e, &[Category::Goal], Usage::Window, "r4-cost");
-    // 64000 distinct withheld words, and a 200 KB granted item of other words. The list used to be
-    // scanned entry by entry (cost linear in its size: 4000 entries took about two seconds).
-    let withheld: String = (0..64_000).map(|i| format!("secretword{i:05}x ")).collect();
+    // 64000 distinct withheld words against a 200 KB granted item. The list used to be scanned
+    // entry by entry. The bound is a ratio to the same compile with a one-line deny list, so a
+    // slow or loaded host moves both sides. Building the matcher is linear in the entries (about
+    // 20 times a one-line compile in a debug build), so the factor is generous; the test of many
+    // distinct lengths in round5.rs is the one that tells a good matcher from a bad one.
     let big: String = (0..20_000).map(|i| format!("plainword{i:05} ")).collect();
-    assert!(big.len() > 200_000);
-    let mut req = request();
-    req.items = vec![
-        item("held", Category::Memory, &withheld),
-        item("big", Category::Goal, &big),
-    ];
-    let t = Instant::now();
-    let p = compile(&req, &g, &diary_policy());
-    let took = t.elapsed();
-    eprintln!("R4_COST {took:?}");
-    assert!(p.items.iter().any(|i| i.id == "big"));
+    let withheld: String = (0..64_000).map(|i| format!("secretword{i:05}x ")).collect();
+    let base = time_compile("one withheld line SYNTH-9", &big);
+    let heavy = time_compile(&withheld, &big);
+    eprintln!("R4_COST 64k heavy={heavy:?} base={base:?}");
     assert!(
-        took.as_secs() < 5,
-        "compile took {took:?} for a 64000-entry deny list and a 200 KB item"
+        heavy < base * 60 + std::time::Duration::from_secs(1),
+        "64000-entry deny list took {heavy:?}, a one-line one {base:?}"
     );
 }
 

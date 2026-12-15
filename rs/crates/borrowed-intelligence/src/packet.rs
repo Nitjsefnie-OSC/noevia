@@ -26,9 +26,11 @@
 //! second line.
 
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
+use std::sync::OnceLock;
 
+use aho_corasick::{AhoCorasick, AhoCorasickKind};
 use prompt_framing::js::units;
 use prompt_framing::json::Value;
 use provider_egress::{egress_refusal, Provider, PRIVATE_TOOLBOXES};
@@ -232,34 +234,26 @@ fn shingle_hash(w: &[char]) -> u64 {
     h.finish()
 }
 
-/// Strings of up to this many characters are matched by rolling hash; longer ones (whole withheld
-/// texts) by substring search, and only a few of those are kept.
-const MAX_HASHED_LEN: usize = 256;
-/// Most long strings kept. A host that withholds more than this much long text makes the send
-/// refuse (`overflow`) instead of paying a substring search per string.
-const MAX_LONG_DENY: usize = 256;
-/// Base of the polynomial rolling hash (odd, so it is invertible mod 2^64).
-const HASH_BASE: u64 = 0x0000_0100_0000_01B3;
+/// Most bytes the list may hold in all (the strings, normalised). A host that withholds more makes
+/// the send refuse (`overflow`) rather than build an ever larger matcher.
+const MAX_DENY_BYTES: usize = 4 << 20;
 /// A purely numeric credential value (a card number, say) is listed only from this length.
 const MIN_NUMERIC_VALUE_LEN: usize = 8;
 
-fn poly_hash(chars: &[char]) -> u64 {
-    chars.iter().fold(0u64, |h, c| {
-        h.wrapping_mul(HASH_BASE).wrapping_add(u64::from(*c))
-    })
-}
-
-/// Text that must never reach the wire, kept in normalised form as the full text, its long tokens,
-/// credential values and 24-character shingles. `Debug` hides everything.
+/// Text that must never reach the wire, kept in normalised form as the full text, its identifier
+/// tokens, credential values and 24-character shingles. `Debug` hides everything.
 ///
-/// Matching costs one pass over the scanned text per distinct string length (at most 253), not one
-/// per string: strings are grouped by length and looked up by rolling hash.
+/// The strings are matched by one Aho-Corasick automaton, so a scan costs the length of the text
+/// plus the matches, whatever the number or the lengths of the strings.
 #[derive(Clone, Default)]
 pub(crate) struct Deny {
-    /// Normalised strings of up to [`MAX_HASHED_LEN`] characters: length -> hashes.
-    by_len: HashMap<usize, HashSet<u64>>,
-    /// Longer normalised strings.
-    long: Vec<String>,
+    /// Normalised strings.
+    strings: HashSet<String>,
+    /// Total bytes in `strings`.
+    bytes: usize,
+    /// The matcher over `strings`, built on first use and dropped whenever the strings change.
+    /// `None` inside: the build failed, so every scan refuses.
+    matcher: OnceLock<Option<AhoCorasick>>,
     shingles: HashSet<u64>,
     /// A denied text was too large to put on the list in full.
     pub(crate) overflow: bool,
@@ -273,19 +267,16 @@ impl std::fmt::Debug for Deny {
 
 impl Deny {
     fn insert(&mut self, n: String) {
-        let chars: Vec<char> = n.chars().collect();
-        if chars.len() <= MAX_HASHED_LEN {
-            self.by_len
-                .entry(chars.len())
-                .or_default()
-                .insert(poly_hash(&chars));
-        } else if self.long.contains(&n) {
-            // already listed
-        } else if self.long.len() >= MAX_LONG_DENY {
-            self.overflow = true;
-        } else {
-            self.long.push(n);
+        if n.is_empty() || self.strings.contains(&n) {
+            return;
         }
+        if self.bytes.saturating_add(n.len()) > MAX_DENY_BYTES {
+            self.overflow = true;
+            return;
+        }
+        self.bytes += n.len();
+        self.strings.insert(n);
+        self.matcher = OnceLock::new();
     }
 
     fn add(&mut self, text: &str) {
@@ -328,39 +319,28 @@ impl Deny {
         }
     }
 
-    /// `Err(())`: the text is too large to be shown clean.
+    fn matcher(&self) -> Option<&AhoCorasick> {
+        self.matcher
+            .get_or_init(|| {
+                // A non-contiguous NFA: the memory stays proportional to the strings (a DFA over
+                // tens of thousands of strings would not).
+                AhoCorasick::builder()
+                    .kind(Some(AhoCorasickKind::NoncontiguousNFA))
+                    .build(self.strings.iter().map(String::as_str))
+                    .ok()
+            })
+            .as_ref()
+    }
+
+    /// `Err(())`: the text is too large to be shown clean, or the matcher could not be built.
     fn hits(&self, text: &str) -> Result<bool, ()> {
         let n = normalize(text);
         let chars: Vec<char> = n.chars().collect();
         if chars.len() > MAX_SCAN_CHARS {
             return Err(());
         }
-        if self.long.iter().any(|d| n.contains(d.as_str())) {
+        if !self.strings.is_empty() && self.matcher().ok_or(())?.is_match(&n) {
             return Ok(true);
-        }
-        for (len, set) in &self.by_len {
-            let len = *len;
-            if len == 0 || len > chars.len() {
-                continue;
-            }
-            // pow = BASE^(len-1), to take the outgoing character off the front of the window.
-            let pow = (1..len).fold(1u64, |p, _| p.wrapping_mul(HASH_BASE));
-            let mut h = poly_hash(chars.get(..len).unwrap_or_default());
-            if set.contains(&h) {
-                return Ok(true);
-            }
-            for i in len..chars.len() {
-                let (Some(out), Some(inn)) = (chars.get(i - len), chars.get(i)) else {
-                    break;
-                };
-                h = h
-                    .wrapping_sub(u64::from(*out).wrapping_mul(pow))
-                    .wrapping_mul(HASH_BASE)
-                    .wrapping_add(u64::from(*inn));
-                if set.contains(&h) {
-                    return Ok(true);
-                }
-            }
         }
         Ok(!self.shingles.is_empty()
             && chars
@@ -646,11 +626,13 @@ fn scan_credentials(text: &str, found: &mut bool, values: &mut Vec<String>) {
                     }
                     _ => break,
                 }
-                // Only a word that names a credential extends a label: `password_db`,
-                // `passwordHash`, `secret_access_key`. `token_count`, `password_policy` and
-                // `secret_santa` are settings and prose, not secrets.
+                // A word that says the field is a setting, a size or a name, not the secret itself
+                // (`token_count`, `password_policy`, `secret_santa`), voids the label. Any other
+                // ending keeps it: `password_confirmation`, `secret_key_base`, `PASSWORD_PRIMARY`,
+                // `api_key_v2`. The list names the harmless words, so a new kind of credential
+                // field is caught by default and a new kind of setting is a false positive.
                 let seg = lower.get(seg_from..pos).unwrap_or_default();
-                if !SUFFIX_WORDS.contains(&seg) {
+                if HARMLESS_SUFFIX_WORDS.contains(&seg) {
                     suffix_ok = false;
                 }
             }
@@ -731,24 +713,48 @@ fn scan_credentials(text: &str, found: &mut bool, values: &mut Vec<String>) {
             }
         }
     }
-    // A chat webhook URL is a credential in its path.
-    if let Some(p) = lower.find("hooks.slack.com/services/") {
+    // A chat webhook URL is a credential in its path: services/T<workspace>/B<hook>/<secret>. A
+    // mention without the three parts (a documentation placeholder) is not one.
+    let mut from = 0;
+    while let Some(p) = lower
+        .get(from..)
+        .and_then(|t| t.find("hooks.slack.com/services/"))
+    {
+        let start = from + p;
+        from = start + 1;
         let tail = text
-            .get(p..)
+            .get(start + "hooks.slack.com/services/".len()..)
             .unwrap_or_default()
             .split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ')'))
             .next()
             .unwrap_or_default();
-        *found = true;
-        if let Some(last) = tail.rsplit('/').next().filter(|l| l.len() >= 8) {
-            values.push(last.to_owned());
+        let parts: Vec<&str> = tail.split('/').collect();
+        let plain = |s: &str, lead: char, min: usize| {
+            s.starts_with(lead) && s.len() >= min && s.bytes().all(|b| b.is_ascii_alphanumeric())
+        };
+        if let [t, b, secret, ..] = parts.as_slice() {
+            if plain(t, 'T', 8) && plain(b, 'B', 8) && secret.len() >= 16 {
+                *found = true;
+                values.push((*secret).to_owned());
+            }
         }
     }
     for tok in text.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))) {
         // Dotted chat-bot token: id . timestamp . hmac, in base64url.
         let segs: Vec<&str> = tok.split('.').collect();
         if let [a, b, c] = segs.as_slice() {
-            if a.len() >= 20 && (5..=8).contains(&b.len()) && c.len() >= 25 {
+            // Each part is base64url with a digit or both cases; a dotted name in code or a host
+            // name (`pkg.models.UserProfileSerializer`) is not.
+            let mixed = |s: &str| {
+                s.bytes().any(|b| b.is_ascii_digit())
+                    || (s.bytes().any(|b| b.is_ascii_lowercase())
+                        && s.bytes().any(|b| b.is_ascii_uppercase()))
+            };
+            if a.len() >= 20
+                && (5..=8).contains(&b.len())
+                && c.len() >= 25
+                && [a, b, c].iter().all(|s| mixed(s))
+            {
                 *found = true;
                 values.push(tok.to_owned());
             }
@@ -762,11 +768,28 @@ fn scan_credentials(text: &str, found: &mut bool, values: &mut Vec<String>) {
                 && name
                     .bytes()
                     .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
-            let digestish = [
-                "SHA", "HASH", "COMMIT", "REV", "CHECKSUM", "DIGEST", "SUM", "ID",
-            ]
-            .iter()
-            .any(|w| name.contains(w));
+            // Long words match anywhere in the name; short ones only as a whole `_`-separated
+            // part, so `OIDC_SIGNING` (ID) and `SUMO_KEY_RAW` (SUM) are not taken for digests.
+            let digestish = ["COMMIT", "CHECKSUM", "DIGEST", "HASH"]
+                .iter()
+                .any(|w| name.contains(w))
+                || name.split('_').any(|part| {
+                    matches!(
+                        part,
+                        "SHA"
+                            | "SHA1"
+                            | "SHA256"
+                            | "SHA512"
+                            | "SUM"
+                            | "REV"
+                            | "REF"
+                            | "ID"
+                            | "TAG"
+                            | "BASE"
+                            | "HEAD"
+                            | "VERSION"
+                    )
+                });
             if upper && !digestish && val.len() >= 40 && val.bytes().all(|b| b.is_ascii_hexdigit())
             {
                 *found = true;
@@ -828,13 +851,44 @@ pub fn looks_like_credential(text: &str) -> bool {
     credential_values(text).is_some()
 }
 
-/// Labels whose value is a short digit string.
-/// Words that may follow a credential label and still name a credential.
-const SUFFIX_WORDS: &[&str] = &[
-    "key", "hash", "db", "access", "value", "prod", "dev", "test", "live", "staging", "new", "old",
-    "admin", "root", "default",
+/// Words after a credential label that make the field a setting, a size or a name, not a secret.
+const HARMLESS_SUFFIX_WORDS: &[&str] = &[
+    "count",
+    "counts",
+    "limit",
+    "limits",
+    "max",
+    "min",
+    "policy",
+    "policies",
+    "santa",
+    "url",
+    "uri",
+    "file",
+    "path",
+    "type",
+    "name",
+    "id",
+    "len",
+    "length",
+    "size",
+    "total",
+    "rate",
+    "ttl",
+    "timeout",
+    "format",
+    "regex",
+    "pattern",
+    "field",
+    "label",
+    "placeholder",
+    "hint",
+    "help",
+    "strength",
+    "required",
 ];
 
+/// Labels whose value is a short digit string.
 const SHORT_CODE_LABELS: &[&str] = &["pin", "cvv", "cvc", "cvn"];
 
 const LABELS: &[&str] = &[
@@ -1000,6 +1054,8 @@ fn card_numbers(text: &str) -> Vec<String> {
 
 /// A 13-digit run in the range of Unix millisecond timestamps (the years 2000 to 2100). One in ten
 /// 13-digit numbers passes the Luhn check, and timestamps are everywhere in logs and metadata.
+/// The range also covers the Luhn-valid 13-digit Visa numbers 4000000000000 to 4102444800000,
+/// which are skipped too; that card length has long been retired.
 fn epoch_millis(digits: &[u32]) -> bool {
     let n = digits.iter().fold(0u64, |n, d| n * 10 + u64::from(*d));
     digits.len() == 13 && (946_684_800_000..=4_102_444_800_000).contains(&n)
@@ -1048,6 +1104,17 @@ fn high_entropy_secret(tok: &str) -> bool {
     }
     if !(up && lo && dg) {
         return false;
+    }
+    // `NAME=<hex>`: the hex-assignment rule judges these by the name (a commit or image digest is
+    // spelled the same way as a key), so the letters of the name must not make it look random.
+    if let Some((name, val)) = tok.split_once('=') {
+        let upper = name.len() >= 2
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
+        if upper && !val.is_empty() && val.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return false;
+        }
     }
     // A hyphenated token is a secret only when its pieces look random too: most of its characters
     // sit in pieces that mix letters with digits, or have a capital inside lower case. Words joined

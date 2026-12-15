@@ -254,3 +254,27 @@ impl Drop for Scratch {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
+
+/// The best of two runs of `compile` with one withheld item (`held`, a Memory item) and one
+/// granted item (`big`, a Goal item). Used to compare scan costs by ratio, not by wall clock.
+pub fn time_compile(held: &str, big: &str) -> std::time::Duration {
+    let e_mock = ok_mock();
+    let e = default_ep(&e_mock);
+    let g = grant_for(&e, &[Category::Goal], Usage::Window, "cost");
+    let mut req = request();
+    req.items = vec![
+        item("held", Category::Memory, held),
+        item("big", Category::Goal, big),
+    ];
+    let mut best = std::time::Duration::MAX;
+    for _ in 0..2 {
+        let t = std::time::Instant::now();
+        let p = compile(&req, &g, &diary_policy());
+        best = best.min(t.elapsed());
+        assert!(
+            p.items.iter().any(|i| i.id == "big"),
+            "the big item was withheld"
+        );
+    }
+    best
+}
