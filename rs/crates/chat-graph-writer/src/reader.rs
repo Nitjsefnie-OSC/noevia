@@ -237,6 +237,45 @@ impl GraphContext {
     }
 }
 
+/// Most pages (and, separately, journals) [`GraphReader::enumerate`] reads, whatever the caller asks.
+pub const CEILING_ENUM_PAGES: usize = 500;
+
+/// One block of a page, as the memory view layer reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageBlock {
+    /// The `noevia-owned::` key, when the block carries the mark (a position, not an author).
+    pub owner_key: Option<String>,
+    /// The block's own text and block properties (children left out, the mark dropped).
+    pub text: String,
+}
+
+/// One page or journal with its page properties and blocks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageDump {
+    pub journal: bool,
+    pub name: String,
+    pub title: String,
+    /// `type::` (lowercase), e.g. `chat`, `project`.
+    pub page_type: Option<String>,
+    /// `log-kind::` (lowercase), e.g. `corrections`.
+    pub log_kind: Option<String>,
+    /// `pinned:: true`.
+    pub pinned: bool,
+    pub created_ms: Option<i64>,
+    pub updated_ms: Option<i64>,
+    pub blocks: Vec<PageBlock>,
+    /// Blocks were left out by the per-page byte limit.
+    pub truncated: bool,
+}
+
+/// What [`GraphReader::enumerate`] found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Enumeration {
+    pub pages: Vec<PageDump>,
+    pub skipped: usize,
+    pub truncated: bool,
+}
+
 /// One user's graph folder, read-only.
 #[derive(Debug, Clone)]
 pub struct GraphReader {
@@ -396,6 +435,35 @@ impl GraphReader {
         ctx.pages.extend(journal);
         ctx.total_bytes = ctx.pages.iter().map(|p| p.bytes).sum();
         Ok(ctx)
+    }
+
+    /// Every page (file-name order) and journal (newest first), up to `max_pages` of each (and
+    /// [`CEILING_ENUM_PAGES`]), with page properties and blocks cut to the per-page limit. Same file rules as
+    /// [`GraphReader::read_context`]: symlinks, hard links, oversized and non-UTF-8 files are skipped and counted.
+    pub fn enumerate(&self, limits: &ReadLimits, max_pages: usize) -> Enumeration {
+        let limits = limits.clamped();
+        let cap = max_pages.min(CEILING_ENUM_PAGES);
+        let mut ctx = GraphContext::default();
+        let mut out = Enumeration::default();
+        for folder in [Folder::Pages, Folder::Journals] {
+            let listing = self.listing(folder, limits.max_list_entries, &mut ctx);
+            let mut stems: Vec<&String> = listing.values().flatten().collect();
+            if folder == Folder::Journals {
+                stems.reverse();
+            }
+            for (n, stem) in stems.into_iter().enumerate() {
+                if n >= cap {
+                    out.truncated = true;
+                    break;
+                }
+                if let Some(f) = self.fetch(folder, stem, &limits, &mut ctx) {
+                    out.pages.push(dump(&f, folder, stem, &limits));
+                }
+            }
+        }
+        out.truncated |= ctx.scan_truncated;
+        out.skipped = ctx.skipped;
+        out
     }
 
     /// The stems of a folder (missing folder: none). A refused folder (symlink, ...) is counted
@@ -849,6 +917,65 @@ fn cut(s: &str, max: usize) -> &str {
         .last()
         .unwrap_or(0);
     s.get(..end).unwrap_or("")
+}
+
+/// A fetched file as a [`PageDump`].
+fn dump(f: &Fetched, folder: Folder, stem: &str, limits: &ReadLimits) -> PageDump {
+    let journal = folder == Folder::Journals;
+    let name = if journal {
+        stem.replace('_', "-")
+    } else {
+        decode_stem(stem)
+    };
+    let title = doc::page_prop(&f.doc, "title")
+        .map(names::clean)
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| name.clone());
+    let prop = |k: &str| {
+        doc::page_prop(&f.doc, k)
+            .map(|v| v.trim().to_lowercase())
+            .filter(|v| !v.is_empty())
+    };
+    let stamp = |k: &str| doc::page_prop(&f.doc, k).and_then(|v| date::parse_iso(v.trim()));
+    let created_ms = stamp("created").or_else(|| {
+        journal
+            .then(|| date::parse_iso(&format!("{name}T00:00:00Z")))
+            .flatten()
+    });
+    let mut left = limits.max_page_bytes;
+    let mut truncated = false;
+    let mut blocks = Vec::new();
+    for b in &f.doc.blocks {
+        let t = block_text(b.own());
+        if t.is_empty() {
+            continue;
+        }
+        let piece = cut(&t, left);
+        truncated |= piece.len() < t.len();
+        if piece.is_empty() {
+            break;
+        }
+        left -= piece.len();
+        blocks.push(PageBlock {
+            owner_key: b.owner().map(str::to_owned),
+            text: piece.to_owned(),
+        });
+        if truncated {
+            break;
+        }
+    }
+    PageDump {
+        journal,
+        title: cut(&title, MAX_TITLE_BYTES).to_owned(),
+        name,
+        page_type: prop("type"),
+        log_kind: prop("log-kind"),
+        pinned: prop("pinned").as_deref() == Some("true"),
+        created_ms,
+        updated_ms: stamp("updated"),
+        blocks,
+        truncated,
+    }
 }
 
 /// The context page of a fetched file within `room` bytes; `None` when it has no content or no

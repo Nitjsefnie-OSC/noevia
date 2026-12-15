@@ -142,6 +142,11 @@ impl Block {
         })
     }
 
+    /// The block's own lines (no children), for readers outside this module.
+    pub(crate) fn own(&self) -> &[String] {
+        self.own_lines()
+    }
+
     /// The block's own lines (no children).
     fn own_lines(&self) -> &[String] {
         self.lines.get(..self.child_start()).unwrap_or(&[])

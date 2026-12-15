@@ -2156,6 +2156,7 @@ mod tests {
             ("GET", "/api/admin/quota-hub", Native::QuotaHub),
             ("GET", "/api/brain/status", Native::Brain),
             ("GET", "/api/brain/activity", Native::Brain),
+            ("GET", "/api/brain/views", Native::Brain),
             ("GET", "/api/brain/pages/Garden", Native::Brain),
             (
                 "GET",
