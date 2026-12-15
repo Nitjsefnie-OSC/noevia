@@ -10,7 +10,7 @@ const Sheet = SheetPrimitive.Root;
 const SheetTrigger = SheetPrimitive.Trigger;
 const SheetClose = SheetPrimitive.Close;
 
-function SheetContent({ className, children, side = 'left', ...props }: React.ComponentProps<typeof SheetPrimitive.Content> & { side?: 'left' | 'right' }) {
+function SheetContent({ className, children, side = 'left', close = true, ...props }: React.ComponentProps<typeof SheetPrimitive.Content> & { side?: 'left' | 'right'; /** False when the content draws its own Close in its header row. */ close?: boolean }) {
   const t = useT();
   return (
     <SheetPrimitive.Portal>
@@ -28,10 +28,12 @@ function SheetContent({ className, children, side = 'left', ...props }: React.Co
         {...props}
       >
         {children}
-        <SheetPrimitive.Close className="absolute top-3 right-3 rounded-md p-1 text-fg-muted hover:bg-hover hover:text-fg">
-          <XIcon className="size-4" />
-          <span className="sr-only">{t('common.close')}</span>
-        </SheetPrimitive.Close>
+        {close && (
+          <SheetPrimitive.Close className="absolute top-safe-3 right-3 rounded-md p-1 text-fg-muted hover:bg-hover hover:text-fg">
+            <XIcon className="size-4" />
+            <span className="sr-only">{t('common.close')}</span>
+          </SheetPrimitive.Close>
+        )}
       </SheetPrimitive.Content>
     </SheetPrimitive.Portal>
   );

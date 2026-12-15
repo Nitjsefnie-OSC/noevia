@@ -1,13 +1,13 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useActiveTasks } from '../data/active-tasks';
-import { Bot, Cpu, FolderKanban, LayoutGrid, ListChecks, MessageSquare, MoreHorizontal, Search, Settings, Users, Workflow } from 'lucide-react';
+import { Bot, Cpu, FolderKanban, LayoutGrid, ListChecks, MessageSquare, MoreHorizontal, Search, Settings, Users, Workflow, X } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Button } from '../components/ui/button';
 import { useIsMobile, useIsTablet, useIsWide } from '../lib/use-mobile';
 import { useKeyboardOpen } from '../lib/use-keyboard-open';
 import { usePref } from '../lib/persist';
 import { TooltipProvider } from '../components/ui/tooltip';
-import { Sheet, SheetContent, SheetDescription, SheetTitle } from '../components/ui/sheet';
+import { Sheet, SheetClose, SheetContent, SheetDescription, SheetTitle } from '../components/ui/sheet';
 import { Drawer, DrawerContent, DrawerDescription, DrawerTitle } from '../components/ui/drawer';
 import { ScrollArea } from '../components/ui/scroll-area';
 import { AccountRow, RAIL_SEARCH_EVENT, Rail, RailSections, SURFACE_META } from './Rail';
@@ -461,12 +461,13 @@ export function AppShell() {
         {isMobile && (
           <>
             <Sheet open={historyOpen} onOpenChange={setHistoryOpen}>
-              <SheetContent side="left">
+              <SheetContent side="left" close={false}>
                 {/* #357: the rail header's Search button does not exist on a phone, so the drawer carries its own. It asks the chat list below
-                    (the same filter field Ctrl/Cmd+K opens) to show and focus its field; pr-14 keeps the 44 px hit area clear of the sheet's Close button. */}
-                <div className="flex items-center gap-1 pr-14">
-                  <SheetTitle className="min-w-0 flex-1 truncate">{t('shell.openHistory')}</SheetTitle>
-                  <Button variant="ghost" size="icon-sm" className="min-h-touch min-w-touch" aria-label={t('rail.searchChats')} data-rail-search onClick={() => window.dispatchEvent(new Event(RAIL_SEARCH_EVENT))}><Search strokeWidth={1.75} /></Button>
+                    (the same filter field Ctrl/Cmd+K opens) to show and focus its field. L31: title, Search and Close share one bar row, centred on one line. */}
+                <div className="history-head">
+                  <SheetTitle className="min-w-0 flex-1 truncate p-0 text-base font-semibold">{t('shell.openHistory')}</SheetTitle>
+                  <button type="button" className="icon-btn min-h-touch min-w-touch" aria-label={t('rail.searchChats')} data-rail-search onClick={() => window.dispatchEvent(new Event(RAIL_SEARCH_EVENT))}><Search className="i" strokeWidth={1.75} /></button>
+                  <SheetClose className="icon-btn" aria-label={t('common.close')}><X className="i" strokeWidth={1.75} /></SheetClose>
                 </div>
                 <SheetDescription>{t('shell.sheetDescription')}</SheetDescription>
                 <ScrollArea className="flex-1 px-2">
@@ -478,44 +479,49 @@ export function AppShell() {
             </Sheet>
             <Drawer open={moreOpen} onOpenChange={setMoreOpen}>
               <DrawerContent>
-                <DrawerTitle>{t('shell.nav.more')}</DrawerTitle>
+                <DrawerTitle className="more-title">{t('shell.nav.more')}</DrawerTitle>
                 <DrawerDescription>{t('shell.moreDescription')}</DrawerDescription>
-                <div className="flex flex-col gap-1 p-2">
+                {/* L31: an inset grouped list (iOS settings style): one 16 px left edge for the title, the group labels and every row. */}
+                <div className="more-sheet" data-more-sheet="">
                   {/* In Agent mode the bottom bar holds the agent places, so Chat and Diary are one tap away here. */}
                   {agentView && (
-                    <>
+                    <div className="more-group">
                       {TABS.filter((s) => s !== 'agents' && surfaceVisible(s, facts)).map((s) => {
                         const Icon = SURFACE_META[s].icon;
                         return (
-                          <button key={s} type="button" data-more-page={s} className="flex h-11 items-center gap-3 rounded-md px-3 text-base hover:bg-hover" onClick={() => { go(s); setMoreOpen(false); }}>
-                            <Icon className="size-5 text-fg-muted" strokeWidth={1.75} /> {surfaceLabel(t, s)}
+                          <button key={s} type="button" data-more-page={s} className="more-row" onClick={() => { go(s); setMoreOpen(false); }}>
+                            <Icon className="i" strokeWidth={1.75} /> {surfaceLabel(t, s)}
                           </button>
                         );
                       })}
-                    </>
+                    </div>
                   )}
-                  <div className="px-3 pb-1 pt-2 text-xs font-medium text-fg-subtle">{t('shell.more.workspace')}</div>
-                  {surfaceVisible('projects', facts) && (
-                    <button type="button" className="flex h-11 items-center gap-3 rounded-md px-3 text-base hover:bg-hover" onClick={() => { go('projects'); setMoreOpen(false); }}>
-                      <FolderKanban className="size-5 text-fg-muted" strokeWidth={1.75} /> {surfaceLabel(t, 'projects')}
+                  <div className="more-label">{t('shell.more.workspace')}</div>
+                  <div className="more-group">
+                    {surfaceVisible('projects', facts) && (
+                      <button type="button" className="more-row" onClick={() => { go('projects'); setMoreOpen(false); }}>
+                        <FolderKanban className="i" strokeWidth={1.75} /> {surfaceLabel(t, 'projects')}
+                      </button>
+                    )}
+                    {surfaceVisible('assistants', facts) && (
+                      <button type="button" className="more-row" onClick={() => { go('assistants'); setMoreOpen(false); }}>
+                        <Users className="i" strokeWidth={1.75} /> {surfaceLabel(t, 'assistants')}
+                      </button>
+                    )}
+                    {/* Agent mode on a phone: the global Stop (or Resume after it), as in the rail; read only while this sheet is open. */}
+                    {agentView && <MoreAgentStop />}
+                  </div>
+                  <div className="more-label">{t('shell.more.app')}</div>
+                  <div className="more-group">
+                    <button type="button" className="more-row" data-more-engine onClick={() => { setModeIntent(agentView ? AGENT_MODE : CLASSIC_MODE); go('engine'); setMoreOpen(false); }}>
+                      {/* From Agent mode this is Machines and keeps Agent mode, as in the rail. */}
+                      <Cpu className="i" strokeWidth={1.75} /> {surfaceLabel(t, 'engine')}
                     </button>
-                  )}
-                  {surfaceVisible('assistants', facts) && (
-                    <button type="button" className="flex h-11 items-center gap-3 rounded-md px-3 text-base hover:bg-hover" onClick={() => { go('assistants'); setMoreOpen(false); }}>
-                      <Users className="size-5 text-fg-muted" strokeWidth={1.75} /> {surfaceLabel(t, 'assistants')}
+                    <button type="button" className="more-row" onClick={() => { setMoreOpen(false); openSettingsPage(); }}>
+                      <Settings className="i" strokeWidth={1.75} /> {t('common.settings')}
                     </button>
-                  )}
-                  {/* Agent mode on a phone: the global Stop (or Resume after it), as in the rail; read only while this sheet is open. */}
-                  {agentView && <MoreAgentStop />}
-                  <div className="px-3 pb-1 pt-3 text-xs font-medium text-fg-subtle">{t('shell.more.app')}</div>
-                  <button type="button" className="flex h-11 items-center gap-3 rounded-md px-3 text-base hover:bg-hover" data-more-engine onClick={() => { setModeIntent(agentView ? AGENT_MODE : CLASSIC_MODE); go('engine'); setMoreOpen(false); }}>
-                    {/* From Agent mode this is Machines and keeps Agent mode, as in the rail. */}
-                    <Cpu className="size-5 text-fg-muted" strokeWidth={1.75} /> {surfaceLabel(t, 'engine')}
-                  </button>
-                  <button type="button" className="flex h-11 items-center gap-3 rounded-md px-3 text-base hover:bg-hover" onClick={() => { setMoreOpen(false); openSettingsPage(); }}>
-                    <Settings className="size-5 text-fg-muted" strokeWidth={1.75} /> {t('common.settings')}
-                  </button>
-                  <div className="border-t border-border px-3 pt-3"><AccountRow collapsed={false} onSettings={() => { setMoreOpen(false); openSettingsPage(); }} /></div>
+                  </div>
+                  <div className="more-group more-account"><AccountRow collapsed={false} onSettings={() => { setMoreOpen(false); openSettingsPage(); }} /></div>
                 </div>
               </DrawerContent>
             </Drawer>

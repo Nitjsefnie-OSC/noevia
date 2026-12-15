@@ -72,7 +72,8 @@ const DRIVER_ICONS: Record<string, LucideIcon> = {
   openrouter: Cloud,
 };
 
-const TAB = 'inline-flex h-8 shrink-0 items-center whitespace-nowrap rounded-full px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring';
+// L31: on a phone the four tabs fit a 390 px screen (px-2.5) instead of clipping the last one at the edge.
+const TAB = 'inline-flex h-8 shrink-0 items-center whitespace-nowrap rounded-full px-3 max-md:px-2.5 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring';
 const TAB_ON = 'bg-selected font-medium text-fg';
 const TAB_OFF = 'text-fg-muted transition-colors duration-fast hover:text-fg';
 
@@ -357,7 +358,7 @@ export function AiSurface({ embedded = false }: { embedded?: boolean } = {}) {
         </header>
 
         <nav aria-label={t('ai.page.navAria')} className="flex flex-wrap items-center gap-4">
-          <span className="inline-flex w-fit max-w-full items-center gap-1 overflow-x-auto rounded-full bg-surface p-1">
+          <span className="inline-flex w-fit max-w-full items-center gap-1 overflow-x-auto rounded-full bg-surface p-1 max-md:w-full max-md:justify-between">
             <button
               type="button"
               data-ai-tab="providers"

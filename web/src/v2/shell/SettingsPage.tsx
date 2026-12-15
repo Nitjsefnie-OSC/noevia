@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, ArrowDown, ArrowLeft, ArrowUp, Check, GripVertical, Monitor, Moon, RotateCcw, Sun } from 'lucide-react';
+import { AlertTriangle, ArrowDown, ArrowUp, Check, GripVertical, Monitor, Moon, RotateCcw, Sun } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Switch } from '../components/ui/switch';
 import { Button, buttonVariants } from '../components/ui/button';
@@ -296,7 +296,7 @@ function ResetUiButton({ onReset }: { onReset: () => void }) {
   return (
     <AlertDialog>
       <AlertDialogTrigger asChild>
-        <Button variant="outline" size="sm" data-restore-defaults="" className="text-danger hover:bg-hover bg-danger/10">
+        <Button variant="outline" size="sm" data-restore-defaults="" className="text-danger hover:bg-hover bg-danger/10 max-md:bg-transparent max-md:-mr-2">
           <RotateCcw strokeWidth={1.75} /> {t('settings.restoreDefaults')}
         </Button>
       </AlertDialogTrigger>
@@ -662,7 +662,10 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi }: Pag
     : cat === 'Advanced' ? <AdvancedPane />
     : <EnginePane />}</Later>;
   return (
-    <SurfaceLayout title={t('common.settings')}>
+    <SurfaceLayout
+      title={onList || !isMobile ? t('common.settings') : settingsPageLabel(t, cat)}
+      back={isMobile && !onList ? { label: t('common.settings'), onClick: () => selectSettingsPage(undefined), testId: 'settings' } : undefined}
+    >
       <div className="settings" data-settings-page="">
         {(!isMobile || onList) && (
           <nav aria-label={t('settings.pagesNav')} className={cn('snav', onList && 'snav-list')}>
@@ -693,12 +696,8 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi }: Pag
         )}
         {!onList && (
           <div className={cn('sbody', isMobile && 'sbody-only')}>
-            {isMobile && (
-              <button type="button" className="back" data-settings-back="" onClick={() => selectSettingsPage(undefined)}>
-                <ArrowLeft className="i s" strokeWidth={1.6} />{t('common.settings')}
-              </button>
-            )}
-            <div className={cn('row', noMatch && 'sr-only')}>
+            {/* On a phone the way back to the list is the bar's "‹ Settings" (SurfaceLayout back), where iOS puts it. */}
+            <div className={cn('row sbody-head', noMatch && 'sr-only')}>
               <h1 ref={heading} tabIndex={-1} className="outline-none">{settingsPageLabel(t, cat)}</h1>
               <span className="sp" />
               {(cat === 'Appearance' || cat === 'Layout' || cat === 'Mods') && !noMatch && <ResetUiButton onReset={onResetUi} />}

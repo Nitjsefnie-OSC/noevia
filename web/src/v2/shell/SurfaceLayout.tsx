@@ -1,6 +1,6 @@
 import { AiBusyPill } from '../components/AiBusyPill';
-import { useEffect, type ReactNode } from 'react';
-import { Menu, PanelRight } from 'lucide-react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type UIEvent } from 'react';
+import { ChevronLeft, Menu, PanelRight, SquarePen } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { ScrollArea } from '../components/ui/scroll-area';
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '../components/ui/resizable';
@@ -9,6 +9,7 @@ import { Drawer, DrawerContent, DrawerDescription, DrawerTitle } from '../compon
 import { QuickToggles } from '../components/QuickToggles';
 import { PreviewNote } from '../components/PreviewNote';
 import { useShell } from './shell-context';
+import '../i18n/common';
 import '../i18n/shell';
 import { useT } from '../i18n';
 
@@ -24,7 +25,55 @@ interface Props {
   preview?: ReactNode;
   /** Set when the surface manages its own scrolling panes (vault, chat). */
   bare?: boolean;
+  /** Phone: a page one level down shows "‹ label" in the bar instead of the chats menu (Settings → a page). */
+  back?: { label: string; onClick: () => void; testId?: string };
+  /** Phone: a New chat button at the right end of the bar (an open conversation). */
+  compose?: () => void;
   children: ReactNode;
+}
+
+/**
+ * Phone bar state (L31). The bar names the page, as an iOS navigation bar does: while the page's own large heading (its first h1) is on
+ * screen the bar stays empty so the name is not said twice, and the name fades in once that heading has scrolled away. A page with no
+ * visible heading (an open chat) shows its name at once. The hairline under the bar appears only once something has scrolled under it.
+ */
+function usePhoneBar(enabled: boolean) {
+  const canvas = useRef<HTMLDivElement>(null);
+  // Starts as "heading on screen": a page opens at its top, so the bar starts empty instead of flashing the name it is about to hide.
+  const [headingVisible, setHeadingVisible] = useState(true);
+  const [scrolled, setScrolled] = useState(false);
+  useLayoutEffect(() => {
+    if (!enabled || typeof IntersectionObserver === 'undefined') { setHeadingVisible(false); return; }
+    const root = canvas.current;
+    if (!root) return;
+    let watched: Element | null = null;
+    // Only the heading watched now counts: an entry queued for a heading that has since gone (a page swapped for the list) is stale.
+    const io = new IntersectionObserver((entries) => { for (const e of entries) if (e.target === watched && e.target.isConnected) setHeadingVisible(e.isIntersecting); });
+    // The first heading that is drawn (sr-only headings name a page for screen readers only and do not count).
+    const find = () => [...root.querySelectorAll('h1')].find((h) => !h.classList.contains('sr-only') && h.getClientRects().length > 0) ?? null;
+    const bind = () => {
+      const next = find();
+      // No heading now and none before: still say so (the state starts as "heading on screen").
+      if (next === watched) { if (!next) setHeadingVisible(false); return; }
+      if (watched) io.unobserve(watched);
+      watched = next;
+      if (next) io.observe(next); else setHeadingVisible(false);
+    };
+    bind();
+    // Pages load their parts lazily: look again when the page changes, at most once a frame.
+    let frame = 0;
+    const mo = new MutationObserver(() => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; bind(); }); });
+    mo.observe(root, { childList: true, subtree: true });
+    return () => { io.disconnect(); mo.disconnect(); if (frame) cancelAnimationFrame(frame); };
+  }, [enabled]);
+  const onScrollCapture = useCallback((e: UIEvent<HTMLDivElement>) => {
+    if (!enabled) return;
+    const el = e.target as HTMLElement;
+    // A sideways strip (tabs, chips) scrolling says nothing about what is under the bar.
+    if (typeof el.scrollTop !== 'number' || el.scrollHeight <= el.clientHeight || el.tagName === 'TEXTAREA') return;
+    setScrolled(el.scrollTop > 2);
+  }, [enabled]);
+  return { canvas, headingVisible, scrolled, onScrollCapture };
 }
 
 /**
@@ -32,9 +81,10 @@ interface Props {
  * Desktop: the inspector is a resizable panel in the same flex row (no overlay, no z-index).
  * Tablet: a right Sheet. Mobile: a Vaul bottom Drawer.
  */
-export function SurfaceLayout({ title, actions, center, inspectorTitle, inspector, preview, bare, children }: Props) {
+export function SurfaceLayout({ title, actions, center, inspectorTitle, inspector, preview, bare, back, compose, children }: Props) {
   const t = useT();
   const { isMobile, isTablet, inspectorOpen, setInspectorOpen, openHistory, layout } = useShell();
+  const bar = usePhoneBar(isMobile);
   const desktopInspector = inspector && !isMobile && !isTablet && inspectorOpen;
   // The tab and history entry name the page; a page whose title is not plain text falls back to the base title.
   useEffect(() => {
@@ -43,10 +93,20 @@ export function SurfaceLayout({ title, actions, center, inspectorTitle, inspecto
   }, [title]);
 
   const topbar = (
-    <header className="top print:hidden" data-mobile={isMobile ? '' : undefined}>
-      {isMobile && (
+    <header
+      className="top print:hidden"
+      data-mobile={isMobile ? '' : undefined}
+      data-title-shown={isMobile && !bar.headingVisible ? '' : undefined}
+      data-scrolled={isMobile && (bar.scrolled || !bar.headingVisible) ? '' : undefined}
+    >
+      {back ? (
+        <button type="button" className="back-btn" data-settings-back={back.testId === 'settings' ? '' : undefined} aria-label={`${t('common.back')}: ${back.label}`} onClick={back.onClick}>
+          <ChevronLeft className="i" strokeWidth={2} aria-hidden />
+          <span>{back.label}</span>
+        </button>
+      ) : isMobile && (
         <button type="button" className="icon-btn menu-btn" aria-label={t('shell.openHistory')} onClick={openHistory}>
-          <Menu className="i" strokeWidth={1.6} />
+          <Menu className="i" strokeWidth={1.75} />
         </button>
       )}
       <div className="title">{title}</div>
@@ -66,6 +126,11 @@ export function SurfaceLayout({ title, actions, center, inspectorTitle, inspecto
           <PanelRight className="i" strokeWidth={1.6} />
         </button>
       )}
+      {isMobile && compose && (
+        <button type="button" className="icon-btn" data-compose="" aria-label={t('rail.newChat')} onClick={compose}>
+          <SquarePen className="i" strokeWidth={1.75} />
+        </button>
+      )}
     </header>
   );
 
@@ -76,7 +141,7 @@ export function SurfaceLayout({ title, actions, center, inspectorTitle, inspecto
   );
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+    <div ref={bar.canvas} onScrollCapture={bar.onScrollCapture} className="flex min-h-0 min-w-0 flex-1 flex-col">
       {topbar}
       {preview && <PreviewNote>{preview}</PreviewNote>}
       {desktopInspector ? (
@@ -121,5 +186,6 @@ export function SurfaceLayout({ title, actions, center, inspectorTitle, inspecto
 /** Centred column with a max width taken from the tokens. */
 export function Column({ width = 'prose', className, children }: { width?: 'prose' | 'diary' | 'page' | 'composer'; className?: string; children: ReactNode }) {
   const max = { prose: 'max-w-chat', diary: 'max-w-diary', page: 'max-w-page', composer: 'max-w-composer' }[width];
-  return <div className={cn('mx-auto w-full px-4 md:px-6', max, className)}>{children}</div>;
+  // Phone: the page starts one step under the bar (16 px), not 40: the bar already names the page once its heading scrolls away (L31).
+  return <div className={cn('mx-auto w-full px-4 md:px-6', max, className, 'max-md:pt-4')}>{children}</div>;
 }
