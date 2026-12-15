@@ -125,7 +125,7 @@ test('a task starts with no project: the request has a prompt, harness, effort a
   });
 });
 
-test('approval: with full auto off it is a plain "Ask me" label (nothing to choose, nothing sent but ask); with full auto on the pick is what is sent', async () => {
+test('approval: with full auto off it is a plain "Ask first" label (nothing to choose, nothing sent but ask); with full auto on the pick is what is sent', async () => {
   // Off: no control, no Read-only anywhere.
   {
     const { handler, posts } = agentsServer({ settings: { ...AGENT_SETTINGS, fullAuto: false } });

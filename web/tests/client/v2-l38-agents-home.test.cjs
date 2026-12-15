@@ -127,8 +127,8 @@ test('a task starts with no project: the request carries the approval mode and n
     await d.click(d.q('[data-draft-send]'));
     await d.waitFor(() => posts.length === 1, { what: 'the task request' });
     assert.equal(posts[0].body.kind, 'task');
-    assert.equal(posts[0].body.approval, 'ask', 'the approval shown ("Ask me") is the approval sent');
-    assert.match(d.q('[data-draft-approval]').textContent, /Ask me/);
+    assert.equal(posts[0].body.approval, 'ask', 'the approval shown ("Ask first") is the approval sent');
+    assert.match(d.q('[data-draft-approval]').textContent, /Ask first/);
     assert.ok(!('projectId' in posts[0].body) && !('project' in posts[0].body), 'no project is needed or sent');
   });
 });
@@ -237,7 +237,7 @@ test('the old Feed and Outputs addresses land on the home page, not on a tab', a
   }
 });
 
-test('picked "Approve for me", then full auto is turned off: the label says "Ask me" and the request sends ask', async () => {
+test('picked "Approve for me", then full auto is turned off: the label says "Ask first" and the request sends ask', async () => {
   const { handler, posts, state } = makeServer({ settings: { ...SETTINGS, fullAuto: true } });
   await withDom(server, { role: 'admin', hash: '#/agents', handler }, async (d) => {
     await mountAgents(d);
@@ -248,8 +248,8 @@ test('picked "Approve for me", then full auto is turned off: the label says "Ask
     // The server turns full auto off; the page learns it on its next read.
     state.settings = { ...SETTINGS, fullAuto: false };
     d.w.dispatchEvent(new d.w.Event('noevia:agents-changed'));
-    await d.waitFor(() => d.q('span[data-draft-approval="ask"]'), { what: 'the plain "Ask me" label' });
-    assert.match(d.q('[data-draft-approval]').textContent, /Ask me/);
+    await d.waitFor(() => d.q('span[data-draft-approval="ask"]'), { what: 'the plain "Ask first" label' });
+    assert.match(d.q('[data-draft-approval]').textContent, /Ask first/);
     await d.setValue(d.q('textarea#agent-home-draft'), 'Summarise my week');
     await d.click(d.q('[data-draft-send]'));
     await d.waitFor(() => posts.length === 1, { what: 'the request' });

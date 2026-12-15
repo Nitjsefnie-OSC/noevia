@@ -250,8 +250,10 @@ test('legacy parity: chat search, pin, rename, move, export, archive and delete;
   const composer = fs.readFileSync(path.join(V2, 'components', 'Composer.tsx'), 'utf8');
   assert.match(composer, /useWebChip\(chatId, home\)/);
   assert.doesNotMatch(composer, /usePref\('webSearch'/);
-  assert.doesNotMatch(composer, /Connectors \(MCP\)/, 'no disabled sample menu entry');
-  assert.match(composer, /chat\.composer\.addToProject/);
+  // L38 PR 7a: the + menu holds only working items (no disabled Add files / Project context / From the vault, one Tools and connections link); attach is the paperclip.
+  assert.doesNotMatch(composer, /Connectors \(MCP\)|Add files|From the vault|Project context/);
+  assert.match(composer, /chat\.composer\.toolsConnections/);
+  assert.match(composer, /data-control="attach"/);
   const chat = fs.readFileSync(path.join(V2, 'surfaces', 'Chat.tsx'), 'utf8');
   // Phase 2: Pin and Export live once, in the chat's rail menu; the chat header keeps only Copy chat.
   assert.ok(chat.includes('Copy chat'));
