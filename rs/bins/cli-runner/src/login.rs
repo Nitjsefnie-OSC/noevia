@@ -121,13 +121,11 @@ pub fn agy_input_allowed(bytes: &[u8]) -> bool {
 /// xterm adds to a paste when the program turns bracketed paste on) and surrounding ASCII spaces removed, if what is
 /// left passes [`agy_input_allowed`]; `None` otherwise (T2 N2: a real pasted code must not be refused for its wrapper).
 pub fn agy_input(bytes: &[u8]) -> Option<Vec<u8>> {
-    let mut b = bytes;
-    if let Some(rest) = b.strip_prefix(b"\x1b[200~") {
-        b = rest;
-    }
-    if let Some(rest) = b.strip_suffix(b"\x1b[201~") {
-        b = rest;
-    }
+    // Only a whole wrapper is removed: a lone start or end marker stays, and its ESC is refused below.
+    let b = bytes
+        .strip_prefix(b"\x1b[200~")
+        .and_then(|r| r.strip_suffix(b"\x1b[201~"))
+        .unwrap_or(bytes);
     let start = b.iter().position(|&c| c != b' ')?;
     let end = b.iter().rposition(|&c| c != b' ')?;
     let b = b.get(start..=end)?;
@@ -435,6 +433,7 @@ mod tests {
             &b"\x1b[200~{\"jsonrpc\":\"2.0\"}\x1b[201~"[..],
             b"\x1b[200~\x1b[200~code\x1b[201~\x1b[201~",
             b"\x1b[200~code",
+            b"code\x1b[201~",
             b"code\x1b",
             b"\x1b[200~\x1b[201~",
             b"   ",
