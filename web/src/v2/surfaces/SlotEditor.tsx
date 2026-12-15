@@ -260,7 +260,7 @@ export function SlotEditor({ admin, pollMs = SLOT_STATUS_POLL_MS }: { admin: boo
 
       {loadError && <p role="alert" className="text-sm text-danger">{loadError}</p>}
 
-      <ul className="@container flex flex-col gap-3">
+      <ul className="@container flex min-w-0 flex-col gap-3">
         {adminView.slots.map((row) => (
           <AdminRow
             key={row.slot}
