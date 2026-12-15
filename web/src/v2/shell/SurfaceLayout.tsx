@@ -9,6 +9,7 @@ import { Drawer, DrawerContent, DrawerDescription, DrawerTitle } from '../compon
 import { QuickToggles } from '../components/QuickToggles';
 import { PreviewNote } from '../components/PreviewNote';
 import { useShell } from './shell-context';
+import '../i18n/common';
 import '../i18n/shell';
 import { useT } from '../i18n';
 
@@ -46,7 +47,8 @@ function usePhoneBar(enabled: boolean) {
     const root = canvas.current;
     if (!root) return;
     let watched: Element | null = null;
-    const io = new IntersectionObserver((entries) => { for (const e of entries) setHeadingVisible(e.isIntersecting); });
+    // Only the heading watched now counts: an entry queued for a heading that has since gone (a page swapped for the list) is stale.
+    const io = new IntersectionObserver((entries) => { for (const e of entries) if (e.target === watched && e.target.isConnected) setHeadingVisible(e.isIntersecting); });
     // The first heading that is drawn (sr-only headings name a page for screen readers only and do not count).
     const find = () => [...root.querySelectorAll('h1')].find((h) => !h.classList.contains('sr-only') && h.getClientRects().length > 0) ?? null;
     const bind = () => {
@@ -184,5 +186,5 @@ export function SurfaceLayout({ title, actions, center, inspectorTitle, inspecto
 export function Column({ width = 'prose', className, children }: { width?: 'prose' | 'diary' | 'page' | 'composer'; className?: string; children: ReactNode }) {
   const max = { prose: 'max-w-chat', diary: 'max-w-diary', page: 'max-w-page', composer: 'max-w-composer' }[width];
   // Phone: the page starts one step under the bar (16 px), not 40: the bar already names the page once its heading scrolls away (L31).
-  return <div className={cn('mx-auto w-full px-4 md:px-6', max, className, 'phone:pt-4')}>{children}</div>;
+  return <div className={cn('mx-auto w-full px-4 md:px-6', max, className, 'max-md:pt-4')}>{children}</div>;
 }

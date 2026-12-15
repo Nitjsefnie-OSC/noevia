@@ -19,11 +19,11 @@ const buttonVariants = cva(
       size: {
         // #230: on the phone layout every size has a 44 x 44 px box (the min-h-touch and min-w-touch utilities under the phone variant); desktop sizes are unchanged.
         // L31: on a phone every button is a capsule (the iOS shape); an 8 px corner on a 44 px button read as an old web form.
-        default: 'h-control px-4 phone:min-h-touch phone:min-w-touch phone:rounded-full phone:px-5 phone:press',
-        sm: 'h-8 px-3 phone:min-h-touch phone:min-w-touch phone:rounded-full phone:px-4 phone:press',
-        lg: 'h-11 px-6 phone:min-w-touch phone:rounded-full phone:press',
-        icon: 'size-control phone:min-h-touch phone:min-w-touch phone:rounded-full',
-        'icon-sm': 'size-8 phone:min-h-touch phone:min-w-touch phone:rounded-full',
+        default: 'h-control px-4 phone:min-h-touch phone:min-w-touch max-md:rounded-full max-md:px-5 max-md:press',
+        sm: 'h-8 px-3 phone:min-h-touch phone:min-w-touch max-md:rounded-full max-md:px-4 max-md:press',
+        lg: 'h-11 px-6 phone:min-w-touch max-md:rounded-full max-md:press',
+        icon: 'size-control phone:min-h-touch phone:min-w-touch max-md:rounded-full',
+        'icon-sm': 'size-8 phone:min-h-touch phone:min-w-touch max-md:rounded-full',
         round: 'size-8 rounded-full phone:min-h-touch phone:min-w-touch',
         // A small remove button inside a chip: the chip keeps its size, the hit area grows to 44 x 44 around it (phone:tap, an ::after).
         chip: 'size-6 rounded-full phone:tap',

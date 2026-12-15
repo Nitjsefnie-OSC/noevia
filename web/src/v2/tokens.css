@@ -762,6 +762,12 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
    actions on the right, and a hairline only once something has scrolled under it. */
 .top[data-mobile] { height: calc(var(--topbar-h) + env(safe-area-inset-top, 0px)); padding: env(safe-area-inset-top, 0px) var(--sp-1) 0; gap: 0; border-bottom-color: transparent; transition: border-color var(--dur-base) ease }
 .top[data-mobile][data-scrolled] { border-bottom-color: var(--border) }
+/* With the Agents | Chat switch above it, the switch row is the top of the phone screen: it takes the notch inset and the page bar below it
+   does not (one inset, not two), and the switch drops its own hairline so the two rows read as one header. */
+@media (max-width: 767px) {
+  .mode-header { border-bottom: 0; padding-top: env(safe-area-inset-top, 0px) }
+  .mode-container:has(.mode-header) ~ * .top[data-mobile] { height: var(--topbar-h); padding-top: 0 }
+}
 .top[data-mobile] .title { display: block; flex: 1 1 auto; max-width: none; min-width: 0; padding: 0 var(--sp-1); font-size: 16px; font-weight: 600; letter-spacing: -.01em; opacity: 0; transform: translateY(3px); transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out) }
 .top[data-mobile][data-title-shown] .title { opacity: 1; transform: none }
 .top[data-mobile] .sp { display: none }
@@ -773,11 +779,11 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 .top:not([data-mobile]) .back-btn { color: var(--text-muted); font-size: var(--fs-row); height: var(--control-sm) }
 @media (hover: hover) and (pointer: fine) { .back-btn:hover { background: var(--hover) } }
 /* L31 phone page headings: the large title is 28 px on a phone (34 px pushed two-word names onto two lines next to a button), and it
-   sits 16 px under the bar (Column phone:pt-4). */
+   sits 16 px under the bar (Column max-md:pt-4). */
 @media (max-width: 767px) { .text-display { font-size: var(--fs-h1m); line-height: 1.15 } }
 :root[data-layout="mobile"] .text-display { font-size: var(--fs-h1m); line-height: 1.15 }
 /* L31 phone chats drawer: its header is a bar row like the page bar (title, Search, Close on one centre line, the notch inset counted). */
-.history-head { display: flex; flex: none; align-items: center; gap: 0; height: var(--topbar-h); padding: 0 var(--sp-1) 0 var(--sp-4) }
+.history-head { display: flex; flex: none; align-items: center; gap: 0; height: var(--topbar-h); padding: 0 var(--sp-2) 0 var(--sp-4) }
 .history-head .icon-btn { border-radius: var(--radius-full) }
 .history-head .icon-btn .i { width: 20px; height: 20px }
 /* L31 phone More sheet: an inset grouped list. Title, group labels and rows share one 16 px edge; rows are 48 px with a hairline that starts

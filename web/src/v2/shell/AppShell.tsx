@@ -466,7 +466,7 @@ export function AppShell() {
                     (the same filter field Ctrl/Cmd+K opens) to show and focus its field. L31: title, Search and Close share one bar row, centred on one line. */}
                 <div className="history-head">
                   <SheetTitle className="min-w-0 flex-1 truncate p-0 text-base font-semibold">{t('shell.openHistory')}</SheetTitle>
-                  <button type="button" className="icon-btn" aria-label={t('rail.searchChats')} data-rail-search onClick={() => window.dispatchEvent(new Event(RAIL_SEARCH_EVENT))}><Search className="i" strokeWidth={1.75} /></button>
+                  <button type="button" className="icon-btn min-h-touch min-w-touch" aria-label={t('rail.searchChats')} data-rail-search onClick={() => window.dispatchEvent(new Event(RAIL_SEARCH_EVENT))}><Search className="i" strokeWidth={1.75} /></button>
                   <SheetClose className="icon-btn" aria-label={t('common.close')}><X className="i" strokeWidth={1.75} /></SheetClose>
                 </div>
                 <SheetDescription>{t('shell.sheetDescription')}</SheetDescription>

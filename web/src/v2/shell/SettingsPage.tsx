@@ -296,7 +296,7 @@ function ResetUiButton({ onReset }: { onReset: () => void }) {
   return (
     <AlertDialog>
       <AlertDialogTrigger asChild>
-        <Button variant="ghost" size="sm" data-restore-defaults="" className="text-danger hover:text-danger phone:-mr-2">
+        <Button variant="ghost" size="sm" data-restore-defaults="" className="text-danger hover:text-danger max-md:-mr-2">
           <RotateCcw strokeWidth={1.75} /> {t('settings.restoreDefaults')}
         </Button>
       </AlertDialogTrigger>
