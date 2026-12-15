@@ -2659,7 +2659,7 @@ async fn serve(
     // What the offer and the tool gate read as the chip: ON opens the search box, OFF (and an automatic "no")
     // is no web egress at all.
     let web_chip = web_decided.chip;
-    let tool_policy = wiring.policy.clone();
+    let tool_policy = wiring.policy;
     let mapped_history = history::map_history(body.get("history"), HISTORY_CAP);
     let known_tool =
         |name: &str| PRIVATE_CORE_TOOLS.contains(&name) || cat.boxes.iter().any(|b| b.offers(name));
@@ -4128,7 +4128,12 @@ mod tests {
                 "{needle} only in the wiring"
             );
         }
-        for never in ["ToolPolicy {", "personal_gate", "personal_on:"] {
+        for never in [
+            "ToolPolicy {",
+            "ToolPolicy::default",
+            "personal_gate",
+            "personal_on:",
+        ] {
             assert_eq!(
                 live.matches(never).count(),
                 0,
