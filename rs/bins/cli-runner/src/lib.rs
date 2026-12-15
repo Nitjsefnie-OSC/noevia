@@ -9,6 +9,7 @@
 
 pub mod admission;
 pub mod config;
+pub mod egress;
 pub mod home;
 pub mod login;
 pub mod redact;
@@ -105,7 +106,7 @@ impl Handle {
     }
 }
 
-fn random_bytes<const N: usize>() -> std::io::Result<[u8; N]> {
+pub(crate) fn random_bytes<const N: usize>() -> std::io::Result<[u8; N]> {
     use rand_core::RngCore;
     let mut b = [0u8; N];
     rand_core::OsRng
@@ -139,7 +140,7 @@ fn write_key(cfg: &Config, key: &[u8]) -> std::io::Result<()> {
 }
 
 /// Starts serving: homes root, state, a fresh key, the socket. Then the background re-check.
-pub async fn start(cfg: Config) -> std::io::Result<Handle> {
+pub async fn start(mut cfg: Config) -> std::io::Result<Handle> {
     if let Some(marker) = &cfg.homes_marker {
         if !cfg.homes.join(marker).is_file() {
             return Err(std::io::Error::new(
@@ -150,6 +151,14 @@ pub async fn start(cfg: Config) -> std::io::Result<Handle> {
     }
     home::ensure_root(&cfg.homes, &cfg.state_dir)?;
     let state = State::open(&cfg.state_dir, cfg.uid_base)?;
+    // Slice 1b: each CLI's own grant at the cli-egress proxy (egress.rs).
+    if let Some(path) = cfg.egress_grants.clone() {
+        let (tokens, outcome) = egress::load_or_create(&path, cfg.egress_gid, cfg.privileged)?;
+        if outcome == egress::Outcome::Written {
+            eprintln!("cli-runner: new egress grants written; the cli-egress proxy must be recreated to read them");
+        }
+        cfg.egress_tokens = tokens;
+    }
     let key = random_bytes::<KEY_LEN>()?;
     write_key(&cfg, &key)?;
     if let Some(dir) = cfg.socket.parent() {

@@ -532,6 +532,113 @@ fn the_claude_sign_in_terminal_is_not_filtered() {
     assert!(a.ok, "{raw}");
 }
 
+/// Slice 1b: with the cli-egress settings the runner writes the proxy's grants (one per CLI with hosts; the proxy's
+/// own parser accepts them; its host rule lets claude's grant reach Anthropic only and agy's Google only), keeps them
+/// across a restart, and starts claude with its own grant in the proxy URL. The token never shows in the terminal.
+#[test]
+fn each_cli_goes_out_through_cli_egress_with_its_own_grant() {
+    let t = tempfile::tempdir().unwrap();
+    let grants = t.path().join("egress/grants.json");
+    let g = grants.display().to_string();
+    let env = [
+        ("CLI_RUNNER_EGRESS_PROXY", "http://cli-egress:8041"),
+        ("CLI_RUNNER_EGRESS_GRANTS", g.as_str()),
+    ];
+    let r = Runner::start_with(t.path(), &env);
+    let text = std::fs::read_to_string(&grants).unwrap();
+    let parsed = egress_proxy::parse_grants(&text).expect("the proxy accepts the grants file");
+    assert_eq!(parsed.len(), 2, "claude and agy; freebuff has no egress");
+    let grant = |task: &str| parsed.iter().find(|x| x.task_id == task).unwrap().clone();
+    let (claude, agy) = (grant("cli-claude"), grant("cli-agy"));
+    assert_ne!(claude.token, agy.token);
+    for host in [
+        "api.anthropic.com",
+        "claude.ai",
+        "platform.claude.com",
+        "console.anthropic.com",
+    ] {
+        assert!(egress::host_allowed(host, &claude.domains), "{host}");
+        assert!(
+            !egress::host_allowed(host, &agy.domains),
+            "agy reaches {host}"
+        );
+    }
+    for host in ["accounts.google.com", "oauth2.googleapis.com"] {
+        assert!(egress::host_allowed(host, &agy.domains), "{host}");
+        assert!(
+            !egress::host_allowed(host, &claude.domains),
+            "claude reaches {host}"
+        );
+    }
+    for host in [
+        "example.com",
+        "storage.googleapis.com",
+        "evil-anthropic.com",
+        "anthropic.com.evil.example",
+        "localhost",
+    ] {
+        assert!(
+            !egress::host_allowed(host, &claude.domains)
+                && !egress::host_allowed(host, &agy.domains),
+            "{host}"
+        );
+    }
+    assert!(
+        claude.idle_ttl_ms >= 365 * 24 * 60 * 60 * 1000,
+        "a static grant must not expire while idle"
+    );
+    let mode =
+        std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&grants).unwrap().permissions())
+            & 0o777;
+    assert_eq!(mode, 0o640);
+
+    // claude starts with its own grant; the terminal never shows the token.
+    let (_, events, transcript) = sign_in(&r, A, Cli::Claude);
+    let seen = std::fs::read_to_string(t.path().join("homes/20001/claude/proxy.seen")).unwrap();
+    assert_eq!(seen, format!("http://cli:{}@cli-egress:8041", claude.token));
+    let out: String = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Out { d, .. } => Some(d.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        out.contains("PROXYCHECK https=[http:[redacted]cli-egress:8041]"),
+        "{out}"
+    );
+    assert!(!transcript.contains(&claude.token) && !transcript.contains(&agy.token));
+    let log = r.stop();
+    assert!(
+        !log.contains(&claude.token),
+        "the token is in the runner log"
+    );
+
+    // A restart keeps the grants the running proxy has.
+    let r2 = Runner::start_with(t.path(), &env);
+    assert_eq!(std::fs::read_to_string(&grants).unwrap(), text);
+    drop(r2);
+}
+
+/// Without a grant a CLI gets no proxy at all (no egress), never an unauthenticated one: a grants file the runner
+/// cannot use is replaced at start, and a broken setting refuses to start.
+#[test]
+fn a_broken_egress_setting_stops_the_runner() {
+    let t = tempfile::tempdir().unwrap();
+    let log = t.path().join("bad.log");
+    let status = Runner::command(
+        t.path(),
+        &log,
+        &[("CLI_RUNNER_EGRESS_PROXY", "http://cli-egress:8041")],
+    )
+    .status()
+    .unwrap();
+    assert!(!status.success());
+    assert!(std::fs::read_to_string(&log)
+        .unwrap()
+        .contains("go together"));
+}
+
 /// Kernel isolation (plan §E4): account B's process cannot read account A's home. Needs root (the
 /// runner must setuid); without it this test does not run and says so.
 #[test]

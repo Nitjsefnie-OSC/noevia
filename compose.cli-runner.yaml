@@ -47,8 +47,12 @@ services:
       CLI_RUNNER_PEER_UID: ${CLI_RUNNER_PEER_UID:-0}
       # The admission rule's container limit (the cgroup's memory.max is read first).
       CLI_RUNNER_MEM_LIMIT_BYTES: "3221225472"
-      # HTTPS for the CLIs goes only through the egress proxy (plan §E3); empty = no egress at all.
-      CLI_RUNNER_HTTPS_PROXY: ${CLI_RUNNER_HTTPS_PROXY:-}
+      # Slice 1b (plan §E3): HTTPS for the CLIs goes only through cli-egress, each CLI under its own grant (the
+      # runner writes the grants file, root:65532 0640; bins/cli-runner/src/egress.rs). freebuff has no grant: no
+      # egress at all.
+      CLI_RUNNER_EGRESS_PROXY: http://cli-egress:8041
+      CLI_RUNNER_EGRESS_GRANTS: /run/cli-egress/grants.json
+      CLI_RUNNER_EGRESS_GID: "65532"
     volumes:
       - type: bind
         source: ${COWORK_CLI_HOMES:-/mnt/docker/appdata/cowork/cli-homes}
@@ -56,7 +60,34 @@ services:
         bind:
           create_host_path: false
       - cli-run:/run/noevia-cli
+      - cli-egress-grants:/run/cli-egress
     networks: [cli]
+
+  # The CLIs' only way out (slice 1b): the egress proxy (deploy/egress-proxy) with the static grants the runner
+  # writes. Every request needs a CLI's grant token (407 otherwise), a host on that CLI's list on 80/443 (403
+  # otherwise), and a host whose every address is public (no LAN, loopback, link-local or metadata address). It
+  # sees TLS tunnels, never their content, and logs refusals (task + host), never tokens.
+  cli-egress:
+    profiles: [cli-runner]
+    image: ${CLI_EGRESS_IMAGE:-noevia-egress-rs:latest}
+    restart: unless-stopped
+    read_only: true
+    user: "65532:65532"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+    pids_limit: 64
+    depends_on: [cli-runner]
+    environment:
+      CODE_EGRESS_GRANTS_FILE: /run/cli-egress/grants.json
+      # Its only networks are the runner's internal one and its own way out, so listening on all of them is the
+      # same as listening on those two.
+      CODE_EGRESS_BIND: 0.0.0.0
+      CODE_EGRESS_PORT: "8041"
+      CODE_EGRESS_MAX_CONNECTIONS: "64"
+    volumes:
+      - cli-egress-grants:/run/cli-egress:ro
+    networks: [cli, cli-out]
 
   web:
     environment:
@@ -67,9 +98,13 @@ services:
       - cli-run:/run/noevia-cli:ro
 
 networks:
-  # No route anywhere but the egress proxy an operator attaches (plan §E3).
+  # No route anywhere but cli-egress (plan §E3).
   cli:
     internal: true
+  # cli-egress's own way out; nothing else is on it.
+  cli-out: {}
 
 volumes:
   cli-run:
+  # The proxy's grants: written by the runner, read by cli-egress; never mounted into web.
+  cli-egress-grants:

@@ -44,7 +44,17 @@ pub struct Config {
     pub exec_helper: Option<PathBuf>,
     /// Web's uid: the key file and socket are given to it, and only it (or root) may connect.
     pub peer_uid: Option<u32>,
+    /// A single proxy for every CLI (`CLI_RUNNER_HTTPS_PROXY`; tests and the old overlay). Not with `egress_proxy`.
     pub https_proxy: Option<String>,
+    /// Slice 1b: the cli-egress proxy (`CLI_RUNNER_EGRESS_PROXY`, `http://host:port`, no credentials). Each CLI uses
+    /// it with its own grant token (egress.rs); a CLI without a grant gets no proxy.
+    pub egress_proxy: Option<String>,
+    /// The grants file the runner writes and the proxy reads (`CLI_RUNNER_EGRESS_GRANTS`).
+    pub egress_grants: Option<PathBuf>,
+    /// The proxy's group, given read access to the grants (`CLI_RUNNER_EGRESS_GID`).
+    pub egress_gid: Option<u32>,
+    /// Filled at start from the grants file: each CLI's token. Never logged.
+    pub egress_tokens: BTreeMap<Cli, String>,
     pub limits: BTreeMap<Cli, Limits>,
     pub admission: Admission,
     /// Login PTY life, ms (contract §4: 10 minutes).
@@ -101,6 +111,10 @@ impl Config {
             exec_helper: None,
             peer_uid: None,
             https_proxy: None,
+            egress_proxy: None,
+            egress_grants: None,
+            egress_gid: None,
+            egress_tokens: BTreeMap::new(),
             limits,
             admission: Admission {
                 cgroup_dir: PathBuf::from("/sys/fs/cgroup"),
@@ -154,6 +168,40 @@ impl Config {
                 Some(u32::try_from(p).map_err(|_| "CLI_RUNNER_PEER_UID is too large".to_owned())?);
         }
         cfg.https_proxy = get("CLI_RUNNER_HTTPS_PROXY").filter(|v| !v.is_empty());
+        cfg.egress_proxy = get("CLI_RUNNER_EGRESS_PROXY").filter(|v| !v.is_empty());
+        cfg.egress_grants = get("CLI_RUNNER_EGRESS_GRANTS")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
+        if let Some(g) = num("CLI_RUNNER_EGRESS_GID")? {
+            cfg.egress_gid = Some(
+                u32::try_from(g).map_err(|_| "CLI_RUNNER_EGRESS_GID is too large".to_owned())?,
+            );
+        }
+        match (&cfg.egress_proxy, &cfg.egress_grants) {
+            (None, None) => {}
+            (Some(p), Some(g)) => {
+                let host = p.strip_prefix("http://").unwrap_or_default();
+                if host.is_empty() || host.contains(['@', '/', '?', '#', ' ']) {
+                    return Err(
+                        "CLI_RUNNER_EGRESS_PROXY must be http://host:port, without credentials"
+                            .into(),
+                    );
+                }
+                if !g.is_absolute() {
+                    return Err("CLI_RUNNER_EGRESS_GRANTS must be an absolute path".into());
+                }
+                if cfg.https_proxy.is_some() {
+                    return Err(
+                        "CLI_RUNNER_HTTPS_PROXY and CLI_RUNNER_EGRESS_PROXY are exclusive".into(),
+                    );
+                }
+            }
+            _ => {
+                return Err(
+                    "CLI_RUNNER_EGRESS_PROXY and CLI_RUNNER_EGRESS_GRANTS go together".into(),
+                );
+            }
+        }
         cfg.homes_marker = get("CLI_RUNNER_HOMES_MARKER").filter(|v| !v.is_empty());
         if cfg
             .homes_marker
@@ -215,5 +263,60 @@ impl Config {
         dirs.dedup();
         dirs.extend(["/usr/local/bin", "/usr/bin", "/bin"].map(str::to_owned));
         dirs.join(":")
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod egress_config_tests {
+    use super::*;
+
+    fn cfg(pairs: &[(&str, &str)]) -> Result<Config, String> {
+        let mut all = vec![("CLI_RUNNER_UNPRIVILEGED_TEST", "1")];
+        all.extend_from_slice(pairs);
+        Config::from_env(|k| {
+            all.iter()
+                .find(|(n, _)| *n == k)
+                .map(|(_, v)| (*v).to_owned())
+        })
+    }
+
+    #[test]
+    fn the_egress_settings_are_checked() {
+        let c = cfg(&[
+            ("CLI_RUNNER_EGRESS_PROXY", "http://cli-egress:8041"),
+            ("CLI_RUNNER_EGRESS_GRANTS", "/run/cli-egress/grants.json"),
+            ("CLI_RUNNER_EGRESS_GID", "65532"),
+        ])
+        .unwrap();
+        assert_eq!(c.egress_proxy.as_deref(), Some("http://cli-egress:8041"));
+        assert_eq!(c.egress_gid, Some(65532));
+        for bad in [
+            vec![("CLI_RUNNER_EGRESS_PROXY", "http://cli-egress:8041")],
+            vec![("CLI_RUNNER_EGRESS_GRANTS", "/g.json")],
+            vec![
+                ("CLI_RUNNER_EGRESS_PROXY", "http://u:p@cli-egress:8041"),
+                ("CLI_RUNNER_EGRESS_GRANTS", "/g.json"),
+            ],
+            vec![
+                ("CLI_RUNNER_EGRESS_PROXY", "https://cli-egress:8041"),
+                ("CLI_RUNNER_EGRESS_GRANTS", "/g.json"),
+            ],
+            vec![
+                ("CLI_RUNNER_EGRESS_PROXY", "http://cli-egress:8041/x"),
+                ("CLI_RUNNER_EGRESS_GRANTS", "/g.json"),
+            ],
+            vec![
+                ("CLI_RUNNER_EGRESS_PROXY", "http://cli-egress:8041"),
+                ("CLI_RUNNER_EGRESS_GRANTS", "g.json"),
+            ],
+            vec![
+                ("CLI_RUNNER_EGRESS_PROXY", "http://cli-egress:8041"),
+                ("CLI_RUNNER_EGRESS_GRANTS", "/g.json"),
+                ("CLI_RUNNER_HTTPS_PROXY", "http://p:1"),
+            ],
+        ] {
+            assert!(cfg(&bad).is_err(), "{bad:?}");
+        }
     }
 }
