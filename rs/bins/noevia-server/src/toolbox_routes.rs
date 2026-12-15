@@ -396,6 +396,11 @@ fn compute(cat: &Catalogue, facts: &Facts, admin: bool, cowork: bool) -> Result<
         }
         pairs.push(("source", s(&l.source)));
         pairs.push(("inApp", JValue::Bool(l.in_app)));
+        // L38 F8: a box that reads the person's own data (the Diary, storage, Drive, Nextcloud): off in an everyday
+        // chat unless they turn it on (preferences `tools.personal`). Set only when true, so the others are as before.
+        if chat_egress::is_personal_box(&l.id) {
+            pairs.push(("personal", JValue::Bool(true)));
+        }
         pairs
     };
     let Some(verdict) = verdict else {
@@ -882,7 +887,26 @@ mod differential {
         // old wording, so it is put back (the frozen file is pinned and is never regenerated through this path).
         let mut out = JValue::Arr(out);
         old_reason_wording(&mut out);
+        check_personal_flag(&mut out);
         Some(out)
+    }
+
+    /// L38 F8: every box with a personal id says `personal: true` and no other does; the frozen JS answers do not
+    /// have the key, so it is taken off after the check.
+    fn check_personal_flag(v: &mut JValue) {
+        let JValue::Arr(boxes) = v else { return };
+        for b in boxes.iter_mut() {
+            let id = b.get("id").as_str().unwrap_or_default().to_owned();
+            let flag = b.get("personal").as_bool();
+            assert_eq!(
+                flag,
+                chat_egress::is_personal_box(&id).then_some(true),
+                "box {id}"
+            );
+            if let JValue::Obj(pairs) = b {
+                pairs.retain(|(k, _)| k != "personal");
+            }
+        }
     }
 
     /// #3493: every `reason` text that is one of the two reworded setup sentences, as the frozen JS printed it.
