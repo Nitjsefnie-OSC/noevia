@@ -40,6 +40,8 @@ MKFS=${CLI_HOMES_MKFS:-mkfs.ext4}
 MOUNTPOINT=${CLI_HOMES_MOUNTPOINT:-mountpoint}
 DOCKER=${CLI_HOMES_DOCKER:-docker}
 JQ=${CLI_HOMES_JQ:-jq}
+# The executable Appdata Backup pre-run entry that array-hooks.sh installs at every boot (T2 #3949 R2-4).
+PRERUN=${CLI_HOMES_PRERUN:-/usr/local/emhttp/plugins/noevia-cli/backup-prerun}
 # Test hooks only (deploy/release-kit/tests): the owner the key and its directory must have (root on the host).
 export CLI_HOMES_ROOT_UID=${CLI_HOMES_ROOT_UID:-0} CLI_HOMES_ROOT_GID=${CLI_HOMES_ROOT_GID:-0}
 
@@ -84,6 +86,27 @@ covers() {
   under "${b#*:}" "${a#*:}"
 }
 
+# A path as Appdata Backup compares it: trailing `/` stripped (PHP rtrim($p, '/')), nothing else; no trimming of blanks,
+# no folding of `.`, `..` or `//` (T2 #3949 R2-1: the plugin matches exclusions as text).
+plugin_path() { local p=$1; while [ "${p%/}" != "$p" ]; do p=${p%/}; done; printf '%s' "$p"; }
+
+# One of the plugin's list settings, one entry per line, split as the plugin splits it (/\r?\n|\r/: a lone CR separates
+# entries too). Strings and arrays are both read.
+plugin_list() {
+  "$JQ" -r --arg k "$1" '.[$k] // "" | if type == "string" then . else join("\n") end' "$BACKUP_CONF" 2>/dev/null | tr '\r' '\n'
+}
+
+# Whether the exclusion list on stdin holds exactly the mount point, as the plugin will match it.
+excludes_homes() {
+  local want line
+  want=$(plugin_path "$MNT")
+  while IFS= read -r line; do
+    [ -n "${line//[[:space:]]/}" ] || continue
+    [ "$(plugin_path "$line")" = "$want" ] && return 0
+  done
+  return 1
+}
+
 # Owner uid, group uid and mode (octal) of a path; the test suite may set the owner it expects (CLI_HOMES_ROOT_UID).
 ident_of() { stat -c '%u %g %a' -- "$1" 2>/dev/null; }
 
@@ -112,21 +135,27 @@ backup_check() {
     echo "cli-homes: backup_check=ok (no Appdata Backup)"; return 0
   fi
   command -v "$JQ" >/dev/null 2>&1 || die "refused: jq is needed to read $BACKUP_CONF"
-  local excl incl
-  excl=$("$JQ" -r '.globalExclusions // "" | if type == "string" then . else join("\n") end' "$BACKUP_CONF" 2>/dev/null | tr '\r' '\n') \
-    || die "refused: cannot read the exclusions in $BACKUP_CONF"
-  incl=$("$JQ" -r '.includeFiles // "" | if type == "string" then . else join("\n") end' "$BACKUP_CONF" 2>/dev/null | tr '\r' '\n') \
-    || die "refused: cannot read the extra files in $BACKUP_CONF"
-  # The plugin splits these lists on /\r?\n|\r/: a lone CR separates entries too, so CR becomes a newline (deleting it
-  # would merge two entries into one path that is neither). Empty lines are skipped below.
-  # T2 F8: the plugin compares the container mapping's host path with its exclusions as written; a parent or an alias
-  # is not proven to work. Only the exact mount point (as the compose bind names it) counts.
-  local found=0
-  while IFS= read -r line; do
-    c=$(canon "$line") || continue
-    [ "$c" = "$cmnt" ] && found=1
-  done <<<"$excl"
-  [ "$found" = 1 ] || die "refused: add exactly $MNT to Appdata Backup's global exclusions first (the plugin backs up container mappings, and this one is the plaintext homes)"
+  "$JQ" -e 'type == "object"' "$BACKUP_CONF" >/dev/null 2>&1 || die "refused: cannot read $BACKUP_CONF"
+  local excl incl own name src
+  # T2 F8, #3949 R2-1: the plugin skips a container mapping only when its host path is, as text, one of the exclusions
+  # (trailing `/` stripped). A parent, an alias, a padded or dotted spelling is not excluded, so only the exact mount
+  # point counts. The `extra` schedule has its own exclusions when extraGlobalExclusionsOwn is yes (R2-3).
+  excl=$(plugin_list globalExclusions)
+  excludes_homes <<<"$excl" || die "refused: add exactly $MNT to Appdata Backup's global exclusions first (the plugin backs up container mappings as written, and this one is the plaintext homes)"
+  own=$("$JQ" -r '.extraGlobalExclusionsOwn // ""' "$BACKUP_CONF")
+  if [ "$own" = yes ]; then
+    plugin_list extraGlobalExclusions | excludes_homes \
+      || die "refused: the extra schedule keeps its own exclusions: add exactly $MNT to them too"
+  fi
+  # The mount point must be the path the running runner's bind really uses, as text (the plugin compares that path).
+  name=$("$DOCKER" ps --format '{{.Names}}' 2>/dev/null | grep -m1 'cli-runner' || true)
+  if [ -n "$name" ]; then
+    src=$("$DOCKER" inspect -f '{{range .Mounts}}{{if eq .Destination "/homes"}}{{.Source}}{{end}}{{end}}' "$name" 2>/dev/null || true)
+    [ "$(plugin_path "$src")" = "$(plugin_path "$MNT")" ] \
+      || die "refused: the running cli-runner binds /homes from [$src], not $MNT: the exclusion would not match it"
+  fi
+  # Extra backed-up paths (both schedules) compare canonically: conservative, any spelling that reaches them counts.
+  incl=$(plugin_list includeFiles; echo; plugin_list extraIncludeFiles)
   while IFS= read -r line; do
     c=$(canon "$line") || continue
     for p in "$cmnt" "$cimg" "$ckey"; do
@@ -135,6 +164,24 @@ backup_check() {
     covers "$cmnt" "$c" && die "refused: the backed-up extra path $line is inside the homes"
     covers "$kdir" "$c" && die "refused: the backed-up extra path $line is inside the key's directory"
   done <<<"$incl"
+  # T2 #3949 R2-4: the nightly guard runs only if the plugin names the installed, executable entry. Not asked when the
+  # entry itself is running the check (it is plainly configured then).
+  if [ "${CLI_HOMES_FROM_PRERUN:-}" != 1 ]; then
+    [ "$("$JQ" -r '.preRunScript // ""' "$BACKUP_CONF")" = "$PRERUN" ] \
+      || die "refused: Appdata Backup's pre-run script must be $PRERUN (the nightly check of these settings)"
+    # T2 prod-prep R1: the plugin skips a pre-run script that is not an executable file. Loud, not a refusal: the
+    # exclusion still keeps the homes out, and a failed boot install must not lock the sign-ins away.
+    if [ ! -f "$PRERUN" ] || [ ! -x "$PRERUN" ]; then
+      local warn="the pre-run entry $PRERUN is not an executable file: nightly backups run without their check (run array-hooks.sh install)"
+      echo "cli-homes: WARNING: $warn" >&2
+      local notify=${CLI_HOOKS_NOTIFY:-/usr/local/emhttp/webGui/scripts/notify}
+      if [ -x "$notify" ]; then timeout 10 "$notify" -e "Noevia CLI homes" -s "CLI homes need attention" -d "$warn" -i alert >/dev/null 2>&1 || true; fi
+    fi
+    if [ "$("$JQ" -r '.extraScripts // ""' "$BACKUP_CONF")" = own ]; then
+      [ "$("$JQ" -r '.extraPreRunScript // ""' "$BACKUP_CONF")" = "$PRERUN" ] \
+        || die "refused: the extra schedule has its own scripts: its pre-run script must be $PRERUN too"
+    fi
+  fi
   echo "cli-homes: backup_check=ok"
 }
 

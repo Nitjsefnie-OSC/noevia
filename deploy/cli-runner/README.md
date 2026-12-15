@@ -65,21 +65,28 @@ person signs in again (one click and the provider's own page); no backup can eve
   it private: the owner and mode are. `backup-check` refuses unless the directory is root-owned 0700 and the key is
   root:root 0400; file shares then cannot read it, whatever the share settings say. Turn the share's export off as
   well (release prep).
-- Paths are compared as shares, not as strings: each path is trimmed and canonicalised (`realpath -m`), and
-  `/mnt/user/S`, `/mnt/cache/S`, `/mnt/disk1/S` or any pool's `/mnt/<pool>/S` all count as share `S`. So an
-  exclusion or an extra path written through another alias is still matched, and a longer look-alike name
-  (`cli-homes2`) is not.
-- The exclusion must be **exactly** the mount point (in any alias). An excluded parent is not accepted: whether the
-  plugin applies a directory exclusion to container mappings below it is not proven, so the check asks for the path
-  it can prove.
+- **Exclusions are matched as the plugin matches them:** the plugin skips a container mapping only when its host path
+  is, as text, one of the exclusions with trailing `/` stripped, and nothing else. So the exclusion must be **exactly**
+  `/mnt/docker/appdata/cowork/cli-homes` (a trailing `/` is fine). A parent, an alias (`/mnt/user/…`), a padded,
+  tabbed, dotted (`/./`, `..`) or doubled (`//`) spelling is refused: the plugin would back the homes up. When a
+  `cli-runner` is running, its `/homes` bind source must be that same text. The `extra` schedule's own exclusions are
+  checked the same way when `extraGlobalExclusionsOwn` is `yes`.
+- **Extra backed-up paths** (`includeFiles` and `extraIncludeFiles`) are compared the other way, conservatively: each is
+  canonicalised (`realpath -m`) and compared as an Unraid share (`/mnt/user/S`, `/mnt/cache/S`, `/mnt/diskN/S` or any
+  pool's `/mnt/<pool>/S` are all share `S`), so any spelling that reaches the homes, the image, the key or the key's
+  directory is refused, and a longer look-alike name (`cli-homes2`) is not.
+- The lists are split as the plugin splits them (`\r?\n` or a lone `\r`); blank lines are skipped.
 - `cli-homes.sh backup-check` checks all of this from `/boot/config/plugins/appdata.backup/config.json` (read only;
   it prints paths and modes, never the key or other settings). It runs first in `create`, `open`,
   `release-hooks.sh start` and the release kit's `check-cli-homes.sh snapshot`, which all refuse to go on. With no
   Appdata Backup plugin at all, set `CLI_HOMES_NO_APPDATA_BACKUP=1`.
-- **Pre-run script:** set `deploy/cli-runner/backup-prerun.sh` (as installed on the host) as the plugin's pre-run
-  script, so the check also runs every night right before the backup. If it refuses, it stops cli-runner and locks
-  the homes (the mount point is then an empty directory) and exits 1, so the backup copies nothing of ours even if
-  the plugin carries on.
+- **Pre-run script:** the plugin's `preRunScript` (and `extraPreRunScript` when `extraScripts` is `own`) must be the
+  executable entry `/usr/local/emhttp/plugins/noevia-cli/backup-prerun` that `array-hooks.sh install` writes at every
+  boot (the plugin skips a script that is not executable, and nothing on the vfat flash is); `backup-check` refuses
+  otherwise. The plugin **ignores the pre-run script's exit code** and backs up anyway, so `backup-prerun.sh`'s only job
+  when the check refuses is to make sure nothing of the homes is mounted when it returns: `release-hooks.sh stop`, or,
+  if that fails (it does not depend on the caller's working directory), `docker stop` of the two containers by name
+  and `cli-homes.sh close`; then it verifies the homes are neither open nor mounted, and alerts when they still are.
 
 ## Image and pins
 

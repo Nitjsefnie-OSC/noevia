@@ -238,10 +238,16 @@ check "no step re-formatted anything" '! grep -qE "luksFormat|^mkfs" "$log"'
 command -v jq >/dev/null || { fails=$((fails+1)); echo "FAIL - jq is needed for the backup-check tests"; }
 command -v realpath >/dev/null || { fails=$((fails+1)); echo "FAIL - realpath is needed for the backup-check tests"; }
 B=$work/backup; mkdir -p "$B"
+ENTRY=/usr/local/emhttp/plugins/noevia-cli/backup-prerun
+# A docker that knows no container (the bind-source check only runs when a cli-runner is running).
+printf '#!/bin/bash\nexit 0\n' >"$B/nodocker"; chmod +x "$B/nodocker"
 benv=(env CLI_HOMES_IMG=/mnt/docker/appdata/cowork/cli-homes.img CLI_HOMES_MNT=/mnt/docker/appdata/cowork/cli-homes
-  CLI_HOMES_KEY=/mnt/docker/noevia-secrets/cli-homes.key CLI_HOMES_BACKUP_CONFIG="$B/config.json")
-conf() { # $1 = globalExclusions, $2 = includeFiles, $3 = flashBackup (CRLF-separated, as the plugin stores them)
-  jq -n --arg e "$1" --arg i "$2" --arg f "${3:-yes}" '{flashBackup:$f, globalExclusions:$e, includeFiles:$i}' >"$B/config.json"; }
+  CLI_HOMES_KEY=/mnt/docker/noevia-secrets/cli-homes.key CLI_HOMES_BACKUP_CONFIG="$B/config.json" CLI_HOMES_DOCKER="$B/nodocker")
+conf() { # $1 = globalExclusions, $2 = includeFiles, $3 = flashBackup (CRLF-separated, as the plugin stores them); the
+         # pre-run script is the installed entry (R2-4)
+  jq -n --arg e "$1" --arg i "$2" --arg f "${3:-yes}" --arg p "$ENTRY" \
+    '{flashBackup:$f, globalExclusions:$e, includeFiles:$i, preRunScript:$p}' >"$B/config.json"; }
+cset() { jq "$1" "$B/config.json" >"$B/c2" && mv "$B/c2" "$B/config.json"; }  # cset <jq filter>: change the settings
 HOMES=/mnt/docker/appdata/cowork/cli-homes
 LIVE_EXCL=$'/mnt/docker/appdata/cowork/config/hermes-dashboard.token\r\n/mnt/docker/appdata/cowork/config/n8n-api.env'
 LIVE_INCL=$'/mnt/docker/appdata/cowork/config\r\n/boot/config/plugins/compose.manager/projects/Cowork\r\n/boot/config/plugins/appdata.backup/config.json'
@@ -257,10 +263,53 @@ conf $'/x\r'"$HOMES" "$LIVE_INCL"; bc
 check "a lone CR separates exclusions, as the plugin splits them (/\\r?\\n|\\r/)" '[ $rc = 0 ]'
 conf "$HOMES" "$LIVE_INCL"$'\r/mnt/docker'; bc
 check "an extra path after a lone CR (/mnt/docker, covering everything) is still seen and refused" '[ $rc = 1 ] && grep -q "inside the backed-up" <<<"$out"'
-conf "  $HOMES/  " "$LIVE_INCL"; bc
-check "padding and a trailing slash are trimmed" '[ $rc = 0 ]'
-conf "/mnt/docker/appdata/cowork/./config/../cli-homes" "$LIVE_INCL"; bc
-check "a dotted spelling of the same path counts" '[ $rc = 0 ]'
+# T2 #3949 R2-1: the plugin compares exclusions as text with only trailing '/' stripped. A trailing slash counts; padding,
+# a tab, '.', '..' or '//' do not (the plugin would back the homes up), so the check refuses them.
+for e in "$HOMES/" "$HOMES//"; do
+  conf "$e" "$LIVE_INCL"; bc
+  check "exclusion [$e]: a trailing slash is stripped by the plugin too, so it counts" '[ $rc = 0 ]'
+done
+for e in " $HOMES" "$HOMES " "$HOMES"$'\t' /mnt/docker/appdata/cowork/./cli-homes /mnt/docker/appdata//cowork/cli-homes \
+         /mnt/docker/appdata/cowork/config/../cli-homes; do
+  conf "$e" "$LIVE_INCL"; bc
+  check "exclusion [$e] (padded, tab, dotted or doubled: the plugin would not match it) is refused" '[ $rc = 1 ] && grep -q "add exactly" <<<"$out"'
+done
+conf $'  \r\n'"$HOMES" "$LIVE_INCL"; bc
+check "a blank line before the exact path is skipped, as the plugin skips it" '[ $rc = 0 ]'
+# R2-3: the extra schedule.
+conf "$HOMES" "$LIVE_INCL"; cset '.extraGlobalExclusionsOwn = "yes" | .extraGlobalExclusions = "/x"'; bc
+check "the extra schedule with its own exclusions lacking the mount point is refused" '[ $rc = 1 ] && grep -q "extra schedule" <<<"$out"'
+cset '.extraGlobalExclusions = "/x\r\n'"$HOMES"'"'; bc
+check "and passes once they hold it exactly" '[ $rc = 0 ]'
+cset '.extraGlobalExclusionsOwn = "no" | .extraGlobalExclusions = "/x"'; bc
+check "extra exclusions that are not in use (Own = no) are not asked for" '[ $rc = 0 ]'
+cset '.extraIncludeFiles = "/mnt/docker/noevia-secrets"'; bc
+check "an extra-schedule backed-up path holding the key is refused" '[ $rc = 1 ] && grep -q "inside the backed-up" <<<"$out"'
+# R2-4: the nightly guard must be configured.
+conf "$HOMES" "$LIVE_INCL"; cset 'del(.preRunScript)'; bc
+check "no pre-run script: refused (the nightly check would never run)" '[ $rc = 1 ] && grep -q "pre-run script must be $ENTRY" <<<"$out"'
+cset '.preRunScript = "/boot/config/noevia-cli/backup-prerun.sh"'; bc
+check "a pre-run script other than the installed executable entry is refused" '[ $rc = 1 ] && grep -q "pre-run script must be" <<<"$out"'
+bc CLI_HOMES_FROM_PRERUN=1
+check "the entry itself running the check is not asked" '[ $rc = 0 ]'
+conf "$HOMES" "$LIVE_INCL"; cset '.extraScripts = "own" | .extraPreRunScript = ""'; bc
+check "the extra schedule's own scripts must name the entry too" '[ $rc = 1 ] && grep -q "extra schedule has its own scripts" <<<"$out"'
+cset '.extraPreRunScript = "'"$ENTRY"'"'; bc
+check "and pass when they do" '[ $rc = 0 ]'
+# T2 prod-prep R1: the named entry must exist and be executable, or the plugin skips it: a loud warning, not a refusal
+# (the exclusion still protects the homes; a missing boot install must not lock everyone out).
+NE=$B/notify; printf '#!/bin/bash\necho "$*" >>"%s"\n' "$B/notify.log" >"$NE"; chmod +x "$NE"; : >"$B/notify.log"
+printf '#!/bin/bash\n' >"$B/entry"; chmod 755 "$B/entry"
+conf "$HOMES" "$LIVE_INCL"; cset '.preRunScript = "'"$B/entry"'"'; bc CLI_HOMES_PRERUN="$B/entry" CLI_HOOKS_NOTIFY="$NE"
+check "an executable pre-run entry: ok, no warning" '[ $rc = 0 ] && ! grep -q "not an executable" <<<"$out" && [ ! -s "$B/notify.log" ]'
+chmod 644 "$B/entry"; bc CLI_HOMES_PRERUN="$B/entry" CLI_HOOKS_NOTIFY="$NE"
+check "a pre-run entry that is not executable: ok, but a warning and an alert" '[ $rc = 0 ] && grep -q "not an executable" <<<"$out" && grep -q -- "-i alert" "$B/notify.log"'
+# The mount point must be what the running runner really binds (the plugin compares that text).
+D=$B/dk; printf '#!/bin/bash\ncase "$1" in ps) echo cowork-cli-runner-1 ;; inspect) echo "$SRC" ;; esac\n' >"$D"; chmod +x "$D"
+conf "$HOMES" "$LIVE_INCL"; bc CLI_HOMES_DOCKER="$D" SRC="$HOMES"
+check "the running runner binds the excluded path: ok" '[ $rc = 0 ]'
+bc CLI_HOMES_DOCKER="$D" SRC=/mnt/user/appdata/cowork/cli-homes
+check "the running runner binds the homes through another alias: refused" '[ $rc = 1 ] && grep -q "binds /homes from" <<<"$out"'
 # T2 F8: only the exact path; a parent or an alias of the mount point is not proven to exclude the mapping.
 for e in /mnt/docker/appdata/cowork /mnt/user/appdata/cowork/cli-homes "$HOMES-old" /mnt/docker/appdata/cowork/cli-home; do
   conf "$e" "$LIVE_INCL"; bc
@@ -334,6 +383,19 @@ printf existing >"$L/cli-homes.img"; conf "nothing" "$LIVE_INCL"; run "${penv[@]
 check "pre-run: a refused check stops cli-egress and cli-runner, locks the homes and aborts the backup (exit 1)" '[ $rc = 1 ] && grep -q "stop cli-egress cli-runner" "$P/compose.log"'
 : >"$P/compose.log"; conf "$L/mnt" "$LIVE_INCL"; run "${penv[@]}" bash "$PR"
 check "pre-run: a passing check lets the backup run and stops nothing" '[ $rc = 0 ] && [ ! -s "$P/compose.log" ]'
+# T2 #3949 R2-2: the plugin runs it from its own directory with no Compose setting, so the compose stop fails there:
+# the containers are stopped by name and the homes closed anyway, and it says when they are still mounted.
+mkdir -p "$P/bin"; : >"$P/docker.log"
+printf '#!/bin/bash\necho "$*" >>"%s"\ncase "$1" in compose) echo "no such file compose.yaml" >&2; exit 1 ;; ps) [[ " $* " == *" -q "* ]] && printf "id1\\nid2\\n" ;; esac\nexit 0\n' "$P/docker.log" >"$P/bin/docker"; chmod +x "$P/bin/docker"
+conf "nothing" "$LIVE_INCL"; : >"$log"
+run env -C / PATH="$P/bin:$PATH" "${lenv[@]:1}" CLI_HOMES_DOCKER="$P/bin/docker" CLI_HOMES_BACKUP_CONFIG="$B/config.json" bash "$PR"
+check "pre-run from / with no Compose setting: the containers are stopped by name, the homes closed, exit 1" \
+  '[ $rc = 1 ] && grep -q "stop -t 10 id1 id2" "$P/docker.log" && grep -q "stopping the containers by name" <<<"$out"'
+printf '#!/bin/bash\nexit 0\n' >"$P/bin/mounted"; printf '#!/bin/bash\nexit 1\n' >"$P/bin/stuck"; chmod +x "$P/bin/mounted" "$P/bin/stuck"
+printf '#!/bin/bash\necho "$*" >>"%s"\n' "$P/notify.log" >"$P/bin/notify"; chmod +x "$P/bin/notify"; : >"$P/notify.log"
+run env -C / PATH="$P/bin:$PATH" "${lenv[@]:1}" CLI_HOMES_DOCKER="$P/bin/docker" CLI_HOMES_BACKUP_CONFIG="$B/config.json" CLI_HOMES_MOUNTPOINT="$P/bin/mounted" \
+  CLI_HOMES_UMOUNT="$P/bin/stuck" CLI_HOOKS_NOTIFY="$P/bin/notify" bash "$PR"
+check "pre-run: homes still mounted after every try: exit 2 and an alert" '[ $rc = 2 ] && grep -q "STILL OPEN" <<<"$out" && grep -q -- "-i alert" "$P/notify.log"'
 rm -f "$L/cli-homes.img"
 
 echo "test-cli-homes: $passes passed, $fails failed"
