@@ -82,11 +82,18 @@ struct In<'a> {
     policy: Option<ToolPolicy>,
     /// `false`: the decision service gives no answer.
     ask_model: Option<bool>,
+    /// `false`: no tools can be offered to the model (its template rejects them).
+    tools_possible: Option<bool>,
+    compact: bool,
+    /// Leave the web search box out of the catalogue.
+    no_web_box: bool,
 }
 
 struct Out {
     selected: Vec<String>,
     tools: Vec<String>,
+    /// How many times the decision service was asked.
+    asked: usize,
 }
 
 impl Out {
@@ -101,27 +108,36 @@ impl Out {
 /// A free chat (or the given project) through the same steps chat_prepare_native.rs runs: the web choice, the
 /// stub decision, `effective_chip`, then `select` and `offer`.
 fn run(message: &str, i: In<'_>) -> Out {
-    let boxes = catalogue();
+    let mut boxes = catalogue();
+    if i.no_web_box {
+        boxes.retain(|b| b.id != "web-search");
+    }
     let project = i.project.unwrap_or(JValue::Null);
-    let policy = i.policy.unwrap_or(ToolPolicy {
-        personal_gate: true,
-        ..ToolPolicy::default()
+    let policy = i
+        .policy
+        .unwrap_or_else(|| ToolPolicy::for_turn(false, vec![], vec![]));
+    // The same three steps the server runs (chat_prepare_native.rs): plan, ask when the rules cannot decide,
+    // conclude. Only the service itself is the stub.
+    let plan = web_need::plan(&web_need::Inputs {
+        web_mode: i.web_mode,
+        web_chip: i.web_chip,
+        user_off: policy.off.iter().any(|o| o == "web-search"),
+        diary_context: policy.diary_context,
+        compact: i.compact,
+        has_web_box: boxes.iter().any(|b| b.id == "web-search"),
+        tools_possible: i.tools_possible.unwrap_or(true),
     });
-    let choice = web_need::web_choice(
-        i.web_mode,
-        i.web_chip,
-        policy.off.iter().any(|o| o == "web-search"),
-    );
-    let verdict = if choice == WebChoice::Auto && !policy.diary_context {
-        let answer = match i.ask_model {
+    let mut asked = 0;
+    let answer = if web_need::needs_model(&plan, message) {
+        asked += 1;
+        match i.ask_model {
             Some(false) => None,
             _ => stub_model(message),
-        };
-        web_need::resolve(message, answer)
+        }
     } else {
-        web_need::resolve("", None)
+        None
     };
-    let web_chip = web_need::effective_chip(choice, verdict.web);
+    let web_chip = web_need::conclude(&plan, message, answer).chip;
     let turn_toolboxes = i.turn_toolboxes.map_or(JValue::Undefined, strs);
     let writes = Writes::new(&boxes, &|_| false);
     let ready = |_: &Toolbox| true;
@@ -135,7 +151,7 @@ fn run(message: &str, i: In<'_>) -> Out {
         history: &[],
         turn_toolboxes: &turn_toolboxes,
         web_chip,
-        compact_only: false,
+        compact_only: i.compact,
         boxes: &boxes,
         connected: &connected,
         diary_enabled: true,
@@ -171,6 +187,7 @@ fn run(message: &str, i: In<'_>) -> Out {
             .iter()
             .filter_map(|t| t.get("function").get("name").as_str().map(str::to_string))
             .collect(),
+        asked,
     }
 }
 
@@ -273,11 +290,11 @@ fn web_mode_off_and_the_saved_opt_out_keep_every_web_tool_off() {
             ..In::default()
         },
         In {
-            policy: Some(ToolPolicy {
-                personal_gate: true,
-                off: vec!["web-search".into()],
-                ..ToolPolicy::default()
-            }),
+            policy: Some(ToolPolicy::for_turn(
+                false,
+                vec![],
+                vec!["web-search".into()],
+            )),
             ..In::default()
         },
     ] {
@@ -293,11 +310,11 @@ fn web_mode_off_and_the_saved_opt_out_keep_every_web_tool_off() {
         "what's the weather in Osaka",
         In {
             web_mode: Some("on"),
-            policy: Some(ToolPolicy {
-                personal_gate: true,
-                off: vec!["web-search".into()],
-                ..ToolPolicy::default()
-            }),
+            policy: Some(ToolPolicy::for_turn(
+                false,
+                vec![],
+                vec!["web-search".into()],
+            )),
             ..In::default()
         },
     );
@@ -336,11 +353,7 @@ fn personal_tools_are_absent_from_a_normal_chat_even_when_the_message_asks_for_t
 
 #[test]
 fn personal_tools_are_present_in_the_diary() {
-    let policy = ToolPolicy {
-        personal_gate: true,
-        diary_context: true,
-        ..ToolPolicy::default()
-    };
+    let policy = ToolPolicy::for_turn(true, vec![], vec![]);
     let out = run(
         "what did I write in my diary yesterday",
         In {
@@ -353,7 +366,8 @@ fn personal_tools_are_present_in_the_diary() {
         "{:?}",
         out.selected
     );
-    // The Diary box is a default there, whatever the message; and Automatic may add the rest on request.
+    // The Diary box is a default there, whatever the message; Automatic (where the project has it on) may add
+    // the rest on request.
     let hello = run(
         "good morning",
         In {
@@ -377,11 +391,7 @@ fn the_diary_never_searches_the_web_on_its_own() {
     let out = run(
         "what's the weather in Osaka",
         In {
-            policy: Some(ToolPolicy {
-                personal_gate: true,
-                diary_context: true,
-                ..ToolPolicy::default()
-            }),
+            policy: Some(ToolPolicy::for_turn(true, vec![], vec![])),
             ..In::default()
         },
     );
@@ -390,11 +400,11 @@ fn the_diary_never_searches_the_web_on_its_own() {
 
 #[test]
 fn a_saved_opt_in_turns_individual_personal_boxes_on_in_every_chat() {
-    let policy = ToolPolicy {
-        personal_gate: true,
-        personal_on: vec!["nextcloud-notes".into(), "gdrive".into()],
-        ..ToolPolicy::default()
-    };
+    let policy = ToolPolicy::for_turn(
+        false,
+        vec!["nextcloud-notes".into(), "gdrive".into()],
+        vec![],
+    );
     let out = run(
         "find my notes about the garden",
         In {
@@ -445,11 +455,11 @@ fn a_project_list_or_a_turn_pick_is_an_explicit_choice() {
 
 #[test]
 fn a_box_the_person_turned_off_is_never_offered_and_core_cannot_be_turned_off() {
-    let policy = ToolPolicy {
-        personal_gate: true,
-        off: vec!["offline-wikipedia".into(), "core".into()],
-        ..ToolPolicy::default()
-    };
+    let policy = ToolPolicy::for_turn(
+        false,
+        vec![],
+        vec!["offline-wikipedia".into(), "core".into()],
+    );
     let out = run(
         "wikipedia: Rust programming language",
         In {
@@ -479,4 +489,198 @@ fn the_default_policy_is_the_legacy_behaviour() {
         "{:?}",
         out.selected
     );
+}
+
+// ── T2 review of #3960: an automatic "no" is a closed web, not an open one ─────────────────────────────
+
+/// A project that saved both web boxes in its own list, as a manual-mode project does.
+fn project_with_web_boxes() -> JValue {
+    JValue::obj([
+        ("id", JValue::Str("qa-project".to_string())),
+        ("toolsMode", JValue::Str("manual".to_string())),
+        ("toolboxes", strs(&["core", "web-search", "web-crawl"])),
+    ])
+}
+
+fn no_web_at_all(out: &Out, what: &str) {
+    for b in ["web-search", "web-crawl"] {
+        assert!(!out.has_box(b), "{what}: {b} in {:?}", out.selected);
+    }
+    for t in ["web_search", "web_crawl"] {
+        assert!(!out.has_tool(t), "{what}: {t} in {:?}", out.tools);
+    }
+    assert!(out.has_tool("get_current_time"), "{what}");
+}
+
+#[test]
+fn an_automatic_no_closes_the_saved_web_boxes_as_the_chip_off_did() {
+    // The rules say no ("summarise ..."); the old client's chip OFF rides along, which is not a choice.
+    let out = run(
+        "summarise this paragraph",
+        In {
+            project: Some(project_with_web_boxes()),
+            web_chip: Some(false),
+            ..In::default()
+        },
+    );
+    no_web_at_all(&out, "rule no");
+    // The same message with no chip at all.
+    let out = run(
+        "summarise this paragraph",
+        In {
+            project: Some(project_with_web_boxes()),
+            ..In::default()
+        },
+    );
+    no_web_at_all(&out, "rule no, no chip");
+}
+
+#[test]
+fn no_answer_from_the_service_closes_the_saved_web_boxes() {
+    let out = run(
+        "How did the Lakers do last night?",
+        In {
+            project: Some(project_with_web_boxes()),
+            web_chip: Some(false),
+            ask_model: Some(false),
+            ..In::default()
+        },
+    );
+    no_web_at_all(&out, "no answer");
+}
+
+#[test]
+fn a_diary_turn_closes_the_saved_web_boxes_and_never_asks() {
+    let out = run(
+        "what's the weather in Osaka",
+        In {
+            project: Some(project_with_web_boxes()),
+            web_chip: Some(false),
+            policy: Some(ToolPolicy::for_turn(true, vec![], vec![])),
+            ..In::default()
+        },
+    );
+    no_web_at_all(&out, "diary");
+    assert_eq!(out.asked, 0);
+}
+
+#[test]
+fn an_automatic_decision_for_web_still_opens_it_and_web_mode_on_still_wins_a_no() {
+    let out = run(
+        "what's the weather in Osaka",
+        In {
+            project: Some(project_with_web_boxes()),
+            ..In::default()
+        },
+    );
+    assert!(
+        out.has_tool("web_search") && out.has_tool("web_crawl"),
+        "{:?}",
+        out.tools
+    );
+    // The person's own `webMode: on` opens the web for a message the rules say needs none.
+    let on = run(
+        "summarise this paragraph",
+        In {
+            project: Some(project_with_web_boxes()),
+            web_mode: Some("on"),
+            ..In::default()
+        },
+    );
+    assert!(on.has_tool("web_search"), "{:?}", on.tools);
+}
+
+#[test]
+fn the_web_chip_every_automatic_turn_hands_the_offer_is_never_left_unset() {
+    for auto_web in [false, true] {
+        assert_eq!(
+            web_need::effective_chip(WebChoice::Auto, auto_web),
+            Some(auto_web)
+        );
+    }
+    assert_eq!(web_need::effective_chip(WebChoice::Off, true), Some(false));
+    assert_eq!(web_need::effective_chip(WebChoice::On, false), Some(true));
+}
+
+// ── the decision runs only when it can matter ─────────────────────────────────────────────────────────
+
+#[test]
+fn the_decision_service_is_asked_only_for_a_turn_that_can_use_the_answer() {
+    let msg = "How did the Lakers do last night?";
+    let one = run(msg, In::default());
+    assert_eq!(one.asked, 1);
+    for (what, i) in [
+        (
+            "diary",
+            In {
+                policy: Some(ToolPolicy::for_turn(true, vec![], vec![])),
+                ..In::default()
+            },
+        ),
+        (
+            "no tools",
+            In {
+                tools_possible: Some(false),
+                ..In::default()
+            },
+        ),
+        (
+            "compaction",
+            In {
+                compact: true,
+                ..In::default()
+            },
+        ),
+        (
+            "no web box",
+            In {
+                no_web_box: true,
+                ..In::default()
+            },
+        ),
+        (
+            "web mode off",
+            In {
+                web_mode: Some("off"),
+                ..In::default()
+            },
+        ),
+        (
+            "web mode on",
+            In {
+                web_mode: Some("on"),
+                ..In::default()
+            },
+        ),
+    ] {
+        let out = run(msg, i);
+        assert_eq!(out.asked, 0, "{what}");
+    }
+    // A message the rules decide is never sent to the service either.
+    assert_eq!(run("summarise this paragraph", In::default()).asked, 0);
+    assert_eq!(run("what's the weather in Osaka", In::default()).asked, 0);
+}
+
+// ── the live policy ───────────────────────────────────────────────────────────────────────────────────
+
+#[test]
+fn the_live_policy_turns_the_personal_gate_on() {
+    // The server builds its policy only with `for_turn`; the default is the legacy (recorded-fixture) behaviour.
+    assert!(ToolPolicy::for_turn(false, vec![], vec![]).personal_gate);
+    assert!(ToolPolicy::for_turn(true, vec![], vec![]).personal_gate);
+    assert!(!ToolPolicy::default().personal_gate);
+    let live = run("find my notes about the garden", In::default());
+    assert!(!live.has_box("nextcloud-notes"), "{:?}", live.selected);
+}
+
+#[test]
+fn the_diary_is_the_diary_extras_project_alone() {
+    let extras = JValue::obj([("id", JValue::Str("qa-diary-extras".to_string()))]);
+    let other = JValue::obj([("id", JValue::Str("qa-project".to_string()))]);
+    assert!(offer::is_diary_extras_project(&extras, "qa-diary-extras"));
+    assert!(!offer::is_diary_extras_project(&other, "qa-diary-extras"));
+    assert!(!offer::is_diary_extras_project(
+        &JValue::Null,
+        "qa-diary-extras"
+    ));
 }

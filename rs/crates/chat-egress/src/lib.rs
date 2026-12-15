@@ -74,22 +74,36 @@ pub fn is_private_data_box(id: &str) -> bool {
     !CLOUD_SAFE_BOXES.contains(&id)
 }
 
-/// The toolboxes whose tools read the owner's own personal data (L38 F8, "is_personal").
-///
-/// Personal is narrower than private ([`is_private_data_box`], which is "anything not cloud-safe" and
-/// guards what may leave the box): a personal box is one an everyday chat must never be offered unless
-/// the person chose it. The ids: the Diary, the storage files box, Google Drive (the connector), and every
-/// Nextcloud box (mail, calendar, tasks, notes, contacts, files, talk, tables, deck, collectives, news,
-/// cookbook), because each reads the signed-in person's own account. Not personal: `core` (the clock and
-/// a project's own attached sources), `web-search`, `web-crawl`, `offline-wikipedia` (public data), and
-/// `project-docs` (only the documents the person attached to the project they are working in).
-/// Third-party MCP servers a person installs are never offered automatically; they stay an explicit
-/// per-project or per-turn pick.
+/// The toolboxes known to read none of the owner's own data (L38 F8). Everything else is personal
+/// ([`is_personal_box`] denies by default), so a box added later is kept out of everyday chats until someone
+/// classifies it here on purpose. `core` is the clock and a project's own attached sources; `project-docs` is only
+/// the documents the person attached to the project they are working in; the rest is public data.
+pub const NON_PERSONAL_BOXES: [&str; 5] = [
+    "core",
+    "project-docs",
+    "web-search",
+    "web-crawl",
+    "offline-wikipedia",
+];
+
+/// The toolboxes known to read the owner's own data: the Diary, the storage files box and Google Drive (the
+/// connector), and every `nextcloud-*` box (mail, calendar, tasks, notes, contacts, files, talk, tables, deck,
+/// collectives, news, cookbook). Listed so a test can tell a classified box from an unclassified one; the answer
+/// itself is [`is_personal_box`].
 pub const PERSONAL_BOXES: [&str; 3] = ["diary", "storage-files", "gdrive"];
 
-/// Whether toolbox `id` reads the owner's personal data ([`PERSONAL_BOXES`] and every `nextcloud-*` box).
+/// Personal is narrower than private ([`is_private_data_box`], "anything not cloud-safe", which guards what may
+/// leave the box): a personal box is one an everyday chat is never offered unless the person chose it.
+/// Deny by default: every id outside [`NON_PERSONAL_BOXES`] is personal, including a third-party server the
+/// person installed (those are only ever offered on an explicit pick anyway).
 pub fn is_personal_box(id: &str) -> bool {
-    PERSONAL_BOXES.contains(&id) || id.starts_with("nextcloud-")
+    !NON_PERSONAL_BOXES.contains(&id)
+}
+
+/// Whether `id` is one of the boxes this file names on purpose ([`NON_PERSONAL_BOXES`], [`PERSONAL_BOXES`], a
+/// `nextcloud-*` box). A curated box that is none of them has not been classified: its test fails.
+pub fn is_classified_box(id: &str) -> bool {
+    NON_PERSONAL_BOXES.contains(&id) || PERSONAL_BOXES.contains(&id) || id.starts_with("nextcloud-")
 }
 
 /// The system note an ungranted cloud route gets when private tools were taken off it
@@ -400,10 +414,21 @@ mod personal_tests {
             "web-crawl",
             "offline-wikipedia",
             "project-docs",
-            "code",
-            "next",
         ] {
             assert!(!is_personal_box(id), "{id}");
+        }
+    }
+
+    /// L38 F8 (T2 finding 4): an id nobody classified is personal, so a future box that reads personal data
+    /// without the `nextcloud-` prefix is never offered in an everyday chat by default.
+    #[test]
+    fn an_unclassified_box_is_personal_by_default() {
+        for id in ["brain-notes", "photos", "mail", "some-mcp-server", ""] {
+            assert!(is_personal_box(id), "{id:?}");
+            assert!(!is_classified_box(id), "{id:?}");
+        }
+        for id in ["core", "diary", "gdrive", "nextcloud-deck"] {
+            assert!(is_classified_box(id), "{id}");
         }
     }
 

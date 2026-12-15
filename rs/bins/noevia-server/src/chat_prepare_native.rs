@@ -2626,33 +2626,37 @@ async fn serve(
     );
     // L38 F8: the person's saved tool choices, and the turn's web search decided per request (no composer chip).
     let tool_prefs = server_account::tool_prefs(&user_dir);
-    let diary_context = space.as_str().is_some_and(|s| s.starts_with("diary"))
-        || project_for_prep
-            .is_some_and(|p| p.get("id").as_str() == Some(retrieval::DIARY_EXTRAS_PROJECT));
-    let web_choice = web_need::web_choice(
-        body.get("webMode").as_str(),
-        body.get("webChip").as_bool(),
-        tool_prefs
+    // Diary turns reach this point only as the Diary-extras project (a `diary*` space is deferred to Core above).
+    let diary_context = project_for_prep
+        .is_some_and(|p| offer::is_diary_extras_project(p, retrieval::DIARY_EXTRAS_PROJECT));
+    let web_plan = web_need::plan(&web_need::Inputs {
+        web_mode: body.get("webMode").as_str(),
+        web_chip: body.get("webChip").as_bool(),
+        user_off: tool_prefs
             .off
             .iter()
             .any(|id| id == chat_prepare::tools_mode::WEB_SEARCH_BOX),
-    );
-    let mut auto_web = false;
-    if web_choice == web_need::WebChoice::Auto
-        && !diary_context
-        && !compact
-        && cat
+        diary_context,
+        compact,
+        has_web_box: cat
             .boxes
             .iter()
-            .any(|b| b.id == chat_prepare::tools_mode::WEB_SEARCH_BOX)
-    {
-        let started = Instant::now();
-        let answer = match web_need::stage1(message) {
-            web_need::Stage1::Ask => ask_web_need(app, message).await,
-            _ => None,
-        };
-        let verdict = web_need::resolve(message, answer.as_ref().map(|(id, c)| (id.as_str(), *c)));
-        auto_web = verdict.web;
+            .any(|b| b.id == chat_prepare::tools_mode::WEB_SEARCH_BOX),
+        // A model whose template rejects tools gets none (unless an Automatic turn moves to one that takes them).
+        tools_possible: wants_auto || template_allows_tools(&model),
+    });
+    let started = Instant::now();
+    let answer = if web_need::needs_model(&web_plan, message) {
+        ask_web_need(app, message).await
+    } else {
+        None
+    };
+    let web_decided = web_need::conclude(
+        &web_plan,
+        message,
+        answer.as_ref().map(|(id, c)| (id.as_str(), *c)),
+    );
+    if let Some(verdict) = web_decided.verdict {
         decision_logs.push((
             "web-need",
             JValue::obj([
@@ -2664,15 +2668,14 @@ async fn serve(
             ]),
         ));
     }
-    // What the offer and the tool gate read as the chip: ON opens the search box, OFF is no web egress at all,
-    // `None` leaves the turn as saved.
-    let web_chip = web_need::effective_chip(web_choice, auto_web);
-    let tool_policy = chat_prepare::offer::ToolPolicy {
-        personal_gate: true,
+    // What the offer and the tool gate read as the chip: ON opens the search box, OFF (and an automatic "no")
+    // is no web egress at all.
+    let web_chip = web_decided.chip;
+    let tool_policy = offer::ToolPolicy::for_turn(
         diary_context,
-        personal_on: tool_prefs.personal.clone(),
-        off: tool_prefs.off.clone(),
-    };
+        tool_prefs.personal.clone(),
+        tool_prefs.off.clone(),
+    );
     let mapped_history = history::map_history(body.get("history"), HISTORY_CAP);
     let known_tool =
         |name: &str| PRIVATE_CORE_TOOLS.contains(&name) || cat.boxes.iter().any(|b| b.offers(name));

@@ -55,7 +55,8 @@ pub struct ToolPolicy {
     /// Apply the personal rules and `off`.
     pub personal_gate: bool,
     /// The turn is a Diary turn: personal boxes are the default there, and the Diary box is always offered
-    /// (when the add-on is on).
+    /// (when the add-on is on). On the live Rust path this is only the Diary-extras project: a `diary*` space is
+    /// deferred to Core before preparation, so those turns are not gated here (the Node path gates them).
     pub diary_context: bool,
     /// The person's saved opt-in: personal box ids that are on in every chat.
     pub personal_on: Vec<String>,
@@ -64,6 +65,17 @@ pub struct ToolPolicy {
 }
 
 impl ToolPolicy {
+    /// The live policy (the gate on) for a turn: `diary_context`, and the person's saved `tools` choices.
+    /// The server builds its policy only here, so a test of this is a test of the live gate.
+    pub fn for_turn(diary_context: bool, personal_on: Vec<String>, off: Vec<String>) -> Self {
+        ToolPolicy {
+            personal_gate: true,
+            diary_context,
+            personal_on,
+            off,
+        }
+    }
+
     /// Whether `id` may be offered given whether the person picked it for this turn or project (`explicit`).
     pub fn allows(&self, id: &str, explicit: bool) -> bool {
         if !self.personal_gate {
@@ -359,6 +371,12 @@ pub struct Selection {
     pub added: Vec<String>,
     /// `privateStripped`: the ungranted cloud route took a private box (or the project reader).
     pub private_stripped: bool,
+}
+
+/// L38 F8: the turn is a Diary turn the Rust path serves, which is the Diary-extras project's (a `diary*` space
+/// is deferred to Core before this point, so it never reaches the native preparation).
+pub fn is_diary_extras_project(project: &JValue, diary_extras_id: &str) -> bool {
+    project.get("id").as_str() == Some(diary_extras_id)
 }
 
 /// `project?.id !== diaryExtras?.PROJECT_ID`.

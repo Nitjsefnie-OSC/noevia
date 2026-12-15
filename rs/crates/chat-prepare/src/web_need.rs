@@ -10,8 +10,7 @@
 //! (web search listed in their `tools.off`), and only then the automatic decision.
 //!
 //! Privacy: a message about the person's own data (the Diary, Nextcloud, files, mail) never searches the web
-//! on its own, whatever the model would say, and neither does a Diary turn (the caller skips the decision
-//! there). A fault, a timeout, an unconfigured service or a low-confidence answer is "no web": the search
+//! on its own, whatever the model would say, and neither does a Diary turn (the plan skips the decision there). A fault, a timeout, an unconfigured service or a low-confidence answer is "no web": the search
 //! sends the message's words off this box, so only a positive answer opens it.
 
 use std::sync::OnceLock;
@@ -80,13 +79,77 @@ pub fn web_choice(web_mode: Option<&str>, web_chip: Option<bool>, user_off: bool
 }
 
 /// The turn's `webChip` as the offer reads it ([`crate::offer::ToolTurn::web_chip`]): `Some(true)` opens the web
-/// search box, `Some(false)` is the person's "no web egress" (every web box and web tool goes), `None` leaves the
-/// turn as it was saved. `auto_web` is [`Verdict::web`], read only for [`WebChoice::Auto`].
+/// search box, `Some(false)` is "no web egress" (every web box and web tool goes, as the old client's chip OFF
+/// did), `None` leaves the turn as it was saved. `auto_web` is [`Verdict::web`], read only for
+/// [`WebChoice::Auto`]. Every turn gets a `Some`: an automatic "no" (no web needed, no answer, a Diary turn) is
+/// the same closed web as the chip OFF the live client sends today, never an open one.
 pub fn effective_chip(choice: WebChoice, auto_web: bool) -> Option<bool> {
     match choice {
         WebChoice::On => Some(true),
         WebChoice::Off => Some(false),
-        WebChoice::Auto => auto_web.then_some(true),
+        WebChoice::Auto => Some(auto_web),
+    }
+}
+
+/// What the caller knows about a turn before the web decision.
+#[derive(Debug, Clone, Copy)]
+pub struct Inputs<'a> {
+    /// The body's `webMode`.
+    pub web_mode: Option<&'a str>,
+    /// The body's `webChip` (an older client).
+    pub web_chip: Option<bool>,
+    /// Web search is in the person's saved opt-out.
+    pub user_off: bool,
+    /// A Diary turn: the web is never opened on its own there.
+    pub diary_context: bool,
+    /// A compaction turn: no tools, so no decision.
+    pub compact: bool,
+    /// The catalogue offers a web search box at all.
+    pub has_web_box: bool,
+    /// Tools can be offered to this turn's model (false: its template rejects them and no move will happen).
+    pub tools_possible: bool,
+}
+
+/// How a turn will decide its web: the person's choice, and whether the automatic decision may run at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Plan {
+    pub choice: WebChoice,
+    /// The automatic decision runs (an automatic choice, outside the Diary and a compaction, with a web box in
+    /// the catalogue and tools to offer). When false an automatic turn is "no web".
+    pub evaluate: bool,
+}
+
+/// The first step, shared by the server and the tests: the choice and whether the decision runs.
+pub fn plan(i: &Inputs<'_>) -> Plan {
+    let choice = web_choice(i.web_mode, i.web_chip, i.user_off);
+    let evaluate = choice == WebChoice::Auto
+        && !i.diary_context
+        && !i.compact
+        && i.has_web_box
+        && i.tools_possible;
+    Plan { choice, evaluate }
+}
+
+/// Whether the decision service has to be asked: the plan evaluates and the rules cannot decide.
+pub fn needs_model(plan: &Plan, message: &str) -> bool {
+    plan.evaluate && stage1(message) == Stage1::Ask
+}
+
+/// A turn's web decision, as the offer and the tool gate read it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Decided {
+    /// The `webChip` the offer reads ([`effective_chip`]).
+    pub chip: Option<bool>,
+    /// The automatic verdict, when one was made (for the decision log).
+    pub verdict: Option<Verdict>,
+}
+
+/// The last step: `answer` is the service's reply when [`needs_model`] was true, `None` otherwise or for no answer.
+pub fn conclude(plan: &Plan, message: &str, answer: Option<(&str, f64)>) -> Decided {
+    let verdict = plan.evaluate.then(|| resolve(message, answer));
+    Decided {
+        chip: effective_chip(plan.choice, verdict.is_some_and(|v| v.web)),
+        verdict,
     }
 }
 
