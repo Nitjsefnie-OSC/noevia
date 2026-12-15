@@ -383,7 +383,7 @@ fn unsigned_forged_expired_and_mismatched_capabilities_are_refused() {
     // And the real thing works.
     let (a, _, _) = r.call(&r.req(A, Op::Status, None));
     assert!(a.ok);
-    assert_eq!(a.providers.unwrap().len(), 3);
+    assert_eq!(a.providers.unwrap().len(), Cli::ALL.len());
 }
 
 #[test]
