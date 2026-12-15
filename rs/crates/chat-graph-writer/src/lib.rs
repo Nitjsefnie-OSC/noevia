@@ -88,6 +88,7 @@
 //! wires it into the chat flow.
 
 pub mod audit;
+pub mod changes;
 mod date;
 mod doc;
 pub mod fs;
@@ -172,6 +173,8 @@ pub enum GraphError {
     EmptyMessageId,
     /// A scope's folder belongs to another id (its marker names one), or has no usable marker.
     ScopeMismatch,
+    /// A memory change without a target, a reason or an author: nothing was written.
+    InvalidChange,
     Io(std::io::ErrorKind),
 }
 
@@ -189,6 +192,9 @@ impl std::fmt::Display for GraphError {
             GraphError::LockTimeout => f.write_str("graph lock not free in time"),
             GraphError::EmptyMessageId => f.write_str("message without an id"),
             GraphError::ScopeMismatch => f.write_str("scope folder belongs to another id"),
+            GraphError::InvalidChange => {
+                f.write_str("memory change needs a target, a reason and an author")
+            }
             GraphError::Io(k) => write!(f, "graph write failed: {k}"),
         }
     }

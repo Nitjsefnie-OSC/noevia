@@ -71,9 +71,17 @@ pub fn load_graph(
     max_pages: usize,
 ) -> Loaded {
     let list = reader.enumerate(limits, max_pages);
+    let mut changes = Vec::new();
     let mut seen = BTreeSet::new();
     let mut items = Vec::new();
     for page in &list.pages {
+        if page.log_kind.as_deref() == Some("changes") {
+            // The overlay page is not memory: it hides items, it is never one.
+            for b in &page.blocks {
+                changes.extend(crate::changes::parse_change(&b.text));
+            }
+            continue;
+        }
         let source = source_of(page, &cfg.scope, cfg.current_chat);
         let at = page.updated_ms.or(page.created_ms).unwrap_or(0);
         for b in &page.blocks {
@@ -101,6 +109,7 @@ pub fn load_graph(
             }
         }
     }
+    crate::changes::overlay(&mut items, &changes);
     Loaded {
         items,
         skipped: list.skipped,
