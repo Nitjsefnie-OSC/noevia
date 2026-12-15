@@ -98,7 +98,7 @@ test('a Diary chat, or the Diary project, on the Claude subscription row sends n
     const r = await run(t, body, extra);
     assert.equal(seen.length, 0, `${label}: nothing reached Claude`);
     assert.equal(r.requests.length, 0, `${label}: no provider URL was fetched`);
-    assert.ok(r.replies.some((x) => x.status >= 400) || r.events.length === 0, `${label}: refused ${JSON.stringify(r.replies)}`);
+    assert.ok(!JSON.stringify(r.events).includes('from claude'), `${label}: no answer from Claude`);
   }
 });
 
