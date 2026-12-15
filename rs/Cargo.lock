@@ -1736,6 +1736,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "harness-client"
+version = "0.1.0"
+dependencies = [
+ "reqwest",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.16.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2710,6 +2721,7 @@ dependencies = [
  "futures-util",
  "gguf",
  "google-token-seal",
+ "harness-client",
  "http-body",
  "http-body-util",
  "hyper",

@@ -1,0 +1,330 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.noevia-harness.invalid/v1/objective-service.schema.json",
+  "title": "Objective service v1: loopback HTTP/JSON interface of the supervisor (API 2.x)",
+  "description": "Bodies of the /v1 routes. Every request and response is one JSON document. Clients ignore unknown response fields; the server refuses unknown request fields. Synthetic examples only; no secrets, no content, only opaque refs and digests.",
+  "$defs": {
+    "api_version": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["major", "minor"],
+      "properties": {
+        "major": { "type": "integer", "minimum": 0 },
+        "minor": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "error_response": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["error"],
+      "properties": {
+        "error": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["code", "message"],
+          "properties": {
+            "code": {
+              "enum": [
+                "bad_request",
+                "unauthorized",
+                "not_found",
+                "method_not_allowed",
+                "payload_too_large",
+                "unsupported_version",
+                "unknown_driver",
+                "adapter_disabled",
+                "resume_unsupported",
+                "invalid_spec",
+                "exists",
+                "invalid_state",
+                "depth_exceeded",
+                "budget_exceeded",
+                "no_executor",
+                "not_bound",
+                "internal"
+              ]
+            },
+            "message": { "type": "string" }
+          }
+        }
+      }
+    },
+    "health_response": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok", "service", "api_version"],
+      "properties": {
+        "ok": { "const": true },
+        "service": { "const": "noevia-harness-objective" },
+        "api_version": { "$ref": "#/$defs/api_version" }
+      }
+    },
+    "caps": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["streaming", "approvals", "cancel", "resume", "plugin_hooks", "max_depth"],
+      "properties": {
+        "streaming": { "type": "boolean" },
+        "approvals": { "type": "boolean" },
+        "cancel": { "type": "boolean" },
+        "resume": { "type": "boolean" },
+        "plugin_hooks": { "type": "boolean" },
+        "max_depth": { "type": "integer", "minimum": 0, "maximum": 1 }
+      }
+    },
+    "driver": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["adapter_id", "kind", "endpoint_ref", "caps", "enabled", "display_name", "tools"],
+      "properties": {
+        "adapter_id": { "$ref": "common.schema.json#/$defs/id" },
+        "kind": { "type": "string", "minLength": 1 },
+        "endpoint_ref": { "$ref": "common.schema.json#/$defs/opaque_ref" },
+        "caps": { "$ref": "#/$defs/caps" },
+        "enabled": { "type": "boolean" },
+        "display_name": { "type": "string" },
+        "tools": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "drivers_response": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["drivers"],
+      "properties": {
+        "drivers": { "type": "array", "items": { "$ref": "#/$defs/driver" } }
+      }
+    },
+    "objective_ids_response": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["objective_ids"],
+      "properties": {
+        "objective_ids": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "effect_spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "action_class", "target_id", "amount"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "action_class": { "$ref": "common.schema.json#/$defs/action_class" },
+        "target_id": { "type": "string", "minLength": 1 },
+        "amount": { "oneOf": [{ "type": "null" }, { "$ref": "common.schema.json#/$defs/amount" }] }
+      }
+    },
+    "task_contract": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["summary", "acceptance"],
+      "properties": {
+        "summary": { "type": "string" },
+        "acceptance": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "task_spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["task_id", "deps", "contract", "effect"],
+      "properties": {
+        "task_id": { "type": "string", "minLength": 1 },
+        "deps": { "type": "array", "items": { "type": "string" } },
+        "contract": { "$ref": "#/$defs/task_contract" },
+        "effect": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/effect_spec" }] }
+      }
+    },
+    "objective_spec": {
+      "description": "POST /v1/objectives body. api_version.major must equal the server's major.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "api_version", "objective_id", "owner", "driver", "model_ref", "profile", "policy_hash",
+        "endpoint_ref", "workspace_ref", "budgets", "run_budgets", "max_attempts_per_task", "tasks"
+      ],
+      "properties": {
+        "api_version": { "$ref": "#/$defs/api_version" },
+        "objective_id": { "type": "string", "minLength": 1 },
+        "owner": { "type": "string", "minLength": 1 },
+        "driver": { "type": "string", "minLength": 1 },
+        "model_ref": { "type": "string" },
+        "profile": { "type": "string" },
+        "policy_hash": { "type": "string" },
+        "endpoint_ref": { "type": "string" },
+        "workspace_ref": { "type": "string" },
+        "budgets": { "$ref": "common.schema.json#/$defs/budgets" },
+        "run_budgets": { "$ref": "common.schema.json#/$defs/budgets" },
+        "max_attempts_per_task": { "type": "integer", "minimum": 1 },
+        "tasks": { "type": "array", "minItems": 1, "maxItems": 256, "items": { "$ref": "#/$defs/task_spec" } }
+      }
+    },
+    "objective_state": {
+      "oneOf": [
+        { "type": "object", "additionalProperties": false, "required": ["state"], "properties": { "state": { "enum": ["running", "cancelling", "cancelled", "completed"] } } },
+        { "type": "object", "additionalProperties": false, "required": ["state", "reason"], "properties": { "state": { "enum": ["paused", "failed"] }, "reason": { "type": "string" } } }
+      ]
+    },
+    "task_state": { "enum": ["pending", "leased", "waiting_approval", "done", "needs_reconcile", "failed"] },
+    "task_snapshot": {
+      "type": "object",
+      "required": ["deps", "contract", "depth", "state", "attempts", "run_budgets"],
+      "properties": {
+        "deps": { "type": "array", "items": { "type": "string" } },
+        "contract": { "$ref": "#/$defs/task_contract" },
+        "effect_spec": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/effect_spec" }] },
+        "depth": { "type": "integer", "minimum": 0, "maximum": 1 },
+        "parent_task": { "type": ["string", "null"] },
+        "run_budgets": { "$ref": "common.schema.json#/$defs/budgets" },
+        "state": { "$ref": "#/$defs/task_state" },
+        "attempts": { "type": "integer", "minimum": 0 },
+        "lease": { "oneOf": [{ "type": "null" }, { "type": "object", "required": ["holder", "expires_ms"], "properties": { "holder": { "type": "string" }, "expires_ms": { "type": "integer", "minimum": 0 } } }] },
+        "result_digest": { "type": ["string", "null"] },
+        "effect_key": { "type": ["string", "null"] },
+        "effect": { "oneOf": [{ "type": "null" }, { "type": "object", "required": ["status"], "properties": { "status": { "enum": ["intended", "committed"] }, "outcome_digest": { "type": "string" } } }] },
+        "evidence_digest": { "type": ["string", "null"] }
+      }
+    },
+    "run_record": {
+      "description": "One row of the runs table (a task attempt, or a depth-1 sub-agent run).",
+      "type": "object",
+      "required": ["run_id", "task", "attempt", "depth", "driver_id", "driver_version", "state", "budgets", "steps", "tokens"],
+      "properties": {
+        "run_id": { "type": "string" },
+        "task": { "type": "string" },
+        "attempt": { "type": "integer", "minimum": 1 },
+        "parent_id": { "type": ["string", "null"] },
+        "depth": { "type": "integer", "minimum": 0, "maximum": 1 },
+        "driver_id": { "type": "string" },
+        "driver_version": { "type": "string" },
+        "state": { "$ref": "common.schema.json#/$defs/run_state" },
+        "created_ms": { "type": "integer", "minimum": 0 },
+        "updated_ms": { "type": "integer", "minimum": 0 },
+        "budgets": { "$ref": "common.schema.json#/$defs/budgets" },
+        "steps": { "type": "integer", "minimum": 0 },
+        "tokens": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "approval_record": {
+      "description": "An approval as bound: the owner sees action, target and amount exactly as stored.",
+      "type": "object",
+      "required": ["task", "action_class", "target_id", "args_digest", "state", "expires_ms"],
+      "properties": {
+        "task": { "type": "string" },
+        "run_id": { "type": ["string", "null"] },
+        "action_class": { "$ref": "common.schema.json#/$defs/action_class" },
+        "target_id": { "type": "string" },
+        "amount": { "oneOf": [{ "type": "null" }, { "$ref": "common.schema.json#/$defs/amount" }] },
+        "args_digest": { "type": "string" },
+        "state": { "$ref": "common.schema.json#/$defs/approval_state" },
+        "grant_ref": { "type": ["string", "null"] },
+        "expires_ms": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "snapshot": {
+      "type": "object",
+      "required": [
+        "objective_id", "owner", "driver", "state", "budgets", "run_budgets", "max_attempts_per_task",
+        "rounds", "steps_spent", "tokens_spent", "pivots", "tasks", "runs", "approvals", "event_count"
+      ],
+      "properties": {
+        "objective_id": { "type": "string" },
+        "owner": { "type": "string" },
+        "driver": { "type": "string" },
+        "state": { "$ref": "#/$defs/objective_state" },
+        "config": { "type": "object" },
+        "budgets": { "$ref": "common.schema.json#/$defs/budgets" },
+        "run_budgets": { "$ref": "common.schema.json#/$defs/budgets" },
+        "max_attempts_per_task": { "type": "integer", "minimum": 1 },
+        "started_ms": { "type": "integer", "minimum": 0 },
+        "rounds": { "type": "integer", "minimum": 0 },
+        "steps_spent": { "type": "integer", "minimum": 0 },
+        "tokens_spent": { "type": "integer", "minimum": 0 },
+        "pivots": { "type": "integer", "minimum": 0 },
+        "tasks": { "type": "object", "additionalProperties": { "$ref": "#/$defs/task_snapshot" } },
+        "runs": { "type": "object", "additionalProperties": { "$ref": "#/$defs/run_record" } },
+        "approvals": { "type": "object", "additionalProperties": { "$ref": "#/$defs/approval_record" } },
+        "calls": { "type": "array", "items": { "type": "string" } },
+        "completion_evidence": { "type": ["string", "null"] },
+        "event_count": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "observation": {
+      "description": "Response of start, observe, pause, resume, cancel and takeover.",
+      "type": "object",
+      "required": ["api_version", "snapshot", "head_hash"],
+      "properties": {
+        "api_version": { "$ref": "#/$defs/api_version" },
+        "snapshot": { "$ref": "#/$defs/snapshot" },
+        "head_hash": { "$ref": "common.schema.json#/$defs/hash" }
+      }
+    },
+    "reason_request": {
+      "description": "POST .../pause body.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reason"],
+      "properties": { "reason": { "type": "string", "minLength": 1 } }
+    },
+    "takeover_request": {
+      "description": "POST .../takeover body: hand the objective to another enabled driver that can resume.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["to_driver", "reason"],
+      "properties": {
+        "to_driver": { "type": "string", "minLength": 1 },
+        "reason": { "type": "string", "minLength": 1 }
+      }
+    },
+    "drive_request": {
+      "description": "POST .../drive body: run up to max_ticks scheduler steps as the bound driver.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["driver", "max_ticks"],
+      "properties": {
+        "driver": { "type": "string", "minLength": 1 },
+        "max_ticks": { "type": "integer", "minimum": 1, "maximum": 100000 }
+      }
+    },
+    "tick_outcome": {
+      "oneOf": [
+        { "type": "object", "additionalProperties": false, "required": ["outcome", "task"], "properties": { "outcome": { "const": "progressed" }, "task": { "type": "string" } } },
+        { "type": "object", "additionalProperties": false, "required": ["outcome"], "properties": { "outcome": { "enum": ["idle", "worker_lost"] } } },
+        { "type": "object", "additionalProperties": false, "required": ["outcome", "state"], "properties": { "outcome": { "const": "terminal" }, "state": { "$ref": "#/$defs/objective_state" } } }
+      ]
+    },
+    "decide_request": {
+      "description": "POST .../approvals/{prompt_id}/decide body. grant_ref is the audit reference of the authenticated owner session that decided.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["decision", "grant_ref"],
+      "properties": {
+        "decision": { "$ref": "common.schema.json#/$defs/decision" },
+        "grant_ref": { "type": "string", "minLength": 1 }
+      }
+    },
+    "ok_response": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok"],
+      "properties": { "ok": { "const": true } }
+    },
+    "agent_run_request": {
+      "description": "POST .../agent-run body: a bound driver asks for a depth-1 sub-agent run. Retrying the same call_id is a no-op.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["caller", "call_id", "parent_task", "task", "budgets"],
+      "properties": {
+        "caller": { "type": "string", "minLength": 1 },
+        "call_id": { "type": "string", "minLength": 1 },
+        "parent_task": { "type": "string", "minLength": 1 },
+        "task": { "$ref": "#/$defs/task_spec" },
+        "budgets": { "$ref": "common.schema.json#/$defs/budgets" }
+      }
+    },
+    "agent_run_response": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["run_id"],
+      "properties": { "run_id": { "type": "string" } }
+    }
+  }
+}
