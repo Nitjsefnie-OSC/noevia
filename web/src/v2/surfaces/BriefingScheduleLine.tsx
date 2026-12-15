@@ -3,7 +3,7 @@ import { apiFetch } from '../../shared/api';
 import { useT } from '../i18n';
 import { formatClock, formatList, formatWeekday } from '../i18n/format';
 import '../i18n/agents';
-import { briefInstantOnDay, describeDays, nextBriefInstant, type StoredSchedule } from '../lib/briefing-schedule';
+import { describeDays, nextBriefInstant, viewerBriefDays, type StoredSchedule } from '../lib/briefing-schedule';
 
 /**
  * One quiet line: "Daily brief · 08:00 your time". It only reads the stored schedule and shows it on the viewer's own clock;
@@ -28,15 +28,18 @@ export function BriefingScheduleLine() {
 
   if (!schedule) return null;
   const when = schedule.enabled ? nextBriefInstant(schedule) : null;
-  const days = describeDays(schedule.days);
-  // A stored weekday list that is not "every day" is said ("Weekdays · 13:30 your time"), so the line never claims a daily brief that is not daily.
+  // Which days the brief really fires on is judged in the VIEWER's week: 02:00 UTC Monday to Friday is Sunday to Thursday evening in New York.
+  const mine = viewerBriefDays(schedule);
+  const days = describeDays(mine.map((m) => m.day));
+  const nameOf = (day: number): string => {
+    const hit = mine.find((m) => m.day === day);
+    return hit ? formatWeekday(hit.at, t.locale) : '';
+  };
   let label: string | null = null;
   if (days.kind === 'weekdays') label = t('agents.briefing.weekdays');
   else if (days.kind === 'weekends') label = t('agents.briefing.weekends');
-  else if (days.kind === 'some') {
-    const names = days.days.map((d) => briefInstantOnDay(schedule, d)).filter((x): x is Date => x !== null).map((x) => formatWeekday(x, t.locale));
-    label = names.length ? formatList(names, t.locale) : null;
-  }
+  else if (days.kind === 'range') label = `${nameOf(days.first)}–${nameOf(days.last)}`;
+  else if (days.kind === 'some') label = formatList(days.days.map(nameOf), t.locale);
   const text = !schedule.enabled || days.kind === 'none'
     ? t('agents.briefing.lineOff')
     : when

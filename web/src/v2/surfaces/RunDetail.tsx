@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, TriangleAlert } from 'lucide-react';
 import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
@@ -34,11 +35,13 @@ export interface RunDetailFeedItem {
  * #/agents/tasks/<run>: one run in full. What the run produced (every point of a brief, the whole result text, the runs it links to) and what happened
  * to it (the timeline read from the person's own records). The id may also be a feed item's id, for a result that has no run behind it.
  */
-export function RunDetail({ id, runs, feedItems, loading, onOpen }: {
+export function RunDetail({ id, runs, feedItems, loading, refresh, onOpen }: {
   id: string;
   runs: AgentTask[];
   feedItems: RunDetailFeedItem[];
   loading: boolean;
+  /** Reads the lists again. */
+  refresh: () => Promise<void>;
   onOpen: (id: string) => void;
 }) {
   const t = useT();
@@ -47,6 +50,15 @@ export function RunDetail({ id, runs, feedItems, loading, onOpen }: {
   const title = items[0]?.title ?? run?.title ?? '';
   const when = items[0]?.when ?? run?.elapsed ?? '';
   const missing = !run && items.length === 0;
+  // A task started a moment ago is not in the list the page already holds: read the lists once before saying it is gone.
+  const [checkedId, setCheckedId] = useState<string | null>(null);
+  const askedFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!missing || loading || askedFor.current === id) return;
+    askedFor.current = id;
+    void refresh().catch(() => undefined).finally(() => setCheckedId(id));
+  }, [missing, loading, id, refresh]);
+  const reading = loading || (missing && checkedId !== id);
 
   return (
     <Column width="composer" className="flex flex-col gap-6 py-8">
@@ -54,7 +66,7 @@ export function RunDetail({ id, runs, feedItems, loading, onOpen }: {
         <ArrowLeft /> {t('agents.home.backHome')}
       </Button>
       {missing ? (
-        <p data-run-detail-missing="" role="status" className="text-sm text-fg-muted">{loading ? t('agents.timeline.reading') : t('agents.run.notFound')}</p>
+        <p data-run-detail-missing="" role="status" className="text-sm text-fg-muted">{reading ? t('agents.timeline.reading') : t('agents.run.notFound')}</p>
       ) : (
         <article data-run-detail={id} className="flex flex-col gap-5">
           <header className="flex flex-col gap-1">

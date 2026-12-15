@@ -216,22 +216,28 @@ fn row_id_ok(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-/// Reads the catalogue for `info`'s account. No network call is made: a `provider` entry comes only from the status
-/// cache, for a full `inference` token and only when the providers flag is on; the front's own engine row is never one.
+/// Reads the catalogue for `info`'s account. Local chat models come from `auto_roles_routes::read_published`
+/// (native engine listing when `NOEVIA_RUST_AUTO_ROLES_NATIVE=1`, or demand-refreshed snapshot otherwise);
+/// a `provider` entry comes only from the status cache, for a full `inference` token and only when the
+/// providers flag is on; the front's own engine row is never one.
 pub async fn catalog(app: &Arc<App>, info: &ServiceTokenInfo) -> Catalog {
+    catalog_inner(app, info, true).await
+}
+
+async fn catalog_inner(app: &Arc<App>, info: &ServiceTokenInfo, need_local: bool) -> Catalog {
     let mut out = Catalog::default();
     let Some(data) = app.config.data_dir.clone() else {
         return out;
     };
     out.embed = crate::chat_framing_suggest_native::embedding_ready(app).await;
-    let dir = data.clone();
-    let local = tokio::task::spawn_blocking(move || {
-        crate::auto_roles_routes::published(&dir, identity::now_ms()).catalogue
-    })
-    .await
-    .ok()
-    .flatten()
-    .unwrap_or_default();
+    let local = if need_local {
+        crate::auto_roles_routes::read_published(app, &data)
+            .await
+            .catalogue
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     out.served = local
         .into_iter()
         .filter(|n| public_name_ok(n))
@@ -604,7 +610,7 @@ pub async fn serve(
             let Some(roles) = roles_of(app, info).await else {
                 return unavailable();
             };
-            let catalog = catalog(app, info).await;
+            let catalog = catalog_inner(app, info, id.starts_with("local:")).await;
             let body = models_body(&roles, &catalog);
             let found = body
                 .get("data")
@@ -641,7 +647,11 @@ pub async fn serve(
             let Some(roles) = roles_of(app, info).await else {
                 return unavailable();
             };
-            let catalog = catalog(app, info).await;
+            let need_local = serde_json::from_slice::<serde_json::Value>(&body)
+                .ok()
+                .and_then(|v| v.get("model")?.as_str().map(|m| m.starts_with("local:")))
+                .unwrap_or(false);
+            let catalog = catalog_inner(app, info, need_local).await;
             let swap = info.scopes.contains(&Scope::InferenceSwap);
             let lane = lane_of(info);
             crate::gateway_chat::chat(app, &info.user_id, &roles, &catalog, swap, lane, &body).await

@@ -102,6 +102,8 @@ person signs in again (one click and the provider's own page); no backup can eve
   when the check refuses is to make sure nothing of the homes is mounted when it returns: `release-hooks.sh stop`, or,
   if that fails (it does not depend on the caller's working directory), `docker stop` of the two containers by name
   and `cli-homes.sh close`; then it verifies the homes are neither open nor mounted, and alerts when they still are.
+  As a last resort it detaches a stuck mount lazily (`umount -l`) and asks for a deferred close of a mapping still
+  held (`cryptsetup close --deferred`); a later `open` reuses that mapping, and the removal fires at the next full close.
 
 ## Image and pins
 

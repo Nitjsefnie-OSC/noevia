@@ -148,9 +148,9 @@ export function AgentDraft({ onStarted, fullAuto = false }: { onStarted?: (runId
               <PopoverContent data-draft-menu="" collisionPadding={12} aria-label={t('agents.draft.approval')}>
                 <p>{t('agents.draft.approval')}</p>
                 {(['ask', 'auto'] as const).map(value => <button key={value} type="button" data-draft-approval-choice={value}
-                  aria-pressed={value === approval} onClick={() => { setPicked(value); setPanel(null); }}>
+                  aria-pressed={value === approval} title={value === 'ask' ? t('agents.draft.askHint') : undefined} onClick={() => { setPicked(value); setPanel(null); }}>
                   {value === 'auto' ? <ShieldCheck aria-hidden /> : <Shield aria-hidden />}
-                  {value === 'auto' ? t('agents.appr.chipAuto') : t('agents.draft.askLong')}
+                  {value === 'auto' ? t('agents.appr.chipAuto') : t('agents.draft.ask')}
                   {value === approval && <Check aria-hidden />}
                 </button>)}
               </PopoverContent>

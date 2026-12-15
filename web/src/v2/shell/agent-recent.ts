@@ -3,8 +3,6 @@ import { AGENTS_CHANGED, fetchAgentsRuns, type ApiAgentRun } from '../data/agent
 import { useAgentsAvailable } from '../data/agents-availability';
 
 export const RECENT_RUNS = 5;
-/** Sent on window with a run id when a Recent row is picked, so the Agents page focuses it even when the address already names it. */
-export const FOCUS_RUN_EVENT = 'noevia:focus-run';
 
 /**
  * The person's latest agent runs for the Agent rail's Recent list (the Standard layout in the redesign prototype): GET /api/agents/runs,
