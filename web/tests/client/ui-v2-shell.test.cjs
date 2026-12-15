@@ -241,19 +241,18 @@ test('the rail offers no Daily brief or Spaces entry, one desktop Settings contr
   assert.match(routes, /export function useSubroute\(\)/);
 });
 
-test('legacy parity: chat search, pin, rename, move, export, archive and delete; web search and connectors in the composer', () => {
+test('legacy parity: chat search, pin, rename, move, export, archive and delete; the Tools sheet in the composer', () => {
   const rail = fs.readFileSync(path.join(V2, 'shell', 'Rail.tsx'), 'utf8');
   for (const label of ["t('rail.unpin') : t('rail.pin')", 'rail.rename', 'rail.exportMarkdown', 'rail.moveToProject', "t('rail.unarchive') : t('rail.archive')", "t('common.delete')", 'rail.archivedChats', 'rail.searchChats']) {
     assert.ok(rail.includes(label), label);
   }
   assert.match(rail, /<AlertDialogAction[\s\S]*?\}\}>\{t\('common\.delete'\)\}<\/AlertDialogAction>/, 'delete asks first');
   const composer = fs.readFileSync(path.join(V2, 'components', 'Composer.tsx'), 'utf8');
-  assert.match(composer, /useWebChip\(chatId, home\)/);
-  assert.doesNotMatch(composer, /usePref\('webSearch'/);
-  // L38 PR 7a: the + menu holds only working items (no disabled Add files / Project context / From the vault, one Tools and connections link); attach is the paperclip.
-  assert.doesNotMatch(composer, /Connectors \(MCP\)|Add files|From the vault|Project context/);
-  assert.match(composer, /chat\.composer\.toolsConnections/);
+  // L38 PR 7b: one Tools button (no Web chip, no + menu); attach is the paperclip, and the Tools sheet links to the connections.
+  assert.doesNotMatch(composer, /useWebChip|usePref\('webSearch'|Connectors \(MCP\)|Add files|From the vault|Project context|DropdownMenu/);
+  assert.match(composer, /<ToolsSheet chat=\{toolsChat\} \/>/);
   assert.match(composer, /data-control="attach"/);
+  assert.match(fs.readFileSync(path.join(V2, 'components', 'ToolsSheet.tsx'), 'utf8'), /openSettings\('Integrations'\)[\s\S]*chat\.tools\.manage/);
   const chat = fs.readFileSync(path.join(V2, 'surfaces', 'Chat.tsx'), 'utf8');
   // Phase 2: Pin and Export live once, in the chat's rail menu; the chat header keeps only Copy chat.
   assert.ok(chat.includes('Copy chat'));
@@ -311,7 +310,7 @@ test('parity: Stop generating, global shortcuts, one Search chats button in the 
   assert.equal(rail.match(/aria-label=\{t\('rail\.searchChats'\)\}/g).length, 1);
 });
 
-test('QA batch: replies render Markdown, the Thinking panel folds, sample-data pages say so, and real data feeds the badge, Engine, Projects and the Web chip', () => {
+test('QA batch: replies render Markdown, the Thinking panel folds, sample-data pages say so, and real data feeds the badge, Engine, Projects and the Tools sheet', () => {
   const read = (...p) => fs.readFileSync(path.join(V2, ...p), 'utf8');
   const chat = read('surfaces', 'Chat.tsx');
   assert.match(chat, /MarkdownPreview text=\{m\.content\} autolink/);
@@ -331,8 +330,9 @@ test('QA batch: replies render Markdown, the Thinking panel folds, sample-data p
   assert.match(projects, /createProject\(/);
   assert.match(projects, /deleteProject\(/);
   assert.doesNotMatch(projects, /PROJECTS\b/);
-  // The Web chip adds the web-search toolbox to the turn; the + menu has no inert items.
-  assert.match(read('data', 'chat-streams.ts'), /chosenWebChip\(chatId\) \?\? webSaved\(boxes\)[\s\S]*turnBoxesFor\(text, boxes, \[WEB_BOX\]\)[\s\S]*webChip,/);
+  // The turn says whether web search was pinned (webMode) and carries no tool list: the server decides what to offer.
+  assert.match(read('data', 'chat-streams.ts'), /webMode: webModeFor\(chatId\),/);
+  assert.doesNotMatch(read('data', 'chat-streams.ts'), /turnToolboxes|turnBoxesFor|fetchPermittedTools/);
   // "Add files" is real inside a project (it uploads into the project); the disabled entries remain only for the unfinished switch.
   assert.match(read('components', 'Composer.tsx'), /chat\.composer\.addToProject/);
   assert.doesNotMatch(read('components', 'Composer.tsx'), /Attach files in the classic chat for now/);

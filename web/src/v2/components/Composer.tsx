@@ -1,14 +1,12 @@
 import { useRef, type ReactNode, type RefObject } from 'react';
-import { ArrowUp, CornerDownRight, Square, FolderOpen, Globe, ListPlus, Paperclip, Plug, Plus } from 'lucide-react';
-import { useWebChip } from '../data/web-chip';
+import { ArrowUp, CornerDownRight, Square, ListPlus, Paperclip } from 'lucide-react';
 import { useLoopAdapter, useLoopDepth } from '../data/loop-depth';
 import { activeModelName } from '../lib/active-model';
 import { LoopDepthSwitch } from './LoopDepthSwitch';
-import { go } from '../shell/routes';
 import { cn } from '../lib/utils';
 import { Button } from './ui/button';
 import { Textarea } from './ui/textarea';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from './ui/dropdown-menu';
+import { ToolsSheet } from './ToolsSheet';
 import { ModelPicker, type ChatModelProp } from './ModelPicker';
 import type { Project } from '../../shared/types';
 import { composerKeyAction, useAccountPreferences } from '../../shared/user-preferences';
@@ -16,7 +14,6 @@ import '../i18n/common';
 import '../i18n/chat';
 import { useT } from '../i18n';
 import { sendHint, steerHint } from '../i18n/hints';
-import { useShell } from '../shell/shell-context';
 import { UploadList } from './UploadList';
 import { Later, lazyNamed } from '../shell/lazy';
 const ProjectUploadStrip = lazyNamed(() => import('../surfaces/ProjectFiles'), 'ProjectUploadStrip');
@@ -39,8 +36,8 @@ interface Props {
   /** Inline content above the text box (Agents: first-message harness chooser). */
   inline?: ReactNode;
   showModel?: boolean;
-  /** noevia-rs#924: the Web chip for the chat this composer sends to (its id and project, or null for home). Without it no chip shows. */
-  webChat?: { chatId: string; home: string | null };
+  /** L38 PR 7b: the Tools button for the chat this composer sends to (its id and project, or null for home). Without it no button shows (Personas have no chat id of their own here). */
+  toolsChat?: { chatId: string; home: string | null };
   /** While a reply streams, Send becomes Stop (legacy ChatView parity). */
   streaming?: boolean;
   onStop?: () => void;
@@ -70,11 +67,10 @@ interface Props {
 }
 
 /** C2 composer: 14px box, chip row underneath, quiet model text, G4 round send. No stub voice button (NEON §2 cut list). */
-export function Composer({ placeholder, onSend, topBar, aboveBox, chips, inline, showModel = true, webChat, streaming = false, onStop, busy = false, project = null, chatModel, attachments, draftKey, textareaRef, skillPin, onQueue, onSteer, steerQueueBusy = false, onBeforeStop, className }: Props) {
+export function Composer({ placeholder, onSend, topBar, aboveBox, chips, inline, showModel = true, toolsChat, streaming = false, onStop, busy = false, project = null, chatModel, attachments, draftKey, textareaRef, skillPin, onQueue, onSteer, steerQueueBusy = false, onBeforeStop, className }: Props) {
   const t = useT();
   const { text, setText, clear: clearText } = useDraft(draftKey);
   const { sendKey } = useAccountPreferences();
-  const { openSettings } = useShell();
   const fileInput = useRef<HTMLInputElement>(null);
   // Chats with a queue or steer submit on its way, by draft key: this composer stays mounted when another chat opens.
   const submittingRef = useRef(new Set<string>());
@@ -178,7 +174,7 @@ export function Composer({ placeholder, onSend, topBar, aboveBox, chips, inline,
           rows={1}
           className="max-h-96 max-md:max-h-composer-mobile max-md:overflow-y-auto px-0.5"
         />
-        {webChat && <LoopDepthRow chatId={webChat.chatId} model={activeModelName(chatModel?.choice ?? null, project)} />}
+        {toolsChat && <LoopDepthRow chatId={toolsChat.chatId} model={activeModelName(chatModel?.choice ?? null, project)} />}
         <div className={showSteerQueueActions ? 'comp-row flex-wrap justify-between gap-y-1 @lg:flex-nowrap' : 'comp-row'}>
           <div className={showSteerQueueActions ? 'flex min-w-0 flex-1 flex-nowrap items-center gap-0 @lg:gap-1.5 max-md:shrink-0 max-md:basis-auto' : 'flex min-w-0 flex-1 flex-nowrap items-center gap-0 @lg:gap-1.5'}>
           {/* Attach: a chat's own files, or, on a project's page, the project's files. Other surfaces have nowhere to put a file, so nothing is drawn. */}
@@ -192,22 +188,7 @@ export function Composer({ placeholder, onSend, topBar, aboveBox, chips, inline,
               <Paperclip className="i" strokeWidth={1.6} />
             </button>
           )}
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <button type="button" data-control="plus" className="icon-btn" aria-label={t('chat.composer.add')}><Plus className="i" strokeWidth={1.6} /></button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="start">
-              {/* Only what works. A project's own page is already "Project files", so the item shows in a chat inside a project. */}
-              {project && attachments && (
-                <>
-                  <DropdownMenuItem onSelect={() => go('projects', project.id)}><FolderOpen /> {t('chat.composer.projectFiles')}</DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                </>
-              )}
-              <DropdownMenuItem onSelect={() => openSettings('Integrations')}><Plug /> {t('chat.composer.toolsConnections')}</DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-          {webChat && <WebChip chatId={webChat.chatId} home={webChat.home} />}
+          {toolsChat && <ToolsSheet chat={toolsChat} />}
           {skillPin && <SkillPinSelect options={skillPin.options} value={skillPin.value} onChange={skillPin.onChange} disabled={streaming || busy} />}
           {chips}
           </div>
@@ -270,24 +251,4 @@ function LoopDepthRow({ chatId, model }: { chatId: string; model: string | null 
   const adapter = useLoopAdapter(model);
   const { depth, choose } = useLoopDepth(chatId, adapter);
   return adapter ? <LoopDepthSwitch adapter={adapter} depth={depth} onChange={choose} className="px-0.5" /> : null;
-}
-
-/** The Web chip: starts as the chat's saved setting and changes for this chat only (web-chip.ts). */
-function WebChip({ chatId, home }: { chatId: string; home: string | null }) {
-  const t = useT();
-  const { on, toggle } = useWebChip(chatId, home);
-  return (
-    <button
-      type="button"
-      data-control="web"
-      aria-pressed={on}
-      aria-label={on ? t('chat.composer.webOn') : t('chat.composer.webOff')}
-      title={on ? t('chat.composer.webOn') : t('chat.composer.webOff')}
-      onClick={toggle}
-      className={cn('chip-btn', on && 'on')}
-    >
-      <Globe className="i s" strokeWidth={1.6} />
-      <span className="hidden @xs:inline">{t('chat.composer.web')}</span>
-    </button>
-  );
 }

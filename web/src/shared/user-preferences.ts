@@ -9,10 +9,14 @@ import { safeLocal } from './safe-storage';
 
 export type NotificationEvent = 'replyFinished' | 'approvalNeeded';
 export type SendKey = 'enter' | 'mod-enter';
+/** L38 PR 8: the tools the person chose to keep, for every chat. `personal` are personal toolbox ids switched on (they are off outside the Diary
+ *  otherwise); `off` are toolbox ids switched off (`web-search` there is the saved opt-out of the automatic web search). */
+export type ToolsPreferences = { personal: string[]; off: string[] };
 export type AccountPreferences = {
   notifications: Record<NotificationEvent, boolean>;
   sendKey: SendKey;
   locale: string;
+  tools: ToolsPreferences;
 };
 
 export const PREFERENCES_CACHE_KEY = 'noevia:account-preferences';
@@ -22,7 +26,7 @@ export const PREFERENCES_CHANGED = 'noevia:account-preferences-changed';
 // notification choices while (or if never) its own record loads.
 export const PREFERENCES_OWNER_KEY = 'noevia:account-preferences-owner';
 
-export const DEFAULT_PREFERENCES: AccountPreferences = { notifications: { replyFinished: true, approvalNeeded: true }, sendKey: 'enter', locale: 'system' };
+export const DEFAULT_PREFERENCES: AccountPreferences = { notifications: { replyFinished: true, approvalNeeded: true }, sendKey: 'enter', locale: 'system', tools: { personal: [], off: [] } };
 
 /** Labels for each event, named by what happened. Only events noevia produces are listed. */
 export const NOTIFICATION_EVENTS: { id: NotificationEvent; label: string; description: string }[] = [
@@ -37,6 +41,8 @@ export const LOCALE_OPTIONS: [string, string][] = [
   ['fr-FR', 'Français'], ['it-IT', 'Italiano'], ['nb-NO', 'Norsk bokmål'], ['nl-NL', 'Nederlands'], ['pt-BR', 'Português (Brasil)'], ['sv-SE', 'Svenska'],
 ];
 
+const toolIds = (value: unknown): string[] => (Array.isArray(value) ? [...new Set(value.filter((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 80))].slice(0, 64) : []);
+
 /** Any partial or damaged record becomes a complete one; unknown values fall back to defaults. */
 export function normalisePreferences(value: unknown): AccountPreferences {
   const v = (value && typeof value === 'object' ? value : {}) as Record<string, unknown>;
@@ -48,6 +54,7 @@ export function normalisePreferences(value: unknown): AccountPreferences {
     },
     sendKey: v.sendKey === 'mod-enter' ? 'mod-enter' : 'enter',
     locale: typeof v.locale === 'string' && LOCALE_OPTIONS.some(([id]) => id === v.locale) ? v.locale : 'system',
+    tools: { personal: toolIds((v.tools as Record<string, unknown> | undefined)?.personal), off: toolIds((v.tools as Record<string, unknown> | undefined)?.off).filter((id) => id !== 'core') },
   };
 }
 
@@ -144,7 +151,7 @@ export function clearPreferences(): void {
   try { safeLocal.remove(PREFERENCES_OWNER_KEY); } catch { /* storage unavailable */ }
 }
 
-export async function savePreferences(patch: { notifications?: Partial<Record<NotificationEvent, boolean>>; sendKey?: SendKey; locale?: string }): Promise<AccountPreferences> {
+export async function savePreferences(patch: { notifications?: Partial<Record<NotificationEvent, boolean>>; sendKey?: SendKey; locale?: string; tools?: Partial<ToolsPreferences> }): Promise<AccountPreferences> {
   const asked = generation;
   const r = await apiFetch('/api/account/preferences', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) });
   const body = await r.json().catch(() => ({}));

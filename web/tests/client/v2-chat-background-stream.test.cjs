@@ -777,41 +777,6 @@ test('pre-stream abort during upsertChat await settles streaming to false and al
   });
 });
 
-test('pre-stream pagehide during fetchPermittedTools await, then pageshow: streaming settles and Send works', async () => {
-  const world = createWorld();
-  await withDom(server, { hash: '#/chat/chat-a', handler: world.handler }, async (d) => {
-    const h = await setupHarness(d, world);
-    await d.waitFor(() => h.workspace.loaded, { what: 'workspace loaded' });
-    const streamsMod = await d.ssr('/src/v2/data/chat-streams.ts');
-    const streamingState = await d.ssr('/src/v2/data/streaming-state.ts');
-
-    world.holdPermittedTools();
-    await d.act(async () => { void h.chat.send('Held in permitted tools'); });
-    await d.waitFor(() => world.permittedToolsWaiters === 1, { what: 'fetchPermittedTools in flight' });
-    assert.equal(h.chat.streaming, true);
-
-    await d.act(async () => { d.w.dispatchEvent(new d.w.Event('pagehide')); });
-    await d.act(async () => { world.releasePermittedTools(); });
-
-    await d.waitFor(() => !h.chat.streaming && !streamsMod.isChatStreaming('chat-a') && !streamingState.anyChatStreaming(), {
-      what: 'streaming settled to false after pagehide in fetchPermittedTools',
-    });
-    assert.equal(h.chat.messages.at(-1)?.interrupted, true);
-
-    await d.act(async () => { d.w.dispatchEvent(new d.w.Event('pageshow')); });
-    await d.act(async () => { void h.chat.send('After bfcache restore'); });
-    await d.waitFor(() => world.streams.has('chat-a'), { what: 'new stream started after pageshow' });
-    const streamA = world.streams.get('chat-a');
-    await d.act(async () => {
-      streamA.push({ type: 'delta', text: 'Recovered after tools abort' });
-      streamA.finish();
-    });
-    await d.waitFor(() => !h.chat.streaming && world.saves.some((s) => s.chatId === 'chat-a' && s.history.at(-1)?.content === 'Recovered after tools abort'), {
-      what: 'follow-up send after pageshow saved',
-    });
-  });
-});
-
 async function runB1SessionEventTest(eventName, waitForClearedScreen) {
   const world = createWorld();
   world.setIgnoreAbort(true);

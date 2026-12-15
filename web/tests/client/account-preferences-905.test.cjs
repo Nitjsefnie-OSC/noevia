@@ -40,7 +40,7 @@ function fresh({ storage = fakeLocalStorage(), apiFetch = async () => { throw Er
   return { prefs, device, storage, events };
 }
 const plain = (v) => JSON.parse(JSON.stringify(v));
-const DEFAULTS = { notifications: { replyFinished: true, approvalNeeded: true }, sendKey: 'enter', locale: 'system' };
+const DEFAULTS = { notifications: { replyFinished: true, approvalNeeded: true }, sendKey: 'enter', locale: 'system', tools: { personal: [], off: [] } };
 
 test('sign-out removes the cached preferences and their owner, and resets the in-memory copy', () => {
   const storage = fakeLocalStorage();

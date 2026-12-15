@@ -1,6 +1,6 @@
 'use strict';
 // L38 PR 7a: one Composer. Chat, Projects and Personas draw the same component, the Chat | Task switch and its "Task runs inside a project" banner are gone,
-// the + menu holds only working items, and the approval words are the same on every Agents surface. jsdom through Vite SSR with a fetch stub (not a real browser).
+// there is no + menu (7b) and no Web chip, and the approval words are the same on every Agents surface. jsdom through Vite SSR with a fetch stub (not a real browser).
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -16,7 +16,7 @@ let server;
 test.before(async () => { server = await startServer(); });
 test.after(async () => { await server.close(); });
 
-const CONTROLS = ['attach', 'plus', 'web', 'model', 'send'];
+const CONTROLS = ['attach', 'tools', 'model', 'send'];
 const controls = (root) => [...root.querySelectorAll('[data-control]')].map((el) => el.getAttribute('data-control'));
 
 const FREE = [{ id: 'f1', title: 'Loose chat', updatedAt: 2, createdAt: 1 }];
@@ -71,15 +71,14 @@ test('the composer has no Chat | Task switch and no "Task runs inside a project"
   });
 });
 
-test('the + menu holds only items that work, with the unfinished switch on or off', async () => {
+test('there is no + menu and no Web chip, with the unfinished switch on or off: one Tools button instead (PR 7b)', async () => {
   for (const unfinished of [false, true]) {
     await withDom(server, { role: 'admin', hash: '#/chat', handler: chatWorld() }, async (d) => {
       await chatHome(d, unfinished);
-      await d.act(async () => { d.q('button[data-control="plus"]').dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); });
-      await d.settle();
-      const items = d.qa('[role=menuitem]');
-      assert.deepEqual(items.map((i) => i.textContent.trim()), ['Tools and connections'], `unfinished=${unfinished}`);
-      assert.equal(items.filter((i) => i.hasAttribute('data-disabled') || i.getAttribute('aria-disabled') === 'true').length, 0, 'nothing disabled');
+      assert.equal(d.q('button[data-control="plus"]'), null, `unfinished=${unfinished}: no + menu`);
+      assert.equal(d.q('button[aria-label="Add"]'), null, `unfinished=${unfinished}`);
+      assert.equal(d.q('button[data-control="web"]'), null, `unfinished=${unfinished}: no Web chip`);
+      assert.ok(d.q('button[data-control="tools"]'), `unfinished=${unfinished}: the Tools button`);
     });
   }
 });
@@ -103,15 +102,15 @@ test('attach still works: the paperclip opens the chat\'s file picker and, on a 
   });
 });
 
-test('the Web chip and the Auto model picker stay until automatic web arrives (PR 7b)', async () => {
+test('the Auto model picker stays, next to the Tools button', async () => {
   await withDom(server, { role: 'admin', hash: '#/chat', handler: chatWorld() }, async (d) => {
     await chatHome(d);
-    assert.ok(d.q('button[data-control="web"][aria-pressed]'), 'Web chip');
     assert.match(d.q('[data-control="model"]').textContent, /Auto/);
+    assert.ok(d.q('button[data-control="tools"]'));
   });
 });
 
-test('a Personas page mounts the same Composer; its controls are plus, model and send only (no file target and no chat id for the Web chip)', async () => {
+test('a Personas page mounts the same Composer; its controls are model and send only (no file target, and no chat id the Tools sheet could act on)', async () => {
   const w = makeWorld();
   await withDom(server, { hash: '#/assistants/cw1', handler: w.handler }, async (d) => {
     (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
@@ -122,7 +121,7 @@ test('a Personas page mounts the same Composer; its controls are plus, model and
     await d.settle(300);
     const composer = d.q('.composer');
     assert.ok(composer, 'the Personas page draws the shared composer');
-    assert.deepEqual(controls(composer), ['plus', 'model', 'send']);
+    assert.deepEqual(controls(composer), ['model', 'send']);
   });
 });
 
