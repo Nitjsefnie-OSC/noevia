@@ -688,13 +688,11 @@ fn each_cli_goes_out_through_cli_egress_with_its_own_grant() {
     let (claude, agy) = (grant("cli-claude"), grant("cli-agy"));
     assert_ne!(claude.token, agy.token);
     assert!(codex.token != claude.token && codex.token != agy.token);
-    for host in ["auth.openai.com"] {
-        assert!(
-            !egress::host_allowed(host, &claude.domains)
-                && !egress::host_allowed(host, &agy.domains),
-            "{host} is codex's only"
-        );
-    }
+    assert!(
+        !egress::host_allowed("auth.openai.com", &claude.domains)
+            && !egress::host_allowed("auth.openai.com", &agy.domains),
+        "auth.openai.com is codex's only"
+    );
     for host in [
         "api.anthropic.com",
         "claude.ai",
