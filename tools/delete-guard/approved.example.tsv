@@ -1,5 +1,9 @@
-# approved-by: owner 2026-12-15T00:00Z, message "<link or quote of the owner's approval>"
-# One line per path. Columns (TAB-separated): path, bytes the owner was SHOWN, sole_copy (no|yes|unknown), note[, mount_ack]
-# Only sole_copy=no may be deleted. If the path is bigger than the bytes shown (+5 %) it is refused.
-# Show the owner `du -sb` and the sole-copy check for every line BEFORE asking; never "wipe everything in <dir>".
-/mnt/user/ai-models/example-old-model	8800000000	no	re-downloadable from the public hub; copy kept elsewhere
+# approved-by: owner, message "<link or quote of the owner's approval>"
+# host: <the machine this approval is for, as the guard knows it: the --host target, or "local">
+# expires: 2026-12-16T00:00Z
+# The list must be signed with the owner's key (ssh-keygen -Y sign -n delete-guard <this file>, giving <this file>.sig) or be
+# owned by root and not group/world-writable. The guard cannot tell a real owner from an agent that typed the header.
+# One line per path. Columns (TAB-separated): path, bytes the owner was SHOWN (a hard cap, no slack), sole_copy (no|yes|unknown),
+# note[, mount_ack][, files = most files the owner was shown]. Only sole_copy=no may be deleted.
+# Show the owner `du -sb`, the file count and the sole-copy check for every line BEFORE asking; never "wipe everything in <dir>".
+/mnt/user/ai-models/example-old-model	8800000000	no	re-downloadable from the public hub; copy kept elsewhere	no	120
