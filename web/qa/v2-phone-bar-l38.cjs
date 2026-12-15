@@ -113,6 +113,8 @@ async function phone(browser, base) {
   await p.waitForTimeout(500);
   const rows = await sheet.locator('[data-more-workspace]').evaluateAll((els) => els.map((e) => e.getAttribute('data-more-workspace')));
   check(JSON.stringify(rows) === JSON.stringify(['noevia', 'hermes', 'n8n']), `390: More holds the workspace row (${rows.join(', ')})`);
+  const home = sheet.locator('a[data-more-workspace="noevia"][data-brand-home]');
+  check(await home.count() === 1 && (await home.getAttribute('href')) === '#/agents' && (await home.getAttribute('aria-label')) === 'Noevia home', '390: the Noevia row in More is the logo-as-home link (#3984)');
   const moreLabels = await sheet.locator('.more-label').allInnerTexts();
   check(moreLabels[0] === 'Apps' && moreLabels[1] === 'Workspace', `390: the apps group is "Apps", then "Workspace" (${moreLabels.join(' | ')})`);
   const profileH = await sheet.locator('[data-profile-button]').evaluate((e) => Math.round(e.getBoundingClientRect().height));

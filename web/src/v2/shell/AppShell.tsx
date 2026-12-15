@@ -468,12 +468,20 @@ export function AppShell() {
                     <>
                       <div className="more-label">{t('shell.more.apps')}</div>
                       <div className="more-group" data-more-workspaces="">
-                        {visibleWorkspaces(health).map((w) => (
+                        {visibleWorkspaces(health).map((w) => (w.id === 'noevia' ? (
+                          // The logo is a real link home (#3984): on a phone it lives here, with the apps. A plain tap from an open app comes back to Noevia; modified clicks open home natively.
+                          <a key={w.id} href={homeHref} data-more-workspace={w.id} data-workspace={w.id} data-brand-home="" aria-label={t('shell.nav.homeLink')} aria-current={activeApp ? undefined : 'page'} className="more-row"
+                            onClick={(e) => {
+                              if (!(e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0)) { if (activeApp) { e.preventDefault(); pickWorkspace('noevia'); } setMoreOpen(false); }
+                            }}>
+                            <NoeviaMark className="i workspace-mark" /> {w.name}
+                          </a>
+                        ) : (
                           <button key={w.id} type="button" data-more-workspace={w.id} aria-current={(activeApp ?? 'noevia') === w.id ? 'page' : undefined} className="more-row"
                             onClick={() => { pickWorkspace(w.id); setMoreOpen(false); }}>
-                            {w.id === 'noevia' ? <NoeviaMark className="i" /> : w.id === 'hermes' ? <Bot className="i" strokeWidth={1.75} /> : <Workflow className="i" strokeWidth={1.75} />} {w.name}
+                            {w.id === 'hermes' ? <Bot className="i" strokeWidth={1.75} /> : <Workflow className="i" strokeWidth={1.75} />} {w.name}
                           </button>
-                        ))}
+                        )))}
                         {/* The header's "Open in a new tab" link is not drawn on a phone, so an open app keeps it here, where the app list is. */}
                         {activeApp && (
                           <a data-more-new-tab="" href={WORKSPACES.find((w) => w.id === activeApp)?.path} target="_blank" rel="noopener" className="more-row" onClick={() => setMoreOpen(false)}>
