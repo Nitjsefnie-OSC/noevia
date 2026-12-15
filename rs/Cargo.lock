@@ -407,6 +407,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "borrowed-intelligence"
+version = "0.1.0"
+dependencies = [
+ "borrowed-intelligence",
+ "egress",
+ "hmac",
+ "prompt-framing",
+ "provider-egress",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "brotli"
 version = "8.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"

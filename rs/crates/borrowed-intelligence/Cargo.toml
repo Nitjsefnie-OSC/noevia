@@ -1,0 +1,28 @@
+[package]
+name = "borrowed-intelligence"
+version = "0.1.0"
+description = "v4 buildout 1F: owner-controlled borrowed intelligence on a MOCK loopback endpoint only. Signed single-use grants (the ngr1 egress-grant pattern), an allowlisted context packet per request, refusal at the outgoing request boundary, no tool authority from context access, local continuation on quota refusal. Library only, default OFF, wired to nothing."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# The loopback mock remote endpoint (src/mock.rs); never enabled in the front.
+testing = []
+
+[dependencies]
+# b64url_encode / b64url_decode, the same strict base64url the ngr1 grants use.
+egress = { path = "../egress" }
+hmac = "0.12"
+# The Diary rule (`egress_refusal`) and the private toolbox list, reused so the Diary hold has one source.
+prompt-framing = { path = "../prompt-framing" }
+provider-egress = { path = "../provider-egress" }
+serde_json = "1"
+sha2 = "0.10"
+
+[dev-dependencies]
+borrowed-intelligence = { path = ".", features = ["testing"] }
