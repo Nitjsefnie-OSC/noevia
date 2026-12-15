@@ -17,7 +17,7 @@ Design source: `sources/BORROWED-INTELLIGENCE.md` (owner idea and endorsed desig
 | Smallest relevant packet from goal, evidence, constraints, prior attempts, expected result | `packet::compile`, closed `Category` list |
 | Consent before context, attachments, tool results, retries; a fallback needs its own grant | `boundary::Borrower::dispatch`, one path for every attempt; a grant serves one attempt per `run`, a `window` grant included |
 | On denial or expiry continue locally; revocation cancels pending sends | `Borrower::run`; `Ledger::send_gate` makes the last check and the write one critical section against `revoke` |
-| Revocation and use survive a restart | `Ledger::open` with a `Persist` sink: consume and revoke are written inside the lock before they return; a failed write refuses the send. `open` holds an exclusive lock until the ledger drops (`Persist::acquire`, required: a sink that cannot be shared says so itself). `FileStore` takes an `flock` on the ledger's **directory**, by its real path, so there is no lock file to delete and `.`, `..` or a symlinked directory reach the same lock; a ledger file that is a symlink or has a second hard link is refused. **One ledger per directory**, one owner per ledger (a second would double-spend a once grant and lose revocations). The directory is resolved **once**, at first use, and serves the lock, every read and every write; a symlink in the path that is repointed later (a blue/green flip of `current`) does not move an open ledger, and a directory replaced under it stops its writes. Keep the ledger in a directory that does not change between releases |
+| Revocation and use survive a restart | `Ledger::open` with a `Persist` sink: consume and revoke are written inside the lock before they return; a failed write refuses the send. `open` holds an exclusive lock until the ledger drops (`Persist::acquire`, required: a sink that cannot be shared says so itself). `FileStore` takes an `flock` on the ledger's **directory**, by its real path, so there is no lock file to delete and `.`, `..` or a symlinked directory reach the same lock; a ledger file that is a symlink or has a second hard link is refused. **One ledger per directory**, one owner per ledger (a second would double-spend a once grant and lose revocations). The directory is resolved **once**, at first use, and serves the lock, every read and every write; the temp file, the rename and the fsync are done relative to the directory handle the lock holds (`openat`/`renameat`), never by path, so a directory swapped in under the path cannot receive a snapshot; a symlink in the path that is repointed later (a blue/green flip of `current`) does not move an open ledger, and a directory replaced under it stops its writes. Keep the ledger in a directory that does not change between releases |
 | Record decision metadata without payloads | `Decision`, `Ledger::snapshot`; `Debug` of items, requests, packets and attempts is redacted |
 | Existing Brain egress and sealed Diary rules stay binding | required `Source` on every item (`Unknown`, `Diary`, held `Brain` are withheld); `provider_egress::egress_refusal`; origin project must equal the grant's project. `Policy` has no `Default`: the Diary project id is required, items from that project are withheld, and `Borrower::prepare` refuses any grant or request that names it (and any policy whose id is not a plain identifier: empty, or with a space, newline or non-ASCII character) |
 | Never expose passwords, card details, raw credentials | `packet::credential_values` (labelled values in any case, glued or suffixed; PIN and CVV codes; card numbers in any whitespace, `-` or `/` separation, NFKC; prefixed keys; JWTs; entropy incl. base64url); values are also deny-listed |
@@ -67,12 +67,24 @@ found by scanning those windows joined; the items of the window are withheld. Th
 Aho-Corasick automaton: a scan costs the text length plus the matches, whatever the number and the
 lengths of the entries. The list holds at most 4 MiB; past that the send is refused as incomplete.
 A label such as `password` or `secret_key` is a credential field whatever follows it
-(`password_confirmation`, `secret_key_base`, `PASSWORD_PRIMARY`); only a listed harmless ending
-(`count`, `limit`, `policy`, `url`, `file`, `type`, `name`, `id`, ...) makes it a setting. A short bare number from a flagged value (`max_token_count = 4096`) is not added to
-the list, so one false positive cannot withhold every item that mentions the number.
+(`password_confirmation`, `secret_key_base`, `password_field`, `passwordField`, `password_hint`,
+`PASSWORD_PRIMARY`). Only the **last word** of the label is judged against the harmless list
+(`count`, `limit`, `policy`, `url`, `file`, `type`, `name`, `id`, ...; `field`, `label`, `hint` and
+`input` are not on it), so `db_password_policy_value` is still a credential label; and even a harmless
+ending is a setting only when the value looks like one (a number, a duration, a URL or path, or a
+plain word): `password_policy: Summer2024!x` is flagged. A short bare number from a flagged value
+(`max_token_count = 4096`) is not added to the list, so one false positive cannot withhold every
+item that mentions the number. A hex value under a git-reference name (`*_REV`, `*_REF`, `*_ID`,
+`*_TAG`, `*_BASE`, `*_HEAD`, `*_VERSION`) is skipped only at exactly 40 or 64 characters; a 128-hex
+secret under `SIGNING_BASE` or `KEY_VERSION` is caught. Digest names (`*_SHA256`, `*_CHECKSUM`,
+`*_DIGEST`, `*_HASH`, `*_COMMIT`) keep their exemption at any length.
 A send has an overall deadline (30 s for the request, head and body together): a remote that stops
-reading cannot hold the send gate. Reading the reply has its own overall deadline (30 s), so a
-remote that drips its answer cannot hold `send`, or stop `run` from continuing locally. The
+reading cannot hold the send gate. Reading the reply has its own overall deadline (30 s) and ends at
+the reply's `Content-Length`, so a remote that leaves the socket open after a complete answer costs
+no wait, and one that drips its answer cannot hold `send`, or stop `run` from continuing locally.
+A `run` has **one** time budget for all its attempts (`RUN_BUDGET`, 60 s; `Borrower::with_run_budget`
+to change it). Each connection is cut at the run's limit, and an attempt that would start past it is
+recorded as `run_deadline` with nothing sent, so retries and fallbacks cannot add up to 63 s each. The
 decision record's `sent_items` is the packet's item count whenever any byte was, or began to be,
 written (a 503, a 429 or a timed-out write included), and 0 only when nothing left the machine.
 

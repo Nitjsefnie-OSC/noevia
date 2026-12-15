@@ -29,5 +29,10 @@ sha2 = "0.10"
 # NFKC for the scan; already used by server-projects, server-export and research-core.
 unicode-normalization = "0.1"
 
+# Directory-relative file operations for the ledger (Unix); already in the lock file and used by
+# other crates at the same pinned version.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "=1.1.5", features = ["fs"] }
+
 [dev-dependencies]
 borrowed-intelligence = { path = ".", features = ["testing"] }
