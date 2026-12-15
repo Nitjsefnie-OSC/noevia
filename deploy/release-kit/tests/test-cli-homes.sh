@@ -228,5 +228,54 @@ rm -f "$L/running"; run "${lenv[@]}" bash "$CHS" close
 check "close works once it stopped" '[ $rc = 0 ]'
 check "no step re-formatted anything" '! grep -qE "luksFormat|^mkfs" "$log"'
 
+# ---------------- backup-check (SEC-1 K1/K3): no backup holds the plaintext homes or the key ----------------
+command -v jq >/dev/null || { fails=$((fails+1)); echo "FAIL - jq is needed for the backup-check tests"; }
+B=$work/backup; mkdir -p "$B/secrets"
+benv=(env CLI_HOMES_IMG=/mnt/docker/appdata/cowork/cli-homes.img CLI_HOMES_MNT=/mnt/docker/appdata/cowork/cli-homes
+  CLI_HOMES_KEY=/mnt/docker/noevia-secrets/cli-homes.key CLI_HOMES_BACKUP_CONFIG="$B/config.json")
+conf() { # $1 = globalExclusions, $2 = includeFiles, $3 = flashBackup (CRLF-separated, as the plugin stores them)
+  jq -n --arg e "$1" --arg i "$2" --arg f "${3:-yes}" '{flashBackup:$f, globalExclusions:$e, includeFiles:$i}' >"$B/config.json"; }
+HOMES=/mnt/docker/appdata/cowork/cli-homes
+LIVE_INCL=$'/mnt/docker/appdata/cowork/config\r\n/boot/config/plugins/compose.manager/projects/Cowork\r\n/boot/config/plugins/appdata.backup/config.json'
+conf $'/mnt/docker/appdata/cowork/config/hermes-dashboard.token\r\n/mnt/docker/appdata/cowork/config/n8n-api.env' "$LIVE_INCL"
+run "${benv[@]}" bash "$CHS" backup-check
+check "backup-check refuses the live settings: the plaintext mount point is not excluded" '[ $rc = 1 ] && grep -q "global exclusions" <<<"$out"'
+conf $'/mnt/docker/appdata/cowork/config/n8n-api.env\r\n'"$HOMES" "$LIVE_INCL"
+run "${benv[@]}" bash "$CHS" backup-check
+check "with the mount point excluded (CRLF list) and the key off flash and appdata, it passes" '[ $rc = 0 ] && grep -qx "cli-homes: backup_check=ok" <<<"$out"'
+conf "$HOMES/" "$LIVE_INCL"; run "${benv[@]}" bash "$CHS" backup-check
+check "a trailing slash on the exclusion still counts" '[ $rc = 0 ]'
+conf "/mnt/docker/appdata/cowork" "$LIVE_INCL"; run "${benv[@]}" bash "$CHS" backup-check
+check "an excluded parent of the mount point counts" '[ $rc = 0 ]'
+conf "$HOMES-old" "$LIVE_INCL"; run "${benv[@]}" bash "$CHS" backup-check
+check "a look-alike exclusion ($HOMES-old) does not count" '[ $rc = 1 ]'
+for key in /boot/config/noevia/cli-homes.key /mnt/docker/appdata/cowork/config/cli-homes.key /mnt/user/appdata/k; do
+  conf "$HOMES" "$LIVE_INCL"; run "${benv[@]}" CLI_HOMES_KEY="$key" bash "$CHS" backup-check
+  check "a key at $key (flash or appdata) is refused" '[ $rc = 1 ] && grep -q "which a backup covers" <<<"$out"'
+done
+conf "$HOMES" "$LIVE_INCL"$'\r\n/mnt/docker/noevia-secrets'; run "${benv[@]}" bash "$CHS" backup-check
+check "an extra backed-up path holding the key is refused" '[ $rc = 1 ] && grep -q "inside the backed-up extra path" <<<"$out"'
+conf "$HOMES" "$LIVE_INCL"$'\r\n/mnt/docker/appdata/cowork/cli-homes.img'; run "${benv[@]}" bash "$CHS" backup-check
+check "the image as an extra file is refused (it is never backed up)" '[ $rc = 1 ]'
+conf "$HOMES" "$LIVE_INCL"$'\r\n'"$HOMES/20001"; run "${benv[@]}" bash "$CHS" backup-check
+check "an extra path inside the homes is refused" '[ $rc = 1 ] && grep -q "inside the homes" <<<"$out"'
+conf "$HOMES" "$LIVE_INCL"$'\r\n/mnt/docker'; run "${benv[@]}" bash "$CHS" backup-check
+check "an extra path holding the whole pool (homes and key) is refused" '[ $rc = 1 ]'
+rm -f "$B/config.json"; run "${benv[@]}" bash "$CHS" backup-check
+check "no settings file: refused unless the operator says no backup plugin runs" '[ $rc = 1 ] && grep -q "CLI_HOMES_NO_APPDATA_BACKUP" <<<"$out"'
+run "${benv[@]}" CLI_HOMES_NO_APPDATA_BACKUP=1 bash "$CHS" backup-check
+check "and passes when told so" '[ $rc = 0 ]'
+printf '{broken' >"$B/config.json"; run "${benv[@]}" bash "$CHS" backup-check
+check "unreadable settings are refused" '[ $rc = 1 ]'
+conf "$HOMES" "$LIVE_INCL"; run "${benv[@]}" CLI_HOMES_JQ=/nonexistent/jq bash "$CHS" backup-check
+check "without jq it refuses rather than guess" '[ $rc = 1 ] && grep -q "jq is needed" <<<"$out"'
+# create runs the check before it makes anything
+rm -f "$L/cli-homes.img" "$L/key"; : >"$log"; conf "nothing" "$LIVE_INCL"
+run "${lenv[@]}" CLI_HOMES_BACKUP_CONFIG="$B/config.json" bash "$CHS" create
+check "create refuses before making a key or an image while the homes are not excluded" '[ $rc = 1 ] && [ ! -e "$L/key" ] && [ ! -e "$L/cli-homes.img" ] && [ ! -s "$log" ]'
+# release-hooks start checks before it unlocks
+grep -n 'backup-check' "$repo/deploy/cli-runner/release-hooks.sh" >"$B/hooks" || true
+check "release-hooks.sh start runs backup-check before cli-homes.sh open" '[ -s "$B/hooks" ] && awk "/backup-check/{b=NR} /cli-homes.sh\" open/{o=NR} END{exit !(b && o && b<o)}" "$repo/deploy/cli-runner/release-hooks.sh"'
+
 echo "test-cli-homes: $passes passed, $fails failed"
 [ "$fails" = 0 ]

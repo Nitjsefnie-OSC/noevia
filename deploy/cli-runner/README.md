@@ -10,9 +10,9 @@ with `-f compose.cli-runner.yaml --profile cli-runner`, and web serves `/api/cli
 
 | What | Default path (the production host) | Notes |
 |---|---|---|
-| Encrypted backing (LUKS2 image, 4 GiB) | `/mnt/docker/appdata/cowork/cli-homes.img` | persistent appdata storage; the only form that is ever backed up |
+| Encrypted backing (LUKS2 image, 4 GiB) | `/mnt/docker/appdata/cowork/cli-homes.img` | persistent appdata storage; **not backed up** (see Backup) |
 | Its mount point = the homes | `/mnt/docker/appdata/cowork/cli-homes` | bind-mounted into `cli-runner` only (`/homes`), never into web |
-| Unlock key (64 random bytes, 0400) | `/boot/config/noevia/cli-homes.key` | on the flash, outside the appdata share; never in an image, a compose file or the kit |
+| Unlock key (64 random bytes, 0400) | `/mnt/docker/noevia-secrets/cli-homes.key` | root-only directory (0700) on the persistent pool, outside appdata and off the flash, so no backup holds it; never in an image, a compose file or the kit |
 | Per-account homes | `/homes/<uid>/{claude,agy,freebuff}` in the volume | uid 20001+, mode 0700, one uid per account (runner's own map: `/homes/.runner/state.json`) |
 
 The runner refuses to start unless `/homes/.noevia-cli-homes` exists: that marker is inside the encrypted file system,
@@ -43,23 +43,28 @@ of Array**:
 bash /mnt/docker/appdata/cowork/tools/cli-runner/release-hooks.sh start
 ```
 
-The key is on the flash (`/boot`), which is readable at boot, so no person is needed. Until the script has run,
+The key is on the persistent pool, readable by root at array start, so no person is needed. Until the script has run,
 `cli-runner` restarts and refuses to start (no marker); web's rows read "Unavailable". The trade-off, plainly: the key
 and the image are on the same machine. Encryption protects **backups and removed array disks**; it does not protect
 against someone with the whole server (flash and disks) or root on the running host — the same limit every Noevia
 secret has today.
 
-## Backup (Appdata Backup, 04:10 server time)
+## Backup (Appdata Backup, 04:10 server time) — SEC-1 K1/K3
 
-Stance: **the backup covers the encrypted image only; a plaintext copy of a home is never backed up.**
+Stance: **nothing of the sign-ins is backed up.** No plaintext home, no image, no key. Losing the disk means each
+person signs in again (one click and the provider's own page); no backup can ever leak a sign-in.
 
-- Set the Appdata Backup plugin's **pre-run script** to `release-hooks.sh stop` and its **post-run script** to
-  `release-hooks.sh start`. During the backup the volume is locked: `cli-homes.img` is copied closed and consistent, and
-  the mount point is an empty directory.
-- Also add `/mnt/docker/appdata/cowork/cli-homes` (the mount point) to the plugin's **exclusions**, so a failed pre-run
-  script still never copies plaintext.
-- The key is not under appdata. If the plugin's **flash backup** is turned on, the key lands in that backup too (in its
-  own archive): then a backup set holds both, and only the backup destination's own protection remains. Owner decision.
+- The plugin backs up every container's volume mappings, and `cli-runner`'s mapping is the plaintext mount point.
+  So `/mnt/docker/appdata/cowork/cli-homes` must be in the plugin's **global exclusions** before the profile ever
+  starts.
+- The plugin's **extra files** must not contain the mount point, the image or the key (today they include
+  `/mnt/docker/appdata/cowork/config`, so nothing of ours may live there).
+- The key is not on the flash (`flashBackup` copies all of `/boot`, and Unraid Connect may copy it off the host)
+  and not under appdata.
+- `cli-homes.sh backup-check` checks all of this from `/boot/config/plugins/appdata.backup/config.json` (read only,
+  prints no values). `cli-homes.sh create` and `release-hooks.sh start` run it first and refuse to go on. With no
+  Appdata Backup plugin at all, set `CLI_HOMES_NO_APPDATA_BACKUP=1`.
+- No pre-run/post-run hook is needed: the volume can stay open during the backup because nothing of it is copied.
 
 ## Image and pins
 

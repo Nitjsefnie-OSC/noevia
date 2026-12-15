@@ -13,6 +13,8 @@ here=$(cd -- "$(dirname -- "$0")" && pwd)
 read -r -a compose <<<"${CLI_RUNNER_COMPOSE:-docker compose -f compose.yaml -f compose.cli-runner.yaml}"
 case "${1:-}" in
   start)
+    # SEC-1 K1/K3: no start while a backup could copy the plaintext homes or the key.
+    bash "$here/cli-homes.sh" backup-check
     bash "$here/cli-homes.sh" open
     "${compose[@]}" --profile cli-runner up -d --no-deps cli-runner
     # The runner writes /run/cli-egress/grants.json before it listens; the proxy reads it once, at its start.

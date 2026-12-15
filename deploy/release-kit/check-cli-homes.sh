@@ -15,7 +15,7 @@
 set -uo pipefail
 IMG=${CLI_HOMES_IMG:-/mnt/docker/appdata/cowork/cli-homes.img}
 MNT=${CLI_HOMES_MNT:-/mnt/docker/appdata/cowork/cli-homes}
-KEY=${CLI_HOMES_KEY:-/boot/config/noevia/cli-homes.key}
+KEY=${CLI_HOMES_KEY:-/mnt/docker/noevia-secrets/cli-homes.key}
 # A line that names the homes, its image or its key, or the variables that hold them.
 NAMES='cli-homes|CLI_HOMES|noevia-cli-homes'
 # What such a line must never do to them.
