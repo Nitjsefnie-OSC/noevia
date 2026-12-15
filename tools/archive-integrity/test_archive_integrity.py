@@ -152,16 +152,37 @@ class Sampling(Fixture):
 
 @unittest.skipUnless(subprocess.run(['find', '/dev/null', '-printf', ''], capture_output=True).returncode == 0, 'needs GNU find')
 class OverSsh(Fixture):
-    def test_unreachable_host_is_an_alert_not_silence(self):
+    def fake_ssh(self, body):
         fake = self.base / 'bin'
-        fake.mkdir()
-        (fake / 'ssh').write_text('#!/bin/bash\necho "ssh: connect to host: Connection timed out" >&2\nexit 255\n')
+        fake.mkdir(exist_ok=True)
+        (fake / 'ssh').write_text(body)
         (fake / 'ssh').chmod(0o755)
-        env = {**os.environ, 'PATH': f'{fake}{os.pathsep}{os.environ["PATH"]}'}
+        return {**os.environ, 'PATH': f'{fake}{os.pathsep}{os.environ["PATH"]}'}
+
+    def test_ssh_failure_255_is_cannot_check_never_missing(self):
+        """An unreachable host or a failed host-key check must not read as 'directory missing' or 'files missing'."""
+        env = self.fake_ssh('#!/bin/bash\necho "ssh: connect to host: Connection timed out" >&2\nexit 255\n')
         r = subprocess.run(CLI + ['--host', 'host-x', '--archive', str(self.arc), '--state', str(self.state), '--inbox', str(self.inbox)],
                            env=env, capture_output=True, text=True)
-        self.assertIn(r.returncode, (1, 2), r.stdout + r.stderr)
-        self.assertTrue(any('ARCHIVE ALERT' in l for l in self.inbox_lines()), self.inbox_lines())
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn('CANNOT_CHECK', r.stdout)
+        for wrong in ('ARCHIVE_DIR_MISSING', 'FILES_MISSING', 'MANIFEST_MISSING'):
+            self.assertNotIn(wrong, r.stdout)
+        self.assertEqual(len(self.inbox_lines()), 1)
+        self.assertIn('ARCHIVE ALERT CRITICAL', self.inbox_lines()[0])
+        self.assertIn('CANNOT_CHECK', self.inbox_lines()[0])
+
+    def test_ssh_failure_midway_is_cannot_check(self):
+        """ssh works for the first calls then drops: the listing/hash step must not turn into a file-level finding."""
+        counter = self.base / 'n'
+        env = self.fake_ssh('#!/bin/bash\nn=$(cat "%s" 2>/dev/null || echo 0); echo $((n+1)) > "%s"\n'
+                            '[ "$n" -ge 3 ] && { echo "Connection reset" >&2; exit 255; }\n'
+                            'while [ "$1" = -o ]; do shift 2; done\nshift\nexec bash -c "$*"\n' % (counter, counter))
+        r = subprocess.run(CLI + ['--host', 'host-x', '--archive', str(self.arc), '--state', str(self.state), '--inbox', str(self.inbox), '--full'],
+                           env=env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn('CANNOT_CHECK', r.stdout)
+        self.assertNotIn('SHA_MISMATCH', r.stdout)
 
     def test_remote_run_through_a_fake_ssh_matches_local(self):
         fake = self.base / 'bin'

@@ -39,7 +39,13 @@ class Runner:
 
     def _remote(self, script: str, *args: str, timeout: int = 3600) -> subprocess.CompletedProcess:
         cmd = 'sh -c ' + shlex.quote(script) + ' integrity ' + ' '.join(shlex.quote(a) for a in args)
-        return subprocess.run(self.ssh + [cmd], capture_output=True, text=True, timeout=timeout)
+        try:
+            r = subprocess.run(self.ssh + [cmd], capture_output=True, text=True, timeout=timeout)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise RuntimeError('ssh to %s could not run: %s' % (self.host, exc))
+        if r.returncode == 255:  # ssh itself failed (unreachable, host key, auth): not "the directory/file is missing"
+            raise RuntimeError('ssh to %s failed: %s' % (self.host, r.stderr.strip()[:200]))
+        return r
 
     def is_dir(self, path: str) -> bool:
         if not self.host:
