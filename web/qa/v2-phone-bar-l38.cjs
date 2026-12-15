@@ -94,16 +94,14 @@ async function phone(browser, base) {
   await goTo(p, base, '#/diary');
   check((await menu.getAttribute('aria-label')) === 'Diary', `390 Diary: the drawer button is named "Diary" (${await menu.getAttribute('aria-label')})`);
 
-  // The running list says Stop (not Cancel), and its header carries Stop all agents while something runs.
+  // While something runs, the Agents page carries Stop all agents (phone only) alongside the mobile Tasks pill.
   await goTo(p, base, '#/agents');
-  const running = p.locator('[data-agent-section="running"]');
-  if (await running.count()) {
-    const btns = await running.locator('[data-agent-row] [data-agent-action="ghost"]').allInnerTexts();
-    check(btns.length > 0 && btns.every((b) => b.trim() === 'Stop'), `390: running rows read Stop (${btns.join(', ')})`);
-    const hs = await running.locator('[data-agent-section-head] [data-running-stop]').evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().height)));
-    check(hs.length === 1, `390: the Running header has Stop all agents (${hs.join(',')} px)`);
+  const stopBtn = p.locator('[data-everything-feed] [data-running-stop]');
+  if (await stopBtn.count()) {
+    const hs = await stopBtn.evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().height)));
+    check(hs.length === 1 && hs[0] >= 44, `390: the Agents page has Stop all agents (${hs.join(',')} px)`);
     await shot(p, 'running-agents-390');
-  } else console.log('NOTE: the stub shows no running section; the running-row checks are in the jsdom test');
+  } else console.log('NOTE: the stub shows no running task; the running-stop checks are in the jsdom test');
 
   // More: the workspace row, no destructive row; the profile button is the one way to Settings, and it keeps the mode.
   await goTo(p, base, '#/agents');

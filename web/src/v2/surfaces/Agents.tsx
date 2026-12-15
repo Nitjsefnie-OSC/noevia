@@ -31,6 +31,7 @@ import { RunDetail } from './RunDetail';
 
 import { AgentHome } from './AgentHome';
 import { TasksPanel } from './TasksPanel';
+import { EverythingFeed } from './EverythingFeed';
 
 import { WorkflowsSurface } from './Workflows';
 import { go, goPath, useHashParts, useSubroute } from '../shell/routes';
@@ -295,7 +296,7 @@ function formatElapsedMs(ms: number): string {
 
 function apiFeedToUiFeed(item: ApiFeedItemBase): LiveFeedItem {
   const when = formatFeedWhen(item.createdAt);
-  const base = { id: item.id, runId: item.runId, channel: item.channel, when, title: item.title, readAt: item.readAt, dismissedAt: item.dismissedAt };
+  const base = { id: item.id, runId: item.runId, createdAt: item.createdAt, channel: item.channel, when, title: item.title, readAt: item.readAt, dismissedAt: item.dismissedAt };
   if (item.kind === 'briefing') {
     return { ...base, kind: 'briefing', points: item.points ?? [], links: item.links ?? [] };
   }
@@ -830,21 +831,35 @@ export function AgentsSurface() {
   return (
     <SurfaceLayout
       title={t('agents.title')}
+      bare={live}
       inspectorTitle={live ? t('agents.tasksPanel.title') : undefined}
       inspector={tasksPanel}
     >
-      <AgentHome
-        live={live}
-        backend={backend}
-        feedItems={liveFeedItems}
-        runs={liveRuns}
-        summary={backend.summary}
-        onTask={onTask}
-        renderDiff={(diff) => <DiffBlock diff={diff} />}
-        renderCodeApproval={(task, onDone) => <CodeApprovalCard task={task} onDone={onDone} />}
-        personasAvailable={personasAvailable}
-        workflowsAvailable={workflowsAvailable}
-      />
+      {live ? (
+        <EverythingFeed
+          backend={backend}
+          feedItems={liveFeedItems}
+          runs={liveRuns}
+          summary={backend.summary}
+          onTask={onTask}
+          renderDiff={(diff) => <DiffBlock diff={diff} />}
+          personasAvailable={personasAvailable}
+          workflowsAvailable={workflowsAvailable}
+        />
+      ) : (
+        <AgentHome
+          live={false}
+          backend={backend}
+          feedItems={liveFeedItems}
+          runs={liveRuns}
+          summary={backend.summary}
+          onTask={onTask}
+          renderDiff={(diff) => <DiffBlock diff={diff} />}
+          renderCodeApproval={(task, onDone) => <CodeApprovalCard task={task} onDone={onDone} />}
+          personasAvailable={personasAvailable}
+          workflowsAvailable={workflowsAvailable}
+        />
+      )}
     </SurfaceLayout>
   );
 }

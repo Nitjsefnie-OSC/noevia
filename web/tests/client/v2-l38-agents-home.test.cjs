@@ -49,6 +49,14 @@ function makeServer({ schedule = { enabled: true, hour: 8, minute: 0, timezone: 
 }
 
 async function mountAgents(d, hash = '#/agents') {
+  if (!globalThis.DOMRect) {
+    globalThis.DOMRect = class { constructor(x = 0, y = 0, w = 0, h = 0) { this.x = x; this.y = y; this.width = w; this.height = h; this.top = y; this.left = x; this.right = x + w; this.bottom = y + h; } };
+  }
+  if (!globalThis.window.DOMRect) globalThis.window.DOMRect = globalThis.DOMRect;
+  if (!globalThis.ResizeObserver) {
+    globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+  }
+  if (!globalThis.window.ResizeObserver) globalThis.window.ResizeObserver = globalThis.ResizeObserver;
   d.w.location.hash = hash;
   (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
   const { AgentsSurface } = await d.ssr('/src/v2/surfaces/Agents.tsx');
@@ -58,7 +66,7 @@ async function mountAgents(d, hash = '#/agents') {
   const { AreasProvider } = await d.ssr('/src/v2/data/areas.tsx');
   const { DEFAULT_LAYOUT } = await d.ssr('/src/v2/shell/layout-model.ts');
   const { TooltipProvider } = await d.ssr('/src/v2/components/ui/tooltip.tsx');
-  const shell = { isMobile: false, isTablet: false, inspectorOpen: false, setInspectorOpen() {}, openHistory() {}, openSettings() {}, layout: DEFAULT_LAYOUT, setLayout() {} };
+  const shell = { isMobile: false, isTablet: false, inspectorOpen: true, setInspectorOpen() {}, openHistory() {}, openSettings() {}, layout: DEFAULT_LAYOUT, setLayout() {} };
   const E = d.React.createElement;
   await d.mount(E(ShellContext.Provider, { value: shell }, E(TooltipProvider, null, E(UnfinishedProvider, null, E(AreasProvider, null, E(ActiveTasksProvider, null, E(AgentsSurface)))))));
   await d.settle(200);
@@ -101,11 +109,14 @@ test('"Task started" and "Open task" have a space between them', () => {
 
 // ── The page ──────────────────────────────────────────────────────────────────────────────────
 
-test('#/agents is one page: no tabs, no heatmap, no channels, no layout menu, no "UTC"; the composer, Running and Recent are there', async () => {
+test('#/agents is the Everything feed + single right Tasks panel: no tabs, no heatmap, no channels, no layout menu, no "UTC"', async () => {
   const { handler } = makeServer();
   await withDom(server, { role: 'admin', hash: '#/agents', handler }, async (d) => {
     await mountAgents(d);
-    await d.waitFor(() => d.qa('[data-agent-section="running"] [data-agent-row]').length === 1, { what: 'the running row' });
+    const panel = await d.waitFor(() => d.q('[data-tasks-panel]'), { what: 'single Tasks panel' });
+    await d.waitFor(() => panel.querySelector('[data-tasks-panel-row="r-live"]'), { what: 'the running row in Tasks panel' });
+    assert.ok(d.q('[data-everything-feed]'), 'centre renders Everything feed');
+    assert.equal(d.qa('[data-agent-section="needs"], [data-agent-section="running"], [data-agent-section="earlier"]').length, 0, 'no duplicate task lists in centre');
     assert.equal(d.qa('[data-agent-composer]').length, 1, 'one composer');
     assert.equal(d.qa('[role="tablist"]').length, 0, 'no tabs');
     assert.equal(d.qa('[data-agent-activity]').length, 0, 'no activity heatmap');
@@ -113,8 +124,9 @@ test('#/agents is one page: no tabs, no heatmap, no channels, no layout menu, no
     assert.equal(d.qa('[aria-label^="Agent workspace mode"]').length, 0, 'no Briefing hub menu');
     const text = d.text();
     for (const bad of ['UTC', 'Stream', 'Console', 'Outputs', 'Briefing hub']) assert.ok(!text.includes(bad), `"${bad}" must not appear on #/agents`);
-    assert.equal(d.qa('[data-agent-section="earlier"] [data-agent-row]').length, 1, 'one finished run under Recent');
-    assert.match(d.q('[data-agent-section="earlier"] h2').textContent, /^Recent$/);
+    await d.click(panel.querySelector('[data-tasks-accordion="resolved"]'));
+    await d.settle(50);
+    assert.ok(panel.querySelector('[data-tasks-panel-row="r-done"]'), 'finished run under Resolved');
   });
 });
 
@@ -122,22 +134,27 @@ test('a task starts with no project: the request carries the approval mode and n
   const { handler, posts } = makeServer();
   await withDom(server, { role: 'admin', hash: '#/agents', handler }, async (d) => {
     await mountAgents(d);
+    const plus = await d.waitFor(() => d.q('[data-bare-plus]'), { what: 'composer + menu' });
+    await d.click(plus);
+    assert.match((await d.waitFor(() => d.q('[data-draft-approval]'), { what: 'approval label' })).textContent, /Ask first/);
+    await d.click(plus);
     const box = await d.waitFor(() => d.q('textarea#agent-home-draft'), { what: 'the task box' });
     await d.setValue(box, 'Tidy the downloads folder');
     await d.click(d.q('[data-draft-send]'));
     await d.waitFor(() => posts.length === 1, { what: 'the task request' });
     assert.equal(posts[0].body.kind, 'task');
     assert.equal(posts[0].body.approval, 'ask', 'the approval shown ("Ask first") is the approval sent');
-    assert.match(d.q('[data-draft-approval]').textContent, /Ask first/);
     assert.ok(!('projectId' in posts[0].body) && !('project' in posts[0].body), 'no project is needed or sent');
   });
 });
 
-test('Recent rows open the run detail page', async () => {
+test('Tasks panel rows open the run detail page', async () => {
   const { handler } = makeServer();
   await withDom(server, { role: 'admin', hash: '#/agents', handler }, async (d) => {
     await mountAgents(d);
-    const open = await d.waitFor(() => d.qa('[data-agent-section="earlier"] [data-agent-row-open]').find((b) => /Pelican finished run/.test(b.textContent)), { what: 'the Recent row' });
+    const panel = await d.waitFor(() => d.q('[data-tasks-panel]'), { what: 'Tasks panel' });
+    await d.click(panel.querySelector('[data-tasks-accordion="resolved"]'));
+    const open = await d.waitFor(() => panel.querySelector('[data-tasks-row-open="r-done"]'), { what: 'the Resolved row' });
     await d.click(open);
     await d.settle(50);
     assert.equal(d.w.location.hash, '#/agents/tasks/r-done');
@@ -169,12 +186,14 @@ test('#/agents/tasks/<run> is the run\'s own page: its title and state, a way ba
 // A brief with three points: the old Feed showed every one; the home row shows one line, so the run's page must show all three (L0 review of #3962).
 const BRIEF = { id: 'f-brief', kind: 'briefing', runId: 'r-done', channel: 'brief', createdAt: now - 5000, title: 'Morning brief', points: ['First point alpha', 'Second point beta', 'Third point gamma'], links: [{ id: 'r-live', title: 'Pelican still running', state: 'running' }], readAt: null, dismissedAt: null };
 
-test('opening a Recent row shows the whole result: all 3 points of a brief, its run links, and the run\'s timeline', async () => {
+test('opening a brief run link shows the whole result: all 3 points of a brief, its run links, and the run\'s timeline', async () => {
   const { handler } = makeServer({ feed: [BRIEF] });
   await withDom(server, { role: 'admin', hash: '#/agents', handler }, async (d) => {
     await mountAgents(d);
-    const open = await d.waitFor(() => d.qa('[data-agent-section="earlier"] [data-agent-row-open]').find((b) => /Morning brief/.test(b.textContent)), { what: 'the Recent row for the brief' });
-    assert.ok(!/Second point beta/.test(open.textContent), 'the row itself is one line (the page holds the rest)');
+    const card = await d.waitFor(() => d.q('[data-feed-card="briefing"][data-feed-id="f-brief"]'), { what: 'the brief card in the feed' });
+    assert.match(card.textContent, /First point alpha/, 'feed card shows brief summary');
+    const open = card.querySelector('[data-feed-task-link="r-done"]');
+    assert.ok(open, 'inline inspect link on the brief card');
     await d.click(open);
     await d.waitFor(() => d.q('[data-run-detail="r-done"]'), { what: 'the run page' });
     const points = d.qa('[data-run-detail-point]').map((p) => p.textContent);
@@ -188,13 +207,16 @@ test('opening a Recent row shows the whole result: all 3 points of a brief, its 
   });
 });
 
-test('a result with no run behind it opens from its own row; an unknown id says so', async () => {
+test('a result with no run behind it displays in full in the feed and opens at its address; an unknown id says so', async () => {
   const alert = { id: 'f-alert', kind: 'alert', channel: 'mail', createdAt: now - 7000, title: 'Disk almost full', body: 'The backup disk is at 91 percent.\nFree some space soon.', source: 'Monitor', links: [], readAt: null, dismissedAt: null };
   const { handler } = makeServer({ feed: [alert] });
   await withDom(server, { role: 'admin', hash: '#/agents', handler }, async (d) => {
     await mountAgents(d);
-    const open = await d.waitFor(() => d.qa('[data-agent-section="earlier"] [data-agent-row-open]').find((b) => /Disk almost full/.test(b.textContent)), { what: 'the standalone row' });
-    await d.click(open);
+    const card = await d.waitFor(() => d.q('[data-feed-card="alert"][data-feed-id="f-alert"]'), { what: 'the standalone alert card' });
+    assert.match(card.textContent, /91 percent\.\s*Free some space soon\./, 'the whole body is visible inline');
+  });
+  await withDom(server, { role: 'admin', hash: '#/agents/tasks/f-alert', handler }, async (d) => {
+    await mountAgents(d, '#/agents/tasks/f-alert');
     await d.waitFor(() => d.q('[data-run-detail="f-alert"]'), { what: 'the result page' });
     assert.match(d.q('[data-run-detail-result]').textContent, /91 percent\.\s*Free some space soon\./, 'the whole body');
   });
@@ -205,24 +227,22 @@ test('a result with no run behind it opens from its own row; an unknown id says 
   });
 });
 
-test('no "#channel" text on the Running and Recent rows', async () => {
+test('no "#channel" text leaks into Tasks panel rows or feed cards', async () => {
   const { handler } = makeServer({ runs: [...RUNS, { id: 'r-q', title: 'Queued thing', channel: 'tasks', state: 'queued', bucket: 'active', elapsedMs: 0, createdAt: now - 500, archived: false }] });
   await withDom(server, { role: 'admin', hash: '#/agents', handler }, async (d) => {
     await mountAgents(d);
-    await d.waitFor(() => d.qa('[data-agent-section="running"] [data-agent-row]').length >= 2, { what: 'the running rows' });
-    const rows = d.qa('[data-agent-row]').map((r) => r.textContent).join(' | ');
+    await d.waitFor(() => d.qa('[data-tasks-panel-row]').length >= 2, { what: 'the Tasks panel rows' });
+    const rows = d.qa('[data-tasks-panel-row], [data-feed-card]').map((r) => r.textContent).join(' | ');
     assert.ok(!/#(tasks|brief)/.test(rows), `a channel name leaked into a row: ${rows}`);
   });
 });
 
-test('the token counter is under a details line, not in the status line', async () => {
+test('no token counter clutter is shown on the Everything feed', async () => {
   const { handler } = makeServer();
   await withDom(server, { role: 'admin', hash: '#/agents', handler }, async (d) => {
     await mountAgents(d);
-    await d.waitFor(() => d.q('[data-agent-status]'), { what: 'the status line' });
-    assert.ok(!/tokens/.test(d.q('[data-agent-status]').textContent), 'the main line has no token counter');
-    const details = d.q('details[data-agent-usage]');
-    assert.ok(details && /0 of 300,000 tokens/.test(details.textContent), 'the counter is folded under "Usage today"');
+    await d.waitFor(() => d.q('[data-everything-feed]'), { what: 'Everything feed' });
+    assert.ok(!/tokens/i.test(d.q('[data-everything-feed]').textContent), 'the feed stays calm without token counters');
   });
 });
 
@@ -293,8 +313,8 @@ test('picked "Approve for me", then full auto is turned off: the label says "Ask
   const { handler, posts, state } = makeServer({ settings: { ...SETTINGS, fullAuto: true } });
   await withDom(server, { role: 'admin', hash: '#/agents', handler }, async (d) => {
     await mountAgents(d);
-    const chip = await d.waitFor(() => d.q('button[data-draft-approval]'), { what: 'the approval chip' });
-    await d.click(chip);
+    const plus = await d.waitFor(() => d.q('[data-bare-plus]'), { what: 'composer + menu' });
+    await d.click(plus);
     await d.click(await d.waitFor(() => d.q('[data-draft-approval-choice="auto"]'), { what: 'the choices' }));
     assert.equal(d.q('[data-draft-approval]').getAttribute('data-draft-approval'), 'auto', 'the pick shows');
     // The server turns full auto off; the page learns it on its next read.
@@ -302,6 +322,7 @@ test('picked "Approve for me", then full auto is turned off: the label says "Ask
     d.w.dispatchEvent(new d.w.Event('noevia:agents-changed'));
     await d.waitFor(() => d.q('span[data-draft-approval="ask"]'), { what: 'the plain "Ask first" label' });
     assert.match(d.q('[data-draft-approval]').textContent, /Ask first/);
+    await d.click(plus);
     await d.setValue(d.q('textarea#agent-home-draft'), 'Summarise my week');
     await d.click(d.q('[data-draft-send]'));
     await d.waitFor(() => posts.length === 1, { what: 'the request' });
@@ -365,21 +386,23 @@ test('a schedule that is not every day says which days ("Weekdays · 13:30 your 
   }
 });
 
-// ── Personas and Workflows cards ───────────────────────────────────────────────────────────────────
+// ── Personas and Workflows shortcuts inside + menu ─────────────────────────────────────────────────
 
-test('Personas and Workflows cards show only where the server has them, and open their pages', async () => {
+test('Personas and Workflows shortcuts show inside + menu only where the server has them, and open their pages', async () => {
   {
     const { handler } = makeServer({ assistants: true, flags: { agents: true, workspaceN8n: true } });
     await withDom(server, { role: 'admin', hash: '#/agents', handler }, async (d) => {
       await mountAgents(d);
-      const personas = await d.waitFor(() => d.q('[data-agent-card="personas"]'), { what: 'the Personas card' });
-      const workflows = await d.waitFor(() => d.q('[data-agent-card="workflows"]'), { what: 'the Workflows card' });
+      await d.click(await d.waitFor(() => d.q('[data-bare-plus]'), { what: 'composer + menu' }));
+      await d.waitFor(() => d.q('[data-agent-card="personas"]'), { what: 'the Personas item' });
+      const workflows = await d.waitFor(() => d.q('[data-agent-card="workflows"]'), { what: 'the Workflows item' });
       await d.click(workflows);
       await d.settle(30);
       assert.equal(d.w.location.hash, '#/agents/workflows');
       d.w.location.hash = '#/agents';
       await d.settle(80);
-      await d.click(await d.waitFor(() => d.q('[data-agent-card="personas"]'), { what: 'the Personas card again' }));
+      await d.click(await d.waitFor(() => d.q('[data-bare-plus]'), { what: 'composer + menu again' }));
+      await d.click(await d.waitFor(() => d.q('[data-agent-card="personas"]'), { what: 'the Personas item again' }));
       await d.settle(30);
       assert.equal(d.w.location.hash, '#/assistants');
     });
@@ -388,8 +411,9 @@ test('Personas and Workflows cards show only where the server has them, and open
     const { handler } = makeServer({ assistants: false, flags: { agents: true } });
     await withDom(server, { role: 'admin', hash: '#/agents', handler }, async (d) => {
       await mountAgents(d);
-      await d.waitFor(() => d.q('[data-agent-home]'), { what: 'home' });
-      assert.equal(d.qa('[data-agent-card]').length, 0, 'neither card is offered without the server saying so');
+      await d.click(await d.waitFor(() => d.q('[data-bare-plus]'), { what: 'composer + menu' }));
+      await d.waitFor(() => d.q('[data-bare-menu]'), { what: 'menu open' });
+      assert.equal(d.qa('[data-agent-card]').length, 0, 'neither item is offered without the server saying so');
     });
   }
 });

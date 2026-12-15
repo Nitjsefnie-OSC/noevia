@@ -185,6 +185,7 @@ function TaskRow({
               variant="ghost"
               size="icon-sm"
               disabled={busy}
+              data-tasks-row-actions={item.id}
               aria-label={t('agents.tasks.actions', { title })}
               className="mt-0.5 shrink-0 opacity-70 hover:opacity-100 focus-visible:opacity-100"
             >
@@ -196,8 +197,12 @@ function TaskRow({
               <ArrowUpRight className="size-4" aria-hidden /> {t('agents.tasksPanel.openDetails')}
             </DropdownMenuItem>
             {canCancel && (
-              <DropdownMenuItem onSelect={() => onCancel(item)}>
-                <Minus className="size-4" aria-hidden /> {t('common.cancel')}
+              <DropdownMenuItem
+                data-tasks-row-stop={item.id}
+                aria-label={t('agents.home.stopRunNamed', { name: item.title })}
+                onSelect={() => onCancel(item)}
+              >
+                <Minus className="size-4" aria-hidden /> {t('agents.home.stopRun')}
               </DropdownMenuItem>
             )}
             {canArchive && (

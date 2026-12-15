@@ -225,23 +225,21 @@ test('schedule parsers handle valid responses and drop malformed entries', async
   });
 });
 
-test('consistency: every item in AgentHome Needs you and Running (runs, approvals, and code tasks) appears in TasksPanel', async () => {
+test('consistency: TasksPanel is the single live list (runs, approvals, and code tasks) and centre has no duplicate Needs you / Running lists', async () => {
   const { handler } = makeServer({ codeTasks: SAMPLE_CODE_TASKS });
   await withDom(server, { role: 'admin', hash: '#/agents', handler }, async (d) => {
     await mountAgentsWithInspector(d);
     const panel = await d.waitFor(() => d.q('[data-tasks-panel]'), { what: 'Tasks panel' });
     await d.waitFor(() => panel.querySelector('[data-tasks-panel-row="code-ct-wait"]'), { what: 'waiting code task in panel' });
-    await d.waitFor(() => d.q('[data-agent-section="needs"]'), { what: 'Needs you section' });
-    await d.waitFor(() => d.q('[data-agent-section="running"]'), { what: 'Running section' });
 
-    const homeNeedsTitles = [...d.qa('[data-agent-section="needs"] [data-agent-row-title]')].map((el) => el.textContent.trim());
-    const homeRunningTitles = [...d.qa('[data-agent-section="running"] [data-agent-row-title]')].map((el) => el.textContent.trim());
-    assert.equal(homeNeedsTitles.length, 2, 'AgentHome Needs you has approval run + waiting code task');
-    assert.equal(homeRunningTitles.length, 2, 'AgentHome Running has running run + running code task');
+    // Centre renders EverythingFeed with zero duplicate Needs you / Running sections.
+    assert.ok(d.q('[data-everything-feed]'), 'centre renders EverythingFeed');
+    assert.equal(d.qa('[data-agent-section="needs"]').length, 0, 'no duplicate Needs you section in centre');
+    assert.equal(d.qa('[data-agent-section="running"]').length, 0, 'no duplicate Running section in centre');
 
     const panelImportant = panel.querySelector('[data-tasks-group="important"]');
     const panelText = panelImportant.textContent;
-    for (const title of [...homeNeedsTitles, ...homeRunningTitles]) {
+    for (const title of ['Approve backup rotation', 'QA synthetic code task', 'Check model throughput', 'QA second task', 'Morning brief summary']) {
       assert.ok(panelText.includes(title), `Tasks panel Important group must include "${title}"`);
     }
 
@@ -249,6 +247,7 @@ test('consistency: every item in AgentHome Needs you and Running (runs, approval
     assert.ok(panel.querySelector('[data-tasks-panel-row="code-ct-wait"][data-task-ring="needs-input"]'));
     assert.ok(panel.querySelector('[data-tasks-panel-row="r-run"][data-task-ring="running"]'));
     assert.ok(panel.querySelector('[data-tasks-panel-row="code-ct-run"][data-task-ring="running"]'));
+    assert.ok(panel.querySelector('[data-tasks-panel-row="r-ready"][data-task-ring="ready-for-review"]'));
 
     // Clicking a code task row in the panel navigates to its project page
     await d.click(panel.querySelector('[data-tasks-row-open="ct-wait"]'));
