@@ -36,14 +36,14 @@ test('10c: #/make is a known surface in routes.ts', async () => {
   assert.deepEqual(parseHash('#/make'), { head: 'make', known: true, surface: 'make', rest: [] });
 });
 
-test('10c: Simple preset renders 3-tab bar (Chat / Tasks / Make) and navigates to Make with local-preview channels', async () => {
+test('10c: Simple preset renders the bar (Agents / Chat / Make; Diary when it is on) and navigates to Make with local-preview channels', async () => {
   await withDom(server, { role: 'admin', hash: '#/chat', handler: adminHandler }, async (d) => {
     d.w.localStorage.setItem('noevia.v2.layout', JSON.stringify({ preset: 'simple' }));
     await mountShell(d);
 
     const bar = await d.waitFor(() => d.q('[data-simple-bar]'), { what: 'Simple 3-tab bar', timeout: 2500 });
     assert.ok(bar.querySelector('[data-simple-tab="chat"]'), 'Chat tab present');
-    assert.ok(bar.querySelector('[data-simple-tab="tasks"]'), 'Tasks tab present for admin');
+    assert.ok(bar.querySelector('[data-simple-tab="agents"]'), 'Agents tab present for admin (named as the top switch names it, not "Tasks")');
     assert.ok(bar.querySelector('[data-simple-tab="make"]'), 'Make tab present');
 
     // Navigate to Make
@@ -64,7 +64,7 @@ test('10c: Simple preset renders 3-tab bar (Chat / Tasks / Make) and navigates t
   });
 });
 
-test('10c: member without Agents access sees Chat and Make in Simple bar, never Tasks', async () => {
+test('10c: member without Agents access sees Chat and Make in Simple bar, never Agents', async () => {
   const memberHandler = (rel) => {
     if (rel === '/api/workspace') return WS;
     if (rel === '/api/features') return { flags: { agents: false }, features: [] };
@@ -76,7 +76,7 @@ test('10c: member without Agents access sees Chat and Make in Simple bar, never 
     const bar = await d.waitFor(() => d.q('[data-simple-bar]'), { what: 'Simple bar for member', timeout: 2500 });
     assert.ok(bar.querySelector('[data-simple-tab="chat"]'));
     assert.ok(bar.querySelector('[data-simple-tab="make"]'));
-    assert.equal(bar.querySelector('[data-simple-tab="tasks"]'), null, 'Tasks hidden for member without Agents access');
+    assert.equal(bar.querySelector('[data-simple-tab="agents"]'), null, 'Agents hidden for member without Agents access');
   });
 });
 

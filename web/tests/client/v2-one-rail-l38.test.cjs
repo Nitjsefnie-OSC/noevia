@@ -123,7 +123,7 @@ test('one profile button, and it is the only control in the rail that opens Sett
     await d.settle(100);
     assert.equal(rail(d).getAttribute('data-rail-mode'), 'agents', 'Settings opened from Agents keeps the Agents rail');
     assert.ok(rail(d).querySelector('[data-rail-list="agents"]'), 'and the Agents list');
-    assert.equal(d.q('[data-mode="agent"]').getAttribute('aria-pressed'), 'true', 'the mode switch still says Agents');
+    assert.equal(d.q('.mode-switch [data-mode][aria-current]').getAttribute('data-mode'), 'agent', 'the mode switch still says Agents');
   });
   await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
     await mountShell(d);
@@ -168,8 +168,8 @@ test('the rail Search button opens the same palette (and the Rail has no inline 
 test('Simple and Pro bars: the same fixed modes under the same names, and no second Engine entry', async () => {
   const src = fs.readFileSync(path.join(V2, 'shell', 'AppShell.tsx'), 'utf8');
   const simple = src.slice(src.indexOf("layout.preset === 'simple' && !isMobile"), src.indexOf('{notice && ('));
-  assert.match(simple, /t\('shell\.mode\.agent'\)/, 'the Simple bar says Agents, as the switch does');
-  assert.match(simple, /t\('shell\.mode\.classic'\)/, 'and Chat');
+  assert.match(simple, /t\(MODE_LABEL\.agent\)/, 'the Simple bar says Agents, with the switch\'s own label');
+  assert.match(simple, /t\(MODE_LABEL\.classic\)/, 'and Chat');
   assert.match(simple, /surfaceLabel\(t, 'diary'\)/, 'and Diary');
   assert.doesNotMatch(simple, /rail\.agent\.tasks/, 'it no longer says "Tasks" for the Agents mode');
   const pro = src.slice(src.indexOf('data-pro-status-bar'), src.indexOf('</main>'));

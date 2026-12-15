@@ -75,6 +75,8 @@ test('typing in the ⌘K palette also lists places, Settings pages and project f
     await d.click(go.querySelector('button'));
     assert.deepEqual(opened, ['Your data'], 'opens Settings on that page');
     assert.equal(d.w.location.hash, '#/chat', 'over the page the person is on (#365)');
+    assert.equal(d.q('input[aria-label^="Search chats"]'), null, 'choosing a result closes the palette');
+    await d.act(async () => { d.w.dispatchEvent(new d.w.Event(PALETTE_EVENT)); });
     await d.setValue(d.q('input[aria-label^="Search chats"]'), 'backup');
     await d.settle(60);
     assert.equal(d.q('[role="group"][aria-label="Go to"]'), null, 'Backups is an administrator page: a member never finds it');
@@ -82,6 +84,7 @@ test('typing in the ⌘K palette also lists places, Settings pages and project f
     await d.settle(60);
     await d.click(d.q('[role="group"][aria-label="Files in your projects"] button'));
     assert.equal(d.w.location.hash, '#/projects/p1', 'a file opens its project');
+    await d.act(async () => { d.w.dispatchEvent(new d.w.Event(PALETTE_EVENT)); });
     await d.setValue(d.q('input[aria-label^="Search chats"]'), 'zzzz');
     await d.settle(60);
     assert.match(d.text(), /No chats match “zzzz”/);
