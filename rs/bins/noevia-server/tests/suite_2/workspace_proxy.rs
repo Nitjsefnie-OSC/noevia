@@ -1359,9 +1359,14 @@ async fn auth_n8n(
                         let has_browser_id = r.headers().contains_key("browser-id");
                         let body = r.into_body().collect().await.unwrap().to_bytes();
 
-                        if method == hyper::Method::POST && path == "/rest/login" {
+                        if method == hyper::Method::POST
+                            && (path == "/rest/login" || path == "/rest/login/")
+                        {
                             let mut g = st.lock().unwrap();
                             g.login_posts += 1;
+                            if path == "/rest/login/" {
+                                g.seen_cookies.push((path.clone(), cookie_hdr.clone()));
+                            }
                             if has_browser_id {
                                 g.login_saw_browser_id = true;
                             }
@@ -1399,10 +1404,28 @@ async fn auth_n8n(
 
                         let mut g = st.lock().unwrap();
                         g.seen_cookies.push((path.clone(), cookie_hdr.clone()));
-                        if path == "/healthz" || path.starts_with("/webhook/") {
+                        if path == "/healthz"
+                            || path == "/healthz/"
+                            || path == "/%68ealthz"
+                            || path.starts_with("/webhook/")
+                            || path.starts_with("/%77ebhook/")
+                        {
                             let res = Response::builder()
                                 .status(200)
                                 .body(Full::new(Bytes::from_static(b"{\"status\":\"ok\"}")))
+                                .unwrap();
+                            return Ok(res);
+                        }
+                        if path == "/rest/always-401" {
+                            let res = Response::builder()
+                                .status(401)
+                                .header(
+                                    "set-cookie",
+                                    "n8n-auth=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT",
+                                )
+                                .body(Full::new(Bytes::from_static(
+                                    b"{\"message\":\"Unauthorized\"}",
+                                )))
                                 .unwrap();
                             return Ok(res);
                         }
@@ -1618,6 +1641,7 @@ async fn n8n_auto_login_signs_in_owner_caches_cookie_and_never_exposes_it() {
 
 #[tokio::test]
 async fn n8n_auto_login_recovers_from_401_and_adopts_refreshed_cookie() {
+    tokio::time::pause();
     let data = tempfile::tempdir().unwrap();
     seed(data.path());
     let lf = n8n_login_file(data.path(), N8N_EMAIL, N8N_PASS);
@@ -1633,8 +1657,10 @@ async fn n8n_auto_login_recovers_from_401_and_adopts_refreshed_cookie() {
     .await;
     assert_eq!((r1.0, r1.2.as_str()), (200, "authed:jwt-tok-1"));
 
-    // Simulate upstream invalidating the current JWT (e.g. n8n restart or secret change):
-    // next GET gets 401 on jwt-tok-1, bridge re-logs in once and retries seamlessly.
+    // Advance past N8N_MIN_RELOGIN_INTERVAL (15s), then simulate upstream invalidating the
+    // current JWT (e.g. n8n restart): next GET gets 401 on jwt-tok-1, bridge re-logs in once
+    // and retries seamlessly.
+    tokio::time::advance(std::time::Duration::from_secs(16)).await;
     st.lock().unwrap().valid_token = "invalidated".to_string();
     let r2 = call(
         front,
@@ -1782,4 +1808,168 @@ async fn n8n_auto_login_wrong_password_fails_closed_with_backoff() {
         1,
         "failed login backs off instead of hammering /rest/login"
     );
+}
+
+#[tokio::test]
+async fn n8n_auto_login_repeated_and_parallel_401s_never_storm() {
+    let data = tempfile::tempdir().unwrap();
+    seed(data.path());
+    let lf = n8n_login_file(data.path(), N8N_EMAIL, N8N_PASS);
+    let (up, st) = auth_n8n(N8N_EMAIL, N8N_PASS).await;
+    let front = front_n8n_login(data.path(), up, &lf).await;
+
+    // 8 parallel GETs to a 401-returning endpoint must fire at most 1 POST /rest/login.
+    let mut handles = Vec::new();
+    for _ in 0..8 {
+        handles.push(tokio::spawn(async move {
+            call(
+                front,
+                "GET",
+                "/app/n8n/rest/always-401",
+                &[("cookie", "cowork_session=admin-token")],
+            )
+            .await
+        }));
+    }
+    for h in handles {
+        assert_eq!(h.await.unwrap().0, 401);
+    }
+    assert_eq!(
+        st.lock().unwrap().login_posts,
+        1,
+        "parallel 401s must produce at most 1 login per interval"
+    );
+
+    // 6 sequential GETs to the same 401 endpoint inside the cooldown interval: still 1 login.
+    for _ in 0..6 {
+        let r = call(
+            front,
+            "GET",
+            "/app/n8n/rest/always-401",
+            &[("cookie", "cowork_session=admin-token")],
+        )
+        .await;
+        assert_eq!(r.0, 401);
+    }
+    assert_eq!(
+        st.lock().unwrap().login_posts,
+        1,
+        "repeated GET 401s must not bypass cooldown via acquire()"
+    );
+
+    // 6 sequential POSTs to the same 401 endpoint inside the cooldown interval: still 1 login.
+    for _ in 0..6 {
+        let r = call_with_body(
+            front,
+            "POST",
+            "/app/n8n/rest/always-401",
+            &[
+                ("cookie", "cowork_session=admin-token"),
+                ("origin", "http://127.0.0.1:18021"),
+                ("sec-fetch-site", "same-origin"),
+                ("content-type", "application/json"),
+            ],
+            "{}",
+        )
+        .await;
+        assert_eq!(r.0, 401);
+    }
+    assert_eq!(
+        st.lock().unwrap().login_posts,
+        1,
+        "repeated POST 401s must not bypass cooldown via acquire()"
+    );
+}
+
+#[tokio::test]
+async fn n8n_auto_login_skips_trailing_slash_login_and_percent_encoded_exclusions() {
+    let data = tempfile::tempdir().unwrap();
+    seed(data.path());
+    let lf = n8n_login_file(data.path(), N8N_EMAIL, N8N_PASS);
+    let (up, st) = auth_n8n(N8N_EMAIL, N8N_PASS).await;
+    let front = front_n8n_login(data.path(), up, &lf).await;
+
+    // L3: percent-encoded webhook and healthz paths skip auto-login and keep workflow sandbox CSP.
+    let enc_wh = call(
+        front,
+        "GET",
+        "/app/n8n/%77ebhook/demo",
+        &[(
+            "cookie",
+            "cowork_session=admin-token; n8n-auth=client-stale",
+        )],
+    )
+    .await;
+    assert_eq!(enc_wh.0, 200);
+    assert_eq!(
+        first(&enc_wh, "content-security-policy"),
+        "sandbox allow-forms allow-scripts"
+    );
+
+    let enc_hz = call(
+        front,
+        "GET",
+        "/app/n8n/%68ealthz",
+        &[("cookie", "cowork_session=admin-token")],
+    )
+    .await;
+    assert_eq!(enc_hz.0, 200);
+
+    let slash_hz = call(
+        front,
+        "GET",
+        "/app/n8n/healthz/",
+        &[("cookie", "cowork_session=admin-token")],
+    )
+    .await;
+    assert_eq!(slash_hz.0, 200);
+
+    {
+        let g = st.lock().unwrap();
+        assert_eq!(
+            g.login_posts, 0,
+            "encoded webhook/healthz must not trigger auto-login"
+        );
+        for (path, cookie) in &g.seen_cookies {
+            assert!(
+                cookie.is_none(),
+                "n8n-auth must not reach excluded path {path}: {cookie:?}"
+            );
+        }
+    }
+
+    // M2: POST /app/n8n/rest/login/ (trailing slash) must skip injection and return n8n's 401.
+    let trailing_bad = call_with_body(
+        front,
+        "POST",
+        "/app/n8n/rest/login/",
+        &[
+            (
+                "cookie",
+                "cowork_session=admin-token; n8n-auth=client-stale",
+            ),
+            ("origin", "http://127.0.0.1:18021"),
+            ("sec-fetch-site", "same-origin"),
+            ("content-type", "application/json"),
+        ],
+        r#"{"emailOrLdapLoginId":"owner@example.test","password":"old-password-should-fail"}"#,
+    )
+    .await;
+    assert_eq!(trailing_bad.0, 401);
+    {
+        let g = st.lock().unwrap();
+        assert_eq!(
+            g.login_posts, 1,
+            "only the explicit POST /rest/login/ hit upstream; bridge did not auto-login"
+        );
+        let login_cookie = g
+            .seen_cookies
+            .iter()
+            .find(|(p, _)| p == "/rest/login/")
+            .and_then(|(_, c)| c.as_deref());
+        assert!(
+            login_cookie.is_none(),
+            "explicit POST /rest/login/ must not carry injected or client n8n-auth: {login_cookie:?}"
+        );
+    }
 }
