@@ -195,6 +195,9 @@ pub struct Decision {
     pub intermediary: String,
     pub model: String,
     pub purpose: String,
+    /// Items in the packet whose bytes were written, or started to be written, to the remote:
+    /// the same count whether the remote then answered, refused (503, 429) or timed out. 0 only
+    /// when nothing left the machine (a refusal before the write, a failed connect).
     pub sent_items: usize,
     pub withheld_items: usize,
     pub verdict: String,
@@ -259,6 +262,47 @@ pub trait Conn: Send {
 pub const SEND_DEADLINE: Duration = Duration::from_secs(30);
 /// One write call waits at most this long, so the deadline is checked often.
 const WRITE_STEP: Duration = Duration::from_secs(1);
+/// The whole reply (status, head and body) must be read within this time, for the same reason: a
+/// remote that sends one byte every few seconds stays under any per-read timeout, and would hold
+/// `send`, and with it the local fallback in `run`, for as long as it likes.
+pub const REPLY_DEADLINE: Duration = Duration::from_secs(30);
+const READ_STEP: Duration = Duration::from_secs(1);
+/// The most reply bytes read.
+const MAX_REPLY_BYTES: usize = 1 << 20;
+
+/// Reads until end of stream or `cap` bytes, giving up when `deadline` has passed. Before each
+/// read `before_read` is told how long that read may wait (never past the deadline).
+fn read_by<R: Read>(
+    r: &mut R,
+    cap: usize,
+    deadline: Instant,
+    mut before_read: impl FnMut(Duration) -> std::io::Result<()>,
+) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    let mut buf = [0u8; 8192];
+    while out.len() < cap {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err("reply deadline exceeded".into());
+        }
+        before_read(left.min(READ_STEP).max(Duration::from_millis(1)))
+            .map_err(|e| e.kind().to_string())?;
+        let want = buf.len().min(cap - out.len());
+        match r.read(buf.get_mut(..want).unwrap_or_default()) {
+            Ok(0) => break,
+            Ok(n) => out.extend_from_slice(buf.get(..n).unwrap_or_default()),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::TimedOut
+                        | std::io::ErrorKind::Interrupted
+                ) => {}
+            Err(e) => return Err(e.kind().to_string()),
+        }
+    }
+    Ok(out)
+}
 
 /// Writes all of `data`, giving up when `deadline` has passed.
 fn write_by(w: &mut impl Write, data: &[u8], deadline: Instant) -> Result<(), String> {
@@ -317,9 +361,16 @@ impl Conn for TcpConn {
     }
 
     fn read_reply(&mut self) -> Result<(u16, String), String> {
-        let t = |e: std::io::Error| e.kind().to_string();
-        let mut raw = Vec::new();
-        (&self.0).take(1 << 20).read_to_end(&mut raw).map_err(t)?;
+        self.read_reply_by(Instant::now() + REPLY_DEADLINE)
+    }
+}
+
+impl TcpConn {
+    fn read_reply_by(&mut self, deadline: Instant) -> Result<(u16, String), String> {
+        let stream = &self.0;
+        let raw = read_by(&mut &*stream, MAX_REPLY_BYTES, deadline, |d| {
+            stream.set_read_timeout(Some(d))
+        })?;
         let text = String::from_utf8_lossy(&raw);
         let status: u16 = text
             .lines()
@@ -495,6 +546,12 @@ impl Borrower {
 
     /// Consumes the grant and sends, or refuses without writing a byte.
     pub fn dispatch(&self, p: Prepared) -> Result<RemoteReply, Refusal> {
+        self.dispatch_traced(p, &mut false)
+    }
+
+    /// [`Borrower::dispatch`], also telling whether any byte was, or began to be, written to the
+    /// remote (`wrote`), whatever happened after: the audit record needs it.
+    fn dispatch_traced(&self, p: Prepared, wrote: &mut bool) -> Result<RemoteReply, Refusal> {
         if p.borrower != self.id {
             return Err(Refusal::WrongBorrower);
         }
@@ -519,6 +576,7 @@ impl Borrower {
             self.ledger
                 .consume(&p.grant, self.now())
                 .map_err(Refusal::Ledger)?;
+            *wrote = true;
             conn.write_request(&wire).map_err(Refusal::Transport)?;
         }
         let (status, body) = conn.read_reply().map_err(Refusal::Transport)?;
@@ -546,12 +604,13 @@ impl Borrower {
         }
         for (i, a) in attempts.iter().enumerate() {
             let mut counts = (0, 0);
+            let mut wrote = false;
             let result = self.prepare(req, a).and_then(|p| {
                 counts = (p.packet.items.len(), p.packet.withheld.len());
                 if !used.insert(p.grant.nonce.clone()) {
                     return Err(Refusal::GrantReusedInRun);
                 }
-                self.dispatch(p)
+                self.dispatch_traced(p, &mut wrote)
             });
             let (provider, intermediary, model) = match self.registry.get(&a.endpoint_id) {
                 Some(e) => (e.provider.clone(), e.intermediary.clone(), e.model.clone()),
@@ -564,7 +623,7 @@ impl Borrower {
                 intermediary,
                 model,
                 purpose: req.purpose.clone(),
-                sent_items: if result.is_ok() { counts.0 } else { 0 },
+                sent_items: if wrote { counts.0 } else { 0 },
                 withheld_items: counts.1,
                 verdict: match &result {
                     Ok(_) => "sent".to_owned(),
@@ -663,6 +722,83 @@ mod deadline_tests {
             t.elapsed()
         );
         assert!(w.0 > 0, "it did drip");
+    }
+
+    /// Yields one byte per call after a pause, as a remote that drips its reply.
+    struct SlowReader(usize);
+    impl Read for SlowReader {
+        fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+            std::thread::sleep(Duration::from_millis(20));
+            self.0 += 1;
+            if let Some(first) = b.first_mut() {
+                *first = b'x';
+            }
+            Ok(b.len().min(1))
+        }
+    }
+
+    #[test]
+    fn a_reply_that_drips_hits_the_overall_deadline() {
+        let mut r = SlowReader(0);
+        let t = Instant::now();
+        let out = read_by(
+            &mut r,
+            1 << 20,
+            Instant::now() + Duration::from_millis(150),
+            |_| Ok(()),
+        );
+        assert_eq!(out, Err("reply deadline exceeded".to_owned()));
+        assert!(
+            t.elapsed() < Duration::from_secs(2),
+            "took {:?}",
+            t.elapsed()
+        );
+        assert!(r.0 > 0, "it did drip");
+    }
+
+    #[test]
+    fn a_normal_reply_is_read_whole_and_the_cap_holds() {
+        let data = vec![b'a'; 20_000];
+        let out = read_by(
+            &mut data.as_slice(),
+            1 << 20,
+            Instant::now() + Duration::from_secs(5),
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(out.len(), 20_000);
+        let capped = read_by(
+            &mut data.as_slice(),
+            100,
+            Instant::now() + Duration::from_secs(5),
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(capped.len(), 100);
+    }
+
+    #[test]
+    fn a_tcp_reply_dripped_one_byte_at_a_time_is_cut_at_the_deadline() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            for b in b"HTTP/1.1 200 OK\r\n\r\n{}".iter() {
+                if s.write_all(&[*b]).is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(400));
+            }
+        });
+        let mut c = TcpConn(TcpStream::connect(addr).unwrap());
+        let t = Instant::now();
+        let r = c.read_reply_by(Instant::now() + Duration::from_millis(1500));
+        assert_eq!(r, Err("reply deadline exceeded".to_owned()));
+        assert!(
+            t.elapsed() < Duration::from_secs(4),
+            "took {:?}",
+            t.elapsed()
+        );
     }
 
     #[test]

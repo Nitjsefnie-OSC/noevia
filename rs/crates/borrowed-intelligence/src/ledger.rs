@@ -32,7 +32,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard};
 
 use serde_json::{json, Value};
 
@@ -53,34 +53,83 @@ pub trait Persist: Send + Sync {
 
 /// A file store: write a temp file next to the target (mode 0600, created fresh, never through an
 /// existing file or symlink), fsync it, rename over the target, fsync the directory. Exclusive
-/// ownership is an `flock` on the ledger's directory, resolved to its real path (see
-/// [`Persist::acquire`]): **one ledger per directory**.
+/// ownership is an `flock` on the ledger's directory (see [`Persist::acquire`]): **one ledger per
+/// directory**.
+///
+/// The directory is resolved to its real path **once**, at the first use, and that path serves the
+/// lock, every read and every write. A symlink in the configured path that is repointed later (a
+/// blue/green deploy flipping `current`) cannot move an open ledger into another directory, where
+/// a second owner could lock it. Keep the ledger in a directory that does not change between
+/// releases; a new process that opens the repointed path gets the new directory's own ledger.
 #[derive(Debug, Clone)]
 pub struct FileStore {
     path: PathBuf,
+    /// The real directory, resolved once and shared by clones.
+    real: Arc<OnceLock<PathBuf>>,
+    /// The identity of the directory the lock is on, so a replaced directory is noticed.
+    #[cfg(unix)]
+    locked: Arc<Mutex<Option<(u64, u64)>>>,
 }
 
 impl FileStore {
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self { path: path.into() }
+        Self {
+            path: path.into(),
+            real: Arc::new(OnceLock::new()),
+            #[cfg(unix)]
+            locked: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    fn file_name(&self) -> Result<&std::ffi::OsStr, String> {
+        self.path
+            .file_name()
+            .ok_or_else(|| "ledger path has no file name".to_owned())
+    }
+
+    /// The ledger directory's real path, resolved on the first call and never again.
+    fn real_dir(&self) -> Result<&PathBuf, String> {
+        if let Some(d) = self.real.get() {
+            return Ok(d);
+        }
+        let dir = match self.path.parent() {
+            Some(d) if !d.as_os_str().is_empty() => d,
+            _ => std::path::Path::new("."),
+        };
+        let real = std::fs::canonicalize(dir)
+            .map_err(|e| format!("ledger directory unavailable: {}", e.kind()))?;
+        Ok(self.real.get_or_init(|| real))
+    }
+
+    /// The ledger file inside the resolved directory.
+    fn file(&self) -> Result<PathBuf, String> {
+        Ok(self.real_dir()?.join(self.file_name()?))
+    }
+
+    /// The directory the lock is on must still be the directory this store writes into.
+    #[cfg(unix)]
+    fn check_dir(&self, dir: &std::path::Path) -> Result<(), String> {
+        use std::os::unix::fs::MetadataExt;
+        let guard = self.locked.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((dev, ino)) = *guard else {
+            return Ok(());
+        };
+        let m = std::fs::metadata(dir)
+            .map_err(|e| format!("ledger directory unavailable: {}", e.kind()))?;
+        if m.dev() != dev || m.ino() != ino {
+            return Err("ledger directory was replaced".into());
+        }
+        Ok(())
     }
 }
 
 impl Persist for FileStore {
     fn acquire(&self) -> Result<Box<dyn Send + Sync>, String> {
         let err = |what: &str, e: std::io::Error| format!("{what}: {}", e.kind());
-        let name = self
-            .path
-            .file_name()
-            .ok_or("ledger path has no file name")?
-            .to_owned();
-        let dir = match self.path.parent() {
-            Some(d) if !d.as_os_str().is_empty() => d,
-            _ => std::path::Path::new("."),
-        };
+        let name = self.file_name()?.to_owned();
         // The lock is on the directory's real path, so `./x`, `a/../x` and a symlinked directory
         // all reach the same lock, and there is no lock file for anyone to delete.
-        let dir = std::fs::canonicalize(dir).map_err(|e| err("ledger directory unavailable", e))?;
+        let dir = self.real_dir()?.clone();
         let dm = std::fs::metadata(&dir).map_err(|e| err("ledger directory unavailable", e))?;
         if dm.permissions().readonly() {
             return Err("ledger directory is read-only".into());
@@ -108,12 +157,20 @@ impl Persist for FileStore {
             std::fs::TryLockError::WouldBlock => "ledger file is already open elsewhere".to_owned(),
             std::fs::TryLockError::Error(e) => err("ledger lock failed", e),
         })?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let m = f
+                .metadata()
+                .map_err(|e| err("ledger directory unavailable", e))?;
+            *self.locked.lock().unwrap_or_else(|e| e.into_inner()) = Some((m.dev(), m.ino()));
+        }
         // The OS drops the lock when the file closes, so the ledger holding this box is the lock.
         Ok(Box::new(f))
     }
 
     fn load(&self) -> Result<Option<String>, String> {
-        match std::fs::read_to_string(&self.path) {
+        match std::fs::read_to_string(self.file()?) {
             Ok(t) => Ok(Some(t)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(format!("ledger file unreadable: {}", e.kind())),
@@ -123,7 +180,11 @@ impl Persist for FileStore {
     fn store(&self, snapshot: &str) -> Result<(), String> {
         use std::io::Write;
         let err = |e: std::io::Error| format!("ledger write failed: {}", e.kind());
-        let mut tmp = self.path.clone().into_os_string();
+        let dir = self.real_dir()?;
+        #[cfg(unix)]
+        self.check_dir(dir)?;
+        let target = dir.join(self.file_name()?);
+        let mut tmp = target.clone().into_os_string();
         tmp.push(".tmp");
         let tmp = PathBuf::from(tmp);
         // The temp name is predictable, so whatever sits there (a stale file from a crash, or a
@@ -145,17 +206,10 @@ impl Persist for FileStore {
         f.write_all(snapshot.as_bytes()).map_err(err)?;
         f.sync_all().map_err(err)?;
         drop(f);
-        std::fs::rename(&tmp, &self.path).map_err(err)?;
-        if let Some(dir) = self.path.parent() {
-            let dir = if dir.as_os_str().is_empty() {
-                std::path::Path::new(".")
-            } else {
-                dir
-            };
-            std::fs::File::open(dir)
-                .and_then(|d| d.sync_all())
-                .map_err(err)?;
-        }
+        std::fs::rename(&tmp, &target).map_err(err)?;
+        std::fs::File::open(dir)
+            .and_then(|d| d.sync_all())
+            .map_err(err)?;
         Ok(())
     }
 }
