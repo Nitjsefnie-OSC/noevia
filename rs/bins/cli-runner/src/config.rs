@@ -86,8 +86,9 @@ impl Config {
             ),
             (
                 // agy (Go) aborts at start under 2 GiB of address space (`runtime/cgo: pthread_create failed`,
-                // measured on the pinned 1.5.31); it starts at 4 GiB. Address space is not memory: the container's
-                // cgroup limit and the admission rule bound what it really uses.
+                // measured on the pinned 1.5.31): it reserves about 2.5 GiB (VmPeak, `acp --login`) just to start, so
+                // 4 GiB leaves headroom. Address space is not memory: the container's cgroup limit and the admission
+                // rule bound what it really uses (RSS about 200 MiB).
                 Cli::Agy,
                 Limits {
                     address_space: 4096 * MIB,
