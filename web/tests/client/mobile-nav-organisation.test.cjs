@@ -13,9 +13,10 @@ const settings = read('v2/shell/SettingsPage.tsx');
 const agents = read('v2/surfaces/Agents.tsx');
 const shellEn = read('v2/i18n/shell/en-GB.ts');
 
-test('the mobile bottom bar is Chat, Agents, Diary and More', () => {
-  assert.match(appShell, /const TABS: Surface\[\] = \['chat', 'agents', 'diary'\]/);
-  assert.match(appShell, /const MORE_SURFACES: Surface\[\] = \['projects', /);
+test('the mobile bottom bar is Agents, Chat, Diary and More, one definition for every mode (L38 PR 4)', () => {
+  const tabs = appShell.slice(appShell.indexOf('const PHONE_TABS = ['), appShell.indexOf('] as const;', appShell.indexOf('const PHONE_TABS = [')));
+  assert.deepEqual([...tabs.matchAll(/surface: '([a-z]+)'/g)].map((m) => m[1]), ['agents', 'chat', 'diary'], 'the order of the desktop mode switch');
+  assert.match(appShell, /data-phone-tab="more"/);
 });
 
 test('the mobile sidebar drops the surface links it duplicates from the bottom bar', () => {
@@ -23,14 +24,14 @@ test('the mobile sidebar drops the surface links it duplicates from the bottom b
   assert.doesNotMatch(appShell, /RailSections/);
 });
 
-test('More groups Projects under Workspace, and Models and Settings under System', () => {
+test('More groups Projects under Workspace, and Models and the profile button under System', () => {
   const workspace = appShell.indexOf("{t('shell.more.workspace')}</div>");
   const projects = appShell.indexOf("go('projects'); setMoreOpen(false);");
   const app = appShell.indexOf("{t('shell.more.app')}</div>");
   const engine = appShell.indexOf("go('engine'); setMoreOpen(false);");
-  const settingsButton = appShell.indexOf('setMoreOpen(false); openSettingsPage();');
+  const profile = appShell.indexOf('more-group more-account');
   assert.ok(workspace > 0 && app > 0, 'both group headings are there');
-  assert.ok(workspace < projects && projects < app && app < engine && engine < settingsButton, 'Workspace: Projects …, then System: … Models, Settings');
+  assert.ok(workspace < projects && projects < app && app < engine && engine < profile, 'Workspace: Projects …, then System: Models, then the profile button (the one way to Settings)');
   assert.match(shellEn, /"shell\.more\.workspace": "Workspace"/);
   assert.match(shellEn, /"shell\.more\.app": "System"/);
 });
