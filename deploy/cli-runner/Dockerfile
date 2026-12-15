@@ -44,7 +44,9 @@ RUN --mount=type=bind,source=cli-pins,target=/cli-pins \
 FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS sidecar
 WORKDIR /opt/noevia-cli/sidecar
 COPY sidecar/package.json sidecar/package-lock.json ./
-RUN npm ci --ignore-scripts --omit=dev --no-audit --no-fund
+# --omit=optional: the SDK's optional per-platform packages are its own bundled copies of Claude Code (about 460 MB);
+# the sidecar runs only the pinned /opt/noevia-cli/bin/claude (pathToClaudeCodeExecutable), so none of them is installed.
+RUN npm ci --ignore-scripts --omit=dev --omit=optional --no-audit --no-fund
 COPY sidecar/src ./src
 
 FROM debian:bookworm-slim@sha256:7c7b2c966bc9ee8cedfeef67e0e279108992c77681fa595db4a9d65c06ccc587 AS runtime
