@@ -192,6 +192,8 @@ pub struct Service {
     held: Arc<dyn Fn() -> usize + Send + Sync>,
     cancels: Mutex<HashMap<String, watch::Sender<bool>>>,
     lock: Option<PathBuf>,
+    /// A task that was still waiting for a model when the last process ended: it is run again by `resume_waiting`.
+    resume: Mutex<Option<(String, String)>>,
 }
 
 /// Validated free-text task dispatch parameters from `POST /api/agents/runs` (`kind: "task"`).
@@ -244,10 +246,11 @@ impl Service {
             Some(dir.join(LOCK_FILE)),
         );
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            svc.resume_waiting();
             let svc_bg = Arc::clone(&svc);
             let dir_bg = dir.clone();
             handle.spawn(async move {
-                let mut last_fired = std::collections::HashMap::new();
+                let mut state = crate::agents_routes::load_scheduler_state(&dir_bg);
                 let mut interval = tokio::time::interval(Duration::from_secs(30));
                 loop {
                     interval.tick().await;
@@ -255,13 +258,23 @@ impl Service {
                     let svc_tick = Arc::clone(&svc_bg);
                     let now = crate::identity::now_ms();
                     let store_check = Arc::clone(&svc_tick.store);
-                    let due = crate::agents_routes::tick_briefing_schedules(
+                    // Look from the last tick (saved, so a restart or a stop in between is covered), but never
+                    // further back than the catch-up limit, and always at least the last minute.
+                    let since = state
+                        .last_tick_ms
+                        .unwrap_or(now - 60_000)
+                        .max(now - crate::agents_routes::CATCH_UP_MS)
+                        .min(now - 60_000);
+                    let due = crate::agents_routes::tick_briefing_schedules_since(
                         &dir_tick,
+                        since,
                         now,
-                        &mut last_fired,
+                        &mut state.fired,
                         |u| store_check.settings(u).map(|st| st.paused).unwrap_or(true),
                         |_| {},
                     );
+                    state.last_tick_ms = Some(now);
+                    let _ = crate::agents_routes::save_scheduler_state(&dir_tick, &state);
                     for user in due {
                         let s = Arc::clone(&svc_tick);
                         let _ = tokio::task::spawn_blocking(move || {
@@ -293,10 +306,15 @@ impl Service {
         let handoff_ok = handoff.as_ref().is_none_or(Result::is_ok);
         let probe = lock.as_deref().map(|path| open_lock(path, Duration::ZERO));
         let free = handoff_ok && probe.as_ref().is_none_or(Result::is_ok);
+        let mut resume = None;
         if free {
-            match store.recover(now) {
-                Ok(n) if n > 0 => eprintln!("[agents] {n} unfinished runs marked interrupted"),
-                Ok(_) => {}
+            match store.recover_resuming(now) {
+                Ok((n, kept)) => {
+                    if n > 0 {
+                        eprintln!("[agents] {n} unfinished runs marked interrupted");
+                    }
+                    resume = kept;
+                }
                 Err(e) => eprintln!("[agents] recover failed: {e}"),
             }
         } else {
@@ -315,7 +333,19 @@ impl Service {
             held,
             cancels: Mutex::new(HashMap::new()),
             lock,
+            resume: Mutex::new(resume),
         })
+    }
+
+    /// Runs again the task that was queued, not started, when the last process ended (see
+    /// `Store::recover_resuming`). Call once, from inside the runtime, after `new`.
+    pub fn resume_waiting(self: &Arc<Self>) {
+        let kept = self.resume.lock().ok().and_then(|mut r| r.take());
+        if let Some((user, run)) = kept {
+            eprintln!("[agents] queued run {run} resumes after the restart");
+            self.audit(&user, Some(&run), "system", "run.resume", "ok", Some("restart"));
+            self.spawn_with(user, run, None);
+        }
     }
 
     /// A chat turn (or a Diary exchange) arrived: a run in flight steps aside now.

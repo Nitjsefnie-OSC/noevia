@@ -720,7 +720,9 @@ export function ChatSurface() {
     if (!usesDefaultLocalProvider || !inferenceDown) return;
     const onFocus = () => checkHealth();
     window.addEventListener('focus', onFocus);
-    return () => window.removeEventListener('focus', onFocus);
+    // The notice clears by itself once the model is back, also in a tab that stays in view (no focus event then).
+    const timer = window.setInterval(checkHealth, 15_000);
+    return () => { window.removeEventListener('focus', onFocus); window.clearInterval(timer); };
   }, [usesDefaultLocalProvider, inferenceDown, checkHealth]);
   const healthBanner = usesDefaultLocalProvider && inferenceDown ? (
     <div role="status" data-chat-health-banner="down" className="flex w-full flex-wrap items-center justify-between gap-2 rounded-lg bg-warn/10 px-3 py-2 text-sm text-fg">

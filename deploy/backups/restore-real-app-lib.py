@@ -207,6 +207,7 @@ def seed_offline(src_root, owner_uid, project_id, blob_mb, meta_out, member_cook
     run_done = "11111111111111111111111111111111"
     run_queued = "22222222222222222222222222222222"
     run_external = "33333333333333333333333333333333"
+    run_started = "44444444444444444444444444444444"
     adb = sqlite3.connect(os.path.join(ui_data, "agents.db"))
     adb.execute(
         "INSERT INTO runs(id,user_id,agent_id,routine_id,trig,kind,state,channel,title,"
@@ -231,6 +232,15 @@ def seed_offline(src_root, owner_uid, project_id, blob_mb, meta_out, member_cook
         (run_external, owner_uid, "noevia", None, "manual", "brief", "running", "brief",
          "External dispatch already sent before backup", now_ms - 1000, now_ms - 900, None,
          "synthetic-restore-model", 200, 60, 1, None, None, 0),
+    )
+    # a run that had started (no tool calls yet) when the backup was taken: must come back interrupted
+    adb.execute(
+        "INSERT INTO runs(id,user_id,agent_id,routine_id,trig,kind,state,channel,title,"
+        "created_at,started_at,ended_at,model,tokens_in,tokens_out,tool_calls,error_code,reason,archived) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (run_started, owner_uid, "noevia", None, "manual", "brief", "running", "brief",
+         "Started synthetic brief", now_ms - 1500, now_ms - 1400, None,
+         "synthetic-restore-model", 10, 0, 0, None, None, 0),
     )
     adb.execute(
         "INSERT INTO run_events(run_id,user_id,seq,at,event,step,tool,arg,ok) VALUES(?,?,?,?,?,?,?,?,?)",
@@ -321,6 +331,7 @@ def seed_offline(src_root, owner_uid, project_id, blob_mb, meta_out, member_cook
         "project_id": project_id,
         "run_done": run_done,
         "run_queued": run_queued,
+        "run_started": run_started,
         "run_external": run_external,
         "task_code_ext": task_code_ext,
         "task_code_wait": task_code_wait,

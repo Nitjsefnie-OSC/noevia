@@ -489,6 +489,7 @@ RESTORED_UI="$DEST/noevia-web/ui-data"
 RUN_DONE="$(jq -r .run_done "$OUT/meta.json")"
 RUN_QUEUED="$(jq -r .run_queued "$OUT/meta.json")"
 RUN_EXTERNAL="$(jq -r .run_external "$OUT/meta.json")"
+RUN_STARTED="$(jq -r .run_started "$OUT/meta.json")"
 TASK_CODE_EXT="$(jq -r .task_code_ext "$OUT/meta.json")"
 TASK_CODE_WAIT="$(jq -r .task_code_wait "$OUT/meta.json")"
 TASK_BROWSER_RUN="$(jq -r .task_browser_run "$OUT/meta.json")"
@@ -568,17 +569,19 @@ if [ "$(awk -F'\t' '$1=="app.ready"{print $2}' "$RES")" = PASS ]; then
   ans_runs="$(http_json "$BASE_B" GET "/api/agents/runs" "$PRIV/ui-token")"
   ans_q="$(http_json "$BASE_B" GET "/api/agents/runs/$RUN_QUEUED" "$PRIV/ui-token")"
   ans_done="$(http_json "$BASE_B" GET "/api/agents/runs/$RUN_DONE" "$PRIV/ui-token")"
+  ans_started="$(http_json "$BASE_B" GET "/api/agents/runs/$RUN_STARTED" "$PRIV/ui-token")"
   ans_sum="$(http_json "$BASE_B" GET /api/agents/summary "$PRIV/ui-token")"
   if [ "$(status_of "$ans_ext")" = 200 ] \
      && body_of "$ans_ext" | jq -e '.state == "interrupted" and .errorCode == "restart" and .reason == "needs_reconcile"' >/dev/null 2>&1 \
      && [ "$(status_of "$ans_runs")" = 200 ] \
      && body_of "$ans_runs" | jq -e --arg id "$RUN_EXTERNAL" '[.runs[]? | select(.id == $id and .state == "interrupted" and .reason == "needs_reconcile")] | length == 1' >/dev/null 2>&1 \
-     && body_of "$ans_q" | jq -e '.state == "interrupted" and .errorCode == "restart"' >/dev/null 2>&1 \
+     && body_of "$ans_q" | jq -e '.state == "queued" and .errorCode == null' >/dev/null 2>&1 \
+     && body_of "$ans_started" | jq -e '.state == "interrupted" and .errorCode == "restart"' >/dev/null 2>&1 \
      && body_of "$ans_done" | jq -e '.state == "done"' >/dev/null 2>&1 \
-     && body_of "$ans_sum" | jq -e '.running == 0' >/dev/null 2>&1; then
-    rec reconcile.agents.runs PASS "external-effect run held (interrupted/needs_reconcile), queued run interrupted, done run preserved, running=0"
+     && body_of "$ans_sum" | jq -e '.running <= 1' >/dev/null 2>&1; then
+    rec reconcile.agents.runs PASS "external-effect run held (interrupted/needs_reconcile), never-started queued run kept queued (resumes, #3897), started run interrupted, done run preserved, at most the resumed queued run live (running=$(body_of "$ans_sum" | jq -r .running))"
   else
-    rec reconcile.agents.runs FAIL "ext=$(body_of "$ans_ext" | jq -c '{state,errorCode,reason}' 2>/dev/null) q=$(body_of "$ans_q" | jq -c '{state,errorCode}' 2>/dev/null) done=$(body_of "$ans_done" | jq -c '{state}' 2>/dev/null)"
+    rec reconcile.agents.runs FAIL "ext=$(body_of "$ans_ext" | jq -c '{state,errorCode,reason}' 2>/dev/null) q=$(body_of "$ans_q" | jq -c '{state,errorCode}' 2>/dev/null) started=$(body_of "$ans_started" | jq -c '{state,errorCode}' 2>/dev/null) done=$(body_of "$ans_done" | jq -c '{state}' 2>/dev/null)"
   fi
 
   ans_aud="$(http_json "$BASE_B" GET "/api/agents/audit?limit=20" "$PRIV/ui-token")"

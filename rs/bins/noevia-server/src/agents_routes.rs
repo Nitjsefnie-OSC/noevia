@@ -1190,21 +1190,74 @@ fn write_briefing_schedule(
     Ok(())
 }
 
-/// Evaluates saved briefing schedules against `now_ms` (UTC epoch ms) in each schedule's
-/// IANA timezone, skipping paused users (`is_paused(user)`), and calls `enqueue(user)` once
-/// per local date+time slot (so DST fall-back repeated hours never double-fire).
-pub fn tick_briefing_schedules(
+/// What the scheduler remembers across a restart: the slot each user was last fired for (so a restart inside the
+/// fire minute does not fire it again) and when it last looked (so a slot that came due while the server was down is
+/// fired late, once, when it comes back).
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SchedulerState {
+    #[serde(default)]
+    pub fired: std::collections::HashMap<String, String>,
+    #[serde(default)]
+    pub last_tick_ms: Option<i64>,
+}
+
+/// A slot missed while the server was down is still fired when it comes back within this long (a restart, not a day off).
+pub const CATCH_UP_MS: i64 = 6 * 3600 * 1000;
+
+fn scheduler_state_path(data_dir: &std::path::Path) -> std::path::PathBuf {
+    data_dir.join("agents-briefing-fired.json")
+}
+
+/// The saved scheduler state; missing or unreadable means a fresh one (the slot dedup then falls back to memory).
+pub fn load_scheduler_state(data_dir: &std::path::Path) -> SchedulerState {
+    std::fs::read(scheduler_state_path(data_dir))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+/// Saves the scheduler state atomically (write beside, then rename).
+pub fn save_scheduler_state(data_dir: &std::path::Path, state: &SchedulerState) -> std::io::Result<()> {
+    let path = scheduler_state_path(data_dir);
+    let tmp = path.with_extension("json.tmp");
+    let bytes = serde_json::to_vec(state).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, &path)
+}
+
+/// The instant a local `date` `hour:minute` happens in `tz`. A repeated local time (DST fall-back) is its first
+/// occurrence; a local time that does not exist (DST spring-forward) happens at the first minute that does.
+fn slot_instant(tz: chrono_tz::Tz, date: chrono::NaiveDate, hour: u8, minute: u8) -> Option<i64> {
+    use chrono::TimeZone;
+    let mut naive = date.and_hms_opt(u32::from(hour), u32::from(minute), 0)?;
+    for _ in 0..=180 {
+        if let Some(dt) = tz.from_local_datetime(&naive).earliest() {
+            return Some(dt.timestamp_millis());
+        }
+        naive += chrono::Duration::minutes(1);
+    }
+    None
+}
+
+/// Evaluates saved briefing schedules for the window `(since_ms, now_ms]` (UTC epoch ms) in each schedule's IANA
+/// timezone, skipping paused users (`is_paused(user)`), and calls `enqueue(user)` once per local date+time slot (so a
+/// DST fall-back repeated hour never double-fires, and a spring-forward gap fires right after the gap).
+/// Only the newest due slot of a user fires in one call.
+pub fn tick_briefing_schedules_since(
     data_dir: &std::path::Path,
+    since_ms: i64,
     now_ms: i64,
     last_fired: &mut std::collections::HashMap<String, String>,
     is_paused: impl Fn(&str) -> bool,
     mut enqueue: impl FnMut(&str),
 ) -> Vec<String> {
-    use chrono::{Datelike, Timelike};
-    let Some(utc_dt) = chrono::DateTime::from_timestamp_millis(now_ms) else {
+    use chrono::Datelike;
+    let (Some(since_dt), Some(now_dt)) = (
+        chrono::DateTime::from_timestamp_millis(since_ms),
+        chrono::DateTime::from_timestamp_millis(now_ms),
+    ) else {
         return Vec::new();
     };
-
     let mut fired = Vec::new();
     for (user, sched) in read_all_briefing_schedules(data_dir) {
         if !sched.enabled || is_paused(&user) {
@@ -1213,14 +1266,23 @@ pub fn tick_briefing_schedules(
         let Ok(tz) = sched.timezone.parse::<chrono_tz::Tz>() else {
             continue;
         };
-        let local = utc_dt.with_timezone(&tz);
-        let weekday = local.weekday().num_days_from_sunday() as u8;
-        let hour = local.hour() as u8;
-        let minute = local.minute() as u8;
-        if sched.hour != hour || sched.minute != minute || !sched.days.contains(&weekday) {
-            continue;
+        let first = since_dt.with_timezone(&tz).date_naive();
+        let last = now_dt.with_timezone(&tz).date_naive();
+        let mut due: Option<(i64, String)> = None;
+        let mut date = first;
+        while date <= last {
+            let weekday = date.weekday().num_days_from_sunday() as u8;
+            if sched.days.contains(&weekday) {
+                if let Some(at) = slot_instant(tz, date, sched.hour, sched.minute) {
+                    if at > since_ms && at <= now_ms && due.as_ref().is_none_or(|(best, _)| at > *best) {
+                        due = Some((at, format!("{}:{:02}:{:02}", date, sched.hour, sched.minute)));
+                    }
+                }
+            }
+            let Some(next) = date.succ_opt() else { break };
+            date = next;
         }
-        let slot_key = format!("{}:{:02}:{:02}", local.date_naive(), hour, minute);
+        let Some((_, slot_key)) = due else { continue };
         if last_fired.get(&user).map(String::as_str) == Some(slot_key.as_str()) {
             continue;
         }
@@ -1229,6 +1291,17 @@ pub fn tick_briefing_schedules(
         fired.push(user);
     }
     fired
+}
+
+/// The one-minute form: fires the slots that came due in the minute before `now_ms`.
+pub fn tick_briefing_schedules(
+    data_dir: &std::path::Path,
+    now_ms: i64,
+    last_fired: &mut std::collections::HashMap<String, String>,
+    is_paused: impl Fn(&str) -> bool,
+    enqueue: impl FnMut(&str),
+) -> Vec<String> {
+    tick_briefing_schedules_since(data_dir, now_ms - 60_000, now_ms, last_fired, is_paused, enqueue)
 }
 
 fn parse_briefing_schedule_patch(
@@ -1420,6 +1493,80 @@ mod briefing_schedule_tests {
             |u| enqueued.push(u.to_owned()),
         );
         assert_eq!(enqueued, vec!["u1".to_owned()], "DST fall-back must fire only once");
+    }
+
+    fn ny_schedule(hour: u8, minute: u8, day: u8) -> BriefingSchedule {
+        BriefingSchedule { enabled: true, hour, minute, days: vec![day], timezone: "America/New_York".to_owned() }
+    }
+
+    #[test]
+    fn restart_inside_the_fire_minute_does_not_fire_again() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        write_briefing_schedule(tmp.path(), "u1", &ny_schedule(8, 0, 1)).expect("write");
+        let now = ms("2026-01-05T13:00:10Z"); // Monday 08:00:10 EST
+        let mut enqueued = Vec::new();
+        let mut state = load_scheduler_state(tmp.path());
+        tick_briefing_schedules_since(tmp.path(), now - 60_000, now, &mut state.fired, |_| false, |u| enqueued.push(u.to_owned()));
+        state.last_tick_ms = Some(now);
+        save_scheduler_state(tmp.path(), &state).expect("save");
+        assert_eq!(enqueued.len(), 1);
+        // The process is killed and starts again 5 s later: a new state read from disk, the same minute.
+        let mut again = load_scheduler_state(tmp.path());
+        assert_eq!(again, state, "the state survives a restart");
+        let later = now + 5_000;
+        tick_briefing_schedules_since(tmp.path(), again.last_tick_ms.unwrap_or(0), later, &mut again.fired, |_| false, |u| enqueued.push(u.to_owned()));
+        assert_eq!(enqueued.len(), 1, "a restart inside the fire minute must not fire the slot twice");
+    }
+
+    #[test]
+    fn slot_missed_while_down_fires_once_when_back() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        write_briefing_schedule(tmp.path(), "u1", &ny_schedule(8, 0, 1)).expect("write");
+        let last_tick = ms("2026-01-05T12:59:40Z"); // 07:59:40 EST, then the server is down
+        let back = ms("2026-01-05T13:20:00Z"); // 08:20 EST
+        let mut fired = std::collections::HashMap::new();
+        let mut enqueued = Vec::new();
+        tick_briefing_schedules_since(tmp.path(), last_tick, back, &mut fired, |_| false, |u| enqueued.push(u.to_owned()));
+        assert_eq!(enqueued, vec!["u1".to_owned()], "the 08:00 slot is fired late, once");
+        tick_briefing_schedules_since(tmp.path(), back, back + 30_000, &mut fired, |_| false, |u| enqueued.push(u.to_owned()));
+        assert_eq!(enqueued.len(), 1, "and not again");
+    }
+
+    #[test]
+    fn editing_the_time_to_one_already_past_does_not_fire_it() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        write_briefing_schedule(tmp.path(), "u1", &ny_schedule(8, 0, 1)).expect("write");
+        let mut fired = std::collections::HashMap::new();
+        let mut enqueued = Vec::new();
+        // 14:00 EST on the Monday; the last tick was 30 s ago: the 08:00 slot is long past and was never missed.
+        let now = ms("2026-01-05T19:00:00Z");
+        tick_briefing_schedules_since(tmp.path(), now - 60_000, now, &mut fired, |_| false, |u| enqueued.push(u.to_owned()));
+        assert!(enqueued.is_empty());
+    }
+
+    #[test]
+    fn dst_spring_forward_fires_right_after_the_gap() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        // 2026-03-08 is a Sunday: 02:00-03:00 does not exist in America/New_York (02:00 EST -> 03:00 EDT at 07:00Z).
+        write_briefing_schedule(tmp.path(), "u1", &ny_schedule(2, 30, 0)).expect("write");
+        let mut fired = std::collections::HashMap::new();
+        let mut enqueued = Vec::new();
+        let before = ms("2026-03-08T06:59:30Z"); // 01:59:30 EST
+        tick_briefing_schedules(tmp.path(), before, &mut fired, |_| false, |u| enqueued.push(u.to_owned()));
+        assert!(enqueued.is_empty(), "not before the gap");
+        let after = ms("2026-03-08T07:00:10Z"); // 03:00:10 EDT
+        tick_briefing_schedules(tmp.path(), after, &mut fired, |_| false, |u| enqueued.push(u.to_owned()));
+        assert_eq!(enqueued, vec!["u1".to_owned()], "the skipped 02:30 runs when the clock first reads 03:00");
+        tick_briefing_schedules(tmp.path(), after + 30_000, &mut fired, |_| false, |u| enqueued.push(u.to_owned()));
+        assert_eq!(enqueued.len(), 1, "once");
+    }
+
+    #[test]
+    fn unreadable_scheduler_state_starts_fresh() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        assert_eq!(load_scheduler_state(tmp.path()), SchedulerState::default());
+        std::fs::write(tmp.path().join("agents-briefing-fired.json"), b"{not json").expect("write");
+        assert_eq!(load_scheduler_state(tmp.path()), SchedulerState::default());
     }
 
     #[test]

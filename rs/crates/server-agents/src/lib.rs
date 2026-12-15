@@ -419,16 +419,29 @@ impl Store {
     /// is flagged `reason='needs_reconcile'` and audited as `held` so external effects are verified
     /// rather than replayed. Returns how many runs it ended.
     pub fn recover(&self, now: i64) -> Result<usize> {
+        self.recover_inner(now, false).map(|(n, _)| n)
+    }
+
+    /// Restart recovery that keeps a waiting task: like [`Store::recover`], except that the newest run still
+    /// `queued` that never started (no start time, no tool activity: it changed nothing anywhere) stays queued
+    /// and is returned, so the caller runs it. Without this a task queued behind a model that was down is lost
+    /// the moment the server restarts. Every other unfinished run is interrupted exactly as before.
+    pub fn recover_resuming(&self, now: i64) -> Result<(usize, Option<(String, String)>)> {
+        self.recover_inner(now, true)
+    }
+
+    fn recover_inner(&self, now: i64, resume: bool) -> Result<(usize, Option<(String, String)>)> {
         self.with(|c| {
             let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let active: Vec<(String, String, bool)> = {
+            let active: Vec<(String, String, bool, bool, i64)> = {
                 let mut stmt = tx.prepare(&format!(
                     "SELECT r.id, r.user_id, \
                      (r.tool_calls > 0 OR EXISTS( \
                          SELECT 1 FROM run_events e \
                          WHERE e.run_id = r.id AND e.user_id = r.user_id \
                            AND e.event IN ('tool.started', 'tool.completed') \
-                     )) AS had_tool \
+                     )) AS had_tool, \
+                     (r.state = 'queued' AND r.started_at IS NULL) AS waiting, r.created_at \
                      FROM runs r WHERE r.state IN {ACTIVE}"
                 ))?;
                 let rows = stmt.query_map([], |r| {
@@ -436,12 +449,27 @@ impl Store {
                         r.get::<_, String>(0)?,
                         r.get::<_, String>(1)?,
                         r.get::<_, i64>(2)? != 0,
+                        r.get::<_, i64>(3)? != 0,
+                        r.get::<_, i64>(4)?,
                     ))
                 })?;
                 rows.collect::<rusqlite::Result<_>>()?
             };
             let mut count = 0usize;
-            for (id, user, had_tool) in active {
+            // The one run that keeps waiting: the newest queued run that never started and did nothing.
+            let kept: Option<(String, String)> = if resume {
+                active
+                    .iter()
+                    .filter(|(_, _, had_tool, waiting, _)| *waiting && !*had_tool)
+                    .max_by_key(|(_, _, _, _, created)| *created)
+                    .map(|(id, user, _, _, _)| (user.clone(), id.clone()))
+            } else {
+                None
+            };
+            for (id, user, had_tool, _, _) in active {
+                if kept.as_ref().is_some_and(|(u, i)| *u == user && *i == id) {
+                    continue;
+                }
                 let reason: Option<&str> = if had_tool {
                     Some("needs_reconcile")
                 } else {
@@ -469,7 +497,7 @@ impl Store {
                 }
             }
             tx.commit()?;
-            Ok(count)
+            Ok((count, kept))
         })
     }
 
