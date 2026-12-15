@@ -21,7 +21,7 @@ import { shortAge } from '../data/workspace';
 import { cancelTask } from '../../shared/code/api';
 import { describeInterruptedReason, describeQueuedReason } from '../data/agents-parse';
 import type { AgentsBackendState, AgentsSummary, ApprovalState } from '../data/agents-api';
-import type { AgentTask, TaskState } from '../data/mock';
+import type { AgentTask, TaskState } from '../data/agents-types';
 import { useT } from '../i18n';
 import { formatCount } from '../i18n/format';
 import '../i18n/agents';
@@ -415,7 +415,7 @@ export function AgentHome({
         )}
       </header>
 
-      <AgentDraft />
+      {live && <AgentDraft fullAuto={backend.settings?.fullAuto === true} />}
 
       {(live || !errorText) && (
       <div data-agent-note="" className="under">

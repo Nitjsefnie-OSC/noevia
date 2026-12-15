@@ -109,10 +109,9 @@ test('engine model list: loading, empty, headings, status and suggested labels c
 });
 
 // --- 4. The agents backend error is shown, not a "no agent runner" sample claim.
-test('agents: a failed first read shows the real error instead of the no-agent-runner sample claim', () => {
-  assert.match(agents, /const previewBanner = live \|\| !unfinished\s+\? undefined\s+: backend\.error \? <span role="alert" className="text-danger">\{backend\.error\}<\/span> : t\('agents\.sample\.banner'\);/);
-  assert.match(EN_GB['agents.sample.banner'], /^Sample data: the server has no agent runner/);
-  assert.match(agents, /\{backend\.error && \(live \|\| !unfinished\) && <p role="alert"/, 'the tab body alert shows whenever there is no preview banner to carry it');
+test('agents: a failed first read shows the real error, and there is no no-agent-runner sample claim any more', () => {
+  assert.doesNotMatch(agents, /previewBanner|agents\.sample\.banner/);
+  assert.match(agents, /\{backend\.error && <p role="alert"/, 'the tab body alert shows the real error');
 });
 
 // --- 5. The tool-list wait is capped.

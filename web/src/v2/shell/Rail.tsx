@@ -1,6 +1,6 @@
 import { Fragment, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
-  Archive, ArchiveRestore, ArrowLeft, Bot, BookOpen, Clock, LogOut, Cpu, Download, FolderInput, FolderKanban, LayoutGrid, ListFilter,
+  Archive, ArchiveRestore, ArrowLeft, Bot, BookOpen, LogOut, Cpu, Download, FolderInput, FolderKanban, LayoutGrid, ListFilter,
   MessageCircle, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Pencil, Pin, PinOff, Plus, Search, Settings, ChevronDown,
   SlidersHorizontal, SquarePen, Trash2, ChevronRight, Code2, Hash, Library, Users, type LucideIcon, Activity, ListChecks, Workflow, OctagonX, Play } from 'lucide-react';
 import { cn } from '../lib/utils';
@@ -26,7 +26,7 @@ import { FILTER_TAG_EVENT } from '../components/ChatLinks';
 import { currentRoute, go, goPath, useHashParts, useSubroute, useSurface, type Surface } from './routes';
 import { NoeviaMark } from '../components/NoeviaMark';
 import { DEFAULT_LAYOUT, visibleRailSections, type AgentRailEntry, type AgentRailId, type RailEntry } from './layout-model';
-import { quickActionVisible, surfaceVisible, type QuickActionId } from '../lib/unfinished-model';
+import { surfaceVisible, type QuickActionId } from '../lib/unfinished-model';
 import { useNavFacts } from './nav-facts';
 import { useAgentStop } from './AgentStop';
 import { FOCUS_RUN_EVENT, useRecentRuns } from './agent-recent';
@@ -92,20 +92,18 @@ function RailRow({
 }
 
 /**
- * Gemini-style compact top actions: start something and see what's scheduled.
+ * Compact top action: start a chat.
  * Diary stays a personal journal and nothing here links to it.
  */
-const TOP_ACTIONS: { id: QuickActionId; label: 'rail.newChat' | 'rail.scheduled'; icon: LucideIcon; to: Surface; sub?: string }[] = [
+const TOP_ACTIONS: { id: QuickActionId; label: 'rail.newChat'; icon: LucideIcon; to: Surface; sub?: string }[] = [
   { id: 'new', label: 'rail.newChat', icon: SquarePen, to: 'chat' },
-  { id: 'scheduled', label: 'rail.scheduled', icon: Clock, to: 'agents', sub: 'tasks' },
 ];
 
 function QuickActions({ collapsed, nav }: { collapsed: boolean; nav: Nav }) {
-  const facts = useNavFacts();
   const t = useT();
   return (
     <section aria-label={t('rail.quickActions')} className="flex flex-col">
-      {TOP_ACTIONS.filter((a) => quickActionVisible(a.id, facts)).map((a) => (
+      {TOP_ACTIONS.map((a) => (
         <RailRow key={a.id} icon={a.icon} label={t(a.label)} collapsed={collapsed} onClick={() => nav(a.to, a.sub)} />
       ))}
     </section>

@@ -468,7 +468,7 @@ export function AdvancedPane() {
   const [on, setOn] = useUnfinishedSetting();
   return (
     <Section title="Unfinished features (this browser only)" hint="For testing the parts of Noevia that are not connected yet. Saved in this browser only: it changes nothing on the server and nothing for anyone else. The server's own feature switches are under Features.">
-      <Row label="Show unfinished features in this browser" hint="Shows previews with sample data (marked Sample or Preview): the Agents composer and access rules, the Diary preview, Vault notes and more. Off keeps only what works.">
+      <Row label="Show unfinished features in this browser" hint="Shows features that work but are still in beta: the Stream and Console layouts and the Run panel on Agents, and Diary for an account that has it off. Off keeps only the finished ones.">
         <Switch aria-label="Show unfinished features in this browser" checked={on} onCheckedChange={setOn} />
       </Row>
     </Section>
