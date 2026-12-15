@@ -23,16 +23,16 @@ pub mod packet;
 pub mod tools;
 
 pub use boundary::{
-    system_clock, Attempt, Borrower, Decision, Endpoint, Flag, LocalPath, Outcome, Prepared,
-    Refusal, RemoteReply, ToolCall,
+    system_clock, Attempt, Borrower, Conn, Decision, Endpoint, Flag, LocalPath, Outcome, Prepared,
+    Refusal, Registry, RemoteReply, TcpTransport, ToolCall, Transport,
 };
 pub use grant::{
-    canonical_payload, mint, verify, BorrowGrant, BorrowKey, Category, GrantError, Usage,
-    BORROW_KEY_LABEL, DIRECT, GRANT_PREFIX, MAX_LIFETIME_MS,
+    canonical_payload, mint, nonce_from, verify, BorrowGrant, BorrowKey, Category, GrantError,
+    Usage, BORROW_KEY_LABEL, DIRECT, GRANT_PREFIX, MAX_LIFETIME_MS,
 };
-pub use ledger::{Ledger, LedgerError, Scope};
+pub use ledger::{FileStore, Ledger, LedgerError, Persist, Scope};
 pub use packet::{
-    compile, looks_like_credential, BorrowRequest, ContextItem, Origin, Packet, Policy, Withheld,
-    WithheldReason,
+    compile, credential_values, looks_like_credential, normalize, BorrowRequest, ContextItem,
+    Origin, Packet, Policy, Source, Withheld, WithheldReason, MAX_SCAN_CHARS,
 };
 pub use tools::{handle_proposals, ToolAuthority, ToolExecutor, ToolVerdict};

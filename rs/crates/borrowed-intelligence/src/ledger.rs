@@ -1,18 +1,94 @@
-//! The grant ledger: single-use consumption and revocation, atomic under one lock.
+//! The grant ledger: single-use consumption and revocation, durable and atomic.
 //!
-//! Mirrors `egress::Ledger` (a dropped grant can never come back until its `exp`) with the two
-//! rules BORROWED-INTELLIGENCE.md adds: a `once` grant is consumed by the send it authorises (a
-//! retry or a fallback needs its own grant), and revocation blocks every later transfer. A
-//! revocation covers every grant issued at or before it, so it holds across a restart through
-//! [`Ledger::snapshot`] / [`Ledger::restore`]. The snapshot holds nonces, scopes and times only,
-//! never a payload.
+//! Mirrors `egress::Ledger` (a dropped grant can never come back until its `exp`) with the rules
+//! BORROWED-INTELLIGENCE.md adds: a `once` grant is consumed by the send it authorises (a retry or
+//! a fallback needs its own grant), and revocation blocks every later transfer.
+//!
+//! **Durability.** With a [`Persist`] sink ([`Ledger::open`]), every [`Ledger::consume`] and
+//! [`Ledger::revoke`] writes the new state *inside the same critical section*, before it returns.
+//! A write failure is an error: `consume` undoes its change and the send is refused, so a crash
+//! after a send can never reopen a consumed nonce, and a revoke is on disk before it returns. A
+//! revocation whose write failed still holds in memory (the safe side) and reports the error.
+//!
+//! **The send gate.** A sender holds [`Ledger::send_gate`] (shared) from its last revocation check
+//! until its bytes are written; [`Ledger::revoke`] takes the same gate exclusively. So a revocation
+//! either happens before the sender's check, which then refuses, or waits for the write to finish
+//! and applies to the next send. There is no window in which a revoked grant's bytes start after
+//! the revoke has returned. Delivered bytes cannot be recalled, as the design says.
+//!
+//! **Time.** The ledger keeps a high-water mark of every `now` it has seen and judges expiry and
+//! pruning by `max(now, mark)`, so a clock that steps backwards cannot resurrect an expired
+//! grant or forget a consumed nonce early.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, MutexGuard};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard};
 
 use serde_json::{json, Value};
 
-use crate::grant::{BorrowGrant, Usage};
+use crate::grant::{BorrowGrant, Usage, MAX_CLOCK_SKEW_MS, MAX_LIFETIME_MS};
+
+/// Where the ledger writes itself. `store` must be durable when it returns `Ok`.
+pub trait Persist: Send + Sync {
+    /// The saved state, or `None` when nothing was saved yet. A state that exists but cannot be
+    /// read is an error, never `None`.
+    fn load(&self) -> Result<Option<String>, String>;
+    fn store(&self, snapshot: &str) -> Result<(), String>;
+}
+
+/// A file store: write a temp file next to the target (mode 0600), fsync it, rename over the
+/// target, fsync the directory.
+#[derive(Debug, Clone)]
+pub struct FileStore {
+    path: PathBuf,
+}
+
+impl FileStore {
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self { path: path.into() }
+    }
+}
+
+impl Persist for FileStore {
+    fn load(&self) -> Result<Option<String>, String> {
+        match std::fs::read_to_string(&self.path) {
+            Ok(t) => Ok(Some(t)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("ledger file unreadable: {}", e.kind())),
+        }
+    }
+
+    fn store(&self, snapshot: &str) -> Result<(), String> {
+        use std::io::Write;
+        let err = |e: std::io::Error| format!("ledger write failed: {}", e.kind());
+        let mut tmp = self.path.clone().into_os_string();
+        tmp.push(".tmp");
+        let tmp = PathBuf::from(tmp);
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut f = opts.open(&tmp).map_err(err)?;
+        f.write_all(snapshot.as_bytes()).map_err(err)?;
+        f.sync_all().map_err(err)?;
+        drop(f);
+        std::fs::rename(&tmp, &self.path).map_err(err)?;
+        if let Some(dir) = self.path.parent() {
+            let dir = if dir.as_os_str().is_empty() {
+                std::path::Path::new(".")
+            } else {
+                dir
+            };
+            std::fs::File::open(dir)
+                .and_then(|d| d.sync_all())
+                .map_err(err)?;
+        }
+        Ok(())
+    }
+}
 
 /// What a revocation covers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,28 +97,43 @@ pub enum Scope {
     All,
     /// A company: every model behind this provider.
     Provider(String),
+    /// Everything served through this intermediary.
+    Intermediary(String),
     /// One model of one provider.
     Model { provider: String, model: String },
-    /// One grant.
+    /// One grant, by nonce, whatever its `iat`.
     Nonce(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Revocation {
     scope: Scope,
-    /// Every grant with `iat <= at` in scope is dead.
+    /// The time of the revocation.
     at: u64,
 }
 
 impl Revocation {
+    /// A nonce revocation kills that grant outright. The other scopes kill every grant in scope
+    /// with `iat <= at + MAX_CLOCK_SKEW_MS`: a grant minted before the revoke may carry an `iat`
+    /// up to the skew in the future (`grant::verify` accepts that), and it must not escape. The
+    /// price is that a *new* grant for the revoked scope needs `iat > at + MAX_CLOCK_SKEW_MS`
+    /// (see [`Ledger::grants_allowed_after`]).
     fn covers(&self, g: &BorrowGrant) -> bool {
-        g.iat <= self.at
-            && match &self.scope {
-                Scope::All => true,
-                Scope::Provider(p) => *p == g.provider,
-                Scope::Model { provider, model } => *provider == g.provider && *model == g.model,
-                Scope::Nonce(n) => *n == g.nonce,
-            }
+        let in_scope = match &self.scope {
+            Scope::Nonce(n) => return *n == g.nonce,
+            Scope::All => true,
+            Scope::Provider(p) => *p == g.provider,
+            Scope::Intermediary(v) => *v == g.intermediary,
+            Scope::Model { provider, model } => *provider == g.provider && *model == g.model,
+        };
+        in_scope && g.iat <= self.at.saturating_add(MAX_CLOCK_SKEW_MS)
+    }
+
+    /// Past this time no grant can still be alive (`iat <= at + skew`, `exp <= iat + lifetime`).
+    fn dead_after(&self) -> u64 {
+        self.at
+            .saturating_add(MAX_CLOCK_SKEW_MS)
+            .saturating_add(MAX_LIFETIME_MS)
     }
 }
 
@@ -52,6 +143,8 @@ pub enum LedgerError {
     /// A `once` grant that was already consumed.
     Replayed,
     Expired,
+    /// The state could not be made durable; nothing was sent or consumed.
+    Persist,
 }
 
 impl LedgerError {
@@ -60,83 +153,41 @@ impl LedgerError {
             LedgerError::Revoked => "grant was revoked",
             LedgerError::Replayed => "one-use grant was already consumed",
             LedgerError::Expired => "grant has expired",
+            LedgerError::Persist => "ledger could not be made durable",
         }
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 struct State {
     /// `once` nonces consumed -> the grant's `exp` (kept until then, so a replay stays refused).
     consumed: HashMap<String, u64>,
     revocations: Vec<Revocation>,
     /// nonce -> time of last successful use, for "last use" in the permission list.
     last_use: HashMap<String, u64>,
+    /// The latest time seen.
+    mark: u64,
 }
 
-#[derive(Debug, Default)]
-pub struct Ledger {
-    state: Mutex<State>,
-}
-
-impl Ledger {
-    pub fn new() -> Self {
-        Self::default()
+impl State {
+    fn prune(&mut self, now: u64) {
+        self.consumed.retain(|_, exp| *exp > now);
+        self.revocations.retain(|r| r.dead_after() > now);
     }
 
-    /// A poisoned lock is still used: the state is plain data, and refusing to answer would fail
-    /// open at the call sites that treat "no answer" as "go on".
-    fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// Records a revocation at `now_ms`. It also reaches grants minted a moment earlier in the same
-    /// millisecond (`iat <= at`), so a revoke never loses a race with a mint.
-    pub fn revoke(&self, scope: Scope, now_ms: u64) {
-        let mut st = self.lock();
-        st.revocations.push(Revocation { scope, at: now_ms });
-    }
-
-    /// Whether a revocation covers this grant right now. Read-only; used just before the bytes leave.
-    pub fn is_revoked(&self, g: &BorrowGrant) -> bool {
-        self.lock().revocations.iter().any(|r| r.covers(g))
-    }
-
-    /// Admits one send under `g`: not revoked, not expired, and (for `once`) not yet consumed, then
-    /// records the use. Check and record are one step under the lock, so two racing requests with
-    /// one `once` grant cannot both pass.
-    pub fn consume(&self, g: &BorrowGrant, now_ms: u64) -> Result<(), LedgerError> {
-        let mut st = self.lock();
-        st.consumed.retain(|_, exp| *exp > now_ms);
-        if st.revocations.iter().any(|r| r.covers(g)) {
-            return Err(LedgerError::Revoked);
-        }
-        if now_ms >= g.exp {
-            return Err(LedgerError::Expired);
-        }
-        if g.usage == Usage::Once && st.consumed.insert(g.nonce.clone(), g.exp).is_some() {
-            return Err(LedgerError::Replayed);
-        }
-        st.last_use.insert(g.nonce.clone(), now_ms);
-        Ok(())
-    }
-
-    /// When `nonce` was last used, for the permission list.
-    pub fn last_use(&self, nonce: &str) -> Option<u64> {
-        self.lock().last_use.get(nonce).copied()
-    }
-
-    /// Persisted state: consumed nonces and revocations. No payloads, no tokens.
-    pub fn snapshot(&self) -> String {
-        let st = self.lock();
-        let mut consumed: Vec<_> = st.consumed.iter().collect();
+    fn snapshot(&self) -> String {
+        let mut consumed: Vec<_> = self.consumed.iter().collect();
         consumed.sort();
-        let revs: Vec<Value> = st
+        let mut last: Vec<_> = self.last_use.iter().collect();
+        last.sort();
+        let revs: Vec<Value> = self
             .revocations
             .iter()
             .map(|r| {
                 let scope = match &r.scope {
                     Scope::All => json!({"k":"all"}),
                     Scope::Provider(p) => json!({"k":"provider","provider":p}),
+                    Scope::Intermediary(v) => json!({"k":"intermediary","via":v}),
                     Scope::Model { provider, model } => {
                         json!({"k":"model","provider":provider,"model":model})
                     }
@@ -146,32 +197,40 @@ impl Ledger {
             })
             .collect();
         json!({
-            "v": 1,
+            "v": 2,
+            "mark": self.mark,
             "consumed": consumed.iter().map(|(n, e)| json!([n, e])).collect::<Vec<_>>(),
+            "last_use": last.iter().map(|(n, t)| json!([n, t])).collect::<Vec<_>>(),
             "revocations": revs,
         })
         .to_string()
     }
 
-    /// Rebuilds a ledger from [`Ledger::snapshot`]. Anything unreadable is an error: the caller
-    /// must not start with an empty ledger and so forget a revocation.
-    pub fn restore(text: &str) -> Result<Self, String> {
+    fn parse(text: &str) -> Result<Self, String> {
         let v: Value = serde_json::from_str(text).map_err(|_| "ledger snapshot is not JSON")?;
-        if v.get("v").and_then(Value::as_u64) != Some(1) {
+        if v.get("v").and_then(Value::as_u64) != Some(2) {
             return Err("ledger snapshot version is not supported".into());
         }
         let bad = || "ledger snapshot is malformed".to_string();
-        let mut st = State::default();
-        for row in v
-            .get("consumed")
-            .and_then(Value::as_array)
-            .ok_or_else(bad)?
-        {
-            let pair = row.as_array().ok_or_else(bad)?;
-            let nonce = pair.first().and_then(Value::as_str).ok_or_else(bad)?;
-            let exp = pair.get(1).and_then(Value::as_u64).ok_or_else(bad)?;
-            st.consumed.insert(nonce.to_owned(), exp);
-        }
+        let mut st = State {
+            mark: v.get("mark").and_then(Value::as_u64).ok_or_else(bad)?,
+            ..State::default()
+        };
+        let pairs = |key: &str| -> Result<Vec<(String, u64)>, String> {
+            v.get(key)
+                .and_then(Value::as_array)
+                .ok_or_else(bad)?
+                .iter()
+                .map(|row| {
+                    let pair = row.as_array().ok_or_else(bad)?;
+                    let n = pair.first().and_then(Value::as_str).ok_or_else(bad)?;
+                    let t = pair.get(1).and_then(Value::as_u64).ok_or_else(bad)?;
+                    Ok((n.to_owned(), t))
+                })
+                .collect()
+        };
+        st.consumed = pairs("consumed")?.into_iter().collect();
+        st.last_use = pairs("last_use")?.into_iter().collect();
         for row in v
             .get("revocations")
             .and_then(Value::as_array)
@@ -188,6 +247,7 @@ impl Ledger {
             let scope = match sc.get("k").and_then(Value::as_str).ok_or_else(bad)? {
                 "all" => Scope::All,
                 "provider" => Scope::Provider(field("provider")?),
+                "intermediary" => Scope::Intermediary(field("via")?),
                 "model" => Scope::Model {
                     provider: field("provider")?,
                     model: field("model")?,
@@ -197,8 +257,183 @@ impl Ledger {
             };
             st.revocations.push(Revocation { scope, at });
         }
+        Ok(st)
+    }
+}
+
+pub struct Ledger {
+    gate: RwLock<()>,
+    state: Mutex<State>,
+    sink: Option<Arc<dyn Persist>>,
+}
+
+impl std::fmt::Debug for Ledger {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Ledger(..)")
+    }
+}
+
+impl Default for Ledger {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Ledger {
+    /// A ledger with no sink: nothing survives the process. Tests and the mock only; a host that
+    /// enables the feature must use [`Ledger::open`].
+    pub fn new() -> Self {
+        Self {
+            gate: RwLock::new(()),
+            state: Mutex::new(State::default()),
+            sink: None,
+        }
+    }
+
+    /// A durable ledger over `sink`, restored from what it holds. Unreadable saved state is an
+    /// error: the caller must not start empty and so forget a revocation.
+    pub fn open(sink: Arc<dyn Persist>) -> Result<Self, String> {
+        let state = match sink.load()? {
+            Some(text) => State::parse(&text)?,
+            None => State::default(),
+        };
         Ok(Self {
-            state: Mutex::new(st),
+            gate: RwLock::new(()),
+            state: Mutex::new(state),
+            sink: Some(sink),
         })
+    }
+
+    /// An in-memory ledger rebuilt from [`Ledger::snapshot`].
+    pub fn restore(text: &str) -> Result<Self, String> {
+        Ok(Self {
+            gate: RwLock::new(()),
+            state: Mutex::new(State::parse(text)?),
+            sink: None,
+        })
+    }
+
+    /// A poisoned lock is still used: the state is plain data, and refusing to answer would fail
+    /// open at the call sites that treat "no answer" as "go on".
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Held by a sender from its last revocation check until its bytes are written.
+    pub fn send_gate(&self) -> RwLockReadGuard<'_, ()> {
+        self.gate.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn persist(&self, st: &State) -> Result<(), LedgerError> {
+        match &self.sink {
+            Some(sink) => sink.store(&st.snapshot()).map_err(|_| LedgerError::Persist),
+            None => Ok(()),
+        }
+    }
+
+    /// Records a revocation. Waits for sends that are writing right now (the gate), so on return
+    /// nothing under this revocation is mid-flight and every later send sees it. It is durable
+    /// before it returns `Ok`; on a write failure it still applies in memory and returns
+    /// `Err(Persist)`.
+    pub fn revoke(&self, scope: Scope, now_ms: u64) -> Result<(), LedgerError> {
+        let _gate = self.gate.write().unwrap_or_else(|e| e.into_inner());
+        let mut st = self.lock();
+        let now = now_ms.max(st.mark);
+        st.mark = now;
+        st.revocations.push(Revocation { scope, at: now });
+        self.persist(&st)
+    }
+
+    /// Whether a revocation covers this grant right now. Read-only.
+    pub fn is_revoked(&self, g: &BorrowGrant) -> bool {
+        self.lock().revocations.iter().any(|r| r.covers(g))
+    }
+
+    /// The earliest `iat` a new grant for this provider and intermediary can carry and not be
+    /// caught by a standing revocation (revoke time plus the clock skew, plus one).
+    pub fn grants_allowed_after(&self, provider: &str, intermediary: &str, model: &str) -> u64 {
+        let probe = |iat: u64| BorrowGrant {
+            account: String::new(),
+            provider: provider.to_owned(),
+            intermediary: intermediary.to_owned(),
+            model: model.to_owned(),
+            endpoint: String::new(),
+            purpose: String::new(),
+            project: String::new(),
+            categories: Vec::new(),
+            usage: Usage::Window,
+            iat,
+            exp: iat,
+            nonce: String::new(),
+        };
+        let st = self.lock();
+        st.revocations
+            .iter()
+            .filter(|r| !matches!(r.scope, Scope::Nonce(_)) && r.covers(&probe(0)))
+            .map(|r| r.at.saturating_add(MAX_CLOCK_SKEW_MS).saturating_add(1))
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Non-consuming look: revoked, expired, or an already-consumed `once` grant. Lets the caller
+    /// refuse before it opens a connection; [`Ledger::consume`] is the authority.
+    pub fn check(&self, g: &BorrowGrant, now_ms: u64) -> Result<(), LedgerError> {
+        let st = self.lock();
+        let now = now_ms.max(st.mark);
+        if st.revocations.iter().any(|r| r.covers(g)) {
+            return Err(LedgerError::Revoked);
+        }
+        if now >= g.exp {
+            return Err(LedgerError::Expired);
+        }
+        if g.usage == Usage::Once && st.consumed.get(&g.nonce).is_some_and(|exp| *exp > now) {
+            return Err(LedgerError::Replayed);
+        }
+        Ok(())
+    }
+
+    /// Admits one send under `g`: not revoked, not expired, and (for `once`) not yet consumed,
+    /// then records the use durably. Check, record and write are one step under the lock, so two
+    /// racing requests with one `once` grant cannot both pass, and a use that could not be made
+    /// durable is undone and refused.
+    pub fn consume(&self, g: &BorrowGrant, now_ms: u64) -> Result<(), LedgerError> {
+        let mut st = self.lock();
+        let now = now_ms.max(st.mark);
+        st.mark = now;
+        st.prune(now);
+        if st.revocations.iter().any(|r| r.covers(g)) {
+            return Err(LedgerError::Revoked);
+        }
+        if now >= g.exp {
+            return Err(LedgerError::Expired);
+        }
+        if g.usage == Usage::Once && st.consumed.contains_key(&g.nonce) {
+            return Err(LedgerError::Replayed);
+        }
+        let prev_use = st.last_use.insert(g.nonce.clone(), now);
+        if g.usage == Usage::Once {
+            st.consumed.insert(g.nonce.clone(), g.exp);
+        }
+        if let Err(e) = self.persist(&st) {
+            if g.usage == Usage::Once {
+                st.consumed.remove(&g.nonce);
+            }
+            match prev_use {
+                Some(t) => st.last_use.insert(g.nonce.clone(), t),
+                None => st.last_use.remove(&g.nonce),
+            };
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// When `nonce` was last used, for the permission list.
+    pub fn last_use(&self, nonce: &str) -> Option<u64> {
+        self.lock().last_use.get(nonce).copied()
+    }
+
+    /// The state as saved: consumed nonces, revocations, last uses. No payloads, no tokens.
+    pub fn snapshot(&self) -> String {
+        self.lock().snapshot()
     }
 }

@@ -417,6 +417,7 @@ dependencies = [
  "provider-egress",
  "serde_json",
  "sha2",
+ "unicode-normalization",
 ]
 
 [[package]]

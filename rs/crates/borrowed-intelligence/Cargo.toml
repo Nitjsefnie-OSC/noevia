@@ -23,6 +23,8 @@ prompt-framing = { path = "../prompt-framing" }
 provider-egress = { path = "../provider-egress" }
 serde_json = "1"
 sha2 = "0.10"
+# NFKC for the scan; already used by server-projects, server-export and research-core.
+unicode-normalization = "0.1"
 
 [dev-dependencies]
 borrowed-intelligence = { path = ".", features = ["testing"] }

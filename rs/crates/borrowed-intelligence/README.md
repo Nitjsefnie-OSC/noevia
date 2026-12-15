@@ -1,0 +1,62 @@
+# borrowed-intelligence (v4 buildout 1F)
+
+Owner-controlled borrowed intelligence on a **mock loopback endpoint only**. Library, default OFF,
+wired to nothing: it adds no switch, changes no switch inventory and is not called by
+`noevia-server`. Wiring it in, or any setting that turns it on, needs separate security approval.
+
+Design source: `sources/BORROWED-INTELLIGENCE.md` (owner idea and endorsed design, 2026-12-11) and
+`Goal-v4-proposal/BUILDOUTS.md` section 1F.
+
+## How the design maps to code
+
+| Design rule | Where |
+|---|---|
+| Grant per provider, intermediary, model, endpoint, purpose, project, data category, expiry; once or until expiry | `grant.rs` (`BorrowGrant`, `Usage`) |
+| The serving endpoint is shown and bound, not a label | `boundary::Registry`: the grant names an endpoint **id**; address, provider, intermediary and model come from the trusted registry, never from the caller |
+| Selective read access; read access is separate from tools, actions, payments | no tool/action/payment field exists; `tools::handle_proposals` refuses every proposal and tool proposals are crate-private |
+| Smallest relevant packet from goal, evidence, constraints, prior attempts, expected result | `packet::compile`, closed `Category` list |
+| Consent before context, attachments, tool results, retries; a fallback needs its own grant | `boundary::Borrower::dispatch`, one path for every attempt; a grant serves one attempt per `run`, a `window` grant included |
+| On denial or expiry continue locally; revocation cancels pending sends | `Borrower::run`; `Ledger::send_gate` makes the last check and the write one critical section against `revoke` |
+| Revocation and use survive a restart | `Ledger::open` with a `Persist` sink: consume and revoke are written inside the lock before they return; a failed write refuses the send |
+| Record decision metadata without payloads | `Decision`, `Ledger::snapshot`; `Debug` of items, requests, packets and attempts is redacted |
+| Existing Brain egress and sealed Diary rules stay binding | required `Source` on every item (`Unknown`, `Diary`, held `Brain` are withheld); `provider_egress::egress_refusal`; origin project must equal the grant's project |
+| Never expose passwords, card details, raw credentials | `packet::credential_values` (cards in windows, prefixed keys, JWTs, labelled values, entropy); values are also deny-listed |
+
+## Reuse of the `ngr1` egress grants
+
+Same pattern as `egress::grant` (docs/egress-grant-contract.md): canonical payload in a fixed key
+order, HMAC-SHA256 over `prefix + base64url(payload)` checked in constant time **before** parsing,
+exactly one valid encoding, strict base64url (`egress::b64url_*`), 22-character nonces from 16
+random bytes (`nonce_from`), `Debug` of the key redacted, time and randomness injected. Differences,
+on purpose:
+
+- Prefix `nbi1.` and key label `borrowed-intelligence-grant`, so an egress grant never verifies here.
+- No `act`/`idle`/`task`/`hosts`; the fields are the binding listed above plus `use` (`once`|`window`).
+- Revocation is durable ledger state (all / provider / intermediary / model / one grant), not a
+  signed revoke token. A nonce revocation ignores `iat`; the other scopes cover grants with
+  `iat <= revoke time + clock skew`, so a grant minted just before the revoke with a future `iat`
+  cannot escape. A new grant for a revoked scope needs `iat` after that
+  (`Ledger::grants_allowed_after`).
+
+## The scan, and what it cannot do
+
+Withheld text and credential values form a deny list matched on a normalised form (invisible
+characters out, NFKC, lower-case, whitespace out). It is applied to each item, to the joined item
+texts and to the final bytes. Text too large to scan is withheld or refuses the send; it is never
+skipped. It catches verbatim text and excerpts of 24+ characters or 12+ character tokens, in any case,
+spacing or wrapping. It does **not** catch paraphrase, look-alike (confusable) characters from other
+scripts, or an encoding such as base64. The category grant and the source rules are the primary
+controls; the scan is the second line. A quoting item is withheld whole, not redacted to a span.
+
+## Provenance, verification and rollback (1F: "retain only independently verified procedures")
+
+- 1F retains **no** learned procedure, skill, tool or memory: nothing in this crate stores or
+  replays a borrowed model's output as a method. Any later retention path must record the grant
+  that produced it (provider, model, purpose, project), the verification that cleared it and how to
+  remove it; the `Decision` record already carries the first part, without payloads.
+- Verification: the tests in `tests/` run against the loopback mock with synthetic markers.
+  `tests/review_fixes.rs` has one or more tests per finding of the T2 security review of #3910;
+  independent review is by L0 before merge.
+- Rollback: the feature is off by default and unreferenced, so rollback is leaving the flag off or
+  reverting the commits that add the crate and its `Cargo.lock` entry. No data, schema, setting or
+  deployed service changes with it. The ledger file a host chooses is the only state it would write.

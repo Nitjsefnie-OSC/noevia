@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! token   = "nbi1." base64url(payload) "." base64url(HMAC-SHA256(key, "nbi1." base64url(payload)))
-//! payload = {"v":1,"acct":…,"provider":…,"via":…,"model":…,"purpose":…,"project":…,
+//! payload = {"v":1,"acct":…,"provider":…,"via":…,"model":…,"ep":…,"purpose":…,"project":…,
 //!            "cats":[…],"use":"once"|"window","iat":…,"exp":…,"nonce":…}
 //! ```
 //!
@@ -14,8 +14,9 @@
 //! so there is exactly one valid encoding of a grant and an extra field (for example a tool
 //! permission) makes the token malformed rather than ignored.
 //!
-//! A grant binds one account, provider, intermediary (`direct` when there is none), model,
-//! purpose, project and set of data categories, plus an expiry. It never carries tool, action or
+//! A grant binds one account, provider, intermediary (`direct` when there is none), model, the
+//! endpoint id (`ep`, resolved to an address by the host's trusted registry, so a label alone never
+//! selects where bytes go), purpose, project and set of data categories, plus an expiry. It never carries tool, action or
 //! payment authority: the design separates read access from those, and there is no field for them.
 //! A different prefix and key label from `ngr1` keep an egress grant from ever passing here.
 
@@ -143,6 +144,8 @@ pub struct BorrowGrant {
     /// The intermediary serving the model, or [`DIRECT`].
     pub intermediary: String,
     pub model: String,
+    /// The registered endpoint this grant is for (see `boundary::Registry`).
+    pub endpoint: String,
     pub purpose: String,
     pub project: String,
     /// Sorted, unique, non-empty.
@@ -204,6 +207,7 @@ fn well_formed(g: &BorrowGrant) -> bool {
         && valid_ident(&g.provider)
         && valid_ident(&g.intermediary)
         && valid_ident(&g.model)
+        && valid_ident(&g.endpoint)
         && valid_ident(&g.purpose)
         && valid_ident(&g.project)
         && cats_ok
@@ -222,11 +226,12 @@ pub fn canonical_payload(g: &BorrowGrant) -> String {
         .collect::<Vec<_>>()
         .join(",");
     format!(
-        "{{\"v\":1,\"acct\":\"{}\",\"provider\":\"{}\",\"via\":\"{}\",\"model\":\"{}\",\"purpose\":\"{}\",\"project\":\"{}\",\"cats\":[{}],\"use\":\"{}\",\"iat\":{},\"exp\":{},\"nonce\":\"{}\"}}",
+        "{{\"v\":1,\"acct\":\"{}\",\"provider\":\"{}\",\"via\":\"{}\",\"model\":\"{}\",\"ep\":\"{}\",\"purpose\":\"{}\",\"project\":\"{}\",\"cats\":[{}],\"use\":\"{}\",\"iat\":{},\"exp\":{},\"nonce\":\"{}\"}}",
         g.account,
         g.provider,
         g.intermediary,
         g.model,
+        g.endpoint,
         g.purpose,
         g.project,
         cats,
@@ -235,6 +240,13 @@ pub fn canonical_payload(g: &BorrowGrant) -> String {
         g.exp,
         g.nonce
     )
+}
+
+/// A grant nonce from 16 random bytes: base64url without padding, 22 characters, the same shape
+/// the egress issuer gives `ngr1` nonces. The caller supplies the randomness (the server's
+/// injected source), so tests stay deterministic.
+pub fn nonce_from(random: &[u8; 16]) -> String {
+    b64url_encode(random)
 }
 
 /// Signs a grant. Returns None when the grant breaks a field rule. The noevia server mints in
@@ -332,6 +344,7 @@ fn parse_payload(bytes: &[u8]) -> Result<BorrowGrant, GrantError> {
         provider: s("provider")?,
         intermediary: s("via")?,
         model: s("model")?,
+        endpoint: s("ep")?,
         purpose: s("purpose")?,
         project: s("project")?,
         categories,

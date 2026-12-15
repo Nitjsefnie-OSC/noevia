@@ -26,6 +26,7 @@ pub struct MockRemote {
     addr: SocketAddr,
     received: Arc<Mutex<Vec<Vec<u8>>>>,
     stop: Arc<std::sync::atomic::AtomicBool>,
+    connections: Arc<std::sync::atomic::AtomicUsize>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -37,13 +38,21 @@ impl MockRemote {
         let received: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (r, st) = (received.clone(), stop.clone());
+        let connections = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let conns = connections.clone();
         let thread = std::thread::spawn(move || {
             while !st.load(std::sync::atomic::Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((mut s, _)) => {
                         let _ = s.set_nonblocking(false);
                         let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+                        conns.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         let raw = read_request(&mut s);
+                        if raw.is_empty() {
+                            // A connection that sent nothing (the sender was stopped before it
+                            // wrote) is counted as a connection, not as a request.
+                            continue;
+                        }
                         if let Ok(mut g) = r.lock() {
                             g.push(raw);
                         }
@@ -62,6 +71,7 @@ impl MockRemote {
             addr,
             received,
             stop,
+            connections,
             thread: Some(thread),
         })
     }
@@ -78,6 +88,11 @@ impl MockRemote {
     /// All received bytes joined.
     pub fn all_bytes(&self) -> Vec<u8> {
         self.received().concat()
+    }
+
+    /// Connections accepted, including ones that sent nothing.
+    pub fn connection_count(&self) -> usize {
+        self.connections.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     pub fn request_count(&self) -> usize {

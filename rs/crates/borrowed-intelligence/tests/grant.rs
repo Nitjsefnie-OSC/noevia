@@ -21,6 +21,7 @@ fn grant() -> BorrowGrant {
         provider: "mockco".into(),
         intermediary: DIRECT.into(),
         model: "mock-large".into(),
+        endpoint: "ep-main".into(),
         purpose: "review".into(),
         project: "proj-1".into(),
         categories: vec![Category::Goal, Category::Memory],
@@ -38,7 +39,7 @@ fn round_trip_and_canonical_form() {
     assert_eq!(verify(&key(), t.as_bytes(), NOW + 1).unwrap(), grant());
     assert_eq!(
         canonical_payload(&grant()),
-        r#"{"v":1,"acct":"acct-1","provider":"mockco","via":"direct","model":"mock-large","purpose":"review","project":"proj-1","cats":["goal","memory"],"use":"once","iat":1800000000000,"exp":1800003600000,"nonce":"nnnnnnnnnnnnnnnnnnnnnn"}"#
+        r#"{"v":1,"acct":"acct-1","provider":"mockco","via":"direct","model":"mock-large","ep":"ep-main","purpose":"review","project":"proj-1","cats":["goal","memory"],"use":"once","iat":1800000000000,"exp":1800003600000,"nonce":"nnnnnnnnnnnnnnnnnnnnnn"}"#
     );
 }
 
@@ -133,4 +134,16 @@ fn key_debug_is_redacted_and_hex_parses() {
     let hex = "00".repeat(32);
     assert!(BorrowKey::from_hex(&format!("{hex}\n")).is_ok());
     assert!(BorrowKey::from_hex("abc").is_err());
+}
+
+#[test]
+fn nonce_from_sixteen_bytes_is_a_valid_nonce() {
+    let n = nonce_from(&[0xab; 16]);
+    assert_eq!(n.len(), 22);
+    let g = BorrowGrant {
+        nonce: n,
+        ..grant()
+    };
+    let t = mint(&key(), &g).unwrap();
+    assert_eq!(verify(&key(), t.as_bytes(), NOW + 1).unwrap(), g);
 }
