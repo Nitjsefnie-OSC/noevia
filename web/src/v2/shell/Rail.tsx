@@ -420,7 +420,7 @@ function ChatList({ surface, collapsed, rail, nav }: { surface: Surface | null; 
 }
 
 /** Agents' list: the one New task entry lives in the primary slot above; here are Workflows (while n8n answers), the recent runs and the global Stop. */
-function AgentsList({ surface, collapsed, agentNav, nav, onNavigate }: { surface: Surface | null; collapsed: boolean; agentNav: AgentNav; nav: Nav; onNavigate?: () => void }) {
+function AgentsList({ surface, collapsed, agentNav, nav, onNavigate, stopFirst }: { surface: Surface | null; collapsed: boolean; agentNav: AgentNav; nav: Nav; onNavigate?: () => void; stopFirst?: boolean }) {
   const t = useT();
   const parts = useHashParts();
   const onAgents = surface === 'agents';
@@ -429,8 +429,20 @@ function AgentsList({ surface, collapsed, agentNav, nav, onNavigate }: { surface
   const stop = useAgentStop();
   const { needsYou } = useActiveTasks();
   const workflowsOn = (agentNav.items ?? DEFAULT_LAYOUT.agentRail).some((e) => e.id === 'workflows' && e.visible);
+  const stopSection = stop.shown && (
+        // The global Stop sits in the rail, outside the Agents page's own layout, so it is always one step away in Agents.
+        <section aria-label={t('rail.agent.controls')} data-agent-stop={stop.paused ? 'paused' : 'running'} className={cn('flex flex-col gap-0.5', stopFirst ? 'border-b border-border pb-3' : 'border-t border-border pt-3')}>
+          {stop.paused
+            ? <RailRow icon={Play} label={t('rail.agent.resume')} collapsed={collapsed} disabled={stop.busy} onClick={stop.resume}
+                trailing={<span className="text-xs text-warning">{t('rail.agent.pausedBadge')}</span>} />
+            : <RailRow icon={OctagonX} label={t('rail.agent.stop')} collapsed={collapsed} danger disabled={stop.busy} onClick={stop.askStop} />}
+          {!collapsed && <p role="status" className={cn('px-2 text-xs', stop.note?.tone === 'error' ? 'text-danger' : 'text-fg-subtle')}>{stop.note?.text ?? ''}</p>}
+          {stop.dialog}
+        </section>
+  );
   return (
     <>
+      {stopFirst && stopSection}
       {/* The task list is its own page (#/agents/tasks), a different one from New task, which is the Agents home with the composer. */}
       <RailRow icon={ListChecks} label={t('rail.agent.tasks')} collapsed={collapsed} active={onAgents && parts[0] === 'tasks' && !openRun}
         onClick={() => nav('agents', 'tasks')}
@@ -451,17 +463,7 @@ function AgentsList({ surface, collapsed, agentNav, nav, onNavigate }: { surface
           ))}
         </section>
       )}
-      {stop.shown && (
-        // The global Stop sits in the rail, outside the Agents page's own layout, so it is always one step away in Agents.
-        <section aria-label={t('rail.agent.controls')} data-agent-stop={stop.paused ? 'paused' : 'running'} className="flex flex-col gap-0.5 border-t border-border pt-3">
-          {stop.paused
-            ? <RailRow icon={Play} label={t('rail.agent.resume')} collapsed={collapsed} disabled={stop.busy} onClick={stop.resume}
-                trailing={<span className="text-xs text-warning">{t('rail.agent.pausedBadge')}</span>} />
-            : <RailRow icon={OctagonX} label={t('rail.agent.stop')} collapsed={collapsed} danger disabled={stop.busy} onClick={stop.askStop} />}
-          {!collapsed && <p role="status" className={cn('px-2 text-xs', stop.note?.tone === 'error' ? 'text-danger' : 'text-fg-subtle')}>{stop.note?.text ?? ''}</p>}
-          {stop.dialog}
-        </section>
-      )}
+      {!stopFirst && stopSection}
     </>
   );
 }
@@ -481,7 +483,7 @@ function DiaryList({ collapsed }: { collapsed: boolean }) {
 
 /**
  * The slot under Search that follows the mode: New chat, New task, or nothing in Diary (its list is the two things you do there).
- * Agents' New task is one entry (it used to be two, "New task" and "Tasks", which went to the same page): it opens the composer.
+ * Agents' New task opens the composer; the Tasks row under it is the task list page (#/agents/tasks), a different page.
  */
 export function RailPrimary({ mode, collapsed, onNavigate }: { mode: RailMode; collapsed: boolean; onNavigate?: () => void }) {
   const t = useT();
@@ -502,13 +504,15 @@ export function RailPrimary({ mode, collapsed, onNavigate }: { mode: RailMode; c
 }
 
 /** The mode's own list: the only part of the rail that differs between Chat, Agents and Diary. */
-export function RailList({ mode, surface, collapsed, rail, agentNav, onNavigate }: {
+export function RailList({ mode, surface, collapsed, rail, agentNav, onNavigate, stopFirst }: {
   mode: RailMode; surface: Surface | null; collapsed: boolean; rail: RailEntry[]; agentNav: AgentNav; onNavigate?: () => void;
+  /** The phone drawer is the only way to Stop all there, so it puts the control first, where it is seen without scrolling. */
+  stopFirst?: boolean;
 }) {
   const nav: Nav = (s, sub) => { go(s, sub); onNavigate?.(); };
   return (
     <div data-rail-list={mode} className="flex flex-col gap-3 pb-3">
-      {mode === 'agents' ? <AgentsList surface={surface} collapsed={collapsed} agentNav={agentNav} nav={nav} onNavigate={onNavigate} />
+      {mode === 'agents' ? <AgentsList surface={surface} collapsed={collapsed} agentNav={agentNav} nav={nav} onNavigate={onNavigate} stopFirst={stopFirst} />
         : mode === 'diary' ? <DiaryList collapsed={collapsed} />
         : <ChatList surface={surface} collapsed={collapsed} rail={rail} nav={nav} />}
     </div>

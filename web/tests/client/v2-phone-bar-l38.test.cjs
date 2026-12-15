@@ -161,7 +161,7 @@ test('Stop all agents is one tap away on a phone, not in More: the Agents page m
     await phoneShell(d, { settled: 600 });
     assert.equal(d.q('[data-more-sheet]'), null);
     // One tap on the menu button of the Agents page: the drawer shows the Agents list with its Stop control, ready to press.
-    await d.click(d.q('button[aria-label="Chats and projects"]'));
+    await d.click(d.q('button.menu-btn'));
     const stop = await d.waitFor(() => d.byText('[data-agent-stop] button', 'Stop all agents'), { what: 'Stop all agents in the drawer' });
     assert.ok(stop, 'Stop all agents is in the drawer one tap from the Agents page');
     await d.click(stop);
@@ -192,6 +192,92 @@ test('while an agent is running, the Running section header on the Agents page c
   // Not on a wide screen: the rail already has it, and the home page must not repeat it.
   const src = fs.readFileSync(path.join(V2, 'surfaces', 'AgentHome.tsx'), 'utf8');
   assert.match(src, /\{isMobile && <RunningStop \/>\}/, 'drawn only on a phone');
+});
+
+test('T2 M1: the phone drawer button and title say what the drawer holds in this mode (Agents, Chats, Diary), not "Chats and projects" everywhere', async () => {
+  for (const [hash, name] of [['#/agents', 'Agents'], ['#/chat', 'Chats'], ['#/diary', 'Diary']]) {
+    await withDom(server, { role: 'admin', hash, handler }, async (d) => {
+      await phoneShell(d, { settled: 500 });
+      const btn = d.q('button.menu-btn');
+      assert.ok(btn, `${hash}: the drawer button`);
+      assert.equal(btn.getAttribute('aria-label'), name, `${hash}: the drawer button's name`);
+      await d.click(btn);
+      const dlg = await d.waitFor(() => d.q('[role="dialog"]'), { what: 'the drawer' });
+      assert.equal(dlg.querySelector('h2').textContent.trim(), name, `${hash}: the drawer title`);
+      assert.doesNotMatch(dlg.textContent, /Chats and projects/);
+    });
+  }
+});
+
+test('T2 M1: in Agents mode "Stop all agents" is the first thing in the drawer list, under a clear label, above Tasks', async () => {
+  await withDom(server, { role: 'admin', hash: '#/agents', handler }, async (d) => {
+    await phoneShell(d, { settled: 600 });
+    await d.click(d.q('button.menu-btn'));
+    const list = await d.waitFor(() => d.q('[data-rail-list="agents"]'), { what: 'the Agents list' });
+    await d.waitFor(() => list.querySelector('[data-agent-stop]'), { what: 'the Stop control' });
+    const first = list.firstElementChild;
+    assert.equal(first.getAttribute('data-agent-stop') !== null, true, 'the Stop section comes first');
+    assert.match(first.textContent, /Stop all agents/);
+    const dlg = d.q('[role="dialog"]');
+    assert.match(dlg.querySelector('[id^="radix-"][id*="description"], p')?.textContent || dlg.textContent, /Stop all agents/, 'the drawer says it holds Stop all agents');
+    assert.equal(dlg.querySelectorAll('[data-agent-stop]').length, 1, 'once');
+  });
+  // The desktop rail keeps it last (the rail is a column of navigation; the phone drawer is the only way to it).
+  const src = fs.readFileSync(path.join(V2, 'shell', 'AppShell.tsx'), 'utf8');
+  assert.match(src, /onNavigate=\{\(\) => setHistoryOpen\(false\)\} stopFirst \/>/, 'only the phone drawer asks for Stop first');
+});
+
+test('T2 M2/L1: on a phone the drawer rows (New task, Tasks, Workflows, recent runs, Stop all agents) and both profile buttons are 44 px tall', () => {
+  const css = fs.readFileSync(path.join(V2, 'tokens.css'), 'utf8');
+  assert.match(css, /\[data-history-rows\] \.nav-i, \[data-history-rows\] \.recent \{ min-height: 44px \}/, 'drawer rows');
+  assert.match(css, /\.more-account \.profile, \.history-foot \.profile \{ min-height: 44px/, 'profile buttons in More and in the drawer');
+  const src = fs.readFileSync(path.join(V2, 'shell', 'AppShell.tsx'), 'utf8');
+  assert.match(src, /<ScrollArea className="flex-1 px-2" data-history-rows="">/, 'the drawer list carries the marker');
+  assert.match(src, /className="history-foot border-t border-border p-3"/);
+});
+
+test('T2 L2/L3: More names its apps group "Apps" (not "Workspaces", one letter from "Workspace"), and an open app keeps "Open in a new tab" there', async () => {
+  await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
+    await phoneShell(d, { settled: 700 });
+    await openMore(d);
+    const labels = [...d.q('[data-more-sheet]').querySelectorAll('.more-label')].map((n) => n.textContent.trim());
+    assert.deepEqual(labels.slice(0, 2), ['Apps', 'Workspace'], 'the apps group is "Apps", then the "Workspace" group');
+    assert.equal(d.q('[data-more-new-tab]'), null, 'no new-tab row while Noevia itself is open');
+  });
+  await withDom(server, { role: 'admin', hash: '#/workspace/hermes', handler }, async (d) => {
+    await phoneShell(d, { settled: 700 });
+    await openMore(d);
+    const link = d.q('[data-more-sheet] a[data-more-new-tab]');
+    assert.ok(link, 'an open app has its own-tab link in More');
+    assert.equal(link.getAttribute('href'), '/app/hermes/');
+    assert.equal(link.getAttribute('target'), '_blank');
+    assert.match(link.getAttribute('rel'), /noopener/);
+    assert.match(link.textContent, /Open in a new tab/);
+  });
+});
+
+test('T2 L4: a running task\'s stop button reads "Stop" (named for its task), not "Cancel"', async () => {
+  const now = Date.now();
+  const running = { id: 'r-live', title: 'Synthetic running task', channel: 'tasks', state: 'running', bucket: 'active', elapsedMs: 1000, createdAt: now - 1000, archived: false };
+  const withRun = (rel) => (rel.startsWith('/api/agents/runs') ? { runs: [running] } : handler(rel));
+  await withDom(server, { role: 'admin', hash: '#/agents', handler: withRun }, async (d) => {
+    await phoneShell(d, { settled: 600 });
+    const row = await d.waitFor(() => d.q('[data-agent-section="running"] [data-agent-row] [data-agent-action="ghost"]'), { what: 'the row button' });
+    assert.equal(row.textContent.trim(), 'Stop');
+    assert.equal(row.getAttribute('aria-label'), 'Stop Synthetic running task');
+    assert.doesNotMatch(d.q('[data-agent-section="running"]').textContent, /Cancel/);
+  });
+});
+
+test('T2 L2-3976: the Engine page has one name, "Models", in the pill, the rail palette, More and the Settings list', async () => {
+  await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
+    await phoneShell(d, { settled: 600 });
+    const pill = d.q('[data-engine-entry] button');
+    assert.ok(pill, 'the engine pill');
+    const name = pill.getAttribute('aria-label') || pill.textContent;
+    assert.match(name, /Models/, `the pill is named Models (${name})`);
+    assert.doesNotMatch(name, /Engine/);
+  });
 });
 
 test('the Simple preset has the same bar (no Chat / Tasks / Make bar) and keeps Make in More', async () => {

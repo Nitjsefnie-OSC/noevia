@@ -75,7 +75,7 @@ test('phone: More lists Projects under Workspace and Models under System, with t
 test('phone: the sidebar (hamburger) has no Chat, Agents, Diary or Engine entries', async () => {
   await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
     await phone(d);
-    await d.click(d.q('button[aria-label="Chats and projects"]'));
+    await d.click(d.q('button[aria-label="Chats"]'));
     const dlg = d.q('[role="dialog"]');
     assert.ok(dlg, 'the sidebar sheet is open');
     assert.match(dlg.textContent, /Live chat/, 'it still lists chats');

@@ -210,6 +210,8 @@ export const SV_SE_AGENTS: Record<AgentsKey, string> = {
   "agents.home.emptyCodeBody": "Inga koduppgifter är aktiva just nu. Starta en från ett projekt.",
   "agents.home.reviewRequest": "Granska",
   "agents.home.hideRequest": "Dölj",
+  "agents.home.stopRun": "Stoppa",
+  "agents.home.stopRunNamed": "Stoppa {name}",
   "agents.home.openRun": "Öppna i Uppgifter",
   "agents.home.recapSummary": "{finished} klara · {outputs} resultat · {needs} behöver dig",
   "agents.home.navAria": "Agentsektioner",

@@ -210,6 +210,8 @@ export const PT_BR_AGENTS: Record<AgentsKey, string> = {
   "agents.home.emptyCodeBody": "Nenhuma tarefa de código está ativa agora. Inicie uma em um projeto.",
   "agents.home.reviewRequest": "Revisar",
   "agents.home.hideRequest": "Ocultar",
+  "agents.home.stopRun": "Parar",
+  "agents.home.stopRunNamed": "Parar {name}",
   "agents.home.openRun": "Abrir em Tarefas",
   "agents.home.recapSummary": "{finished} concluídas · {outputs} resultados · {needs} precisam de você",
   "agents.home.navAria": "Seções de agentes",

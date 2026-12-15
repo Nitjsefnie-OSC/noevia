@@ -1,6 +1,6 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useActiveTasks } from '../data/active-tasks';
-import { Bot, BookOpen, Cpu, FolderKanban, LayoutGrid, ListChecks, MessageSquare, MoreHorizontal, Search, Users, Workflow, X } from 'lucide-react';
+import { Bot, BookOpen, Cpu, ExternalLink, FolderKanban, LayoutGrid, ListChecks, MessageSquare, MoreHorizontal, Search, Users, Workflow, X } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Button } from '../components/ui/button';
 import { useIsMobile, useIsTablet, useIsWide } from '../lib/use-mobile';
@@ -127,6 +127,9 @@ export function AppShell() {
   // One rule for the switch, the rail and the phone bar: the mode above. A page that belongs to no mode (Settings, Engine) keeps the mode you were in, so opening
   // Settings from Agents keeps the Agents rail (L38-008).
   const railMode = railModeOf(switchMode);
+  // M1 (T2): the phone's drawer button and title name what the drawer holds in this mode (Agents: tasks, runs and Stop all; Chat: chats and projects; Diary: journal and files).
+  const historyLabel = railMode === 'agents' ? t(MODE_LABEL.agent) : railMode === 'diary' ? surfaceLabel(t, 'diary') : t('shell.openHistory');
+  const historyHint = t(railMode === 'agents' ? 'shell.sheetDescriptionAgents' : railMode === 'diary' ? 'shell.sheetDescriptionDiary' : 'shell.sheetDescription');
   const onAgentsHome = surface === 'agents' && !activeApp;
   const aiProbed = useAiProbeSettled();
   const areasSettled = useAreas().settled;
@@ -281,11 +284,12 @@ export function AppShell() {
     inspectorOpen: small ? smallInspector : inspectorOpen,
     setInspectorOpen: (open) => (small ? setSmallInspector(open) : setInspectorOpen(open)),
     openHistory: () => setHistoryOpen(true),
+    historyLabel,
     openSettings: (category) => openSettingsPage(category),
     closeSettings: () => closeSettingsPage(),
     layout,
     setLayout: layoutState.setLayout,
-  }), [isMobile, isTablet, small, smallInspector, inspectorOpen, setInspectorOpen, layout, layoutState.setLayout]);
+  }), [isMobile, isTablet, small, smallInspector, inspectorOpen, setInspectorOpen, layout, layoutState.setLayout, historyLabel]);
 
   return (
     <TooltipProvider delayDuration={300} disableHoverableContent>
@@ -437,17 +441,17 @@ export function AppShell() {
                 {/* #357: the rail header's Search button does not exist on a phone, so the drawer carries its own. It asks the chat list below
                     (the same filter field Ctrl/Cmd+K opens) to show and focus its field. L31: title, Search and Close share one bar row, centred on one line. */}
                 <div className="history-head">
-                  <SheetTitle className="min-w-0 flex-1 truncate p-0 text-base font-semibold">{t('shell.openHistory')}</SheetTitle>
+                  <SheetTitle className="min-w-0 flex-1 truncate p-0 text-base font-semibold">{historyLabel}</SheetTitle>
                   <button type="button" className="icon-btn min-h-touch min-w-touch" aria-label={t('rail.searchChats')} data-rail-search onClick={() => { setHistoryOpen(false); openPalette(); }}><Search className="i" strokeWidth={1.75} /></button>
                   <SheetClose className="icon-btn" aria-label={t('common.close')}><X className="i" strokeWidth={1.75} /></SheetClose>
                 </div>
-                <SheetDescription>{t('shell.sheetDescription')}</SheetDescription>
-                <ScrollArea className="flex-1 px-2">
+                <SheetDescription>{historyHint}</SheetDescription>
+                <ScrollArea className="flex-1 px-2" data-history-rows="">
                   {/* The same rail as on a desktop: the mode's primary action and list. The modes themselves are in the bottom bar. */}
                   <RailPrimary mode={railMode} collapsed={false} onNavigate={() => setHistoryOpen(false)} />
-                  <RailList mode={railMode} surface={navSurface} collapsed={false} rail={layout.rail} agentNav={{ health, items: layout.agentRail, recent: layout.agentRecent }} onNavigate={() => setHistoryOpen(false)} />
+                  <RailList mode={railMode} surface={navSurface} collapsed={false} rail={layout.rail} agentNav={{ health, items: layout.agentRail, recent: layout.agentRecent }} onNavigate={() => setHistoryOpen(false)} stopFirst />
                 </ScrollArea>
-                <div className="border-t border-border p-3"><ProfileButton collapsed={false} onSettings={() => { setHistoryOpen(false); openSettingsPage(); }} /></div>
+                <div className="history-foot border-t border-border p-3"><ProfileButton collapsed={false} onSettings={() => { setHistoryOpen(false); openSettingsPage(); }} /></div>
               </SheetContent>
             </Sheet>
             <Drawer open={moreOpen} onOpenChange={setMoreOpen}>
@@ -459,7 +463,7 @@ export function AppShell() {
                   {/* The workspace row (Noevia | Hermes | n8n) lives here on a phone, where the top of the screen has no room for it (E-9). */}
                   {visibleWorkspaces(health).length > 0 && (
                     <>
-                      <div className="more-label">{t('shell.workspaces.label')}</div>
+                      <div className="more-label">{t('shell.more.apps')}</div>
                       <div className="more-group" data-more-workspaces="">
                         {visibleWorkspaces(health).map((w) => (
                           <button key={w.id} type="button" data-more-workspace={w.id} aria-current={(activeApp ?? 'noevia') === w.id ? 'page' : undefined} className="more-row"
@@ -467,6 +471,12 @@ export function AppShell() {
                             {w.id === 'noevia' ? <NoeviaMark className="i" /> : w.id === 'hermes' ? <Bot className="i" strokeWidth={1.75} /> : <Workflow className="i" strokeWidth={1.75} />} {w.name}
                           </button>
                         ))}
+                        {/* The header's "Open in a new tab" link is not drawn on a phone, so an open app keeps it here, where the app list is. */}
+                        {activeApp && (
+                          <a data-more-new-tab="" href={WORKSPACES.find((w) => w.id === activeApp)?.path} target="_blank" rel="noopener" className="more-row" onClick={() => setMoreOpen(false)}>
+                            <ExternalLink className="i" strokeWidth={1.75} /> {t('shell.workspaces.newTab')}
+                          </a>
+                        )}
                       </div>
                     </>
                   )}

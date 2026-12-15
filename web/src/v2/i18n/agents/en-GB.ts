@@ -209,6 +209,8 @@ export const EN_GB_AGENTS = {
   "agents.home.emptyCodeBody": "No code tasks are active right now. Start one from a project.",
   "agents.home.reviewRequest": "Review",
   "agents.home.hideRequest": "Hide",
+  "agents.home.stopRun": "Stop",
+  "agents.home.stopRunNamed": "Stop {name}",
   "agents.home.openRun": "Open in Tasks",
   "agents.home.recapSummary": "{finished} finished · {outputs} outputs · {needs} need you",
   "agents.home.navAria": "Agent sections",

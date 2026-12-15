@@ -210,6 +210,8 @@ export const NB_NO_AGENTS: Record<AgentsKey, string> = {
   "agents.home.emptyCodeBody": "Ingen kodeoppgaver er aktive akkurat nå. Start en fra et prosjekt.",
   "agents.home.reviewRequest": "Gjennomgå",
   "agents.home.hideRequest": "Skjul",
+  "agents.home.stopRun": "Stopp",
+  "agents.home.stopRunNamed": "Stopp {name}",
   "agents.home.openRun": "Åpne i Oppgaver",
   "agents.home.recapSummary": "{finished} ferdige · {outputs} resultater · {needs} trenger deg",
   "agents.home.navAria": "Agentseksjoner",

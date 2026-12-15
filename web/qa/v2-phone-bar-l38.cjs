@@ -73,6 +73,38 @@ async function phone(browser, base) {
   await p.waitForTimeout(500);
   check(JSON.stringify(await lit(p)) === '["classic"]' && (await hashOf(p)).startsWith('#/chat'), `390: Chat tab opens Chat and is lit (${await hashOf(p)})`);
 
+  // T2 M1/M2: the drawer is named for the mode, holds Stop all agents first, and every row in it (and the profile button) is a 44 px target.
+  await goTo(p, base, '#/agents');
+  const menu = p.locator('button.menu-btn');
+  check((await menu.getAttribute('aria-label')) === 'Agents', `390 Agents: the drawer button is named "Agents" (${await menu.getAttribute('aria-label')})`);
+  await menu.tap();
+  const dlg = p.locator('[role="dialog"]:visible').first();
+  await dlg.waitFor({ state: 'visible', timeout: 5000 });
+  await p.waitForTimeout(500);
+  check((await dlg.locator('h2').first().innerText()).trim() === 'Agents', '390 Agents: the drawer title is "Agents"');
+  const firstOfList = await dlg.locator('[data-rail-list="agents"] > *').first().evaluate((el) => ({ stop: el.hasAttribute('data-agent-stop'), text: (el.textContent || '').trim() }));
+  check(firstOfList.stop && /Stop all agents/.test(firstOfList.text), `390 Agents: Stop all agents is the first thing in the drawer list (${firstOfList.text.slice(0, 40)})`);
+  const sizes = await dlg.locator('[data-history-rows] .nav-i, [data-history-rows] .recent, .history-foot .profile').evaluateAll((els) => els.map((e) => ({ t: (e.textContent || '').trim().slice(0, 24), h: Math.round(e.getBoundingClientRect().height * 10) / 10 })));
+  check(sizes.length >= 3 && sizes.every((r) => r.h >= 44), `390 Agents: every drawer row and the profile button is 44 px or more (${sizes.map((r) => `${r.t}=${r.h}`).join(', ')})`);
+  await shot(p, 'drawer-agents-390');
+  await p.keyboard.press('Escape');
+  await p.waitForTimeout(400);
+  await goTo(p, base, '#/chat');
+  check((await menu.getAttribute('aria-label')) === 'Chats', `390 Chat: the drawer button is named "Chats" (${await menu.getAttribute('aria-label')})`);
+  await goTo(p, base, '#/diary');
+  check((await menu.getAttribute('aria-label')) === 'Diary', `390 Diary: the drawer button is named "Diary" (${await menu.getAttribute('aria-label')})`);
+
+  // The running list says Stop (not Cancel), and its header carries Stop all agents while something runs.
+  await goTo(p, base, '#/agents');
+  const running = p.locator('[data-agent-section="running"]');
+  if (await running.count()) {
+    const btns = await running.locator('[data-agent-row] [data-agent-action="ghost"]').allInnerTexts();
+    check(btns.length > 0 && btns.every((b) => b.trim() === 'Stop'), `390: running rows read Stop (${btns.join(', ')})`);
+    const hs = await running.locator('[data-agent-section-head] [data-running-stop]').evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().height)));
+    check(hs.length === 1, `390: the Running header has Stop all agents (${hs.join(',')} px)`);
+    await shot(p, 'running-agents-390');
+  } else console.log('NOTE: the stub shows no running section; the running-row checks are in the jsdom test');
+
   // More: the workspace row, no destructive row; the profile button is the one way to Settings, and it keeps the mode.
   await goTo(p, base, '#/agents');
   await bar(p).locator('button[data-phone-tab="more"]').tap();
@@ -81,6 +113,11 @@ async function phone(browser, base) {
   await p.waitForTimeout(500);
   const rows = await sheet.locator('[data-more-workspace]').evaluateAll((els) => els.map((e) => e.getAttribute('data-more-workspace')));
   check(JSON.stringify(rows) === JSON.stringify(['noevia', 'hermes', 'n8n']), `390: More holds the workspace row (${rows.join(', ')})`);
+  const moreLabels = await sheet.locator('.more-label').allInnerTexts();
+  check(moreLabels[0] === 'Apps' && moreLabels[1] === 'Workspace', `390: the apps group is "Apps", then "Workspace" (${moreLabels.join(' | ')})`);
+  const profileH = await sheet.locator('[data-profile-button]').evaluate((e) => Math.round(e.getBoundingClientRect().height));
+  check(profileH >= 44, `390: the profile button in More is 44 px or more (${profileH})`);
+  check(await sheet.locator('[data-more-new-tab]').count() === 0, '390: no new-tab row while Noevia itself is open');
   const text = (await sheet.innerText()).toLowerCase();
   check(!/stop all|stop|pause|delete|remove|sign out/.test(text), `390: More has no destructive row (${text.replace(/\s+/g, ' ').slice(0, 120)})`);
   check(await sheet.locator('[data-more-agent-stop]').count() === 0, '390: no Stop all in More');
@@ -107,6 +144,14 @@ async function phone(browser, base) {
   await p.waitForTimeout(600);
   check((await hashOf(p)) === '#/workspace/hermes', `390: Hermes opens from More (${await hashOf(p)})`);
   check(await p.locator('[data-workspace-bar]').count() === 0, '390: with an app open there is still no workspace row at the top');
+  await bar(p).locator('button[data-phone-tab="more"]').tap();
+  await sheet.waitFor({ state: 'visible', timeout: 5000 });
+  await p.waitForTimeout(400);
+  const newTab = sheet.locator('a[data-more-new-tab]');
+  check(await newTab.count() === 1 && (await newTab.getAttribute('href')) === '/app/hermes/' && (await newTab.getAttribute('target')) === '_blank', '390: with Hermes open, More keeps "Open in a new tab" (opens /app/hermes/ in its own tab)');
+  await shot(p, 'more-hermes-390');
+  await p.keyboard.press('Escape');
+  await p.waitForTimeout(400);
   const overflow = await p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   check(overflow <= 0, `390: no sideways scroll (${overflow})`);
 

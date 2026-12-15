@@ -633,10 +633,11 @@ export function AgentHome({
                     <button
                       type="button"
                       data-agent-action="ghost" className="btn sm ghost"
+                      aria-label={t('agents.home.stopRunNamed', { name: feedMatch?.title ?? run.title })}
                       disabled={rowBusy === run.id}
                       onClick={() => void handleCancelRun(run.id)}
                     >
-                      {t('common.cancel')}
+                      {t('agents.home.stopRun')}
                     </button>
                   </div>
                 </li>
@@ -662,10 +663,11 @@ export function AgentHome({
                     <button
                       type="button"
                       data-agent-action="ghost" className="btn sm ghost"
+                      aria-label={t('agents.home.stopRunNamed', { name: task.title || t('agents.code.untitled') })}
                       disabled={rowBusy === task.id}
                       onClick={() => void handleCancelCodeTask(task)}
                     >
-                      {t('common.cancel')}
+                      {t('agents.home.stopRun')}
                     </button>
                   </div>
                 </li>

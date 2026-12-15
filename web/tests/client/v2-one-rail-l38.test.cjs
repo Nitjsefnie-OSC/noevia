@@ -158,6 +158,27 @@ test('⌘K opens a visible search box in every mode (in Agents it used to focus 
   }
 });
 
+test('T2 L3: the palette finds Settings and the other pages by their name ("sett", "model", "task"), not only while the box is empty', async () => {
+  await withDom(server, { role: 'admin', hash: '#/agents', handler }, async (d) => {
+    await mountShell(d);
+    await d.waitFor(() => rail(d), { what: 'the rail' });
+    await d.act(async () => { d.w.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true, cancelable: true })); });
+    const input = await d.waitFor(() => d.q('input[data-palette-input]'), { what: 'the palette input' });
+    const labels = async (q) => { await d.setValue(d.q('input[data-palette-input]'), q); await d.settle(80); return [...d.qa('[data-palette-item] [data-testid="palette-label"]')].map((n) => n.textContent.trim()); };
+    assert.ok((await labels('sett')).includes('Settings'), '"sett" lists Settings');
+    assert.ok((await labels('model')).includes('Models'), '"model" lists the Models page');
+    assert.ok((await labels('new t')).includes('New task'), '"new t" lists New task');
+    await d.click(d.byText('[data-palette-item]', 'New task'));
+    assert.equal(d.w.location.hash, '#/agents');
+    await d.act(async () => { d.w.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true, cancelable: true })); });
+    await d.waitFor(() => d.q('input[data-palette-input]'), { what: 'the palette again' });
+    await labels('sett');
+    await d.click(d.byText('[data-palette-item]', 'Settings'));
+    await d.waitFor(() => d.w.location.hash.startsWith('#/settings'), { what: 'Settings opens' });
+    void input;
+  });
+});
+
 test('the rail Search button opens the same palette (and the Rail has no inline filter field of its own any more)', async () => {
   await withDom(server, { role: 'admin', hash: '#/agents', handler }, async (d) => {
     await mountShell(d);
@@ -193,7 +214,8 @@ test('the Engine pill is always drawn, for everyone, whether the engine is up or
       await d.settle(150);
       const pill = d.q('[data-engine-entry] button');
       assert.ok(pill, `engine ${up ? 'up' : 'down'}: the Engine pill is there`);
-      assert.match(pill.textContent, /Engine/);
+      assert.match(pill.textContent, /Models/, 'one name for the page: Models');
+      assert.doesNotMatch(pill.textContent, /Engine/);
       await d.click(pill);
       assert.equal(d.w.location.hash, '#/engine');
     });

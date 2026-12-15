@@ -210,6 +210,8 @@ export const NL_NL_AGENTS: Record<AgentsKey, string> = {
   "agents.home.emptyCodeBody": "Er zijn nu geen codetaken actief. Start er een vanuit een project.",
   "agents.home.reviewRequest": "Bekijken",
   "agents.home.hideRequest": "Verbergen",
+  "agents.home.stopRun": "Stoppen",
+  "agents.home.stopRunNamed": "{name} stoppen",
   "agents.home.openRun": "Openen in Taken",
   "agents.home.recapSummary": "{finished} voltooid · {outputs} resultaten · {needs} hebben je nodig",
   "agents.home.navAria": "Agentsecties",
