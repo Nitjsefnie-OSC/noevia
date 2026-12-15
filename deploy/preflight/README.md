@@ -37,6 +37,57 @@ bash "${PREFLIGHT_INSTALL_DIR:?Select the installed helper}/up.sh" \
   -d --no-build --wait --wait-timeout 120
 ```
 
+## Bind-source guard (incident 2026-12-11)
+
+Docker silently creates a missing bind source as an empty root-owned directory. A service whose data was deleted then
+starts normally on an empty mount and the loss stays hidden. `up.sh` now reads the bind sources of the services it is
+about to (re)create from the resolved Compose JSON and stops with exit 3 and `bind_source_missing service=... source=...
+target=...` before anything starts, when one does not exist (a dangling symlink counts as missing). The services are the
+names in the up arguments plus everything they `depends_on`, transitively (`-- -d --no-deps web` checks web only);
+with none named, every service is checked.
+
+- A source that is really meant to be created on first start is listed, one absolute path per line, in
+  `bind-source-allow.txt` beside `up.sh` (or `BIND_SOURCE_ALLOW_FILE`); `#` comments are allowed. It still warns.
+- `bind-guard.conf` beside `up.sh` (or `BIND_GUARD_CONF`), one directive per line, `#` comments allowed. `install.sh` copies
+  `bind-guard.conf.default` there when no conf exists (an existing one is never touched), so a default install guards
+  the web state and the Diary data without any editing:
+  - `sentinel-target <container path>` / `sentinel <abs host path>`: a REQUIRED bind, named by where it is mounted
+    (the default conf names `/app/server/ui-data` and `/app/data`; their host paths differ per install) or by its host
+    path. It must hold a `.noevia-bind-id` file and something besides it (and `README.PROTECTED`). Missing or
+    empty-looking: exit 3 `bind_sentinel_missing`. Paths are compared by real path, so a trailing slash, a symlink alias
+    or a bind of a subdirectory cannot dodge a `sentinel`. An operator places the sentinel, once, on the real data
+    (`touch <state>/web/.noevia-bind-id <state>/diary/.noevia-bind-id`); nothing here creates it. **Upgrading an existing
+    installation:** place the sentinels before installing the default conf, or `up.sh` refuses to start web and Diary
+    (exit 3). A brand-new install starts once with `BIND_SOURCE_GUARD=off`, then places them.
+  - `optional-var NOEVIA_<NAME>_SOURCE=<abs path>`: the Compose files use `source: ${NOEVIA_<NAME>_SOURCE:-<empty-bind>}`
+    for an OPTIONAL read-only mount (the model archive). When the path is missing or has no sentinel/contents, the
+    variable is pointed at the empty fallback directory (`BIND_FALLBACK_DIR`, default `empty-bind` beside `up.sh`) so the
+    service still starts, without that data. This is logged loudly to stderr and `BIND_GUARD_LOG` (default
+    `bind-guard.log` beside `up.sh`) and passed to `BIND_ALERT_CMD` (`$1` = the message; never fatal). A missing optional
+    archive never keeps web down; required binds still refuse. Only `NOEVIA_*_SOURCE` names are accepted, an
+    `optional-var` that is, contains or sits under a `sentinel` path is refused (exit 2), and a bind whose source is the
+    fallback must be `read_only` (exit 3 `bind_fallback_not_read_only`).
+  - The fallback directory is created by `install.sh` (empty, root-owned when run as root, mode 0555) and checked before
+    every use: not a symlink, empty, no write bit. Anything else is refused (exit 2 `bind_fallback_unsafe`).
+- **What bypassing `up.sh` does.** Two different things, do not mix them up:
+  - A *fresh* Compose call that does not go through `up.sh` (the release kit's `config`, `docker compose up` by hand,
+    Compose Manager's buttons) leaves `NOEVIA_ARCHIVE_SOURCE` unset, so the override's default, the empty directory, is
+    used. `config` resolves; an `up` recreates web WITHOUT the archive. `archive-step.sh` refuses to write the override
+    unless that default directory exists.
+  - A *restart of the existing container* (the nightly 04:10 Appdata Backup stop/start, a daemon restart, a reboot with
+    `restart:`) is a plain `docker start`: it reuses the mount source the container was created with, the REAL archive path.
+    With `create_host_path: false`, if that archive is gone the start FAILS and web stays down (it does not fall back).
+    So "a missing archive never keeps web down" holds only for starts that go through `up.sh`.
+  - **Recovery** when web is down for that reason: run `archive-step.sh rollback` first (it restores the override without the
+    archive mount and recreates web through `up.sh`), or run `up.sh -- -d --no-deps web` (the guard falls back to the empty
+    directory and logs `BIND DEGRADED`), then restore the archive and apply again. Until the restart path itself goes
+    through `up.sh` (a post-backup recreate hook or a watchdog; not done here, follow-up M-I), an archive that disappears
+    before 04:10 takes web down at 04:10.
+- `BIND_SOURCE_GUARD=off` skips the checks, says so on stderr and in `BIND_GUARD_LOG`, but still reads `optional-var` lines so an applied archive mount keeps pointing at the real archive. With the guard on, it needs `jq` and fails closed (exit 2) without it.
+- Mount archives and other irreplaceable data with the long syntax and `bind: {create_host_path: false}` so Compose
+  refuses too (`deploy/release-kit/archive-step.sh` does).
+- Tests: `deploy/tests/test_bind_sources_preflight.py`.
+
 ## Diary model settings (#2105)
 
 The Diary refuses to answer when its configured chat or aux model id is not served by the chat
