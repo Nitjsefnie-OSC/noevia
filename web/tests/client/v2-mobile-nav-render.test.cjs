@@ -87,10 +87,16 @@ test('phone: the sidebar (hamburger) has no Chat, Agents, Diary or Engine entrie
 // The Settings page is its own lazy chunk: wait for it instead of a fixed pause, so a slow build box does not fail the test.
 const until = (d, check, what) => d.waitFor(check, { what });
 const searchBox = (d) => d.q('input[type="search"][aria-label="Search settings"]');
+// Settings is the profile button's menu in the More sheet (the one way in, L38 PR 3).
+async function chooseSettingsInMore(d) {
+  await d.click(barButton(d, 'More'));
+  const profile = await d.waitFor(() => d.q('[role="dialog"] [data-profile-button]'), { what: 'the profile button in More' });
+  await d.act(async () => { profile.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); });
+  await d.click(await d.waitFor(() => d.byText('[role=menuitem]', 'Settings'), { what: 'Settings in the profile menu' }));
+}
 async function openSettingsFromMore(d) {
   await phone(d);
-  await d.click(barButton(d, 'More'));
-  await d.click(d.byText('[role="dialog"] button', 'Settings'));
+  await chooseSettingsInMore(d);
   await until(d, () => searchBox(d), 'the Settings search field');
 }
 
@@ -110,8 +116,7 @@ test('phone: a Settings search with no match says so and shows no stale page; re
     // Leave with Escape, then reopen.
     await d.act(async () => { d.w.document.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
     await d.waitFor(() => !searchBox(d), { what: 'Settings to close' });
-    await d.click(barButton(d, 'More'));
-    await d.click(d.byText('[role="dialog"] button', 'Settings'));
+    await chooseSettingsInMore(d);
     await until(d, () => searchBox(d), 'the Settings search field after reopening');
     assert.equal(searchBox(d).value, '', 'the search field is empty after reopening');
   });
