@@ -1,0 +1,582 @@
+//! The outgoing request boundary (BORROWED-INTELLIGENCE.md: "Enforce consent before sending
+//! context, attachments, tool results or retries").
+//!
+//! Every attempt, first send, retry and fallback alike, goes through [`Borrower::dispatch`], and
+//! nothing else can reach the transport:
+//!
+//! 1. the feature flag is on (default OFF), and the request was prepared by this borrower;
+//! 2. the attempt names a registered endpoint ([`Registry`]); the address, provider, intermediary
+//!    and model come from the registry, never from the caller;
+//! 3. the token verifies (MAC, canonical encoding, window);
+//! 4. the grant binds exactly that endpoint id, provider, intermediary and model, and this
+//!    request's account, project and purpose;
+//! 5. the packet is compiled from the grant's categories only, is scanned in full, and is not empty;
+//! 6. the final bytes hold none of the withheld text;
+//! 7. a non-consuming ledger look refuses early, before any connection;
+//! 8. the connection is opened, **then** the send gate is taken and the ledger admits the use
+//!    (not revoked, not expired, `once` not consumed, state durable) and the bytes are written,
+//!    all under the gate, which a revocation also needs. A revoke that wins the gate stops the
+//!    send with nothing written; one that comes later waits for the write.
+//!
+//! Any refusal stops before bytes are written. [`Borrower::run`] chains attempts, each with its own
+//! grant (a grant is used once per run, even a `window` one), and ends on the local path when none
+//! succeeds, in particular on a quota refusal.
+//!
+//! The registry accepts loopback addresses only: 1F is built on a mock endpoint and cannot reach a
+//! real provider whatever an endpoint says.
+
+use std::collections::{HashMap, HashSet};
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::Value;
+
+use crate::grant::{verify, BorrowGrant, BorrowKey, GrantError, MAX_IDENT_LEN};
+use crate::ledger::{Ledger, LedgerError};
+use crate::packet::{compile, BorrowRequest, Packet, Policy};
+
+/// The feature flag. Off unless the host constructs it on; `Default` is off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Flag(bool);
+
+impl Flag {
+    pub const OFF: Flag = Flag(false);
+    pub const ON: Flag = Flag(true);
+
+    pub fn is_on(self) -> bool {
+        self.0
+    }
+}
+
+/// Where a model is served, as the host's trusted configuration says: the endpoint id the grant
+/// names, the actual provider, the intermediary if any, the model, and the address.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Endpoint {
+    pub id: String,
+    pub provider: String,
+    pub intermediary: String,
+    pub model: String,
+    pub addr: SocketAddr,
+}
+
+/// The trusted table of endpoints. An attempt names an id; everything else about where the bytes
+/// go is read from here. Only loopback addresses can be registered in this build.
+#[derive(Debug, Clone, Default)]
+pub struct Registry {
+    endpoints: HashMap<String, Endpoint>,
+}
+
+impl Registry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register(&mut self, e: Endpoint) -> Result<(), String> {
+        if !e.addr.ip().is_loopback() {
+            return Err("only loopback endpoints can be registered in the mock-only build".into());
+        }
+        let ident_ok = |s: &str| !s.is_empty() && s.len() <= MAX_IDENT_LEN;
+        if ![&e.id, &e.provider, &e.intermediary, &e.model]
+            .iter()
+            .all(|s| ident_ok(s))
+        {
+            return Err("endpoint fields must be non-empty identifiers".into());
+        }
+        if self.endpoints.contains_key(&e.id) {
+            return Err("endpoint id is already registered".into());
+        }
+        self.endpoints.insert(e.id.clone(), e);
+        Ok(())
+    }
+
+    pub fn get(&self, id: &str) -> Option<&Endpoint> {
+        self.endpoints.get(id)
+    }
+}
+
+/// One try: a registered endpoint id and the token that authorises it. `Debug` hides the token.
+#[derive(Clone)]
+pub struct Attempt {
+    pub endpoint_id: String,
+    pub token: String,
+}
+
+impl std::fmt::Debug for Attempt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Attempt")
+            .field("endpoint_id", &self.endpoint_id)
+            .field("token", &"<redacted>")
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    FeatureOff,
+    /// The prepared request belongs to another borrower.
+    WrongBorrower,
+    UnknownEndpoint,
+    Grant(GrantError),
+    Ledger(LedgerError),
+    /// The grant does not bind this field of the request or endpoint.
+    Mismatch(&'static str),
+    /// The policy has no Diary project id, so the Diary-project rule would be off. Nothing is sent.
+    PolicyIncomplete,
+    /// The grant or the request names the Diary project. A grant for it is never honoured.
+    DiaryProject,
+    /// Nothing the grant allows is left to send.
+    EmptyPacket,
+    /// A denied text was too large to scan for.
+    ScanIncomplete,
+    /// Withheld text found in the outgoing bytes; nothing was sent.
+    DeniedDataInWire,
+    /// This grant already served an attempt in this run.
+    GrantReusedInRun,
+    Transport(String),
+    /// The remote answered with an error status.
+    Remote(u16),
+    /// The remote refused for quota (429).
+    Quota,
+}
+
+impl Refusal {
+    pub fn code(&self) -> String {
+        match self {
+            Refusal::FeatureOff => "feature_off".into(),
+            Refusal::WrongBorrower => "wrong_borrower".into(),
+            Refusal::UnknownEndpoint => "unknown_endpoint".into(),
+            Refusal::Grant(e) => format!("grant:{}", e.reason()),
+            Refusal::Ledger(e) => format!("ledger:{}", e.reason()),
+            Refusal::Mismatch(f) => format!("mismatch:{f}"),
+            Refusal::PolicyIncomplete => "policy_incomplete".into(),
+            Refusal::DiaryProject => "diary_project".into(),
+            Refusal::EmptyPacket => "empty_packet".into(),
+            Refusal::ScanIncomplete => "scan_incomplete".into(),
+            Refusal::DeniedDataInWire => "denied_data_in_wire".into(),
+            Refusal::GrantReusedInRun => "grant_reused_in_run".into(),
+            Refusal::Transport(_) => "transport".into(),
+            Refusal::Remote(s) => format!("remote:{s}"),
+            Refusal::Quota => "quota".into(),
+        }
+    }
+}
+
+/// A tool call the remote model proposed. Only ever data.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolCall {
+    pub name: String,
+    pub arguments: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteReply {
+    pub text: String,
+    /// Proposals only, and private to the crate: the one function that reads them is
+    /// [`crate::tools::handle_proposals`], which refuses every one. A context grant gives them no
+    /// authority.
+    pub(crate) proposed_tools: Vec<ToolCall>,
+}
+
+impl RemoteReply {
+    pub fn proposed_tool_count(&self) -> usize {
+        self.proposed_tools.len()
+    }
+}
+
+/// Decision metadata: who, what and why, never a payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Decision {
+    pub at: u64,
+    pub attempt: usize,
+    pub provider: String,
+    pub intermediary: String,
+    pub model: String,
+    pub purpose: String,
+    pub sent_items: usize,
+    pub withheld_items: usize,
+    pub verdict: String,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub enum Outcome {
+    Remote {
+        reply: RemoteReply,
+        decisions: Vec<Decision>,
+    },
+    /// Every remote attempt was refused or failed; the local path answered.
+    Local {
+        text: String,
+        reason: String,
+        decisions: Vec<Decision>,
+    },
+}
+
+impl std::fmt::Debug for Outcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Outcome::Remote { reply, decisions } => f
+                .debug_struct("Remote")
+                .field("reply_len", &reply.text.len())
+                .field("decisions", decisions)
+                .finish(),
+            Outcome::Local {
+                text,
+                reason,
+                decisions,
+            } => f
+                .debug_struct("Local")
+                .field("text_len", &text.len())
+                .field("reason", reason)
+                .field("decisions", decisions)
+                .finish(),
+        }
+    }
+}
+
+/// The local model path. It receives the full request: nothing here leaves the machine.
+pub trait LocalPath {
+    fn continue_locally(&self, req: &BorrowRequest) -> String;
+}
+
+/// The connection layer, replaceable so a test can hold a connect or a write open. The default is
+/// [`TcpTransport`].
+pub trait Transport: Send + Sync {
+    fn connect(&self, addr: &SocketAddr) -> Result<Box<dyn Conn>, String>;
+}
+
+pub trait Conn: Send {
+    fn write_request(&mut self, body: &[u8]) -> Result<(), String>;
+    /// The status code and body of the reply.
+    fn read_reply(&mut self) -> Result<(u16, String), String>;
+}
+
+/// Plain TCP to a loopback address; it refuses any other address itself as well.
+pub struct TcpTransport;
+
+struct TcpConn(TcpStream);
+
+impl Transport for TcpTransport {
+    fn connect(&self, addr: &SocketAddr) -> Result<Box<dyn Conn>, String> {
+        if !addr.ip().is_loopback() {
+            return Err("not loopback".into());
+        }
+        let t = |e: std::io::Error| e.kind().to_string();
+        let s = TcpStream::connect_timeout(addr, Duration::from_secs(3)).map_err(t)?;
+        s.set_read_timeout(Some(Duration::from_secs(10)))
+            .map_err(t)?;
+        s.set_write_timeout(Some(Duration::from_secs(10)))
+            .map_err(t)?;
+        Ok(Box::new(TcpConn(s)))
+    }
+}
+
+impl Conn for TcpConn {
+    /// A minimal HTTP/1.1 POST. No credentials, no cookies and no grant token travel with it.
+    fn write_request(&mut self, body: &[u8]) -> Result<(), String> {
+        let t = |e: std::io::Error| e.kind().to_string();
+        let head = format!(
+            "POST /v1/borrow HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        self.0.write_all(head.as_bytes()).map_err(t)?;
+        self.0.write_all(body).map_err(t)?;
+        self.0.flush().map_err(t)
+    }
+
+    fn read_reply(&mut self) -> Result<(u16, String), String> {
+        let t = |e: std::io::Error| e.kind().to_string();
+        let mut raw = Vec::new();
+        (&self.0).take(1 << 20).read_to_end(&mut raw).map_err(t)?;
+        let text = String::from_utf8_lossy(&raw);
+        let status: u16 = text
+            .lines()
+            .next()
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|c| c.parse().ok())
+            .ok_or_else(|| "bad status line".to_owned())?;
+        let body = text
+            .split_once("\r\n\r\n")
+            .map(|(_, b)| b)
+            .unwrap_or("")
+            .to_owned();
+        Ok((status, body))
+    }
+}
+
+type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
+
+pub fn system_clock() -> Clock {
+    Arc::new(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+            .unwrap_or(0)
+    })
+}
+
+static NEXT_BORROWER: AtomicU64 = AtomicU64::new(1);
+
+pub struct Borrower {
+    id: u64,
+    flag: Flag,
+    key: BorrowKey,
+    ledger: Arc<Ledger>,
+    policy: Policy,
+    clock: Clock,
+    registry: Registry,
+    transport: Arc<dyn Transport>,
+}
+
+/// A request that passed every check but the ledger, held until [`Borrower::dispatch`] so a
+/// revocation in between still cancels it. It can only be dispatched by the borrower that made it.
+pub struct Prepared {
+    borrower: u64,
+    grant: BorrowGrant,
+    packet: Packet,
+    endpoint: Endpoint,
+    purpose: String,
+}
+
+impl Prepared {
+    pub fn packet(&self) -> &Packet {
+        &self.packet
+    }
+
+    pub fn grant_nonce(&self) -> &str {
+        &self.grant.nonce
+    }
+}
+
+impl Borrower {
+    pub fn new(
+        flag: Flag,
+        key: BorrowKey,
+        ledger: Arc<Ledger>,
+        policy: Policy,
+        clock: Clock,
+        registry: Registry,
+    ) -> Self {
+        Self::build(
+            flag,
+            key,
+            ledger,
+            policy,
+            clock,
+            registry,
+            Arc::new(TcpTransport),
+        )
+    }
+
+    /// A borrower over a replaceable [`Transport`]. Test-only: a transport receives the endpoint
+    /// address and could send anywhere, so production code can only build the loopback-only one.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn with_transport(
+        flag: Flag,
+        key: BorrowKey,
+        ledger: Arc<Ledger>,
+        policy: Policy,
+        clock: Clock,
+        registry: Registry,
+        transport: Arc<dyn Transport>,
+    ) -> Self {
+        Self::build(flag, key, ledger, policy, clock, registry, transport)
+    }
+
+    fn build(
+        flag: Flag,
+        key: BorrowKey,
+        ledger: Arc<Ledger>,
+        policy: Policy,
+        clock: Clock,
+        registry: Registry,
+        transport: Arc<dyn Transport>,
+    ) -> Self {
+        Self {
+            id: NEXT_BORROWER.fetch_add(1, Ordering::SeqCst),
+            flag,
+            key,
+            ledger,
+            policy,
+            clock,
+            registry,
+            transport,
+        }
+    }
+
+    fn now(&self) -> u64 {
+        (self.clock)()
+    }
+
+    /// Everything up to, but not including, the ledger step.
+    pub fn prepare(&self, req: &BorrowRequest, attempt: &Attempt) -> Result<Prepared, Refusal> {
+        if !self.flag.is_on() {
+            return Err(Refusal::FeatureOff);
+        }
+        let e = self
+            .registry
+            .get(&attempt.endpoint_id)
+            .ok_or(Refusal::UnknownEndpoint)?;
+        let grant =
+            verify(&self.key, attempt.token.as_bytes(), self.now()).map_err(Refusal::Grant)?;
+        // The Diary project is never lent out, whatever the grant says and however the items are
+        // labelled: an item filter alone would leave a grant naming it half-honoured.
+        if self.policy.diary_project_id.is_empty() {
+            return Err(Refusal::PolicyIncomplete);
+        }
+        if self.policy.is_diary_project(&grant.project)
+            || self.policy.is_diary_project(&req.project)
+        {
+            return Err(Refusal::DiaryProject);
+        }
+        for (field, ok) in [
+            ("endpoint", grant.endpoint == e.id),
+            ("provider", grant.provider == e.provider),
+            ("intermediary", grant.intermediary == e.intermediary),
+            ("model", grant.model == e.model),
+            ("account", grant.account == req.account),
+            ("project", grant.project == req.project),
+            ("purpose", grant.purpose == req.purpose),
+        ] {
+            if !ok {
+                return Err(Refusal::Mismatch(field));
+            }
+        }
+        let packet = compile(req, &grant, &self.policy);
+        if packet.scan_incomplete() {
+            return Err(Refusal::ScanIncomplete);
+        }
+        if packet.items.is_empty() {
+            return Err(Refusal::EmptyPacket);
+        }
+        Ok(Prepared {
+            borrower: self.id,
+            grant,
+            packet,
+            endpoint: e.clone(),
+            purpose: req.purpose.clone(),
+        })
+    }
+
+    /// Consumes the grant and sends, or refuses without writing a byte.
+    pub fn dispatch(&self, p: Prepared) -> Result<RemoteReply, Refusal> {
+        if p.borrower != self.id {
+            return Err(Refusal::WrongBorrower);
+        }
+        if !self.flag.is_on() {
+            return Err(Refusal::FeatureOff);
+        }
+        let wire = p.packet.wire(&p.endpoint.model, &p.purpose);
+        if p.packet.leaks_into(&wire) {
+            return Err(Refusal::DeniedDataInWire);
+        }
+        // Refuse early, with no connection, what the ledger would refuse anyway.
+        self.ledger
+            .check(&p.grant, self.now())
+            .map_err(Refusal::Ledger)?;
+        let mut conn = self
+            .transport
+            .connect(&p.endpoint.addr)
+            .map_err(Refusal::Transport)?;
+        {
+            // From the authoritative check to the end of the write, a revocation cannot interleave.
+            let _gate = self.ledger.send_gate();
+            self.ledger
+                .consume(&p.grant, self.now())
+                .map_err(Refusal::Ledger)?;
+            conn.write_request(&wire).map_err(Refusal::Transport)?;
+        }
+        let (status, body) = conn.read_reply().map_err(Refusal::Transport)?;
+        match status {
+            200 => parse_reply(&body),
+            429 => Err(Refusal::Quota),
+            other => Err(Refusal::Remote(other)),
+        }
+    }
+
+    /// One authorised attempt: [`Borrower::prepare`] then [`Borrower::dispatch`].
+    pub fn send(&self, req: &BorrowRequest, attempt: &Attempt) -> Result<RemoteReply, Refusal> {
+        self.dispatch(self.prepare(req, attempt)?)
+    }
+
+    /// The attempts in order (first send, retries, fallbacks), each with its own grant: a grant
+    /// serves one attempt per run, a `window` grant included, so a retry or fallback is always a
+    /// fresh decision. The first reply wins. When none succeeds, the local path continues the work.
+    pub fn run(&self, req: &BorrowRequest, attempts: &[Attempt], local: &dyn LocalPath) -> Outcome {
+        let mut decisions = Vec::new();
+        let mut last = Refusal::FeatureOff;
+        let mut used: HashSet<String> = HashSet::new();
+        if attempts.is_empty() {
+            last = Refusal::Grant(GrantError::NotAGrant);
+        }
+        for (i, a) in attempts.iter().enumerate() {
+            let mut counts = (0, 0);
+            let result = self.prepare(req, a).and_then(|p| {
+                counts = (p.packet.items.len(), p.packet.withheld.len());
+                if !used.insert(p.grant.nonce.clone()) {
+                    return Err(Refusal::GrantReusedInRun);
+                }
+                self.dispatch(p)
+            });
+            let (provider, intermediary, model) = match self.registry.get(&a.endpoint_id) {
+                Some(e) => (e.provider.clone(), e.intermediary.clone(), e.model.clone()),
+                None => (String::new(), String::new(), String::new()),
+            };
+            decisions.push(Decision {
+                at: self.now(),
+                attempt: i,
+                provider,
+                intermediary,
+                model,
+                purpose: req.purpose.clone(),
+                sent_items: if result.is_ok() { counts.0 } else { 0 },
+                withheld_items: counts.1,
+                verdict: match &result {
+                    Ok(_) => "sent".to_owned(),
+                    Err(r) => r.code(),
+                },
+            });
+            match result {
+                Ok(reply) => return Outcome::Remote { reply, decisions },
+                Err(r) => last = r,
+            }
+        }
+        Outcome::Local {
+            text: local.continue_locally(req),
+            reason: last.code(),
+            decisions,
+        }
+    }
+}
+
+fn parse_reply(body: &str) -> Result<RemoteReply, Refusal> {
+    let v: Value =
+        serde_json::from_str(body).map_err(|_| Refusal::Transport("reply is not JSON".into()))?;
+    let text = v
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let proposed_tools = v
+        .get("tool_calls")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .map(|c| ToolCall {
+                    name: c
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                    arguments: c.get("arguments").map(Value::to_string).unwrap_or_default(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(RemoteReply {
+        text,
+        proposed_tools,
+    })
+}
