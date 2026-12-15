@@ -190,7 +190,9 @@ pub(crate) async fn read_published(app: &Arc<App>, data_dir: &Path) -> Published
             return hit;
         }
         let fresh = published_native(app, data_dir).await;
-        if app.auto_roles.native_gen.load(Ordering::Acquire) == generation {
+        if fresh.catalogue.is_some()
+            && app.auto_roles.native_gen.load(Ordering::Acquire) == generation
+        {
             app.auto_roles
                 .store_native(generation, data_dir, fresh.clone());
         }
