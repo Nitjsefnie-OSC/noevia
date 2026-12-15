@@ -64,7 +64,7 @@ for id in key.shm backup.encrypt restore.decrypt key.recovery.second key.wrong_a
           perms.files index.db_integrity app.ready app.setup_status app.health \
           reconcile.agents.runs reconcile.agents.audit reconcile.tasks.code reconcile.tasks.browser reconcile.no_replay \
           workflow.n8n_import workflow.app_import index.workspace index.project_search index.chat_search \
-          perms.unseal perms.rbac; do
+          perms.unseal perms.rbac auth.admin_login; do
   check "check $id present and PASS" '[ "$(status_of base "$id")" = PASS ]'
 done
 check "report records measured synthetic RTO without extrapolation" 'grep -q "RTO_ready" "$work/r-base/report.md" && grep -q "NOT extrapolated" "$work/r-base/report.md"'
