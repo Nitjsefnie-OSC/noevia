@@ -300,6 +300,8 @@ pub(crate) struct Gate {
     unknown_read: tokio::sync::Mutex<()>,
     /// How many such reads have started.
     unknown_reads: AtomicU64,
+    /// Cached per-model `reasoning_effort` template capabilities (10 min TTL; cleared on unload/reload).
+    pub(crate) effort_caps: chat_template_caps::reasoning_effort::EffortCapsCache,
 }
 
 impl Gate {
@@ -346,6 +348,7 @@ impl Gate {
             hold_ended: Notify::new(),
             unknown_read: tokio::sync::Mutex::new(()),
             unknown_reads: AtomicU64::new(0),
+            effort_caps: chat_template_caps::reasoning_effort::EffortCapsCache::new(),
         })
     }
 
@@ -484,6 +487,70 @@ impl Gate {
         match tokio::time::timeout(Duration::from_secs(30), self.client.request(request)).await {
             Ok(Ok(response)) => unload_outcome(response.status().as_u16()),
             _ => UnloadOutcome::Failed,
+        }
+    }
+
+    /// True when `model` is currently the loaded holder in the gate scheduler.
+    /// Used to guarantee `GET /props?model=<id>&autoload=false` never triggers a model load or swap.
+    pub(crate) fn is_model_loaded(&self, model: &str) -> bool {
+        let inner = self.lock();
+        let canon = inner.sched.canon(model);
+        inner.sched.holder().is_some_and(|h| h == canon)
+    }
+
+    /// Canonical model id from the scheduler.
+    pub(crate) fn canon_model(&self, model: &str) -> String {
+        self.lock().sched.canon(model)
+    }
+
+    /// Fetch and cache `EffortCaps` from `GET /props?model=<id>&autoload=false` ONLY when `model`
+    /// is already loaded, under a single 1 s total timeout with 60 s negative caching on failure.
+    pub(crate) async fn fetch_effort_caps(
+        &self,
+        model: &str,
+    ) -> Option<chat_template_caps::reasoning_effort::EffortCaps> {
+        use chat_template_caps::reasoning_effort::{
+            encode_query_component, CacheLookup, EffortCaps,
+        };
+        use http_body_util::BodyExt as _;
+
+        let canon = self.canon_model(model);
+        match self.effort_caps.lookup(&canon) {
+            CacheLookup::Hit(cached) => return Some(cached),
+            CacheLookup::NegativeHit => return None,
+            CacheLookup::Miss => {}
+        }
+        if !self.is_model_loaded(&canon) {
+            return None;
+        }
+        let encoded = encode_query_component(&canon);
+        let uri = format!("{}/props?model={encoded}&autoload=false", self.cfg.upstream);
+        let probe = async {
+            let req = axum::http::Request::builder()
+                .method(axum::http::Method::GET)
+                .uri(uri)
+                .body(Body::empty())
+                .ok()?;
+            let resp = self.client.request(req).await.ok()?;
+            if !resp.status().is_success() {
+                return None;
+            }
+            let collected = http_body_util::Limited::new(resp.into_body(), 256 * 1024)
+                .collect()
+                .await
+                .ok()?;
+            let val: serde_json::Value = serde_json::from_slice(&collected.to_bytes()).ok()?;
+            EffortCaps::from_props_json(&val)
+        };
+        match tokio::time::timeout(Duration::from_secs(1), probe).await {
+            Ok(Some(caps)) => {
+                self.effort_caps.insert(canon, caps.clone());
+                Some(caps)
+            }
+            _ => {
+                self.effort_caps.insert_negative(canon);
+                None
+            }
         }
     }
 

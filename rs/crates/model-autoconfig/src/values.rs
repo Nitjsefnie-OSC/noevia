@@ -253,12 +253,10 @@ pub fn assemble(inp: &Value) -> Result<Values, Error> {
     if feature("accepts_enable_thinking") {
         values.set("reasoning", "on".to_owned());
     }
-    if feature("accepts_reasoning_effort") {
-        values.set(
-            "chat-template-kwargs",
-            "{\"reasoning_effort\": \"medium\"}".to_owned(),
-        );
-    }
+    // Do not pre-fill a server-level `reasoning_effort` kwarg: server kwargs merge into every
+    // request, and templates disagree on supported levels (e.g. `[low, high, xhigh]` rejects
+    // `medium`). Leave unset so per-request mapping at the gate/gateway chooses a valid level.
+    let _ = feature("accepts_reasoning_effort");
     if feature("uses_think_tags") || feature("uses_channel_thought") {
         values.set("reasoning-format", "deepseek".to_owned());
     }
@@ -321,4 +319,45 @@ pub fn values_json(v: &Values) -> String {
     }
     out.push(']');
     out
+}
+
+#[cfg(test)]
+mod effort_tests {
+    use super::*;
+    use model_files::json;
+
+    #[test]
+    fn values_does_not_prefill_hardcoded_medium_reasoning_effort() {
+        let inp = json::parse(
+            r#"{
+                "chat_template": true,
+                "current": {},
+                "features": {
+                    "accepts_enable_thinking": true,
+                    "accepts_preserve_thinking": true,
+                    "accepts_reasoning_effort": true,
+                    "uses_channel_thought": true,
+                    "uses_think_tags": true
+                },
+                "has_mmproj": false,
+                "mmproj_rel": "",
+                "model_rel": "/models/m/m.gguf",
+                "n_sessions": 1,
+                "native_ctx": 131072,
+                "plan": {"cache_ram": 8192, "ctx": 32768, "fit": false, "initial_ctx": 32768, "ngl": null, "sized": true},
+                "rec_gpu_count": 1,
+                "rope": {},
+                "section": "m",
+                "spec": [],
+                "vision": false
+            }"#,
+        )
+        .unwrap();
+        let out = assemble(&inp).unwrap();
+        assert!(
+            out.get("chat-template-kwargs").is_none(),
+            "must not pre-fill server-level chat-template-kwargs reasoning_effort: {out:?}"
+        );
+        assert!(out.get("reasoning") == Some("on"));
+    }
 }

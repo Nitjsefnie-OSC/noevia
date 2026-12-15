@@ -676,6 +676,7 @@ impl Host for FrontHost {
         }
     }
     fn preset_reload(&mut self) -> Result<(), Thrown> {
+        self.app.gateway.effort_caps.clear();
         let Some(hold) = self.hold.as_ref() else {
             return Ok(());
         };
@@ -712,6 +713,7 @@ impl Host for FrontHost {
         let Some(name) = id.as_str().map(str::to_string) else {
             return false;
         };
+        self.app.gateway.effort_caps.invalidate(&name);
         let maint = Arc::clone(&self.app.config.maint);
         self.rt.block_on(async move {
             match maint.router.as_ref() {
@@ -830,5 +832,64 @@ mod tests {
         assert!(with(None, Some("rust")));
         assert!(with(Some("rust"), Some("rust")));
         assert!(!Settings::default().sweep);
+    }
+
+    #[tokio::test]
+    async fn unload_and_preset_reload_invalidate_gateway_effort_caps() {
+        use chat_template_caps::reasoning_effort::{CacheLookup, EffortCaps};
+        let dir = tempfile::tempdir().unwrap();
+        let config = crate::config::Config::from_lookup(|key| match key {
+            "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
+            "UI_DATA_DIR" => Some(dir.path().to_string_lossy().into_owned()),
+            "NOEVIA_START_ID" => Some("11111111111111111111111111111111".into()),
+            "PUBLIC_ORIGIN" => Some("https://noevia.example.test".into()),
+            _ => None,
+        })
+        .unwrap();
+        let app = crate::App::new(config);
+        let caps = EffortCaps {
+            supports_reasoning_effort: true,
+            levels: vec!["low".into(), "high".into()],
+            rejected: vec!["medium".into()],
+            partial: false,
+        };
+        app.gateway.effort_caps.insert("qa-a", caps.clone());
+        app.gateway.effort_caps.insert("qa-b", caps.clone());
+
+        let app_c = Arc::clone(&app);
+        let rt = tokio::runtime::Handle::current();
+        tokio::task::spawn_blocking(move || {
+            let mut host = FrontHost {
+                app: app_c,
+                rt,
+                user: "owner".into(),
+                roles: None,
+                reranker_env: None,
+                sidecars: None,
+                scan_token: None,
+                scan_generation: None,
+                hold: None,
+                sweep: None,
+                clear_failed: false,
+            };
+            // Unload invalidates only the unloaded model (kills N5a).
+            let _ = host.unload(&JValue::Str("qa-a".into()));
+            assert_eq!(
+                host.app.gateway.effort_caps.lookup("qa-a"),
+                CacheLookup::Miss
+            );
+            assert!(matches!(
+                host.app.gateway.effort_caps.lookup("qa-b"),
+                CacheLookup::Hit(_)
+            ));
+            // Preset reload clears all remaining entries (kills N5b).
+            let _ = host.preset_reload();
+            assert_eq!(
+                host.app.gateway.effort_caps.lookup("qa-b"),
+                CacheLookup::Miss
+            );
+        })
+        .await
+        .unwrap();
     }
 }
