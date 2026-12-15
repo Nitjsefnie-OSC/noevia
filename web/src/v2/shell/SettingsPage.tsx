@@ -48,7 +48,6 @@ const EnvironmentsPane = lazyNamed(() => import('./EnvironmentsPane'), 'Environm
 const AgentPane = lazyNamed(() => import('./AgentPane'), 'AgentPane');
 import { useSession } from '../data/session';
 import { saveAccountTheme } from '../lib/appearance-import';
-import { useShowUnfinished } from '../lib/unfinished';
 import { surfaceVisible } from '../lib/unfinished-model';
 import { useNavFacts } from './nav-facts';
 import { SETTINGS_ADMIN_ONLY, SETTINGS_GROUPS, SETTINGS_PAGE_LIST, searchSettings } from '../lib/settings-search';
@@ -317,7 +316,6 @@ function ResetUiButton({ onReset }: { onReset: () => void }) {
 function LayoutPane({ layoutState }: { layoutState: ReturnType<typeof useLayout> }) {
   const t = useT();
   const { layout, setLayout } = layoutState;
-  const unfinished = useShowUnfinished();
   const set = <K extends keyof Layout>(key: K, v: Layout[K]) => setLayout({ ...layout, [key]: v });
   const [dragFrom, setDragFrom] = useState<number | null>(null);
   // A move button that reaches the end of the list becomes disabled; hand focus to its twin so keyboard users are not dropped on <body>.

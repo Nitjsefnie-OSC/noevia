@@ -53,7 +53,7 @@ test('rail: Workflows follows its saved switch, New task stays first, and Recent
   await withDom(server, { hash: '#/agents', handler }, async (d) => {
     await mountRail(d, { health: { noevia: true, hermes: true, n8n: true }, items: [{ id: 'workflows', visible: false }], recent: 'hide' });
     await d.waitFor(() => d.q('[data-rail-list="agents"]'), { what: 'agent rail' });
-    assert.deepEqual(rowText(d), ['New task'], 'Workflows is switched off');
+    assert.deepEqual(rowText(d), ['New task', 'Tasks'], 'Workflows is switched off');
     await d.settle(150);
     assert.equal(d.q('[data-agent-recent]'), null, 'Recent is off');
     assert.equal(d.q('[data-agent-rail-more]'), null, 'no More fold');
@@ -61,7 +61,7 @@ test('rail: Workflows follows its saved switch, New task stays first, and Recent
   await withDom(server, { hash: '#/agents', handler }, async (d) => {
     await mountRail(d, { health: { noevia: true, hermes: false, n8n: true } });
     await d.waitFor(() => d.q('[data-agent-recent] button'), { what: 'Recent by default' });
-    assert.deepEqual(rowText(d), ['New task', 'Workflows'], 'no saved layout = Workflows shows while n8n answers');
+    assert.deepEqual(rowText(d), ['New task', 'Tasks', 'Workflows'], 'no saved layout = Workflows shows while n8n answers');
   });
 });
 
