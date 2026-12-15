@@ -54,7 +54,7 @@ const stream = (...frames) => ({ ok: true, body: (async function* () { for (cons
  */
 async function run(t, { message, route = 'fast', project = AUTO_PROJECT, nextcloudReady = true, driveConnected = false,
   boxes = [WEB, NC_FILES, NC_NOTES, MAIL_WRITES_ONLY], router = null, provider = { id: 'default', baseUrl: 'http://default.invalid' },
-  roles = ROLES, toolBudget = null, gateOn = true, chatWide = false, replies = null } = {}) {
+  roles = ROLES, toolBudget = null, gateOn = true, chatWide = false, replies = null, webMode = undefined } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-automatic-tools-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const events = [], res = new EventEmitter();
   res.writeHead = () => {}; res.write = (line) => { if (String(line).startsWith('data: ')) events.push(JSON.parse(String(line).slice(6))); };
@@ -100,7 +100,7 @@ async function run(t, { message, route = 'fast', project = AUTO_PROJECT, nextclo
     awaitApproval: async (request) => { approvals.push(request); return 'decline'; },
   });
   await handleChat({}, res, project
-    ? { projectId: project.id, chatId: 'fixture-chat', message, webMode: 'on' }
+    ? { projectId: project.id, chatId: 'fixture-chat', message, ...(webMode ? { webMode } : {}) }
     : { spaceId: 'free', chatId: 'fixture-free-chat', message }, { user });
   const first = requests[0]?.body || {};
   return {
@@ -138,7 +138,7 @@ test('#3492: every Nextcloud box of the list is dropped while not usable', async
 });
 
 test('#3492: boxes on other servers are untouched when Nextcloud is not usable', async (t) => {
-  const r = await run(t, { message: LIST, project: { ...MANUAL_PROJECT, toolboxes: ['core', 'web-search', 'nextcloud-files'] }, nextcloudReady: false, gateOn: false });
+  const r = await run(t, { message: LIST, project: { ...MANUAL_PROJECT, toolboxes: ['core', 'web-search', 'nextcloud-files'] }, nextcloudReady: false, gateOn: false, webMode: 'on' });
   assert.ok(r.tools.includes('tavily_search'));
   assert.ok(!r.tools.some((n) => n.startsWith('nc_')));
 });

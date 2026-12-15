@@ -4,16 +4,18 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path');
-const { webChoice, webOpenOnNode, mentionsBox, WEB_EGRESS_BOXES } = require('./tools-mode.cjs');
+const tm = require('./tools-mode.cjs');
+const { webChoice, webOpenOnNode, mentionsBox, WEB_EGRESS_BOXES } = tm;
 
 const TABLE = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'rs', 'crates', 'chat-prepare', 'tests', 'fixtures', 'web-choice.v1.json'), 'utf8'));
 
 test('every row of the shared table: the same choice and the same open/closed answer as the Rust front', () => {
-  assert.ok(TABLE.cases.length >= 19);
+  assert.ok(TABLE.cases.length >= 30);
+  const kindOf = (name) => TABLE.toolKinds[name] ?? 'private';
   for (const c of TABLE.cases) {
     const choice = webChoice({ webMode: c.webMode ?? undefined, webChip: c.webChip ?? undefined, userOff: c.userOff });
     assert.equal(choice, c.choice, c.name);
-    assert.equal(webOpenOnNode(choice, c.message, c.earlier ?? [], c.diary), c.open, c.name);
+    assert.equal(webOpenOnNode(choice, c.message, c.earlier ?? [], c.diary, kindOf), c.open, c.name);
   }
 });
 
@@ -26,4 +28,28 @@ test('the web egress boxes are the two the Rust front names, and an @ mention is
   assert.equal(mentionsBox('use @web-crawl on it', 'web-crawl'), true);
   assert.equal(mentionsBox('mail me@web-crawl.test', 'web-crawl'), false);
   assert.equal(mentionsBox('no mention', 'web-crawl'), false);
+  // T2 L2: a tool of the box named with `@` counts, as the Rust front's `mentioned` reads it.
+  assert.equal(mentionsBox('use @tavily_search please', 'web-search', ['tavily_search']), true);
+  assert.equal(mentionsBox('use @tavily_search please', 'web-search'), false);
+});
+
+// T2 M3: the Diary patterns and the creative-request rule are the Rust front's, character for character, so a message
+// names the Diary on a Node turn exactly as it does on a Rust one (the table above holds rows that told them apart).
+test('the Diary patterns and the creative-request rule equal the Rust ones', () => {
+  const rust = fs.readFileSync(path.join(__dirname, '..', '..', 'rs', 'crates', 'chat-prepare', 'src', 'tools_mode.rs'), 'utf8');
+  const intent = fs.readFileSync(path.join(__dirname, '..', '..', 'rs', 'crates', 'tool-gate', 'src', 'intent.rs'), 'utf8');
+  const raw = (name) => { const m = new RegExp(`const ${name}: &str = r"(.*)";`).exec(rust); assert.ok(m, `${name} not found`); return m[1]; };
+  assert.equal(tm.DIARY_RE.source, raw('DIARY'));
+  assert.equal(tm.DIARY_MINE_RE.source, raw('DIARY_MINE'));
+  assert.equal(tm.DIARY_RE.flags, 'i');
+  const verbs = /const VERBS: \[&str; \d+\] = \[([^\]]*)\];/.exec(intent);
+  assert.deepEqual(tm.CREATIVE_VERBS, [...verbs[1].matchAll(/"([a-z]+)"/g)].map((x) => x[1]));
+  const pieces = /const PIECES: &str = "([^"]*)";/.exec(intent)[1].replace(/\\\r?\n\s*/g, '').split(/\s+/).filter(Boolean);
+  assert.deepEqual([...tm.CREATIVE_PIECES].sort(), [...new Set(pieces)].sort());
+  assert.equal(tm.CREATIVE_WINDOW, Number(/const WINDOW: usize = (\d+);/.exec(intent)[1]));
+  // And the cases the older Node pattern got wrong.
+  assert.deepEqual(tm.automaticBoxesFor('what did I write yesterday about the weather?'), ['diary']);
+  assert.deepEqual(tm.automaticBoxesFor('what is the latest price of dairy milk?'), ['web-search']);
+  assert.deepEqual(tm.automaticBoxesFor('write a short story about the latest news (Diary)'), ['web-search']);
+  assert.deepEqual(tm.automaticBoxesFor('write a story about the latest news in my diary'), ['diary']);
 });

@@ -251,6 +251,161 @@
       "diary": false,
       "choice": "off",
       "open": false
+    },
+    {
+      "name": "recall of what the person wrote never opens the web",
+      "webMode": "auto",
+      "webChip": null,
+      "userOff": false,
+      "message": "what did I write yesterday about the weather?",
+      "earlier": [],
+      "diary": false,
+      "choice": "auto",
+      "open": false
+    },
+    {
+      "name": "a recent recall question stops the carry",
+      "webMode": "auto",
+      "webChip": null,
+      "userOff": false,
+      "message": "and tomorrow?",
+      "earlier": [
+        "what's the weather in Osaka",
+        "what did I write yesterday?"
+      ],
+      "diary": false,
+      "choice": "auto",
+      "open": false
+    },
+    {
+      "name": "a word that only sounds like the Diary is not the Diary",
+      "webMode": "auto",
+      "webChip": null,
+      "userOff": false,
+      "message": "what is the latest price of dairy milk?",
+      "earlier": [],
+      "diary": false,
+      "choice": "auto",
+      "open": true
+    },
+    {
+      "name": "my dairy is the Diary",
+      "webMode": "auto",
+      "webChip": null,
+      "userOff": false,
+      "message": "what is in my dairy about the weather",
+      "earlier": [],
+      "diary": false,
+      "choice": "auto",
+      "open": false
+    },
+    {
+      "name": "a request for new writing that only tags the Diary is not the Diary",
+      "webMode": "auto",
+      "webChip": null,
+      "userOff": false,
+      "message": "write a short story about the latest news (Diary)",
+      "earlier": [],
+      "diary": false,
+      "choice": "auto",
+      "open": true
+    },
+    {
+      "name": "a request for new writing in the person's own diary keeps the Diary",
+      "webMode": "auto",
+      "webChip": null,
+      "userOff": false,
+      "message": "write a story about the latest news in my diary",
+      "earlier": [],
+      "diary": false,
+      "choice": "auto",
+      "open": false
+    },
+    {
+      "name": "a recent web search result keeps the web for a neutral follow-up",
+      "webMode": "auto",
+      "webChip": null,
+      "userOff": false,
+      "message": "and tomorrow?",
+      "earlier": [
+        "Find that for me please.",
+        {
+          "tool": "tavily_search"
+        }
+      ],
+      "diary": false,
+      "choice": "auto",
+      "open": true
+    },
+    {
+      "name": "a recent Diary tool result stops the carry",
+      "webMode": "auto",
+      "webChip": null,
+      "userOff": false,
+      "message": "and tomorrow?",
+      "earlier": [
+        "what's the weather in Osaka",
+        {
+          "tool": "diary_search"
+        }
+      ],
+      "diary": false,
+      "choice": "auto",
+      "open": false
+    },
+    {
+      "name": "a recent tool result that is not positively public stops the carry",
+      "webMode": "auto",
+      "webChip": null,
+      "userOff": false,
+      "message": "and tomorrow?",
+      "earlier": [
+        "what's the weather in Osaka",
+        {
+          "tool": "nc_list"
+        }
+      ],
+      "diary": false,
+      "choice": "auto",
+      "open": false
+    },
+    {
+      "name": "a public tool result that is not the web neither opens nor stops the carry",
+      "webMode": "auto",
+      "webChip": null,
+      "userOff": false,
+      "message": "and tomorrow?",
+      "earlier": [
+        "what's the weather in Osaka",
+        {
+          "tool": "wikipedia_search"
+        }
+      ],
+      "diary": false,
+      "choice": "auto",
+      "open": true
+    },
+    {
+      "name": "off ignores a web tool result",
+      "webMode": "off",
+      "webChip": null,
+      "userOff": false,
+      "message": "and tomorrow?",
+      "earlier": [
+        "Find that for me please.",
+        {
+          "tool": "tavily_search"
+        }
+      ],
+      "diary": false,
+      "choice": "off",
+      "open": false
     }
-  ]
+  ],
+  "toolKinds": {
+    "tavily_search": "web",
+    "wikipedia_search": "public",
+    "diary_search": "private",
+    "nc_list": "private"
+  }
 }

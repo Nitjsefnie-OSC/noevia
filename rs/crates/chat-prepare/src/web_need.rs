@@ -94,18 +94,40 @@ pub fn effective_chip(choice: WebChoice, auto_web: bool) -> Option<bool> {
 /// How many earlier user messages a follow-up looks back over (tools-mode.cjs `CARRY_USER_TURNS`).
 pub const CARRY_USER_TURNS: usize = 3;
 
+/// One entry of the recent history a follow-up may inherit the web from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Earlier<'a> {
+    /// A user message.
+    User(&'a str),
+    /// A tool result, by the tool's name.
+    Tool(&'a str),
+}
+
+/// What a tool result in the history says about the web.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolKind {
+    /// A Web search tool: the chat was using the web.
+    Web,
+    /// Positively public, but not the web (offline Wikipedia): says nothing either way.
+    Public,
+    /// Anything else (a private box, a write, an unknown tool): no public carry past it.
+    Private,
+}
+
 /// Whether the web is open on a turn Node serves (the front relays it; Node has no web decision call).
 /// `On` is open, `Off` is closed, and an automatic turn is open only where the rules alone call for the web
 /// ([`Stage1::Yes`]), never in the Diary: what a model would have to judge ([`Stage1::Ask`]) is closed there, the
 /// same fail-closed default as Rust's "no answer". A follow-up the rules do not open inherits the web from the
-/// last [`CARRY_USER_TURNS`] earlier user messages, newest first, stopping at one about the person's own data
-/// (as Node's `carriedPublicBoxes`); a current message about their own data inherits nothing. Node's
-/// `webOpenOnNode` is the same rule.
+/// recent history, newest first, over the last [`CARRY_USER_TURNS`] user messages: a user message the rules open
+/// opens it, one about the person's own data stops the carry, a Diary tool result or a tool result that is not
+/// positively public stops it, and a result of a Web search tool opens it (as Node's `carriedPublicBoxes`). A
+/// current message about their own data inherits nothing. Node's `webOpenOnNode` is the same rule.
 pub fn node_open(
     choice: WebChoice,
     message: &str,
-    earlier_user: &[&str],
+    earlier: &[Earlier<'_>],
     diary_context: bool,
+    tool_kind: &dyn Fn(&str) -> ToolKind,
 ) -> bool {
     match choice {
         WebChoice::On => true,
@@ -119,11 +141,30 @@ pub fn node_open(
                 Stage1::No("personal") => return false,
                 _ => {}
             }
-            for m in earlier_user.iter().rev().take(CARRY_USER_TURNS) {
-                match stage1(m) {
-                    Stage1::Yes(_) => return true,
-                    Stage1::No("personal") => return false,
-                    _ => {}
+            let mut users = 0;
+            for e in earlier.iter().rev() {
+                if users >= CARRY_USER_TURNS {
+                    break;
+                }
+                match e {
+                    Earlier::User(m) => {
+                        users += 1;
+                        match stage1(m) {
+                            Stage1::Yes(_) => return true,
+                            Stage1::No("personal") => return false,
+                            _ => {}
+                        }
+                    }
+                    Earlier::Tool(name) => {
+                        if name.starts_with("diary_") {
+                            return false;
+                        }
+                        match tool_kind(name) {
+                            ToolKind::Web => return true,
+                            ToolKind::Public => {}
+                            ToolKind::Private => return false,
+                        }
+                    }
                 }
             }
             false
@@ -316,7 +357,7 @@ mod tests {
         let js_json::JValue::Arr(cases) = doc.get("cases") else {
             panic!("cases")
         };
-        assert!(cases.len() >= 19);
+        assert!(cases.len() >= 30);
         for c in cases {
             let name = c.get("name").as_str().unwrap();
             let choice = web_choice(
@@ -331,12 +372,30 @@ mod tests {
             };
             assert_eq!(choice, expect, "{name}");
             let diary = c.get("diary").as_bool().unwrap();
-            let earlier: Vec<&str> = match c.get("earlier") {
-                js_json::JValue::Arr(a) => a.iter().filter_map(|m| m.as_str()).collect(),
+            let earlier: Vec<Earlier<'_>> = match c.get("earlier") {
+                js_json::JValue::Arr(a) => a
+                    .iter()
+                    .filter_map(|m| match m.as_str() {
+                        Some(text) => Some(Earlier::User(text)),
+                        None => m.get("tool").as_str().map(Earlier::Tool),
+                    })
+                    .collect(),
                 _ => vec![],
             };
+            let kinds = doc.get("toolKinds");
+            let kind_of = |name: &str| match kinds.get(name).as_str() {
+                Some("web") => ToolKind::Web,
+                Some("public") => ToolKind::Public,
+                _ => ToolKind::Private,
+            };
             assert_eq!(
-                node_open(choice, c.get("message").as_str().unwrap(), &earlier, diary),
+                node_open(
+                    choice,
+                    c.get("message").as_str().unwrap(),
+                    &earlier,
+                    diary,
+                    &kind_of
+                ),
                 c.get("open").as_bool().unwrap(),
                 "{name}"
             );

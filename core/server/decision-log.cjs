@@ -118,7 +118,7 @@ function createDecisionLog({ dir, name = 'system-one-decisions.jsonl', maxBytes 
 function summarize(lines) {
   const out = { route: { n: 0, selected: {}, fellBack: {}, cause: {}, margin: { '<0.05': 0, '0.05-0.2': 0, '>=0.2': 0 } },
     supervise: { n: 0, action: {}, fellBack: {}, cause: {} }, toolGate: { n: 0, source: {}, reason: {}, cause: {} },
-    outcome: { n: 0, event: {}, previousRole: {} } };
+    outcome: { n: 0, event: {}, previousRole: {} }, chatPath: { n: 0, path: {}, reason: {} } };
   const bump = (bucket, key) => { if (key !== undefined && key !== null) bucket[key] = (bucket[key] || 0) + 1; };
   for (const raw of lines) {
     let e; try { e = JSON.parse(raw); } catch { continue; }
@@ -130,6 +130,8 @@ function summarize(lines) {
       const s = out.supervise; s.n++; bump(s.action, e.action); bump(s.fellBack, e.fellBack || null); bump(s.cause, e.cause || null);
     } else if (e.kind === 'tool-gate' && e.event === 'decision') {
       const g = out.toolGate; g.n++; bump(g.source, e.source); bump(g.reason, e.reason || null); bump(g.cause, e.cause || null);
+    } else if (e.kind === 'chat-path') {
+      const c = out.chatPath; c.n++; bump(c.path, e.path); bump(c.reason, e.reason || null);
     } else if (e.kind === 'outcome') {
       const o = out.outcome; o.n++; bump(o.event, e.event); bump(o.previousRole, e.previousRole || null);
     }

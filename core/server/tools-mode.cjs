@@ -106,7 +106,44 @@ const NEXTCLOUD_APPS = [
 ];
 const FILES_WORDS = 'files?|folders?|director(?:y|ies)|documents?|docs';
 const WIKIPEDIA_RE = /\bwikipedia\b/i;
-const DIARY_RE = /\b(?:diary|dairy|journal|yesterday\s+i|last\s+(?:week|month)\s+i)\b/i;
+// L38 F8 (T2 M3): the Diary patterns are the Rust front's, character for character (tools_mode.rs `DIARY`, `DIARY_MINE`;
+// tools-mode-web-choice.test.cjs reads that file and fails on any difference), so a message names the Diary on a Node
+// turn exactly as it does on a Rust one. The older bare "dairy" and the loose "yesterday i" alone are gone.
+const DIARY_RE = new RegExp(String.raw`\b(?:in\s+my\s+diary|my\s+(?:diary|dairy|journal)|diary|journal|yesterday\s+i|last\s+(?:week|month)\s+i|(?:did\s+i\s+write|what\s+i\s+wrote)\s+(?:yesterday|today|this\s+morning|last\s+(?:night|week|month)|most\s+recently|recently|on\s+\w+day)|(?:what|which|where|when)\s+(?:(?:day|week|month|date|time|year|entry|entries)\s+)?(?:did|have|had)\s+i\s+(?:ever\s+)?(?:write|wrote|written|note|noted|jot|jotted|journal|journaled|journalled|record|recorded)\s+(?:down\s+)?(?:about|on|regarding|concerning|last|this|during|around|since|over|today|yesterday|recently|lately|earlier|in\s+(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*|20\d\d))|did\s+i\s+(?:ever\s+)?(?:write|note|jot\s+down|journal|record)\s+(?:anything\s+|something\s+)?(?:about|on)|my\s+(?:diary\s+|journal\s+)?entries)\b`, 'i');
+// The part of DIARY that says the Diary is the person's own: a request for new writing keeps the Diary only with it.
+const DIARY_MINE_RE = new RegExp(String.raw`\b(?:in\s+my\s+diary|my\s+(?:diary|dairy|journal)|yesterday\s+i|last\s+(?:week|month)\s+i|my\s+(?:diary\s+|journal\s+)?entries)\b`, 'i');
+// What a message asks for where one keyword is not enough (rs/crates/tool-gate/src/intent.rs `creative_request`,
+// kept equal by the same test): a writing verb followed within a few words by the kind of piece.
+const CREATIVE_VERBS = ['write', 'compose', 'draft', 'create', 'generate', 'invent', 'craft', 'pen', 'tell', 'make'];
+const CREATIVE_PIECES = new Set(('story stories tale tales fable novel novella chapter fiction poem poems poetry haiku haikus limerick '
+  + 'sonnet verse ballad song songs lyrics rap script screenplay scene monologue dialogue joke jokes riddle essay essays article blog '
+  + 'speech note letter paragraph post blurb').split(' '));
+const CREATIVE_WINDOW = 6;
+function creativeWords(message) {
+  const out = []; let cur = '';
+  for (let i = 0; i < message.length; i++) {
+    const c = message.charCodeAt(i);
+    if ((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)) cur += String.fromCharCode(c).toLowerCase();
+    else if (cur) { out.push(cur); cur = ''; }
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+/** The message asks for a new piece of writing ("write a story about ... (Diary)"), not a question about writing. */
+function creativeRequest(message) {
+  const w = creativeWords(typeof message === 'string' ? message : '');
+  return w.some((word, i) => {
+    if (!CREATIVE_VERBS.includes(word)) return false;
+    const before = (k) => (i - k >= 0 ? w[i - k] : undefined);
+    if (['i', 'we', 'did'].includes(before(1)) || before(2) === 'did') return false;
+    let from = i + 1;
+    if (word === 'tell' || word === 'make') {
+      if (['me', 'us', 'up'].includes(w[from])) from++;
+      if (!['a', 'an', 'some', 'another'].includes(w[from])) return false;
+    }
+    return w.slice(from, from + CREATIVE_WINDOW).some((next) => CREATIVE_PIECES.has(next));
+  });
+}
 const MAX_ADDED = 3;
 // Boxes that hold no user data: Automatic may add them whichever provider answers.
 const PUBLIC_BOXES = new Set(['web-search', 'offline-wikipedia']);
@@ -154,10 +191,12 @@ function webChoice({ webMode, webChip, userOff } = {}) {
 }
 /** Whether the web is open on a turn Node serves. Node has no web decision call: an automatic turn is open only where
  *  the rules alone call for the web (automaticBoxesFor names web-search), never in the Diary. A follow-up the rules do
- *  not open inherits the web from the last CARRY_USER_TURNS earlier user messages (`earlierUser`, oldest first), newest
- *  first, stopping at one about the person's own data; a current message about their own data inherits nothing.
- *  As `web_need::node_open`. */
-function webOpenOnNode(choice, message, earlierUser = [], diary = false) {
+ *  not open inherits the web from the recent history, newest first, over the last CARRY_USER_TURNS user messages: a
+ *  user message the rules open opens it, one about the person's own data stops the carry, and so does a Diary tool
+ *  result or any tool result that is not positively public; a result of a Web search tool opens it. `earlier` is
+ *  oldest first: a string is a user message, `{ tool: name }` a tool result; `toolKind(name)` is 'web', 'public' or
+ *  'private'. A current message about the person's own data inherits nothing. As `web_need::node_open`. */
+function webOpenOnNode(choice, message, earlier = [], diary = false, toolKind = () => 'private') {
   if (choice === 'on') return true;
   if (choice === 'off') return false;
   if (diary) return false;
@@ -168,17 +207,27 @@ function webOpenOnNode(choice, message, earlierUser = [], diary = false) {
   };
   const own = verdict(message);
   if (own !== 'no') return own === 'yes';
-  const list = Array.isArray(earlierUser) ? earlierUser.filter((m) => typeof m === 'string') : [];
-  for (const m of list.slice(-CARRY_USER_TURNS).reverse()) {
-    const v = verdict(m);
-    if (v !== 'no') return v === 'yes';
+  const list = Array.isArray(earlier) ? earlier : [];
+  let users = 0;
+  for (let i = list.length - 1; i >= 0 && users < CARRY_USER_TURNS; i--) {
+    const e = list[i];
+    if (typeof e === 'string') {
+      users++;
+      const v = verdict(e);
+      if (v !== 'no') return v === 'yes';
+    } else if (e && typeof e.tool === 'string') {
+      if (e.tool.startsWith('diary_')) return false;
+      const kind = toolKind(e.tool);
+      if (kind === 'web') return true;
+      if (kind !== 'public') return false;
+    }
   }
   return false;
 }
-/** An `@` mention of a box id in the message (the one exception a closed web keeps). */
-function mentionsBox(message, id) {
+/** An `@` mention of a box id, or of one of its tools (`toolNames`), in the message (the one exception a closed web keeps). */
+function mentionsBox(message, id, toolNames = []) {
   if (typeof message !== 'string') return false;
-  for (const m of message.matchAll(/(?:^|\s)@([A-Za-z0-9_.-]+)/g)) if (m[1] === id) return true;
+  for (const m of message.matchAll(/(?:^|\s)@([A-Za-z0-9_.-]+)/g)) if (m[1] === id || toolNames.includes(m[1])) return true;
   return false;
 }
 
@@ -227,7 +276,7 @@ function automaticBoxesFor(message) {
   }
   // Nextcloud named with no app means its files ("list my Nextcloud top folders"); "my files" too.
   if ((named && (!app || bare(FILES_WORDS).test(text))) || possessive(FILES_WORDS).test(text)) out.push('nextcloud-files');
-  if (DIARY_RE.test(text)) out.push('diary');
+  if (DIARY_RE.test(text) && (DIARY_MINE_RE.test(text) || !creativeRequest(text))) out.push('diary');
   if (WIKIPEDIA_RE.test(text)) out.push('offline-wikipedia');
   // Beside the user's own Nextcloud or Diary data, the web only when asked for by name: "the latest in my diary"
   // must not send note text to a search service.
@@ -373,4 +422,5 @@ module.exports = { toolsModeOf, initialToolsMode, gateSaysToolNeeded, toolCapabl
   automaticBoxesFor, automaticEligible, automaticAdditions, carriedPublicBoxes, CARRY_USER_TURNS, orderWithAdditions, wantsWeb, MAX_ADDED, PUBLIC_BOXES,
   CLOUD_SAFE_BOXES, PRIVATE_CORE_TOOLS, HEALTH_PUBLIC_BOXES, isPrivateDataBox, isPublicToolName,
   NON_PERSONAL_BOXES, isPersonalBox, boxAllowed, WEB_EGRESS_BOXES, webChoice, webOpenOnNode, mentionsBox,
+  DIARY_RE, DIARY_MINE_RE, creativeRequest, CREATIVE_VERBS, CREATIVE_PIECES, CREATIVE_WINDOW,
   nextcloudStorageConnected, createAutomaticToolsReady };

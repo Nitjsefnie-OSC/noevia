@@ -444,8 +444,23 @@ async fn turn(
     // refused until the turn's answer is done (web_chip_turns.rs).
     // noevia-rs#983: the results this turn may mark public are of the tool runs it makes from here on.
     let relayed = crate::web_chip_turns::begin(&authn.user.id);
+    // The account's saved Web search opt-out and its Diary add-on, which the mark's web rule reads (L38 F8).
+    let facts = crate::web_chip_turns::Facts {
+        user_off: app
+            .config
+            .data_dir
+            .as_deref()
+            .and_then(|d| server_projects::store::user_dir(d, &authn.user.id).ok())
+            .is_some_and(|dir| {
+                server_account::tool_prefs(&dir)
+                    .off
+                    .iter()
+                    .any(|id| id == chat_prepare::tools_mode::WEB_SEARCH_BOX)
+            }),
+        diary_enabled: authn.user.diary_enabled,
+    };
     let web_off = (target == TURN_PATH)
-        .then(|| crate::web_chip_turns::mark(&authn.user.id, &bytes))
+        .then(|| crate::web_chip_turns::mark_with(&authn.user.id, &bytes, facts))
         .flatten();
     // Without the front's tool calls core runs every call itself, unguarded: a `webChip: false` turn is not
     // relayed (fail closed), and an older client's turn (no chip) goes with a loud line.
