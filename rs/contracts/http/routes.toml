@@ -282,12 +282,39 @@ owner = "rust"
 methods = ["POST"]
 
 [[route]]
+path = "/api/auth/login/mfa"
+owner = "rust"
+methods = ["POST"]
+
+[[route]]
 path = "/api/auth/login/password"
 owner = "rust"
 methods = ["POST"]
 
 [[route]]
 path = "/api/auth/logout"
+owner = "rust"
+methods = ["POST"]
+
+# Two-factor sign-in (TOTP, server-account mfa.rs): state, enrol, confirm and disable are browser-session
+# routes; /api/auth/login/mfa is the signed-out second step of a password sign-in.
+[[route]]
+path = "/api/auth/mfa"
+owner = "rust"
+methods = ["GET"]
+
+[[route]]
+path = "/api/auth/mfa/confirm"
+owner = "rust"
+methods = ["POST"]
+
+[[route]]
+path = "/api/auth/mfa/disable"
+owner = "rust"
+methods = ["POST"]
+
+[[route]]
+path = "/api/auth/mfa/enroll"
 owner = "rust"
 methods = ["POST"]
 
