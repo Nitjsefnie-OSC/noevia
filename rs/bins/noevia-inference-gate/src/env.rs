@@ -151,6 +151,15 @@ pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<GateConfig, Stri
                 .into(),
         );
     }
+    let hermes_agent_token = lane_token("INFERENCE_GATE_HERMES_AGENT_TOKEN")?;
+    // Its own secret, so the Hermes instance can be revoked (and its requests told apart) alone.
+    if hermes_agent_token.is_some()
+        && (hermes_agent_token == user_token || hermes_agent_token == agent_token)
+    {
+        return Err(
+            "INFERENCE_GATE_HERMES_AGENT_TOKEN must differ from the user and agent tokens".into(),
+        );
+    }
     let slots = match read("INFERENCE_GATE_SLOTS") {
         None => 0,
         Some(v) => v
@@ -202,6 +211,7 @@ pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<GateConfig, Stri
         default_class,
         user_token,
         agent_token,
+        hermes_agent_token,
         policy,
         ..GateConfig::defaults(listen, String::new())
     })
@@ -279,6 +289,45 @@ mod tests {
         .unwrap_err();
         assert!(err.contains("different"), "{err}");
         assert!(!err.contains("same-secret"), "{err}");
+    }
+
+    #[test]
+    fn the_hermes_agent_token_is_its_own_secret() {
+        let base = ("GATE_UPSTREAM", "http://router:8080");
+        assert!(
+            from_env(env(&[base])).unwrap().hermes_agent_token.is_none(),
+            "unset: revoked"
+        );
+        let c = from_env(env(&[
+            base,
+            ("INFERENCE_GATE_USER_TOKEN", "a-user-secret"),
+            ("INFERENCE_GATE_AGENT_TOKEN", "an-agent-secret"),
+            ("INFERENCE_GATE_HERMES_AGENT_TOKEN", "a-hermes-agent-secret"),
+        ]))
+        .unwrap();
+        assert_eq!(
+            c.hermes_agent_token.as_deref(),
+            Some("a-hermes-agent-secret")
+        );
+        for other in ["INFERENCE_GATE_USER_TOKEN", "INFERENCE_GATE_AGENT_TOKEN"] {
+            let err = from_env(env(&[
+                base,
+                (other, "shared-secret"),
+                ("INFERENCE_GATE_HERMES_AGENT_TOKEN", "shared-secret"),
+            ]))
+            .unwrap_err();
+            assert!(
+                err.contains("INFERENCE_GATE_HERMES_AGENT_TOKEN"),
+                "{other}: {err}"
+            );
+            assert!(!err.contains("shared-secret"), "{other}: {err}");
+        }
+        let err = from_env(env(&[
+            base,
+            ("INFERENCE_GATE_HERMES_AGENT_TOKEN", "has space"),
+        ]))
+        .unwrap_err();
+        assert!(err.contains("INFERENCE_GATE_HERMES_AGENT_TOKEN"), "{err}");
     }
 
     #[test]

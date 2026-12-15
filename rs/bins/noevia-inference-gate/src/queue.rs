@@ -9,6 +9,9 @@
 //! `x-noevia-class-token`, `agent` with `INFERENCE_GATE_AGENT_TOKEN` (or the user token). A lane
 //! whose token is not set cannot be asked for in a header; the request is served as the default
 //! class (`INFERENCE_GATE_DEFAULT_CLASS`, `background` unless set). The secrets are never logged.
+//! `INFERENCE_GATE_HERMES_AGENT_TOKEN` is the Hermes instance's own agent credential: the agent
+//! ceiling and the people-waiting count, like the agent token, but its own secret (revoked by
+//! unsetting it alone) and logged as `hermes-agent`.
 //!
 //! Background work yields to people two ways. The gate itself: while a `user` request waits, a
 //! `background` request does not ride along on the loaded model, it queues behind them. And an agent
@@ -44,27 +47,91 @@ fn token_matches(given: &str, token: &str) -> bool {
     a.as_slice().ct_eq(b.as_slice()).into()
 }
 
+/// The credential a request carries. Only its label is ever logged, never the secret.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Lane {
+    /// The web server's chat turns (`INFERENCE_GATE_USER_TOKEN`).
+    User,
+    /// Agents (`INFERENCE_GATE_AGENT_TOKEN`).
+    Agent,
+    /// The Hermes instance (`INFERENCE_GATE_HERMES_AGENT_TOKEN`).
+    HermesAgent,
+    /// No credential, a wrong one, two of them, or one whose lane is not configured.
+    Unproven,
+}
+
+impl Lane {
+    /// The label in log lines.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Lane::User => "user",
+            Lane::Agent => "agent",
+            Lane::HermesAgent => "hermes-agent",
+            Lane::Unproven => "none",
+        }
+    }
+
+    /// The highest class the credential allows.
+    fn ceiling(self) -> Priority {
+        match self {
+            Lane::User => Priority::User,
+            Lane::Agent | Lane::HermesAgent => Priority::Agent,
+            Lane::Unproven => Priority::Background,
+        }
+    }
+}
+
+/// Which configured secret `x-noevia-class-token` matches: the first of `tokens` (in order; an
+/// unset one never matches), each compared in constant time.
+pub(crate) fn lane_of(headers: &HeaderMap, tokens: &[(Lane, Option<&str>)]) -> Lane {
+    let Some(given) = single(headers, CLASS_TOKEN_HEADER) else {
+        return Lane::Unproven;
+    };
+    tokens
+        .iter()
+        .find(|(_, token)| token.is_some_and(|t| token_matches(given, t)))
+        .map_or(Lane::Unproven, |(lane, _)| *lane)
+}
+
 /// The class a request is served as: what it asks for (`default` when it names none, or names
 /// something that is not exactly one class word), never more than its credential allows. The user
-/// token allows `user`, the agent token `agent`; a request without a credential, with a wrong one,
-/// or for a lane whose token is not configured is `background`, whatever it asks for and whatever
-/// the default class is. Two class or two token headers are ambiguous: the default class, still
-/// capped by the credential.
+/// token allows `user`, the agent and Hermes agent tokens `agent`; a request without a credential,
+/// with a wrong one, or for a lane whose token is not configured is `background`, whatever it asks
+/// for and whatever the default class is. Two class or two token headers are ambiguous: the
+/// default class, still capped by the credential.
+pub(crate) fn class_for(headers: &HeaderMap, default: Priority, lane: Lane) -> Priority {
+    if lane == Lane::Unproven {
+        return Priority::Background;
+    }
+    let asked = single(headers, CLASS_HEADER)
+        .and_then(Priority::parse)
+        .unwrap_or(default);
+    asked.min(lane.ceiling())
+}
+
+/// [`class_for`] with the user and agent credentials only.
+#[cfg(test)]
 pub(crate) fn class_of(
     headers: &HeaderMap,
     default: Priority,
     user_token: Option<&str>,
     agent_token: Option<&str>,
 ) -> Priority {
-    let ceiling = match single(headers, CLASS_TOKEN_HEADER) {
-        Some(given) if user_token.is_some_and(|t| token_matches(given, t)) => Priority::User,
-        Some(given) if agent_token.is_some_and(|t| token_matches(given, t)) => Priority::Agent,
-        _ => return Priority::Background,
-    };
-    let asked = single(headers, CLASS_HEADER)
-        .and_then(Priority::parse)
-        .unwrap_or(default);
-    asked.min(ceiling)
+    let tokens = [(Lane::User, user_token), (Lane::Agent, agent_token)];
+    class_for(headers, default, lane_of(headers, &tokens))
+}
+
+/// The lane of a request, by the gate's configured secrets.
+pub(crate) fn lane_of_request(gate: &Gate, headers: &HeaderMap) -> Lane {
+    let cfg = &gate.cfg;
+    lane_of(
+        headers,
+        &[
+            (Lane::User, cfg.user_token.as_deref()),
+            (Lane::Agent, cfg.agent_token.as_deref()),
+            (Lane::HermesAgent, cfg.hermes_agent_token.as_deref()),
+        ],
+    )
 }
 
 /// The ticket a request carries, when it is a valid one (an invalid one is ignored).
@@ -145,13 +212,13 @@ impl TokenScanner {
 
 /// Class and ticket of a request.
 pub(crate) fn meta_of(gate: &Gate, headers: &HeaderMap) -> ArrivalMeta {
+    meta_for(gate, headers, lane_of_request(gate, headers))
+}
+
+/// Class and ticket of a request whose lane is already known.
+pub(crate) fn meta_for(gate: &Gate, headers: &HeaderMap, lane: Lane) -> ArrivalMeta {
     ArrivalMeta {
-        class: class_of(
-            headers,
-            gate.cfg.default_class,
-            gate.cfg.user_token.as_deref(),
-            gate.cfg.agent_token.as_deref(),
-        ),
+        class: class_for(headers, gate.cfg.default_class, lane),
         ticket: ticket_of(headers),
     }
 }
@@ -265,11 +332,17 @@ pub(crate) fn user_waiting_endpoint(gate: &Arc<Gate>, headers: &HeaderMap) -> Re
     let given = single(headers, CLASS_TOKEN_HEADER);
     let admin = gate.admin(headers);
     if given.is_none() && !admin {
-        return refuse(401, "token_required", "This endpoint needs the agent token.");
+        return refuse(
+            401,
+            "token_required",
+            "This endpoint needs the agent token.",
+        );
     }
-    let agent = given
-        .zip(gate.cfg.agent_token.as_deref())
-        .is_some_and(|(g, t)| token_matches(g, t));
+    let agent = given.is_some()
+        && matches!(
+            lane_of_request(gate, headers),
+            Lane::Agent | Lane::HermesAgent
+        );
     if !agent && !admin {
         return refuse(403, "forbidden", "This token may not read this endpoint.");
     }
@@ -280,7 +353,11 @@ pub(crate) fn user_waiting_endpoint(gate: &Arc<Gate>, headers: &HeaderMap) -> Re
     }
     if inner.uw_window.1 >= USER_WAITING_PER_SECOND {
         drop(inner);
-        let mut response = refuse(429, "rate_limited", "Too many requests; ask again in a second.");
+        let mut response = refuse(
+            429,
+            "rate_limited",
+            "Too many requests; ask again in a second.",
+        );
         response
             .headers_mut()
             .insert("retry-after", axum::http::HeaderValue::from_static("1"));
@@ -290,9 +367,10 @@ pub(crate) fn user_waiting_endpoint(gate: &Arc<Gate>, headers: &HeaderMap) -> Re
     let waiting = inner.sched.queue_status(now).user_waiting;
     drop(inner);
     let mut response = respond::json(200, &serde_json::json!({ "userWaiting": waiting }));
-    response
-        .headers_mut()
-        .insert("cache-control", axum::http::HeaderValue::from_static("no-store"));
+    response.headers_mut().insert(
+        "cache-control",
+        axum::http::HeaderValue::from_static("no-store"),
+    );
     response
 }
 
@@ -506,5 +584,41 @@ mod tests {
         assert_eq!(eta_seconds(Some(0)), serde_json::json!(0));
         assert_eq!(eta_seconds(Some(1)), serde_json::json!(1));
         assert_eq!(eta_seconds(Some(2_500)), serde_json::json!(3));
+    }
+
+    #[test]
+    fn the_hermes_agent_token_is_its_own_lane_with_the_agent_ceiling() {
+        const G: Option<&str> = Some("hermes-agent-token");
+        let all = [(Lane::User, U), (Lane::Agent, A), (Lane::HermesAgent, G)];
+        let lane = |pairs: &[(&str, &str)]| lane_of(&headers(pairs), &all);
+        let asks_user = [
+            (CLASS_HEADER, "user"),
+            (CLASS_TOKEN_HEADER, "hermes-agent-token"),
+        ];
+        assert_eq!(lane(&asks_user), Lane::HermesAgent);
+        assert_eq!(Lane::HermesAgent.label(), "hermes-agent");
+        assert_eq!(
+            class_for(
+                &headers(&asks_user),
+                Priority::Background,
+                Lane::HermesAgent
+            ),
+            Priority::Agent
+        );
+        // Revoked (unset): the same request is unproven, so background.
+        let revoked = lane_of(&headers(&asks_user), &[(Lane::User, U), (Lane::Agent, A)]);
+        assert_eq!(revoked, Lane::Unproven);
+        assert_eq!(
+            class_for(&headers(&asks_user), Priority::User, revoked),
+            Priority::Background
+        );
+        // The other lanes are unchanged; two token headers are ambiguous.
+        assert_eq!(lane(&[(CLASS_TOKEN_HEADER, "user-token")]), Lane::User);
+        assert_eq!(lane(&[(CLASS_TOKEN_HEADER, "agent-token")]), Lane::Agent);
+        let twice = [
+            (CLASS_TOKEN_HEADER, "hermes-agent-token"),
+            (CLASS_TOKEN_HEADER, "hermes-agent-token"),
+        ];
+        assert_eq!(lane(&twice), Lane::Unproven);
     }
 }

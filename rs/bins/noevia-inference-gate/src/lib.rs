@@ -141,6 +141,11 @@ pub struct GateConfig {
     /// Neither is ever logged.
     pub user_token: Option<String>,
     pub agent_token: Option<String>,
+    /// The Hermes instance's own agent credential (`INFERENCE_GATE_HERMES_AGENT_TOKEN`): the agent
+    /// ceiling, like the shared agent token, and it may read the people-waiting count. Its own
+    /// secret, so the Hermes instance can be revoked alone (unset: its requests fall to
+    /// `background` and the count answers 403). Never logged; its log label is `hermes-agent`.
+    pub hermes_agent_token: Option<String>,
     /// Slots per model and the starvation limit (`INFERENCE_GATE_SLOTS`,
     /// `INFERENCE_GATE_MAX_BACKGROUND_WAIT_S`).
     pub policy: QueuePolicy,
@@ -190,6 +195,7 @@ impl GateConfig {
             default_class: Priority::Background,
             user_token: None,
             agent_token: None,
+            hermes_agent_token: None,
             policy: QueuePolicy::default(),
             log_sink: None,
         }
@@ -1022,6 +1028,10 @@ pub async fn run(
             ("default_class", gate.cfg.default_class.as_str().into()),
             ("user_token", gate.cfg.user_token.is_some().into()),
             ("agent_token", gate.cfg.agent_token.is_some().into()),
+            (
+                "hermes_agent_token",
+                gate.cfg.hermes_agent_token.is_some().into(),
+            ),
             ("slots", gate.cfg.policy.slots.into()),
         ],
     );
