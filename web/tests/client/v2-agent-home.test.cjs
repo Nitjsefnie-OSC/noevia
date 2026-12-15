@@ -90,7 +90,9 @@ test('agent home renders hook contract, ordered sections, deduplicated rows, and
     assert.ok(home.querySelector('[data-agent-hero] h1'), 'hero heading inside data-agent-hero');
     assert.match(home.querySelector('[data-agent-hero] h1').textContent, /What should Noevia do next\?/);
     const status = await d.waitFor(() => home.querySelector('[data-agent-hero] p'), { what: 'visible status without opening tools' });
-    assert.match(status.textContent, /Noevia agent.*last run.*508.*300,000/i);
+    assert.match(status.textContent, /Noevia agent.*last run/i);
+    assert.doesNotMatch(status.textContent, /tokens/, 'the token counter is not in the status line');
+    assert.match(home.querySelector('details[data-agent-usage]').textContent, /508 of 300,000 tokens/, 'it is folded under Usage today');
     assert.equal(d.q('[data-draft-menu]'), null);
     const comp = home.querySelector('[data-agent-composer]');
     assert.ok(comp, 'composer wrapper present');
@@ -223,13 +225,13 @@ test('agent home backend-off admin view avoids probing /api/agents/summary and s
     const home = await d.waitFor(() => d.q('[data-agent-home]'), { what: 'AgentHome in backend-off mode' });
     assert.equal(d.requests.filter((r) => r.url.startsWith('/api/agents/summary')).length, 0, 'no summary probe when flag is off');
     assert.match(home.textContent, /Code tasks/);
-    assert.match(home.textContent, /Tasks/);
-    assert.match(home.textContent, /Access/);
+    assert.match(home.textContent, /All tasks/);
+    assert.match(home.textContent, /What agents can use/);
     assert.doesNotMatch(home.textContent, /Ask the always-on agent|Run this with|Invoice #1042/);
   });
 });
 
-test('agent home preserves Feed, Tasks and Access subroutes and translates in German', async () => {
+test('agent home preserves the Tasks and Access subroutes and translates in German', async () => {
   const fx = makeLiveFixtures({ runs: [], feed: [], codeTasks: [] });
   const handler = (rel) => {
     if (rel === '/api/features') return { flags: { agents: true, codeHarness: true }, features: [] };
@@ -246,7 +248,10 @@ test('agent home preserves Feed, Tasks and Access subroutes and translates in Ge
     await d.waitFor(() => d.q('[data-agent-hero] h1')?.textContent === 'Was soll Noevia erledigen?', { what: 'German empty-state heading' });
     // Subroute #/agents/tasks still opens TasksTab with back-to-home link.
     await mountAgents(d, '#/agents/tasks');
-    await d.waitFor(() => d.qa('[role="tab"]').length >= 2, { what: 'existing subroute tabs preserved' });
+    await d.waitFor(() => d.qa('h2').some((h) => h.textContent === 'Aufgaben'), { what: 'the Tasks page (German title), no tab row' });
+    assert.equal(d.qa('[role="tab"]').length, 0);
+    await mountAgents(d, '#/agents/access');
+    await d.waitFor(() => d.qa('h2').some((h) => /Zugriff|Zugang/.test(h.textContent)), { what: 'the Access page (German title)' });
   });
 });
 
@@ -266,8 +271,8 @@ test("agents page: #/agents/tasks/<run> shows a finished run after the backend l
   };
   await withDom(server, { role: "admin", hash: "#/agents/tasks/r-done", handler }, async (d) => {
     await mountAgents(d, "#/agents/tasks/r-done");
-    const list = await d.waitFor(() => d.q("ul[aria-label] li.bg-selected"), { what: "the focused finished run row" });
-    assert.match(list.textContent, /Pelican finished run/);
+    const page = await d.waitFor(() => d.q("[data-run-detail='r-done']"), { what: "the finished run's own page" });
+    assert.match(page.textContent, /Pelican finished run/);
     assert.doesNotMatch(d.w.document.body.textContent, /No tasks here/);
   });
 });

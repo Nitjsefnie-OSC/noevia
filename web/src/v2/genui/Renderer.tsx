@@ -364,8 +364,6 @@ export interface GenUiProps {
   fallback?: string;
   /** The reply read outside content (web, mail, files) before this card. */
   untrusted?: boolean;
-  /** Also draw the experimental types (Show unfinished). The server never sends them. */
-  experimental?: boolean;
   /** The answer the user turn after this reply gave (and whether it is still on its way). */
   answer?: UiAnswer;
   answerPending?: boolean;
@@ -380,8 +378,8 @@ export interface GenUiProps {
 type Phase = 'idle' | 'sending' | 'failed' | 'invalid' | 'refused';
 
 /** A `ui` message part. An invalid spec renders the plain-text fallback instead (never throws). */
-export function GenUi({ uiId, spec, fallback, untrusted, experimental = false, answer, answerPending = false, closed = false, waiting = false, onAnswer }: GenUiProps) {
-  const result = useMemo(() => validateSpec(spec, { experimental }), [spec, experimental]);
+export function GenUi({ uiId, spec, fallback, untrusted, answer, answerPending = false, closed = false, waiting = false, onAnswer }: GenUiProps) {
+  const result = useMemo(() => validateSpec(spec), [spec]);
   const [phase, setPhase] = useState<Phase>('idle');
   const busyRef = useRef(false);
   const asked = useRef(false);

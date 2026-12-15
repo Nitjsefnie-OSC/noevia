@@ -803,6 +803,41 @@ test('web#369 r2-5: a reload keeps the queued messages, paused; sign-out removes
   });
 });
 
+test('web#369 r2-6: with the flag off a Task send keeps the skill pin, as on main', async () => {
+  const PIN = `skill_${'a'.repeat(32)}@${'b'.repeat(64)}`;
+  const project = { id: 'p1', name: 'Kitchen', goal: '', instructions: '', memories: [], files: [], chats: [{ id: 'c1', title: 'Dinners', updatedAt: 1, createdAt: 1 }], createdAt: 1, updatedAt: 1 };
+  const starts = [];
+  const handler = (rel, method, body) => {
+    if (rel === '/api/features') return { flags: { codeHarness: true, steerQueue: false } };
+    if (rel === '/api/workspace') return { projects: [project], freeChats: [] };
+    if (rel === '/api/chats/c1/history') return method === 'GET' ? { history: [], revision: 'r1' } : { ok: true, revision: 'r2' };
+    if (rel === '/api/projects/p1/instruction-skills/manifests') return { schemaVersion: 1, skills: [{ schemaVersion: 1, id: `skill_${'a'.repeat(32)}`, status: 'enabled', resolvable: true, version: 'b'.repeat(64), name: 'Meal planner', versionLabel: '2', file: 'SKILL.md' }] };
+    if (rel === '/api/projects/p1/code') return { repositories: [{ id: 'api' }], capabilities: [], defaultCapabilities: [], harnesses: [], promptPreparation: [], sandboxed: true, tasks: [] };
+    if (rel === '/api/projects/p1/code/t1') return { id: 't1', status: 'completed', stage: null, error: null, createdAt: 1, updatedAt: 1, task: 'x', branch: 'task/x', capabilities: [], steps: [], plan: null, assistantOutput: { text: 'Done', truncated: false }, approval: null, meta: null, identityHash: null, result: null };
+    if (rel === '/api/chat' && method === 'POST') { starts.push(body); return { task: { taskId: 't1', branch: 'task/x', repository: body.repository } }; }
+    if (rel.startsWith('/api/tool-approvals')) return { pending: [] };
+    if (rel.includes('/context-window')) return json({ error: 'none' }, 404);
+    if (rel.includes('/context')) return { project: null };
+    return undefined;
+  };
+  await withDom(server, { role: 'admin', hash: '#/chat/c1', handler }, async (d) => {
+    (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+    await mountChat(d);
+    const select = () => d.q('select[aria-label="Skill for the next message"]');
+    await d.waitFor(() => select() && d.q('[role="radio"][data-mode="codeTask"]:not([disabled])'), { what: 'skill picker and Task offered' });
+    await d.click(d.q('[role="radio"][data-mode="codeTask"]'));
+    await d.settle(60);
+    await d.act(async () => { Object.getOwnPropertyDescriptor(d.w.HTMLSelectElement.prototype, 'value').set.call(select(), PIN); select().dispatchEvent(new d.w.Event('change', { bubbles: true })); });
+    assert.equal(select().value, PIN);
+    await d.setValue(box(d), 'Run the task');
+    await d.click(d.q('button[aria-label="Send"]'));
+    await d.waitFor(() => starts.length === 1, { what: 'task started' });
+    await d.settle(250);
+    assert.equal(starts[0].mode, 'cowork');
+    assert.equal(select().value, PIN, 'the pin stays selected, as on main');
+  });
+});
+
 // Production chat turns are kept by the server: aborting does not end them, so a steer has to ask for the Stop, wait for the
 // saved reply, and only then send.
 test('web#369: steering a kept reply asks the server to stop, waits for the saved reply, then sends once', async () => {

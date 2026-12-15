@@ -73,7 +73,7 @@ async function withV2(fn) {
     const { ActiveTasksProvider } = await load('/src/v2/data/active-tasks.tsx');
     const { AgentsAvailabilityOverride } = await load('/src/v2/data/agents-availability.tsx');
     const user = { id: 'u1', username: 'tester', displayName: 'Tester', role: 'member', disabled: false, diaryEnabled: true };
-    const shell = { isMobile: false, isTablet: false, inspectorOpen: false, setInspectorOpen() {}, openHistory() {}, openSettings() {}, layout: { agentMode: 'briefing', modeSwitch: 'composer', suggestions: 'show', quickPills: 'show', inspector: 'auto', density: 'comfortable', rail: [] }, setLayout() {} };
+    const shell = { isMobile: false, isTablet: false, inspectorOpen: false, setInspectorOpen() {}, openHistory() {}, openSettings() {}, layout: { modeSwitch: 'composer', suggestions: 'show', quickPills: 'show', inspector: 'auto', density: 'comfortable', rail: [] }, setLayout() {} };
     /** Renders `element` with the switch pinned ON or OFF. */
     const render = (element, unfinished, opts = {}) => renderToStaticMarkup(
       React.createElement(SessionContext.Provider, { value: { user: { ...user, ...opts.user }, signOut: async () => {} } },
@@ -146,7 +146,6 @@ test('composer + menu: only "Tools and connections", with the switch on or off (
   const composer = read('components', 'Composer.tsx');
   assert.doesNotMatch(composer, /unfinished/);
   assert.match(composer, /openSettings\('Integrations'\)[\s\S]*chat\.composer\.toolsConnections/);
-  assert.doesNotMatch(composer, /From the vault|Project context|Not available in v2 yet|Connectors \(MCP\)|Open a project to add files/);
   const dialog = read('shell', 'SettingsPage.tsx');
   // A named page that exists is the one shown (the address names it); anything else falls back to the first page.
   assert.match(dialog, /const named = categories\.find\(\(c\) => settingsSlug\(c\) === slug\.toLowerCase\(\)\);/);
@@ -157,7 +156,7 @@ test('Settings: Reduce motion is a working switch (stored with the appearance, a
   assert.match(dialog, /<Switch aria-label=\{t\('settings\.motion\.title'\)\} checked=\{appearance\.reduceMotion\} onCheckedChange=\{\(v\) => set\('reduceMotion', v\)\}/);
   assert.match(read('shell', 'theme.ts'), /if \(appearance\.reduceMotion\) ds\.motion = 'reduce'; else delete ds\.motion;/);
   assert.match(fs.readFileSync(path.join(V2, 'tokens.css'), 'utf8'), /:root\[data-motion="reduce"\][\s\S]*--dur-fast: 0ms/);
-  assert.match(dialog, /\{unfinished && \(\s*<Section title="Agent workspace mode"/);
+  assert.doesNotMatch(dialog, /Agent workspace mode|AgentModePicker/, 'the workspace-mode picker went with the layouts it chose between (L38 PR 5)');
   assert.doesNotMatch(dialog, /Agent switcher/, 'the Chat | Agent switcher setting is gone');
   assert.match(read('shell', 'theme.ts'), /radius: 'default', reduceMotion: false,/, 'the default is off');
 });
@@ -166,7 +165,7 @@ test('Settings: Reduce motion is a working switch (stored with the appearance, a
 
 const AGENTS_PLACEHOLDERS = [
   /Ask the always-on agent/, /Run this with/, /Sample access rules/, /Never in model context/, /Suggested connectors/, /Add an MCP server by URL/,
-  /Scheduled routines/, /Subscriptions &amp; harnesses/, /Open in Remote Browser/, /Remote browser/, /Approve for me/, /Outputs/, /Sample tasks/, /Add a task/,
+  /Scheduled routines/, /Subscriptions &amp; harnesses/, /Open in Remote Browser/, /Remote browser/, /Approve for me|Ask first/, /Outputs/, /Sample tasks/, /Add a task/,
   /Invoice #1042/, /server-management/, /While you were away/, /HomeLab/, /Sample/, /Preview/,
 ];
 
@@ -176,8 +175,8 @@ test('Agents, backend OFF: Tasks and Access with the real parts only, with the s
     for (const unfinished of [false, true]) {
       const html = render(React.createElement(AgentsSurface), unfinished, { user: { role: 'admin' } });
       for (const re of AGENTS_PLACEHOLDERS) assert.doesNotMatch(html, re, `must not show ${re} (switch ${unfinished})`);
-      assert.match(html, /Tasks/);
-      assert.match(html, /Access/);
+      assert.match(html, /All tasks/);
+      assert.match(html, /What agents can use/);
       assert.match(html, /Code tasks/);
     }
   });
@@ -206,14 +205,12 @@ test('Agents Tasks tab: without the backend only the live code tasks show; there
   });
 });
 
-test('Agents source: the Briefing layout is the default, the Stream and Console layouts need the switch and the backend, the Feed needs the backend, and the remote browser needs the server to say so', () => {
+test('Agents source: one home page whatever the switch says, Tasks and Access as plain pages, and the remote browser needs the server to say so', () => {
   const agents = read('surfaces', 'Agents.tsx');
-  assert.match(agents, /const mode = unfinished && live \? layout\.agentMode : 'briefing'/);
-  assert.match(agents, /const tabs: readonly AgentTab\[\] = live \? AGENT_TABS : \['tasks', 'access'\]/);
+  assert.doesNotMatch(agents, /layout\.agentMode|AGENT_TABS|StreamView|ConsoleView/);
+  assert.match(agents, /if \(sub === 'tasks' \|\| sub === 'access'\)/);
   assert.match(agents, /const inspector = <Inspector/);
-  assert.match(agents, /const remoteBrowser = useRemoteBrowserEnabled\(\) === true/);
-  assert.match(agents, /const onBrowser = remoteBrowser \? \(\) => openInspector\('desktop'\) : undefined/);
-  assert.match(agents, /\{item\.browser && onBrowser && <button/);
+  assert.match(agents, /const remoteBrowser = useRemoteBrowserEnabled\(useAgentsAvailable\(\)\) === true/);
   assert.doesNotMatch(agents, /<Composer[ />]|onAddChannel|customChannels/);
 });
 
@@ -316,7 +313,7 @@ test('dedupe: the Chat row goes while New chat is in the rail, the Feed tab carr
   assert.match(rail, /!\(hideChat && s === 'chat'\)/);
   assert.match(rail, /const newChatShown = ids\.includes\('quick'\)/);
   assert.match(rail, /hideChat=\{newChatShown\}/);
-  assert.match(read('surfaces', 'Agents.tsx'), /<TabsTrigger value="feed">\{t\('agents\.tab\.feed'\)\}<\/TabsTrigger>/);
+  assert.doesNotMatch(read('surfaces', 'Agents.tsx'), /<TabsTrigger value="feed">/, 'the Feed tab is gone with the tabs (L38 PR 5)');
   assert.doesNotMatch(read('components', 'QuickToggles.tsx'), /Remote Browser|Globe|quickRemoteBrowser/);
 });
 

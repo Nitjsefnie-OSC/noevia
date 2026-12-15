@@ -558,30 +558,30 @@ test('files card: statuses are plain (ready, waiting, could not be read) and a k
 
 // ── 4b. The composer's Add menu ──────────────────────────────────────────────────────────────
 
-test('composer Add menu: one working item everywhere; in a project the paperclip adds files to the project and "Project files" is offered only inside a project chat', async () => {
+test('composer Add menu: in a project, "Add files" and "Project files" are real; with the switch off a free chat shows no dead items', async () => {
   await withDom(async ({ React, load, mount, settle, click, key, act, q, qa, byText, w, world }) => {
     const { Composer } = await load('/src/v2/components/Composer.tsx');
     const menuItems = async () => { await key(q('button[aria-label="Add"]'), 'Enter'); const items = qa('[role=menuitem]'); return items; };
-    // A free chat: only what works.
+    // A free chat, switch off: only what works.
     await mount(React.createElement(Composer, { project: null, showModel: false }));
     await settle();
     let items = await menuItems();
     assert.deepEqual(items.map((i) => i.textContent.trim()), ['Tools and connections']);
     assert.equal(items.filter((i) => i.hasAttribute('data-disabled')).length, 0);
-    assert.equal(q('button[data-control="attach"]'), null, 'nowhere to put a file, so no paperclip');
     await key(q('[role=menu]'), 'Escape');
-    // A project's own page (no chat files): the paperclip adds to the project; the menu does not link back to the page it is on.
+    // Inside a project.
     await mount(React.createElement(Composer, { project: world.projects[0], showModel: false }));
     await settle();
     items = await menuItems();
-    assert.deepEqual(items.map((i) => i.textContent.trim()), ['Tools and connections']);
-    assert.equal(items.filter((i) => i.hasAttribute('data-disabled')).length, 0, 'nothing disabled');
-    await key(q('[role=menu]'), 'Escape');
-    // The paperclip opens the file picker.
+    const labels = items.map((i) => i.textContent.trim());
+    assert.ok(labels.includes('Add files to this project'));
+    assert.ok(labels.includes('Project files and instructions'));
+    assert.equal(items.filter((i) => i.hasAttribute('data-disabled')).length, 0, 'nothing disabled in the normal view');
+    // The menu item opens the file picker.
     const picker = q('input[aria-label="Choose files to add to this project"]');
     let opened = 0;
     picker.click = () => { opened += 1; };
-    await click(q('button[data-control="attach"]'));
+    await click(byText('[role=menuitem]', 'Add files to this project'));
     assert.equal(opened, 1);
     // A file over the limit is refused on the spot, in words, before anything is sent.
     const huge = new w.File(['x'], 'huge.pdf', { type: 'application/pdf' });

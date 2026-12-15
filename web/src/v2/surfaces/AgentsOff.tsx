@@ -1,3 +1,4 @@
+import { formatClock } from '../i18n/format';
 import { Bot, TriangleAlert } from 'lucide-react';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
 import { useNavFacts } from '../shell/nav-facts';
@@ -33,13 +34,17 @@ export function AgentsOff() {
 /** The Agents check failed (a server or gateway error, no answer): Agents may be on, so this says so and offers another try, instead of "isn't switched on". */
 export function AgentsUnreachable() {
   const t = useT();
-  const { retry } = useAgentsProbeError();
+  const { retry, checking, failures, failedAt } = useAgentsProbeError();
+  // A second failure in a row says so, with the time, so a Retry that changed nothing still answers.
+  const again = failures > 1 && failedAt !== null;
   return (
     <SurfaceLayout title={t('agents.title')}>
       <div role="alert" data-agents-unreachable="" className="mx-auto flex max-w-md flex-1 flex-col items-center justify-center gap-3 px-6 py-16 text-center">
         <TriangleAlert className="size-8 text-fg-subtle" strokeWidth={1.5} aria-hidden />
-        <p className="text-sm text-fg-muted">{t('agents.unreachable.title')}</p>
-        <Button onClick={retry}>{t('common.tryAgain')}</Button>
+        <p className="text-sm text-fg-muted" data-agents-unreachable-text="">
+          {again ? t('agents.unreachable.still', { time: formatClock(new Date(failedAt), t.locale) }) : t('agents.unreachable.title')}
+        </p>
+        <Button onClick={retry} disabled={checking}>{checking ? t('agents.unreachable.trying') : t('common.tryAgain')}</Button>
       </div>
     </SurfaceLayout>
   );
