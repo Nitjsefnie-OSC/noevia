@@ -1,4 +1,6 @@
-//! Thin client for the harness objective service (loopback HTTP/JSON, `/v1`).
+//! Thin client for the harness objective service (loopback HTTP/JSON). Two version numbers are in play: the URL
+//! prefix `/v1` is the route namespace, and the contract major (`API_MAJOR`, currently 2) is what `health` is checked
+//! against.
 //!
 //! noevia talks to the harness only over this interface: a separate process, so there is no compile-time
 //! dependency on its repository. The request and response bodies are described by the contract copy in
@@ -15,7 +17,7 @@
 use serde_json::{json, Value};
 use std::time::Duration;
 
-/// Major version of the objective-service contract this client speaks.
+/// Major version of the objective-service contract this client speaks (not the `/v1` URL prefix).
 pub const API_MAJOR: u64 = 2;
 /// The switch that turns the client on.
 pub const SWITCH_ENV: &str = "NOEVIA_HARNESS_V1";
