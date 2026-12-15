@@ -1,7 +1,8 @@
 'use strict';
 // L41 PR D1: Collapsible right Tasks panel on Agents home (All | Suggested | Scheduled,
 // one-line quick-add, status rings, Ready-for-review inline excerpts, Resolved/Archived
-// accordions, live /api/agents/schedules tab, and click-through to inspectable RunDetail).
+// accordions, live /api/agents/schedules tab, click-through to inspectable RunDetail,
+// and 1:1 consistency with AgentHome Needs you + Running across runs, approvals, and code tasks).
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { startServer, withDom } = require('./v2-dom-harness.cjs');
@@ -39,6 +40,17 @@ const SAMPLE_FEED = [
   },
 ];
 
+const SAMPLE_CODE_TASKS = [
+  {
+    id: 'ct-wait', projectId: 'proj-qa', projectName: 'QA Synthetic Project', title: 'QA synthetic code task',
+    status: 'waiting_approval', stage: 'edit', updatedAt: now - 60_000, approvalAction: 'write file',
+  },
+  {
+    id: 'ct-run', projectId: 'proj-qa', projectName: 'QA Synthetic Project', title: 'QA second task',
+    status: 'running', stage: 'test', updatedAt: now - 30_000, approvalAction: null,
+  },
+];
+
 const SAMPLE_SCHEDULES = [
   {
     id: 'brief', kind: 'brief', title: 'Daily brief', prompt: '', rule: '0 8 * * 1-5', timezone: 'America/New_York',
@@ -52,7 +64,13 @@ const SAMPLE_SCHEDULES = [
   },
 ];
 
-function makeServer({ runs = SAMPLE_RUNS, feed = SAMPLE_FEED, schedules = SAMPLE_SCHEDULES, flags = { agents: true } } = {}) {
+function makeServer({
+  runs = SAMPLE_RUNS,
+  feed = SAMPLE_FEED,
+  codeTasks = [],
+  schedules = SAMPLE_SCHEDULES,
+  flags = { agents: true, codeHarness: true },
+} = {}) {
   const calls = { runPosts: [], scheduleParses: [], scheduleCreates: [], scheduleToggles: [], scheduleDeletes: [], scheduleGets: 0 };
   let scheduleList = schedules.map((s) => ({ ...s }));
   const handler = async (rel, method, body) => {
@@ -110,7 +128,7 @@ function makeServer({ runs = SAMPLE_RUNS, feed = SAMPLE_FEED, schedules = SAMPLE
       scheduleList = scheduleList.filter((s) => s.id !== id);
       return { deleted: true };
     }
-    if (rel.startsWith('/api/code/active')) return { tasks: [] };
+    if (rel.startsWith('/api/code/active')) return { tasks: codeTasks, total: codeTasks.length };
     if (rel.startsWith('/api/code/harnesses')) return { harnesses: [] };
     return undefined;
   };
@@ -158,7 +176,7 @@ async function mountAgentsWithInspector(d, { hash = '#/agents', inspectorOpen = 
   await d.settle(200);
 }
 
-test('pure model classifies rings, ordering, excerpts, resolved/archived buckets and filters', async () => {
+test('pure model classifies runs, approvals, and active code tasks with ring ordering and filters', async () => {
   await withDom(server, { role: 'admin', hash: '#/agents' }, async (d) => {
     const { buildTasksPanelGroups } = await d.ssr('/src/v2/surfaces/tasks-panel-model.ts');
     const runs = [
@@ -171,22 +189,24 @@ test('pure model classifies rings, ordering, excerpts, resolved/archived buckets
     const feed = [
       { id: 'f1', kind: 'briefing', runId: 'r-ready', channel: 'brief', when: '08:00', title: 'Brief', points: ['Alpha line', 'Beta line'] },
     ];
-    const g = buildTasksPanelGroups(runs, feed);
+    const g = buildTasksPanelGroups(runs, feed, { codeTasks: SAMPLE_CODE_TASKS });
     assert.deepEqual(g.important.map((i) => [i.id, i.ring]), [
       ['r-need', 'needs-input'],
+      ['code-ct-wait', 'needs-input'],
       ['r-run', 'running'],
+      ['code-ct-run', 'running'],
       ['r-ready', 'ready-for-review'],
     ]);
-    assert.deepEqual(g.important[2].excerpt.lines, ['Alpha line', 'Beta line']);
+    assert.deepEqual(g.important[4].excerpt.lines, ['Alpha line', 'Beta line']);
     assert.deepEqual(g.resolved.map((i) => i.id), ['r-plain']);
     assert.deepEqual(g.archived.map((i) => i.id), ['r-arch']);
 
-    const onlyReady = buildTasksPanelGroups(runs, feed, { filter: 'ready-for-review' });
+    const onlyReady = buildTasksPanelGroups(runs, feed, { filter: 'ready-for-review', codeTasks: SAMPLE_CODE_TASKS });
     assert.deepEqual(onlyReady.important.map((i) => i.id), ['r-ready']);
     assert.equal(onlyReady.resolved.length, 0);
 
-    const searched = buildTasksPanelGroups(runs, feed, { query: 'alpha' });
-    assert.deepEqual(searched.important.map((i) => i.id), ['r-ready']);
+    const searched = buildTasksPanelGroups(runs, feed, { query: 'synthetic code', codeTasks: SAMPLE_CODE_TASKS });
+    assert.deepEqual(searched.important.map((i) => i.id), ['code-ct-wait']);
   });
 });
 
@@ -205,6 +225,38 @@ test('schedule parsers handle valid responses and drop malformed entries', async
   });
 });
 
+test('consistency: every item in AgentHome Needs you and Running (runs, approvals, and code tasks) appears in TasksPanel', async () => {
+  const { handler } = makeServer({ codeTasks: SAMPLE_CODE_TASKS });
+  await withDom(server, { role: 'admin', hash: '#/agents', handler }, async (d) => {
+    await mountAgentsWithInspector(d);
+    const panel = await d.waitFor(() => d.q('[data-tasks-panel]'), { what: 'Tasks panel' });
+    await d.waitFor(() => panel.querySelector('[data-tasks-panel-row="code-ct-wait"]'), { what: 'waiting code task in panel' });
+    await d.waitFor(() => d.q('[data-agent-section="needs"]'), { what: 'Needs you section' });
+    await d.waitFor(() => d.q('[data-agent-section="running"]'), { what: 'Running section' });
+
+    const homeNeedsTitles = [...d.qa('[data-agent-section="needs"] [data-agent-row-title]')].map((el) => el.textContent.trim());
+    const homeRunningTitles = [...d.qa('[data-agent-section="running"] [data-agent-row-title]')].map((el) => el.textContent.trim());
+    assert.equal(homeNeedsTitles.length, 2, 'AgentHome Needs you has approval run + waiting code task');
+    assert.equal(homeRunningTitles.length, 2, 'AgentHome Running has running run + running code task');
+
+    const panelImportant = panel.querySelector('[data-tasks-group="important"]');
+    const panelText = panelImportant.textContent;
+    for (const title of [...homeNeedsTitles, ...homeRunningTitles]) {
+      assert.ok(panelText.includes(title), `Tasks panel Important group must include "${title}"`);
+    }
+
+    assert.ok(panel.querySelector('[data-tasks-panel-row="r-need"][data-task-ring="needs-input"]'));
+    assert.ok(panel.querySelector('[data-tasks-panel-row="code-ct-wait"][data-task-ring="needs-input"]'));
+    assert.ok(panel.querySelector('[data-tasks-panel-row="r-run"][data-task-ring="running"]'));
+    assert.ok(panel.querySelector('[data-tasks-panel-row="code-ct-run"][data-task-ring="running"]'));
+
+    // Clicking a code task row in the panel navigates to its project page
+    await d.click(panel.querySelector('[data-tasks-row-open="ct-wait"]'));
+    await d.settle(50);
+    assert.equal(d.w.location.hash, '#/projects/proj-qa', 'clicking code task opens its project');
+  });
+});
+
 test('Agents home renders collapsible right Tasks panel with status rings, excerpt, accordions, and click-through inspectability', async () => {
   const { handler, calls } = makeServer();
   await withDom(server, { role: 'admin', hash: '#/agents', handler }, async (d) => {
@@ -214,17 +266,14 @@ test('Agents home renders collapsible right Tasks panel with status rings, excer
     assert.equal(d.qa('[role="tablist"]').length, 0, 'uses radiogroup, not tablist');
     assert.equal(d.qa('textarea').length, 1, 'only AgentDraft uses a textarea');
 
-    // Important rows with distinct status rings
     assert.ok(panel.querySelector('[data-tasks-panel-row="r-need"][data-task-ring="needs-input"]'), 'needs-input ring');
     assert.ok(panel.querySelector('[data-tasks-panel-row="r-run"][data-task-ring="running"]'), 'running ring');
     assert.ok(panel.querySelector('[data-tasks-panel-row="r-ready"][data-task-ring="ready-for-review"]'), 'ready-for-review ring');
 
-    // Inline excerpt on Ready for review
     const excerpt = panel.querySelector('[data-tasks-excerpt="r-ready"]');
     assert.ok(excerpt, 'inline excerpt shown for Ready for review');
     assert.match(excerpt.textContent, /Synthetic check alpha passed/);
 
-    // Resolved & Archived start collapsed and expand on click
     assert.equal(panel.querySelector('[data-tasks-panel-row="r-resolved"]'), null, 'Resolved collapsed by default');
     await d.click(panel.querySelector('[data-tasks-accordion="resolved"]'));
     await d.settle(50);
@@ -235,10 +284,8 @@ test('Agents home renders collapsible right Tasks panel with status rings, excer
     await d.settle(50);
     assert.ok(panel.querySelector('[data-tasks-panel-row="r-arch"]'), 'Archived expands on click');
 
-    // Schedules are NOT fetched while on All tab
     assert.equal(calls.scheduleGets, 0, 'schedules load lazily');
 
-    // Clicking a task row opens inspectable RunDetail (#/agents/tasks/<id>)
     await d.click(panel.querySelector('[data-tasks-row-open="r-run"]'));
     await d.settle(50);
     assert.equal(d.w.location.hash, '#/agents/tasks/r-run', 'clicking row opens inspectable run detail');
@@ -271,25 +318,21 @@ test('Suggested tab shows honest empty state and Scheduled tab manages live sche
     await mountAgentsWithInspector(d);
     const panel = await d.waitFor(() => d.q('[data-tasks-panel]'), { what: 'Tasks panel' });
 
-    // Suggested tab
     await d.click(panel.querySelector('[data-tasks-tab="suggested"]'));
     await d.settle(50);
     const sug = panel.querySelector('[data-tasks-view="suggested"]');
     assert.ok(sug, 'Suggested view renders');
     assert.match(sug.textContent, /No suggestions yet/);
 
-    // Scheduled tab
     await d.click(panel.querySelector('[data-tasks-tab="scheduled"]'));
     await d.waitFor(() => panel.querySelector('[data-schedule-row="brief"]'), { what: 'brief schedule row' });
     assert.equal(calls.scheduleGets, 1);
     assert.ok(panel.querySelector('[data-schedule-row="sched-custom"]'), 'custom schedule row renders');
 
-    // Pause custom schedule
     await d.click(panel.querySelector('[data-schedule-toggle="sched-custom"]'));
     await d.settle(80);
     assert.deepEqual(calls.scheduleToggles, [{ id: 'sched-custom', action: 'pause' }]);
 
-    // Plain-language schedule add: parse -> confirm -> create
     await d.setValue(panel.querySelector('[data-tasks-schedule-input]'), 'weekdays at 7am, check logs');
     await d.click(panel.querySelector('[data-tasks-schedule-submit]'));
     await d.waitFor(() => panel.querySelector('[data-schedule-proposal]'), { what: 'schedule proposal' });
@@ -299,7 +342,6 @@ test('Suggested tab shows honest empty state and Scheduled tab manages live sche
     assert.equal(calls.scheduleCreates.length, 1);
     assert.equal(calls.scheduleCreates[0].rule, '0 7 * * 1-5');
 
-    // Remove custom schedule
     await d.click(panel.querySelector('[data-schedule-delete="sched-custom"]'));
     await d.settle(80);
     assert.deepEqual(calls.scheduleDeletes, ['sched-custom']);

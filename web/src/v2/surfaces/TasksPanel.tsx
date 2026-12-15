@@ -19,9 +19,12 @@ import {
   X,
 } from 'lucide-react';
 import { cn } from '../lib/utils';
+import { plainError } from '../lib/errors';
 import { Button } from '../components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../components/ui/collapsible';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../components/ui/dropdown-menu';
+import { cancelTask } from '../../shared/code/api';
+import { useActiveTasks } from '../data/active-tasks';
 import { startTaskRun } from '../data/agents-api';
 import {
   createAgentSchedule,
@@ -34,6 +37,7 @@ import {
   type ScheduleProposal,
 } from '../data/agents-schedules-api';
 import { describeInterruptedReason, describeQueuedReason } from '../data/agents-parse';
+import { shortAge } from '../data/workspace';
 import type { AgentTask } from '../data/agents-types';
 import { go } from '../shell/routes';
 import { useT } from '../i18n';
@@ -119,17 +123,19 @@ const STATUS_TONE: Record<TaskRingKind, string> = {
 function TaskRow({
   item,
   busy,
-  onOpenRun,
-  onCancelRun,
+  onOpen,
+  onCancel,
   onArchiveRun,
 }: {
   item: TasksPanelItem;
   busy: boolean;
-  onOpenRun: (id: string) => void;
-  onCancelRun: (id: string) => void;
+  onOpen: (item: TasksPanelItem) => void;
+  onCancel: (item: TasksPanelItem) => void;
   onArchiveRun: (id: string, archived: boolean) => void;
 }) {
   const t = useT();
+  const title = item.title || (item.source === 'code' ? t('agents.code.untitled') : item.runId);
+  const age = item.age || (item.updatedAt ? shortAge(item.updatedAt) : '');
   const statusLabel = (() => {
     if (item.ring === 'needs-input') return t('agents.tasksPanel.ringNeedsInput');
     if (item.ring === 'running') return item.state === 'queued' ? t('agents.tasksPanel.ringQueued') : t('agents.tasksPanel.ringRunning');
@@ -147,7 +153,7 @@ function TaskRow({
   })();
 
   const canCancel = !item.archived && (item.state === 'running' || item.state === 'queued' || item.state === 'needs-input');
-  const canArchive = !item.archived && (item.state === 'done' || item.state === 'failed' || item.state === 'cancelled' || item.state === 'interrupted');
+  const canArchive = item.source === 'run' && !item.archived && (item.state === 'done' || item.state === 'failed' || item.state === 'cancelled' || item.state === 'interrupted');
   const channelLabel = item.channel && item.channel !== 'brief' && item.channel !== 'general' ? item.channel : '';
 
   return (
@@ -156,14 +162,14 @@ function TaskRow({
         <button
           type="button"
           data-tasks-row-open={item.runId}
-          onClick={() => onOpenRun(item.runId)}
+          onClick={() => onOpen(item)}
           className="flex min-h-8 phone:min-h-touch min-w-0 flex-1 items-start gap-2.5 rounded-md px-1.5 py-1 text-left transition-colors duration-instant hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <StatusRing ring={item.ring} />
           <span className="min-w-0 flex-1">
             <span className="flex items-baseline gap-2">
-              <span className="min-w-0 flex-1 truncate text-sm font-medium text-fg">{item.title}</span>
-              {item.age && <span className="shrink-0 text-xs text-fg-subtle tabular-nums">{item.age}</span>}
+              <span className="min-w-0 flex-1 truncate text-sm font-medium text-fg">{title}</span>
+              {age && <span className="shrink-0 text-xs text-fg-subtle tabular-nums">{age}</span>}
             </span>
             <span className="mt-0.5 flex items-baseline gap-1.5 text-xs">
               <span className={cn('shrink-0 font-medium', STATUS_TONE[item.ring])}>{statusLabel}</span>
@@ -179,18 +185,18 @@ function TaskRow({
               variant="ghost"
               size="icon-sm"
               disabled={busy}
-              aria-label={t('agents.tasks.actions', { title: item.title })}
+              aria-label={t('agents.tasks.actions', { title })}
               className="mt-0.5 shrink-0 opacity-70 hover:opacity-100 focus-visible:opacity-100"
             >
               <MoreHorizontal className="size-4" aria-hidden />
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
-            <DropdownMenuItem onSelect={() => onOpenRun(item.runId)}>
+            <DropdownMenuItem onSelect={() => onOpen(item)}>
               <ArrowUpRight className="size-4" aria-hidden /> {t('agents.tasksPanel.openDetails')}
             </DropdownMenuItem>
             {canCancel && (
-              <DropdownMenuItem onSelect={() => onCancelRun(item.runId)}>
+              <DropdownMenuItem onSelect={() => onCancel(item)}>
                 <Minus className="size-4" aria-hidden /> {t('common.cancel')}
               </DropdownMenuItem>
             )}
@@ -199,7 +205,7 @@ function TaskRow({
                 <Archive className="size-4" aria-hidden /> {t('agents.tasks.archive')}
               </DropdownMenuItem>
             )}
-            {item.archived && (
+            {item.source === 'run' && item.archived && (
               <DropdownMenuItem onSelect={() => onArchiveRun(item.runId, false)}>
                 <ArchiveRestore className="size-4" aria-hidden /> {t('agents.tasks.unarchive')}
               </DropdownMenuItem>
@@ -213,8 +219,8 @@ function TaskRow({
           <button
             type="button"
             data-tasks-excerpt={item.runId}
-            aria-label={t('agents.tasksPanel.excerptAria', { title: item.title })}
-            onClick={() => onOpenRun(item.runId)}
+            aria-label={t('agents.tasksPanel.excerptAria', { title })}
+            onClick={() => onOpen(item)}
             className="flex w-full flex-col gap-1 rounded-md bg-elevated p-2.5 text-left text-xs text-fg-muted transition-colors duration-instant hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             {item.excerpt.lines.map((line, i) => (
@@ -231,8 +237,9 @@ function TaskRow({
  * Collapsible right Tasks panel for Agents mode:
  * - All | Suggested | Scheduled switcher + filter + search
  * - One-line quick-add (starts a real task run with safe ask default, or parses + confirms a plain-language schedule)
- * - Grouped rows (Important, Resolved accordion, Archived accordion) with status rings & inline Ready-for-review excerpts
- * - Every row opens the full inspectable RunDetail / timeline so background work is never a black box.
+ * - Grouped rows (Important, Resolved accordion, Archived accordion) across agent runs, approvals, and active code tasks
+ *   so the panel always matches AgentHome's Needs you and Running lists
+ * - Every row opens the full inspectable RunDetail or Project task view so background work is never a black box.
  */
 export function TasksPanel({
   runs,
@@ -243,6 +250,7 @@ export function TasksPanel({
   onRefresh,
 }: TasksPanelProps) {
   const t = useT();
+  const liveCode = useActiveTasks();
   const [tab, setTab] = useState<TasksPanelTab>('all');
   const [filterOpen, setFilterOpen] = useState(false);
   const [filter, setFilter] = useState<TasksPanelFilter>('all');
@@ -297,8 +305,8 @@ export function TasksPanel({
   }, [tab, schedules, schedulesLoading, schedulesError, loadSchedules]);
 
   const groups = useMemo(
-    () => buildTasksPanelGroups(runs, feedItems, { query, filter }),
-    [runs, feedItems, query, filter],
+    () => buildTasksPanelGroups(runs, feedItems, { query, filter, codeTasks: liveCode.tasks }),
+    [runs, feedItems, query, filter, liveCode.tasks],
   );
 
   const filteredSchedules = useMemo(() => {
@@ -371,13 +379,30 @@ export function TasksPanel({
     }
   };
 
-  const handleCancelRun = async (id: string) => {
-    setRowBusy(id);
+  const handleOpenItem = (item: TasksPanelItem) => {
+    if (item.codeTask) {
+      go('projects', item.codeTask.projectId);
+      return;
+    }
+    onOpenRun(item.runId);
+  };
+
+  const handleCancelItem = async (item: TasksPanelItem) => {
+    setRowBusy(item.id);
     setRowError(null);
     try {
-      await onCancelRun(id);
+      if (item.codeTask) {
+        await cancelTask(item.codeTask.projectId, item.codeTask.id);
+        await liveCode.refresh();
+      } else {
+        await onCancelRun(item.runId);
+      }
     } catch (err) {
-      setRowError(err instanceof Error ? err.message : t('agents.tasks.actionFailed'));
+      setRowError(
+        item.codeTask
+          ? plainError(err, t('agents.code.cancelFailed'))
+          : err instanceof Error ? err.message : t('agents.tasks.actionFailed'),
+      );
     } finally {
       setRowBusy(null);
     }
@@ -681,9 +706,9 @@ export function TasksPanel({
                     <TaskRow
                       key={item.id}
                       item={item}
-                      busy={rowBusy === item.runId}
-                      onOpenRun={onOpenRun}
-                      onCancelRun={(id) => void handleCancelRun(id)}
+                      busy={rowBusy === item.id}
+                      onOpen={handleOpenItem}
+                      onCancel={(it) => void handleCancelItem(it)}
                       onArchiveRun={(id, archived) => void handleArchiveRun(id, archived)}
                     />
                   ))}
@@ -711,9 +736,9 @@ export function TasksPanel({
                     <TaskRow
                       key={item.id}
                       item={item}
-                      busy={rowBusy === item.runId}
-                      onOpenRun={onOpenRun}
-                      onCancelRun={(id) => void handleCancelRun(id)}
+                      busy={rowBusy === item.id}
+                      onOpen={handleOpenItem}
+                      onCancel={(it) => void handleCancelItem(it)}
                       onArchiveRun={(id, archived) => void handleArchiveRun(id, archived)}
                     />
                   ))}
@@ -741,9 +766,9 @@ export function TasksPanel({
                     <TaskRow
                       key={item.id}
                       item={item}
-                      busy={rowBusy === item.runId}
-                      onOpenRun={onOpenRun}
-                      onCancelRun={(id) => void handleCancelRun(id)}
+                      busy={rowBusy === item.id}
+                      onOpen={handleOpenItem}
+                      onCancel={(it) => void handleCancelItem(it)}
                       onArchiveRun={(id, archived) => void handleArchiveRun(id, archived)}
                     />
                   ))}

@@ -69,10 +69,13 @@ async function runViewport(browser, opts) {
 
   await p.goto(`${BASE}/ui-v2.html#/agents`);
   await p.locator('textarea#agent-home-draft').waitFor({ state: 'visible', timeout: 15000 });
-  await p.waitForTimeout(400);
+  await p.waitForTimeout(500);
+
+  // Capture every item title in AgentHome Needs you & Running before opening the phone drawer
+  const needsTitles = await p.locator('[data-agent-section="needs"] [data-agent-row-title]').allInnerTexts();
+  const runningTitles = await p.locator('[data-agent-section="running"] [data-agent-row-title]').allInnerTexts();
 
   if (phone) {
-    // On phone, the Tasks panel starts closed as a bottom drawer and opens from the topbar button.
     check(await p.locator('[data-tasks-panel]').count() === 0, `${tag}: Tasks drawer starts closed on phone`);
     await tap(p.locator('header.top button[aria-label*="Tasks"]').first());
     await p.locator('[data-tasks-panel]').waitFor({ state: 'visible', timeout: 10000 });
@@ -84,6 +87,14 @@ async function runViewport(browser, opts) {
   check(await p.locator('[role="tablist"]').count() === 0, `${tag}: no role=tablist on Agents home`);
   check(await p.locator('[data-tasks-panel] [data-tasks-tab="all"]').getAttribute('aria-checked') === 'true', `${tag}: All tab active`);
   check(await p.locator('[data-tasks-panel] [data-tasks-add-input]').isVisible(), `${tag}: one-line quick-add visible`);
+
+  // Consistency check: every item in Needs you and Running must appear in TasksPanel Important group
+  const panelText = await p.locator('[data-tasks-panel] [data-tasks-group="important"]').innerText();
+  const expected = [...needsTitles, ...runningTitles].map((s) => s.trim()).filter(Boolean);
+  check(expected.length >= 4, `${tag}: AgentHome has active runs + code tasks (${expected.length})`);
+  for (const title of expected) {
+    check(panelText.includes(title), `${tag}: Tasks panel includes "${title}"`);
+  }
 
   // Switch to Scheduled tab
   await tap(p.locator('[data-tasks-panel] [data-tasks-tab="scheduled"]'));
