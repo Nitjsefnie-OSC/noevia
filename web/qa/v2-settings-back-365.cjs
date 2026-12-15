@@ -85,10 +85,10 @@ async function openSettings(p, phone) {
   if (phone) await profile.tap(); else await profile.click();
   const item = p.getByRole('menuitem', { name: 'Settings', exact: true });
   if (phone) await item.tap(); else await item.click();
-  // Settings is a page, not a dialog: the address becomes #/settings and the page has its own Back button.
+  // Settings is a page, not a dialog: the address becomes #/settings and the chat is no longer on screen. Escape (or Back) leaves it.
   await p.waitForFunction(() => window.location.hash.startsWith('#/settings'), null, { timeout: 15000 });
-  await p.locator('[data-settings-back]:visible').first().waitFor({ state: 'visible', timeout: 15000 });
-  await p.waitForTimeout(400);
+  await p.locator('h1:visible, h2:visible', { hasText: /Settings|General|Appearance/ }).first().waitFor({ state: 'visible', timeout: 15000 });
+  await p.waitForTimeout(700);
 }
 
 async function inChat(p, tag, when, id, text) {
@@ -115,9 +115,9 @@ async function runPage(p, opts) {
   await shot(p, `365-after-back-${tag}`);
   await inChat(p, tag, 'Back', id, text);
 
-  // Closed by its own button: no extra entry is left, so one Back leaves the chat.
+  // Closed with Escape (its own way out): no extra entry is left, so one Back leaves the chat.
   await openSettings(p, phone);
-  await tap(p.locator('[data-settings-back]:visible').first());
+  await p.keyboard.press('Escape');
   await p.waitForTimeout(600);
   await inChat(p, tag, 'Close', id, text);
   await back(p);
@@ -128,7 +128,7 @@ async function runPage(p, opts) {
   await p.locator('[data-role="user"]', { hasText: text }).first().waitFor({ state: 'visible', timeout: 10000 });
   await openSettings(p, phone);
   await p.reload({ waitUntil: 'domcontentloaded' });
-  await p.locator('[data-settings-back]:visible').first().waitFor({ state: 'visible', timeout: 15000 });
+  await p.locator('h1:visible, h2:visible', { hasText: /Settings|General|Appearance/ }).first().waitFor({ state: 'visible', timeout: 15000 });
   await p.waitForTimeout(600);
   check(await onSettings(p), `${tag} reload: Settings is still open (${await hashOf(p)})`);
   await back(p);
