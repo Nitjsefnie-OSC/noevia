@@ -697,6 +697,19 @@ if [ "$(awk -F'\t' '$1=="app.ready"{print $2}' "$RES")" = PASS ]; then
   else
     rec perms.rbac FAIL "unauth=$(status_of "$ans_unauth") wrong=$(status_of "$ans_wrong") msess=$(status_of "$ans_msess") madmin=$(status_of "$ans_madmin") mcode=$(status_of "$ans_mcode")"
   fi
+
+  # ---- Password store: the restored admin signs in with the real password; a wrong one is refused ----
+  PW="$(cat "$PRIV/owner-password")" jq -nc '{username:"qa-owner", password:env.PW}' >"$PRIV/login-ok.json"
+  jq -nc '{username:"qa-owner", password:"qa-real-wrong-password-not-the-owner"}' >"$PRIV/login-bad.json"
+  ans_login="$(http_json "$BASE_B" POST /api/auth/login/password - - "$PRIV/login-ok.json")"
+  ans_badlogin="$(http_json "$BASE_B" POST /api/auth/login/password - - "$PRIV/login-bad.json")"
+  if [ "$(status_of "$ans_login")" = 200 ] \
+     && body_of "$ans_login" | jq -e '(.user.username // .username) == "qa-owner"' >/dev/null 2>&1 \
+     && [ "$(status_of "$ans_badlogin")" = 401 ]; then
+    rec auth.admin_login PASS "restored admin qa-owner signed in with the real password (POST /api/auth/login/password -> 200, user qa-owner); wrong password -> 401"
+  else
+    rec auth.admin_login FAIL "good=$(status_of "$ans_login") user=$(body_of "$ans_login" | jq -r '(.user.username // .username) // "none"' 2>/dev/null) wrong=$(status_of "$ans_badlogin")"
+  fi
 else
   for k in app.setup_status app.health reconcile.agents.runs reconcile.agents.audit reconcile.tasks.code reconcile.tasks.browser reconcile.no_replay workflow.n8n_import workflow.app_import index.workspace index.project_search index.chat_search perms.unseal perms.rbac; do
     rec "$k" FAIL "skipped: real noevia-server did not report ready"
