@@ -40,6 +40,7 @@
 use axum::body::{Body, Bytes};
 use axum::http::{header, Response, StatusCode};
 use chat_prepare::offer::{at_mentions, web_chip_on, web_egress_off, web_tool_off};
+use chat_prepare::web_need;
 use js_json::{wtf16, JValue};
 use std::collections::HashMap;
 use std::pin::Pin;
@@ -241,10 +242,22 @@ pub fn mark(user: &str, body: &[u8]) -> Option<Mark> {
     let body = wtf16::parse(text).ok().filter(JValue::is_object)?;
     let message = body.get("message").as_str().unwrap_or("");
     let chip = body.get("webChip").as_bool();
-    if web_chip_on(chip, body.get("turnToolboxes")) {
+    // L38 F8: the web choice is `webMode`, then an older client's chip ON, then the automatic one, and a turn Node
+    // serves has no web decision call: automatic is open only where the rules alone call for the web
+    // (web_need::node_open, the rule Node's chat.cjs applies too). Anything else is closed here, as chip OFF was.
+    let choice = web_need::web_choice(body.get("webMode").as_str(), chip, false);
+    let diary = body
+        .get("spaceId")
+        .as_str()
+        .is_some_and(|s| s.starts_with("diary"))
+        || body.get("projectId").as_str() == Some(chat_prepare::retrieval::DIARY_EXTRAS_PROJECT);
+    let picked =
+        choice == web_need::WebChoice::Auto && web_chip_on(chip, body.get("turnToolboxes"));
+    let earlier = earlier_user(&body);
+    if picked || web_need::node_open(choice, message, &earlier, diary) {
         return None;
     }
-    let off = web_egress_off(chip, body.get("turnToolboxes"), message, &offers);
+    let off = web_egress_off(Some(false), body.get("turnToolboxes"), message, &offers);
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     turns().insert(
         id,
@@ -261,6 +274,18 @@ pub fn mark(user: &str, body: &[u8]) -> Option<Mark> {
         chip_off: chip == Some(false),
         ended: false,
     })
+}
+
+/// The string contents of the body's earlier user messages, oldest first (what a follow-up inherits the web from).
+fn earlier_user(body: &JValue) -> Vec<&str> {
+    match body.get("history") {
+        JValue::Arr(items) => items
+            .iter()
+            .filter(|h| h.get("role").as_str() == Some("user"))
+            .filter_map(|h| h.get("content").as_str())
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// The answer to a call of `user` to tool `name` while a marked turn of `user` rules out a box offering
@@ -574,7 +599,7 @@ mod tests {
     const USER: &str = "qa-963-unit-user";
 
     fn body(fields: &str) -> Vec<u8> {
-        format!(r#"{{"message":"QA search the web for news",{fields}}}"#).into_bytes()
+        format!(r#"{{"message":"QA hello there friend",{fields}}}"#).into_bytes()
     }
 
     #[test]
@@ -596,6 +621,49 @@ mod tests {
         assert_eq!(refused(&user, "project_search"), None);
         m.end();
         assert_eq!(refused(&user, "tavily_search"), None, "the turn ended");
+    }
+
+    /// L38 F8: `webMode` is the choice; an automatic turn is open only where the rules call for the web, and never
+    /// in the Diary; the older chip OFF is no longer a choice.
+    #[test]
+    fn the_web_mode_and_the_automatic_rule_decide_whether_a_node_turn_is_marked() {
+        let weather = |fields: &str| {
+            format!(r#"{{"message":"what's the weather in Osaka",{fields}}}"#).into_bytes()
+        };
+        let neutral = |fields: &str| {
+            format!(r#"{{"message":"summarise this paragraph",{fields}}}"#).into_bytes()
+        };
+        // On, or an automatic turn the rules open: not marked, even with the older chip OFF riding along.
+        assert!(mark(USER, &weather(r#""webMode":"on""#)).is_none());
+        assert!(mark(USER, &weather(r#""webMode":"auto""#)).is_none());
+        assert!(mark(USER, &weather(r#""webChip":false"#)).is_none());
+        assert!(mark(USER, &neutral(r#""webMode":"on""#)).is_none());
+        // A follow-up inherits the web from a recent message the rules opened.
+        let follow = br#"{"message":"and tomorrow?","webMode":"auto","history":[{"role":"user","content":"what's the weather in Osaka"},{"role":"assistant","content":"Sunny."}]}"#;
+        assert!(mark(USER, follow).is_none());
+        // Off, an automatic turn the rules do not open, and any Diary turn: marked.
+        for (what, b) in [
+            ("off", weather(r#""webMode":"off""#)),
+            (
+                "off beats chip ON",
+                weather(r#""webMode":"off","webChip":true"#),
+            ),
+            ("rule no", neutral(r#""webMode":"auto""#)),
+            ("no mode", neutral(r#""webChip":false"#)),
+            (
+                "diary space",
+                weather(r#""webMode":"auto","spaceId":"diary-main""#),
+            ),
+            (
+                "diary project",
+                weather(r#""webMode":"auto","projectId":"cowork-diary-extras""#),
+            ),
+        ] {
+            let user = format!("{USER}-mode-{what}");
+            let m = mark(&user, &b).unwrap_or_else(|| panic!("{what} should be marked"));
+            assert!(refused(&user, "tavily_search").is_some(), "{what}");
+            m.end();
+        }
     }
 
     #[test]

@@ -141,6 +141,47 @@ function isPrivateDataBox(id) { return !CLOUD_SAFE_BOXES.has(id); }
 const NON_PERSONAL_BOXES = new Set(['core', 'project-docs', 'web-search', 'web-crawl', 'offline-wikipedia']);
 function isPersonalBox(id) { return typeof id === 'string' && !NON_PERSONAL_BOXES.has(id); }
 
+// L38 F8: the turn's web choice, as the Rust front's `web_need::web_choice` (a shared table,
+// rs/crates/chat-prepare/tests/fixtures/web-choice.v1.json, is checked on both sides): `webMode` first, then an older
+// client's Web chip ON (its OFF is not a choice), then the person's saved opt-out, else the automatic decision.
+const WEB_EGRESS_BOXES = ['web-search', 'web-crawl'];
+function webChoice({ webMode, webChip, userOff } = {}) {
+  if (webMode === 'on') return 'on';
+  if (webMode === 'off') return 'off';
+  if (webChip === true) return 'on';
+  if (userOff === true) return 'off';
+  return 'auto';
+}
+/** Whether the web is open on a turn Node serves. Node has no web decision call: an automatic turn is open only where
+ *  the rules alone call for the web (automaticBoxesFor names web-search), never in the Diary. A follow-up the rules do
+ *  not open inherits the web from the last CARRY_USER_TURNS earlier user messages (`earlierUser`, oldest first), newest
+ *  first, stopping at one about the person's own data; a current message about their own data inherits nothing.
+ *  As `web_need::node_open`. */
+function webOpenOnNode(choice, message, earlierUser = [], diary = false) {
+  if (choice === 'on') return true;
+  if (choice === 'off') return false;
+  if (diary) return false;
+  const verdict = (m) => {
+    const ids = automaticBoxesFor(m);
+    if (ids.includes('web-search')) return 'yes';
+    return ids.some((id) => id.startsWith('nextcloud-') || id === 'diary') ? 'personal' : 'no';
+  };
+  const own = verdict(message);
+  if (own !== 'no') return own === 'yes';
+  const list = Array.isArray(earlierUser) ? earlierUser.filter((m) => typeof m === 'string') : [];
+  for (const m of list.slice(-CARRY_USER_TURNS).reverse()) {
+    const v = verdict(m);
+    if (v !== 'no') return v === 'yes';
+  }
+  return false;
+}
+/** An `@` mention of a box id in the message (the one exception a closed web keeps). */
+function mentionsBox(message, id) {
+  if (typeof message !== 'string') return false;
+  for (const m of message.matchAll(/(?:^|\s)@([A-Za-z0-9_.-]+)/g)) if (m[1] === id) return true;
+  return false;
+}
+
 /**
  * L38 F8: whether box `id` may be offered, as the Rust front's `ToolPolicy::allows`. With `gate` off (the default)
  * everything is allowed, which is the behaviour before this. With it on: a box the person turned off (`off`, never
@@ -331,5 +372,5 @@ function createAutomaticToolsReady({ getStorage, originAllowed }) {
 module.exports = { toolsModeOf, initialToolsMode, gateSaysToolNeeded, toolCapableRoute, FALLBACK_ROLES,
   automaticBoxesFor, automaticEligible, automaticAdditions, carriedPublicBoxes, CARRY_USER_TURNS, orderWithAdditions, wantsWeb, MAX_ADDED, PUBLIC_BOXES,
   CLOUD_SAFE_BOXES, PRIVATE_CORE_TOOLS, HEALTH_PUBLIC_BOXES, isPrivateDataBox, isPublicToolName,
-  NON_PERSONAL_BOXES, isPersonalBox, boxAllowed,
+  NON_PERSONAL_BOXES, isPersonalBox, boxAllowed, WEB_EGRESS_BOXES, webChoice, webOpenOnNode, mentionsBox,
   nextcloudStorageConnected, createAutomaticToolsReady };

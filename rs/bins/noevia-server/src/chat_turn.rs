@@ -37,6 +37,7 @@ use axum::{
     http::{header, HeaderValue, Request, Response, StatusCode},
     response::IntoResponse,
 };
+use js_json::JValue;
 use std::sync::Arc;
 
 pub const PATH: &str = "/api/chat";

@@ -1,0 +1,256 @@
+{
+  "doc": "L38 F8: the web choice table shared by the Rust front (web_need::web_choice / node_open, tests in web_need.rs) and Node (tools-mode.cjs webChoice / webOpenOnNode, tests in tools-mode-web-choice.test.cjs). Synthetic.",
+  "cases": [
+    {
+      "name": "mode on beats everything",
+      "webMode": "on",
+      "webChip": false,
+      "userOff": true,
+      "message": "hello there friend",
+      "diary": true,
+      "choice": "on",
+      "open": true,
+      "earlier": []
+    },
+    {
+      "name": "mode off beats a chip ON",
+      "webMode": "off",
+      "webChip": true,
+      "userOff": false,
+      "message": "what's the weather in Osaka",
+      "diary": false,
+      "choice": "off",
+      "open": false,
+      "earlier": []
+    },
+    {
+      "name": "mode auto is the automatic decision",
+      "webMode": "auto",
+      "webChip": null,
+      "userOff": false,
+      "message": "what's the weather in Osaka",
+      "diary": false,
+      "choice": "auto",
+      "open": true,
+      "earlier": []
+    },
+    {
+      "name": "an older client's chip ON is a choice",
+      "webMode": null,
+      "webChip": true,
+      "userOff": false,
+      "message": "hello there friend",
+      "diary": false,
+      "choice": "on",
+      "open": true,
+      "earlier": []
+    },
+    {
+      "name": "an older client's chip OFF is not a choice: the decision still runs",
+      "webMode": null,
+      "webChip": false,
+      "userOff": false,
+      "message": "what's the weather in Osaka",
+      "diary": false,
+      "choice": "auto",
+      "open": true,
+      "earlier": []
+    },
+    {
+      "name": "no choice at all is automatic",
+      "webMode": null,
+      "webChip": null,
+      "userOff": false,
+      "message": "what's the weather in Osaka",
+      "diary": false,
+      "choice": "auto",
+      "open": true,
+      "earlier": []
+    },
+    {
+      "name": "an unknown mode is no choice",
+      "webMode": "sometimes",
+      "webChip": null,
+      "userOff": false,
+      "message": "what's the weather in Osaka",
+      "diary": false,
+      "choice": "auto",
+      "open": true,
+      "earlier": []
+    },
+    {
+      "name": "the saved opt-out is off",
+      "webMode": null,
+      "webChip": null,
+      "userOff": true,
+      "message": "what's the weather in Osaka",
+      "diary": false,
+      "choice": "off",
+      "open": false,
+      "earlier": []
+    },
+    {
+      "name": "this turn's chip ON beats the saved opt-out",
+      "webMode": null,
+      "webChip": true,
+      "userOff": true,
+      "message": "hello there friend",
+      "diary": false,
+      "choice": "on",
+      "open": true,
+      "earlier": []
+    },
+    {
+      "name": "automatic, a message the rules do not call for the web: closed on Node",
+      "webMode": null,
+      "webChip": null,
+      "userOff": false,
+      "message": "summarise this paragraph",
+      "diary": false,
+      "choice": "auto",
+      "open": false,
+      "earlier": []
+    },
+    {
+      "name": "automatic, a question only a model could judge: closed on Node (no decision call there)",
+      "webMode": "auto",
+      "webChip": null,
+      "userOff": false,
+      "message": "How did the Lakers do last night?",
+      "diary": false,
+      "choice": "auto",
+      "open": false,
+      "earlier": []
+    },
+    {
+      "name": "automatic, a message about the person's own data: closed",
+      "webMode": "auto",
+      "webChip": null,
+      "userOff": false,
+      "message": "what's in my notes about the weather",
+      "diary": false,
+      "choice": "auto",
+      "open": false,
+      "earlier": []
+    },
+    {
+      "name": "automatic in the Diary: never opens on its own",
+      "webMode": "auto",
+      "webChip": null,
+      "userOff": false,
+      "message": "what's the weather in Osaka",
+      "diary": true,
+      "choice": "auto",
+      "open": false,
+      "earlier": []
+    },
+    {
+      "name": "mode on in the Diary is the person's own choice",
+      "webMode": "on",
+      "webChip": null,
+      "userOff": false,
+      "message": "what's the weather in Osaka",
+      "diary": true,
+      "choice": "on",
+      "open": true,
+      "earlier": []
+    },
+    {
+      "name": "a follow-up inherits the web from a recent message the rules open",
+      "webMode": "auto",
+      "webChip": null,
+      "userOff": false,
+      "message": "and tomorrow?",
+      "earlier": [
+        "what's the weather in Osaka"
+      ],
+      "diary": false,
+      "choice": "auto",
+      "open": true
+    },
+    {
+      "name": "the carry looks back three user messages, newest first",
+      "webMode": null,
+      "webChip": null,
+      "userOff": false,
+      "message": "and tomorrow?",
+      "earlier": [
+        "what's the weather in Osaka",
+        "ok",
+        "thanks"
+      ],
+      "diary": false,
+      "choice": "auto",
+      "open": true
+    },
+    {
+      "name": "the carry stops at the fourth",
+      "webMode": null,
+      "webChip": null,
+      "userOff": false,
+      "message": "and tomorrow?",
+      "earlier": [
+        "what's the weather in Osaka",
+        "ok",
+        "thanks",
+        "great"
+      ],
+      "diary": false,
+      "choice": "auto",
+      "open": false
+    },
+    {
+      "name": "a recent message about the person's own data stops the carry",
+      "webMode": "auto",
+      "webChip": null,
+      "userOff": false,
+      "message": "and tomorrow?",
+      "earlier": [
+        "what's the weather in Osaka",
+        "what's in my notes about the garden"
+      ],
+      "diary": false,
+      "choice": "auto",
+      "open": false
+    },
+    {
+      "name": "a personal current message never inherits",
+      "webMode": "auto",
+      "webChip": null,
+      "userOff": false,
+      "message": "read my latest email",
+      "earlier": [
+        "what's the weather in Osaka"
+      ],
+      "diary": false,
+      "choice": "auto",
+      "open": false
+    },
+    {
+      "name": "the carry never reaches a Diary turn",
+      "webMode": "auto",
+      "webChip": null,
+      "userOff": false,
+      "message": "and tomorrow?",
+      "earlier": [
+        "what's the weather in Osaka"
+      ],
+      "diary": true,
+      "choice": "auto",
+      "open": false
+    },
+    {
+      "name": "off ignores the carry",
+      "webMode": "off",
+      "webChip": null,
+      "userOff": false,
+      "message": "and tomorrow?",
+      "earlier": [
+        "what's the weather in Osaka"
+      ],
+      "diary": false,
+      "choice": "off",
+      "open": false
+    }
+  ]
+}

@@ -54,8 +54,11 @@ const stream = (...frames) => ({ ok: true, body: (async function* () { for (cons
  */
 async function run(t, { message, route = 'fast', project = AUTO_PROJECT, nextcloudReady = true, driveConnected = false,
   boxes = [WEB, NC_FILES, NC_NOTES, MAIL_WRITES_ONLY], router = null, provider = { id: 'default', baseUrl: 'http://default.invalid' },
-  roles = ROLES, toolBudget = null, gateOn = true, chatWide = false, replies = null, history = undefined, execute = null } = {}) {
+  roles = ROLES, toolBudget = null, gateOn = true, chatWide = false, replies = null, history = undefined, execute = null, webMode = undefined } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-automatic-tools-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  // L38 F8: personal boxes (Nextcloud here) come from a project list, a turn pick or a saved opt-in, not from the message's wording. These
+  // tests are about Automatic adding the box a message names, so this person has opted in (chat-personal-gate-l38.test.cjs covers the gate).
+  fs.writeFileSync(path.join(dir, 'account-preferences.json'), JSON.stringify({ tools: { personal: ['nextcloud-files', 'nextcloud-notes', 'nextcloud-calendar', 'nextcloud-mail'] } }));
   const events = [], res = new EventEmitter();
   res.writeHead = () => {}; res.write = (line) => { if (String(line).startsWith('data: ')) events.push(JSON.parse(String(line).slice(6))); };
   res.end = () => { res.writableEnded = true; res.emit('finish'); };
@@ -100,8 +103,8 @@ async function run(t, { message, route = 'fast', project = AUTO_PROJECT, nextclo
     awaitApproval: async (request) => { approvals.push(request); return 'decline'; },
   });
   await handleChat({}, res, project
-    ? { projectId: project.id, chatId: 'fixture-chat', message, ...(history ? { history } : {}) }
-    : { spaceId: 'free', chatId: 'fixture-free-chat', message, ...(history ? { history } : {}) }, { user });
+    ? { projectId: project.id, chatId: 'fixture-chat', message, ...(history ? { history } : {}), ...(webMode ? { webMode } : {}) }
+    : { spaceId: 'free', chatId: 'fixture-free-chat', message, ...(history ? { history } : {}), ...(webMode ? { webMode } : {}) }, { user });
   const first = requests[0]?.body || {};
   return {
     events, requests, ran, gateOffered, approvals,
@@ -131,7 +134,7 @@ for (const route of ['fast', 'smart']) {
 test('#1692: the tool result a client sends back for a reply is carried, and keeps its box', async (t) => {
   // The previous reply failed before its answer (#1693): no assistant text, only its search result.
   const history = [{ role: 'user', content: 'Find that for me please.' }, { role: 'tool', name: 'tavily_search', content: 'synthetic: Rust 1.99.0, https://example.invalid/rust' }];
-  const r = await run(t, { message: FOLLOW_UP, history });
+  const r = await run(t, { message: FOLLOW_UP, history, webMode: 'on' });
   assert.ok(r.tools.includes('tavily_search'), 'a tool from the Web search box in history keeps the box');
   const text = wireText(r);
   assert.match(text, /ended before its answer/);

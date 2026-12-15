@@ -91,6 +91,46 @@ pub fn effective_chip(choice: WebChoice, auto_web: bool) -> Option<bool> {
     }
 }
 
+/// How many earlier user messages a follow-up looks back over (tools-mode.cjs `CARRY_USER_TURNS`).
+pub const CARRY_USER_TURNS: usize = 3;
+
+/// Whether the web is open on a turn Node serves (the front relays it; Node has no web decision call).
+/// `On` is open, `Off` is closed, and an automatic turn is open only where the rules alone call for the web
+/// ([`Stage1::Yes`]), never in the Diary: what a model would have to judge ([`Stage1::Ask`]) is closed there, the
+/// same fail-closed default as Rust's "no answer". A follow-up the rules do not open inherits the web from the
+/// last [`CARRY_USER_TURNS`] earlier user messages, newest first, stopping at one about the person's own data
+/// (as Node's `carriedPublicBoxes`); a current message about their own data inherits nothing. Node's
+/// `webOpenOnNode` is the same rule.
+pub fn node_open(
+    choice: WebChoice,
+    message: &str,
+    earlier_user: &[&str],
+    diary_context: bool,
+) -> bool {
+    match choice {
+        WebChoice::On => true,
+        WebChoice::Off => false,
+        WebChoice::Auto => {
+            if diary_context {
+                return false;
+            }
+            match stage1(message) {
+                Stage1::Yes(_) => return true,
+                Stage1::No("personal") => return false,
+                _ => {}
+            }
+            for m in earlier_user.iter().rev().take(CARRY_USER_TURNS) {
+                match stage1(m) {
+                    Stage1::Yes(_) => return true,
+                    Stage1::No("personal") => return false,
+                    _ => {}
+                }
+            }
+            false
+        }
+    }
+}
+
 /// What the caller knows about a turn before the web decision.
 #[derive(Debug, Clone, Copy)]
 pub struct Inputs<'a> {
@@ -265,9 +305,43 @@ pub fn resolve(message: &str, answer: Option<(&str, f64)>) -> Verdict {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
+
+    /// The table Node's tools-mode-web-choice.test.cjs reads too: the two sides cannot drift apart.
+    #[test]
+    fn the_shared_web_choice_table_holds() {
+        let doc = js_json::parse(include_str!("../tests/fixtures/web-choice.v1.json")).unwrap();
+        let js_json::JValue::Arr(cases) = doc.get("cases") else {
+            panic!("cases")
+        };
+        assert!(cases.len() >= 19);
+        for c in cases {
+            let name = c.get("name").as_str().unwrap();
+            let choice = web_choice(
+                c.get("webMode").as_str(),
+                c.get("webChip").as_bool(),
+                c.get("userOff").as_bool().unwrap(),
+            );
+            let expect = match c.get("choice").as_str().unwrap() {
+                "on" => WebChoice::On,
+                "off" => WebChoice::Off,
+                _ => WebChoice::Auto,
+            };
+            assert_eq!(choice, expect, "{name}");
+            let diary = c.get("diary").as_bool().unwrap();
+            let earlier: Vec<&str> = match c.get("earlier") {
+                js_json::JValue::Arr(a) => a.iter().filter_map(|m| m.as_str()).collect(),
+                _ => vec![],
+            };
+            assert_eq!(
+                node_open(choice, c.get("message").as_str().unwrap(), &earlier, diary),
+                c.get("open").as_bool().unwrap(),
+                "{name}"
+            );
+        }
+    }
 
     #[test]
     fn the_persons_own_choice_beats_the_automatic_one() {

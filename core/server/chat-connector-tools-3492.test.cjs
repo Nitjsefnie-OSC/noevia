@@ -100,7 +100,7 @@ async function run(t, { message, route = 'fast', project = AUTO_PROJECT, nextclo
     awaitApproval: async (request) => { approvals.push(request); return 'decline'; },
   });
   await handleChat({}, res, project
-    ? { projectId: project.id, chatId: 'fixture-chat', message }
+    ? { projectId: project.id, chatId: 'fixture-chat', message, webMode: 'on' }
     : { spaceId: 'free', chatId: 'fixture-free-chat', message }, { user });
   const first = requests[0]?.body || {};
   return {

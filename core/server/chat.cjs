@@ -558,11 +558,19 @@ function createChatHandler({
     // when the person picked it (the project's saved list or this turn's `turnToolboxes`) or saved it as an opt-in
     // (account tools prefs); wording, the connected Drive default and Automatic never add one. A box they turned off
     // is never offered, except that this turn's own Web chip ON keeps Web search. Same rules as the Rust front.
-    const toolPrefs = require('./account-tools.cjs').read(currentWorkspace().dir);
+    const toolPrefs = require('./account-tools.cjs').read((() => { try { return currentWorkspace().dir; } catch { return undefined; } })());
     const inDiary = () => (typeof spaceId === 'string' && spaceId.startsWith('diary')) || project?.id === diaryExtras?.PROJECT_ID;
     const pickedBox = (id) => !CONNECTOR_BOXES.has(id) && ((Array.isArray(project?.toolboxes) && project.toolboxes.includes(id)) || (Array.isArray(body.turnToolboxes) && body.turnToolboxes.includes(id)));
-    const boxOk = (id) => (id === 'web-search' && body.webChip === true && !require('./tools-mode.cjs').isPersonalBox(id))
-      || require('./tools-mode.cjs').boxAllowed(id, { gate: true, diaryContext: inDiary(), personalOn: toolPrefs.personal, off: toolPrefs.off, explicit: pickedBox(id) });
+    const tm = require('./tools-mode.cjs');
+    // The web choice (`webMode`, the older Web chip ON, the saved opt-out, else automatic) and whether the web is open on
+    // this Node turn (tools-mode.cjs webOpenOnNode, as the front's web_need::node_open). A closed web removes every web
+    // box, even a saved one, except one the message `@` mentions; an explicit `on` also keeps it past a saved opt-out.
+    const webChoice = tm.webChoice({ webMode: typeof body.webMode === 'string' ? body.webMode : undefined,
+      webChip: typeof body.webChip === 'boolean' ? body.webChip : (Array.isArray(body.turnToolboxes) && body.turnToolboxes.includes('web-search') ? true : undefined), userOff: toolPrefs.off.includes('web-search') });
+    const webOpen = tm.webOpenOnNode(webChoice, message, (Array.isArray(history) ? history : []).filter((h) => h && h.role === 'user' && typeof h.content === 'string').map((h) => h.content), inDiary());
+    const boxOk = (id) => (tm.WEB_EGRESS_BOXES.includes(id)
+      ? (webOpen || tm.mentionsBox(message, id)) && (webChoice === 'on' || !toolPrefs.off.includes(id))
+      : tm.boxAllowed(id, { gate: true, diaryContext: inDiary(), personalOn: toolPrefs.personal, off: toolPrefs.off, explicit: pickedBox(id) }));
     const requestToolboxes = (automaticAdded = []) => {
       const base = require('./toolboxes-permitted.cjs').selectedToolboxIds({ project, defaultToolboxes: DEFAULT_TOOLBOXES, connectorBoxes: CONNECTOR_BOXES, connected: connectedBoxes(chatUser) });
       const added = automaticAdded.filter((id) => !base.includes(id));
@@ -579,6 +587,8 @@ function createChatHandler({
       if (serviceTurn || !(chatUser && authService && typeof authService.diaryEnabled === 'function' && authService.diaryEnabled(chatUser.id))) { for (let k = selectedBoxes.length - 1; k >= 0; k--) if (selectedBoxes[k] === 'diary') selectedBoxes.splice(k, 1); }
       // L38 F8: personal boxes only where the person chose them (or in the Diary), and nothing they turned off.
       for (let k = selectedBoxes.length - 1; k >= 0; k--) if (!boxOk(selectedBoxes[k])) selectedBoxes.splice(k, 1);
+      // An explicit web choice ON opens the web search box for the turn, as the Web chip did.
+      if (webChoice === 'on' && !selectedBoxes.includes('web-search') && allToolboxes().some((b) => b.id === 'web-search') && !CONNECTOR_BOXES.has('web-search')) selectedBoxes.push('web-search');
       // A sign-in server's tools reach only the accounts that signed in to it themselves.
       { const oauthIds = oauthServerIds(); for (let k = selectedBoxes.length - 1; k >= 0; k--) if (oauthIds.has(selectedBoxes[k]) && !accountReady(chatUser?.id, selectedBoxes[k])) selectedBoxes.splice(k, 1); }
       // #3492: a box on the Nextcloud MCP server reaches only an account whose own Nextcloud connection is usable
