@@ -153,7 +153,7 @@ test('a refused password shows the sign-in error and no offer', async () => {
 
 test('only a password sign-in or an accepted invitation offers a passkey: passkey sign-in and a restored session do not', () => {
   const session = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'v2', 'data', 'session.tsx'), 'utf8');
-  assert.match(session, /passwordLogin\(username, password\);\s*setPhase\(nextPhase\(user, hasGuided\.current, passkeys === 'ok'\)\)/);
+  assert.match(session, /passwordLogin\(username, password\);[\s\S]*?setPhase\(nextPhase\(result\.user, hasGuided\.current, passkeys === 'ok'\)\)/);
   assert.match(session, /acceptInvitation\([\s\S]*?nextPhase\(user, hasGuided\.current, passkeys === 'ok'\)/);
   assert.match(session, /signInWithPasskey\(username\), hasGuided\.current\)\)/);
   assert.match(session, /nextPhase\(user, hasGuided\.current\) : \{ kind: 'signed-out' \}/);

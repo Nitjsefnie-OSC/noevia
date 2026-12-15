@@ -322,9 +322,11 @@ test('reattach: a row with loginId reattaches without a new login; a replay clea
 
     // A server that no longer holds that position replays the whole buffer: the terminal is cleared, not doubled.
     r.st.forgetPosition = true;
+    const resetsBefore = globalThis.__fakeXterm.resets;
     r.drop();
     await soon(d, () => r.st.eventUrls.length === 3, 'reconnects again', 6000);
-    await d.settle(100);
+    // The replay arrives after the reconnect, later on a loaded host: wait for the terminal to be cleared and the text to be back (#3893), not for a set time.
+    await soon(d, () => globalThis.__fakeXterm.resets > resetsBefore && termText() === 'First line.\r\nPaste code here if prompted > ', 'the replay clears the terminal and shows the text once', 6000);
     assert.equal(termText(), 'First line.\r\nPaste code here if prompted > ', 'replay after a reconnect does not double the text');
   });
 });

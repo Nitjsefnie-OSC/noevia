@@ -1,3 +1,4 @@
+import { apiFetch } from '../../shared/api';
 import { useEffect, useMemo, useState } from 'react';
 import { BookOpen, FolderKanban, LayoutGrid, ListChecks, MessageSquare, Search, Users } from 'lucide-react';
 import { Input } from '../components/ui/input';
@@ -20,14 +21,21 @@ export function MakeSurface() {
   const [newChannel, setNewChannel] = useState('');
   const [chBusy, setChBusy] = useState(false);
   const [chError, setChError] = useState<string | null>(null);
+  const [chAllowed, setChAllowed] = useState(true);
   const [confirmDel, setConfirmDel] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
-    fetch('/api/channels')
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error('status ' + r.status))))
+    apiFetch('/api/channels')
+      .then((r) => {
+        if (r.status === 403) {
+          if (active) setChAllowed(false);
+          return null;
+        }
+        return r.ok ? r.json() : Promise.reject(new Error('status ' + r.status));
+      })
       .then((data) => {
-        if (!active) return;
+        if (!active || data === null) return;
         setChannels(Array.isArray(data?.channels) ? data.channels : []);
       })
       .catch(() => { if (active) setChError(t('shell.make.channelsLoadError')); });
@@ -40,7 +48,7 @@ export function MakeSurface() {
     setChBusy(true);
     setChError(null);
     try {
-      const r = await fetch('/api/channels', {
+      const r = await apiFetch('/api/channels', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ name }),
@@ -63,7 +71,7 @@ export function MakeSurface() {
     setChBusy(true);
     setChError(null);
     try {
-      const r = await fetch(`/api/channels/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      const r = await apiFetch(`/api/channels/${encodeURIComponent(id)}`, { method: 'DELETE' });
       if (!r.ok) {
         setChError(t('shell.make.channelsDeleteError'));
         return;
@@ -148,6 +156,7 @@ export function MakeSurface() {
             <p className="text-xs text-fg-subtle">{t('shell.make.workspaceCounts', { chats: String(chats.length), projects: String(projects.length) })}</p>
           )}
 
+          {chAllowed && (
           <section data-make-channels="" className="flex flex-col gap-3" aria-label={t('shell.make.channelsTitle')}>
             <h2 className="text-sm font-medium text-fg-muted">{t('shell.make.channelsTitle')}</h2>
             <form
@@ -198,6 +207,7 @@ export function MakeSurface() {
               </ul>
             )}
           </section>
+          )}
 
         </div>
       </Column>

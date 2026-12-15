@@ -7,6 +7,7 @@ import { Input } from '../components/ui/input';
 import { Switch } from '../components/ui/switch';
 import { Row, Section, Choice } from './settings-ui';
 import { ConnectorsSection } from './ConnectorsSection';
+import { MfaSection } from './MfaSection';
 import { StorageSection } from './StorageSection';
 import { AutoRolesEditor } from './AutoRolesEditor';
 import '../i18n/engine';
@@ -266,6 +267,7 @@ export function AccountPane() {
         </Row>
       </Section>
       <PasskeysSection passkeys={passkeys} act={act} />
+      <MfaSection username={user.username} onStatus={(message) => setStatus(message)} />
       <Section title={t('settings.devices.title')}>
         <ul className="flex flex-col gap-3">
           {thisDevice && (

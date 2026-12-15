@@ -34,7 +34,7 @@ const ssr = (p) => { if (!loaded.has(p)) loaded.set(p, server.ssrLoadModule(p));
 // ── 1. The catalogues ───────────────────────────────────────────────────────────────────────
 
 test('the v2 areas exist and are big enough that an empty comparison cannot pass', () => {
-  assert.deepEqual(areas, ['account', 'agents', 'auth', 'chat', 'common', 'diary', 'engine', 'projects', 'settings', 'setup', 'shell', 'spaces', 'uploads']);
+  assert.deepEqual(areas, ['account', 'agents', 'auth', 'chat', 'common', 'diary', 'engine', 'mfa', 'projects', 'settings', 'setup', 'shell', 'spaces', 'uploads']);
   const total = areas.reduce((n, a) => n + Object.keys(table(a, 'en-GB')).length, 0);
   assert.ok(total > 600, `${total} strings in en-GB`);
 });
@@ -542,6 +542,7 @@ test('the connection, device and data helper sentences, and the import summary, 
 /** Files whose text is fully routed through t(). A new phase adds its files here when they are converted (and `node scripts/v2-i18n-todo.cjs` shows 0 for them).
  *  `only` limits the check to named top-level functions of a file converted one pane at a time. `allow` are sentences that are meant to stay English, with why. */
 const CONVERTED = [
+  { file: 'shell/MfaSection.tsx' }, { file: 'shell/MfaChallenge.tsx' },
   { file: 'shell/SignIn.tsx' }, { file: 'shell/AgentPane.tsx' }, { file: 'shell/ProvidersPane.tsx' }, { file: 'shell/AgentProvidersCard.tsx' }, { file: 'shell/MorePanes.tsx' }, { file: 'shell/settings-ui.tsx' }, { file: 'shell/EnvironmentsPane.tsx' }, { file: 'shell/GetIn.tsx' }, { file: 'lib/get-in-model.ts' }, { file: 'data/session.tsx' },
   { file: 'shell/AppShell.tsx' }, { file: 'shell/Rail.tsx' }, { file: 'shell/WorkspaceBar.tsx' }, { file: 'shell/ModeSwitch.tsx' }, { file: 'shell/SurfaceLayout.tsx' }, { file: 'shell/SignedIn.tsx' }, { file: 'data/workspace.tsx' },
   { file: 'surfaces/Chat.tsx' }, { file: 'components/QueueStrip.tsx' }, { file: 'data/use-steer-queue.ts' }, { file: 'data/use-chat.ts' }, { file: 'data/chat-streams.ts' }, { file: 'data/context-meter.ts' }, { file: 'data/chat-attachments.ts' },

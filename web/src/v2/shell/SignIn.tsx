@@ -7,11 +7,12 @@ import '../i18n/auth';
 import { useT } from '../i18n';
 import type { SignInProps } from '../data/session';
 import { AcceptInviteForm, Field, GetInCard, PasswordInput, ResetPasswordForm } from './GetIn';
+import { MfaChallenge } from './MfaChallenge';
 
 /** Sign-in for the v2 page: passkey first when this browser can, password otherwise, plus invitation and reset links.
  *  First-run setup of a brand-new server is its own wizard (SetupWizard), which the session gate shows instead of this
  *  screen when the server says it has never been set up. */
-export function SignIn({ onSubmit, onPasskey, onAcceptInvite, onResetPassword, onLeaveLink, error, notice, checking, passkeys, link }: SignInProps) {
+export function SignIn({ onSubmit, onPasskey, onAcceptInvite, onResetPassword, onLeaveLink, mfa, error, notice, checking, passkeys, link }: SignInProps) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [usePassword, setUsePassword] = useState(passkeys !== 'ok');
@@ -24,6 +25,8 @@ export function SignIn({ onSubmit, onPasskey, onAcceptInvite, onResetPassword, o
   }
   if (link?.kind === 'recovery') return <ResetPasswordForm onReset={onResetPassword} onLeave={onLeaveLink} error={error} />;
   if (link?.kind === 'invite') return <AcceptInviteForm onAccept={onAcceptInvite} onLeave={onLeaveLink} error={error} />;
+
+  if (mfa) return <MfaChallenge onSubmit={mfa.onSubmit} onCancel={mfa.onCancel} error={mfa.error} />;
 
   const passwordMode = usePassword || passkeys !== 'ok';
   const submit = async () => {

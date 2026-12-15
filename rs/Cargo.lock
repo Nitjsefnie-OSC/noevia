@@ -3883,10 +3883,13 @@ dependencies = [
  "server-features",
  "server-projects",
  "server-store",
+ "sha1",
  "sha2",
+ "subtle",
  "tempfile",
  "url",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]

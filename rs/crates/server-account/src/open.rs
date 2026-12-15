@@ -51,6 +51,7 @@ pub fn open(acct: &Account, req: &Request, now: i64) -> Result<Option<Outcome>, 
     let out = match (p, m) {
         ("/api/setup/complete", "POST") => setup(acct, req, &read_object(req)?, now)?,
         ("/api/auth/login/password", "POST") => password_login(acct, req, &read_object(req)?, now)?,
+        ("/api/auth/login/mfa", "POST") => crate::mfa::login(acct, req, &read_object(req)?, now)?,
         ("/api/auth/login/passkey/options", "POST") => {
             let body = read_object(req)?;
             crate::passkeys::authentication_options(acct, req, body.get("username"), now)?
@@ -125,6 +126,11 @@ pub fn hash_password(pw: &str) -> Result<String, Fault> {
             .map(|h| h.to_string())
             .map_err(|_| Fault::Internal)
     })
+}
+
+/// A signed-in reply with no extras (the second step of a two-factor sign-in).
+pub(crate) fn signed_in(status: u16, user: JValue, issued: users::Issued) -> Outcome {
+    reply_signed_in(status, user, issued, None)
 }
 
 fn reply_signed_in(
@@ -318,6 +324,16 @@ fn password_login(acct: &Account, req: &Request, body: &JValue, now: i64) -> Han
         Some((_, Value::Text(h), _, _)) => crate::argon::verify(h, &password),
         _ => crate::argon::burn(&password),
     };
+    // Two-factor on: the password alone opens nothing; a five-minute challenge goes back instead.
+    if let (true, Some((id, _, _, epoch))) = (ok, usable) {
+        if crate::mfa::is_enabled(acct, id)? {
+            let out = crate::mfa::challenge(acct, id, epoch, now)?;
+            let mut rate = acct.rate.lock().map_err(|_| Fault::Internal)?;
+            rate.clear(&key);
+            rate.release(&failures, charged.window, now);
+            return Ok(out);
+        }
+    }
     let signed_in = match (ok, usable) {
         (true, Some((id, _, _, epoch))) => acct
             .writer
@@ -505,5 +521,8 @@ fn complete_recovery(acct: &Account, body: &JValue, now: i64) -> Result<bool, Fa
         )?;
         Ok(Some(revoked))
     })?;
+    if revoked.is_some() {
+        crate::mfa::clear(acct, &user_id);
+    }
     Ok(revoked.is_some())
 }
