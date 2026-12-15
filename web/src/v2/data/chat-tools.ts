@@ -41,6 +41,17 @@ function store(): void {
 /** What the chat sends as `webMode`: the person's pin for this chat, else 'auto'. */
 export const webModeFor = (chatId: string): WebMode => webModes.get(chatId) ?? 'auto';
 
+/** Request fields for a chat turn's web search setting (#3992).
+ *  Always sends `webMode`; also mirrors explicit pins onto the legacy `webChip` boolean
+ *  (`on` -> true, `off` -> false, `auto` -> omitted) so servers whose relay path does not read
+ *  `webMode` yet honour On/Off while native and newer servers read `webMode`. */
+export function webModeRequest(chatId: string): { webMode: WebMode; webChip?: boolean } {
+  const webMode = webModeFor(chatId);
+  if (webMode === 'on') return { webMode, webChip: true };
+  if (webMode === 'off') return { webMode, webChip: false };
+  return { webMode };
+}
+
 export function chooseWebMode(chatId: string, mode: WebMode): void {
   if (mode === 'auto') webModes.delete(chatId); else { webModes.delete(chatId); webModes.set(chatId, mode); }
   store();

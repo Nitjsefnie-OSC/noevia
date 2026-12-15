@@ -1,6 +1,6 @@
 import { decideToolApproval, fetchChatHistoryRevision, saveChatHistory, startCodeTask, stopChatTurn, streamChat } from '../../shared/api';
 import { safeSession } from '../../shared/safe-storage';
-import { webModeFor } from './chat-tools';
+import { webModeRequest } from './chat-tools';
 import { parseAnsweredBy, parseOverflow } from '../../shared/answered-by';
 import { turnImageIdsToSend } from '../../shared/turn-images';
 import { storablePin } from '../../shared/skill-pin-store';
@@ -534,7 +534,7 @@ export async function startChatStream(opts: {
     // L38 PR 7b: no tool list rides on the turn. The server decides which tools to offer (web search for each message, the saved tools preferences),
     // and the chat only says when the person pinned web search on or off for it (`webMode`; 'auto' otherwise).
     run.sent = true;
-    for await (const ev of streamChat({ spaceId: home || 'free', message: text, history, projectId: home, chatId, mode: 'chat', turnImageIds: sentImages, webMode: webModeFor(chatId), ...clientTimeFields(userMsg.at),
+    for await (const ev of streamChat({ spaceId: home || 'free', message: text, history, projectId: home, chatId, mode: 'chat', turnImageIds: sentImages, ...webModeRequest(chatId), ...clientTimeFields(userMsg.at),
       ...loopDepthRequest(loopDepthForTurn(chatId)),
       ...(turn.skill ? { skill: turn.skill } : {}),
       ...requestFields(modelPick),

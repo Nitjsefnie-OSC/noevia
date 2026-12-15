@@ -115,7 +115,7 @@ async function runViewport(browser, opts) {
   await sheet.waitFor({ state: 'detached', timeout: 5000 }).catch(() => undefined);
   const body = await send(`QA tools sheet ${tag}`);
   check(body.webMode === 'off', `${tag} the turn pins web search off (${JSON.stringify(body.webMode)})`);
-  check(!('turnToolboxes' in body) && !('toolboxes' in body) && !('webChip' in body), `${tag} the turn carries no tool list and no webChip`);
+  check(!('turnToolboxes' in body) && !('toolboxes' in body) && body.webChip === false, `${tag} the turn carries no tool list and mirrors webMode off as webChip: false`);
   const prefs = await (await p.request.get(`${BASE}/api/account/preferences`)).json();
   check(JSON.stringify(prefs.tools) === JSON.stringify({ personal: ['diary'], off: [] }), `${tag} the Diary choice is saved with the account: ${JSON.stringify(prefs.tools)}`);
   await tap(p.locator('.composer button[data-control="tools"]'));
