@@ -46,6 +46,34 @@ class CliRunnerOverlay(unittest.TestCase):
         self.assertRegex(OVERLAY, r'networks:\n  # [^\n]*\n  cli:\n    internal: true')
         self.assertNotRegex(runner, r'privileged|/var/run/docker.sock|network_mode')
 
+    def test_cli_egress_is_the_only_way_out(self):
+        """Slice 1b: the runner's CLIs go out only through cli-egress, under the grants the runner writes."""
+        runner = block(OVERLAY, 'cli-runner')
+        egress = block(OVERLAY, 'cli-egress')
+        web = block(OVERLAY, 'web')
+        self.assertIn('CLI_RUNNER_EGRESS_PROXY: http://cli-egress:8041', runner)
+        self.assertIn('CLI_RUNNER_EGRESS_GRANTS: /run/cli-egress/grants.json', runner)
+        self.assertIn('CLI_RUNNER_EGRESS_GID: "65532"', runner)
+        self.assertNotIn('CLI_RUNNER_HTTPS_PROXY', runner, 'one proxy for every CLI is gone')
+        self.assertIn('- cli-egress-grants:/run/cli-egress\n', runner + '\n')
+        for want in ('profiles: [cli-runner]', 'read_only: true', 'user: "65532:65532"', 'cap_drop: [ALL]',
+                     'security_opt: [no-new-privileges:true]', 'networks: [cli, cli-out]',
+                     '- cli-egress-grants:/run/cli-egress:ro', 'CODE_EGRESS_GRANTS_FILE: /run/cli-egress/grants.json'):
+            self.assertIn(want, egress)
+        self.assertNotIn('cap_add', egress)
+        self.assertNotIn('cli-egress', web, 'web never sees the grants')
+        self.assertNotIn('homes', egress)
+        # cli stays internal; cli-out is the proxy's alone.
+        self.assertRegex(OVERLAY, r'\n  cli:\n    internal: true')
+        self.assertEqual(OVERLAY.count('cli-out'), 2, 'declared once, used by cli-egress only')
+
+    def test_release_hooks_recreate_the_proxy_after_the_grants(self):
+        hooks = (ROOT / 'deploy/cli-runner/release-hooks.sh').read_text()
+        start = hooks[hooks.index('  start)'):hooks.index('  stop)')]
+        self.assertLess(start.index('up -d --no-deps cli-runner'), start.index('test -s /run/cli-egress/grants.json'))
+        self.assertLess(start.index('test -s /run/cli-egress/grants.json'), start.index('--force-recreate cli-egress'))
+        self.assertIn('exit 1', start, 'no grants: the proxy is not started')
+
     def test_no_secret_or_key_in_the_compose_file(self):
         self.assertNotRegex(OVERLAY, r'(?i)cli-homes\.key|luks|passphrase|sk-ant-|ya29\.')
 
