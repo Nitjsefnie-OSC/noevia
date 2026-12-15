@@ -2484,7 +2484,7 @@ function createChatHandler({
                   // of them nameless with partial args like `/T`. The client
                   // upserts on index and always sees the best-known state.
                   // #1523: a complete search query is shown as the question (partial JSON is shown as it arrives).
-                  send({ type: 'tool', index: toolOffset + i, name: slot.name, args: require('./search-query.cjs').cleanSearchArgs(slot.name, slot.args) });
+                  send({ type: 'tool', index: toolOffset + i, name: slot.name, args: require('./mcp-internal-tools.cjs').cleanScheduleArgs(slot.name, require('./search-query.cjs').cleanSearchArgs(slot.name, slot.args)) });
                 }
               }
             } catch {
@@ -2537,7 +2537,7 @@ function createChatHandler({
               const tooLarge = [tc.id, tc.function?.name, tc.function?.arguments].some((v) => String(v || '').length > MAX_TOOL_ARGS_UNITS);
               const callName = tooLarge ? shownToolName(tc.function?.name) : tc.function?.name || '';
               toolCalls.set(index, { id: tooLarge || !tc.id ? `call-${index}` : tc.id, idMade: tooLarge || !tc.id, name: callName, args: tooLarge ? '' : tc.function?.arguments || '', ...(tooLarge ? { tooLarge: true } : {}) });
-              send({ type: 'tool', index: toolOffset + index, name: callName, args: tooLarge ? '' : require('./search-query.cjs').cleanSearchArgs(tc.function?.name || '', tc.function?.arguments || '') });
+              send({ type: 'tool', index: toolOffset + index, name: callName, args: tooLarge ? '' : require('./mcp-internal-tools.cjs').cleanScheduleArgs(callName, require('./search-query.cjs').cleanSearchArgs(tc.function?.name || '', tc.function?.arguments || '')) });
             }
           }
           reportRoundUsage(full.body?.usage, full.body?.timings);
@@ -2592,7 +2592,7 @@ function createChatHandler({
       stages.add(`round${round}`, Date.now() - roundStartedAt);
       if (toolCalls.size > 0) {
         // #1523: a search query is the question, not the request wrapper around it.
-        for (const tc of toolCalls.values()) tc.args = tc.tooLarge ? '{}' : require('./search-query.cjs').cleanSearchArgs(tc.name, tc.args);
+        for (const tc of toolCalls.values()) tc.args = tc.tooLarge ? '{}' : require('./mcp-internal-tools.cjs').cleanScheduleArgs(tc.name, require('./search-query.cjs').cleanSearchArgs(tc.name, tc.args));
         // Every call in a message needs a unique id: preserve the first real occurrence,
         // and substitute missing, oversized or repeated ids without taking any real id.
         {

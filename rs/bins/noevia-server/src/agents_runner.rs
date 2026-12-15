@@ -251,6 +251,7 @@ impl Service {
             let dir_bg = dir.clone();
             handle.spawn(async move {
                 let mut state = crate::agents_routes::load_scheduler_state(&dir_bg);
+                let mut failing = false;
                 let mut interval = tokio::time::interval(Duration::from_secs(30));
                 loop {
                     interval.tick().await;
@@ -258,30 +259,11 @@ impl Service {
                     let svc_tick = Arc::clone(&svc_bg);
                     let now = crate::identity::now_ms();
                     let store_check = Arc::clone(&svc_tick.store);
-                    // Look from the last tick (saved, so a restart or a stop in between is covered), but never
-                    // further back than the catch-up limit, and always at least the last minute.
-                    let since = state
-                        .last_tick_ms
-                        .unwrap_or(now - 60_000)
-                        .max(now - crate::agents_routes::CATCH_UP_MS)
-                        .min(now - 60_000);
-                    // Schedules (agent_schedules.rs): the daily brief and the tasks a person or the agent set.
-                    // This also takes over each user's old briefing row the first time it looks.
-                    // A store that cannot be read leaves the mark where it was, so the slots it hid are caught up
-                    // (within the catch-up limit) once it can be.
-                    let Ok(due) = crate::agent_schedules::try_tick_since(
-                        &dir_tick,
-                        since,
-                        now,
-                        &mut state.fired,
-                        |u| store_check.settings(u).map(|st| st.paused).unwrap_or(true),
-                    ) else {
+                    let Some(due) = schedule_tick(&dir_tick, &mut state, now, &mut failing, |u| {
+                        store_check.settings(u).map(|st| st.paused).unwrap_or(true)
+                    }) else {
                         continue;
                     };
-                    state.last_tick_ms = Some(now);
-                    if crate::agents_routes::save_scheduler_state(&dir_tick, &state).is_err() {
-                        eprintln!("noevia-server: agent schedules: the scheduler state could not be saved; a restart may repeat a slot that just fired");
-                    }
                     for d in due {
                         let s = Arc::clone(&svc_tick);
                         let dir_fire = dir_tick.clone();
@@ -1340,6 +1322,52 @@ impl Drop for InflightGuard {
 /// Starts what a schedule that came due runs: the daily brief, or its task with "ask before acting" (a schedule never
 /// acts unasked). What came of it, for the schedule's `lastResult`: `started`, or why not (`paused`, `busy`, `cap`,
 /// `not_allowed`, `error`).
+/// What to say, if anything, when the schedule store starts or stops failing: once per streak, not every 30 s.
+fn streak_log(failing: &mut bool, ok: bool) -> Option<&'static str> {
+    match (*failing, ok) {
+        (false, false) => {
+            *failing = true;
+            Some("noevia-server: agent schedules: the store could not be read or written, so no schedule runs; it is tried again every tick and nothing missed is lost (logged once until it works again)")
+        }
+        (true, true) => {
+            *failing = false;
+            Some("noevia-server: agent schedules: the store works again; slots missed meanwhile are caught up")
+        }
+        _ => None,
+    }
+}
+
+/// One look at the schedules, as the ticker does it: what came due in `(since, now]`, with `state` updated. `None` when the
+/// store cannot be read: nothing fired and the "looked up to here" mark stays where it was, so the slots it hid are caught
+/// up (within the catch-up limit) once it can be read.
+fn schedule_tick(
+    dir: &std::path::Path,
+    state: &mut crate::agents_routes::SchedulerState,
+    now: i64,
+    failing: &mut bool,
+    is_paused: impl Fn(&str) -> bool,
+) -> Option<Vec<crate::agent_schedules::Due>> {
+    // Look from the last tick (saved, so a restart or a stop in between is covered), but never further back than the
+    // catch-up limit, and always at least the last minute.
+    let since = state
+        .last_tick_ms
+        .unwrap_or(now - 60_000)
+        .max(now - crate::agents_routes::CATCH_UP_MS)
+        .min(now - 60_000);
+    // Schedules (agent_schedules.rs): the daily brief and the tasks a person or the agent set. This also takes over each
+    // user's old briefing row the first time it looks.
+    let due = crate::agent_schedules::try_tick_since(dir, since, now, &mut state.fired, is_paused);
+    if let Some(line) = streak_log(failing, due.is_ok()) {
+        eprintln!("{line}");
+    }
+    let due = due.ok()?;
+    state.last_tick_ms = Some(now);
+    if crate::agents_routes::save_scheduler_state(dir, state).is_err() {
+        eprintln!("noevia-server: agent schedules: the scheduler state could not be saved; a restart may repeat a slot that just fired");
+    }
+    Some(due)
+}
+
 fn start_scheduled(svc: &Arc<Service>, due: &crate::agent_schedules::Due) -> &'static str {
     let made = if due.kind == "brief" {
         svc.create(&due.user, "Scheduled briefing")

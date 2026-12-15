@@ -966,3 +966,41 @@ async fn a_scheduled_task_is_recorded_with_the_schedule_trigger() {
     let by_hand = svc.create_task(A, "By hand", spec()).unwrap().unwrap();
     assert_eq!(svc.store.run(A, &by_hand).unwrap().unwrap().trigger, "manual");
 }
+
+/// The ticker's step: a store that cannot be read moves nothing (the mark stays, nothing is saved, nothing fires), and
+/// the failure is logged once per streak.
+#[test]
+fn a_failed_store_read_keeps_the_ticker_mark_and_is_logged_once_per_streak() {
+    use crate::agents_routes::SchedulerState;
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("agents-schedules.json");
+    std::fs::write(&file, b"{not json").unwrap();
+    let mut state = SchedulerState { fired: Default::default(), last_tick_ms: Some(1_000) };
+    let mut failing = false;
+    assert!(schedule_tick(d.path(), &mut state, 5_000_000, &mut failing, |_| false).is_none());
+    assert_eq!(state.last_tick_ms, Some(1_000), "the mark did not move");
+    assert!(failing);
+    assert!(crate::agents_routes::load_scheduler_state(d.path()).last_tick_ms.is_none(), "nothing saved");
+    assert!(schedule_tick(d.path(), &mut state, 5_030_000, &mut failing, |_| false).is_none());
+    assert_eq!(state.last_tick_ms, Some(1_000));
+    // The store is back: the mark moves and is saved.
+    std::fs::remove_file(&file).unwrap();
+    let due = schedule_tick(d.path(), &mut state, 5_060_000, &mut failing, |_| false).unwrap();
+    assert!(due.is_empty());
+    assert_eq!(state.last_tick_ms, Some(5_060_000));
+    assert!(!failing);
+    assert_eq!(crate::agents_routes::load_scheduler_state(d.path()).last_tick_ms, Some(5_060_000));
+}
+
+#[test]
+fn the_store_failure_log_speaks_once_when_it_starts_and_once_when_it_ends() {
+    let mut failing = false;
+    assert!(streak_log(&mut failing, true).is_none(), "working and still working: silent");
+    assert!(streak_log(&mut failing, false).is_some(), "first failure: logged");
+    for _ in 0..5 {
+        assert!(streak_log(&mut failing, false).is_none(), "the same streak: silent");
+    }
+    assert!(streak_log(&mut failing, true).is_some(), "recovered: logged once");
+    assert!(streak_log(&mut failing, true).is_none());
+    assert!(streak_log(&mut failing, false).is_some(), "a new streak is logged again");
+}
