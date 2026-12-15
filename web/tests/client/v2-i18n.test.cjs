@@ -545,7 +545,7 @@ const CONVERTED = [
   { file: 'shell/MfaSection.tsx' }, { file: 'shell/MfaChallenge.tsx' },
   { file: 'shell/SignIn.tsx' }, { file: 'shell/AgentPane.tsx' }, { file: 'shell/ProvidersPane.tsx' }, { file: 'shell/AgentProvidersCard.tsx' }, { file: 'shell/MorePanes.tsx' }, { file: 'shell/settings-ui.tsx' }, { file: 'shell/EnvironmentsPane.tsx' }, { file: 'shell/GetIn.tsx' }, { file: 'lib/get-in-model.ts' }, { file: 'data/session.tsx' },
   { file: 'shell/AppShell.tsx' }, { file: 'shell/Rail.tsx' }, { file: 'shell/WorkspaceBar.tsx' }, { file: 'shell/ModeSwitch.tsx' }, { file: 'shell/SurfaceLayout.tsx' }, { file: 'shell/SignedIn.tsx' }, { file: 'data/workspace.tsx' },
-  { file: 'surfaces/Chat.tsx' }, { file: 'components/QueueStrip.tsx' }, { file: 'data/use-steer-queue.ts' }, { file: 'data/use-chat.ts' }, { file: 'data/chat-streams.ts' }, { file: 'data/context-meter.ts' }, { file: 'data/chat-attachments.ts' },
+  { file: 'surfaces/Chat.tsx' }, { file: 'surfaces/AgentsOff.tsx' }, { file: 'components/QueueStrip.tsx' }, { file: 'data/use-steer-queue.ts' }, { file: 'data/use-chat.ts' }, { file: 'data/chat-streams.ts' }, { file: 'data/context-meter.ts' }, { file: 'data/chat-attachments.ts' },
   { file: 'components/Composer.tsx' },
   { file: 'components/ContextMeter.tsx' }, { file: 'components/ModelPicker.tsx' }, { file: 'components/ModelTierRows.tsx' }, { file: 'components/LoopDepthSwitch.tsx' }, { file: 'components/ModelSources.tsx' },
   { file: 'components/FrameChips.tsx' }, { file: 'components/ChatLinks.tsx' }, { file: 'components/AttachmentChips.tsx' },

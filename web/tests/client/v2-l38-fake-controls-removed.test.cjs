@@ -89,7 +89,7 @@ test('the unfinished switch no longer shows a surface or a rail action by itself
   const none = { unfinished: true, agentsAvailable: false, isAdmin: false, diaryEnabled: true };
   assert.equal(surfaceVisible('agents', none), false, 'Agents with the switch on but no backend and no admin role has nothing real to show');
   assert.equal(surfaceVisible('agents', { ...none, agentsAvailable: true }), true);
-  assert.equal(surfaceVisible('agents', { ...none, isAdmin: true }), true, 'an administrator keeps Agents for the live code tasks');
+  assert.equal(surfaceVisible('agents', { ...none, isAdmin: true }), false, 'an administrator alone does not get Agents: the server must say it is on for the account (L38-063, PR 2)');
   const model = read('lib', 'unfinished-model.ts');
   assert.doesNotMatch(model, /quickActionVisible|'scheduled'/);
 });

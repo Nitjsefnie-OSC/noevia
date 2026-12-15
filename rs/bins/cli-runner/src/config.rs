@@ -4,7 +4,8 @@ use cli_runner_proto::Cli;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-/// rlimits for one CLI (plan §D: address space 1.5 GiB claude, 2 GiB agy; nofile 1024; nproc 64).
+/// rlimits for one CLI (plan §D: address space 1.5 GiB claude, 4 GiB agy, which reserves about 2.5 GiB
+/// of address space just to start; nofile 1024; nproc 64).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     pub address_space: u64,
@@ -84,9 +85,12 @@ impl Config {
                 },
             ),
             (
+                // agy (Go) aborts at start under 2 GiB of address space (`runtime/cgo: pthread_create failed`,
+                // measured on the pinned 1.5.31); it starts at 4 GiB. Address space is not memory: the container's
+                // cgroup limit and the admission rule bound what it really uses.
                 Cli::Agy,
                 Limits {
-                    address_space: 2048 * MIB,
+                    address_space: 4096 * MIB,
                     nofile: 1024,
                     nproc: 64,
                 },
@@ -263,6 +267,25 @@ impl Config {
         dirs.dedup();
         dirs.extend(["/usr/local/bin", "/usr/bin", "/bin"].map(str::to_owned));
         dirs.join(":")
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::indexing_slicing)]
+mod limit_tests {
+    use super::*;
+
+    /// The pinned agy does not start under 2 GiB of address space (measured); the default leaves it room.
+    #[test]
+    fn agy_gets_enough_address_space_to_start() {
+        let c = Config::defaults(
+            PathBuf::from("/h"),
+            PathBuf::from("/r"),
+            PathBuf::from("/b"),
+        );
+        assert!(c.limits[&Cli::Agy].address_space >= 4096 * MIB);
+        // claude 2.1.345 starts under 1.5 GiB (measured); that stays its default.
+        assert!(c.limits[&Cli::Claude].address_space >= 1536 * MIB);
     }
 }
 

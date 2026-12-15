@@ -117,6 +117,21 @@ pub fn agy_input_allowed(bytes: &[u8]) -> bool {
         })
 }
 
+/// What reaches agy for one input request: the bytes with one bracketed-paste wrapper (`ESC[200~` … `ESC[201~`, which
+/// xterm adds to a paste when the program turns bracketed paste on) and surrounding ASCII spaces removed, if what is
+/// left passes [`agy_input_allowed`]; `None` otherwise (T2 N2: a real pasted code must not be refused for its wrapper).
+pub fn agy_input(bytes: &[u8]) -> Option<Vec<u8>> {
+    // Only a whole wrapper is removed: a lone start or end marker stays, and its ESC is refused below.
+    let b = bytes
+        .strip_prefix(b"\x1b[200~")
+        .and_then(|r| r.strip_suffix(b"\x1b[201~"))
+        .unwrap_or(bytes);
+    let start = b.iter().position(|&c| c != b' ')?;
+    let end = b.iter().rposition(|&c| c != b' ')?;
+    let b = b.get(start..=end)?;
+    agy_input_allowed(b).then(|| b.to_vec())
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum InputError {
     Ended,
@@ -395,6 +410,38 @@ impl Decoder {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
+
+    #[test]
+    fn a_pasted_code_loses_its_wrapper_and_spaces_only() {
+        assert_eq!(
+            agy_input(b"\x1b[200~4/0Ab-c\x1b[201~").as_deref(),
+            Some(&b"4/0Ab-c"[..])
+        );
+        // A space before Enter stays inside the code: refused (only the ends are trimmed).
+        assert_eq!(agy_input(b"  good-code \r"), None);
+        assert_eq!(
+            agy_input(b"\x1b[200~ good-code \x1b[201~").as_deref(),
+            Some(&b"good-code"[..])
+        );
+        assert_eq!(
+            agy_input(b" good-code\n").as_deref(),
+            Some(&b"good-code\n"[..])
+        );
+        assert_eq!(agy_input(b"good-code").as_deref(), Some(&b"good-code"[..]));
+        // Inside the wrapper the allowlist still holds; a second wrapper, a lone ESC, JSON or only spaces are refused.
+        for bad in [
+            &b"\x1b[200~{\"jsonrpc\":\"2.0\"}\x1b[201~"[..],
+            b"\x1b[200~\x1b[200~code\x1b[201~\x1b[201~",
+            b"\x1b[200~code",
+            b"code\x1b[201~",
+            b"code\x1b",
+            b"\x1b[200~\x1b[201~",
+            b"   ",
+            b"good code",
+        ] {
+            assert_eq!(agy_input(bad), None, "{:?}", String::from_utf8_lossy(bad));
+        }
+    }
 
     #[test]
     fn agy_sign_in_input_is_a_code_only() {

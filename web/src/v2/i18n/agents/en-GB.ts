@@ -450,5 +450,11 @@ export const EN_GB_AGENTS = {
   "agents.workflows.keyMissing.steps": "Open n8n, go to Settings → n8n API, and create an API key.",
   "agents.workflows.keyMissing.note": "Once created, L0 adds the key to the server configuration so workflows appear here.",
   "agents.workflows.keyMissing.open": "Open n8n",
+  "agents.off.title": "Agents isn't switched on for this account",
+  "agents.off.body": "Ask an administrator to switch it on for you. Chat and the rest of Noevia work as usual.",
+  "agents.off.admin": "You are an administrator: Agents is off on this server or not open to your account. The server's switches are under Settings › Features.",
+  "agents.off.features": "Open Features",
+  "agents.off.chat": "Back to Chat",
+  "agents.unreachable.title": "Couldn't reach Agents.",
 };
 export type AgentsKey = keyof typeof EN_GB_AGENTS;

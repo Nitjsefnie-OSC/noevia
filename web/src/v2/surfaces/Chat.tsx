@@ -46,7 +46,6 @@ import { go, useSubroute } from '../shell/routes';
 import { ShellContext, useShell } from '../shell/shell-context';
 import { useSession } from '../data/session';
 import { fetchHealth, fetchInstalledModels } from '../../shared/api';
-import { useShowUnfinished } from '../lib/unfinished';
 import { useWorkspace } from '../data/workspace';
 import { uid, useChat } from '../data/use-chat';
 import { useChatModelChoice, useProjectIsLocal, useProjectUsesDefaultProvider } from '../data/chat-model-choice';
@@ -79,17 +78,6 @@ function greeting(t: Translate, name: string) {
   if (h < 12) return t('chat.greeting.morning', { name });
   if (h < 18) return t('chat.greeting.afternoon', { name });
   return t('chat.greeting.evening', { name });
-}
-
-/** G1 Chat / Agent segment: under the empty composer by default, or in the top bar (Settings → Layout). */
-function ModeSegment() {
-  const t = useT();
-  return (
-    <div role="tablist" aria-label={t('chat.mode.label')} className="inline-flex rounded-full bg-surface p-1 text-sm shadow-raised">
-      <button type="button" role="tab" aria-selected className="h-7 rounded-full bg-selected px-4 font-medium">{t('chat.mode.chat')}</button>
-      <button type="button" role="tab" aria-selected={false} onClick={() => go('agents', 'feed')} className="h-7 rounded-full px-4 text-fg-muted hover:text-fg">{t('chat.mode.agent')}</button>
-    </div>
-  );
 }
 
 function CopyButton({ text, label }: { text: string; label?: string }) {
@@ -475,7 +463,7 @@ function keepMessageFocus(e: MouseEvent<HTMLDivElement>) {
 
 export function ChatSurface() {
   const t = useT();
-  const { layout, isMobile } = useShell();
+  const { layout } = useShell();
   const { user } = useSession();
   const { chats, projects, loaded, refresh } = useWorkspace();
   const sub = useSubroute();
@@ -512,10 +500,6 @@ export function ChatSurface() {
   const attachProject = project ?? projects.find((p) => p.id === (started?.projectId ?? freshHere?.projectId)) ?? null;
   const attachments = useChatAttachments(chatId, attachProject, refresh);
   const drop = useFileDrop((files) => void attachments.addFiles(files.map((f) => { const n = pastedName(f); return n === f.name ? f : new File([f], n, { type: f.type }); })), chat.streaming || attachments.busy);
-  // The top bar has no centre slot on phones, so the segment stays under the composer there.
-  // The Chat | Agent segment is only a link to Agents, not a mode: it belongs to the unfinished features.
-  const unfinished = useShowUnfinished();
-  const segmentInTopbar = unfinished && layout.modeSwitch === 'topbar' && !isMobile;
   const { messages } = chat;
   const empty = messages.length === 0 && !chat.loading && !chat.historyFailed;
   const composerTextareaRef = useRef<HTMLTextAreaElement>(null);
@@ -716,7 +700,7 @@ export function ChatSurface() {
   const title = row?.title || (empty ? t('chat.title.new') : messages.find((m) => m.role === 'user')?.content.slice(0, 60) || t('chat.title.fallback'));
 
   return (
-    <SurfaceLayout title={title} actions={chatActions} center={segmentInTopbar ? <ModeSegment /> : undefined} compose={empty ? undefined : () => go('chat')} bare>
+    <SurfaceLayout title={title} actions={chatActions} compose={empty ? undefined : () => go('chat')} bare>
       <div className="relative flex min-h-0 flex-1 flex-col" data-drop={drop.over || undefined} {...(missing ? {} : drop.dropProps)}>
       {missing ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 text-sm text-fg-muted">
@@ -741,7 +725,6 @@ export function ChatSurface() {
               )}
               {healthBanner}
               <Composer placeholder={t('chat.homePlaceholder')} onSend={send} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} webChat={{ chatId, home: chatHome }} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} />
-              {unfinished && layout.modeSwitch !== 'hidden' && !segmentInTopbar && <ModeSegment />}
               {layout.suggestions === 'show' && <ul aria-label={t('chat.suggestions')} className="suggest">
                 {STARTERS.map((g) => {
                   const Icon = SUGGESTION_ICON[g.icon];
