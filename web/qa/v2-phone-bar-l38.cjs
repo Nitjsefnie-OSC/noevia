@@ -45,7 +45,7 @@ async function signedInPage(browser, base, opts) {
 }
 
 const bar = (p) => p.locator('nav[data-phone-tabs]');
-const names = (p) => bar(p).locator('button').allInnerTexts().then((a) => a.map((s) => s.trim()));
+const names = (p) => bar(p).locator('button').allInnerTexts().then((a) => a.map((s) => s.trim().split('\n')[0]));
 const lit = (p) => bar(p).locator('button[aria-current]').evaluateAll((els) => els.map((e) => e.getAttribute('data-phone-tab')));
 const hashOf = (p) => p.evaluate(() => window.location.hash);
 const goTo = async (p, base, hash) => { await p.goto(`${base}/ui-v2.html${hash}`); await bar(p).waitFor({ state: 'visible', timeout: 15000 }); await p.waitForTimeout(600); };

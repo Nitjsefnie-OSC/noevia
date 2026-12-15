@@ -108,7 +108,9 @@ async function widthsAndFlow(browser, base) {
   await phone.p.waitForTimeout(500);
   // L38 PR 4: below the desktop breakpoint the bottom bar is the one mode control; the top switch is not drawn.
   check(await phone.p.locator('.mode-switch').count() === 0, '390: no top mode switch (the bottom bar is the one mode control)');
-  check(JSON.stringify(await phone.p.locator('nav[data-phone-tabs] button').allInnerTexts()) === JSON.stringify(['Agents', 'Chat', 'Diary', 'More']), '390: the bar reads Agents, Chat, Diary, More');
+  const barNames = (await phone.p.locator('nav[data-phone-tabs] button').allInnerTexts()).map((x) => x.trim().split('\n')[0]);
+  // The same order in every mode; a mode the account does not have (Agents off, Diary off) has no tab.
+  check(['Agents', 'Chat', 'Diary', 'More'].filter((n) => barNames.includes(n)).join() === barNames.join() && barNames.includes('Chat') && barNames.at(-1) === 'More', `390: the bar reads ${barNames.join(', ')} (Agents, Chat, Diary, More in that order)`);
   await shot(phone.p, 'fix-f1-switch-390');
   await phone.ctx.close();
 }
