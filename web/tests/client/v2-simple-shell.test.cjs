@@ -16,6 +16,7 @@ const adminHandler = (rel) => {
   if (rel === '/api/features') return { flags: { agents: true }, features: [] };
   if (rel.startsWith('/api/agents/summary')) return { needsYou: 0, unread: 0, running: 0, since: Date.now(), away: { finished: 0, outputs: 0, needs: 0, lines: [] }, agent: { name: 'Noevia', status: 'idle', last: null } };
   if (rel === '/api/models') return { models: [] };
+  if (rel === '/api/channels') return { channels: [] };
   return undefined;
 };
 

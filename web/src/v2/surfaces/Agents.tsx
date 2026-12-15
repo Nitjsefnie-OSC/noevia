@@ -39,6 +39,7 @@ import { go, goPath, useHashParts, useSubroute } from '../shell/routes';
 import { useAreas } from '../data/areas';
 import { useActiveTasks } from '../data/active-tasks';
 import { useAgentsAvailable } from '../data/agents-availability';
+import { useAgentChannels } from '../data/agents-channels';
 import { useFeatureFlagState } from '../../shared/features/useFeatureFlags';
 import { t, useT } from '../i18n';
 import { formatClock, formatMonthDay } from '../i18n/format';
@@ -760,9 +761,12 @@ export function AgentsSurface() {
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('run');
   // #/agents/tasks/<run> (a Recent row, a row on All tasks, the rail's Recent list, a shared link) is that run's own page.
   const hashParts = useHashParts();
+  // #/agents/channels/<slug>: isolated channel view (server-scoped feed + runs + Tasks panel).
+  const channelSlug = sub === 'channels' && hashParts[1] ? hashParts[1].toLowerCase() : null;
 
-  const backend = useAgentsBackend();
+  const backend = useAgentsBackend(channelSlug);
   const live = backend.available;
+  const channelState = useAgentChannels();
   // The Remote browser is offered only while the server reports it switched on.
   const remoteBrowser = useRemoteBrowserEnabled(useAgentsAvailable()) === true;
   const { flags } = useFeatureFlagState();
@@ -816,7 +820,59 @@ export function AgentsSurface() {
     );
   }
 
-  // Everything else (the old Feed and Outputs addresses included) is the home page.
+  const activeChannel = channelSlug ? channelState.channels.find((c) => c.name === channelSlug) ?? null : null;
+
+  if (channelSlug && live && !channelState.loaded) {
+    return (
+      <SurfaceLayout title={`#${channelSlug}`}>
+        <Column width="composer" className="flex flex-col gap-4 py-12">
+          <div data-channel-loading={channelSlug} role="status" className="flex flex-col items-start gap-2 rounded-2xl bg-surface p-6">
+            <h2 className="font-display text-lg font-medium text-fg">#{channelSlug}</h2>
+            <p className="text-sm text-fg-muted">{t('agents.channel.loading')}</p>
+          </div>
+        </Column>
+      </SurfaceLayout>
+    );
+  }
+
+  if (channelSlug && live && channelState.error && !activeChannel) {
+    return (
+      <SurfaceLayout title={`#${channelSlug}`}>
+        <Column width="composer" className="flex flex-col gap-4 py-12">
+          <div data-channel-error={channelSlug} role="alert" className="flex flex-col items-start gap-3 rounded-2xl bg-surface p-6">
+            <h2 className="font-display text-lg font-medium text-fg">#{channelSlug}</h2>
+            <p className="text-sm text-danger">{t('agents.channel.loadFailed')}</p>
+            <div className="flex items-center gap-2">
+              <Button type="button" size="sm" variant="secondary" data-channel-retry="" onClick={() => void channelState.refresh()}>
+                {t('common.tryAgain')}
+              </Button>
+              <Button type="button" size="sm" variant="ghost" onClick={() => go('agents')}>
+                <ArrowLeft className="size-3.5" aria-hidden /> {t('agents.channel.backToEverything')}
+              </Button>
+            </div>
+          </div>
+        </Column>
+      </SurfaceLayout>
+    );
+  }
+
+  if (channelSlug && live && channelState.loaded && !activeChannel) {
+    return (
+      <SurfaceLayout title={t('agents.title')}>
+        <Column width="composer" className="flex flex-col gap-4 py-12">
+          <div data-channel-not-found="" className="flex flex-col items-start gap-3 rounded-2xl bg-surface p-6">
+            <h2 className="font-display text-lg font-medium text-fg">#{channelSlug}</h2>
+            <p className="text-sm text-fg-muted">{t('agents.channel.notFound')}</p>
+            <Button type="button" size="sm" variant="secondary" onClick={() => go('agents')}>
+              <ArrowLeft className="size-3.5" aria-hidden /> {t('agents.channel.backToEverything')}
+            </Button>
+          </div>
+        </Column>
+      </SurfaceLayout>
+    );
+  }
+
+  // Everything else (the old Feed and Outputs addresses included) is the home page (or an isolated #channel).
   const tasksPanel = live ? (
     <TasksPanel
       runs={liveRuns}
@@ -825,12 +881,13 @@ export function AgentsSurface() {
       onCancelRun={backend.cancelRun}
       onArchiveRun={backend.archiveRun}
       onRefresh={backend.refresh}
+      channelName={activeChannel?.name ?? null}
     />
   ) : undefined;
 
   return (
     <SurfaceLayout
-      title={t('agents.title')}
+      title={activeChannel ? `#${activeChannel.name}` : t('agents.title')}
       bare={live}
       inspectorTitle={live ? t('agents.tasksPanel.title') : undefined}
       inspector={tasksPanel}
@@ -845,6 +902,8 @@ export function AgentsSurface() {
           renderDiff={(diff) => <DiffBlock diff={diff} />}
           personasAvailable={personasAvailable}
           workflowsAvailable={workflowsAvailable}
+          activeChannel={activeChannel}
+          channels={channelState.channels}
         />
       ) : (
         <AgentHome

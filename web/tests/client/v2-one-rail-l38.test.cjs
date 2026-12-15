@@ -93,19 +93,21 @@ test('no More fold and no Models, Hermes, Scheduled or Assistants rows, in Chat 
   }
 });
 
-test('Agents: New task starts a task (the composer), Tasks is the list (#/agents/tasks, #3962); Chat has neither', async () => {
+test('Agents: Everything, Tasks and Make are the 3 top rail entries; Chat has none of them', async () => {
   await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
     await mountShell(d);
-    assert.deepEqual(railButtons(d).filter((n) => n === 'New task' || n === 'Tasks'), [], 'Chat has no task entries');
+    assert.deepEqual(railButtons(d).filter((n) => n === 'Everything' || n === 'Tasks' || n === 'Make'), [], 'Chat has no Agents top entries');
     await d.click(d.byText('[data-mode="agent"]', 'Agents'));
     await d.waitFor(() => rail(d)?.getAttribute('data-rail-mode') === 'agents', { what: 'the Agents rail' });
-    assert.deepEqual(railButtons(d).filter((n) => n === 'New task' || n === 'Tasks'), ['New task', 'Tasks'], 'one entry to start a task, one for the list');
+    assert.deepEqual(railButtons(d).filter((n) => n === 'Everything' || n === 'Tasks' || n === 'Make'), ['Everything', 'Tasks', 'Make'], 'exact 3 top entries in Agents mode');
     d.w.location.hash = '#/agents/tasks';
     await d.settle(60);
-    await d.click(d.byText('nav[data-rail-mode] button', 'New task'));
-    assert.equal(d.w.location.hash, '#/agents', 'New task goes to the composer');
+    await d.click(d.byText('nav[data-rail-mode] button', 'Everything'));
+    assert.equal(d.w.location.hash, '#/agents', 'Everything goes to the feed and composer');
     await d.click(d.byText('nav[data-rail-mode] button', 'Tasks'));
     assert.equal(d.w.location.hash, '#/agents/tasks', 'Tasks goes to the list');
+    await d.click(d.byText('nav[data-rail-mode] button', 'Make'));
+    assert.equal(d.w.location.hash, '#/make', 'Make opens #/make');
   });
 });
 

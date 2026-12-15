@@ -582,7 +582,7 @@ const CONVERTED = [
   // These two files are reached by the always-loaded availability probe, so they do not register the `agents` words themselves (that would put them in the first-paint chunk): the Agents surface does.
   { file: 'surfaces/AgentHarnesses.tsx' },
   { file: 'data/agents-parse.ts', registeredBy: 'surfaces/Agents.tsx' }, { file: 'data/agents-api.ts', registeredBy: 'surfaces/Agents.tsx' }, { file: 'data/agents-schedules-api.ts', registeredBy: 'surfaces/Agents.tsx' },
-  { file: 'surfaces/Engine.tsx' },
+  { file: 'surfaces/Engine.tsx' }, { file: 'surfaces/AgentsUsageCard.tsx' },
   { file: 'surfaces/EngineAdmin.tsx' }, { file: 'surfaces/EngineLive.tsx' }, { file: 'surfaces/EngineCalibration.tsx' }, { file: 'surfaces/EngineDevices.tsx' }, { file: 'surfaces/EngineNow.tsx' }, { file: 'surfaces/EngineAnimation.tsx' }, { file: 'surfaces/EngineDrawer.tsx' }, { file: 'surfaces/LayerStrip.tsx' }, { file: 'data/poll.ts' }, { file: 'data/engine-api.ts' }, { file: 'data/engine-admin.ts' },
   // Models & connections (2026-12-01): Get a model (the paste field) and Connections (cloud accounts, services, machines).
   { file: 'surfaces/EngineGet.tsx' }, { file: 'surfaces/EngineConnections.tsx' },
