@@ -142,11 +142,14 @@ test('Chat home: generic starters only, with the switch on or off; there is no s
   assert.doesNotMatch(starters, /HomeLab|meals|Wi-Fi/);
 });
 
-test('composer + menu: the same working items with the switch on or off, and no dead placeholders in the source', async () => {
+test('composer + menu: only "Tools and connections", with the switch on or off (no disabled placeholders)', async () => {
   const composer = read('components', 'Composer.tsx');
-  assert.doesNotMatch(composer, /useShowUnfinished|unfinished \?/, 'the + menu does not change with the switch');
+  assert.doesNotMatch(composer, /unfinished/);
   assert.match(composer, /openSettings\('Integrations'\)[\s\S]*chat\.composer\.toolsConnections/);
   assert.doesNotMatch(composer, /From the vault|Project context|Not available in v2 yet|Connectors \(MCP\)|Open a project to add files/);
+  const dialog = read('shell', 'SettingsPage.tsx');
+  // A named page that exists is the one shown (the address names it); anything else falls back to the first page.
+  assert.match(dialog, /const named = categories\.find\(\(c\) => settingsSlug\(c\) === slug\.toLowerCase\(\)\);/);
 });
 
 test('Settings: Reduce motion is a working switch (stored with the appearance, applied as data-motion), and Layout hides the agent pieces when OFF', () => {

@@ -123,6 +123,13 @@ test('Cancel stops a running task; Retry starts a task again, never a chat reply
     await d.settle(300);
     assert.equal(w.starts.length, 1);
     assert.equal(w.starts[0].message, 'Fix it');
+    // The start request keeps its shape (projectId, chatId, repository, message, wire mode, spaceId, client time), and the chat keeps the task reference so it survives a reload.
+    const { clientSentAt, clientTimeZone, ...start } = { ...w.starts[0] };
+    assert.ok(clientSentAt && clientTimeZone, 'the client time travels with the start');
+    assert.deepEqual(start, { projectId: 'p1', chatId: w.starts[0].chatId, repository: 'api', message: 'Fix it', mode: 'cowork', spaceId: 'p1' });
+    const last = w.saved[w.saved.length - 1];
+    const reply = last.history.find((h) => h.coworkTask);
+    assert.deepEqual(reply.coworkTask, { projectId: 'p1', taskId: 't1', repository: 'api' });
     assert.equal(d.requests.some((r) => r.url === '/api/chat' && r.body.mode === 'chat'), false, 'not also sent as chat');
   });
   const refused = world({ startStatus: 409, state: task({ status: 'cancelled', stage: null }), history: taskHistory('api') });

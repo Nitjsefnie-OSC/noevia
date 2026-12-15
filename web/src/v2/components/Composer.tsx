@@ -188,7 +188,7 @@ export function Composer({ placeholder, onSend, topBar, aboveBox, chips, inline,
             </button>
           )}
           {project && !attachments && (
-            <button type="button" data-control="attach" className="icon-btn" aria-label={t('chat.composer.attach')} title={t('chat.composer.addToProject')} onClick={() => fileInput.current?.click()}>
+            <button type="button" data-control="attach" className="icon-btn" aria-label={t('chat.composer.addToProject')} title={t('chat.composer.addToProject')} onClick={() => fileInput.current?.click()}>
               <Paperclip className="i" strokeWidth={1.6} />
             </button>
           )}

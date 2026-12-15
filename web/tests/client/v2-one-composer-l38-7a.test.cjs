@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { startServer, withDom, json } = require('./v2-dom-harness.cjs');
 const { openProject } = require('./v2-project-world.cjs');
+const { makeWorld } = require('./v2-spaces-world.cjs');
 
 const ROOT = path.join(__dirname, '..', '..');
 const read = (...p) => fs.readFileSync(path.join(ROOT, ...p), 'utf8');
@@ -110,6 +111,21 @@ test('the Web chip and the Auto model picker stay until automatic web arrives (P
   });
 });
 
+test('a Personas page mounts the same Composer; its controls are plus, model and send only (no file target and no chat id for the Web chip)', async () => {
+  const w = makeWorld();
+  await withDom(server, { hash: '#/assistants/cw1', handler: w.handler }, async (d) => {
+    (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+    (await d.ssr('/src/v2/data/chat-draft.ts')).resetDraftClaim();
+    const { AssistantsSurface } = await d.ssr('/src/v2/surfaces/Assistants.tsx');
+    const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
+    await d.mount(d.React.createElement(WorkspaceProvider, null, d.React.createElement(AssistantsSurface)));
+    await d.settle(300);
+    const composer = d.q('.composer');
+    assert.ok(composer, 'the Personas page draws the shared composer');
+    assert.deepEqual(controls(composer), ['plus', 'model', 'send']);
+  });
+});
+
 test('Personas use the same Composer component, and the Chat | Task switch component is deleted from the build', () => {
   assert.match(read('src', 'v2', 'surfaces', 'Assistants.tsx'), /import \{ Composer \} from '..\/components\/Composer'/);
   assert.match(read('src', 'v2', 'surfaces', 'Projects.tsx'), /import \{ Composer \} from '..\/components\/Composer'/);
@@ -132,18 +148,32 @@ test('"Task runs inside a project" is in no source file the build reads', () => 
   assert.deepEqual(hits, []);
 });
 
-test('the approval words are the same on the menu, the chip and the phone: Ask first / Approve for me / No approvals', async () => {
-  const LOCALES = fs.readdirSync(path.join(ROOT, 'src', 'v2', 'i18n', 'agents')).filter((f) => /^[a-z]{2}-[A-Z]{2}\.ts$/.test(f) && f !== 'en-US.ts');
-  assert.ok(LOCALES.length >= 9);
-  const value = (src, key) => (src.match(new RegExp(`"${key.replace(/\./g, '\\.')}": "(.*)",?\\s*$`, 'm')) || [])[1];
-  for (const file of LOCALES) {
-    const src = read('src', 'v2', 'i18n', 'agents', file);
-    for (const [label, chip] of [['agents.appr.manual', 'agents.appr.chipManual'], ['agents.appr.auto', 'agents.appr.chipAuto'], ['agents.appr.skip', 'agents.appr.chipSkip'], ['agents.draft.ask', 'agents.appr.chipManual']]) {
-      assert.ok(value(src, chip), `${file} ${chip}`);
-      assert.equal(value(src, label), value(src, chip), `${file}: ${label} reads like ${chip}`);
-    }
-  }
+test('the approval words are the same on the chip and the menu: Ask first / Approve for me, in every language', async () => {
+  const LOCALES = ['en-GB', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE'];
+  const value = (src, key) => { const m = new RegExp(`"${key.replace(/\./g, '\\.')}": ("(?:[^"\\\\]|\\\\.)*")`).exec(src); return m && JSON.parse(m[1]); };
   const en = read('src', 'v2', 'i18n', 'agents', 'en-GB.ts');
   assert.equal(value(en, 'agents.draft.ask'), 'Ask first');
+  assert.equal(value(en, 'agents.appr.chipAuto'), 'Approve for me');
   assert.doesNotMatch(en, /"Ask me"|Manually approve|Automatically approve|Skip all approvals/);
+  for (const loc of LOCALES) {
+    const src = read('src', 'v2', 'i18n', 'agents', `${loc}.ts`);
+    assert.ok(value(src, 'agents.draft.ask') && value(src, 'agents.appr.chipAuto') && value(src, 'agents.draft.askHint'), `${loc} has the chip words and the hint`);
+    assert.doesNotMatch(src, /"agents\.draft\.askLong"|"agents\.appr\.(manual|auto|skip|chipManual|chipSkip|title|desc)/, `${loc}: no orphaned approval keys`);
+  }
+  // The real AgentDraft: for each choice the menu option reads the same as the chip it selects.
+  await withDom(server, { hash: '#/agents', handler: (rel) => (rel === '/api/features' ? { flags: { agents: true } } : undefined) }, async (d) => {
+    const { AgentDraft } = await d.ssr('/src/v2/surfaces/AgentDraft.tsx');
+    await d.mount(d.React.createElement(AgentDraft, { fullAuto: true }));
+    await d.settle(100);
+    const chipText = () => d.q('button[data-draft-approval]').textContent.trim();
+    assert.equal(chipText(), 'Ask first');
+    await d.click(d.q('button[data-draft-approval]'));
+    await d.waitFor(() => d.q('[data-draft-approval-choice="auto"]'), { what: 'the approval choices' });
+    assert.equal(d.q('[data-draft-approval-choice="ask"]').textContent.trim(), 'Ask first', 'the menu says what the chip says');
+    assert.equal(d.q('[data-draft-approval-choice="ask"]').getAttribute('title'), 'Ask before changes', 'the explanation is a hint');
+    assert.equal(d.q('[data-draft-approval-choice="auto"]').textContent.trim(), 'Approve for me');
+    await d.click(d.q('[data-draft-approval-choice="auto"]'));
+    await d.settle(50);
+    assert.equal(chipText(), 'Approve for me', 'the chip reads like the menu option that was picked');
+  });
 });
