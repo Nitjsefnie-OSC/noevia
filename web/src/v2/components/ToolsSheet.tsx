@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Wrench } from 'lucide-react';
 import { Drawer, DrawerContent, DrawerDescription, DrawerTitle, DrawerTrigger } from './ui/drawer';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
@@ -41,6 +41,7 @@ export function ToolsSheet({ chat }: { chat: { chatId: string; home: string | nu
   const mobile = useIsMobile();
   const { openSettings } = useShell();
   const [open, setOpen] = useState(false);
+  const sheetRef = useRef<HTMLDivElement>(null);
   const tools = useChatTools(chatId, home);
   const webOptions: { id: WebMode; text: string }[] = [{ id: 'auto', text: t('chat.tools.auto') }, { id: 'on', text: t('chat.tools.on') }, { id: 'off', text: t('chat.tools.off') }];
   const trigger = (
@@ -50,12 +51,15 @@ export function ToolsSheet({ chat }: { chat: { chatId: string; home: string | nu
     </button>
   );
   const body = !open ? null : (
-    <div data-tools-sheet className="flex max-h-sheet flex-col gap-3 overflow-y-auto px-4 pb-4 text-fg">
-      <section aria-label={t('chat.tools.web')}>
-        <Row title={t('chat.tools.web')} hint={tools.savedWebOff ? t('chat.tools.webSavedOff') : t('chat.tools.webHint')}>
+    <div ref={sheetRef} tabIndex={-1} data-tools-sheet className="flex max-h-sheet flex-col gap-3 overflow-y-auto px-4 pb-4 text-fg outline-none">
+      <section aria-label={t('chat.tools.thisChat')}>
+        <h3 className="text-xs font-semibold text-fg">{t('chat.tools.thisChat')}</h3>
+        <Row title={t('chat.tools.web')} hint={t('chat.tools.webHint')}>
           <Choice label={t('chat.tools.web')} value={tools.webMode} options={webOptions} onChange={tools.setWebMode} />
         </Row>
+        {tools.savedWebOff && <button type="button" data-web-back-on className="text-xs underline underline-offset-2 text-fg-muted hover:text-fg" onClick={tools.webBackOn}>{t('chat.tools.webBackOn')}</button>}
       </section>
+      <h3 className="-mb-2 mt-1 text-xs font-semibold text-fg">{t('chat.tools.allChats')}</h3>
       <section aria-label={t('chat.tools.standard')}>
         <h3 className="text-xs font-medium text-fg-muted">{t('chat.tools.standard')}</h3>
         <p className="text-xs text-fg-muted">{t('chat.tools.standardHint')}</p>
@@ -92,7 +96,8 @@ export function ToolsSheet({ chat }: { chat: { chatId: string; home: string | nu
     return (
       <Drawer open={open} onOpenChange={setOpen}>
         <DrawerTrigger asChild>{trigger}</DrawerTrigger>
-        <DrawerContent>
+        {/* F3: the drawer is modal and takes focus when it opens, so Tab does not walk through the page behind it. */}
+        <DrawerContent aria-modal="true" onOpenAutoFocus={(e) => { e.preventDefault(); sheetRef.current?.focus(); }}>
           <DrawerTitle>{t('chat.tools.title')}</DrawerTitle>
           <DrawerDescription>{t('chat.tools.desc')}</DrawerDescription>
           {body}

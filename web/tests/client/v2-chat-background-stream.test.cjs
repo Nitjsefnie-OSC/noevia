@@ -31,9 +31,7 @@ function createWorld(initial = {}, opts = {}) {
   let ignoreAbort = false;
   let abortDelayMs = 0;
   let freeChatsGate = null;
-  let permittedToolsGate = null;
   let freeChatWaiters = 0;
-  let permittedToolsWaiters = 0;
 
   const handler = async (rel, method, body) => {
     if (rel === '/api/workspace') {
@@ -65,13 +63,7 @@ function createWorld(initial = {}, opts = {}) {
       }
     }
     if (rel.startsWith('/api/tool-approvals')) return { pending: [] };
-    if (rel.startsWith('/api/toolboxes/permitted')) {
-      if (permittedToolsGate) {
-        permittedToolsWaiters += 1;
-        await permittedToolsGate.promise;
-      }
-      return { mode: 'chat', boxes: [] };
-    }
+    if (rel.startsWith('/api/toolboxes/permitted')) return { mode: 'chat', boxes: [] };
     if (rel === '/api/freechats' && method === 'POST') {
       if (freeChatsGate) {
         freeChatWaiters += 1;
@@ -174,7 +166,6 @@ function createWorld(initial = {}, opts = {}) {
     streams,
     streamList,
     get freeChatWaiters() { return freeChatWaiters; },
-    get permittedToolsWaiters() { return permittedToolsWaiters; },
     setFailAssistantSaves(v) { failAssistantSaves = v; },
     setIgnoreAbort(v) { ignoreAbort = v; },
     setAbortDelayMs(v) { abortDelayMs = v; },
@@ -186,16 +177,6 @@ function createWorld(initial = {}, opts = {}) {
     releaseFreeChats() {
       const gate = freeChatsGate;
       freeChatsGate = null;
-      gate?.resolve();
-    },
-    holdPermittedTools() {
-      let resolve;
-      const promise = new Promise((r) => { resolve = r; });
-      permittedToolsGate = { promise, resolve };
-    },
-    releasePermittedTools() {
-      const gate = permittedToolsGate;
-      permittedToolsGate = null;
       gate?.resolve();
     },
     handler,

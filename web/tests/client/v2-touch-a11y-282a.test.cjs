@@ -149,7 +149,7 @@ test('item 2: the Tools button has an accessible name, aria-expanded state, and 
     await d.settle();
     const btn = d.q('button[data-control="tools"]');
     assert.ok(btn, 'the Tools button');
-    assert.equal(btn.getAttribute('aria-label'), 'Tools for this chat');
+    assert.equal(btn.getAttribute('aria-label'), 'Tools');
     assert.equal(btn.getAttribute('aria-expanded'), 'false');
     const labelSpan = btn.querySelector('span');
     assert.ok(labelSpan, 'the Tools button has a label span');

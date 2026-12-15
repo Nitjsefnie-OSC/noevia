@@ -31,20 +31,22 @@ const BOXES = [
   box('code', 'Code', { source: 'code' }),
 ];
 
-function world({ failFirstChat = false, tools } = {}) {
-  const w = { prefs: { notifications: { replyFinished: true, approvalNeeded: true }, sendKey: 'enter', locale: 'system', ...(tools ? { tools } : {}) }, puts: [], chats: 0 };
-  w.handler = (rel, method, body) => {
+function world({ failFirstChat = false, tools, extra = [], hold = false, failPut = false } = {}) {
+  const w = { prefs: { notifications: { replyFinished: true, approvalNeeded: true }, sendKey: 'enter', locale: 'system', ...(tools ? { tools } : {}) }, puts: [], chats: 0, hold, failPut, gates: [] };
+  w.handler = async (rel, method, body) => {
     if (rel === '/api/workspace') return { projects: [PROJECT], freeChats: [FREE] };
     if (rel === '/api/account/preferences' && method === 'GET') return w.prefs;
     if (rel === '/api/account/preferences' && method === 'PUT') {
       w.puts.push(body);
+      if (w.hold) await new Promise((resolve) => { w.gates.push(resolve); });
+      if (w.failPut) return json({ error: 'Could not save.' }, 500);
       if (body.tools) w.prefs = { ...w.prefs, tools: { ...(w.prefs.tools || { personal: [], off: [] }), ...body.tools } };
       return w.prefs;
     }
     const hist = /^\/api\/chats\/(\w+)\/history$/.exec(rel);
     if (hist && method === 'GET') return { history: [{ role: 'user', content: 'Earlier' }, { role: 'assistant', content: 'Earlier answer' }], revision: 'r1' };
     if (hist && method === 'POST') return { ok: true, revision: `r${Date.now()}` };
-    if (rel.startsWith('/api/toolboxes/permitted')) return { mode: 'chat', boxes: BOXES };
+    if (rel.startsWith('/api/toolboxes/permitted')) return { mode: 'chat', boxes: [...BOXES, ...extra] };
     if (rel === '/api/chat') {
       w.chats += 1;
       if (failFirstChat && w.chats === 1) return json({ error: 'The model is not answering.' }, 500);
@@ -58,10 +60,10 @@ function world({ failFirstChat = false, tools } = {}) {
   return w;
 }
 
-async function mountChat(d) {
+async function mountChat(d, { keep = false } = {}) {
   (await d.ssr('/src/v2/data/chat-draft.ts')).resetDraftClaim();
   (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
-  (await d.ssr('/src/v2/data/chat-tools.ts')).resetChatTools();
+  if (!keep) (await d.ssr('/src/v2/data/chat-tools.ts')).resetChatTools();
   (await d.ssr('/src/shared/user-preferences.ts')).clearPreferences(); // each test asks its own account for the saved tools preferences
   const { ChatSurface } = await d.ssr('/src/v2/surfaces/Chat.tsx');
   const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
@@ -147,41 +149,99 @@ test('web search can be pinned for this chat only; Regenerate and Retry carry th
   });
 });
 
-test('an older saved web opt-out (tools.off has web-search) shows as Off for a chat with no choice; On pins this chat; Auto clears the opt-out', async () => {
+test('an older saved web opt-out (tools.off has web-search) shows as Off for a chat with no choice; On pins this chat; only its own button clears it', async () => {
   const w = world({ tools: { personal: [], off: ['web-search'] } });
   await withDom(server, { hash: '#/chat/c1', handler: w.handler }, async (d) => {
     await mountChat(d);
-    const sheet = await openSheet(d);
+    await openSheet(d);
     const checked = () => d.q('[role="radiogroup"][aria-label="Web search"] [aria-checked="true"]').getAttribute('data-choice');
     await d.waitFor(() => checked() === 'off', { what: 'Off shown for the saved opt-out' });
-    assert.match(sheet.textContent, /turned web search off for every chat/, 'the note explains why it is Off');
     assert.equal(d.qa('[data-tools-sheet] section[aria-label="Standard tools"] [data-tool="web-search"]').length, 0, 'no second Web search switch');
+    assert.equal(d.q('button[data-control="tools"]').className.includes(' on'), false, 'a lone saved web opt-out does not light the Tools button');
     assert.equal((await send(d, 'Anything on the web?')).webMode, 'auto', 'the server honours the saved opt-out when nothing is pinned');
     await choose(d, 'Web search', 'on');
     assert.equal(checked(), 'on');
     assert.equal((await send(d, 'Look it up')).webMode, 'on', 'On pins this chat');
-    assert.equal(w.puts.filter((p) => p.tools).length, 0, 'On leaves the saved opt-out alone');
     await choose(d, 'Web search', 'auto');
-    await d.waitFor(() => w.puts.some((p) => p.tools && !p.tools.off.includes('web-search')), { what: 'Auto clears the saved opt-out' });
-    assert.deepEqual(w.puts.at(-1).tools, { off: [] });
-    await d.waitFor(() => checked() === 'auto', { what: 'Auto shown' });
+    await d.waitFor(() => checked() === 'off', { what: 'Auto goes back to the saved opt-out' });
+    assert.equal(w.puts.length, 0, 'choosing On or Auto never writes the saved opt-out');
+    await d.click(d.q('[data-tools-sheet] button[data-web-back-on]'));
+    await d.waitFor(() => w.puts.length === 1, { what: 'the opt-out cleared' });
+    assert.deepEqual(w.puts[0], { tools: { off: [] } });
+    await d.waitFor(() => checked() === 'auto', { what: 'Auto shown once the opt-out is gone' });
+    assert.equal(d.q('[data-tools-sheet] button[data-web-back-on]'), null, 'the button goes with the opt-out');
   });
 });
 
-test('switching a standard tool off saves it with the account (tools.off) and the switch shows it; switching it back on removes it', async () => {
-  const w = world();
+test('M1: two quick taps keep both switches; each moves at once and the saves go one after another from the latest state', async () => {
+  const w = world({ extra: [box('offline-wikipedia', 'Offline Wikipedia')], hold: true });
   await withDom(server, { hash: '#/chat/f1', handler: w.handler }, async (d) => {
     await mountChat(d);
     await openSheet(d);
-    const sw = () => d.q('[data-tools-sheet] button[role="switch"][data-tool="project-docs"]');
-    await d.waitFor(sw, { what: 'the Project documents switch' });
-    await d.click(sw());
-    await d.waitFor(() => w.puts.length === 1, { what: 'the save' });
-    assert.deepEqual(w.puts[0], { tools: { off: ['project-docs'] } });
-    await d.waitFor(() => sw().getAttribute('aria-checked') === 'false', { what: 'the switch shows off' });
-    await d.click(sw());
+    const sw = (id) => d.q(`[data-tools-sheet] section[aria-label="Standard tools"] button[role="switch"][data-tool="${id}"]`);
+    await d.waitFor(() => sw('project-docs') && sw('offline-wikipedia'), { what: 'both standard switches' });
+    await d.click(sw('project-docs'));
+    await d.click(sw('offline-wikipedia'));
+    assert.equal(sw('project-docs').getAttribute('aria-checked'), 'false', 'the first switch moved before any save answered');
+    assert.equal(sw('offline-wikipedia').getAttribute('aria-checked'), 'false', 'the second switch moved too');
+    await d.waitFor(() => w.gates.length === 1, { what: 'the first save held' });
+    assert.deepEqual(w.puts, [{ tools: { off: ['project-docs'] } }], 'only the first save has left; the second waits for it');
+    w.gates.shift()();
     await d.waitFor(() => w.puts.length === 2, { what: 'the second save' });
-    assert.deepEqual(w.puts[1], { tools: { off: [] } });
+    assert.deepEqual([...w.puts[1].tools.off].sort(), ['offline-wikipedia', 'project-docs'], 'the second save is built from the latest state and keeps the first');
+    assert.equal(sw('project-docs').getAttribute('aria-checked'), 'false', 'the first answer does not turn the first switch back on while the second save is pending');
+    await d.waitFor(() => w.gates.length === 1, { what: 'the second save held' });
+    w.hold = false; w.gates.shift()();
+    await d.settle(250);
+    assert.deepEqual([...w.prefs.tools.off].sort(), ['offline-wikipedia', 'project-docs'], 'the account holds both');
+    assert.equal(sw('project-docs').getAttribute('aria-checked'), 'false');
+    assert.equal(sw('offline-wikipedia').getAttribute('aria-checked'), 'false');
+  });
+});
+
+test('M1: a save that fails puts the switch back and says so', async () => {
+  const w = world({ failPut: true });
+  await withDom(server, { hash: '#/chat/f1', handler: w.handler }, async (d) => {
+    await mountChat(d);
+    const sheet = await openSheet(d);
+    const sw = () => d.q('[data-tools-sheet] button[role="switch"][data-tool="project-docs"]');
+    await d.waitFor(sw, { what: 'the switch' });
+    await d.click(sw());
+    await d.waitFor(() => sheet.querySelector('[role="alert"]')?.textContent.includes('Could not save that choice'), { what: 'the message' });
+    assert.equal(sw().getAttribute('aria-checked'), 'true', 'the switch is back on');
+  });
+});
+
+test('F2: the per-chat web choice survives a reload, and Off stays Off', async () => {
+  const w = world();
+  await withDom(server, { hash: '#/chat/c1', handler: w.handler }, async (d) => {
+    await mountChat(d);
+    await openSheet(d);
+    await choose(d, 'Web search', 'off');
+    const tools = await d.ssr('/src/v2/data/chat-tools.ts');
+    tools.reloadChatTools(); // memory is lost on a reload; only what was stored is read back
+    assert.equal(tools.webModeFor('c1'), 'off', 'the choice is read back from storage');
+    assert.equal(tools.webModeFor('c2'), 'auto', 'another chat is untouched');
+    await d.waitFor(() => d.q('[role="radiogroup"][aria-label="Web search"] [aria-checked="true"]')?.getAttribute('data-choice') === 'off', { what: 'Off shown after the reload' });
+    assert.equal((await send(d, 'After the reload')).webMode, 'off', 'the turn still pins web search off');
+    await choose(d, 'Web search', 'auto');
+    tools.reloadChatTools();
+    assert.equal(tools.webModeFor('c1'), 'auto', 'going back to Auto is stored too');
+  });
+});
+
+test('F3: on a phone the sheet is a drawer; opening it moves focus inside it', async () => {
+  await withDom(server, { hash: '#/chat/f1', handler: world().handler }, async (d) => {
+    d.w.matchMedia = (query) => ({ matches: /max-width:\s*767px/.test(query), media: query, addEventListener() {}, removeEventListener() {} });
+    await mountChat(d);
+    const trigger = d.q('button[data-control="tools"]');
+    trigger.focus();
+    await d.click(trigger);
+    const sheet = await openSheet(d);
+    const dialog = sheet.closest('[role="dialog"]');
+    assert.ok(dialog, 'the phone sheet is a dialog');
+    await d.waitFor(() => dialog.contains(d.w.document.activeElement), { what: 'focus inside the drawer' });
+    assert.equal(dialog.getAttribute('aria-modal'), 'true', 'the drawer is marked modal');
   });
 });
 

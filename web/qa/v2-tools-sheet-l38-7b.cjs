@@ -101,15 +101,16 @@ async function runViewport(browser, opts) {
   check(!standard.some(([label]) => /core/i.test(label || '')), `${tag} core is not listed`);
   check(!standard.some(([label]) => /web search/i.test(label || '')), `${tag} Web search is the one choice above, not a second switch`);
   const personal = await sheet.locator('section[aria-label="Personal tools"] button[role="switch"]').evaluateAll((els) => els.map((e) => [e.getAttribute('aria-label'), e.getAttribute('aria-checked')]));
-  check(JSON.stringify(personal) === JSON.stringify([['Diary', 'false']]), `${tag} the Diary is a personal tool and is off: ${JSON.stringify(personal)}`);
+  check(JSON.stringify(personal) === JSON.stringify([['Diary', 'false'], ['Files', 'false']]), `${tag} the Diary and Files are personal tools and are off: ${JSON.stringify(personal)}`);
+  check(JSON.stringify(standard) === JSON.stringify([['Project documents', 'true']]), `${tag} the standard tools are Project documents only: ${JSON.stringify(standard)}`);
   check(await sheet.locator('[role="radiogroup"][aria-label="Web search"] [data-choice="auto"][aria-checked="true"]').count() === 1, `${tag} web search is Auto for this chat`);
   check(await sheet.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), `${tag} the sheet does not scroll sideways`);
   await shot(p, `fix-7b-tools-sheet-${tag}`);
 
   // Pin web search Off for this chat, switch the Diary on for good: preferences are saved, the turn carries only webMode.
   await tap(sheet.locator('[role="radiogroup"][aria-label="Web search"] [data-choice="off"]'));
-  await tap(sheet.locator('section[aria-label="Personal tools"] button[role="switch"]'));
-  await sheet.locator('section[aria-label="Personal tools"] button[role="switch"][aria-checked="true"]').waitFor({ state: 'visible', timeout: 10000 });
+  await tap(sheet.locator('section[aria-label="Personal tools"] button[data-tool="diary"]'));
+  await sheet.locator('section[aria-label="Personal tools"] button[data-tool="diary"][aria-checked="true"]').waitFor({ state: 'visible', timeout: 10000 });
   await p.keyboard.press('Escape');
   await sheet.waitFor({ state: 'detached', timeout: 5000 }).catch(() => undefined);
   const body = await send(`QA tools sheet ${tag}`);
@@ -118,11 +119,11 @@ async function runViewport(browser, opts) {
   const prefs = await (await p.request.get(`${BASE}/api/account/preferences`)).json();
   check(JSON.stringify(prefs.tools) === JSON.stringify({ personal: ['diary'], off: [] }), `${tag} the Diary choice is saved with the account: ${JSON.stringify(prefs.tools)}`);
   await tap(p.locator('.composer button[data-control="tools"]'));
-  await p.locator('[data-tools-sheet] section[aria-label="Personal tools"] button[role="switch"][aria-checked="true"]').waitFor({ state: 'visible', timeout: 10000 });
+  await p.locator('[data-tools-sheet] section[aria-label="Personal tools"] button[data-tool="diary"][aria-checked="true"]').waitFor({ state: 'visible', timeout: 10000 });
   pass(`${tag} the saved Diary choice shows when the sheet opens again`);
   await shot(p, `fix-7b-tools-sheet-set-${tag}`);
-  await tap(p.locator('[data-tools-sheet] section[aria-label="Personal tools"] button[role="switch"]'));
-  await p.locator('[data-tools-sheet] section[aria-label="Personal tools"] button[role="switch"][aria-checked="false"]').waitFor({ state: 'visible', timeout: 10000 });
+  await tap(p.locator('[data-tools-sheet] section[aria-label="Personal tools"] button[data-tool="diary"]'));
+  await p.locator('[data-tools-sheet] section[aria-label="Personal tools"] button[data-tool="diary"][aria-checked="false"]').waitFor({ state: 'visible', timeout: 10000 });
   await p.keyboard.press('Escape');
 
   // ── Attach still works ──
