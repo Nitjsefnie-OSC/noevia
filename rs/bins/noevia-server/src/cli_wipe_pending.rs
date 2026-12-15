@@ -6,6 +6,10 @@
 //! volume for ever, under a hash nothing would ask for again. The id is now written to `cli-wipe-pending` in the data
 //! directory (one account id per line, 0600; an id is an opaque account id, never a credential) and a sweep, at start
 //! and every 60 s, asks again until the runner acknowledges. Removing a line is the only acknowledgement.
+//!
+//! Every change to the file is one read-modify-write under [`LOCK`]: an account deleted while the sweep forgets another
+//! one is never dropped from the list (two unlocked writers would each rewrite the file from their own read, and the
+//! later rename would lose the other's line).
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -13,6 +17,15 @@ use std::time::Duration;
 
 /// The sweep's period.
 pub const TICK: Duration = Duration::from_secs(60);
+
+/// Serialises every read-modify-write of the file (record, forget) in this process. The server is the only writer.
+static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn locked() -> std::sync::MutexGuard<'static, ()> {
+    // A panic while holding the lock leaves the file as it was (the rename is the commit), so a poisoned lock is safe.
+    LOCK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 fn file(dir: &Path) -> PathBuf {
     dir.join("cli-wipe-pending")
@@ -58,6 +71,7 @@ fn write(dir: &Path, ids: &[String]) -> std::io::Result<()> {
 
 /// Remembers `id`. Fails closed only in the log: the account is already deleted, so the caller can do no more.
 pub fn record(dir: &Path, id: &str) -> std::io::Result<()> {
+    let _guard = locked();
     let mut ids = list(dir);
     if !ids.iter().any(|i| i == id) {
         ids.push(id.to_owned());
@@ -66,6 +80,7 @@ pub fn record(dir: &Path, id: &str) -> std::io::Result<()> {
 }
 
 fn forget(dir: &Path, id: &str) -> std::io::Result<()> {
+    let _guard = locked();
     let ids: Vec<String> = list(dir).into_iter().filter(|i| i != id).collect();
     write(dir, &ids)
 }
@@ -157,6 +172,39 @@ mod tests {
         }
         std::fs::write(file(d.path()), "u_one\n../etc\n\n a b \nu_two\n").unwrap();
         assert_eq!(list(d.path()), vec!["u_one", "u_two"]);
+    }
+
+    /// SEC-1 R2 durability: accounts deleted at the same moment the sweep forgets acknowledged ones are all kept.
+    /// Without the lock, concurrent read-modify-writes drop lines (and share one temporary file), so ids go missing
+    /// or `record` fails.
+    #[test]
+    fn concurrent_records_and_forgets_lose_no_account() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().to_path_buf();
+        record(&dir, "u_gone").unwrap();
+        let mut handles = Vec::new();
+        for t in 0..8 {
+            let dir = dir.clone();
+            handles.push(std::thread::spawn(move || {
+                for j in 0..40 {
+                    record(&dir, &format!("u_t{t}_{j}")).unwrap();
+                }
+            }));
+        }
+        {
+            let dir = dir.clone();
+            handles.push(std::thread::spawn(move || {
+                for _ in 0..200 {
+                    forget(&dir, "u_gone").unwrap();
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        let ids = list(&dir);
+        assert_eq!(ids.len(), 8 * 40, "every deleted account is still waiting");
+        assert!(!ids.iter().any(|i| i == "u_gone"));
     }
 
     #[tokio::test]
