@@ -93,6 +93,7 @@ mod doc;
 pub mod fs;
 #[cfg(test)]
 mod locate_tests;
+pub mod memory;
 pub mod names;
 pub mod reader;
 pub mod root;
