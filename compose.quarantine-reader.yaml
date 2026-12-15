@@ -1,0 +1,68 @@
+# CPU quarantine reader sidecar (v4 buildout 2B) — an OVERLAY, off by default.
+#
+#   docker compose -f compose.yaml -f compose.quarantine-reader.yaml up -d
+#
+# and set on web:  NOEVIA_QUARANTINE_READER=true  NOEVIA_QUARANTINE_READER_URL=http://quarantine-reader:8080
+# Without the flag the server never calls it (rs/crates/quarantine-reader: config_from is None).
+#
+# Isolation, in the order that matters:
+#  - NO GPU. No `devices:`, no render group, no /dev/dri. The image is the CPU-only llama.cpp build;
+#    the GPUs belong to the inference lane (one model at a time, 16 GB budget).
+#  - NO network except the server: the `reader` network is `internal: true` (no gateway, no DNS to
+#    the internet) and only the reader and web are on it. Nothing is published to the host.
+#  - Read-only everything: root filesystem, models mounted :ro, no writable volume. /tmp is a small tmpfs.
+#  - Untrusted input arrives only as the HTTP request body; the reader holds no secrets, no tools,
+#    no docker socket and cannot call anything. Its answer is parsed to a fixed schema by the server
+#    and framed as untrusted data (it is never an instruction channel).
+#  - Bounded: cpus, memory, pids; cap_drop ALL; no-new-privileges.
+services:
+  quarantine-reader:
+    image: ${QUARANTINE_READER_IMAGE:?set to a CPU-only llama.cpp server image}
+    restart: unless-stopped
+    init: true
+    read_only: true
+    entrypoint: ["/app/llama-server"]
+    command:
+      - -m
+      - /models/${QUARANTINE_READER_MODEL:-Qwen3.5-4B-UD-Q8_K_XL.gguf}
+      - --mmproj
+      - /models/${QUARANTINE_READER_MMPROJ:-mmproj-BF16.gguf}
+      - -t
+      - "${QUARANTINE_READER_THREADS:-6}"
+      - -c
+      - "8192"
+      - --parallel
+      - "1"
+      - --jinja
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+    volumes:
+      - ${QUARANTINE_READER_MODELS_DIR:?directory holding the model and mmproj files}:/models:ro
+    cpus: ${QUARANTINE_READER_CPUS:-6.0}
+    mem_limit: ${QUARANTINE_READER_MEM_LIMIT:-10g}
+    memswap_limit: ${QUARANTINE_READER_MEM_LIMIT:-10g}
+    cpu_shares: 2
+    pids_limit: 256
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:size=268435456,mode=1777
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /health HTTP/1.0\\r\\n\\r\\n' >&3 && head -1 <&3 | grep -q 200"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
+    networks: [reader]
+
+  web:
+    environment:
+      NOEVIA_QUARANTINE_READER: ${NOEVIA_QUARANTINE_READER:-false}
+      NOEVIA_QUARANTINE_READER_URL: http://quarantine-reader:8080
+    networks: [reader]
+
+networks:
+  reader:
+    internal: true
