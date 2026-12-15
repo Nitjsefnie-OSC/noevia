@@ -70,9 +70,20 @@ class CliRunnerOverlay(unittest.TestCase):
     def test_release_hooks_recreate_the_proxy_after_the_grants(self):
         hooks = (ROOT / 'deploy/cli-runner/release-hooks.sh').read_text()
         start = hooks[hooks.index('  start)'):hooks.index('  stop)')]
-        self.assertLess(start.index('up -d --no-deps cli-runner'), start.index('test -s /run/cli-egress/grants.json'))
-        self.assertLess(start.index('test -s /run/cli-egress/grants.json'), start.index('--force-recreate cli-egress'))
-        self.assertIn('exit 1', start, 'no grants: the proxy is not started')
+        up = start.index('up -d --no-deps cli-runner')
+        began = start.index("{{.State.StartedAt}}")
+        wait = start.index('test -S /run/noevia-cli/runner.sock')
+        recreate = start.index('--force-recreate cli-egress')
+        self.assertLess(up, began)
+        self.assertLess(began, wait)
+        self.assertLess(wait, recreate)
+        # T2 #3944 F2: the wait proves THIS runner's start finished (socket newer than the container's start, grants
+        # present), never only that a grants file exists (a stale one from the previous runner would pass).
+        loop = start[wait - 200:recreate]
+        self.assertIn('stat -c %Y /run/noevia-cli/runner.sock)" -ge "$1"', loop)
+        self.assertIn('test -s /run/cli-egress/grants.json', loop)
+        self.assertNotRegex(start, r'exec -T cli-runner test -s /run/cli-egress/grants.json; then')
+        self.assertIn('exit 1', start, 'no fresh start: the proxy is not started')
 
     def test_no_secret_or_key_in_the_compose_file(self):
         self.assertNotRegex(OVERLAY, r'(?i)cli-homes\.key|luks|passphrase|sk-ant-|ya29\.')
