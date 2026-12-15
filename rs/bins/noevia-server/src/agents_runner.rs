@@ -267,15 +267,21 @@ impl Service {
                         .min(now - 60_000);
                     // Schedules (agent_schedules.rs): the daily brief and the tasks a person or the agent set.
                     // This also takes over each user's old briefing row the first time it looks.
-                    let due = crate::agent_schedules::tick_since(
+                    // A store that cannot be read leaves the mark where it was, so the slots it hid are caught up
+                    // (within the catch-up limit) once it can be.
+                    let Ok(due) = crate::agent_schedules::try_tick_since(
                         &dir_tick,
                         since,
                         now,
                         &mut state.fired,
                         |u| store_check.settings(u).map(|st| st.paused).unwrap_or(true),
-                    );
+                    ) else {
+                        continue;
+                    };
                     state.last_tick_ms = Some(now);
-                    let _ = crate::agents_routes::save_scheduler_state(&dir_tick, &state);
+                    if crate::agents_routes::save_scheduler_state(&dir_tick, &state).is_err() {
+                        eprintln!("noevia-server: agent schedules: the scheduler state could not be saved; a restart may repeat a slot that just fired");
+                    }
                     for d in due {
                         let s = Arc::clone(&svc_tick);
                         let dir_fire = dir_tick.clone();
@@ -677,6 +683,17 @@ impl Service {
         title: &str,
         spec: TaskSpec,
     ) -> Result<Result<String, server_agents::Refusal>, server_agents::Error> {
+        self.create_task_triggered(user, title, spec, "manual")
+    }
+
+    /// [`Service::create_task`] with the run's trigger named (`schedule` for a scheduled task).
+    pub fn create_task_triggered(
+        self: &Arc<Self>,
+        user: &str,
+        title: &str,
+        spec: TaskSpec,
+        trigger: &str,
+    ) -> Result<Result<String, server_agents::Refusal>, server_agents::Error> {
         let now = crate::identity::now_ms();
         let _handoff = match self.lock.as_deref() {
             None => None,
@@ -688,7 +705,7 @@ impl Service {
         let (made, lock_opt) = match self.lock.clone() {
             None => (
                 self.store
-                    .create_run_with(user, "task", "manual", "tasks", title, now, true, true)?,
+                    .create_run_with(user, "task", trigger, "tasks", title, now, true, true)?,
                 None,
             ),
             Some(path) => match open_lock(&path, Duration::ZERO) {
@@ -696,7 +713,7 @@ impl Service {
                     self.store.recover(now)?;
                     (
                         self.store.create_run_with(
-                            user, "task", "manual", "tasks", title, now, false, true,
+                            user, "task", trigger, "tasks", title, now, false, true,
                         )?,
                         Some(lock),
                     )
@@ -1327,7 +1344,7 @@ fn start_scheduled(svc: &Arc<Service>, due: &crate::agent_schedules::Due) -> &'s
     let made = if due.kind == "brief" {
         svc.create(&due.user, "Scheduled briefing")
     } else {
-        svc.create_task(
+        svc.create_task_triggered(
             &due.user,
             &due.title,
             TaskSpec {
@@ -1338,6 +1355,7 @@ fn start_scheduled(svc: &Arc<Service>, due: &crate::agent_schedules::Due) -> &'s
                 client_sent_at: None,
                 time_zone: Some(due.timezone.clone()),
             },
+            "schedule",
         )
     };
     match made {

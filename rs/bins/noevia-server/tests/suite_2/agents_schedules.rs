@@ -115,6 +115,16 @@ async fn an_ambiguous_phrase_is_refused_with_what_would_settle_it() {
         let (s, v) = call(addr, "POST", "/api/agents/schedules/parse", COOKIE_A, body).await;
         assert_eq!(s, 400, "{body}: {v}");
     }
+    // useModel is a strict boolean; with or without it (and no model loaded) an unreadable phrase is simply refused.
+    for body in [
+        r#"{"text":"hello there","timezone":"UTC","useModel":true}"#,
+        r#"{"text":"hello there","timezone":"UTC"}"#,
+    ] {
+        let (s, v) = call(addr, "POST", "/api/agents/schedules/parse", COOKIE_A, body).await;
+        assert_eq!((s, v["code"].as_str()), (422, Some("unparsed")), "{body}: {v}");
+    }
+    let (s, v) = call(addr, "POST", "/api/agents/schedules/parse", COOKIE_A, r#"{"text":"hello there","timezone":"UTC","useModel":"yes"}"#).await;
+    assert_eq!((s, v["code"].as_str()), (400, Some("bad_body")), "{v}");
     let _ = stop.send(());
 }
 
@@ -668,14 +678,20 @@ async fn the_agent_tool_never_guesses_a_phrase_a_zone_or_a_task() {
     let list = json_ok(addr, "GET", SCHEDULES, json!({})).await;
     assert_eq!(list["schedules"], json!([]), "none of those saved anything");
 
-    // The zone of a schedule they already have is used when none is given.
+    // Even with schedules already saved (here a brief in UTC, as a migrated one can be), a missing zone is asked
+    // for, never borrowed from them: that is how a task landed hours off.
+    tool::tool(&r, json!({"user": QA_A, "op": "create", "when": "brief me every day at 7am", "timeZone": "UTC"})).await;
     tool::tool(&r, json!({"user": QA_A, "op": "create", "when": "every Monday 9:30", "task": "plan the week", "timeZone": "Europe/London"})).await;
-    let v = tool::tool(
-        &r,
-        json!({"user": QA_A, "op": "create", "when": "every Friday at 5pm", "task": "wrap up"}),
-    )
-    .await;
-    assert_eq!(v["schedule"]["timezone"], "Europe/London", "{v}");
+    for op in ["create", "preview"] {
+        let v = tool::tool(
+            &r,
+            json!({"user": QA_A, "op": op, "when": "every Friday at 5pm", "task": "wrap up"}),
+        )
+        .await;
+        assert_eq!((v["ok"].clone(), v["code"].as_str()), (json!(false), Some("timezone_required")), "{op}: {v}");
+    }
+    let list = json_ok(addr, "GET", SCHEDULES, json!({})).await;
+    assert_eq!(list["schedules"].as_array().unwrap().len(), 2, "the refused ones saved nothing: {list}");
     let _ = stop.send(());
 }
 

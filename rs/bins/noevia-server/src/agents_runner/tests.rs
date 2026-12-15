@@ -937,3 +937,18 @@ fn a_run_without_a_client_time_says_so_and_states_the_requesters_zone() {
     assert!(body["messages"][1]["content"].as_str().unwrap().contains("differs from the server's by more than 5 minutes"));
 }
 
+
+/// A task a schedule starts is recorded with the trigger `schedule`; one a person starts stays `manual`.
+#[tokio::test]
+async fn a_scheduled_task_is_recorded_with_the_schedule_trigger() {
+    let mock = Mock::new(chat_rows(), answer("{}", "qa-chat-model", 1, 1), Duration::from_millis(5));
+    let (_d, svc) = service(Arc::clone(&mock), Arc::new(AtomicUsize::new(0)));
+    let spec = || -> TaskSpec {
+        serde_json::from_value(json!({"prompt": "water the plants", "harness": "auto", "effort": "low", "approval": "ask"})).unwrap()
+    };
+    let id = svc.create_task_triggered(A, "Scheduled", spec(), "schedule").unwrap().unwrap();
+    assert_eq!(svc.store.run(A, &id).unwrap().unwrap().trigger, "schedule");
+    until("finished", || state(&svc, &id) != "queued" && state(&svc, &id) != "running").await;
+    let by_hand = svc.create_task(A, "By hand", spec()).unwrap().unwrap();
+    assert_eq!(svc.store.run(A, &by_hand).unwrap().unwrap().trigger, "manual");
+}

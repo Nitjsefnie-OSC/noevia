@@ -779,16 +779,23 @@ fn fired_key(user: &str, id: &str) -> String {
 /// The schedules whose slot came due in `(since_ms, now_ms]` (UTC epoch ms), in their own zones, skipping paused users,
 /// once per local date and time (a repeated DST hour never fires twice; a spring-forward gap fires right after the
 /// gap). `fired` remembers the last slot of each schedule; only the newest due slot of a schedule fires per call.
-pub fn tick_since(
+///
+/// `Err` when the store cannot be read or written (nothing fired, `fired` untouched): the caller must not move its
+/// "looked up to here" mark forward, so the slots are caught up when the store is back. Logged here, once per call.
+pub fn try_tick_since(
     dir: &Path,
     since_ms: i64,
     now_ms: i64,
     fired: &mut HashMap<String, String>,
     is_paused: impl Fn(&str) -> bool,
-) -> Vec<Due> {
+) -> Result<Vec<Due>, Problem> {
     let _g = locked();
-    let Ok(store) = load(dir, now_ms) else {
-        return Vec::new();
+    let store = match load(dir, now_ms) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("noevia-server: agent schedules: the store could not be read or written, so no schedule ran this time ({e:?}); it is tried again on the next tick");
+            return Err(e);
+        }
     };
     let mut users: Vec<&String> = store.users.keys().collect();
     users.sort();
@@ -822,7 +829,18 @@ pub fn tick_since(
             });
         }
     }
-    due
+    Ok(due)
+}
+
+/// [`try_tick_since`] for callers that only want what is due (a store that cannot be read has nothing due).
+pub fn tick_since(
+    dir: &Path,
+    since_ms: i64,
+    now_ms: i64,
+    fired: &mut HashMap<String, String>,
+    is_paused: impl Fn(&str) -> bool,
+) -> Vec<Due> {
+    try_tick_since(dir, since_ms, now_ms, fired, is_paused).unwrap_or_default()
 }
 
 // ── what the API shows ───────────────────────────────────────────────────────────────────────────────────────

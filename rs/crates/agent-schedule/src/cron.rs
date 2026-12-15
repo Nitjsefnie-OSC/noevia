@@ -61,6 +61,9 @@ pub struct Cron {
     dows: Vec<u8>,
     dom_star: bool,
     dow_star: bool,
+    /// The field began with `*` (`*` or `*/n`): standard cron's star flag for combining the two day fields.
+    dom_lead: bool,
+    dow_lead: bool,
 }
 
 const MONTH_NAMES: [&str; 12] = [
@@ -148,8 +151,9 @@ fn value(spec: &Spec, text: &str) -> Result<u32, RuleError> {
     Ok(spec.name_base + u32::try_from(pos).map_err(|_| bad(spec, text))?)
 }
 
-/// One field: its sorted values and whether it was `*` (or `*/n`).
-fn field(spec: &Spec, text: &str) -> Result<(Vec<u8>, bool), RuleError> {
+/// One field: its sorted values, whether it was a plain `*` (every value), and whether it began with `*` (so `*/n` too:
+/// standard cron's "star" flag, which decides how the two day fields combine).
+fn field(spec: &Spec, text: &str) -> Result<(Vec<u8>, bool, bool), RuleError> {
     let mut out: Vec<u8> = Vec::new();
     let mut star = false;
     let terms: Vec<&str> = text.split(',').collect();
@@ -171,7 +175,7 @@ fn field(spec: &Spec, text: &str) -> Result<(Vec<u8>, bool), RuleError> {
             None => (*term, 1),
         };
         let (lo, hi) = if base == "*" {
-            if terms.len() == 1 {
+            if terms.len() == 1 && step == 1 {
                 star = true;
             }
             (spec.min, spec.max)
@@ -200,7 +204,7 @@ fn field(spec: &Spec, text: &str) -> Result<(Vec<u8>, bool), RuleError> {
     if out.is_empty() {
         return Err(bad(spec, text));
     }
-    Ok((out, star))
+    Ok((out, star, text.starts_with('*')))
 }
 
 fn days_in_month_max(month: u8) -> u8 {
@@ -225,11 +229,11 @@ impl Cron {
             parts.get(3).copied().unwrap_or(""),
             parts.get(4).copied().unwrap_or(""),
         ];
-        let (minutes, _) = field(&MINUTE, min_t)?;
-        let (hours, _) = field(&HOUR, hour_t)?;
-        let (doms, dom_star) = field(&DOM, dom_t)?;
-        let (months, _) = field(&MONTH, month_t)?;
-        let (mut dows, dow_star) = field(&DOW, dow_t)?;
+        let (minutes, _, _) = field(&MINUTE, min_t)?;
+        let (hours, _, _) = field(&HOUR, hour_t)?;
+        let (doms, dom_star, dom_lead) = field(&DOM, dom_t)?;
+        let (months, _, _) = field(&MONTH, month_t)?;
+        let (mut dows, dow_star, dow_lead) = field(&DOW, dow_t)?;
         for d in &mut dows {
             if *d == 7 {
                 *d = 0;
@@ -242,7 +246,7 @@ impl Cron {
             return Err(RuleError::TooFrequent { per_day });
         }
         // With a restricted day-of-month and no weekday restriction the day must exist in one of the months.
-        if !dom_star && dow_star {
+        if !dom_lead && dow_lead {
             let any = months
                 .iter()
                 .any(|m| doms.iter().any(|d| *d <= days_in_month_max(*m)));
@@ -260,6 +264,8 @@ impl Cron {
             dows,
             dom_star,
             dow_star,
+            dom_lead,
+            dow_lead,
         })
     }
 
@@ -313,11 +319,13 @@ impl Cron {
         };
         let dom_hit = self.doms.contains(&dom);
         let dow_hit = self.dows.contains(&dow);
-        match (self.dom_star, self.dow_star) {
-            (true, true) => true,
-            (true, false) => dow_hit,
-            (false, true) => dom_hit,
-            (false, false) => dom_hit || dow_hit,
+        // Standard cron: when either day field began with `*` (so `*/2` too) both must hit (a starred field is
+        // every day, or every n-th day, and the other one narrows it); only when both are restricted does
+        // either one do.
+        if self.dom_lead || self.dow_lead {
+            dom_hit && dow_hit
+        } else {
+            dom_hit || dow_hit
         }
     }
 

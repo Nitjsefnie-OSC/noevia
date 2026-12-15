@@ -287,3 +287,31 @@ fn zones_are_iana_names() {
     assert!(parse_zone("").is_none());
     assert!(parse_zone("EST5EDT").is_some());
 }
+
+/// Standard cron: `*/n` in a day field is a restriction, not "every day". When either day field starts with `*`
+/// the other narrows it (both must hit); only when both are restricted does either one do.
+#[test]
+fn a_step_in_a_day_field_is_not_every_day() {
+    let utc = parse_zone("UTC").unwrap();
+    let at = |iso: &str| chrono::DateTime::parse_from_rfc3339(iso).unwrap().timestamp_millis();
+    let next = |rule: &str, after: &str| {
+        let ms = next_run(&Cron::parse(rule).unwrap(), utc, at(after)).unwrap();
+        chrono::DateTime::from_timestamp_millis(ms).unwrap().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    };
+    // Odd days of the month: after 09:00 on 1 Dec the next is 3 Dec.
+    assert_eq!(next("0 8 */2 * *", "2026-12-01T09:00:00Z"), "2026-12-03T08:00:00Z");
+    // Sunday, Tuesday, Thursday, Saturday: after Tuesday 15 Dec 09:00 the next is Thursday 17 Dec.
+    assert_eq!(next("0 8 * * */2", "2026-12-15T09:00:00Z"), "2026-12-17T08:00:00Z");
+    // A starred day of month narrowed by a weekday: odd days that are also Mondays (1 Mar 2027 is a Monday).
+    assert_eq!(next("0 8 */2 * 1", "2027-02-01T09:00:00Z"), "2027-03-01T08:00:00Z");
+    // Both restricted: either one (the 15th, or any Friday).
+    assert_eq!(next("0 8 15 * 5", "2026-12-08T09:00:00Z"), "2026-12-11T08:00:00Z");
+    assert_eq!(next("0 8 15 * 5", "2026-12-12T09:00:00Z"), "2026-12-15T08:00:00Z");
+    // The plain forms are as they were.
+    assert_eq!(next("0 8 * * *", "2026-12-15T09:00:00Z"), "2026-12-16T08:00:00Z");
+    assert_eq!(next("0 8 * * 1-5", "2026-12-18T09:00:00Z"), "2026-12-21T08:00:00Z");
+    assert_eq!(next("0 8 31 * *", "2026-11-01T09:00:00Z"), "2026-12-31T08:00:00Z");
+    // And the rule is not described as every day.
+    assert_ne!(describe(&Cron::parse("0 8 */2 * *").unwrap()), "Every day at 08:00");
+    assert_ne!(describe(&Cron::parse("0 8 * * */2").unwrap()), "Every day at 08:00");
+}

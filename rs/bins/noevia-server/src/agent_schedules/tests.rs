@@ -608,3 +608,16 @@ fn the_old_put_keeps_the_stored_zone_unless_it_says_it_means_to_change_it() {
     assert!(legacy_put(d.path(), "u1", &bad, NOW).unwrap().is_err());
     assert_eq!(brief_of(d.path(), "u1").unwrap().timezone, "Europe/Paris");
 }
+
+#[test]
+fn a_store_that_cannot_be_read_is_an_error_and_the_tick_moves_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join(FILE), b"{not json").unwrap();
+    let mut fired = std::collections::HashMap::new();
+    let r = try_tick_since(d.path(), NOW - 60_000, NOW, &mut fired, |_| false);
+    assert!(r.is_err(), "the caller learns the store was unreadable (so it keeps its mark)");
+    assert!(fired.is_empty());
+    // The plain form has nothing due for it, and the file is left alone.
+    assert!(tick_since(d.path(), NOW - 60_000, NOW, &mut fired, |_| false).is_empty());
+    assert_eq!(std::fs::read(d.path().join(FILE)).unwrap(), b"{not json");
+}

@@ -117,8 +117,8 @@ const SCHEDULE_TOOL_DEFINITIONS = {
     schema: { type: 'object', properties: {
       when: { type: 'string', description: 'The time in plain words, e.g. "every weekday at 8", "every Monday 9:30", "brief me every day at 7am".' },
       task: { type: 'string', description: 'What the agent should do each time (leave out for the daily brief).' },
-      timeZone: { type: 'string', description: 'IANA time zone of the person, e.g. America/New_York. Omit to use the zone of their existing schedules.' },
-    }, required: ['when'], additionalProperties: false },
+      timeZone: { type: 'string', description: "The person's own IANA time zone, e.g. America/New_York (required; ask them if you do not know it)." },
+    }, required: ['when', 'timeZone'], additionalProperties: false },
   },
   schedule_create: {
     description: 'Create a recurring scheduled agent task, or set the time of the daily brief. Changes their schedules; needs their approval. Use schedule_preview first when the time is not clear.',
@@ -126,8 +126,8 @@ const SCHEDULE_TOOL_DEFINITIONS = {
     schema: { type: 'object', properties: {
       when: { type: 'string', description: 'The time in plain words, e.g. "every weekday at 8", "every Monday 9:30", "brief me every day at 7am".' },
       task: { type: 'string', description: 'What the agent should do each time (leave out for the daily brief).' },
-      timeZone: { type: 'string', description: 'IANA time zone of the person, e.g. America/New_York. Omit to use the zone of their existing schedules.' },
-    }, required: ['when'], additionalProperties: false },
+      timeZone: { type: 'string', description: "The person's own IANA time zone, e.g. America/New_York (required; ask them if you do not know it). It is shown on the approval card." },
+    }, required: ['when', 'timeZone'], additionalProperties: false },
   },
 };
 
@@ -140,18 +140,28 @@ function scheduleText(out, created) {
   }
   if (created) {
     const s = out.schedule || {};
-    return `Scheduled: ${s.description || s.rule}. Next run ${s.nextRun || 'not set'}. The person can pause or change it on the Agents page.`;
+    return `Scheduled: ${s.description || s.rule} (${s.timezone || 'no zone'}). Next run ${s.nextRun || 'not set'}. The person can pause or change it on the Agents page.`;
   }
   const p = out.parsed || {};
   return `${p.confirmation || p.description || 'Read as a schedule.'} Next run ${p.nextRun || 'not set'}. Nothing is saved until schedule_create is approved.`;
 }
 
+// The server's own limits (agent_schedule::MAX_PHRASE, agent_schedules MAX_PROMPT).
+const MAX_SCHEDULE_WHEN = 600;
+const MAX_SCHEDULE_TASK = 8192;
+
 function scheduleTools(ports) {
   const call = (op) => async (args) => {
     const when = String(args.when == null ? '' : args.when).trim();
     if (!when) throw new Error('when must not be empty');
-    const clean = (v, max) => (v == null ? undefined : String(v).trim().slice(0, max) || undefined);
-    const out = await ports.schedules({ op, when: when.slice(0, 600), task: clean(args.task, 2000), timeZone: clean(args.timeZone, 64) });
+    const timeZone = args.timeZone == null ? '' : String(args.timeZone).trim();
+    if (!timeZone) throw new Error('timeZone is required: the IANA time zone of the person, e.g. America/New_York. Ask them if you do not know it.');
+    if (timeZone.length > 64) throw new Error('timeZone is not a time zone name');
+    // Nothing is cut: a task or time longer than the server takes is refused, so what is saved is what the approval card showed.
+    if (when.length > MAX_SCHEDULE_WHEN) throw new Error(`when is too long (at most ${MAX_SCHEDULE_WHEN} characters)`);
+    const task = args.task == null ? '' : String(args.task).trim();
+    if (task.length > MAX_SCHEDULE_TASK) throw new Error(`task is too long (${task.length} characters; at most ${MAX_SCHEDULE_TASK})`);
+    const out = await ports.schedules({ op, when, task: task || undefined, timeZone });
     return scheduleText(out, op === 'create');
   };
   return Object.fromEntries(Object.entries(SCHEDULE_TOOL_DEFINITIONS).map(([name, d]) => [name, { ...d, handler: call(name === 'schedule_create' ? 'create' : 'preview') }]));

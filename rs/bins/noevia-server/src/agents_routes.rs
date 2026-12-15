@@ -243,7 +243,7 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         (Method::PUT, ["briefing", "schedule"]) => briefing_schedule_put(app, user, body).await,
         (Method::GET, ["schedules"]) => schedules_list(app, user).await,
         (Method::POST, ["schedules"]) => schedules_create(app, user, body).await,
-        (Method::POST, ["schedules", "parse"]) => schedules_parse(svc, body).await,
+        (Method::POST, ["schedules", "parse"]) => schedules_parse(svc, user, body).await,
         (Method::PUT, ["schedules", id]) => schedules_update(app, user, (*id).to_owned(), body).await,
         (Method::DELETE, ["schedules", id]) => schedules_delete(app, user, (*id).to_owned()).await,
         (Method::POST, ["schedules", id, "pause"]) => {
@@ -1277,12 +1277,39 @@ async fn model_proposal(svc: &Arc<Service>, text: &str) -> Option<schedules::Pro
     schedules::proposal_from_model(&content)
 }
 
-/// `POST /api/agents/schedules/parse` `{text, timezone, task?}`: what a phrase would schedule, for a person to confirm.
-/// Nothing is saved. The fixed rules read it; only a phrase they find no schedule in goes to the model, and the answer
-/// says which read it (`method`).
-async fn schedules_parse(svc: Arc<Service>, body: Body) -> Answer {
+/// One model reading per person at a time: a second asks the rules only (`ModelTurn`, held while the model works).
+static MODEL_READING: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
+
+struct ModelTurn(String);
+
+impl ModelTurn {
+    /// The turn, if the request asked for the model (`use_model`) and this person has none running.
+    fn take(use_model: bool, user: &str) -> Option<Self> {
+        if !use_model {
+            return None;
+        }
+        let set = MODEL_READING.get_or_init(Default::default);
+        let mut held = set.lock().ok()?;
+        held.insert(user.to_owned()).then(|| Self(user.to_owned()))
+    }
+}
+
+impl Drop for ModelTurn {
+    fn drop(&mut self) {
+        if let Some(Ok(mut held)) = MODEL_READING.get().map(std::sync::Mutex::lock) {
+            held.remove(&self.0);
+        }
+    }
+}
+
+/// `POST /api/agents/schedules/parse` `{text, timezone, task?, useModel?}`: what a phrase would schedule, for a person to
+/// confirm. Nothing is saved. The fixed rules read it. The decision model is asked only when the request says
+/// `useModel: true` (the UI sends it when the person submits, never while they type) and only for a phrase the rules
+/// find no schedule in, one person at a time; the answer says which read it (`method`).
+async fn schedules_parse(svc: Arc<Service>, user: String, body: Body) -> Answer {
     let o = object(body).await?;
-    only_keys(&o, &["text", "timezone", "task"])?;
+    only_keys(&o, &["text", "timezone", "task", "useModel"])?;
+    let use_model = bool_field(&o, "useModel")?.unwrap_or(false);
     let Some(text) = string_field(&o, "text")? else {
         return Err(Box::new(bad("text is required", "bad_body")));
     };
@@ -1290,8 +1317,11 @@ async fn schedules_parse(svc: Arc<Service>, body: Body) -> Answer {
     let task = string_field(&o, "task")?;
     let proposal = match schedules::propose_by_rules(&text) {
         Ok(p) => p,
-        Err(agent_schedule::PhraseError::Unparsed) => match model_proposal(&svc, &text).await {
-            Some(p) => p,
+        Err(agent_schedule::PhraseError::Unparsed) => match ModelTurn::take(use_model, &user) {
+            Some(_turn) => match model_proposal(&svc, &text).await {
+                Some(p) => p,
+                None => return Ok(unprocessable(&agent_schedule::PhraseError::Unparsed)),
+            },
             None => return Ok(unprocessable(&agent_schedule::PhraseError::Unparsed)),
         },
         Err(e) => return Ok(unprocessable(&e)),
@@ -1392,13 +1422,10 @@ pub async fn internal(app: Arc<App>, raw: &[u8]) -> Response<Body> {
             return ok(v);
         }
     };
-    // The zone: the one the tool was given, else the one the person already schedules in, else ask.
-    let given = text("timeZone");
-    let existing = {
-        let u = user.clone();
-        with_dir(&app, move |d| schedules::list(d, &u, now)).await.ok().and_then(|l| l.first().map(|s| s.timezone.clone()))
-    };
-    let Some(zone) = given.or(existing) else {
+    // The zone is the person's own, named by the tool call (core takes it from the chat). It is never guessed from
+    // what they already have: a migrated brief's zone can be the old form's mislabelled UTC, which would put a task
+    // hours off. The approval card shows the zone with the rest of the arguments.
+    let Some(zone) = text("timeZone") else {
         return ok(json!({"ok": false, "code": "timezone_required", "error": "Which time zone? Give an IANA name such as America/New_York."}));
     };
     let task = text("task");
@@ -1503,6 +1530,16 @@ async fn briefing_schedule_put(app: &Arc<App>, user: String, body: Body) -> Answ
 mod briefing_schedule_tests {
     #![allow(clippy::expect_used, clippy::unwrap_used)]
     use super::*;
+
+    #[test]
+    fn the_model_is_only_asked_when_the_request_says_so_and_one_person_at_a_time() {
+        assert!(ModelTurn::take(false, "u-model").is_none(), "no flag, no model");
+        let first = ModelTurn::take(true, "u-model").expect("first");
+        assert!(ModelTurn::take(true, "u-model").is_none(), "one reading at a time");
+        assert!(ModelTurn::take(true, "u-other").is_some(), "another person is not held up");
+        drop(first);
+        assert!(ModelTurn::take(true, "u-model").is_some(), "free again once the reading is done");
+    }
     use crate::agent_schedules::{self as sc, BriefingSchedule, parse_briefing_schedule_patch, write_briefing_schedule};
 
     // These tests write rows the way the old form did (the old file) and tick through the schedules: every row is
