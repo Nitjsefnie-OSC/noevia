@@ -332,6 +332,7 @@ test('device_conflict with another problem: the conflict is the one placement no
 test('#3977: a personal sign-in row is never offered as a provider or as a cloud hand-over; another cloud row is, and overflow_unavailable has words', async () => {
   const providers = { providers: [...PROVIDERS.providers,
     { id: 'chatgpt-oauth', label: 'ChatGPT sign-in', kind: 'chatgpt-oauth', driver: 'chatgpt', enabled: true, external: true },
+    { id: 'claude-cli', label: 'Claude (your subscription)', kind: 'claude-cli', driver: 'anthropic', enabled: true, external: true },
     { id: 'cloud-key', label: 'Cloud key', baseUrl: 'https://cloud.invalid/v1', driver: 'openai', enabled: true, external: true },
   ] };
   const body = adminBody();
@@ -344,6 +345,7 @@ test('#3977: a personal sign-in row is never offered as a provider or as a cloud
     assert.ok(overflow.includes('cloud:cloud-key'), 'a cloud key row is offered');
     assert.ok(!overflow.includes('cloud:chatgpt-oauth'), 'the sign-in row is not offered as a hand-over');
     assert.ok(!values('[data-slot-provider="cloud_frontier"]').includes('chatgpt-oauth'), 'nor as a provider');
+    assert.ok(!overflow.includes('cloud:claude-cli') && !values('[data-slot-provider="cloud_frontier"]').includes('claude-cli'), 'nor the Claude subscription');
     const line = d.q('[data-slot-row="fast_worker"] [data-slot-problem="overflow_unavailable"]');
     assert.ok(line, 'the problem line');
     assert.match(line.textContent, /hand-over list can't be used here any more/);

@@ -57,10 +57,22 @@ test("a turn streams NDJSON and the per-turn token file is deleted afterwards", 
 test("bad input is refused before anything runs", async () => {
   let ran = false;
   const s = await setup(async function* () { ran = true; });
-  for (const body of [{}, { prompt: "" }, { prompt: "x", model: "a b;c" }, { prompt: "x", effort: "turbo" }, { prompt: "x", mcpConfigFile: "/etc/passwd" }]) {
+  for (const body of [{}, { prompt: "" }, { prompt: "x", model: "a b;c" }, { prompt: "x", model: "--dangerously-skip-permissions" }, { prompt: "x", model: "-m" }, { prompt: "x", effort: "turbo" }, { prompt: "x", mcpConfigFile: "/etc/passwd" }]) {
     assert.equal((await call(s.socket, "POST", "/turn", body)).status, 400, JSON.stringify(body));
   }
   assert.equal(ran, false);
+  s.server.close();
+});
+
+test("the prompt cap is on the prompt itself: one at the limit with every byte JSON-escaped is taken, one more is refused", async () => {
+  const seen = [];
+  const s = await setup(async function* (args) { seen.push(args.prompt.length); yield { type: "result", ok: true, usage: {} }; });
+  const at = "\u0001".repeat(200 * 1024);
+  assert.ok(JSON.stringify({ prompt: at }).length >= 6 * at.length, "every byte escaped");
+  assert.equal((await call(s.socket, "POST", "/turn", { prompt: at })).status, 200);
+  assert.deepEqual(seen, [at.length]);
+  assert.equal((await call(s.socket, "POST", "/turn", { prompt: at + "x" })).status, 400);
+  assert.equal(seen.length, 1, "the refused one never ran");
   s.server.close();
 });
 
