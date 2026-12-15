@@ -660,6 +660,14 @@
   &::after { content: ""; position: absolute; top: 50%; left: 50%; width: max(100%, 44px); height: max(100%, 44px); transform: translate(-50%, -50%); }
 }
 @utility h-dialog { height: min(40rem, 85dvh); }
+/* L31: press feedback for a phone button (scale on press, 120 ms, none with reduced motion). */
+@utility press {
+  transition-property: color, background-color, opacity, transform;
+  &:active { transform: scale(.97); }
+  @media (prefers-reduced-motion: reduce) { &:active { transform: none; } }
+}
+/* L31: a corner control that clears the notch in an installed app (12 px under the safe-area inset). */
+@utility top-safe-3 { top: calc(env(safe-area-inset-top, 0px) + 0.75rem); }
 @utility min-w-chart { min-width: 30rem; }
 @utility min-w-diagram { min-width: 31.25rem; }
 @utility accent-brand { accent-color: var(--accent); }

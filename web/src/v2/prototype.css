@@ -94,7 +94,7 @@
   .composer .comp-row .chip-btn { padding: 0 var(--sp-3) }
   .composer .comp-row :is(.icon-btn, .chip-btn, .send)::after { content: ""; position: absolute; inset: -4px }
   .composer .send[disabled] { opacity: 1; background: var(--field); color: var(--text-subtle) }
-  .composer { border-radius: 22px; padding: var(--sp-3) var(--sp-2) var(--sp-2) }
+  .composer { padding: var(--sp-3) var(--sp-2) var(--sp-2) }
   .composer textarea { padding-inline: var(--sp-2); min-height: 44px }
 }
 

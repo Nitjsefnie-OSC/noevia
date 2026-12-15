@@ -66,7 +66,9 @@ function usePhoneBar(enabled: boolean) {
   const onScrollCapture = useCallback((e: UIEvent<HTMLDivElement>) => {
     if (!enabled) return;
     const el = e.target as HTMLElement;
-    if (typeof el.scrollTop === 'number') setScrolled(el.scrollTop > 2);
+    // A sideways strip (tabs, chips) scrolling says nothing about what is under the bar.
+    if (typeof el.scrollTop !== 'number' || el.scrollHeight <= el.clientHeight) return;
+    setScrolled(el.scrollTop > 2);
   }, [enabled]);
   return { canvas, headingVisible, scrolled, onScrollCapture };
 }
