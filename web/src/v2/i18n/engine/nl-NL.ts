@@ -927,6 +927,7 @@ export const NL_NL_ENGINE: Record<EngineKey, string> = {
   "ai.cli.refresh": "Opnieuw controleren",
   "ai.cli.refreshFailed": "De inlog kon niet worden gecontroleerd.",
   "ai.cli.signIn": "Inloggen",
+  "ai.cli.useNext": "Je bent ingelogd. Chatten met je {account}-account komt hier in de volgende update.",
   "ai.cli.resume": "Inloggen tonen",
   "ai.cli.signOut": "Uitloggen",
   "ai.cli.signOutTitle": "Uitloggen bij {provider}?",

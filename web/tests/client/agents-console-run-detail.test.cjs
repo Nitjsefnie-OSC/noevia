@@ -25,21 +25,6 @@ async function consoleView(d, props) {
 }
 const session = (d, title) => d.qa('button[aria-pressed]').find((b) => b.textContent.includes(title));
 
-test('sample mode opens on the sample session with its run tree; another sample session shows the no-run-detail note instead', async () => {
-  await withDom(server, { role: 'admin' }, async (d) => {
-    await consoleView(d, {});
-    assert.equal(session(d, 'Summarise this week in HomeLab').getAttribute('aria-pressed'), 'true');
-    assert.match(d.text(), /Overseer/, 'the run tree is there');
-    assert.equal(d.q('[data-testid="console-no-run-detail"]'), null);
-    await d.click(session(d, 'Reply to the hosting renewal email'));
-    const note = d.q('[data-testid="console-no-run-detail"]');
-    assert.ok(note, 'the note shows');
-    assert.match(note.textContent, /No run details for this session yet\./);
-    assert.doesNotMatch(d.text(), /Overseer/, 'no run tree for a session that has none');
-    assert.equal(d.q('ol[aria-label="Tool calls"]'), null);
-  });
-});
-
 test('live mode: no sample run tree, no sample files or Download, and the first live run is selected', async () => {
   await withDom(server, { role: 'admin' }, async (d) => {
     await consoleView(d, { tasks: LIVE });

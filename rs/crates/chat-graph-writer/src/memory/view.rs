@@ -1,5 +1,5 @@
 use super::index::{cosine, Embedder, Index, Slot};
-use super::model::{Item, Source, Status};
+use super::model::{Item, Note, Source, Status};
 use crate::scope::Target;
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
@@ -67,6 +67,48 @@ impl MemoryView {
             }
         }
         Ok(true)
+    }
+
+    /// Mark an item superseded by `by` (empty: no successor) and drop its vector from every slot.
+    pub fn supersede(&mut self, viewer: &str, id: &str, by: &str) -> Result<(), MemoryError> {
+        let old = self.get(viewer, id).ok_or(MemoryError::NotFound)?;
+        if old.status != Status::Active {
+            return Err(MemoryError::NotActive);
+        }
+        if let Some(i) = self.items.get_mut(id) {
+            i.status = Status::Superseded { by: by.to_owned() };
+        }
+        if let Some(idx) = self.indexes.get_mut(viewer) {
+            idx.purge(id);
+        }
+        Ok(())
+    }
+
+    /// Set or clear the who/when/why note of an item.
+    pub fn set_note(
+        &mut self,
+        viewer: &str,
+        id: &str,
+        note: Option<Note>,
+    ) -> Result<(), MemoryError> {
+        self.get(viewer, id).ok_or(MemoryError::NotFound)?;
+        if let Some(i) = self.items.get_mut(id) {
+            i.note = note;
+        }
+        Ok(())
+    }
+
+    /// Put an item back as a fresh load has it (the undo of a change): unlike [`MemoryView::insert`] this
+    /// replaces a superseded or forgotten entry. Another account's id is refused.
+    pub fn reinstate(&mut self, item: Item) -> Result<(), MemoryError> {
+        if let Some(old) = self.items.get(&item.id) {
+            if old.owner() != item.owner() {
+                return Err(MemoryError::IdTaken);
+            }
+        }
+        self.items.remove(&item.id);
+        self.insert(item)?;
+        Ok(())
     }
 
     /// All of an account's items (any status), sorted by id.

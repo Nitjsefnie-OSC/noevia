@@ -244,6 +244,10 @@ export function CliProviderDetail({ provider, onProvider, reload, onGone }: {
           </Row>
         )}
       </dl>
+      {provider.state === 'signed_in' && accountKey && (
+        // Plain words instead of a dead button: chats with this account are the next slice (owner 2026-12-15).
+        <p data-cli-use-next className="max-w-prose text-xs text-fg-muted">{t('ai.cli.useNext', { account: t(accountKey) })}</p>
+      )}
 
       {accountKey && provider.installed && (
         <section aria-labelledby="ai-cli-setup" className="flex flex-col gap-3 border-t border-border pt-4">

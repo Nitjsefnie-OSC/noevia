@@ -171,6 +171,15 @@ pub enum Status {
     },
 }
 
+/// A correction or deletion made through the view: what, why, by whom and when.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Note {
+    pub action: String,
+    pub reason: String,
+    pub by: String,
+    pub at_ms: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
     pub id: String,
@@ -182,6 +191,8 @@ pub struct Item {
     pub expires_at_ms: Option<i64>,
     pub status: Status,
     pub pinned: bool,
+    /// Set when an admin superseded or deleted the item through the view.
+    pub note: Option<Note>,
 }
 
 impl Item {
@@ -208,6 +219,7 @@ impl Item {
             expires_at_ms: None,
             status: Status::Active,
             pinned: false,
+            note: None,
         }
     }
 

@@ -82,6 +82,13 @@ owner = "rust"
 path = "/api/brain/views"
 owner = "rust"
 
+# Mark an item superseded or deleted through the view (or take that back), with a reason, written to the graph's
+# overlay page: administrator-only, 404 while NOEVIA_BRAIN_VIEWS_V1 is off, POST only (the handler answers 405
+# for the rest). Node never had it.
+[[route]]
+path = "/api/brain/views/change"
+owner = "rust"
+
 # One page by name, any suffix (a namespace's "/" stays a separator, each segment percent-encoded): GET only,
 # the handler answers 405 for the rest.
 [[route]]

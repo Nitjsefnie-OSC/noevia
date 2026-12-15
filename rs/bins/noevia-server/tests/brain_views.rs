@@ -53,13 +53,26 @@ impl Reply {
 }
 
 async fn send(addr: SocketAddr, method: &str, target: &str, headers: &[String]) -> Reply {
+    send_body(addr, method, target, headers, "").await
+}
+
+async fn send_body(
+    addr: SocketAddr,
+    method: &str,
+    target: &str,
+    headers: &[String],
+    body: &str,
+) -> Reply {
     let mut s = TcpStream::connect(addr).await.unwrap();
     let mut head = format!("{method} {target} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n");
     for h in headers {
         head.push_str(h);
         head.push_str("\r\n");
     }
-    head.push_str("Content-Length: 0\r\n\r\n");
+    head.push_str(&format!(
+        "Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    ));
     s.write_all(head.as_bytes()).await.unwrap();
     let mut bytes = Vec::new();
     tokio::time::timeout(Duration::from_secs(30), s.read_to_end(&mut bytes))
@@ -419,4 +432,556 @@ async fn bad_requests_the_diary_and_other_methods_are_refused() {
     }
     let post = send(addr, "POST", "/api/brain/views", &cookie(addr, COOKIE_A)).await;
     assert_eq!(post.status, 405);
+}
+
+async fn post(addr: SocketAddr, cookie_value: &str, body: Value) -> Reply {
+    send_body(
+        addr,
+        "POST",
+        "/api/brain/views/change",
+        &cookie(addr, cookie_value),
+        &body.to_string(),
+    )
+    .await
+}
+
+async fn id_of(addr: SocketAddr, cookie_value: &str, needle: &str) -> String {
+    let v = get(addr, cookie_value, "/api/brain/views").await.json();
+    v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["text"].as_str().unwrap().contains(needle))
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+async fn item(addr: SocketAddr, cookie_value: &str, id: &str) -> Value {
+    let v = get(addr, cookie_value, "/api/brain/views?limit=1000")
+        .await
+        .json();
+    v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["id"] == id)
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+#[tokio::test]
+async fn change_is_off_by_default_and_admin_only_with_the_right_method() {
+    let d = tempfile::tempdir().unwrap();
+    seed(d.path());
+    graphs(d.path());
+    // A real item, so that only the flag (not "no such item") can be what answers 404.
+    let (on_addr, _stop_on) = start(d.path(), true).await;
+    let id = id_of(on_addr, COOKIE_A, "metric units").await;
+    let body = json!({"id": id, "action": "delete", "reason": "r"});
+    let undo = json!({"id": id, "action": "undo", "of": "delete"});
+    let (addr, _stop) = start(d.path(), false).await;
+    for c in [COOKIE_A, COOKIE_MEMBER] {
+        for b in [&body, &undo] {
+            assert_eq!(post(addr, c, b.clone()).await.status, 404, "{b}");
+        }
+    }
+    // The flag-off server wrote nothing; the same request on the flag-on server would have deleted it.
+    assert!(!brain_dir(d.path(), ADMIN_A)
+        .join("pages/Memory changes.md")
+        .exists());
+    assert_eq!(item(on_addr, COOKIE_A, &id).await["status"], "active");
+    let anon = send_body(
+        on_addr,
+        "POST",
+        "/api/brain/views/change",
+        &[],
+        &body.to_string(),
+    )
+    .await;
+    assert_eq!(anon.status, 401);
+    let m = post(on_addr, COOKIE_MEMBER, body.clone()).await;
+    assert_eq!(m.status, 403, "{}", m.body);
+    assert_eq!(
+        get(on_addr, COOKIE_A, "/api/brain/views/change")
+            .await
+            .status,
+        405
+    );
+    // Nothing was created by any of it.
+    assert!(!brain_dir(d.path(), ADMIN_A)
+        .join("pages/Memory changes.md")
+        .exists());
+    assert_eq!(item(on_addr, COOKIE_A, &id).await["status"], "active");
+}
+
+#[tokio::test]
+async fn a_post_without_the_csrf_proof_is_refused_and_writes_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    seed(d.path());
+    graphs(d.path());
+    let (addr, _stop) = start(d.path(), true).await;
+    let id = id_of(addr, COOKIE_A, "metric units").await;
+    let body = json!({"id": id, "action": "delete", "reason": "r"}).to_string();
+    let origin = format!("Origin: http://{addr}");
+    for (what, headers) in [
+        ("no token, no origin", vec![format!("Cookie: {COOKIE_A}")]),
+        (
+            "token, no origin",
+            vec![format!("Cookie: {COOKIE_A}"), "X-CSRF-Token: csrf".into()],
+        ),
+        (
+            "origin, no token",
+            vec![format!("Cookie: {COOKIE_A}"), origin.clone()],
+        ),
+        (
+            "wrong token",
+            vec![
+                format!("Cookie: {COOKIE_A}"),
+                "X-CSRF-Token: not-it".into(),
+                origin.clone(),
+            ],
+        ),
+        (
+            "foreign origin",
+            vec![
+                format!("Cookie: {COOKIE_A}"),
+                "X-CSRF-Token: csrf".into(),
+                "Origin: http://evil.example".into(),
+            ],
+        ),
+    ] {
+        let r = send_body(addr, "POST", "/api/brain/views/change", &headers, &body).await;
+        assert_eq!(r.status, 403, "{what}: {}", r.body);
+    }
+    assert!(!brain_dir(d.path(), ADMIN_A)
+        .join("pages/Memory changes.md")
+        .exists());
+    assert_eq!(item(addr, COOKIE_A, &id).await["status"], "active");
+}
+
+#[tokio::test]
+async fn an_oversized_body_is_a_413_and_writes_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    seed(d.path());
+    graphs(d.path());
+    let (addr, _stop) = start(d.path(), true).await;
+    let id = id_of(addr, COOKIE_A, "metric units").await;
+    let big = json!({"id": id, "action": "delete", "reason": "x".repeat(9 * 1024)});
+    let r = post(addr, COOKIE_A, big).await;
+    assert_eq!(r.status, 413, "{}", r.body);
+    assert!(!brain_dir(d.path(), ADMIN_A)
+        .join("pages/Memory changes.md")
+        .exists());
+    assert_eq!(item(addr, COOKIE_A, &id).await["status"], "active");
+}
+
+#[tokio::test]
+async fn many_changes_survive_a_reload() {
+    let d = tempfile::tempdir().unwrap();
+    seed(d.path());
+    graphs(d.path());
+    let a = brain_dir(d.path(), ADMIN_A);
+    let mut page = String::from("title:: Many\n\n");
+    for n in 0..120 {
+        page.push_str(&format!(
+            "- MANY-FACT-{n} synthetic\n  noevia-owned:: many-{n}\n"
+        ));
+    }
+    put(&a, "pages/Many.md", &page);
+    let (addr, _stop) = start(d.path(), true).await;
+    let v = get(addr, COOKIE_A, "/api/brain/views?limit=1000")
+        .await
+        .json();
+    let ids: Vec<String> = v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["text"].as_str().unwrap().contains("MANY-FACT-"))
+        .map(|i| i["id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(ids.len(), 120);
+    for id in &ids {
+        let reason = format!("{} dropped by the admin", "reason ".repeat(30));
+        let r = post(
+            addr,
+            COOKIE_A,
+            json!({"id": id, "action": "delete", "reason": reason}),
+        )
+        .await;
+        assert_eq!(r.status, 200, "{}", r.body);
+        assert_eq!(r.json()["status"], "deleted");
+    }
+    let overlay = std::fs::metadata(a.join("pages/Memory changes.md"))
+        .unwrap()
+        .len();
+    assert!(overlay > 8 * 1024, "past the old per-page cut: {overlay}");
+    // A fresh server, a fresh read from disk: every deletion is still there.
+    let (addr2, _stop2) = start(d.path(), true).await;
+    let v = get(addr2, COOKIE_A, "/api/brain/views?limit=1000")
+        .await
+        .json();
+    let items = v["items"].as_array().unwrap();
+    let deleted = items
+        .iter()
+        .filter(|i| ids.contains(&i["id"].as_str().unwrap().to_owned()) && i["status"] == "deleted")
+        .count();
+    assert_eq!(deleted, 120, "{}", v["truncated"]);
+    assert!(!v.to_string().contains("MANY-FACT-"));
+    // The other items are untouched.
+    assert!(v.to_string().contains("grow light"));
+}
+
+#[tokio::test]
+async fn an_overlay_that_cannot_be_read_is_an_error_never_a_list_of_active_items() {
+    let d = tempfile::tempdir().unwrap();
+    seed(d.path());
+    graphs(d.path());
+    let a = brain_dir(d.path(), ADMIN_A);
+    std::fs::write(a.join("pages/Memory changes.md"), [0xff, 0xfe, 0xfd]).unwrap();
+    let (addr, _stop) = start(d.path(), true).await;
+    let r = get(addr, COOKIE_A, "/api/brain/views").await;
+    assert_eq!(r.status, 503, "{}", r.body);
+    assert!(!r.body.contains(A_MARK));
+    let p = post(
+        addr,
+        COOKIE_A,
+        json!({"id": "x", "action": "delete", "reason": "r"}),
+    )
+    .await;
+    assert_eq!(p.status, 503, "{}", p.body);
+}
+
+#[tokio::test]
+async fn a_full_changes_page_refuses_the_change_with_an_error() {
+    let d = tempfile::tempdir().unwrap();
+    seed(d.path());
+    graphs(d.path());
+    let a = brain_dir(d.path(), ADMIN_A);
+    // The user's own text on the overlay page counts against the page budget: fill it to the brim.
+    let filler: String = (0..3000)
+        .map(|n| format!("- note {n} {}\n", "y".repeat(80)))
+        .collect();
+    put(
+        &a,
+        "pages/Memory changes.md",
+        &format!("title:: Memory changes\ntype:: memory-log\nlog-kind:: changes\n\n{filler}"),
+    );
+    let (addr, _stop) = start(d.path(), true).await;
+    let id = id_of(addr, COOKIE_A, "metric units").await;
+    let r = post(
+        addr,
+        COOKIE_A,
+        json!({"id": id, "action": "delete", "reason": "too late"}),
+    )
+    .await;
+    assert_eq!(r.status, 507, "{}", r.body);
+    assert_eq!(item(addr, COOKIE_A, &id).await["status"], "active");
+}
+
+#[tokio::test]
+async fn a_hand_written_block_is_not_undone_and_says_so() {
+    let d = tempfile::tempdir().unwrap();
+    seed(d.path());
+    graphs(d.path());
+    let (addr, _stop) = start(d.path(), true).await;
+    let id = id_of(addr, COOKIE_A, "metric units").await;
+    // A block with no Noevia key: it hides the item, but the undo has nothing of its own to remove.
+    put(
+        &brain_dir(d.path(), ADMIN_A),
+        "pages/Memory changes.md",
+        &format!("title:: Memory changes\ntype:: memory-log\nlog-kind:: changes\n\n- Memory change: deleted\n  target:: {id}\n  action:: deleted\n  reason:: by hand\n  by:: someone\n  at:: 5\n"),
+    );
+    assert_eq!(item(addr, COOKIE_A, &id).await["status"], "deleted");
+    let r = post(
+        addr,
+        COOKIE_A,
+        json!({"id": id, "action": "undo", "of": "delete"}),
+    )
+    .await;
+    assert_eq!(r.status, 409, "{}", r.body);
+    assert_eq!(item(addr, COOKIE_A, &id).await["status"], "deleted");
+}
+
+#[tokio::test]
+async fn an_admin_deletes_an_item_with_a_reason_and_it_stays_gone() {
+    let d = tempfile::tempdir().unwrap();
+    seed(d.path());
+    graphs(d.path());
+    let (addr, _stop) = start(d.path(), true).await;
+    let id = id_of(addr, COOKIE_A, "metric units").await;
+    let no_reason = post(addr, COOKIE_A, json!({"id": id, "action": "delete"})).await;
+    assert_eq!(no_reason.status, 400, "{}", no_reason.body);
+    // The author is the session's account; a `by` in the body is ignored.
+    let r = post(
+        addr,
+        COOKIE_A,
+        json!({"id": id, "action": "delete", "reason": "owner asked to forget it", "by": "mallory"}),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let v = r.json();
+    assert_eq!(v["status"], "deleted");
+    assert_eq!(v["change"]["by"], ADMIN_A);
+    assert_eq!(v["change"]["reason"], "owner asked to forget it");
+    assert!(v["change"]["atMs"].as_i64().unwrap() > 0);
+    // The view shows a tombstone with the provenance of the change, and no text.
+    let it = item(addr, COOKIE_A, &id).await;
+    assert_eq!(it["status"], "deleted");
+    assert_eq!(it["text"], "");
+    assert_eq!(it["change"]["by"], ADMIN_A);
+    let all = get(addr, COOKIE_A, "/api/brain/views").await;
+    assert!(!all.body.contains("Maren prefers metric units"));
+    // It is on disk, not in the process: the page the user wrote is untouched.
+    let overlay =
+        std::fs::read_to_string(brain_dir(d.path(), ADMIN_A).join("pages/Memory changes.md"))
+            .unwrap();
+    assert!(overlay.contains(&format!("target:: {id}")) && overlay.contains("action:: deleted"));
+    assert!(
+        std::fs::read_to_string(brain_dir(d.path(), ADMIN_A).join("pages/Profile.md"))
+            .unwrap()
+            .contains("Maren prefers metric units")
+    );
+    // A second delete, or a supersede of the deleted item, is a conflict.
+    for action in ["delete", "supersede"] {
+        let again = post(
+            addr,
+            COOKIE_A,
+            json!({"id": id, "action": action, "reason": "again"}),
+        )
+        .await;
+        assert_eq!(again.status, 409, "{action}: {}", again.body);
+    }
+}
+
+#[tokio::test]
+async fn undo_makes_the_item_live_again() {
+    let d = tempfile::tempdir().unwrap();
+    seed(d.path());
+    graphs(d.path());
+    let (addr, _stop) = start(d.path(), true).await;
+    let id = id_of(addr, COOKIE_A, "metric units").await;
+    post(
+        addr,
+        COOKIE_A,
+        json!({"id": id, "action": "delete", "reason": "oops"}),
+    )
+    .await;
+    let wrong = post(
+        addr,
+        COOKIE_A,
+        json!({"id": id, "action": "undo", "of": "supersede"}),
+    )
+    .await;
+    assert_eq!(wrong.status, 409, "{}", wrong.body);
+    let undo = post(
+        addr,
+        COOKIE_A,
+        json!({"id": id, "action": "undo", "of": "delete"}),
+    )
+    .await;
+    assert_eq!(undo.status, 200, "{}", undo.body);
+    assert_eq!(undo.json()["status"], "active");
+    let it = item(addr, COOKIE_A, &id).await;
+    assert_eq!(it["status"], "active");
+    assert_eq!(it["text"], "Maren prefers metric units");
+    assert!(it["change"].is_null());
+    let again = post(
+        addr,
+        COOKIE_A,
+        json!({"id": id, "action": "undo", "of": "delete"}),
+    )
+    .await;
+    assert_eq!(again.status, 409);
+    assert!(
+        !std::fs::read_to_string(brain_dir(d.path(), ADMIN_A).join("pages/Memory changes.md"))
+            .unwrap()
+            .contains("chg-")
+    );
+}
+
+#[tokio::test]
+async fn a_supersede_with_a_reason_marks_the_item_not_current() {
+    let d = tempfile::tempdir().unwrap();
+    seed(d.path());
+    graphs(d.path());
+    let (addr, _stop) = start(d.path(), true).await;
+    let id = id_of(addr, COOKIE_A, "grow light").await;
+    let r = post(
+        addr,
+        COOKIE_A,
+        json!({"id": id, "action": "supersede", "reason": "outdated"}),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let it = item(addr, COOKIE_A, &id).await;
+    assert_eq!(it["status"], "superseded");
+    assert_eq!(it["current"], false);
+    assert_eq!(it["change"]["reason"], "outdated");
+    assert_eq!(it["text"], "AMBER-FIG-synthetic tomatoes need grow light");
+}
+
+#[tokio::test]
+async fn account_b_cannot_change_or_see_account_as_items() {
+    let d = tempfile::tempdir().unwrap();
+    seed(d.path());
+    graphs(d.path());
+    let (addr, _stop) = start(d.path(), true).await;
+    let a_id = id_of(addr, COOKIE_A, "metric units").await;
+    let b_id = id_of(addr, COOKIE_B, "Quince jam").await;
+    for (scope, extra) in [("legacy", json!({})), ("global", json!({}))] {
+        let r = post(
+            addr,
+            COOKIE_B,
+            json!({"id": a_id, "action": "delete", "reason": "x", "scope": scope, "extra": extra}),
+        )
+        .await;
+        assert_eq!(r.status, 404, "{scope}: {}", r.body);
+        assert!(!r.body.contains("metric units"));
+    }
+    // A's project id asked by B: B has no such folder.
+    let p = post(
+        addr,
+        COOKIE_B,
+        json!({"id": a_id, "action": "delete", "reason": "x", "scope": "project", "project": PROJECT_A}),
+    )
+    .await;
+    assert_eq!(p.status, 404, "{}", p.body);
+    assert!(!brain_dir(d.path(), ADMIN_B)
+        .join("pages/Memory changes.md")
+        .exists());
+    assert!(!brain_dir(d.path(), ADMIN_B).join("projects").exists());
+    // A is untouched, and B can still change B's own item.
+    assert_eq!(item(addr, COOKIE_A, &a_id).await["status"], "active");
+    let own = post(
+        addr,
+        COOKIE_B,
+        json!({"id": b_id, "action": "delete", "reason": "mine"}),
+    )
+    .await;
+    assert_eq!(own.status, 200, "{}", own.body);
+    assert_eq!(item(addr, COOKIE_A, &a_id).await["status"], "active");
+    // The Diary's extras are never a Brain scope.
+    let diary = post(
+        addr,
+        COOKIE_A,
+        json!({"id": a_id, "action": "delete", "reason": "x", "project": "diary-extras"}),
+    )
+    .await;
+    assert_eq!(diary.status, 404);
+}
+
+#[tokio::test]
+async fn the_diary_extras_folder_is_never_a_brain_scope_even_when_it_exists() {
+    let d = tempfile::tempdir().unwrap();
+    seed(d.path());
+    graphs(d.path());
+    // A real project folder under the Diary's real name, with a keyed item in it: without the guard the
+    // change would find it. The view id is the account tag (first four bytes of the account hash) + the key.
+    let a = brain_dir(d.path(), ADMIN_A);
+    let w = Brain::new(&a)
+        .writer(&Place::Project {
+            id: "cowork-diary-extras",
+            name: "Diary extras",
+        })
+        .unwrap();
+    put(
+        w.root(),
+        "pages/Entry.md",
+        "title:: Entry\n\n- DIARY-EXTRAS-synthetic\n  noevia-owned:: diary-1\n",
+    );
+    let id = format!("{}.diary-1", &hex(ADMIN_A)[..8]);
+    let (addr, _stop) = start(d.path(), true).await;
+    for name in [
+        "cowork-diary-extras",
+        "Cowork-Diary-Extras",
+        "COWORK-DIARY-EXTRAS",
+    ] {
+        for scope in [json!("project"), Value::Null] {
+            let r = post(
+                addr,
+                COOKIE_A,
+                json!({"id": id, "action": "delete", "reason": "x", "scope": scope, "project": name}),
+            )
+            .await;
+            assert_eq!(r.status, 404, "{name}: {}", r.body);
+        }
+        let g = get(
+            addr,
+            COOKIE_A,
+            &format!("/api/brain/views?scope=project&project={name}"),
+        )
+        .await;
+        assert_eq!(g.status, 404, "{name}: {}", g.body);
+        assert!(!g.body.contains("DIARY-EXTRAS"));
+    }
+    assert!(!w.root().join("pages/Memory changes.md").exists());
+}
+
+#[tokio::test]
+async fn bad_bodies_and_unknown_items_are_refused_without_writing() {
+    let d = tempfile::tempdir().unwrap();
+    seed(d.path());
+    graphs(d.path());
+    let (addr, _stop) = start(d.path(), true).await;
+    for (body, want) in [
+        (json!({"action": "delete", "reason": "r"}), 400),
+        (json!({"id": "x", "action": "explode", "reason": "r"}), 404),
+        (
+            json!({"id": "no-such", "action": "delete", "reason": "r"}),
+            404,
+        ),
+    ] {
+        let r = post(addr, COOKIE_A, body.clone()).await;
+        assert_eq!(r.status, want, "{body}: {}", r.body);
+    }
+    // An unknown action on a real item is a 400 (the action is checked, not just the id).
+    let id = id_of(addr, COOKIE_A, "metric units").await;
+    let r = post(
+        addr,
+        COOKIE_A,
+        json!({"id": id, "action": "explode", "reason": "r"}),
+    )
+    .await;
+    assert_eq!(r.status, 400, "{}", r.body);
+    let raw = send_body(
+        addr,
+        "POST",
+        "/api/brain/views/change",
+        &cookie(addr, COOKIE_A),
+        "not json",
+    )
+    .await;
+    assert_eq!(raw.status, 400);
+    assert!(!brain_dir(d.path(), ADMIN_A)
+        .join("pages/Memory changes.md")
+        .exists());
+}
+
+#[tokio::test]
+async fn a_change_in_a_project_scope_writes_to_that_scope_only() {
+    let d = tempfile::tempdir().unwrap();
+    seed(d.path());
+    graphs(d.path());
+    let (addr, _stop) = start(d.path(), true).await;
+    let q = format!("/api/brain/views?scope=project&project={PROJECT_A}");
+    let id = get(addr, COOKIE_A, &q).await.json()["items"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let r = post(
+        addr,
+        COOKIE_A,
+        json!({"id": id, "action": "delete", "reason": "pier plan dropped", "scope": "project", "project": PROJECT_A}),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let v = get(addr, COOKIE_A, &q).await.json();
+    assert_eq!(v["items"][0]["status"], "deleted");
+    assert!(!v.to_string().contains(A_PROJECT_MARK));
+    // The flat graph got no overlay page.
+    assert!(!brain_dir(d.path(), ADMIN_A)
+        .join("pages/Memory changes.md")
+        .exists());
 }

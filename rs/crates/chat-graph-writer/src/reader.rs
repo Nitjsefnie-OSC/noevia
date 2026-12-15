@@ -240,6 +240,9 @@ impl GraphContext {
 /// Most pages (and, separately, journals) [`GraphReader::enumerate`] reads, whatever the caller asks.
 pub const CEILING_ENUM_PAGES: usize = 500;
 
+/// Says whether a top-level block of a page is left out of a context (see [`GraphReader::read_context_hiding`]).
+pub type HideFn<'a> = dyn Fn(&PageDump, &PageBlock) -> bool + 'a;
+
 /// One block of a page, as the memory view layer reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PageBlock {
@@ -320,6 +323,19 @@ impl GraphReader {
         today_ms: i64,
         limits: &ReadLimits,
     ) -> Result<GraphContext, GraphError> {
+        self.read_context_hiding(target, today_ms, limits, None)
+    }
+
+    /// [`GraphReader::read_context`] for what a model is shown: with `hide` set, a top-level block that `hide`
+    /// names loses its own lines (its text and its Noevia part; the blocks nested under it stay), and the memory-change overlay page
+    /// is never a context page (it is a log of what was hidden and why, not memory).
+    pub fn read_context_hiding(
+        &self,
+        target: &Target,
+        today_ms: i64,
+        limits: &ReadLimits,
+        hide: Option<&HideFn<'_>>,
+    ) -> Result<GraphContext, GraphError> {
         let limits = limits.clamped();
         let mut ctx = GraphContext::default();
         let listing = self.listing(Folder::Pages, limits.max_list_entries, &mut ctx);
@@ -346,6 +362,7 @@ impl GraphReader {
                         Folder::Pages,
                         &stem,
                         remaining.min(limits.max_page_bytes),
+                        hide,
                     ) {
                         remaining = remaining.saturating_sub(p.bytes);
                         slots -= 1;
@@ -367,6 +384,7 @@ impl GraphReader {
                     Folder::Journals,
                     &today,
                     remaining.min(limits.max_page_bytes),
+                    hide,
                 ) {
                     remaining = remaining.saturating_sub(p.bytes);
                     slots -= 1;
@@ -400,6 +418,7 @@ impl GraphReader {
                     slots: &mut slots,
                     remaining: &mut remaining,
                     seen: &mut seen,
+                    hide,
                 },
                 &mut links,
                 &mut ctx,
@@ -423,6 +442,7 @@ impl GraphReader {
                     slots: &mut slots,
                     remaining: &mut remaining,
                     seen: &mut seen,
+                    hide,
                 },
                 &mut backlinks,
                 &mut ctx,
@@ -447,7 +467,15 @@ impl GraphReader {
         let mut out = Enumeration::default();
         for folder in [Folder::Pages, Folder::Journals] {
             let listing = self.listing(folder, limits.max_list_entries, &mut ctx);
-            let mut stems: Vec<&String> = listing.values().flatten().collect();
+            // The memory-change overlay is read whole by `read_whole_page`: it neither takes a place under the
+            // page cap nor is cut to the per-page limit.
+            let mut stems: Vec<&String> = listing
+                .values()
+                .flatten()
+                .filter(|s| {
+                    !(folder == Folder::Pages && s.as_str() == crate::changes::CHANGES_STEM)
+                })
+                .collect();
             if folder == Folder::Journals {
                 stems.reverse();
             }
@@ -464,6 +492,33 @@ impl GraphReader {
         out.truncated |= ctx.scan_truncated;
         out.skipped = ctx.skipped;
         out
+    }
+
+    /// One page with none of its blocks cut: for a page whose every block matters (the memory-change overlay).
+    /// `Ok(None)`: the page is not there. `Err`: it cannot be used whole (symlink, hard link, not UTF-8, over
+    /// [`crate::MAX_EXISTING_BYTES`], unreadable): the caller must not go on as if it were empty. `rel` is
+    /// `pages/<stem>.md`.
+    pub fn read_whole_page(&self, rel: &str) -> Result<Option<PageDump>, GraphError> {
+        let stem = rel
+            .strip_prefix("pages/")
+            .and_then(|r| r.strip_suffix(".md"))
+            .ok_or(GraphError::PathEscape)?;
+        let max = crate::MAX_EXISTING_BYTES;
+        let Some(p) =
+            self.root
+                .read_prefix(rel, usize::try_from(max).unwrap_or(usize::MAX), max)?
+        else {
+            return Ok(None);
+        };
+        let f = Fetched {
+            doc: doc::parse(&p.text),
+            text: p.text,
+        };
+        let limits = ReadLimits {
+            max_page_bytes: usize::MAX,
+            ..ReadLimits::default()
+        };
+        Ok(Some(dump(&f, Folder::Pages, stem, &limits)))
     }
 
     /// The stems of a folder (missing folder: none). A refused folder (symlink, ...) is counted
@@ -660,7 +715,7 @@ impl GraphReader {
                 continue;
             };
             let room = (*budget.remaining).min(limits.max_page_bytes);
-            if let Some(p) = render(&f, relation, folder, &stem, room) {
+            if let Some(p) = render(&f, relation, folder, &stem, room, budget.hide) {
                 *budget.remaining = budget.remaining.saturating_sub(p.bytes);
                 *budget.slots -= 1;
                 out.push(p);
@@ -674,6 +729,7 @@ struct Budget<'a> {
     slots: &'a mut usize,
     remaining: &'a mut usize,
     seen: &'a mut HashSet<(Folder, String)>,
+    hide: Option<&'a HideFn<'a>>,
 }
 
 fn is_journal_stem(s: &str) -> bool {
@@ -986,7 +1042,40 @@ fn render(
     folder: Folder,
     stem: &str,
     room: usize,
+    hide: Option<&HideFn<'_>>,
 ) -> Option<ContextPage> {
+    if hide.is_some()
+        && folder == Folder::Pages
+        && (stem == crate::changes::CHANGES_STEM
+            || doc::page_prop(&f.doc, "log-kind")
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case("changes")))
+    {
+        return None;
+    }
+    // Page facts for `hide` (the blocks of this dump are not used: they are cut to a page limit).
+    let meta = hide.map(|_| {
+        dump(
+            f,
+            folder,
+            stem,
+            &ReadLimits {
+                max_page_bytes: 0,
+                ..ReadLimits::default()
+            },
+        )
+    });
+    let hidden = |b: &doc::Block| -> bool {
+        match (hide, &meta) {
+            (Some(h), Some(m)) => h(
+                m,
+                &PageBlock {
+                    owner_key: b.owner().map(str::to_owned),
+                    text: block_text(b.own()),
+                },
+            ),
+            _ => false,
+        }
+    };
     let (name, title_default) = if folder == Folder::Journals {
         let n = stem.replace('_', "-");
         (n.clone(), n)
@@ -1014,6 +1103,15 @@ fn render(
         user.push(t);
     }
     for b in &f.doc.blocks {
+        if hidden(b) {
+            // What a view item stands for is the block's own lines: the blocks nested under it are other
+            // blocks, and stay.
+            let t = block_text(&dedent(b.children()));
+            if !t.is_empty() {
+                user.push(t);
+            }
+            continue;
+        }
         if b.owner().is_none() {
             let t = block_text(&b.lines);
             if !t.is_empty() {

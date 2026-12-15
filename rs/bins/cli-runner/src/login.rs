@@ -90,6 +90,33 @@ pub struct Login {
     finished: AtomicBool,
 }
 
+/// SEC-1 R1: what the agy sign-in terminal accepts. agy signs in through `agy acp … --login`, whose stdin is an ACP
+/// JSON-RPC channel: if agy kept serving ACP after (or instead of) the sign-in, free terminal input could drive the
+/// agent (`session/new`, `session/prompt`). So the input may only be what a person types for an OAuth code: ASCII
+/// letters and digits, `/ - _ . ~ % + =`, Enter (CR or LF) and Backspace (DEL or BS). No `{`, `"`, `:`, space or
+/// escape can pass, so no JSON-RPC message (and no terminal escape sequence) can ever reach agy, whatever it does
+/// after the sign-in. Empty input is refused too.
+pub fn agy_input_allowed(bytes: &[u8]) -> bool {
+    !bytes.is_empty()
+        && bytes.iter().all(|&b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'/' | b'-'
+                        | b'_'
+                        | b'.'
+                        | b'~'
+                        | b'%'
+                        | b'+'
+                        | b'='
+                        | b'\r'
+                        | b'\n'
+                        | 0x7f
+                        | 0x08
+                )
+        })
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum InputError {
     Ended,
@@ -368,6 +395,43 @@ impl Decoder {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
+
+    #[test]
+    fn agy_sign_in_input_is_a_code_only() {
+        // What a person types or pastes for a Google OAuth code, then Enter; Backspace while typing.
+        for ok in [
+            &b"4/0AeanS0b-Xy_z.9~%2F+="[..],
+            b"good-code\n",
+            b"good-code\r",
+            b"a\x7f",
+            b"\x08",
+            b"\r",
+        ] {
+            assert!(agy_input_allowed(ok), "{:?}", String::from_utf8_lossy(ok));
+        }
+        // Anything that could form an ACP JSON-RPC message or a terminal escape is refused, whole.
+        for bad in [
+            &br#"{"jsonrpc":"2.0","id":3,"method":"session/new","params":{}}"#[..],
+            br#"{"jsonrpc":"2.0","id":4,"method":"session/prompt"}"#,
+            b"good code\n",
+            b"code:1\n",
+            b"\"",
+            b"{",
+            b"\x1b[200~x\x1b[201~",
+            b"\x03",
+            b"\x04",
+            b"\t",
+            "c\u{f3}digo".as_bytes(),
+            b"",
+        ] {
+            assert!(
+                !agy_input_allowed(bad),
+                "{:?}",
+                String::from_utf8_lossy(bad)
+            );
+        }
+    }
+
     use super::*;
     use cli_runner_proto::Cli;
 

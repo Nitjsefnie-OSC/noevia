@@ -35,9 +35,10 @@ async function mountRail(d) {
   const { TooltipProvider } = await d.ssr('/src/v2/components/ui/tooltip.tsx');
   const { DEFAULT_LAYOUT } = await d.ssr('/src/v2/shell/layout-model.ts');
   const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
+  const { AgentsAvailabilityOverride } = await d.ssr('/src/v2/data/agents-availability.tsx');
   const h = d.React.createElement;
-  await d.mount(h(UnfinishedProvider, null, h(WorkspaceProvider, null, h(ActiveTasksProvider, null, h(TooltipProvider, null,
-    h(Rail, { surface: 'agents', collapsed: false, rail: DEFAULT_LAYOUT.rail, onToggle() {}, onSettings() {}, agentNav: { health: { noevia: true, hermes: false, n8n: false }, active: null, onPick() {} } }))))));
+  await d.mount(h(AgentsAvailabilityOverride, { value: { available: true, settled: true } }, h(UnfinishedProvider, null, h(WorkspaceProvider, null, h(ActiveTasksProvider, null, h(TooltipProvider, null,
+    h(Rail, { surface: 'agents', collapsed: false, rail: DEFAULT_LAYOUT.rail, onToggle() {}, onSettings() {}, agentNav: { health: { noevia: true, hermes: false, n8n: false }, active: null, onPick() {} } })))))));
   await d.settle();
 }
 const stopRow = (d) => d.byText('[data-agent-stop] button', 'Stop all agents');

@@ -926,6 +926,7 @@ export const EN_GB_ENGINE = {
   "ai.cli.refresh": "Check again",
   "ai.cli.refreshFailed": "Could not check the sign-in.",
   "ai.cli.signIn": "Sign in",
+  "ai.cli.useNext": "You're signed in. Chatting with your {account} account here is coming in the next update.",
   "ai.cli.resume": "Show sign-in",
   "ai.cli.signOut": "Sign out",
   "ai.cli.signOutTitle": "Sign out of {provider}?",
