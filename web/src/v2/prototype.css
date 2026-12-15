@@ -83,6 +83,19 @@
   .needs-row .acts { width: 100%; justify-content: flex-end }
   .chip-l { display: none } .chip-s { display: inline }
   .btn, .chip-btn { min-height: var(--tap) } .icon-btn { width: var(--tap); height: var(--tap) } .send { width: var(--tap); height: var(--tap) }
+  /* L31 phone buttons: capsules, the iOS shape at 44 px (an 8 px corner on a 44 px button read as an old web form). */
+  .btn { border-radius: var(--radius-full); padding-inline: var(--sp-5) }
+  /* L31 phone composer: the row's controls draw at 36 px on one centre line, each with an invisible 44 px hit area around it (::after), so
+     they sit close like a native toolbar instead of spreading as 44 px boxes. A Send that cannot send yet is a quiet grey disc, not a
+     half-transparent accent (that read as a muddy maroon on black). */
+  .composer .comp-row > div { gap: var(--sp-1) }
+  .composer .comp-row :is(.icon-btn, .chip-btn, .send) { position: relative; height: 36px; min-height: 36px; min-width: 36px; border-radius: var(--radius-full) }
+  .composer .comp-row :is(.icon-btn, .send) { width: 36px }
+  .composer .comp-row .chip-btn { padding: 0 var(--sp-3) }
+  .composer .comp-row :is(.icon-btn, .chip-btn, .send)::after { content: ""; position: absolute; inset: -4px }
+  .composer .send[disabled] { opacity: 1; background: var(--field); color: var(--text-subtle) }
+  .composer { border-radius: 22px; padding: var(--sp-3) var(--sp-2) var(--sp-2) }
+  .composer textarea { padding-inline: var(--sp-2); min-height: 44px }
 }
 
 /* classic chat */
@@ -178,14 +191,24 @@
 /* The single child of a phone-layout Settings (the list or the page) takes the whole row, whatever the window width: same condition as useIsMobile in SettingsPage.tsx. */
 .settings > .snav-list, .settings > .sbody-only { grid-column: 1 / -1 }
 .sbody h1 { font-family: var(--display-font); font-weight: 400; font-size: var(--fs-h1m); line-height: 1.2; letter-spacing: -.015em }
+.sbody-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3) }
 .back { position: relative; display: inline-flex; align-items: center; gap: var(--sp-1); height: var(--control-sm); padding: 0 var(--sp-2) 0 var(--sp-1); margin-left: calc(var(--sp-1) * -1); border-radius: var(--radius-md); color: var(--text-muted); font-size: var(--fs-row) }
 @media (hover: hover) and (pointer: fine) { .back:hover { background: var(--hover); color: var(--text) } }
 @media (max-width: 767px) {
-  .settings { grid-template-columns: minmax(0, 1fr); gap: var(--sp-4); padding-inline: var(--gutter) }
+  /* L31: one phone gutter (16 px) and a short top for Settings, as on every other phone page. */
+  .settings { grid-template-columns: minmax(0, 1fr); gap: var(--sp-4); padding: var(--sp-4) var(--sp-4) var(--page-bottom) }
   .snav { position: static }
-  .snav button { min-height: var(--tap) ; font-size: var(--fs-t); color: var(--text); background: var(--surface); border-radius: 0; padding: 0 var(--card-pad) }
-  .snav-group { gap: 0; border-radius: var(--radius-lg); overflow: hidden }
-  .snav-group + .snav-group { margin-top: var(--sp-3) }
+  /* An inset grouped list: the group label sits above its card (not inside it, which squared the card's top corners), rows are 48 px with a
+     hairline between them that starts at the text, and a chevron says each row opens a page. */
+  .snav-group { gap: 0 }
+  .snav-group + .snav-group { margin-top: var(--sp-5) }
+  .snav .grp { padding: 0 var(--card-pad) var(--sp-2); font-size: var(--fs-label); font-weight: 500; color: var(--text-subtle) }
+  .snav button { display: flex; align-items: center; min-height: 48px; font-size: var(--fs-t); color: var(--text); background: var(--surface); border-radius: 0; padding: 0 var(--sp-3) 0 var(--card-pad); -webkit-tap-highlight-color: transparent; transition: background-color var(--dur-fast) ease }
+  .snav button:active { background: var(--selected) }
+  .snav button::after { content: ""; flex: none; margin-left: auto; width: 7px; height: 7px; border: solid var(--text-subtle); border-width: 1.5px 1.5px 0 0; transform: rotate(45deg); margin-right: var(--sp-1) }
+  .snav button + button::before { content: ""; position: absolute; top: 0; right: 0; left: var(--card-pad); height: 1px; background: var(--border) }
+  .snav-group > button:first-of-type { border-top-left-radius: var(--radius-lg); border-top-right-radius: var(--radius-lg) }
+  .snav-group > button:last-child { border-bottom-left-radius: var(--radius-lg); border-bottom-right-radius: var(--radius-lg) }
   .back { min-height: var(--tap) }
 }
 

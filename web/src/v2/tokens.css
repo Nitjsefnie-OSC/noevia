@@ -415,7 +415,7 @@
   --inspector-min: 320px;
   --inspector-max: 520px;
   --topbar-h: 48px;
-  --tabbar-h: 56px;
+  --tabbar-h: 64px;
   --row-h: 32px;
   --control-h: 36px;
   --canvas-split: 420px;
@@ -439,7 +439,7 @@
 :root[data-radius="sharp"] { --radius-sm: 2px; --radius-md: 3px; --radius-lg: 6px; --radius-xl: 8px; }
 :root[data-radius="soft"] { --radius-sm: 9px; --radius-md: 12px; --radius-lg: 20px; --radius-xl: 24px; }
 /* Settings → Layout → Interface density: tighter rows, topbar and controls. */
-:root[data-density="compact"] { --row-h: 28px; --topbar-h: 42px; --control-h: 32px; --tabbar-h: 52px; }
+:root[data-density="compact"] { --row-h: 28px; --topbar-h: 42px; --control-h: 32px; --tabbar-h: 60px; }
 
 /* Font choices. */
 :root[data-font-ui="system"] { --ui-font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
@@ -749,14 +749,58 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 .top { position: relative; display: flex; align-items: center; gap: var(--sp-2); height: var(--topbar-h); padding: 0 var(--sp-3) 0 var(--sp-4); border-bottom: 1px solid var(--border); flex: none; background: var(--bg) }
 .top .title { font-size: 14px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: calc(50% - 96px); min-width: 0 }
 .top .menu-btn { display: inline-grid; width: var(--tap); height: var(--tap) }
-.top[data-mobile] { padding: env(safe-area-inset-top, 0px) var(--sp-2) 0 }
-.top[data-mobile] .title { display: none }
+/* L31 phone bar: an iOS-style navigation bar. Its height counts the notch inset (the old bar squeezed its 48 px row under it in an installed
+   app). Menu or back on the left, the page name next to it once the page's own large heading has scrolled away (SurfaceLayout usePhoneBar),
+   actions on the right, and a hairline only once something has scrolled under it. */
+.top[data-mobile] { height: calc(var(--topbar-h) + env(safe-area-inset-top, 0px)); padding: env(safe-area-inset-top, 0px) var(--sp-1) 0; gap: 0; border-bottom-color: transparent; transition: border-color var(--dur-base) ease }
+.top[data-mobile][data-scrolled] { border-bottom-color: var(--border) }
+.top[data-mobile] .title { display: block; flex: 1 1 auto; max-width: none; min-width: 0; padding: 0 var(--sp-1); font-size: 16px; font-weight: 600; letter-spacing: -.01em; opacity: 0; transform: translateY(3px); transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out) }
+.top[data-mobile][data-title-shown] .title { opacity: 1; transform: none }
+.top[data-mobile] .sp { display: none }
+.top[data-mobile] .icon-btn { border-radius: var(--radius-full) }
+.top[data-mobile] .icon-btn .i { width: 22px; height: 22px }
+.back-btn { display: inline-flex; flex: none; align-items: center; gap: 2px; min-width: var(--tap); height: var(--tap); padding: 0 var(--sp-3) 0 var(--sp-1); border-radius: var(--radius-full); color: var(--accent); font-size: 16px; font-weight: 500; white-space: nowrap; transition: transform var(--dur-fast) var(--ease-out), background-color var(--dur-fast) ease }
+.back-btn .i { width: 24px; height: 24px }
+.back-btn:active { transform: scale(.96) }
+.top:not([data-mobile]) .back-btn { color: var(--text-muted); font-size: var(--fs-row); height: var(--control-sm) }
+@media (hover: hover) and (pointer: fine) { .back-btn:hover { background: var(--hover) } }
+/* L31 phone page headings: the large title is 28 px on a phone (34 px pushed two-word names onto two lines next to a button), and it
+   sits 16 px under the bar (Column phone:pt-4). */
+@media (max-width: 767px) { .text-display { font-size: var(--fs-h1m); line-height: 1.15 } }
+:root[data-layout="mobile"] .text-display { font-size: var(--fs-h1m); line-height: 1.15 }
+/* L31 phone chats drawer: its header is a bar row like the page bar (title, Search, Close on one centre line, the notch inset counted). */
+.history-head { display: flex; flex: none; align-items: center; gap: 0; height: var(--topbar-h); padding: 0 var(--sp-1) 0 var(--sp-4) }
+.history-head .icon-btn { border-radius: var(--radius-full) }
+.history-head .icon-btn .i { width: 20px; height: 20px }
+/* L31 phone More sheet: an inset grouped list. Title, group labels and rows share one 16 px edge; rows are 48 px with a hairline that starts
+   at the text; tone (--field on the sheet's --elevated), not outlines, makes the groups. */
+.more-title { padding: var(--sp-1) var(--sp-4) var(--sp-2); font-size: 17px; font-weight: 600; letter-spacing: -.01em }
+.more-sheet { display: flex; flex-direction: column; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 var(--sp-4) var(--sp-4) }
+.more-label { padding: var(--sp-4) var(--sp-4) var(--sp-2); font-size: var(--fs-label); font-weight: 500; color: var(--text-subtle) }
+.more-group { display: flex; flex-direction: column; border-radius: var(--radius-lg); background: var(--field); overflow: hidden }
+.more-group + .more-group { margin-top: var(--sp-3) }
+.more-row, .more-group [data-more-agent-stop] > button { position: relative; display: flex; align-items: center; gap: var(--sp-3); width: 100%; min-height: 48px; height: auto; padding: 0 var(--sp-4); border-radius: 0; font-size: 16px; text-align: left; color: var(--text); -webkit-tap-highlight-color: transparent; transition: background-color var(--dur-fast) ease }
+.more-row .i { width: 20px; height: 20px; color: var(--text-muted) }
+.more-row:active, .more-group [data-more-agent-stop] > button:active { background: var(--selected) }
+.more-group > * + *::before { content: ""; position: absolute; top: 0; right: 0; left: calc(var(--sp-4) + 20px + var(--sp-3)); height: 1px; background: var(--border); pointer-events: none }
+.more-group > :first-child::before { display: none }
+.more-group > * + * { position: relative }
+.more-account { padding: var(--sp-1) var(--sp-2) }
+.more-account .nav-i { min-height: 44px; font-size: 16px; color: var(--text) }
+@media (hover: hover) and (pointer: fine) { .more-row:hover { background: var(--hover) } }
 
-.tabbar { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; flex: none; height: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px)); padding-bottom: env(safe-area-inset-bottom, 0px); background: var(--bg); border-top: 1px solid var(--border); box-sizing: border-box }
-.tabbar button { position: relative; display: grid; justify-items: center; align-content: center; gap: var(--sp-1); font-size: var(--fs-tab); color: var(--text-subtle) }
+/* L31 phone tab bar: a floating capsule on the page colour instead of a flat strip with a hairline. The capsule is a tone step up (--elevated)
+   with a soft edge; the current tab sits on its own --selected capsule, so where you are no longer rests on grey-versus-white text alone.
+   --tabbar-h is the whole bar above the home indicator (capsule + its margin); the corner tray (bottom-tabbar) still clears it. */
+.tabbar { position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: var(--sp-1); flex: none; height: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px)); padding: 6px var(--sp-4) calc(6px + env(safe-area-inset-bottom, 0px)); background: var(--bg); box-sizing: border-box }
+.tabbar::before { content: ""; position: absolute; inset: 6px var(--sp-3) calc(6px + env(safe-area-inset-bottom, 0px)); border-radius: var(--radius-full); background: var(--elevated); box-shadow: inset 0 0 0 1px var(--border), 0 10px 30px -14px rgb(0 0 0 / .55); pointer-events: none }
+.tabbar button { position: relative; z-index: var(--z-raise); display: grid; justify-items: center; align-content: center; gap: 2px; border-radius: var(--radius-full); font-size: 11px; font-weight: 500; letter-spacing: .01em; color: var(--text-subtle); -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none; transition: color var(--dur-fast) ease, background-color var(--dur-fast) ease, transform var(--dur-fast) var(--ease-out) }
+.tabbar button:active { transform: scale(.95) }
 .tabbar button[aria-current="page"], .tabbar button.cur { color: var(--text) }
-.tabbar .i { width: 20px; height: 20px }
-.tbadge { position: absolute; top: var(--sp-1); left: calc(50% + var(--sp-2)); min-width: 16px; height: 16px; padding: 0 var(--sp-1); border-radius: 999px; background: var(--accent); color: var(--accent-fg); font-size: 11px; font-weight: 600; line-height: 16px; text-align: center }
+.tabbar button[aria-current="page"]::after, .tabbar button.cur::after { content: ""; position: absolute; inset: 4px 0; z-index: -1; border-radius: var(--radius-full); background: var(--selected) }
+.tabbar .i { width: 22px; height: 22px }
+.tbadge { position: absolute; top: 2px; left: calc(50% + var(--sp-2)); min-width: 16px; height: 16px; padding: 0 var(--sp-1); border-radius: 999px; background: var(--accent); color: var(--accent-fg); font-size: 11px; font-weight: 600; line-height: 16px; text-align: center }
+@media (prefers-reduced-motion: reduce) { :root:not([data-motion="full"]) .tabbar button:active, :root:not([data-motion="full"]) .back-btn:active { transform: none } }
 .recent a { color: inherit }
 
 /* #230 Phone baseline: every control a thumb can hit is at least 44 x 44 px (WCAG 2.5.5, Apple 44 pt), whatever class it was written with.

@@ -61,7 +61,7 @@ function AssistantList() {
   }, [attempt]);
   const items = list?.specialists ?? [];
   const open = useCallback((id: string) => goPath('assistants', id), []);
-  const newButton = <Button variant="brand" onClick={() => setCreating(true)}><Plus /> {t('spaces.asst.new')}</Button>;
+  const newButton = <Button onClick={() => setCreating(true)}><Plus /> {t('spaces.asst.new')}</Button>;
   return (
     <>
       <div className="flex flex-col gap-1">

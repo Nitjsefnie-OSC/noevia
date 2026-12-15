@@ -25,11 +25,11 @@ export function ContextMeter({ state, disabled }: { state: ContextState; disable
   const tone = view?.level === 'full' ? 'bg-danger' : view?.level === 'warn' ? 'bg-warning' : 'bg-brand';
   const canCompact = compactable && !busy && !disabled;
   return (
-    <section aria-label={t('chat.memory.title')} className="mb-2 flex flex-col gap-1.5 px-1 text-xs text-fg-muted">
+    <section aria-label={t('chat.memory.title')} className="mb-2 flex flex-col gap-1.5 px-1 text-xs text-fg-muted phone:mb-1 phone:px-0">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <Popover>
           <PopoverTrigger asChild>
-            <button type="button" className="inline-flex min-h-8 phone:min-h-touch min-w-0 items-center gap-2 rounded-md px-1.5 text-left hover:bg-hover hover:text-fg" aria-label={view ? t('chat.memory.ariaPercent', { percent: formatPct(view.percent) }) : t('chat.memory.ariaNone')}>
+            <button type="button" className="inline-flex min-h-8 phone:min-h-9 min-w-0 items-center gap-2 rounded-md px-1.5 text-left hover:bg-hover hover:text-fg phone:tap phone:px-2" aria-label={view ? t('chat.memory.ariaPercent', { percent: formatPct(view.percent) }) : t('chat.memory.ariaNone')}>
               <span>{t('chat.memory.title')}</span>
               {view && (
                 <>
