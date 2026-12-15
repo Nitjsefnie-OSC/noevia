@@ -150,6 +150,9 @@ jobs:
       # `rm -rf` inside overlay-release.sh), test_overlay_scripts, test_rclone_sync.
       - run: python3 -m unittest discover -v -s deploy/tests -p 'test_*.py'
         if: env.RUN_JOB == 'true' && matrix.group == 'rest'
+      # tools/archive-integrity: manifest-vs-disk checker for the model archive (ssh paths need GNU find, present on the runner).
+      - run: python3 tools/archive-integrity/test_archive_integrity.py
+        if: env.RUN_JOB == 'true' && matrix.group == 'rest'
       # Guard on this very workflow: its if must stay identical to the checkout's, so it runs in every group (0 s).
       - run: bash deploy/tools/test-code-actions-qualification.sh
         if: env.RUN_JOB == 'true'
