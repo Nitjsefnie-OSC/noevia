@@ -765,7 +765,7 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 /* With the Agents | Chat switch above it, the switch row is the top of the phone screen: it takes the notch inset and the page bar below it
    does not (one inset, not two), and the switch drops its own hairline so the two rows read as one header. */
 @media (max-width: 767px) {
-  .mode-header { border-bottom: 0; padding-top: env(safe-area-inset-top, 0px) }
+  .mode-container .mode-header { border-bottom: 0; padding-top: env(safe-area-inset-top, 0px) } /* beats mode-switch.css, which loads later */
   .mode-container:has(.mode-header) ~ * .top[data-mobile] { height: var(--topbar-h); padding-top: 0 }
 }
 .top[data-mobile] .title { display: block; flex: 1 1 auto; max-width: none; min-width: 0; padding: 0 var(--sp-1); font-size: 16px; font-weight: 600; letter-spacing: -.01em; opacity: 0; transform: translateY(3px); transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out) }
