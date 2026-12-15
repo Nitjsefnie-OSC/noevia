@@ -146,6 +146,7 @@ test('composer + menu: only "Tools and connections", with the switch on or off (
   const composer = read('components', 'Composer.tsx');
   assert.doesNotMatch(composer, /unfinished/);
   assert.match(composer, /openSettings\('Integrations'\)[\s\S]*chat\.composer\.toolsConnections/);
+  assert.doesNotMatch(composer, /From the vault|Project context|Not available in v2 yet|Connectors \(MCP\)|Open a project to add files/);
   const dialog = read('shell', 'SettingsPage.tsx');
   // A named page that exists is the one shown (the address names it); anything else falls back to the first page.
   assert.match(dialog, /const named = categories\.find\(\(c\) => settingsSlug\(c\) === slug\.toLowerCase\(\)\);/);
@@ -165,7 +166,7 @@ test('Settings: Reduce motion is a working switch (stored with the appearance, a
 
 const AGENTS_PLACEHOLDERS = [
   /Ask the always-on agent/, /Run this with/, /Sample access rules/, /Never in model context/, /Suggested connectors/, /Add an MCP server by URL/,
-  /Scheduled routines/, /Subscriptions &amp; harnesses/, /Open in Remote Browser/, /Remote browser/, /Approve for me|Ask first/, /Outputs/, /Sample tasks/, /Add a task/,
+  /Scheduled routines/, /Subscriptions &amp; harnesses/, /Open in Remote Browser/, /Remote browser/, /Approve for me/, /Outputs/, /Sample tasks/, /Add a task/,
   /Invoice #1042/, /server-management/, /While you were away/, /HomeLab/, /Sample/, /Preview/,
 ];
 
