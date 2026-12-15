@@ -189,7 +189,7 @@ mod tests {
                 assert!(
                     !matches!(
                         *h,
-                        "googleapis.com" | "google.com" | "anthropic.com" | "googleusercontent.com"
+                        "googleapis.com" | "google.com" | "anthropic.com" | "googleusercontent.com" | "openai.com"
                     ),
                     "{h}"
                 );
@@ -205,7 +205,7 @@ mod tests {
         assert_eq!(o, Outcome::Written);
         assert_eq!(
             a.keys().copied().collect::<Vec<_>>(),
-            vec![Cli::Claude, Cli::Agy]
+            vec![Cli::Claude, Cli::Agy, Cli::Codex]
         );
         assert!(a.values().all(|t| token_ok(t)));
         assert_ne!(a[&Cli::Claude], a[&Cli::Agy]);
