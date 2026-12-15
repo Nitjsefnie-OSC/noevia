@@ -156,6 +156,26 @@ test('opening Settings from More never changes the mode: from Agents the Agents 
   });
 });
 
+test('Stop all agents is one tap away on a phone, not in More: the Agents page menu opens the list that holds it, and it asks before stopping', async () => {
+  await withDom(server, { role: 'admin', hash: '#/agents', handler }, async (d) => {
+    await phoneShell(d, { settled: 600 });
+    assert.equal(d.q('[data-more-sheet]'), null);
+    // One tap on the menu button of the Agents page: the drawer shows the Agents list with its Stop control, ready to press.
+    await d.click(d.q('button[aria-label="Chats and projects"]'));
+    const stop = await d.waitFor(() => d.byText('[data-agent-stop] button', 'Stop all agents'), { what: 'Stop all agents in the drawer' });
+    assert.ok(stop, 'Stop all agents is in the drawer one tap from the Agents page');
+    await d.click(stop);
+    await d.waitFor(() => d.q('[role="alertdialog"]'), { what: 'the confirmation' });
+    assert.match(d.q('[role="alertdialog"]').textContent, /Stop all agents/i, 'it asks before stopping');
+  });
+  // The same from Chat: the drawer's list is the Chat list, so Stop is a Agents-mode control; More never holds it.
+  await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
+    await phoneShell(d, { settled: 600 });
+    await openMore(d);
+    assert.equal(d.byText('[data-more-sheet] button', 'Stop all agents'), undefined, 'no Stop all in More');
+  });
+});
+
 test('the Simple preset has the same bar (no Chat / Tasks / Make bar) and keeps Make in More', async () => {
   await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
     d.w.localStorage.setItem('noevia.v2.layout', JSON.stringify({ preset: 'simple' }));
