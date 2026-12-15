@@ -85,8 +85,11 @@ async function setVisible(p, visible) {
 async function measure(browser, name, hash) {
   const { ctx, p } = await open(browser, 'wide', 'light', '#/chat');
   await p.goto(`${BASE}/${hash}`);
-  const sel = hash.startsWith('#/engine') ? '[data-engine-animation] [data-silicon]' : '[data-live-panel] [data-silicon]';
-  await p.locator(sel).first().waitFor({ state: 'visible', timeout: 45000 }).catch(async (e) => { console.log(`DEBUG ${name}: url ${p.url()}; has [data-engine-animation] ${await p.locator('[data-engine-animation]').count()}, [data-silicon] ${await p.locator('[data-silicon]').count()}, [data-live-panel] ${await p.locator('[data-live-panel]').count()}; text: ${(await p.locator('body').innerText()).replace(/\s+/g, ' ').slice(0, 300)}`); throw e; });
+  if (!hash.startsWith('#/engine')) {
+    await p.locator('[data-engine-entry] button').first().click();
+  }
+  const sel = hash.startsWith('#/engine') ? '[data-engine-animation] [data-silicon]' : '[data-engine-drawer] [data-silicon]';
+  await p.locator(sel).first().waitFor({ state: 'visible', timeout: 45000 }).catch(async (e) => { console.log(`DEBUG ${name}: url ${p.url()}; has [data-engine-animation] ${await p.locator('[data-engine-animation]').count()}, [data-silicon] ${await p.locator('[data-silicon]').count()}, [data-engine-drawer] ${await p.locator('[data-engine-drawer]').count()}; text: ${(await p.locator('body').innerText()).replace(/\s+/g, ' ').slice(0, 300)}`); throw e; });
   // Count every frame callback from here on (the app asks for the next frame through the global each time, so patching after load is seen).
   await p.evaluate(() => { const orig = window.requestAnimationFrame.bind(window); window.__raf = 0; window.requestAnimationFrame = (cb) => orig((t) => { window.__raf++; cb(t); }); });
   await p.waitForTimeout(2000);

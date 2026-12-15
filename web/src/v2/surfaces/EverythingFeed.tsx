@@ -1,14 +1,18 @@
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import {
   ArrowUp,
   ArrowUpRight,
+  CalendarClock,
   Check,
   Coffee,
+  CornerDownRight,
   FileText,
+  Hash,
   ListChecks,
   MicOff,
   Paperclip,
   Pause,
+  Pencil,
   Play,
   Plus,
   RotateCw,
@@ -37,18 +41,32 @@ import { Popover, PopoverContent, PopoverTrigger } from '../components/ui/popove
 import { useIsMobile } from '../lib/use-mobile';
 import { cn } from '../lib/utils';
 import { useAgentStop } from '../shell/AgentStop';
-import { go } from '../shell/routes';
+import { go, goPath } from '../shell/routes';
 import { useShell } from '../shell/shell-context';
 import { useActiveTasks } from '../data/active-tasks';
 import {
   AgentsApiError,
-  startTaskRun,
   uploadRunAttachment,
   type AgentsBackendState,
   type AgentsSummary,
   type ApprovalState,
 } from '../data/agents-api';
+import {
+  cancelFeedProposal,
+  confirmFeedProposal,
+  fetchFeedMessages,
+  mergeFeedMessages,
+  sendFeedReply,
+  type FeedProposalStatus,
+  type FeedScheduleProposal,
+  type PersistedFeedMessage,
+} from '../data/agents-feed-reply';
+import {
+  createAgentSchedule,
+  viewerTimeZone,
+} from '../data/agents-schedules-api';
 import type { AgentTask, TaskLink } from '../data/agents-types';
+import { updateAgentChannelPersona, type AgentChannel } from '../data/agents-channels';
 import { useT } from '../i18n';
 import { formatClock } from '../i18n/format';
 import { surfaceLabel } from '../i18n/labels';
@@ -77,6 +95,10 @@ export interface EverythingFeedProps {
   renderDiff: (diff: AgentHomeDiff) => ReactNode;
   personasAvailable?: boolean;
   workflowsAvailable?: boolean;
+  /** When set, strictly scopes this feed, session turns, and composer to the isolated `#channel`. */
+  activeChannel?: AgentChannel | null;
+  /** Known user channels so `Everything` can render clickable inline `#channel` links. */
+  channels?: AgentChannel[];
 }
 
 function renderSlots(text: string, slots: Record<string, ReactNode>): ReactNode[] {
@@ -97,18 +119,31 @@ async function fileToBase64(file: File): Promise<string> {
 function InlineTaskLinks({
   links,
   runId,
+  channelLink,
   onTask,
 }: {
   links?: TaskLink[];
   runId?: string;
+  channelLink?: string | null;
   onTask: (id: string) => void;
 }) {
   const t = useT();
   const items = links ?? [];
   const hasRunLink = Boolean(runId && items.some((l) => l.id === runId));
-  if (items.length === 0 && !runId) return null;
+  if (items.length === 0 && !runId && !channelLink) return null;
   return (
     <div className="flex flex-wrap items-center gap-2 pt-1">
+      {channelLink && (
+        <button
+          type="button"
+          data-feed-channel-link={channelLink}
+          onClick={() => goPath('agents', 'channels', channelLink)}
+          className="inline-flex min-h-7 phone:min-h-touch items-center gap-1 rounded-full bg-elevated px-2.5 py-0.5 text-xs font-medium text-fg-muted transition-colors duration-instant hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <Hash className="size-3 shrink-0" aria-hidden />
+          <span className="truncate">{channelLink}</span>
+        </button>
+      )}
       {items.map((link) => (
         <button
           key={link.id}
@@ -172,7 +207,7 @@ function FeedApprovalCard({
       data-feed-card="approval"
       data-feed-id={item.id}
       className={cn(
-        'flex max-w-prose flex-col gap-3 rounded-2xl px-5 py-4',
+        'flex w-full flex-col gap-3 rounded-2xl px-5 py-4',
         state === 'open' ? 'bg-warning/10' : 'bg-surface',
       )}
     >
@@ -235,10 +270,12 @@ function FeedApprovalCard({
 
 function FeedCheckInCard({
   item,
+  channelLink,
   onTask,
   onDismiss,
 }: {
   item: EverythingFeedItem;
+  channelLink?: string | null;
   onTask: (id: string) => void;
   onDismiss: (id: string) => void;
 }) {
@@ -247,7 +284,7 @@ function FeedCheckInCard({
     <article
       data-feed-card={item.kind}
       data-feed-id={item.id}
-      className="group flex max-w-prose flex-col gap-2.5 rounded-2xl bg-surface px-5 py-4"
+      className="group flex w-full flex-col gap-2.5 rounded-2xl bg-surface px-5 py-4"
     >
       <header className="flex items-start gap-2.5">
         {item.kind === 'briefing' && <Coffee className="mt-0.5 size-4 shrink-0 text-fg-muted" strokeWidth={1.75} aria-hidden />}
@@ -286,7 +323,134 @@ function FeedCheckInCard({
         <p className="whitespace-pre-wrap break-words text-sm text-fg-muted">{item.body}</p>
       )}
 
-      <InlineTaskLinks links={item.links} runId={item.runId} onTask={onTask} />
+      <InlineTaskLinks links={item.links} runId={item.runId} channelLink={channelLink} onTask={onTask} />
+    </article>
+  );
+}
+
+function browserTimeZone(): string | undefined {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return typeof tz === 'string' && tz.trim() ? tz.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function FeedScheduleProposalCard({
+  id,
+  body,
+  proposal,
+  onStatusChange,
+}: {
+  id: string;
+  body: string;
+  proposal: FeedScheduleProposal;
+  onStatusChange?: (messageId: string, nextStatus: FeedProposalStatus) => void;
+}) {
+  const t = useT();
+  const [status, setStatus] = useState<FeedProposalStatus>(proposal.status);
+  const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setStatus(proposal.status);
+  }, [proposal.status]);
+
+  const confirm = async () => {
+    if (busyRef.current || status !== 'pending') return;
+    busyRef.current = true;
+    setBusy(true);
+    setError(null);
+    try {
+      if (proposal.id) {
+        await confirmFeedProposal(proposal.id);
+      } else {
+        await createAgentSchedule({
+          kind: proposal.kind,
+          rule: proposal.rule,
+          timezone: proposal.timezone || viewerTimeZone(),
+          ...(proposal.task ? { prompt: proposal.task } : {}),
+        });
+      }
+      setStatus('confirmed');
+      onStatusChange?.(id, 'confirmed');
+      window.dispatchEvent(new Event('noevia:agents-changed'));
+    } catch (err) {
+      setError(err instanceof Error && err.message ? err.message : t('agents.reply.scheduleFailed'));
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  };
+
+  const cancel = async () => {
+    if (busyRef.current || status !== 'pending') return;
+    busyRef.current = true;
+    setBusy(true);
+    setError(null);
+    try {
+      if (proposal.id) {
+        await cancelFeedProposal(proposal.id);
+      }
+      setStatus('cancelled');
+      onStatusChange?.(id, 'cancelled');
+    } catch (err) {
+      setError(err instanceof Error && err.message ? err.message : t('agents.reply.scheduleFailed'));
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  };
+
+  return (
+    <article
+      data-feed-card="schedule-proposal"
+      data-feed-id={id}
+      data-proposal-status={status}
+      className="flex w-full flex-col gap-3 rounded-2xl bg-surface px-5 py-4"
+    >
+      <header className="flex items-start gap-2.5">
+        <CalendarClock className="mt-0.5 size-4 shrink-0 text-brand" strokeWidth={1.75} aria-hidden />
+        <div className="min-w-0 flex-1">
+          <h3 className="text-sm font-semibold text-fg">{t('agents.reply.scheduleAskTitle')}</h3>
+          <p className="mt-0.5 text-sm text-fg-muted">{proposal.localConfirmation || proposal.confirm || body}</p>
+        </div>
+      </header>
+      {error && <p role="alert" className="text-xs text-danger">{error}</p>}
+      <div className="flex flex-wrap items-center gap-2">
+        {status === 'pending' ? (
+          <>
+            <button
+              type="button"
+              data-feed-schedule-confirm=""
+              disabled={busy}
+              onClick={() => void confirm()}
+              className="btn sm ink phone:min-h-touch"
+            >
+              {t('agents.reply.scheduleConfirm')}
+            </button>
+            <button
+              type="button"
+              data-feed-schedule-cancel=""
+              disabled={busy}
+              onClick={() => void cancel()}
+              className="btn sm ghost phone:min-h-touch"
+            >
+              {t('common.cancel')}
+            </button>
+          </>
+        ) : status === 'confirmed' ? (
+          <Badge variant="success" data-feed-schedule-confirmed="">
+            {t('agents.reply.scheduleConfirmed')}
+          </Badge>
+        ) : (
+          <Badge variant="outline" data-feed-schedule-cancelled="">
+            {t('agents.reply.scheduleCancelled')}
+          </Badge>
+        )}
+      </div>
     </article>
   );
 }
@@ -330,6 +494,8 @@ export function EverythingFeed({
   renderDiff,
   personasAvailable = false,
   workflowsAvailable = false,
+  activeChannel = null,
+  channels = [],
 }: EverythingFeedProps) {
   const t = useT();
   const shell = useShell();
@@ -339,6 +505,7 @@ export function EverythingFeed({
   const scrollRef = useRef<HTMLDivElement>(null);
   const prevLenRef = useRef(0);
   const effortName = useId();
+  const scopeKey = activeChannel ? `channel:${activeChannel.id}` : '__everything__';
 
   // Bare composer state
   const [draft, setDraft] = useState('');
@@ -351,7 +518,100 @@ export function EverythingFeed({
   const [plusOpen, setPlusOpen] = useState(false);
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
-  const [sessionTurns, setSessionTurns] = useState<SessionTurn[]>([]);
+  // Session turns & persisted feed messages are strictly partitioned by channel scope so switching channels never bleeds context.
+  const [turnsByScope, setTurnsByScope] = useState<Record<string, SessionTurn[]>>({});
+  const [messagesByScope, setMessagesByScope] = useState<Record<string, PersistedFeedMessage[]>>({});
+  const [messagesLoadingByScope, setMessagesLoadingByScope] = useState<Record<string, boolean>>({});
+  const [messagesErrorByScope, setMessagesErrorByScope] = useState<Record<string, string | null>>({});
+  const msgFetchSeqRef = useRef<Record<string, number>>({});
+  const sessionTurns = turnsByScope[scopeKey] ?? [];
+  const persistedMessages = messagesByScope[scopeKey] ?? [];
+  const messagesLoading = messagesLoadingByScope[scopeKey] ?? true;
+  const messagesError = messagesErrorByScope[scopeKey] ?? null;
+
+  const loadMessages = useCallback(async (ch: AgentChannel | null) => {
+    const targetScope = ch ? `channel:${ch.id}` : '__everything__';
+    const seq = (msgFetchSeqRef.current[targetScope] ?? 0) + 1;
+    msgFetchSeqRef.current[targetScope] = seq;
+    setMessagesLoadingByScope((prev) => ({ ...prev, [targetScope]: true }));
+    try {
+      const msgs = await fetchFeedMessages(ch?.name ?? null);
+      if (msgFetchSeqRef.current[targetScope] !== seq) return;
+      setMessagesByScope((prev) => ({
+        ...prev,
+        [targetScope]: mergeFeedMessages(prev[targetScope] ?? [], msgs),
+      }));
+      setMessagesErrorByScope((prev) => ({ ...prev, [targetScope]: null }));
+    } catch {
+      if (msgFetchSeqRef.current[targetScope] !== seq) return;
+      setMessagesErrorByScope((prev) => ({ ...prev, [targetScope]: t('agents.reply.messagesLoadFailed') }));
+    } finally {
+      if (msgFetchSeqRef.current[targetScope] === seq) {
+        setMessagesLoadingByScope((prev) => ({ ...prev, [targetScope]: false }));
+      }
+    }
+  }, [t]);
+
+  useEffect(() => {
+    void loadMessages(activeChannel);
+    const onChanged = () => { void loadMessages(activeChannel); };
+    window.addEventListener('noevia:agents-changed', onChanged);
+    return () => {
+      window.removeEventListener('noevia:agents-changed', onChanged);
+    };
+  }, [activeChannel?.id, activeChannel?.name, loadMessages]);
+
+  // Reset cached scope state when a channel is deleted so recreating a channel with the same slug starts clean.
+  useEffect(() => {
+    const validScopes = new Set(['__everything__', ...channels.map((c) => `channel:${c.id}`)]);
+    setMessagesByScope((prev) => {
+      const stale = Object.keys(prev).filter((k) => !validScopes.has(k));
+      if (stale.length === 0) return prev;
+      const next = { ...prev };
+      for (const k of stale) delete next[k];
+      return next;
+    });
+    setTurnsByScope((prev) => {
+      const stale = Object.keys(prev).filter((k) => !validScopes.has(k));
+      if (stale.length === 0) return prev;
+      const next = { ...prev };
+      for (const k of stale) delete next[k];
+      return next;
+    });
+  }, [channels]);
+
+  const handleProposalStatusChange = useCallback(
+    (messageId: string, nextStatus: FeedProposalStatus) => {
+      const targetScope = scopeKey;
+      // Invalidate any in-flight GET snapshot started before this confirm/cancel decision.
+      msgFetchSeqRef.current[targetScope] = (msgFetchSeqRef.current[targetScope] ?? 0) + 1;
+      setMessagesByScope((prev) => {
+        const list = prev[targetScope] ?? [];
+        return {
+          ...prev,
+          [targetScope]: list.map((m) => (
+            m.id === messageId && m.proposal
+              ? { ...m, proposal: { ...m.proposal, status: nextStatus } }
+              : m
+          )),
+        };
+      });
+    },
+    [scopeKey],
+  );
+
+  // Channel specialty editor state
+  const [editingPersona, setEditingPersona] = useState(false);
+  const [personaDraft, setPersonaDraft] = useState('');
+  const [personaBusy, setPersonaBusy] = useState(false);
+  const [personaError, setPersonaError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setEditingPersona(false);
+    setPersonaError(null);
+    setPersonaDraft(activeChannel?.personaPrompt ?? '');
+    prevLenRef.current = 0;
+  }, [activeChannel?.id, activeChannel?.personaPrompt]);
 
   // Feed control state
   const [ctlBusy, setCtlBusy] = useState<'brief' | 'pause' | null>(null);
@@ -365,9 +625,19 @@ export function EverythingFeed({
   const selectedHarness = choices.find((h) => h.id === provider && taskHarnessOk(h.id) && h.available && (h.signedIn || h.localEndpoint));
   const efforts = { auto: t('agents.draft.auto'), low: t('agents.draft.low'), high: t('agents.draft.high') };
 
+  const knownChannelNames = useMemo(() => new Set(channels.map((c) => c.name)), [channels]);
+  const scopedFeedItems = useMemo(
+    () => (activeChannel ? feedItems.filter((f) => f.channel === activeChannel.name) : feedItems),
+    [feedItems, activeChannel],
+  );
+  const scopedRuns = useMemo(
+    () => (activeChannel ? runs.filter((r) => r.channel === activeChannel.name) : runs),
+    [runs, activeChannel],
+  );
+
   const timeline = useMemo(
-    () => buildEverythingTimeline(feedItems, sessionTurns, (ms) => formatClock(new Date(ms), t.locale)),
-    [feedItems, sessionTurns, t.locale],
+    () => buildEverythingTimeline(scopedFeedItems, sessionTurns, (ms) => formatClock(new Date(ms), t.locale), persistedMessages),
+    [scopedFeedItems, sessionTurns, persistedMessages, t.locale],
   );
   useEffect(() => {
     const el = scrollRef.current;
@@ -375,18 +645,21 @@ export function EverythingFeed({
       el.scrollTop = el.scrollHeight;
     }
     prevLenRef.current = timeline.length;
-  }, [timeline.length]);
+  }, [timeline.length, scopeKey]);
   const tasksSummary = useMemo(
-    () => countTasksPanelSummary(runs, feedItems, liveCode.tasks),
-    [runs, feedItems, liveCode.tasks],
+    () => countTasksPanelSummary(scopedRuns, scopedFeedItems, activeChannel ? [] : liveCode.tasks),
+    [scopedRuns, scopedFeedItems, activeChannel, liveCode.tasks],
   );
 
-  const errorText = backend.error || liveCode.error || null;
+  const errorText = backend.error || (!activeChannel ? liveCode.error : null) || messagesError || null;
   const paused = backend.settings?.paused === true;
-  const initialLoading = backend.loading && !summary && timeline.length === 0 && !errorText;
+  // Show a loading state while switching channels or on initial fetch (never flash empty placeholder while feed or messages load).
+  const initialLoading = (backend.loading || messagesLoading) && timeline.length === 0 && !errorText;
   const isEmpty = !initialLoading && !errorText && timeline.length === 0;
   const compactDrawer = shell.isMobile || shell.isTablet;
-  const hasRunning = runs.some((r) => r.state === 'running' || r.state === 'queued')
+  // Stop all agents is always global: keep it one tap away on phones whenever ANY run is active across any channel.
+  const hasRunning = (summary?.running ?? 0) > 0
+    || runs.some((r) => r.state === 'running' || r.state === 'queued')
     || liveCode.tasks.some((task) => task.status === 'running');
 
   const submit = async (e?: FormEvent) => {
@@ -396,36 +669,78 @@ export function EverythingFeed({
     setPlusOpen(false);
     setSending(true);
     setSendError(null);
+    const targetScope = scopeKey;
     try {
-      const { runId } = await startTaskRun({
-        prompt,
+      const tz = browserTimeZone();
+      const res = await sendFeedReply({
+        text: prompt,
+        channel: activeChannel?.name ?? null,
+        ...(tz ? { timezone: tz } : {}),
         harness: 'auto',
         effort: effort === 'auto' ? 'medium' : effort,
         approval,
       });
       const failedFiles: string[] = [];
-      for (const file of files) {
-        try {
-          const dataBase64 = await fileToBase64(file);
-          await uploadRunAttachment(runId, {
-            name: file.name,
-            contentType: file.type || 'application/octet-stream',
-            dataBase64,
-          });
-        } catch {
-          failedFiles.push(file.name);
+      const hadAttachments = files.length > 0;
+      const canUploadAttachments = res.action === 'task' && Boolean(res.runId);
+      const keepsAttachments = hadAttachments && !canUploadAttachments;
+      if (canUploadAttachments && res.runId) {
+        for (const file of files) {
+          try {
+            const dataBase64 = await fileToBase64(file);
+            await uploadRunAttachment(res.runId, {
+              name: file.name,
+              contentType: file.type || 'application/octet-stream',
+              dataBase64,
+            });
+          } catch {
+            failedFiles.push(file.name);
+          }
         }
       }
       setDraft('');
-      setFiles([]);
-      setSessionTurns((prev) => [...prev, { id: `${runId}-${Date.now()}`, prompt, createdAt: Date.now(), runId }]);
-      if (failedFiles.length) setSendError(t('agents.draft.attachFailed', { names: failedFiles.join(', ') }));
+      if (!keepsAttachments) setFiles([]);
+      const incoming = [res.userMessage, res.replyMessage].filter(
+        (m): m is PersistedFeedMessage => Boolean(m),
+      );
+      if (incoming.length > 0) {
+        setMessagesByScope((prev) => ({
+          ...prev,
+          [targetScope]: mergeFeedMessages(prev[targetScope] ?? [], incoming),
+        }));
+      } else if (res.runId) {
+        const rid = res.runId;
+        setTurnsByScope((prev) => ({
+          ...prev,
+          [targetScope]: [...(prev[targetScope] ?? []), { id: `${rid}-${Date.now()}`, prompt, createdAt: Date.now(), runId: rid }],
+        }));
+      }
+      if (failedFiles.length) {
+        setSendError(t('agents.draft.attachFailed', { names: failedFiles.join(', ') }));
+      } else if (keepsAttachments) {
+        setSendError(t('agents.reply.attachmentsKept'));
+      }
       window.dispatchEvent(new Event('noevia:agents-changed'));
       void backend.refresh();
     } catch (err) {
       setSendError(err instanceof AgentsApiError && err.message ? err.message : t('agents.draft.sendFailed'));
     } finally {
       setSending(false);
+    }
+  };
+
+  const savePersona = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!activeChannel || personaBusy) return;
+    setPersonaBusy(true);
+    setPersonaError(null);
+    try {
+      await updateAgentChannelPersona(activeChannel.id, personaDraft);
+      setEditingPersona(false);
+    } catch (err) {
+      setPersonaError(err instanceof Error ? err.message : t('agents.ctl.failed'));
+    } finally {
+      setPersonaBusy(false);
     }
   };
 
@@ -469,12 +784,14 @@ export function EverythingFeed({
   const handleRetry = () => {
     void backend.refresh();
     void liveCode.refresh();
+    void loadMessages(activeChannel);
   };
 
   return (
     <div
       data-agent-home=""
       data-everything-feed=""
+      data-active-channel={activeChannel?.name ?? undefined}
       data-empty={isEmpty ? 'true' : undefined}
       data-agent-empty={isEmpty ? 'true' : undefined}
       aria-label={t('agents.home.homeAria')}
@@ -535,20 +852,84 @@ export function EverythingFeed({
 
           {dismissError && <p role="alert" className="text-center text-xs text-danger">{dismissError}</p>}
 
-          {isEmpty ? (
+          {activeChannel && (
+            <header data-channel-header={activeChannel.name} className="flex w-full flex-col gap-2 rounded-2xl bg-surface px-5 py-4">
+              <div className="flex flex-wrap items-center gap-2">
+                <Hash className="size-4 shrink-0 text-brand" strokeWidth={1.75} aria-hidden />
+                <h1 className="font-display text-lg font-medium text-fg">{activeChannel.name}</h1>
+                <span className="rounded-full bg-elevated px-2.5 py-0.5 text-xs text-fg-muted">
+                  {t('agents.channel.isolatedNote')}
+                </span>
+                <button
+                  type="button"
+                  data-channel-edit-persona=""
+                  onClick={() => { setEditingPersona((v) => !v); setPersonaDraft(activeChannel.personaPrompt); setPersonaError(null); }}
+                  className="ml-auto inline-flex min-h-7 phone:min-h-touch items-center gap-1 rounded-md px-2 text-xs text-fg-muted hover:bg-hover hover:text-fg"
+                >
+                  <Pencil className="size-3" aria-hidden />
+                  <span>{t('agents.channel.editPersona')}</span>
+                </button>
+              </div>
+              {!editingPersona && activeChannel.personaPrompt && (
+                <p data-channel-persona-text="" className="text-xs text-fg-muted">
+                  <span className="font-medium text-fg">{t('agents.channel.specialtyLabel')}:</span> {activeChannel.personaPrompt}
+                </p>
+              )}
+              {editingPersona && (
+                <form data-channel-persona-form="" onSubmit={(e) => void savePersona(e)} className="flex flex-col gap-2 pt-1">
+                  <textarea
+                    rows={2}
+                    maxLength={4096}
+                    data-channel-persona-input=""
+                    value={personaDraft}
+                    onChange={(e) => setPersonaDraft(e.target.value)}
+                    placeholder={t('agents.channel.personaPlaceholder')}
+                    aria-label={t('agents.channel.personaPlaceholder')}
+                    className="w-full resize-none rounded-lg bg-field px-3 py-2 text-xs text-fg outline-none focus:ring-2 focus:ring-brand placeholder:text-fg-muted"
+                  />
+                  {personaError && <p role="alert" className="text-xs text-danger">{personaError}</p>}
+                  <div className="flex items-center gap-2">
+                    <button type="submit" data-channel-persona-save="" disabled={personaBusy} className="btn sm ink">
+                      {t('agents.channel.savePersona')}
+                    </button>
+                    <button type="button" onClick={() => setEditingPersona(false)} className="btn sm ghost">
+                      {t('common.cancel')}
+                    </button>
+                  </div>
+                </form>
+              )}
+            </header>
+          )}
+
+          {initialLoading ? (
+            <section data-feed-loading="" role="status" className="flex flex-col items-center gap-2 py-14 text-center">
+              <p className="text-sm text-fg-muted">{activeChannel ? t('agents.channel.loading') : t('agents.feed.loading')}</p>
+            </section>
+          ) : isEmpty ? (
             <section data-everything-empty="" className="flex flex-col items-center gap-3 py-14 text-center">
-              <NoeviaMark data-agent-mark="" className="size-7 text-fg" />
-              <h1 className="font-display text-2xl font-medium text-fg">{t('agents.feed.emptyTitle')}</h1>
-              <p className="max-w-md text-sm text-fg-muted">{t('agents.feed.emptyBody')}</p>
-              <BriefingScheduleLine />
+              {!activeChannel && <NoeviaMark data-agent-mark="" className="size-7 text-fg" />}
+              {activeChannel ? (
+                <>
+                  <h2 className="font-display text-xl font-medium text-fg">{t('agents.channel.emptyTitle', { name: activeChannel.name })}</h2>
+                  <p className="max-w-md text-sm text-fg-muted">{t('agents.channel.emptyBody')}</p>
+                </>
+              ) : (
+                <>
+                  <h1 className="font-display text-2xl font-medium text-fg">{t('agents.feed.emptyTitle')}</h1>
+                  <p className="max-w-md text-sm text-fg-muted">{t('agents.feed.emptyBody')}</p>
+                  <BriefingScheduleLine />
+                </>
+              )}
             </section>
           ) : (
             <>
-              <header className="flex flex-col items-center gap-1 text-center">
-                <NoeviaMark data-agent-mark="" className="size-6 text-fg" />
-                <h1 className="sr-only">{t('agents.title')}</h1>
-                <BriefingScheduleLine />
-              </header>
+              {!activeChannel && (
+                <header className="flex flex-col items-center gap-1 text-center">
+                  <NoeviaMark data-agent-mark="" className="size-6 text-fg" />
+                  <h1 className="sr-only">{t('agents.title')}</h1>
+                  <BriefingScheduleLine />
+                </header>
+              )}
 
               <div role="feed" aria-label={t('agents.feed.aria')} data-feed-stream="" className="flex flex-col gap-4">
                 {timeline.map((entry) => (
@@ -568,6 +949,7 @@ export function EverythingFeed({
                       ) : (
                         <FeedCheckInCard
                           item={entry.item}
+                          channelLink={!activeChannel && entry.item.channel && knownChannelNames.has(entry.item.channel) ? entry.item.channel : null}
                           onTask={onTask}
                           onDismiss={(id) => void handleDismiss(id)}
                         />
@@ -577,9 +959,50 @@ export function EverythingFeed({
                     {entry.kind === 'user' && (
                       <div
                         data-feed-card="user"
-                        className="ml-auto max-w-prose rounded-2xl bg-elevated px-4 py-2.5 text-sm text-fg"
+                        className="ml-auto max-w-lg rounded-2xl bg-elevated px-4 py-2.5 text-sm text-fg"
                       >
                         {entry.prompt}
+                      </div>
+                    )}
+
+                    {entry.kind === 'schedule-proposal' && (
+                      <FeedScheduleProposalCard
+                        id={entry.id}
+                        body={entry.body}
+                        proposal={entry.proposal}
+                        onStatusChange={handleProposalStatusChange}
+                      />
+                    )}
+
+                    {entry.kind === 'agent-steer' && (
+                      <div
+                        data-feed-card={entry.steerable ? 'agent-steer' : 'agent-steer-unavailable'}
+                        role="status"
+                        className="flex w-full flex-wrap items-center gap-2 rounded-2xl bg-surface px-5 py-3.5 text-sm text-fg-muted"
+                      >
+                        <CornerDownRight className="size-4 shrink-0 text-brand" aria-hidden />
+                        <span>{entry.steerable ? t('agents.reply.steered') : (entry.body || t('agents.reply.steerUnavailable'))}</span>
+                        {!activeChannel && entry.targetChannel && knownChannelNames.has(entry.targetChannel) && (
+                          <button
+                            type="button"
+                            data-feed-channel-link={entry.targetChannel}
+                            onClick={() => goPath('agents', 'channels', entry.targetChannel!)}
+                            className="inline-flex min-h-7 phone:min-h-touch items-center gap-1 rounded-full bg-elevated px-2.5 py-0.5 text-xs font-medium text-fg-muted hover:bg-hover hover:text-fg"
+                          >
+                            <Hash className="size-3 shrink-0" aria-hidden />
+                            <span>{entry.targetChannel}</span>
+                          </button>
+                        )}
+                        {entry.runId && (
+                          <a
+                            href={`#/agents/tasks/${encodeURIComponent(entry.runId)}`}
+                            data-draft-open-task=""
+                            onClick={(ev) => { ev.preventDefault(); onTask(entry.runId!); }}
+                            className="font-medium text-brand underline underline-offset-2 hover:text-fg"
+                          >
+                            {t('agents.feed.inspectRun')}
+                          </a>
+                        )}
                       </div>
                     )}
 
@@ -587,18 +1010,31 @@ export function EverythingFeed({
                       <div
                         data-feed-card="agent-route"
                         role="status"
-                        className="max-w-prose rounded-2xl bg-surface px-5 py-3.5 text-sm text-fg-muted"
+                        className="flex w-full flex-wrap items-center gap-2 rounded-2xl bg-surface px-5 py-3.5 text-sm text-fg-muted"
                       >
-                        {t('agents.feed.routedStarted')}{' '}
-                        <a
-                          href={`#/agents/tasks/${encodeURIComponent(entry.runId)}`}
-                          data-draft-open-task=""
-                          onClick={(ev) => { ev.preventDefault(); onTask(entry.runId); }}
-                          className="font-medium text-brand underline underline-offset-2 hover:text-fg"
-                        >
-                          {t('agents.draft.openTask')}
-                        </a>
-                        .
+                        {!activeChannel && entry.targetChannel && knownChannelNames.has(entry.targetChannel) && (
+                          <button
+                            type="button"
+                            data-feed-channel-link={entry.targetChannel}
+                            onClick={() => goPath('agents', 'channels', entry.targetChannel!)}
+                            className="inline-flex min-h-7 phone:min-h-touch items-center gap-1 rounded-full bg-elevated px-2.5 py-0.5 text-xs font-medium text-fg-muted hover:bg-hover hover:text-fg"
+                          >
+                            <Hash className="size-3 shrink-0" aria-hidden />
+                            <span>{entry.targetChannel}</span>
+                          </button>
+                        )}
+                        <span>
+                          {t('agents.feed.routedStarted')}{' '}
+                          <a
+                            href={`#/agents/tasks/${encodeURIComponent(entry.runId)}`}
+                            data-draft-open-task=""
+                            onClick={(ev) => { ev.preventDefault(); onTask(entry.runId); }}
+                            className="font-medium text-brand underline underline-offset-2 hover:text-fg"
+                          >
+                            {t('agents.draft.openTask')}
+                          </a>
+                          .
+                        </span>
                       </div>
                     )}
                   </div>
@@ -843,7 +1279,7 @@ export function EverythingFeed({
                   void submit();
                 }
               }}
-              placeholder={t('agents.feed.composerPlaceholder')}
+              placeholder={activeChannel ? t('agents.channel.composerPlaceholder', { name: activeChannel.name }) : t('agents.feed.composerPlaceholder')}
               className="max-h-32 min-h-8 min-w-0 flex-1 resize-none bg-transparent py-1.5 text-sm text-fg outline-none placeholder:text-fg-subtle"
             />
 

@@ -25,7 +25,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../componen
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../components/ui/dropdown-menu';
 import { cancelTask } from '../../shared/code/api';
 import { useActiveTasks } from '../data/active-tasks';
-import { startTaskRun } from '../data/agents-api';
+import { AGENTS_CHANGED, startTaskRun } from '../data/agents-api';
 import {
   createAgentSchedule,
   deleteAgentSchedule,
@@ -60,6 +60,8 @@ export interface TasksPanelProps {
   onCancelRun: (id: string) => Promise<void>;
   onArchiveRun: (id: string, archived?: boolean) => Promise<void>;
   onRefresh: () => Promise<void>;
+  /** When set, strictly scopes the panel and quick-add to this `#channel`. */
+  channelName?: string | null;
 }
 
 const TABS: readonly { id: TasksPanelTab; key: 'agents.tasksPanel.tabAll' | 'agents.tasksPanel.tabSuggested' | 'agents.tasksPanel.tabScheduled' }[] = [
@@ -253,6 +255,7 @@ export function TasksPanel({
   onCancelRun,
   onArchiveRun,
   onRefresh,
+  channelName = null,
 }: TasksPanelProps) {
   const t = useT();
   const liveCode = useActiveTasks();
@@ -309,9 +312,21 @@ export function TasksPanel({
     }
   }, [tab, schedules, schedulesLoading, schedulesError, loadSchedules]);
 
+  const scopedRuns = useMemo(
+    () => (channelName ? runs.filter((r) => r.channel === channelName) : runs),
+    [runs, channelName],
+  );
+  const scopedFeed = useMemo(
+    () => (channelName ? feedItems.filter((f) => f.channel === channelName) : feedItems),
+    [feedItems, channelName],
+  );
   const groups = useMemo(
-    () => buildTasksPanelGroups(runs, feedItems, { query, filter, codeTasks: liveCode.tasks }),
-    [runs, feedItems, query, filter, liveCode.tasks],
+    () => buildTasksPanelGroups(scopedRuns, scopedFeed, {
+      query,
+      filter,
+      codeTasks: channelName ? [] : liveCode.tasks,
+    }),
+    [scopedRuns, scopedFeed, query, filter, channelName, liveCode.tasks],
   );
 
   const filteredSchedules = useMemo(() => {
@@ -333,10 +348,16 @@ export function TasksPanel({
     setAddError(null);
     setStartedRunId(null);
     try {
-      const { runId } = await startTaskRun({ prompt, harness: 'auto', approval: 'ask' });
+      const { runId } = await startTaskRun({
+        prompt,
+        harness: 'auto',
+        approval: 'ask',
+        ...(channelName ? { channel: channelName } : {}),
+      });
       setDraft('');
       setStartedRunId(runId);
       setImportantOpen(true);
+      window.dispatchEvent(new Event(AGENTS_CHANGED));
       await onRefresh();
     } catch (err) {
       setAddError(err instanceof Error ? err.message : t('agents.tasksPanel.addFailed'));
@@ -799,6 +820,11 @@ export function TasksPanel({
 
       {tab === 'scheduled' && (
         <section data-tasks-view="scheduled" aria-label={t('agents.tasksPanel.tabScheduled')} className="flex flex-col gap-2">
+          {channelName && (
+            <p data-schedules-global-note="" className="px-1 text-xs text-fg-subtle">
+              {t('agents.tasksPanel.schedulesGlobalNote')}
+            </p>
+          )}
           {schedulesLoading && schedules === null && (
             <p role="status" className="px-1 py-3 text-xs text-fg-subtle">{t('agents.tasksPanel.scheduleLoading')}</p>
           )}

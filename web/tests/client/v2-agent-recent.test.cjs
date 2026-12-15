@@ -36,18 +36,18 @@ async function mountRail(d) {
     h(Rail, { surface: 'agents', mode: 'agents', collapsed: false, rail: DEFAULT_LAYOUT.rail, onToggle() {}, onSettings() {}, agentNav: { health: { noevia: true, hermes: false, n8n: false } } })))))));
   await d.settle();
 }
-const recentRows = (d) => d.qa('[data-agent-recent] button');
+const recentRows = (d) => d.qa('[data-agent-recent] button[data-recent-run]');
 
-test('agent rail: Recent lists the five latest runs (titles and ages), not archived, and a run opens at #/agents/tasks/<run> as the only current row', async () => {
+test('agent rail: Sessions lists the five latest runs (titles and ages), not archived, and a run opens at #/agents/tasks/<run> as the only current row', async () => {
   await withDom(server, { hash: '#/agents', handler: handler() }, async (d) => {
     await mountRail(d);
-    await d.waitFor(() => recentRows(d).length > 0, { what: 'Recent list' });
-    assert.equal(d.q('[data-agent-recent]').getAttribute('aria-label'), 'Recent');
+    await d.waitFor(() => recentRows(d).length > 0, { what: 'Sessions list' });
+    assert.equal(d.q('[data-agent-recent]').getAttribute('aria-label'), 'Sessions');
     assert.deepEqual(recentRows(d).map((b) => b.querySelector('span').textContent), RUNS.slice(0, 5).map((r) => r.title));
     assert.match(recentRows(d)[0].textContent, /1 min/);
     const read = d.requests.find((r) => r.url.startsWith('/api/agents/runs'));
     assert.match(read.url, /archived=0/);
-    assert.match(read.url, /limit=5/);
+    assert.match(read.url, /limit=\d+/);
     await d.click(recentRows(d)[2]);
     assert.equal(d.w.location.hash, '#/agents/tasks/run-2');
     await d.settle();

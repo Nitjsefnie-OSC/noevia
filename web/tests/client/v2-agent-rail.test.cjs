@@ -35,29 +35,29 @@ async function mountRail(d, props) {
 
 const rowText = (d) => [...d.qa('nav[data-rail-mode] .side-top button, nav[data-rail-mode] [data-rail-list] > div > .nav-i, nav[data-rail-mode] [data-rail-list] > .nav-i')].map((b) => b.textContent.trim()).filter((t) => t && !/^Search chats/.test(t));
 
-test('agents list: New task is the one entry for starting a task, Tasks is the task list, Workflows shows only while n8n answers, and Hermes and Models are not rows', async () => {
+test('agents list: exact 3 top items (Everything, Tasks, Make); Hermes and Models are not rows', async () => {
   await withDom(server, { hash: '#/agents', handler }, async (d) => {
     await mountRail(d, { agentNav: { health: { noevia: true, hermes: true, n8n: true } } });
     await d.waitFor(() => d.q('[data-rail-list="agents"]'), { what: 'agents list' });
-    assert.deepEqual(rowText(d), ['New task', 'Tasks', 'Workflows'], 'Hermes is in the top app bar only and Models is the Engine pill');
+    assert.deepEqual(rowText(d), ['Everything', 'Tasks', 'Make'], 'exact 3 top items: Everything, Tasks, Make');
     const tasks = d.byText('nav[data-rail-mode] button', 'Tasks');
-    assert.equal(d.byText('nav[data-rail-mode] button', 'New task').getAttribute('aria-current'), 'page', 'New task is current on the Agents home');
+    assert.equal(d.byText('nav[data-rail-mode] button', 'Everything').getAttribute('aria-current'), 'page', 'Everything is current on the Agents home');
     assert.notEqual(tasks.getAttribute('aria-current'), 'page', 'Tasks is not the home page, so it is not current there');
     await d.click(tasks);
     await d.settle(60);
-    assert.equal(d.w.location.hash, '#/agents/tasks', 'Tasks opens the task list, a different page from New task');
+    assert.equal(d.w.location.hash, '#/agents/tasks', 'Tasks opens the task list, a different page from Everything');
     assert.equal(d.byText('nav[data-rail-mode] button', 'Tasks').getAttribute('aria-current'), 'page', 'Tasks is current on the task list');
 
-    await d.click(d.byText('nav button', 'Workflows'));
-    assert.equal(d.w.location.hash, '#/agents/workflows', 'Workflows opens the native #/agents/workflows surface');
+    await d.click(d.byText('nav button', 'Make'));
+    assert.equal(d.w.location.hash, '#/make', 'Make opens #/make');
 
-    await d.click(d.byText('nav button', 'New task'));
+    await d.click(d.byText('nav button', 'Everything'));
     assert.equal(d.w.location.hash, '#/agents');
   });
   await withDom(server, { hash: '#/agents', handler }, async (d) => {
     await mountRail(d, { agentNav: { health: { noevia: true, hermes: false, n8n: false } } });
     await d.waitFor(() => d.q('[data-rail-list="agents"]'), { what: 'agents list' });
-    assert.deepEqual(rowText(d), ['New task', 'Tasks'], 'Workflows is absent while n8n does not answer');
+    assert.deepEqual(rowText(d), ['Everything', 'Tasks', 'Make'], 'same 3 top items regardless of n8n');
   });
 });
 

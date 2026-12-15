@@ -93,19 +93,21 @@ test('no More fold and no Models, Hermes, Scheduled or Assistants rows, in Chat 
   }
 });
 
-test('Agents: New task starts a task (the composer), Tasks is the list (#/agents/tasks, #3962); Chat has neither', async () => {
+test('Agents: Everything, Tasks and Make are the 3 top rail entries; Chat has none of them', async () => {
   await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
     await mountShell(d);
-    assert.deepEqual(railButtons(d).filter((n) => n === 'New task' || n === 'Tasks'), [], 'Chat has no task entries');
+    assert.deepEqual(railButtons(d).filter((n) => n === 'Everything' || n === 'Tasks' || n === 'Make'), [], 'Chat has no Agents top entries');
     await d.click(d.byText('[data-mode="agent"]', 'Agents'));
     await d.waitFor(() => rail(d)?.getAttribute('data-rail-mode') === 'agents', { what: 'the Agents rail' });
-    assert.deepEqual(railButtons(d).filter((n) => n === 'New task' || n === 'Tasks'), ['New task', 'Tasks'], 'one entry to start a task, one for the list');
+    assert.deepEqual(railButtons(d).filter((n) => n === 'Everything' || n === 'Tasks' || n === 'Make'), ['Everything', 'Tasks', 'Make'], 'exact 3 top entries in Agents mode');
     d.w.location.hash = '#/agents/tasks';
     await d.settle(60);
-    await d.click(d.byText('nav[data-rail-mode] button', 'New task'));
-    assert.equal(d.w.location.hash, '#/agents', 'New task goes to the composer');
+    await d.click(d.byText('nav[data-rail-mode] button', 'Everything'));
+    assert.equal(d.w.location.hash, '#/agents', 'Everything goes to the feed and composer');
     await d.click(d.byText('nav[data-rail-mode] button', 'Tasks'));
     assert.equal(d.w.location.hash, '#/agents/tasks', 'Tasks goes to the list');
+    await d.click(d.byText('nav[data-rail-mode] button', 'Make'));
+    assert.equal(d.w.location.hash, '#/make', 'Make opens #/make');
   });
 });
 
@@ -188,13 +190,11 @@ test('the rail Search button opens the same palette (and the Rail has no inline 
   });
 });
 
-test('Simple and Pro bars: the same fixed modes under the same names, and no second Engine entry', async () => {
+test('No duplicate Simple bar, no sidebar waveform icon, and no second Engine entry in Pro bar (L43)', async () => {
   const src = fs.readFileSync(path.join(V2, 'shell', 'AppShell.tsx'), 'utf8');
-  const simple = src.slice(src.indexOf("layout.preset === 'simple' && !isMobile"), src.indexOf('{notice && ('));
-  assert.match(simple, /t\(MODE_LABEL\.agent\)/, 'the Simple bar says Agents, with the switch\'s own label');
-  assert.match(simple, /t\(MODE_LABEL\.classic\)/, 'and Chat');
-  assert.match(simple, /surfaceLabel\(t, 'diary'\)/, 'and Diary');
-  assert.doesNotMatch(simple, /rail\.agent\.tasks/, 'it no longer says "Tasks" for the Agents mode');
+  assert.doesNotMatch(src, /data-simple-bar/, 'the duplicate second mode row is removed');
+  const railSrc = fs.readFileSync(path.join(V2, 'shell', 'Rail.tsx'), 'utf8');
+  assert.doesNotMatch(railSrc, /data-live-panel-toggle/, 'the duplicate sidebar waveform icon is removed');
   const pro = src.slice(src.indexOf('data-pro-status-bar'), src.indexOf('</main>'));
   assert.doesNotMatch(pro, /data-pro-status-engine|go\('engine'/, 'the Pro bar has no Engine button: the pill at the top right is the one entry');
   await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
@@ -217,7 +217,10 @@ test('the Engine pill is always drawn, for everyone, whether the engine is up or
       assert.match(pill.textContent, /Models/, 'one name for the page: Models');
       assert.doesNotMatch(pill.textContent, /Engine/);
       await d.click(pill);
-      assert.equal(d.w.location.hash, '#/engine');
+      assert.equal(d.w.location.hash, '#/chat', 'clicking the Engine pill opens the drawer over the current page without navigating away');
+      const settingsBtn = await d.waitFor(() => d.q('[data-engine-drawer-settings]'), { what: 'Engine drawer Model settings button', timeout: 3000 });
+      await d.click(settingsBtn);
+      assert.equal(d.w.location.hash, '#/engine', 'Model settings button navigates to #/engine');
     });
   }
 });

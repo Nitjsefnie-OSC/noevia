@@ -12,8 +12,8 @@ import { useT } from '../i18n';
  * (raised shadow, full radius) without leaving the topbar's flex row, so there is no overlay or
  * stacking value.
  */
-function TogglePill({ label, hint, icon: Icon, on, onChange, compact, plain }: {
-  label: string; hint: string; icon: typeof Cpu; on: boolean; onChange: (v: boolean) => void; compact: boolean;
+function TogglePill({ label, hint, icon: Icon, on, expanded, controls, onChange, compact, plain }: {
+  label: string; hint: string; icon: typeof Cpu; on: boolean; expanded?: boolean; controls?: string; onChange: (v: boolean) => void; compact: boolean;
   /** A notice button, not a switch: no pressed state, the label stands alone. */
   plain?: boolean;
 }) {
@@ -21,7 +21,9 @@ function TogglePill({ label, hint, icon: Icon, on, onChange, compact, plain }: {
   const pill = (
     <button
       type="button"
-      aria-pressed={plain ? undefined : on}
+      aria-expanded={expanded}
+      aria-controls={controls}
+      aria-pressed={expanded !== undefined ? undefined : (plain ? undefined : on)}
       aria-label={plain ? label : on ? t('chat.engine.on', { label }) : t('chat.engine.off', { label })}
       onClick={() => onChange(!on)}
       className={cn(
@@ -52,12 +54,25 @@ function TogglePill({ label, hint, icon: Icon, on, onChange, compact, plain }: {
  */
 export function QuickToggles() {
   const t = useT();
-  const { isMobile } = useShell();
+  const { isMobile, engineDrawerOpen, toggleEngineDrawer } = useShell();
   const stats = useEngineStats();
+  const openDrawer = () => {
+    if (toggleEngineDrawer) toggleEngineDrawer();
+    else go('engine');
+  };
   return (
     <div role="group" aria-label={t('chat.engine.togglesGroup')} className="flex items-center gap-1.5" data-engine-entry="">
-      {/* The engine pill shows the server's real state and opens the Engine page; it cannot start or stop the engine from here. */}
-      <TogglePill label={t('chat.engine.label')} hint={stats ? (stats.up ? t('chat.engine.hintUp') : t('chat.engine.hintDown')) : t('chat.engine.hintOpen')} icon={Cpu} on={!!stats?.up} onChange={() => go('engine')} compact={isMobile} />
+      {/* The single Engine entry: shows the server's real status light and opens the right-side Engine drawer (bottom sheet on phone). */}
+      <TogglePill
+        label={t('chat.engine.label')}
+        hint={stats ? (stats.up ? t('chat.engine.hintUp') : t('chat.engine.hintDown')) : t('chat.engine.hintOpen')}
+        icon={Cpu}
+        on={!!stats?.up}
+        expanded={toggleEngineDrawer ? !!engineDrawerOpen : undefined}
+        controls={toggleEngineDrawer && engineDrawerOpen ? 'v2-engine-drawer' : undefined}
+        onChange={openDrawer}
+        compact={isMobile}
+      />
     </div>
   );
 }
