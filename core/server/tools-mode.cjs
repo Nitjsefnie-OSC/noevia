@@ -131,6 +131,33 @@ function isPublicToolName(name, boxes) {
 /** Whether a toolbox may be offered to a hybrid cloud route that has no per-chat allowCloud grant. */
 function isPrivateDataBox(id) { return !CLOUD_SAFE_BOXES.has(id); }
 
+// L38 F8: the toolboxes that read the owner's own personal data: the Diary, the storage files box, Google Drive and
+// every Nextcloud box. Narrower than "private" (isPrivateDataBox: anything not cloud-safe). The Rust front has the
+// same set (rs/crates/chat-egress `PERSONAL_BOXES` and `is_personal_box`); tools-mode-personal.test.cjs checks the
+// two lists are equal, so changing one without the other fails CI.
+// The boxes known to read none of the person's own data. Every other id is personal (deny by default), so a box
+// added later stays out of everyday chats until it is listed here on purpose. The Rust front's
+// `chat_egress::NON_PERSONAL_BOXES` is the same list; tools-mode-personal.test.cjs fails if they differ.
+const NON_PERSONAL_BOXES = new Set(['core', 'project-docs', 'web-search', 'web-crawl', 'offline-wikipedia']);
+function isPersonalBox(id) { return typeof id === 'string' && !NON_PERSONAL_BOXES.has(id); }
+
+/**
+ * L38 F8: whether box `id` may be offered, as the Rust front's `ToolPolicy::allows`. With `gate` off (the default)
+ * everything is allowed, which is the behaviour before this. With it on: a box the person turned off (`off`, never
+ * `core`) is never offered, and a personal box is offered only in the Diary (`diaryContext`), when the person picked
+ * it for this turn or project (`explicit`), or when it is in their saved opt-in (`personalOn`).
+ * Privacy invariant: outside the Diary, wording never brings a personal box in.
+ *
+ * @param {string} id
+ * @param {{ gate?: boolean, diaryContext?: boolean, personalOn?: string[], off?: string[], explicit?: boolean }} policy
+ */
+function boxAllowed(id, policy = {}) {
+  if (!policy || !policy.gate) return true;
+  if (id !== 'core' && Array.isArray(policy.off) && policy.off.includes(id)) return false;
+  return !isPersonalBox(id) || policy.explicit === true || policy.diaryContext === true
+    || (Array.isArray(policy.personalOn) && policy.personalOn.includes(id));
+}
+
 const possessive = (words) => new RegExp(`\\b(?:my|our)\\s+(?:[\\w-]+\\s+){0,2}(?:${words})\\b`, 'i');
 const bare = (words) => new RegExp(`\\b(?:${words})\\b`, 'i');
 
@@ -189,7 +216,7 @@ function automaticEligible(box, { connectorBoxes, isWriteTool, ready, privateDat
  *   model is local (no external provider, no cloud route, the default provider).
  * @returns {string[]}
  */
-function automaticAdditions({ message, base = [], boxes, connectorBoxes, isWriteTool, ready = () => true, privateData = false, max = MAX_ADDED, carried = [] }) {
+function automaticAdditions({ message, base = [], boxes, connectorBoxes, isWriteTool, ready = () => true, privateData = false, max = MAX_ADDED, carried = [], allow = () => true }) {
   const have = new Set(base);
   const byId = new Map((Array.isArray(boxes) ? boxes : []).filter((b) => b && typeof b.id === 'string').map((b) => [b.id, b]));
   const out = [];
@@ -203,6 +230,7 @@ function automaticAdditions({ message, base = [], boxes, connectorBoxes, isWrite
   for (const id of [...own, ...keep]) {
     if (out.length >= max) break;
     if (have.has(id) || out.includes(id) || !byId.has(id)) continue;
+    if (!allow(id)) continue; // L38 F8: a personal box the person has not switched on, or a box they turned off
     if (automaticEligible(byId.get(id), { connectorBoxes, isWriteTool, ready, privateData })) out.push(id);
   }
   return out;
@@ -303,4 +331,5 @@ function createAutomaticToolsReady({ getStorage, originAllowed }) {
 module.exports = { toolsModeOf, initialToolsMode, gateSaysToolNeeded, toolCapableRoute, FALLBACK_ROLES,
   automaticBoxesFor, automaticEligible, automaticAdditions, carriedPublicBoxes, CARRY_USER_TURNS, orderWithAdditions, wantsWeb, MAX_ADDED, PUBLIC_BOXES,
   CLOUD_SAFE_BOXES, PRIVATE_CORE_TOOLS, HEALTH_PUBLIC_BOXES, isPrivateDataBox, isPublicToolName,
+  NON_PERSONAL_BOXES, isPersonalBox, boxAllowed,
   nextcloudStorageConnected, createAutomaticToolsReady };
