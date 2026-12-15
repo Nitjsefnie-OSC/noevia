@@ -57,6 +57,8 @@ pub enum Error {
     Unavailable,
     /// The file's schema is newer than this build.
     SchemaTooNew,
+    /// A unique constraint failed (for example, duplicate channel name for the same user).
+    Conflict,
 }
 
 impl std::fmt::Display for Error {
@@ -64,6 +66,7 @@ impl std::fmt::Display for Error {
         f.write_str(match self {
             Error::Unavailable => "agents store unavailable",
             Error::SchemaTooNew => "agents store schema is newer than this build",
+            Error::Conflict => "agents store conflict",
         })
     }
 }
@@ -395,17 +398,23 @@ impl Store {
     }
 
     pub fn open_file(path: &Path) -> Result<Store> {
-        let conn = Connection::open(path)?;
+        let mut conn = Connection::open(path)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
-        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if version > SCHEMA {
-            return Err(Error::SchemaTooNew);
+        {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+            if version > SCHEMA {
+                return Err(Error::SchemaTooNew);
+            }
+            if version < SCHEMA {
+                tx.execute_batch(SCHEMA_SQL)?;
+                migrate_agent_channels_v3(&tx)?;
+                tx.pragma_update(None, "user_version", SCHEMA)?;
+            }
+            tx.commit()?;
         }
-        conn.execute_batch(SCHEMA_SQL)?;
-        migrate_agent_channels_v3(&conn)?;
-        conn.pragma_update(None, "user_version", SCHEMA)?;
         Ok(Store {
             conn: Mutex::new(conn),
         })
@@ -1282,15 +1291,15 @@ fn migrate_agent_channels_v3(conn: &Connection) -> Result<()> {
     }
     // Backfill any pre-v3 channel rows with deterministic 1:1 isolated backing store identifiers.
     conn.execute(
-        "UPDATE agent_channels SET project_id = 'chanproj_' || id WHERE project_id = ''",
+        "UPDATE agent_channels SET project_id = 'chanproj_' || id WHERE project_id IS NULL OR project_id = ''",
         [],
     )?;
     conn.execute(
-        "UPDATE agent_channels SET memory_namespace = 'chan:' || user_id || ':' || id WHERE memory_namespace = ''",
+        "UPDATE agent_channels SET memory_namespace = 'chan:' || user_id || ':' || id WHERE memory_namespace IS NULL OR memory_namespace = ''",
         [],
     )?;
     conn.execute(
-        "UPDATE agent_channels SET worker_lane = 'lane_' || id WHERE worker_lane = ''",
+        "UPDATE agent_channels SET worker_lane = 'lane_' || id WHERE worker_lane IS NULL OR worker_lane = ''",
         [],
     )?;
     Ok(())
@@ -1330,29 +1339,30 @@ pub struct Channel {
 
 impl Store {
     pub fn list_channels(&self, user: &str) -> Result<Vec<Channel>> {
-        let conn = self.conn.lock().unwrap();
-        let mut st = conn.prepare(&format!(
-            "SELECT {CHANNEL_COLS} FROM agent_channels WHERE user_id = ?1 ORDER BY created_at ASC, id ASC"
-        ))?;
-        let rows = st.query_map([user], channel_of)?;
-        let mut out = Vec::new();
-        for row in rows {
-            out.push(row?);
-        }
-        Ok(out)
+        self.with(|conn| {
+            let mut st = conn.prepare(&format!(
+                "SELECT {CHANNEL_COLS} FROM agent_channels WHERE user_id = ?1 ORDER BY created_at ASC, id ASC"
+            ))?;
+            let rows = st.query_map([user], channel_of)?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            Ok(out)
+        })
     }
 
     pub fn channel_by_name(&self, user: &str, name: &str) -> Result<Option<Channel>> {
-        let conn = self.conn.lock().unwrap();
-        conn.query_row(
-            &format!(
-                "SELECT {CHANNEL_COLS} FROM agent_channels WHERE user_id = ?1 AND name = ?2"
-            ),
-            rusqlite::params![user, name],
-            channel_of,
-        )
-        .optional()
-        .map_err(Error::from)
+        self.with(|conn| {
+            conn.query_row(
+                &format!(
+                    "SELECT {CHANNEL_COLS} FROM agent_channels WHERE user_id = ?1 AND name = ?2"
+                ),
+                rusqlite::params![user, name],
+                channel_of,
+            )
+            .optional()
+        })
     }
 
     pub fn create_channel(&self, user: &str, name: &str, now: i64) -> Result<Channel> {
@@ -1370,8 +1380,8 @@ impl Store {
         let project_id = format!("chanproj_{id}");
         let memory_namespace = format!("chan:{user}:{id}");
         let worker_lane = format!("lane_{id}");
-        let conn = self.conn.lock().unwrap();
-        conn.execute(
+        let conn = self.conn.lock().map_err(|_| Error::Unavailable)?;
+        match conn.execute(
             "INSERT INTO agent_channels(id, user_id, name, created_at, project_id, memory_namespace, persona_prompt, worker_lane) \
              VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             rusqlite::params![
@@ -1384,17 +1394,24 @@ impl Store {
                 persona_prompt,
                 worker_lane
             ],
-        )?;
-        Ok(Channel {
-            id,
-            user_id: user.to_owned(),
-            name: name.to_owned(),
-            created_at: now,
-            project_id,
-            memory_namespace,
-            persona_prompt: persona_prompt.to_owned(),
-            worker_lane,
-        })
+        ) {
+            Ok(_) => Ok(Channel {
+                id,
+                user_id: user.to_owned(),
+                name: name.to_owned(),
+                created_at: now,
+                project_id,
+                memory_namespace,
+                persona_prompt: persona_prompt.to_owned(),
+                worker_lane,
+            }),
+            Err(rusqlite::Error::SqliteFailure(err, _))
+                if err.code == rusqlite::ErrorCode::ConstraintViolation =>
+            {
+                Err(Error::Conflict)
+            }
+            Err(e) => Err(Error::from(e)),
+        }
     }
 
     pub fn update_channel_persona(
@@ -1403,30 +1420,31 @@ impl Store {
         id: &str,
         persona_prompt: &str,
     ) -> Result<Option<Channel>> {
-        let conn = self.conn.lock().unwrap();
-        let n = conn.execute(
-            "UPDATE agent_channels SET persona_prompt = ?1 WHERE id = ?2 AND user_id = ?3",
-            rusqlite::params![persona_prompt, id, user],
-        )?;
-        if n == 0 {
-            return Ok(None);
-        }
-        conn.query_row(
-            &format!("SELECT {CHANNEL_COLS} FROM agent_channels WHERE id = ?1 AND user_id = ?2"),
-            rusqlite::params![id, user],
-            channel_of,
-        )
-        .optional()
-        .map_err(Error::from)
+        self.with(|conn| {
+            let n = conn.execute(
+                "UPDATE agent_channels SET persona_prompt = ?1 WHERE id = ?2 AND user_id = ?3",
+                rusqlite::params![persona_prompt, id, user],
+            )?;
+            if n == 0 {
+                return Ok(None);
+            }
+            conn.query_row(
+                &format!("SELECT {CHANNEL_COLS} FROM agent_channels WHERE id = ?1 AND user_id = ?2"),
+                rusqlite::params![id, user],
+                channel_of,
+            )
+            .optional()
+        })
     }
 
     pub fn delete_channel(&self, user: &str, id: &str) -> Result<bool> {
-        let conn = self.conn.lock().unwrap();
-        let n = conn.execute(
-            "DELETE FROM agent_channels WHERE id = ?1 AND user_id = ?2",
-            rusqlite::params![id, user],
-        )?;
-        Ok(n > 0)
+        self.with(|conn| {
+            let n = conn.execute(
+                "DELETE FROM agent_channels WHERE id = ?1 AND user_id = ?2",
+                rusqlite::params![id, user],
+            )?;
+            Ok(n > 0)
+        })
     }
 }
 
@@ -1462,6 +1480,11 @@ mod channel_migration_tests {
             .expect("create finance");
         assert_eq!(ch_a.name, "ops");
         assert_eq!(ch_a.persona_prompt, "Handle infrastructure tasks only.");
+        assert_eq!(
+            store.create_channel("u1", "ops", 1_700_000_000_002),
+            Err(Error::Conflict),
+            "duplicate channel for same user must return Error::Conflict"
+        );
         assert_ne!(ch_a.project_id, ch_b.project_id, "each channel has its own 1:1 project backing store");
         assert_ne!(ch_a.memory_namespace, ch_b.memory_namespace, "each channel has its own memory namespace");
         assert_ne!(ch_a.worker_lane, ch_b.worker_lane, "each channel has its own worker lane");

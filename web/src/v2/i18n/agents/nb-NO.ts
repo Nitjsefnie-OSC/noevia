@@ -370,6 +370,10 @@ export const NB_NO_AGENTS: Record<AgentsKey, string> = {
   "agents.channel.notFound": "Denne kanalen finnes ikke lenger.",
   "agents.channel.backToEverything": "Tilbake til Alt",
   "agents.channel.emptyTitle": "Klar i #{name}",
-  "agents.channel.emptyBody": "Arbeidet her holder seg i egen kontekst og eget minne uten å påvirke andre kanaler.",
+  "agents.channel.emptyBody": "Arbeid her holdes til denne kanalens feed, oppgaver og spesialområde, uten å blandes med andre kanaler.",
   "agents.channel.specialtyLabel": "Spesialområde",
+  "agents.err.channelNotFound": "Fant ikke den kanalen.",
+  "agents.channel.loading": "Laster kanal…",
+  "agents.channel.loadFailed": "Kunne ikke laste kanaler akkurat nå.",
+  "agents.tasksPanel.schedulesGlobalNote": "Tidsplaner gjelder på tvers av alle kanaler.",
 };

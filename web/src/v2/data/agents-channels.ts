@@ -33,7 +33,7 @@ export function parseChannel(raw: unknown): AgentChannel | null {
     name,
     createdAt: typeof o.createdAt === 'number' && Number.isFinite(o.createdAt) ? o.createdAt : 0,
     projectId: typeof o.projectId === 'string' && o.projectId ? o.projectId : `chanproj_${id}`,
-    memoryNamespace: typeof o.memoryNamespace === 'string' && o.memoryNamespace ? o.memoryNamespace : `chan:${id}`,
+    memoryNamespace: typeof o.memoryNamespace === 'string' && o.memoryNamespace ? o.memoryNamespace : `chan:self:${id}`,
     personaPrompt: typeof o.personaPrompt === 'string' ? o.personaPrompt : '',
     workerLane: typeof o.workerLane === 'string' && o.workerLane ? o.workerLane : `lane_${id}`,
   };
@@ -49,9 +49,11 @@ export function parseChannelsResponse(raw: unknown): AgentChannel[] {
   });
 }
 
+export const RESERVED_CHANNEL_SLUGS = new Set(['brief', 'tasks', 'all', 'everything']);
+
 export function isValidChannelName(name: string): boolean {
   const s = name.trim();
-  return s.length >= 1 && s.length <= 40 && /^[A-Za-z0-9_-]+$/.test(s);
+  return s.length >= 1 && s.length <= 40 && /^[A-Za-z0-9_-]+$/.test(s) && !RESERVED_CHANNEL_SLUGS.has(s.toLowerCase());
 }
 
 export async function fetchAgentChannels(): Promise<AgentChannel[] | null> {

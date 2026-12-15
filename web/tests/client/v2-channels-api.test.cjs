@@ -13,13 +13,15 @@ async function mountMake(d) {
   const { SessionContext } = await d.ssr('/src/v2/data/session.tsx');
   const { UnfinishedProvider } = await d.ssr('/src/v2/lib/unfinished.tsx');
   const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
+  const { AgentsAvailabilityOverride } = await d.ssr('/src/v2/data/agents-availability.tsx');
   const h = d.React.createElement;
   const session = { user: { id: 'admin-1', username: 'qaadmin', role: 'admin', displayName: 'QA Admin' }, authenticated: true };
   await d.mount(
     h(SessionContext.Provider, { value: session },
       h(UnfinishedProvider, null,
         h(WorkspaceProvider, null,
-          h(MakeSurface, null))))
+          h(AgentsAvailabilityOverride, { value: { available: true, settled: true } },
+            h(MakeSurface, null)))))
   );
   await d.settle();
 }

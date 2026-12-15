@@ -370,6 +370,10 @@ export const DE_DE_AGENTS: Record<AgentsKey, string> = {
   "agents.channel.notFound": "Dieser Kanal ist nicht mehr da.",
   "agents.channel.backToEverything": "Zurück zu Alles",
   "agents.channel.emptyTitle": "Bereit in #{name}",
-  "agents.channel.emptyBody": "Arbeit hier bleibt im eigenen Kontext und Speicher — ohne andere Kanäle zu beeinflussen.",
+  "agents.channel.emptyBody": "Arbeit hier bleibt auf Feed, Aufgaben und Spezialgebiet dieses Kanals beschränkt und vermischt sich nicht mit anderen Kanälen.",
   "agents.channel.specialtyLabel": "Spezialgebiet",
+  "agents.err.channelNotFound": "Dieser Kanal wurde nicht gefunden.",
+  "agents.channel.loading": "Kanal wird geladen…",
+  "agents.channel.loadFailed": "Kanäle konnten gerade nicht geladen werden.",
+  "agents.tasksPanel.schedulesGlobalNote": "Zeitpläne gelten kanalübergreifend.",
 };

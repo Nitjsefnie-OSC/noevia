@@ -2517,7 +2517,7 @@ http.createServer(async (req, res) => {
       });
     }
     if (p === '/api/agents/feed' && req.method === 'GET') {
-      const ch = url.searchParams.get('channel') || '';
+      const ch = (url.searchParams.get('channel') || '').trim().toLowerCase();
       const before = Number(url.searchParams.get('before')) || Infinity;
       const limit = Number(url.searchParams.get('limit') || 50);
       const all = state.agentsFeed.filter((f) => (!ch || f.channel === ch) && !f.dismissedAt && f.createdAt < before).sort((x, y) => y.createdAt - x.createdAt);
@@ -2553,7 +2553,8 @@ http.createServer(async (req, res) => {
     if (p === '/api/channels' && req.method === 'POST') {
       if (!state.agentsChannels) state.agentsChannels = [];
       const raw = typeof b.name === 'string' ? b.name.trim().toLowerCase() : '';
-      if (!raw || raw.length > 40 || !/^[a-z0-9_-]+$/.test(raw)) return json({ error: 'bad channel name', code: 'bad_channel_name' }, 400);
+      if (!raw || raw.length > 40 || !/^[a-z0-9_-]+$/.test(raw) || ['brief', 'tasks', 'all', 'everything'].includes(raw)) return json({ error: 'bad channel name', code: 'bad_channel_name' }, 400);
+      if (typeof b.personaPrompt === 'string' && b.personaPrompt.trim().length > 4096) return json({ error: 'personaPrompt too long', code: 'bad_persona_prompt' }, 400);
       if (state.agentsChannels.some((c) => c.name === raw)) return json({ error: 'already exists', code: 'conflict' }, 409);
       const id = `ch_${hex().slice(0, 12)}`;
       const ch = {
@@ -2568,7 +2569,8 @@ http.createServer(async (req, res) => {
     if ((m = /^\/api\/channels\/([^/]+)$/.exec(p)) && req.method === 'PATCH') {
       const ch = (state.agentsChannels || []).find((c) => c.id === m[1]);
       if (!ch) return json({ error: 'not found' }, 404);
-      ch.personaPrompt = typeof b.personaPrompt === 'string' ? b.personaPrompt.trim() : '';
+      if (typeof b.personaPrompt !== 'string' || b.personaPrompt.trim().length > 4096) return json({ error: 'bad personaPrompt', code: 'bad_persona_prompt' }, 400);
+      ch.personaPrompt = b.personaPrompt.trim();
       return json({ channel: ch });
     }
     if ((m = /^\/api\/channels\/([^/]+)$/.exec(p)) && req.method === 'DELETE') {
@@ -2581,7 +2583,7 @@ http.createServer(async (req, res) => {
       state.agentsLog.list.push(Date.now());
       const st = url.searchParams.get('state') || '';
       const arch = url.searchParams.get('archived') || '0';
-      const ch = url.searchParams.get('channel') || '';
+      const ch = (url.searchParams.get('channel') || '').trim().toLowerCase();
       if (st && !['queued', 'running', 'needs-input', 'done', 'failed', 'cancelled', 'interrupted'].includes(st)) return json({ error: 'bad state', code: 'bad_query' }, 400);
       if (!['0', '1', 'all'].includes(arch)) return json({ error: 'bad archived', code: 'bad_query' }, 400);
       const limit = Number(url.searchParams.get('limit') || 50);
@@ -2620,7 +2622,17 @@ http.createServer(async (req, res) => {
         const title = prompt.split(/\r?\n/).map((l) => l.trim()).find(Boolean)?.slice(0, 80) || 'Task';
         if (!state.qaTaskAttachments) state.qaTaskAttachments = new Map();
         state.qaTaskAttachments.set(id, []);
-        const runChannel = typeof b.channel === 'string' && b.channel.trim() ? b.channel.trim().toLowerCase() : 'tasks';
+        let runChannel = 'tasks';
+        if (typeof b.channel === 'string' && b.channel.trim()) {
+          const norm = b.channel.trim().toLowerCase();
+          if (norm.length > 40 || !/^[a-z0-9_-]+$/.test(norm) || ['brief', 'tasks', 'all', 'everything'].includes(norm)) {
+            return json({ error: 'Invalid channel name.', code: 'bad_channel' }, 400);
+          }
+          if (state.agentsChannels && !state.agentsChannels.some((c) => c.name === norm)) {
+            return json({ error: 'Channel not found.', code: 'channel_not_found' }, 404);
+          }
+          runChannel = norm;
+        }
         state.agentsRuns.unshift({
           id, title, channel: runChannel, state: 'queued', elapsedMs: 0, bucket: 'active', trigger: 'manual', kind: 'task',
           createdAt: Date.now(), archived: false, startedAt: 0,

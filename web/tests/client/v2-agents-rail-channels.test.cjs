@@ -1,7 +1,7 @@
 'use strict';
 // L41 PR D3: 3-item Agents rail (Everything / Tasks / Make), isolated #Channels with 1:1 backing store,
-// Sessions list with Show all, cross-channel isolation in EverythingFeed + TasksPanel,
-// aligned feed card width (w-full matching bare composer max-w-chat), and Usage today reachable in Models > Usage.
+// server-scoped ?channel= queries, deep-link loading & 5xx error states, Sessions with Show all,
+// global mobile Stop all agents, reserved slug guards, aligned feed card width, and standalone AgentsUsageCard.
 if (!globalThis.DOMRect) {
   globalThis.DOMRect = class {
     constructor(x = 0, y = 0, w = 0, h = 0) {
@@ -14,7 +14,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { startServer, withDom } = require('./v2-dom-harness.cjs');
+const { startServer, withDom, json } = require('./v2-dom-harness.cjs');
 
 let server;
 test.before(async () => { server = await startServer(); });
@@ -59,17 +59,40 @@ const FEED = [
   },
 ];
 
-function makeServer({ channels = CHANNELS, runs = RUNS, feed = FEED, settings = { paused: false, fullAuto: false, dailyTokenCap: 300000, usedToday: 1240, runTokenCap: 50000, maxRunSecs: 300 } } = {}) {
+function makeServer({
+  channels = CHANNELS,
+  runs = RUNS,
+  feed = FEED,
+  channelsResponse = null,
+  settings = { paused: false, fullAuto: false, dailyTokenCap: 300000, usedToday: 1240, runTokenCap: 50000, maxRunSecs: 300 },
+  summaryRunning = 1,
+} = {}) {
   let chList = channels.map((c) => ({ ...c }));
-  const calls = { runPosts: [], channelCreates: [], channelPatches: [], channelDeletes: [] };
+  const calls = {
+    runPosts: [],
+    channelCreates: [],
+    channelPatches: [],
+    channelDeletes: [],
+    feedQueries: [],
+    runQueries: [],
+  };
   const handler = (rel, method, body) => {
-    if (rel === '/api/features') return { flags: { agents: true, codeHarness: true }, features: [] };
-    if (rel === '/api/workspace') return { projects: [], freeChats: [] };
-    if (rel.startsWith('/api/agents/summary')) {
-      return { needsYou: 1, unread: 2, running: 1, since: now - 3600_000, away: { finished: 1, outputs: 0, needs: 1, lines: [] }, agent: { name: 'Noevia agent', status: 'running', last: now - 5000 } };
+    const parsedUrl = new URL(rel, 'http://localhost');
+    const p = parsedUrl.pathname;
+    if (p === '/api/features') return { flags: { agents: true, codeHarness: true }, features: [] };
+    if (p === '/api/workspace') return { projects: [], freeChats: [] };
+    if (p === '/api/agents/summary') {
+      return {
+        needsYou: 1, unread: 2, running: summaryRunning, since: now - 3600_000,
+        away: { finished: 1, outputs: 0, needs: 1, lines: [] },
+        agent: { name: 'Noevia agent', status: summaryRunning > 0 ? 'running' : 'idle', last: now - 5000 },
+      };
     }
-    if (rel === '/api/channels' && method === 'GET') return { channels: chList };
-    if (rel === '/api/channels' && method === 'POST') {
+    if (p === '/api/channels' && method === 'GET') {
+      if (channelsResponse) return channelsResponse();
+      return { channels: chList };
+    }
+    if (p === '/api/channels' && method === 'POST') {
       calls.channelCreates.push(body);
       const id = `ch_new_${chList.length + 1}`;
       const created = {
@@ -80,7 +103,7 @@ function makeServer({ channels = CHANNELS, runs = RUNS, feed = FEED, settings = 
       chList = [...chList, created];
       return { channel: created };
     }
-    const patchMatch = /^\/api\/channels\/([^/]+)$/.exec(rel);
+    const patchMatch = /^\/api\/channels\/([^/]+)$/.exec(p);
     if (patchMatch && method === 'PATCH') {
       calls.channelPatches.push({ id: patchMatch[1], body });
       chList = chList.map((c) => (c.id === patchMatch[1] ? { ...c, personaPrompt: body.personaPrompt || '' } : c));
@@ -91,18 +114,30 @@ function makeServer({ channels = CHANNELS, runs = RUNS, feed = FEED, settings = 
       chList = chList.filter((c) => c.id !== patchMatch[1]);
       return { deleted: true };
     }
-    if (rel.startsWith('/api/agents/feed')) return { items: feed, next: null };
-    if (rel === '/api/agents/runs' && method === 'POST') {
+    // Honour ?channel= server-side just like the Rust backend
+    if (p === '/api/agents/feed' && method === 'GET') {
+      const ch = (parsedUrl.searchParams.get('channel') || '').trim().toLowerCase();
+      calls.feedQueries.push(ch || null);
+      const filtered = ch ? feed.filter((f) => f.channel === ch) : feed;
+      return { items: filtered, next: null };
+    }
+    if (p === '/api/agents/runs' && method === 'POST') {
       calls.runPosts.push(body);
       return { runId: `r-new-${calls.runPosts.length}` };
     }
-    if (rel.startsWith('/api/agents/runs') && method === 'GET') return { runs };
-    if (rel === '/api/agents/settings') return settings;
-    if (rel.startsWith('/api/agents/briefing/schedule')) return { schedule: { enabled: true, hour: 8, minute: 0, timezone: 'America/New_York', days: [1, 2, 3, 4, 5] } };
-    if (rel === '/api/agents/browser/sessions') return { enabled: false, sessions: [] };
-    if (rel.startsWith('/api/code/active')) return { tasks: [], total: 0 };
-    if (rel.startsWith('/api/code/harnesses')) return { harnesses: [] };
-    if (rel.startsWith('/api/usage')) {
+    if (p === '/api/agents/runs' && method === 'GET') {
+      const ch = (parsedUrl.searchParams.get('channel') || '').trim().toLowerCase();
+      calls.runQueries.push(ch || null);
+      const filtered = ch ? runs.filter((r) => r.channel === ch) : runs;
+      return { runs: filtered };
+    }
+    if (p === '/api/agents/settings') return settings;
+    if (p === '/api/agents/briefing/schedule') return { schedule: { enabled: true, hour: 8, minute: 0, timezone: 'America/New_York', days: [1, 2, 3, 4, 5] } };
+    if (p === '/api/agents/schedules' && method === 'GET') return { schedules: [] };
+    if (p === '/api/agents/browser/sessions') return { enabled: false, sessions: [] };
+    if (p === '/api/code/active') return { tasks: [], total: 0 };
+    if (p === '/api/code/harnesses') return { harnesses: [] };
+    if (p === '/api/usage') {
       return {
         allTime: { replies: 10, input: 1000, output: 500 },
         last7: { replies: 5, input: 500, output: 250 },
@@ -144,16 +179,24 @@ async function mountRail(d, hash = '#/agents') {
               h(Rail, {
                 surface: 'agents', mode: 'agents', collapsed: false,
                 rail: DEFAULT_LAYOUT.rail,
-                agentNav: { health: { noevia: true, hermes: true, n8n: true } },
+                agentNav: { recent: 'show' },
                 onToggle() {}, onSettings() {},
               })))))),
   );
   await d.settle(200);
 }
 
-async function mountAgents(d, hash = '#/agents') {
+async function mountAgents(d, hash = '#/agents', { isMobile = false } = {}) {
   ensureDomShims(d);
   d.w.location.hash = hash;
+  if (isMobile) {
+    Object.defineProperty(d.w, 'innerWidth', { value: 390, configurable: true });
+    d.w.matchMedia = (q) => ({
+      matches: q.includes('max-width') || q.includes('767') || q.includes('768'),
+      media: q,
+      addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {},
+    });
+  }
   (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
   const { AgentsSurface } = await d.ssr('/src/v2/surfaces/Agents.tsx');
   const { ShellContext } = await d.ssr('/src/v2/shell/shell-context.tsx');
@@ -164,7 +207,7 @@ async function mountAgents(d, hash = '#/agents') {
   const { DEFAULT_LAYOUT } = await d.ssr('/src/v2/shell/layout-model.ts');
   const { TooltipProvider } = await d.ssr('/src/v2/components/ui/tooltip.tsx');
   const shell = {
-    isMobile: false, isTablet: false, inspectorOpen: true, setInspectorOpen() {},
+    isMobile, isTablet: false, inspectorOpen: !isMobile, setInspectorOpen() {},
     openHistory() {}, openSettings() {}, layout: DEFAULT_LAYOUT, setLayout() {},
   };
   const h = d.React.createElement;
@@ -179,10 +222,20 @@ async function mountAgents(d, hash = '#/agents') {
   await d.settle(200);
 }
 
-test('Agents rail has exact 3 top items (Everything / Tasks / Make), #Channels with create, and Sessions with Show all', async () => {
+test('Agents rail has exact 3 top items (Everything / Tasks / Make), #Channels with anchor active highlight + reserved-slug guard, and Sessions with Show all', async () => {
   const { handler, calls } = makeServer();
-  await withDom(server, { role: 'admin', hash: '#/agents', handler }, async (d) => {
-    await mountRail(d, '#/agents');
+  await withDom(server, { role: 'admin', hash: '#/agents/channels/OPS', handler }, async (d) => {
+    const chMod = await d.ssr('/src/v2/data/agents-channels.ts');
+    for (const reserved of ['brief', 'tasks', 'all', 'everything', 'BRIEF']) {
+      assert.equal(chMod.isValidChannelName(reserved), false, `reserved slug ${reserved} must be rejected`);
+    }
+    assert.equal(chMod.isValidChannelName('homelab'), true);
+
+    await d.ssr('/src/v2/i18n/agents/index.ts');
+    const parseMod = await d.ssr('/src/v2/data/agents-parse.ts');
+    assert.match(parseMod.describeAgentsError(404, 'channel_not_found', 'Channel not found.'), /channel/i);
+
+    await mountRail(d, '#/agents/channels/OPS');
     await d.waitFor(() => d.q('[data-rail-channel="ops"]'), { what: '#ops channel in rail' });
 
     // Exactly 3 top items: Everything, Tasks, Make
@@ -191,15 +244,19 @@ test('Agents rail has exact 3 top items (Everything / Tasks / Make), #Channels w
       .filter((t) => t && !/^Search chats/.test(t));
     assert.deepEqual(topRows, ['Everything', 'Tasks', 'Make']);
 
-    // #Channels listed in rail and clicking opens #/agents/channels/<slug>
-    assert.ok(d.q('[data-rail-channel="ops"]'));
-    assert.ok(d.q('[data-rail-channel="finance"]'));
-    await d.click(d.q('[data-rail-channel="ops"]'));
-    assert.equal(d.w.location.hash, '#/agents/channels/ops');
+    // Active #channel link uses <a aria-current="page"> and matches uppercase #/agents/channels/OPS
+    const opsLink = d.q('a[data-rail-channel="ops"]');
+    assert.ok(opsLink, 'channel row renders an <a> link for .recent:has(a[aria-current="page"])');
+    assert.equal(opsLink.getAttribute('aria-current'), 'page', 'uppercase hash matches lowercase channel slug');
+
+    await d.click(d.q('[data-rail-channel="finance"]'));
+    assert.equal(d.w.location.hash, '#/agents/channels/finance');
 
     // Create a new isolated channel inline from the rail + button
     await d.click(d.q('[data-rail-add-channel]'));
     await d.waitFor(() => d.q('[data-rail-channel-form]'), { what: 'inline channel create form' });
+    assert.equal(d.q('[data-rail-channel-name]').getAttribute('maxlength'), '40');
+    assert.equal(d.q('[data-rail-channel-persona]').getAttribute('maxlength'), '4096');
     await d.setValue(d.q('[data-rail-channel-name]'), 'homelab');
     await d.setValue(d.q('[data-rail-channel-persona]'), 'Home server checks only.');
     await d.click(d.q('[data-rail-channel-submit]'));
@@ -216,7 +273,7 @@ test('Agents rail has exact 3 top items (Everything / Tasks / Make), #Channels w
   });
 });
 
-test('channel isolation: #ops and #finance strictly scope feed, session turns, composer dispatch, persona edit, and Tasks panel', async () => {
+test('channel isolation: server ?channel= queries, feed/turns/composer/persona/Tasks scoping, and global Scheduled note', async () => {
   const { handler, calls } = makeServer();
   await withDom(server, { role: 'admin', hash: '#/agents/channels/ops', handler }, async (d) => {
     await mountAgents(d, '#/agents/channels/ops');
@@ -224,11 +281,20 @@ test('channel isolation: #ops and #finance strictly scope feed, session turns, c
     const feed = d.q('[data-everything-feed]');
     const panel = d.q('[data-tasks-panel]');
 
+    // Server-side ?channel=ops MUST be passed to both /api/agents/feed and /api/agents/runs
+    assert.ok(calls.feedQueries.includes('ops'), `expected ?channel=ops on /api/agents/feed, got ${JSON.stringify(calls.feedQueries)}`);
+    assert.ok(calls.runQueries.includes('ops'), `expected ?channel=ops on /api/agents/runs, got ${JSON.stringify(calls.runQueries)}`);
+
     // #ops sees only #ops feed and #ops runs (never #finance!)
     assert.ok(feed.querySelector('[data-feed-id="f-ops"]'), '#ops check-in visible');
     assert.equal(feed.querySelector('[data-feed-id="f-fin"]'), null, '#finance check-in isolated from #ops');
     assert.ok(panel.querySelector('[data-tasks-panel-row="r-ops-1"]'), '#ops run in Tasks panel');
     assert.equal(panel.querySelector('[data-tasks-panel-row="r-fin-1"]'), null, '#finance run isolated from #ops Tasks panel');
+
+    // Scheduled tab inside channel view is explicitly labelled as global
+    await d.click(panel.querySelector('[data-tasks-tab="scheduled"]'));
+    await d.waitFor(() => panel.querySelector('[data-schedules-global-note]'), { what: 'global schedules note in channel view' });
+    await d.click(panel.querySelector('[data-tasks-tab="all"]'));
 
     // Composer placeholder names #ops and sends channel: "ops"
     const box = d.q('textarea#agent-home-draft');
@@ -239,19 +305,21 @@ test('channel isolation: #ops and #finance strictly scope feed, session turns, c
     assert.equal(calls.runPosts[0].channel, 'ops');
     await d.waitFor(() => feed.querySelector('[data-feed-card="user"]'), { what: 'user bubble in #ops' });
 
-    // Inline persona edit sends PATCH /api/channels/ch_ops
+    // Inline persona edit sends PATCH /api/channels/ch_ops with maxLength=4096
     await d.click(d.q('[data-channel-edit-persona]'));
+    assert.equal(d.q('[data-channel-persona-input]').getAttribute('maxlength'), '4096');
     await d.setValue(d.q('[data-channel-persona-input]'), 'Focus on storage and SMART checks.');
     await d.click(d.q('[data-channel-persona-save]'));
     await d.waitFor(() => calls.channelPatches.length === 1, { what: 'PATCH /api/channels/ch_ops' });
     assert.equal(calls.channelPatches[0].id, 'ch_ops');
     assert.equal(calls.channelPatches[0].body.personaPrompt, 'Focus on storage and SMART checks.');
 
-    // Switching to #finance never bleeds #ops feed, #ops local user bubble, or #ops runs
+    // Switching to #finance issues server ?channel=finance and never bleeds #ops feed/bubbles/runs
     d.w.location.hash = '#/agents/channels/finance';
     d.w.dispatchEvent(new d.w.HashChangeEvent('hashchange'));
     await d.waitFor(() => d.q('[data-channel-header="finance"]'), { what: '#finance header' });
-    assert.ok(d.q('[data-feed-id="f-fin"]'), '#finance card visible');
+    await d.waitFor(() => calls.runQueries.includes('finance'), { what: 'server ?channel=finance query' });
+    await d.waitFor(() => d.q('[data-feed-id="f-fin"]'), { what: '#finance card visible' });
     assert.equal(d.q('[data-feed-id="f-ops"]'), null, '#ops card never leaks into #finance');
     assert.equal(d.q('[data-feed-card="user"]'), null, '#ops session bubble never bleeds into #finance');
     assert.ok(d.q('[data-tasks-panel-row="r-fin-1"]'), '#finance run in Tasks panel');
@@ -259,11 +327,43 @@ test('channel isolation: #ops and #finance strictly scope feed, session turns, c
   });
 });
 
-test('polish: feed cards use w-full (aligned to composer width) and Models > Usage renders Agents Usage today with zero data-agent-usage links left', async () => {
+test('deep-link loading guard, /api/channels 5xx error/retry state, and global mobile Stop all agents', async () => {
+  // 1. /api/channels 5xx must render an error/retry panel (NEVER "channel isn't here")
+  let failChannels = true;
+  const { handler: errHandler } = makeServer({
+    channelsResponse: () => (failChannels ? json({ error: 'internal error' }, 500) : { channels: CHANNELS }),
+  });
+  await withDom(server, { role: 'admin', hash: '#/agents/channels/ops', handler: errHandler }, async (d) => {
+    await mountAgents(d, '#/agents/channels/ops');
+    await d.waitFor(() => d.q('[data-channel-error="ops"]'), { what: '5xx channel error panel' });
+    assert.equal(d.q('[data-channel-not-found]'), null, '5xx must NOT misreport channel-not-found');
+    assert.equal(d.q('[data-everything-feed]'), null, '5xx must NOT flash unfiltered Everything feed');
+
+    // Retry recovers into #ops cleanly
+    failChannels = false;
+    await d.click(d.q('[data-channel-retry]'));
+    await d.waitFor(() => d.q('[data-channel-header="ops"]'), { what: '#ops recovered after retry' });
+  });
+
+  // 2. Mobile Stop all agents stays visible inside #finance even when only another channel has a running task
+  const { handler: mobileHandler } = makeServer({
+    runs: [{ id: 'r-ops-only', title: 'Ops running task', channel: 'ops', state: 'running', bucket: 'active', elapsedMs: 5000, createdAt: now - 5000, archived: false }],
+    summaryRunning: 1,
+  });
+  await withDom(server, { role: 'admin', hash: '#/agents/channels/finance', handler: mobileHandler }, async (d) => {
+    await mountAgents(d, '#/agents/channels/finance', { isMobile: true });
+    await d.waitFor(() => d.q('[data-channel-header="finance"]'), { what: '#finance mobile header' });
+    await d.waitFor(() => d.q('[data-running-stop]'), { what: 'global Stop all agents button on phone inside #finance' });
+  });
+});
+
+test('polish: feed cards use w-full (aligned to composer width) and Models > Usage renders standalone AgentsUsageTodayCard', async () => {
   const feedSrc = fs.readFileSync(path.join(V2, 'surfaces', 'EverythingFeed.tsx'), 'utf8');
   assert.doesNotMatch(feedSrc, /max-w-prose/, 'feed cards align to w-full inside max-w-chat instead of narrower max-w-prose');
   const homeSrc = fs.readFileSync(path.join(V2, 'surfaces', 'AgentHome.tsx'), 'utf8');
   assert.doesNotMatch(homeSrc, /data-agent-usage/, 'removed dead details[data-agent-usage] from AgentHome');
+  const usageSrc = fs.readFileSync(path.join(V2, 'surfaces', 'AgentsUsageCard.tsx'), 'utf8');
+  assert.match(usageSrc, /export function AgentsUsageTodayCard/, 'extracted standalone AgentsUsageTodayCard');
 
   const { handler } = makeServer();
   await withDom(server, { role: 'admin', hash: '#/engine', handler }, async (d) => {

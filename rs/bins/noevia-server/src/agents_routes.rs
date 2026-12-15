@@ -165,8 +165,24 @@ async fn blocking<T: Send + 'static>(
 ) -> Result<T, Fail> {
     match tokio::task::spawn_blocking(f).await {
         Ok(Ok(v)) => Ok(v),
+        Ok(Err(server_agents::Error::Conflict)) => Err(Box::new(reply::json(
+            StatusCode::CONFLICT,
+            &json!({"error": "Channel already exists.", "code": "conflict"}),
+            true,
+        ))),
         _ => Err(Box::new(unavailable())),
     }
+}
+
+const RESERVED_CHANNEL_SLUGS: &[&str] = &["brief", "tasks", "all", "everything"];
+
+fn is_valid_channel_slug(norm: &str) -> bool {
+    !norm.is_empty()
+        && norm.len() <= 40
+        && norm
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        && !RESERVED_CHANNEL_SLUGS.contains(&norm)
 }
 
 /// Every request of an owned path when the switch is on (lib.rs).
@@ -329,7 +345,9 @@ fn link_ids(items: &[server_agents::FeedItem]) -> Vec<String> {
 }
 
 async fn feed(svc: Arc<Service>, user: String, q: Vec<(String, String)>) -> Answer {
-    let channel = param(&q, "channel").map(str::to_owned);
+    let channel = param(&q, "channel")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
     let before = int(&q, "before")?;
     let n = limit(&q)?;
     let (items, states) = blocking(move || {
@@ -418,7 +436,9 @@ async fn runs(svc: Arc<Service>, user: String, q: Vec<(String, String)>) -> Answ
         Some("all") => None,
         Some(_) => return Err(Box::new(bad("archived must be 0, 1 or all", "bad_query"))),
     };
-    let channel = param(&q, "channel").map(str::to_owned);
+    let channel = param(&q, "channel")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
     let n = limit(&q)?;
     let now = identity::now_ms();
     let list = blocking(move || {
@@ -620,12 +640,7 @@ async fn create(svc: Arc<Service>, user: String, body: Body) -> Answer {
                 None | Some(Value::Null) => (None, None),
                 Some(Value::String(raw_ch)) => {
                     let norm = raw_ch.trim().to_ascii_lowercase();
-                    if norm.is_empty()
-                        || norm.len() > 40
-                        || !norm
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-                    {
+                    if !is_valid_channel_slug(&norm) {
                         return Err(Box::new(bad("Invalid channel name.", "bad_channel")));
                     }
                     let s_ch = Arc::clone(&svc);
@@ -634,7 +649,11 @@ async fn create(svc: Arc<Service>, user: String, body: Body) -> Answer {
                     let found =
                         blocking(move || s_ch.store.channel_by_name(&u_ch, &lookup)).await?;
                     let Some(ch) = found else {
-                        return Err(Box::new(not_found()));
+                        return Err(Box::new(reply::json(
+                            StatusCode::NOT_FOUND,
+                            &json!({"error": "Channel not found.", "code": "channel_not_found"}),
+                            true,
+                        )));
                     };
                     (
                         Some(ch.name),
@@ -1913,14 +1932,15 @@ async fn channels_list(svc: Arc<Service>, user: String) -> Answer {
 
 async fn channels_create(svc: Arc<Service>, user: String, body: Body) -> Answer {
     let o = object(body).await?;
-    let raw = o
+    let name = o
         .get("name")
         .and_then(Value::as_str)
         .unwrap_or("")
-        .trim();
-    if raw.is_empty() || raw.len() > 40 || !raw.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+        .trim()
+        .to_ascii_lowercase();
+    if !is_valid_channel_slug(&name) {
         return Err(Box::new(bad(
-            "channel name must be 1..=40 ASCII letters, digits, hyphens or underscores",
+            "channel name must be 1..=40 ASCII letters, digits, hyphens or underscores and not reserved",
             "bad_channel_name",
         )));
     }
@@ -1943,7 +1963,6 @@ async fn channels_create(svc: Arc<Service>, user: String, body: Body) -> Answer 
             )));
         }
     };
-    let name = raw.to_ascii_lowercase();
     let now = identity::now_ms();
     let created = blocking(move || svc.store.create_channel_with(&user, &name, &persona_prompt, now)).await?;
     Ok(reply::json(StatusCode::CREATED, &json!({ "channel": channel_json(&created) }), true))
@@ -2003,6 +2022,203 @@ mod channels_authz_tests {
         assert!(store.list_channels("user-b").expect("list b").is_empty());
         assert!(!store.delete_channel("user-b", &ch.id).expect("del b"));
         assert_eq!(store.list_channels("user-a").expect("list a").len(), 1);
+    }
+
+    async fn decode(ans: Answer) -> (u16, Value) {
+        let resp = ans.unwrap_or_else(|r| *r);
+        let status = resp.status().as_u16();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await.expect("body");
+        (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    }
+
+    #[tokio::test]
+    async fn channel_routes_enforce_authz_validation_conflict_and_scoping() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let store = Arc::new(server_agents::Store::open(tmp.path()).expect("store"));
+        store
+            .update_admin(|a| {
+                a.enabled = true;
+                a.allowed_users.push("user-a".to_owned());
+                a.allowed_users.push("user-b".to_owned());
+            })
+            .expect("admin");
+        let svc = crate::agents_runner::Service::new(
+            Arc::clone(&store),
+            None,
+            crate::agents_runner::Timing::default(),
+            Arc::new(|| 0),
+            Some(tmp.path().join("agents.lock")),
+        );
+
+        // 1. Reserved slugs and >4096 personaPrompt rejected on POST /api/channels
+        for reserved in ["brief", "tasks", "all", "everything", "BRIEF"] {
+            let (st, v) = decode(
+                channels_create(Arc::clone(&svc), "user-a".into(), Body::from(json!({"name": reserved}).to_string())).await,
+            ).await;
+            assert_eq!(st, 400, "reserved slug {reserved} must fail 400: {v}");
+            assert_eq!(v["code"], "bad_channel_name");
+        }
+        let too_long = "a".repeat(4097);
+        let (st, v) = decode(
+            channels_create(
+                Arc::clone(&svc),
+                "user-a".into(),
+                Body::from(json!({"name": "ops", "personaPrompt": too_long}).to_string()),
+            ).await,
+        ).await;
+        assert_eq!(st, 400, "oversize personaPrompt on POST must return 400: {v}");
+        assert_eq!(v["code"], "bad_persona_prompt");
+
+        // 2. Create #ops + #finance for user-a, duplicate returns 409 conflict
+        let (st, v) = decode(
+            channels_create(
+                Arc::clone(&svc),
+                "user-a".into(),
+                Body::from(json!({"name": "ops", "personaPrompt": "Storage health."}).to_string()),
+            ).await,
+        ).await;
+        assert_eq!(st, 201, "{v}");
+        let ops_id = v["channel"]["id"].as_str().expect("ops id").to_owned();
+
+        let (st, v) = decode(
+            channels_create(Arc::clone(&svc), "user-a".into(), Body::from(json!({"name": "ops"}).to_string())).await,
+        ).await;
+        assert_eq!(st, 409, "duplicate channel must return 409 conflict: {v}");
+        assert_eq!(v["code"], "conflict");
+
+        let (st, _) = decode(
+            channels_create(Arc::clone(&svc), "user-a".into(), Body::from(json!({"name": "finance"}).to_string())).await,
+        ).await;
+        assert_eq!(st, 201);
+
+        // 3. PATCH across users returns 404; >4096 returns 400; owner update returns 200
+        let (st, _) = decode(
+            channels_update(
+                Arc::clone(&svc),
+                "user-b".into(),
+                ops_id.clone(),
+                Body::from(json!({"personaPrompt": "Hijack"}).to_string()),
+            ).await,
+        ).await;
+        assert_eq!(st, 404, "PATCH across users must return 404");
+
+        let (st, v) = decode(
+            channels_update(
+                Arc::clone(&svc),
+                "user-a".into(),
+                ops_id.clone(),
+                Body::from(json!({"personaPrompt": too_long}).to_string()),
+            ).await,
+        ).await;
+        assert_eq!(st, 400, "oversize personaPrompt on PATCH must return 400: {v}");
+        assert_eq!(v["code"], "bad_persona_prompt");
+
+        let (st, v) = decode(
+            channels_update(
+                Arc::clone(&svc),
+                "user-a".into(),
+                ops_id.clone(),
+                Body::from(json!({"personaPrompt": "Backups and SMART only."}).to_string()),
+            ).await,
+        ).await;
+        assert_eq!(st, 200, "{v}");
+        assert_eq!(v["channel"]["personaPrompt"], "Backups and SMART only.");
+
+        // 4. POST /api/agents/runs channel checks: other user's channel -> 404, missing -> 404, bad/reserved -> 400
+        let (st, v) = decode(
+            create(
+                Arc::clone(&svc),
+                "user-b".into(),
+                Body::from(json!({"kind": "task", "prompt": "Sneak", "channel": "ops"}).to_string()),
+            ).await,
+        ).await;
+        assert_eq!(st, 404, "another user's channel must return 404: {v}");
+        assert_eq!(v["code"], "channel_not_found");
+
+        let (st, v) = decode(
+            create(
+                Arc::clone(&svc),
+                "user-a".into(),
+                Body::from(json!({"kind": "task", "prompt": "Missing", "channel": "does-not-exist"}).to_string()),
+            ).await,
+        ).await;
+        assert_eq!(st, 404, "missing channel must return 404: {v}");
+        assert_eq!(v["code"], "channel_not_found");
+
+        let (st, v) = decode(
+            create(
+                Arc::clone(&svc),
+                "user-a".into(),
+                Body::from(json!({"kind": "task", "prompt": "Bad", "channel": "bad slug!"}).to_string()),
+            ).await,
+        ).await;
+        assert_eq!(st, 400, "invalid channel name must return 400: {v}");
+        assert_eq!(v["code"], "bad_channel");
+
+        let (st, v) = decode(
+            create(
+                Arc::clone(&svc),
+                "user-a".into(),
+                Body::from(json!({"kind": "task", "prompt": "Reserved", "channel": "brief"}).to_string()),
+            ).await,
+        ).await;
+        assert_eq!(st, 400, "reserved channel slug must return 400: {v}");
+        assert_eq!(v["code"], "bad_channel");
+
+        // Valid POST /api/agents/runs into own #ops channel binds camelCase channelContext
+        let (st, v) = decode(
+            create(
+                Arc::clone(&svc),
+                "user-a".into(),
+                Body::from(json!({"kind": "task", "prompt": "Check ops disks", "channel": "OPS"}).to_string()),
+            ).await,
+        ).await;
+        assert_eq!(st, 202, "own channel task must be accepted: {v}");
+        let run_id = v["runId"].as_str().expect("runId").to_owned();
+        let spec_json: Value = serde_json::from_slice(
+            &std::fs::read(tmp.path().join("agents-runs").join(&run_id).join("task.json")).expect("task.json"),
+        ).expect("json");
+        assert_eq!(spec_json["channel"], "ops");
+        assert_eq!(spec_json["channelContext"]["channelId"], ops_id);
+        assert_eq!(spec_json["channelContext"]["personaPrompt"], "Backups and SMART only.");
+        let _ = store.finish("user-a", &run_id, "done", None, 1_700_000_005_000);
+
+        // Seed runs for user-a (#finance) and user-b (#ops) to verify GET /runs?channel= filters both user and channel
+        let (fin_id, _) = store
+            .create_run_with("user-a", "task", "manual", "finance", "Finance run", 1_700_000_006_000, true, false)
+            .unwrap()
+            .unwrap();
+        let _ = store.finish("user-a", &fin_id, "done", None, 1_700_000_006_500);
+        let (ub_id, _) = store
+            .create_run_with("user-b", "task", "manual", "ops", "User B ops run", 1_700_000_007_000, true, false)
+            .unwrap()
+            .unwrap();
+        let _ = store.finish("user-b", &ub_id, "done", None, 1_700_000_007_500);
+
+        // 5. GET /api/agents/runs?channel=OPS filters strictly across both users and channels (case-insensitive)
+        let (st, v) = decode(
+            runs(
+                Arc::clone(&svc),
+                "user-a".into(),
+                vec![("channel".into(), " OPS ".into()), ("archived".into(), "all".into())],
+            ).await,
+        ).await;
+        assert_eq!(st, 200, "{v}");
+        let list = v["runs"].as_array().expect("runs array");
+        assert_eq!(list.len(), 1, "user-a ?channel=OPS must see only its own ops run: {v}");
+        assert_eq!(list[0]["id"], run_id);
+
+        let (st, v) = decode(
+            runs(
+                Arc::clone(&svc),
+                "user-b".into(),
+                vec![("channel".into(), "ops".into()), ("archived".into(), "all".into())],
+            ).await,
+        ).await;
+        assert_eq!(st, 200, "{v}");
+        let list_b = v["runs"].as_array().expect("runs array b");
+        assert_eq!(list_b.len(), 1, "user-b ?channel=ops must see only user-b's ops run: {v}");
+        assert_eq!(list_b[0]["id"], ub_id);
     }
 }
 

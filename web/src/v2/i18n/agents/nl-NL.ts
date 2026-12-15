@@ -370,6 +370,10 @@ export const NL_NL_AGENTS: Record<AgentsKey, string> = {
   "agents.channel.notFound": "Dit kanaal bestaat niet meer.",
   "agents.channel.backToEverything": "Terug naar Alles",
   "agents.channel.emptyTitle": "Klaar in #{name}",
-  "agents.channel.emptyBody": "Werk hier blijft binnen zijn eigen context en geheugen en raakt andere kanalen niet.",
+  "agents.channel.emptyBody": "Werk hier blijft beperkt tot de feed, taken en specialiteit van dit kanaal, zonder te mengen met andere kanalen.",
   "agents.channel.specialtyLabel": "Specialisme",
+  "agents.err.channelNotFound": "Dat kanaal is niet gevonden.",
+  "agents.channel.loading": "Kanaal laden…",
+  "agents.channel.loadFailed": "Kan kanalen nu niet laden.",
+  "agents.tasksPanel.schedulesGlobalNote": "Schema's gelden voor alle kanalen.",
 };

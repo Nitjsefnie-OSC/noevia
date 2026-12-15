@@ -99,9 +99,9 @@ export async function dismissFeedItem(id: string): Promise<void> {
   await agentsFetch(`/api/agents/feed/${encodeURIComponent(id)}/dismiss`, { method: 'POST', json: {} });
 }
 
-export async function fetchAgentsRuns(params: { state?: string; archived?: '0' | '1' | 'all'; limit?: number } = {}): Promise<AgentsRunsResponse | null> {
+export async function fetchAgentsRuns(params: { state?: string; archived?: '0' | '1' | 'all'; channel?: string; limit?: number } = {}): Promise<AgentsRunsResponse | null> {
   const raw = await agentsFetch(
-    `/api/agents/runs${buildQuery({ state: params.state, archived: params.archived, limit: params.limit })}`,
+    `/api/agents/runs${buildQuery({ state: params.state, archived: params.archived, channel: params.channel, limit: params.limit })}`,
     { allow404: true },
   );
   return raw === null ? null : { runs: parseRuns(raw) };
@@ -252,7 +252,8 @@ export interface AgentsBackendState {
  * A 404 on any read means the backend is off or this account is not allowed: `available: false`, no error, Sample data.
  * `since` sent to /summary is the time the feed was last shown (kept in localStorage; the server defaults to now - 12 h).
  */
-export function useAgentsBackend(): AgentsBackendState {
+export function useAgentsBackend(channel?: string | null): AgentsBackendState {
+  const scopedChannel = channel && channel.trim() ? channel.trim().toLowerCase() : undefined;
   const [available, setAvailable] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -307,8 +308,8 @@ export function useAgentsBackend(): AgentsBackendState {
       if (!mountedRef.current || seq !== loadSeq.current) return;
       if (s === null) { goUnavailable(); return; }
       const [feedRes, runsRes, settingsRes] = await Promise.all([
-        fetchAgentsFeed({ limit: 50 }),
-        fetchAgentsRuns({ archived: 'all', limit: 100 }),
+        fetchAgentsFeed({ channel: scopedChannel, limit: 50 }),
+        fetchAgentsRuns({ archived: 'all', channel: scopedChannel, limit: 100 }),
         fetchAgentsSettings().catch(() => null),
       ]);
       if (!mountedRef.current || seq !== loadSeq.current) return;
@@ -331,7 +332,7 @@ export function useAgentsBackend(): AgentsBackendState {
       // Only the newest load re-arms the timer, otherwise overlapping loads keep superseding each other.
       if (mountedRef.current && seq === loadSeq.current) { setLoading(false); schedule(); }
     }
-  }, [goUnavailable, schedule]);
+  }, [goUnavailable, schedule, scopedChannel]);
   loadRef.current = loadAll;
 
   const refreshSummary = useCallback(async () => {
@@ -343,6 +344,10 @@ export function useAgentsBackend(): AgentsBackendState {
 
   useEffect(() => {
     mountedRef.current = true;
+    setFeed([]);
+    setRuns([]);
+    runsRef.current = [];
+    setLoading(true);
     void loadAll();
     const tick = () => {
       if (document.visibilityState === 'visible' && availableRef.current !== false) {

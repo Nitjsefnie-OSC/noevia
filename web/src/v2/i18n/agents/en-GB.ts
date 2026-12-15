@@ -369,7 +369,11 @@ export const EN_GB_AGENTS = {
   "agents.channel.notFound": "This channel isn't here any more.",
   "agents.channel.backToEverything": "Back to Everything",
   "agents.channel.emptyTitle": "Ready in #{name}",
-  "agents.channel.emptyBody": "Work here stays in its own context and memory — it won't interfere with other channels.",
+  "agents.channel.emptyBody": "Work here stays scoped to this channel's feed, tasks, and specialty — it won't mix with other channels.",
   "agents.channel.specialtyLabel": "Specialty",
+  "agents.err.channelNotFound": "That channel was not found.",
+  "agents.channel.loading": "Loading channel…",
+  "agents.channel.loadFailed": "Couldn't load channels right now.",
+  "agents.tasksPanel.schedulesGlobalNote": "Schedules apply across all channels.",
 };
 export type AgentsKey = keyof typeof EN_GB_AGENTS;

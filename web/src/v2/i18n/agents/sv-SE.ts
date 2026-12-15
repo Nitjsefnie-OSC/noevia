@@ -370,6 +370,10 @@ export const SV_SE_AGENTS: Record<AgentsKey, string> = {
   "agents.channel.notFound": "Den här kanalen finns inte kvar.",
   "agents.channel.backToEverything": "Tillbaka till Allt",
   "agents.channel.emptyTitle": "Redo i #{name}",
-  "agents.channel.emptyBody": "Arbetet här stannar i sin egen kontext och sitt eget minne utan att påverka andra kanaler.",
+  "agents.channel.emptyBody": "Arbete här hålls till den här kanalens flöde, uppgifter och specialområde utan att blandas med andra kanaler.",
   "agents.channel.specialtyLabel": "Specialområde",
+  "agents.err.channelNotFound": "Kanalen hittades inte.",
+  "agents.channel.loading": "Läser in kanal…",
+  "agents.channel.loadFailed": "Kunde inte läsa in kanaler just nu.",
+  "agents.tasksPanel.schedulesGlobalNote": "Scheman gäller över alla kanaler.",
 };

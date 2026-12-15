@@ -25,7 +25,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../componen
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../components/ui/dropdown-menu';
 import { cancelTask } from '../../shared/code/api';
 import { useActiveTasks } from '../data/active-tasks';
-import { startTaskRun } from '../data/agents-api';
+import { AGENTS_CHANGED, startTaskRun } from '../data/agents-api';
 import {
   createAgentSchedule,
   deleteAgentSchedule,
@@ -357,6 +357,7 @@ export function TasksPanel({
       setDraft('');
       setStartedRunId(runId);
       setImportantOpen(true);
+      window.dispatchEvent(new Event(AGENTS_CHANGED));
       await onRefresh();
     } catch (err) {
       setAddError(err instanceof Error ? err.message : t('agents.tasksPanel.addFailed'));
@@ -819,6 +820,11 @@ export function TasksPanel({
 
       {tab === 'scheduled' && (
         <section data-tasks-view="scheduled" aria-label={t('agents.tasksPanel.tabScheduled')} className="flex flex-col gap-2">
+          {channelName && (
+            <p data-schedules-global-note="" className="px-1 text-xs text-fg-subtle">
+              {t('agents.tasksPanel.schedulesGlobalNote')}
+            </p>
+          )}
           {schedulesLoading && schedules === null && (
             <p role="status" className="px-1 py-3 text-xs text-fg-subtle">{t('agents.tasksPanel.scheduleLoading')}</p>
           )}

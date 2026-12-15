@@ -201,6 +201,7 @@ const errorText = (code: string): string | undefined => {
     case 'full_auto_unavailable': return t('agents.err.fullAuto');
     case 'bad_body': return t('agents.err.badBody');
     case 'bad_query': return t('agents.err.badQuery');
+    case 'channel_not_found': return t('agents.err.channelNotFound');
     default: return undefined;
   }
 };

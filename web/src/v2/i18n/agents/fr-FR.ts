@@ -370,6 +370,10 @@ export const FR_FR_AGENTS: Record<AgentsKey, string> = {
   "agents.channel.notFound": "Ce canal n'existe plus.",
   "agents.channel.backToEverything": "Retour à Tout",
   "agents.channel.emptyTitle": "Prêt dans #{name}",
-  "agents.channel.emptyBody": "Le travail ici reste dans son propre contexte et sa mémoire, sans toucher aux autres canaux.",
+  "agents.channel.emptyBody": "Le travail ici reste limité au fil, aux tâches et à la spécialité de ce canal, sans se mélanger aux autres canaux.",
   "agents.channel.specialtyLabel": "Spécialité",
+  "agents.err.channelNotFound": "Ce canal est introuvable.",
+  "agents.channel.loading": "Chargement du canal…",
+  "agents.channel.loadFailed": "Impossible de charger les canaux pour le moment.",
+  "agents.tasksPanel.schedulesGlobalNote": "Les planifications s'appliquent à tous les canaux.",
 };

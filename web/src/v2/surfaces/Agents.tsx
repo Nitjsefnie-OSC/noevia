@@ -761,8 +761,10 @@ export function AgentsSurface() {
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('run');
   // #/agents/tasks/<run> (a Recent row, a row on All tasks, the rail's Recent list, a shared link) is that run's own page.
   const hashParts = useHashParts();
+  // #/agents/channels/<slug>: isolated channel view (server-scoped feed + runs + Tasks panel).
+  const channelSlug = sub === 'channels' && hashParts[1] ? hashParts[1].toLowerCase() : null;
 
-  const backend = useAgentsBackend();
+  const backend = useAgentsBackend(channelSlug);
   const live = backend.available;
   const channelState = useAgentChannels();
   // The Remote browser is offered only while the server reports it switched on.
@@ -818,9 +820,41 @@ export function AgentsSurface() {
     );
   }
 
-  // #/agents/channels/<slug>: isolated channel view (feed + composer + Tasks panel strictly scoped to that channel).
-  const channelSlug = sub === 'channels' && hashParts[1] ? hashParts[1].toLowerCase() : null;
   const activeChannel = channelSlug ? channelState.channels.find((c) => c.name === channelSlug) ?? null : null;
+
+  if (channelSlug && live && !channelState.loaded) {
+    return (
+      <SurfaceLayout title={`#${channelSlug}`}>
+        <Column width="composer" className="flex flex-col gap-4 py-12">
+          <div data-channel-loading={channelSlug} role="status" className="flex flex-col items-start gap-2 rounded-2xl bg-surface p-6">
+            <h2 className="font-display text-lg font-medium text-fg">#{channelSlug}</h2>
+            <p className="text-sm text-fg-muted">{t('agents.channel.loading')}</p>
+          </div>
+        </Column>
+      </SurfaceLayout>
+    );
+  }
+
+  if (channelSlug && live && channelState.error && !activeChannel) {
+    return (
+      <SurfaceLayout title={`#${channelSlug}`}>
+        <Column width="composer" className="flex flex-col gap-4 py-12">
+          <div data-channel-error={channelSlug} role="alert" className="flex flex-col items-start gap-3 rounded-2xl bg-surface p-6">
+            <h2 className="font-display text-lg font-medium text-fg">#{channelSlug}</h2>
+            <p className="text-sm text-danger">{t('agents.channel.loadFailed')}</p>
+            <div className="flex items-center gap-2">
+              <Button type="button" size="sm" variant="secondary" data-channel-retry="" onClick={() => void channelState.refresh()}>
+                {t('common.tryAgain')}
+              </Button>
+              <Button type="button" size="sm" variant="ghost" onClick={() => go('agents')}>
+                <ArrowLeft className="size-3.5" aria-hidden /> {t('agents.channel.backToEverything')}
+              </Button>
+            </div>
+          </div>
+        </Column>
+      </SurfaceLayout>
+    );
+  }
 
   if (channelSlug && live && channelState.loaded && !activeChannel) {
     return (

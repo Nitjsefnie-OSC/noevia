@@ -24,7 +24,7 @@ import { useFeature } from '../data/features';
 import { FILTER_TAG_EVENT } from '../components/ChatLinks';
 import { currentRoute, go, goPath, useHashParts, useSubroute, useSurface, type Surface } from './routes';
 import { NoeviaMark } from '../components/NoeviaMark';
-import { visibleRailSections, type AgentRailEntry, type RailEntry } from './layout-model';
+import { visibleRailSections, type RailEntry } from './layout-model';
 import { useAgentStop } from './AgentStop';
 import { RECENT_RUNS, useRecentRuns } from './agent-recent';
 import {
@@ -43,7 +43,6 @@ import '../i18n/engine';
 import '../i18n/diary';
 import { surfaceLabel } from '../i18n/labels';
 import { WIRE_CODE_TASK_MODE } from '../../shared/legacy-wire-names';
-import type { Health } from '../data/workspaces';
 import { openPalette } from './CommandPalette';
 import type { RailMode } from './rail-mode';
 
@@ -406,11 +405,8 @@ function focusComposer(): void {
   requestAnimationFrame(tick);
 }
 
-/** What the Agents list needs from the shell: which embedded apps answer (Workflows shows only while n8n does), the Workflows row's switch, and whether Recent shows. */
+/** What the Agents list needs from the shell: whether the Sessions list shows. */
 export interface AgentNav {
-  health: Health;
-  /** Settings > Layout: whether the Workflows row shows (default: yes). */
-  items?: AgentRailEntry[];
   recent?: 'show' | 'hide';
 }
 
@@ -544,6 +540,7 @@ function ChannelsList({
         >
           <input
             autoFocus
+            maxLength={40}
             data-rail-channel-name=""
             value={nameDraft}
             onChange={(e) => setNameDraft(e.target.value)}
@@ -552,6 +549,7 @@ function ChannelsList({
             className="h-7 rounded-sm bg-bg px-2 text-xs text-fg outline-none focus:ring-2 focus:ring-brand placeholder:text-fg-subtle"
           />
           <input
+            maxLength={4096}
             data-rail-channel-persona=""
             value={personaDraft}
             onChange={(e) => setPersonaDraft(e.target.value)}
@@ -590,11 +588,11 @@ function ChannelsList({
           const isCurrent = activeChannel === ch.name;
           return (
             <div key={ch.id} data-rail-channel-row={ch.name} className={cn(LIST_ROW, 'pr-1')}>
-              <button
-                type="button"
+              <a
+                href={`#/agents/channels/${encodeURIComponent(ch.name)}`}
                 data-rail-channel={ch.name}
                 aria-current={isCurrent ? 'page' : undefined}
-                onClick={() => onOpen(ch.name)}
+                onClick={(e) => { e.preventDefault(); onOpen(ch.name); }}
                 className="flex h-full min-w-0 flex-1 items-center gap-1.5 text-left"
               >
                 <Hash className="size-3.5 shrink-0 text-fg-subtle" strokeWidth={1.75} aria-hidden />
@@ -605,7 +603,7 @@ function ChannelsList({
                     className={cn('ml-auto size-1.5 shrink-0 rounded-full', st === 'needs-input' ? 'bg-warning' : 'bg-brand')}
                   />
                 )}
-              </button>
+              </a>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <button
@@ -655,7 +653,7 @@ function AgentsList({ surface, collapsed, agentNav, nav, onNavigate, stopFirst }
   const parts = useHashParts();
   const onAgents = surface === 'agents';
   const openRun = onAgents && parts[0] === 'tasks' && parts[1] ? parts[1] : null;
-  const activeChannel = onAgents && parts[0] === 'channels' && parts[1] ? parts[1] : null;
+  const activeChannel = onAgents && parts[0] === 'channels' && parts[1] ? parts[1].toLowerCase() : null;
   const agentsAvailable = useAgentsAvailable();
   const recent = useRecentRuns();
   const stop = useAgentStop();

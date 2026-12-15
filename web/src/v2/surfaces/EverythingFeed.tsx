@@ -436,8 +436,10 @@ export function EverythingFeed({
   const initialLoading = backend.loading && !summary && timeline.length === 0 && !errorText;
   const isEmpty = !initialLoading && !errorText && timeline.length === 0;
   const compactDrawer = shell.isMobile || shell.isTablet;
-  const hasRunning = scopedRuns.some((r) => r.state === 'running' || r.state === 'queued')
-    || (!activeChannel && liveCode.tasks.some((task) => task.status === 'running'));
+  // Stop all agents is always global: keep it one tap away on phones whenever ANY run is active across any channel.
+  const hasRunning = (summary?.running ?? 0) > 0
+    || runs.some((r) => r.state === 'running' || r.state === 'queued')
+    || liveCode.tasks.some((task) => task.status === 'running');
 
   const submit = async (e?: FormEvent) => {
     e?.preventDefault();
@@ -633,6 +635,7 @@ export function EverythingFeed({
                 <form data-channel-persona-form="" onSubmit={(e) => void savePersona(e)} className="flex flex-col gap-2 pt-1">
                   <textarea
                     rows={2}
+                    maxLength={4096}
                     data-channel-persona-input=""
                     value={personaDraft}
                     onChange={(e) => setPersonaDraft(e.target.value)}

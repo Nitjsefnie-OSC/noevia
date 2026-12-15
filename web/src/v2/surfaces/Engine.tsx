@@ -24,9 +24,8 @@ import { isResident, isSleeping } from '../../shared/model-residency';
 import { drafterTargetOf, helperKindOf, isChatKindRow, isChatModelRow } from '../../shared/model-kind';
 import { engineHostName, machineDisplayName, machineTitleTipKey, mergeDuplicateMachines, servicesOnMachine } from '../lib/machines-view';
 import { t, useT } from '../i18n';
-import { formatCount, formatDay, formatFixed, formatSizeGB } from '../i18n/format';
+import { formatDay, formatFixed, formatSizeGB } from '../i18n/format';
 import '../i18n/engine';
-import '../i18n/agents';
 import '../i18n/common';
 import { notifyModelsChanged, useModelsChanged } from '../../shared/models-changed';
 import { CleanUpMissing, MemoryAndIdle, ModelAdminControls, type Notice } from './EngineAdmin';
@@ -44,8 +43,7 @@ import { compactCount, usageGrid } from '../data/usage-grid';
 import { EngineCalibration } from './EngineCalibration';
 import { useEngineStatsState } from '../data/engine-status';
 import { usePolled } from '../data/poll';
-import { useAgentsAvailable } from '../data/agents-availability';
-import { AGENTS_CHANGED, fetchAgentsSettings, type AgentsSettings } from '../data/agents-api';
+import { AgentsUsageTodayCard } from './AgentsUsageCard';
 import { useFeature } from '../data/features';
 import { Later, lazyNamed } from '../shell/lazy';
 
@@ -626,41 +624,6 @@ function UsageBody({ aggregate }: { aggregate: boolean }) {
           </ul>
         </div>
       )}
-    </Card>
-  );
-}
-
-/** Agents daily token budget usage (moved off the calm Agents feed so it stays reachable under Models > Usage). */
-function AgentsUsageTodayCard() {
-  const t = useT();
-  const available = useAgentsAvailable();
-  const [settings, setSettings] = useState<AgentsSettings | null>(null);
-
-  useEffect(() => {
-    if (!available) { setSettings(null); return; }
-    let live = true;
-    const load = () => { void fetchAgentsSettings().then((s) => { if (live) setSettings(s); }).catch(() => undefined); };
-    load();
-    window.addEventListener(AGENTS_CHANGED, load);
-    return () => { live = false; window.removeEventListener(AGENTS_CHANGED, load); };
-  }, [available]);
-
-  if (!available || !settings || settings.dailyTokenCap <= 0) return null;
-  const pct = Math.min(100, Math.round((settings.usedToday / settings.dailyTokenCap) * 100));
-  return (
-    <Card data-models-agent-usage="">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0">
-          <div className="text-xs text-fg-subtle">{t('agents.home.usage')}</div>
-          <div className="text-sm font-medium text-fg tabular-nums">
-            {t('agents.ctl.tokens', { used: formatCount(settings.usedToday), cap: formatCount(settings.dailyTokenCap) })}
-          </div>
-        </div>
-        <Button type="button" size="sm" variant="ghost" onClick={() => go('agents')}>
-          {t('agents.title')}
-        </Button>
-      </div>
-      <Progress value={pct} aria-label={t('agents.home.usage')} />
     </Card>
   );
 }
