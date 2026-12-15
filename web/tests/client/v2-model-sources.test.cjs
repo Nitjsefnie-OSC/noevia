@@ -48,7 +48,7 @@ async function openPicker(d, w) {
   const Inner = () => { const { projects } = useWorkspace(); const p = projects.find((x) => x.id === 'p1') ?? null; return d.React.createElement(ModelPicker, { project: p }); };
   await d.mount(d.React.createElement(WorkspaceProvider, null, d.React.createElement(Inner)));
   await d.settle(200);
-  await d.click(d.q('button[aria-label^="Model"]'));
+  await d.click(d.q('button[aria-label^="Model "]'));
   await d.settle(200);
 }
 const pop = (d) => d.q('[data-slot="popover-content"]');
@@ -83,7 +83,7 @@ test('nothing about providers is asked until the list is opened; a free chat ask
     await d.mount(d.React.createElement(WorkspaceProvider, null, d.React.createElement(ModelPicker, { project: null })));
     await d.settle(150);
     assert.equal(calls(d, /^\/api\/(providers|auto-roles)/).length, 0, 'closed: nothing');
-    await d.click(d.q('button[aria-label^="Model"]'));
+    await d.click(d.q('button[aria-label^="Model "]'));
     await d.settle(150);
     assert.equal(calls(d, /^\/api\/(providers|auto-roles)/).length, 0, 'a free chat holds no model of its own, so it asks for no providers');
     assert.match(pop(d).textContent, /Choose a model inside a project/);

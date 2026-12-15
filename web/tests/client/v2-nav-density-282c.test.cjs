@@ -277,7 +277,7 @@ test('8. ModelPicker projectName uses displayNamer for disambiguated inherited p
       E(WorkspaceProvider, null,
         E(ModelPicker, { project, chatModel: { choice: { routing: 'manual', model: 'Synth3.5-4B-Q6_K.gguf' }, onChoose() {}, onClear() {} } })),
     );
-    await d.click(d.q('button[aria-label^="Model"]'));
+    await d.click(d.q('button[aria-label^="Model "]'));
     await d.waitFor(() => d.qa('[role="menuitem"]').length >= 1, { what: 'use project default item' });
     const inherited = d.qa('[role="menuitem"]').find((el) => el.textContent.includes('Use the project default'));
     assert.ok(inherited, 'Use the project default row is rendered');

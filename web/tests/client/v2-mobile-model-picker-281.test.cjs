@@ -47,10 +47,10 @@ test('#281 mobile: tapping Auto opens the model sheet (aria-expanded true, list 
     const { ChatSurface } = await d.ssr('/src/v2/surfaces/Chat.tsx');
     const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
     await d.mount(d.React.createElement(WorkspaceProvider, null, d.React.createElement(ChatSurface)));
-    await d.waitFor(() => d.q('button[aria-label^="Model"]'), { what: 'model chip' });
+    await d.waitFor(() => d.q('button[aria-label^="Model "]'), { what: 'model chip' });
     await d.settle(200);
 
-    const chip = () => d.q('button[aria-label^="Model"]');
+    const chip = () => d.q('button[aria-label^="Model "]');
     assert.equal(chip().getAttribute('aria-expanded'), 'false', 'starts closed');
     assert.equal(chip().getAttribute('aria-haspopup'), 'dialog', 'uses mobile Drawer trigger');
 

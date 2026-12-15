@@ -48,7 +48,7 @@ const fresh = async (d) => {
   (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
   (await d.ssr('/src/shared/model-reads.ts')).invalidateModelReads();
 };
-const chip = (d) => d.q('button[aria-label^="Model"]');
+const chip = (d) => d.q('button[aria-label^="Model "]');
 const pop = (d) => d.q('[data-slot="popover-content"]');
 const names = (d) => d.qa('[data-slot="popover-content"] button').map((b) => b.textContent.trim()).filter((t) => /^Synthetic-/.test(t)).map((t) => /^Synthetic-[A-Za-z-]+/.exec(t)[0]);
 

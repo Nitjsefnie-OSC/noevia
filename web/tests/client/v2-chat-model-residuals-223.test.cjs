@@ -59,7 +59,7 @@ async function screen(d) {
   await d.mount(d.React.createElement(WorkspaceProvider, null, d.React.createElement(ChatSurface)));
   await d.settle(300);
 }
-const chip = (d) => d.q('button[aria-label^="Model"]');
+const chip = (d) => d.q('button[aria-label^="Model "]');
 const rows = (d) => d.qa('[data-slot="popover-content"] [role="menuitemradio"]');
 const rowText = (el) => el.querySelector('span span').textContent.trim();
 const headings = (d) => d.qa('[data-slot="popover-content"] h3').map((h) => h.textContent.trim());

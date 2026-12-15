@@ -156,7 +156,7 @@ async function openPicker(d, picks) {
   const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
   await d.mount(d.React.createElement(WorkspaceProvider, null, d.React.createElement(ModelPicker, { chatModel: { choice: null, onChoose: (c) => picks.push(c) } })));
   await d.settle(150);
-  await d.click(d.q('button[aria-label^="Model"]'));
+  await d.click(d.q('button[aria-label^="Model "]'));
   await d.waitFor(() => d.q('[data-slot="popover-content"] [role="menuitemradio"]'), { what: 'the model list' });
 }
 
