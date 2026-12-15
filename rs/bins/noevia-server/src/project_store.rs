@@ -943,7 +943,7 @@ pub fn router_with_app(
                 let Some(app) = app else {
                     return error(StatusCode::SERVICE_UNAVAILABLE, "unavailable");
                 };
-                crate::cli_provider_routes::internal_turn(&app, &raw).await
+                crate::cli_provider_routes::internal_turn(&app, &headers, &raw).await
             }
         })
         .layer(DefaultBodyLimit::max(

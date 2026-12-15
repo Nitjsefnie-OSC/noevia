@@ -72,7 +72,7 @@ async function run(t, body, extra = {}) {
     ...extra.deps,
     grantContext: async raw => require('../tests/server/chat-grant-fixture.cjs').context(raw, { holder: { kind: 'absent' } }), chatWideApproved: () => false, recordUsage() {}, recordToolUse() {}, executeToolCall: async () => 'unused', awaitApproval: async () => 'decline',
   });
-  await handleChat({}, res, { projectId: project.id, chatId: 'fixture-chat', message: 'What I typed for Claude', ...body }, { user: { id: 'synthetic-user' } });
+  await handleChat({ headers: { cookie: 'cowork_session=synthetic' } }, res, { projectId: project.id, chatId: 'fixture-chat', message: 'What I typed for Claude', ...body }, extra.authn || { user: { id: 'synthetic-user' } });
   return { events, requests, replies };
 }
 
@@ -100,4 +100,29 @@ test('a Diary chat, or the Diary project, on the Claude subscription row sends n
     assert.equal(r.requests.length, 0, `${label}: no provider URL was fetched`);
     assert.ok(r.replies.some((x) => x.status >= 400) || r.events.length === 0, `${label}: refused ${JSON.stringify(r.replies)}`);
   }
+});
+
+test('T2 #3997 H1: a device or service token turn on the Claude subscription row is refused and sends nothing', async (t) => {
+  const seen = await fakeStore(t);
+  for (const device of [{ id: 'synthetic-grant', clientName: 'Synthetic' }, { id: 'service', clientName: 'service' }]) {
+    const r = await run(t, {}, { authn: { user: { id: 'synthetic-user', role: 'member' }, device } });
+    assert.equal(seen.length, 0, `${device.id}: nothing reached Claude`);
+    assert.equal(r.requests.length, 0, `${device.id}: no provider URL was fetched`);
+    assert.ok(r.replies.some((x) => x.status === 403), `${device.id}: ${JSON.stringify(r.replies)}`);
+  }
+});
+
+test('T2 #3997 H2: earlier turns never reach the CLI, compaction is refused, and the browser session cookie goes with the turn', async (t) => {
+  const seen = await fakeStore(t);
+  const history = [
+    { role: 'user', content: 'EARLIER-QUESTION-SECRET' },
+    { role: 'assistant', content: 'EARLIER-ANSWER-SECRET' },
+  ];
+  const r = await run(t, { history });
+  assert.equal(seen.length, 1, JSON.stringify(r.replies));
+  assert.deepEqual(JSON.parse(seen[0].body), { userId: 'synthetic-user', prompt: 'What I typed for Claude' });
+  assert.ok(!seen[0].body.includes('EARLIER'), seen[0].body);
+  const compact = await run(t, { compactOnly: true, message: '', history });
+  assert.equal(seen.length, 1, 'compaction sent nothing');
+  assert.ok(compact.replies.some((x) => x.status >= 400), JSON.stringify(compact.replies));
 });

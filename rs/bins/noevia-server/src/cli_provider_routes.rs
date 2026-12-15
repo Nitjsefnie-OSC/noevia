@@ -885,7 +885,7 @@ struct InternalTurnBody {
 /// and only the message they typed; Rust-native dispatch will call the same path once the native executor runs chats.
 /// The same rules as `POST …/claude/turn`: `cliSignIn` and `cliTurns` on (404 otherwise), the body exactly `{userId,
 /// prompt, model?, effort?}` (400 otherwise), and the same SSE answer; the caller going away cancels the turn.
-pub async fn internal_turn(app: &App, raw: &[u8]) -> Response<Body> {
+pub async fn internal_turn(app: &App, headers: &HeaderMap, raw: &[u8]) -> Response<Body> {
     if !app.config.cli_sign_in || !app.config.cli_turns {
         return not_found();
     }
@@ -901,6 +901,11 @@ pub async fn internal_turn(app: &App, raw: &[u8]) -> Response<Body> {
     if b.user_id.is_empty() || b.user_id.len() > 200 || b.user_id.chars().any(char::is_control) {
         return refused(Refusal::BadRequest);
     }
+    // Owner-started only (T2 #3997 H1): Node forwards the browser's own session cookie and nothing else; the turn runs
+    // only when that is a browser session of exactly this account. A device or service token's turn carries none.
+    if !browser_session_of(app, headers, &b.user_id).await {
+        return identity::Rejection::Refused(server_auth::Refusal::BrowserOnly).into_response();
+    }
     let turn = TurnRequest {
         prompt: b.prompt,
         model: b.model,
@@ -911,6 +916,41 @@ pub async fn internal_turn(app: &App, raw: &[u8]) -> Response<Body> {
     }
     turn_stream(&paths, &b.user_id, Cli::Claude, turn).await
 }
+
+/// Whether `headers` carry a browser session (a `cowork_session` cookie, never a device or service token) of `user`.
+/// Read as a GET on the browser turn path: Node's own gate checked the original request's Origin and CSRF.
+async fn browser_session_of(app: &App, headers: &HeaderMap, user: &str) -> bool {
+    let cookies: Vec<Vec<u8>> = headers
+        .get_all(header::COOKIE)
+        .iter()
+        .map(|v| v.as_bytes().to_vec())
+        .collect();
+    if cookies.is_empty() {
+        return false;
+    }
+    let creds = server_auth::request::Creds::from_headers(
+        "GET",
+        cookies.iter().map(|v| ("cookie", v.as_slice())),
+    );
+    let (layer, user) = (Arc::clone(&app.identity), user.to_owned());
+    tokio::task::spawn_blocking(move || {
+        layer
+            .gate_blocking(&creds, BROWSER_TURN_PATH, identity::now_ms())
+            .is_ok_and(|id| {
+                !id.is_device()
+                    && matches!(
+                        id.credential,
+                        server_auth::identity::Credential::Session { .. }
+                    )
+                    && id.user.id == user
+            })
+    })
+    .await
+    .unwrap_or(false)
+}
+
+/// The browser turn path (the session check above reads as a request to it).
+const BROWSER_TURN_PATH: &str = "/api/cli-providers/claude/turn";
 
 /// How long the provider listing waits for the runner's answer about Claude (a slow or down runner hides the row).
 const LISTING_TIMEOUT: Duration = Duration::from_secs(3);
@@ -963,10 +1003,9 @@ pub async fn wipe(app: &App, user: &str) -> Result<(), WipeFailed> {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
-    use tokio::io::AsyncWriteExt as _;
 
     const QUICK: TurnLimits = TurnLimits {
         ping: Duration::from_secs(60),

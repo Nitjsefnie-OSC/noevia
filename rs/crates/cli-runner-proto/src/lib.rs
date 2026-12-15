@@ -197,8 +197,9 @@ pub struct TurnRequest {
 impl TurnRequest {
     /// The runner's own checks (the sidecar repeats them).
     pub fn is_valid(&self) -> bool {
+        // A model name starts with a letter or digit (never `-`: it reaches the CLI's options).
         let name = |s: &str, max: usize| {
-            !s.is_empty()
+            s.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric())
                 && s.len() <= max
                 && s.bytes().all(|b| {
                     b.is_ascii_alphanumeric()

@@ -57,7 +57,7 @@ test("a turn streams NDJSON and the per-turn token file is deleted afterwards", 
 test("bad input is refused before anything runs", async () => {
   let ran = false;
   const s = await setup(async function* () { ran = true; });
-  for (const body of [{}, { prompt: "" }, { prompt: "x", model: "a b;c" }, { prompt: "x", effort: "turbo" }, { prompt: "x", mcpConfigFile: "/etc/passwd" }]) {
+  for (const body of [{}, { prompt: "" }, { prompt: "x", model: "a b;c" }, { prompt: "x", model: "--dangerously-skip-permissions" }, { prompt: "x", model: "-m" }, { prompt: "x", effort: "turbo" }, { prompt: "x", mcpConfigFile: "/etc/passwd" }]) {
     assert.equal((await call(s.socket, "POST", "/turn", body)).status, 400, JSON.stringify(body));
   }
   assert.equal(ran, false);

@@ -794,6 +794,8 @@ fn classify(method: &Method, path: &str) -> Option<Target> {
 struct Who {
     user: String,
     admin: bool,
+    /// A person at a browser (a session), never a device or service token: only they see the Claude subscription row.
+    browser: bool,
 }
 
 fn method_not_allowed(allow: &'static str) -> Response<Body> {
@@ -860,6 +862,7 @@ pub async fn serve(
     let who = Who {
         user: id.user.id.clone(),
         admin: id.user.role == server_auth::Role::Admin,
+        browser: !id.is_device(),
     };
     // Node's workspace load made the account's directory on its first request, whichever route it
     // was; the stores here never do, so a new account's first provider write would find none
@@ -994,7 +997,9 @@ async fn list(app: &Arc<App>, data_dir: PathBuf, who: Who) -> Response<Body> {
             eprintln!("noevia-server: ChatGPT provider row not written ({e})");
         }
     }
-    let claude_cli = crate::cli_provider_routes::claude_signed_in(app, &who.user).await;
+    // Owner-started only (T2 #3997 H1): a device or service token never sees the row.
+    let claude_cli =
+        who.browser && crate::cli_provider_routes::claude_signed_in(app, &who.user).await;
     let user = who.user.clone();
     let admin = who.admin;
     let ai_providers = app.config.ai_providers;

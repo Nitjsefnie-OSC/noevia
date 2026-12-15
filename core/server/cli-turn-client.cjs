@@ -24,21 +24,6 @@ function providerRow() {
   return { id: PROVIDER_ID, kind: KIND, label: 'Claude (your subscription)', baseUrl: BASE_URL, apiKey: '', defaultModel: '', shared: false, external: true };
 }
 
-/** The text of the last user message (string content, or the text parts of a parts array), else ''. */
-function lastUserText(messages) {
-  if (!Array.isArray(messages)) return '';
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    const m = messages[i];
-    if (!m || m.role !== 'user') continue;
-    if (typeof m.content === 'string') return m.content;
-    if (Array.isArray(m.content)) {
-      return m.content.filter((p) => p && p.type === 'text' && typeof p.text === 'string').map((p) => p.text).join('\n');
-    }
-    return '';
-  }
-  return '';
-}
-
 function errorResponse(status, message) {
   return new Response(JSON.stringify({ error: { message } }), { status, headers: { 'content-type': 'application/json' } });
 }
@@ -83,9 +68,12 @@ async function* turnParts(body) {
     if (ev.type === 'text' && typeof ev.text === 'string') yield { content: ev.text };
     else if (ev.type === 'result') {
       const u = ev.usage && typeof ev.usage === 'object' ? ev.usage : {};
-      yield { finish: 'stop', usage: { prompt_tokens: Number(u.input_tokens) || 0, completion_tokens: Number(u.output_tokens) || 0 } };
+      // The sidecar reports {input, output} (turn-claude.mjs).
+      yield { finish: 'stop', usage: { prompt_tokens: Number(u.input ?? u.input_tokens) || 0, completion_tokens: Number(u.output ?? u.output_tokens) || 0 } };
     } else if (ev.type === 'error') yield { error: `Claude stopped: ${String(ev.kind || 'error').slice(0, 80)}` };
   }
+  // The front's stream ended with no end frame (it restarted, or the connection dropped): an error, never a silent end.
+  yield { error: 'The Claude turn was interrupted.' };
 }
 
 function chunk(id, model, delta, finish, usage) {
@@ -94,7 +82,15 @@ function chunk(id, model, delta, finish, usage) {
   return `data: ${JSON.stringify(c)}\n\n`;
 }
 
-function fetchFor(ownerId, { env = process.env, fetchImpl = fetch } = {}) {
+/**
+ * The fetch chat.cjs uses for a turn on the Claude subscription row. `prompt` is exactly what the person typed, bound
+ * by chat.cjs before it builds anything (T2 #3997 H2): the request body chat.cjs sends here (system prompt, memory,
+ * history, attached files, tool notes, a summary request) is never read for the prompt. `cookie` is the browser's own
+ * session cookie, which the front checks again (owner-started only, H1). One turn per chat request: a second call
+ * (a retry, a tool round, a summary) is refused, so it can never start another turn.
+ */
+function fetchFor(ownerId, { prompt, cookie = '', env = process.env, fetchImpl = fetch } = {}) {
+  let used = false;
   return async function cliTurnFetch(url, init = {}) {
     let pathname = '';
     try { pathname = new URL(String(url)).pathname; } catch { /* checked below */ }
@@ -102,16 +98,17 @@ function fetchFor(ownerId, { env = process.env, fetchImpl = fetch } = {}) {
     let body;
     try { body = JSON.parse(String(init.body || '')); } catch { return errorResponse(400, 'The chat request was not valid JSON.'); }
     if (!body || typeof body !== 'object') return errorResponse(400, 'The chat request was not valid JSON.');
-    const prompt = lastUserText(body.messages).trim();
-    if (!prompt) return errorResponse(400, 'Type a message for Claude.');
+    if (typeof prompt !== 'string' || !prompt.trim()) return errorResponse(400, 'Type a message for Claude.');
+    if (used) return errorResponse(409, 'This message already went to Claude. Send a new message to ask again.');
     const port = Number(env.NOEVIA_PROJECT_STORE_PORT);
     const token = String(env.NOEVIA_PROJECT_STORE_TOKEN || '');
     if (!ownerId || !Number.isInteger(port) || port < 1 || port > 65535 || token.length < 32) return errorResponse(503, REFUSALS[503]);
+    used = true;
     let r;
     try {
       r = await fetchImpl(`http://127.0.0.1:${port}/v1/cli/turn`, {
         method: 'POST', redirect: 'error', signal: init.signal,
-        headers: { 'content-type': 'application/json', 'x-noevia-store-token': token },
+        headers: { 'content-type': 'application/json', 'x-noevia-store-token': token, ...(typeof cookie === 'string' && cookie ? { cookie } : {}) },
         body: JSON.stringify({ userId: String(ownerId), prompt }),
       });
     } catch (e) {
@@ -151,4 +148,4 @@ function fetchFor(ownerId, { env = process.env, fetchImpl = fetch } = {}) {
   };
 }
 
-module.exports = { KIND, PROVIDER_ID, BASE_URL, isCliTurnProvider, providerRow, lastUserText, fetchFor };
+module.exports = { KIND, PROVIDER_ID, BASE_URL, isCliTurnProvider, providerRow, fetchFor };

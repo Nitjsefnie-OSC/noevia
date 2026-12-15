@@ -32,7 +32,7 @@ const TURN = [
   { t: 'turn', ev: { type: 'init', model: 'x' } },
   { t: 'turn', ev: { type: 'text', text: 'Hello ' } },
   { t: 'turn', ev: { type: 'text', text: 'there' } },
-  { t: 'turn', ev: { type: 'result', usage: { input_tokens: 3, output_tokens: 2 } } },
+  { t: 'turn', ev: { type: 'result', usage: { input: 3, output: 2, cacheRead: 0, cacheCreate: 0 } } },
   { t: 'end' },
 ];
 const chatBody = (extra = {}) => JSON.stringify({
@@ -48,10 +48,14 @@ const chatBody = (extra = {}) => JSON.stringify({
   ...extra,
 });
 
-test('only the last message the person typed goes to the internal turn path, with the store token', async () => {
+const TYPED = 'What I typed now';
+/** A fresh shim per call (each is one turn), bound to what the person typed. */
+const shim = (env, extra = {}) => cliTurn.fetchFor('user-a', { env, prompt: TYPED, ...extra });
+
+test('only the message the person typed goes to the internal turn path, with the store token and their session cookie', async () => {
   const store = await fakeStore((req, body, res) => { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.end(sse(TURN)); });
   try {
-    const f = cliTurn.fetchFor('user-a', { env: store.env });
+    const f = shim(store.env, { cookie: 'cowork_session=synthetic; cowork_csrf=synthetic' });
     const r = await f(`${cliTurn.BASE_URL}/chat/completions`, { method: 'POST', body: chatBody() });
     assert.equal(r.status, 200);
     const text = await r.text();
@@ -60,6 +64,7 @@ test('only the last message the person typed goes to the internal turn path, wit
     assert.equal(req.method, 'POST');
     assert.equal(req.url, '/v1/cli/turn');
     assert.equal(req.headers['x-noevia-store-token'], TOKEN);
+    assert.equal(req.headers.cookie, 'cowork_session=synthetic; cowork_csrf=synthetic');
     assert.deepEqual(JSON.parse(req.body), { userId: 'user-a', prompt: 'What I typed now' });
     for (const leaked of ['secret-memory-fact', 'an earlier', 'diary_search']) assert.ok(!req.body.includes(leaked), leaked);
     // The relayed turn as /chat/completions chunks, then [DONE].
@@ -77,7 +82,7 @@ test('a non-streamed request gets one completion; an error event is an error', a
   let frames = TURN;
   const store = await fakeStore((req, body, res) => { res.writeHead(200); res.end(sse(frames)); });
   try {
-    const f = cliTurn.fetchFor('user-a', { env: store.env });
+    const f = (...a) => shim(store.env)(...a);
     const r = await f(`${cliTurn.BASE_URL}/chat/completions`, { method: 'POST', body: chatBody({ stream: false }) });
     const c = await r.json();
     assert.equal(c.choices[0].message.content, 'Hello there');
@@ -92,6 +97,37 @@ test('a non-streamed request gets one completion; an error event is an error', a
       assert.equal(x.status, 502, error);
       assert.match((await x.json()).error.message, words);
     }
+    // T2 #3997 L2: the front's stream ending with no end frame (a restart, a dropped connection) is an error too.
+    frames = [{ t: 'turn', ev: { type: 'text', text: 'Hel' } }];
+    const cut = await f(`${cliTurn.BASE_URL}/chat/completions`, { method: 'POST', body: chatBody({ stream: false }) });
+    assert.equal(cut.status, 502);
+    assert.match((await cut.json()).error.message, /interrupted/);
+  } finally { store.server.close(); }
+});
+
+test('T2 #3997 H2: the bound typed text is the prompt, whatever the wire carries (files, summaries, tool notes); one turn per chat request', async () => {
+  const store = await fakeStore((req, body, res) => { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.end(sse(TURN)); });
+  try {
+    const f = shim(store.env);
+    // What chat.cjs can put in the last user message: an attached files block, a summary request, a tool note.
+    const wire = JSON.stringify({ stream: true, messages: [
+      { role: 'system', content: 'Summarize conversation history for continuation.' },
+      { role: 'user', content: `FILES-BLOCK-SECRET\n\nAPPLIED-TOOL-NOTE\n\n${JSON.stringify({ previousSummary: 'SUMMARY-SECRET', messages: [{ role: 'user', content: 'OLDER-SECRET' }] })}` },
+    ] });
+    const r = await f(`${cliTurn.BASE_URL}/chat/completions`, { method: 'POST', body: wire });
+    assert.equal(r.status, 200);
+    await r.text();
+    assert.equal(store.seen.length, 1);
+    assert.deepEqual(JSON.parse(store.seen[0].body), { userId: 'user-a', prompt: TYPED });
+    for (const leaked of ['FILES-BLOCK', 'SUMMARY', 'OLDER', 'APPLIED-TOOL', 'Summarize']) assert.ok(!store.seen[0].body.includes(leaked), leaked);
+    // A second call through the same shim (a retry, a tool round, a summary) starts no second turn.
+    const again = await f(`${cliTurn.BASE_URL}/chat/completions`, { method: 'POST', body: chatBody() });
+    assert.equal(again.status, 409);
+    assert.equal(store.seen.length, 1, 'nothing more reached the store');
+    // No bound text (a caller that did not bind it): refused, and nothing read from the wire.
+    const unbound = cliTurn.fetchFor('user-a', { env: store.env });
+    assert.equal((await unbound(`${cliTurn.BASE_URL}/chat/completions`, { method: 'POST', body: chatBody() })).status, 400);
+    assert.equal(store.seen.length, 1);
   } finally { store.server.close(); }
 });
 
@@ -99,17 +135,17 @@ test('refusals from the front become plain messages; nothing is sent without a t
   let status = 404;
   const store = await fakeStore((req, body, res) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end('{"error":"not found"}'); });
   try {
-    const f = cliTurn.fetchFor('user-a', { env: store.env });
+    const f = (...a) => shim(store.env)(...a);
     const r = await f(`${cliTurn.BASE_URL}/chat/completions`, { method: 'POST', body: chatBody() });
     assert.equal(r.status, 404);
     assert.match((await r.json()).error.message, /turned off/);
     status = 429;
     assert.match((await (await f(`${cliTurn.BASE_URL}/chat/completions`, { method: 'POST', body: chatBody() })).json()).error.message, /busy/);
     const before = store.seen.length;
-    const noText = JSON.stringify({ stream: true, messages: [{ role: 'system', content: 'x' }] });
-    assert.equal((await f(`${cliTurn.BASE_URL}/chat/completions`, { method: 'POST', body: noText })).status, 400);
+    const noText = cliTurn.fetchFor('user-a', { env: store.env, prompt: '   ' });
+    assert.equal((await noText(`${cliTurn.BASE_URL}/chat/completions`, { method: 'POST', body: chatBody() })).status, 400);
     assert.equal((await f(`${cliTurn.BASE_URL}/images/generations`, { method: 'POST', body: chatBody() })).status, 404);
-    const noToken = cliTurn.fetchFor('user-a', { env: { NOEVIA_PROJECT_STORE_PORT: store.env.NOEVIA_PROJECT_STORE_PORT } });
+    const noToken = shim({ NOEVIA_PROJECT_STORE_PORT: store.env.NOEVIA_PROJECT_STORE_PORT });
     assert.equal((await noToken(`${cliTurn.BASE_URL}/chat/completions`, { method: 'POST', body: chatBody() })).status, 503);
     assert.equal(store.seen.length, before, 'none of those reached the store');
   } finally { store.server.close(); }
@@ -122,7 +158,7 @@ test('the chat aborting closes the internal request (the front then cancels the 
   });
   try {
     const ac = new AbortController();
-    const f = cliTurn.fetchFor('user-a', { env: store.env });
+    const f = shim(store.env);
     const r = await f(`${cliTurn.BASE_URL}/chat/completions`, { method: 'POST', body: chatBody(), signal: ac.signal });
     const reader = r.body.getReader();
     ac.abort();
@@ -148,4 +184,13 @@ test('getProvider answers the never-stored row by its id, never a stored one in 
   assert.equal(row.shared, false);
   assert.ok(cliTurn.isCliTurnProvider(row));
   assert.ok(!cliTurn.isCliTurnProvider(getProvider('default')));
+});
+
+test("T2 #3997 M1: a subscription turn is never handed to the native executor as an egress or front row", () => {
+  const native = require("./rust-chat-native.cjs");
+  const t = { providers: true, egressGate: true, turnFenceCap: true, providerId: "claude-cli", defaultProviderId: "default",
+    machine: false, chatgpt: false, external: true, routingCloudRow: false };
+  assert.equal(native.egressRow(t), true, "the same facts without the flag would be an egress row");
+  assert.equal(native.egressRow({ ...t, cliTurn: true }), false);
+  assert.equal(native.frontRow({ ...t, cliTurn: true }), false);
 });

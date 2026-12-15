@@ -1283,7 +1283,17 @@ fn store_router(w: &World, turns: bool) -> axum::Router {
     noevia_server::project_store::router_with_app(store, None, Some(app))
 }
 
+/// Node's internal turn call, carrying the member's (account B's) browser session cookie as chat.cjs forwards it.
 async fn internal_turn(router: &axum::Router, token: Option<&str>, body: &str) -> (u16, String) {
+    internal_turn_as(router, token, Some(MEMBER), body).await
+}
+
+async fn internal_turn_as(
+    router: &axum::Router,
+    token: Option<&str>,
+    cookie: Option<&str>,
+    body: &str,
+) -> (u16, String) {
     use http_body_util::BodyExt;
     use tower::ServiceExt;
     let mut req = axum::http::Request::builder()
@@ -1292,6 +1302,9 @@ async fn internal_turn(router: &axum::Router, token: Option<&str>, body: &str) -
         .header("content-type", "application/json");
     if let Some(t) = token {
         req = req.header(noevia_server::project_store::TOKEN_HEADER, t);
+    }
+    if let Some(c) = cookie {
+        req = req.header("cookie", c);
     }
     let res = router
         .clone()
@@ -1396,4 +1409,97 @@ async fn the_prompt_cap_is_measured_on_the_prompt_not_on_its_encoding() {
         internal_turn(&router, Some(STORE_TOKEN), &over).await.0,
         400
     );
+}
+
+/// T2 #3997 H1: owner-started only. The internal path runs a turn only with a browser session of exactly the named
+/// account (Node forwards it); without one, with another account's, or for a device token, nothing reaches a sidecar.
+/// A device token never sees the Claude subscription row either.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_account_s_own_browser_session_runs_or_sees_a_subscription_turn() {
+    let w = World::new();
+    let _runner = Shutdown(Some(w.runner_with(true).await));
+    let on = front_with(&w, true, true).await;
+    let router = store_router(&w, true);
+    let body = format!(r#"{{"userId":"{B}","prompt":"hi"}}"#);
+    let device = "Authorization: Bearer nva_l40-synthetic-device\r\n";
+    for (label, cookie) in [
+        ("no session", None),
+        ("another account's session", Some(ADMIN)),
+        (
+            "an unknown session",
+            Some("cowork_session=not-a-session; cowork_csrf=csrf"),
+        ),
+    ] {
+        let (status, text) = internal_turn_as(&router, Some(STORE_TOKEN), cookie, &body).await;
+        assert_eq!(status, 403, "{label}: {text}");
+    }
+    assert!(
+        !sidecar_home(&w).join("turns.jsonl").exists(),
+        "nothing reached a sidecar"
+    );
+    let (status, text) = internal_turn(&router, Some(STORE_TOKEN), &body).await;
+    assert_eq!(status, 200, "{text}");
+    // The listing: a device token of the signed-in member never sees the row; the member's browser session does.
+    let now = noevia_server::identity::now_ms();
+    let db = Connection::open(w.data.join("cowork.db")).unwrap();
+    db.execute("INSERT INTO device_grants(id,user_id,client_name,created_at,last_used_at,expires_at,ip,user_agent) VALUES('l40-grant',?1,'Synthetic',?2,?2,?3,'127.0.0.1','ua')", (B, now, now + 86_400_000)).unwrap();
+    db.execute("INSERT INTO device_tokens(token_hash,grant_id,kind,created_at,expires_at) VALUES(?1,'l40-grant','access',?2,?3)", (hex("nva_l40-synthetic-device"), now, now + 86_400_000)).unwrap();
+    db.execute_batch("INSERT OR REPLACE INTO settings VALUES('feature:nativeClientAuth','true')")
+        .unwrap();
+    drop(db);
+    let (login, _) = sign_in(on, MEMBER, "claude", "good-code").await;
+    let (_, done) = sse(
+        on,
+        &events_path("claude", &login),
+        MEMBER,
+        "",
+        "\"t\":\"status\"",
+        15,
+    )
+    .await;
+    assert!(done.contains("\"state\":\"signed_in\""), "{done}");
+    assert_eq!(
+        claude_rows(on, MEMBER).await.len(),
+        1,
+        "the browser session sees it"
+    );
+    let mut s = TcpStream::connect(on).await.unwrap();
+    s.write_all(request(on, "GET", "/api/providers", "", device, "", false).as_bytes())
+        .await
+        .unwrap();
+    let mut bytes = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(20), s.read_to_end(&mut bytes)).await;
+    let text = String::from_utf8(bytes).unwrap();
+    let (head, json_body) = text.split_once("\r\n\r\n").unwrap();
+    // A valid device token is either refused (403: the gate's browser-only paths) or answered without the row; a 401
+    // would mean the token itself was not accepted, which proves nothing.
+    if head.starts_with("HTTP/1.1 200") {
+        let v: Value = serde_json::from_str(json_body).unwrap();
+        let rows = v["providers"].as_array().unwrap();
+        assert!(
+            !rows
+                .iter()
+                .any(|p| p["id"] == "claude-cli" || p["kind"] == "claude-cli"),
+            "a device token never sees the row: {rows:?}"
+        );
+    } else {
+        assert!(head.starts_with("HTTP/1.1 403"), "{head}");
+    }
+}
+
+/// T2 #3997 L3: a model name never starts with `-` (it reaches the CLI's options).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_name_that_starts_with_a_dash_is_refused() {
+    let w = World::new();
+    let _runner = Shutdown(Some(w.runner_with(true).await));
+    let on = front_with(&w, true, true).await;
+    for model in ["-x", "--dangerously-skip-permissions"] {
+        let body = serde_json::json!({"prompt": "x", "model": model}).to_string();
+        assert_eq!(
+            call(on, "POST", TURN, MEMBER, &body).await.status,
+            400,
+            "{model}"
+        );
+    }
+    assert!(!sidecar_home(&w).join("turns.jsonl").exists());
 }
