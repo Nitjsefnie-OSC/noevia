@@ -1,0 +1,7 @@
+# Guarded roots: any delete at, under or above one of these needs an owner-approved list entry.
+# Entries are pool-independent keys (the part after /mnt/<pool>/ or /mnt/user/), or absolute paths.
+# The built-in default is: ai-models, noevia-backups, backups, archive.
+ai-models
+noevia-backups
+backups
+archive

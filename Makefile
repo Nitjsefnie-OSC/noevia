@@ -23,6 +23,7 @@ rs-metadata:
 test-deploy:
 	python3 -m unittest discover -s deploy/tests -p 'test_*.py'
 	python3 deploy/preflight/test_wrapper.py
+	python3 tools/delete-guard/test_delete_guard.py
 	python3 deploy/nextcloud/test_repair_push.py
 	bash deploy/tools/test-build-web-release.sh
 	bash deploy/tools/test-check-services-rs-pins.sh
