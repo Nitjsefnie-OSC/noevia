@@ -66,7 +66,7 @@ export function useActiveWorkspace(): Exclude<WorkspaceId, 'noevia'> | null {
  * The mode switch stands alone unless at least one embedded workspace answers its health check. `active` is the open workspace; `onPick` opens one (Noevia means "back to where I was").
  * Alt + 1/2/3 does the same from the keyboard (AppShell). The link on the right opens the app on its own page, for when it needs the whole window.
  */
-export function WorkspaceBar({ health, active, onPick, isMobile, modeSwitch, homeHref = '#/agents' }: { modeSwitch?: ReactNode; health: Health; active: WorkspaceId; onPick: (id: WorkspaceId) => void; isMobile: boolean; homeHref?: string }) {
+export function WorkspaceBar({ health, active, onPick, isMobile, modeSwitch, right, homeHref = '#/agents' }: { modeSwitch?: ReactNode; right?: ReactNode; health: Health; active: WorkspaceId; onPick: (id: WorkspaceId) => void; isMobile: boolean; homeHref?: string }) {
   const t = useT();
   const tabs = visibleWorkspaces(health);
   if (!tabs.length && !modeSwitch) return null;
@@ -119,17 +119,22 @@ export function WorkspaceBar({ health, active, onPick, isMobile, modeSwitch, hom
         })}
       </nav>}
       {modeSwitch}
-      {!!tabs.length && current.id !== 'noevia' && (
-        <a
-          data-workspace-new-tab
-          href={current.path}
-          target="_blank"
-          rel="noopener"
-          className="ml-auto inline-flex h-8 items-center gap-1.5 rounded-md px-2 text-xs text-fg-muted hover:bg-hover hover:text-fg"
-        >
-          <ExternalLink className="size-3.5" strokeWidth={1.75} />
-          <span className={cn(isMobile && 'sr-only')}>{t('shell.workspaces.newTab')}</span>
-        </a>
+      {((!!tabs.length && current.id !== 'noevia') || right) && (
+        <div data-workspace-right="" className="ml-auto flex items-center justify-end gap-2">
+          {!!tabs.length && current.id !== 'noevia' && (
+            <a
+              data-workspace-new-tab
+              href={current.path}
+              target="_blank"
+              rel="noopener"
+              className="inline-flex h-8 items-center gap-1.5 rounded-md px-2 text-xs text-fg-muted hover:bg-hover hover:text-fg"
+            >
+              <ExternalLink className="size-3.5" strokeWidth={1.75} />
+              <span className={cn(isMobile && 'sr-only')}>{t('shell.workspaces.newTab')}</span>
+            </a>
+          )}
+          {right}
+        </div>
       )}
     </div>
   );

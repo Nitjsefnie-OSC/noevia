@@ -11,7 +11,12 @@ type Mode = ModeIntent;
 
 /** The mode names, for places that label a mode outside the switch (the phone More sheet). */
 export const MODE_LABEL = { agent: 'shell.mode.agent', classic: 'shell.mode.classic' } as const;
-const modeLabel = (t: Translate, m: Mode) => (m === 'diary' ? surfaceLabel(t, 'diary') : t(MODE_LABEL[m]));
+type SwitchSegment = Mode | 'make';
+const segmentLabel = (t: Translate, m: SwitchSegment) => (
+  m === 'make' ? t('shell.make.title')
+    : m === 'diary' ? surfaceLabel(t, 'diary')
+      : t(MODE_LABEL[m])
+);
 
 /** A mode is a view of the current route. Only an explicit choice changes the next
  * start page. Return addresses stay in this tab and never enter preferences.
@@ -64,22 +69,40 @@ export function useStartMode(userId: string, canOpen: boolean, settled = true) {
 /** Until the Agents check has answered the switch does not know how many segments it has. It holds the place of all three, empty and invisible, so the header
  *  does not move and the switch does not grow or slide when the answer arrives. */
 export function ModeSwitchPending() {
-  return <div className="mode-switch" data-pending="" aria-hidden="true" style={{ '--mode-count': 3, '--mode-index': 0 } as CSSProperties} />;
+  return <div className="mode-switch" data-pending="" aria-hidden="true" style={{ '--mode-count': 4, '--mode-index': 0 } as CSSProperties} />;
 }
 
 /** `Agents | Chat | Diary`, in that order, centred and a fixed width (the header gives it its own column), so it does not move when a segment is missing
  *  for another account or the window changes size. `mode` is the current mode, which on Engine, Settings and Assistants is the mode you came from
  *  (`onModePage` false: the page itself belongs to no mode). These are links between places, so the segments are navigation with `aria-current`, not toggles. */
-export function ModeSwitch({ mode, modes, choose, onModePage = true }: { mode: Mode; modes: readonly Mode[]; choose: (mode: Mode) => void; onModePage?: boolean }) {
+export function ModeSwitch({
+  mode, modes, choose, onModePage = true, includeMake = false, onMake, onMakePage = false,
+}: {
+  mode: Mode;
+  modes: readonly Mode[];
+  choose: (mode: Mode) => void;
+  onModePage?: boolean;
+  includeMake?: boolean;
+  onMake?: () => void;
+  onMakePage?: boolean;
+}) {
   const t = useT();
-  const index = Math.max(0, modes.indexOf(mode));
+  const segments: readonly SwitchSegment[] = includeMake ? [...modes, 'make'] : modes;
+  const current: SwitchSegment = includeMake && onMakePage ? 'make' : mode;
+  const index = Math.max(0, segments.indexOf(current));
   return (
-    <nav className="mode-switch" aria-label={t('shell.mode.label')} data-mode-count={modes.length} data-current={mode}
-      style={{ '--mode-count': modes.length, '--mode-index': index } as CSSProperties}>
+    <nav className="mode-switch" aria-label={t('shell.mode.label')} data-mode-count={segments.length} data-current={current}
+      style={{ '--mode-count': segments.length, '--mode-index': index } as CSSProperties}>
       <span className="mode-track" aria-hidden="true" />
-      {modes.map((m) => (
-        <button key={m} type="button" data-mode={m} aria-current={m === mode ? (onModePage ? 'page' : 'true') : undefined} onClick={() => choose(m)}>
-          {modeLabel(t, m)}
+      {segments.map((m) => (
+        <button
+          key={m}
+          type="button"
+          data-mode={m}
+          aria-current={m === current ? (m === 'make' || onModePage ? 'page' : 'true') : undefined}
+          onClick={() => (m === 'make' ? onMake?.() : choose(m))}
+        >
+          {segmentLabel(t, m)}
         </button>
       ))}
     </nav>

@@ -78,10 +78,24 @@ impl HostSource {
         let me = Arc::clone(&self);
         self.read
             .get(move || async move {
-                match tokio::time::timeout(HOST_TIMEOUT, me.loader.backends()).await {
+                let mut host = match tokio::time::timeout(HOST_TIMEOUT, me.loader.backends()).await
+                {
                     Ok(Some(backends)) => host_from_backends(&backends, &me.containers),
                     _ => Host::default(),
+                };
+                // Backends only sample AMD sysfs cards; fall back to /api/v1/devices (which reads
+                // Intel xe GPUs, CPU and RAM) whenever GPU, VRAM or CPU figures are still missing.
+                if host.gpu_percent.is_none()
+                    || host.vram_gb.is_none()
+                    || host.cpu_percent.is_none()
+                {
+                    if let Ok(Some(devices)) =
+                        tokio::time::timeout(HOST_TIMEOUT, me.loader.devices()).await
+                    {
+                        host = merge_host(host, host_from_devices(&devices));
+                    }
                 }
+                host
             })
             .await
             .unwrap_or_default()
@@ -141,6 +155,63 @@ pub fn host_from_backends(backends: &[JValue], containers: &[String]) -> Host {
         gpu_percent: round2(host.gpu_percent),
         vram_gb: round2(host.vram_gb),
         memory_gb: round2(host.memory_gb),
+    }
+}
+
+/// The host figures from a model manager `/api/v1/devices` snapshot (`devices` array). Used as a
+/// fallback when `/api/v1/backends` has no measured GPU figures (for example, Intel `xe` GPUs).
+/// Discrete and integrated GPU busy percentages take the maximum across cards; GPU memory takes
+/// the sum of discrete GPU `memUsedBytes` (or integrated GPU `memUsedBytes` when no discrete GPU
+/// reports it) converted to GiB. Unmeasured fields stay `None`.
+pub fn host_from_devices(raw: &JValue) -> Host {
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    let JValue::Arr(devices) = raw.get("devices") else {
+        return Host::default();
+    };
+    let mut cpu_percent: Option<f64> = None;
+    let mut gpu_percent: Option<f64> = None;
+    let mut discrete_vram_bytes: Option<f64> = None;
+    let mut igpu_vram_bytes: Option<f64> = None;
+    for d in devices {
+        let kind = d.get("kind").as_str().unwrap_or_default();
+        match kind {
+            "gpu" | "igpu" => {
+                if let Some(u) = finite(d.get("utilPct")).filter(|n| *n >= 0.0) {
+                    gpu_percent = Some(gpu_percent.map_or(u, |s| s.max(u)));
+                }
+                if let Some(bytes) = finite(d.get("memUsedBytes")).filter(|n| *n >= 0.0) {
+                    let slot = if kind == "gpu" {
+                        &mut discrete_vram_bytes
+                    } else {
+                        &mut igpu_vram_bytes
+                    };
+                    *slot = Some(slot.unwrap_or(0.0) + bytes);
+                }
+            }
+            "cpu" => {
+                if let Some(u) = finite(d.get("utilPct")).filter(|n| *n >= 0.0) {
+                    cpu_percent = Some(cpu_percent.map_or(u, |s| s.max(u)));
+                }
+            }
+            _ => {}
+        }
+    }
+    let round2 = |v: Option<f64>| v.map(|n| (n * 100.0).round() / 100.0);
+    Host {
+        cpu_percent: round2(cpu_percent),
+        gpu_percent: round2(gpu_percent),
+        vram_gb: round2(discrete_vram_bytes.or(igpu_vram_bytes).map(|b| b / GIB)),
+        memory_gb: None,
+    }
+}
+
+/// Fill any missing host figures in `primary` from `fallback` without overwriting measured values.
+pub fn merge_host(primary: Host, fallback: Host) -> Host {
+    Host {
+        cpu_percent: primary.cpu_percent.or(fallback.cpu_percent),
+        gpu_percent: primary.gpu_percent.or(fallback.gpu_percent),
+        vram_gb: primary.vram_gb.or(fallback.vram_gb),
+        memory_gb: primary.memory_gb.or(fallback.memory_gb),
     }
 }
 
@@ -391,5 +462,50 @@ mod tests {
             Host::default(),
             "only engine containers count"
         );
+    }
+
+    #[test]
+    fn devices_fallback_fills_unmeasured_gpu_without_overwriting_container_readings() {
+        let backends_list = backends(
+            r#"[{"name":"llama","stats":{"ok":true,"gpu":{"measured":false,"util_pct":0,"vram_used_gb":0},"container":{"cpu_pct":14.2,"mem_used_gb":8.1}}}]"#,
+        );
+        let primary = host_from_backends(&backends_list, &[]);
+        assert_eq!(primary.gpu_percent, None);
+        assert_eq!(primary.memory_gb, Some(8.1));
+
+        let devices = wtf16::parse(
+            r#"{"windowMs":500,"devices":[
+                {"id":"gpu0","kind":"gpu","utilPct":42.3,"memUsedBytes":8589934592},
+                {"id":"gpu1","kind":"gpu","utilPct":78.6,"memUsedBytes":4294967296},
+                {"id":"cpu","kind":"cpu","utilPct":29.4},
+                {"id":"ram","kind":"ram","memUsedBytes":17179869184,"memTotalBytes":68719476736}
+            ]}"#,
+        )
+        .unwrap();
+        let merged = merge_host(primary, host_from_devices(&devices));
+        assert_eq!(
+            merged,
+            Host {
+                cpu_percent: Some(14.2),
+                gpu_percent: Some(78.6),
+                vram_gb: Some(12.0),
+                memory_gb: Some(8.1),
+            }
+        );
+
+        // When devices reports null memUsedBytes (e.g. xe driver without VRAM counter), utilPct
+        // still populates gpu_percent while vram_gb stays None (never fabricated as 0).
+        let util_only = wtf16::parse(
+            r#"{"windowMs":500,"devices":[
+                {"id":"gpu0","kind":"gpu","utilPct":31.5,"memUsedBytes":null},
+                {"id":"cpu","kind":"cpu","utilPct":9.0}
+            ]}"#,
+        )
+        .unwrap();
+        let from_util_only = host_from_devices(&util_only);
+        assert_eq!(from_util_only.gpu_percent, Some(31.5));
+        assert_eq!(from_util_only.vram_gb, None);
+        assert_eq!(from_util_only.cpu_percent, Some(9.0));
+        assert_eq!(host_from_devices(&JValue::Null), Host::default());
     }
 }

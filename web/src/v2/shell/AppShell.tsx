@@ -1,9 +1,9 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useActiveTasks } from '../data/active-tasks';
-import { Bot, BookOpen, Cpu, ExternalLink, FolderKanban, LayoutGrid, ListChecks, MessageSquare, MoreHorizontal, Search, Users, Workflow, X } from 'lucide-react';
+import { Bot, Cpu, ExternalLink, FolderKanban, LayoutGrid, ListChecks, MoreHorizontal, Search, Users, Workflow, X } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Button } from '../components/ui/button';
-import { useIsMobile, useIsTablet, useIsWide } from '../lib/use-mobile';
+import { useIsMobile, useIsTablet } from '../lib/use-mobile';
 import { useKeyboardOpen } from '../lib/use-keyboard-open';
 import { usePref } from '../lib/persist';
 import { TooltipProvider } from '../components/ui/tooltip';
@@ -30,9 +30,8 @@ import { importAccountAppearance } from '../lib/appearance-import';
 import { DEFAULT_LAYOUT, clearUiPrefs, useLayout } from './layout';
 import { useMods } from './mods';
 import { ChatSurface } from '../surfaces/Chat';
-import { EngineAnimation } from '../surfaces/EngineAnimation';
-import { useDevicesStream } from '../data/engine-devices-stream';
-import { useFeature } from '../data/features';
+import { QuickToggles } from '../components/QuickToggles';
+const EngineDrawer = lazyNamed(() => import('../surfaces/EngineDrawer'), 'EngineDrawer');
 import { MODE_LABEL, ModeSwitch, ModeSwitchPending, useStartMode } from './ModeSwitch';
 import { AGENT_MODE, CLASSIC_MODE, DIARY_MODE, modeOfRoute, setModeIntent, useModeIntent } from './mode-intent';
 import { WorkspaceBar, WorkspaceFrame, useActiveWorkspace, useWorkspaceHealth } from './WorkspaceBar';
@@ -158,7 +157,6 @@ export function AppShell() {
   }, []);
   const isMobile = useIsMobile();
   const isTablet = useIsTablet();
-  const isWide = useIsWide();
   const notice = useSyncExternalStore(subscribeEntryNotice, entryNotice, () => '');
   const keyboardOpen = useKeyboardOpen();
   const modsState = useMods();
@@ -168,13 +166,17 @@ export function AppShell() {
   useEffect(() => { if (sessionUser) void importAccountAppearance(sessionUser.id, setThemeChoice); }, [sessionUser?.id, setThemeChoice]);
   const [railCollapsed, setRailCollapsed] = usePref('railCollapsed', false);
   const [inspectorOpen, setInspectorOpen] = usePref('inspectorOpen', true);
-  // The live engine panel (owner order 2026-12-09): a side panel where there is room, remembered per person, on by default. It exists only when the server's
-  // Engine view is on, and not on the Engine page itself, which draws the same panel beside its own readings.
-  const [livePanel, setLivePanel] = usePref('livePanel', true);
-  const engineOn = useFeature('engineView').on;
-  const roomForPanel = isWide && !isMobile && !isTablet && engineOn;
-  const panelShown = roomForPanel && livePanel && surface !== 'engine' && !activeApp;
-  const devices = useDevicesStream(panelShown);
+  // Right-side Engine drawer (bottom sheet on phone), opened from the single top-right Engine pill on every page.
+  const [engineDrawerOpen, setEngineDrawerOpenState] = useState(false);
+  const [engineDrawerMounted, setEngineDrawerMounted] = useState(false);
+  const setEngineDrawerOpen = useCallback((next: boolean) => {
+    if (next) setEngineDrawerMounted(true);
+    setEngineDrawerOpenState(next);
+  }, []);
+  const toggleEngineDrawer = useCallback(() => {
+    setEngineDrawerMounted(true);
+    setEngineDrawerOpenState((v) => !v);
+  }, []);
   const activeTasks = useActiveTasks();
   const [historyOpen, setHistoryOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
@@ -271,10 +273,12 @@ export function AppShell() {
     safeLocal.removeItem('noevia.v2.' + startMode.key);
   };
 
-  // Tablet keeps the rail collapsed; the inspector closes by default on small screens.
-  // On a tablet the rail starts collapsed, and its own toggle can still expand it for that visit.
+  // Embedded workspaces (Hermes, n8n) auto-collapse the Noevia left sidebar so they get full width with no double sidebars;
+  // returning to Noevia restores the remembered rail state. On a tablet the rail also starts collapsed.
   const [tabletRailOpen, setTabletRailOpen] = useState(false);
-  const collapsed = isTablet ? !tabletRailOpen : railCollapsed;
+  const [workspaceRailOpen, setWorkspaceRailOpen] = useState(false);
+  useEffect(() => { setWorkspaceRailOpen(false); }, [activeApp]);
+  const collapsed = activeApp ? !workspaceRailOpen : isTablet ? !tabletRailOpen : railCollapsed;
   // Small screens open the inspector as a sheet on demand, so it never starts open there.
   const [smallInspector, setSmallInspector] = useState(false);
   const small = isMobile || isTablet;
@@ -290,7 +294,10 @@ export function AppShell() {
     closeSettings: () => closeSettingsPage(),
     layout,
     setLayout: layoutState.setLayout,
-  }), [isMobile, isTablet, small, smallInspector, inspectorOpen, setInspectorOpen, layout, layoutState.setLayout, historyLabel]);
+    engineDrawerOpen,
+    setEngineDrawerOpen,
+    toggleEngineDrawer,
+  }), [isMobile, isTablet, small, smallInspector, inspectorOpen, setInspectorOpen, layout, layoutState.setLayout, historyLabel, engineDrawerOpen, setEngineDrawerOpen, toggleEngineDrawer]);
 
   return (
     <TooltipProvider delayDuration={300} disableHoverableContent>
@@ -305,7 +312,8 @@ export function AppShell() {
               onPick={pickWorkspace}
               isMobile={isMobile}
               homeHref={homeHref}
-              modeSwitch={!agentsProbed ? <ModeSwitchPending /> : switchModes.length > 1 ? <ModeSwitch mode={switchMode} modes={switchModes} choose={startMode.choose} onModePage={routedMode !== null} /> : null}
+              right={activeApp ? <QuickToggles /> : undefined}
+              modeSwitch={!agentsProbed ? <ModeSwitchPending /> : <ModeSwitch mode={switchMode} modes={switchModes} choose={startMode.choose} onModePage={routedMode !== null} includeMake onMake={() => go('make')} onMakePage={navSurface === 'make'} />}
             />
           </div>}
           <div className={cn('flex min-h-0 w-full flex-1 flex-col print:block', isMobile ? '' : 'md:flex-row')}>
@@ -315,34 +323,13 @@ export function AppShell() {
               mode={railMode}
               collapsed={collapsed}
               rail={layout.rail}
-              onToggle={() => (isTablet ? setTabletRailOpen(!tabletRailOpen) : setRailCollapsed(!railCollapsed))}
+              onToggle={() => (activeApp ? setWorkspaceRailOpen((v) => !v) : isTablet ? setTabletRailOpen(!tabletRailOpen) : setRailCollapsed(!railCollapsed))}
               onSettings={() => openSettingsPage()}
-              livePanel={roomForPanel ? { open: livePanel, onToggle: () => setLivePanel(!livePanel) } : undefined}
               agentNav={{ health, items: layout.agentRail, recent: layout.agentRecent }}
               homeHref={homeHref}
             />
           )}
           <main className="flex min-h-0 min-w-0 flex-1 flex-col">
-            {layout.preset === 'simple' && !isMobile && (
-              // The Simple bar speaks the same three modes, in the same order and under the same names, as the top switch (it used to say "Tasks"), plus Make.
-              <nav data-simple-bar="desktop" aria-label={t('shell.simple.navAria')} className="flex shrink-0 items-center justify-center gap-1 border-b border-border bg-surface px-4 py-1.5">
-                {([
-                  ...(surfaceVisible('agents', facts) ? [{ id: 'agents', mode: 'agents', Icon: Bot, label: t(MODE_LABEL.agent) }] : []),
-                  { id: 'chat', mode: 'chat', Icon: MessageSquare, label: t(MODE_LABEL.classic) },
-                  ...(surfaceVisible('diary', facts) ? [{ id: 'diary', mode: 'diary', Icon: BookOpen, label: surfaceLabel(t, 'diary') }] : []),
-                  { id: 'make', mode: 'make', Icon: LayoutGrid, label: t('shell.make.title') },
-                ] as { id: Surface; mode: string; Icon: typeof Bot; label: string }[]).map(({ id, mode, Icon, label }) => {
-                  const current = mode === 'make' ? navSurface === 'make' : navSurface !== 'make' && railMode === mode;
-                  return (
-                    <button key={id} type="button" data-simple-tab={id} onClick={() => go(id)} aria-current={current ? 'page' : undefined}
-                      className={cn('inline-flex min-h-9 items-center gap-1.5 rounded-full px-3 text-sm transition-colors duration-instant focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand', current ? 'bg-selected font-medium text-fg' : 'text-fg-muted hover:bg-hover hover:text-fg')}>
-                      <Icon className="size-4" strokeWidth={1.75} aria-hidden />
-                      {label}
-                    </button>
-                  );
-                })}
-              </nav>
-            )}
             {notice && (
               <div role="status" className="flex shrink-0 items-center gap-2 border-b border-border bg-surface px-4 py-2 text-sm text-fg-muted">
                 <span className="min-w-0 flex-1">{notice}</span>
@@ -387,24 +374,13 @@ export function AppShell() {
                     </button>
                   )}
                 </div>
-                {roomForPanel && (
-                  <button
-                    type="button"
-                    data-pro-status-pane=""
-                    aria-pressed={livePanel}
-                    onClick={() => setLivePanel(!livePanel)}
-                    className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-fg-muted transition-colors duration-instant hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-                  >
-                    {livePanel ? t('shell.pro.hidePane') : t('shell.pro.showPane')}
-                  </button>
-                )}
               </div>
             )}
           </main>
-          {panelShown && devices.available !== false && (
-            <aside data-live-panel aria-label={t('engine.anim.title')} className="flex w-72 shrink-0 flex-col gap-3 overflow-y-auto border-l border-border bg-surface p-4 print:hidden">
-              <EngineAnimation available={devices.available} reading={devices.reading} live={devices.live} />
-            </aside>
+          {engineDrawerMounted && (
+            <Later fallback={null}>
+              <EngineDrawer open={engineDrawerOpen} onOpenChange={setEngineDrawerOpen} />
+            </Later>
           )}
           {isMobile && !keyboardOpen && (
             // The same bar in every mode and every preset: Agents, Chat, Diary, then More, in the order of the desktop switch and under the same names.
@@ -503,11 +479,9 @@ export function AppShell() {
                         <Users className="i" strokeWidth={1.75} /> {surfaceLabel(t, 'assistants')}
                       </button>
                     )}
-                    {layout.preset === 'simple' && (
-                      <button type="button" className="more-row" data-more-page="make" onClick={() => { go('make'); setMoreOpen(false); }}>
-                        <LayoutGrid className="i" strokeWidth={1.75} /> {t('shell.make.title')}
-                      </button>
-                    )}
+                    <button type="button" className="more-row" data-more-page="make" onClick={() => { go('make'); setMoreOpen(false); }}>
+                      <LayoutGrid className="i" strokeWidth={1.75} /> {t('shell.make.title')}
+                    </button>
                   </div>
                   <div className="more-label">{t('shell.more.app')}</div>
                   <div className="more-group">

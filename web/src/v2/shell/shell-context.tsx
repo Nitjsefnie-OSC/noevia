@@ -16,6 +16,10 @@ export interface ShellState {
   /** Settings → Layout (modular rail order, workspace modules, density). */
   layout: Layout;
   setLayout: (l: Layout) => void;
+  /** Whether the right-side Engine pop-out drawer (bottom sheet on phone) is open. */
+  engineDrawerOpen?: boolean;
+  setEngineDrawerOpen?: (open: boolean) => void;
+  toggleEngineDrawer?: () => void;
 }
 
 export const ShellContext = createContext<ShellState | null>(null);
