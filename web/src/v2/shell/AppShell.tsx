@@ -126,6 +126,7 @@ export function AppShell() {
   const agentView = railMode === 'agents';
   const subroute = useSubroute();
   const onAgentsHome = surface === 'agents' && !activeApp;
+  const homeHref = !agentsProbed || canOpenAgent ? '#/agents' : '#/chat';
   const aiProbed = useAiProbeSettled();
   const areasSettled = useAreas().settled;
   // A deep link to a surface the server may not have (Agents, Spaces, Assistants, AI) waits for that surface's probe instead of flashing Chat.
@@ -296,6 +297,7 @@ export function AppShell() {
               active={activeApp ?? 'noevia'}
               onPick={pickWorkspace}
               isMobile={isMobile}
+              homeHref={homeHref}
               modeSwitch={!agentsProbed ? <ModeSwitchPending /> : switchModes.length > 1 ? <ModeSwitch mode={switchMode} modes={switchModes} choose={startMode.choose} onModePage={routedMode !== null} /> : null}
             />
           </div>
@@ -310,6 +312,7 @@ export function AppShell() {
               onSettings={() => openSettingsPage()}
               livePanel={roomForPanel ? { open: livePanel, onToggle: () => setLivePanel(!livePanel) } : undefined}
               agentNav={{ health, items: layout.agentRail, recent: layout.agentRecent }}
+              homeHref={homeHref}
             />
           )}
           <main className="flex min-h-0 min-w-0 flex-1 flex-col">

@@ -730,7 +730,8 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 .side { display: flex; flex-direction: column; flex: none; min-width: 0; height: 100%; background: var(--surface); border-right: 1px solid var(--border); overflow: hidden }
 .side-head { display: flex; align-items: center; gap: var(--sp-1); height: var(--topbar-h); padding: 0 var(--sp-2) 0 var(--sp-4); flex: none }
 .side.collapsed .side-head { justify-content: center; padding: 0 }
-.brand { display: flex; align-items: center; gap: var(--sp-2); font-weight: 600; font-size: var(--fs-brand); letter-spacing: -.01em; color: var(--text) }
+.brand { display: flex; align-items: center; gap: var(--sp-2); font-weight: 600; font-size: var(--fs-brand); letter-spacing: -.01em; color: var(--text); text-decoration: none; border-radius: var(--radius-sm) }
+.brand:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
 .side-scroll { flex: 1; overflow: auto; padding: var(--sp-1) var(--sp-2) var(--sp-3); overscroll-behavior: contain }
 .side.collapsed .side-scroll, .side.collapsed .side-foot { padding-left: var(--sp-2); padding-right: var(--sp-2) }
 .nav-i { display: flex; align-items: center; gap: var(--row-gap); width: 100%; min-height: var(--row-h); padding: 0 var(--sp-2); border-radius: var(--radius-md); color: var(--text-muted); font-size: 14px; text-align: left; transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease }
