@@ -162,6 +162,11 @@ pub struct Config {
     pub workspace_n8n: Option<crate::workspace_proxy::Target>,
     /// Optional `NOEVIA_N8N_API_KEY` sent server-side as `X-N8N-API-KEY` to `workspace_n8n` (never exposed to clients).
     pub n8n_api_key: Option<zeroize::Zeroizing<String>>,
+    /// Optional `NOEVIA_WORKSPACE_N8N_LOGIN_FILE` (absolute path, 0600 JSON file holding n8n's owner
+    /// `{"email":"...","password":"..."}`): signs the authenticated Noevia administrator in to n8n
+    /// automatically server-side (workspace_proxy.rs). Neither the password nor n8n's session cookie
+    /// reaches the browser. Requires `NOEVIA_WORKSPACE_N8N_UPSTREAM`.
+    pub workspace_n8n_login: Option<crate::workspace_proxy::N8nLogin>,
     /// `NOEVIA_WORKSPACE_HERMES_UPSTREAM`, same form: the Hermes web UI behind `/app/hermes/`. Unset,
     /// the subpath is not proxied (404 as before). A bad value refuses startup.
     pub workspace_hermes: Option<crate::workspace_proxy::Target>,
@@ -959,6 +964,22 @@ impl Config {
             .map(|v| v.trim().to_owned())
             .filter(|v| !v.is_empty())
             .map(zeroize::Zeroizing::new);
+        let workspace_n8n_login = match get(crate::workspace_proxy::N8N_LOGIN_FILE_ENV)
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+        {
+            None => None,
+            Some(path) => {
+                if workspace_n8n.is_none() {
+                    return Err(format!(
+                        "{}: needs {} to be set",
+                        crate::workspace_proxy::N8N_LOGIN_FILE_ENV,
+                        crate::workspace_proxy::N8N_ENV
+                    ));
+                }
+                Some(crate::workspace_proxy::read_n8n_login_file(&path)?)
+            }
+        };
         let workspace_hermes = match get(crate::workspace_proxy::HERMES_ENV)
             .map(|v| v.trim().to_owned())
             .filter(|v| !v.is_empty())
@@ -1045,6 +1066,7 @@ impl Config {
             cli_runner,
             workspace_n8n,
             n8n_api_key,
+            workspace_n8n_login,
             workspace_hermes,
             workspace_hermes_token,
             workspace_ws_recheck,
