@@ -69,8 +69,20 @@ downloaded at run time; auto-update is off. Empty pins leave a CLI out of the im
 `assemble-release.sh` does not stage this context yet: the pin pull request that sets `NOEVIA_RS_REF` to the merged
 noevia-rs commit adds `noevia/deploy/cli-runner` to its context list.
 
-## Network
+## Network (slice 1b)
 
-`cli` is an internal network: no route out. The CLIs reach their providers only through `CLI_RUNNER_HTTPS_PROXY`
-(the egress proxy with a static per-CLI host allowlist, plan §E3), which this slice does not configure; with it unset,
-sign-in cannot reach Anthropic or Google. Turning the profile on for real needs that egress row first.
+`cli` is an internal network: no route out. The CLIs reach their providers only through **`cli-egress`**, the egress
+proxy (`deploy/egress-proxy`, image `CLI_EGRESS_IMAGE`) on `cli` and its own `cli-out` network:
+
+- At start the runner writes `/run/cli-egress/grants.json` (volume `cli-egress-grants`, root:65532, file 0640 in a
+  0750 directory: no account's CLI can read it) with **one grant per CLI**: a random token and that CLI's hosts
+  (`bins/cli-runner/src/egress.rs`: claude = `api.anthropic.com`, `claude.ai`, `platform.claude.com`,
+  `console.anthropic.com`; agy = `accounts.google.com`, `oauth2.googleapis.com`, `www.googleapis.com`,
+  `cloudcode-pa.googleapis.com`, `antigravity.google`; freebuff = none, so no egress). It reuses the file on restart.
+- Each CLI is started with its own grant in its proxy URL (`http://cli:<token>@cli-egress:8041`), so claude can reach
+  only Anthropic and agy only Google. The proxy refuses any other host (403), any request without a grant (407), and
+  any host with a private, loopback, link-local or metadata address. It sees TLS tunnels, never their content.
+- The tokens are the runner's own, never anyone's sign-in. The terminal redacts any `//user:secret@` it would show.
+- `release-hooks.sh start` recreates `cli-egress` after the runner has written the grants (the proxy reads them once).
+- The agy list is checked live in the release gate (row R-AGY-HOSTS): `docker logs cli-egress` names every refused
+  host; a missing one is added in `egress.rs` by a reviewed change.

@@ -21,6 +21,8 @@ case "$1 $2" in
   "auth login")
     nnp=$(grep NoNewPrivs /proc/self/status | awk '{print $2}')
     echo "ENVCHECK anthropic=[${ANTHROPIC_API_KEY}] google=[${GOOGLE_API_KEY}] nnp=[$nnp] uid=[$(id -u)] home=[$HOME]"
+    echo "PROXYCHECK https=[${HTTPS_PROXY}] no=[${NO_PROXY}]"
+    [ -n "${PROXY_DUMP:-}" ] || printf '%s' "${HTTPS_PROXY}" > "$CLAUDE_CONFIG_DIR/proxy.seen"
     echo "Opening the sign-in page"
     echo "https://claude.ai/oauth/authorize?code=true&client_id=synthetic&state=s1"
     echo "http://claude.ai/not-https https://evil.example.com/phish https://claude.ai.evil.example/x"

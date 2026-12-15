@@ -20,6 +20,8 @@ fn shapes() -> &'static [Regex] {
             r"(?i)bearer\s+[A-Za-z0-9_\-\.=+/]{8,}",
             // A JWT.
             r"eyJ[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]*",
+            // Credentials in a URL (`//user:secret@`), e.g. the egress grant in a proxy URL a CLI prints.
+            r"//[^\s/@:]+:[^\s/@]{8,}@",
         ]
         .iter()
         .filter_map(|p| Regex::new(p).ok())
@@ -137,5 +139,19 @@ mod tests {
         assert!(v.contains("\nhttps://claude.ai/oauth?x=1\n"));
         assert!(v.contains("click"));
         assert!(!v.contains('\x1b'));
+    }
+}
+
+#[cfg(test)]
+mod url_credential_tests {
+    #[test]
+    fn a_proxy_url_s_grant_token_is_redacted() {
+        let tok = "0123456789abcdef".repeat(4);
+        let out = super::redact(&format!("proxy http://cli:{tok}@cli-egress:8041 ok"));
+        assert!(!out.contains(&tok), "{out}");
+        assert!(out.contains("[redacted]cli-egress:8041"), "{out}");
+        // A sign-in URL without credentials is untouched.
+        let url = "https://claude.ai/oauth/authorize?code=true&state=s1";
+        assert_eq!(super::redact(url), url);
     }
 }

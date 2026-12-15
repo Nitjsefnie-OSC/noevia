@@ -32,7 +32,16 @@ pub fn child_env(cfg: &Config, cli: Cli, home: &Path, tty: bool) -> Vec<(String,
     if tty {
         env.push(("TERM".to_owned(), "xterm-256color".to_owned()));
     }
-    if let Some(proxy) = &cfg.https_proxy {
+    // Slice 1b: with the cli-egress proxy, each CLI goes out under its own grant (egress.rs), and a CLI without one
+    // gets no proxy (the runner's network has no other way out).
+    let proxy = match &cfg.egress_proxy {
+        Some(base) => cfg
+            .egress_tokens
+            .get(&cli)
+            .map(|token| crate::egress::proxy_url(base, token)),
+        None => cfg.https_proxy.clone(),
+    };
+    if let Some(proxy) = proxy {
         for k in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"] {
             env.push((k.to_owned(), proxy.clone()));
         }
@@ -240,5 +249,70 @@ pub fn kill_leftovers(pid: u32) {
         .and_then(rustix::process::Pid::from_raw)
     {
         let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod egress_env_tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn proxy_of(env: &[(String, String)]) -> Option<String> {
+        let v: Vec<&String> = env
+            .iter()
+            .filter(|(k, _)| {
+                matches!(
+                    k.as_str(),
+                    "HTTPS_PROXY" | "https_proxy" | "HTTP_PROXY" | "http_proxy"
+                )
+            })
+            .map(|(_, v)| v)
+            .collect();
+        if v.is_empty() {
+            return None;
+        }
+        assert_eq!(v.len(), 4);
+        assert!(v.iter().all(|x| *x == v[0]));
+        Some(v[0].clone())
+    }
+
+    #[test]
+    fn each_cli_goes_out_with_its_own_grant_and_freebuff_not_at_all() {
+        let mut cfg = Config::defaults(
+            PathBuf::from("/h"),
+            PathBuf::from("/r"),
+            PathBuf::from("/b"),
+        );
+        cfg.egress_proxy = Some("http://cli-egress:8041".into());
+        cfg.egress_tokens.insert(Cli::Claude, "c".repeat(64));
+        cfg.egress_tokens.insert(Cli::Agy, "a".repeat(64));
+        let home = Path::new("/h/20001/x");
+        assert_eq!(
+            proxy_of(&child_env(&cfg, Cli::Claude, home, true)).unwrap(),
+            format!("http://cli:{}@cli-egress:8041", "c".repeat(64))
+        );
+        assert_eq!(
+            proxy_of(&child_env(&cfg, Cli::Agy, home, true)).unwrap(),
+            format!("http://cli:{}@cli-egress:8041", "a".repeat(64))
+        );
+        assert_eq!(proxy_of(&child_env(&cfg, Cli::Freebuff, home, true)), None);
+        // Without a token (grants not loaded) a CLI gets no proxy rather than an unauthenticated one.
+        cfg.egress_tokens.clear();
+        assert_eq!(proxy_of(&child_env(&cfg, Cli::Claude, home, true)), None);
+    }
+
+    #[test]
+    fn the_single_proxy_still_works_without_egress() {
+        let mut cfg = Config::defaults(
+            PathBuf::from("/h"),
+            PathBuf::from("/r"),
+            PathBuf::from("/b"),
+        );
+        cfg.https_proxy = Some("http://p:1".into());
+        assert_eq!(
+            proxy_of(&child_env(&cfg, Cli::Freebuff, Path::new("/h/1"), false)).as_deref(),
+            Some("http://p:1")
+        );
     }
 }
