@@ -36,6 +36,7 @@ NOEVIA_RUST_NODE_PRESENCE_EAGER rs/bins/noevia-server/src/node_presence.rs pub c
 NOEVIA_PROJECT_TEXT_SEARCH rs/bins/noevia-server/src/config.rs pub const PROJECT_TEXT_SEARCH: &str = "NOEVIA_PROJECT_TEXT_SEARCH";
 NOEVIA_AGENTS_FEED rs/bins/noevia-server/src/config.rs pub const AGENTS_FEED: &str = "NOEVIA_AGENTS_FEED";
 NOEVIA_UI_V2_DEFAULT rs/bins/noevia-server/src/config.rs pub const UI_V2_DEFAULT: &str = "NOEVIA_UI_V2_DEFAULT";
+NOEVIA_FEATURE_CLI_SIGN_IN rs/bins/noevia-server/src/config.rs pub const CLI_SIGN_IN: &str = "NOEVIA_FEATURE_CLI_SIGN_IN";
 NOEVIA_FEATURE_AI_PANE rs/bins/noevia-server/src/config.rs pub const AI_PANE: &str = "NOEVIA_FEATURE_AI_PANE";
 NOEVIA_FEATURE_MEMORY_SETTINGS rs/bins/noevia-server/src/config.rs pub const MEMORY_SETTINGS: &str = "NOEVIA_FEATURE_MEMORY_SETTINGS";
 NOEVIA_GATEWAY rs/bins/noevia-server/src/gateway.rs pub const SWITCH: &str = "NOEVIA_GATEWAY";
