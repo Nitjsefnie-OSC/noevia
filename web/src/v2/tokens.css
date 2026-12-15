@@ -774,7 +774,9 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 
 /* ⌘K command palette (CommandPalette.tsx). */
 [data-slot="dialog-content"].palette { top: 14%; translate: -50% 0; max-width: 36rem; gap: 0; padding: 0; overflow: hidden }
-.palette-field { display: flex; align-items: center; gap: var(--sp-2); min-height: var(--topbar-h); padding: 0 var(--sp-4); border-bottom: 1px solid var(--border); color: var(--text-subtle) }
+.palette-field { display: flex; align-items: center; gap: var(--sp-2); min-height: var(--topbar-h); padding: 0 calc(var(--tap) + var(--sp-2)) 0 var(--sp-4); border-bottom: 1px solid var(--border); color: var(--text-subtle); @variant phone { min-height: max(var(--topbar-h), calc(var(--tap) + 4px)); } }
+/* #3991: keep the close button vertically centred in the search header row on both desktop (32 px) and phone (44 px tap target) so it never drops onto the divider. */
+[data-slot="dialog-content"].palette > [data-slot="dialog-close"] { top: calc((var(--topbar-h) - 32px) / 2); right: var(--sp-2); @variant phone { top: calc((max(var(--topbar-h), calc(var(--tap) + 4px)) - var(--tap)) / 2); right: var(--sp-1); } }
 .palette-field input { flex: 1; min-width: 0; align-self: stretch; background: transparent; color: var(--text); font-size: 15px; outline: none }
 .palette-field input::placeholder { color: var(--text-subtle) }
 .palette-list { max-height: 24rem; overflow: auto; padding: var(--sp-2) }

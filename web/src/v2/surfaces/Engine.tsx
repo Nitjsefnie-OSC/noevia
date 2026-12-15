@@ -832,10 +832,10 @@ export function EngineSurface({ defaultTab }: { defaultTab?: string } = {}) {
         {/* Page navigation, not tabs: each section is its own address (#/engine/<section>) and only the open one is rendered, so these are
             buttons with aria-current rather than tab roles whose aria-controls would point at panels that do not exist. */}
         <nav aria-label={t('engine.page.navAria')} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-          <span className="inline-flex w-fit max-w-full items-center gap-1 overflow-x-auto rounded-full bg-surface p-1">
+          <span data-engine-pill-tabs="" className="inline-flex w-fit max-w-full items-center gap-1 rounded-full bg-surface p-1 max-md:w-full max-md:flex-wrap max-md:gap-0.5 max-md:rounded-xl">
             {main.map(([id, label]) => (
               <button key={id} type="button" data-section={id} aria-current={tab === id ? 'page' : undefined} onClick={() => setTab(id)}
-                className={cn('inline-flex h-8 shrink-0 items-center whitespace-nowrap rounded-full px-3 text-sm text-fg-muted outline-none transition-colors duration-fast hover:text-fg focus-visible:ring-2 focus-visible:ring-ring', tab === id && 'bg-selected font-medium text-fg')}>
+                className={cn('inline-flex h-8 shrink-0 items-center justify-center whitespace-nowrap rounded-full px-3 text-sm text-fg-muted outline-none transition-colors duration-fast hover:text-fg focus-visible:ring-2 focus-visible:ring-ring max-md:px-2.5 max-md:text-xs', tab === id && 'bg-selected font-medium text-fg')}>
                 {label}
               </button>
             ))}

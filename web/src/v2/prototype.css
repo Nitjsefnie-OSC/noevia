@@ -105,9 +105,9 @@
 .suggest button { display: flex; align-items: flex-start; gap: var(--row-gap); width: 100%; padding: var(--sp-3); border-radius: var(--radius-md); color: var(--text-muted); font-size: 15px; line-height: 1.35; text-align: left }
 .suggest .i { color: var(--text-subtle); height: 1.35em }
 @media (hover: hover) and (pointer: fine) { .suggest button:hover { background: var(--hover); color: var(--text) } }
-.thread { max-width: calc(var(--prose-max) + var(--gutter) * 2); margin: 0 auto; padding: var(--page-top) var(--gutter) var(--sp-6); display: grid; gap: var(--sp-6) }
+.thread { max-width: calc(var(--prose-max) + var(--gutter) * 2); width: 100%; min-width: 0; margin: 0 auto; padding: var(--page-top) var(--gutter) var(--sp-6); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-6) }
 .msg-u { justify-self: end; max-width: 80%; padding: var(--sp-3) var(--sp-4); border-radius: var(--radius-xl); background: var(--surface); font-size: 15px }
-.msg-a { font-size: 15px; line-height: 1.65 }
+.msg-a { font-size: 15px; line-height: 1.65; min-width: 0 }
 .dock { padding: var(--sp-2) var(--gutter) var(--sp-5); background: var(--bg) }
 .dock > * { max-width: var(--composer-max); margin-inline: auto }
 @media (max-width: 767px) { .chat-home:has(textarea:focus) { padding-top: var(--sp-3) } }
