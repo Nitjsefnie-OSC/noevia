@@ -1,8 +1,6 @@
 // CHAT strings, nl-NL.
 import type { ChatKey } from './en-GB';
 export const NL_NL_CHAT: Record<ChatKey, string> = {
-  "chat.mode.label": "Modus",
-  "chat.mode.chat": "Chat",
   "chat.stepper.previousAnswer": "Vorig antwoord",
   "chat.stepper.nextAnswer": "Volgend antwoord",
   "chat.tool.running": "Actief",
@@ -100,7 +98,6 @@ export const NL_NL_CHAT: Record<ChatKey, string> = {
   "chat.starter.explain": "Leg iets simpel uit",
   "chat.starter.write": "Help me een bericht schrijven",
   "chat.starter.week": "Plan mijn week",
-  "chat.mode.agent": "Agent",
   "chat.copyChat": "Chat kopiëren",
   "chat.stepper.previousVersion": "Vorige versie",
   "chat.stepper.nextVersion": "Volgende versie",
@@ -144,7 +141,6 @@ export const NL_NL_CHAT: Record<ChatKey, string> = {
   "chat.askAdminToAdd": "Vraag een beheerder om er een toe te voegen.",
   "chat.homePlaceholder": "Waarmee kan ik je vandaag helpen?",
   "chat.suggestions": "Suggesties",
-  "chat.sample": "Voorbeeld",
   "chat.loadingChat": "Chat laden…",
   "chat.dropFiles": "Zet bestanden of afbeeldingen hier neer om ze aan je volgende bericht toe te voegen",
   "chat.composer.placeholder": "Antwoord aan Noevia…",
@@ -312,8 +308,6 @@ export const NL_NL_CHAT: Record<ChatKey, string> = {
   "chat.task.signedOut": "Je bent afgemeld, dus de taak is niet gestart. Log in en probeer het opnieuw.",
   "chat.task.startFailed": "De taak is niet gestart. Er is niets gewijzigd. Probeer het opnieuw.",
   "chat.approval.answerFailed": "Je antwoord is niet aangekomen. Probeer het opnieuw.",
-  "chat.genui.preview": "Voorbeeld",
-  "chat.genui.previewTitle": "Het model kan deze nog niet bouwen; dit is alleen een voorbeeld van de interface.",
   "chat.genui.confirm": "Bevestigen",
   "chat.genui.required": "Verplicht",
   "chat.genui.enterNumber": "Voer een getal in",

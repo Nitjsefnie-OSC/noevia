@@ -209,10 +209,10 @@ export function AgentDraft({ onStarted, fullAuto = false }: { onStarted?: (runId
             aria-label={sending ? t('agents.draft.sending') : t('agents.draft.send')}><ArrowUp className="i s" aria-hidden /></button>
         </div>
       </form>
-      {error && <p role="alert" data-draft-error="" data-agent-note="">{error}</p>}
+      {error && <p role="alert" data-draft-error="" data-agent-note="" className="under">{error}</p>}
       {startedRunId && (
-        <p role="status" data-draft-status="" data-agent-note="">
-          {t('agents.draft.started')}{ }
+        <p role="status" data-draft-status="" data-agent-note="" className="under">
+          {t('agents.draft.started')}{' '}
           <a href={`#/agents/tasks/${encodeURIComponent(startedRunId)}`} data-draft-open-task="">{t('agents.draft.openTask')}</a>
         </p>
       )}

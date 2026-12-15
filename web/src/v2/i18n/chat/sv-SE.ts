@@ -1,8 +1,6 @@
 // CHAT strings, sv-SE.
 import type { ChatKey } from './en-GB';
 export const SV_SE_CHAT: Record<ChatKey, string> = {
-  "chat.mode.label": "Läge",
-  "chat.mode.chat": "Chatt",
   "chat.stepper.previousAnswer": "Föregående svar",
   "chat.stepper.nextAnswer": "Nästa svar",
   "chat.tool.running": "Körs",
@@ -100,7 +98,6 @@ export const SV_SE_CHAT: Record<ChatKey, string> = {
   "chat.starter.explain": "Förklara något enkelt",
   "chat.starter.write": "Hjälp mig att skriva ett meddelande",
   "chat.starter.week": "Planera min vecka",
-  "chat.mode.agent": "Agent",
   "chat.copyChat": "Kopiera chatten",
   "chat.stepper.previousVersion": "Föregående version",
   "chat.stepper.nextVersion": "Nästa version",
@@ -144,7 +141,6 @@ export const SV_SE_CHAT: Record<ChatKey, string> = {
   "chat.askAdminToAdd": "Be en administratör att lägga till en.",
   "chat.homePlaceholder": "Hur kan jag hjälpa dig i dag?",
   "chat.suggestions": "Förslag",
-  "chat.sample": "Exempel",
   "chat.loadingChat": "Läser in chatten …",
   "chat.dropFiles": "Släpp filer eller bilder här för att bifoga dem till ditt nästa meddelande",
   "chat.composer.placeholder": "Svara Noevia …",
@@ -312,8 +308,6 @@ export const SV_SE_CHAT: Record<ChatKey, string> = {
   "chat.task.signedOut": "Du loggades ut, så uppgiften startades inte. Logga in och försök igen.",
   "chat.task.startFailed": "Uppgiften startades inte. Inget ändrades. Försök igen.",
   "chat.approval.answerFailed": "Ditt svar gick inte igenom. Försök igen.",
-  "chat.genui.preview": "Förhandsvisning",
-  "chat.genui.previewTitle": "Modellen kan inte bygga dessa ännu; det här är bara en förhandsvisning av gränssnittet.",
   "chat.genui.confirm": "Bekräfta",
   "chat.genui.required": "Obligatoriskt",
   "chat.genui.enterNumber": "Ange ett tal",

@@ -174,6 +174,7 @@ test('the switch is centred and the same size whatever the width (CSS rules)', (
   assert.match(css, /@container \(max-width: 36rem\)/, 'the two-row header starts at 36rem');
   assert.doesNotMatch(css, /max-width: 23rem/);
   assert.match(css, /\.mode-header nav:not\(\.mode-switch\) \{[^}]*flex-wrap: nowrap/, 'the workspace tabs never wrap onto a second and third row');
+  assert.match(css, /\.mode-header \[data-workspace\], \.mode-header \[data-workspace-new-tab\] \{[^}]*flex-shrink: 0/, 'a workspace tab never shrinks below its label');
 });
 
 test('the switch is a nav with aria-current, not a group of toggle buttons; it holds its full width, empty, until the Agents check has answered', async () => {
@@ -262,6 +263,23 @@ test('a server error from the Agents check is not "Agents isn\'t switched on": i
     assert.equal(d.q('[data-agents-unreachable]'), null);
     assert.equal(d.q('[data-agents-off]'), null);
     assert.ok(modes(d).includes('agent'));
+  });
+});
+
+test('a Retry that fails again says so, with the time, and the button shows it is trying', async () => {
+  const down = (rel, method, body) => {
+    if (rel.startsWith('/api/agents/summary')) return new Response('boom', { status: 500 });
+    return handler(rel, method, body);
+  };
+  await withDom(server, { hash: '#/agents', role: 'admin', handler: down }, async (d) => {
+    await mountShell(d, 'admin');
+    const panel = await d.waitFor(() => d.q('[data-agents-unreachable]'), { what: 'the could-not-reach panel' });
+    assert.match(panel.textContent, /Couldn't reach Agents/);
+    assert.doesNotMatch(panel.textContent, /Still can't/);
+    await d.click(panel.querySelector('button'));
+    await d.waitFor(() => /Still can't reach Agents\. Last tried at \d/.test(d.q('[data-agents-unreachable-text]')?.textContent ?? ''), { what: 'fresh feedback after a second failure' });
+    assert.equal(d.q('[data-agents-unreachable] button').disabled, false, 'the button is usable again once the answer is in');
+    assert.match(d.q('[data-agents-unreachable] button').textContent, /Try again/);
   });
 });
 

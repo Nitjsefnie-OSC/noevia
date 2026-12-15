@@ -45,10 +45,6 @@ test('the Settings page has a search field, and on a phone the list of pages is 
   assert.equal((settings.match(/t\('settings\.noMatch'\)/g) || []).length, 1, 'the no-match text is rendered once');
 });
 
-test('the Agents tab row scrolls rather than running off a narrow screen', () => {
-  assert.match(agents, /<TabsList className="max-w-full overflow-x-auto">/);
-});
-
 test('searching settings jumps the content to the first match when the open page is filtered out', () => {
   assert.match(settings, /onChange=\{\(e\) => searchFor\(e\.target\.value\)\}/);
   assert.match(settings, /if \(!isMobile && next\.trim\(\) && found\.length && !found\.some\(\(m\) => m\.id === cat\)\) setCat\(found\[0\]\.id/);

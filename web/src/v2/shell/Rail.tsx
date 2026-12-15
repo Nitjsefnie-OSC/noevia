@@ -554,8 +554,8 @@ export function AgentRailSections({
         icon={ListChecks}
         label={t('rail.agent.tasks')}
         collapsed={collapsed}
-        active={onAgents && !onActivity && parts[0] !== 'workflows' && !openRun}
-        onClick={() => nav('agents')}
+        active={onAgents && !onActivity && parts[0] === 'tasks' && !openRun}
+        onClick={() => nav('agents', 'tasks')}
         trailing={needsYou > 0 ? <span aria-label={t('rail.waiting', { count: needsYou })} className="badge">{needsYou}</span> : null}
       />
     ),
@@ -582,7 +582,7 @@ export function AgentRailSections({
   return (
     <div data-agent-rail="" className="flex flex-col gap-3 pb-3">
       <section aria-label={t('rail.agent.section')} className="flex flex-col">
-        <RailRow icon={SquarePen} label={t('rail.agent.newTask')} collapsed={collapsed} onClick={() => nav('agents')} />
+        <RailRow icon={SquarePen} label={t('rail.agent.newTask')} collapsed={collapsed} active={onAgents && parts[0] !== 'tasks' && parts[0] !== 'workflows'} onClick={() => nav('agents')} />
         {(agentNav.items ?? DEFAULT_LAYOUT.agentRail).filter((e) => e.visible && e.id !== 'activity').map((e) => <Fragment key={e.id}>{agentRow[e.id]}</Fragment>)}
       </section>
       {collapsed ? (

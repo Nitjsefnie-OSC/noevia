@@ -1,8 +1,6 @@
 // CHAT strings, nb-NO.
 import type { ChatKey } from './en-GB';
 export const NB_NO_CHAT: Record<ChatKey, string> = {
-  "chat.mode.label": "Modus",
-  "chat.mode.chat": "Chat",
   "chat.stepper.previousAnswer": "Forrige svar",
   "chat.stepper.nextAnswer": "Neste svar",
   "chat.tool.running": "Kjører",
@@ -100,7 +98,6 @@ export const NB_NO_CHAT: Record<ChatKey, string> = {
   "chat.starter.explain": "Forklar noe enkelt",
   "chat.starter.write": "Hjelp meg å skrive en melding",
   "chat.starter.week": "Planlegg uken min",
-  "chat.mode.agent": "Agent",
   "chat.copyChat": "Kopier chatten",
   "chat.stepper.previousVersion": "Forrige versjon",
   "chat.stepper.nextVersion": "Neste versjon",
@@ -144,7 +141,6 @@ export const NB_NO_CHAT: Record<ChatKey, string> = {
   "chat.askAdminToAdd": "Be en administrator om å legge til en.",
   "chat.homePlaceholder": "Hvordan kan jeg hjelpe deg i dag?",
   "chat.suggestions": "Forslag",
-  "chat.sample": "Eksempel",
   "chat.loadingChat": "Laster chatten …",
   "chat.dropFiles": "Slipp filer eller bilder her for å legge dem ved neste melding",
   "chat.composer.placeholder": "Svar til Noevia …",
@@ -312,8 +308,6 @@ export const NB_NO_CHAT: Record<ChatKey, string> = {
   "chat.task.signedOut": "Du ble logget ut, så oppgaven ble ikke startet. Logg på og prøv igjen.",
   "chat.task.startFailed": "Oppgaven ble ikke startet. Ingenting ble endret. Prøv igjen.",
   "chat.approval.answerFailed": "Svaret ditt gikk ikke gjennom. Prøv igjen.",
-  "chat.genui.preview": "Forhåndsvisning",
-  "chat.genui.previewTitle": "Modellen kan ikke bygge disse ennå; dette er bare en forhåndsvisning av grensesnittet.",
   "chat.genui.confirm": "Bekreft",
   "chat.genui.required": "Påkrevd",
   "chat.genui.enterNumber": "Skriv inn et tall",

@@ -1,8 +1,6 @@
 // CHAT strings, fr-FR.
 import type { ChatKey } from './en-GB';
 export const FR_FR_CHAT: Record<ChatKey, string> = {
-  "chat.mode.label": "Mode",
-  "chat.mode.chat": "Chat",
   "chat.stepper.previousAnswer": "Réponse précédente",
   "chat.stepper.nextAnswer": "Réponse suivante",
   "chat.tool.running": "En cours",
@@ -100,7 +98,6 @@ export const FR_FR_CHAT: Record<ChatKey, string> = {
   "chat.starter.explain": "Expliquer quelque chose simplement",
   "chat.starter.write": "M’aider à écrire un message",
   "chat.starter.week": "Planifier ma semaine",
-  "chat.mode.agent": "Agent",
   "chat.copyChat": "Copier la discussion",
   "chat.stepper.previousVersion": "Version précédente",
   "chat.stepper.nextVersion": "Version suivante",
@@ -144,7 +141,6 @@ export const FR_FR_CHAT: Record<ChatKey, string> = {
   "chat.askAdminToAdd": "Demandez à un administrateur d’en ajouter un.",
   "chat.homePlaceholder": "Comment puis-je vous aider aujourd’hui ?",
   "chat.suggestions": "Suggestions",
-  "chat.sample": "Exemple",
   "chat.loadingChat": "Chargement de la discussion…",
   "chat.dropFiles": "Déposez des fichiers ou des images pour les joindre à votre prochain message",
   "chat.composer.placeholder": "Répondre à Noevia…",
@@ -312,8 +308,6 @@ export const FR_FR_CHAT: Record<ChatKey, string> = {
   "chat.task.signedOut": "Vous avez été déconnecté, la tâche n’a donc pas démarré. Reconnectez-vous et réessayez.",
   "chat.task.startFailed": "La tâche n’a pas démarré. Rien n’a été modifié. Réessayez.",
   "chat.approval.answerFailed": "Ta réponse n’est pas passée. Réessaie.",
-  "chat.genui.preview": "Aperçu",
-  "chat.genui.previewTitle": "Le modèle ne peut pas encore les créer ; ceci n’est qu’un aperçu de l’interface.",
   "chat.genui.confirm": "Confirmer",
   "chat.genui.required": "Obligatoire",
   "chat.genui.enterNumber": "Saisis un nombre",

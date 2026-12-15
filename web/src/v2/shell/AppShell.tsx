@@ -339,7 +339,8 @@ export function AppShell() {
                 <Button size="sm" variant="ghost" onClick={() => setEntryNotice('')}>{t('common.dismiss')}</Button>
               </div>
             )}
-            <Later fallback={null}><ActiveTasksBanner /></Later>
+            {/* The Agents page lists a task that needs you itself; the banner would only say it twice. */}
+            {!onAgentsHome && <Later fallback={null}><ActiveTasksBanner /></Later>}
             {/* A hidden surface's deep link waits for the Agents probe instead of flashing Chat with that link's sub-route. */}
             {activeApp
               ? (healthSettled && health[activeApp] ? <WorkspaceFrame workspace={WORKSPACES.find((w) => w.id === activeApp)!} onKey={onWorkspaceKey} /> : null)
@@ -430,8 +431,8 @@ export function AppShell() {
                 </>
               ) : agentView && (
                 <>
-                  <button type="button" data-agent-tab="tasks" onClick={() => go('agents')} aria-current={onAgentsHome && subroute !== 'feed' && subroute !== 'workflows' ? 'page' : undefined}
-                    className={cn('tab', onAgentsHome && subroute !== 'feed' && subroute !== 'workflows' && 'cur')}>
+                  <button type="button" data-agent-tab="tasks" onClick={() => go('agents', 'tasks')} aria-current={onAgentsHome && subroute === 'tasks' ? 'page' : undefined}
+                    className={cn('tab', onAgentsHome && subroute === 'tasks' && 'cur')}>
                     <ListChecks className="i" strokeWidth={1.6} />
                     <span>{t('rail.agent.tasks')}</span>
                     {activeTasks.needsYou > 0 && <span className="tbadge" aria-hidden="true">{activeTasks.needsYou}</span>}

@@ -42,6 +42,10 @@ test('phone, Agent mode: the bar shows Tasks, Activity and More; Activity opens 
     await phoneShell(d);
     await d.waitFor(() => bar(d) && d.q('[data-agent-tab="tasks"]'), { what: 'agent tabs' });
     assert.deepEqual(tabNames(d), ['Tasks', 'More'], 'no Workflows or Hermes while their apps do not answer');
+    assert.equal(d.q('[data-agent-tab="tasks"]').getAttribute('aria-current'), null, 'the home page is not the Tasks list');
+    await d.click(d.q('[data-agent-tab="tasks"]'));
+    await d.settle(80);
+    assert.equal(d.w.location.hash, '#/agents/tasks', 'the Tasks tab opens the task list');
     assert.equal(d.q('[data-agent-tab="tasks"]').getAttribute('aria-current'), 'page');
     assert.equal(d.q('[data-agent-tab="activity"]'), null, 'Activity tab deduped from phone bar');
   });

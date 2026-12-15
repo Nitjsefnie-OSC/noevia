@@ -1,8 +1,6 @@
 // CHAT strings, pt-BR.
 import type { ChatKey } from './en-GB';
 export const PT_BR_CHAT: Record<ChatKey, string> = {
-  "chat.mode.label": "Modo",
-  "chat.mode.chat": "Chat",
   "chat.stepper.previousAnswer": "Resposta anterior",
   "chat.stepper.nextAnswer": "Próxima resposta",
   "chat.tool.running": "Executando",
@@ -100,7 +98,6 @@ export const PT_BR_CHAT: Record<ChatKey, string> = {
   "chat.starter.explain": "Explique algo de forma simples",
   "chat.starter.write": "Me ajude a escrever uma mensagem",
   "chat.starter.week": "Planeje minha semana",
-  "chat.mode.agent": "Agente",
   "chat.copyChat": "Copiar o chat",
   "chat.stepper.previousVersion": "Versão anterior",
   "chat.stepper.nextVersion": "Próxima versão",
@@ -144,7 +141,6 @@ export const PT_BR_CHAT: Record<ChatKey, string> = {
   "chat.askAdminToAdd": "Peça a um administrador para adicionar um.",
   "chat.homePlaceholder": "Como posso ajudar você hoje?",
   "chat.suggestions": "Sugestões",
-  "chat.sample": "Exemplo",
   "chat.loadingChat": "Carregando o chat…",
   "chat.dropFiles": "Solte arquivos ou imagens para anexá-los à sua próxima mensagem",
   "chat.composer.placeholder": "Responder ao Noevia…",
@@ -312,8 +308,6 @@ export const PT_BR_CHAT: Record<ChatKey, string> = {
   "chat.task.signedOut": "Você foi desconectado, então a tarefa não começou. Entre e tente de novo.",
   "chat.task.startFailed": "A tarefa não começou. Nada foi alterado. Tente de novo.",
   "chat.approval.answerFailed": "Sua resposta não foi enviada. Tente de novo.",
-  "chat.genui.preview": "Pré-visualização",
-  "chat.genui.previewTitle": "O modelo ainda não consegue criá-los; isto é apenas uma pré-visualização da interface.",
   "chat.genui.confirm": "Confirmar",
   "chat.genui.required": "Obrigatório",
   "chat.genui.enterNumber": "Digite um número",

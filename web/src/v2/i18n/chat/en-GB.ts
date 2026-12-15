@@ -1,7 +1,5 @@
 // CHAT strings, British English: the source of every other language and the fallback for a key one lacks.
 export const EN_GB_CHAT = {
-  "chat.mode.label": "Mode",
-  "chat.mode.chat": "Chat",
   "chat.stepper.previousAnswer": "Previous answer",
   "chat.stepper.nextAnswer": "Next answer",
   "chat.tool.running": "Running",
@@ -99,7 +97,6 @@ export const EN_GB_CHAT = {
   "chat.starter.explain": "Explain something simply",
   "chat.starter.write": "Help me write a message",
   "chat.starter.week": "Plan my week",
-  "chat.mode.agent": "Agent",
   "chat.copyChat": "Copy chat",
   "chat.stepper.previousVersion": "Previous version",
   "chat.stepper.nextVersion": "Next version",
@@ -143,7 +140,6 @@ export const EN_GB_CHAT = {
   "chat.askAdminToAdd": "Ask an administrator to add one.",
   "chat.homePlaceholder": "How can I help you today?",
   "chat.suggestions": "Suggestions",
-  "chat.sample": "Sample",
   "chat.loadingChat": "Loading chat…",
   "chat.dropFiles": "Drop files or pictures to attach them to your next message",
   "chat.composer.placeholder": "Reply to Noevia…",
@@ -311,8 +307,6 @@ export const EN_GB_CHAT = {
   "chat.task.signedOut": "You were signed out, so the task did not start. Sign in and try again.",
   "chat.task.startFailed": "The task did not start. Nothing was changed. Try again.",
   "chat.approval.answerFailed": "Your answer did not go through. Try again.",
-  "chat.genui.preview": "Preview",
-  "chat.genui.previewTitle": "The model cannot build these yet; this is a front-end preview.",
   "chat.genui.confirm": "Confirm",
   "chat.genui.required": "Required",
   "chat.genui.enterNumber": "Enter a number",

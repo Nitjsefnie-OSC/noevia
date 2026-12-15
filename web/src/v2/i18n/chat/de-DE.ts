@@ -1,8 +1,6 @@
 // CHAT strings, de-DE.
 import type { ChatKey } from './en-GB';
 export const DE_DE_CHAT: Record<ChatKey, string> = {
-  "chat.mode.label": "Modus",
-  "chat.mode.chat": "Chat",
   "chat.stepper.previousAnswer": "Vorherige Antwort",
   "chat.stepper.nextAnswer": "Nächste Antwort",
   "chat.tool.running": "Läuft",
@@ -100,7 +98,6 @@ export const DE_DE_CHAT: Record<ChatKey, string> = {
   "chat.starter.explain": "Erkläre mir etwas einfach",
   "chat.starter.write": "Hilf mir, eine Nachricht zu schreiben",
   "chat.starter.week": "Plane meine Woche",
-  "chat.mode.agent": "Agent",
   "chat.copyChat": "Chat kopieren",
   "chat.stepper.previousVersion": "Vorherige Version",
   "chat.stepper.nextVersion": "Nächste Version",
@@ -144,7 +141,6 @@ export const DE_DE_CHAT: Record<ChatKey, string> = {
   "chat.askAdminToAdd": "Bitte einen Administrator, eines hinzuzufügen.",
   "chat.homePlaceholder": "Wie kann ich dir heute helfen?",
   "chat.suggestions": "Vorschläge",
-  "chat.sample": "Beispiel",
   "chat.loadingChat": "Chat wird geladen …",
   "chat.dropFiles": "Dateien oder Bilder hier ablegen, um sie an deine nächste Nachricht anzuhängen",
   "chat.composer.placeholder": "Antwort an Noevia …",
@@ -312,8 +308,6 @@ export const DE_DE_CHAT: Record<ChatKey, string> = {
   "chat.task.signedOut": "Du wurdest abgemeldet, daher wurde die Aufgabe nicht gestartet. Melde dich an und versuche es noch einmal.",
   "chat.task.startFailed": "Die Aufgabe wurde nicht gestartet. Es wurde nichts verändert. Versuche es noch einmal.",
   "chat.approval.answerFailed": "Deine Antwort ist nicht durchgekommen. Versuche es noch einmal.",
-  "chat.genui.preview": "Vorschau",
-  "chat.genui.previewTitle": "Das Modell kann diese noch nicht erstellen; dies ist nur eine Vorschau der Oberfläche.",
   "chat.genui.confirm": "Bestätigen",
   "chat.genui.required": "Erforderlich",
   "chat.genui.enterNumber": "Gib eine Zahl ein",
