@@ -315,7 +315,11 @@ async fn serve_connection(
         .timer(TokioTimer::new())
         .header_read_timeout(limits.header_read)
         .keep_alive(true)
-        .serve_connection(TokioIo::new(io), svc);
+        .serve_connection(TokioIo::new(io), svc)
+        // A WebSocket upgrade is relayed only by workspace_proxy.rs (the Hermes workspace); every other
+        // route still answers an Upgrade request as an ordinary request. Once a connection is upgraded
+        // this loop's timeouts end with it: the relay bounds its own lifetime.
+        .with_upgrades();
     tokio::pin!(connection);
     let tick = (limits.keep_alive_idle / 4).max(Duration::from_millis(10));
     let mut closing = false;
