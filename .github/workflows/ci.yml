@@ -173,6 +173,9 @@ jobs:
       # `rm -rf` inside overlay-release.sh), test_overlay_scripts, test_rclone_sync.
       - run: python3 -m unittest discover -v -s deploy/tests -p 'test_*.py'
         if: env.RUN_JOB == 'true' && matrix.group == 'rest'
+      # tools/delete-guard: the shared delete guard for agent tools (refuses the exact 2026-12-11 archive wipe).
+      - run: python3 tools/delete-guard/test_delete_guard.py
+        if: env.RUN_JOB == 'true' && matrix.group == 'rest'
       # tools/archive-integrity: manifest-vs-disk checker for the model archive (ssh paths need GNU find, present on the runner).
       - run: python3 tools/archive-integrity/test_archive_integrity.py
         if: env.RUN_JOB == 'true' && matrix.group == 'rest'
