@@ -49,7 +49,7 @@ const AgentPane = lazyNamed(() => import('./AgentPane'), 'AgentPane');
 import { useSession } from '../data/session';
 import { saveAccountTheme } from '../lib/appearance-import';
 import { useShowUnfinished } from '../lib/unfinished';
-import { surfaceListHint, surfaceVisible } from '../lib/unfinished-model';
+import { surfaceVisible } from '../lib/unfinished-model';
 import { useNavFacts } from './nav-facts';
 import { SETTINGS_ADMIN_ONLY, SETTINGS_GROUPS, SETTINGS_PAGE_LIST, searchSettings } from '../lib/settings-search';
 import { SettingCard, SettingRow } from './settings-ui';
@@ -335,13 +335,13 @@ function LayoutPane({ layoutState }: { layoutState: ReturnType<typeof useLayout>
   const meta = (id: string) => {
     const m = RAIL_SECTIONS.find((r) => r.id === id);
     if (!m) return m;
-    const label = id === 'quick' ? t('rail.quickActions') : id === 'surfaces' ? t('rail.surfaces') : id === 'projects' ? surfaceLabel(t, 'projects') : t('settings.rail.recents');
-    return { ...m, label, hint: id === 'surfaces' ? surfaceListHint(facts, (s) => surfaceLabel(t, s)) : t(`settings.rail.hint.${id}` as V2Key) };
+    const label = id === 'projects' ? surfaceLabel(t, 'projects') : t('settings.rail.recents');
+    return { ...m, label, hint: t(`settings.rail.hint.${id}` as V2Key) };
   };
   const onOff = SHOW_HIDE.map((o) => ({ id: o.id, label: t(o.id === 'show' ? 'settings.opt.show' : 'settings.opt.hide') }));
   // Agent rail rows (slice 11): the same arrows, drag and switches as the classic rail list, for the rows Agent mode shows.
   const [agentDrag, setAgentDrag] = useState<number | null>(null);
-  const agentLabel = (id: AgentRailId) => id === 'tasks' ? t('rail.agent.tasks') : id === 'workflows' ? t('settings.agentRail.workflows') : id === 'machines' ? t('rail.agent.machines') : t('rail.agent.activity');
+  const agentLabel = (_id: AgentRailId) => t('settings.agentRail.workflows');
   const moveAgent = (id: AgentRailId, dir: -1 | 1) => {
     set('agentRail', moveAgentRail(layout.agentRail, id, dir));
     requestAnimationFrame(() => {
@@ -456,7 +456,6 @@ function LayoutPane({ layoutState }: { layoutState: ReturnType<typeof useLayout>
 
       <Section title={t('settings.workspace.title')}>
         <Segmented label={t('settings.workspace.suggestions')} options={onOff} value={layout.suggestions} onChange={(v) => set('suggestions', v)} />
-        <Segmented label={unfinished ? 'Top-right Engine pill' : t('settings.workspace.status')} options={onOff} value={layout.quickPills} onChange={(v) => set('quickPills', v)} />
         <Segmented label={t('settings.workspace.inspector')} options={INSPECTOR_DEFAULT.map((o) => ({ id: o.id, label: t(o.id === 'auto' ? 'settings.opt.inspectorAuto' : o.id === 'pinned' ? 'settings.opt.inspectorPinned' : 'settings.opt.inspectorCollapsed') }))} value={layout.inspector} onChange={(v) => set('inspector', v)} />
         <Segmented label={t('settings.workspace.density')} options={DENSITY.map((o) => ({ id: o.id, label: t(o.id === 'comfortable' ? 'settings.opt.densityComfortable' : 'settings.opt.densityCompact') }))} value={layout.density} onChange={(v) => set('density', v)} />
       </Section>

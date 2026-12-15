@@ -52,7 +52,7 @@ test('the rail delete confirmation and search use catalogue keys, not English li
   assert.match(dialog, /<AlertDialogDescription>\{t\('rail\.deleteBody'\)\}<\/AlertDialogDescription>/);
   assert.match(dialog, /<AlertDialogCancel>\{t\('common\.cancel'\)\}<\/AlertDialogCancel>/);
   assert.doesNotMatch(dialog, />(Cancel|Delete|The chat and its replies)/);
-  assert.match(rail, /aria-label=\{t\('rail\.searchChats'\)\} data-rail-search title=\{t\('rail\.searchChatsShortcut', \{ keys: '⌘K' \}\)\}/);
+  assert.match(rail, /data-rail-search="" className="rail-search" aria-label=\{t\('rail\.searchChats'\)\} title=\{t\('rail\.searchChatsShortcut', \{ keys: '⌘K' \}\)\}/);
   assert.doesNotMatch(rail, /title="Search chats \(⌘K\)"/);
   assert.doesNotMatch(rail, /placeholder="Search chats"/);
   for (const key of ['rail.deleteTitle', 'rail.deleteBody', 'rail.searchChats', 'rail.searchChatsShortcut', 'rail.searchChatsFailed', 'rail.searchPlaceholder', 'rail.searchLabel']) {

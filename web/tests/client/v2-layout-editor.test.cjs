@@ -68,12 +68,7 @@ test('exportLayoutJson and importLayoutJson round-trip and enforce strict allowl
     pin: 'inference',
     status: ['engine', 'approvals'],
     agentRecent: 'hide',
-    agentRail: [
-      { id: 'activity', visible: true },
-      { id: 'tasks', visible: true },
-      { id: 'workflows', visible: false },
-      { id: 'machines', visible: true },
-    ],
+    agentRail: [{ id: 'workflows', visible: false }],
   };
 
   const json = exportLayoutJson(custom, 'Workstation');
@@ -88,13 +83,12 @@ test('exportLayoutJson and importLayoutJson round-trip and enforce strict allowl
   assert.equal(ok.layout.agentRecent, 'hide');
   assert.deepEqual(
     ok.layout.agentRail.map((e) => [e.id, e.visible]),
-    [
-      ['activity', true],
-      ['tasks', true],
-      ['workflows', false],
-      ['machines', true],
-    ],
+    [['workflows', false]],
   );
+  // A layout shared from before the one-rail change may still name the rows it had; they are read and ignored, not refused.
+  const old = importLayoutJson(JSON.stringify({ name: 'Old', layout: { nav: [['tasks', 1], ['workflows', 1], ['machines', 0], ['activity', 1], ['recent', 1]] } }), DEFAULT_LAYOUT);
+  assert.equal(old.ok, true);
+  assert.deepEqual(old.layout.agentRail.map((e) => [e.id, e.visible]), [['workflows', true]]);
 
   const badKeys = importLayoutJson(
     JSON.stringify({

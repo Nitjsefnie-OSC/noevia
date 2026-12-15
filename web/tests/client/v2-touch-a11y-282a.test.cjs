@@ -34,7 +34,7 @@ async function mountRail(d) {
         E(WorkspaceProvider, null,
           E(ActiveTasksProvider, null,
             E(AgentsAvailabilityProvider, null,
-              E(Rail, { surface: 'chat', collapsed: false, rail: DEFAULT_LAYOUT.rail, onToggle() {}, onSettings() {} })))))),
+              E(Rail, { surface: 'chat', mode: 'chat', collapsed: false, rail: DEFAULT_LAYOUT.rail, onToggle() {}, onSettings() {}, agentNav: { health: { noevia: true, hermes: false, n8n: false } } })))))),
   );
   await d.waitFor(() => d.q('a[href="#/chat/chat-282a"]') || [...d.qa('button')].find((b) => /Touch & a11y chat/.test(b.textContent)), { what: 'sidebar chat row' });
 }

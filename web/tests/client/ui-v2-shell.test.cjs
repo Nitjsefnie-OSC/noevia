@@ -155,16 +155,14 @@ test('rail sections reorder with Move Up / Move Down and drag, and hide individu
   const { DEFAULT_LAYOUT, moveRailSection, reorderRail, setRailVisible, visibleRailSections } = layoutModel();
   const ids = (rail) => rail.map((e) => e.id);
   const rail = DEFAULT_LAYOUT.rail;
-  assert.deepEqual(ids(rail), ['quick', 'surfaces', 'projects', 'recents']);
-  assert.deepEqual(ids(moveRailSection(rail, 'recents', -1)), ['quick', 'surfaces', 'recents', 'projects']);
-  assert.deepEqual(ids(moveRailSection(rail, 'quick', 1)), ['surfaces', 'quick', 'projects', 'recents']);
-  assert.equal(moveRailSection(rail, 'quick', -1), rail, 'the top section cannot move up');
+  assert.deepEqual(ids(rail), ['projects', 'recents'], 'the Chat list has two movable sections (L38 PR 3: Quick actions and Surfaces went with the pages they listed)');
+  assert.deepEqual(ids(moveRailSection(rail, 'recents', -1)), ['recents', 'projects']);
+  assert.equal(moveRailSection(rail, 'projects', -1), rail, 'the top section cannot move up');
   assert.equal(moveRailSection(rail, 'recents', 1), rail, 'the bottom section cannot move down');
-  assert.deepEqual(ids(reorderRail(rail, 3, 0)), ['recents', 'quick', 'surfaces', 'projects']);
-  assert.deepEqual(ids(rail), ['quick', 'surfaces', 'projects', 'recents'], 'helpers do not mutate');
+  assert.deepEqual(ids(reorderRail(rail, 1, 0)), ['recents', 'projects']);
+  assert.deepEqual(ids(rail), ['projects', 'recents'], 'helpers do not mutate');
   const hidden = setRailVisible(rail, 'projects', false);
-  assert.deepEqual(visibleRailSections(hidden), ['quick', 'surfaces', 'recents']);
-  assert.deepEqual(visibleRailSections(reorderRail(hidden, 3, 0), true), ['quick', 'surfaces'], 'collapsed rail draws icon sections only');
+  assert.deepEqual(visibleRailSections(hidden), ['recents']);
 });
 
 test('a stored layout is normalized: bad values fall back, rail ids dedupe and missing ones return', () => {
@@ -175,7 +173,7 @@ test('a stored layout is normalized: bad values fall back, rail ids dedupe and m
     modeSwitch: 'topbar', suggestions: 'nope', quickPills: 'hide', inspector: 'pinned', density: 'compact',
   });
   assert.deepEqual(l.rail, [
-    { id: 'recents', visible: false }, { id: 'quick', visible: true }, { id: 'surfaces', visible: true }, { id: 'projects', visible: true },
+    { id: 'recents', visible: false }, { id: 'projects', visible: true },
   ]);
   assert.equal('modeSwitch' in l, false, 'the Chat | Agent switcher setting is gone; an old stored value is ignored');
   assert.equal(l.suggestions, 'show');
@@ -215,24 +213,22 @@ test('layout modules are wired: rail order, switcher placement, suggestions, pil
   assert.match(read('shell', 'layout.ts'), /usePref<Layout>\('layout'/, 'layout persists as noevia.v2.layout');
   assert.match(read('shell', 'layout.ts'), /ds\.density = 'compact'/);
   assert.ok(tokens.includes(':root[data-density="compact"] {'));
-  assert.match(read('shell', 'Rail.tsx'), /visibleRailSections\(rail, collapsed\)/);
+  assert.match(read('shell', 'Rail.tsx'), /visibleRailSections\(rail\)/);
   const chat = read('surfaces', 'Chat.tsx');
   assert.doesNotMatch(chat, /ModeSegment|segmentInTopbar|layout\.modeSwitch/, 'one mode switch only (the top one): Chat has no second Chat | Agent segment');
   assert.match(chat, /layout\.suggestions === 'show' && <ul aria-label=\{t\('chat\.suggestions'\)\}/);
-  assert.match(read('shell', 'SurfaceLayout.tsx'), /layout\.quickPills === 'show' && <QuickToggles \/>/);
+  assert.match(read('shell', 'SurfaceLayout.tsx'), /<QuickToggles \/>/, 'the Engine pill is always drawn: it is the one way into Engine');
+  assert.doesNotMatch(read('shell', 'SurfaceLayout.tsx'), /quickPills/);
   assert.match(read('shell', 'AppShell.tsx'), /layout\.inspector === 'pinned'\) setInspectorOpen\(true\)/);
 });
 
 // Agents hub + parity pass (2026-11-28).
 test('the rail offers no Daily brief or Spaces entry, one desktop Settings control, and links to Diary only as the Diary surface', () => {
   const rail = fs.readFileSync(path.join(V2, 'shell', 'Rail.tsx'), 'utf8');
-  const actions = rail.slice(rail.indexOf('const TOP_ACTIONS'), rail.indexOf('];', rail.indexOf('const TOP_ACTIONS')));
-  assert.doesNotMatch(actions, /brief/i);
-  assert.match(rail, /const ORDER: Surface\[\] = \['chat', 'agents', 'projects', 'diary', 'assistants', 'engine'\];/);
+  assert.doesNotMatch(rail, /brief/i);
   assert.doesNotMatch(rail, /(go|goPath|nav)\('spaces'/, 'nothing in the rail opens Spaces');
-  assert.match(rail, /<AccountRow collapsed=\{collapsed\} onSettings=\{onSettings\} \/>/, 'the desktop rail passes no gear');
-  assert.doesNotMatch(actions, /scheduled/, 'no Scheduled entry: it opened a page of sample routines');
-  assert.doesNotMatch(actions, /'diary'/);
+  assert.match(rail, /<ProfileButton collapsed=\{collapsed\} onSettings=\{onSettings\} \/>/, 'one profile button, no Settings row and no gear');
+  assert.doesNotMatch(rail, /TOP_ACTIONS|rail\.scheduled/, 'no Scheduled row: it opened a page with no schedule list (L38-020)');
   assert.doesNotMatch(rail.replace(/diary: \{ label: 'Diary'[^}]*\}/, ''), /nav\('diary'|go\('diary'|to: 'diary'/);
   const diary = fs.readFileSync(path.join(V2, 'surfaces', 'Diary.tsx'), 'utf8');
   assert.doesNotMatch(diary, /brief/i, 'Diary stays a personal journal');
@@ -306,7 +302,8 @@ test('parity: Stop generating, global shortcuts, one Search chats button in the 
   assert.match(composer, /aria-label=\{t\('chat\.composer\.stop'\)\} onClick=\{onStop\}/);
   assert.match(fs.readFileSync(path.join(V2, 'surfaces', 'Chat.tsx'), 'utf8'), /streaming=\{chat\.streaming\} onStop=\{chat\.stop\}/);
   const shell = fs.readFileSync(path.join(V2, 'shell', 'AppShell.tsx'), 'utf8');
-  assert.match(shell, /k === 'k'[\s\S]*RAIL_SEARCH_EVENT[\s\S]*k === ','[\s\S]*openSettingsPage\(\)[\s\S]*k === 'o' && e\.shiftKey/);
+  assert.match(shell, /k === ','[\s\S]*openSettingsPage\(\)[\s\S]*k === 'o' && e\.shiftKey/);
+  assert.match(fs.readFileSync(path.join(V2, 'shell', 'CommandPalette.tsx'), 'utf8'), /e\.key\.toLowerCase\(\) !== 'k'/, '⌘K is the palette\'s own, in every mode');
   const rail = fs.readFileSync(path.join(V2, 'shell', 'Rail.tsx'), 'utf8');
   assert.equal(rail.match(/aria-label=\{t\('rail\.searchChats'\)\}/g).length, 1);
 });

@@ -60,17 +60,17 @@ test('1. mobile history button and sheet title read "Chats and projects"', async
   });
 });
 
-test('2. history sheet footer pins AccountRow with its Settings gear', async () => {
+test('2. history sheet footer pins the one profile button (its menu holds Settings); there is no gear beside it', async () => {
   await withDom(server, { role: 'admin', hash: '#/chat', handler: (rel) => (rel === '/api/workspace' ? WS : undefined) }, async (d) => {
     await mountMobileShell(d);
     await d.click(d.q('button[aria-label="Chats and projects"]'));
     const dlg = d.q('[role="dialog"]');
     assert.ok(dlg, 'history sheet opens');
     const accountBtn = dlg.querySelector('button[aria-label^="Account:"]');
-    const gearBtn = dlg.querySelector('button[aria-label="Settings"]');
-    assert.ok(accountBtn, 'AccountRow is present in history sheet');
-    assert.ok(gearBtn, 'AccountRow Settings gear is present in history sheet');
-    await d.click(gearBtn);
+    assert.ok(accountBtn, 'the profile button is present in the history sheet');
+    assert.equal(dlg.querySelector('button[aria-label="Settings"]'), null, 'and there is no second Settings control beside it');
+    await d.act(async () => { accountBtn.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); });
+    await d.click(await d.waitFor(() => d.byText('[role=menuitem]', 'Settings'), { what: 'Settings in the profile menu' }));
     await d.waitFor(() => d.q('input[type="search"][aria-label="Search settings"]'), { what: 'Settings dialog' });
   });
 });
@@ -113,7 +113,7 @@ test('3. More sheet has visible heading "More" and Workspace / System groups', a
   });
 });
 
-test('4. desktop rail has exactly one Settings control, above AccountRow, that calls openSettings', async () => {
+test('4. desktop rail has exactly one Settings control, the profile menu item, that calls openSettings', async () => {
   await withDom(server, { role: 'admin', hash: '#/chat', handler: (rel) => (rel === '/api/workspace' ? WS : undefined) }, async (d) => {
     const { Rail } = await d.ssr('/src/v2/shell/Rail.tsx');
     const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
@@ -129,18 +129,19 @@ test('4. desktop rail has exactly one Settings control, above AccountRow, that c
           E(WorkspaceProvider, null,
             E(ActiveTasksProvider, null,
               E(AgentsAvailabilityProvider, null,
-                E(Rail, { surface: 'chat', collapsed: false, rail: [{ id: 'surfaces', visible: true }], onToggle() {}, onSettings: () => { opened += 1; } })))))),
+                E(Rail, { surface: 'chat', mode: 'chat', collapsed: false, rail: [{ id: 'projects', visible: true }], onToggle() {}, onSettings: () => { opened += 1; }, agentNav: { health: { noevia: true, hermes: false, n8n: false } } })))))),
     );
     await d.settle(150);
     const nav = d.q('nav[aria-label="Main"]');
     const buttons = [...nav.querySelectorAll('button')];
-    const railSettings = buttons.find((b) => b.textContent.trim() === 'Settings');
     const accountRow = nav.querySelector('button[aria-label^="Account:"]');
-    assert.ok(railSettings, 'desktop rail has a Settings row with visible text "Settings"');
-    assert.equal(nav.querySelector('button[aria-label="Settings"]'), null, 'no AccountRow gear beside the name');
-    assert.ok(buttons.indexOf(railSettings) < buttons.indexOf(accountRow), 'rail Settings item sits above AccountRow');
-    await d.click(railSettings);
-    assert.equal(opened, 1, 'clicking rail Settings calls onSettings/openSettings');
+    assert.equal(buttons.find((b) => b.textContent.trim() === 'Settings'), undefined, 'no Settings row in the rail');
+    assert.equal(nav.querySelector('button[aria-label="Settings"]'), null, 'no gear beside the name');
+    await d.act(async () => { accountRow.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); });
+    const items = d.qa('[role=menuitem]').filter((i) => i.textContent.trim() === 'Settings');
+    assert.equal(items.length, 1, 'the profile menu has the one Settings item');
+    await d.click(items[0]);
+    assert.equal(opened, 1, 'clicking it calls onSettings/openSettings');
   });
 });
 

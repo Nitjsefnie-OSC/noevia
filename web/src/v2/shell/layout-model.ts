@@ -1,9 +1,9 @@
 // Modular layout (Settings → Layout, 2026-11-28): pure data + helpers, no React, so the unit tests
 // in tests/client/ui-v2-shell.test.cjs can load this file directly. Persisted as `noevia.v2.layout`.
 
+// L38 PR 3: the rail is one skeleton (search, the mode's new-thing button, the mode's list, one profile button). What is movable is the Chat list's two
+// sections; the old Quick actions and Surfaces sections went with the pages they listed (Chat, Agents and Diary are the switch; Models is the Engine pill).
 export const RAIL_SECTIONS = [
-  { id: 'quick', label: 'Quick actions', hint: 'New chat, Scheduled' },
-  { id: 'surfaces', label: 'Surfaces', hint: 'The pages you can open' },
   { id: 'projects', label: 'Projects', hint: 'New project and pinned projects' },
   { id: 'recents', label: 'Recents', hint: 'All chats and the active filter' },
 ] as const;
@@ -24,9 +24,9 @@ export const DENSITY = [
   { id: 'compact', label: 'Compact' },
 ] as const;
 
-/** The Agent rail's movable rows (redesign 1G slice 11). New task, More in Classic and the agent controls (Stop all agents) are locked:
- *  they never move or hide. Workflows covers the embedded apps (n8n, and Hermes next to it), each shown only while it answers. */
-export const AGENT_RAIL_ITEMS = [{ id: 'tasks' }, { id: 'workflows' }, { id: 'machines' }, { id: 'activity' }] as const;
+/** The Agents list's one movable row. New task, Recent and the agent controls (Stop all agents) are fixed. Workflows shows only while n8n answers;
+ *  Hermes is in the top app bar only (L38-011), Models is the Engine pill, and Tasks is New task (L38-018). */
+export const AGENT_RAIL_ITEMS = [{ id: 'workflows' }] as const;
 export type AgentRailId = (typeof AGENT_RAIL_ITEMS)[number]['id'];
 export type AgentRailEntry = { id: AgentRailId; visible: boolean };
 
@@ -173,7 +173,7 @@ export function applyLayoutPreset(current: Layout, preset: LayoutPreset): Layout
       quickPills: 'hide',
       suggestions: 'show',
       agentRecent: 'hide',
-      agentRail: AGENT_RAIL_ITEMS.map((s) => ({ id: s.id, visible: s.id === 'tasks' })),
+      agentRail: AGENT_RAIL_ITEMS.map((s) => ({ id: s.id, visible: false })),
       homeView: 'thread',
       pin: 'none',
       status: [],
@@ -251,9 +251,9 @@ export function setRailVisible(rail: RailEntry[], id: RailSectionId, visible: bo
   return rail.map((e) => (e.id === id ? { ...e, visible } : e));
 }
 
-/** The sections the rail draws, in order. Collapsed rails only draw the icon sections. */
-export function visibleRailSections(rail: RailEntry[], collapsed = false): RailSectionId[] {
-  return rail.filter((e) => e.visible && (!collapsed || e.id === 'quick' || e.id === 'surfaces')).map((e) => e.id);
+/** The Chat list's sections the rail draws, in order. */
+export function visibleRailSections(rail: RailEntry[]): RailSectionId[] {
+  return rail.filter((e) => e.visible).map((e) => e.id);
 }
 
 /* ---- Named saves ---- */
@@ -310,6 +310,10 @@ const ALLOWED_WRAPPER_KEYS = new Set(['name', 'layout']);
 const ALLOWED_LAYOUT_KEYS = new Set(['preset', 'nav', 'home', 'density', 'pin', 'status', 'edited']);
 const ALLOWED_NAV_IDS = new Set<string>([
   ...AGENT_RAIL_ITEMS.map((r) => r.id),
+  // Rows an earlier rail had: a saved or shared layout may still name them; they are read and ignored.
+  'tasks',
+  'machines',
+  'activity',
   'recent',
   'home',
   'thread',

@@ -45,21 +45,21 @@ async function rail(d) {
   const { ShellContext } = await d.ssr('/src/v2/shell/shell-context.tsx');
   const shell = { isMobile: false, isTablet: false, openSettings: (page) => opened.push(page) };
   (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
-  const { RailSections } = await d.ssr('/src/v2/shell/Rail.tsx');
+  const { CommandPalette } = await d.ssr('/src/v2/shell/CommandPalette.tsx');
   const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
   const { TooltipProvider } = await d.ssr('/src/v2/components/ui/tooltip.tsx');
   const h = d.React.createElement;
-  await d.mount(h(ShellContext.Provider, { value: shell }, h(TooltipProvider, null, h(WorkspaceProvider, null, h(RailSections, { surface: 'chat', collapsed: false, rail: [{ id: 'recents', visible: true }] })))));
+  await d.mount(h(ShellContext.Provider, { value: shell }, h(TooltipProvider, null, h(WorkspaceProvider, null, h(CommandPalette)))));
   await d.settle(250);
-  await d.act(async () => { d.w.dispatchEvent(new d.w.Event('noevia:rail-search')); });
+  await d.act(async () => { d.w.dispatchEvent(new d.w.Event('noevia:palette-open')); });
 }
 const handler = (rel) => (rel === '/api/workspace' ? { projects: [PROJECT], freeChats: CHATS } : rel === '/api/features' ? { flags: {} } : rel.startsWith('/api/chats/search') ? { chats: [] } : undefined);
 
-test('typing in the rail search also lists places, Settings pages and project files; each opens the right thing; a member is not offered administrator pages', async () => {
+test('typing in the ⌘K palette also lists places, Settings pages and project files; each opens the right thing; a member is not offered administrator pages', async () => {
   await withDom(server, { role: 'member', hash: '#/chat', handler }, async (d) => {
     await rail(d);
-    const { RAIL_SEARCH_EVENT } = await d.ssr('/src/v2/shell/Rail.tsx');
-    await d.act(async () => { d.w.dispatchEvent(new d.w.Event(RAIL_SEARCH_EVENT)); });
+    const { PALETTE_EVENT } = await d.ssr('/src/v2/shell/CommandPalette.tsx');
+    await d.act(async () => { d.w.dispatchEvent(new d.w.Event(PALETTE_EVENT)); });
     const input = d.q('input[aria-label^="Search chats"]');
     assert.ok(input, 'the search box opens');
     assert.match(input.getAttribute('aria-label'), /files, places and settings/);
@@ -90,8 +90,8 @@ test('typing in the rail search also lists places, Settings pages and project fi
   });
   await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
     await rail(d);
-    const { RAIL_SEARCH_EVENT } = await d.ssr('/src/v2/shell/Rail.tsx');
-    await d.act(async () => { d.w.dispatchEvent(new d.w.Event(RAIL_SEARCH_EVENT)); });
+    const { PALETTE_EVENT } = await d.ssr('/src/v2/shell/CommandPalette.tsx');
+    await d.act(async () => { d.w.dispatchEvent(new d.w.Event(PALETTE_EVENT)); });
     await d.setValue(d.q('input[aria-label^="Search chats"]'), 'backup');
     await d.settle(60);
     assert.match(d.q('[role="group"][aria-label="Go to"]').textContent, /Settings · Backups/);

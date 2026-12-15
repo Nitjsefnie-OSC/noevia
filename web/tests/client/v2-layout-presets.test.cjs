@@ -20,8 +20,8 @@ test('applyLayoutPreset maps Simple, Standard, and Pro to real live layout setti
   assert.equal(simple.inspector, 'collapsed');
   assert.equal(simple.quickPills, 'hide');
   assert.equal(simple.agentRecent, 'hide');
-  assert.equal(simple.agentRail.find((e) => e.id === 'tasks')?.visible, true);
-  assert.equal(simple.agentRail.find((e) => e.id === 'machines')?.visible, false);
+  assert.equal(simple.agentRail.find((e) => e.id === 'workflows')?.visible, false, 'Simple hides the one movable Agents row');
+  assert.deepEqual(simple.agentRail.map((e) => e.id), ['workflows'], 'the Agents list has one movable row (L38 PR 3)');
 
   const pro = m.applyLayoutPreset(simple, 'pro');
   assert.equal(pro.preset, 'pro');

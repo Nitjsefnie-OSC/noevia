@@ -311,9 +311,7 @@ test('Settings > Integrations lists Google Drive from GET /api/connectors', asyn
 
 test('dedupe: the Chat row goes while New chat is in the rail, the Feed tab carries no second needs-you counter, and the Remote Browser pill is gone', () => {
   const rail = read('shell', 'Rail.tsx');
-  assert.match(rail, /!\(hideChat && s === 'chat'\)/);
-  assert.match(rail, /const newChatShown = ids\.includes\('quick'\)/);
-  assert.match(rail, /hideChat=\{newChatShown\}/);
+  assert.doesNotMatch(rail, /hideChat|newChatShown/, 'there is no Chat row to dedupe any more: the rail has one New chat entry (L38 PR 3)');
   assert.doesNotMatch(read('surfaces', 'Agents.tsx'), /<TabsTrigger value="feed">/, 'the Feed tab is gone with the tabs (L38 PR 5)');
   assert.doesNotMatch(read('components', 'QuickToggles.tsx'), /Remote Browser|Globe|quickRemoteBrowser/);
 });

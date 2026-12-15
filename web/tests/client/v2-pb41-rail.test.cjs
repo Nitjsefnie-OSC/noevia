@@ -39,11 +39,11 @@ function world({ deleteGate } = {}) {
 
 async function rail(d) {
   (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
-  const { RailSections } = await d.ssr('/src/v2/shell/Rail.tsx');
+  const { RailList } = await d.ssr('/src/v2/shell/Rail.tsx');
   const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
   const { TooltipProvider } = await d.ssr('/src/v2/components/ui/tooltip.tsx');
   const h = d.React.createElement;
-  await d.mount(h(TooltipProvider, null, h(WorkspaceProvider, null, h(RailSections, { surface: 'chat', collapsed: false, rail: [{ id: 'recents', visible: true }] }))));
+  await d.mount(h(TooltipProvider, null, h(WorkspaceProvider, null, h(RailList, { mode: 'chat', surface: 'chat', collapsed: false, rail: [{ id: 'recents', visible: true }], agentNav: { health: { noevia: true, hermes: false, n8n: false } } }))));
   await d.waitFor(() => d.q('button[aria-label="Harbour notes actions"]'), { what: 'the chat rows' });
 }
 // Radix opens a menu on Enter (jsdom has no pointer events).

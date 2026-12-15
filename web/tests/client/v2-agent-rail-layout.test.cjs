@@ -23,14 +23,13 @@ const handler = (rel) => {
 test('model: the Agent rail rows default to the Standard order, and a stored list is made safe', async () => {
   await withDom(server, { role: 'admin' }, async (d) => {
     const m = await d.ssr('/src/v2/shell/layout-model.ts');
-    assert.deepEqual(m.DEFAULT_LAYOUT.agentRail.map((e) => e.id), ['tasks', 'workflows', 'machines', 'activity']);
+    assert.deepEqual(m.DEFAULT_LAYOUT.agentRail.map((e) => e.id), ['workflows'], 'the Agents list has one movable row (Tasks is New task, Models is the Engine pill, Hermes is in the top bar)');
     assert.equal(m.DEFAULT_LAYOUT.agentRecent, 'show');
-    const safe = m.normalizeLayout({ agentRail: [{ id: 'activity' }, { id: 'nope' }, { id: 'activity', visible: false }, { id: 'machines', visible: false }], agentRecent: 'weird' });
-    assert.deepEqual(safe.agentRail, [{ id: 'activity', visible: true }, { id: 'machines', visible: false }, { id: 'tasks', visible: true }, { id: 'workflows', visible: true }]);
+    const safe = m.normalizeLayout({ agentRail: [{ id: 'activity' }, { id: 'nope' }, { id: 'machines', visible: false }, { id: 'workflows', visible: false }], agentRecent: 'weird' });
+    assert.deepEqual(safe.agentRail, [{ id: 'workflows', visible: false }], 'rows an earlier rail had are dropped from a saved layout');
     assert.equal(safe.agentRecent, 'show');
-    assert.deepEqual(m.moveAgentRail(safe.agentRail, 'tasks', -1).map((e) => e.id), ['activity', 'tasks', 'machines', 'workflows']);
-    assert.equal(m.moveAgentRail(safe.agentRail, 'activity', -1), safe.agentRail, 'the top row cannot move up');
-    assert.equal(m.setAgentRailVisible(safe.agentRail, 'tasks', false)[2].visible, false);
+    assert.equal(m.moveAgentRail(safe.agentRail, 'workflows', -1), safe.agentRail, 'the top row cannot move up');
+    assert.equal(m.setAgentRailVisible(safe.agentRail, 'workflows', true)[0].visible, true);
   });
 });
 
@@ -45,25 +44,24 @@ async function mountRail(d, agentNav) {
   const { AgentsAvailabilityOverride } = await d.ssr('/src/v2/data/agents-availability.tsx');
   const h = d.React.createElement;
   await d.mount(h(AgentsAvailabilityOverride, { value: { available: true, settled: true } }, h(UnfinishedProvider, null, h(WorkspaceProvider, null, h(ActiveTasksProvider, null, h(TooltipProvider, null,
-    h(Rail, { surface: 'agents', collapsed: false, rail: DEFAULT_LAYOUT.rail, onToggle() {}, onSettings() {}, agentNav })))))));
+    h(Rail, { surface: 'agents', mode: 'agents', collapsed: false, rail: DEFAULT_LAYOUT.rail, onToggle() {}, onSettings() {}, agentNav })))))));
   await d.settle();
 }
-const rowText = (d) => d.qa('[data-agent-rail] > section:first-child button').map((b) => b.textContent.trim());
+const rowText = (d) => [...d.qa('nav[data-rail-mode] .side-top button, nav[data-rail-mode] [data-rail-list] > div > .nav-i, nav[data-rail-mode] [data-rail-list] > .nav-i')].map((b) => b.textContent.trim()).filter((t) => t && !/^Search chats/.test(t));
 
-test('rail: the rows follow the saved order and visibility, New task stays first, and Recent can be switched off', async () => {
+test('rail: Workflows follows its saved switch, New task stays first, and Recent can be switched off', async () => {
   await withDom(server, { hash: '#/agents', handler }, async (d) => {
-    const items = [{ id: 'activity', visible: true }, { id: 'machines', visible: false }, { id: 'tasks', visible: true }, { id: 'workflows', visible: true }];
-    await mountRail(d, { health: { noevia: true, hermes: true, n8n: true }, active: null, onPick() {}, items, recent: 'hide' });
-    await d.waitFor(() => d.q('[data-agent-rail]'), { what: 'agent rail' });
-    assert.deepEqual(rowText(d), ['New task', 'Tasks', 'Workflows', 'Hermes']);
+    await mountRail(d, { health: { noevia: true, hermes: true, n8n: true }, items: [{ id: 'workflows', visible: false }], recent: 'hide' });
+    await d.waitFor(() => d.q('[data-rail-list="agents"]'), { what: 'agent rail' });
+    assert.deepEqual(rowText(d), ['New task'], 'Workflows is switched off');
     await d.settle(150);
     assert.equal(d.q('[data-agent-recent]'), null, 'Recent is off');
-    assert.equal(d.q('[data-agent-rail-more]'), null, 'More in Classic toggle removed');
+    assert.equal(d.q('[data-agent-rail-more]'), null, 'no More fold');
   });
   await withDom(server, { hash: '#/agents', handler }, async (d) => {
-    await mountRail(d, { health: { noevia: true, hermes: false, n8n: true }, active: null, onPick() {} });
+    await mountRail(d, { health: { noevia: true, hermes: false, n8n: true } });
     await d.waitFor(() => d.q('[data-agent-recent] button'), { what: 'Recent by default' });
-    assert.deepEqual(rowText(d), ['New task', 'Tasks', 'Workflows', 'Models'], 'no saved layout = the Standard order');
+    assert.deepEqual(rowText(d), ['New task', 'Workflows'], 'no saved layout = Workflows shows while n8n answers');
   });
 });
 
@@ -79,15 +77,12 @@ test('settings > Layout: the Agent rail list moves rows with the arrows, hides w
     const list = await d.waitFor(() => d.q('ol[data-agent-rail-settings]'), { what: 'Agent rail list' });
     assert.equal(list.getAttribute('aria-label'), 'Agent rail rows');
     const names = () => [...d.q('ol[data-agent-rail-settings]').querySelectorAll('li')].map((li) => li.querySelector('span span').textContent);
-    assert.deepEqual(names(), ['Tasks', 'Workflows and Hermes', 'Machines', 'Activity']);
-    await d.click(d.q('[data-agent-rail-move="activity:up"]'));
-    assert.deepEqual(names(), ['Tasks', 'Workflows and Hermes', 'Activity', 'Machines']);
-    assert.deepEqual(latest.agentRail.map((e) => e.id), ['tasks', 'workflows', 'activity', 'machines'], 'saved in the layout');
-    assert.equal(d.q('[data-agent-rail-move="tasks:up"]').disabled, true);
-    await d.click(d.q('button[role="switch"][aria-label="Show Machines"]'));
-    assert.equal(latest.agentRail.find((e) => e.id === 'machines').visible, false);
+    assert.deepEqual(names(), ['Workflows']);
+    assert.equal(d.q('[data-agent-rail-move="workflows:up"]').disabled, true);
+    await d.click(d.q('button[role="switch"][aria-label="Show Workflows"]'));
+    assert.equal(latest.agentRail.find((e) => e.id === 'workflows').visible, false);
     const section = list.closest('section') ?? list.parentElement;
-    assert.match(section.textContent, /New task, More in Classic and Stop all agents always stay in the rail\./);
+    assert.match(section.textContent, /New task, Recent runs and Stop all agents always stay in the Agents list\./);
     const recentHide = [...section.querySelectorAll('[role="radio"], button')].find((b) => b.textContent.trim() === 'Hide');
     await d.click(recentHide);
     assert.equal(latest.agentRecent, 'hide');

@@ -44,11 +44,11 @@ async function screen(d) {
   (await d.ssr('/src/shared/request-cache.ts')).invalidateCached('noevia:features');
   (await d.ssr('/src/v2/data/chat-draft.ts')).resetDraftClaim();
   const { ChatSurface } = await d.ssr('/src/v2/surfaces/Chat.tsx');
-  const { RailSections } = await d.ssr('/src/v2/shell/Rail.tsx');
+  const { RailList } = await d.ssr('/src/v2/shell/Rail.tsx');
   const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
   const { TooltipProvider } = await d.ssr('/src/v2/components/ui/tooltip.tsx');
   const h = d.React.createElement;
-  await d.mount(h(TooltipProvider, null, h(WorkspaceProvider, null, h(RailSections, { surface: 'chat', collapsed: false, rail: [{ id: 'recents', visible: true }] }), h(ChatSurface))));
+  await d.mount(h(TooltipProvider, null, h(WorkspaceProvider, null, h(RailList, { mode: 'chat', surface: 'chat', collapsed: false, rail: [{ id: 'recents', visible: true }], agentNav: { health: { noevia: true, hermes: false, n8n: false } } }), h(ChatSurface))));
   await d.settle(250);
 }
 const rows = (d) => d.qa('section[aria-label="All chats"] > div.group').map((r) => r.textContent.trim());

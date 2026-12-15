@@ -19,7 +19,8 @@ test('the mobile bottom bar is Chat, Agents, Diary and More', () => {
 });
 
 test('the mobile sidebar drops the surface links it duplicates from the bottom bar', () => {
-  assert.match(appShell, /rail=\{layout\.rail\.filter\(\(e\) => e\.id !== 'surfaces'\)\}/);
+  assert.match(appShell, /<RailList mode=\{railMode\}[^>]*rail=\{layout\.rail\}/, 'the phone sheet draws the same mode list as the desktop rail; the modes are the bottom bar');
+  assert.doesNotMatch(appShell, /RailSections/);
 });
 
 test('More groups Projects under Workspace, and Models and Settings under System', () => {
