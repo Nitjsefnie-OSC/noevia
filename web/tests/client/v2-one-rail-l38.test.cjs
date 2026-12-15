@@ -83,7 +83,7 @@ test('no More fold and no Models, Hermes, Scheduled or Assistants rows, in Chat 
       await d.waitFor(() => rail(d), { what: 'the rail' });
       await d.settle(200);
       const names = railButtons(d);
-      for (const banned of ['More', 'Models', 'Hermes', 'Scheduled', 'Assistants', 'Tasks', 'Settings']) {
+      for (const banned of ['More', 'Models', 'Hermes', 'Scheduled', 'Assistants', 'Settings']) {
         assert.ok(!names.includes(banned), `${hash}: the rail has no "${banned}" row (${names.join(' | ')})`);
       }
       assert.equal(rail(d).querySelector('[data-rail-more], .more-fold, [aria-controls="rail-more"]'), null, `${hash}: no More fold`);
@@ -93,17 +93,19 @@ test('no More fold and no Models, Hermes, Scheduled or Assistants rows, in Chat 
   }
 });
 
-test('Agents: New task is one entry (it used to be "New task" and "Tasks", both going to #/agents), and it goes to the composer', async () => {
+test('Agents: New task starts a task (the composer), Tasks is the list (#/agents/tasks, #3962); Chat has neither', async () => {
   await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
     await mountShell(d);
+    assert.deepEqual(railButtons(d).filter((n) => n === 'New task' || n === 'Tasks'), [], 'Chat has no task entries');
     await d.click(d.byText('[data-mode="agent"]', 'Agents'));
     await d.waitFor(() => rail(d)?.getAttribute('data-rail-mode') === 'agents', { what: 'the Agents rail' });
-    const entries = railButtons(d).filter((n) => n === 'New task' || n === 'Tasks');
-    assert.deepEqual(entries, ['New task'], 'exactly one entry for starting a task');
-    d.w.location.hash = '#/agents/feed';
+    assert.deepEqual(railButtons(d).filter((n) => n === 'New task' || n === 'Tasks'), ['New task', 'Tasks'], 'one entry to start a task, one for the list');
+    d.w.location.hash = '#/agents/tasks';
     await d.settle(60);
     await d.click(d.byText('nav[data-rail-mode] button', 'New task'));
-    assert.equal(d.w.location.hash, '#/agents');
+    assert.equal(d.w.location.hash, '#/agents', 'New task goes to the composer');
+    await d.click(d.byText('nav[data-rail-mode] button', 'Tasks'));
+    assert.equal(d.w.location.hash, '#/agents/tasks', 'Tasks goes to the list');
   });
 });
 

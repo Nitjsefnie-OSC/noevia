@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // L38 PR 3 "One sidebar skeleton + profile footer" (audit §F row 3). Playwright against the built app and the synthetic stub server.
 // Checks, with Hermes and n8n answering: the rail has the same parts in the same order in Chat, Agents and Diary (only the list and the one
-// primary action change); no More fold and no Models / Hermes / Scheduled / Assistants / Tasks / Settings rows; one profile button opens Settings and
+// primary action change); no More fold and no Models / Hermes / Scheduled / Assistants / Settings rows; one profile button opens Settings and
 // Settings from Agents keeps the Agents rail; ⌘K opens a visible, focused search box in every mode; the one Engine entry is the top-right pill.
 // On a phone (mobile UA, 390 wide): the same palette opens from the Chats drawer and the drawer holds the same single profile button.
 // Screenshots at 1440 and 390 when QA_SHOTS is set.
@@ -61,7 +61,7 @@ const parts = (p) => rail(p).evaluate((nav) => {
 });
 const goTo = async (p, base, hash) => { await p.goto(`${base}/ui-v2.html${hash}`); await rail(p).waitFor({ state: 'visible', timeout: 15000 }); await p.waitForTimeout(600); };
 
-const OLD_ROWS = /^(More|Models|Hermes|Scheduled|Assistants|Tasks|Settings|Workspaces|Machines)$/i;
+const OLD_ROWS = /^(More|Models|Hermes|Scheduled|Assistants|Settings|Workspaces|Machines)$/i;
 
 async function desktop(browser, base) {
   const { ctx, p, errors } = await signedInPage(browser, base, { viewport: { width: 1440, height: 900 }, colorScheme: 'light' });
@@ -82,7 +82,7 @@ async function desktop(browser, base) {
   check(/New chat/i.test(seen.chat.top[1] || '') && /New task/i.test(seen.agents.top[1] || ''), `one primary action, named for the mode (${seen.chat.top[1]} / ${seen.agents.top[1]})`);
   for (const mode of ['chat', 'agents', 'diary']) {
     const bad = seen[mode].all.filter((l) => OLD_ROWS.test(l));
-    check(bad.length === 0, `${mode}: no More fold and no Models / Hermes / Scheduled / Assistants / Tasks / Settings rows (${bad.join(', ') || 'none'})`);
+    check(bad.length === 0, `${mode}: no More fold and no Models / Hermes / Scheduled / Assistants / Settings rows (${bad.join(', ') || 'none'})`);
   }
   check((await p.locator('[data-rail-more], .more-fold').count()) === 0, 'no More fold element anywhere');
 
