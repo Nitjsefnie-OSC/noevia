@@ -79,10 +79,12 @@ const hashOf = (p) => p.evaluate(() => window.location.hash);
 const back = async (p) => { await p.goBack(); await p.waitForTimeout(600); };
 
 async function openSettings(p, phone) {
-  if (phone) {
-    await p.locator('nav[aria-label] button', { hasText: 'More' }).tap();
-    await p.getByRole('button', { name: 'Settings', exact: true }).first().tap();
-  } else await p.getByRole('button', { name: 'Settings', exact: true }).first().click();
+  // L38 PR 3: Settings is the profile button's menu (on a phone, the profile button in the More sheet).
+  if (phone) await p.locator('nav[aria-label] button', { hasText: 'More' }).tap();
+  const profile = p.locator('[data-profile-button]:visible').first();
+  if (phone) await profile.tap(); else await profile.click();
+  const item = p.getByRole('menuitem', { name: 'Settings', exact: true });
+  if (phone) await item.tap(); else await item.click();
   await dialog(p).locator('input[type="search"]:visible').first().waitFor({ state: 'visible', timeout: 15000 });
   await p.waitForTimeout(400);
 }
