@@ -1204,6 +1204,63 @@ async fn a_private_sign_in_row_can_never_serve_a_slot_or_an_overflow() {
     assert!(!file_of(&f).exists(), "nothing was written");
 }
 
+/// #3977, after the upgrade: a slot binding to a sign-in row stored before the rule (here made by rewriting a real
+/// binding's provider id in the file) is ignored: the views read it as a missing provider, nothing fails, and saving
+/// another slot still works.
+#[tokio::test]
+async fn a_stored_binding_to_a_sign_in_row_is_ignored_and_blocks_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path());
+    let f = front(dir.path(), true, false).await;
+    let created = send(
+        f.addr,
+        "POST",
+        "/api/providers",
+        ADMIN,
+        r#"{"label":"Private box","baseUrl":"http://127.0.0.1:9/v1","driver":"openai-compatible"}"#,
+    )
+    .await;
+    assert_eq!(created.status, 200, "{}", created.body);
+    let private_id = created.body["id"].as_str().unwrap().to_owned();
+    let w = put(
+        &f,
+        SLOTS,
+        json!({"generation": 0, "slots": {"creative": {"providerId": private_id, "modelId": "model-p"}}}),
+    )
+    .await;
+    assert_eq!(w.status, 200, "{}", w.body);
+    // The account's ChatGPT sign-in row, and the stored binding turned into one to it (as an older server wrote it).
+    let providers = dir.path().join("users").join(A).join("providers.json");
+    let mut rows: Value = serde_json::from_slice(&std::fs::read(&providers).unwrap()).unwrap();
+    rows["providers"].as_array_mut().unwrap().push(
+        json!({"id":"chatgpt-oauth","kind":"chatgpt-oauth","label":"ChatGPT","shared":false,"external":true,"apiKey":""}),
+    );
+    std::fs::write(&providers, rows.to_string()).unwrap();
+    let text = std::fs::read_to_string(file_of(&f)).unwrap();
+    assert!(text.contains(&private_id));
+    std::fs::write(file_of(&f), text.replace(&private_id, "chatgpt-oauth")).unwrap();
+    let view = get(&f, SLOTS, ADMIN).await;
+    assert_eq!(view.status, 200, "{}", view.body);
+    assert_eq!(
+        row(&view.body, "creative")["problems"],
+        json!(["provider_missing"])
+    );
+    let status = get(&f, STATUS, ADMIN).await;
+    assert_eq!(status.status, 200, "{}", status.body);
+    assert_eq!(row(&status.body, "creative")["state"], "unavailable");
+    // Saving another slot is not blocked by the ignored binding.
+    let generation = view.body["generation"].as_u64().unwrap();
+    let other = send(
+        f.addr,
+        "PUT",
+        "/api/providers/slots/fast_worker",
+        ADMIN,
+        &json!({"generation": generation, "policy": {"minComplexityThreshold": 3}}).to_string(),
+    )
+    .await;
+    assert_eq!(other.status, 200, "{}", other.body);
+}
+
 #[tokio::test]
 async fn r4_a_private_provider_serves_only_its_owner() {
     let dir = tempfile::tempdir().unwrap();

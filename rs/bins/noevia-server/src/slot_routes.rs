@@ -506,11 +506,34 @@ fn context(app: &App, data_dir: &Path, who: &Who) -> Result<Context, ()> {
             .collect(),
         devices: engine_devices(app),
     };
+    ignored_sign_in_bindings(&stored, &facts);
     Ok(Context {
         stored,
         seeds,
         facts,
     })
+}
+
+/// #3977: a binding stored before sign-in rows became unselectable (a slot or a `cloud:` overflow naming one) is
+/// ignored, never used: the views report it as a missing provider and a save of another slot is unaffected. Said in
+/// the log (slot names only), so an operator sees why the slot reads as missing.
+fn ignored_sign_in_bindings(stored: &Stored, facts: &Facts) {
+    let sign_in = |pid: &str| facts.provider(pid).is_some_and(|p| !p.selectable);
+    for (slot, record) in &stored.slots {
+        let bound = record.provider_id.as_deref().is_some_and(sign_in);
+        let overflow = record
+            .policy
+            .overflow_order
+            .iter()
+            .filter_map(|e| e.strip_prefix(ps::CLOUD_PREFIX))
+            .any(sign_in);
+        if bound || overflow {
+            eprintln!(
+                "noevia-server: provider slot {} names a sign-in provider row (a personal subscription serves only its owner's own turns, #3977); that binding is ignored",
+                slot.as_str()
+            );
+        }
+    }
 }
 
 /// The first active administrator: whose settings a member's read is seeded from.
