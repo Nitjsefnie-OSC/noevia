@@ -22,7 +22,7 @@ impl Hashed {
         Arc::new(Hashed {
             name: name.to_owned(),
             salt,
-            dim: 1024,
+            dim: 64,
         })
     }
 }

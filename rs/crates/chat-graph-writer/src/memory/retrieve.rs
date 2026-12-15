@@ -17,6 +17,12 @@ pub fn tokens(text: &str) -> BTreeSet<String> {
         .collect()
 }
 
+/// A semantic similarity (cosine) below this counts as no match. An index always returns some similarity,
+/// even between unrelated texts; without a floor, that noise makes every item a hit. Provisional until a real
+/// embedding model is chosen (owner approval needed); calibrated here against the synthetic test embedder, whose
+/// unrelated-pair collisions measured 0.22 to 0.24 at 64 dimensions, while a shared-word match is 0.5 or more.
+pub const SEMANTIC_FLOOR: f64 = 0.3;
+
 pub struct Query<'a> {
     /// The account asking. Items of other accounts are never candidates.
     pub viewer: &'a str,
@@ -70,7 +76,7 @@ impl MemoryView {
                 let lex =
                     want.iter().filter(|t| have.contains(*t)).count() as f64 / want.len() as f64;
                 let relevance = match self.semantic(q.viewer, &i.id, q.text) {
-                    Some(sem) => 0.5 * lex + 0.5 * sem,
+                    Some(sem) => 0.5 * lex + 0.5 * if sem >= SEMANTIC_FLOOR { sem } else { 0.0 },
                     None => lex,
                 };
                 if relevance <= 0.0 {
