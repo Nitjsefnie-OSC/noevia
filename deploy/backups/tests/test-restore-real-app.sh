@@ -67,6 +67,7 @@ for id in key.shm backup.encrypt restore.decrypt key.recovery.second key.wrong_a
           perms.unseal perms.rbac; do
   check "check $id present and PASS" '[ "$(status_of base "$id")" = PASS ]'
 done
+check "restored never-started queued run stays queued while a started run is interrupted (#3897)" 'grep -P "^reconcile.agents.runs\tPASS\t.*never-started queued run kept queued.*started run interrupted" "$work/r-base/results.tsv" >/dev/null'
 check "report records measured synthetic RTO without extrapolation" 'grep -q "RTO_ready" "$work/r-base/report.md" && grep -q "NOT extrapolated" "$work/r-base/report.md"'
 check "report contains no key or token material" '! grep -rqE "AGE-SECRET-KEY|age1pq1|sk-synth-6a-|qa-real-restore-|qa-real-pass-" "$work/r-base"'
 check "workdir cleaned up after run" '[ ! -e "$work/w-base" ]'
