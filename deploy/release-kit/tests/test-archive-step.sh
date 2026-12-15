@@ -12,7 +12,7 @@ cat >"$work/bin/docker" <<'D'
 #!/bin/bash
 case "$1" in
   inspect) case "$*" in *Health*) echo healthy;; *RestartCount*) echo 0;; esac;;
-  exec) echo mount_ro_ok; echo /archive;;
+  exec) [ -z "${QA_EXEC_BAD:-}" ] || exit 1; echo mount_ro_ok; echo /archive;;
 esac
 D
 chmod +x "$work/bin/docker"
@@ -25,9 +25,12 @@ chmod +x "$work/bin/date"
 cat >"$work/up.sh" <<'U'
 #!/bin/bash
 echo "up $*" >>"$QA_UPLOG"
+# QA_UP_FAIL=1: every call fails; QA_UP_FAIL_ONCE=1: only the first call fails (the restore call then succeeds)
+if [ -n "${QA_UP_FAIL:-}" ]; then exit 1; fi
+if [ -n "${QA_UP_FAIL_ONCE:-}" ] && [ "$(wc -l <"$QA_UPLOG" | tr -d " ")" = 1 ]; then exit 1; fi
 U
 cp "$kit/archive-step.sh" "$work/k/"
-export PATH="$work/bin:$PATH" QA_UPLOG="$work/uplog" ARCHIVE_UP="$work/up.sh" ARCHIVE_STATE="$work/state" ARCHIVE_NO_WINDOW=1
+export PATH="$work/bin:$PATH" QA_UPLOG="$work/uplog" ARCHIVE_UP="$work/up.sh" ARCHIVE_STATE="$work/state" ARCHIVE_GUARD_CONF="$work/bind-guard.conf" ARCHIVE_NO_WINDOW=1
 mkovr() { cat >"$work/override.yml" <<'Y'
 services:
   web:
@@ -36,7 +39,7 @@ services:
     environment:
       LLAMACPP_MODELS_PATH: /models
 Y
-  export ARCHIVE_OVERRIDE="$work/override.yml"; rm -f "$work/state" "$QA_UPLOG"; }
+  export ARCHIVE_OVERRIDE="$work/override.yml"; rm -f "$work/state" "$QA_UPLOG" "$work/bind-guard.conf"; }
 run() { out=$(bash "$work/k/archive-step.sh" "$@" 2>&1); rc=$?; }
 
 ARC="$work/ai-models/archive"; export ARCHIVE_DIR="$ARC"
@@ -47,23 +50,45 @@ run apply; check "missing archive: apply refuses, override untouched, no recreat
 check "missing archive: the step did not create the directory" '[ ! -e "$ARC" ]'
 
 mkdir -p "$ARC"
+run apply; check "no sentinel: apply refuses and never creates it" '[ $rc = 1 ] && grep -q "archive_error=archive_sentinel_missing" <<<"$out" && [ ! -e "$ARC/.noevia-bind-id" ] && [ "$(cksum <"$ARCHIVE_OVERRIDE")" = "$before" ] && [ ! -e "$QA_UPLOG" ]'
+echo x >"$ARC/model.gguf"; run apply; check "files but no sentinel: still refused" '[ $rc = 1 ] && grep -q archive_sentinel_missing <<<"$out"'
+rm -f "$ARC/model.gguf"; : >"$ARC/.noevia-bind-id"; echo p >"$ARC/README.PROTECTED"
 run apply; check "empty archive (Docker-created shape): apply refuses, override untouched" '[ $rc = 1 ] && grep -q "archive_error=archive_empty" <<<"$out" && [ "$(cksum <"$ARCHIVE_OVERRIDE")" = "$before" ] && [ ! -e "$QA_UPLOG" ]'
 
 echo x >"$ARC/model.gguf"
-run dry; check "filled archive: dry prints a long-syntax mount with create_host_path false" '[ $rc = 0 ] && grep -q "create_host_path: false" <<<"$out" && grep -q "source: $ARC" <<<"$out" && grep -q "NOEVIA_MODEL_ARCHIVE_PATH: /archive" <<<"$out"'
-check "dry changed nothing" '[ "$(cksum <"$ARCHIVE_OVERRIDE")" = "$before" ] && [ ! -e "$QA_UPLOG" ]'
+run dry; check "filled archive: dry prints a long-syntax mount with create_host_path false" '[ $rc = 0 ] && grep -q "create_host_path: false" <<<"$out" && grep -q "source: \${NOEVIA_ARCHIVE_SOURCE:?" <<<"$out" && grep -q "optional-var NOEVIA_ARCHIVE_SOURCE=$ARC" <<<"$out" && grep -q "NOEVIA_MODEL_ARCHIVE_PATH: /archive" <<<"$out"'
+check "dry changed nothing" '[ "$(cksum <"$ARCHIVE_OVERRIDE")" = "$before" ] && [ ! -e "$QA_UPLOG" ] && [ ! -e "$work/bind-guard.conf" ]'
 run apply; check "filled archive: apply edits the override and recreates web once" '[ $rc = 0 ] && grep -q "archive=applied" <<<"$out" && grep -q "create_host_path: false" "$ARCHIVE_OVERRIDE" && [ "$(wc -l <"$QA_UPLOG" | tr -d " ")" = 1 ] && [ -s "$work/state" ]'
+check "apply wrote exactly one optional-var line for the archive" '[ "$(grep -c "^optional-var NOEVIA_ARCHIVE_SOURCE=$ARC\$" "$work/bind-guard.conf")" = 1 ]'
 run apply; check "a second apply is refused" '[ $rc = 1 ] && grep -q already_applied <<<"$out"'
 
+run rollback; check "rollback with the archive present works" '[ $rc = 0 ]'
+run apply; [ $rc = 0 ] || echo "setup apply failed"
 rm -rf "$ARC"
 run rollback; check "rollback works with the archive gone and restores the override byte for byte" '[ $rc = 0 ] && grep -q "archive=rolled_back" <<<"$out" && [ "$(cksum <"$ARCHIVE_OVERRIDE")" = "$before" ]'
 
 unset ARCHIVE_DIR; mkovr
 run apply; check "no ARCHIVE_DIR: refused with exit 64" '[ $rc = 64 ] && grep -q archive_dir_not_set <<<"$out"'
-export ARCHIVE_DIR="$ARC"; mkdir -p "$ARC"
+export ARCHIVE_DIR="$ARC"; mkdir -p "$ARC"; : >"$ARC/.noevia-bind-id"
 ARCHIVE_ALLOW_EMPTY=1 run dry; check "deliberate first fill: ARCHIVE_ALLOW_EMPTY=1 lets an empty archive through" '[ $rc = 0 ]'
 echo x >"$ARC/model.gguf"; unset ARCHIVE_NO_WINDOW
 QA_HM=1200 run apply; check "outside the release window apply is refused, override untouched" '[ $rc = 64 ] && grep -q release_window <<<"$out" && [ ! -e "$QA_UPLOG" ]'
 QA_HM=0800 run apply; check "inside the release window apply goes ahead" '[ $rc = 0 ] && grep -q "archive=applied" <<<"$out"'
+QA_HM=1200 run rollback; check "I10: rollback is exempt from the release window" '[ $rc = 0 ] && grep -q "archive=rolled_back" <<<"$out" && [ "$(cksum <"$ARCHIVE_OVERRIDE")" = "$before" ]'
+export ARCHIVE_NO_WINDOW=1
+
+# I9: up.sh failing during apply must restore the override and recreate web again, not leave a half-applied override
+mkovr; before=$(cksum <"$ARCHIVE_OVERRIDE")
+QA_UP_FAIL_ONCE=1 run apply; check "I9: failed recreate: exit 1, web_recreate_failed, override restored byte for byte, state removed" '[ $rc = 1 ] && grep -q "archive_error=web_recreate_failed" <<<"$out" && [ "$(cksum <"$ARCHIVE_OVERRIDE")" = "$before" ] && [ ! -e "$work/state" ]'
+check "I9: web was recreated a second time to put the old mount back" '[ "$(wc -l <"$QA_UPLOG" | tr -d " ")" = 2 ]'
+run apply; check "I9: a new apply is possible afterwards (no stale state)" '[ $rc = 0 ] && grep -q "archive=applied" <<<"$out"'
+run rollback >/dev/null
+
+# the post-apply check: web must see the sentinel on a read-only /archive, else roll back
+mkovr; before=$(cksum <"$ARCHIVE_OVERRIDE")
+QA_EXEC_BAD=1 run apply; check "mount check failed in web: rolled back, override restored" '[ $rc = 1 ] && grep -q "archive_error=mount_check_failed" <<<"$out" && [ "$(cksum <"$ARCHIVE_OVERRIDE")" = "$before" ] && [ ! -e "$work/state" ]'
+# a stale conf line pointing elsewhere is replaced, not duplicated
+mkovr; printf '%s\n' "optional-var NOEVIA_ARCHIVE_SOURCE=/old/place" "sentinel /srv/db" >"$work/bind-guard.conf"
+run apply; check "conf: stale archive line replaced, unrelated lines kept" '[ $rc = 0 ] && [ "$(grep -c "^optional-var NOEVIA_ARCHIVE_SOURCE=" "$work/bind-guard.conf")" = 1 ] && grep -q "^sentinel /srv/db\$" "$work/bind-guard.conf" && ! grep -q /old/place "$work/bind-guard.conf"'
 
 echo "archive-step tests: $passes passed, $fails failed"; [ "$fails" = 0 ]

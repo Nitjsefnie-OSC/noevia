@@ -43,11 +43,21 @@ Docker silently creates a missing bind source as an empty root-owned directory. 
 starts normally on an empty mount and the loss stays hidden. `up.sh` now reads the bind sources of the services it is
 about to (re)create from the resolved Compose JSON and stops with exit 3 and `bind_source_missing service=... source=...
 target=...` before anything starts, when one does not exist (a dangling symlink counts as missing). The services are the
-names in the up arguments (`-- -d --no-deps web` checks web only); with none named, every service is checked.
+names in the up arguments plus everything they `depends_on`, transitively (`-- -d --no-deps web` checks web only);
+with none named, every service is checked.
 
 - A source that is really meant to be created on first start is listed, one absolute path per line, in
   `bind-source-allow.txt` beside `up.sh` (or `BIND_SOURCE_ALLOW_FILE`); `#` comments are allowed. It still warns.
-- `BIND_SOURCE_GUARD=off` skips the check and says so on stderr. It needs `jq` and fails closed (exit 2) without it.
+- `bind-guard.conf` beside `up.sh` (or `BIND_GUARD_CONF`), one directive per line, `#` comments allowed:
+  - `sentinel <abs path>`: a REQUIRED bind that must hold a `.noevia-bind-id` file and something besides it (and
+    `README.PROTECTED`). Missing or empty-looking: exit 3 `bind_sentinel_missing`. An operator places the sentinel;
+    nothing here creates it.
+  - `optional-var VAR=<abs path>`: the Compose files use `source: ${VAR}` for an OPTIONAL mount (the model archive).
+    When the path is missing or has no sentinel/contents, `VAR` is pointed at an empty fallback directory
+    (`BIND_FALLBACK_DIR`, default `empty-bind` beside `up.sh`) so the service still starts, without that data. This is
+    logged loudly to stderr and `BIND_GUARD_LOG` (default `bind-guard.log` beside `up.sh`) and passed to `BIND_ALERT_CMD`
+    (`$1` = the message; never fatal). A missing optional archive never keeps web down; required binds still refuse.
+- `BIND_SOURCE_GUARD=off` skips the check, says so on stderr and in `BIND_GUARD_LOG`. It needs `jq` and fails closed (exit 2) without it.
 - Mount archives and other irreplaceable data with the long syntax and `bind: {create_host_path: false}` so Compose
   refuses too (`deploy/release-kit/archive-step.sh` does).
 - Tests: `deploy/tests/test_bind_sources_preflight.py`.
