@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// L41 PR D1: Collapsible right Tasks panel on Agents home.
-// Playwright at 1440x900 (desktop OLED dark) and 390x844 (mobile UA) against the built app + synthetic stub server.
+// L41 PR D2: Everything conversational feed + bare composer + single collapsible right Tasks panel.
+// Playwright at 1440x900 (desktop OLED dark) and 390x844 (mobile UA dark) against the built app + synthetic stub server.
 //   npm run build && QA_SHOTS=<dir> node qa/v2-agents-tasks-panel.cjs
 'use strict';
 const path = require('node:path');
@@ -12,7 +12,6 @@ const DIST = path.resolve(process.env.QA_DIST || path.join(ROOT, 'dist'));
 const PORT = Number(process.env.QA_PORT || 31849);
 const SHOTS = process.env.QA_SHOTS || process.env.QA_SCREENSHOTS || '';
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
-const BASE = `http://127.0.0.1:${PORT}`;
 
 let failed = 0;
 const pass = (m) => console.log(`PASS: ${m}`);
@@ -25,20 +24,20 @@ const shot = async (p, name) => {
   console.log(`SHOT: ${name}.png`);
 };
 
-async function waitUp() {
+async function waitUp(base) {
   for (let i = 0; i < 100; i++) {
-    try { if ((await fetch(`${BASE}/api/ready`)).status < 500) return; } catch { /* wait */ }
+    try { if ((await fetch(`${base}/api/ready`)).status < 500) return; } catch { /* wait */ }
     await new Promise((r) => setTimeout(r, 100));
   }
   throw new Error('stub server did not start');
 }
 
-async function runViewport(browser, opts) {
+async function runViewport(browser, base, opts) {
   const tag = `${opts.viewport.width}`;
   const phone = !!opts.hasTouch;
   const tap = (loc) => (phone ? loc.tap() : loc.click());
   const ctx = await browser.newContext(opts);
-  const login = await ctx.request.post(`${BASE}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
+  const login = await ctx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
   check(login.status() === 200, `${tag}: signed in`);
   const p = await ctx.newPage();
   const errors = [];
@@ -48,8 +47,7 @@ async function runViewport(browser, opts) {
 
   // Serve synthetic schedules for the Scheduled tab
   await p.route('**/api/agents/schedules*', async (route) => {
-    const req = route.request();
-    if (req.method() === 'GET') {
+    if (route.request().method() === 'GET') {
       await route.fulfill({
         status: 200, contentType: 'application/json',
         body: JSON.stringify({
@@ -67,71 +65,110 @@ async function runViewport(browser, opts) {
     await route.continue();
   });
 
-  await p.goto(`${BASE}/ui-v2.html#/agents`);
+  // Add a synthetic morning check-in brief so both briefing check-ins and inline approvals render in the Everything feed
+  await p.route('**/api/agents/feed*', async (route) => {
+    if (route.request().method() !== 'GET') { await route.continue(); return; }
+    const res = await route.fetch();
+    let body = {};
+    try { body = await res.json(); } catch { /* ignore */ }
+    const items = Array.isArray(body.items) ? body.items : [];
+    items.unshift({
+      id: 'qa-checkin-brief', kind: 'briefing', runId: 'qa-pelican-denied', channel: 'brief', createdAt: Date.now() - 1_800_000,
+      title: 'Good morning check-in',
+      points: ['Overnight synthetic checks passed clean', 'Backup verification queued for tonight'],
+      links: [{ id: 'qa-pelican-ongoing', title: 'Pelican ongoing', state: 'running' }],
+      readAt: null, dismissedAt: null,
+    });
+    await route.fulfill({ response: res, json: { ...body, items } });
+  });
+
+  await p.goto(`${base}/ui-v2.html#/agents`);
+  await p.locator('[data-everything-feed]').waitFor({ state: 'visible', timeout: 15000 });
   await p.locator('textarea#agent-home-draft').waitFor({ state: 'visible', timeout: 15000 });
   await p.waitForTimeout(500);
 
-  // Capture every item title in AgentHome Needs you & Running before opening the phone drawer
-  const needsTitles = await p.locator('[data-agent-section="needs"] [data-agent-row-title]').allInnerTexts();
-  const runningTitles = await p.locator('[data-agent-section="running"] [data-agent-row-title]').allInnerTexts();
+  // Centre has Everything feed + bare composer, and NO duplicate Needs you / Running lists
+  check(await p.locator('[data-everything-feed] [data-agent-section="needs"]').count() === 0, `${tag}: no duplicate Needs you section in centre`);
+  check(await p.locator('[data-everything-feed] [data-agent-section="running"]').count() === 0, `${tag}: no duplicate Running section in centre`);
+  check(await p.locator('[data-bare-composer]').count() === 1, `${tag}: bare composer present`);
+  check(await p.locator('[data-bare-mic]').isDisabled(), `${tag}: mic button honestly disabled`);
+  check(await p.locator('[data-feed-card="briefing"]').count() >= 1, `${tag}: briefing check-in rendered in centre`);
+  check(await p.locator('[data-feed-card="approval"]').count() >= 1, `${tag}: inline approval rendered in centre`);
+  check(await p.locator('[role="tablist"]').count() === 0, `${tag}: no role=tablist on Agents home`);
 
   if (phone) {
     check(await p.locator('[data-tasks-panel]').count() === 0, `${tag}: Tasks drawer starts closed on phone`);
-    await tap(p.locator('header.top button[aria-label*="Tasks"]').first());
+    const pill = p.locator('[data-mobile-tasks-pill]');
+    check(await pill.isVisible(), `${tag}: mobile Tasks pill visible`);
+    const pillText = (await pill.innerText()).trim();
+    const pillCount = /(\d+)/.exec(pillText)?.[1] ?? '';
+    await shot(p, `fix-l41-d2-mobile-${tag}`);
+    await tap(pill);
     await p.locator('[data-tasks-panel]').waitFor({ state: 'visible', timeout: 10000 });
+    const importantRows = await p.locator('[data-tasks-panel] [data-tasks-group="important"] [data-tasks-panel-row]').count();
+    check(pillCount !== '' && Number(pillCount) === importantRows, `${tag}: mobile pill (${pillText}) matches Tasks panel Important row count (${importantRows})`);
+    await shot(p, `fix-l41-d2-mobile-drawer-${tag}`);
   } else {
     await p.locator('[data-tasks-panel]').waitFor({ state: 'visible', timeout: 10000 });
+    await shot(p, `fix-l41-d2-desktop-${tag}`);
   }
-  await shot(p, `fix-l41-tasks-all-${tag}`);
 
-  check(await p.locator('[role="tablist"]').count() === 0, `${tag}: no role=tablist on Agents home`);
-  check(await p.locator('[data-tasks-panel] [data-tasks-tab="all"]').getAttribute('aria-checked') === 'true', `${tag}: All tab active`);
-  check(await p.locator('[data-tasks-panel] [data-tasks-add-input]').isVisible(), `${tag}: one-line quick-add visible`);
-
-  // Consistency check: every item in Needs you and Running must appear in TasksPanel Important group
+  // Consistency check: single right TasksPanel has all active runs + code tasks
   const panelText = await p.locator('[data-tasks-panel] [data-tasks-group="important"]').innerText();
-  const expected = [...needsTitles, ...runningTitles].map((s) => s.trim()).filter(Boolean);
-  check(expected.length >= 4, `${tag}: AgentHome has active runs + code tasks (${expected.length})`);
-  for (const title of expected) {
-    check(panelText.includes(title), `${tag}: Tasks panel includes "${title}"`);
+  for (const title of ['Pelican pending', 'QA synthetic code task', 'Pelican ongoing', 'QA second task']) {
+    check(panelText.includes(title), `${tag}: single Tasks panel includes "${title}"`);
   }
 
   // Switch to Scheduled tab
   await tap(p.locator('[data-tasks-panel] [data-tasks-tab="scheduled"]'));
   await p.locator('[data-schedule-row="brief"]').waitFor({ state: 'visible', timeout: 10000 });
-  await shot(p, `fix-l41-tasks-scheduled-${tag}`);
   check(await p.locator('[data-schedule-row="brief"]').isVisible(), `${tag}: Scheduled tab renders live schedule`);
-
-  // Back to All and quick-add a synthetic task
   await tap(p.locator('[data-tasks-panel] [data-tasks-tab="all"]'));
-  await p.locator('[data-tasks-add-input]').fill('Verify synthetic backup check');
-  await tap(p.locator('[data-tasks-add-submit]'));
-  await p.locator('[data-tasks-add-started]').waitFor({ state: 'visible', timeout: 10000 });
-  check(posts.length === 1, `${tag}: quick-add started one task`);
+
+  if (phone) {
+    // Close mobile drawer before testing the bare composer in the centre
+    await p.keyboard.press('Escape');
+    await p.waitForTimeout(300);
+  }
+
+  // Bare composer starts a real task and appends user + routed reply bubbles
+  await p.locator('textarea#agent-home-draft').fill('Verify synthetic backup check');
+  await tap(p.locator('[data-bare-composer] [data-draft-send]'));
+  await p.locator('[data-feed-card="user"]').waitFor({ state: 'visible', timeout: 10000 });
+  await p.locator('[data-feed-card="agent-route"] [data-draft-open-task]').waitFor({ state: 'visible', timeout: 10000 });
+  check(posts.length === 1, `${tag}: bare composer started one real task`);
 
   check(errors.length === 0, `${tag}: zero page errors${errors.length ? ` (${errors.join('; ')})` : ''}`);
   await ctx.close();
 }
 
-(async () => {
-  const server = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(PORT)], {
+async function withStub(port, fn) {
+  const srv = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], {
     env: { ...process.env, QA_DIST: DIST, AGENTS_BACKEND: '1', QA_AGENT_STATES: '1', QA_CODE: '1' },
     stdio: ['ignore', 'inherit', 'inherit'],
   });
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    await waitUp(base);
+    await fn(base);
+  } finally {
+    srv.kill();
+  }
+}
+
+(async () => {
   let browser;
   try {
-    await waitUp();
     browser = await chromium.launch(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {});
-    await runViewport(browser, { viewport: { width: 1440, height: 900 }, colorScheme: 'dark' });
-    await runViewport(browser, {
+    await withStub(PORT, (base) => runViewport(browser, base, { viewport: { width: 1440, height: 900 }, colorScheme: 'dark' }));
+    await withStub(PORT + 1, (base) => runViewport(browser, base, {
       viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, colorScheme: 'dark',
       userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
-    });
+    }));
   } catch (e) {
     fail(String((e && e.stack) || e));
   } finally {
     if (browser) await browser.close();
-    server.kill();
   }
   console.log(failed ? `${failed} FAILED` : 'ALL PASSED');
   process.exit(failed ? 1 : 0);

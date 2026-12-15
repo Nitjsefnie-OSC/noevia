@@ -145,21 +145,22 @@ async function mountAgents(d, hash) {
   await d.settle(100);
 }
 
-test('#328 (b) in German the task composer, its approval chip and the started note read in German', async () => {
+test('#328 (b) in German the task composer, its approval label and the started note read in German', async () => {
   await withDom(server, { role: 'admin', hash: '#/agents', language: 'de-DE', handler }, async (d) => {
     await mountAgents(d, '#/agents');
-    await d.waitFor(() => d.q('textarea')?.getAttribute('placeholder') === de('agents.draft.placeholder'), { what: 'the German composer placeholder' });
+    await d.waitFor(() => d.q('textarea')?.getAttribute('placeholder') === de('agents.feed.composerPlaceholder'), { what: 'the German composer placeholder' });
     const composer = d.q('textarea');
-    const chip = d.q('[data-draft-approval]');
-    assert.ok(chip, 'the approval chip');
-    assert.equal(chip.textContent.trim(), de('agents.draft.ask'), 'the approval chip reads German');
+    await d.click(d.q('[data-bare-plus]'));
+    const chip = await d.waitFor(() => d.q('[data-draft-approval]'), { what: 'the approval label inside + menu' });
+    assert.equal(chip.textContent.trim(), de('agents.draft.ask'), 'the approval label reads German');
     assert.ok(!d.text().includes(en('agents.draft.ask')), 'no English approval label');
+    await d.click(d.q('[data-bare-plus]'));
     await d.setValue(composer, 'Notizen aufräumen');
     const send = d.q(`button[aria-label="${de('agents.draft.send')}"]`);
     assert.ok(send, 'the send button reads German');
     await d.click(send);
-    await d.waitFor(() => d.text().includes(de('agents.draft.started')), { what: 'the started note' });
+    await d.waitFor(() => d.text().includes(de('agents.feed.routedStarted')), { what: 'the started note' });
     assert.ok(d.text().includes(de('agents.draft.openTask')), 'the Open task link is German');
-    assert.ok(!d.text().includes(en('agents.draft.started')), 'no English started note');
+    assert.ok(!d.text().includes(en('agents.feed.routedStarted')), 'no English started note');
   });
 });

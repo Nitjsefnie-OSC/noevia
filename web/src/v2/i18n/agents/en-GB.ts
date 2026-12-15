@@ -349,5 +349,17 @@ export const EN_GB_AGENTS = {
   "agents.tasksPanel.schedulePause": "Pause",
   "agents.tasksPanel.scheduleResume": "Resume",
   "agents.tasksPanel.scheduleRemove": "Remove",
+  "agents.feed.composerPlaceholder": "Message Noevia",
+  "agents.feed.composerHint": "Noevia can make mistakes. Check important actions before approving.",
+  "agents.feed.plusAria": "More options",
+  "agents.feed.attachFiles": "Attach files",
+  "agents.feed.micUnavailable": "Voice input isn't available yet",
+  "agents.feed.headsUp": "Heads up",
+  "agents.feed.emptyTitle": "What should Noevia work on?",
+  "agents.feed.emptyBody": "Ask for a task, a check-in, or a recurring routine. Every running task stays inspectable in the Tasks panel.",
+  "agents.feed.routedStarted": "Started — track progress or inspect the run in",
+  "agents.feed.openTasks": "Tasks",
+  "agents.feed.inspectRun": "Inspect run",
+  "agents.feed.aria": "Agents feed",
 };
 export type AgentsKey = keyof typeof EN_GB_AGENTS;

@@ -176,22 +176,23 @@ test('Stop all agents is one tap away on a phone, not in More: the Agents page m
   });
 });
 
-test('while an agent is running, the Running section header on the Agents page carries Stop all agents (phone only), and it asks first', async () => {
+test('while an agent is running, the Agents page carries Stop all agents (phone only), and it asks first', async () => {
   const now = Date.now();
   const running = { id: 'r-live', title: 'Synthetic running task', channel: 'tasks', state: 'running', bucket: 'active', elapsedMs: 1000, createdAt: now - 1000, archived: false };
   const withRun = (rel) => (rel.startsWith('/api/agents/runs') ? { runs: [running] } : handler(rel));
   await withDom(server, { role: 'admin', hash: '#/agents', handler: withRun }, async (d) => {
     await phoneShell(d, { settled: 600 });
-    await d.waitFor(() => d.q('[data-agent-section="running"]'), { what: 'the Running section' });
-    const stop = await d.waitFor(() => d.q('[data-agent-section="running"] [data-agent-section-head] [data-running-stop]'), { what: 'Stop all agents in the Running header' });
+    const stop = await d.waitFor(() => d.q('[data-everything-feed] [data-running-stop]'), { what: 'Stop all agents on Agents page (phone)' });
     assert.match(stop.textContent, /Stop all agents/);
     await d.click(stop);
     await d.waitFor(() => d.q('[role="alertdialog"]'), { what: 'the confirmation' });
     assert.match(d.q('[role="alertdialog"]').textContent, /Stop all agents/i, 'it asks before stopping');
   });
   // Not on a wide screen: the rail already has it, and the home page must not repeat it.
-  const src = fs.readFileSync(path.join(V2, 'surfaces', 'AgentHome.tsx'), 'utf8');
-  assert.match(src, /\{isMobile && <RunningStop \/>\}/, 'drawn only on a phone');
+  const feedSrc = fs.readFileSync(path.join(V2, 'surfaces', 'EverythingFeed.tsx'), 'utf8');
+  assert.match(feedSrc, /\{isMobile && hasRunning && <RunningStop \/>\}/, 'drawn only on a phone in EverythingFeed');
+  const homeSrc = fs.readFileSync(path.join(V2, 'surfaces', 'AgentHome.tsx'), 'utf8');
+  assert.match(homeSrc, /\{isMobile && <RunningStop \/>\}/, 'drawn only on a phone in AgentHome');
 });
 
 test('T2 M1: the phone drawer button and title say what the drawer holds in this mode (Agents, Chats, Diary), not "Chats and projects" everywhere', async () => {
@@ -256,16 +257,21 @@ test('T2 L2/L3: More names its apps group "Apps" (not "Workspaces", one letter f
   });
 });
 
-test('T2 L4: a running task\'s stop button reads "Stop" (named for its task), not "Cancel"', async () => {
+test('T2 L4: a running task\'s stop action in the Tasks panel reads "Stop" (named for its task), not "Cancel"', async () => {
   const now = Date.now();
   const running = { id: 'r-live', title: 'Synthetic running task', channel: 'tasks', state: 'running', bucket: 'active', elapsedMs: 1000, createdAt: now - 1000, archived: false };
   const withRun = (rel) => (rel.startsWith('/api/agents/runs') ? { runs: [running] } : handler(rel));
   await withDom(server, { role: 'admin', hash: '#/agents', handler: withRun }, async (d) => {
     await phoneShell(d, { settled: 600 });
-    const row = await d.waitFor(() => d.q('[data-agent-section="running"] [data-agent-row] [data-agent-action="ghost"]'), { what: 'the row button' });
-    assert.equal(row.textContent.trim(), 'Stop');
-    assert.equal(row.getAttribute('aria-label'), 'Stop Synthetic running task');
-    assert.doesNotMatch(d.q('[data-agent-section="running"]').textContent, /Cancel/);
+    const pill = await d.waitFor(() => d.q('[data-mobile-tasks-pill]'), { what: 'the mobile Tasks pill' });
+    await d.click(pill);
+    const panel = await d.waitFor(() => d.q('[data-tasks-panel]'), { what: 'the Tasks panel drawer' });
+    const actionsBtn = await d.waitFor(() => panel.querySelector('[data-tasks-row-actions="r-live"]'), { what: 'the running row actions button' });
+    await d.act(async () => { actionsBtn.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); });
+    const stopItem = await d.waitFor(() => d.q('[data-tasks-row-stop="r-live"]'), { what: 'the Stop menu item' });
+    assert.equal(stopItem.textContent.trim(), 'Stop');
+    assert.equal(stopItem.getAttribute('aria-label'), 'Stop Synthetic running task');
+    assert.doesNotMatch(panel.textContent, /\bCancel\b/);
   });
 });
 
