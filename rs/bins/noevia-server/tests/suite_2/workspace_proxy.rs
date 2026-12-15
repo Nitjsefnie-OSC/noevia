@@ -213,6 +213,16 @@ async fn call(addr: SocketAddr, method: &str, path: &str, headers: &[(&str, &str
     (status, h, text)
 }
 
+const WORKSPACE_CSP_EXPECTED: &str = "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; \
+style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; \
+media-src 'self' blob:; worker-src 'self' blob:; frame-src 'self'; object-src 'none'; base-uri 'self'; \
+form-action 'self'; frame-ancestors 'self'";
+const HERMES_CSP_EXPECTED: &str = "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; \
+style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; \
+connect-src 'self' https://nousresearch.github.io; \
+media-src 'self' blob:; worker-src 'self' blob:; frame-src 'self'; object-src 'none'; base-uri 'self'; \
+form-action 'self'; frame-ancestors 'self'";
+
 fn first<'a>(r: &'a Reply, name: &str) -> &'a str {
     r.1.get(name)
         .and_then(|v| v.first())
@@ -667,7 +677,8 @@ async fn hermes_has_the_same_gate_prefix_stripping_and_isolation_as_n8n() {
     )
     .await;
     assert_eq!(ok.0, 200);
-    assert!(first(&ok, "content-security-policy").contains("frame-ancestors 'self'"));
+    // Hermes alone may fetch its Market catalog; every other workspace keeps the shared policy, byte for byte.
+    assert_eq!(first(&ok, "content-security-policy"), HERMES_CSP_EXPECTED);
     assert_eq!(first(&ok, "x-frame-options"), "SAMEORIGIN");
     assert_eq!(first(&ok, "x-powered-by"), "");
     {
@@ -739,8 +750,13 @@ async fn hermes_has_the_same_gate_prefix_stripping_and_isolation_as_n8n() {
         .map(|(p, _)| p.clone())
         .collect();
     assert!(n8n_paths.is_empty(), "{n8n_paths:?}");
-    let _ = call(front, "GET", "/app/n8n/rest/settings", &[("cookie", ADMIN)]).await;
+    let n8n_page = call(front, "GET", "/app/n8n/rest/settings", &[("cookie", ADMIN)]).await;
     assert_eq!(n8n_seen.lock().unwrap().len(), 1);
+    // ...and n8n keeps the shared policy byte for byte: the Market catalog origin is Hermes's alone.
+    assert_eq!(
+        first(&n8n_page, "content-security-policy"),
+        WORKSPACE_CSP_EXPECTED
+    );
     assert_eq!(seen.lock().unwrap().len(), before);
 }
 

@@ -92,6 +92,26 @@ style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' da
 media-src 'self' blob:; worker-src 'self' blob:; frame-src 'self'; object-src 'none'; base-uri 'self'; \
 form-action 'self'; frame-ancestors 'self'";
 
+/// The Hermes Webapp's policy: the shared one, plus `connect-src` for the Market's plugin catalog (a public JSON file the
+/// official UI fetches from the Hermes docs site). Only that origin, only `connect-src`, only under `/app/hermes/`. Its
+/// third-party logos and fonts stay refused (local-first; the UI falls back to its own icon and the system font).
+const HERMES_CSP: &str = "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; \
+style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; \
+connect-src 'self' https://nousresearch.github.io; \
+media-src 'self' blob:; worker-src 'self' blob:; frame-src 'self'; object-src 'none'; base-uri 'self'; \
+form-action 'self'; frame-ancestors 'self'";
+
+/// The policy this front sets on a workspace response.
+fn workspace_csp(prefix: &str, workflow_page: bool) -> &'static str {
+    if workflow_page {
+        WORKFLOW_PAGE_SANDBOX
+    } else if prefix == HERMES_PREFIX {
+        HERMES_CSP
+    } else {
+        WORKSPACE_CSP
+    }
+}
+
 /// Response headers of the app that this front replaces or drops.
 const DROPPED_RESPONSE: &[&str] = &[
     "server",
@@ -576,11 +596,7 @@ fn pin_response(
     }
     h.insert(
         header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(if workflow_page {
-            WORKFLOW_PAGE_SANDBOX
-        } else {
-            WORKSPACE_CSP
-        }),
+        HeaderValue::from_static(workspace_csp(prefix, workflow_page)),
     );
     h.insert(
         header::X_FRAME_OPTIONS,
@@ -781,6 +797,30 @@ mod tests {
         );
         // Hermes pages are never n8n workflow pages.
         assert!(!is_workflow_page("/app/hermes/webhook/x"));
+    }
+
+    #[test]
+    fn only_hermes_may_reach_its_market_catalog() {
+        assert_eq!(workspace_csp(HERMES_PREFIX, false), HERMES_CSP);
+        assert_eq!(workspace_csp(N8N_PREFIX, false), WORKSPACE_CSP);
+        assert_eq!(workspace_csp(N8N_PREFIX, true), WORKFLOW_PAGE_SANDBOX);
+        // The Hermes policy is the shared one with exactly one origin added to connect-src, nothing else.
+        assert_eq!(
+            HERMES_CSP,
+            WORKSPACE_CSP.replace(
+                "connect-src 'self';",
+                "connect-src 'self' https://nousresearch.github.io;"
+            )
+        );
+        for refused in [
+            "logos.composio.dev",
+            "fonts.googleapis.com",
+            "fonts.gstatic.com",
+            "*",
+        ] {
+            assert!(!HERMES_CSP.contains(refused), "{refused}");
+        }
+        assert!(!WORKSPACE_CSP.contains("nousresearch"));
     }
 
     #[test]
