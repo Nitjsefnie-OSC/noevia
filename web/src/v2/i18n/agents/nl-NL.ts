@@ -384,6 +384,6 @@ export const NL_NL_AGENTS: Record<AgentsKey, string> = {
   "agents.reply.scheduleCancelled": "Schemawijziging geannuleerd",
   "agents.reply.scheduleFailed": "Kan dat schema niet opslaan.",
   "agents.reply.steerUnavailable": "De actieve uitvoering wordt al afgerond",
-  "agents.reply.attachmentsKept": "Je bijgevoegde bestanden zijn bewaard — planningsantwoorden versturen geen bijlagen.",
+  "agents.reply.attachmentsKept": "Je bijgevoegde bestanden zijn bewaard — alleen nieuwe taakantwoorden versturen bijlagen.",
   "agents.reply.messagesLoadFailed": "Kan recente berichten niet laden.",
 };

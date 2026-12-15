@@ -422,6 +422,7 @@ fn a_task_schedule_fires_in_its_own_zone_with_its_text_and_only_once() {
             prompt: "Summarise my inbox".into(),
             timezone: "America/New_York".into(),
             channel: None,
+            channel_id: None,
         }]
     );
     assert!(

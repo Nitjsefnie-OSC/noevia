@@ -95,6 +95,9 @@ pub struct Schedule {
     /// Optional `#channel` slug this scheduled task is bound to (never set for `brief`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<String>,
+    /// Optional `#channel` ID this scheduled task is bound to (prevents slug reuse from resuming deleted-channel jobs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel_id: Option<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -294,6 +297,7 @@ fn from_legacy(row: &Value, now: i64) -> Schedule {
         origin: "migrated_briefing".to_owned(),
         note,
         channel: None,
+        channel_id: None,
     }
 }
 
@@ -494,6 +498,7 @@ pub fn legacy_put(
                 origin: "api".to_owned(),
                 note: None,
                 channel: None,
+                channel_id: None,
             },
         ),
     }
@@ -614,7 +619,7 @@ pub fn get(dir: &Path, user: &str, id: &str, now: i64) -> Result<Schedule, Probl
 }
 
 pub fn create(dir: &Path, user: &str, input: &Input, now: i64) -> Result<Schedule, Problem> {
-    create_in_channel(dir, user, input, None, now)
+    create_in_channel(dir, user, input, None, None, now)
 }
 
 pub fn create_in_channel(
@@ -622,6 +627,7 @@ pub fn create_in_channel(
     user: &str,
     input: &Input,
     channel: Option<String>,
+    channel_id: Option<String>,
     now: i64,
 ) -> Result<Schedule, Problem> {
     checked(&input.rule, &input.timezone, now)?;
@@ -644,9 +650,12 @@ pub fn create_in_channel(
             (title, prompt, format!("s{}", raw.get(..12).unwrap_or(&raw)))
         }
     };
-    let bound_channel = match input.kind {
-        Kind::Brief => None,
-        Kind::Task => channel.filter(|c| !c.trim().is_empty()),
+    let (bound_channel, bound_channel_id) = match input.kind {
+        Kind::Brief => (None, None),
+        Kind::Task => (
+            channel.filter(|c| !c.trim().is_empty()),
+            channel_id.filter(|c| !c.trim().is_empty()),
+        ),
     };
     let _g = locked();
     let mut store = load(dir, now)?;
@@ -681,6 +690,7 @@ pub fn create_in_channel(
         origin: input.origin.to_owned(),
         note: None,
         channel: bound_channel,
+        channel_id: bound_channel_id,
     };
     list.push(made.clone());
     if !store.imported.iter().any(|u| u == user) && made.id == BRIEF_ID {
@@ -778,6 +788,37 @@ pub fn delete(dir: &Path, user: &str, id: &str, now: i64) -> Result<(), Problem>
     Ok(())
 }
 
+/// Removes all recurring task schedules owned by `user` that belong to a deleted `#channel`
+/// (matching either the channel slug or `channel_id`), leaving global briefs, other channels,
+/// and other users' schedules untouched.
+pub fn delete_for_channel(
+    dir: &Path,
+    user: &str,
+    channel: &str,
+    channel_id: Option<&str>,
+    now: i64,
+) -> Result<usize, Problem> {
+    let _g = locked();
+    let mut store = load(dir, now)?;
+    let Some(list) = store.users.get_mut(user) else {
+        return Ok(0);
+    };
+    let before = list.len();
+    list.retain(|s| {
+        if s.kind == "brief" {
+            return true;
+        }
+        let slug_match = s.channel.as_deref() == Some(channel);
+        let id_match = channel_id.is_some() && s.channel_id.as_deref() == channel_id;
+        !(slug_match || id_match)
+    });
+    let removed = before.saturating_sub(list.len());
+    if removed > 0 {
+        save(dir, &store)?;
+    }
+    Ok(removed)
+}
+
 /// What a schedule's start came to, written by the scheduler.
 pub fn record_fire(dir: &Path, user: &str, id: &str, at_ms: i64, result: &str) {
     let _g = locked();
@@ -808,6 +849,7 @@ pub struct Due {
     pub prompt: String,
     pub timezone: String,
     pub channel: Option<String>,
+    pub channel_id: Option<String>,
 }
 
 /// The scheduler's dedup key for one schedule: the brief keeps the key the old scheduler used (the user), so a
@@ -865,6 +907,7 @@ pub fn try_tick_since(
                 prompt: s.prompt.clone(),
                 timezone: s.timezone.clone(),
                 channel: s.channel.clone(),
+                channel_id: s.channel_id.clone(),
             });
         }
     }
@@ -917,6 +960,7 @@ pub fn view(s: &Schedule, now: i64) -> Value {
         "origin": s.origin,
         "note": s.note,
         "channel": s.channel,
+        "channelId": s.channel_id,
         "createdAt": s.created_at,
         "updatedAt": s.updated_at,
     })

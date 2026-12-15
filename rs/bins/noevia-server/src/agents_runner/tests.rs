@@ -955,6 +955,7 @@ async fn a_scheduled_task_is_recorded_with_the_schedule_trigger() {
         prompt: "water the plants".to_owned(),
         timezone: "America/New_York".to_owned(),
         channel: None,
+        channel_id: None,
     };
     let svc2 = Arc::clone(&svc);
     let result = tokio::task::spawn_blocking(move || start_scheduled(&svc2, &due)).await.unwrap();

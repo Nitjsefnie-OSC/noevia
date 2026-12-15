@@ -384,6 +384,6 @@ export const IT_IT_AGENTS: Record<AgentsKey, string> = {
   "agents.reply.scheduleCancelled": "Modifica pianificazione annullata",
   "agents.reply.scheduleFailed": "Impossibile salvare questa pianificazione.",
   "agents.reply.steerUnavailable": "L'esecuzione attiva sta già terminando",
-  "agents.reply.attachmentsKept": "I file allegati sono stati mantenuti — le risposte di pianificazione non inviano allegati.",
+  "agents.reply.attachmentsKept": "I file allegati sono stati mantenuti — solo le nuove risposte attività inviano allegati.",
   "agents.reply.messagesLoadFailed": "Impossibile caricare i messaggi recenti.",
 };

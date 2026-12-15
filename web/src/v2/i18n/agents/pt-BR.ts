@@ -384,6 +384,6 @@ export const PT_BR_AGENTS: Record<AgentsKey, string> = {
   "agents.reply.scheduleCancelled": "Alteração de agendamento cancelada",
   "agents.reply.scheduleFailed": "Não foi possível salvar esse agendamento.",
   "agents.reply.steerUnavailable": "A execução ativa já está terminando",
-  "agents.reply.attachmentsKept": "Seus arquivos anexados foram mantidos — respostas de agendamento não enviam anexos.",
+  "agents.reply.attachmentsKept": "Seus arquivos anexados foram mantidos — apenas respostas de novas tarefas enviam anexos.",
   "agents.reply.messagesLoadFailed": "Não foi possível carregar as mensagens recentes.",
 };

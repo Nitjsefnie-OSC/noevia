@@ -525,6 +525,11 @@ impl Store {
                     count += changed;
                 }
             }
+            // Revert any schedule proposals interrupted mid-confirm back to pending so the user can retry.
+            tx.execute(
+                "UPDATE agent_schedule_proposals SET status = 'pending' WHERE status = 'confirming'",
+                [],
+            )?;
             tx.commit()?;
             Ok((count, kept))
         })
@@ -1455,6 +1460,13 @@ impl Store {
     }
 
     pub fn delete_channel(&self, user: &str, id: &str) -> Result<bool> {
+        Ok(self.delete_channel_returning_name(user, id)?.is_some())
+    }
+
+    /// Deletes a channel owned by `user` together with its feed messages, steers, and pending proposals
+    /// in one `IMMEDIATE` transaction, returning the deleted channel slug so callers can clean up
+    /// channel-bound schedules too.
+    pub fn delete_channel_returning_name(&self, user: &str, id: &str) -> Result<Option<String>> {
         self.with(|conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let name: Option<String> = tx
@@ -1465,7 +1477,7 @@ impl Store {
                 )
                 .optional()?;
             let Some(ch_name) = name else {
-                return Ok(false);
+                return Ok(None);
             };
             let n = tx.execute(
                 "DELETE FROM agent_channels WHERE id = ?1 AND user_id = ?2",
@@ -1486,7 +1498,7 @@ impl Store {
                 )?;
             }
             tx.commit()?;
-            Ok(n > 0)
+            Ok(if n > 0 { Some(ch_name) } else { None })
         })
     }
 
@@ -1657,6 +1669,71 @@ impl Store {
                 created_at: now,
                 applied_at: None,
             }))
+        })
+    }
+
+    /// Atomically reads all unapplied (`applied_at IS NULL`) steers strictly scoped to
+    /// `(user, channel, worker_lane, run_id)`, marks them applied, AND records the attempt's
+    /// `step.steer_cutoff` event (`tool = 'model.complete'`) in the SAME `IMMEDIATE` transaction.
+    ///
+    /// This closes the race window between taking steers and dispatching `engine.complete`: any steer
+    /// committed before this transaction is guaranteed into the prompt body, and any steer arriving
+    /// after immediately receives `SteerQueueOutcome::PastSteerablePoint` rather than being lost.
+    pub fn take_pending_channel_steers_and_close_window(
+        &self,
+        user: &str,
+        channel: &str,
+        worker_lane: &str,
+        run_id: &str,
+        model: &str,
+        now: i64,
+    ) -> Result<Vec<ChannelSteer>> {
+        self.with(|conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let mut out = Vec::new();
+            {
+                let mut st = tx.prepare(
+                    "SELECT id, user_id, channel, worker_lane, run_id, instruction, created_at \
+                     FROM agent_channel_steers \
+                     WHERE user_id = ?1 AND channel = ?2 AND worker_lane = ?3 AND run_id = ?4 \
+                       AND applied_at IS NULL \
+                     ORDER BY created_at ASC, rowid ASC",
+                )?;
+                let rows = st.query_map(rusqlite::params![user, channel, worker_lane, run_id], |r| {
+                    Ok(ChannelSteer {
+                        id: r.get(0)?,
+                        user_id: r.get(1)?,
+                        channel: r.get(2)?,
+                        worker_lane: r.get(3)?,
+                        run_id: r.get(4)?,
+                        instruction: r.get(5)?,
+                        created_at: r.get(6)?,
+                        applied_at: Some(now),
+                    })
+                })?;
+                for row in rows {
+                    out.push(row?);
+                }
+            }
+            for s in &out {
+                tx.execute(
+                    "UPDATE agent_channel_steers SET applied_at = ?1 \
+                     WHERE id = ?2 AND user_id = ?3 AND applied_at IS NULL",
+                    rusqlite::params![now, s.id, user],
+                )?;
+            }
+            let seq: i64 = tx.query_row(
+                "SELECT COALESCE(MAX(seq),0)+1 FROM run_events WHERE run_id = ?1",
+                [run_id],
+                |r| r.get(0),
+            )?;
+            tx.execute(
+                "INSERT INTO run_events(run_id,user_id,seq,at,event,step,tool,arg,ok) \
+                 VALUES(?1,?2,?3,?4,'step.steer_cutoff','write','model.complete',?5,NULL)",
+                rusqlite::params![run_id, user, seq, now, model],
+            )?;
+            tx.commit()?;
+            Ok(out)
         })
     }
 
@@ -2493,5 +2570,97 @@ mod channel_migration_tests {
         let msgs = store.list_feed_messages("u1", None, 10).expect("msgs");
         assert_eq!(msgs[0].meta["proposal"]["status"], "confirmed");
         assert_eq!(msgs[0].meta["proposal"]["id"], prop.id);
+    }
+
+    #[test]
+    fn delete_channel_cleanup_and_steer_queue_enforce_strict_cross_user_isolation() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let store = Store::open(tmp.path()).expect("open");
+        let u1_ops = store.create_channel("u1", "ops", 1_700_000_000_000).expect("u1 ops");
+        let u2_ops = store.create_channel("u2", "ops", 1_700_000_000_001).expect("u2 ops");
+        let (u1_run, _) = store
+            .create_run_with("u1", "task", "manual", "ops", "u1 ops task", 1_700_000_000_010, true, false)
+            .expect("u1 run")
+            .expect("admitted");
+
+        // Cross-user queue_channel_steer_if_steerable: u2 must NEVER steer u1's active run!
+        let cross = store
+            .queue_channel_steer_if_steerable("u2", "ops", &u1_ops.worker_lane, &u1_run, "hijack", 1_700_000_000_020)
+            .expect("u2 steer attempt");
+        assert_eq!(cross, SteerQueueOutcome::NotActive, "u2 must never steer u1's active run");
+        assert!(store.list_channel_steers("u1", "ops", None).expect("u1 steers").is_empty());
+
+        // Atomic take_pending_channel_steers_and_close_window: closes steer window atomically (zero race window)
+        store.set_state("u1", &u1_run, "running", None, 1_700_000_000_030).expect("running");
+        assert!(matches!(
+            store
+                .queue_channel_steer_if_steerable("u1", "ops", &u1_ops.worker_lane, &u1_run, "before cutoff", 1_700_000_000_035)
+                .expect("before cutoff"),
+            SteerQueueOutcome::Queued(_)
+        ));
+        let taken = store
+            .take_pending_channel_steers_and_close_window("u1", "ops", &u1_ops.worker_lane, &u1_run, "synth-model", 1_700_000_000_040)
+            .expect("atomic take + close");
+        assert_eq!(taken.len(), 1);
+        assert_eq!(taken[0].instruction, "before cutoff");
+        assert_eq!(
+            store
+                .queue_channel_steer_if_steerable("u1", "ops", &u1_ops.worker_lane, &u1_run, "after cutoff", 1_700_000_000_045)
+                .expect("after cutoff"),
+            SteerQueueOutcome::PastSteerablePoint,
+            "any steer arriving after atomic take_pending_channel_steers_and_close_window must get PastSteerablePoint"
+        );
+
+        // Seed messages, steers, and proposals for BOTH u1 and u2 under the same slug `#ops`
+        let empty = json!({});
+        let m1 = store
+            .add_feed_message(
+                "u1",
+                NewFeedMessage { channel: "ops", role: "user", body: "u1 msg", action: "", run_id: None, target_channel: Some("ops"), meta: &empty },
+                1_700_000_000_100,
+            )
+            .expect("u1 msg");
+        let p1 = store
+            .create_schedule_proposal(
+                "u1",
+                NewScheduleProposal { channel: "ops", message_id: &m1.id, kind: "task", task: Some("u1 job"), rule: "0 7 * * *", timezone: "UTC" },
+                1_700_000_000_101,
+            )
+            .expect("u1 prop");
+        let m2 = store
+            .add_feed_message(
+                "u2",
+                NewFeedMessage { channel: "ops", role: "user", body: "u2 msg", action: "", run_id: None, target_channel: Some("ops"), meta: &empty },
+                1_700_000_000_110,
+            )
+            .expect("u2 msg");
+        let p2 = store
+            .create_schedule_proposal(
+                "u2",
+                NewScheduleProposal { channel: "ops", message_id: &m2.id, kind: "task", task: Some("u2 job"), rule: "0 8 * * *", timezone: "UTC" },
+                1_700_000_000_111,
+            )
+            .expect("u2 prop");
+        store
+            .queue_channel_steer("u2", "ops", &u2_ops.worker_lane, "r_u2", "u2 steer", 1_700_000_000_112)
+            .expect("u2 steer");
+
+        // Deleting u1's #ops wipes u1's rows and leaves u2's #ops channel, messages, steers, and proposals intact!
+        let deleted_name = store.delete_channel_returning_name("u1", &u1_ops.id).expect("delete u1 ops");
+        assert_eq!(deleted_name.as_deref(), Some("ops"));
+        assert!(store.list_feed_messages("u1", Some("ops"), 10).expect("u1 msgs").is_empty());
+        assert!(store.list_channel_steers("u1", "ops", None).expect("u1 steers").is_empty());
+        assert_eq!(store.claim_schedule_proposal_for_confirm("u1", &p1.id).expect("p1 gone"), ProposalClaim::NotFound);
+
+        assert!(store.channel_by_name("u2", "ops").expect("u2 ch").is_some(), "u2 #ops must stay intact");
+        assert_eq!(store.list_feed_messages("u2", Some("ops"), 10).expect("u2 msgs").len(), 1);
+        assert_eq!(store.list_channel_steers("u2", "ops", None).expect("u2 steers").len(), 1);
+        // Stuck 'confirming' proposal is recovered back to 'pending' by Store::recover
+        assert!(matches!(store.claim_schedule_proposal_for_confirm("u2", &p2.id).expect("claim p2"), ProposalClaim::Claimed(_)));
+        store.recover(1_700_000_000_200).expect("recover");
+        assert!(
+            matches!(store.claim_schedule_proposal_for_confirm("u2", &p2.id).expect("reclaim after recover"), ProposalClaim::Claimed(_)),
+            "Store::recover must revert stuck confirming proposals back to pending"
+        );
     }
 }

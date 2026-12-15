@@ -242,7 +242,9 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
             (Method::GET, []) => channels_list(svc, user).await,
             (Method::POST, []) => channels_create(svc, user, body).await,
             (Method::PATCH, [id]) => channels_update(svc, user, (*id).to_owned(), body).await,
-            (Method::DELETE, [id]) => channels_delete(svc, user, (*id).to_owned()).await,
+            (Method::DELETE, [id]) => {
+                channels_delete(app.config.data_dir.clone(), svc, user, (*id).to_owned()).await
+            }
             _ => Err(Box::new(not_found())),
         };
         return res.unwrap_or_else(|r| *r);
@@ -2006,10 +2008,27 @@ async fn channels_update(svc: Arc<Service>, user: String, id: String, body: Body
     Ok(ok(json!({ "channel": channel_json(&ch) })))
 }
 
-async fn channels_delete(svc: Arc<Service>, user: String, id: String) -> Answer {
-    let removed = blocking(move || svc.store.delete_channel(&user, &id)).await?;
-    if !removed {
+async fn channels_delete(
+    data_dir: Option<std::path::PathBuf>,
+    svc: Arc<Service>,
+    user: String,
+    id: String,
+) -> Answer {
+    let u_del = user.clone();
+    let id_del = id.clone();
+    let deleted_name = blocking(move || svc.store.delete_channel_returning_name(&u_del, &id_del)).await?;
+    let Some(ch_name) = deleted_name else {
         return Err(Box::new(not_found()));
+    };
+    if let Some(dir) = data_dir {
+        let now = identity::now_ms();
+        let u_sched = user;
+        let ch_sched = ch_name;
+        let id_sched = id;
+        let _ = tokio::task::spawn_blocking(move || {
+            let _ = schedules::delete_for_channel(&dir, &u_sched, &ch_sched, Some(&id_sched), now);
+        })
+        .await;
     }
     Ok(ok(json!({ "deleted": true })))
 }
@@ -2145,17 +2164,14 @@ fn format_local_proposal_confirmation(
     let human_desc = humanize_schedule_description(desc_raw);
     let tz = agent_schedule::parse_zone(zone);
     let next_ms = parsed.get("nextRunAt").and_then(Value::as_i64);
-    let dt = tz.and_then(|z| {
-        let ts = next_ms.unwrap_or(now);
-        chrono::DateTime::from_timestamp_millis(ts).map(|d| d.with_timezone(&z))
-    });
-    let tz_label = dt
-        .as_ref()
+    let tz_label = tz
+        .and_then(|z| chrono::DateTime::from_timestamp_millis(next_ms.unwrap_or(now)).map(|d| d.with_timezone(&z)))
         .map(|d| d.format("%Z").to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| zone.to_owned());
-    let first_run = dt
-        .as_ref()
+    let first_run = tz
+        .zip(next_ms)
+        .and_then(|(z, ms)| chrono::DateTime::from_timestamp_millis(ms).map(|d| d.with_timezone(&z)))
         .map(|d| d.format("%a %-d %b %Y, %-I:%M %p %Z").to_string());
     let what = match proposal.kind {
         agent_schedule::Kind::Brief => "your daily brief".to_owned(),
@@ -2267,13 +2283,23 @@ async fn feed_reply(
         )));
     }
     let now = identity::now_ms();
-    let requested_zone = o
+    let tz_raw = o
         .get("timezone")
-        .or_else(|| o.get("clientTimeZone"))
         .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let ctz_raw = o
+        .get("clientTimeZone")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    // An invalid `timezone` must not mask a valid `clientTimeZone`; trim valid zones before storing.
+    let requested_zone = tz_raw
         .filter(|z| agent_schedule::parse_zone(z).is_some())
+        .or_else(|| ctz_raw.filter(|z| agent_schedule::parse_zone(z).is_some()))
         .map(str::to_owned);
-    let zone = if let Some(z) = requested_zone {
+    let explicit_invalid_zone = (tz_raw.is_some() || ctz_raw.is_some()) && requested_zone.is_none();
+    let zone = if let Some(z) = requested_zone.clone() {
         z
     } else if let Some(dir) = data_dir.clone() {
         let u_tz = user.clone();
@@ -2357,6 +2383,12 @@ async fn feed_reply(
 
     // Rule 2: A reply that changes or creates a schedule ALWAYS asks first (never silently saves).
     if let Some(proposal) = parse_reply_schedule(text) {
+        if explicit_invalid_zone {
+            return Err(Box::new(bad(
+                "timezone must be an IANA time zone such as America/New_York",
+                "bad_timezone",
+            )));
+        }
         // Channel isolation: the daily brief is global, so an isolated #channel cannot edit it.
         if scope_channel.is_some() && proposal.kind == agent_schedule::Kind::Brief {
             return Err(Box::new(bad(
@@ -2667,10 +2699,8 @@ async fn feed_reply(
         client_sent_at: chat_prepare::turn_times::client_sent(&js_json::JValue::Num(
             o.get("clientSentAt").and_then(Value::as_f64).unwrap_or(0.0),
         )),
-        time_zone: o
-            .get("clientTimeZone")
-            .or_else(|| o.get("timezone"))
-            .and_then(Value::as_str)
+        time_zone: requested_zone
+            .as_deref()
             .filter(|z| chat_prepare::time::zone(z).is_some())
             .map(str::to_owned),
         channel: target_channel.as_ref().map(|c| c.name.clone()),
@@ -2687,7 +2717,13 @@ async fn feed_reply(
     let made = blocking(move || s_run.create_task(&u_run, &title, spec)).await?;
     let run_id = match made {
         Ok(id) => id,
-        Err(server_agents::Refusal::NotAllowed) => return Err(Box::new(not_found())),
+        Err(server_agents::Refusal::NotAllowed) => {
+            return Err(Box::new(reply::json(
+                StatusCode::NOT_FOUND,
+                &json!({"error": "not found", "code": "not_found"}),
+                true,
+            )));
+        }
         Err(r) => {
             return Ok(reply::json(
                 StatusCode::CONFLICT,
@@ -2785,25 +2821,33 @@ async fn feed_proposal_confirm(
     };
 
     if row.kind == "brief" && !row.channel.is_empty() {
-        let _ = svc.store.revert_schedule_proposal_confirm(&user, &id);
+        let s_rev = Arc::clone(&svc);
+        let u_rev = user.clone();
+        let id_rev = id.clone();
+        let _ = blocking(move || s_rev.store.revert_schedule_proposal_confirm(&u_rev, &id_rev)).await;
         return Err(Box::new(bad(
             "Your daily brief is global. Switch to Everything to change its schedule.",
             "brief_global_only",
         )));
     }
+    let mut bound_channel_id: Option<String> = None;
     if row.kind == "task" && !row.channel.is_empty() {
         let s_ch = Arc::clone(&svc);
         let u_ch = user.clone();
         let ch_name = row.channel.clone();
-        let exists = blocking(move || s_ch.store.channel_by_name(&u_ch, &ch_name)).await?.is_some();
-        if !exists {
-            let _ = svc.store.revert_schedule_proposal_confirm(&user, &id);
+        let found = blocking(move || s_ch.store.channel_by_name(&u_ch, &ch_name)).await?;
+        let Some(ch) = found else {
+            let s_rev = Arc::clone(&svc);
+            let u_rev = user.clone();
+            let id_rev = id.clone();
+            let _ = blocking(move || s_rev.store.revert_schedule_proposal_confirm(&u_rev, &id_rev)).await;
             return Err(Box::new(reply::json(
                 StatusCode::NOT_FOUND,
                 &json!({"error": "Channel not found.", "code": "channel_not_found"}),
                 true,
             )));
-        }
+        };
+        bound_channel_id = Some(ch.id);
     }
 
     let now = identity::now_ms();
@@ -2863,6 +2907,7 @@ async fn feed_proposal_confirm(
                     origin: "agent",
                 },
                 bound_channel,
+                bound_channel_id,
                 now,
             )
         }
@@ -2872,11 +2917,17 @@ async fn feed_proposal_confirm(
     let saved = match saved {
         Ok(Ok(s)) => s,
         Ok(Err(p)) => {
-            let _ = svc.store.revert_schedule_proposal_confirm(&user, &id);
+            let s_rev = Arc::clone(&svc);
+            let u_rev = user.clone();
+            let id_rev = id.clone();
+            let _ = blocking(move || s_rev.store.revert_schedule_proposal_confirm(&u_rev, &id_rev)).await;
             return Err(problem(p));
         }
         Err(_) => {
-            let _ = svc.store.revert_schedule_proposal_confirm(&user, &id);
+            let s_rev = Arc::clone(&svc);
+            let u_rev = user.clone();
+            let id_rev = id.clone();
+            let _ = blocking(move || s_rev.store.revert_schedule_proposal_confirm(&u_rev, &id_rev)).await;
             return Err(Box::new(unavailable()));
         }
     };
@@ -3524,6 +3575,150 @@ mod channels_authz_tests {
         assert_eq!(st, 400, "reserved channel must return 400: {v}");
         assert_eq!(v["code"], "bad_channel");
         let _ = fin;
+    }
+
+    #[tokio::test]
+    async fn channel_delete_cleans_schedules_confirm_ignores_tampered_body_and_dst_fires_at_local_time() {
+        let tmp = tempfile::tempdir().expect("dir");
+        let dir = Some(tmp.path().to_path_buf());
+        let store = Arc::new(server_agents::Store::open(tmp.path()).expect("store"));
+        store
+            .put_admin(&server_agents::Admin {
+                enabled: true,
+                global_token_cap: 300_000,
+                allowed_users: vec!["user-a".to_owned(), "user-b".to_owned()],
+            })
+            .expect("admin");
+        let ops_a = store
+            .create_channel_with("user-a", "ops", "User A ops.", 1_700_000_000_000)
+            .expect("ops a");
+        let ops_b = store
+            .create_channel_with("user-b", "ops", "User B ops.", 1_700_000_000_001)
+            .expect("ops b");
+        let svc = crate::agents_runner::Service::new(
+            Arc::clone(&store),
+            None,
+            crate::agents_runner::Timing::default(),
+            Arc::new(|| 0),
+            None,
+        );
+
+        // 1. Timezone validation: explicit invalid zone returns 400 bad_timezone; invalid timezone does NOT mask valid clientTimeZone; padded zone is trimmed.
+        let (st, v) = decode(
+            feed_reply(
+                dir.clone(),
+                Arc::clone(&svc),
+                "user-a".into(),
+                Body::from(json!({ "text": "Move my brief to weekdays at 7am", "timezone": "Mars/Olympus" }).to_string()),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st, 400, "explicit invalid timezone on schedule proposal must return 400: {v}");
+        assert_eq!(v["code"], "bad_timezone");
+
+        let (st, v) = decode(
+            feed_reply(
+                dir.clone(),
+                Arc::clone(&svc),
+                "user-a".into(),
+                Body::from(json!({
+                    "text": "Move my brief to weekdays at 7am",
+                    "timezone": "Mars/Olympus",
+                    "clientTimeZone": "  America/New_York  "
+                }).to_string()),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st, 200, "invalid timezone must not mask valid clientTimeZone: {v}");
+        assert_eq!(v["proposal"]["timezone"], "America/New_York", "stored timezone must be trimmed");
+        let brief_prop_id = v["proposalId"].as_str().unwrap().to_owned();
+
+        // 2. Confirm with TAMPERED body fields: server MUST execute the STORED proposal, ignoring client fields!
+        let (st, v) = decode(
+            feed_proposal_confirm(
+                dir.clone(),
+                Arc::clone(&svc),
+                "user-a".into(),
+                brief_prop_id,
+                Body::from(json!({
+                    "kind": "task",
+                    "rule": "*/5 * * * *",
+                    "timezone": "UTC",
+                    "prompt": "tampered prompt"
+                }).to_string()),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st, 200, "{v}");
+        assert_eq!(v["schedule"]["kind"], "brief", "tampered kind must be ignored");
+        assert_eq!(v["schedule"]["rule"], "0 7 * * 1-5", "tampered rule must be ignored");
+        assert_eq!(v["schedule"]["timezone"], "America/New_York", "tampered timezone must be ignored");
+
+        // 3. DST end-to-end: 0 7 * * 1-5 in America/New_York fires at 12:00Z in EST (winter) and 11:00Z in EDT (summer)!
+        let ms = |iso: &str| chrono::DateTime::parse_from_rfc3339(iso).unwrap().timestamp_millis();
+        let mut fired = std::collections::HashMap::new();
+        // Winter EST (Wed 2026-12-16): 7:00 AM EST == 12:00Z (not 11:00Z)
+        let est_early = schedules::try_tick_since(tmp.path(), ms("2026-12-16T10:59:00Z"), ms("2026-12-16T11:01:00Z"), &mut fired, |_| false).unwrap();
+        assert!(est_early.is_empty(), "7am EST must not fire at 11:00Z");
+        let est_due = schedules::try_tick_since(tmp.path(), ms("2026-12-16T11:59:00Z"), ms("2026-12-16T12:01:00Z"), &mut fired, |_| false).unwrap();
+        assert_eq!(est_due.len(), 1, "7am EST must fire at 12:00Z");
+        assert_eq!(est_due[0].kind, "brief");
+        // Summer EDT (Wed 2026-07-15): 7:00 AM EDT == 11:00Z (not 12:00Z)
+        let edt_due = schedules::try_tick_since(tmp.path(), ms("2026-07-15T10:59:00Z"), ms("2026-07-15T11:01:00Z"), &mut fired, |_| false).unwrap();
+        assert_eq!(edt_due.len(), 1, "7am EDT must fire at 11:00Z");
+        assert_eq!(edt_due[0].kind, "brief");
+
+        // 4. Deleting #ops removes user-a's #ops schedules (leaving user-a's brief and user-b's #ops schedules untouched!)
+        let (st, va) = decode(
+            feed_reply(
+                dir.clone(),
+                Arc::clone(&svc),
+                "user-a".into(),
+                Body::from(json!({ "text": "weekdays at 8am, check ops pool", "channel": "ops", "timezone": "America/New_York" }).to_string()),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st, 200, "{va}");
+        let (st, va_c) = decode(
+            feed_proposal_confirm(dir.clone(), Arc::clone(&svc), "user-a".into(), va["proposalId"].as_str().unwrap().into(), Body::from("{}")).await,
+        )
+        .await;
+        assert_eq!(st, 200, "{va_c}");
+        assert_eq!(va_c["schedule"]["channel"], "ops");
+        assert_eq!(va_c["schedule"]["channelId"], ops_a.id);
+
+        // Seed user-b's #ops schedule too
+        let (st, vb) = decode(
+            feed_reply(
+                dir.clone(),
+                Arc::clone(&svc),
+                "user-b".into(),
+                Body::from(json!({ "text": "weekdays at 8am, check user-b ops", "channel": "ops", "timezone": "America/New_York" }).to_string()),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st, 200, "{vb}");
+        let (st, vb_c) = decode(
+            feed_proposal_confirm(dir.clone(), Arc::clone(&svc), "user-b".into(), vb["proposalId"].as_str().unwrap().into(), Body::from("{}")).await,
+        )
+        .await;
+        assert_eq!(st, 200, "{vb_c}");
+        assert_eq!(vb_c["schedule"]["channelId"], ops_b.id);
+
+        // Delete user-a's #ops channel via channels_delete
+        let (st, vd) = decode(channels_delete(dir.clone(), Arc::clone(&svc), "user-a".into(), ops_a.id.clone()).await).await;
+        assert_eq!(st, 200, "{vd}");
+        let a_scheds = schedules::list(tmp.path(), "user-a", 1_700_000_000_100).unwrap();
+        assert_eq!(a_scheds.len(), 1, "only user-a's global brief should remain after deleting #ops: {a_scheds:?}");
+        assert_eq!(a_scheds[0].kind, "brief");
+        let b_scheds = schedules::list(tmp.path(), "user-b", 1_700_000_000_100).unwrap();
+        assert_eq!(b_scheds.len(), 1, "user-b's #ops schedule must remain untouched");
+        assert_eq!(b_scheds[0].channel.as_deref(), Some("ops"));
     }
 }
 

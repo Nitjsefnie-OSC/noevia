@@ -384,6 +384,6 @@ export const ES_ES_AGENTS: Record<AgentsKey, string> = {
   "agents.reply.scheduleCancelled": "Cambio de horario cancelado",
   "agents.reply.scheduleFailed": "No se pudo guardar ese horario.",
   "agents.reply.steerUnavailable": "La ejecución activa ya está terminando",
-  "agents.reply.attachmentsKept": "Se conservaron tus archivos adjuntos — las respuestas de programación no envían adjuntos.",
+  "agents.reply.attachmentsKept": "Se conservaron tus archivos adjuntos — solo las respuestas de tareas nuevas envían adjuntos.",
   "agents.reply.messagesLoadFailed": "No se pudieron cargar los mensajes recientes.",
 };

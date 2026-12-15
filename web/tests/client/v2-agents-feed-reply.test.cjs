@@ -98,10 +98,11 @@ test('pure model: buildEverythingTimeline & mergeFeedMessages order chronologica
     assert.equal(entries[4].showTimestamp, false);
 
     // mergeFeedMessages keeps freshly-sent local messages when a stale older GET resolves later
-    const existing = [persisted[0], persisted[1], persisted[3]];
-    const staleServer = [{ ...persisted[0] }];
+    const existing = [persisted[0], persisted[1], { ...persisted[3], proposal: { ...persisted[3].proposal, status: 'cancelled' } }];
+    const staleServer = [{ ...persisted[0] }, { ...persisted[3] }]; // stale server still says pending!
     const merged = mergeFeedMessages(existing, staleServer);
     assert.deepEqual(merged.map((m) => m.id), ['m1', 'm2', 'm3']);
+    assert.equal(merged[2].proposal.status, 'cancelled', 'stale pending GET must never revert a cancelled proposal');
   });
 });
 
@@ -249,6 +250,12 @@ test('sendFeedReply: 404 channel_not_found throws directly and never falls back 
           { status: 404, headers: { 'content-type': 'application/json' } },
         );
       }
+      if (body.text === 'revoked access') {
+        return new Response(
+          JSON.stringify({ error: 'not found' }),
+          { status: 404, headers: { 'content-type': 'application/json' } },
+        );
+      }
       if (body.text === 'late steer') {
         return {
           action: 'steer_unavailable',
@@ -270,7 +277,12 @@ test('sendFeedReply: 404 channel_not_found throws directly and never falls back 
       (err) => err && err.code === 'channel_not_found' && err.status === 404,
       '404 channel_not_found must throw AgentsApiError directly',
     );
-    assert.equal(runPosts.length, 0, '404 channel_not_found must NEVER fall back to POST /api/agents/runs');
+    await assert.rejects(
+      () => sendFeedReply({ text: 'revoked access' }),
+      (err) => err && err.status === 404,
+      'real server 404 {"error":"not found"} must throw directly, not fall back to startTaskRun',
+    );
+    assert.equal(runPosts.length, 0, '404 errors with error/code must NEVER fall back to POST /api/agents/runs');
 
     const res = await sendFeedReply({ text: 'late steer', channel: 'ops' });
     assert.equal(res.action, 'steer_unavailable');

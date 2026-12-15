@@ -129,8 +129,26 @@ export function mergeFeedMessages(
   }
   for (const m of incoming) {
     if (!m.id) continue;
-    if (!byId.has(m.id)) order.push(m.id);
-    byId.set(m.id, m);
+    const prev = byId.get(m.id);
+    if (!prev) {
+      order.push(m.id);
+      byId.set(m.id, m);
+      continue;
+    }
+    // Proposal status transitions (pending -> confirmed|cancelled) are monotonic:
+    // a slower in-flight GET snapshot must never revert a decided proposal back to pending.
+    if (prev.proposal && m.proposal && prev.proposal.status !== 'pending' && m.proposal.status === 'pending') {
+      byId.set(m.id, {
+        ...m,
+        proposal: {
+          ...m.proposal,
+          status: prev.proposal.status,
+          scheduleId: prev.proposal.scheduleId ?? m.proposal.scheduleId,
+        },
+      });
+    } else {
+      byId.set(m.id, m);
+    }
   }
   const idx = new Map<string, number>();
   order.forEach((id, i) => idx.set(id, i));
@@ -180,9 +198,9 @@ export async function sendFeedReply(input: SendFeedReplyInput): Promise<FeedRepl
   if (r.status === 404) {
     const code = typeof data.code === 'string' && data.code ? data.code : undefined;
     const errText = typeof data.error === 'string' ? data.error.trim() : '';
-    // Only fall back to legacy `startTaskRun` for bare route-absent 404s (no structured error code).
-    // Never mask `channel_not_found` or access denials.
-    if (code || (errText && !/^not found$/i.test(errText))) {
+    // Fall back to legacy `startTaskRun` ONLY on bare empty `{}` 404s from unimplemented test harnesses.
+    // Real server 404s (`channel_not_found`, `not_found`, revoked access) always carry `code` or `error` and throw directly.
+    if (code || errText) {
       throw new AgentsApiError(errText || `HTTP 404`, 404, code);
     }
     const { runId } = await startTaskRun({

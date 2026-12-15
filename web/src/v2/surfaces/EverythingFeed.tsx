@@ -328,6 +328,15 @@ function FeedCheckInCard({
   );
 }
 
+function browserTimeZone(): string | undefined {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return typeof tz === 'string' && tz.trim() ? tz.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function FeedScheduleProposalCard({
   id,
   body,
@@ -496,7 +505,7 @@ export function EverythingFeed({
   const scrollRef = useRef<HTMLDivElement>(null);
   const prevLenRef = useRef(0);
   const effortName = useId();
-  const scopeKey = activeChannel ? `channel:${activeChannel.name}` : '__everything__';
+  const scopeKey = activeChannel ? `channel:${activeChannel.id}` : '__everything__';
 
   // Bare composer state
   const [draft, setDraft] = useState('');
@@ -520,13 +529,13 @@ export function EverythingFeed({
   const messagesLoading = messagesLoadingByScope[scopeKey] ?? true;
   const messagesError = messagesErrorByScope[scopeKey] ?? null;
 
-  const loadMessages = useCallback(async (ch: string | null) => {
-    const targetScope = ch ? `channel:${ch}` : '__everything__';
+  const loadMessages = useCallback(async (ch: AgentChannel | null) => {
+    const targetScope = ch ? `channel:${ch.id}` : '__everything__';
     const seq = (msgFetchSeqRef.current[targetScope] ?? 0) + 1;
     msgFetchSeqRef.current[targetScope] = seq;
     setMessagesLoadingByScope((prev) => ({ ...prev, [targetScope]: true }));
     try {
-      const msgs = await fetchFeedMessages(ch);
+      const msgs = await fetchFeedMessages(ch?.name ?? null);
       if (msgFetchSeqRef.current[targetScope] !== seq) return;
       setMessagesByScope((prev) => ({
         ...prev,
@@ -544,18 +553,38 @@ export function EverythingFeed({
   }, [t]);
 
   useEffect(() => {
-    const ch = activeChannel?.name ?? null;
-    void loadMessages(ch);
-    const onChanged = () => { void loadMessages(ch); };
+    void loadMessages(activeChannel);
+    const onChanged = () => { void loadMessages(activeChannel); };
     window.addEventListener('noevia:agents-changed', onChanged);
     return () => {
       window.removeEventListener('noevia:agents-changed', onChanged);
     };
-  }, [activeChannel?.name, loadMessages]);
+  }, [activeChannel?.id, activeChannel?.name, loadMessages]);
+
+  // Reset cached scope state when a channel is deleted so recreating a channel with the same slug starts clean.
+  useEffect(() => {
+    const validScopes = new Set(['__everything__', ...channels.map((c) => `channel:${c.id}`)]);
+    setMessagesByScope((prev) => {
+      const stale = Object.keys(prev).filter((k) => !validScopes.has(k));
+      if (stale.length === 0) return prev;
+      const next = { ...prev };
+      for (const k of stale) delete next[k];
+      return next;
+    });
+    setTurnsByScope((prev) => {
+      const stale = Object.keys(prev).filter((k) => !validScopes.has(k));
+      if (stale.length === 0) return prev;
+      const next = { ...prev };
+      for (const k of stale) delete next[k];
+      return next;
+    });
+  }, [channels]);
 
   const handleProposalStatusChange = useCallback(
     (messageId: string, nextStatus: FeedProposalStatus) => {
       const targetScope = scopeKey;
+      // Invalidate any in-flight GET snapshot started before this confirm/cancel decision.
+      msgFetchSeqRef.current[targetScope] = (msgFetchSeqRef.current[targetScope] ?? 0) + 1;
       setMessagesByScope((prev) => {
         const list = prev[targetScope] ?? [];
         return {
@@ -642,18 +671,20 @@ export function EverythingFeed({
     setSendError(null);
     const targetScope = scopeKey;
     try {
+      const tz = browserTimeZone();
       const res = await sendFeedReply({
         text: prompt,
         channel: activeChannel?.name ?? null,
-        timezone: viewerTimeZone(),
+        ...(tz ? { timezone: tz } : {}),
         harness: 'auto',
         effort: effort === 'auto' ? 'medium' : effort,
         approval,
       });
       const failedFiles: string[] = [];
       const hadAttachments = files.length > 0;
-      const keepsAttachments = hadAttachments && !res.runId;
-      if (res.runId) {
+      const canUploadAttachments = res.action === 'task' && Boolean(res.runId);
+      const keepsAttachments = hadAttachments && !canUploadAttachments;
+      if (canUploadAttachments && res.runId) {
         for (const file of files) {
           try {
             const dataBase64 = await fileToBase64(file);
@@ -753,7 +784,7 @@ export function EverythingFeed({
   const handleRetry = () => {
     void backend.refresh();
     void liveCode.refresh();
-    void loadMessages(activeChannel?.name ?? null);
+    void loadMessages(activeChannel);
   };
 
   return (
@@ -951,7 +982,7 @@ export function EverythingFeed({
                       >
                         <CornerDownRight className="size-4 shrink-0 text-brand" aria-hidden />
                         <span>{entry.steerable ? t('agents.reply.steered') : (entry.body || t('agents.reply.steerUnavailable'))}</span>
-                        {!activeChannel && entry.targetChannel && (
+                        {!activeChannel && entry.targetChannel && knownChannelNames.has(entry.targetChannel) && (
                           <button
                             type="button"
                             data-feed-channel-link={entry.targetChannel}
@@ -981,7 +1012,7 @@ export function EverythingFeed({
                         role="status"
                         className="flex w-full flex-wrap items-center gap-2 rounded-2xl bg-surface px-5 py-3.5 text-sm text-fg-muted"
                       >
-                        {!activeChannel && entry.targetChannel && (
+                        {!activeChannel && entry.targetChannel && knownChannelNames.has(entry.targetChannel) && (
                           <button
                             type="button"
                             data-feed-channel-link={entry.targetChannel}

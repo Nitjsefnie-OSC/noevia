@@ -1170,17 +1170,21 @@ impl Service {
             let room = self.token_room(user)?;
             let mut body = match &spec {
                 Some(spec) => {
+                    // Load attachments BEFORE closing the steer window so disk I/O never widens a race window.
+                    let atts = self.load_attachments_summary(run);
                     let steer_channel = spec.channel.as_deref().unwrap_or("tasks");
                     let steer_lane = spec
                         .channel_context
                         .as_ref()
                         .map(|c| c.worker_lane.as_str())
                         .unwrap_or("lane_tasks");
-                    if let Ok(pending) = self.store.take_pending_channel_steers(
+                    // Atomically take pending steers AND record the attempt's steer-cutoff event in one IMMEDIATE tx.
+                    if let Ok(pending) = self.store.take_pending_channel_steers_and_close_window(
                         user,
                         steer_channel,
                         steer_lane,
                         run,
+                        &model,
                         crate::identity::now_ms(),
                     ) {
                         for st in pending {
@@ -1188,7 +1192,6 @@ impl Service {
                             applied_steers.push(st.instruction);
                         }
                     }
-                    let atts = self.load_attachments_summary(run);
                     task_request_body(&model, spec, &atts, &applied_steers)
                 }
                 None => {
@@ -1541,16 +1544,21 @@ fn start_scheduled(svc: &Arc<Service>, due: &crate::agent_schedules::Due) -> &'s
         let (channel, channel_context) = match due.channel.as_deref() {
             Some(ch_name) if !ch_name.is_empty() => {
                 match svc.store.channel_by_name(&due.user, ch_name) {
-                    Ok(Some(ch)) => (
-                        Some(ch.name),
-                        Some(ChannelContext {
-                            channel_id: ch.id,
-                            project_id: ch.project_id,
-                            memory_namespace: ch.memory_namespace,
-                            worker_lane: ch.worker_lane,
-                            persona_prompt: ch.persona_prompt,
-                        }),
-                    ),
+                    Ok(Some(ch)) => {
+                        if due.channel_id.as_deref().is_some_and(|want| want != ch.id) {
+                            return "channel_missing";
+                        }
+                        (
+                            Some(ch.name),
+                            Some(ChannelContext {
+                                channel_id: ch.id,
+                                project_id: ch.project_id,
+                                memory_namespace: ch.memory_namespace,
+                                worker_lane: ch.worker_lane,
+                                persona_prompt: ch.persona_prompt,
+                            }),
+                        )
+                    }
                     Ok(None) => return "channel_missing",
                     Err(_) => return "error",
                 }
@@ -2202,5 +2210,83 @@ mod task_tests {
         assert!(consumed.applied_at.is_some(), "consumed steer must have applied_at set");
         let wrong_lane = ops_steers.iter().find(|s| s.worker_lane == "lane_wrong").unwrap();
         assert!(wrong_lane.applied_at.is_none(), "mismatched lane steer must remain unapplied");
+    }
+
+    #[tokio::test]
+    async fn start_scheduled_binds_channel_context_and_rejects_deleted_or_recreated_channel() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        let _ = store.update_admin(|a| {
+            a.enabled = true;
+            a.allowed_users.push("alice".to_owned());
+        });
+        let ops_v1 = store
+            .create_channel_with("alice", "ops", "Ops specialty prompt.", 1_700_000_000_000)
+            .unwrap();
+        let eng = Arc::new(CapturingEngine {
+            ready: AtomicBool::new(true),
+            calls: StdMutex::new(Vec::new()),
+        });
+        let svc = Service::new(
+            Arc::clone(&store),
+            Some(eng.clone()),
+            Timing {
+                quiet: Duration::ZERO,
+                poll: Duration::from_millis(10),
+                poll_max: Duration::from_millis(20),
+                no_model_notice: Duration::from_secs(5),
+                no_model_max: Duration::from_secs(10),
+                max_wait: Duration::from_secs(10),
+            },
+            Arc::new(|| 0),
+            Some(dir.path().join("agents.lock")),
+        );
+
+        let due = crate::agent_schedules::Due {
+            user: "alice".to_owned(),
+            id: "s_ops_1".to_owned(),
+            kind: "task".to_owned(),
+            title: "Ops disk check".to_owned(),
+            prompt: "Verify synthetic disk array".to_owned(),
+            timezone: "America/New_York".to_owned(),
+            channel: Some("ops".to_owned()),
+            channel_id: Some(ops_v1.id.clone()),
+        };
+        assert_eq!(start_scheduled(&svc, &due), "started");
+        // Wait for run to finish and verify it ran in #ops with ops_v1's persona prompt
+        let ops_runs = store.runs_in_channel("alice", None, None, Some("ops"), 10).unwrap();
+        assert_eq!(ops_runs.len(), 1, "scheduled task must be created inside #ops");
+        let run_id = ops_runs[0].id.clone();
+        for _ in 0..100 {
+            if store.run("alice", &run_id).unwrap().is_some_and(|r| !r.active()) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let calls = eng.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        let sys = calls[0].pointer("/messages/0/content").and_then(Value::as_str).unwrap();
+        assert!(sys.contains("Ops specialty prompt."), "scheduled #ops run must carry #ops persona: {sys}");
+        drop(calls);
+
+        // Delete #ops: scheduled task must return channel_missing and create ZERO runs
+        assert!(store.delete_channel("alice", &ops_v1.id).unwrap());
+        assert_eq!(start_scheduled(&svc, &due), "channel_missing");
+
+        // Recreate #ops with the same slug (new channel_id): old due with ops_v1.id must STILL be rejected!
+        let ops_v2 = store
+            .create_channel_with("alice", "ops", "Brand new ops channel.", 1_700_000_000_500)
+            .unwrap();
+        assert_ne!(ops_v2.id, ops_v1.id);
+        assert_eq!(
+            start_scheduled(&svc, &due),
+            "channel_missing",
+            "recreating #ops with same slug must NEVER resume deleted channel's scheduled task"
+        );
+        assert_eq!(
+            store.runs_in_channel("alice", None, None, Some("ops"), 10).unwrap().len(),
+            1,
+            "no new run created in recreated #ops"
+        );
     }
 }

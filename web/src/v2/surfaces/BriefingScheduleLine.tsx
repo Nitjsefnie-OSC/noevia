@@ -15,15 +15,22 @@ export function BriefingScheduleLine() {
 
   useEffect(() => {
     let active = true;
-    apiFetch('/api/agents/briefing/schedule')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        const s = data?.schedule;
-        if (!active || !s || typeof s.hour !== 'number' || typeof s.minute !== 'number') return;
-        setSchedule({ enabled: Boolean(s.enabled), hour: s.hour, minute: s.minute, timezone: typeof s.timezone === 'string' && s.timezone ? s.timezone : 'UTC', days: Array.isArray(s.days) ? s.days.filter((d: unknown): d is number => typeof d === 'number') : [0, 1, 2, 3, 4, 5, 6] });
-      })
-      .catch(() => undefined);
-    return () => { active = false; };
+    const load = () => {
+      apiFetch('/api/agents/briefing/schedule')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          const s = data?.schedule;
+          if (!active || !s || typeof s.hour !== 'number' || typeof s.minute !== 'number') return;
+          setSchedule({ enabled: Boolean(s.enabled), hour: s.hour, minute: s.minute, timezone: typeof s.timezone === 'string' && s.timezone ? s.timezone : 'UTC', days: Array.isArray(s.days) ? s.days.filter((d: unknown): d is number => typeof d === 'number') : [0, 1, 2, 3, 4, 5, 6] });
+        })
+        .catch(() => undefined);
+    };
+    load();
+    window.addEventListener('noevia:agents-changed', load);
+    return () => {
+      active = false;
+      window.removeEventListener('noevia:agents-changed', load);
+    };
   }, []);
 
   if (!schedule) return null;

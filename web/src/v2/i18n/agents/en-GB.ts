@@ -383,7 +383,7 @@ export const EN_GB_AGENTS = {
   "agents.reply.scheduleCancelled": "Schedule change cancelled",
   "agents.reply.scheduleFailed": "Couldn't save that schedule.",
   "agents.reply.steerUnavailable": "Active run is already finishing",
-  "agents.reply.attachmentsKept": "Your attached files were kept — schedule replies don't send attachments.",
+  "agents.reply.attachmentsKept": "Your attached files were kept — only new task replies send attachments.",
   "agents.reply.messagesLoadFailed": "Couldn't load recent messages.",
 };
 export type AgentsKey = keyof typeof EN_GB_AGENTS;

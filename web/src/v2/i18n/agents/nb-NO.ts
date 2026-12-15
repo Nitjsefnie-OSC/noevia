@@ -384,6 +384,6 @@ export const NB_NO_AGENTS: Record<AgentsKey, string> = {
   "agents.reply.scheduleCancelled": "Endring i tidsplan avbrutt",
   "agents.reply.scheduleFailed": "Kunne ikke lagre den tidsplanen.",
   "agents.reply.steerUnavailable": "Den aktive kjøringen er allerede i ferd med å avslutte",
-  "agents.reply.attachmentsKept": "De vedlagte filene ble beholdt — tidsplansvar sender ikke vedlegg.",
+  "agents.reply.attachmentsKept": "De vedlagte filene ble beholdt — bare nye oppgavesvar sender vedlegg.",
   "agents.reply.messagesLoadFailed": "Kunne ikke laste inn nylige meldinger.",
 };

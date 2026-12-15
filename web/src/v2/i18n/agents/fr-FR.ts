@@ -384,6 +384,6 @@ export const FR_FR_AGENTS: Record<AgentsKey, string> = {
   "agents.reply.scheduleCancelled": "Changement de planification annulé",
   "agents.reply.scheduleFailed": "Impossible d'enregistrer cette planification.",
   "agents.reply.steerUnavailable": "L'exécution en cours est déjà en train de se terminer",
-  "agents.reply.attachmentsKept": "Vos fichiers joints ont été conservés — les réponses de planification n'envoient pas de pièces jointes.",
+  "agents.reply.attachmentsKept": "Vos fichiers joints ont été conservés — seules les nouvelles réponses de tâche envoient des pièces jointes.",
   "agents.reply.messagesLoadFailed": "Impossible de charger les messages récents.",
 };
