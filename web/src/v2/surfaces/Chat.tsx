@@ -295,7 +295,7 @@ function AssistantMessage({ m, prev, last, chat, project, resetModel }: { m: Mes
   const fileSources = project && m.sources && m.sources.length > 0 ? sourceChips(m.sources, project.files) : [];
   const web = live ? [] : webSources(m.toolCalls);
   return (
-    <div className="msg-a group flex flex-col gap-2" data-role="assistant">
+    <div className="msg-a group flex min-w-0 flex-col gap-2" data-role="assistant">
       {m.reasoning && <ThinkingPanel m={m} live={live} />}
       {m.toolCalls && m.toolCalls.length > 0 && <ToolCalls calls={m.toolCalls} onDecide={(id, d) => void chat.decideTool(m.id, id, d).catch(() => setActionError(t('chat.approval.sendFailed')))} />}
       {actionError && <p role="alert" className="text-sm text-danger">{actionError}</p>}
@@ -392,13 +392,13 @@ function AssistantMessage({ m, prev, last, chat, project, resetModel }: { m: Mes
         const replyInfo = [m.senderLabel ? senderLabelText(t, m.senderLabel) : '', statsLine(m)].filter(Boolean).join(' · ');
         const fullInfo = [replyInfo, metricsInfo].filter(Boolean).join(' · ');
         return (
-          <div className="flex items-center gap-1 opacity-0 transition-opacity duration-fast group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100 max-md:opacity-100">
+          <div className="flex min-w-0 items-center gap-1 opacity-0 transition-opacity duration-fast group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100 max-md:opacity-100">
             {m.content && <CopyButton text={m.content} />}
             {last && !m.error && !m.coworkTask && <Button variant="ghost" size="icon-sm" aria-label={t('chat.regenerate')} onClick={() => chat.regenerate(m.id)}><RotateCcw /></Button>}
             {prev && <Stepper kind="answer" index={prev.answer ?? 0} count={answers} onPick={(n) => chat.chooseAnswer(prev.id, n)} disabled={chat.streaming} />}
             {fullInfo && (
               <>
-                <span data-testid="turn-engine-metrics" className="ml-1 truncate text-xs text-fg-subtle max-md:hidden">{fullInfo}</span>
+                <span data-testid="turn-engine-metrics" className="ml-1 min-w-0 truncate text-xs text-fg-subtle max-md:hidden">{fullInfo}</span>
                 <Popover>
                   <PopoverTrigger asChild>
                     <Button variant="ghost" size="icon-sm" className="md:hidden" aria-label={t('chat.replyInfo')}>
@@ -434,7 +434,7 @@ function UserMessage({ m, chat }: { m: Message; chat: ChatApi }) {
     );
   }
   return (
-    <div className="group ml-auto flex max-w-4/5 flex-col items-end gap-1" data-role="user">
+    <div className="group ml-auto flex max-w-4/5 min-w-0 flex-col items-end gap-1" data-role="user">
       <AttachmentChips names={m.files ?? []} label={t('chat.filesAttachedToMessage')} />
       <div dir="auto" className="msg-u forced-outline animate-message-in whitespace-pre-wrap break-words">{m.content}</div>
       <div className="flex items-center gap-1 opacity-0 transition-opacity duration-fast group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100 max-md:opacity-100">
@@ -760,7 +760,7 @@ export function ChatSurface() {
                   const firstReply = messages[firstUserIndex + 1];
                   const firstReplyEmptyStop = !!firstReply && firstReply.role === 'assistant' && !!firstReply.stopped && !firstReply.content;
                   return messages.map((m, i) => m.role === 'user' ? (
-                    <div key={m.id} className="@container flex flex-col gap-3">
+                    <div key={m.id} className="@container flex min-w-0 flex-col gap-3">
                       <UserMessage m={m} chat={chat} />
                       {i === firstUserIndex && !firstReplyEmptyStop && framing && frame.drafts[chatId] && (
                         <FrameChips draft={frame.drafts[chatId]} projects={chatDestinations(projects).map((p) => ({ id: p.id, name: p.name }))}
