@@ -757,6 +757,7 @@ export const SV_SE_ENGINE: Record<EngineKey, string> = {
   "ai.slots.problem.device_conflict": "En annan plats använder redan den placeringen, så chatten hoppar över den här platsen och använder överlämningslistan.",
   "ai.slots.problem.unknown": "Något med den här platsen behöver ses över, så chatten hoppar över den tills vidare.",
   "ai.slots.problem.cloud_hold": "Moln är inte tillåtet på den här servern, så detta hoppas över.",
+  "ai.slots.problem.overflow_unavailable": "En molnleverantör i överlämningslistan kan inte längre användas här, så chatten hoppar över den. Ta bort den från listan.",
   "ai.slots.error.unknown_provider": "Den leverantören är inte tillgänglig.",
   "ai.slots.error.provider_disabled": "Den leverantören är avstängd. Slå på den under Leverantörer först.",
   "ai.slots.error.model_missing": "Den modellen finns inte hos leverantören.",

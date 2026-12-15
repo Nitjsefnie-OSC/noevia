@@ -506,11 +506,40 @@ fn context(app: &App, data_dir: &Path, who: &Who) -> Result<Context, ()> {
             .collect(),
         devices: engine_devices(app),
     };
+    ignored_sign_in_bindings(&stored, &facts);
     Ok(Context {
         stored,
         seeds,
         facts,
     })
+}
+
+/// #3977: a reference stored before sign-in rows became unselectable (a slot binding or a `cloud:` overflow entry
+/// naming one) is ignored, never used: the views report `provider_missing` / `overflow_unavailable` and a save of
+/// another slot is unaffected. One log line per stale reference, with the slot name only (no row id, no owner).
+fn ignored_sign_in_bindings(stored: &Stored, facts: &Facts) {
+    let sign_in = |pid: &str| facts.provider(pid).is_some_and(|p| !p.selectable);
+    for (slot, record) in &stored.slots {
+        if record.provider_id.as_deref().is_some_and(sign_in) {
+            eprintln!(
+                "noevia-server: provider slot {} is bound to a sign-in provider row; ignored (#3977)",
+                slot.as_str()
+            );
+        }
+        let stale = record
+            .policy
+            .overflow_order
+            .iter()
+            .filter_map(|e| e.strip_prefix(ps::CLOUD_PREFIX))
+            .filter(|pid| sign_in(pid))
+            .count();
+        for _ in 0..stale {
+            eprintln!(
+                "noevia-server: provider slot {} has a sign-in provider row in its overflow; ignored (#3977)",
+                slot.as_str()
+            );
+        }
+    }
 }
 
 /// The first active administrator: whose settings a member's read is seeded from.
@@ -607,7 +636,8 @@ fn provider_fact(app: &App, row: &ViewRow, default_id: &str, owner: &str) -> Pro
         driver: driver.to_owned(),
         driver_label,
         enabled,
-        selectable: !(chatgpt && shared),
+        // #3977: a sign-in row, private or shared, never serves a slot or an overflow.
+        selectable: !provider_routes::is_sign_in_row(raw),
         private: !(is_default || shared),
         member_visible: (is_default || shared) && !chatgpt,
         catalogue,
