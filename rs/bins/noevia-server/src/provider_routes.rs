@@ -430,6 +430,13 @@ fn claude_cli_row() -> JValue {
     ])
 }
 
+/// Whether a row is a subscription sign-in (the Noevia-held ChatGPT sign-in, private or shared, or the account's
+/// Claude subscription). A sign-in serves only the turns its owner starts in a browser: it is never selectable for a
+/// slot or a `cloud:` overflow, whatever the web client shows (#3977). The one rule every slot path reads.
+pub(crate) fn is_sign_in_row(raw: &JValue) -> bool {
+    is_chatgpt(raw) || is_claude_cli(raw)
+}
+
 /// Whether a row is shared: the file it lives in says so, or its own flag does. A row in
 /// `shared-providers.json` is shared whatever its flag (a hand-edited or older file may leave it
 /// off), because that file is where an administrator's edit lands and where everyone reads it.

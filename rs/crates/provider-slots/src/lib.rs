@@ -28,7 +28,7 @@ pub use schema::{
     Residency, Slot, Stored, Write, BODY_LIMIT, CLOUD_PREFIX, FILE, ID_MAX, RESERVED_PROVIDER_IDS,
     SLOTS, VERSION,
 };
-pub use validate::{validate, validate_table};
+pub use validate::{cloud_overflow_usable, validate, validate_table};
 pub use view::{admin_view, member_view, model_known, problems, status_view};
 
 use serde_json::Value;
@@ -294,7 +294,7 @@ pub struct ProviderFact {
     /// A cloud driver (`chatgpt, anthropic, openai, gemini, openrouter`).
     pub cloud: bool,
     pub enabled: bool,
-    /// False for a shared ChatGPT row, which no slot may use.
+    /// False for a subscription sign-in row (ChatGPT, private or shared; #3977), which no slot or overflow may use.
     pub selectable: bool,
     /// A row private to the account whose view this is (neither the default nor a shared row).
     pub private: bool,

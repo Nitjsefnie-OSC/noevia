@@ -757,6 +757,7 @@ export const ES_ES_ENGINE: Record<EngineKey, string> = {
   "ai.slots.problem.device_conflict": "Otro espacio ya usa esa ubicación, así que el chat omite este espacio y usa la lista de relevos.",
   "ai.slots.problem.unknown": "Algo de este espacio necesita revisión, así que el chat lo omite por ahora.",
   "ai.slots.problem.cloud_hold": "La nube no está permitida en este servidor, así que se omite.",
+  "ai.slots.problem.overflow_unavailable": "Un proveedor en la nube de la lista de traspaso ya no se puede usar aquí, así que el chat lo omite. Quítalo de la lista.",
   "ai.slots.error.unknown_provider": "Ese proveedor no está disponible.",
   "ai.slots.error.provider_disabled": "Ese proveedor está desactivado. Actívalo primero en Proveedores.",
   "ai.slots.error.model_missing": "Ese modelo no está en el proveedor.",

@@ -8,6 +8,7 @@ import {
   fetchSlotsStatus,
   isAdminSlotsView,
   isKnownSlotProblem,
+  isSignInRow,
   isSlotsDamaged,
   isSlotsMissing,
   isStaleGeneration,
@@ -339,7 +340,7 @@ function AdminRow({ row, rows, draft, dirty, providers, statusById, state, devic
   const policy = draft.policy;
   const setPolicy = (p: Partial<SlotPolicy>) => onDraft({ ...draft, policy: { ...policy, ...p } });
 
-  const usable = providers.filter((p) => p.enabled !== false && p.kind !== 'chatgpt-oauth' && (slot !== 'cloud_frontier' || isCloudDriverId(p.driver)));
+  const usable = providers.filter((p) => p.enabled !== false && !isSignInRow(p) && (slot !== 'cloud_frontier' || isCloudDriverId(p.driver)));
   const providerLabel = (pid: string) => providers.find((p) => p.id === pid)?.label ?? pid;
   const models = (draft.providerId ? statusById[draft.providerId]?.models ?? [] : []).filter((m) => modelFits(slot, m.kind)).map((m) => m.id);
   const modelOptions = draft.modelId && !models.includes(draft.modelId) ? [draft.modelId, ...models] : models;
@@ -350,7 +351,7 @@ function AdminRow({ row, rows, draft, dirty, providers, statusById, state, devic
     entry.startsWith('cloud:') ? t('ai.slots.overflowCloud', { provider: providerLabel(entry.slice(6)) }) : (SLOT_IDS as readonly string[]).includes(entry) ? t(`ai.slots.name.${entry as SlotId}` as const) : entry;
   const overflowChoices = [
     ...rows.filter((r) => r.slot !== slot && r.policy.residency !== 'job_only').map((r) => r.slot as string),
-    ...providers.filter((p) => p.enabled !== false && isCloudDriverId(p.driver)).map((p) => `cloud:${p.id}`),
+    ...providers.filter((p) => p.enabled !== false && !isSignInRow(p) && isCloudDriverId(p.driver)).map((p) => `cloud:${p.id}`),
   ].filter((e) => !policy.overflowOrder.includes(e));
   const delegateChoices = rows.filter((r) => r.slot !== slot && r.policy.residency === 'resident').map((r) => r.slot);
   const moveOverflow = (i: number, by: number) => {
