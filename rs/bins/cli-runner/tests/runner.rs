@@ -1245,7 +1245,12 @@ fn one_turn_per_account_and_a_cancel_stops_only_the_turn_it_names() {
         turn(&r, A, Cli::Claude, prompt("hello")).0.refusal,
         Some(Refusal::Busy)
     );
-    let seen = || std::fs::read_to_string(home.join("turns.jsonl")).unwrap().lines().count();
+    let seen = || {
+        std::fs::read_to_string(home.join("turns.jsonl"))
+            .unwrap()
+            .lines()
+            .count()
+    };
     assert_eq!(seen(), 1);
     // Another account is not held up.
     let (b, evs, ended) = turn(&r, B, Cli::Claude, prompt("b"));

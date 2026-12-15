@@ -976,7 +976,12 @@ mod tests {
 
     /// Runs `relay` over `input` (the runner's side stays open while `hold`), giving up after 5 s; the frames sent, as
     /// JSON (`null` for a keep-alive).
-    async fn relayed(input: &str, hold: bool, limits: TurnLimits, cap: usize) -> (Relayed, Vec<Value>) {
+    async fn relayed(
+        input: &str,
+        hold: bool,
+        limits: TurnLimits,
+        cap: usize,
+    ) -> (Relayed, Vec<Value>) {
         let (mut runner, ours) = tokio::io::duplex(1 << 20);
         runner.write_all(input.as_bytes()).await.unwrap();
         let _keep = hold.then_some(runner);
@@ -1002,7 +1007,13 @@ mod tests {
         let ev = r#"{"t":"turn","ev":{"type":"text","text":"hi"}}"#;
         let (how, frames) = relayed(&format!("{ev}\n{{\"t\":\"end\"}}\n"), true, QUICK, 32).await;
         assert_eq!(how, Relayed::Ended);
-        assert_eq!(frames, [json!({"t": "turn", "ev": {"type": "text", "text": "hi"}}), json!({"t": "end"})]);
+        assert_eq!(
+            frames,
+            [
+                json!({"t": "turn", "ev": {"type": "text", "text": "hi"}}),
+                json!({"t": "end"})
+            ]
+        );
         // L3: lines that stop with no End (EOF), or a line that does not parse: an end frame with a reason, never
         // silence.
         for input in [format!("{ev}\n"), format!("{ev}\nnot json\n")] {
@@ -1034,7 +1045,11 @@ mod tests {
         let (how, frames) = relayed(&many, true, QUICK, 1).await;
         assert_eq!(how, Relayed::Gone);
         assert_eq!(frames.len(), 1, "only what the channel held");
-        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[test]

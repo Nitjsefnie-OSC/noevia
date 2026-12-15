@@ -1369,10 +1369,17 @@ async fn the_prompt_cap_is_measured_on_the_prompt_not_on_its_encoding() {
     assert!(body.len() >= 6 * max, "every byte escaped");
     let (status, text) = turn_sse(on, MEMBER, &body, r#""t":"end""#, 30).await;
     assert_eq!(status, 200, "{}", &text[..text.len().min(300)]);
-    assert_eq!(data_frames(&text).last(), Some(&serde_json::json!({"t": "end"})));
+    assert_eq!(
+        data_frames(&text).last(),
+        Some(&serde_json::json!({"t": "end"}))
+    );
     let sent = std::fs::read_to_string(sidecar_home(&w).join("turns.jsonl")).unwrap();
     let sent: Value = serde_json::from_str(sent.lines().next().unwrap()).unwrap();
-    assert_eq!(sent["prompt"].as_str().map(str::len), Some(max), "the whole prompt");
+    assert_eq!(
+        sent["prompt"].as_str().map(str::len),
+        Some(max),
+        "the whole prompt"
+    );
     let over = serde_json::json!({"prompt": prompt(max + 1)}).to_string();
     assert_eq!(call(on, "POST", TURN, MEMBER, &over).await.status, 400);
     // Node's internal route: the same cap, the same answer.
@@ -1380,7 +1387,13 @@ async fn the_prompt_cap_is_measured_on_the_prompt_not_on_its_encoding() {
     let internal = serde_json::json!({"userId": B, "prompt": prompt(max)}).to_string();
     let (status, text) = internal_turn(&router, Some(STORE_TOKEN), &internal).await;
     assert_eq!(status, 200, "{}", &text[..text.len().min(300)]);
-    assert_eq!(data_frames(&text).last(), Some(&serde_json::json!({"t": "end"})));
+    assert_eq!(
+        data_frames(&text).last(),
+        Some(&serde_json::json!({"t": "end"}))
+    );
     let over = serde_json::json!({"userId": B, "prompt": prompt(max + 1)}).to_string();
-    assert_eq!(internal_turn(&router, Some(STORE_TOKEN), &over).await.0, 400);
+    assert_eq!(
+        internal_turn(&router, Some(STORE_TOKEN), &over).await.0,
+        400
+    );
 }
