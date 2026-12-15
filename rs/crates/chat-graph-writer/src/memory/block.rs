@@ -91,6 +91,7 @@ pub fn parse_block(
         expires_at_ms: expires,
         status: st,
         pinned,
+        note: None,
     })
 }
 
