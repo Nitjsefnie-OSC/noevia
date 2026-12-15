@@ -467,4 +467,6 @@ export const PT_BR_CHAT: Record<ChatKey, string> = {
   "chat.modelUnreachable": "O servidor local de modelos não está respondendo.",
   "chat.openEngineToCheck": "Abrir Motor",
   "chat.retryHealth": "Tentar novamente",
+  "chat.egressDownAdmin": "The code sandbox's network gate is not answering. Code tasks cannot reach the network until it is back.",
+  "chat.egressDownMember": "Code tasks are paused because the network gate is not answering. Ask an administrator to check it.",
 };

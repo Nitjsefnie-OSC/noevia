@@ -24,6 +24,7 @@ import { Input } from '../components/ui/input';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../components/ui/dropdown-menu';
 import { NoeviaMark } from '../components/NoeviaMark';
 import { Column, SurfaceLayout } from '../shell/SurfaceLayout';
+import { isValidZone, knownZones, nextBriefing } from '../lib/briefing-time';
 import { HarnessChooser } from './AgentHarnesses';
 import { AgentHome } from './AgentHome';
 import { RunTimeline } from './RunTimeline';
@@ -1198,7 +1199,11 @@ function BriefingScheduleCard() {
   const [hour, setHour] = useState(8);
   const [minute, setMinute] = useState(0);
   const [timezone, setTimezone] = useState(browserTz);
+  const [days, setDays] = useState<number[] | undefined>(undefined);
   const [busy, setBusy] = useState(false);
+  const zoneOk = isValidZone(timezone);
+  const zones = useMemo(() => knownZones(), []);
+  const next = useMemo(() => (enabled && zoneOk ? nextBriefing(Date.now(), timezone, hour, minute, days) : null), [enabled, zoneOk, timezone, hour, minute, days]);
   const [status, setStatus] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
 
   useEffect(() => {
@@ -1210,20 +1215,23 @@ function BriefingScheduleCard() {
         setEnabled(Boolean(data.schedule.enabled));
         if (typeof data.schedule.hour === 'number') setHour(data.schedule.hour);
         if (typeof data.schedule.minute === 'number') setMinute(data.schedule.minute);
-        if (typeof data.schedule.timezone === 'string' && data.schedule.timezone && data.schedule.timezone !== 'UTC') setTimezone(data.schedule.timezone);
+        // What the server holds is what fires, so show that zone, UTC included. (A browser zone only fills the field for a schedule never read.)
+        if (typeof data.schedule.timezone === 'string' && data.schedule.timezone) setTimezone(data.schedule.timezone);
+        if (Array.isArray(data.schedule.days)) setDays(data.schedule.days.filter((n: unknown): n is number => typeof n === 'number'));
       })
       .catch(() => undefined);
     return () => { active = false; };
   }, []);
 
   const save = async () => {
+    if (!zoneOk) { setStatus({ tone: 'err', text: t('agents.briefing.badZone') }); return; }
     setBusy(true);
     setStatus(null);
     try {
       const r = await apiFetch('/api/agents/briefing/schedule', {
         method: 'PUT',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ enabled, hour, minute, timezone }),
+        body: JSON.stringify({ enabled, hour, minute, timezone: timezone.trim() }),
       });
       if (!r.ok) {
         setStatus({ tone: 'err', text: t('agents.briefing.saveError') });
@@ -1252,9 +1260,23 @@ function BriefingScheduleCard() {
         <span>{t('agents.briefing.minute')}</span>
         <input type="number" min={0} max={59} data-briefing-minute="" value={minute} onChange={(e) => setMinute(Number(e.target.value))} className="w-14 rounded bg-bg px-1.5 py-0.5 text-fg tabular-nums" />
       </label>
+      <label className="flex items-center gap-1 text-fg-muted">
+        <span>{t('agents.briefing.timezone')}</span>
+        <input type="text" list="briefing-zones" data-briefing-timezone="" aria-invalid={!zoneOk} value={timezone} onChange={(e) => setTimezone(e.target.value)} className={cn('w-44 rounded bg-bg px-1.5 py-0.5 text-fg', !zoneOk && 'ring-1 ring-danger')} />
+        <datalist id="briefing-zones">{zones.map((z) => <option key={z} value={z} />)}</datalist>
+      </label>
+      {browserTz !== timezone && isValidZone(browserTz) && (
+        <button type="button" data-briefing-use-browser="" className="text-fg-muted underline" onClick={() => setTimezone(browserTz)}>{t('agents.briefing.useBrowserZone', { zone: browserTz })}</button>
+      )}
       <button type="button" data-briefing-save="" disabled={busy} onClick={() => void save()} className="btn sm">
         {t('agents.briefing.save')}
       </button>
+      {!zoneOk && <span role="alert" data-briefing-zone-error="" className="text-danger">{t('agents.briefing.badZone')}</span>}
+      {next && (
+        <span data-briefing-next="" data-briefing-shifted={next.shifted || undefined} className="basis-full text-fg-muted">
+          {t('agents.briefing.next', { when: next.label })}{next.shifted ? ` ${t('agents.briefing.shifted')}` : ''}
+        </span>
+      )}
       {status && (
         <span role={status.tone === 'err' ? 'alert' : 'status'} data-briefing-status={status.tone} className={status.tone === 'err' ? 'text-danger' : 'text-fg-muted'}>
           {status.text}

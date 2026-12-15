@@ -466,5 +466,7 @@ export const EN_GB_CHAT = {
   "chat.modelUnreachable": "The local model server is not responding.",
   "chat.openEngineToCheck": "Open Engine",
   "chat.retryHealth": "Retry",
+  "chat.egressDownAdmin": "The code sandbox's network gate is not answering. Code tasks cannot reach the network until it is back.",
+  "chat.egressDownMember": "Code tasks are paused because the network gate is not answering. Ask an administrator to check it.",
 };
 export type ChatKey = keyof typeof EN_GB_CHAT;

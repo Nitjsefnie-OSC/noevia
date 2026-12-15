@@ -467,4 +467,6 @@ export const NB_NO_CHAT: Record<ChatKey, string> = {
   "chat.modelUnreachable": "Den lokale modellserveren svarer ikke.",
   "chat.openEngineToCheck": "Åpne Motor",
   "chat.retryHealth": "Prøv igjen",
+  "chat.egressDownAdmin": "The code sandbox's network gate is not answering. Code tasks cannot reach the network until it is back.",
+  "chat.egressDownMember": "Code tasks are paused because the network gate is not answering. Ask an administrator to check it.",
 };

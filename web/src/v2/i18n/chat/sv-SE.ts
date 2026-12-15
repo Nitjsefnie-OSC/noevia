@@ -467,4 +467,6 @@ export const SV_SE_CHAT: Record<ChatKey, string> = {
   "chat.modelUnreachable": "Den lokala modellservern svarar inte.",
   "chat.openEngineToCheck": "Öppna Motor",
   "chat.retryHealth": "Försök igen",
+  "chat.egressDownAdmin": "The code sandbox's network gate is not answering. Code tasks cannot reach the network until it is back.",
+  "chat.egressDownMember": "Code tasks are paused because the network gate is not answering. Ask an administrator to check it.",
 };

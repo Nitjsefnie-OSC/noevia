@@ -695,6 +695,7 @@ export function ChatSurface() {
   const awaitingChatContext = (!!sub && !loaded) || (chatHome !== null && !attachProject);
   const usesDefaultLocalProvider = !awaitingChatContext && !selectedCloudModel && projectUsesDefaultProvider;
   const [inferenceDown, setInferenceDown] = useState(false);
+  const [egressDown, setEgressDown] = useState(false);
   const [checkingHealth, setCheckingHealth] = useState(false);
   const healthMounted = useRef(true);
   const healthSeq = useRef(0);
@@ -706,7 +707,7 @@ export function ChatSurface() {
     const seq = ++healthSeq.current;
     setCheckingHealth(true);
     fetchHealth()
-      .then((h) => { if (healthMounted.current && seq === healthSeq.current) setInferenceDown(h?.inferenceUp === false); })
+      .then((h) => { if (healthMounted.current && seq === healthSeq.current) { setInferenceDown(h?.inferenceUp === false); setEgressDown(h?.egressUp === false); } })
       .catch(() => { /* quiet on network error or older server */ })
       .finally(() => {
         if (seq === healthSeq.current) {
@@ -715,18 +716,31 @@ export function ChatSurface() {
         }
       });
   }, []);
-  useEffect(() => { if (usesDefaultLocalProvider) checkHealth(); }, [usesDefaultLocalProvider, checkHealth]);
+  const probesHealth = usesDefaultLocalProvider || mode === 'codeTask';
+  useEffect(() => { if (probesHealth) checkHealth(); }, [probesHealth, checkHealth]);
   useEffect(() => {
-    if (!usesDefaultLocalProvider || !inferenceDown) return;
+    if (!probesHealth || !(inferenceDown || egressDown)) return;
     const onFocus = () => checkHealth();
     window.addEventListener('focus', onFocus);
     // The notice clears by itself once the model is back, also in a tab that stays in view (no focus event then).
     const timer = window.setInterval(checkHealth, 15_000);
     return () => { window.removeEventListener('focus', onFocus); window.clearInterval(timer); };
-  }, [usesDefaultLocalProvider, inferenceDown, checkHealth]);
+  }, [probesHealth, inferenceDown, egressDown, checkHealth]);
   const healthBanner = usesDefaultLocalProvider && inferenceDown ? (
     <div role="status" data-chat-health-banner="down" className="flex w-full flex-wrap items-center justify-between gap-2 rounded-lg bg-warn/10 px-3 py-2 text-sm text-fg">
       <span>{t('chat.modelUnreachable')}</span>
+      <span className="flex items-center gap-2">
+        {user.role === 'admin' && (
+          <Button variant="ghost" size="sm" className="phone:min-h-touch" onClick={() => go('engine')}>{t('chat.openEngineToCheck')}</Button>
+        )}
+        <Button variant="secondary" size="sm" className="phone:min-h-touch" disabled={checkingHealth} onClick={checkHealth}>{t('chat.retryHealth')}</Button>
+      </span>
+    </div>
+  ) : null;
+  // A Code egress gate is configured and not answering (GET /api/health egressUp === false): Code tasks cannot reach the network.
+  const egressBanner = probesHealth && egressDown ? (
+    <div role="status" data-chat-health-banner="egress" className="flex w-full flex-wrap items-center justify-between gap-2 rounded-lg bg-warn/10 px-3 py-2 text-sm text-fg">
+      <span>{user.role === 'admin' ? t('chat.egressDownAdmin') : t('chat.egressDownMember')}</span>
       <span className="flex items-center gap-2">
         {user.role === 'admin' && (
           <Button variant="ghost" size="sm" className="phone:min-h-touch" onClick={() => go('engine')}>{t('chat.openEngineToCheck')}</Button>
@@ -765,7 +779,7 @@ export function ChatSurface() {
                     : t('chat.askAdminToAdd')}
                 </p>
               )}
-              {healthBanner}
+              {healthBanner}{egressBanner}
               <Composer placeholder={t('chat.homePlaceholder')} onSend={send} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} webChat={{ chatId, home: chatHome }} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} chips={<ModeToggle mode={mode} access={access} projectId={taskProjectId} disabled={chat.streaming || context.busy} onChoose={chooseMode} />} inline={<ModeCaption mode={mode} access={access} projectId={taskProjectId} repository={repository} disabled={chat.streaming} onRepository={setRepoChoice} freeChatHint />} />
               {unfinished && layout.modeSwitch !== 'hidden' && !segmentInTopbar && <ModeSegment />}
               {layout.suggestions === 'show' && <ul aria-label={t('chat.suggestions')} className="suggest">
@@ -833,7 +847,7 @@ export function ChatSurface() {
           ) : chat.saveError && <p role="status" className="px-4 pb-1 text-center text-xs text-danger">{chat.saveError}</p>}
           <div className="dock print:hidden">
             {/* A chat whose history did not load, or that is too long to save more of, cannot take a message: inert, so nothing typed here is sent and lost. The line above says why. */}
-            {healthBanner && <div className="mb-2">{healthBanner}</div>}
+            {healthBanner && <div className="mb-2">{healthBanner}{egressBanner}</div>}
             <div inert={chat.historyFailed || chat.tooLong} className={chat.historyFailed || chat.tooLong ? 'opacity-50' : undefined}>
               <ContextMeter state={context} /><Composer onSend={send} streaming={chat.streaming} onStop={chat.stop} textareaRef={composerTextareaRef} onBeforeStop={steerQueueActive ? steerQueue.pauseDrain : undefined} onQueue={steerQueueActive ? steerQueue.enqueue : undefined} onSteer={steerQueueActive ? steerQueue.steer : undefined} steerQueueBusy={steerQueueActive ? steerQueue.busy : false} aboveBox={steerQueueActive ? <QueueStrip enabled={steerQueueActive} chatKey={chatId} items={steerQueue.items} paused={steerQueue.paused} streaming={chat.streaming} busy={steerQueue.busy} status={steerQueue.status} error={steerQueue.error} onEditingChange={steerQueue.setEditing} onFocusComposer={focusComposer} onEdit={steerQueue.editItem} onMove={steerQueue.moveItem} onPromote={steerQueue.promoteItem} onRemove={steerQueue.removeItem} onClear={steerQueue.clearAll} onDrainNext={steerQueue.drainNext} /> : undefined} busy={context.busy} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} webChat={{ chatId, home: chatHome }} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} chips={<ModeToggle mode={mode} access={access} projectId={taskProjectId} disabled={chat.streaming || context.busy} onChoose={chooseMode} />} inline={<ModeCaption mode={mode} access={access} projectId={taskProjectId} repository={repository} disabled={chat.streaming} onRepository={setRepoChoice} />} />
             </div>
