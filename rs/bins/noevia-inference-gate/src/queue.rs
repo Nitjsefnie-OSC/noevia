@@ -314,7 +314,9 @@ pub(crate) fn queue_endpoint(
 /// `GET /gate/v1/user-waiting`: how many people are queued, and nothing else.
 pub(crate) const USER_WAITING_PATH: &str = "/gate/v1/user-waiting";
 
-/// Most requests the people-waiting endpoint answers per second, for everyone together.
+/// Most requests the people-waiting endpoint answers per second, per reader (the shared agent
+/// credential, the Hermes agent credential, the admin token): a fast-polling reader cannot use up
+/// another reader's answers.
 const USER_WAITING_PER_SECOND: u32 = 20;
 
 /// The one number an agent needs to yield to a person. It is read with the AGENT lane's own
@@ -338,20 +340,29 @@ pub(crate) fn user_waiting_endpoint(gate: &Arc<Gate>, headers: &HeaderMap) -> Re
             "This endpoint needs the agent token.",
         );
     }
-    let agent = given.is_some()
-        && matches!(
-            lane_of_request(gate, headers),
-            Lane::Agent | Lane::HermesAgent
-        );
-    if !agent && !admin {
-        return refuse(403, "forbidden", "This token may not read this endpoint.");
-    }
+    let lane = if given.is_some() {
+        lane_of_request(gate, headers)
+    } else {
+        Lane::Unproven
+    };
+    // The reader's own rate window.
+    let reader = match lane {
+        Lane::Agent => 0,
+        Lane::HermesAgent => 1,
+        Lane::User | Lane::Unproven if admin => 2,
+        Lane::User | Lane::Unproven => {
+            return refuse(403, "forbidden", "This token may not read this endpoint.");
+        }
+    };
     let now = gate.now();
     let mut inner = gate.lock();
-    if now.saturating_sub(inner.uw_window.0) >= 1000 {
-        inner.uw_window = (now, 0);
+    let Some(window) = inner.uw_windows.get_mut(reader) else {
+        return refuse(403, "forbidden", "This token may not read this endpoint.");
+    };
+    if now.saturating_sub(window.0) >= 1000 {
+        *window = (now, 0);
     }
-    if inner.uw_window.1 >= USER_WAITING_PER_SECOND {
+    if window.1 >= USER_WAITING_PER_SECOND {
         drop(inner);
         let mut response = refuse(
             429,
@@ -363,7 +374,7 @@ pub(crate) fn user_waiting_endpoint(gate: &Arc<Gate>, headers: &HeaderMap) -> Re
             .insert("retry-after", axum::http::HeaderValue::from_static("1"));
         return response;
     }
-    inner.uw_window.1 += 1;
+    window.1 += 1;
     let waiting = inner.sched.queue_status(now).user_waiting;
     drop(inner);
     let mut response = respond::json(200, &serde_json::json!({ "userWaiting": waiting }));

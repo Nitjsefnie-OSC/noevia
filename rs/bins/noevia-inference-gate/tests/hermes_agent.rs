@@ -19,6 +19,7 @@ const USER_SECRET: &str = "synthetic-user-secret";
 const AGENT_SECRET: &str = "synthetic-agent-secret";
 const HERMES_SECRET: &str = "synthetic-hermes-agent-secret";
 const WAITING: &str = "/gate/v1/user-waiting";
+const TICKET: &str = "t-hermes-probe";
 
 type Logs = Arc<Mutex<Vec<serde_json::Value>>>;
 
@@ -50,6 +51,38 @@ fn spawn_chat(gate: &Arc<GateHandle>, class: &'static str, token: &'static str, 
             .unwrap();
         let _ = resp.text().await;
     });
+}
+
+/// The class a request is waiting as: one long agent-token chat holds the only slot, then a chat
+/// asking for `agent` with `token` (or with no token header at all) queues under a ticket; the
+/// admin view of that ticket names its lane.
+async fn queued_class_of(gate: &Arc<GateHandle>, token: Option<&'static str>) -> String {
+    spawn_chat(gate, "agent", AGENT_SECRET, 30);
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let g = Arc::clone(gate);
+    tokio::spawn(async move {
+        let mut req = client()
+            .post(g.url("/v1/chat/completions"))
+            .header("content-type", "application/json")
+            .header("x-noevia-class", "agent")
+            .header("x-noevia-ticket", TICKET)
+            .body(chat_body(CODE, 1, 10));
+        if let Some(token) = token {
+            req = req.header("x-noevia-class-token", token);
+        }
+        let _ = req.send().await.unwrap().text().await;
+    });
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let t = json_of(
+        client()
+            .get(gate.url(&format!("/internal/queue?ticket={TICKET}")))
+            .header("x-noevia-gate-admin", ADMIN)
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    t["lane"].as_str().unwrap_or("missing").to_owned()
 }
 
 async fn waiting_with(gate: &GateHandle, token: &str) -> (u16, String) {
@@ -103,11 +136,13 @@ async fn unset_the_hermes_agent_token_is_revoked_alone() {
     let (status, body) = waiting_with(&gate, HERMES_SECRET).await;
     assert_eq!(status, 403, "{body}");
     assert!(!body.contains("userWaiting"), "{body}");
-    // The shared agent token still reads it, and the revoked secret is not labelled hermes-agent.
+    // The shared agent token still reads it; the revoked secret asking for `agent` waits as
+    // background, and is not labelled hermes-agent.
     assert_eq!(waiting_with(&gate, AGENT_SECRET).await.0, 200);
-    let gate2 = Arc::clone(&gate);
-    spawn_chat(&gate2, "agent", HERMES_SECRET, 1);
-    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(
+        queued_class_of(&gate, Some(HERMES_SECRET)).await,
+        "background"
+    );
     assert!(
         !logs
             .lock()
@@ -115,6 +150,57 @@ async fn unset_the_hermes_agent_token_is_revoked_alone() {
             .iter()
             .any(|l| l["lane"] == "hermes-agent"),
         "a revoked credential is not the Hermes lane"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_empty_token_header_is_no_credential() {
+    // With the Hermes credential unset, an empty token header matches nothing: no queue count, and a
+    // chat asking for `agent` waits as background, unlabelled. The same with the credential set.
+    for hermes in [None, Some(HERMES_SECRET)] {
+        let (_router, gate, logs) = setup(hermes).await;
+        let (status, body) = waiting_with(&gate, "").await;
+        assert_eq!(status, 403, "{hermes:?}: {body}");
+        assert_eq!(
+            queued_class_of(&gate, Some("")).await,
+            "background",
+            "{hermes:?}"
+        );
+        assert!(
+            !logs
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|l| l["lane"] == "hermes-agent"),
+            "{hermes:?}: an empty header is not the Hermes lane"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn each_reader_has_its_own_rate_window() {
+    // Hermes polling past the limit leaves the shared agent credential (and the admin) answered.
+    let (_router, gate, _logs) = setup(Some(HERMES_SECRET)).await;
+    let mut limited = false;
+    for _ in 0..60 {
+        if waiting_with(&gate, HERMES_SECRET).await.0 == 429 {
+            limited = true;
+            break;
+        }
+    }
+    assert!(limited, "60 asks in a moment must hit the Hermes limit");
+    assert_eq!(waiting_with(&gate, AGENT_SECRET).await.0, 200);
+    let r = client()
+        .get(gate.url(WAITING))
+        .header("x-noevia-gate-admin", ADMIN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    assert_eq!(
+        waiting_with(&gate, HERMES_SECRET).await.0,
+        429,
+        "still Hermes' window"
     );
 }
 

@@ -135,8 +135,11 @@ pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<GateConfig, Stri
         match read(name) {
             None => Ok(None),
             Some(token) => {
-                if token.len() > 256 || !token.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
-                    return Err(format!("{name} must be 1 to 256 printable characters"));
+                if token.len() < 16
+                    || token.len() > 256
+                    || !token.bytes().all(|b| (0x21..=0x7e).contains(&b))
+                {
+                    return Err(format!("{name} must be 16 to 256 printable characters"));
                 }
                 Ok(Some(token))
             }
@@ -144,21 +147,26 @@ pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<GateConfig, Stri
     };
     let user_token = lane_token("INFERENCE_GATE_USER_TOKEN")?;
     let agent_token = lane_token("INFERENCE_GATE_AGENT_TOKEN")?;
-    // One secret for both lanes would let an agent claim the user lane.
-    if user_token.is_some() && user_token == agent_token {
-        return Err(
-            "INFERENCE_GATE_USER_TOKEN and INFERENCE_GATE_AGENT_TOKEN must be different secrets"
-                .into(),
-        );
-    }
     let hermes_agent_token = lane_token("INFERENCE_GATE_HERMES_AGENT_TOKEN")?;
-    // Its own secret, so the Hermes instance can be revoked (and its requests told apart) alone.
-    if hermes_agent_token.is_some()
-        && (hermes_agent_token == user_token || hermes_agent_token == agent_token)
-    {
-        return Err(
-            "INFERENCE_GATE_HERMES_AGENT_TOKEN must differ from the user and agent tokens".into(),
-        );
+    // Every credential is its own secret. One value for two of them would let the holder of one
+    // use the other: an agent the user lane, any lane the admin surface (sent as the admin
+    // header); and the Hermes instance could no longer be revoked, or told apart, alone. The
+    // error names the variables, never the value.
+    let secrets = [
+        ("GATE_ADMIN_TOKEN", admin_token.as_deref()),
+        ("INFERENCE_GATE_USER_TOKEN", user_token.as_deref()),
+        ("INFERENCE_GATE_AGENT_TOKEN", agent_token.as_deref()),
+        (
+            "INFERENCE_GATE_HERMES_AGENT_TOKEN",
+            hermes_agent_token.as_deref(),
+        ),
+    ];
+    for (i, (a, x)) in secrets.iter().enumerate() {
+        for (b, y) in secrets.iter().skip(i + 1) {
+            if x.is_some() && x == y {
+                return Err(format!("{a} and {b} must be different secrets"));
+            }
+        }
     }
     let slots = match read("INFERENCE_GATE_SLOTS") {
         None => 0,
@@ -283,12 +291,75 @@ mod tests {
         let base = ("GATE_UPSTREAM", "http://router:8080");
         let err = from_env(env(&[
             base,
-            ("INFERENCE_GATE_USER_TOKEN", "same-secret"),
-            ("INFERENCE_GATE_AGENT_TOKEN", "same-secret"),
+            ("INFERENCE_GATE_USER_TOKEN", "same-synthetic-secret"),
+            ("INFERENCE_GATE_AGENT_TOKEN", "same-synthetic-secret"),
         ]))
         .unwrap_err();
         assert!(err.contains("different"), "{err}");
-        assert!(!err.contains("same-secret"), "{err}");
+        assert!(!err.contains("same-synthetic-secret"), "{err}");
+    }
+
+    #[test]
+    #[allow(clippy::indexing_slicing)]
+    fn no_two_credentials_share_a_secret() {
+        // Each pair of admin, user, agent and Hermes agent, set to one value: refused, naming
+        // both variables and never the value. The other two stay distinct and set.
+        let names = [
+            "GATE_ADMIN_TOKEN",
+            "INFERENCE_GATE_USER_TOKEN",
+            "INFERENCE_GATE_AGENT_TOKEN",
+            "INFERENCE_GATE_HERMES_AGENT_TOKEN",
+        ];
+        let own = [
+            "synthetic-admin-secret-0123",
+            "synthetic-user-secret-0123",
+            "synthetic-agent-secret-0123",
+            "synthetic-hermes-secret-0123",
+        ];
+        let shared = "synthetic-shared-secret-0123";
+        for i in 0..names.len() {
+            for j in i + 1..names.len() {
+                let mut pairs = vec![("GATE_UPSTREAM", "http://router:8080")];
+                for (k, name) in names.iter().enumerate() {
+                    pairs.push((name, if k == i || k == j { shared } else { own[k] }));
+                }
+                let err = from_env(env(&pairs)).unwrap_err();
+                assert!(
+                    err.contains(names[i]) && err.contains(names[j]),
+                    "{} = {}: {err}",
+                    names[i],
+                    names[j]
+                );
+                assert!(!err.contains(shared), "{err}");
+            }
+        }
+        let mut pairs = vec![("GATE_UPSTREAM", "http://router:8080")];
+        pairs.extend(names.iter().copied().zip(own));
+        assert!(from_env(env(&pairs)).is_ok(), "four distinct secrets");
+    }
+
+    #[test]
+    fn lane_tokens_are_at_least_16_characters() {
+        let base = ("GATE_UPSTREAM", "http://router:8080");
+        for name in [
+            "INFERENCE_GATE_USER_TOKEN",
+            "INFERENCE_GATE_AGENT_TOKEN",
+            "INFERENCE_GATE_HERMES_AGENT_TOKEN",
+        ] {
+            let err = from_env(env(&[base, (name, "fifteen-chars-x")])).unwrap_err();
+            assert!(err.contains(name) && err.contains("16"), "{err}");
+            assert!(!err.contains("fifteen-chars-x"), "{err}");
+            assert!(from_env(env(&[base, (name, "sixteen-chars-xy")])).is_ok());
+        }
+    }
+
+    #[test]
+    fn an_empty_or_blank_hermes_agent_token_is_unset() {
+        let base = ("GATE_UPSTREAM", "http://router:8080");
+        for blank in ["", "   "] {
+            let c = from_env(env(&[base, ("INFERENCE_GATE_HERMES_AGENT_TOKEN", blank)])).unwrap();
+            assert_eq!(c.hermes_agent_token, None, "{blank:?}");
+        }
     }
 
     #[test]
@@ -300,8 +371,8 @@ mod tests {
         );
         let c = from_env(env(&[
             base,
-            ("INFERENCE_GATE_USER_TOKEN", "a-user-secret"),
-            ("INFERENCE_GATE_AGENT_TOKEN", "an-agent-secret"),
+            ("INFERENCE_GATE_USER_TOKEN", "a-synthetic-user-secret"),
+            ("INFERENCE_GATE_AGENT_TOKEN", "an-synthetic-agent-secret"),
             ("INFERENCE_GATE_HERMES_AGENT_TOKEN", "a-hermes-agent-secret"),
         ]))
         .unwrap();
@@ -312,15 +383,18 @@ mod tests {
         for other in ["INFERENCE_GATE_USER_TOKEN", "INFERENCE_GATE_AGENT_TOKEN"] {
             let err = from_env(env(&[
                 base,
-                (other, "shared-secret"),
-                ("INFERENCE_GATE_HERMES_AGENT_TOKEN", "shared-secret"),
+                (other, "shared-synthetic-secret"),
+                (
+                    "INFERENCE_GATE_HERMES_AGENT_TOKEN",
+                    "shared-synthetic-secret",
+                ),
             ]))
             .unwrap_err();
             assert!(
                 err.contains("INFERENCE_GATE_HERMES_AGENT_TOKEN"),
                 "{other}: {err}"
             );
-            assert!(!err.contains("shared-secret"), "{other}: {err}");
+            assert!(!err.contains("shared-synthetic-secret"), "{other}: {err}");
         }
         let err = from_env(env(&[
             base,
@@ -355,15 +429,15 @@ mod tests {
         let c = from_env(env(&[
             base,
             ("INFERENCE_GATE_DEFAULT_CLASS", "Agent"),
-            ("INFERENCE_GATE_USER_TOKEN", "a-user-secret"),
-            ("INFERENCE_GATE_AGENT_TOKEN", "an-agent-secret"),
+            ("INFERENCE_GATE_USER_TOKEN", "a-synthetic-user-secret"),
+            ("INFERENCE_GATE_AGENT_TOKEN", "an-synthetic-agent-secret"),
             ("INFERENCE_GATE_SLOTS", "2"),
             ("INFERENCE_GATE_MAX_BACKGROUND_WAIT_S", "30"),
         ]))
         .unwrap();
         assert_eq!(c.default_class, Priority::Agent);
-        assert_eq!(c.user_token.as_deref(), Some("a-user-secret"));
-        assert_eq!(c.agent_token.as_deref(), Some("an-agent-secret"));
+        assert_eq!(c.user_token.as_deref(), Some("a-synthetic-user-secret"));
+        assert_eq!(c.agent_token.as_deref(), Some("an-synthetic-agent-secret"));
         assert_eq!(c.policy.slots, 2);
         assert_eq!(c.policy.max_background_wait_ms, 30_000);
         for bad in [
