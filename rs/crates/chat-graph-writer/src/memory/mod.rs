@@ -26,5 +26,5 @@ pub use block::{parse_block, render_block};
 pub use index::{cosine, Embedder};
 pub use load::{load_graph, LoadConfig, Loaded};
 pub use model::{kind_of, Item, Kind, Provenance, Source, Status, ALL_KINDS};
-pub use retrieve::{tokens, Hit, Query};
+pub use retrieve::{tokens, Hit, Query, SEMANTIC_FLOOR};
 pub use view::{resolve, MemoryError, MemoryView};

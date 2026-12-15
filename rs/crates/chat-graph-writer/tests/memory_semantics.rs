@@ -212,6 +212,26 @@ fn conflicting_facts_resolve_the_same_way_in_every_input_order() {
 }
 
 #[test]
+fn facts_of_different_kinds_do_not_conflict_even_on_one_subject() {
+    let a =
+        global("k1", A, Source::TopicPage, "Door code is synthetic-1", NOW).with_subject("door");
+    let b = global(
+        "k2",
+        A,
+        Source::Profile,
+        "Door code is synthetic-2",
+        NOW - DAY,
+    )
+    .with_subject("door");
+    assert_ne!(a.kind, b.kind);
+    let ids: Vec<_> = resolve([&a, &b].into_iter())
+        .iter()
+        .map(|i| i.id.clone())
+        .collect();
+    assert_eq!(ids, ["k1", "k2"]);
+}
+
+#[test]
 fn conflicts_do_not_cross_accounts_or_scopes() {
     let a =
         global("x1", A, Source::TopicPage, "Gate code is synthetic-1", NOW).with_subject("gate");
@@ -277,10 +297,8 @@ fn an_expired_item_is_not_retrieved_and_sweep_drops_its_vector() {
     v.reindex(A, Hashed::arc("m1", 1), NOW);
     v.set_expiry(A, "j1", Some(NOW - 1)).unwrap();
     let (c, s) = (caller(), settings());
-    assert!(v
-        .search(&q(A, &c, &s, "lemon tree repotted"))
-        .iter()
-        .all(|h| h.id != "j1"));
+    let hits = v.search(&q(A, &c, &s, "lemon tree repotted"));
+    assert!(hits.is_empty(), "{hits:?}");
     assert_eq!(
         v.has_vector(A, "j1"),
         (true, false),

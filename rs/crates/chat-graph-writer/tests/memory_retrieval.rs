@@ -87,3 +87,52 @@ fn a_superseded_item_is_not_retrieved_beside_its_correction() {
         .collect();
     assert_eq!(ids, vec![new]);
 }
+
+/// An embedder with a tiny synonym table: "car" and "automobile" are one direction, everything else is its own.
+struct Synonyms;
+
+impl Embedder for Synonyms {
+    fn id(&self) -> &str {
+        "synonyms"
+    }
+    fn embed(&self, text: &str) -> Vec<f32> {
+        let mut v = vec![0f32; 8];
+        for t in tokens(text) {
+            let slot = match t.as_str() {
+                "car" | "automobile" => 0,
+                "garage" => 1,
+                _ => 2 + t.len() % 6,
+            };
+            if let Some(x) = v.get_mut(slot) {
+                *x += 1.0;
+            }
+        }
+        v
+    }
+}
+
+#[test]
+fn a_semantic_match_with_no_shared_word_is_found_and_weak_similarity_is_not() {
+    let mut v = MemoryView::new();
+    v.insert(global("s1", A, Source::TopicPage, "automobile", NOW))
+        .unwrap();
+    v.insert(global(
+        "s2",
+        A,
+        Source::TopicPage,
+        "unrelated words here",
+        NOW,
+    ))
+    .unwrap();
+    v.reindex(A, std::sync::Arc::new(Synonyms), NOW);
+    let hits = run(&v, "car", None, 5);
+    assert_eq!(
+        hits.iter().map(|h| h.id.as_str()).collect::<Vec<_>>(),
+        ["s1"]
+    );
+    assert!(hits
+        .first()
+        .is_some_and(|h| h.relevance >= SEMANTIC_FLOOR * 0.5));
+    // an orthogonal direction scores cosine 0 against every item and is dropped
+    assert!(run(&v, "garage", None, 5).is_empty());
+}
