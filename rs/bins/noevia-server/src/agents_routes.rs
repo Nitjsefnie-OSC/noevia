@@ -18,6 +18,13 @@
 //! `POST /api/agents/runs/{id}/cancel|archive`, `GET|PUT /api/agents/settings`,
 //! `POST /api/agents/stop`, `GET /api/agents/audit?before=&limit=`,
 //! `GET|PUT /api/admin/agents`, `POST /api/admin/agents/stop`.
+//!
+//! Schedules (L38 PR 6; agent_schedules.rs), for an allowed account like the briefing schedule (403 otherwise):
+//! `GET /api/agents/schedules`, `POST /api/agents/schedules` (a `rule` + `timezone`, or a `text` read by the fixed
+//! rules and saved only with `confirm: true`), `POST /api/agents/schedules/parse` (`{text, timezone}`: what a phrase
+//! would schedule, saved nowhere), `PUT|DELETE /api/agents/schedules/{id}`, `POST /api/agents/schedules/{id}/pause|resume`.
+//! `GET|PUT /api/agents/briefing/schedule` still work: they read and edit the schedule `brief`.
+use crate::agent_schedules as schedules;
 use crate::agents_runner::{BRIEF_STEPS, Service, TaskSpec};
 use crate::{App, identity, reply};
 use axum::{
@@ -49,6 +56,8 @@ fn check_allowed_status(path: &str, allowed: bool) -> Option<StatusCode> {
     }
     if path == "/api/agents/outputs"
         || path == "/api/agents/briefing/schedule"
+        || path == "/api/agents/schedules"
+        || path.starts_with("/api/agents/schedules/")
         || path == "/api/agents/browser/sessions"
         || path.starts_with("/api/agents/browser/")
         || path == CHANNELS
@@ -232,6 +241,17 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         (Method::DELETE, ["browser", "sessions", id]) => browser_session_delete(user, (*id).to_owned()).await,
         (Method::GET, ["briefing", "schedule"]) => briefing_schedule_get(app, user).await,
         (Method::PUT, ["briefing", "schedule"]) => briefing_schedule_put(app, user, body).await,
+        (Method::GET, ["schedules"]) => schedules_list(app, user).await,
+        (Method::POST, ["schedules"]) => schedules_create(app, user, body).await,
+        (Method::POST, ["schedules", "parse"]) => schedules_parse(svc, user, body).await,
+        (Method::PUT, ["schedules", id]) => schedules_update(app, user, (*id).to_owned(), body).await,
+        (Method::DELETE, ["schedules", id]) => schedules_delete(app, user, (*id).to_owned()).await,
+        (Method::POST, ["schedules", id, "pause"]) => {
+            schedules_set_enabled(app, user, (*id).to_owned(), false, body).await
+        }
+        (Method::POST, ["schedules", id, "resume"]) => {
+            schedules_set_enabled(app, user, (*id).to_owned(), true, body).await
+        }
         (Method::POST, ["feed", id, action @ ("read" | "dismiss")]) => {
             mark(svc, user, (*id).to_owned(), *action == "dismiss", body).await
         }
@@ -1127,69 +1147,6 @@ async fn outputs(svc: Arc<Service>, user: String, q: Vec<(String, String)>) -> A
     Ok(ok(out))
 }
 
-fn default_days() -> Vec<u8> {
-    vec![0, 1, 2, 3, 4, 5, 6]
-}
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
-pub struct BriefingSchedule {
-    pub enabled: bool,
-    pub hour: u8,
-    pub minute: u8,
-    #[serde(default = "default_days")]
-    pub days: Vec<u8>,
-    pub timezone: String,
-}
-
-impl Default for BriefingSchedule {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            hour: 8,
-            minute: 0,
-            days: default_days(),
-            timezone: "UTC".to_owned(),
-        }
-    }
-}
-
-fn briefing_schedule_path(data_dir: &std::path::Path) -> std::path::PathBuf {
-    data_dir.join("agents-briefing-schedules.json")
-}
-
-fn read_all_briefing_schedules(
-    data_dir: &std::path::Path,
-) -> std::collections::HashMap<String, BriefingSchedule> {
-    let path = briefing_schedule_path(data_dir);
-    let Ok(bytes) = std::fs::read(&path) else {
-        return std::collections::HashMap::new();
-    };
-    serde_json::from_slice(&bytes).unwrap_or_default()
-}
-
-fn read_briefing_schedule(data_dir: &std::path::Path, user: &str) -> BriefingSchedule {
-    read_all_briefing_schedules(data_dir)
-        .get(user)
-        .cloned()
-        .unwrap_or_default()
-}
-
-fn write_briefing_schedule(
-    data_dir: &std::path::Path,
-    user: &str,
-    sched: &BriefingSchedule,
-) -> std::io::Result<()> {
-    let path = briefing_schedule_path(data_dir);
-    let mut map = read_all_briefing_schedules(data_dir);
-    map.insert(user.to_owned(), sched.clone());
-    let tmp = path.with_extension("json.tmp");
-    let bytes = serde_json::to_vec_pretty(&map)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, &path)?;
-    Ok(())
-}
-
 /// What the scheduler remembers across a restart: the slot each user was last fired for (so a restart inside the
 /// fire minute does not fire it again) and when it last looked (so a slot that came due while the server was down is
 /// fired late, once, when it comes back).
@@ -1225,163 +1182,394 @@ pub fn save_scheduler_state(data_dir: &std::path::Path, state: &SchedulerState) 
     std::fs::rename(&tmp, &path)
 }
 
-/// The instant a local `date` `hour:minute` happens in `tz`. A repeated local time (DST fall-back) is its first
-/// occurrence; a local time that does not exist (DST spring-forward) happens at the first minute that does.
-fn slot_instant(tz: chrono_tz::Tz, date: chrono::NaiveDate, hour: u8, minute: u8) -> Option<i64> {
-    use chrono::TimeZone;
-    let mut naive = date.and_hms_opt(u32::from(hour), u32::from(minute), 0)?;
-    for _ in 0..=180 {
-        if let Some(dt) = tz.from_local_datetime(&naive).earliest() {
-            return Some(dt.timestamp_millis());
-        }
-        naive += chrono::Duration::minutes(1);
-    }
-    None
+// ── schedules (L38 PR 6; agent_schedules.rs): list, make, edit, pause and delete what runs when ──────────────────
+
+fn problem(p: schedules::Problem) -> Fail {
+    use schedules::Problem;
+    Box::new(match p {
+        Problem::NotFound => not_found(),
+        Problem::Invalid { message, code } => bad(&message, code),
+        Problem::Conflict { message, code } => reply::json(
+            StatusCode::CONFLICT,
+            &json!({"error": message, "code": code}),
+            true,
+        ),
+        Problem::Store => unavailable(),
+    })
 }
 
-/// Evaluates saved briefing schedules for the window `(since_ms, now_ms]` (UTC epoch ms) in each schedule's IANA
-/// timezone, skipping paused users (`is_paused(user)`), and calls `enqueue(user)` once per local date+time slot (so a
-/// DST fall-back repeated hour never double-fires, and a spring-forward gap fires right after the gap).
-/// Only the newest due slot of a user fires in one call.
-pub fn tick_briefing_schedules_since(
-    data_dir: &std::path::Path,
-    since_ms: i64,
-    now_ms: i64,
-    last_fired: &mut std::collections::HashMap<String, String>,
-    is_paused: impl Fn(&str) -> bool,
-    mut enqueue: impl FnMut(&str),
-) -> Vec<String> {
-    use chrono::Datelike;
-    let (Some(since_dt), Some(now_dt)) = (
-        chrono::DateTime::from_timestamp_millis(since_ms),
-        chrono::DateTime::from_timestamp_millis(now_ms),
-    ) else {
-        return Vec::new();
+/// A phrase that is not a schedule yet (ambiguous, unsupported, too often, unreadable): 422 with what would settle it.
+fn unprocessable(e: &agent_schedule::PhraseError) -> Response<Body> {
+    reply::json(StatusCode::UNPROCESSABLE_ENTITY, &schedules::refusal_view(e), true)
+}
+
+async fn with_dir<T: Send + 'static>(
+    app: &Arc<App>,
+    f: impl FnOnce(&std::path::Path) -> Result<T, schedules::Problem> + Send + 'static,
+) -> Result<T, Fail> {
+    let Some(dir) = app.config.data_dir.clone() else {
+        return Err(Box::new(unavailable()));
     };
-    let mut fired = Vec::new();
-    for (user, sched) in read_all_briefing_schedules(data_dir) {
-        if !sched.enabled || is_paused(&user) {
-            continue;
+    match tokio::task::spawn_blocking(move || f(&dir)).await {
+        Ok(Ok(v)) => Ok(v),
+        Ok(Err(p)) => Err(problem(p)),
+        Err(_) => Err(Box::new(unavailable())),
+    }
+}
+
+fn schedule_id(id: &str) -> Result<String, Fail> {
+    if id.is_empty() || id.len() > 40 || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err(Box::new(not_found()));
+    }
+    Ok(id.to_owned())
+}
+
+fn only_keys(o: &Map<String, Value>, allowed: &[&str]) -> Result<(), Fail> {
+    if o.keys().any(|k| !allowed.contains(&k.as_str())) {
+        return Err(Box::new(bad("Unknown field in schedule request.", "bad_field")));
+    }
+    Ok(())
+}
+
+fn string_field(o: &Map<String, Value>, key: &str) -> Result<Option<String>, Fail> {
+    match o.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.clone())),
+        Some(_) => Err(Box::new(bad(&format!("{key} must be a string"), "bad_body"))),
+    }
+}
+
+fn bool_field(o: &Map<String, Value>, key: &str) -> Result<Option<bool>, Fail> {
+    match o.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(*b)),
+        Some(_) => Err(Box::new(bad(&format!("{key} must be true or false"), "bad_body"))),
+    }
+}
+
+/// The IANA zone the person's schedules are read in (their browser's); required, so a rule is never read in a zone
+/// nobody chose.
+fn zone_field(o: &Map<String, Value>) -> Result<String, Fail> {
+    let zone = string_field(o, "timezone")?.unwrap_or_default();
+    if agent_schedule::parse_zone(&zone).is_none() {
+        return Err(Box::new(bad(
+            "timezone must be an IANA time zone such as America/New_York",
+            "bad_timezone",
+        )));
+    }
+    Ok(zone.trim().to_owned())
+}
+
+async fn schedules_list(app: &Arc<App>, user: String) -> Answer {
+    let now = crate::identity::now_ms();
+    let list = with_dir(app, move |d| schedules::list(d, &user, now)).await?;
+    Ok(ok(json!({
+        "schedules": list.iter().map(|s| schedules::view(s, now)).collect::<Vec<_>>(),
+        "now": now,
+    })))
+}
+
+/// The decision model's reading of a phrase the fixed rules found no schedule in; `None` when no model is loaded or
+/// what it said is not a schedule that passes the same checks.
+async fn model_proposal(svc: &Arc<Service>, text: &str) -> Option<schedules::Proposal> {
+    let request = json!({ "request": text }).to_string();
+    let content = svc.complete_short(schedules::MODEL_SYSTEM, &request, 200).await?;
+    schedules::proposal_from_model(&content)
+}
+
+/// One model reading per person at a time: a second asks the rules only (`ModelTurn`, held while the model works).
+static MODEL_READING: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
+
+struct ModelTurn(String);
+
+impl ModelTurn {
+    /// The turn, if the request asked for the model (`use_model`) and this person has none running.
+    fn take(use_model: bool, user: &str) -> Option<Self> {
+        if !use_model {
+            return None;
         }
-        let Ok(tz) = sched.timezone.parse::<chrono_tz::Tz>() else {
-            continue;
-        };
-        let first = since_dt.with_timezone(&tz).date_naive();
-        let last = now_dt.with_timezone(&tz).date_naive();
-        let mut due: Option<(i64, String)> = None;
-        let mut date = first;
-        while date <= last {
-            let weekday = date.weekday().num_days_from_sunday() as u8;
-            if sched.days.contains(&weekday) {
-                if let Some(at) = slot_instant(tz, date, sched.hour, sched.minute) {
-                    if at > since_ms && at <= now_ms && due.as_ref().is_none_or(|(best, _)| at > *best) {
-                        due = Some((at, format!("{}:{:02}:{:02}", date, sched.hour, sched.minute)));
-                    }
+        let set = MODEL_READING.get_or_init(Default::default);
+        let mut held = set.lock().ok()?;
+        held.insert(user.to_owned()).then(|| Self(user.to_owned()))
+    }
+}
+
+impl Drop for ModelTurn {
+    fn drop(&mut self) {
+        if let Some(Ok(mut held)) = MODEL_READING.get().map(std::sync::Mutex::lock) {
+            held.remove(&self.0);
+        }
+    }
+}
+
+/// `POST /api/agents/schedules/parse` `{text, timezone, task?, useModel?}`: what a phrase would schedule, for a person to
+/// confirm. Nothing is saved. The fixed rules read it. The decision model is asked only when the request says
+/// `useModel: true` (the UI sends it when the person submits, never while they type) and only for a phrase the rules
+/// find no schedule in, one person at a time; the answer says which read it (`method`).
+async fn schedules_parse(svc: Arc<Service>, user: String, body: Body) -> Answer {
+    let o = object(body).await?;
+    only_keys(&o, &["text", "timezone", "task", "useModel"])?;
+    let use_model = bool_field(&o, "useModel")?.unwrap_or(false);
+    let Some(text) = string_field(&o, "text")? else {
+        return Err(Box::new(bad("text is required", "bad_body")));
+    };
+    let zone = zone_field(&o)?;
+    let task = string_field(&o, "task")?;
+    let proposal = match schedules::propose_by_rules(&text) {
+        Ok(p) => p,
+        Err(agent_schedule::PhraseError::Unparsed) => match ModelTurn::take(use_model, &user) {
+            Some(_turn) => match model_proposal(&svc, &text).await {
+                Some(p) => p,
+                None => return Ok(unprocessable(&agent_schedule::PhraseError::Unparsed)),
+            },
+            None => return Ok(unprocessable(&agent_schedule::PhraseError::Unparsed)),
+        },
+        Err(e) => return Ok(unprocessable(&e)),
+    };
+    let now = crate::identity::now_ms();
+    let parsed = schedules::proposal_view(&proposal, task.as_deref(), &zone, now).map_err(problem)?;
+    Ok(ok(json!({"ok": true, "parsed": parsed})))
+}
+
+/// `POST /api/agents/schedules`: a rule and a zone (what a confirmed parse gives), or a `text` that is read by the fixed
+/// rules and only saved with `confirm: true` (without it the answer is the reading, `created: false`).
+async fn schedules_create(app: &Arc<App>, user: String, body: Body) -> Answer {
+    let o = object(body).await?;
+    only_keys(&o, &["title", "kind", "prompt", "rule", "text", "confirm", "timezone", "enabled"])?;
+    let zone = zone_field(&o)?;
+    let now = crate::identity::now_ms();
+    let enabled = bool_field(&o, "enabled")?.unwrap_or(true);
+    let title = string_field(&o, "title")?;
+    let prompt = string_field(&o, "prompt")?;
+    let rule = string_field(&o, "rule")?;
+    let text = string_field(&o, "text")?;
+    let input = match (rule, text) {
+        (Some(_), Some(_)) => return Err(Box::new(bad("Give a rule or a text, not both.", "bad_body"))),
+        (None, None) => return Err(Box::new(bad("A rule or a text is required.", "bad_body"))),
+        (Some(rule), None) => {
+            let kind = match string_field(&o, "kind")?.as_deref() {
+                None | Some("task") => agent_schedule::Kind::Task,
+                Some("brief") => agent_schedule::Kind::Brief,
+                Some(_) => return Err(Box::new(bad("kind must be brief or task", "bad_kind"))),
+            };
+            schedules::Input { kind, title, prompt, rule, timezone: zone, enabled, origin: "api" }
+        }
+        (None, Some(text)) => {
+            let proposal = match schedules::propose_by_rules(&text) {
+                Ok(p) => p,
+                Err(e) => return Ok(unprocessable(&e)),
+            };
+            if bool_field(&o, "confirm")? != Some(true) {
+                let parsed = schedules::proposal_view(&proposal, prompt.as_deref(), &zone, now).map_err(problem)?;
+                return Ok(ok(json!({"created": false, "needsConfirmation": true, "parsed": parsed})));
+            }
+            schedules::Input {
+                kind: proposal.kind,
+                title,
+                prompt: prompt.or(proposal.task.clone()),
+                rule: proposal.rule.as_str().to_owned(),
+                timezone: zone,
+                enabled,
+                origin: "phrase",
+            }
+        }
+    };
+    let made = with_dir(app, move |d| schedules::create(d, &user, &input, now)).await?;
+    Ok(reply::json(
+        StatusCode::CREATED,
+        &json!({"created": true, "schedule": schedules::view(&made, now)}),
+        true,
+    ))
+}
+
+/// The agent tool's side of the schedules (`schedule_preview`, `schedule_create`): core asks, over the private store
+/// route, with the signed-in account's id. Same rules as the Agents page: an account the administrator has not
+/// allowed gets nothing, a phrase the fixed rules cannot read is refused with what would settle it (never guessed),
+/// and the answer always carries the parsed result in local time. `create` is only ever called after the approval card.
+/// Always 200 with `{ok, ...}`: the tool shows the model a refusal as text, not as a failed call.
+pub async fn internal(app: Arc<App>, raw: &[u8]) -> Response<Body> {
+    let Ok(Value::Object(o)) = serde_json::from_slice::<Value>(raw) else {
+        return bad("invalid JSON", "bad_json");
+    };
+    let text = |k: &str| o.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    let (Some(user), Some(op), Some(when)) = (text("user"), text("op"), text("when")) else {
+        return bad("user, op and when are required", "bad_body");
+    };
+    if when.chars().count() > agent_schedule::MAX_PHRASE {
+        return ok(json!({"ok": false, "code": "too_long", "error": "That request is too long to read as a schedule."}));
+    }
+    let Some(svc) = app.agents.clone() else {
+        return unavailable();
+    };
+    let allowed = {
+        let (s, u) = (Arc::clone(&svc), user.clone());
+        match blocking(move || s.store.admin()).await {
+            Ok(a) => a.allows(&u),
+            Err(r) => return *r,
+        }
+    };
+    if !allowed {
+        return ok(json!({"ok": false, "code": "not_allowed", "error": "Agents are not enabled for this account, so nothing can be scheduled."}));
+    }
+    let now = crate::identity::now_ms();
+    let proposal = match schedules::propose_by_rules(&when) {
+        Ok(p) => p,
+        Err(e) => {
+            let mut v = schedules::refusal_view(&e);
+            if let Some(m) = v.as_object_mut() {
+                m.insert("ok".to_owned(), json!(false));
+            }
+            return ok(v);
+        }
+    };
+    // The zone is the person's own, named by the tool call (core takes it from the chat). It is never guessed from
+    // what they already have: a migrated brief's zone can be the old form's mislabelled UTC, which would put a task
+    // hours off. The approval card shows the zone with the rest of the arguments.
+    let Some(zone) = text("timeZone") else {
+        return ok(json!({"ok": false, "code": "timezone_required", "error": "Which time zone? Give an IANA name such as America/New_York."}));
+    };
+    let task = text("task");
+    let parsed = match schedules::proposal_view(&proposal, task.as_deref(), &zone, now) {
+        Ok(v) => v,
+        Err(schedules::Problem::Invalid { message, code }) => return ok(json!({"ok": false, "code": code, "error": message})),
+        Err(_) => return unavailable(),
+    };
+    if op == "preview" {
+        return ok(json!({"ok": true, "created": false, "parsed": parsed}));
+    }
+    if op != "create" {
+        return bad("op must be preview or create", "bad_op");
+    }
+    let task = task.or_else(|| proposal.task.clone());
+    if proposal.kind == agent_schedule::Kind::Task && task.is_none() {
+        return ok(json!({"ok": false, "code": "task_required", "error": "What should the agent do at that time? Give the task as well as the time."}));
+    }
+    let made = if proposal.kind == agent_schedule::Kind::Brief {
+        // One daily brief per account: asking for it again changes its time instead of failing.
+        let (u, rule, zone) = (user.clone(), proposal.rule.as_str().to_owned(), zone.clone());
+        with_dir(&app, move |d| {
+            match schedules::list(d, &u, now)?.into_iter().find(|s| s.kind == "brief") {
+                Some(b) => {
+                    let patch = schedules::Patch { rule: Some(rule), timezone: Some(zone), enabled: Some(true), ..schedules::Patch::default() };
+                    schedules::update(d, &u, &b.id, &patch, now)
                 }
+                None => schedules::create(
+                    d,
+                    &u,
+                    &schedules::Input { kind: agent_schedule::Kind::Brief, title: None, prompt: None, rule, timezone: zone, enabled: true, origin: "agent" },
+                    now,
+                ),
             }
-            let Some(next) = date.succ_opt() else { break };
-            date = next;
-        }
-        let Some((_, slot_key)) = due else { continue };
-        if last_fired.get(&user).map(String::as_str) == Some(slot_key.as_str()) {
-            continue;
-        }
-        last_fired.insert(user.clone(), slot_key);
-        enqueue(&user);
-        fired.push(user);
-    }
-    fired
-}
-
-/// The one-minute form: fires the slots that came due in the minute before `now_ms`.
-pub fn tick_briefing_schedules(
-    data_dir: &std::path::Path,
-    now_ms: i64,
-    last_fired: &mut std::collections::HashMap<String, String>,
-    is_paused: impl Fn(&str) -> bool,
-    enqueue: impl FnMut(&str),
-) -> Vec<String> {
-    tick_briefing_schedules_since(data_dir, now_ms - 60_000, now_ms, last_fired, is_paused, enqueue)
-}
-
-fn parse_briefing_schedule_patch(
-    current: &BriefingSchedule,
-    o: &serde_json::Map<String, Value>,
-) -> Result<BriefingSchedule, (&'static str, &'static str)> {
-    if o.keys().any(|k| !matches!(k.as_str(), "enabled" | "hour" | "minute" | "days" | "timezone")) {
-        return Err(("unknown schedule field", "bad_body"));
-    }
-    let mut next = current.clone();
-    if let Some(v) = o.get("enabled") {
-        next.enabled = v.as_bool().ok_or(("enabled must be a boolean", "bad_body"))?;
-    }
-    if let Some(v) = o.get("hour") {
-        let h = v.as_u64().ok_or(("hour must be 0..=23", "bad_body"))?;
-        if h > 23 {
-            return Err(("hour must be 0..=23", "bad_body"));
-        }
-        next.hour = h as u8;
-    }
-    if let Some(v) = o.get("minute") {
-        let m = v.as_u64().ok_or(("minute must be 0..=59", "bad_body"))?;
-        if m > 59 {
-            return Err(("minute must be 0..=59", "bad_body"));
-        }
-        next.minute = m as u8;
-    }
-    if let Some(v) = o.get("days") {
-        let arr = v.as_array().ok_or(("days must be an array of 0..=6", "bad_body"))?;
-        let mut parsed = Vec::with_capacity(arr.len());
-        for item in arr {
-            let d = item.as_u64().ok_or(("days must be 0..=6", "bad_body"))?;
-            if d > 6 {
-                return Err(("days must be 0..=6", "bad_body"));
-            }
-            if !parsed.contains(&(d as u8)) {
-                parsed.push(d as u8);
-            }
-        }
-        next.days = parsed;
-    }
-    if let Some(v) = o.get("timezone") {
-        let tz = v.as_str().ok_or(("timezone must be a string", "bad_body"))?.trim();
-        if tz.is_empty() || tz.len() > 64 || tz.parse::<chrono_tz::Tz>().is_err() {
-            return Err(("unknown IANA timezone", "bad_body"));
-        }
-        next.timezone = tz.to_owned();
-    }
-    Ok(next)
-}
-
-async fn briefing_schedule_get(app: &Arc<App>, user: String) -> Answer {
-    let Some(dir) = app.config.data_dir.clone() else { return Err(Box::new(unavailable())); };
-    let sched = tokio::task::spawn_blocking(move || read_briefing_schedule(&dir, &user))
+        })
         .await
-        .map_err(|_| Box::new(unavailable()))?;
-    Ok(ok(json!({ "schedule": sched })))
+    } else {
+        let (u, rule, zone) = (user.clone(), proposal.rule.as_str().to_owned(), zone.clone());
+        with_dir(&app, move |d| {
+            schedules::create(d, &u, &schedules::Input { kind: agent_schedule::Kind::Task, title: None, prompt: task, rule, timezone: zone, enabled: true, origin: "agent" }, now)
+        })
+        .await
+    };
+    match made {
+        Ok(s) => ok(json!({"ok": true, "created": true, "schedule": schedules::view(&s, now)})),
+        Err(r) => *r,
+    }
 }
 
+async fn schedules_update(app: &Arc<App>, user: String, id: String, body: Body) -> Answer {
+    let id = schedule_id(&id)?;
+    let o = object(body).await?;
+    only_keys(&o, &["title", "prompt", "rule", "timezone", "enabled"])?;
+    let patch = schedules::Patch {
+        title: string_field(&o, "title")?,
+        prompt: string_field(&o, "prompt")?,
+        rule: string_field(&o, "rule")?,
+        timezone: string_field(&o, "timezone")?,
+        enabled: bool_field(&o, "enabled")?,
+    };
+    let now = crate::identity::now_ms();
+    let made = with_dir(app, move |d| schedules::update(d, &user, &id, &patch, now)).await?;
+    Ok(ok(json!({"schedule": schedules::view(&made, now)})))
+}
+
+async fn schedules_set_enabled(app: &Arc<App>, user: String, id: String, enabled: bool, body: Body) -> Answer {
+    let id = schedule_id(&id)?;
+    object(body).await?;
+    let patch = schedules::Patch { enabled: Some(enabled), ..schedules::Patch::default() };
+    let now = crate::identity::now_ms();
+    let made = with_dir(app, move |d| schedules::update(d, &user, &id, &patch, now)).await?;
+    Ok(ok(json!({"schedule": schedules::view(&made, now)})))
+}
+
+async fn schedules_delete(app: &Arc<App>, user: String, id: String) -> Answer {
+    let id = schedule_id(&id)?;
+    let now = crate::identity::now_ms();
+    with_dir(app, move |d| schedules::delete(d, &user, &id, now)).await?;
+    Ok(ok(json!({"ok": true})))
+}
+
+/// `GET /api/agents/briefing/schedule` (kept until the UI uses the schedules): the brief as before, and `saved`
+/// (a user with none sees defaults that never run).
+async fn briefing_schedule_get(app: &Arc<App>, user: String) -> Answer {
+    let now = crate::identity::now_ms();
+    let (sched, saved) = with_dir(app, move |d| schedules::legacy_get(d, &user, now)).await?;
+    Ok(ok(json!({ "schedule": sched, "saved": saved })))
+}
+
+/// `PUT /api/agents/briefing/schedule` (kept until the UI uses the schedules): edits the brief schedule.
 async fn briefing_schedule_put(app: &Arc<App>, user: String, body: Body) -> Answer {
     let o = object(body).await?;
-    let Some(dir) = app.config.data_dir.clone() else { return Err(Box::new(unavailable())); };
-    let user_c = user.clone();
-    let current = tokio::task::spawn_blocking(move || read_briefing_schedule(&dir, &user_c))
-        .await
-        .map_err(|_| Box::new(unavailable()))?;
-    let next = parse_briefing_schedule_patch(&current, &o)
-        .map_err(|(msg, code)| Box::new(bad(msg, code)))?;
-    let Some(dir) = app.config.data_dir.clone() else { return Err(Box::new(unavailable())); };
-    let next_c = next.clone();
-    tokio::task::spawn_blocking(move || write_briefing_schedule(&dir, &user, &next_c))
-        .await
-        .map_err(|_| Box::new(unavailable()))?
-        .map_err(|_| Box::new(unavailable()))?;
-    Ok(ok(json!({ "schedule": next })))
+    let now = crate::identity::now_ms();
+    let next = with_dir(app, move |d| schedules::legacy_put(d, &user, &o, now)).await?;
+    match next {
+        Ok(next) => Ok(ok(json!({ "schedule": next }))),
+        Err((msg, code)) => Err(Box::new(bad(msg, code))),
+    }
 }
 
 #[cfg(test)]
 mod briefing_schedule_tests {
+    #![allow(clippy::expect_used, clippy::unwrap_used)]
     use super::*;
+
+    #[test]
+    fn the_model_is_only_asked_when_the_request_says_so_and_one_person_at_a_time() {
+        assert!(ModelTurn::take(false, "u-model").is_none(), "no flag, no model");
+        let first = ModelTurn::take(true, "u-model").expect("first");
+        assert!(ModelTurn::take(true, "u-model").is_none(), "one reading at a time");
+        assert!(ModelTurn::take(true, "u-other").is_some(), "another person is not held up");
+        drop(first);
+        assert!(ModelTurn::take(true, "u-model").is_some(), "free again once the reading is done");
+    }
+    use crate::agent_schedules::{self as sc, BriefingSchedule, parse_briefing_schedule_patch, write_briefing_schedule};
+
+    // These tests write rows the way the old form did (the old file) and tick through the schedules: every row is
+    // taken over first, so they also show that a taken-over row fires at the instants it always did.
+    fn read_briefing_schedule(dir: &std::path::Path, user: &str) -> BriefingSchedule {
+        sc::legacy_get(dir, user, 0).expect("read").0
+    }
+
+    fn tick_briefing_schedules_since(
+        dir: &std::path::Path,
+        since_ms: i64,
+        now_ms: i64,
+        fired: &mut std::collections::HashMap<String, String>,
+        is_paused: impl Fn(&str) -> bool,
+        mut enqueue: impl FnMut(&str),
+    ) {
+        for d in sc::tick_since(dir, since_ms, now_ms, fired, is_paused) {
+            enqueue(&d.user);
+        }
+    }
+
+    fn tick_briefing_schedules(
+        dir: &std::path::Path,
+        now_ms: i64,
+        fired: &mut std::collections::HashMap<String, String>,
+        is_paused: impl Fn(&str) -> bool,
+        enqueue: impl FnMut(&str),
+    ) {
+        tick_briefing_schedules_since(dir, now_ms - 60_000, now_ms, fired, is_paused, enqueue);
+    }
 
     fn ms(iso: &str) -> i64 {
         chrono::DateTime::parse_from_rfc3339(iso)
@@ -1578,6 +1766,10 @@ mod briefing_schedule_tests {
         assert!(!allowed, "member without Agents access is not allowed");
         assert_eq!(check_allowed_status("/api/agents/outputs", allowed), Some(StatusCode::FORBIDDEN));
         assert_eq!(check_allowed_status("/api/agents/briefing/schedule", allowed), Some(StatusCode::FORBIDDEN));
+        assert_eq!(check_allowed_status("/api/agents/schedules", allowed), Some(StatusCode::FORBIDDEN));
+        assert_eq!(check_allowed_status("/api/agents/schedules/parse", allowed), Some(StatusCode::FORBIDDEN));
+        assert_eq!(check_allowed_status("/api/agents/schedules/s1/pause", allowed), Some(StatusCode::FORBIDDEN));
+        assert_eq!(check_allowed_status("/api/agents/schedules", true), None);
         assert_eq!(check_allowed_status("/api/agents/outputs", true), None);
 
         let b_items = store.feed("user-b", None, None, 50).expect("feed b");

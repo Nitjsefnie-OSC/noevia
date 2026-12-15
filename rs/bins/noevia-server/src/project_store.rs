@@ -755,6 +755,28 @@ pub fn router_with_app(
             }
         }),
     );
+    // L38 PR 6: the agent tool that creates a recurring schedule from a chat request (agents_routes::internal).
+    let schedule_store = store.clone();
+    let schedule_app = app.clone();
+    router = router.route(
+        "/v1/agent-schedules",
+        post(move |headers: HeaderMap, raw: Bytes| {
+            let store = schedule_store.clone();
+            let app = schedule_app.clone();
+            async move {
+                if !authorised(&store, &headers) {
+                    return error(StatusCode::UNAUTHORIZED, "unauthorized");
+                }
+                let Some(app) = app else {
+                    return error(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "Schedules are unavailable.",
+                    );
+                };
+                crate::agents_routes::internal(app, &raw).await
+            }
+        }),
+    );
     // Port contract 2026-11-04 RS-1: the preset reload baseline's authority.
     router = router.merge(preset_baseline_routes(
         store.clone(),

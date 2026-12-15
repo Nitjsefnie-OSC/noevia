@@ -98,7 +98,18 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                 Ok(wait) => wait,
                 Err(refusal) => return refuse(&gate, refusal),
             };
-            let meta = crate::queue::meta_of(&gate, &parts.headers);
+            let lane = crate::queue::lane_of_request(&gate, &parts.headers);
+            let meta = crate::queue::meta_for(&gate, &parts.headers, lane);
+            if lane == crate::queue::Lane::HermesAgent {
+                gate.emit_log(
+                    "gate.request",
+                    &[
+                        ("lane", lane.label().into()),
+                        ("model", model.as_str().into()),
+                        ("class", meta.class.as_str().into()),
+                    ],
+                );
+            }
             match admit_request(
                 &gate, &model, autoload, lease, max_wait, body_kib, by_hold, meta,
             )

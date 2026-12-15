@@ -25,13 +25,13 @@ use tokio::{
     sync::oneshot,
 };
 
-const QA_A: &str = "aaaaaaaa-1111-4aaa-8aaa-aaaaaaaaaaaa";
-const QA_B: &str = "bbbbbbbb-2222-4bbb-8bbb-bbbbbbbbbbbb";
+pub(crate) const QA_A: &str = "aaaaaaaa-1111-4aaa-8aaa-aaaaaaaaaaaa";
+pub(crate) const QA_B: &str = "bbbbbbbb-2222-4bbb-8bbb-bbbbbbbbbbbb";
 const QA_ADMIN: &str = "cccccccc-3333-4ccc-8ccc-cccccccccccc";
-const COOKIE_A: &str = "cowork_session=qa-token-a; cowork_csrf=csrf";
-const COOKIE_B: &str = "cowork_session=qa-token-b; cowork_csrf=csrf";
+pub(crate) const COOKIE_A: &str = "cowork_session=qa-token-a; cowork_csrf=csrf";
+pub(crate) const COOKIE_B: &str = "cowork_session=qa-token-b; cowork_csrf=csrf";
 const COOKIE_ADMIN: &str = "cowork_session=qa-token-admin; cowork_csrf=csrf";
-const ON: (&str, &str) = ("NOEVIA_AGENTS_FEED", "1");
+pub(crate) const ON: (&str, &str) = ("NOEVIA_AGENTS_FEED", "1");
 
 fn hex(s: &str) -> String {
     Sha256::digest(s.as_bytes())
@@ -41,7 +41,7 @@ fn hex(s: &str) -> String {
 }
 
 /// One request; `csrf` false leaves the X-CSRF-Token header out.
-async fn send(
+pub(crate) async fn send(
     addr: std::net::SocketAddr,
     method: &str,
     target: &str,
@@ -97,7 +97,7 @@ async fn send_full(
     )
 }
 
-async fn call(
+pub(crate) async fn call(
     addr: std::net::SocketAddr,
     method: &str,
     target: &str,
@@ -108,7 +108,7 @@ async fn call(
     (status, serde_json::from_str(&text).unwrap_or(Value::Null))
 }
 
-fn seed_database(dir: &Path) {
+pub(crate) fn seed_database(dir: &Path) {
     let db = Connection::open(dir.join("cowork.db")).unwrap();
     db.execute_batch(include_str!(
         "../../../../crates/server-store/tests/fixtures/node-schema.sql"
@@ -129,7 +129,7 @@ fn seed_database(dir: &Path) {
     }
 }
 
-async fn start(dir: &Path, extra: &[(&str, &str)]) -> (std::net::SocketAddr, oneshot::Sender<()>) {
+pub(crate) async fn start(dir: &Path, extra: &[(&str, &str)]) -> (std::net::SocketAddr, oneshot::Sender<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let mut env: HashMap<&str, String> = HashMap::from([
@@ -190,7 +190,7 @@ const PATHS: &[(&str, &str)] = &[
 ];
 
 /// Allows A (and only A) as the administrator would.
-async fn allow_a(addr: std::net::SocketAddr) {
+pub(crate) async fn allow_a(addr: std::net::SocketAddr) {
     let (s, v) = call(
         addr,
         "PUT",

@@ -51,6 +51,9 @@ const ROLES: [&str; 5] = ["fast", "smart", "vision", "code", "creative"];
 const CHAT_ROLES: [&str; 5] = ["fast", "smart", "code", "creative", "vision"];
 /// core models.cjs `folderScanFiles` bounded scan wait.
 const NATIVE_SCAN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+/// Short single-flight cache TTL for native catalogue reads shared by `/v1/models`,
+/// `local:<id>` chat turns, and `GET /api/auto-roles`.
+const NATIVE_PUBLISHED_TTL: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// Strict parser for [`NATIVE_SWITCH`]: unset, empty or `0` is off; `1` is on; anything else
 /// refuses startup.
@@ -80,8 +83,15 @@ pub fn startup_note(raw: Option<&str>) -> Option<String> {
 /// In-process state of the single native writer. Lookups never hold the map across I/O;
 /// distinct users have distinct commit mutexes. Generations are checked after file reads
 /// and again at publication, so a late prepared write cannot restore an older snapshot.
+type NativeCacheEntry = (u64, std::time::Instant, std::path::PathBuf, Published);
+
 #[derive(Default)]
-pub struct Writer(std::sync::Mutex<std::collections::HashMap<String, Arc<User>>>);
+pub struct Writer {
+    users: std::sync::Mutex<std::collections::HashMap<String, Arc<User>>>,
+    native_flight: tokio::sync::Mutex<()>,
+    native_cache: std::sync::Mutex<Option<NativeCacheEntry>>,
+    native_gen: std::sync::atomic::AtomicU64,
+}
 #[derive(Default)]
 struct User {
     generation: std::sync::atomic::AtomicU64,
@@ -89,13 +99,38 @@ struct User {
 }
 impl Writer {
     fn user(&self, id: &str) -> Arc<User> {
-        let mut users = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let mut users = self.users.lock().unwrap_or_else(|p| p.into_inner());
         // Lookups and reclamation share this mutex. A count of one means there
         // is no caller that can still read, stage, or publish with this fence.
         // Cloning the requested state before unlocking also prevents a racing
         // lookup from replacing it while the new operation is starting.
         users.retain(|_, state| Arc::strong_count(state) > 1);
         Arc::clone(users.entry(id.to_owned()).or_default())
+    }
+
+    fn cached_native(&self, generation: u64, data_dir: &Path) -> Option<Published> {
+        let guard = self.native_cache.lock().unwrap_or_else(|p| p.into_inner());
+        let (cached_gen, at, cached_dir, published) = guard.as_ref()?;
+        (*cached_gen == generation
+            && at.elapsed() < NATIVE_PUBLISHED_TTL
+            && cached_dir.as_path() == data_dir)
+            .then(|| published.clone())
+    }
+
+    fn store_native(&self, generation: u64, data_dir: &Path, published: Published) {
+        let mut guard = self.native_cache.lock().unwrap_or_else(|p| p.into_inner());
+        *guard = Some((
+            generation,
+            std::time::Instant::now(),
+            data_dir.to_path_buf(),
+            published,
+        ));
+    }
+
+    pub(crate) fn invalidate_native_cache(&self) {
+        self.native_gen
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        *self.native_cache.lock().unwrap_or_else(|p| p.into_inner()) = None;
     }
 }
 impl User {
@@ -131,11 +166,48 @@ impl User {
 
 /// What the snapshot says: the served catalogue (None: unknown), the roles on other machines and the
 /// machine models to list.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Published {
     pub catalogue: Option<Vec<String>>,
     pub machine_roles: Vec<String>,
     pub machine_models: Vec<JValue>,
+}
+
+/// Reads the current published catalogue and machine roles for `GET /api/auto-roles` and the
+/// `/v1` inference gateway. Under `NOEVIA_RUST_AUTO_ROLES_NATIVE=1` this coalesces concurrent
+/// native listings with a short single-flight cache; otherwise it wakes Node's demand-driven
+/// snapshot publisher via `snapshot-demand` so idle periods never cause `local:<id>` entries to vanish.
+pub(crate) async fn read_published(app: &Arc<App>, data_dir: &Path) -> Published {
+    if app.config.auto_roles_native {
+        use std::sync::atomic::Ordering;
+        let generation = app.auto_roles.native_gen.load(Ordering::Acquire);
+        if let Some(hit) = app.auto_roles.cached_native(generation, data_dir) {
+            return hit;
+        }
+        let _flight = app.auto_roles.native_flight.lock().await;
+        let generation = app.auto_roles.native_gen.load(Ordering::Acquire);
+        if let Some(hit) = app.auto_roles.cached_native(generation, data_dir) {
+            return hit;
+        }
+        let fresh = published_native(app, data_dir).await;
+        if fresh.catalogue.is_some()
+            && app.auto_roles.native_gen.load(Ordering::Acquire) == generation
+        {
+            app.auto_roles
+                .store_native(generation, data_dir, fresh.clone());
+        }
+        fresh
+    } else {
+        // Asks Node to publish (the demand marker); when it was idle the snapshot is waited for, up to
+        // two seconds, while the roles file is read.
+        let published_dir = data_dir.to_path_buf();
+        app.demand
+            .read(data_dir.to_path_buf(), move |now| {
+                published_checked(&published_dir, now)
+            })
+            .await
+            .unwrap_or_default()
+    }
 }
 
 /// The published state at `now_ms`; the default (catalogue unknown, nothing on machines) when the
@@ -412,19 +484,7 @@ pub async fn serve(
         )
         .await;
     }
-    let state = if app.config.auto_roles_native {
-        published_native(app, &data_dir).await
-    } else {
-        // Asks Node to publish (the demand marker); when it was idle the snapshot is waited for, up to
-        // two seconds, while the roles file is read.
-        let published_dir = data_dir.clone();
-        app.demand
-            .read(data_dir.clone(), move |now| {
-                published_checked(&published_dir, now)
-            })
-            .await
-            .unwrap_or_default()
-    };
+    let state = read_published(app, &data_dir).await;
     let writer = app.auto_roles.user(&user);
     let done = tokio::task::spawn_blocking(move || {
         let dir = server_projects::store::user_dir(&data_dir, &user).ok()?;
@@ -970,6 +1030,7 @@ async fn save(
             Ok(Err(Some(error))) => return bad(&error),
             _ => return unavailable(),
         };
+        app.auto_roles.invalidate_native_cache();
         return reply::json_text(
             StatusCode::OK,
             wtf16::stringify(&JValue::obj([
@@ -1308,10 +1369,11 @@ pub async fn clear_role_references(
         clear_all(&writer_app.auto_roles, &data_dir, &user, &name)
     })
     .await;
-    if !app.config.auto_roles_native
-        && node(app, "invalidate", &serde_json::json!({}))
-            .await
-            .is_none()
+    if app.config.auto_roles_native {
+        app.auto_roles.invalidate_native_cache();
+    } else if node(app, "invalidate", &serde_json::json!({}))
+        .await
+        .is_none()
     {
         return Err(());
     }
@@ -1611,7 +1673,7 @@ mod reclamation_tests {
             drop(writer.user(&format!("account-{number}")));
         }
         assert!(
-            writer.0.lock().unwrap().len() <= 1,
+            writer.users.lock().unwrap().len() <= 1,
             "completed accounts remain resident"
         );
     }
@@ -1666,7 +1728,7 @@ mod reclamation_tests {
             retired.upgrade().is_none(),
             "the completed fence was never reclaimed"
         );
-        assert!(writer.0.lock().unwrap().len() <= 1);
+        assert!(writer.users.lock().unwrap().len() <= 1);
     }
 }
 

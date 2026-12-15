@@ -47,7 +47,8 @@ test('the list shows each assistant with what it may do; an empty list and a fai
   await withDom(server, opts(failing, { hash: '#/chat' }), async (d) => {
     await mountShell(d);
     failing.failList = 'specialists';
-    await d.click(d.byText('section[aria-label="Surfaces"] button', 'Assistants'));
+    // Assistants has no sidebar row any more (L38 PR 3); it opens from a link, the search palette or the phone More sheet.
+    await d.act(async () => { d.w.location.hash = '#/assistants'; d.w.dispatchEvent(new d.w.HashChangeEvent('hashchange')); });
     await d.settle(150);
     assert.match(d.q('main [role=alert]').textContent, /Your assistants could not be loaded/);
     assert.doesNotMatch(d.text(), /boom|\/api\/|500/);

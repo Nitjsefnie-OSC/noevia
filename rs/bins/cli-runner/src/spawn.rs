@@ -32,7 +32,16 @@ pub fn child_env(cfg: &Config, cli: Cli, home: &Path, tty: bool) -> Vec<(String,
     if tty {
         env.push(("TERM".to_owned(), "xterm-256color".to_owned()));
     }
-    if let Some(proxy) = &cfg.https_proxy {
+    // Slice 1b: with the cli-egress proxy, each CLI goes out under its own grant (egress.rs), and a CLI without one
+    // gets no proxy (the runner's network has no other way out).
+    let proxy = match &cfg.egress_proxy {
+        Some(base) => cfg
+            .egress_tokens
+            .get(&cli)
+            .map(|token| crate::egress::proxy_url(base, token)),
+        None => cfg.https_proxy.clone(),
+    };
+    if let Some(proxy) = proxy {
         for k in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"] {
             env.push((k.to_owned(), proxy.clone()));
         }
@@ -112,6 +121,44 @@ pub fn command(
     cmd
 }
 
+/// Descriptors above stderr that this process would hand to anything it executes: those without
+/// close-on-exec, read from `/proc/self/fdinfo`. Rust opens everything close-on-exec, so any such
+/// descriptor was inherited from whatever started the runner (a build-slot lock, a socket). Nothing
+/// the runner starts may get one: it would reach every account's CLI and keep whatever it holds
+/// alive for as long as that CLI runs. Closing a raw descriptor needs `unsafe` (forbidden here), so
+/// the runner refuses to start with one, and the wrapper refuses to exec with one.
+pub fn inheritable_fds() -> std::io::Result<Vec<u32>> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir("/proc/self/fdinfo")? {
+        let e = e?;
+        let Some(fd) = e.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else {
+            continue;
+        };
+        if fd < 3 {
+            continue;
+        }
+        // Gone meanwhile (the directory listing's own descriptor): nothing to inherit.
+        let Ok(info) = std::fs::read_to_string(e.path()) else {
+            continue;
+        };
+        if survives_exec(&info) {
+            out.push(fd);
+        }
+    }
+    Ok(out)
+}
+
+/// Whether an fdinfo record describes a descriptor without close-on-exec (`O_CLOEXEC`, 0o2000000,
+/// in the octal `flags:` line). Unreadable flags count as surviving: refuse rather than guess.
+pub fn survives_exec(fdinfo: &str) -> bool {
+    const O_CLOEXEC: u32 = 0o2_000_000;
+    fdinfo
+        .lines()
+        .find_map(|l| l.strip_prefix("flags:"))
+        .and_then(|v| u32::from_str_radix(v.trim(), 8).ok())
+        .is_none_or(|f| f & O_CLOEXEC == 0)
+}
+
 /// The `__exec` wrapper, run as the account: session, controlling terminal, no new privileges,
 /// rlimits, then the official binary in place of this process. Returns only on failure.
 pub fn exec_child(args: &[OsString]) -> i32 {
@@ -171,6 +218,13 @@ pub fn exec_child(args: &[OsString]) -> i32 {
         .is_err()
         {
             eprintln!("cli-runner: setrlimit failed");
+            return 126;
+        }
+    }
+    match inheritable_fds() {
+        Ok(fds) if fds.is_empty() => {}
+        _ => {
+            eprintln!("cli-runner: an inherited descriptor would reach the CLI");
             return 126;
         }
     }
@@ -240,5 +294,93 @@ pub fn kill_leftovers(pid: u32) {
         .and_then(rustix::process::Pid::from_raw)
     {
         let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod fd_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_descriptor_without_close_on_exec_survives_exec() {
+        assert!(!survives_exec("pos:\t0\nflags:\t02000002\nmnt_id:\t15\n"));
+        assert!(!survives_exec("flags:\t02104002\n"));
+        assert!(survives_exec("pos:\t0\nflags:\t0100002\nmnt_id:\t15\n"));
+        assert!(survives_exec("flags:\t00\n"));
+        assert!(survives_exec("pos:\t0\n"), "no flags line: refuse");
+        assert!(survives_exec("flags:\tzz\n"), "unreadable flags: refuse");
+    }
+
+    #[test]
+    fn this_test_process_lists_its_descriptors() {
+        // cargo may hand the test binary a descriptor without close-on-exec; the listing must
+        // work and never name stdin, stdout or stderr.
+        assert!(inheritable_fds().unwrap().iter().all(|&fd| fd > 2));
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod egress_env_tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn proxy_of(env: &[(String, String)]) -> Option<String> {
+        let v: Vec<&String> = env
+            .iter()
+            .filter(|(k, _)| {
+                matches!(
+                    k.as_str(),
+                    "HTTPS_PROXY" | "https_proxy" | "HTTP_PROXY" | "http_proxy"
+                )
+            })
+            .map(|(_, v)| v)
+            .collect();
+        if v.is_empty() {
+            return None;
+        }
+        assert_eq!(v.len(), 4);
+        assert!(v.iter().all(|x| *x == v[0]));
+        Some(v[0].clone())
+    }
+
+    #[test]
+    fn each_cli_goes_out_with_its_own_grant_and_freebuff_not_at_all() {
+        let mut cfg = Config::defaults(
+            PathBuf::from("/h"),
+            PathBuf::from("/r"),
+            PathBuf::from("/b"),
+        );
+        cfg.egress_proxy = Some("http://cli-egress:8041".into());
+        cfg.egress_tokens.insert(Cli::Claude, "c".repeat(64));
+        cfg.egress_tokens.insert(Cli::Agy, "a".repeat(64));
+        let home = Path::new("/h/20001/x");
+        assert_eq!(
+            proxy_of(&child_env(&cfg, Cli::Claude, home, true)).unwrap(),
+            format!("http://cli:{}@cli-egress:8041", "c".repeat(64))
+        );
+        assert_eq!(
+            proxy_of(&child_env(&cfg, Cli::Agy, home, true)).unwrap(),
+            format!("http://cli:{}@cli-egress:8041", "a".repeat(64))
+        );
+        assert_eq!(proxy_of(&child_env(&cfg, Cli::Freebuff, home, true)), None);
+        // Without a token (grants not loaded) a CLI gets no proxy rather than an unauthenticated one.
+        cfg.egress_tokens.clear();
+        assert_eq!(proxy_of(&child_env(&cfg, Cli::Claude, home, true)), None);
+    }
+
+    #[test]
+    fn the_single_proxy_still_works_without_egress() {
+        let mut cfg = Config::defaults(
+            PathBuf::from("/h"),
+            PathBuf::from("/r"),
+            PathBuf::from("/b"),
+        );
+        cfg.https_proxy = Some("http://p:1".into());
+        assert_eq!(
+            proxy_of(&child_env(&cfg, Cli::Freebuff, Path::new("/h/1"), false)).as_deref(),
+            Some("http://p:1")
+        );
     }
 }

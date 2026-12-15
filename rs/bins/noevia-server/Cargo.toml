@@ -58,6 +58,7 @@ harness-client = ["dep:harness-client"]
 chrono = { version = "=0.4.45", default-features = false, features = ["std"] }
 chrono-tz = "=0.10.4"
 noevia-browser-sidecar = { path = "../noevia-browser-sidecar" }
+agent-schedule = { path = "../../crates/agent-schedule" }
 agent-status = { path = "../../crates/agent-status" }
 harness-client = { path = "../../crates/harness-client", optional = true }
 autotune-plan = { path = "../../crates/autotune-plan" }

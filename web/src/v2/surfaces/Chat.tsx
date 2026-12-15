@@ -1,6 +1,6 @@
 import { useCallback, useContext, useEffect, useRef, useState, type MouseEvent } from 'react';
 import {
-  ArrowDown, CalendarDays, Check, Cloud, ChevronLeft, ChevronRight, Copy, Info, Lightbulb, Pencil, PenLine, Play, RotateCcw, Server, Square, UtensilsCrossed, Wifi, Wrench, type LucideIcon,
+  ArrowDown, CalendarDays, Check, Cloud, ChevronLeft, ChevronRight, Copy, Info, Lightbulb, Pencil, PenLine, Play, RotateCcw, Square, Wrench, type LucideIcon,
 } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Composer } from '../components/Composer';
@@ -25,14 +25,9 @@ import { Later, lazyNamed } from '../shell/lazy';
 const TaskCard = lazyNamed(() => import('../components/TaskCard'), 'TaskCard');
 const PageSaveCard = lazyNamed(() => import('../components/PageSaveCard'), 'PageSaveCard');
 const StoppedPageSaveNote = lazyNamed(() => import('../components/PageSaveCard'), 'StoppedPageSaveNote');
-import { ModeCaption, ModeToggle } from '../components/ModeSwitch';
-import { useTaskAccess } from '../data/task-access';
-import { decideDispatch, modeWithAccess, sessionMode, switchNeedsNewSession, wireMode, type ChatMode } from '../../shared/chat-mode';
 import { senderLabelText } from '../lib/sender-label';
 import { isEmptyAnswer } from '../lib/reply-retry';
-import { modeName } from '../components/ModeSwitch';
 import { showDirectionControls } from '../../shared/visible-controls';
-import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '../components/ui/alert-dialog';
 import { FrameChips } from '../components/FrameChips';
 import { useChatFrame } from '../data/chat-frame';
 import { useFeature } from '../data/features';
@@ -49,10 +44,8 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../componen
 import { SurfaceLayout } from '../shell/SurfaceLayout';
 import { go, useSubroute } from '../shell/routes';
 import { ShellContext, useShell } from '../shell/shell-context';
-import { SUGGESTIONS } from '../data/mock';
 import { useSession } from '../data/session';
 import { fetchHealth, fetchInstalledModels } from '../../shared/api';
-import { useShowUnfinished } from '../lib/unfinished';
 import { useWorkspace } from '../data/workspace';
 import { uid, useChat } from '../data/use-chat';
 import { useChatModelChoice, useProjectIsLocal, useProjectUsesDefaultProvider } from '../data/chat-model-choice';
@@ -63,17 +56,16 @@ import '../i18n/common';
 import '../i18n/chat';
 import { useT, type Translate } from '../i18n';
 import { MarkdownPreview } from '../../shared/markdown-preview';
-import { Badge } from '../components/ui/badge';
 import { linkParts, parseSearchResults, publicRead, readableResult, sourceChips, webSources } from '../../shared/source-chips';
 import { GenUi } from '../genui/Renderer';
 import { validateSpec } from '../genui/schema';
 import type { Message, Project, ToolCallView } from '../../shared/types';
 
-const SUGGESTION_ICON: Record<(typeof SUGGESTIONS)[number]['icon'] | 'explain' | 'write' | 'week', LucideIcon> = {
-  lab: Server, plan: UtensilsCrossed, fix: Wifi, explain: Lightbulb, write: PenLine, week: CalendarDays,
+const SUGGESTION_ICON: Record<(typeof STARTERS)[number]['icon'], LucideIcon> = {
+  explain: Lightbulb, write: PenLine, week: CalendarDays,
 };
 
-/** What a new person sees on the chat home: generic starters. The sample rows about one person's HomeLab, meals and Wi-Fi (data/mock.ts) come back only with "Show unfinished features". */
+/** What a person sees on the chat home: generic starters. */
 export const STARTERS = [
   { id: 's1', icon: 'explain', text: 'chat.starter.explain' },
   { id: 's2', icon: 'write', text: 'chat.starter.write' },
@@ -86,17 +78,6 @@ function greeting(t: Translate, name: string) {
   if (h < 12) return t('chat.greeting.morning', { name });
   if (h < 18) return t('chat.greeting.afternoon', { name });
   return t('chat.greeting.evening', { name });
-}
-
-/** G1 Chat / Agent segment: under the empty composer by default, or in the top bar (Settings → Layout). */
-function ModeSegment() {
-  const t = useT();
-  return (
-    <div role="tablist" aria-label={t('chat.mode.label')} className="inline-flex rounded-full bg-surface p-1 text-sm shadow-raised">
-      <button type="button" role="tab" aria-selected className="h-7 rounded-full bg-selected px-4 font-medium">{t('chat.mode.chat')}</button>
-      <button type="button" role="tab" aria-selected={false} onClick={() => go('agents', 'feed')} className="h-7 rounded-full px-4 text-fg-muted hover:text-fg">{t('chat.mode.agent')}</button>
-    </div>
-  );
 }
 
 function CopyButton({ text, label }: { text: string; label?: string }) {
@@ -278,27 +259,25 @@ export function ThinkingPanel({ m, live }: { m: { content?: string; reasoning?: 
 }
 
 /** The card a reply carries (plan §4.4, §5). With the `generativeUi` switch on it is drawn and can be answered while its reply is the last
- *  turn; once another turn follows, or the server closed it, it reads "Not answered". With the switch off it is its plain text (a
- *  front-end preview with Show unfinished). A spec that does not pass the check shows the text too. */
+ *  turn; once another turn follows, or the server closed it, it reads "Not answered". With the switch off it is its plain text.
+ *  A spec that does not pass the check shows the text too. */
 function ReplyCard({ m, last, live, chat }: { m: Message; last: boolean; live: boolean; chat: ChatApi }) {
   const t = useT();
-  const unfinished = useShowUnfinished();
   const ui = m.ui!;
   const drawable = ui.v === 1 && ui.spec !== undefined;
   // #342: a card this page does not draw (the switch is off) is unavailable here, not broken.
   const fallback = ui.fallback || (m.content ? undefined : t(drawable && !chat.genUi ? 'chat.ui.unavailable' : 'chat.ui.failed'));
   if (drawable && chat.genUi) {
-    return <GenUi uiId={ui.uiId} spec={ui.spec} fallback={fallback} untrusted={ui.untrusted} experimental={unfinished}
+    return <GenUi uiId={ui.uiId} spec={ui.spec} fallback={fallback} untrusted={ui.untrusted}
       answer={m.uiAnswered} answerPending={m.uiAnswerPending} closed={m.uiClosed || (!last && !m.uiAnswered)} waiting={live}
       onAnswer={(answer, line) => chat.answerUi(m.id, answer, line)} />;
   }
-  if (drawable && unfinished) return <GenUi uiId={ui.uiId} spec={ui.spec} fallback={fallback} untrusted={ui.untrusted} experimental preview />;
   return fallback ? <div data-genui="fallback" dir="auto" className="whitespace-pre-wrap break-words text-sm text-fg-muted">{fallback}</div> : null;
 }
 
 /** What the chat's polite announcer says when a card arrives: one line, never the card's content. */
-function cardAnnouncement(t: Translate, spec: unknown, experimental: boolean): string {
-  const r = validateSpec(spec, { experimental });
+function cardAnnouncement(t: Translate, spec: unknown): string {
+  const r = validateSpec(spec);
   if (!r.ok) return '';
   const types = r.spec.nodes.map((n) => n.type);
   if (types.some((x) => x === 'choices' || x === 'confirm' || x === 'form')) return t('chat.genui.announce.question');
@@ -484,13 +463,13 @@ function keepMessageFocus(e: MouseEvent<HTMLDivElement>) {
 
 export function ChatSurface() {
   const t = useT();
-  const { layout, isMobile } = useShell();
+  const { layout } = useShell();
   const { user } = useSession();
-  const { chats, projects, loaded, refresh, patchChat } = useWorkspace();
+  const { chats, projects, loaded, refresh } = useWorkspace();
   const sub = useSubroute();
   const [freshId, setFreshId] = useState(uid);
-  // C27: a new session started from a chat that had messages (to switch Chat/Task) keeps the project and mode it was started for.
-  const [fresh, setFresh] = useState<{ chatId: string; projectId: string | null; mode: ChatMode } | null>(null);
+  // A new session started from a chat that is too long to save more of keeps its project.
+  const [fresh, setFresh] = useState<{ chatId: string; projectId: string | null } | null>(null);
   const keepFresh = useRef(false);
   useEffect(() => { if (!sub) { if (keepFresh.current) keepFresh.current = false; else setFreshId(uid()); } }, [sub]);
   const chatId = sub || freshId;
@@ -521,10 +500,6 @@ export function ChatSurface() {
   const attachProject = project ?? projects.find((p) => p.id === (started?.projectId ?? freshHere?.projectId)) ?? null;
   const attachments = useChatAttachments(chatId, attachProject, refresh);
   const drop = useFileDrop((files) => void attachments.addFiles(files.map((f) => { const n = pastedName(f); return n === f.name ? f : new File([f], n, { type: f.type }); })), chat.streaming || attachments.busy);
-  // The top bar has no centre slot on phones, so the segment stays under the composer there.
-  // The Chat | Agent segment is only a link to Agents, not a mode: it belongs to the unfinished features.
-  const unfinished = useShowUnfinished();
-  const segmentInTopbar = unfinished && layout.modeSwitch === 'topbar' && !isMobile;
   const { messages } = chat;
   const empty = messages.length === 0 && !chat.loading && !chat.historyFailed;
   const composerTextareaRef = useRef<HTMLTextAreaElement>(null);
@@ -560,35 +535,21 @@ export function ChatSurface() {
     for (const m of messages) {
       if (m.role !== 'assistant' || !m.ui || announced.current.ids.has(m.ui.uiId)) continue;
       announced.current.ids.add(m.ui.uiId);
-      const line = m.uiLive ? cardAnnouncement(t, m.ui.spec, unfinished) : '';
+      const line = m.uiLive ? cardAnnouncement(t, m.ui.spec) : '';
       if (line) setAnnouncement(line);
     }
-  }, [chatId, messages, chat.genUi, unfinished, t]);
+  }, [chatId, messages, chat.genUi, t]);
   // C28: a skill pinned to the next message. Reset when the chat or its project changes, after a send, and when the skill is no longer offered.
   const [skillPin, setSkillPin] = useState('');
   const skillOptions = useSkillPinOptions(project?.id ?? null, `${project?.updatedAt ?? ''}:${chat.streaming}`, true);
   useEffect(() => { setSkillPin(''); }, [chatId, project?.id]);
   useEffect(() => { if (skillPin && !skillOptions.some((o) => o.value === skillPin)) setSkillPin(''); }, [skillOptions, skillPin]);
-  // C27: Chat or Task for the next message (administrators, code harness on, inside a project).
-  const taskProjectId = row?.projectId ?? started?.projectId ?? freshHere?.projectId ?? null;
-  const access = useTaskAccess(taskProjectId);
-  const [askedMode, setAskedMode] = useState<ChatMode | undefined>(undefined);
-  useEffect(() => { setAskedMode(undefined); }, [chatId]);
-  const mode = modeWithAccess(sessionMode(row?.mode, askedMode ?? freshHere?.mode), access);
-  const [repoChoice, setRepoChoice] = useState<string | null>(null);
-  const repository = repoChoice && access.repositories.includes(repoChoice) ? repoChoice : access.repositories[0] ?? null;
-  const [confirmMode, setConfirmMode] = useState<ChatMode | null>(null);
-  const chooseMode = (next: ChatMode) => {
-    if (next === mode) return;
-    if (switchNeedsNewSession(messages.length, mode, next)) { setConfirmMode(next); return; }
-    setAskedMode(next);
-    if (row) void patchChat(row, { mode: wireMode(next) }).catch(() => undefined);
-  };
-  const startNewSession = (next: ChatMode) => {
-    setConfirmMode(null);
+  // The project a new session started from the "too long" notice stays in.
+  const sessionProjectId = row?.projectId ?? started?.projectId ?? freshHere?.projectId ?? null;
+  const startNewSession = () => {
     const id = uid();
     keepFresh.current = true;
-    setFresh({ chatId: id, projectId: taskProjectId, mode: next });
+    setFresh({ chatId: id, projectId: sessionProjectId });
     setFreshId(id);
     go('chat');
   };
@@ -664,12 +625,9 @@ export function ChatSurface() {
     if (!sub) window.history.replaceState(window.history.state, '', `#/chat/${chatId}`);
     stick.current = true;
     away.current = false;
-    // C27: a Task starts a coding task in the chosen repository instead of a chat reply. A Task that cannot run is sent as Chat, with a note.
-    const decision = decideDispatch({ mode, harnessEnabled: access.harnessEnabled, canUseCode: access.canUseCode, projectId: taskProjectId, repository });
-    if (decision.harness === 'codeTask' && repository && taskProjectId) { void chat.sendTask(text, repository, taskProjectId); return; }
     // C17: a new chat's first message also asks for a suggested project and tags; it never delays the reply.
     if (messages.length === 0) void frame.suggest(chatId, text, project?.id ?? started?.projectId ?? null);
-    void chat.send(text, undefined, { ...turn, ...(skillPin ? { skill: skillPin as SkillPin } : {}), ...(decision.notice ? { notice: decision.notice } : {}) });
+    void chat.send(text, undefined, { ...turn, ...(skillPin ? { skill: skillPin as SkillPin } : {}) });
     setSkillPin('');
   };
   // The queue's own sends go through send() too, and are told whether a turn actually began (so nothing leaves the queue unsent).
@@ -742,7 +700,7 @@ export function ChatSurface() {
   const title = row?.title || (empty ? t('chat.title.new') : messages.find((m) => m.role === 'user')?.content.slice(0, 60) || t('chat.title.fallback'));
 
   return (
-    <SurfaceLayout title={title} actions={chatActions} center={segmentInTopbar ? <ModeSegment /> : undefined} compose={empty ? undefined : () => go('chat')} bare>
+    <SurfaceLayout title={title} actions={chatActions} compose={empty ? undefined : () => go('chat')} bare>
       <div className="relative flex min-h-0 flex-1 flex-col" data-drop={drop.over || undefined} {...(missing ? {} : drop.dropProps)}>
       {missing ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 text-sm text-fg-muted">
@@ -766,12 +724,11 @@ export function ChatSurface() {
                 </p>
               )}
               {healthBanner}
-              <Composer placeholder={t('chat.homePlaceholder')} onSend={send} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} webChat={{ chatId, home: chatHome }} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} chips={<ModeToggle mode={mode} access={access} projectId={taskProjectId} disabled={chat.streaming || context.busy} onChoose={chooseMode} />} inline={<ModeCaption mode={mode} access={access} projectId={taskProjectId} repository={repository} disabled={chat.streaming} onRepository={setRepoChoice} freeChatHint />} />
-              {unfinished && layout.modeSwitch !== 'hidden' && !segmentInTopbar && <ModeSegment />}
+              <Composer placeholder={t('chat.homePlaceholder')} onSend={send} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} toolsChat={{ chatId, home: chatHome }} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} />
               {layout.suggestions === 'show' && <ul aria-label={t('chat.suggestions')} className="suggest">
-                {(unfinished ? SUGGESTIONS : STARTERS).map((g) => {
+                {STARTERS.map((g) => {
                   const Icon = SUGGESTION_ICON[g.icon];
-                  const text = 'text' in g && g.text.startsWith('chat.') ? t(g.text as Parameters<typeof t>[0]) : g.text;
+                  const text = t(g.text);
                   return (
                     <li key={g.id}>
                       <button
@@ -780,7 +737,6 @@ export function ChatSurface() {
                       >
                         <Icon className="i" strokeWidth={1.6} />
                         <span className="grow">{text}</span>
-                        {unfinished && <Badge variant="outline">{t('chat.sample')}</Badge>}
                       </button>
                     </li>
                   );
@@ -828,14 +784,14 @@ export function ChatSurface() {
             // #311: the server will not save more of this chat. Not an error: the chat is kept; the next message goes to a new chat (same project).
             <div role="status" className="flex flex-wrap items-center justify-center gap-x-3 gap-y-2 px-4 pb-2 text-center text-sm text-fg-muted">
               <p>{t('chat.tooLong')}</p>
-              <Button size="sm" variant="secondary" onClick={() => startNewSession(mode)}>{t('chat.startNew')}</Button>
+              <Button size="sm" variant="secondary" onClick={() => startNewSession()}>{t('chat.startNew')}</Button>
             </div>
           ) : chat.saveError && <p role="status" className="px-4 pb-1 text-center text-xs text-danger">{chat.saveError}</p>}
           <div className="dock print:hidden">
             {/* A chat whose history did not load, or that is too long to save more of, cannot take a message: inert, so nothing typed here is sent and lost. The line above says why. */}
             {healthBanner && <div className="mb-2">{healthBanner}</div>}
             <div inert={chat.historyFailed || chat.tooLong} className={chat.historyFailed || chat.tooLong ? 'opacity-50' : undefined}>
-              <ContextMeter state={context} /><Composer onSend={send} streaming={chat.streaming} onStop={chat.stop} textareaRef={composerTextareaRef} onBeforeStop={steerQueueActive ? steerQueue.pauseDrain : undefined} onQueue={steerQueueActive ? steerQueue.enqueue : undefined} onSteer={steerQueueActive ? steerQueue.steer : undefined} steerQueueBusy={steerQueueActive ? steerQueue.busy : false} aboveBox={steerQueueActive ? <QueueStrip enabled={steerQueueActive} chatKey={chatId} items={steerQueue.items} paused={steerQueue.paused} streaming={chat.streaming} busy={steerQueue.busy} status={steerQueue.status} error={steerQueue.error} onEditingChange={steerQueue.setEditing} onFocusComposer={focusComposer} onEdit={steerQueue.editItem} onMove={steerQueue.moveItem} onPromote={steerQueue.promoteItem} onRemove={steerQueue.removeItem} onClear={steerQueue.clearAll} onDrainNext={steerQueue.drainNext} /> : undefined} busy={context.busy} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} webChat={{ chatId, home: chatHome }} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} chips={<ModeToggle mode={mode} access={access} projectId={taskProjectId} disabled={chat.streaming || context.busy} onChoose={chooseMode} />} inline={<ModeCaption mode={mode} access={access} projectId={taskProjectId} repository={repository} disabled={chat.streaming} onRepository={setRepoChoice} />} />
+              <ContextMeter state={context} /><Composer onSend={send} streaming={chat.streaming} onStop={chat.stop} textareaRef={composerTextareaRef} onBeforeStop={steerQueueActive ? steerQueue.pauseDrain : undefined} onQueue={steerQueueActive ? steerQueue.enqueue : undefined} onSteer={steerQueueActive ? steerQueue.steer : undefined} steerQueueBusy={steerQueueActive ? steerQueue.busy : false} aboveBox={steerQueueActive ? <QueueStrip enabled={steerQueueActive} chatKey={chatId} items={steerQueue.items} paused={steerQueue.paused} streaming={chat.streaming} busy={steerQueue.busy} status={steerQueue.status} error={steerQueue.error} onEditingChange={steerQueue.setEditing} onFocusComposer={focusComposer} onEdit={steerQueue.editItem} onMove={steerQueue.moveItem} onPromote={steerQueue.promoteItem} onRemove={steerQueue.removeItem} onClear={steerQueue.clearAll} onDrainNext={steerQueue.drainNext} /> : undefined} busy={context.busy} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} toolsChat={{ chatId, home: chatHome }} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} />
             </div>
           </div>
         </>
@@ -846,18 +802,6 @@ export function ChatSurface() {
         </div>
       )}
       </div>
-      <AlertDialog open={confirmMode !== null} onOpenChange={(o) => { if (!o) setConfirmMode(null); }}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('chat.newSession.title', { mode: confirmMode ? modeName(t, confirmMode) : '' })}</AlertDialogTitle>
-            <AlertDialogDescription>{t('chat.newSession.body', { mode: confirmMode ? modeName(t, confirmMode) : '', current: modeName(t, mode) })}</AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t('chat.newSession.keep', { mode: modeName(t, mode) })}</AlertDialogCancel>
-            <AlertDialogAction onClick={() => { if (confirmMode) startNewSession(confirmMode); }}>{t('chat.newSession.start')}</AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
     </SurfaceLayout>
   );
 }

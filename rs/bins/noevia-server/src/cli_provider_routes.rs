@@ -14,6 +14,12 @@
 //! - Error bodies never carry tokens, home paths, CLI stderr or a sign-in URL.
 //! - The sign-in terminal is SSE down (`GET …/login/{id}/events`) and gated POSTs up
 //!   (`input`, `resize`, `cancel`); PTY bytes are relayed, never logged or kept here.
+//! - Slice 3b, behind `cliTurns` as well: `POST …/claude/turn` runs one owner-started turn in the caller's own
+//!   signed-in Claude Code (the runner's per-account sidecar) and answers SSE: `data: {"t":"turn","ev":{…}}` per event,
+//!   then `data: {"t":"end"}`. `POST …/claude/turn/cancel` stops it; a browser that goes away mid-turn cancels it too.
+//!   The body is exactly `{prompt, model?, effort?}`: any other field (a space, a project, a chat, Diary data) is 400,
+//!   so nothing but what the person typed reaches the CLI. A person at a browser only (session + Origin + CSRF; a
+//!   device token is refused); no schedule, background job or `/v1` caller can start one. The prompt is never logged.
 
 use crate::{identity, reply, App};
 use axum::body::Body;
@@ -21,7 +27,7 @@ use axum::http::{header, HeaderMap, HeaderValue, Method, Request, Response, Stat
 use axum::response::IntoResponse;
 use cli_runner_proto::{
     Answer, Capability, Cli, Event, ExitReason, Facts, Op, Refusal, Request as RunnerRequest,
-    MAX_INPUT_BYTES,
+    TurnLine, TurnRequest, MAX_INPUT_BYTES, MAX_TURN_PROMPT,
 };
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
@@ -39,6 +45,23 @@ const PING: Duration = Duration::from_secs(20);
 const CAP_MS: i64 = 30_000;
 /// The most an input or resize body may be before it is refused unread.
 const BODY_LIMIT: usize = 16 * 1024;
+/// The most a turn body may be (the prompt's own limit is checked after parsing).
+const TURN_BODY_LIMIT: usize = MAX_TURN_PROMPT + 4 * 1024;
+/// A turn's keep-alive: short, because a write is how a browser that went away is noticed (and its turn cancelled).
+const TURN_PING: Duration = Duration::from_secs(1);
+/// How long a turn may take to start: the runner may first start the account's sidecar (up to 15 s), then the CLI.
+const TURN_START_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// A turn's body: exactly these fields (`deny_unknown_fields`), so no space, project, chat or Diary data rides along.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TurnBody {
+    prompt: String,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    effort: Option<String>,
+}
 
 /// Where the runner listens and its key file.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,6 +101,10 @@ enum Target {
     Input(Cli, String),
     Resize(Cli, String),
     Cancel(Cli, String),
+    /// `POST …/claude/turn` (slice 3b).
+    Turn(Cli),
+    /// `POST …/claude/turn/cancel`.
+    TurnCancel(Cli),
 }
 
 impl Target {
@@ -102,6 +129,9 @@ impl Target {
             [_, "login", _, "input"] => Target::Input(cli, login(2)?),
             [_, "login", _, "resize"] => Target::Resize(cli, login(2)?),
             [_, "login", _, "cancel"] => Target::Cancel(cli, login(2)?),
+            // Turns are Claude's only, for now (agy: slice 4, Codex: slice 8).
+            [_, "turn"] if cli == Cli::Claude => Target::Turn(cli),
+            [_, "turn", "cancel"] if cli == Cli::Claude => Target::TurnCancel(cli),
             _ => return None,
         })
     }
@@ -181,6 +211,11 @@ fn refused(r: Refusal) -> Response<Body> {
             StatusCode::INTERNAL_SERVER_ERROR,
             "Something went wrong with the sign-in.",
             "internal",
+        ),
+        Refusal::Unavailable => coded(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "This program cannot reach its provider from this server right now.",
+            "provider_unreachable",
         ),
     }
 }
@@ -272,12 +307,22 @@ async fn call(
     cli: Option<Cli>,
     req: RunnerRequest,
 ) -> Result<Conn, CallError> {
+    call_within(RUNNER_TIMEOUT, paths, user, op, cli, req).await
+}
+
+async fn call_within(
+    limit: Duration,
+    paths: &RunnerPaths,
+    user: &str,
+    op: Op,
+    cli: Option<Cli>,
+    req: RunnerRequest,
+) -> Result<Conn, CallError> {
     // A runner that restarted made a new key: one more try with the key read again.
     for attempt in 0..2 {
-        let conn =
-            tokio::time::timeout(RUNNER_TIMEOUT, call_once(paths, user, op, cli, req.clone()))
-                .await
-                .map_err(|_| CallError::Timeout)??;
+        let conn = tokio::time::timeout(limit, call_once(paths, user, op, cli, req.clone()))
+            .await
+            .map_err(|_| CallError::Timeout)??;
         if conn.answer.refusal == Some(Refusal::Forbidden) && attempt == 0 {
             continue;
         }
@@ -338,10 +383,11 @@ fn call_failed(e: CallError) -> Response<Body> {
 
 /// A JSON body of at most [`BODY_LIMIT`] bytes (`Err`: its response).
 async fn json_body(body: Body) -> Result<Value, Box<Response<Body>>> {
-    let bytes = match http_body_util::Limited::new(body, BODY_LIMIT)
-        .collect()
-        .await
-    {
+    json_body_within(body, BODY_LIMIT).await
+}
+
+async fn json_body_within(body: Body, limit: usize) -> Result<Value, Box<Response<Body>>> {
+    let bytes = match http_body_util::Limited::new(body, limit).collect().await {
         Ok(c) => c.to_bytes(),
         Err(e) if e.is::<http_body_util::LengthLimitError>() => return Err(Box::new(too_large())),
         Err(_) => return Err(Box::new(refused(Refusal::BadRequest))),
@@ -373,6 +419,9 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
     let Some(target) = Target::parse(&path) else {
         return not_found();
     };
+    if matches!(target, Target::Turn(_) | Target::TurnCancel(_)) && !app.config.cli_turns {
+        return not_found();
+    }
     if !target.takes(&method) {
         let mut res = reply::json(
             StatusCode::METHOD_NOT_ALLOWED,
@@ -538,7 +587,134 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         Target::Events(cli, login) => {
             events(&paths, &user, cli, login, &parts.headers, parts.uri.query()).await
         }
+        Target::Turn(cli) => {
+            let v = match json_body_within(body, TURN_BODY_LIMIT).await {
+                Ok(v) => v,
+                Err(res) => return *res,
+            };
+            let Ok(t) = serde_json::from_value::<TurnBody>(v) else {
+                return refused(Refusal::BadRequest);
+            };
+            let turn = TurnRequest {
+                prompt: t.prompt,
+                model: t.model,
+                effort: t.effort,
+            };
+            if !turn.is_valid() {
+                return refused(Refusal::BadRequest);
+            }
+            turn_stream(&paths, &user, cli, turn).await
+        }
+        Target::TurnCancel(cli) => {
+            match call(
+                &paths,
+                &user,
+                Op::TurnCancel,
+                Some(cli),
+                RunnerRequest::default(),
+            )
+            .await
+            {
+                Ok(c) if c.answer.ok => no_content(),
+                Ok(c) => refused(c.answer.refusal.unwrap_or(Refusal::Internal)),
+                Err(e) => call_failed(e),
+            }
+        }
     }
+}
+
+/// One owner-started turn, relayed as SSE (see the module notes). A browser that goes away before the end cancels the
+/// turn in the runner, so a closed tab never leaves the CLI working.
+async fn turn_stream(
+    paths: &RunnerPaths,
+    user: &str,
+    cli: Cli,
+    turn: TurnRequest,
+) -> Response<Body> {
+    let req = RunnerRequest {
+        turn: Some(turn),
+        ..RunnerRequest::default()
+    };
+    let conn = match call_within(TURN_START_TIMEOUT, paths, user, Op::Turn, Some(cli), req).await {
+        Ok(c) if c.answer.ok => c,
+        Ok(c) => return refused(c.answer.refusal.unwrap_or(Refusal::Internal)),
+        Err(e) => return call_failed(e),
+    };
+    let (tx, rx) = tokio::sync::mpsc::channel::<bytes::Bytes>(32);
+    let (paths, user) = (paths.clone(), user.to_owned());
+    tokio::spawn(async move {
+        let mut lines = conn.rest.lines();
+        let mut ping = tokio::time::interval(TURN_PING);
+        ping.tick().await;
+        let (mut ended, mut gone) = (false, false);
+        loop {
+            tokio::select! {
+                line = lines.next_line() => {
+                    let Ok(Some(line)) = line else { break };
+                    let Ok(l) = serde_json::from_str::<TurnLine>(&line) else { break };
+                    let data = match l {
+                        TurnLine::Turn { ev } => json!({"t": "turn", "ev": ev}),
+                        TurnLine::End => {
+                            ended = true;
+                            json!({"t": "end"})
+                        }
+                    };
+                    if tx.send(bytes::Bytes::from(format!("data: {data}\n\n"))).await.is_err() {
+                        gone = true;
+                        break;
+                    }
+                    if ended {
+                        break;
+                    }
+                }
+                _ = ping.tick() => {
+                    if tx.send(bytes::Bytes::from_static(b": ping\n\n")).await.is_err() {
+                        gone = true;
+                        break;
+                    }
+                }
+                () = tx.closed() => {
+                    gone = true;
+                    break;
+                }
+            }
+        }
+        drop(lines);
+        if gone && !ended {
+            let _ = call(
+                &paths,
+                &user,
+                Op::TurnCancel,
+                Some(cli),
+                RunnerRequest::default(),
+            )
+            .await;
+        }
+    });
+    sse_response(rx)
+}
+
+/// An SSE response fed by `rx`.
+fn sse_response(rx: tokio::sync::mpsc::Receiver<bytes::Bytes>) -> Response<Body> {
+    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|b| (Ok::<_, std::io::Error>(b), rx))
+    });
+    let mut res = Response::new(Body::from_stream(stream));
+    let h = res.headers_mut();
+    reply::security_headers(h, true);
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/event-stream"),
+    );
+    h.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-cache, no-transform"),
+    );
+    h.insert(
+        header::HeaderName::from_static("x-accel-buffering"),
+        HeaderValue::from_static("no"),
+    );
+    res
 }
 
 /// `Last-Event-ID`, else `?after=`.
@@ -631,25 +807,7 @@ async fn events(
             }
         }
     });
-    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
-        rx.recv().await.map(|b| (Ok::<_, std::io::Error>(b), rx))
-    });
-    let mut res = Response::new(Body::from_stream(stream));
-    let h = res.headers_mut();
-    reply::security_headers(h, true);
-    h.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("text/event-stream"),
-    );
-    h.insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("no-cache, no-transform"),
-    );
-    h.insert(
-        header::HeaderName::from_static("x-accel-buffering"),
-        HeaderValue::from_static("no"),
-    );
-    res
+    sse_response(rx)
 }
 
 /// The runner could not wipe an account (unreachable, or it refused).
@@ -673,6 +831,38 @@ pub async fn wipe(app: &App, user: &str) -> Result<(), WipeFailed> {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turns_are_claude_s_two_post_paths_and_take_exactly_three_fields() {
+        assert_eq!(
+            Target::parse("/api/cli-providers/claude/turn"),
+            Some(Target::Turn(Cli::Claude))
+        );
+        assert_eq!(
+            Target::parse("/api/cli-providers/claude/turn/cancel"),
+            Some(Target::TurnCancel(Cli::Claude))
+        );
+        for bad in [
+            "/api/cli-providers/agy/turn",
+            "/api/cli-providers/codex/turn",
+            "/api/cli-providers/claude/turn/x",
+            "/api/cli-providers/claude/turns",
+        ] {
+            assert_eq!(Target::parse(bad), None, "{bad}");
+        }
+        assert!(Target::Turn(Cli::Claude).takes(&Method::POST));
+        assert!(!Target::Turn(Cli::Claude).takes(&Method::GET));
+        assert_eq!(Target::TurnCancel(Cli::Claude).allow(), "POST");
+        let parse = |v: Value| serde_json::from_value::<TurnBody>(v).is_ok();
+        assert!(parse(json!({"prompt": "hi"})));
+        assert!(parse(
+            json!({"prompt": "hi", "model": "sonnet", "effort": "low"})
+        ));
+        for extra in ["space", "projectId", "chatId", "diary", "context", "tools"] {
+            assert!(!parse(json!({"prompt": "hi", extra: "x"})), "{extra}");
+        }
+        assert!(!parse(json!({})), "a prompt is needed");
+    }
 
     #[test]
     fn paths_parse_to_their_targets_and_nothing_else() {

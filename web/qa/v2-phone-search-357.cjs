@@ -76,19 +76,20 @@ async function phoneRun(browser) {
   const closeBox = await dlg.getByRole('button', { name: 'Close', exact: true }).boundingBox();
   const fmt = (b) => (b ? `${Math.round(b.x)},${Math.round(b.y)} ${Math.round(b.width)}x${Math.round(b.height)}` : 'none');
   check(Boolean(box && closeBox && (box.x + box.width <= closeBox.x + 1 || box.y + box.height <= closeBox.y + 1)), `390: the Search button hit area does not overlap the sheet Close button (search ${fmt(box)}, close ${fmt(closeBox)})`);
-  const fieldSel = 'input[aria-label^="Search chats"]';
-  check((await dlg.locator(fieldSel).count()) === 0, '390: the filter field is closed until the button is tapped');
   check((await dlg.getByText(MATCH).count()) > 0 && (await dlg.getByText(OTHER).count()) > 0, '390: both synthetic chats are listed before searching');
   await shot(p, '390-drawer-search-button');
 
+  // L38 PR 3: the rail's Search opens the one command palette (the same box as Ctrl/Cmd+K), no inline filter field.
   await search.tap();
-  const input = dlg.locator(fieldSel);
+  const input = p.locator('input[data-palette-input]');
   await input.waitFor({ state: 'visible', timeout: 5000 });
   const focused = await input.evaluate((el) => el === document.activeElement);
-  check(focused, '390: a tap on Search chats opens the filter field with focus in it (no keyboard shortcut used)');
+  check(focused, '390: a tap on Search chats opens the palette with focus in it (no keyboard shortcut used)');
   await p.keyboard.type('grocery');
   await p.waitForTimeout(500);
-  check((await dlg.getByText(MATCH).count()) > 0 && (await dlg.getByText(OTHER).count()) === 0, '390: typing "grocery" leaves only the matching chat');
+  const rows = p.locator('[data-palette-item]');
+  const texts = await rows.allInnerTexts();
+  check(texts.some((t) => t.includes(MATCH)) && !texts.some((t) => t.includes(OTHER)), `390: typing "grocery" leaves only the matching chat (${texts.map((t) => t.split('\n')[0]).join(' | ')})`);
   await shot(p, '390-drawer-search-results');
 
   check(pageErrors.length === 0, `390: 0 pageerrors (${pageErrors.join(' | ') || 'none'})`);
@@ -109,9 +110,9 @@ async function desktopRun(browser) {
   const railSearch = nav.getByRole('button', { name: 'Search chats' });
   check((await railSearch.count()) === 1, '1280: exactly one Search chats button (the rail header), none added by the phone drawer');
   await railSearch.click();
-  const input = nav.locator('input[aria-label^="Search chats"]');
+  const input = p.locator('input[data-palette-input]');
   await input.waitFor({ state: 'visible', timeout: 5000 });
-  check(await input.evaluate((el) => el === document.activeElement), '1280: the rail Search button still opens and focuses the filter field');
+  check(await input.evaluate((el) => el === document.activeElement), '1280: the rail Search button opens the palette with focus in it');
   check(pageErrors.length === 0, `1280: 0 pageerrors (${pageErrors.join(' | ') || 'none'})`);
   await ctx.close();
 }

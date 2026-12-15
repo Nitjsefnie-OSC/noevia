@@ -54,9 +54,12 @@ export interface SlotPolicy {
 export type SlotSource = 'stored' | 'seeded' | 'unset';
 /** §1.4 problem codes (contract provider-slots v1). `device_conflict` (noevia-rs#890): the slot's resident model shares its card with another
  *  resident slot, so both rows carry it until one moves; it is recomputed on every read and comes with no other field. */
-export type SlotProblem = 'provider_missing' | 'provider_disabled' | 'model_missing' | 'device_unavailable' | 'device_conflict' | 'cloud_hold';
+export type SlotProblem = 'provider_missing' | 'provider_disabled' | 'model_missing' | 'device_unavailable' | 'device_conflict' | 'cloud_hold' | 'overflow_unavailable';
 /** The problem codes this screen has words for; a newer server may send others (shown as a general line, never as a raw code). */
-export const SLOT_PROBLEMS: readonly SlotProblem[] = ['provider_missing', 'provider_disabled', 'model_missing', 'device_unavailable', 'device_conflict', 'cloud_hold'];
+export const SLOT_PROBLEMS: readonly SlotProblem[] = ['provider_missing', 'provider_disabled', 'model_missing', 'device_unavailable', 'device_conflict', 'cloud_hold', 'overflow_unavailable'];
+/** A personal sign-in row (an account's own subscription): it serves only the turns its owner starts, so it is never
+ *  offered for a slot or an overflow (#3977; the server refuses it either way). */
+export const isSignInRow = (p: { kind?: string | null }): boolean => p.kind === 'chatgpt-oauth';
 export const isKnownSlotProblem = (p: string): p is SlotProblem => (SLOT_PROBLEMS as readonly string[]).includes(p);
 /** A row's problem list as the server sent it, kept to non-empty strings (the body is untrusted: a missing or odd list reads as none). */
 export function slotProblemsOf(row: { problems?: unknown }): string[] {

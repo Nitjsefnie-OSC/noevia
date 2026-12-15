@@ -9,9 +9,11 @@
 
 pub mod admission;
 pub mod config;
+pub mod egress;
 pub mod home;
 pub mod login;
 pub mod redact;
+pub mod sidecar;
 pub mod spawn;
 pub mod state;
 
@@ -80,6 +82,8 @@ struct Inner {
     in_flight: Mutex<HashSet<(u32, Cli)>>,
     /// A CLI's version, read once (`--version` is the same for every account).
     versions: Mutex<HashMap<Cli, String>>,
+    /// Slice 3a: each account's sidecar (sidecar.rs).
+    sidecars: sidecar::Sidecars,
 }
 
 /// A running runner (tests stop it with [`Handle::shutdown`]; the binary runs until killed).
@@ -101,11 +105,12 @@ impl Handle {
         for t in self.tasks {
             t.abort();
         }
+        self.inner.sidecars.stop_all();
         let _ = std::fs::remove_file(&self.socket);
     }
 }
 
-fn random_bytes<const N: usize>() -> std::io::Result<[u8; N]> {
+pub(crate) fn random_bytes<const N: usize>() -> std::io::Result<[u8; N]> {
     use rand_core::RngCore;
     let mut b = [0u8; N];
     rand_core::OsRng
@@ -139,7 +144,7 @@ fn write_key(cfg: &Config, key: &[u8]) -> std::io::Result<()> {
 }
 
 /// Starts serving: homes root, state, a fresh key, the socket. Then the background re-check.
-pub async fn start(cfg: Config) -> std::io::Result<Handle> {
+pub async fn start(mut cfg: Config) -> std::io::Result<Handle> {
     if let Some(marker) = &cfg.homes_marker {
         if !cfg.homes.join(marker).is_file() {
             return Err(std::io::Error::new(
@@ -150,6 +155,14 @@ pub async fn start(cfg: Config) -> std::io::Result<Handle> {
     }
     home::ensure_root(&cfg.homes, &cfg.state_dir)?;
     let state = State::open(&cfg.state_dir, cfg.uid_base)?;
+    // Slice 1b: each CLI's own grant at the cli-egress proxy (egress.rs).
+    if let Some(path) = cfg.egress_grants.clone() {
+        let (tokens, outcome) = egress::load_or_create(&path, cfg.egress_gid, cfg.privileged)?;
+        if outcome == egress::Outcome::Written {
+            eprintln!("cli-runner: new egress grants written; the cli-egress proxy must be recreated to read them");
+        }
+        cfg.egress_tokens = tokens;
+    }
     let key = random_bytes::<KEY_LEN>()?;
     write_key(&cfg, &key)?;
     if let Some(dir) = cfg.socket.parent() {
@@ -172,6 +185,7 @@ pub async fn start(cfg: Config) -> std::io::Result<Handle> {
         last_refresh: Mutex::new(HashMap::new()),
         in_flight: Mutex::new(HashSet::new()),
         versions: Mutex::new(HashMap::new()),
+        sidecars: sidecar::Sidecars::default(),
     });
     let socket = inner.cfg.socket.clone();
     let key_file = inner.cfg.key_file.clone();
@@ -206,6 +220,7 @@ pub async fn start(cfg: Config) -> std::io::Result<Handle> {
             loop {
                 tick.tick().await;
                 inner.purge_logins();
+                inner.sidecars.reap(sidecar::IDLE);
                 inner.recheck().await;
             }
         })
@@ -298,16 +313,24 @@ fn login_id() -> std::io::Result<String> {
     ))
 }
 
+/// Who may talk to the runner: web (its uid) or root, never an account's CLI (uid_base and up). SEC-1 R4: fail
+/// closed, a peer whose credentials cannot be read is not served. Without privileges (the unprivileged test mode)
+/// every peer that can open the 0600 socket is the test itself.
+pub fn peer_allowed(cfg: &Config, peer_uid: std::io::Result<u32>) -> bool {
+    let Ok(uid) = peer_uid else {
+        return false;
+    };
+    if !cfg.privileged {
+        return true;
+    }
+    (uid == 0 || cfg.peer_uid == Some(uid)) && uid < cfg.uid_base
+}
+
 impl Inner {
     async fn connection(self: Arc<Self>, stream: UnixStream) {
         // Only web (or root) may talk to the runner; never an account's CLI.
-        if let Ok(cred) = stream.peer_cred() {
-            let uid = cred.uid();
-            let allowed =
-                !self.cfg.privileged || uid == 0 || self.cfg.peer_uid.is_some_and(|p| p == uid);
-            if !allowed || (self.cfg.privileged && uid >= self.cfg.uid_base) {
-                return;
-            }
+        if !peer_allowed(&self.cfg, stream.peer_cred().map(|c| c.uid())) {
+            return;
         }
         let (read, mut write) = stream.into_split();
         let mut reader =
@@ -335,6 +358,12 @@ impl Inner {
             log(&hash, cap.cli, "events", None, started, 0);
             return;
         }
+        if cap.op == Op::Turn {
+            let bytes = req.turn.as_ref().map_or(0, |t| t.prompt.len());
+            self.turn(&mut write, &hash, cap.cli, req).await;
+            log(&hash, cap.cli, "turn", None, started, bytes);
+            return;
+        }
         let bytes = req.d.as_ref().map_or(0, String::len);
         let answer = self.dispatch(&hash, &cap, req).await;
         log(&hash, cap.cli, op_name(cap.op), None, started, bytes);
@@ -352,6 +381,16 @@ impl Inner {
                 }
             }
             (Op::Refresh, Some(cli)) => self.refresh_answer(hash, cli).await,
+            (Op::TurnCancel, Some(Cli::Claude)) => {
+                if let Some(ep) = self.uid_of(hash).and_then(|u| self.sidecars.running(u)) {
+                    if let Err(e) = sidecar::request(&ep, "POST", "/turn/cancel", b"{}").await {
+                        if e.kind() == std::io::ErrorKind::PermissionDenied {
+                            self.sidecars.stop(ep.uid);
+                        }
+                    }
+                }
+                Answer::ok()
+            }
             (Op::Login, Some(cli)) => self.login(hash, cli).await,
             (Op::Input, Some(cli)) => {
                 let Some(d) = req.d else {
@@ -363,7 +402,18 @@ impl Inner {
                 let Some(l) = self.find(hash, cli, req.login_id.as_deref()) else {
                     return Answer::refused(Refusal::NotFound);
                 };
-                let res = tokio::task::spawn_blocking(move || l.input(d.as_bytes())).await;
+                // SEC-1 R1: agy's sign-in terminal is the stdin of `agy acp --login`, an ACP JSON-RPC channel. Only
+                // what a person types or pastes for the sign-in code may reach it (login::agy_input). Keyed on the
+                // login's own cli, not the request's (T2 N3).
+                let bytes = if l.cli == Cli::Agy {
+                    match login::agy_input(d.as_bytes()) {
+                        Some(b) => b,
+                        None => return Answer::refused(Refusal::BadRequest),
+                    }
+                } else {
+                    d.into_bytes()
+                };
+                let res = tokio::task::spawn_blocking(move || l.input(&bytes)).await;
                 match res {
                     Ok(Ok(())) => Answer::ok(),
                     Ok(Err(InputError::Ended)) => Answer::refused(Refusal::LoginEnded),
@@ -842,6 +892,80 @@ impl Inner {
         log(&l.owner, Some(l.cli), "login", Some(code), started, bytes);
     }
 
+    /// Slice 3a: one owner-started turn. Answer line, then each relayed sidecar event, then `End`. A caller that goes
+    /// away mid-turn closes the sidecar connection, and the sidecar aborts the turn.
+    async fn turn(
+        self: &Arc<Self>,
+        w: &mut (impl AsyncWriteExt + Unpin),
+        hash: &str,
+        cli: Option<Cli>,
+        req: Request,
+    ) {
+        let refuse = |r| Answer::refused(r);
+        let answer = 'pre: {
+            if cli != Some(Cli::Claude) {
+                break 'pre Err(refuse(Refusal::BadRequest));
+            }
+            let Some(turn) = req.turn.filter(cli_runner_proto::TurnRequest::is_valid) else {
+                break 'pre Err(refuse(Refusal::BadRequest));
+            };
+            if !is_executable(&self.cfg.bin(Cli::Claude)) || !sidecar::installed(&self.cfg) {
+                break 'pre Err(refuse(Refusal::NotInstalled));
+            }
+            let Some(uid) = self.uid_for(hash) else {
+                break 'pre Err(refuse(Refusal::Internal));
+            };
+            let owner = self.cfg.privileged.then_some(uid);
+            let Ok(dir) = home::ensure_cli_home(&self.cfg.homes, uid, Cli::Claude.as_str(), owner)
+            else {
+                break 'pre Err(refuse(Refusal::Internal));
+            };
+            let Ok(permit) = self.gate.admit(Cli::Claude) else {
+                break 'pre Err(refuse(Refusal::Busy));
+            };
+            let Ok(ep) = self.sidecars.ensure(&self.cfg, uid, &dir).await else {
+                break 'pre Err(refuse(Refusal::Internal));
+            };
+            let Ok(body) = serde_json::to_vec(&turn) else {
+                break 'pre Err(refuse(Refusal::Internal));
+            };
+            match sidecar::request(&ep, "POST", "/turn", &body).await {
+                Ok((200, r)) => Ok((r, permit, uid)),
+                Ok((409, _)) => Err(refuse(Refusal::Busy)),
+                Ok((503, _)) => Err(refuse(Refusal::Unavailable)),
+                Ok((400, _)) => Err(refuse(Refusal::BadRequest)),
+                // Not the account's sidecar on its socket (T2 #3966 H1): nothing was sent; stop it, so the next turn
+                // starts a fresh one.
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                    self.sidecars.stop(uid);
+                    Err(refuse(Refusal::Internal))
+                }
+                _ => Err(refuse(Refusal::Internal)),
+            }
+        };
+        let (mut r, permit, uid) = match answer {
+            Ok(x) => x,
+            Err(a) => {
+                write_line(w, &a).await;
+                return;
+            }
+        };
+        if !write_line(w, &Answer::ok()).await {
+            return;
+        }
+        while let Ok(Some(line)) = sidecar::next_line(&mut r).await {
+            self.sidecars.touch(uid);
+            if let Some(ev) = sidecar::relay_line(&line) {
+                if !write_line(w, &cli_runner_proto::TurnLine::Turn { ev }).await {
+                    break;
+                }
+            }
+        }
+        drop(r);
+        drop(permit);
+        write_line(w, &cli_runner_proto::TurnLine::End).await;
+    }
+
     async fn events(
         &self,
         w: &mut (impl AsyncWriteExt + Unpin),
@@ -890,6 +1014,9 @@ impl Inner {
             l.cancel();
         }
         if let Some(uid) = self.uid_of(hash) {
+            if cli == Cli::Claude {
+                self.sidecars.stop(uid);
+            }
             self.cli_logout(uid, cli).await;
             if home::remove_cli_home(&self.cfg.homes, uid, cli.as_str()).is_err() {
                 return Answer::refused(Refusal::Internal);
@@ -991,6 +1118,7 @@ impl Inner {
             l.cancel();
         }
         if let Some(uid) = self.uid_of(hash) {
+            self.sidecars.stop(uid);
             for cli in Cli::ALL {
                 self.cli_logout(uid, cli).await;
             }
@@ -1048,6 +1176,8 @@ fn op_name(op: Op) -> &'static str {
         Op::Login => "login",
         Op::Events => "events",
         Op::Input => "input",
+        Op::Turn => "turn",
+        Op::TurnCancel => "turn_cancel",
         Op::Resize => "resize",
         Op::Cancel => "cancel",
         Op::Logout => "logout",
@@ -1059,6 +1189,32 @@ fn op_name(op: Op) -> &'static str {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_peer_without_readable_credentials_is_refused() {
+        let mut cfg = Config::defaults(
+            PathBuf::from("/h"),
+            PathBuf::from("/r"),
+            PathBuf::from("/b"),
+        );
+        let err = || Err(std::io::Error::other("no peer credentials"));
+        // SEC-1 R4: an unreadable peer is refused, privileged or not.
+        assert!(!peer_allowed(&cfg, err()));
+        // Unprivileged test mode: any readable peer (only the socket's owner can open the 0600 socket).
+        assert!(peer_allowed(&cfg, Ok(4242)));
+        cfg.privileged = true;
+        cfg.peer_uid = Some(1000);
+        assert!(!peer_allowed(&cfg, err()));
+        // Root and web's uid pass; another uid, and every account's uid, do not.
+        assert!(peer_allowed(&cfg, Ok(0)));
+        assert!(peer_allowed(&cfg, Ok(1000)));
+        assert!(!peer_allowed(&cfg, Ok(1001)));
+        assert!(!peer_allowed(&cfg, Ok(cfg.uid_base)));
+        assert!(!peer_allowed(&cfg, Ok(cfg.uid_base + 1)));
+        // A web uid set inside the account range is still refused.
+        cfg.peer_uid = Some(cfg.uid_base + 5);
+        assert!(!peer_allowed(&cfg, Ok(cfg.uid_base + 5)));
+    }
 
     #[test]
     fn claude_status_reads_only_its_three_fields() {

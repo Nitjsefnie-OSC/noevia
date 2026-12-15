@@ -9,39 +9,6 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const root = path.resolve(__dirname, '../..');
-async function withModule(name, fn) {
-  const { createServer } = require('./vite-ssr-server.cjs');
-  const server = await createServer({ configFile: false, root, server: { middlewareMode: true }, appType: 'custom', plugins: [(await import('@vitejs/plugin-react')).default()] });
-  global.window = { matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }), addEventListener() {}, removeEventListener() {} };
-  global.document = { documentElement: { dataset: {}, lang: '' } };
-  global.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
-  Object.defineProperty(global, 'navigator', { value: { language: 'en-GB', languages: ['en-GB'] }, configurable: true, writable: true });
-  try {
-    const mod = await server.ssrLoadModule(name);
-    const React = require('react');
-    const { renderToStaticMarkup } = require('react-dom/server');
-    return await fn(mod, React, renderToStaticMarkup, server);
-  } finally {
-    delete global.window; delete global.document; delete global.localStorage; delete global.navigator;
-    await server.close();
-  }
-}
-
-function renderBar(mod, React, render, input) {
-  let state = null;
-  function Harness(props) {
-    const s = mod.useModeSwitch(props); state = s;
-    return React.createElement(React.Fragment, null,
-      React.createElement(mod.ModeToggle, { state: s, disabled: false }),
-      React.createElement(mod.ModeCaption, { state: s, disabled: false, onRepository() {} }),
-      React.createElement(mod.ModeConfirm, { state: s }));
-  }
-  const html = render(React.createElement(Harness, { repository: 'repo-a', messageCount: 0, onModeChange() {}, onOpenProjects() {}, ...input }));
-  return { html, state };
-}
-const NOT_OFFERED = { harnessEnabled: true, canUseCode: false, repositories: [], offered: false };
-const OFFERED = { harnessEnabled: true, canUseCode: true, repositories: ['repo-a'], offered: true };
-
 test('every catalogue carries the New task picker strings, translated outside English, and none keeps the removed mode keys', async () => {
   const { createServer } = require('./vite-ssr-server.cjs');
   const server = await createServer({ configFile: false, root, server: { middlewareMode: true }, appType: 'custom' });
@@ -62,11 +29,3 @@ test('every catalogue carries the New task picker strings, translated outside En
   }
 });
 
-test('a pending Task choice is Chat on the client when Task is not offered, and held while access is unknown (#1839)', () => withModule('/src/shared/chat-mode.ts', (chatMode) => {
-  const { modeWithAccess } = chatMode;
-  assert.equal(modeWithAccess('codeTask', { offered: false, known: true }), 'chat', 'demoted admin / codeHarness off');
-  assert.equal(modeWithAccess('codeTask', { offered: false }), 'chat', 'known by default');
-  assert.equal(modeWithAccess('codeTask', { offered: true, known: true }), 'codeTask');
-  assert.equal(modeWithAccess('codeTask', { offered: false, known: false }), 'codeTask', 'an admin is not demoted by a profile still loading');
-  assert.equal(modeWithAccess('chat', { offered: false, known: true }), 'chat');
-}));

@@ -72,18 +72,20 @@ async function signIn(p) {
     await shot(p, '01-signin');
     await signIn(p);
     await shot(p, '02-chat-home');
-    check(await p.getByRole('button', { name: 'Settings' }).first().count() > 0 || await p.getByRole('button', { name: 'More' }).count() > 0, 'signed in: the chat home shows the app shell');
+    check(await p.locator('[data-profile-button]').count() > 0 || await p.getByRole('button', { name: 'More' }).count() > 0, 'signed in: the chat home shows the app shell');
 
-    await p.getByRole('button', { name: 'Settings' }).first().click();
+    // L38 PR 3: Settings is the profile button's menu.
+    await p.locator('[data-profile-button]').first().click();
+    await p.getByRole('menuitem', { name: 'Settings' }).click();
     await p.waitForTimeout(800);
-    check(await p.getByRole('dialog').count() > 0, 'Settings opens');
+    check(await p.getByRole('dialog').count() > 0 || (await p.evaluate(() => window.location.hash)).startsWith('#/settings'), 'Settings opens');
     await shot(p, '03-settings');
     await p.keyboard.press('Escape');
     await p.waitForTimeout(400);
 
     await p.reload();
     await p.waitForTimeout(1500);
-    check(await p.getByRole('button', { name: 'Settings' }).first().count() > 0, 'a hard reload keeps the session and the app');
+    check(await p.locator('[data-profile-button]').count() > 0, 'a hard reload keeps the session and the app');
     await shot(p, '04-after-reload');
 
     const manifest = await (await ctx.request.get(`${BASE}/manifest.webmanifest`)).json();

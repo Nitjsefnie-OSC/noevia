@@ -14,7 +14,7 @@ let server;
 test.before(async () => { server = await startServer(); });
 test.after(async () => { await server.close(); });
 
-const railNames = (d) => d.qa('section[aria-label="Surfaces"] button').map((b) => b.textContent.trim());
+const railNames = (d) => d.qa('nav[data-rail-mode] button').map((b) => (b.getAttribute('aria-label') || b.textContent).trim());
 const opts = (world, over = {}) => ({ role: 'admin', hash: '#/spaces', handler: world.handler, ...over });
 const labelled = (d, label) => d.q(`[aria-label="${label}"]`);
 const spaceCalls = (world) => world.calls.filter((c) => c.url.startsWith('/api/spaces'));
@@ -37,11 +37,11 @@ test('Spaces opens only where the server has the routes; a server without them i
   }
 });
 
-test('where the routes exist the rail offers Assistants but not Spaces, a link opens Spaces for a member too, and nothing is read until then', async () => {
+test('where the routes exist the rail offers neither Assistants nor Spaces (Assistants is in the search palette), a link opens Spaces for a member too, and nothing is read until then', async () => {
   const world = makeWorld();
   await withDom(server, opts(world, { role: 'member', hash: '#/chat' }), async (d) => {
     await mountShell(d);
-    assert.ok(railNames(d).includes('Assistants'), 'Assistants, with the unfinished switch off');
+    assert.ok(!railNames(d).includes('Assistants'), 'no Assistants row in the one rail (L38 PR 3); the search palette lists it');
     assert.ok(!railNames(d).includes('Spaces'), 'no Spaces entry');
     assert.deepEqual(d.requests.filter((r) => r.url.startsWith('/api/spaces') && r.url !== '/api/spaces'), [], 'no Space or page was read yet');
     assert.equal(d.requests.filter((r) => r.url === '/api/spaces').length, 1, 'the probe is the only Spaces request');
@@ -151,7 +151,7 @@ test('a failed Spaces read leaves the app usable and offers Try again', async ()
     await openByLink(d);
     assert.match(d.q('main [role=alert]').textContent, /Spaces could not be loaded/);
     assert.doesNotMatch(d.text(), /boom|\/api\/|500/);
-    assert.ok(railNames(d).includes('Projects') || railNames(d).includes('Models'), 'the rail is still there');
+    assert.ok(d.q('nav[data-rail-mode]'), 'the rail is still there');
     world.failList = null;
     await d.click(d.byText('main button', 'Try again'));
     await d.settle(150);

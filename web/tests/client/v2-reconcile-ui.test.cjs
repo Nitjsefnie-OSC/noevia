@@ -84,7 +84,6 @@ test('TaskCard and Agents TasksTab render verify-before-retrying guidance', asyn
       d.React.createElement(TasksTab, {
         channels: ['brief'],
         live: true,
-        focus: 'r-ext',
         liveRuns: [
           {
             id: 'r-ext',
@@ -109,6 +108,9 @@ test('TaskCard and Agents TasksTab render verify-before-retrying guidance', asyn
       }),
     ));
     await d.settle(150);
+    // Finished runs sit under "All" (the list opens on Active).
+    await d.click(d.qa('button').find((b) => b.textContent.trim() === 'All'));
+    await d.settle(100);
 
     const alert = d.q('[role="alert"]');
     assert.ok(alert, 'TaskCard renders alert for needsReconcile task');

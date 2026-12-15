@@ -37,3 +37,6 @@ local-test/
 /services/*/rs-pins/
 /core/code-sandbox/rs-pins/
 /deploy/egress-proxy/rs-pins/
+# The cli-runner context: staged CLIs (stage-cli-pins.sh) and rs snapshot; never committed.
+/deploy/cli-runner/cli-pins/
+/deploy/cli-runner/rs-pins/

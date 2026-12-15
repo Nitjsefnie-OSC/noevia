@@ -1541,12 +1541,17 @@ mod tests {
 
     #[tokio::test]
     async fn fetch_effort_caps_respects_short_budget_and_skips_negcache_when_unloaded() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
         use tokio::io::AsyncWriteExt;
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&hits);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
             while let Ok((mut s, _)) = listener.accept().await {
+                let hc = Arc::clone(&hits_srv);
                 tokio::spawn(async move {
+                    hc.fetch_add(1, Ordering::SeqCst);
                     tokio::time::sleep(Duration::from_millis(600)).await;
                     let _ = s
                         .write_all(
@@ -1563,23 +1568,29 @@ mod tests {
             "UI_DATA_DIR" => Some(dir.path().to_string_lossy().into_owned()),
             "NOEVIA_START_ID" => Some("11111111111111111111111111111111".into()),
             "PUBLIC_ORIGIN" => Some("https://noevia.example.test".into()),
-            "CHAT_ENGINE_URL" => Some(router_url.clone()),
+            "MODEL_MANAGER_KIND" => Some("llamacpp".into()),
+            "MODEL_MANAGER_BASE_URL" => Some(router_url.clone()),
             _ => None,
         })
         .unwrap();
         let app = crate::App::new(config);
-        // Unloaded model must return None without inserting a negative cache entry.
+        assert!(
+            app.config.maint.router.is_some(),
+            "maint.router must be configured so /props probe reaches the mock"
+        );
+        // Unloaded model must return None without inserting a negative cache entry or hitting mock.
         let empty = std::collections::HashSet::new();
         assert!(
             fetch_effort_caps(&app, "qa-model", Some(&empty), Duration::from_millis(200))
                 .await
                 .is_none()
         );
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
         assert_eq!(
             app.gateway.effort_caps.lookup("qa-model"),
             chat_template_caps::reasoning_effort::CacheLookup::Miss
         );
-        // Loaded model with slow /props must return within the 80ms budget (kills N8).
+        // Loaded model with slow /props must hit mock once and return within the 80ms budget (kills N8).
         let mut loaded = std::collections::HashSet::new();
         loaded.insert("qa-model".to_owned());
         let t0 = Instant::now();
@@ -1592,6 +1603,11 @@ mod tests {
             t0.elapsed() < Duration::from_millis(300),
             "probe exceeded short budget: {:?}",
             t0.elapsed()
+        );
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "expected slow /props mock to be hit exactly once"
         );
         assert_eq!(
             app.gateway.effort_caps.lookup("qa-model"),

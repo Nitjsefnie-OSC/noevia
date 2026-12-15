@@ -29,3 +29,6 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-uti
 
 [dev-dependencies]
 tempfile = "3"
+# The proxy's own grants parser and host rule check what the runner writes (tests/egress.rs).
+egress = { path = "../../crates/egress" }
+egress-proxy = { path = "../egress-proxy" }
