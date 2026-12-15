@@ -204,7 +204,7 @@ function ModelRow({ model, roles, admin, open, helper = false, onToggle, onChang
   const canHold = !helper && offeredForRole(model); // a chat model by the server's rule (not a helper, system, embedding or reranking model) whose file is here and that this engine runs
   return (
     <li data-model={model.name} data-helper={helper ? 'true' : undefined} className={cn(loadFailed && 'bg-danger/10')}>
-      <button type="button" aria-expanded={open} aria-controls={panel} onClick={onToggle}
+      <button type="button" aria-expanded={open} aria-controls={open ? panel : undefined} onClick={onToggle}
         className="lrow outline-none transition-colors duration-fast hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring">
         {!helper && <StatusDot state={dotFor(model)} />}
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -279,9 +279,9 @@ export function Models({ models, error, roles, admin, onChanged, onNotice }: { m
             </button>
           </h2>
           <p className="text-xs text-fg-subtle">{t('engine.grp.helpersExplain')}</p>
-          {showHelpers && (
-            <ul id="v2-models-helpers-list" className="list">{helpers.map((m) => row(m, true))}</ul>
-          )}
+          <div id="v2-models-helpers-list" hidden={!showHelpers}>
+            {showHelpers && <ul className="list">{helpers.map((m) => row(m, true))}</ul>}
+          </div>
         </section>
       )}
       {missing.length > 0 && (
@@ -294,12 +294,14 @@ export function Models({ models, error, roles, admin, onChanged, onNotice }: { m
             </button>
           </h2>
           <p className="text-xs text-fg-subtle">{t('engine.nf.explain')}</p>
-          {showMissing && (
-            <div id="v2-models-notFound-list" className="flex flex-col gap-2">
-              {admin && <CleanUpMissing models={models} onChanged={onChanged} onNotice={onNotice} />}
-              <ul className="flex flex-col gap-1.5">{missing.map((m) => row(m, false))}</ul>
-            </div>
-          )}
+          <div id="v2-models-notFound-list" hidden={!showMissing} className="flex flex-col gap-2">
+            {showMissing && (
+              <>
+                {admin && <CleanUpMissing models={models} onChanged={onChanged} onNotice={onNotice} />}
+                <ul className="flex flex-col gap-1.5">{missing.map((m) => row(m, false))}</ul>
+              </>
+            )}
+          </div>
         </section>
       )}
     </div>
@@ -686,12 +688,15 @@ export function Usage({ isAdmin = false }: { isAdmin?: boolean } = {}) { return 
 
 /** The live engine strip, from GET /api/stats (with /api/engine/devices fallback for GPU hosts whose /api/v1/backends omits GPU util):
  *  host name + up or down, tokens per second, GPU load, VRAM and engine process memory, plus a Live view trigger. */
-function TelemetryStrip({ engineHost, onOpenLive }: { engineHost: string | null; onOpenLive?: () => void }) {
+function TelemetryStrip({
+  engineHost, liveOn, isAdmin, onOpenLive, onOpenFullLive,
+}: { engineHost: string | null; liveOn: boolean; isAdmin: boolean; onOpenLive?: () => void; onOpenFullLive?: () => void }) {
   const t = useT();
   const { stats, failed } = useEngineStatsState(15_000);
-  // Only read /api/engine/devices when /api/stats did not measure GPU load.
+  // Only read /api/engine/devices when engineView is enabled for admins and /api/stats omitted GPU load;
+  // re-reads on the same cadence as stats so GPU% never stays stale.
   const [devicesReading, setDevicesReading] = useState<DevicesReading | null>(null);
-  const needDeviceGpu = stats != null && stats.gpuPercent == null;
+  const needDeviceGpu = liveOn && isAdmin && stats != null && stats.gpuPercent == null;
   useEffect(() => {
     if (!needDeviceGpu) return;
     let live = true;
@@ -699,12 +704,13 @@ function TelemetryStrip({ engineHost, onOpenLive }: { engineHost: string | null;
       .then((res) => { if (live && res.available) setDevicesReading(res.reading); })
       .catch(() => undefined);
     return () => { live = false; };
-  }, [needDeviceGpu]);
+  }, [needDeviceGpu, stats]);
   const deviceGpuPct = (() => {
     const m = engineMachine(devicesReading, null);
     if (!m) return null;
     const g = engineGpus(m);
-    const utils = [...g.inference, ...g.other].map((d) => d.readouts.util).filter((n): n is number => n != null);
+    const active = g.inference.length > 0 ? g.inference : g.other;
+    const utils = active.map((d) => d.readouts.util).filter((n): n is number => n != null);
     return utils.length ? Math.max(...utils) : null;
   })();
   if (!stats) return failed
@@ -746,6 +752,16 @@ function TelemetryStrip({ engineHost, onOpenLive }: { engineHost: string | null;
             >
               <Activity className="size-3" strokeWidth={1.75} aria-hidden />
               {t('engine.unified.openLive')}
+            </button>
+          )}
+          {onOpenFullLive && (
+            <button
+              type="button"
+              data-engine-open-full-live=""
+              onClick={onOpenFullLive}
+              className="inline-flex items-center gap-1 text-xs font-medium text-fg-muted underline-offset-2 hover:text-fg hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {t('engine.unified.fullLive')}
             </button>
           )}
         </div>
@@ -815,7 +831,7 @@ function UnifiedDisclosure({
         type="button"
         data-engine-toggle={id}
         aria-expanded={open}
-        aria-controls={panelId}
+        aria-controls={open ? panelId : undefined}
         onClick={onToggle}
         className="flex min-h-touch w-full items-center justify-between gap-3 px-4 py-3 text-left text-sm font-medium text-fg transition-colors duration-instant hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
@@ -849,9 +865,9 @@ export function EngineSurface({ defaultTab }: { defaultTab?: string } = {}) {
   const aiOn = isAdmin || surfaceVisible('ai', navFacts);
 
   // Target section from deep link (e.g. #/engine/get, #/engine/ai, #/engine/autotune, #/engine/memory, #/engine/usage, #/engine/live).
-  // Unknown subroutes (such as #/ai/who where sub is "who" and defaultTab is "ai") fall back to defaultTab.
+  // When defaultTab is set (e.g. #/ai/models or #/ai/who where sub belongs to AiSurface), defaultTab wins.
   const KNOWN_SECTIONS = ['models', 'live', 'get', 'connections', 'ai', 'autotune', 'memory', 'usage'];
-  const initialFocus = (KNOWN_SECTIONS.includes(sub) ? sub : '') || defaultTab || '';
+  const initialFocus = defaultTab || (KNOWN_SECTIONS.includes(sub) ? sub : '');
   const showLiveView = initialFocus === 'live' && liveOn;
 
   const [getOpen, setGetOpen] = useState(() => isAdmin && initialFocus === 'get');
@@ -860,14 +876,24 @@ export function EngineSurface({ defaultTab }: { defaultTab?: string } = {}) {
   const [memoryOpen, setMemoryOpen] = useState(() => isAdmin && initialFocus === 'memory');
   const [usageOpen, setUsageOpen] = useState(() => initialFocus === 'usage');
 
-  // When a deep link changes while already on #/engine, expand the matching section cleanly.
+  // When a deep link opens or changes, expand the matching section and scroll it into view.
   useEffect(() => {
-    const target = (KNOWN_SECTIONS.includes(sub) ? sub : '') || defaultTab || '';
+    const target = defaultTab || (KNOWN_SECTIONS.includes(sub) ? sub : '');
     if (target === 'get' && isAdmin) setGetOpen(true);
     else if (target === 'ai' && aiOn) setAiOpen(true);
     else if (target === 'autotune' && isAdmin) setTuneOpen(true);
     else if (target === 'memory' && isAdmin) setMemoryOpen(true);
     else if (target === 'usage') setUsageOpen(true);
+    const selector = target === 'connections'
+      ? '[data-engine-section="connections"]'
+      : target === 'get' && isAdmin
+        ? '[data-engine-toggle="get"]'
+        : (target === 'ai' && aiOn) || (target === 'autotune' && isAdmin) || (target === 'memory' && isAdmin) || target === 'usage'
+          ? `[data-engine-disclosure="${target}"]`
+          : null;
+    if (selector && typeof document !== 'undefined') {
+      document.querySelector(selector)?.scrollIntoView?.({ block: 'nearest' });
+    }
   }, [sub, defaultTab, isAdmin, aiOn]);
 
   // Read the list (again) after a load, unload, delete, role change or clean-up. A failed re-read keeps the list that is on screen.
@@ -891,11 +917,10 @@ export function EngineSurface({ defaultTab }: { defaultTab?: string } = {}) {
   useModelsChanged(refresh);
 
   const counts = models ? { loaded: models.filter((m) => !m.missingFile && isResident(m)).length, all: models.filter((m) => !m.missingFile).length } : null;
-  const openLive = shell?.setEngineDrawerOpen
-    ? () => shell.setEngineDrawerOpen!(true)
-    : liveOn
-      ? () => go('engine', 'live')
-      : undefined;
+  const openLive = liveOn
+    ? (shell?.setEngineDrawerOpen ? () => shell.setEngineDrawerOpen!(true) : () => go('engine', 'live'))
+    : undefined;
+  const openFullLive = liveOn && shell?.setEngineDrawerOpen ? () => go('engine', 'live') : undefined;
 
   return (
     <SurfaceLayout title={t('engine.page.title')}>
@@ -907,7 +932,7 @@ export function EngineSurface({ defaultTab }: { defaultTab?: string } = {}) {
           {counts && <p className="text-xs tabular-nums text-fg-subtle">{t('engine.page.counts', { loaded: String(counts.loaded), all: String(counts.all) })}</p>}
         </header>
 
-        {!showLiveView && <TelemetryStrip engineHost={engineHost} onOpenLive={openLive} />}
+        {!showLiveView && <TelemetryStrip engineHost={engineHost} liveOn={liveOn} isAdmin={isAdmin} onOpenLive={openLive} onOpenFullLive={openFullLive} />}
 
         {showLiveView ? (
           <div className="flex flex-col gap-4">

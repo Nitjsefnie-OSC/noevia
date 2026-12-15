@@ -1003,6 +1003,7 @@ export const EN_GB_ENGINE = {
   "engine.caps.yes": "Supported",
   "engine.caps.no": "Not available",
   "engine.unified.openLive": "Live view",
+  "engine.unified.fullLive": "Full live view",
   "engine.unified.modelsHeading": "Models on this server",
   "engine.unified.connectionsHeading": "Connections & cloud AI",
   "engine.unified.advancedHeading": "Tuning, memory & usage",

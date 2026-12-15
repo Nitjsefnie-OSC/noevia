@@ -1004,6 +1004,7 @@ export const NB_NO_ENGINE: Record<EngineKey, string> = {
   "engine.caps.yes": "Støttet",
   "engine.caps.no": "Ikke tilgjengelig",
   "engine.unified.openLive": "Sanntidsvisning",
+  "engine.unified.fullLive": "Full sanntidsvisning",
   "engine.unified.modelsHeading": "Modeller på denne serveren",
   "engine.unified.connectionsHeading": "Tilkoblinger og sky-AI",
   "engine.unified.advancedHeading": "Finjustering, minne og bruk",

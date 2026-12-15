@@ -834,6 +834,7 @@ test('L43 unified Models & connections page: zero 8-tab bar, no orphan aria-cont
   await withDom(server, { role: 'admin', hash: '#/engine', handler: st.handler }, async (d) => {
     await page(d);
     assert.equal(d.qa('[role="tab"], [role="tablist"], [role="tabpanel"]').length, 0);
+    for (const el of d.qa('[aria-controls]')) assert.ok(d.w.document.getElementById(el.getAttribute('aria-controls')), el.outerHTML);
     assert.equal(d.q('[data-engine-pill-tabs]'), null, 'old 8-tab pill bar removed');
     assert.equal(d.qa('[data-more]').length, 0, 'old More sub-tab strip removed');
     assert.ok(d.q('[data-engine-section="models"]'), 'Models section directly visible');

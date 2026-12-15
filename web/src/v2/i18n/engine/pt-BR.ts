@@ -1004,6 +1004,7 @@ export const PT_BR_ENGINE: Record<EngineKey, string> = {
   "engine.caps.yes": "Compatível",
   "engine.caps.no": "Indisponível",
   "engine.unified.openLive": "Visão ao vivo",
+  "engine.unified.fullLive": "Visualização ao vivo completa",
   "engine.unified.modelsHeading": "Modelos neste servidor",
   "engine.unified.connectionsHeading": "Conexões e IA na nuvem",
   "engine.unified.advancedHeading": "Ajuste, memória e uso",

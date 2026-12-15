@@ -1004,6 +1004,7 @@ export const NL_NL_ENGINE: Record<EngineKey, string> = {
   "engine.caps.yes": "Ondersteund",
   "engine.caps.no": "Niet beschikbaar",
   "engine.unified.openLive": "Live-weergave",
+  "engine.unified.fullLive": "Volledige liveweergave",
   "engine.unified.modelsHeading": "Modellen op deze server",
   "engine.unified.connectionsHeading": "Verbindingen en cloud-AI",
   "engine.unified.advancedHeading": "Afstemmen, geheugen en gebruik",
