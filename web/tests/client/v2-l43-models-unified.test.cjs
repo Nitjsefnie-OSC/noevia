@@ -15,7 +15,7 @@ test.before(async () => { server = await startServer(); });
 test.after(async () => { await server.close(); });
 
 function makeHandler({ engineView = true } = {}) {
-  const calls = { devices: 0 };
+  const calls = { devices: 0, machines: 0, providers: 0 };
   const handler = (rel) => {
     const p = rel.split('?')[0];
     if (p === '/api/features') return { flags: { engineView, aiPane: true, aiProviders: true, agents: true }, features: [] };
@@ -42,8 +42,8 @@ function makeHandler({ engineView = true } = {}) {
         }],
       };
     }
-    if (p === '/api/models/machines') return { machines: [{ id: 'engine', name: 'Synthetic Engine', services: ['llama'] }], services: [], health: { services: {}, machines: { engine: 'up' } } };
-    if (p === '/api/providers') return { providers: [] };
+    if (p === '/api/models/machines') { calls.machines += 1; return { machines: [{ id: 'engine', name: 'Synthetic Engine', services: ['llama'] }], services: [], health: { services: {}, machines: { engine: 'up' } } }; }
+    if (p === '/api/providers') { calls.providers += 1; return { providers: [] }; }
     if (p === '/api/providers/status') return { providers: [] };
     if (p === '/api/providers/drivers') return { drivers: [] };
     if (p === '/api/routing-mode') return { enabled: true, mode: 'local', storedMode: 'local', allowed: ['local', 'hybrid', 'cloud'], whenSensitive: 'ask' };
@@ -90,7 +90,7 @@ async function mountEngine(d, { defaultTab, setEngineDrawerOpen } = {}) {
 }
 
 test('L43 D4: unified Models & connections page eliminates 8 sub-tabs, has no orphan aria-controls, keeps every capability & Full live view reachable, and prefers inference GPU', async () => {
-  const { handler } = makeHandler({ engineView: true });
+  const { handler, calls } = makeHandler({ engineView: true });
   await withDom(server, { role: 'admin', hash: '#/engine', handler }, async (d) => {
     let drawerOpened = false;
     await mountEngine(d, { setEngineDrawerOpen: (v) => { drawerOpened = v; } });
@@ -114,6 +114,10 @@ test('L43 D4: unified Models & connections page eliminates 8 sub-tabs, has no or
     assert.ok(fullLiveBtn, 'Full live view button present when engineView is on');
     await d.click(liveBtn);
     assert.equal(drawerOpened, true, 'clicking Live view opens Engine drawer');
+
+    // Deduplicated fetches: only 1 /api/models/machines and 1 /api/providers call on #/engine load
+    assert.equal(calls.machines, 1, 'no duplicate /api/models/machines fetch on #/engine load');
+    assert.equal(calls.providers, 1, 'no duplicate /api/providers fetch on #/engine load');
 
     // Core sections directly visible
     assert.ok(d.q('[data-engine-section="models"]'), 'Models section rendered');

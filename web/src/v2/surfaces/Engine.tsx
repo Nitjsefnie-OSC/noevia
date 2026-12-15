@@ -858,7 +858,7 @@ export function EngineSurface({ defaultTab }: { defaultTab?: string } = {}) {
   const raw = useSubroute();
   const sub = ALIASES[raw] ?? raw;
   const session = useContext(SessionContext);
-  const shell = useContext(ShellContext) as ({ setEngineDrawerOpen?: (open: boolean) => void } | null);
+  const shell = useContext(ShellContext);
   const isAdmin = session ? session.user.role === 'admin' : false;
   const liveOn = useFeature('engineView').on;
   const navFacts = useNavFacts();
@@ -908,12 +908,7 @@ export function EngineSurface({ defaultTab }: { defaultTab?: string } = {}) {
     if (isAdmin) fetchAutoRoles().then((r) => { if (mine === asked.current) setRoles(r.roles); }).catch(() => undefined);
   }, [isAdmin]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { refresh(); return () => { asked.current += 1; }; }, [refresh]);
-  useEffect(() => {
-    if (!isAdmin || showLiveView) return;
-    let live = true;
-    fetchMachines().then((v) => { if (live) setEngineHost(engineHostName(v)); }).catch(() => undefined);
-    return () => { live = false; };
-  }, [isAdmin, showLiveView]);
+  const handleMachines = useCallback((v: MachinesView) => { setEngineHost(engineHostName(v)); }, []);
   useModelsChanged(refresh);
 
   const counts = models ? { loaded: models.filter((m) => !m.missingFile && isResident(m)).length, all: models.filter((m) => !m.missingFile).length } : null;
@@ -976,7 +971,7 @@ export function EngineSurface({ defaultTab }: { defaultTab?: string } = {}) {
             {/* 2. Connections & Cloud AI */}
             <section data-engine-section="connections" aria-labelledby="v2-engine-conn-h" className="flex flex-col gap-4 border-t border-border pt-6">
               <h2 id="v2-engine-conn-h" className="text-base font-semibold text-fg">{t('engine.unified.connectionsHeading')}</h2>
-              <Connections isAdmin={isAdmin} models={models} roles={roles} />
+              <Connections isAdmin={isAdmin} models={models} roles={roles} onMachines={handleMachines} />
               {aiOn && (
                 <UnifiedDisclosure
                   id="ai"

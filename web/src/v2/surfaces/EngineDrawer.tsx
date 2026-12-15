@@ -79,7 +79,7 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
   const [engineHost, setEngineHost] = useState<string | null>(null);
   const [placement, setPlacement] = useState<PlacementReading | null>(null);
 
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState(false);
   const [opBusy, setOpBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [inUsePrompt, setInUsePrompt] = useState<{ name: string; canForce: boolean } | null>(null);
@@ -89,12 +89,12 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
 
   const refreshQuick = useCallback(async () => {
     const gen = ++refreshGen.current;
-    setLoadError(null);
+    setLoadError(false);
     let coreFailed = false;
     const noteCoreFailure = () => {
       if (gen !== refreshGen.current) return;
       coreFailed = true;
-      setLoadError(t('engine.drawer.loadFailed'));
+      setLoadError(true);
     };
     await Promise.allSettled([
       fetchInstalledModels()
@@ -125,7 +125,7 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
         fetchPlacement().then((p) => { if (gen === refreshGen.current && p.available) setPlacement(p.reading); }),
       ] : []),
     ]);
-    if (gen === refreshGen.current && !coreFailed) setLoadError(null);
+    if (gen === refreshGen.current && !coreFailed) setLoadError(false);
   }, [isAdmin]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
@@ -279,8 +279,8 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
     setOpBusy(`role:${role}`);
     try {
       const plan = buildRolesBody(nextDraft, rolesReply, models);
-      const machineCleared = plan.cleared.filter((r) => plan.reasons[r] === 'machine');
-      if (machineCleared.length > 0) {
+      const hasMachineBlock = [...plan.cleared, ...plan.unresolved].some((r) => plan.reasons[r] === 'machine');
+      if (hasMachineBlock) {
         setFastModel(prevFast);
         setSmartModel(prevSmart);
         setNotice({ ok: false, text: t('engine.drawer.roleMachineBlocked') });
@@ -512,7 +512,7 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
 
           {loadError && (
             <p role="alert" data-drawer-load-error="" className="rounded-md bg-danger/10 px-2.5 py-2 text-xs text-danger">
-              {loadError}
+              {t('engine.drawer.loadFailed')}
             </p>
           )}
 
