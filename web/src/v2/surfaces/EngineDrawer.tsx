@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Cpu, SlidersHorizontal, X } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Button } from '../components/ui/button';
@@ -8,13 +8,14 @@ import { Sheet, SheetClose, SheetContent, SheetDescription, SheetTitle } from '.
 import { Drawer, DrawerClose, DrawerContent, DrawerDescription, DrawerTitle } from '../components/ui/drawer';
 import { StatusDot } from '../components/StatusDot';
 import { EngineAnimation } from './EngineAnimation';
+import { modelErrorText } from './EngineAdmin';
 import { useDevicesStream } from '../data/engine-devices-stream';
 import { engineGpus, engineMachine, engineRam } from '../data/engine-health';
 import { useEngineStatsState } from '../data/engine-status';
 import { fetchPlacement } from '../data/engine-placement';
 import type { PlacementReading } from '../data/engine-placement-parse';
 import { fetchModelsDir } from '../data/engine-api';
-import { loadOrUnload, ModelOpError } from '../data/engine-admin';
+import { loadOrUnload } from '../data/engine-admin';
 import {
   apiFetch, fetchAutoRoles, fetchInstalledModels, fetchReasoningSettings,
   fetchRoutingDefault, putRoutingDefault, setAutoRoles,
@@ -50,8 +51,9 @@ function compactTokens(n: number): string {
  * Right-side Engine drawer (bottom sheet on phone), opened from the single top-right Engine pill
  * on every page without navigating away. Holds:
  *  1. Live hardware/inference animation + real GPU/VRAM, CPU/RAM, storage, tok/s and context metrics.
- *  2. Quick model settings: routing for new chats (Auto vs Manual), default chat model (Smart role
- *     only), per-model Load/Unload list for installed local chat models, and reasoning effort.
+ *  2. Quick model settings: routing for new chats (Auto vs Manual), honest role pickers
+ *     (Everyday model = fast, Complex model = smart), per-model Load/Unload list for installed
+ *     local chat models, and reasoning effort.
  *  3. Sticky bottom "Model settings" CTA that opens the full Models & connections page (#/engine).
  */
 export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
@@ -69,43 +71,72 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
   // Quick-settings & model/storage state loaded when opened.
   const [models, setModels] = useState<InstalledModel[] | null>(null);
   const [rolesReply, setRolesReply] = useState<RolesReply | null>(null);
-  const [selectedModel, setSelectedModel] = useState<string>('');
-  const [routing, setRouting] = useState<'auto' | 'manual'>('auto');
+  const [fastModel, setFastModel] = useState<string>('');
+  const [smartModel, setSmartModel] = useState<string>('');
+  const [routing, setRouting] = useState<'auto' | 'manual' | null>(null);
   const [effort, setEffort] = useState<{ value: Effort; admin: boolean } | null>(null);
   const [modelsDir, setModelsDir] = useState<{ path: string | null; free: number | null } | null>(null);
   const [engineHost, setEngineHost] = useState<string | null>(null);
   const [placement, setPlacement] = useState<PlacementReading | null>(null);
 
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [opBusy, setOpBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [inUsePrompt, setInUsePrompt] = useState<{ name: string; canForce: boolean } | null>(null);
 
+  // Generation guard prevents stale responses from overwriting newer state across close/mutate/reopen cycles.
+  const refreshGen = useRef(0);
+
   const refreshQuick = useCallback(async () => {
+    const gen = ++refreshGen.current;
+    setLoadError(null);
+    let coreFailed = false;
+    const noteCoreFailure = () => {
+      if (gen !== refreshGen.current) return;
+      coreFailed = true;
+      setLoadError(t('engine.drawer.loadFailed'));
+    };
     await Promise.allSettled([
-      fetchInstalledModels().then((rows) => setModels(rows)),
-      fetchAutoRoles().then((raw) => {
-        const parsed = parseRolesReply(raw);
-        setRolesReply(parsed);
-        setSelectedModel(parsed.roles.smart || '');
-      }),
-      fetchRoutingDefault().then((r) => setRouting(r.routing)),
-      fetchReasoningSettings().then((ef) => {
-        const d = ef.default;
-        setEffort({ value: d === 'low' || d === 'high' ? d : 'default', admin: ef.admin });
-      }),
+      fetchInstalledModels()
+        .then((rows) => { if (gen === refreshGen.current) setModels(rows); })
+        .catch(noteCoreFailure),
+      fetchAutoRoles()
+        .then((raw) => {
+          if (gen !== refreshGen.current) return;
+          const parsed = parseRolesReply(raw);
+          setRolesReply(parsed);
+          setFastModel(parsed.roles.fast || '');
+          setSmartModel(parsed.roles.smart || '');
+        })
+        .catch(noteCoreFailure),
+      fetchRoutingDefault()
+        .then((r) => { if (gen === refreshGen.current) setRouting(r.routing); })
+        .catch(noteCoreFailure),
+      fetchReasoningSettings()
+        .then((ef) => {
+          if (gen !== refreshGen.current) return;
+          const d = ef.default;
+          setEffort({ value: d === 'low' || d === 'high' ? d : 'default', admin: ef.admin });
+        })
+        .catch(() => undefined),
       ...(isAdmin ? [
-        fetchModelsDir().then((d) => setModelsDir(d)),
-        fetchMachines().then((v) => setEngineHost(engineHostName(v))),
-        fetchPlacement().then((p) => { if (p.available) setPlacement(p.reading); }),
+        fetchModelsDir().then((d) => { if (gen === refreshGen.current) setModelsDir(d); }),
+        fetchMachines().then((v) => { if (gen === refreshGen.current) setEngineHost(engineHostName(v)); }),
+        fetchPlacement().then((p) => { if (gen === refreshGen.current && p.available) setPlacement(p.reading); }),
       ] : []),
     ]);
-  }, [isAdmin]);
+    if (gen === refreshGen.current && !coreFailed) setLoadError(null);
+  }, [isAdmin]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      refreshGen.current += 1;
+      return;
+    }
     setNotice(null);
     setInUsePrompt(null);
     void refreshQuick();
+    return () => { refreshGen.current += 1; };
   }, [open, refreshQuick]);
 
   useModelsChanged(useCallback(() => {
@@ -214,7 +245,7 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
   }, [devices.reading, placement, stats, models, loadedChatModels]);
 
   const handleRouting = async (next: 'auto' | 'manual') => {
-    if (opBusy || next === routing) return;
+    if (routing == null || opBusy || next === routing) return;
     setOpBusy('routing');
     setNotice(null);
     try {
@@ -229,28 +260,46 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
     }
   };
 
-  // Changes only the primary chat default role ("smart") without overwriting "fast" or other roles.
-  const handlePickDefaultModel = async (name: string) => {
+  // Updates either the Everyday ("fast") or Complex ("smart") auto-routing role via buildRolesBody,
+  // backfilling the paired required role only when unset, and mirroring Engine.tsx's judgePicker
+  // guard so remote-machine optional roles are never silently cleared.
+  const handlePickRole = async (role: 'fast' | 'smart', name: string) => {
     if (!rolesReply || !models || !name || opBusy !== null) return;
-    const prev = selectedModel;
-    setSelectedModel(name);
+    const prevFast = fastModel;
+    const prevSmart = smartModel;
+    const nextDraft = {
+      ...rolesReply.roles,
+      [role]: name,
+      ...(role === 'smart' && !rolesReply.roles.fast ? { fast: name } : {}),
+      ...(role === 'fast' && !rolesReply.roles.smart ? { smart: name } : {}),
+    };
+    setFastModel(nextDraft.fast);
+    setSmartModel(nextDraft.smart);
     setNotice(null);
-    setOpBusy('model');
+    setOpBusy(`role:${role}`);
     try {
-      const nextDraft = { ...rolesReply.roles, smart: name };
       const plan = buildRolesBody(nextDraft, rolesReply, models);
-      if (plan.unresolved.length > 0 || plan.body.smart !== name) {
-        setSelectedModel(prev);
+      const machineCleared = plan.cleared.filter((r) => plan.reasons[r] === 'machine');
+      if (machineCleared.length > 0) {
+        setFastModel(prevFast);
+        setSmartModel(prevSmart);
+        setNotice({ ok: false, text: t('engine.drawer.roleMachineBlocked') });
+        return;
+      }
+      if (plan.unresolved.length > 0 || plan.body[role] !== name) {
+        setFastModel(prevFast);
+        setSmartModel(prevSmart);
         setNotice({ ok: false, text: t('engine.row.roleFailed') });
         return;
       }
       await setAutoRoles(plan.body);
       invalidateModelReads();
+      // notifyModelsChanged triggers our own useModelsChanged -> refreshQuick once (avoiding double fetch).
       notifyModelsChanged();
-      await refreshQuick();
       setNotice({ ok: true, text: t('engine.drawer.saved') });
     } catch (e) {
-      setSelectedModel(prev);
+      setFastModel(prevFast);
+      setSmartModel(prevSmart);
       setNotice({ ok: false, text: plainError(e, t('engine.row.roleFailed')) });
     } finally {
       setOpBusy(null);
@@ -269,12 +318,11 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
         return;
       }
       invalidateModelReads();
+      // notifyModelsChanged triggers our own useModelsChanged -> refreshQuick once (avoiding double fetch).
       notifyModelsChanged();
-      await refreshQuick();
       setNotice({ ok: true, text: t('engine.drawer.saved') });
     } catch (e) {
-      const msg = e instanceof ModelOpError ? e.message : plainError(e, t('engine.drawer.saveFailed'));
-      setNotice({ ok: false, text: msg });
+      setNotice({ ok: false, text: modelErrorText(e, t('engine.drawer.saveFailed'), name) });
     } finally {
       setOpBusy(null);
     }
@@ -336,7 +384,32 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
       : t('engine.live.notMeasured');
 
   const pickerReady = rolesReply != null && models != null;
-  const selectedInOptions = selectedModel !== '' && chatModels.some((m) => m.name === selectedModel);
+  const renderRolePicker = (role: 'fast' | 'smart', label: string, val: string) => {
+    const inOptions = val !== '' && chatModels.some((m) => m.name === val);
+    return (
+      <label className="flex flex-col gap-1 text-xs text-fg-muted">
+        <span className="font-medium text-fg">{label}</span>
+        <select
+          data-drawer-role-picker={role}
+          value={val}
+          disabled={!pickerReady || opBusy !== null}
+          onChange={(e) => void handlePickRole(role, e.target.value)}
+          className="min-h-touch w-full rounded-md bg-field px-2.5 text-sm text-fg outline-none focus-visible:ring-2 focus-visible:ring-brand disabled:opacity-50"
+        >
+          {!inOptions && (
+            <option value={val} disabled>
+              {val ? modelDisplayName(val) : (pickerReady ? '—' : t('common.loading'))}
+            </option>
+          )}
+          {chatModels.map((m) => (
+            <option key={m.name} value={m.name}>
+              {modelDisplayName(m.name)}{isResident(m) ? ` · ${t('engine.st.loaded')}` : ''}
+            </option>
+          ))}
+        </select>
+      </label>
+    );
+  };
 
   const inner = (
     <div id="v2-engine-drawer" data-engine-drawer="" className="flex min-h-0 flex-1 flex-col">
@@ -355,7 +428,7 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
           </Badge>
         )}
         {isMobile ? (
-          <DrawerClose className="icon-btn" data-engine-drawer-close="" aria-label={t('common.close')}>
+          <DrawerClose type="button" className="icon-btn" data-engine-drawer-close="" aria-label={t('common.close')} onClick={() => onOpenChange(false)}>
             <X className="i" strokeWidth={1.75} />
           </DrawerClose>
         ) : (
@@ -437,75 +510,70 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
         <section data-engine-drawer-quick="" className="flex flex-col gap-4 border-t border-border pt-4">
           <h2 className="text-xs font-semibold uppercase tracking-wide text-fg-subtle">{t('engine.drawer.quickSettings')}</h2>
 
-          {/* Default routing for new chats: Auto vs Manual */}
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-sm text-fg">{t('engine.drawer.routing')}</span>
-            <div role="group" aria-label={t('engine.drawer.routing')} data-drawer-routing="" className="inline-flex rounded-lg bg-bg p-0.5 text-xs">
-              <button
-                type="button"
-                data-routing-option="auto"
-                aria-pressed={routing === 'auto'}
-                disabled={opBusy !== null}
-                onClick={() => void handleRouting('auto')}
-                className={cn(
-                  'rounded-md px-2.5 py-1 transition-colors duration-instant focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                  routing === 'auto' ? 'bg-selected font-medium text-fg' : 'text-fg-muted hover:text-fg',
-                )}
-              >
-                {t('engine.drawer.routeAuto')}
-              </button>
-              <button
-                type="button"
-                data-routing-option="manual"
-                aria-pressed={routing === 'manual'}
-                disabled={opBusy !== null}
-                onClick={() => void handleRouting('manual')}
-                className={cn(
-                  'rounded-md px-2.5 py-1 transition-colors duration-instant focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                  routing === 'manual' ? 'bg-selected font-medium text-fg' : 'text-fg-muted hover:text-fg',
-                )}
-              >
-                {t('engine.drawer.routePin')}
-              </button>
-            </div>
-          </div>
+          {loadError && (
+            <p role="alert" data-drawer-load-error="" className="rounded-md bg-danger/10 px-2.5 py-2 text-xs text-danger">
+              {loadError}
+            </p>
+          )}
 
-          {/* Default chat model picker (updates Smart role only; never overwrites Fast) */}
-          <div className="flex flex-col gap-2">
-            <label className="flex flex-col gap-1.5 text-sm text-fg">
-              <span>{t('engine.drawer.activeModel')}</span>
-              {chatModels.length > 0 ? (
-                <select
-                  data-drawer-model-picker=""
-                  value={selectedModel}
-                  disabled={!pickerReady || opBusy !== null}
-                  onChange={(e) => void handlePickDefaultModel(e.target.value)}
-                  className="min-h-touch w-full rounded-md bg-field px-2.5 text-sm text-fg outline-none focus-visible:ring-2 focus-visible:ring-brand disabled:opacity-50"
-                >
-                  {!selectedInOptions && (
-                    <option value={selectedModel} disabled>
-                      {selectedModel ? modelDisplayName(selectedModel) : t('common.loading')}
-                    </option>
+          {/* Default routing for new chats: Auto vs Manual (disabled until loaded) */}
+          <div className="flex flex-col gap-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-sm text-fg">{t('engine.drawer.routing')}</span>
+              <div role="group" aria-label={t('engine.drawer.routing')} data-drawer-routing="" className="inline-flex rounded-lg bg-bg p-0.5 text-xs">
+                <button
+                  type="button"
+                  data-routing-option="auto"
+                  aria-pressed={routing === 'auto'}
+                  disabled={routing == null || opBusy !== null}
+                  onClick={() => void handleRouting('auto')}
+                  className={cn(
+                    'rounded-md px-2.5 py-1 transition-colors duration-instant focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50',
+                    routing === 'auto' ? 'bg-selected font-medium text-fg' : 'text-fg-muted hover:text-fg',
                   )}
-                  {chatModels.map((m) => (
-                    <option key={m.name} value={m.name}>
-                      {modelDisplayName(m.name)}{isResident(m) ? ` · ${t('engine.st.loaded')}` : ''}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <span className="text-xs text-fg-subtle">{models == null ? t('common.loading') : t('engine.drawer.noChatModels')}</span>
-              )}
-            </label>
+                >
+                  {t('engine.drawer.routeAuto')}
+                </button>
+                <button
+                  type="button"
+                  data-routing-option="manual"
+                  aria-pressed={routing === 'manual'}
+                  disabled={routing == null || opBusy !== null}
+                  onClick={() => void handleRouting('manual')}
+                  className={cn(
+                    'rounded-md px-2.5 py-1 transition-colors duration-instant focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50',
+                    routing === 'manual' ? 'bg-selected font-medium text-fg' : 'text-fg-muted hover:text-fg',
+                  )}
+                >
+                  {t('engine.drawer.routePin')}
+                </button>
+              </div>
+            </div>
+            {routing === 'manual' && (
+              <p data-drawer-manual-hint="" className="text-xs text-fg-muted">
+                {t('engine.drawer.manualHint')}
+              </p>
+            )}
           </div>
 
-          {/* Installed local models with independent per-model Load / Unload */}
+          {/* Honest Auto-routing role pickers: Everyday model (fast) + Complex model (smart) */}
+          {chatModels.length > 0 ? (
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2" data-drawer-role-pickers="">
+              {renderRolePicker('fast', t('engine.drawer.everydayModel'), fastModel)}
+              {renderRolePicker('smart', t('engine.drawer.complexModel'), smartModel)}
+            </div>
+          ) : !loadError ? (
+            <span className="text-xs text-fg-subtle">{models == null ? t('common.loading') : t('engine.drawer.noChatModels')}</span>
+          ) : null}
+
+          {/* Installed local models with independent per-model Load / Unload (sidecarProtected hidden) */}
           {chatModels.length > 0 && (
             <div className="flex flex-col gap-2">
               <span className="text-xs font-medium text-fg-muted">{t('engine.drawer.modelsList')}</span>
               <ul data-drawer-models-list="" className="flex flex-col gap-1.5">
                 {chatModels.map((m) => {
                   const resident = isResident(m);
+                  const canLoadUnload = isAdmin && !m.sidecarProtected;
                   const rowBusyLoad = opBusy === `load:${m.name}`;
                   const rowBusyUnload = opBusy === `unload:${m.name}`;
                   return (
@@ -519,7 +587,7 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
                             {m.sizeGB != null ? ` · ${formatSizeGB(m.sizeGB)}` : ''}
                           </div>
                         </div>
-                        {isAdmin ? (
+                        {canLoadUnload ? (
                           <Button
                             size="sm"
                             variant={resident ? 'outline' : 'secondary'}
@@ -542,7 +610,14 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
                         <div role="alert" className="flex flex-col gap-2 rounded-md bg-danger/10 p-2 text-xs text-fg">
                           <p>{t('engine.drawer.inUse')}</p>
                           {inUsePrompt.canForce && (
-                            <Button size="sm" variant="destructive" className="self-start" onClick={() => void handleLoadToggle('unload', inUsePrompt.name, true)}>
+                            <Button
+                              size="sm"
+                              variant="destructive"
+                              data-drawer-force-unload=""
+                              disabled={opBusy !== null}
+                              className="self-start"
+                              onClick={() => void handleLoadToggle('unload', inUsePrompt.name, true)}
+                            >
                               {t('engine.drawer.forceUnload')}
                             </Button>
                           )}

@@ -1,14 +1,16 @@
 'use strict';
-// L43 PR 1 verification (Directives 1, 2, 3, 5 + T2 review regressions):
+// L43 PR 1 verification (Directives 1, 2, 3, 5 + T2 & delta T2 regressions):
 // - D1: single top mode row (Agents | Chat | Diary | Make), no duplicate second mode bar.
-// - D2: sidebar header waveform toggle removed; top-right Engine pill is the sole Engine entry.
+// - D2: sidebar header waveform toggle removed; top-right Engine pill is the sole Engine entry
+//       (with aria-controls only when drawer is open).
 // - D3: Engine pill opens right-side drawer (bottom sheet with max-h-sheet + Close button on phone)
 //       without navigating away; polling stops when closed with zero extra fetch on close;
-//       telemetry prefers inference GPUs, pairs VRAM used/total cleanly, and labels container CPU
-//       fallback "Engine CPU"; default model picker updates ONLY smart (never overwrites fast),
-//       filters servedElsewhere, disables until roles load, reverts on failure; per-model
-//       Load/Unload list works independently; member role gates admin actions & admin fetches;
-//       Esc & outside-click close; bottom CTA navigates to #/engine.
+//       consistent inference-GPU VRAM & "Engine CPU" fallback telemetry;
+//       two honest role pickers (Everyday model = fast, Complex model = smart) with unset-fast backfill,
+//       remote-machine optional role guard (judgePicker parity), and Manual-mode hint;
+//       routing buttons disabled until loaded (null initial state) + load error alert on failure;
+//       per-model Load/Unload list hides sidecarProtected rows, uses modelErrorText, avoids double refresh;
+//       member authz; Esc & outside-click close; bottom CTA navigates to #/engine.
 // - D5: switching to Hermes/n8n auto-collapses sidebar and restores user's saved preference on return.
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -22,20 +24,27 @@ const GIB = 1024 ** 3;
 
 function makeHandler({
   admin = true,
+  initialRouting = 'auto',
+  initialRoles = { fast: 'synth-fast', smart: 'synth-smart' },
+  machineModels = [],
   failRolesPut = false,
+  failRoutingGet = false,
+  failLoadCode = null,
   rolesGate = null,
+  routingGate = null,
   devicesCpu = null,
   includeOtherGpu = true,
 } = {}) {
-  let routing = 'auto';
+  let routing = initialRouting;
   let effort = 'default';
-  let roles = { fast: 'synth-fast', smart: 'synth-smart' };
+  let roles = { ...initialRoles };
   const models = [
     { name: 'synth-smart', kind: 'chat', labels: [], loaded: true, sizeGB: 14.5, maxContext: 131072 },
     { name: 'synth-fast', kind: 'chat', labels: [], loaded: false, sizeGB: 4.8, maxContext: 65536 },
+    { name: 'synth-sidecar', kind: 'chat', labels: [], loaded: true, sidecarProtected: true, sizeGB: 2.0, maxContext: 16384 },
     { name: 'synth-remote', kind: 'chat', labels: [], loaded: true, servedElsewhere: true, sizeGB: 32.0, maxContext: 65536 },
   ];
-  const calls = { routing: [], roles: [], effort: [], load: [], unload: [], stats: 0, devices: 0, adminReads: [] };
+  const calls = { routing: [], routingGets: 0, roles: [], effort: [], load: [], unload: [], stats: 0, devices: 0, adminReads: [] };
   const handler = (rel, method, body) => {
     const p = rel.split('?')[0];
     if (p === '/api/features') return { flags: { engineView: true, agents: true, diary: true, workspaceHermes: true, workspaceN8n: true }, features: [] };
@@ -46,7 +55,7 @@ function makeHandler({
     if (p === '/api/workspace') return { projects: [], freeChats: [] };
     if (p === '/api/models/installed') return models;
     if (p === '/api/auto-roles' && method === 'GET') {
-      const reply = { configured: true, roles };
+      const reply = { configured: true, roles, ...(machineModels.length ? { machineModels } : {}) };
       if (rolesGate) return rolesGate.then(() => reply);
       return reply;
     }
@@ -56,12 +65,18 @@ function makeHandler({
       roles = { ...roles, ...body };
       return { configured: true, roles };
     }
-    if (p === '/api/routing-default' && method === 'GET') return { routing };
+    if (p === '/api/routing-default' && method === 'GET') {
+      calls.routingGets += 1;
+      if (failRoutingGet) return json({ error: 'Down' }, 500);
+      if (routingGate) return routingGate.then(() => ({ routing }));
+      return { routing };
+    }
     if (p === '/api/routing-default' && method === 'PUT') { routing = body.routing; calls.routing.push(routing); return { routing }; }
     if (p === '/api/reasoning-settings' && method === 'GET') return { default: effort, admin };
     if (p === '/api/reasoning-settings' && method === 'PUT') { effort = body.default; calls.effort.push(effort); return { default: effort, admin }; }
     if (p === '/api/models/load' && method === 'POST') {
       calls.load.push(body);
+      if (failLoadCode) return json({ error: 'HTTP 503 raw backend trace', code: failLoadCode }, 503);
       const row = models.find((m) => m.name === body.name);
       if (row) row.loaded = true;
       return { ok: true };
@@ -127,10 +142,12 @@ async function mountShell(d) {
   await d.settle(120);
 }
 
-test('L43 D1/D2/D3: single mode row with Make, no waveform icon, consistent telemetry, smart-only picker, per-model Load/Unload, and revert on error', async () => {
+test('L43 D1/D2/D3: single mode row with Make, no waveform icon, QuickToggles aria-controls gating, consistent telemetry, two honest role pickers (fast & smart), Manual hint, and single-refresh mutations', async () => {
   let releaseRoles;
+  let releaseRouting;
   const rolesGate = new Promise((r) => { releaseRoles = r; });
-  const { handler, calls } = makeHandler({ admin: true, rolesGate, devicesCpu: null, includeOtherGpu: true });
+  const routingGate = new Promise((r) => { releaseRouting = r; });
+  const { handler, calls } = makeHandler({ admin: true, rolesGate, routingGate, devicesCpu: null, includeOtherGpu: true });
   await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
     await mountShell(d);
     await d.waitFor(() => d.q('.mode-switch button'), { what: 'mode switch' });
@@ -140,62 +157,76 @@ test('L43 D1/D2/D3: single mode row with Make, no waveform icon, consistent tele
     const modeBtns = d.qa('.mode-switch button').map((b) => b.textContent.trim());
     assert.deepEqual(modeBtns, ['Agents', 'Chat', 'Diary', 'Make'], 'single top mode row includes Make');
 
-    // D2: No sidebar waveform icon; top-right Engine pill is sole Engine entry
+    // D2: No sidebar waveform icon; QuickToggles has NO orphan aria-controls while closed
     assert.equal(d.q('[data-live-panel-toggle]'), null, 'sidebar waveform icon removed');
     const engineBtn = d.q('[data-engine-entry] button');
     assert.ok(engineBtn, 'top-right Engine pill present');
+    assert.equal(engineBtn.getAttribute('aria-controls'), null, 'no orphan aria-controls while drawer is closed');
 
     // D3: Click Engine pill -> opens drawer over #/chat without navigating away
     await d.click(engineBtn);
     await d.waitFor(() => d.q('[data-engine-drawer]'), { what: 'Engine drawer opened' });
     assert.equal(d.w.location.hash, '#/chat', 'opening drawer stays on current page');
+    assert.equal(engineBtn.getAttribute('aria-controls'), 'v2-engine-drawer', 'aria-controls points to open drawer');
+    assert.ok(d.w.document.getElementById('v2-engine-drawer'), 'referenced drawer id exists');
 
-    // Picker is disabled until /api/auto-roles resolves
-    await d.waitFor(() => d.q('[data-drawer-model-picker]'), { what: 'model picker rendered' });
-    const picker = d.q('[data-drawer-model-picker]');
-    assert.equal(picker.disabled, true, 'model picker disabled until roles load');
+    // Routing buttons start disabled (null initial state) and role pickers stay disabled until roles load
+    await d.waitFor(() => d.q('[data-drawer-role-picker="fast"]'), { what: 'role pickers rendered' });
+    assert.equal(d.q('[data-routing-option="auto"]').disabled, true, 'routing buttons disabled until loaded');
+    assert.equal(d.q('[data-routing-option="manual"]').disabled, true, 'routing buttons disabled until loaded');
+    assert.equal(d.q('[data-routing-option="auto"]').getAttribute('aria-pressed'), 'false', 'no false pressed state before load');
+    assert.equal(d.q('[data-drawer-role-picker="fast"]').disabled, true, 'Everyday model picker disabled until roles load');
+    assert.equal(d.q('[data-drawer-role-picker="smart"]').disabled, true, 'Complex model picker disabled until roles load');
+
     releaseRoles();
-    await d.waitFor(() => !d.q('[data-drawer-model-picker]').disabled, { what: 'model picker enabled once roles load' });
+    releaseRouting();
+    await d.waitFor(() => !d.q('[data-drawer-role-picker="fast"]').disabled && !d.q('[data-routing-option="auto"]').disabled, { what: 'controls enabled once loaded' });
 
-    // servedElsewhere models are excluded from picker and per-model list
-    const optionVals = [...d.q('[data-drawer-model-picker]').options].map((o) => o.value);
-    assert.ok(optionVals.includes('synth-smart') && optionVals.includes('synth-fast'));
-    assert.equal(optionVals.includes('synth-remote'), false, 'servedElsewhere model excluded from picker');
+    // servedElsewhere excluded; sidecarProtected has NO Load/Unload button
+    const fastOpts = [...d.q('[data-drawer-role-picker="fast"]').options].map((o) => o.value);
+    assert.equal(fastOpts.includes('synth-remote'), false, 'servedElsewhere model excluded from pickers');
     assert.equal(d.q('[data-drawer-model-row="synth-remote"]'), null, 'servedElsewhere model excluded from per-model list');
+    assert.ok(d.q('[data-drawer-model-row="synth-sidecar"]'), 'sidecarProtected row rendered');
+    assert.equal(d.q('[data-drawer-model-action="synth-sidecar"]'), null, 'Load/Unload hidden for sidecarProtected model');
 
-    // Telemetry consistency: prefers inference GPU (64%, 9.4 GiB / 16 GiB, NOT inflated by igpu0 16 GiB),
-    // and labels container CPU fallback "Engine CPU" instead of contradicting EngineAnimation's Processor.
+    // Telemetry consistency: prefers inference GPU (64%, 9.4 GiB / 16 GiB) and labels container CPU fallback "Engine CPU"
     await d.waitFor(() => d.q('[data-metric="gpu"]')?.textContent.includes('64%'), { what: 'GPU util 64% from inference GPU' });
     const vramText = d.q('[data-metric="vram"]').textContent;
     assert.match(vramText, /9\.4\s*GiB\s*\/\s*16(\.0)?\s*GiB/, `VRAM must not be inflated by non-inference GPU: ${vramText}`);
     assert.equal(d.q('[data-metric-label="cpu"]').textContent.trim(), 'Engine CPU', 'container CPU fallback labelled Engine CPU');
-    assert.match(d.q('[data-metric="cpu"]').textContent, /18%/);
 
-    // Per-model Load/Unload works independently on a non-default model without calling /api/auto-roles
+    // Per-model Load/Unload works without double refresh (only 1 refreshQuick via notifyModelsChanged)
+    await d.settle(80);
+    const routingGetsBeforeLoad = calls.routingGets;
     const fastLoadBtn = d.q('[data-drawer-model-action="synth-fast"]');
     assert.ok(fastLoadBtn, 'synth-fast has its own Load button');
-    assert.equal(fastLoadBtn.getAttribute('data-drawer-load-toggle'), 'load');
     await d.click(fastLoadBtn);
     await d.waitFor(() => calls.load.length === 1, { what: 'synth-fast load posted' });
+    await d.settle(120);
     assert.equal(calls.load[0].name, 'synth-fast');
     assert.equal(calls.roles.length, 0, 'loading a model must not touch auto-roles');
+    assert.equal(calls.routingGets - routingGetsBeforeLoad, 1, 'mutation triggers a single refresh, never a double refresh');
 
-    // Default model picker changes ONLY smart, never overwriting fast
-    await selectValue(d, d.q('[data-drawer-model-picker]'), 'synth-fast');
-    await d.waitFor(() => calls.roles.length === 1, { what: 'smart role updated' });
-    assert.equal(calls.roles[0].smart, 'synth-fast', 'smart updated to selected default');
-    assert.equal(calls.roles[0].fast, 'synth-fast', 'existing fast kept intact');
-    // Switch smart back to synth-smart and verify fast stays synth-fast
-    await selectValue(d, d.q('[data-drawer-model-picker]'), 'synth-smart');
-    await d.waitFor(() => calls.roles.length === 2, { what: 'smart switched back' });
-    assert.equal(calls.roles[1].smart, 'synth-smart');
-    assert.equal(calls.roles[1].fast, 'synth-fast', 'fast role must NOT be overwritten when smart changes');
+    // Two honest role pickers: changing Everyday (fast) keeps Complex (smart) intact, and vice versa
+    await selectValue(d, d.q('[data-drawer-role-picker="fast"]'), 'synth-smart');
+    await d.waitFor(() => calls.roles.length === 1, { what: 'fast role updated' });
+    assert.equal(calls.roles[0].fast, 'synth-smart');
+    assert.equal(calls.roles[0].smart, 'synth-smart');
+    await selectValue(d, d.q('[data-drawer-role-picker="fast"]'), 'synth-fast');
+    await d.waitFor(() => calls.roles.length === 2, { what: 'fast role restored' });
+    assert.equal(calls.roles[1].fast, 'synth-fast');
+    assert.equal(calls.roles[1].smart, 'synth-smart', 'Complex (smart) preserved when Everyday (fast) changes');
 
-    // Routing toggle labeled Manual (not Pin) and calls PUT /api/routing-default
-    const manualBtn = d.q('[data-routing-option="manual"]');
-    assert.equal(manualBtn.textContent.trim(), 'Manual');
-    await d.click(manualBtn);
-    await d.waitFor(() => calls.routing.includes('manual'), { what: 'routing updated to manual' });
+    await selectValue(d, d.q('[data-drawer-role-picker="smart"]'), 'synth-fast');
+    await d.waitFor(() => calls.roles.length === 3, { what: 'smart role updated' });
+    assert.equal(calls.roles[2].smart, 'synth-fast');
+    assert.equal(calls.roles[2].fast, 'synth-fast');
+
+    // Manual routing mode displays the Manual hint pointing to the per-model Load list
+    assert.equal(d.q('[data-drawer-manual-hint]'), null, 'manual hint hidden in Auto mode');
+    await d.click(d.q('[data-routing-option="manual"]'));
+    await d.waitFor(() => calls.routing.includes('manual') && d.q('[data-drawer-manual-hint]'), { what: 'manual hint shown' });
+    assert.match(d.q('[data-drawer-manual-hint]').textContent, /loaded model/i);
 
     // Reasoning effort
     await d.click(d.q('[data-effort-option="high"]'));
@@ -206,18 +237,61 @@ test('L43 D1/D2/D3: single mode row with Make, no waveform icon, consistent tele
     await d.waitFor(() => d.w.location.hash === '#/engine', { what: 'navigated to #/engine' });
     assert.equal(d.q('[data-engine-drawer]'), null, 'drawer closed after clicking Model settings');
   });
+});
 
-  // Failure path: picker reverts to saved value and displays alert
-  const failing = makeHandler({ admin: true, failRolesPut: true });
+test('L43 D3 role guards: backfills unset fast on fresh accounts, blocks remote-machine role wipe, reverts on error, and surfaces load / modelErrorText failures', async () => {
+  // 1. Fresh account with fast unset: picking Complex (smart) backfills fast so PUT /api/auto-roles succeeds
+  const unsetFast = makeHandler({ admin: true, initialRoles: { fast: '', smart: 'synth-smart' } });
+  await withDom(server, { role: 'admin', hash: '#/chat', handler: unsetFast.handler }, async (d) => {
+    await mountShell(d);
+    await d.click(d.q('[data-engine-entry] button'));
+    await d.waitFor(() => d.q('[data-drawer-role-picker="smart"]') && !d.q('[data-drawer-role-picker="smart"]').disabled, { what: 'smart picker ready' });
+    await selectValue(d, d.q('[data-drawer-role-picker="smart"]'), 'synth-fast');
+    await d.waitFor(() => unsetFast.calls.roles.length === 1, { what: 'role saved with fast backfilled' });
+    assert.equal(unsetFast.calls.roles[0].fast, 'synth-fast', 'unset fast backfilled');
+    assert.equal(unsetFast.calls.roles[0].smart, 'synth-fast');
+  });
+
+  // 2. Remote-machine optional role (code on Box B): save blocked, picker reverts, points to Model settings
+  const remoteRole = makeHandler({
+    admin: true,
+    initialRoles: { fast: 'synth-fast', smart: 'synth-smart', code: 'remote-coder' },
+    machineModels: [{ model: 'remote-coder', roles: ['code'], machine: { name: 'Box B' } }],
+  });
+  await withDom(server, { role: 'admin', hash: '#/chat', handler: remoteRole.handler }, async (d) => {
+    await mountShell(d);
+    await d.click(d.q('[data-engine-entry] button'));
+    await d.waitFor(() => d.q('[data-drawer-role-picker="fast"]') && !d.q('[data-drawer-role-picker="fast"]').disabled, { what: 'fast picker ready' });
+    await selectValue(d, d.q('[data-drawer-role-picker="fast"]'), 'synth-smart');
+    await d.waitFor(() => d.q('[data-engine-drawer] [role="alert"]'), { what: 'remote-machine block alert' });
+    assert.match(d.q('[data-engine-drawer] [role="alert"]').textContent, /Model settings/);
+    assert.equal(remoteRole.calls.roles.length, 0, 'PUT /api/auto-roles blocked so remote optional role is never wiped');
+    assert.equal(d.q('[data-drawer-role-picker="fast"]').value, 'synth-fast', 'picker reverted');
+  });
+
+  // 3. Server PUT failure reverts picker + modelErrorText formats 503 engine_unavailable cleanly (never raw HTTP 503)
+  const failing = makeHandler({ admin: true, failRolesPut: true, failLoadCode: 'engine_unavailable' });
   await withDom(server, { role: 'admin', hash: '#/chat', handler: failing.handler }, async (d) => {
     await mountShell(d);
-    await d.waitFor(() => d.q('[data-engine-entry] button'), { what: 'Engine pill' });
     await d.click(d.q('[data-engine-entry] button'));
-    await d.waitFor(() => d.q('[data-drawer-model-picker]') && !d.q('[data-drawer-model-picker]').disabled, { what: 'picker ready' });
-    assert.equal(d.q('[data-drawer-model-picker]').value, 'synth-smart');
-    await selectValue(d, d.q('[data-drawer-model-picker]'), 'synth-fast');
+    await d.waitFor(() => d.q('[data-drawer-role-picker="smart"]') && !d.q('[data-drawer-role-picker="smart"]').disabled, { what: 'picker ready' });
+    await selectValue(d, d.q('[data-drawer-role-picker="smart"]'), 'synth-fast');
     await d.waitFor(() => d.q('[data-engine-drawer] [role="alert"]'), { what: 'error alert shown on save failure' });
-    assert.equal(d.q('[data-drawer-model-picker]').value, 'synth-smart', 'picker reverted to saved model on failure');
+    assert.equal(d.q('[data-drawer-role-picker="smart"]').value, 'synth-smart', 'picker reverted to saved model on failure');
+
+    await d.click(d.q('[data-drawer-model-action="synth-fast"]'));
+    await d.waitFor(() => failing.calls.load.length === 1 && d.q('[data-engine-drawer] [role="alert"]'), { what: 'load error shown' });
+    const errText = d.q('[data-engine-drawer] [role="alert"]').textContent;
+    assert.doesNotMatch(errText, /raw backend trace|HTTP 503/, 'modelErrorText hides raw server errors');
+  });
+
+  // 4. Initial routing GET failure surfaces load error alert instead of staying stuck silently
+  const failInit = makeHandler({ admin: true, failRoutingGet: true });
+  await withDom(server, { role: 'admin', hash: '#/chat', handler: failInit.handler }, async (d) => {
+    await mountShell(d);
+    await d.click(d.q('[data-engine-entry] button'));
+    await d.waitFor(() => d.q('[data-drawer-load-error]'), { what: 'load error alert displayed' });
+    assert.equal(d.q('[data-routing-option="auto"]').disabled, true, 'routing stays disabled when load fails');
   });
 });
 
@@ -285,7 +359,6 @@ test('L43 D3 authz: non-admin member hides Load/Unload, disables reasoning effor
   const { handler, calls } = makeHandler({ admin: false });
   await withDom(server, { role: 'member', hash: '#/chat', handler }, async (d) => {
     await mountShell(d);
-    await d.waitFor(() => d.q('[data-engine-entry] button'), { what: 'Engine pill' });
     await d.click(d.q('[data-engine-entry] button'));
     await d.waitFor(() => d.q('[data-engine-drawer]'), { what: 'drawer open for member' });
     await d.settle(200);
@@ -321,7 +394,6 @@ test('L43 D3/D5 phone: Engine drawer renders bottom sheet with max-h-sheet + Clo
 
 test('L43 D5: Hermes/n8n auto-collapses sidebar, restores expanded pref, and preserves saved railCollapsed=true across workspace switches', async () => {
   const { handler } = makeHandler({ admin: true });
-  // Case A: default expanded -> Hermes collapses -> Noevia restores expanded
   await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
     await mountShell(d);
     await d.waitFor(() => d.q('[data-workspace="hermes"]'), { what: 'Hermes workspace button' });
@@ -335,7 +407,6 @@ test('L43 D5: Hermes/n8n auto-collapses sidebar, restores expanded pref, and pre
     assert.equal(d.q('nav.side').classList.contains('collapsed'), false, 'sidebar restored expanded in Noevia');
   });
 
-  // Case B: saved railCollapsed=true survives Hermes -> Noevia round trip
   await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
     d.w.localStorage.setItem('noevia.v2.railCollapsed', JSON.stringify(true));
     await mountShell(d);

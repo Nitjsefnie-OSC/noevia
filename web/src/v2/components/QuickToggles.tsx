@@ -69,7 +69,7 @@ export function QuickToggles() {
         icon={Cpu}
         on={!!stats?.up}
         expanded={toggleEngineDrawer ? !!engineDrawerOpen : undefined}
-        controls={toggleEngineDrawer ? 'v2-engine-drawer' : undefined}
+        controls={toggleEngineDrawer && engineDrawerOpen ? 'v2-engine-drawer' : undefined}
         onChange={openDrawer}
         compact={isMobile}
       />
