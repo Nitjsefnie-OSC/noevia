@@ -29,6 +29,7 @@ import { surfaceLabel } from '../i18n/labels';
 import { formatCount } from '../i18n/format';
 import '../i18n/agents';
 import '../i18n/common';
+import '../i18n/shell';
 import './agent-home.css';
 import { AgentDraft } from './AgentDraft';
 import { BriefingScheduleLine } from './BriefingScheduleLine';
