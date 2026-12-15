@@ -37,18 +37,19 @@ test('10c: #/make is a known surface in routes.ts', async () => {
   assert.deepEqual(parseHash('#/make'), { head: 'make', known: true, surface: 'make', rest: [] });
 });
 
-test('10c: Simple preset renders the bar (Agents / Chat / Make; Diary when it is on) and navigates to Make with local-preview channels', async () => {
+test('10c + L43: Simple preset has no duplicate second row; Make lives in the single top mode bar and navigates to Make', async () => {
   await withDom(server, { role: 'admin', hash: '#/chat', handler: adminHandler }, async (d) => {
     d.w.localStorage.setItem('noevia.v2.layout', JSON.stringify({ preset: 'simple' }));
     await mountShell(d);
 
-    const bar = await d.waitFor(() => d.q('[data-simple-bar]'), { what: 'Simple 3-tab bar', timeout: 2500 });
-    assert.ok(bar.querySelector('[data-simple-tab="chat"]'), 'Chat tab present');
-    assert.ok(bar.querySelector('[data-simple-tab="agents"]'), 'Agents tab present for admin (named as the top switch names it, not "Tasks")');
-    assert.ok(bar.querySelector('[data-simple-tab="make"]'), 'Make tab present');
+    const bar = await d.waitFor(() => d.q('.mode-switch [data-mode="make"]') && d.q('.mode-switch'), { what: 'single top mode switch with Make', timeout: 2500 });
+    assert.equal(d.q('[data-simple-bar]'), null, 'duplicate second mode bar removed');
+    assert.ok(bar.querySelector('[data-mode="classic"]'), 'Chat segment present');
+    assert.ok(bar.querySelector('[data-mode="agent"]'), 'Agents segment present for admin');
+    assert.ok(bar.querySelector('[data-mode="make"]'), 'Make segment present');
 
     // Navigate to Make
-    await d.click(bar.querySelector('[data-simple-tab="make"]'));
+    await d.click(bar.querySelector('[data-mode="make"]'));
     await d.waitFor(() => d.q('[data-surface="make"]'), { what: 'Make surface mounted', timeout: 3000 });
 
     // Search filters starter cards
@@ -65,7 +66,7 @@ test('10c: Simple preset renders the bar (Agents / Chat / Make; Diary when it is
   });
 });
 
-test('10c: member without Agents access sees Chat and Make in Simple bar, never Agents', async () => {
+test('10c + L43: member without Agents access sees Chat and Make in top mode bar, never Agents, with no duplicate second row', async () => {
   const memberHandler = (rel) => {
     if (rel === '/api/workspace') return WS;
     if (rel === '/api/features') return { flags: { agents: false }, features: [] };
@@ -74,10 +75,11 @@ test('10c: member without Agents access sees Chat and Make in Simple bar, never 
   await withDom(server, { role: 'member', hash: '#/chat', handler: memberHandler }, async (d) => {
     d.w.localStorage.setItem('noevia.v2.layout', JSON.stringify({ preset: 'simple' }));
     await mountShell(d);
-    const bar = await d.waitFor(() => d.q('[data-simple-bar]'), { what: 'Simple bar for member', timeout: 2500 });
-    assert.ok(bar.querySelector('[data-simple-tab="chat"]'));
-    assert.ok(bar.querySelector('[data-simple-tab="make"]'));
-    assert.equal(bar.querySelector('[data-simple-tab="agents"]'), null, 'Agents hidden for member without Agents access');
+    const bar = await d.waitFor(() => d.q('.mode-switch [data-mode="make"]') && d.q('.mode-switch'), { what: 'top mode bar for member', timeout: 2500 });
+    assert.equal(d.q('[data-simple-bar]'), null, 'no duplicate second mode bar');
+    assert.ok(bar.querySelector('[data-mode="classic"]'));
+    assert.ok(bar.querySelector('[data-mode="make"]'));
+    assert.equal(bar.querySelector('[data-mode="agent"]'), null, 'Agents hidden for member without Agents access');
   });
 });
 

@@ -331,16 +331,16 @@ test('whole shell, rendered: the rail offers only what is real, and the one top 
     for (const re of [/Scheduled/, /Daily brief/, /Agents/, /Diary/]) assert.doesNotMatch(member, re, `a member sees no ${re}`);
     assert.doesNotMatch(member, /Models/, 'the rail has no Models row: the Engine pill at the top right is the one way in (L38 PR 3)');
     assert.doesNotMatch(member, />Chat</, 'New chat is the one chat door in the rail');
-    assert.deepEqual(modes(memberHtml), [], 'one mode, so no switch');
+    assert.deepEqual(modes(memberHtml), ['classic', 'make'], 'Chat and Make stay reachable in the top switch');
     // The same member once the Agents backend answers: the switch is Agents | Chat | Diary, in that order. The rail has no Agents or Diary row: the switch is the way in.
     const withBackendHtml = render(shell(), false, { user: { role: 'member', diaryEnabled: true }, agentsAvailable: true });
-    assert.deepEqual(modes(withBackendHtml), ['agent', 'classic', 'diary']);
+    assert.deepEqual(modes(withBackendHtml), ['agent', 'classic', 'diary', 'make']);
     for (const re of [/Agents/, /Daily brief/, /Diary/, /Scheduled/]) assert.doesNotMatch(rail(withBackendHtml), re, `the rail has no ${re} row`);
     // An administrator alone does not get Agents: the server has to say it is on for the account.
-    assert.deepEqual(modes(render(shell(), false, { user: { role: 'admin' } })), ['classic', 'diary']);
+    assert.deepEqual(modes(render(shell(), false, { user: { role: 'admin' } })), ['classic', 'diary', 'make']);
     // Switch ON: the real beta piece comes back (Diary for an account that has it off), nothing with sample data.
-    assert.deepEqual(modes(render(shell(), true, { user: { role: 'admin', diaryEnabled: false } })), ['classic', 'diary']);
-    assert.deepEqual(modes(render(shell(), false, { user: { role: 'admin', diaryEnabled: false } })), [], 'Diary off for the account and the switch off: nothing to switch to');
+    assert.deepEqual(modes(render(shell(), true, { user: { role: 'admin', diaryEnabled: false } })), ['classic', 'diary', 'make']);
+    assert.deepEqual(modes(render(shell(), false, { user: { role: 'admin', diaryEnabled: false } })), ['classic', 'make'], 'Diary off for the account and the switch off: Chat and Make only');
     for (const re of [/Scheduled/, /Daily brief/]) assert.doesNotMatch(rail(render(shell(), true, { user: { role: 'admin' } })), re, `ON does not show ${re}`);
   });
 });
