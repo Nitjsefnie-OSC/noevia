@@ -28,7 +28,7 @@ test('More groups Projects under Workspace, and Models and the profile button un
   const workspace = appShell.indexOf("{t('shell.more.workspace')}</div>");
   const projects = appShell.indexOf("go('projects'); setMoreOpen(false);");
   const app = appShell.indexOf("{t('shell.more.app')}</div>");
-  const engine = appShell.indexOf("go('engine'); setMoreOpen(false);");
+  const engine = appShell.indexOf("setMoreOpen(false); setEngineDrawerOpen(true);");
   const profile = appShell.indexOf('more-group more-account');
   assert.ok(workspace > 0 && app > 0, 'both group headings are there');
   assert.ok(workspace < projects && projects < app && app < engine && engine < profile, 'Workspace: Projects …, then System: Models, then the profile button (the one way to Settings)');

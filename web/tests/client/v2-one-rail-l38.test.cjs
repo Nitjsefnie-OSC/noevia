@@ -190,13 +190,11 @@ test('the rail Search button opens the same palette (and the Rail has no inline 
   });
 });
 
-test('Simple and Pro bars: the same fixed modes under the same names, and no second Engine entry', async () => {
+test('No duplicate Simple bar, no sidebar waveform icon, and no second Engine entry in Pro bar (L43)', async () => {
   const src = fs.readFileSync(path.join(V2, 'shell', 'AppShell.tsx'), 'utf8');
-  const simple = src.slice(src.indexOf("layout.preset === 'simple' && !isMobile"), src.indexOf('{notice && ('));
-  assert.match(simple, /t\(MODE_LABEL\.agent\)/, 'the Simple bar says Agents, with the switch\'s own label');
-  assert.match(simple, /t\(MODE_LABEL\.classic\)/, 'and Chat');
-  assert.match(simple, /surfaceLabel\(t, 'diary'\)/, 'and Diary');
-  assert.doesNotMatch(simple, /rail\.agent\.tasks/, 'it no longer says "Tasks" for the Agents mode');
+  assert.doesNotMatch(src, /data-simple-bar/, 'the duplicate second mode row is removed');
+  const railSrc = fs.readFileSync(path.join(V2, 'shell', 'Rail.tsx'), 'utf8');
+  assert.doesNotMatch(railSrc, /data-live-panel-toggle/, 'the duplicate sidebar waveform icon is removed');
   const pro = src.slice(src.indexOf('data-pro-status-bar'), src.indexOf('</main>'));
   assert.doesNotMatch(pro, /data-pro-status-engine|go\('engine'/, 'the Pro bar has no Engine button: the pill at the top right is the one entry');
   await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
@@ -219,7 +217,10 @@ test('the Engine pill is always drawn, for everyone, whether the engine is up or
       assert.match(pill.textContent, /Models/, 'one name for the page: Models');
       assert.doesNotMatch(pill.textContent, /Engine/);
       await d.click(pill);
-      assert.equal(d.w.location.hash, '#/engine');
+      assert.equal(d.w.location.hash, '#/chat', 'clicking the Engine pill opens the drawer over the current page without navigating away');
+      const settingsBtn = await d.waitFor(() => d.q('[data-engine-drawer-settings]'), { what: 'Engine drawer Model settings button', timeout: 3000 });
+      await d.click(settingsBtn);
+      assert.equal(d.w.location.hash, '#/engine', 'Model settings button navigates to #/engine');
     });
   }
 });
