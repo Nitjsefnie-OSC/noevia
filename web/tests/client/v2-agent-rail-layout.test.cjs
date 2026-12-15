@@ -73,7 +73,8 @@ test('settings > Layout: the Agent rail list moves rows with the arrows, hides w
     const { useTheme } = await d.ssr('/src/v2/shell/theme.ts');
     const { useLayout } = await d.ssr('/src/v2/shell/layout.ts');
     let latest;
-    const Host = () => { const l = useLayout(); latest = l.layout; return d.React.createElement(SettingsPage, { themeState: useTheme(), layoutState: l, onResetUi() {} }); };
+    const { AgentsAvailabilityOverride } = await d.ssr('/src/v2/data/agents-availability.tsx');
+    const Host = () => { const l = useLayout(); latest = l.layout; return d.React.createElement(AgentsAvailabilityOverride, { value: { available: true, settled: true } }, d.React.createElement(SettingsPage, { themeState: useTheme(), layoutState: l, onResetUi() {} })); };
     await d.mount(d.React.createElement(Host));
     const list = await d.waitFor(() => d.q('ol[data-agent-rail-settings]'), { what: 'Agent rail list' });
     assert.equal(list.getAttribute('aria-label'), 'Agent rail rows');
