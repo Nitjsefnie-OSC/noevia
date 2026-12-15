@@ -10,7 +10,9 @@
     clippy::panic
 )]
 
-use cli_runner_proto::{sign, Answer, Capability, Cli, Event, Op, Refusal, Request};
+use cli_runner_proto::{
+    sign, Answer, Capability, Cli, Event, Op, Refusal, Request, TurnLine, TurnRequest,
+};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -746,6 +748,428 @@ fn a_broken_egress_setting_stops_the_runner() {
     assert!(std::fs::read_to_string(&log)
         .unwrap()
         .contains("go together"));
+}
+
+// ---------------- slice 3a: owner-started turns through the account's sidecar ----------------
+
+fn python3() -> Option<String> {
+    let out = Command::new("sh")
+        .args(["-c", "command -v python3"])
+        .output()
+        .ok()?;
+    let p = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    (!p.is_empty()).then_some(p)
+}
+
+fn fake_sidecar() -> String {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/sidecar/fake-sidecar.py")
+        .display()
+        .to_string()
+}
+
+/// One `turn` request: the answer and every relayed event until `End`.
+fn turn(
+    r: &Runner,
+    user: &str,
+    cli: Cli,
+    t: TurnRequest,
+) -> (Answer, Vec<serde_json::Value>, bool) {
+    let mut q = r.req(user, Op::Turn, Some(cli));
+    q.turn = Some(t);
+    let mut s = UnixStream::connect(r.sock()).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    let mut line = serde_json::to_vec(&q).unwrap();
+    line.push(b'\n');
+    s.write_all(&line).unwrap();
+    let mut rd = BufReader::new(s);
+    let mut raw = String::new();
+    rd.read_line(&mut raw).unwrap();
+    let answer: Answer = serde_json::from_str(raw.trim_end()).unwrap();
+    let (mut evs, mut ended) = (Vec::new(), false);
+    if answer.ok {
+        loop {
+            let mut l = String::new();
+            if rd.read_line(&mut l).unwrap_or(0) == 0 {
+                break;
+            }
+            match serde_json::from_str::<TurnLine>(l.trim_end()).unwrap() {
+                TurnLine::Turn { ev } => evs.push(ev),
+                TurnLine::End => {
+                    ended = true;
+                    break;
+                }
+            }
+        }
+    }
+    (answer, evs, ended)
+}
+
+fn prompt(p: &str) -> TurnRequest {
+    TurnRequest {
+        prompt: p.into(),
+        ..TurnRequest::default()
+    }
+}
+
+fn sidecar_facts(root: &Path, uid: u32) -> serde_json::Value {
+    let p = root.join(format!("homes/{uid}/claude/sidecar-env.json"));
+    serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
+}
+
+fn sidecar_pid(root: &Path, uid: u32) -> u32 {
+    u32::try_from(sidecar_facts(root, uid)["pid"].as_u64().unwrap()).unwrap()
+}
+
+/// A turn runs in the account's own sidecar (its claude home, the pinned binary, claude's own egress grant, nothing
+/// inherited), relays only the glue's event kinds, ends with `End`, and the next turn reuses the same sidecar. Another
+/// account gets its own.
+#[test]
+fn an_owner_started_turn_runs_in_the_account_s_sidecar() {
+    let Some(py) = python3() else {
+        panic!("python3 is needed for the sidecar tests");
+    };
+    let t = tempfile::tempdir().unwrap();
+    let grants = t.path().join("egress/grants.json").display().to_string();
+    let side = fake_sidecar();
+    let env = [
+        ("CLI_RUNNER_NODE", py.as_str()),
+        ("CLI_RUNNER_SIDECAR", side.as_str()),
+        ("CLI_RUNNER_EGRESS_PROXY", "http://cli-egress:8041"),
+        ("CLI_RUNNER_EGRESS_GRANTS", grants.as_str()),
+    ];
+    let r = Runner::start_with(t.path(), &env);
+    let (a, evs, ended) = turn(
+        &r,
+        A,
+        Cli::Claude,
+        TurnRequest {
+            prompt: "hello".into(),
+            model: Some("sonnet".into()),
+            effort: Some("low".into()),
+        },
+    );
+    assert!(a.ok, "{a:?} {}", r.log_text());
+    assert!(ended, "the stream ends with End");
+    let kinds: Vec<&str> = evs.iter().map(|e| e["type"].as_str().unwrap()).collect();
+    assert_eq!(
+        kinds,
+        ["init", "text", "result"],
+        "the unknown kind is dropped"
+    );
+    assert_eq!(evs[1]["text"], "echo:hello");
+    assert_eq!(evs[0]["model"], "sonnet", "model reaches the sidecar");
+    let f = sidecar_facts(t.path(), 20001);
+    let sc = &f["sidecar"];
+    let home = t.path().join("homes/20001/claude").display().to_string();
+    assert_eq!(sc["SIDECAR_HOME"], home.as_str());
+    assert_eq!(
+        sc["SIDECAR_SOCKET"],
+        format!("{home}/.sidecar.sock").as_str()
+    );
+    assert_eq!(
+        sc["SIDECAR_CLAUDE_BIN"],
+        fixtures().join("claude").display().to_string().as_str()
+    );
+    let text = std::fs::read_to_string(&grants).unwrap();
+    let parsed = egress_proxy::parse_grants(&text).unwrap();
+    let claude = parsed.iter().find(|g| g.task_id == "cli-claude").unwrap();
+    let agy = parsed.iter().find(|g| g.task_id == "cli-agy").unwrap();
+    assert_eq!(
+        sc["SIDECAR_PROXY"],
+        format!("http://cli:{}@cli-egress:8041", claude.token).as_str()
+    );
+    let names: Vec<&str> = f["names"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n.as_str().unwrap())
+        .collect();
+    assert!(
+        !names
+            .iter()
+            .any(|n| n.starts_with("ANTHROPIC") || n.starts_with("GOOGLE")),
+        "{names:?}"
+    );
+    assert!(!f.to_string().contains(&agy.token), "never agy's grant");
+    let pid = sidecar_pid(t.path(), 20001);
+    let mut cleanup = KillOnDrop(vec![pid]);
+
+    // The next turn reuses the sidecar.
+    let (a, evs, _) = turn(&r, A, Cli::Claude, prompt("again"));
+    assert!(a.ok);
+    assert_eq!(evs[1]["text"], "echo:again");
+    assert_eq!(sidecar_pid(t.path(), 20001), pid);
+    // Another account: its own sidecar, its own home.
+    let (a, _, _) = turn(&r, B, Cli::Claude, prompt("b"));
+    assert!(a.ok);
+    let fb = sidecar_facts(t.path(), 20002);
+    let pid_b = sidecar_pid(t.path(), 20002);
+    cleanup.0.push(pid_b);
+    assert_ne!(pid_b, pid);
+    assert_eq!(
+        fb["sidecar"]["SIDECAR_HOME"],
+        t.path()
+            .join("homes/20002/claude")
+            .display()
+            .to_string()
+            .as_str()
+    );
+    // The prompt is not in the runner's log.
+    let log = r.stop();
+    assert!(!log.contains("hello") && !log.contains("again"), "{log}");
+    assert!(log.contains("\"op\":\"turn\""));
+    // The runner stops and reaps them before it exits: no grace here (the fixture's own watchdog would take 200 ms).
+    assert!(
+        !alive(pid) && !alive(pid_b),
+        "the sidecars stop with the runner"
+    );
+}
+
+/// Refusals: a turn already running (409 from the sidecar) is Busy; a bad or empty prompt, a bad effort and any CLI
+/// but claude are BadRequest; without the sidecar in the image a turn is NotInstalled.
+#[test]
+fn bad_busy_and_uninstalled_turns_are_refused() {
+    let py = python3().expect("python3 is needed for the sidecar tests");
+    let t = tempfile::tempdir().unwrap();
+    let side = fake_sidecar();
+    let r = Runner::start_with(
+        t.path(),
+        &[
+            ("CLI_RUNNER_NODE", py.as_str()),
+            ("CLI_RUNNER_SIDECAR", side.as_str()),
+            ("CLI_RUNNER_SIDECAR_ALLOW_NO_PROXY", "1"),
+        ],
+    );
+    assert_eq!(
+        turn(&r, A, Cli::Claude, prompt("busy")).0.refusal,
+        Some(Refusal::Busy)
+    );
+    assert_eq!(
+        turn(&r, A, Cli::Claude, prompt("")).0.refusal,
+        Some(Refusal::BadRequest)
+    );
+    let mut bad = prompt("x");
+    bad.effort = Some("ultra".into());
+    assert_eq!(
+        turn(&r, A, Cli::Claude, bad).0.refusal,
+        Some(Refusal::BadRequest)
+    );
+    let mut bad = prompt("x");
+    bad.model = Some("a b".into());
+    assert_eq!(
+        turn(&r, A, Cli::Claude, bad).0.refusal,
+        Some(Refusal::BadRequest)
+    );
+    assert_eq!(
+        turn(&r, A, Cli::Agy, prompt("x")).0.refusal,
+        Some(Refusal::BadRequest)
+    );
+    let big = "x".repeat(cli_runner_proto::MAX_TURN_PROMPT + 1);
+    assert_eq!(
+        turn(&r, A, Cli::Claude, prompt(&big)).0.refusal,
+        Some(Refusal::BadRequest)
+    );
+    drop(r);
+
+    let t2 = tempfile::tempdir().unwrap();
+    let r2 = Runner::start_with(
+        t2.path(),
+        &[
+            ("CLI_RUNNER_NODE", py.as_str()),
+            ("CLI_RUNNER_SIDECAR", "/nonexistent/server.mjs"),
+        ],
+    );
+    assert_eq!(
+        turn(&r2, A, Cli::Claude, prompt("x")).0.refusal,
+        Some(Refusal::NotInstalled)
+    );
+}
+
+/// A runner killed outright (SIGKILL, so it cannot stop anything) leaves no sidecar fixture behind: the fake exits by
+/// itself once its runner is gone.
+#[test]
+fn a_killed_runner_leaves_no_sidecar_fixture_behind() {
+    let py = python3().expect("python3 is needed for the sidecar tests");
+    let t = tempfile::tempdir().unwrap();
+    let side = fake_sidecar();
+    let env = [
+        ("CLI_RUNNER_NODE", py.as_str()),
+        ("CLI_RUNNER_SIDECAR", side.as_str()),
+        ("CLI_RUNNER_SIDECAR_ALLOW_NO_PROXY", "1"),
+    ];
+    let mut r = Runner::start_with(t.path(), &env);
+    let (a, _, ended) = turn(&r, A, Cli::Claude, prompt("hello"));
+    assert!(a.ok && ended, "{a:?}");
+    let pid = sidecar_pid(t.path(), 20001);
+    let _cleanup = KillOnDrop(vec![pid]);
+    assert!(alive(pid));
+    r.child.kill().unwrap();
+    r.child.wait().unwrap();
+    assert!(
+        gone_within(pid, Duration::from_secs(5)),
+        "the sidecar fixture outlived its runner"
+    );
+}
+
+fn sidecar_env_for_tests(py: &str, side: &str) -> [(&'static str, String); 3] {
+    [
+        ("CLI_RUNNER_NODE", py.to_owned()),
+        ("CLI_RUNNER_SIDECAR", side.to_owned()),
+        ("CLI_RUNNER_SIDECAR_ALLOW_NO_PROXY", "1".to_owned()),
+    ]
+}
+
+fn start_with_sidecar(root: &Path) -> Runner {
+    let py = python3().expect("python3 is needed for the sidecar tests");
+    let env = sidecar_env_for_tests(&py, &fake_sidecar());
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    Runner::start_with(root, &env)
+}
+
+/// T2 #3966 H1 (regression): account A replaces its sidecar socket with a symlink to account B's. The runner never
+/// follows it: A's turn runs in a fresh sidecar of A's own, and B's sidecar never sees A's prompt.
+#[test]
+fn a_symlinked_sidecar_socket_never_reaches_another_account() {
+    let t = tempfile::tempdir().unwrap();
+    let r = start_with_sidecar(t.path());
+    assert!(turn(&r, A, Cli::Claude, prompt("a-first")).0.ok);
+    assert!(turn(&r, B, Cli::Claude, prompt("b-first")).0.ok);
+    let (pid_a, pid_b) = (sidecar_pid(t.path(), 20001), sidecar_pid(t.path(), 20002));
+    let mut cleanup = KillOnDrop(vec![pid_a, pid_b]);
+    let a_sock = t.path().join("homes/20001/claude/.sidecar.sock");
+    let b_sock = t.path().join("homes/20002/claude/.sidecar.sock");
+    std::fs::remove_file(&a_sock).unwrap();
+    std::os::unix::fs::symlink(&b_sock, &a_sock).unwrap();
+    let (a, evs, _) = turn(&r, A, Cli::Claude, prompt("a-steals"));
+    let new_a = sidecar_pid(t.path(), 20001);
+    cleanup.0.push(new_a);
+    let b_log = std::fs::read_to_string(t.path().join("homes/20002/claude/turns.jsonl")).unwrap();
+    assert!(
+        !b_log.contains("a-steals"),
+        "A's prompt reached B's sidecar"
+    );
+    assert!(a.ok, "{a:?}");
+    assert_eq!(evs[1]["text"], "echo:a-steals", "A's own sidecar answered");
+    assert_ne!(new_a, pid_a, "a fresh sidecar of A's own");
+    assert!(
+        gone_within(pid_a, Duration::from_secs(5)),
+        "the old one is stopped"
+    );
+    assert!(alive(pid_b), "B's sidecar is untouched");
+    assert!(!std::fs::symlink_metadata(&a_sock)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+}
+
+/// T2 #3966 H1: a socket on the account's path that is not its sidecar (another process listening there, as after a
+/// swap between the runner's check and its connect) is refused before a byte is sent, logged, and the account's
+/// sidecar is stopped; the next turn starts a fresh one.
+#[test]
+fn a_socket_whose_peer_is_not_the_sidecar_gets_nothing() {
+    use std::os::unix::net::UnixListener;
+    let t = tempfile::tempdir().unwrap();
+    let r = start_with_sidecar(t.path());
+    assert!(turn(&r, A, Cli::Claude, prompt("a-first")).0.ok);
+    let pid_a = sidecar_pid(t.path(), 20001);
+    let mut cleanup = KillOnDrop(vec![pid_a]);
+    let a_sock = t.path().join("homes/20001/claude/.sidecar.sock");
+    std::fs::remove_file(&a_sock).unwrap();
+    let impostor = UnixListener::bind(&a_sock).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        if let Ok((mut s, _)) = impostor.accept() {
+            s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let mut buf = [0u8; 256];
+            let _ = tx.send(s.read(&mut buf).unwrap_or(0));
+        }
+    });
+    let (a, _, _) = turn(&r, A, Cli::Claude, prompt("a-secret"));
+    assert!(!a.ok, "{a:?}");
+    let got = rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the runner connected");
+    assert_eq!(got, 0, "the impostor received part of the request");
+    assert!(
+        gone_within(pid_a, Duration::from_secs(5)),
+        "the account's sidecar is stopped"
+    );
+    let (a, evs, _) = turn(&r, A, Cli::Claude, prompt("a-again"));
+    cleanup.0.push(sidecar_pid(t.path(), 20001));
+    assert!(a.ok && evs[1]["text"] == "echo:a-again", "{a:?}");
+    let log = r.stop();
+    assert!(log.contains("is not that account's sidecar"), "{log}");
+    assert!(!log.contains("a-secret"), "the prompt is never logged");
+}
+
+/// T2 #3966 X1: deleting an account stops its sidecar before the home goes.
+#[test]
+fn a_wipe_stops_the_account_s_sidecar() {
+    let t = tempfile::tempdir().unwrap();
+    let r = start_with_sidecar(t.path());
+    assert!(turn(&r, A, Cli::Claude, prompt("hello")).0.ok);
+    let pid = sidecar_pid(t.path(), 20001);
+    let _cleanup = KillOnDrop(vec![pid]);
+    assert!(alive(pid));
+    let (a, _, raw) = r.call(&r.req(A, Op::Wipe, None));
+    assert!(a.ok, "{raw}");
+    assert!(
+        gone_within(pid, Duration::from_secs(2)),
+        "the wipe left the sidecar running"
+    );
+    assert!(
+        !t.path().join("homes/20001").exists(),
+        "the home is deleted"
+    );
+}
+
+/// Cancel reaches the running turn's sidecar; logout stops the account's sidecar before its home is deleted.
+#[test]
+fn cancel_reaches_the_sidecar_and_logout_stops_it() {
+    let py = python3().expect("python3 is needed for the sidecar tests");
+    let t = tempfile::tempdir().unwrap();
+    let side = fake_sidecar();
+    let env = [
+        ("CLI_RUNNER_NODE", py.as_str()),
+        ("CLI_RUNNER_SIDECAR", side.as_str()),
+        ("CLI_RUNNER_SIDECAR_ALLOW_NO_PROXY", "1"),
+    ];
+    let r = std::sync::Arc::new(Runner::start_with(t.path(), &env));
+    let r2 = std::sync::Arc::clone(&r);
+    let slow = std::thread::spawn(move || turn(&r2, A, Cli::Claude, prompt("slow")));
+    let cancelled = t.path().join("homes/20001/claude/cancelled");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut sent = false;
+    while !cancelled.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "the cancel never reached the sidecar"
+        );
+        if t.path().join("homes/20001/claude/turns.jsonl").exists() && !sent {
+            let (a, _, raw) = r.call(&r.req(A, Op::TurnCancel, Some(Cli::Claude)));
+            assert!(a.ok, "{raw}");
+            sent = true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let (a, evs, ended) = slow.join().unwrap();
+    assert!(a.ok && ended);
+    assert_eq!(evs.last().unwrap()["type"], "error");
+    let pid = sidecar_pid(t.path(), 20001);
+    let _cleanup = KillOnDrop(vec![pid]);
+    assert!(alive(pid));
+    let (a, _, raw) = r.call(&r.req(A, Op::Logout, Some(Cli::Claude)));
+    assert!(a.ok, "{raw}");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while alive(pid) {
+        assert!(Instant::now() < deadline, "logout left the sidecar running");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        !t.path().join("homes/20001/claude").exists(),
+        "the home is deleted"
+    );
 }
 
 /// Kernel isolation (plan §E4): account B's process cannot read account A's home. Needs root (the

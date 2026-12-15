@@ -22,7 +22,9 @@ pub const KEY_LEN: usize = 32;
 /// The longest a capability may live (web signs 30 s; the runner refuses anything longer).
 pub const MAX_CAP_MS: i64 = 5 * 60 * 1000;
 /// The largest request line the runner reads (an `input` of 4 KiB, JSON-escaped, fits).
-pub const MAX_REQUEST_LINE: usize = 64 * 1024;
+pub const MAX_REQUEST_LINE: usize = 256 * 1024;
+/// The longest prompt a `turn` carries (the sidecar takes 200 KiB; the request line must still fit after JSON escaping).
+pub const MAX_TURN_PROMPT: usize = 160 * 1024;
 /// An `input` body over this many bytes is refused (contract §5.2: 413 `too_large`).
 pub const MAX_INPUT_BYTES: usize = 4 * 1024;
 /// The replay buffer of one login's PTY output (contract §5.1).
@@ -80,6 +82,11 @@ pub enum Op {
     Logout,
     /// Account deletion: every login cancelled, every home deleted, the uid retired.
     Wipe,
+    /// Slice 3a: one owner-started turn through the account's sidecar (claude only). The answer line is followed by
+    /// [`TurnLine`]s until `End`.
+    Turn,
+    /// Cancels the account's running turn (no-op when none runs).
+    TurnCancel,
 }
 
 /// What web signs. `user_id` is the Noevia account id; the runner never takes it from anywhere else.
@@ -166,6 +173,49 @@ pub struct Request {
     pub cols: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rows: Option<u16>,
+    /// `turn`: what the owner asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<TurnRequest>,
+}
+
+/// One owner-started turn. `prompt` is what the owner sent (at most [`MAX_TURN_PROMPT`] bytes); `model` and `effort`
+/// are the CLI's own names, checked again by the sidecar.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnRequest {
+    pub prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
+impl TurnRequest {
+    /// The runner's own checks (the sidecar repeats them).
+    pub fn is_valid(&self) -> bool {
+        let name = |s: &str, max: usize| {
+            !s.is_empty()
+                && s.len() <= max
+                && s.bytes().all(|b| {
+                    b.is_ascii_alphanumeric()
+                        || matches!(b, b'.' | b'_' | b':' | b'-' | b'[' | b']')
+                })
+        };
+        !self.prompt.is_empty()
+            && self.prompt.len() <= MAX_TURN_PROMPT
+            && self.model.as_deref().is_none_or(|m| name(m, 80))
+            && self
+                .effort
+                .as_deref()
+                .is_none_or(|e| matches!(e, "low" | "medium" | "high" | "xhigh" | "max"))
+    }
+}
+
+/// One line after a `turn` answer: a relayed sidecar event (`{"t":"turn","ev":{"type":…}}`), then `End`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "lowercase")]
+pub enum TurnLine {
+    Turn { ev: serde_json::Value },
+    End,
 }
 
 /// What the runner reports about one cli for one account. `email` is the cli's own status output,
@@ -198,9 +248,11 @@ pub enum Refusal {
     TerminalOnly,
     LoginEnded,
     TooLarge,
-    /// Admission refused (memory or process caps).
+    /// Admission refused (memory or process caps), or a turn already runs for this account.
     Busy,
     Internal,
+    /// Slice 3a: the turn cannot reach its provider (no egress configured).
+    Unavailable,
 }
 
 /// The first line the runner writes for every request.

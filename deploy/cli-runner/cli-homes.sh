@@ -207,6 +207,8 @@ case "${1:-}" in
     backup_check
     [ -f "$IMG" ] || die "no image at $IMG (run create once)"
     [ -r "$KEY" ] || die "no key at $KEY: the homes stay locked (a person restores the key; see README)"
+    # A mapping left with a deferred close (backup-prerun after a lazy detach) still exists: it is reused as is, and the
+    # pending removal fires only once nothing holds it, i.e. at the next full close (T2 #3966: harmless, not cancelled).
     is_open || "$CRYPTSETUP" open --type luks2 --key-file "$KEY" "$IMG" "$NAME"
     [ -d "$MNT" ] || die "no mount point $MNT (it is never made here: a missing one means the wrong path)"
     is_mounted || "$MOUNT" -o nodev,nosuid "$DEV" "$MNT"

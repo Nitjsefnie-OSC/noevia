@@ -405,6 +405,14 @@ run env -C / PATH="$P/bin:$PATH" "${lenv[@]:1}" CLI_HOMES_DOCKER="$P/bin/docker"
   CLI_HOMES_UMOUNT="$P/bin/umount-lazy-only" CLI_HOOKS_NOTIFY="$P/bin/notify" bash "$PR"
 check "pre-run: a stuck mount is detached lazily (umount -l), so the backup sees an empty dir; still exit 2 and an alert" \
   '[ $rc = 2 ] && grep -q "^-l " "$P/umount.log" && [ ! -e "$P/mounted.state" ] && grep -q "detached lazily" <<<"$out" && grep -q -- "-i alert" "$P/notify.log"'
+# Detached lazily, but whatever holds the mount still holds the mapping: a deferred close is asked for, and the alert
+# says the mapping is still open.
+: >"$P/mounted.state"; : >"$P/umount.log"; : >"$P/notify.log"; : >"$P/crypt.log"
+printf '#!/bin/bash\necho "$*" >>"%s"\nexit 0\n' "$P/crypt.log" >"$P/bin/crypt-held"; chmod +x "$P/bin/crypt-held"
+run env -C / PATH="$P/bin:$PATH" "${lenv[@]:1}" CLI_HOMES_DOCKER="$P/bin/docker" CLI_HOMES_BACKUP_CONFIG="$B/config.json" CLI_HOMES_MOUNTPOINT="$P/bin/mp-state" \
+  CLI_HOMES_UMOUNT="$P/bin/umount-lazy-only" CLI_HOMES_CRYPTSETUP="$P/bin/crypt-held" CLI_HOOKS_NOTIFY="$P/bin/notify" bash "$PR"
+check "pre-run: detached lazily with the mapping still held: a deferred close, exit 2 and an alert saying it is still open" \
+  '[ $rc = 2 ] && grep -q "^close --deferred noevia-cli-homes" "$P/crypt.log" && grep -q "detached lazily" <<<"$out" && grep -q "mapping is STILL OPEN" <<<"$out" && grep -q -- "-i alert" "$P/notify.log"'
 rm -f "$L/cli-homes.img"
 
 echo "test-cli-homes: $passes passed, $fails failed"

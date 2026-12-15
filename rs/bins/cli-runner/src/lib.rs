@@ -13,6 +13,7 @@ pub mod egress;
 pub mod home;
 pub mod login;
 pub mod redact;
+pub mod sidecar;
 pub mod spawn;
 pub mod state;
 
@@ -81,6 +82,8 @@ struct Inner {
     in_flight: Mutex<HashSet<(u32, Cli)>>,
     /// A CLI's version, read once (`--version` is the same for every account).
     versions: Mutex<HashMap<Cli, String>>,
+    /// Slice 3a: each account's sidecar (sidecar.rs).
+    sidecars: sidecar::Sidecars,
 }
 
 /// A running runner (tests stop it with [`Handle::shutdown`]; the binary runs until killed).
@@ -102,6 +105,7 @@ impl Handle {
         for t in self.tasks {
             t.abort();
         }
+        self.inner.sidecars.stop_all();
         let _ = std::fs::remove_file(&self.socket);
     }
 }
@@ -181,6 +185,7 @@ pub async fn start(mut cfg: Config) -> std::io::Result<Handle> {
         last_refresh: Mutex::new(HashMap::new()),
         in_flight: Mutex::new(HashSet::new()),
         versions: Mutex::new(HashMap::new()),
+        sidecars: sidecar::Sidecars::default(),
     });
     let socket = inner.cfg.socket.clone();
     let key_file = inner.cfg.key_file.clone();
@@ -215,6 +220,7 @@ pub async fn start(mut cfg: Config) -> std::io::Result<Handle> {
             loop {
                 tick.tick().await;
                 inner.purge_logins();
+                inner.sidecars.reap(sidecar::IDLE);
                 inner.recheck().await;
             }
         })
@@ -352,6 +358,12 @@ impl Inner {
             log(&hash, cap.cli, "events", None, started, 0);
             return;
         }
+        if cap.op == Op::Turn {
+            let bytes = req.turn.as_ref().map_or(0, |t| t.prompt.len());
+            self.turn(&mut write, &hash, cap.cli, req).await;
+            log(&hash, cap.cli, "turn", None, started, bytes);
+            return;
+        }
         let bytes = req.d.as_ref().map_or(0, String::len);
         let answer = self.dispatch(&hash, &cap, req).await;
         log(&hash, cap.cli, op_name(cap.op), None, started, bytes);
@@ -369,6 +381,16 @@ impl Inner {
                 }
             }
             (Op::Refresh, Some(cli)) => self.refresh_answer(hash, cli).await,
+            (Op::TurnCancel, Some(Cli::Claude)) => {
+                if let Some(ep) = self.uid_of(hash).and_then(|u| self.sidecars.running(u)) {
+                    if let Err(e) = sidecar::request(&ep, "POST", "/turn/cancel", b"{}").await {
+                        if e.kind() == std::io::ErrorKind::PermissionDenied {
+                            self.sidecars.stop(ep.uid);
+                        }
+                    }
+                }
+                Answer::ok()
+            }
             (Op::Login, Some(cli)) => self.login(hash, cli).await,
             (Op::Input, Some(cli)) => {
                 let Some(d) = req.d else {
@@ -870,6 +892,80 @@ impl Inner {
         log(&l.owner, Some(l.cli), "login", Some(code), started, bytes);
     }
 
+    /// Slice 3a: one owner-started turn. Answer line, then each relayed sidecar event, then `End`. A caller that goes
+    /// away mid-turn closes the sidecar connection, and the sidecar aborts the turn.
+    async fn turn(
+        self: &Arc<Self>,
+        w: &mut (impl AsyncWriteExt + Unpin),
+        hash: &str,
+        cli: Option<Cli>,
+        req: Request,
+    ) {
+        let refuse = |r| Answer::refused(r);
+        let answer = 'pre: {
+            if cli != Some(Cli::Claude) {
+                break 'pre Err(refuse(Refusal::BadRequest));
+            }
+            let Some(turn) = req.turn.filter(cli_runner_proto::TurnRequest::is_valid) else {
+                break 'pre Err(refuse(Refusal::BadRequest));
+            };
+            if !is_executable(&self.cfg.bin(Cli::Claude)) || !sidecar::installed(&self.cfg) {
+                break 'pre Err(refuse(Refusal::NotInstalled));
+            }
+            let Some(uid) = self.uid_for(hash) else {
+                break 'pre Err(refuse(Refusal::Internal));
+            };
+            let owner = self.cfg.privileged.then_some(uid);
+            let Ok(dir) = home::ensure_cli_home(&self.cfg.homes, uid, Cli::Claude.as_str(), owner)
+            else {
+                break 'pre Err(refuse(Refusal::Internal));
+            };
+            let Ok(permit) = self.gate.admit(Cli::Claude) else {
+                break 'pre Err(refuse(Refusal::Busy));
+            };
+            let Ok(ep) = self.sidecars.ensure(&self.cfg, uid, &dir).await else {
+                break 'pre Err(refuse(Refusal::Internal));
+            };
+            let Ok(body) = serde_json::to_vec(&turn) else {
+                break 'pre Err(refuse(Refusal::Internal));
+            };
+            match sidecar::request(&ep, "POST", "/turn", &body).await {
+                Ok((200, r)) => Ok((r, permit, uid)),
+                Ok((409, _)) => Err(refuse(Refusal::Busy)),
+                Ok((503, _)) => Err(refuse(Refusal::Unavailable)),
+                Ok((400, _)) => Err(refuse(Refusal::BadRequest)),
+                // Not the account's sidecar on its socket (T2 #3966 H1): nothing was sent; stop it, so the next turn
+                // starts a fresh one.
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                    self.sidecars.stop(uid);
+                    Err(refuse(Refusal::Internal))
+                }
+                _ => Err(refuse(Refusal::Internal)),
+            }
+        };
+        let (mut r, permit, uid) = match answer {
+            Ok(x) => x,
+            Err(a) => {
+                write_line(w, &a).await;
+                return;
+            }
+        };
+        if !write_line(w, &Answer::ok()).await {
+            return;
+        }
+        while let Ok(Some(line)) = sidecar::next_line(&mut r).await {
+            self.sidecars.touch(uid);
+            if let Some(ev) = sidecar::relay_line(&line) {
+                if !write_line(w, &cli_runner_proto::TurnLine::Turn { ev }).await {
+                    break;
+                }
+            }
+        }
+        drop(r);
+        drop(permit);
+        write_line(w, &cli_runner_proto::TurnLine::End).await;
+    }
+
     async fn events(
         &self,
         w: &mut (impl AsyncWriteExt + Unpin),
@@ -918,6 +1014,9 @@ impl Inner {
             l.cancel();
         }
         if let Some(uid) = self.uid_of(hash) {
+            if cli == Cli::Claude {
+                self.sidecars.stop(uid);
+            }
             self.cli_logout(uid, cli).await;
             if home::remove_cli_home(&self.cfg.homes, uid, cli.as_str()).is_err() {
                 return Answer::refused(Refusal::Internal);
@@ -1019,6 +1118,7 @@ impl Inner {
             l.cancel();
         }
         if let Some(uid) = self.uid_of(hash) {
+            self.sidecars.stop(uid);
             for cli in Cli::ALL {
                 self.cli_logout(uid, cli).await;
             }
@@ -1076,6 +1176,8 @@ fn op_name(op: Op) -> &'static str {
         Op::Login => "login",
         Op::Events => "events",
         Op::Input => "input",
+        Op::Turn => "turn",
+        Op::TurnCancel => "turn_cancel",
         Op::Resize => "resize",
         Op::Cancel => "cancel",
         Op::Logout => "logout",

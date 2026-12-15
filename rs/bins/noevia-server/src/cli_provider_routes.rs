@@ -182,6 +182,11 @@ fn refused(r: Refusal) -> Response<Body> {
             "Something went wrong with the sign-in.",
             "internal",
         ),
+        Refusal::Unavailable => coded(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "This program cannot reach its provider from this server right now.",
+            "provider_unreachable",
+        ),
     }
 }
 

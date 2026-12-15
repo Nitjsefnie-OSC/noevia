@@ -56,6 +56,11 @@ pub struct Config {
     pub egress_gid: Option<u32>,
     /// Filled at start from the grants file: each CLI's token. Never logged.
     pub egress_tokens: BTreeMap<Cli, String>,
+    /// Slice 3a: the sidecar's interpreter (`CLI_RUNNER_NODE`) and script (`CLI_RUNNER_SIDECAR`).
+    pub sidecar_node: PathBuf,
+    pub sidecar_script: PathBuf,
+    /// Test only (`CLI_RUNNER_SIDECAR_ALLOW_NO_PROXY=1`, unprivileged test mode): turns without a proxy.
+    pub sidecar_allow_no_proxy: bool,
     pub limits: BTreeMap<Cli, Limits>,
     pub admission: Admission,
     /// Login PTY life, ms (contract §4: 10 minutes).
@@ -120,6 +125,9 @@ impl Config {
             egress_grants: None,
             egress_gid: None,
             egress_tokens: BTreeMap::new(),
+            sidecar_node: PathBuf::from("/opt/noevia-cli/node/bin/node"),
+            sidecar_script: PathBuf::from("/opt/noevia-cli/sidecar/src/server.mjs"),
+            sidecar_allow_no_proxy: false,
             limits,
             admission: Admission {
                 cgroup_dir: PathBuf::from("/sys/fs/cgroup"),
@@ -174,6 +182,14 @@ impl Config {
         }
         cfg.https_proxy = get("CLI_RUNNER_HTTPS_PROXY").filter(|v| !v.is_empty());
         cfg.egress_proxy = get("CLI_RUNNER_EGRESS_PROXY").filter(|v| !v.is_empty());
+        if let Some(n) = get("CLI_RUNNER_NODE").filter(|v| !v.is_empty()) {
+            cfg.sidecar_node = PathBuf::from(n);
+        }
+        if let Some(s) = get("CLI_RUNNER_SIDECAR").filter(|v| !v.is_empty()) {
+            cfg.sidecar_script = PathBuf::from(s);
+        }
+        cfg.sidecar_allow_no_proxy =
+            get("CLI_RUNNER_SIDECAR_ALLOW_NO_PROXY").as_deref() == Some("1");
         cfg.egress_grants = get("CLI_RUNNER_EGRESS_GRANTS")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from);
