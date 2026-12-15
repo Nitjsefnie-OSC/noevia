@@ -2177,7 +2177,14 @@ async fn chat_forwards_allowlisted_chat_template_kwargs_and_drops_junk() {
     let r3 = status(addr, "POST", "/v1/chat/completions", &token, &body_arr).await;
     assert_eq!(r3.status, 200, "{}", r3.body);
 
-    let reqs = seen.lock().unwrap().reqs.clone();
+    let reqs: Vec<_> = seen
+        .lock()
+        .unwrap()
+        .reqs
+        .iter()
+        .filter(|(h, _)| h.starts_with("post /v1/chat/completions"))
+        .cloned()
+        .collect();
     assert_eq!(reqs.len(), 3);
     let sent1: Value = serde_json::from_str(&reqs[0].1).unwrap();
     assert_eq!(
