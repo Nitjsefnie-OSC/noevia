@@ -57,6 +57,25 @@ fn gone_within(pid: u32, d: Duration) -> bool {
     !alive(pid)
 }
 
+/// SIGKILLs the recorded pids that are still alive when dropped, so a test that fails half way (a
+/// mutant, a panic) never leaves its runner or CLI behind on the build host.
+struct KillOnDrop(Vec<u32>);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        for &pid in &self.0 {
+            if alive(pid) {
+                if let Some(p) = i32::try_from(pid)
+                    .ok()
+                    .and_then(rustix::process::Pid::from_raw)
+                {
+                    let _ = rustix::process::kill_process(p, rustix::process::Signal::KILL);
+                }
+            }
+        }
+    }
+}
+
 /// The file `name` in account `uid`'s claude home.
 fn claude_file(root: &Path, uid: u32, name: &str) -> PathBuf {
     root.join(format!("homes/{uid}/claude/{name}"))
@@ -785,9 +804,21 @@ fn a_runner_without_its_mounted_homes_volume_refuses_to_start() {
 fn a_runner_holding_an_inheritable_descriptor_refuses_to_start() {
     let t = tempfile::tempdir().unwrap();
     let log = t.path().join("leak.log");
-    let status = Runner::command_via(t.path(), &log, &[], r#"exec 7</dev/null; exec "$0""#)
-        .status()
+    let mut child = Runner::command_via(t.path(), &log, &[], r#"exec 7</dev/null; exec "$0""#)
+        .spawn()
         .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            break s;
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the runner started with an inheritable descriptor instead of refusing");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
     assert_eq!(status.code(), Some(2));
     let text = std::fs::read_to_string(&log).unwrap();
     assert!(
@@ -813,6 +844,7 @@ fn a_cli_inherits_no_descriptor_and_never_outlives_its_runner() {
         .trim()
         .parse()
         .unwrap();
+    let _cleanup = KillOnDrop(vec![pid]);
     assert!(alive(pid));
     let fds = std::fs::read_to_string(claude_file(t.path(), 20001, "login.fds")).unwrap();
     // Above stderr the fake's shell may hold its own descriptors (its script, a saved stdout), all
@@ -831,6 +863,28 @@ fn a_cli_inherits_no_descriptor_and_never_outlives_its_runner() {
     assert!(
         gone_within(pid, Duration::from_secs(5)),
         "the CLI outlived its runner"
+    );
+}
+
+/// A CLI that ignores the hangup when its terminal goes away is still stopped when the runner
+/// stops: the runner kills its process group, it does not rely on the hangup.
+#[test]
+fn a_cli_that_ignores_the_hangup_still_never_outlives_its_runner() {
+    let t = tempfile::tempdir().unwrap();
+    let r = Runner::start(t.path());
+    start_login_at_prompt(&r, A, Cli::Claude);
+    let pid: u32 = std::fs::read_to_string(claude_file(t.path(), 20001, "login.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let _cleanup = KillOnDrop(vec![pid]);
+    std::fs::write(claude_file(t.path(), 20001, "stubborn"), "").unwrap();
+    assert!(alive(pid));
+    r.stop();
+    assert!(
+        gone_within(pid, Duration::from_secs(5)),
+        "a CLI that ignores the hangup outlived its runner"
     );
 }
 
@@ -864,6 +918,7 @@ fn an_orphaned_test_runner_stops_with_its_clis() {
         .trim()
         .parse()
         .unwrap();
+    let _cleanup = KillOnDrop(vec![cli, runner]);
     assert!(alive(runner) && alive(cli));
     r.child.kill().unwrap();
     r.child.wait().unwrap();
