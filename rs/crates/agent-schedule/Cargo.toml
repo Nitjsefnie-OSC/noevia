@@ -1,0 +1,16 @@
+[package]
+name = "agent-schedule"
+version = "0.1.0"
+description = "Agents schedules (L38 PR 6): the cron-like rule, its next run and due slots in an IANA time zone (DST aware), a plain-language phrase parser (\"every weekday at 8\") and the human wording of a rule. Pure: no files, no clock, no model."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+chrono = { version = "=0.4.45", default-features = false, features = ["std"] }
+chrono-tz = "=0.10.4"
+regex = "1"

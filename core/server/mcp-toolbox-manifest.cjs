@@ -5,9 +5,10 @@
 // so the manifest is built once from the injected `features`. `mcp-boxes.cjs` binds a box to
 // a discovered server and `index.cjs` gates its writes.
 
-function buildToolboxManifest({ diaryMcpWrite, storageTools = false }) {
+function buildToolboxManifest({ diaryMcpWrite, storageTools = false, scheduleTools = false }) {
 if(typeof diaryMcpWrite!=='boolean')throw new TypeError('Captured Diary construction value required');
 if(typeof storageTools!=='boolean')throw new TypeError('storageTools must be a boolean');
+if(typeof scheduleTools!=='boolean')throw new TypeError('scheduleTools must be a boolean');
 // ── MCP toolboxes (master step 15) ───────────────────────────────────────
 //
 // Curation is by explicit tool NAME, not by app prefix, and that is not
@@ -378,6 +379,18 @@ const MCP_TOOLBOX_MANIFEST = [
       ],
       // The three writes are absent, so each one stops at the approval card.
       reads: ['storage_list_folder', 'storage_read_file', 'storage_find_files'],
+    });
+  }
+  // L38 PR 6: the agent schedule tools' box, only when the deployment offers them (NOEVIA_AGENT_SCHEDULE_TOOLS).
+  // The preview reads nothing; schedule_create is absent from `reads`, so it stops at the approval card.
+  if (scheduleTools) {
+    MCP_TOOLBOX_MANIFEST.push({
+      id: 'schedules',
+      server: 'noevia',
+      label: 'Schedules',
+      description: 'Set up a repeating agent task or the daily brief from a plain-language time such as "every weekday at 8".',
+      tools: ['schedule_preview', 'schedule_create'],
+      reads: ['schedule_preview'],
     });
   }
   return MCP_TOOLBOX_MANIFEST;
