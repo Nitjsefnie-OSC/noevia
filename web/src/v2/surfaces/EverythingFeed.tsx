@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import {
   ArrowUp,
   ArrowUpRight,
@@ -52,14 +52,18 @@ import {
   type ApprovalState,
 } from '../data/agents-api';
 import {
+  cancelFeedProposal,
+  confirmFeedProposal,
   fetchFeedMessages,
+  mergeFeedMessages,
   sendFeedReply,
+  type FeedProposalStatus,
+  type FeedScheduleProposal,
   type PersistedFeedMessage,
 } from '../data/agents-feed-reply';
 import {
   createAgentSchedule,
   viewerTimeZone,
-  type ScheduleProposal,
 } from '../data/agents-schedules-api';
 import type { AgentTask, TaskLink } from '../data/agents-types';
 import { updateAgentChannelPersona, type AgentChannel } from '../data/agents-channels';
@@ -328,32 +332,65 @@ function FeedScheduleProposalCard({
   id,
   body,
   proposal,
+  onStatusChange,
 }: {
   id: string;
   body: string;
-  proposal: ScheduleProposal;
+  proposal: FeedScheduleProposal;
+  onStatusChange?: (messageId: string, nextStatus: FeedProposalStatus) => void;
 }) {
   const t = useT();
-  const [status, setStatus] = useState<'pending' | 'confirmed' | 'cancelled'>('pending');
+  const [status, setStatus] = useState<FeedProposalStatus>(proposal.status);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
 
+  useEffect(() => {
+    setStatus(proposal.status);
+  }, [proposal.status]);
+
   const confirm = async () => {
-    if (busy || status !== 'pending') return;
+    if (busyRef.current || status !== 'pending') return;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
-      await createAgentSchedule({
-        kind: proposal.kind,
-        rule: proposal.rule,
-        timezone: proposal.timezone || viewerTimeZone(),
-        ...(proposal.task ? { prompt: proposal.task, title: proposal.task } : {}),
-      });
+      if (proposal.id) {
+        await confirmFeedProposal(proposal.id);
+      } else {
+        await createAgentSchedule({
+          kind: proposal.kind,
+          rule: proposal.rule,
+          timezone: proposal.timezone || viewerTimeZone(),
+          ...(proposal.task ? { prompt: proposal.task } : {}),
+        });
+      }
       setStatus('confirmed');
+      onStatusChange?.(id, 'confirmed');
       window.dispatchEvent(new Event('noevia:agents-changed'));
     } catch (err) {
       setError(err instanceof Error && err.message ? err.message : t('agents.reply.scheduleFailed'));
     } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  };
+
+  const cancel = async () => {
+    if (busyRef.current || status !== 'pending') return;
+    busyRef.current = true;
+    setBusy(true);
+    setError(null);
+    try {
+      if (proposal.id) {
+        await cancelFeedProposal(proposal.id);
+      }
+      setStatus('cancelled');
+      onStatusChange?.(id, 'cancelled');
+    } catch (err) {
+      setError(err instanceof Error && err.message ? err.message : t('agents.reply.scheduleFailed'));
+    } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   };
@@ -362,13 +399,14 @@ function FeedScheduleProposalCard({
     <article
       data-feed-card="schedule-proposal"
       data-feed-id={id}
+      data-proposal-status={status}
       className="flex w-full flex-col gap-3 rounded-2xl bg-surface px-5 py-4"
     >
       <header className="flex items-start gap-2.5">
         <CalendarClock className="mt-0.5 size-4 shrink-0 text-brand" strokeWidth={1.75} aria-hidden />
         <div className="min-w-0 flex-1">
           <h3 className="text-sm font-semibold text-fg">{t('agents.reply.scheduleAskTitle')}</h3>
-          <p className="mt-0.5 text-sm text-fg-muted">{proposal.confirm || body}</p>
+          <p className="mt-0.5 text-sm text-fg-muted">{proposal.localConfirmation || proposal.confirm || body}</p>
         </div>
       </header>
       {error && <p role="alert" className="text-xs text-danger">{error}</p>}
@@ -380,7 +418,7 @@ function FeedScheduleProposalCard({
               data-feed-schedule-confirm=""
               disabled={busy}
               onClick={() => void confirm()}
-              className="btn sm ink"
+              className="btn sm ink phone:min-h-touch"
             >
               {t('agents.reply.scheduleConfirm')}
             </button>
@@ -388,8 +426,8 @@ function FeedScheduleProposalCard({
               type="button"
               data-feed-schedule-cancel=""
               disabled={busy}
-              onClick={() => setStatus('cancelled')}
-              className="btn sm ghost"
+              onClick={() => void cancel()}
+              className="btn sm ghost phone:min-h-touch"
             >
               {t('common.cancel')}
             </button>
@@ -474,21 +512,64 @@ export function EverythingFeed({
   // Session turns & persisted feed messages are strictly partitioned by channel scope so switching channels never bleeds context.
   const [turnsByScope, setTurnsByScope] = useState<Record<string, SessionTurn[]>>({});
   const [messagesByScope, setMessagesByScope] = useState<Record<string, PersistedFeedMessage[]>>({});
+  const [messagesLoadingByScope, setMessagesLoadingByScope] = useState<Record<string, boolean>>({});
+  const [messagesErrorByScope, setMessagesErrorByScope] = useState<Record<string, string | null>>({});
+  const msgFetchSeqRef = useRef<Record<string, number>>({});
   const sessionTurns = turnsByScope[scopeKey] ?? [];
   const persistedMessages = messagesByScope[scopeKey] ?? [];
+  const messagesLoading = messagesLoadingByScope[scopeKey] ?? true;
+  const messagesError = messagesErrorByScope[scopeKey] ?? null;
+
+  const loadMessages = useCallback(async (ch: string | null) => {
+    const targetScope = ch ? `channel:${ch}` : '__everything__';
+    const seq = (msgFetchSeqRef.current[targetScope] ?? 0) + 1;
+    msgFetchSeqRef.current[targetScope] = seq;
+    setMessagesLoadingByScope((prev) => ({ ...prev, [targetScope]: true }));
+    try {
+      const msgs = await fetchFeedMessages(ch);
+      if (msgFetchSeqRef.current[targetScope] !== seq) return;
+      setMessagesByScope((prev) => ({
+        ...prev,
+        [targetScope]: mergeFeedMessages(prev[targetScope] ?? [], msgs),
+      }));
+      setMessagesErrorByScope((prev) => ({ ...prev, [targetScope]: null }));
+    } catch {
+      if (msgFetchSeqRef.current[targetScope] !== seq) return;
+      setMessagesErrorByScope((prev) => ({ ...prev, [targetScope]: t('agents.reply.messagesLoadFailed') }));
+    } finally {
+      if (msgFetchSeqRef.current[targetScope] === seq) {
+        setMessagesLoadingByScope((prev) => ({ ...prev, [targetScope]: false }));
+      }
+    }
+  }, [t]);
 
   useEffect(() => {
-    let cancelled = false;
     const ch = activeChannel?.name ?? null;
-    const targetScope = ch ? `channel:${ch}` : '__everything__';
-    void fetchFeedMessages(ch)
-      .then((msgs) => {
-        if (cancelled) return;
-        setMessagesByScope((prev) => ({ ...prev, [targetScope]: msgs }));
-      })
-      .catch(() => { /* leave current scope messages intact on transient error */ });
-    return () => { cancelled = true; };
-  }, [activeChannel?.name]);
+    void loadMessages(ch);
+    const onChanged = () => { void loadMessages(ch); };
+    window.addEventListener('noevia:agents-changed', onChanged);
+    return () => {
+      window.removeEventListener('noevia:agents-changed', onChanged);
+    };
+  }, [activeChannel?.name, loadMessages]);
+
+  const handleProposalStatusChange = useCallback(
+    (messageId: string, nextStatus: FeedProposalStatus) => {
+      const targetScope = scopeKey;
+      setMessagesByScope((prev) => {
+        const list = prev[targetScope] ?? [];
+        return {
+          ...prev,
+          [targetScope]: list.map((m) => (
+            m.id === messageId && m.proposal
+              ? { ...m, proposal: { ...m.proposal, status: nextStatus } }
+              : m
+          )),
+        };
+      });
+    },
+    [scopeKey],
+  );
 
   // Channel specialty editor state
   const [editingPersona, setEditingPersona] = useState(false);
@@ -541,10 +622,10 @@ export function EverythingFeed({
     [scopedRuns, scopedFeedItems, activeChannel, liveCode.tasks],
   );
 
-  const errorText = backend.error || (!activeChannel ? liveCode.error : null) || null;
+  const errorText = backend.error || (!activeChannel ? liveCode.error : null) || messagesError || null;
   const paused = backend.settings?.paused === true;
-  // Show a loading state while switching channels or on initial fetch (never flash empty placeholder while loading).
-  const initialLoading = backend.loading && timeline.length === 0 && !errorText;
+  // Show a loading state while switching channels or on initial fetch (never flash empty placeholder while feed or messages load).
+  const initialLoading = (backend.loading || messagesLoading) && timeline.length === 0 && !errorText;
   const isEmpty = !initialLoading && !errorText && timeline.length === 0;
   const compactDrawer = shell.isMobile || shell.isTablet;
   // Stop all agents is always global: keep it one tap away on phones whenever ANY run is active across any channel.
@@ -570,6 +651,8 @@ export function EverythingFeed({
         approval,
       });
       const failedFiles: string[] = [];
+      const hadAttachments = files.length > 0;
+      const keepsAttachments = hadAttachments && !res.runId;
       if (res.runId) {
         for (const file of files) {
           try {
@@ -585,19 +668,15 @@ export function EverythingFeed({
         }
       }
       setDraft('');
-      setFiles([]);
+      if (!keepsAttachments) setFiles([]);
       const incoming = [res.userMessage, res.replyMessage].filter(
         (m): m is PersistedFeedMessage => Boolean(m),
       );
       if (incoming.length > 0) {
-        setMessagesByScope((prev) => {
-          const existing = prev[targetScope] ?? [];
-          const seen = new Set(existing.map((m) => m.id));
-          return {
-            ...prev,
-            [targetScope]: [...existing, ...incoming.filter((m) => !seen.has(m.id))],
-          };
-        });
+        setMessagesByScope((prev) => ({
+          ...prev,
+          [targetScope]: mergeFeedMessages(prev[targetScope] ?? [], incoming),
+        }));
       } else if (res.runId) {
         const rid = res.runId;
         setTurnsByScope((prev) => ({
@@ -605,7 +684,11 @@ export function EverythingFeed({
           [targetScope]: [...(prev[targetScope] ?? []), { id: `${rid}-${Date.now()}`, prompt, createdAt: Date.now(), runId: rid }],
         }));
       }
-      if (failedFiles.length) setSendError(t('agents.draft.attachFailed', { names: failedFiles.join(', ') }));
+      if (failedFiles.length) {
+        setSendError(t('agents.draft.attachFailed', { names: failedFiles.join(', ') }));
+      } else if (keepsAttachments) {
+        setSendError(t('agents.reply.attachmentsKept'));
+      }
       window.dispatchEvent(new Event('noevia:agents-changed'));
       void backend.refresh();
     } catch (err) {
@@ -670,6 +753,7 @@ export function EverythingFeed({
   const handleRetry = () => {
     void backend.refresh();
     void liveCode.refresh();
+    void loadMessages(activeChannel?.name ?? null);
   };
 
   return (
@@ -855,17 +939,18 @@ export function EverythingFeed({
                         id={entry.id}
                         body={entry.body}
                         proposal={entry.proposal}
+                        onStatusChange={handleProposalStatusChange}
                       />
                     )}
 
                     {entry.kind === 'agent-steer' && (
                       <div
-                        data-feed-card="agent-steer"
+                        data-feed-card={entry.steerable ? 'agent-steer' : 'agent-steer-unavailable'}
                         role="status"
                         className="flex w-full flex-wrap items-center gap-2 rounded-2xl bg-surface px-5 py-3.5 text-sm text-fg-muted"
                       >
                         <CornerDownRight className="size-4 shrink-0 text-brand" aria-hidden />
-                        <span>{t('agents.reply.steered')}</span>
+                        <span>{entry.steerable ? t('agents.reply.steered') : (entry.body || t('agents.reply.steerUnavailable'))}</span>
                         {!activeChannel && entry.targetChannel && (
                           <button
                             type="button"

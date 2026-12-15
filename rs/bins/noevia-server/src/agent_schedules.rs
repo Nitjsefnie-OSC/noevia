@@ -92,6 +92,9 @@ pub struct Schedule {
     /// Something the person should know about this schedule (a taken-over row).
     #[serde(default)]
     pub note: Option<String>,
+    /// Optional `#channel` slug this scheduled task is bound to (never set for `brief`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -290,6 +293,7 @@ fn from_legacy(row: &Value, now: i64) -> Schedule {
         last_result: None,
         origin: "migrated_briefing".to_owned(),
         note,
+        channel: None,
     }
 }
 
@@ -489,6 +493,7 @@ pub fn legacy_put(
                 last_result: None,
                 origin: "api".to_owned(),
                 note: None,
+                channel: None,
             },
         ),
     }
@@ -609,6 +614,16 @@ pub fn get(dir: &Path, user: &str, id: &str, now: i64) -> Result<Schedule, Probl
 }
 
 pub fn create(dir: &Path, user: &str, input: &Input, now: i64) -> Result<Schedule, Problem> {
+    create_in_channel(dir, user, input, None, now)
+}
+
+pub fn create_in_channel(
+    dir: &Path,
+    user: &str,
+    input: &Input,
+    channel: Option<String>,
+    now: i64,
+) -> Result<Schedule, Problem> {
     checked(&input.rule, &input.timezone, now)?;
     let (title, prompt, id) = match input.kind {
         Kind::Brief => (
@@ -628,6 +643,10 @@ pub fn create(dir: &Path, user: &str, input: &Input, now: i64) -> Result<Schedul
             let raw = server_agents::new_id();
             (title, prompt, format!("s{}", raw.get(..12).unwrap_or(&raw)))
         }
+    };
+    let bound_channel = match input.kind {
+        Kind::Brief => None,
+        Kind::Task => channel.filter(|c| !c.trim().is_empty()),
     };
     let _g = locked();
     let mut store = load(dir, now)?;
@@ -661,6 +680,7 @@ pub fn create(dir: &Path, user: &str, input: &Input, now: i64) -> Result<Schedul
         last_result: None,
         origin: input.origin.to_owned(),
         note: None,
+        channel: bound_channel,
     };
     list.push(made.clone());
     if !store.imported.iter().any(|u| u == user) && made.id == BRIEF_ID {
@@ -787,6 +807,7 @@ pub struct Due {
     pub title: String,
     pub prompt: String,
     pub timezone: String,
+    pub channel: Option<String>,
 }
 
 /// The scheduler's dedup key for one schedule: the brief keeps the key the old scheduler used (the user), so a
@@ -843,6 +864,7 @@ pub fn try_tick_since(
                 title: s.title.clone(),
                 prompt: s.prompt.clone(),
                 timezone: s.timezone.clone(),
+                channel: s.channel.clone(),
             });
         }
     }
@@ -894,6 +916,7 @@ pub fn view(s: &Schedule, now: i64) -> Value {
         "lastResult": s.last_result,
         "origin": s.origin,
         "note": s.note,
+        "channel": s.channel,
         "createdAt": s.created_at,
         "updatedAt": s.updated_at,
     })

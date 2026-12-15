@@ -1104,3 +1104,112 @@ async fn task_dispatch_rejects_unsupported_non_auto_harness() {
     assert_eq!(v["code"], "harness_unsupported");
     let _ = stop.send(());
 }
+
+#[tokio::test]
+async fn feed_reply_and_proposals_enforce_auth_csrf_allowlist_and_lifecycle() {
+    let d = tempfile::tempdir().unwrap();
+    seed_database(d.path());
+    let (addr, stop) = start(d.path(), &[ON]).await;
+    allow_a(addr).await;
+
+    // 1. Unauthenticated -> 401 on GET messages, POST reply, POST proposal confirm/cancel
+    for (method, path) in [
+        ("GET", "/api/agents/feed/messages"),
+        ("POST", "/api/agents/feed/reply"),
+        ("POST", "/api/agents/feed/proposals/sp_demo/confirm"),
+        ("POST", "/api/agents/feed/proposals/sp_demo/cancel"),
+    ] {
+        let (s, _) = send(addr, method, path, "", "{}", true).await;
+        assert_eq!(s, 401, "unauthenticated {method} {path} must return 401");
+    }
+
+    // 2. Missing CSRF header on POST -> 403
+    for path in [
+        "/api/agents/feed/reply",
+        "/api/agents/feed/proposals/sp_demo/confirm",
+        "/api/agents/feed/proposals/sp_demo/cancel",
+    ] {
+        let (s, _) = send(addr, "POST", path, COOKIE_A, "{}", false).await;
+        assert_eq!(s, 403, "missing CSRF on POST {path} must return 403");
+    }
+
+    // 3. Non-allowed user B -> 404 on every new feed route
+    for (method, path) in [
+        ("GET", "/api/agents/feed/messages"),
+        ("POST", "/api/agents/feed/reply"),
+        ("POST", "/api/agents/feed/proposals/sp_demo/confirm"),
+        ("POST", "/api/agents/feed/proposals/sp_demo/cancel"),
+    ] {
+        let (s, _) = send(addr, method, path, COOKIE_B, "{}", true).await;
+        assert_eq!(s, 404, "non-allowed user {method} {path} must return 404");
+    }
+
+    // 4. End-to-end schedule proposal -> persisted GET -> confirm -> replay 409 -> cross-user 404
+    let (s, v) = call(
+        addr,
+        "POST",
+        "/api/agents/feed/reply",
+        COOKIE_A,
+        r#"{"text":"Move my brief to weekdays at 7am","timezone":"America/New_York"}"#,
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    let prop_id = v["proposalId"].as_str().unwrap().to_owned();
+    assert_eq!(v["proposal"]["status"], "pending");
+
+    // Allow B as well so we can verify cross-user 404 (not just allowlist 404)
+    let (s, _) = call(
+        addr,
+        "PUT",
+        "/api/admin/agents",
+        COOKIE_ADMIN,
+        &json!({"enabled": true, "allowedUsers": [QA_A, QA_B]}).to_string(),
+    )
+    .await;
+    assert_eq!(s, 200);
+
+    // Allowed user B trying to confirm/cancel A's proposal gets 404!
+    let (s, _) = call(
+        addr,
+        "POST",
+        &format!("/api/agents/feed/proposals/{prop_id}/confirm"),
+        COOKIE_B,
+        "{}",
+    )
+    .await;
+    assert_eq!(s, 404, "allowed user B must get 404 on user A proposal confirm");
+
+    // Owner confirms -> 200; replay -> 409; GET messages shows persisted confirmed status
+    let (s, v) = call(
+        addr,
+        "POST",
+        &format!("/api/agents/feed/proposals/{prop_id}/confirm"),
+        COOKIE_A,
+        "{}",
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["status"], "confirmed");
+    let (s, _) = call(
+        addr,
+        "POST",
+        &format!("/api/agents/feed/proposals/{prop_id}/confirm"),
+        COOKIE_A,
+        "{}",
+    )
+    .await;
+    assert_eq!(s, 409, "replay confirm must return 409");
+
+    let (s, msgs) = call(addr, "GET", "/api/agents/feed/messages", COOKIE_A, "").await;
+    assert_eq!(s, 200, "{msgs}");
+    let list = msgs["messages"].as_array().unwrap();
+    let prop_msg = list.iter().find(|m| m["action"] == "schedule_proposal").unwrap();
+    assert_eq!(prop_msg["proposal"]["status"], "confirmed");
+
+    // User B's GET messages must NOT see User A's messages
+    let (s, msgs_b) = call(addr, "GET", "/api/agents/feed/messages", COOKIE_B, "").await;
+    assert_eq!(s, 200, "{msgs_b}");
+    assert!(msgs_b["messages"].as_array().unwrap().is_empty());
+
+    let _ = stop.send(());
+}

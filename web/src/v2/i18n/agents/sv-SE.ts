@@ -383,4 +383,7 @@ export const SV_SE_AGENTS: Record<AgentsKey, string> = {
   "agents.reply.scheduleConfirmed": "Schema sparat",
   "agents.reply.scheduleCancelled": "Schemaändring avbruten",
   "agents.reply.scheduleFailed": "Kunde inte spara det schemat.",
+  "agents.reply.steerUnavailable": "Den aktiva körningen håller redan på att avslutas",
+  "agents.reply.attachmentsKept": "Dina bifogade filer behölls — schemaläggningssvar skickar inte bilagor.",
+  "agents.reply.messagesLoadFailed": "Det gick inte att läsa in de senaste meddelandena.",
 };

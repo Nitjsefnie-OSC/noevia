@@ -1,8 +1,7 @@
 // Pure timeline & consistency helpers for the Agents Everything conversational feed.
 // No DOM or i18n imports so unit tests can load it directly.
 import type { ActiveTask } from '../../shared/code/active-tasks';
-import type { PersistedFeedMessage } from '../data/agents-feed-reply';
-import type { ScheduleProposal } from '../data/agents-schedules-api';
+import type { FeedScheduleProposal, PersistedFeedMessage } from '../data/agents-feed-reply';
 import type { AgentTask } from '../data/agents-types';
 import type { AgentHomeFeedItem } from './AgentHome';
 import { buildTasksPanelGroups } from './tasks-panel-model';
@@ -23,8 +22,8 @@ export type EverythingEntry =
   | { kind: 'feed'; id: string; createdAt: number; when: string; showTimestamp: boolean; item: EverythingFeedItem }
   | { kind: 'user'; id: string; createdAt: number; when: string; showTimestamp: boolean; prompt: string; runId?: string; targetChannel?: string }
   | { kind: 'agent-route'; id: string; createdAt: number; when: string; showTimestamp: boolean; runId: string; prompt: string; targetChannel?: string }
-  | { kind: 'agent-steer'; id: string; createdAt: number; when: string; showTimestamp: boolean; runId?: string; body: string; targetChannel?: string }
-  | { kind: 'schedule-proposal'; id: string; createdAt: number; when: string; showTimestamp: boolean; body: string; proposal: ScheduleProposal; targetChannel?: string };
+  | { kind: 'agent-steer'; id: string; createdAt: number; when: string; showTimestamp: boolean; runId?: string; body: string; steerable: boolean; targetChannel?: string }
+  | { kind: 'schedule-proposal'; id: string; createdAt: number; when: string; showTimestamp: boolean; body: string; proposal: FeedScheduleProposal; targetChannel?: string };
 
 /** Gap after which a centred timestamp divider is shown between entries (20 minutes). */
 const TIMESTAMP_GAP_MS = 20 * 60 * 1000;
@@ -53,8 +52,8 @@ export function buildEverythingTimeline(
     | { kind: 'feed'; id: string; createdAt: number; order: number; when: string; item: EverythingFeedItem }
     | { kind: 'user'; id: string; createdAt: number; order: number; when: string; prompt: string; runId?: string; targetChannel?: string }
     | { kind: 'agent-route'; id: string; createdAt: number; order: number; when: string; runId: string; prompt: string; targetChannel?: string }
-    | { kind: 'agent-steer'; id: string; createdAt: number; order: number; when: string; runId?: string; body: string; targetChannel?: string }
-    | { kind: 'schedule-proposal'; id: string; createdAt: number; order: number; when: string; body: string; proposal: ScheduleProposal; targetChannel?: string };
+    | { kind: 'agent-steer'; id: string; createdAt: number; order: number; when: string; runId?: string; body: string; steerable: boolean; targetChannel?: string }
+    | { kind: 'schedule-proposal'; id: string; createdAt: number; order: number; when: string; body: string; proposal: FeedScheduleProposal; targetChannel?: string };
 
   const raw: RawEntry[] = [];
   activeFeed.forEach((item, idx) => {
@@ -99,7 +98,7 @@ export function buildEverythingTimeline(
         proposal: msg.proposal,
         targetChannel: msg.targetChannel,
       });
-    } else if (msg.action === 'steer') {
+    } else if (msg.action === 'steer' || msg.action === 'steer_unavailable') {
       raw.push({
         kind: 'agent-steer',
         id: msg.id,
@@ -108,6 +107,7 @@ export function buildEverythingTimeline(
         when,
         runId: msg.runId,
         body: msg.body,
+        steerable: msg.action === 'steer',
         targetChannel: msg.targetChannel,
       });
     } else if (msg.runId) {
@@ -165,7 +165,7 @@ export function buildEverythingTimeline(
     } else if (entry.kind === 'user') {
       out.push({ kind: 'user', id: entry.id, createdAt: entry.createdAt, when: entry.when, showTimestamp, prompt: entry.prompt, runId: entry.runId, targetChannel: entry.targetChannel });
     } else if (entry.kind === 'agent-steer') {
-      out.push({ kind: 'agent-steer', id: entry.id, createdAt: entry.createdAt, when: entry.when, showTimestamp: false, runId: entry.runId, body: entry.body, targetChannel: entry.targetChannel });
+      out.push({ kind: 'agent-steer', id: entry.id, createdAt: entry.createdAt, when: entry.when, showTimestamp: false, runId: entry.runId, body: entry.body, steerable: entry.steerable, targetChannel: entry.targetChannel });
     } else if (entry.kind === 'schedule-proposal') {
       out.push({ kind: 'schedule-proposal', id: entry.id, createdAt: entry.createdAt, when: entry.when, showTimestamp: false, body: entry.body, proposal: entry.proposal, targetChannel: entry.targetChannel });
     } else {

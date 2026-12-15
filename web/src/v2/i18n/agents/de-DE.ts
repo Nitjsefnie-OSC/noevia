@@ -383,4 +383,7 @@ export const DE_DE_AGENTS: Record<AgentsKey, string> = {
   "agents.reply.scheduleConfirmed": "Zeitplan gespeichert",
   "agents.reply.scheduleCancelled": "Zeitplanänderung abgebrochen",
   "agents.reply.scheduleFailed": "Dieser Zeitplan konnte nicht gespeichert werden.",
+  "agents.reply.steerUnavailable": "Der aktive Lauf wird bereits abgeschlossen",
+  "agents.reply.attachmentsKept": "Deine angehängten Dateien wurden behalten — Zeitplan-Antworten senden keine Anhänge.",
+  "agents.reply.messagesLoadFailed": "Letzte Nachrichten konnten nicht geladen werden.",
 };

@@ -46,7 +46,7 @@ async function runViewport(browser, base, opts) {
   const schedulePosts = [];
   p.on('request', (r) => {
     if (r.method() === 'POST' && /\/api\/agents\/(runs|feed\/reply)$/.test(r.url())) posts.push(r.postData());
-    if (r.method() === 'POST' && /\/api\/agents\/schedules$/.test(r.url())) schedulePosts.push(r.postData());
+    if (r.method() === 'POST' && /\/api\/agents\/(schedules$|feed\/proposals\/[^/]+\/confirm$)/.test(r.url())) schedulePosts.push(r.postData());
   });
 
   // Serve synthetic schedules for the Scheduled tab while passing POST /api/agents/schedules through to the stub
@@ -162,15 +162,22 @@ async function runViewport(browser, base, opts) {
   await p.locator('[data-feed-card="agent-route"] [data-draft-open-task]').waitFor({ state: 'visible', timeout: 10000 });
   check(posts.length === 1, `${tag}: bare composer started one real task`);
 
-  // D4: conversational schedule reply in Everything ALWAYS asks first (0 writes before confirm), then saves on confirm
+  // D4: conversational schedule reply in Everything ALWAYS asks first (0 writes before confirm), shows local time (not UTC), then saves on confirm and persists across reload
   await p.locator('textarea#agent-home-draft').fill('Move my brief to weekdays at 7am');
   await tap(p.locator('[data-bare-composer] [data-draft-send]'));
-  await p.locator('[data-feed-card="schedule-proposal"]').waitFor({ state: 'visible', timeout: 10000 });
+  const propCard = p.locator('[data-feed-card="schedule-proposal"]');
+  await propCard.waitFor({ state: 'visible', timeout: 10000 });
+  const propText = await propCard.innerText();
+  check(/7:00 AM\s+(EST|EDT|ET)/.test(propText) && !propText.includes('(UTC)'), `${tag}: schedule proposal shows local Eastern time, not UTC (${propText.replace(/\s+/g, ' ').trim()})`);
   check(schedulePosts.length === 0, `${tag}: schedule reply never auto-saves before confirmation`);
   await shot(p, phone ? `fix-l41-d4-mobile-${tag}` : `fix-l41-d4-schedule-${tag}`);
   await tap(p.locator('[data-feed-schedule-confirm]'));
   await p.locator('[data-feed-schedule-confirmed]').waitFor({ state: 'visible', timeout: 10000 });
   check(schedulePosts.length === 1, `${tag}: confirming schedule writes once`);
+  // Reload Everything and verify confirmed badge persists from server
+  await p.reload();
+  await p.locator('[data-feed-schedule-confirmed]').waitFor({ state: 'visible', timeout: 10000 });
+  check(await p.locator('[data-feed-schedule-confirm]').count() === 0, `${tag}: confirmed schedule state persists across reload`);
 
   if (!phone) {
     // D3 + D4: clicking #ops opens isolated channel view, sends a channel reply, persists across reload, and never leaks
@@ -225,9 +232,9 @@ async function withStub(port, fn) {
   let browser;
   try {
     browser = await chromium.launch(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {});
-    await withStub(PORT, (base) => runViewport(browser, base, { viewport: { width: 1440, height: 900 }, colorScheme: 'dark' }));
+    await withStub(PORT, (base) => runViewport(browser, base, { viewport: { width: 1440, height: 900 }, colorScheme: 'dark', timezoneId: 'America/New_York' }));
     await withStub(PORT + 1, (base) => runViewport(browser, base, {
-      viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, colorScheme: 'dark',
+      viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, colorScheme: 'dark', timezoneId: 'America/New_York',
       userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
     }));
   } catch (e) {

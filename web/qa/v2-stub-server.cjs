@@ -2546,6 +2546,7 @@ http.createServer(async (req, res) => {
     if (p === '/api/agents/feed/reply' && req.method === 'POST') {
       if (!state.agentsFeedMessages) state.agentsFeedMessages = [];
       if (!state.agentsChannelSteers) state.agentsChannelSteers = [];
+      if (!state.agentsFeedProposals) state.agentsFeedProposals = [];
       if (!state.agentsChannels) {
         state.agentsChannels = [
           {
@@ -2569,55 +2570,85 @@ http.createServer(async (req, res) => {
       const scopeCh = rawCh ? state.agentsChannels.find((c) => c.name === rawCh) : null;
       if (rawCh && !scopeCh) return json({ error: 'Channel not found.', code: 'channel_not_found' }, 404);
       const scopeName = scopeCh ? scopeCh.name : '';
-      const zone = typeof b.timezone === 'string' && b.timezone.trim() ? b.timezone.trim() : 'UTC';
+      const zone = typeof b.timezone === 'string' && b.timezone.trim()
+        ? b.timezone.trim()
+        : (typeof b.clientTimeZone === 'string' && b.clientTimeZone.trim() ? b.clientTimeZone.trim() : 'UTC');
       const now = Date.now();
       const lower = text.toLowerCase();
       // Rule 2: Conversational schedule reply ALWAYS asks first and writes zero schedules.
       const schedMatch = /^(?:move my (?:daily )?brief to|reschedule my (?:daily )?brief to|change my (?:daily )?brief to|set my (?:daily )?brief to|daily brief|weekdays at|every day at)\b/i.test(text);
       if (schedMatch) {
         const isBrief = /\bbrief\b/i.test(text);
-        const isWeekdays = /\bweekdays?\b/i.test(text);
-        const timeMatch = /(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/i.exec(text);
-        let hour = timeMatch ? Number(timeMatch[1]) : 8;
-        const minute = timeMatch && timeMatch[2] ? Number(timeMatch[2]) : 0;
-        const ampm = timeMatch && timeMatch[3] ? timeMatch[3].toLowerCase() : '';
-        if (ampm === 'pm' && hour < 12) hour += 12;
-        if (ampm === 'am' && hour === 12) hour = 0;
-        const rule = `${minute} ${hour} * * ${isWeekdays ? '1-5' : '*'}`;
-        const desc = `${isWeekdays ? 'Weekdays' : 'Every day'} at ${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
-        const proposal = {
-          kind: isBrief ? 'brief' : 'task',
-          task: isBrief ? null : text,
-          rule,
-          timezone: zone,
-          description: desc,
-          nextRunAt: now + 3600 * 1000,
-          nextRun: `${desc} (${zone})`,
-          method: 'rules',
-          needsConfirmation: true,
-          confirmation: `${desc} (${zone}): ${isBrief ? 'your daily brief' : `"${text}"`}.`,
-        };
-        const userMessage = { id: `fm_${hex().slice(0, 12)}`, channel: scopeName, role: 'user', body: text, action: '', runId: null, targetChannel: scopeName || null, createdAt: now };
-        const replyMessage = { id: `fm_${hex().slice(0, 12)}`, channel: scopeName, role: 'agent', body: proposal.confirmation, action: 'schedule_proposal', runId: null, targetChannel: scopeName || null, proposal, createdAt: now + 1 };
-        state.agentsFeedMessages.push(userMessage, replyMessage);
-        return json({ action: 'schedule_proposal', needsConfirmation: true, proposal, channel: scopeName || null, userMessage, replyMessage });
+        if (scopeCh && isBrief) {
+          return json({ error: 'Your daily brief is global. Switch to Everything to change its schedule.', code: 'brief_global_only' }, 400);
+        }
+        const taskPart = isBrief ? null : text.replace(/^(?:weekdays|every day)\s+at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?\s*,?\s*/i, '').trim();
+        if (isBrief || taskPart) {
+          const isWeekdays = /\bweekdays?\b/i.test(text);
+          const timeMatch = /(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/i.exec(text);
+          let hour = timeMatch ? Number(timeMatch[1]) : 8;
+          const minute = timeMatch && timeMatch[2] ? Number(timeMatch[2]) : 0;
+          const ampm = timeMatch && timeMatch[3] ? timeMatch[3].toLowerCase() : '';
+          if (ampm === 'pm' && hour < 12) hour += 12;
+          if (ampm === 'am' && hour === 12) hour = 0;
+          const rule = `${minute} ${hour} * * ${isWeekdays ? '1-5' : '*'}`;
+          const h12 = hour % 12 === 0 ? 12 : hour % 12;
+          const suffix = hour < 12 ? 'AM' : 'PM';
+          let tzAbbr = zone;
+          try {
+            const parts = new Intl.DateTimeFormat('en-US', { timeZone: zone, timeZoneName: 'short' }).formatToParts(new Date(now));
+            tzAbbr = parts.find((pt) => pt.type === 'timeZoneName')?.value || zone;
+          } catch { /* keep zone */ }
+          const desc = `${isWeekdays ? 'Weekdays' : 'Every day'} at ${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+          const localTime = `${isWeekdays ? 'Weekdays' : 'Every day'} at ${h12}:${String(minute).padStart(2, '0')} ${suffix} ${tzAbbr}`;
+          const scopeNote = !isBrief && scopeName ? ` in #${scopeName}` : '';
+          const localConfirmation = `${localTime}${scopeNote}: ${isBrief ? 'your daily brief' : `"${taskPart}"`}.`;
+          const proposalId = `sp_${hex().slice(0, 12)}`;
+          const proposal = {
+            id: proposalId,
+            status: 'pending',
+            kind: isBrief ? 'brief' : 'task',
+            task: taskPart || null,
+            rule,
+            timezone: zone,
+            channel: scopeName || undefined,
+            description: desc,
+            nextRunAt: now + 3600 * 1000,
+            nextRun: localTime,
+            method: 'rules',
+            needsConfirmation: true,
+            confirmation: localConfirmation,
+            localConfirmation,
+          };
+          const userMessage = { id: `fm_${hex().slice(0, 12)}`, channel: scopeName, role: 'user', body: text, action: '', runId: null, targetChannel: scopeName || null, createdAt: now };
+          const replyMessage = { id: `fm_${hex().slice(0, 12)}`, channel: scopeName, role: 'agent', body: localConfirmation, action: 'schedule_proposal', runId: null, targetChannel: scopeName || null, proposal, createdAt: now + 1 };
+          state.agentsFeedMessages.push(userMessage, replyMessage);
+          state.agentsFeedProposals.push({ id: proposalId, messageId: replyMessage.id, channel: scopeName, kind: proposal.kind, task: proposal.task, rule, timezone: zone, status: 'pending' });
+          return json({ action: 'schedule_proposal', needsConfirmation: true, proposalId, proposal, channel: scopeName || null, userMessage, replyMessage });
+        }
       }
-      // Rule 1: Replies inside a #channel stay strictly in that channel; Everything may route by #mention.
+      // Rule 1: Replies inside a #channel stay strictly in that channel; Everything scans all #tokens for a known channel.
       let targetCh = scopeCh;
       if (!targetCh) {
-        const mention = /(?:^|\s|\()#([a-z0-9_-]{1,40})\b/i.exec(text);
-        if (mention) targetCh = state.agentsChannels.find((c) => c.name === mention[1].toLowerCase()) || null;
+        const re = /(?:^|\s|\()#([a-z0-9_-]{1,40})\b/gi;
+        let hit;
+        while ((hit = re.exec(text)) !== null) {
+          const found = state.agentsChannels.find((c) => c.name === hit[1].toLowerCase());
+          if (found) { targetCh = found; break; }
+        }
       }
       const targetName = targetCh ? targetCh.name : null;
-      const activeRun = state.agentsRuns.find((r) => !r.archived && (r.state === 'running' || r.state === 'queued') && (!targetName || r.channel === targetName));
+      const activeLookup = targetName || 'tasks';
+      const activeRun = state.agentsRuns.find((r) => !r.archived && (r.state === 'running' || r.state === 'queued') && r.channel === activeLookup);
       const explicitSteer = ['hold off', 'wait until', 'focus on', 'instead', 'actually', 'skip ', 'steer ', 'switch to '].some((c) => lower.includes(c));
       if (activeRun && (scopeCh || explicitSteer)) {
         const steerId = `st_${hex().slice(0, 12)}`;
-        state.agentsChannelSteers.push({ id: steerId, channel: targetName || activeRun.channel, runId: activeRun.id, instruction: text, createdAt: now });
+        const workerLane = targetCh ? targetCh.workerLane : 'lane_tasks';
+        state.agentsChannelSteers.push({ id: steerId, channel: activeLookup, workerLane, runId: activeRun.id, instruction: text, createdAt: now });
         const userMessage = { id: `fm_${hex().slice(0, 12)}`, channel: scopeName, role: 'user', body: text, action: '', runId: activeRun.id, targetChannel: targetName, createdAt: now };
         const replyMessage = { id: `fm_${hex().slice(0, 12)}`, channel: scopeName, role: 'agent', body: 'Queued your update for the active run.', action: 'steer', runId: activeRun.id, targetChannel: targetName, createdAt: now + 1 };
         state.agentsFeedMessages.push(userMessage, replyMessage);
-        return json({ action: 'steer', runId: activeRun.id, steerId, channel: targetName || activeRun.channel, userMessage, replyMessage });
+        return json({ action: 'steer', steerable: true, runId: activeRun.id, steerId, channel: activeLookup, userMessage, replyMessage });
       }
       const runId = hex();
       state.agentsRuns.unshift({
@@ -2630,6 +2661,58 @@ http.createServer(async (req, res) => {
       state.agentsFeedMessages.push(userMessage, replyMessage);
       return json({ action: 'task', runId, channel: targetName, userMessage, replyMessage }, 202);
     }
+    if ((m = /^\/api\/agents\/feed\/proposals\/([^/]+)\/(confirm|cancel)$/.exec(p)) && req.method === 'POST') {
+      if (!state.agentsFeedProposals) state.agentsFeedProposals = [];
+      if (!state.agentsSchedules) state.agentsSchedules = [];
+      const prop = state.agentsFeedProposals.find((x) => x.id === m[1]);
+      if (!prop) return json({ error: 'Schedule proposal not found.', code: 'proposal_not_found' }, 404);
+      if (prop.status !== 'pending') {
+        return json({ error: 'This schedule proposal has already been decided.', code: 'proposal_already_decided', status: prop.status }, 409);
+      }
+      const msg = (state.agentsFeedMessages || []).find((x) => x.id === prop.messageId);
+      if (m[2] === 'cancel') {
+        prop.status = 'cancelled';
+        if (msg && msg.proposal) msg.proposal.status = 'cancelled';
+        return json({ ok: true, proposalId: prop.id, status: 'cancelled' });
+      }
+      let sched;
+      if (prop.kind === 'brief') {
+        const existing = state.agentsSchedules.find((s) => s.kind === 'brief' || s.id === 'brief');
+        if (existing) {
+          existing.rule = prop.rule;
+          existing.timezone = prop.timezone;
+          existing.enabled = true;
+          existing.description = `${prop.rule} (${prop.timezone})`;
+          sched = existing;
+        } else {
+          sched = {
+            id: 'brief', kind: 'brief', title: 'Daily brief', prompt: '',
+            rule: prop.rule, timezone: prop.timezone, enabled: true,
+            description: `${prop.rule} (${prop.timezone})`,
+            nextRunAt: Date.now() + 3600 * 1000, nextRun: `${prop.rule} (${prop.timezone})`,
+            lastRunAt: null, lastResult: null, origin: 'agent', note: null,
+          };
+          state.agentsSchedules.unshift(sched);
+        }
+      } else {
+        sched = {
+          id: `sch_${hex().slice(0, 10)}`, kind: 'task',
+          title: (prop.task || 'Scheduled task').slice(0, 80), prompt: prop.task || '',
+          rule: prop.rule, timezone: prop.timezone, enabled: true,
+          channel: prop.channel || undefined,
+          description: `${prop.rule} (${prop.timezone})`,
+          nextRunAt: Date.now() + 3600 * 1000, nextRun: `${prop.rule} (${prop.timezone})`,
+          lastRunAt: null, lastResult: null, origin: 'agent', note: null,
+        };
+        state.agentsSchedules.unshift(sched);
+      }
+      prop.status = 'confirmed';
+      if (msg && msg.proposal) {
+        msg.proposal.status = 'confirmed';
+        msg.proposal.scheduleId = sched.id;
+      }
+      return json({ ok: true, proposalId: prop.id, status: 'confirmed', schedule: sched });
+    }
     if (p === '/api/agents/schedules' && req.method === 'GET') {
       if (!state.agentsSchedules) state.agentsSchedules = [];
       return json({ schedules: state.agentsSchedules });
@@ -2637,10 +2720,13 @@ http.createServer(async (req, res) => {
     if (p === '/api/agents/schedules' && req.method === 'POST') {
       if (!state.agentsSchedules) state.agentsSchedules = [];
       const kind = b.kind === 'brief' ? 'brief' : 'task';
+      if (kind === 'brief' && state.agentsSchedules.some((s) => s.kind === 'brief' || s.id === 'brief')) {
+        return json({ error: 'you already have a daily brief schedule; edit it instead', code: 'brief_exists' }, 409);
+      }
       const rule = typeof b.rule === 'string' && b.rule.trim() ? b.rule.trim() : '0 8 * * 1-5';
       const timezone = typeof b.timezone === 'string' && b.timezone.trim() ? b.timezone.trim() : 'UTC';
       const sched = {
-        id: `sch_${hex().slice(0, 10)}`,
+        id: kind === 'brief' ? 'brief' : `sch_${hex().slice(0, 10)}`,
         kind,
         title: typeof b.title === 'string' && b.title.trim() ? b.title.trim() : (kind === 'brief' ? 'Daily brief' : 'Scheduled task'),
         prompt: typeof b.prompt === 'string' ? b.prompt.trim() : '',

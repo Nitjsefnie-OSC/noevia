@@ -357,6 +357,12 @@ CREATE TABLE IF NOT EXISTS agent_channel_steers(
   worker_lane TEXT NOT NULL, run_id TEXT NOT NULL, instruction TEXT NOT NULL,
   created_at INTEGER NOT NULL, applied_at INTEGER);
 CREATE INDEX IF NOT EXISTS agent_channel_steers_user_ch_idx ON agent_channel_steers(user_id, channel, created_at);
+CREATE TABLE IF NOT EXISTS agent_schedule_proposals(
+  id TEXT PRIMARY KEY, user_id TEXT NOT NULL, channel TEXT NOT NULL DEFAULT '',
+  message_id TEXT NOT NULL, kind TEXT NOT NULL, task TEXT,
+  rule TEXT NOT NULL, timezone TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+  schedule_id TEXT, created_at INTEGER NOT NULL, decided_at INTEGER);
+CREATE INDEX IF NOT EXISTS agent_schedule_proposals_user_idx ON agent_schedule_proposals(user_id, created_at);
 ";
 
 const RUN_COLS: &str =
@@ -1450,10 +1456,36 @@ impl Store {
 
     pub fn delete_channel(&self, user: &str, id: &str) -> Result<bool> {
         self.with(|conn| {
-            let n = conn.execute(
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let name: Option<String> = tx
+                .query_row(
+                    "SELECT name FROM agent_channels WHERE id = ?1 AND user_id = ?2",
+                    rusqlite::params![id, user],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(ch_name) = name else {
+                return Ok(false);
+            };
+            let n = tx.execute(
                 "DELETE FROM agent_channels WHERE id = ?1 AND user_id = ?2",
                 rusqlite::params![id, user],
             )?;
+            if n > 0 {
+                tx.execute(
+                    "DELETE FROM agent_feed_messages WHERE user_id = ?1 AND channel = ?2",
+                    rusqlite::params![user, ch_name],
+                )?;
+                tx.execute(
+                    "DELETE FROM agent_channel_steers WHERE user_id = ?1 AND channel = ?2",
+                    rusqlite::params![user, ch_name],
+                )?;
+                tx.execute(
+                    "DELETE FROM agent_schedule_proposals WHERE user_id = ?1 AND channel = ?2",
+                    rusqlite::params![user, ch_name],
+                )?;
+            }
+            tx.commit()?;
             Ok(n > 0)
         })
     }
@@ -1540,23 +1572,140 @@ impl Store {
     }
 
     /// Returns the newest active (`queued`/`running`) run for `(user, channel)` when steering is eligible.
+    /// When `channel` is `None` (`Everything` with no `#channel` mention), only unscoped `"tasks"` runs match —
+    /// isolated `#channel` runs and `"brief"` runs are never implicitly steered without an explicit mention.
     pub fn active_run_in_channel(
         &self,
         user: &str,
         channel: Option<&str>,
     ) -> Result<Option<Run>> {
+        let target = channel.unwrap_or("tasks");
         self.with(|conn| {
             conn.query_row(
                 &format!(
                     "SELECT {RUN_COLS} FROM runs \
                      WHERE user_id = ?1 AND archived = 0 AND state IN ('queued','running') \
-                       AND (?2 IS NULL OR channel = ?2) \
+                       AND channel = ?2 \
                      ORDER BY created_at DESC LIMIT 1"
                 ),
-                rusqlite::params![user, channel],
+                rusqlite::params![user, target],
                 run_of,
             )
             .optional()
+        })
+    }
+
+    /// Atomically verifies that `run_id` belongs to `(user, channel)`, is still active, and has not
+    /// yet entered a non-steerable single-shot completion, then queues the steer inside the same
+    /// `IMMEDIATE` transaction.
+    pub fn queue_channel_steer_if_steerable(
+        &self,
+        user: &str,
+        channel: &str,
+        worker_lane: &str,
+        run_id: &str,
+        instruction: &str,
+        now: i64,
+    ) -> Result<SteerQueueOutcome> {
+        let id = format!("st_{}", new_id());
+        self.with(|conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let state: Option<String> = tx
+                .query_row(
+                    "SELECT state FROM runs \
+                     WHERE id = ?1 AND user_id = ?2 AND channel = ?3 AND archived = 0",
+                    rusqlite::params![run_id, user, channel],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(state) = state else {
+                return Ok(SteerQueueOutcome::NotActive);
+            };
+            if state != "queued" && state != "running" {
+                return Ok(SteerQueueOutcome::NotActive);
+            }
+            if state == "running" {
+                let last_model: Option<(String, Option<String>)> = tx
+                    .query_row(
+                        "SELECT event, arg FROM run_events \
+                         WHERE run_id = ?1 AND user_id = ?2 AND tool = 'model.complete' \
+                         ORDER BY seq DESC LIMIT 1",
+                        rusqlite::params![run_id, user],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?;
+                if let Some((ev, arg)) = last_model {
+                    let yielded = ev == "tool.completed" && arg.as_deref() == Some("yielded");
+                    if !yielded {
+                        return Ok(SteerQueueOutcome::PastSteerablePoint);
+                    }
+                }
+            }
+            tx.execute(
+                "INSERT INTO agent_channel_steers(id, user_id, channel, worker_lane, run_id, instruction, created_at, applied_at) \
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL)",
+                rusqlite::params![id, user, channel, worker_lane, run_id, instruction, now],
+            )?;
+            tx.commit()?;
+            Ok(SteerQueueOutcome::Queued(ChannelSteer {
+                id,
+                user_id: user.to_owned(),
+                channel: channel.to_owned(),
+                worker_lane: worker_lane.to_owned(),
+                run_id: run_id.to_owned(),
+                instruction: instruction.to_owned(),
+                created_at: now,
+                applied_at: None,
+            }))
+        })
+    }
+
+    /// Reads all unapplied (`applied_at IS NULL`) steers strictly scoped to `(user, channel, worker_lane, run_id)`
+    /// and marks them applied atomically so each steer is consumed once before an engine attempt.
+    pub fn take_pending_channel_steers(
+        &self,
+        user: &str,
+        channel: &str,
+        worker_lane: &str,
+        run_id: &str,
+        now: i64,
+    ) -> Result<Vec<ChannelSteer>> {
+        self.with(|conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let mut out = Vec::new();
+            {
+                let mut st = tx.prepare(
+                    "SELECT id, user_id, channel, worker_lane, run_id, instruction, created_at \
+                     FROM agent_channel_steers \
+                     WHERE user_id = ?1 AND channel = ?2 AND worker_lane = ?3 AND run_id = ?4 \
+                       AND applied_at IS NULL \
+                     ORDER BY created_at ASC, rowid ASC",
+                )?;
+                let rows = st.query_map(rusqlite::params![user, channel, worker_lane, run_id], |r| {
+                    Ok(ChannelSteer {
+                        id: r.get(0)?,
+                        user_id: r.get(1)?,
+                        channel: r.get(2)?,
+                        worker_lane: r.get(3)?,
+                        run_id: r.get(4)?,
+                        instruction: r.get(5)?,
+                        created_at: r.get(6)?,
+                        applied_at: Some(now),
+                    })
+                })?;
+                for row in rows {
+                    out.push(row?);
+                }
+            }
+            for s in &out {
+                tx.execute(
+                    "UPDATE agent_channel_steers SET applied_at = ?1 \
+                     WHERE id = ?2 AND user_id = ?3 AND applied_at IS NULL",
+                    rusqlite::params![now, s.id, user],
+                )?;
+            }
+            tx.commit()?;
+            Ok(out)
         })
     }
 
@@ -1621,6 +1770,200 @@ impl Store {
             Ok(out)
         })
     }
+
+    /// Creates a server-persisted schedule proposal and attaches its `id` and `status: "pending"`
+    /// to the agent reply message atomically so reloads and channel switches preserve proposal state.
+    pub fn create_schedule_proposal(
+        &self,
+        user: &str,
+        p: NewScheduleProposal<'_>,
+        now: i64,
+    ) -> Result<ScheduleProposalRow> {
+        let id = format!("sp_{}", new_id());
+        self.with(|conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute(
+                "INSERT INTO agent_schedule_proposals(id, user_id, channel, message_id, kind, task, rule, timezone, status, schedule_id, created_at, decided_at) \
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'pending', NULL, ?9, NULL)",
+                rusqlite::params![id, user, p.channel, p.message_id, p.kind, p.task, p.rule, p.timezone, now],
+            )?;
+            update_message_proposal_meta(&tx, user, p.message_id, &id, "pending", None)?;
+            tx.commit()?;
+            Ok(ScheduleProposalRow {
+                id,
+                user_id: user.to_owned(),
+                channel: p.channel.to_owned(),
+                message_id: p.message_id.to_owned(),
+                kind: p.kind.to_owned(),
+                task: p.task.map(str::to_owned),
+                rule: p.rule.to_owned(),
+                timezone: p.timezone.to_owned(),
+                status: "pending".to_owned(),
+                schedule_id: None,
+                created_at: now,
+                decided_at: None,
+            })
+        })
+    }
+
+    /// Atomically transitions a `pending` proposal owned by `user` to `confirming` so concurrent
+    /// confirm requests cannot execute the same schedule write twice.
+    pub fn claim_schedule_proposal_for_confirm(
+        &self,
+        user: &str,
+        id: &str,
+    ) -> Result<ProposalClaim> {
+        self.with(|conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let row = select_proposal(&tx, user, id)?;
+            let Some(mut row) = row else {
+                return Ok(ProposalClaim::NotFound);
+            };
+            if row.status != "pending" {
+                return Ok(ProposalClaim::AlreadyDecided(row.status));
+            }
+            tx.execute(
+                "UPDATE agent_schedule_proposals SET status = 'confirming' \
+                 WHERE id = ?1 AND user_id = ?2 AND status = 'pending'",
+                rusqlite::params![id, user],
+            )?;
+            tx.commit()?;
+            row.status = "confirming".to_owned();
+            Ok(ProposalClaim::Claimed(Box::new(row)))
+        })
+    }
+
+    /// Finalises a claimed proposal as `confirmed`, recording the resulting `schedule_id` and
+    /// updating the linked feed message's `meta_json`.
+    pub fn finalize_schedule_proposal_confirm(
+        &self,
+        user: &str,
+        id: &str,
+        schedule_id: &str,
+        now: i64,
+    ) -> Result<Option<ScheduleProposalRow>> {
+        self.with(|conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let Some(mut row) = select_proposal(&tx, user, id)? else {
+                return Ok(None);
+            };
+            tx.execute(
+                "UPDATE agent_schedule_proposals SET status = 'confirmed', schedule_id = ?1, decided_at = ?2 \
+                 WHERE id = ?3 AND user_id = ?4",
+                rusqlite::params![schedule_id, now, id, user],
+            )?;
+            update_message_proposal_meta(&tx, user, &row.message_id, id, "confirmed", Some(schedule_id))?;
+            tx.commit()?;
+            row.status = "confirmed".to_owned();
+            row.schedule_id = Some(schedule_id.to_owned());
+            row.decided_at = Some(now);
+            Ok(Some(row))
+        })
+    }
+
+    /// Reverts a `confirming` proposal back to `pending` when schedule creation/update failed.
+    pub fn revert_schedule_proposal_confirm(&self, user: &str, id: &str) -> Result<()> {
+        self.with(|conn| {
+            conn.execute(
+                "UPDATE agent_schedule_proposals SET status = 'pending' \
+                 WHERE id = ?1 AND user_id = ?2 AND status = 'confirming'",
+                rusqlite::params![id, user],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Atomically transitions a `pending` proposal owned by `user` to `cancelled` (404 if missing
+    /// or another user's, 409 if already decided).
+    pub fn cancel_schedule_proposal(
+        &self,
+        user: &str,
+        id: &str,
+        now: i64,
+    ) -> Result<ProposalTransition> {
+        self.with(|conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let Some(mut row) = select_proposal(&tx, user, id)? else {
+                return Ok(ProposalTransition::NotFound);
+            };
+            if row.status != "pending" {
+                return Ok(ProposalTransition::AlreadyDecided(row.status));
+            }
+            tx.execute(
+                "UPDATE agent_schedule_proposals SET status = 'cancelled', decided_at = ?1 \
+                 WHERE id = ?2 AND user_id = ?3 AND status = 'pending'",
+                rusqlite::params![now, id, user],
+            )?;
+            update_message_proposal_meta(&tx, user, &row.message_id, id, "cancelled", None)?;
+            tx.commit()?;
+            row.status = "cancelled".to_owned();
+            row.decided_at = Some(now);
+            Ok(ProposalTransition::Decided(Box::new(row)))
+        })
+    }
+}
+
+fn select_proposal(
+    tx: &rusqlite::Transaction<'_>,
+    user: &str,
+    id: &str,
+) -> rusqlite::Result<Option<ScheduleProposalRow>> {
+    tx.query_row(
+        "SELECT id, user_id, channel, message_id, kind, task, rule, timezone, status, schedule_id, created_at, decided_at \
+         FROM agent_schedule_proposals \
+         WHERE id = ?1 AND user_id = ?2",
+        rusqlite::params![id, user],
+        |r| {
+            Ok(ScheduleProposalRow {
+                id: r.get(0)?,
+                user_id: r.get(1)?,
+                channel: r.get(2)?,
+                message_id: r.get(3)?,
+                kind: r.get(4)?,
+                task: r.get(5)?,
+                rule: r.get(6)?,
+                timezone: r.get(7)?,
+                status: r.get(8)?,
+                schedule_id: r.get(9)?,
+                created_at: r.get(10)?,
+                decided_at: r.get(11)?,
+            })
+        },
+    )
+    .optional()
+}
+
+fn update_message_proposal_meta(
+    tx: &rusqlite::Transaction<'_>,
+    user: &str,
+    message_id: &str,
+    proposal_id: &str,
+    status: &str,
+    schedule_id: Option<&str>,
+) -> rusqlite::Result<()> {
+    let raw: Option<String> = tx
+        .query_row(
+            "SELECT meta_json FROM agent_feed_messages WHERE id = ?1 AND user_id = ?2",
+            rusqlite::params![message_id, user],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(raw) = raw else {
+        return Ok(());
+    };
+    let mut meta: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({}));
+    if let Some(prop) = meta.get_mut("proposal").and_then(Value::as_object_mut) {
+        prop.insert("id".into(), json!(proposal_id));
+        prop.insert("status".into(), json!(status));
+        if let Some(sid) = schedule_id {
+            prop.insert("scheduleId".into(), json!(sid));
+        }
+    }
+    tx.execute(
+        "UPDATE agent_feed_messages SET meta_json = ?1 WHERE id = ?2 AND user_id = ?3",
+        rusqlite::params![meta.to_string(), message_id, user],
+    )?;
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1659,12 +2002,59 @@ pub struct ChannelSteer {
     pub applied_at: Option<i64>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SteerQueueOutcome {
+    Queued(ChannelSteer),
+    PastSteerablePoint,
+    NotActive,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScheduleProposalRow {
+    pub id: String,
+    pub user_id: String,
+    pub channel: String,
+    pub message_id: String,
+    pub kind: String,
+    pub task: Option<String>,
+    pub rule: String,
+    pub timezone: String,
+    pub status: String,
+    pub schedule_id: Option<String>,
+    pub created_at: i64,
+    pub decided_at: Option<i64>,
+}
+
+pub struct NewScheduleProposal<'a> {
+    pub channel: &'a str,
+    pub message_id: &'a str,
+    pub kind: &'a str,
+    pub task: Option<&'a str>,
+    pub rule: &'a str,
+    pub timezone: &'a str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProposalClaim {
+    Claimed(Box<ScheduleProposalRow>),
+    AlreadyDecided(String),
+    NotFound,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProposalTransition {
+    Decided(Box<ScheduleProposalRow>),
+    AlreadyDecided(String),
+    NotFound,
+}
+
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod channel_migration_tests {
     use super::*;
 
     #[test]
-    fn migrates_populated_v1_to_v3_losslessly_and_is_idempotent() {
+    fn migrates_populated_v1_to_v4_losslessly_and_is_idempotent() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let db_path = tmp.path().join(FILE);
         {
@@ -1678,8 +2068,8 @@ mod channel_migration_tests {
             )
             .expect("seed populated v1");
         }
-        // First open: migrates v1 -> v3
-        let store = Store::open(tmp.path()).expect("migrate v1 -> v3");
+        // First open: migrates v1 -> v4
+        let store = Store::open(tmp.path()).expect("migrate v1 -> v4");
         assert!(store.admin().expect("admin").allows("u1"), "v1 admin row preserved");
         assert_eq!(store.settings("u1").expect("settings").daily_token_cap, 123456, "v1 settings preserved");
 
@@ -1736,7 +2126,7 @@ mod channel_migration_tests {
         drop(store);
 
         // Second open: running migration twice is a no-op and data persists
-        let reopened = Store::open(tmp.path()).expect("reopen v3 idempotent");
+        let reopened = Store::open(tmp.path()).expect("reopen v4 idempotent");
         assert!(reopened.admin().expect("admin 2").allows("u1"));
         assert_eq!(reopened.settings("u1").expect("settings 2").daily_token_cap, 123456);
         let list = reopened.list_channels("u1").expect("list");
@@ -1760,7 +2150,7 @@ mod channel_migration_tests {
             )
             .expect("seed v2 channel");
         }
-        let store = Store::open(tmp.path()).expect("migrate v2 -> v3");
+        let store = Store::open(tmp.path()).expect("migrate v2 -> v4");
         let ch = store.channel_by_name("u1", "ops").expect("lookup").expect("legacy channel exists");
         assert_eq!(ch.project_id, "chanproj_ch_legacy1");
         assert_eq!(ch.memory_namespace, "chan:u1:ch_legacy1");
@@ -1822,6 +2212,11 @@ mod channel_migration_tests {
         let ev = store.list_feed_messages("u1", None, 20).expect("ev");
         assert_eq!(ev.len(), 1);
         assert_eq!(ev[0].body, "Move my brief to 7am");
+        // Rule (d): u2's Everything feed must NEVER see u1's Everything messages
+        assert!(
+            store.list_feed_messages("u2", None, 20).expect("u2 ev").is_empty(),
+            "u2 Everything feed must not see u1 messages"
+        );
         let u1_ops = store.list_feed_messages("u1", Some("ops"), 20).expect("u1 ops");
         assert_eq!(u1_ops.len(), 1);
         assert_eq!(u1_ops[0].body, "Focus on NVMe health");
@@ -1836,5 +2231,267 @@ mod channel_migration_tests {
         assert_eq!(store.list_channel_steers("u1", "ops", Some("r1")).expect("ops steers").len(), 1);
         assert!(store.list_channel_steers("u1", "finance", None).expect("fin steers").is_empty());
         assert!(store.list_channel_steers("u2", "ops", None).expect("u2 steers").is_empty());
+    }
+
+    #[test]
+    fn migrates_populated_v3_to_v4_and_reopen_v4_is_noop() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db_path = tmp.path().join(FILE);
+        {
+            let conn = rusqlite::Connection::open(&db_path).expect("open v3");
+            conn.pragma_update(None, "user_version", 3i64).expect("set v3");
+            conn.execute_batch(
+                "CREATE TABLE runs(
+                   id TEXT PRIMARY KEY, user_id TEXT NOT NULL, agent_id TEXT NOT NULL, routine_id TEXT,
+                   trig TEXT NOT NULL, kind TEXT NOT NULL, state TEXT NOT NULL, channel TEXT NOT NULL, title TEXT NOT NULL,
+                   created_at INTEGER NOT NULL, started_at INTEGER, ended_at INTEGER, model TEXT,
+                   tokens_in INTEGER NOT NULL DEFAULT 0, tokens_out INTEGER NOT NULL DEFAULT 0,
+                   tool_calls INTEGER NOT NULL DEFAULT 0, error_code TEXT, reason TEXT,
+                   archived INTEGER NOT NULL DEFAULT 0);
+                 CREATE TABLE run_events(
+                   run_id TEXT NOT NULL, user_id TEXT NOT NULL, seq INTEGER NOT NULL, at INTEGER NOT NULL,
+                   event TEXT NOT NULL, step TEXT, tool TEXT, arg TEXT, ok INTEGER, PRIMARY KEY(run_id, seq));
+                 CREATE TABLE feed_items(
+                   id TEXT PRIMARY KEY, user_id TEXT NOT NULL, run_id TEXT, kind TEXT NOT NULL, channel TEXT NOT NULL,
+                   created_at INTEGER NOT NULL, title TEXT NOT NULL, body_json TEXT NOT NULL,
+                   read_at INTEGER, dismissed_at INTEGER, approval_id TEXT);
+                 CREATE TABLE audit(
+                   id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, at INTEGER NOT NULL, run_id TEXT,
+                   actor TEXT NOT NULL, action TEXT NOT NULL, target TEXT, outcome TEXT NOT NULL, detail_code TEXT);
+                 CREATE TABLE agent_settings(
+                   user_id TEXT PRIMARY KEY, paused INTEGER NOT NULL DEFAULT 0, full_auto INTEGER NOT NULL DEFAULT 0,
+                   full_auto_since INTEGER, daily_token_cap INTEGER NOT NULL, max_run_secs INTEGER NOT NULL);
+                 CREATE TABLE agent_admin(
+                   id INTEGER PRIMARY KEY CHECK(id = 1), enabled INTEGER NOT NULL, global_token_cap INTEGER NOT NULL,
+                   allowed_users TEXT NOT NULL);
+                 CREATE TABLE agent_channels(
+                   id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, created_at INTEGER NOT NULL,
+                   project_id TEXT NOT NULL DEFAULT '', memory_namespace TEXT NOT NULL DEFAULT '',
+                   persona_prompt TEXT NOT NULL DEFAULT '', worker_lane TEXT NOT NULL DEFAULT '',
+                   UNIQUE(user_id, name));
+                 INSERT INTO agent_channels(id, user_id, name, created_at, project_id, memory_namespace, persona_prompt, worker_lane)
+                   VALUES('ch_v3', 'u1', 'ops', 1700000000000, 'chanproj_ch_v3', 'chan:u1:ch_v3', 'Ops persona', 'lane_ch_v3');
+                 INSERT INTO runs(id, user_id, agent_id, trig, kind, state, channel, title, created_at)
+                   VALUES('run_v3', 'u1', 'noevia', 'manual', 'task', 'done', 'ops', 'Existing v3 run', 1700000000010);
+                 INSERT INTO feed_items(id, user_id, run_id, kind, channel, created_at, title, body_json)
+                   VALUES('fi_v3', 'u1', 'run_v3', 'update', 'ops', 1700000000020, 'Existing v3 item', '{\"body\":\"ok\"}');",
+            )
+            .expect("seed v3 db");
+        }
+        let store = Store::open(tmp.path()).expect("migrate v3 -> v4");
+        let uv: i64 = store
+            .with(|c| c.query_row("PRAGMA user_version", [], |r| r.get(0)))
+            .expect("user_version");
+        assert_eq!(uv, SCHEMA);
+        let ch = store.channel_by_name("u1", "ops").expect("ch").expect("ops preserved");
+        assert_eq!(ch.worker_lane, "lane_ch_v3");
+        assert_eq!(ch.persona_prompt, "Ops persona");
+        assert_eq!(store.runs_in_channel("u1", None, None, Some("ops"), 10).expect("runs").len(), 1);
+        assert_eq!(store.feed("u1", Some("ops"), None, 10).expect("feed").len(), 1);
+
+        // New v4 tables work immediately after v3 -> v4 migration
+        let empty = json!({});
+        let msg = store
+            .add_feed_message(
+                "u1",
+                NewFeedMessage {
+                    channel: "ops",
+                    role: "agent",
+                    body: "Proposal",
+                    action: "schedule_proposal",
+                    run_id: None,
+                    target_channel: Some("ops"),
+                    meta: &json!({"proposal": {"kind": "task"}}),
+                },
+                1_700_000_000_030,
+            )
+            .expect("add msg");
+        let prop = store
+            .create_schedule_proposal(
+                "u1",
+                NewScheduleProposal {
+                    channel: "ops",
+                    message_id: &msg.id,
+                    kind: "task",
+                    task: Some("Check disks"),
+                    rule: "0 7 * * 1-5",
+                    timezone: "America/New_York",
+                },
+                1_700_000_000_031,
+            )
+            .expect("create proposal");
+        assert_eq!(prop.status, "pending");
+        drop(store);
+
+        // Reopen already-v4 DB is a clean no-op
+        let reopened = Store::open(tmp.path()).expect("reopen v4");
+        assert_eq!(reopened.list_feed_messages("u1", Some("ops"), 10).expect("msgs").len(), 1);
+        assert_eq!(reopened.list_channels("u1").expect("channels").len(), 1);
+        let _ = empty;
+    }
+
+    #[test]
+    fn active_run_in_channel_enforces_user_and_channel_isolation_and_steerable_state() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let store = Store::open(tmp.path()).expect("open");
+        let ch_ops = store.create_channel("u1", "ops", 1_700_000_000_000).expect("u1 ops");
+        let (ops_run, _) = store
+            .create_run_with("u1", "task", "manual", "ops", "Ops task", 1_700_000_000_100, true, false)
+            .expect("ops run")
+            .expect("admitted");
+
+        // Rule (d): u2 must NEVER see u1's active run in #ops or Everything
+        assert!(store.active_run_in_channel("u2", Some("ops")).expect("u2 ops").is_none());
+        assert!(store.active_run_in_channel("u2", None).expect("u2 ev").is_none());
+
+        // Rule (a): Everything (channel = None) must NOT return an isolated #ops run
+        assert!(
+            store.active_run_in_channel("u1", None).expect("u1 ev").is_none(),
+            "Everything without mention must only match unscoped 'tasks' runs, never #ops"
+        );
+        assert_eq!(
+            store.active_run_in_channel("u1", Some("ops")).expect("u1 ops").map(|r| r.id),
+            Some(ops_run.clone())
+        );
+
+        // Queued run IS steerable; take_pending_channel_steers consumes strictly by (user, channel, lane, run)
+        let queued = store
+            .queue_channel_steer_if_steerable("u1", "ops", &ch_ops.worker_lane, &ops_run, "Check NVMe first", 1_700_000_000_200)
+            .expect("queue steer");
+        assert!(matches!(queued, SteerQueueOutcome::Queued(_)));
+        // Wrong user or wrong lane takes nothing
+        assert!(store.take_pending_channel_steers("u2", "ops", &ch_ops.worker_lane, &ops_run, 1_700_000_000_210).expect("u2").is_empty());
+        assert!(store.take_pending_channel_steers("u1", "ops", "lane_wrong", &ops_run, 1_700_000_000_210).expect("wrong lane").is_empty());
+        // Correct scope consumes once and marks applied_at
+        let taken = store
+            .take_pending_channel_steers("u1", "ops", &ch_ops.worker_lane, &ops_run, 1_700_000_000_220)
+            .expect("take");
+        assert_eq!(taken.len(), 1);
+        assert_eq!(taken[0].applied_at, Some(1_700_000_000_220));
+        assert!(store.take_pending_channel_steers("u1", "ops", &ch_ops.worker_lane, &ops_run, 1_700_000_000_230).expect("second take").is_empty());
+
+        // Once running AND model.complete tool.started is logged, run is past its steerable point
+        store.set_state("u1", &ops_run, "running", None, 1_700_000_000_300).expect("running");
+        store
+            .append_event(
+                "u1",
+                &ops_run,
+                1_700_000_000_310,
+                NewEvent {
+                    event: "tool.started",
+                    step: None,
+                    tool: Some("model.complete"),
+                    arg: Some("m1"),
+                    ok: None,
+                },
+            )
+            .expect("tool started");
+        let past = store
+            .queue_channel_steer_if_steerable("u1", "ops", &ch_ops.worker_lane, &ops_run, "Too late", 1_700_000_000_320)
+            .expect("past steerable");
+        assert_eq!(past, SteerQueueOutcome::PastSteerablePoint);
+
+        // If the engine yields, it becomes steerable again before the retry attempt
+        store
+            .append_event(
+                "u1",
+                &ops_run,
+                1_700_000_000_330,
+                NewEvent {
+                    event: "tool.completed",
+                    step: None,
+                    tool: Some("model.complete"),
+                    arg: Some("yielded"),
+                    ok: Some(false),
+                },
+            )
+            .expect("yielded");
+        let after_yield = store
+            .queue_channel_steer_if_steerable("u1", "ops", &ch_ops.worker_lane, &ops_run, "After yield", 1_700_000_000_340)
+            .expect("after yield");
+        assert!(matches!(after_yield, SteerQueueOutcome::Queued(_)));
+
+        // Deleting #ops cleans up its messages, steers, and proposals so recreating #ops stays clean
+        let empty = json!({});
+        let msg = store
+            .add_feed_message(
+                "u1",
+                NewFeedMessage { channel: "ops", role: "user", body: "old", action: "", run_id: None, target_channel: Some("ops"), meta: &empty },
+                1_700_000_000_350,
+            )
+            .expect("msg");
+        store
+            .create_schedule_proposal(
+                "u1",
+                NewScheduleProposal { channel: "ops", message_id: &msg.id, kind: "task", task: Some("old"), rule: "0 7 * * *", timezone: "UTC" },
+                1_700_000_000_351,
+            )
+            .expect("prop");
+        assert!(store.delete_channel("u1", &ch_ops.id).expect("delete ops"));
+        assert!(store.list_feed_messages("u1", Some("ops"), 10).expect("msgs after del").is_empty());
+        assert!(store.list_channel_steers("u1", "ops", None).expect("steers after del").is_empty());
+    }
+
+    #[test]
+    fn schedule_proposal_lifecycle_is_user_scoped_and_single_use() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let store = Store::open(tmp.path()).expect("open");
+        let msg = store
+            .add_feed_message(
+                "u1",
+                NewFeedMessage {
+                    channel: "",
+                    role: "agent",
+                    body: "Weekdays at 7:00 AM EST",
+                    action: "schedule_proposal",
+                    run_id: None,
+                    target_channel: None,
+                    meta: &json!({"proposal": {"kind": "brief"}}),
+                },
+                1_700_000_000_000,
+            )
+            .expect("msg");
+        let prop = store
+            .create_schedule_proposal(
+                "u1",
+                NewScheduleProposal {
+                    channel: "",
+                    message_id: &msg.id,
+                    kind: "brief",
+                    task: None,
+                    rule: "0 7 * * 1-5",
+                    timezone: "America/New_York",
+                },
+                1_700_000_000_001,
+            )
+            .expect("prop");
+
+        // Cross-user confirm/cancel returns NotFound
+        assert_eq!(store.claim_schedule_proposal_for_confirm("u2", &prop.id).expect("u2 claim"), ProposalClaim::NotFound);
+        assert_eq!(store.cancel_schedule_proposal("u2", &prop.id, 1_700_000_000_002).expect("u2 cancel"), ProposalTransition::NotFound);
+
+        // Claim -> finalize -> replay rejected
+        let claimed = store.claim_schedule_proposal_for_confirm("u1", &prop.id).expect("claim");
+        assert!(matches!(claimed, ProposalClaim::Claimed(_)));
+        // Second concurrent claim rejected while confirming
+        assert_eq!(
+            store.claim_schedule_proposal_for_confirm("u1", &prop.id).expect("double claim"),
+            ProposalClaim::AlreadyDecided("confirming".to_owned())
+        );
+        store
+            .finalize_schedule_proposal_confirm("u1", &prop.id, "brief", 1_700_000_000_003)
+            .expect("finalize");
+        assert_eq!(
+            store.claim_schedule_proposal_for_confirm("u1", &prop.id).expect("replay"),
+            ProposalClaim::AlreadyDecided("confirmed".to_owned())
+        );
+        assert_eq!(
+            store.cancel_schedule_proposal("u1", &prop.id, 1_700_000_000_004).expect("cancel after confirm"),
+            ProposalTransition::AlreadyDecided("confirmed".to_owned())
+        );
+        // Feed message meta reflects persisted confirmed status on reload
+        let msgs = store.list_feed_messages("u1", None, 10).expect("msgs");
+        assert_eq!(msgs[0].meta["proposal"]["status"], "confirmed");
+        assert_eq!(msgs[0].meta["proposal"]["id"], prop.id);
     }
 }

@@ -2,7 +2,16 @@ import { apiFetch } from '../../shared/api';
 import { AgentsApiError, startTaskRun } from './agents-api';
 import { parseScheduleProposal, type ScheduleProposal } from './agents-schedules-api';
 
-export type FeedReplyAction = 'task' | 'steer' | 'schedule_proposal' | '';
+export type FeedReplyAction = 'task' | 'steer' | 'steer_unavailable' | 'schedule_proposal' | '';
+export type FeedProposalStatus = 'pending' | 'confirmed' | 'cancelled';
+
+export interface FeedScheduleProposal extends ScheduleProposal {
+  id?: string;
+  status: FeedProposalStatus;
+  scheduleId?: string;
+  channel?: string;
+  localConfirmation?: string;
+}
 
 export interface PersistedFeedMessage {
   id: string;
@@ -12,7 +21,7 @@ export interface PersistedFeedMessage {
   action: FeedReplyAction;
   runId?: string;
   targetChannel?: string;
-  proposal?: ScheduleProposal | null;
+  proposal?: FeedScheduleProposal | null;
   createdAt: number;
 }
 
@@ -26,31 +35,49 @@ export interface SendFeedReplyInput {
 }
 
 export interface FeedReplyResult {
-  action: 'task' | 'steer' | 'schedule_proposal';
+  action: 'task' | 'steer' | 'steer_unavailable' | 'schedule_proposal';
   runId?: string;
   steerId?: string;
+  steerable?: boolean;
+  proposalId?: string;
   channel?: string | null;
-  proposal?: ScheduleProposal | null;
+  proposal?: FeedScheduleProposal | null;
   needsConfirmation?: boolean;
   userMessage?: PersistedFeedMessage | null;
   replyMessage?: PersistedFeedMessage | null;
 }
 
 function asAction(v: unknown): FeedReplyAction {
-  return v === 'task' || v === 'steer' || v === 'schedule_proposal' ? v : '';
+  return v === 'task' || v === 'steer' || v === 'steer_unavailable' || v === 'schedule_proposal' ? v : '';
 }
 
-function normalizeProposal(raw: unknown): ScheduleProposal | null {
+function asProposalStatus(v: unknown): FeedProposalStatus {
+  return v === 'confirmed' || v === 'cancelled' ? v : 'pending';
+}
+
+function normalizeProposal(raw: unknown): FeedScheduleProposal | null {
   if (!raw || typeof raw !== 'object') return null;
   const parsed = parseScheduleProposal({ ok: true, parsed: raw });
   if (!parsed) return null;
   const o = raw as Record<string, unknown>;
-  const confirmation = typeof o.confirmation === 'string' && o.confirmation.trim()
-    ? o.confirmation.trim()
-    : typeof o.confirm === 'string' && o.confirm.trim()
-      ? o.confirm.trim()
-      : parsed.confirm;
-  return { ...parsed, confirm: confirmation };
+  const localConfirmation = typeof o.localConfirmation === 'string' && o.localConfirmation.trim()
+    ? o.localConfirmation.trim()
+    : undefined;
+  const confirmation = localConfirmation
+    ?? (typeof o.confirmation === 'string' && o.confirmation.trim()
+      ? o.confirmation.trim()
+      : typeof o.confirm === 'string' && o.confirm.trim()
+        ? o.confirm.trim()
+        : parsed.confirm);
+  return {
+    ...parsed,
+    confirm: confirmation,
+    id: typeof o.id === 'string' && o.id ? o.id : undefined,
+    status: asProposalStatus(o.status),
+    scheduleId: typeof o.scheduleId === 'string' && o.scheduleId ? o.scheduleId : undefined,
+    channel: typeof o.channel === 'string' && o.channel ? o.channel : undefined,
+    localConfirmation,
+  };
 }
 
 export function parseFeedMessage(raw: unknown): PersistedFeedMessage | null {
@@ -84,6 +111,35 @@ export function parseFeedMessagesResponse(raw: unknown): PersistedFeedMessage[] 
   });
 }
 
+/**
+ * Merges incoming feed messages with existing scope messages by `id` so a slower in-flight
+ * GET snapshot never erases messages that were just sent, while authoritative server fields
+ * (such as persisted proposal status) win for matching IDs.
+ */
+export function mergeFeedMessages(
+  existing: readonly PersistedFeedMessage[],
+  incoming: readonly PersistedFeedMessage[],
+): PersistedFeedMessage[] {
+  const byId = new Map<string, PersistedFeedMessage>();
+  const order: string[] = [];
+  for (const m of existing) {
+    if (!m.id) continue;
+    if (!byId.has(m.id)) order.push(m.id);
+    byId.set(m.id, m);
+  }
+  for (const m of incoming) {
+    if (!m.id) continue;
+    if (!byId.has(m.id)) order.push(m.id);
+    byId.set(m.id, m);
+  }
+  const idx = new Map<string, number>();
+  order.forEach((id, i) => idx.set(id, i));
+  return Array.from(byId.values()).sort((a, b) => {
+    if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
+    return (idx.get(a.id) ?? 0) - (idx.get(b.id) ?? 0);
+  });
+}
+
 export async function fetchFeedMessages(channel?: string | null, limit = 50): Promise<PersistedFeedMessage[]> {
   const qs = new URLSearchParams();
   if (channel && channel.trim()) qs.set('channel', channel.trim().toLowerCase());
@@ -96,7 +152,8 @@ export async function fetchFeedMessages(channel?: string | null, limit = 50): Pr
 
 /**
  * Sends a plain-English reply in `Everything` or inside an isolated `#channel`.
- * Falls back to `startTaskRun` only if the server returns 404 (pre-D4 server).
+ * Inspects 404 JSON bodies first so `channel_not_found` and access-denial errors always throw
+ * rather than falling back to `startTaskRun`.
  */
 export async function sendFeedReply(input: SendFeedReplyInput): Promise<FeedReplyResult> {
   const payload: Record<string, unknown> = {
@@ -118,8 +175,16 @@ export async function sendFeedReply(input: SendFeedReplyInput): Promise<FeedRepl
     body: JSON.stringify(payload),
   });
 
+  const data = (await r.json().catch(() => ({}))) as Record<string, unknown>;
+
   if (r.status === 404) {
-    // Graceful fallback for servers/test harnesses without /api/agents/feed/reply.
+    const code = typeof data.code === 'string' && data.code ? data.code : undefined;
+    const errText = typeof data.error === 'string' ? data.error.trim() : '';
+    // Only fall back to legacy `startTaskRun` for bare route-absent 404s (no structured error code).
+    // Never mask `channel_not_found` or access denials.
+    if (code || (errText && !/^not found$/i.test(errText))) {
+      throw new AgentsApiError(errText || `HTTP 404`, 404, code);
+    }
     const { runId } = await startTaskRun({
       prompt: input.text,
       harness: input.harness ?? 'auto',
@@ -130,14 +195,18 @@ export async function sendFeedReply(input: SendFeedReplyInput): Promise<FeedRepl
     return { action: 'task', runId, channel: input.channel ?? null };
   }
 
-  const data = (await r.json().catch(() => ({}))) as Record<string, unknown>;
   if (!r.ok) {
     const msg = typeof data.error === 'string' && data.error ? data.error : `HTTP ${r.status}`;
     const code = typeof data.code === 'string' ? data.code : undefined;
     throw new AgentsApiError(msg, r.status, code);
   }
 
-  if (data.action !== 'task' && data.action !== 'steer' && data.action !== 'schedule_proposal') {
+  if (
+    data.action !== 'task'
+    && data.action !== 'steer'
+    && data.action !== 'steer_unavailable'
+    && data.action !== 'schedule_proposal'
+  ) {
     // Legacy prefix stubs (e.g. matching `/api/agents/feed*`) return `{ items: [] }` with no `action`; fall back to startTaskRun.
     const { runId } = await startTaskRun({
       prompt: input.text,
@@ -155,10 +224,48 @@ export async function sendFeedReply(input: SendFeedReplyInput): Promise<FeedRepl
     action,
     runId: typeof data.runId === 'string' && data.runId ? data.runId : undefined,
     steerId: typeof data.steerId === 'string' && data.steerId ? data.steerId : undefined,
+    steerable: typeof data.steerable === 'boolean' ? data.steerable : undefined,
+    proposalId: typeof data.proposalId === 'string' && data.proposalId ? data.proposalId : proposal?.id,
     channel: typeof data.channel === 'string' && data.channel ? data.channel : null,
     proposal,
     needsConfirmation: data.needsConfirmation === true,
     userMessage: parseFeedMessage(data.userMessage),
     replyMessage: parseFeedMessage(data.replyMessage),
   };
+}
+
+export async function confirmFeedProposal(
+  proposalId: string,
+): Promise<{ status: 'confirmed'; scheduleId?: string }> {
+  const r = await apiFetch(`/api/agents/feed/proposals/${encodeURIComponent(proposalId)}/confirm`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '{}',
+  });
+  const data = (await r.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!r.ok) {
+    const msg = typeof data.error === 'string' && data.error ? data.error : `HTTP ${r.status}`;
+    const code = typeof data.code === 'string' ? data.code : undefined;
+    throw new AgentsApiError(msg, r.status, code);
+  }
+  const sched = data.schedule && typeof data.schedule === 'object' ? (data.schedule as Record<string, unknown>) : null;
+  return {
+    status: 'confirmed',
+    scheduleId: typeof sched?.id === 'string' ? sched.id : undefined,
+  };
+}
+
+export async function cancelFeedProposal(proposalId: string): Promise<{ status: 'cancelled' }> {
+  const r = await apiFetch(`/api/agents/feed/proposals/${encodeURIComponent(proposalId)}/cancel`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '{}',
+  });
+  const data = (await r.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!r.ok) {
+    const msg = typeof data.error === 'string' && data.error ? data.error : `HTTP ${r.status}`;
+    const code = typeof data.code === 'string' ? data.code : undefined;
+    throw new AgentsApiError(msg, r.status, code);
+  }
+  return { status: 'cancelled' };
 }
