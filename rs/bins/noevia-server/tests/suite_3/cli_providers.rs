@@ -1508,7 +1508,10 @@ async fn the_legacy_shared_token_never_reaches_a_sign_in() {
     ] {
         let (st, body) = send(m, p, bearer(LEGACY)).await;
         assert_eq!(st, 403, "{m} {p}: {body}");
-        assert!(!body.contains("loginId") && !body.contains("providers"), "{m} {p}: {body}");
+        assert!(
+            !body.contains("loginId") && !body.contains("providers"),
+            "{m} {p}: {body}"
+        );
     }
     // The same routes still work for a person at a browser.
     let r = call(addr, "GET", "/api/cli-providers", ADMIN, "").await;

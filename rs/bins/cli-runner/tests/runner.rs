@@ -663,7 +663,11 @@ fn each_cli_goes_out_through_cli_egress_with_its_own_grant() {
         3,
         "claude, agy and codex; freebuff has no egress"
     );
-    let codex = parsed.iter().find(|x| x.task_id == "cli-codex").unwrap().clone();
+    let codex = parsed
+        .iter()
+        .find(|x| x.task_id == "cli-codex")
+        .unwrap()
+        .clone();
     assert_eq!(codex.domains, vec!["auth.openai.com".to_owned()]);
     assert!(egress::host_allowed("auth.openai.com", &codex.domains));
     for host in [
@@ -675,7 +679,10 @@ fn each_cli_goes_out_through_cli_egress_with_its_own_grant() {
         "api.anthropic.com",
         "accounts.google.com",
     ] {
-        assert!(!egress::host_allowed(host, &codex.domains), "codex reaches {host}");
+        assert!(
+            !egress::host_allowed(host, &codex.domains),
+            "codex reaches {host}"
+        );
     }
     let grant = |task: &str| parsed.iter().find(|x| x.task_id == task).unwrap().clone();
     let (claude, agy) = (grant("cli-claude"), grant("cli-agy"));
@@ -683,7 +690,8 @@ fn each_cli_goes_out_through_cli_egress_with_its_own_grant() {
     assert!(codex.token != claude.token && codex.token != agy.token);
     for host in ["auth.openai.com"] {
         assert!(
-            !egress::host_allowed(host, &claude.domains) && !egress::host_allowed(host, &agy.domains),
+            !egress::host_allowed(host, &claude.domains)
+                && !egress::host_allowed(host, &agy.domains),
             "{host} is codex's only"
         );
     }

@@ -136,7 +136,12 @@ mod tests {
         }
         assert_eq!(r.matches(MARK).count(), 3, "{r}");
         // Short look-alikes and the device code stay readable.
-        for keep in ["sk-short", "rt_short", "SYNT-H3TIC", "https://auth.openai.com/codex/device"] {
+        for keep in [
+            "sk-short",
+            "rt_short",
+            "SYNT-H3TIC",
+            "https://auth.openai.com/codex/device",
+        ] {
             assert_eq!(redact(keep), keep);
         }
     }

@@ -1323,7 +1323,9 @@ impl Inner {
             Ok(s) => s
                 .signed_in()
                 .into_iter()
-                .filter(|(_, cli, at)| matches!(*cli, Cli::Claude | Cli::Codex) && now_ms() - at > RECHECK_MS)
+                .filter(|(_, cli, at)| {
+                    matches!(*cli, Cli::Claude | Cli::Codex) && now_ms() - at > RECHECK_MS
+                })
                 .map(|(u, c, _)| (u, c))
                 .collect(),
             Err(_) => return,
