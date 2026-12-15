@@ -3150,3 +3150,93 @@ async fn native_models_listing_coalesces_concurrent_requests_single_flight() {
         "pinned local chat within TTL should only query loaded_models, not re-list the catalogue"
     );
 }
+
+/// A failed native engine listing (`catalogue: None`) must not be cached for the TTL window:
+/// the next request immediately recovers once the engine answers, and that healthy read is cached.
+#[tokio::test]
+async fn native_models_listing_does_not_cache_transient_engine_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let engine = listener.local_addr().unwrap();
+    let fail_listing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let listing_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let fl = fail_listing.clone();
+    let lc = listing_calls.clone();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = listener.accept().await {
+            let fl = fl.clone();
+            let lc = lc.clone();
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                loop {
+                    let n = s.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    if String::from_utf8_lossy(&buf).contains("\r\n\r\n") {
+                        break;
+                    }
+                }
+                let head = String::from_utf8_lossy(&buf).to_lowercase();
+                let resp = if head.starts_with("get /models") || head.starts_with("get /v1/models")
+                {
+                    lc.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if fl.load(std::sync::atomic::Ordering::SeqCst) {
+                        "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_owned()
+                    } else {
+                        let b = json!({"data":[{"id":"qa-local-a","status":{"value":"loaded",
+                            "args":["--model","/srv/qa/qa-local-a.gguf"]}}]})
+                        .to_string();
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                            b.len()
+                        )
+                    }
+                } else {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_owned()
+                };
+                let _ = s.write_all(resp.as_bytes()).await;
+                let _ = s.shutdown().await;
+            });
+        }
+    });
+
+    let (addr, _stop, _full) = chat_app(
+        dir.path(),
+        engine,
+        &[("NOEVIA_RUST_AUTO_ROLES_NATIVE", "1")],
+    )
+    .await;
+    let token = token_of(&issue(addr, "gw-native-err", &["inference:local"]).await);
+
+    let first = status(addr, "GET", "/v1/models", &token, "").await;
+    assert_eq!(first.status, 200, "{}", first.body);
+    assert!(
+        !first.body.contains("local:qa-local-a"),
+        "503 engine listing must fail closed with no local models: {}",
+        first.body
+    );
+    assert_eq!(listing_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    // Engine recovers immediately (well within the 3 s TTL): next call must not see a cached error.
+    fail_listing.store(false, std::sync::atomic::Ordering::SeqCst);
+    let second = status(addr, "GET", "/v1/models", &token, "").await;
+    assert_eq!(second.status, 200, "{}", second.body);
+    assert!(
+        second.body.contains("local:qa-local-a"),
+        "transient engine error must not be cached: {}",
+        second.body
+    );
+    assert_eq!(listing_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+    // Subsequent call within TTL reuses the healthy cached listing.
+    let third = status(addr, "GET", "/v1/models", &token, "").await;
+    assert_eq!(third.status, 200, "{}", third.body);
+    assert!(third.body.contains("local:qa-local-a"), "{}", third.body);
+    assert_eq!(listing_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
