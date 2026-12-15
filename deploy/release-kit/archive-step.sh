@@ -17,12 +17,16 @@
 #     ${NOEVIA_ARCHIVE_SOURCE:-<empty-bind>}. deploy/preflight/up.sh sets the variable from an `optional-var` line in
 #     bind-guard.conf (written here, idempotently): when the archive later goes missing or loses its sentinel, up.sh starts
 #     web WITHOUT the archive (the empty fallback directory is mounted, the feature reads as unavailable), logs loudly and
-#     runs BIND_ALERT_CMD. A Compose call that does not go through up.sh (the release kit's `config`, Compose Manager, a
-#     daemon restart) does not set the variable: the default is the same empty directory, so nothing breaks, and web
-#     comes back WITHOUT the archive until it is recreated through up.sh. <empty-bind> is the directory install.sh
-#     creates beside up.sh (empty, root-owned, 0555); this script refuses to write the override unless it is empty and
-#     read-only. A missing optional archive never keeps web down; required binds still refuse (bind_source_missing /
-#     bind_sentinel_missing);
+#     runs BIND_ALERT_CMD. A fresh Compose call that does not go through up.sh (the release kit's `config`, a manual
+#     `docker compose up`) does not set the variable: the default is the same empty directory, so `config` resolves and
+#     an `up` mounts it. <empty-bind> is the directory install.sh creates beside up.sh (empty, root-owned, 0555); this
+#     script refuses to write the override unless it is empty and read-only. REAL LIMIT (M-I): a restart of the EXISTING
+#     container (the 04:10 Appdata Backup stop/start, a daemon restart, a reboot) is a plain `docker start` with the mount
+#     source the container was created with, the real archive path; with create_host_path: false a missing archive makes
+#     that start FAIL and web stays down until someone recreates it through up.sh. Recovery: `archive-step.sh rollback`
+#     first (restores the override and recreates web through up.sh), or `up.sh -- -d --no-deps web` (falls back to the
+#     empty directory). A missing optional archive therefore never keeps web down only for starts through up.sh;
+#     required binds still refuse (bind_source_missing / bind_sentinel_missing);
 #   * a failed recreate in apply restores the override and recreates web again; rollback is allowed at any hour, only
 #     apply is bound to the release window.
 set -euo pipefail

@@ -69,11 +69,20 @@ with none named, every service is checked.
     fallback must be `read_only` (exit 3 `bind_fallback_not_read_only`).
   - The fallback directory is created by `install.sh` (empty, root-owned when run as root, mode 0555) and checked before
     every use: not a symlink, empty, no write bit. Anything else is refused (exit 2 `bind_fallback_unsafe`).
-- A Compose call that does not go through `up.sh` (the release kit's `config`, Compose Manager buttons and autostart, a daemon
-  restart, the nightly Appdata Backup restart) leaves `NOEVIA_ARCHIVE_SOURCE` unset, so the override's default, the same
-  empty directory, is used: nothing breaks, and web comes back WITHOUT the archive until it is recreated through `up.sh`.
-  With `create_host_path: false` a start that bypasses `up.sh` also fails if that default directory is gone, which is why
-  `archive-step.sh` refuses to write the override unless it exists.
+- **What bypassing `up.sh` does.** Two different things, do not mix them up:
+  - A *fresh* Compose call that does not go through `up.sh` (the release kit's `config`, `docker compose up` by hand,
+    Compose Manager's buttons) leaves `NOEVIA_ARCHIVE_SOURCE` unset, so the override's default, the empty directory, is
+    used. `config` resolves; an `up` recreates web WITHOUT the archive. `archive-step.sh` refuses to write the override
+    unless that default directory exists.
+  - A *restart of the existing container* (the nightly 04:10 Appdata Backup stop/start, a daemon restart, a reboot with
+    `restart:`) is a plain `docker start`: it reuses the mount source the container was created with, the REAL archive path.
+    With `create_host_path: false`, if that archive is gone the start FAILS and web stays down (it does not fall back).
+    So "a missing archive never keeps web down" holds only for starts that go through `up.sh`.
+  - **Recovery** when web is down for that reason: run `archive-step.sh rollback` first (it restores the override without the
+    archive mount and recreates web through `up.sh`), or run `up.sh -- -d --no-deps web` (the guard falls back to the empty
+    directory and logs `BIND DEGRADED`), then restore the archive and apply again. Until the restart path itself goes
+    through `up.sh` (a post-backup recreate hook or a watchdog; not done here, follow-up M-I), an archive that disappears
+    before 04:10 takes web down at 04:10.
 - `BIND_SOURCE_GUARD=off` skips the checks, says so on stderr and in `BIND_GUARD_LOG`, but still reads `optional-var` lines so an applied archive mount keeps pointing at the real archive. With the guard on, it needs `jq` and fails closed (exit 2) without it.
 - Mount archives and other irreplaceable data with the long syntax and `bind: {create_host_path: false}` so Compose
   refuses too (`deploy/release-kit/archive-step.sh` does).

@@ -99,15 +99,43 @@ else
   echo "note: not running as root, so $empty_dir is owned by $(id -un); re-run install.sh as root on the Docker host to make it root-owned" >&2
 fi
 copied+=(empty-bind/)
+new_conf=0
 if [[ -f "$src/bind-guard.conf.default" ]]; then
   if [[ -e "$dest/bind-guard.conf" ]]; then
     echo "kept the existing $dest/bind-guard.conf (see $src/bind-guard.conf.default for the shipped default)"
   else
     cp "$src/bind-guard.conf.default" "$dest/.bind-guard.conf.new" && chmod 644 "$dest/.bind-guard.conf.new" && mv -f "$dest/.bind-guard.conf.new" "$dest/bind-guard.conf"
     copied+=(bind-guard.conf)
+    new_conf=1
   fi
 fi
 for f in "${required[@]}"; do
   [[ -f "$dest/$f" ]] && cmp -s "$src/$f" "$dest/$f" || { echo "error: $dest/$f is missing or differs after install" >&2; exit 1; }
 done
 echo "installed preflight into $dest: ${copied[*]}"
+if [[ "$new_conf" == 1 ]]; then
+  # R3-12: the default conf makes the web state and the Diary data REQUIRED binds. Say so, with the exact commands.
+  project_dir="${COWORK_PROJECT_DIR:-}"
+  [[ -n "$project_dir" || ! -d /boot/config/plugins/compose.manager/projects/Cowork ]] || project_dir=/boot/config/plugins/compose.manager/projects/Cowork
+  found_paths=""
+  if [[ -n "$project_dir" && -d "$project_dir" ]] && command -v jq >/dev/null 2>&1 && command -v docker >/dev/null 2>&1; then
+    found_paths="$(cd -- "$project_dir" && docker compose config --format json 2>/dev/null | jq -r '
+        [.services[]?.volumes[]? | select(type == "object" and .type == "bind" and (.target == "/app/server/ui-data" or .target == "/app/data")) | .source] | unique | .[]' 2>/dev/null)" || found_paths=""
+  fi
+  echo
+  echo "================================================================================================"
+  echo "ATTENTION: $dest/bind-guard.conf now marks the web state (/app/server/ui-data) and the Diary data"
+  echo "(/app/data) as REQUIRED binds. The next up.sh EXITS 3 (bind_sentinel_missing) until each of those host"
+  echo "directories holds a .noevia-bind-id file AND real data. Nothing creates the file for you: look at the"
+  echo "data first, then, on the Docker host:"
+  if [[ -n "$found_paths" ]]; then
+    while IFS= read -r p; do [[ -n "$p" ]] && echo "    touch '$p/.noevia-bind-id'"; done <<<"$found_paths"
+  else
+    echo "    touch \"\${COWORK_WEB_STORAGE:-\${COWORK_STATE_DIR:-./state}/web}/.noevia-bind-id\""
+    echo "    touch \"\${COWORK_DIARY_STORAGE:-\${COWORK_STATE_DIR:-./state}/diary}/.noevia-bind-id\""
+    echo "  (the exact paths could not be read from the Compose project; set COWORK_PROJECT_DIR and install again to get them)"
+  fi
+  echo "A brand-new install with empty data directories starts once with BIND_SOURCE_GUARD=off, then does the above."
+  echo "Releases are blocked (exit 3, nothing is stopped) until then. See README.md, 'Bind-source guard'."
+  echo "================================================================================================"
+fi

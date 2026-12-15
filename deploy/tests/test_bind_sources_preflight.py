@@ -487,6 +487,52 @@ class BindGuardReReview(BindSourceGuard):
         self.assertIn('not an empty directory', r.stderr)
         self.assertEqual((dest / 'up.sh').stat().st_mtime_ns, before)
 
+    # ---- T2 round 3: R3-12 (install prints the sentinel commands) and R3-13 (the restart claim was wrong) ----
+    def install(self, dest, env_extra=None):
+        self.write_docker()
+        env = {k: v for k, v in os.environ.items() if not k.startswith(('BIND_', 'COWORK_'))}
+        env.update({'PATH': f'{self.root}{os.pathsep}{env["PATH"]}', 'QA_LOG': str(self.log), 'QA_CONFIG': str(self.cfg)})
+        env.update(env_extra or {})
+        return subprocess.run(['bash', str(PREFLIGHT / 'install.sh'), str(dest)], env=env, capture_output=True, text=True, timeout=60)
+
+    def test_R312_install_prints_the_exact_touch_paths_when_it_writes_the_conf(self):
+        web, diary = self.make_state('web-data'), self.make_state('diary-data')
+        self.config({'web': {'volumes': [{'type': 'bind', 'source': str(web), 'target': '/app/server/ui-data'}]},
+                     'diary': {'volumes': [{'type': 'bind', 'source': str(diary), 'target': '/app/data'}]},
+                     'other': {'volumes': [{'type': 'bind', 'source': str(self.root / 'nope'), 'target': '/x'}]}})
+        r = self.install(self.root / 'installed', {'COWORK_PROJECT_DIR': str(self.project)})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(f"touch '{web}/.noevia-bind-id'", r.stdout)
+        self.assertIn(f"touch '{diary}/.noevia-bind-id'", r.stdout)
+        self.assertNotIn('nope', r.stdout)
+        self.assertRegex(r.stdout, r'next up\.sh EXITS 3')
+
+    def test_R312_without_a_resolvable_project_it_prints_the_state_dir_form(self):
+        r = self.install(self.root / 'installed')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('/.noevia-bind-id', r.stdout)
+        self.assertIn('COWORK_STATE_DIR', r.stdout)
+        self.assertIn('COWORK_WEB_STORAGE', r.stdout)
+        self.assertRegex(r.stdout, r'next up\.sh EXITS 3')
+
+    def test_R312_no_warning_when_the_conf_already_exists(self):
+        dest = self.root / 'installed'
+        self.assertEqual(self.install(dest).returncode, 0)
+        r = self.install(dest)
+        self.assertEqual(r.returncode, 0)
+        self.assertNotIn('EXITS 3', r.stdout)
+        self.assertNotIn('noevia-bind-id', r.stdout)
+
+    def test_R313_the_docs_do_not_promise_that_a_restart_outside_up_sh_is_harmless(self):
+        readme = (PREFLIGHT / 'README.md').read_text()
+        step = (PREFLIGHT.parent / 'release-kit' / 'archive-step.sh').read_text()
+        for name, text in (('README', readme), ('archive-step.sh', step)):
+            self.assertNotIn('so nothing breaks', text, name)
+            self.assertNotIn('nothing breaks, and web', text, name)
+            self.assertIn('FAIL', text, name)
+            self.assertIn('rollback', text, name)
+            self.assertIn('04:10', text, name)
+
 
 if __name__ == '__main__':
     unittest.main()
