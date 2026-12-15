@@ -142,11 +142,11 @@ test('Chat home: generic starters only, with the switch on or off; there is no s
   assert.doesNotMatch(starters, /HomeLab|meals|Wi-Fi/);
 });
 
-test('composer + menu: only "Tools and connections", with the switch on or off (no disabled placeholders)', async () => {
+test('composer: no + menu and no placeholder items, with the switch on or off; the Tools sheet links to the connections', async () => {
   const composer = read('components', 'Composer.tsx');
-  assert.doesNotMatch(composer, /unfinished/);
-  assert.match(composer, /openSettings\('Integrations'\)[\s\S]*chat\.composer\.toolsConnections/);
+  assert.doesNotMatch(composer, /unfinished|DropdownMenu/);
   assert.doesNotMatch(composer, /From the vault|Project context|Not available in v2 yet|Connectors \(MCP\)|Open a project to add files/);
+  assert.match(read('components', 'ToolsSheet.tsx'), /openSettings\('Integrations'\)[\s\S]*chat\.tools\.manage/);
   const dialog = read('shell', 'SettingsPage.tsx');
   // A named page that exists is the one shown (the address names it); anything else falls back to the first page.
   assert.match(dialog, /const named = categories\.find\(\(c\) => settingsSlug\(c\) === slug\.toLowerCase\(\)\);/);

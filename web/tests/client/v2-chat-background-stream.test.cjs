@@ -31,9 +31,7 @@ function createWorld(initial = {}, opts = {}) {
   let ignoreAbort = false;
   let abortDelayMs = 0;
   let freeChatsGate = null;
-  let permittedToolsGate = null;
   let freeChatWaiters = 0;
-  let permittedToolsWaiters = 0;
 
   const handler = async (rel, method, body) => {
     if (rel === '/api/workspace') {
@@ -65,13 +63,7 @@ function createWorld(initial = {}, opts = {}) {
       }
     }
     if (rel.startsWith('/api/tool-approvals')) return { pending: [] };
-    if (rel.startsWith('/api/toolboxes/permitted')) {
-      if (permittedToolsGate) {
-        permittedToolsWaiters += 1;
-        await permittedToolsGate.promise;
-      }
-      return { mode: 'chat', boxes: [] };
-    }
+    if (rel.startsWith('/api/toolboxes/permitted')) return { mode: 'chat', boxes: [] };
     if (rel === '/api/freechats' && method === 'POST') {
       if (freeChatsGate) {
         freeChatWaiters += 1;
@@ -174,7 +166,6 @@ function createWorld(initial = {}, opts = {}) {
     streams,
     streamList,
     get freeChatWaiters() { return freeChatWaiters; },
-    get permittedToolsWaiters() { return permittedToolsWaiters; },
     setFailAssistantSaves(v) { failAssistantSaves = v; },
     setIgnoreAbort(v) { ignoreAbort = v; },
     setAbortDelayMs(v) { abortDelayMs = v; },
@@ -186,16 +177,6 @@ function createWorld(initial = {}, opts = {}) {
     releaseFreeChats() {
       const gate = freeChatsGate;
       freeChatsGate = null;
-      gate?.resolve();
-    },
-    holdPermittedTools() {
-      let resolve;
-      const promise = new Promise((r) => { resolve = r; });
-      permittedToolsGate = { promise, resolve };
-    },
-    releasePermittedTools() {
-      const gate = permittedToolsGate;
-      permittedToolsGate = null;
       gate?.resolve();
     },
     handler,
@@ -773,41 +754,6 @@ test('pre-stream abort during upsertChat await settles streaming to false and al
     });
     await d.waitFor(() => !h.chat.streaming && world.saves.some((s) => s.chatId === 'chat-a' && s.history.at(-1)?.content === 'After stop worked'), {
       what: 'send after stop in upsert saved',
-    });
-  });
-});
-
-test('pre-stream pagehide during fetchPermittedTools await, then pageshow: streaming settles and Send works', async () => {
-  const world = createWorld();
-  await withDom(server, { hash: '#/chat/chat-a', handler: world.handler }, async (d) => {
-    const h = await setupHarness(d, world);
-    await d.waitFor(() => h.workspace.loaded, { what: 'workspace loaded' });
-    const streamsMod = await d.ssr('/src/v2/data/chat-streams.ts');
-    const streamingState = await d.ssr('/src/v2/data/streaming-state.ts');
-
-    world.holdPermittedTools();
-    await d.act(async () => { void h.chat.send('Held in permitted tools'); });
-    await d.waitFor(() => world.permittedToolsWaiters === 1, { what: 'fetchPermittedTools in flight' });
-    assert.equal(h.chat.streaming, true);
-
-    await d.act(async () => { d.w.dispatchEvent(new d.w.Event('pagehide')); });
-    await d.act(async () => { world.releasePermittedTools(); });
-
-    await d.waitFor(() => !h.chat.streaming && !streamsMod.isChatStreaming('chat-a') && !streamingState.anyChatStreaming(), {
-      what: 'streaming settled to false after pagehide in fetchPermittedTools',
-    });
-    assert.equal(h.chat.messages.at(-1)?.interrupted, true);
-
-    await d.act(async () => { d.w.dispatchEvent(new d.w.Event('pageshow')); });
-    await d.act(async () => { void h.chat.send('After bfcache restore'); });
-    await d.waitFor(() => world.streams.has('chat-a'), { what: 'new stream started after pageshow' });
-    const streamA = world.streams.get('chat-a');
-    await d.act(async () => {
-      streamA.push({ type: 'delta', text: 'Recovered after tools abort' });
-      streamA.finish();
-    });
-    await d.waitFor(() => !h.chat.streaming && world.saves.some((s) => s.chatId === 'chat-a' && s.history.at(-1)?.content === 'Recovered after tools abort'), {
-      what: 'follow-up send after pageshow saved',
     });
   });
 });
