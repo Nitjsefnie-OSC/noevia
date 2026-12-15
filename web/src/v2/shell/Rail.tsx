@@ -1,6 +1,6 @@
 import { Fragment, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
-  Archive, ArchiveRestore, ArrowLeft, Bot, BookOpen, Clock, LogOut, Cpu, Download, FolderInput, FolderKanban, LayoutGrid, ListFilter,
+  Archive, ArchiveRestore, ArrowLeft, Bot, BookOpen, LogOut, Cpu, Download, FolderInput, FolderKanban, LayoutGrid, ListFilter,
   MessageCircle, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Pencil, Pin, PinOff, Plus, Search, Settings, ChevronDown,
   SlidersHorizontal, SquarePen, Trash2, ChevronRight, Code2, Hash, Library, Users, type LucideIcon, Activity, ListChecks, Workflow, OctagonX, Play } from 'lucide-react';
 import { cn } from '../lib/utils';
@@ -26,7 +26,7 @@ import { FILTER_TAG_EVENT } from '../components/ChatLinks';
 import { currentRoute, go, goPath, useHashParts, useSubroute, useSurface, type Surface } from './routes';
 import { NoeviaMark } from '../components/NoeviaMark';
 import { DEFAULT_LAYOUT, visibleRailSections, type AgentRailEntry, type AgentRailId, type RailEntry } from './layout-model';
-import { quickActionVisible, surfaceVisible, type QuickActionId } from '../lib/unfinished-model';
+import { surfaceVisible, type QuickActionId } from '../lib/unfinished-model';
 import { useNavFacts } from './nav-facts';
 import { useAgentStop } from './AgentStop';
 import { FOCUS_RUN_EVENT, useRecentRuns } from './agent-recent';
@@ -61,7 +61,8 @@ export const SURFACE_META: Record<Surface, { icon: LucideIcon }> = {
 };
 
 const ORDER: Surface[] = ['chat', 'agents', 'projects', 'diary', 'assistants', 'engine'];
-const RAIL_ORDER: Surface[] = [...ORDER];
+// Agents and Diary are reached from the top switch (Agents | Chat | Diary), not from a sidebar row (L38-006, L38-010).
+const RAIL_ORDER: Surface[] = ORDER.filter((s) => s !== 'agents' && s !== 'diary');
 
 type Nav = (s: Surface, sub?: string) => void;
 
@@ -92,20 +93,18 @@ function RailRow({
 }
 
 /**
- * Gemini-style compact top actions: start something and see what's scheduled.
+ * Compact top action: start a chat.
  * Diary stays a personal journal and nothing here links to it.
  */
-const TOP_ACTIONS: { id: QuickActionId; label: 'rail.newChat' | 'rail.scheduled'; icon: LucideIcon; to: Surface; sub?: string }[] = [
+const TOP_ACTIONS: { id: QuickActionId; label: 'rail.newChat'; icon: LucideIcon; to: Surface; sub?: string }[] = [
   { id: 'new', label: 'rail.newChat', icon: SquarePen, to: 'chat' },
-  { id: 'scheduled', label: 'rail.scheduled', icon: Clock, to: 'agents', sub: 'tasks' },
 ];
 
 function QuickActions({ collapsed, nav }: { collapsed: boolean; nav: Nav }) {
-  const facts = useNavFacts();
   const t = useT();
   return (
     <section aria-label={t('rail.quickActions')} className="flex flex-col">
-      {TOP_ACTIONS.filter((a) => quickActionVisible(a.id, facts)).map((a) => (
+      {TOP_ACTIONS.map((a) => (
         <RailRow key={a.id} icon={a.icon} label={t(a.label)} collapsed={collapsed} onClick={() => nav(a.to, a.sub)} />
       ))}
     </section>
@@ -555,8 +554,8 @@ export function AgentRailSections({
         icon={ListChecks}
         label={t('rail.agent.tasks')}
         collapsed={collapsed}
-        active={onAgents && !onActivity && parts[0] !== 'workflows' && !openRun}
-        onClick={() => nav('agents')}
+        active={onAgents && !onActivity && parts[0] === 'tasks' && !openRun}
+        onClick={() => nav('agents', 'tasks')}
         trailing={needsYou > 0 ? <span aria-label={t('rail.waiting', { count: needsYou })} className="badge">{needsYou}</span> : null}
       />
     ),
@@ -583,7 +582,7 @@ export function AgentRailSections({
   return (
     <div data-agent-rail="" className="flex flex-col gap-3 pb-3">
       <section aria-label={t('rail.agent.section')} className="flex flex-col">
-        <RailRow icon={SquarePen} label={t('rail.agent.newTask')} collapsed={collapsed} onClick={() => nav('agents')} />
+        <RailRow icon={SquarePen} label={t('rail.agent.newTask')} collapsed={collapsed} active={onAgents && parts[0] !== 'tasks' && parts[0] !== 'workflows'} onClick={() => nav('agents')} />
         {(agentNav.items ?? DEFAULT_LAYOUT.agentRail).filter((e) => e.visible && e.id !== 'activity').map((e) => <Fragment key={e.id}>{agentRow[e.id]}</Fragment>)}
       </section>
       {collapsed ? (

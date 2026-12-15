@@ -28,6 +28,59 @@ fn is_root() -> bool {
     rustix::process::geteuid().is_root()
 }
 
+/// The runner is started through bash with every descriptor above stderr closed: cargo and the test
+/// binary hold some without close-on-exec (the build-slot lock among them), and the runner refuses
+/// to start with one, so nothing it starts can hold them.
+const CLOSE_FDS: &str = r#"for f in /proc/$$/fd/*; do n=${f##*/}; if [ "$n" -gt 2 ] 2>/dev/null; then eval "exec $n>&-" 2>/dev/null; fi; done; "#;
+
+/// Whether `pid` is a live process (a zombie counts as gone).
+fn alive(pid: u32) -> bool {
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(s) => !s
+            .rsplit(')')
+            .next()
+            .unwrap_or_default()
+            .trim_start()
+            .starts_with('Z'),
+        Err(_) => false,
+    }
+}
+
+fn gone_within(pid: u32, d: Duration) -> bool {
+    let deadline = Instant::now() + d;
+    while Instant::now() < deadline {
+        if !alive(pid) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    !alive(pid)
+}
+
+/// SIGKILLs the recorded pids that are still alive when dropped, so a test that fails half way (a
+/// mutant, a panic) never leaves its runner or CLI behind on the build host.
+struct KillOnDrop(Vec<u32>);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        for &pid in &self.0 {
+            if alive(pid) {
+                if let Some(p) = i32::try_from(pid)
+                    .ok()
+                    .and_then(rustix::process::Pid::from_raw)
+                {
+                    let _ = rustix::process::kill_process(p, rustix::process::Signal::KILL);
+                }
+            }
+        }
+    }
+}
+
+/// The file `name` in account `uid`'s claude home.
+fn claude_file(root: &Path, uid: u32, name: &str) -> PathBuf {
+    root.join(format!("homes/{uid}/claude/{name}"))
+}
+
 struct Runner {
     child: Child,
     root: PathBuf,
@@ -40,7 +93,15 @@ impl Runner {
     }
 
     fn command(root: &Path, log: &Path, extra: &[(&str, &str)]) -> Command {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_cli-runner"));
+        Runner::command_via(root, log, extra, r#"exec "$0""#)
+    }
+
+    /// `then`: the bash that starts the runner (`$0`), after it closed every descriptor above stderr.
+    fn command_via(root: &Path, log: &Path, extra: &[(&str, &str)], then: &str) -> Command {
+        let mut cmd = Command::new("/bin/bash");
+        cmd.arg("-c")
+            .arg(format!("{CLOSE_FDS}{then}"))
+            .arg(env!("CARGO_BIN_EXE_cli-runner"));
         cmd.env_clear()
             .env("PATH", "/usr/bin:/bin")
             .env("CLI_RUNNER_HOMES", root.join("homes"))
@@ -67,8 +128,14 @@ impl Runner {
     }
 
     fn start_with(root: &Path, extra: &[(&str, &str)]) -> Runner {
+        Runner::start_via(root, extra, r#"exec "$0""#)
+    }
+
+    fn start_via(root: &Path, extra: &[(&str, &str)], then: &str) -> Runner {
         let log = root.join(format!("runner-{}.log", std::process::id()));
-        let child = Runner::command(root, &log, extra).spawn().unwrap();
+        let child = Runner::command_via(root, &log, extra, then)
+            .spawn()
+            .unwrap();
         let r = Runner {
             child,
             root: root.to_path_buf(),
@@ -165,7 +232,23 @@ impl Runner {
 }
 
 impl Drop for Runner {
+    /// SIGTERM first, so the runner stops every CLI it started (a SIGKILLed runner cannot), then
+    /// SIGKILL if it has not exited within 5 s. Never signals a pid that was already reaped.
     fn drop(&mut self) {
+        if !matches!(self.child.try_wait(), Ok(None)) {
+            return;
+        }
+        let _ = rustix::process::kill_process(
+            rustix::process::Pid::from_child(&self.child),
+            rustix::process::Signal::TERM,
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if !matches!(self.child.try_wait(), Ok(None)) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -458,6 +541,213 @@ fn another_accounts_login_is_not_found() {
     assert_eq!(r.call(&q).0.refusal, Some(Refusal::NotFound));
 }
 
+/// Starts `user`'s login to `cli` and waits for the fake's code prompt. Returns the login id.
+fn start_login_at_prompt(r: &Runner, user: &str, cli: Cli) -> String {
+    let (a, _, raw0) = r.call(&r.req(user, Op::Login, Some(cli)));
+    assert!(a.ok, "login: {raw0}");
+    let id = a.login_id.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let mut q = r.req(user, Op::Events, Some(cli));
+        q.login_id = Some(id.clone());
+        let mut s = UnixStream::connect(r.sock()).unwrap();
+        let mut line = serde_json::to_vec(&q).unwrap();
+        line.push(b'\n');
+        s.write_all(&line).unwrap();
+        let got = read_for(&mut s, Duration::from_millis(500));
+        if got.contains("code") && got.contains("> ") || got.contains("code: ") {
+            return id;
+        }
+        assert!(Instant::now() < deadline, "no prompt: {got}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// SEC-1 R1: the agy sign-in terminal is `agy acp --login`'s JSON-RPC stdin. A JSON-RPC message (or anything but a
+/// sign-in code) is refused before it reaches agy; the code itself still signs in. The fake agy reads the first line
+/// it gets as the code: had the JSON reached it, it would answer "Invalid code." and exit, and the good code after it
+/// would find the login ended.
+#[test]
+fn the_agy_sign_in_terminal_takes_a_code_only() {
+    let t = tempfile::tempdir().unwrap();
+    let r = Runner::start(t.path());
+    let id = start_login_at_prompt(&r, A, Cli::Agy);
+    for bad in [
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/new\",\"params\":{\"cwd\":\"/\",\"mcpServers\":[]}}\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"session/prompt\",\"params\":{}}\n",
+        "good code\n",
+        "\u{1b}[200~{\"id\":5}\u{1b}[201~",
+    ] {
+        let mut q = r.req(A, Op::Input, Some(Cli::Agy));
+        q.login_id = Some(id.clone());
+        q.d = Some(bad.into());
+        let (a, _, raw) = r.call(&q);
+        assert_eq!(a.refusal, Some(Refusal::BadRequest), "{bad:?}: {raw}");
+    }
+    let mut q = r.req(A, Op::Input, Some(Cli::Agy));
+    q.login_id = Some(id.clone());
+    q.d = Some("good-code\n".into());
+    let (a, _, raw) = r.call(&q);
+    assert!(a.ok, "the code itself is accepted: {raw}");
+    let mut ev = r.req(A, Op::Events, Some(Cli::Agy));
+    ev.login_id = Some(id);
+    let (_, events, raw) = r.call(&ev);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::Exit { code: 0, .. })),
+        "agy signed in with the code, so nothing refused reached it: {raw}"
+    );
+    let (a, _, raw) = r.call(&r.req(A, Op::Status, Some(Cli::Agy)));
+    assert_eq!(a.providers.unwrap()[0].state, "signed_in", "{raw}");
+}
+
+/// T2 N2: a real paste arrives wrapped in bracketed-paste markers when agy turns that mode on; the wrapper (and padding)
+/// is removed and the code signs in.
+#[test]
+fn a_bracketed_paste_of_the_agy_code_signs_in() {
+    let t = tempfile::tempdir().unwrap();
+    let r = Runner::start(t.path());
+    let id = start_login_at_prompt(&r, A, Cli::Agy);
+    let mut q = r.req(A, Op::Input, Some(Cli::Agy));
+    q.login_id = Some(id.clone());
+    q.d = Some("\u{1b}[200~ good-code \u{1b}[201~".into());
+    let (a, _, raw) = r.call(&q);
+    assert!(a.ok, "{raw}");
+    q.d = Some("\r".into());
+    let (a, _, raw) = r.call(&q);
+    assert!(a.ok, "{raw}");
+    let mut ev = r.req(A, Op::Events, Some(Cli::Agy));
+    ev.login_id = Some(id);
+    let (_, events, raw) = r.call(&ev);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::Exit { code: 0, .. })),
+        "the unwrapped code signed in: {raw}"
+    );
+}
+
+/// The filter is agy's only: Claude's sign-in terminal still takes any text (the CLI's own prompt reads it).
+#[test]
+fn the_claude_sign_in_terminal_is_not_filtered() {
+    let t = tempfile::tempdir().unwrap();
+    let r = Runner::start(t.path());
+    let id = start_login_at_prompt(&r, A, Cli::Claude);
+    let mut q = r.req(A, Op::Input, Some(Cli::Claude));
+    q.login_id = Some(id);
+    q.d = Some("{\"x\": 1} with spaces\n".into());
+    let (a, _, raw) = r.call(&q);
+    assert!(a.ok, "{raw}");
+}
+
+/// Slice 1b: with the cli-egress settings the runner writes the proxy's grants (one per CLI with hosts; the proxy's
+/// own parser accepts them; its host rule lets claude's grant reach Anthropic only and agy's Google only), keeps them
+/// across a restart, and starts claude with its own grant in the proxy URL. The token never shows in the terminal.
+#[test]
+fn each_cli_goes_out_through_cli_egress_with_its_own_grant() {
+    let t = tempfile::tempdir().unwrap();
+    let grants = t.path().join("egress/grants.json");
+    let g = grants.display().to_string();
+    let env = [
+        ("CLI_RUNNER_EGRESS_PROXY", "http://cli-egress:8041"),
+        ("CLI_RUNNER_EGRESS_GRANTS", g.as_str()),
+    ];
+    let r = Runner::start_with(t.path(), &env);
+    let text = std::fs::read_to_string(&grants).unwrap();
+    let parsed = egress_proxy::parse_grants(&text).expect("the proxy accepts the grants file");
+    assert_eq!(parsed.len(), 2, "claude and agy; freebuff has no egress");
+    let grant = |task: &str| parsed.iter().find(|x| x.task_id == task).unwrap().clone();
+    let (claude, agy) = (grant("cli-claude"), grant("cli-agy"));
+    assert_ne!(claude.token, agy.token);
+    for host in [
+        "api.anthropic.com",
+        "claude.ai",
+        "platform.claude.com",
+        "console.anthropic.com",
+    ] {
+        assert!(egress::host_allowed(host, &claude.domains), "{host}");
+        assert!(
+            !egress::host_allowed(host, &agy.domains),
+            "agy reaches {host}"
+        );
+    }
+    for host in ["accounts.google.com", "oauth2.googleapis.com"] {
+        assert!(egress::host_allowed(host, &agy.domains), "{host}");
+        assert!(
+            !egress::host_allowed(host, &claude.domains),
+            "claude reaches {host}"
+        );
+    }
+    for host in [
+        "example.com",
+        "storage.googleapis.com",
+        "evil-anthropic.com",
+        "anthropic.com.evil.example",
+        "localhost",
+    ] {
+        assert!(
+            !egress::host_allowed(host, &claude.domains)
+                && !egress::host_allowed(host, &agy.domains),
+            "{host}"
+        );
+    }
+    assert!(
+        claude.idle_ttl_ms >= 365 * 24 * 60 * 60 * 1000,
+        "a static grant must not expire while idle"
+    );
+    let mode =
+        std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&grants).unwrap().permissions())
+            & 0o777;
+    assert_eq!(mode, 0o640);
+
+    // claude starts with its own grant; the terminal never shows the token.
+    let (_, events, transcript) = sign_in(&r, A, Cli::Claude);
+    let seen = std::fs::read_to_string(t.path().join("homes/20001/claude/proxy.seen")).unwrap();
+    assert_eq!(seen, format!("http://cli:{}@cli-egress:8041", claude.token));
+    let out: String = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Out { d, .. } => Some(d.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        out.contains("PROXYCHECK https=[http:[redacted]cli-egress:8041]"),
+        "{out}"
+    );
+    assert!(!transcript.contains(&claude.token) && !transcript.contains(&agy.token));
+    let log = r.stop();
+    assert!(
+        !log.contains(&claude.token),
+        "the token is in the runner log"
+    );
+
+    // A restart keeps the grants the running proxy has.
+    let r2 = Runner::start_with(t.path(), &env);
+    assert_eq!(std::fs::read_to_string(&grants).unwrap(), text);
+    drop(r2);
+}
+
+/// Without a grant a CLI gets no proxy at all (no egress), never an unauthenticated one: a grants file the runner
+/// cannot use is replaced at start, and a broken setting refuses to start.
+#[test]
+fn a_broken_egress_setting_stops_the_runner() {
+    let t = tempfile::tempdir().unwrap();
+    let log = t.path().join("bad.log");
+    let status = Runner::command(
+        t.path(),
+        &log,
+        &[("CLI_RUNNER_EGRESS_PROXY", "http://cli-egress:8041")],
+    )
+    .status()
+    .unwrap();
+    assert!(!status.success());
+    assert!(std::fs::read_to_string(&log)
+        .unwrap()
+        .contains("go together"));
+}
+
 /// Kernel isolation (plan §E4): account B's process cannot read account A's home. Needs root (the
 /// runner must setuid); without it this test does not run and says so.
 #[test]
@@ -532,4 +822,137 @@ fn a_runner_without_its_mounted_homes_volume_refuses_to_start() {
     );
     let (a, _, _) = r.call(&r.req(A, Op::Status, None));
     assert!(a.ok);
+}
+
+/// A runner holding a descriptor without close-on-exec refuses to start: whatever it started would
+/// inherit it (the build-slot lock once kept the build host's slots held by test fixtures).
+#[test]
+fn a_runner_holding_an_inheritable_descriptor_refuses_to_start() {
+    let t = tempfile::tempdir().unwrap();
+    let log = t.path().join("leak.log");
+    let mut child = Runner::command_via(t.path(), &log, &[], r#"exec 7</dev/null; exec "$0""#)
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            break s;
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the runner started with an inheritable descriptor instead of refusing");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(status.code(), Some(2));
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        text.contains("[7]") && text.contains("close-on-exec"),
+        "{text}"
+    );
+    assert!(
+        text.contains("inherited descriptor 7 -> /dev/null is not close-on-exec"),
+        "the refusal names the descriptor and its target: {text}"
+    );
+    assert!(!t.path().join("run/runner.sock").exists());
+}
+
+/// A CLI gets stdin, stdout and stderr only, and stopping the runner stops it: no fixture outlives
+/// the test that started it.
+#[test]
+fn a_cli_inherits_no_descriptor_and_never_outlives_its_runner() {
+    let t = tempfile::tempdir().unwrap();
+    let r = Runner::start(t.path());
+    start_login_at_prompt(&r, A, Cli::Claude);
+    let pid: u32 = std::fs::read_to_string(claude_file(t.path(), 20001, "login.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let _cleanup = KillOnDrop(vec![pid]);
+    assert!(alive(pid));
+    let fds = std::fs::read_to_string(claude_file(t.path(), 20001, "login.fds")).unwrap();
+    // Above stderr the fake's shell may hold its own descriptors (its script, a saved stdout), all
+    // close-on-exec; one without that flag came through the exec, from the runner.
+    for line in fds.lines() {
+        let mut parts = line.splitn(3, ' ');
+        let n: u32 = parts.next().unwrap().parse().unwrap();
+        let flags = u32::from_str_radix(parts.next().unwrap(), 8).unwrap();
+        assert!(n > 2);
+        assert!(
+            flags & 0o2_000_000 != 0,
+            "the CLI inherited descriptor {line}: {fds}"
+        );
+    }
+    r.stop();
+    assert!(
+        gone_within(pid, Duration::from_secs(5)),
+        "the CLI outlived its runner"
+    );
+}
+
+/// A CLI that ignores the hangup when its terminal goes away is still stopped when the runner
+/// stops: the runner kills its process group, it does not rely on the hangup.
+#[test]
+fn a_cli_that_ignores_the_hangup_still_never_outlives_its_runner() {
+    let t = tempfile::tempdir().unwrap();
+    let r = Runner::start(t.path());
+    start_login_at_prompt(&r, A, Cli::Claude);
+    let pid: u32 = std::fs::read_to_string(claude_file(t.path(), 20001, "login.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let _cleanup = KillOnDrop(vec![pid]);
+    std::fs::write(claude_file(t.path(), 20001, "stubborn"), "").unwrap();
+    assert!(alive(pid));
+    r.stop();
+    assert!(
+        gone_within(pid, Duration::from_secs(5)),
+        "a CLI that ignores the hangup outlived its runner"
+    );
+}
+
+/// Unprivileged test mode: when the test that started the runner dies (killed, timed out), the
+/// runner stops and takes its CLIs with it.
+#[test]
+fn an_orphaned_test_runner_stops_with_its_clis() {
+    if is_root() {
+        println!("SKIPPED (the orphan watch is for the unprivileged test mode)");
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    let pid_file = t.path().join("runner.pid");
+    // The runner's parent is a bash that then becomes `sleep`; killing it orphans the runner.
+    let mut r = Runner::start_via(
+        t.path(),
+        &[],
+        &format!(
+            r#""$0" & echo $! > '{}'; exec sleep 600"#,
+            pid_file.display()
+        ),
+    );
+    start_login_at_prompt(&r, A, Cli::Claude);
+    let runner: u32 = std::fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let cli: u32 = std::fs::read_to_string(claude_file(t.path(), 20001, "login.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let _cleanup = KillOnDrop(vec![cli, runner]);
+    assert!(alive(runner) && alive(cli));
+    r.child.kill().unwrap();
+    r.child.wait().unwrap();
+    assert!(
+        gone_within(runner, Duration::from_secs(5)),
+        "the orphaned runner lives on: {}",
+        r.log_text()
+    );
+    assert!(gone_within(cli, Duration::from_secs(5)), "its CLI lives on");
+    assert!(r.log_text().contains("is gone; stopping"));
 }

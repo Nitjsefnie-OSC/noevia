@@ -42,9 +42,10 @@ async function mountRail(d, agentNav) {
   const { TooltipProvider } = await d.ssr('/src/v2/components/ui/tooltip.tsx');
   const { DEFAULT_LAYOUT } = await d.ssr('/src/v2/shell/layout-model.ts');
   const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
+  const { AgentsAvailabilityOverride } = await d.ssr('/src/v2/data/agents-availability.tsx');
   const h = d.React.createElement;
-  await d.mount(h(UnfinishedProvider, null, h(WorkspaceProvider, null, h(ActiveTasksProvider, null, h(TooltipProvider, null,
-    h(Rail, { surface: 'agents', collapsed: false, rail: DEFAULT_LAYOUT.rail, onToggle() {}, onSettings() {}, agentNav }))))));
+  await d.mount(h(AgentsAvailabilityOverride, { value: { available: true, settled: true } }, h(UnfinishedProvider, null, h(WorkspaceProvider, null, h(ActiveTasksProvider, null, h(TooltipProvider, null,
+    h(Rail, { surface: 'agents', collapsed: false, rail: DEFAULT_LAYOUT.rail, onToggle() {}, onSettings() {}, agentNav })))))));
   await d.settle();
 }
 const rowText = (d) => d.qa('[data-agent-rail] > section:first-child button').map((b) => b.textContent.trim());
@@ -72,7 +73,8 @@ test('settings > Layout: the Agent rail list moves rows with the arrows, hides w
     const { useTheme } = await d.ssr('/src/v2/shell/theme.ts');
     const { useLayout } = await d.ssr('/src/v2/shell/layout.ts');
     let latest;
-    const Host = () => { const l = useLayout(); latest = l.layout; return d.React.createElement(SettingsPage, { themeState: useTheme(), layoutState: l, onResetUi() {} }); };
+    const { AgentsAvailabilityOverride } = await d.ssr('/src/v2/data/agents-availability.tsx');
+    const Host = () => { const l = useLayout(); latest = l.layout; return d.React.createElement(AgentsAvailabilityOverride, { value: { available: true, settled: true } }, d.React.createElement(SettingsPage, { themeState: useTheme(), layoutState: l, onResetUi() {} })); };
     await d.mount(d.React.createElement(Host));
     const list = await d.waitFor(() => d.q('ol[data-agent-rail-settings]'), { what: 'Agent rail list' });
     assert.equal(list.getAttribute('aria-label'), 'Agent rail rows');

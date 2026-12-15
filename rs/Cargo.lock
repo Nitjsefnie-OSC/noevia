@@ -662,6 +662,8 @@ name = "cli-runner"
 version = "0.1.0"
 dependencies = [
  "cli-runner-proto",
+ "egress",
+ "egress-proxy",
  "rand_core 0.6.4",
  "regex",
  "rustix",

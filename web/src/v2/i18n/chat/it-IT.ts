@@ -1,8 +1,6 @@
 // CHAT strings, it-IT.
 import type { ChatKey } from './en-GB';
 export const IT_IT_CHAT: Record<ChatKey, string> = {
-  "chat.mode.label": "Modalità",
-  "chat.mode.chat": "Chat",
   "chat.stepper.previousAnswer": "Risposta precedente",
   "chat.stepper.nextAnswer": "Risposta successiva",
   "chat.tool.running": "In esecuzione",
@@ -113,7 +111,6 @@ export const IT_IT_CHAT: Record<ChatKey, string> = {
   "chat.starter.explain": "Spiegami qualcosa in modo semplice",
   "chat.starter.write": "Aiutami a scrivere un messaggio",
   "chat.starter.week": "Pianifica la mia settimana",
-  "chat.mode.agent": "Agente",
   "chat.copyChat": "Copia la chat",
   "chat.stepper.previousVersion": "Versione precedente",
   "chat.stepper.nextVersion": "Versione successiva",
@@ -157,7 +154,6 @@ export const IT_IT_CHAT: Record<ChatKey, string> = {
   "chat.askAdminToAdd": "Chiedi a un amministratore di aggiungerne uno.",
   "chat.homePlaceholder": "Come posso aiutarti oggi?",
   "chat.suggestions": "Suggerimenti",
-  "chat.sample": "Esempio",
   "chat.loadingChat": "Caricamento della chat…",
   "chat.dropFiles": "Trascina qui file o immagini per allegarli al prossimo messaggio",
   "chat.newSession.title": "Avviare una nuova sessione {mode}?",
@@ -329,8 +325,6 @@ export const IT_IT_CHAT: Record<ChatKey, string> = {
   "chat.task.signedOut": "Sei stato disconnesso, quindi l’attività non è partita. Accedi e riprova.",
   "chat.task.startFailed": "L’attività non è partita. Non è cambiato nulla. Riprova.",
   "chat.approval.answerFailed": "La tua risposta non è arrivata. Riprova.",
-  "chat.genui.preview": "Anteprima",
-  "chat.genui.previewTitle": "Il modello non può ancora crearli; questa è solo un’anteprima dell’interfaccia.",
   "chat.genui.confirm": "Conferma",
   "chat.genui.required": "Obbligatorio",
   "chat.genui.enterNumber": "Inserisci un numero",

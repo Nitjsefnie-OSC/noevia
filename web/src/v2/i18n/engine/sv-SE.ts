@@ -927,6 +927,7 @@ export const SV_SE_ENGINE: Record<EngineKey, string> = {
   "ai.cli.refresh": "Kontrollera igen",
   "ai.cli.refreshFailed": "Det gick inte att kontrollera inloggningen.",
   "ai.cli.signIn": "Logga in",
+  "ai.cli.useNext": "Du är inloggad. Chatt med ditt {account}-konto kommer här i nästa uppdatering.",
   "ai.cli.resume": "Visa inloggningen",
   "ai.cli.signOut": "Logga ut",
   "ai.cli.signOutTitle": "Logga ut från {provider}?",

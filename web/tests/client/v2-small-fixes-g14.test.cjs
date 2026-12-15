@@ -66,16 +66,16 @@ test('Settings > Layout lists only the surfaces this person can open', async () 
   const { surfaceListHint } = await server.ssrLoadModule('/src/v2/lib/unfinished-model.ts');
   const base = { unfinished: false, agentsAvailable: false, isAdmin: false, diaryEnabled: true, spacesAvailable: false, assistantsAvailable: false };
   assert.equal(surfaceListHint(base), 'Chat, Projects, Diary, Engine', 'a member with no agent backend: no Agents');
-  assert.equal(surfaceListHint({ ...base, isAdmin: true }), 'Chat, Agents, Projects, Diary, Engine');
+  assert.equal(surfaceListHint({ ...base, isAdmin: true }), 'Chat, Projects, Diary, Engine', 'an administrator alone does not get Agents: the server has to say it is on')
   assert.equal(surfaceListHint({ ...base, agentsAvailable: true, diaryEnabled: false, spacesAvailable: true, assistantsAvailable: true }), 'Chat, Agents, Projects, Assistants, Engine');
   const dialog = read('v2', 'shell', 'SettingsPage.tsx');
   assert.match(dialog, /surfaceListHint\(facts/, 'the page uses it');
   assert.doesNotMatch(read('v2', 'shell', 'layout-model.ts'), /Chat, Agents, Projects, Diary, Engine/, 'no fixed list that names Agents for everyone');
 });
 
-test('chat starters are labelled Sample while "Show unfinished features" is on', () => {
+test('chat starters are the real starters only: no Sample badge or sample rows, whatever "Show unfinished features" says', () => {
   const chat = read('v2', 'surfaces', 'Chat.tsx');
-  assert.match(chat, /\{unfinished && <Badge variant="outline">\{t\('chat\.sample'\)\}<\/Badge>\}/);
+  assert.doesNotMatch(chat, /chat\.sample|SUGGESTIONS/);
 });
 
 test('cancelling a download sends an empty JSON object as the body, as the classic Models page did', async () => {

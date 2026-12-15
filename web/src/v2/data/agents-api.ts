@@ -95,10 +95,6 @@ export async function fetchAgentsFeed(params: { channel?: string; before?: numbe
   return raw === null ? null : parseFeed(raw);
 }
 
-export async function markFeedRead(id: string): Promise<void> {
-  await agentsFetch(`/api/agents/feed/${encodeURIComponent(id)}/read`, { method: 'POST', json: {} });
-}
-
 export async function dismissFeedItem(id: string): Promise<void> {
   await agentsFetch(`/api/agents/feed/${encodeURIComponent(id)}/dismiss`, { method: 'POST', json: {} });
 }
@@ -238,7 +234,6 @@ export interface AgentsBackendState {
   queuedReasons: Record<string, QueuedReason>;
   refresh: () => Promise<void>;
   decideApproval: (approvalId: string, choice: 'approve' | 'reject') => Promise<ApprovalState>;
-  markRead: (ids: string[]) => Promise<void>;
   dismissFeed: (id: string) => Promise<void>;
   cancelRun: (id: string) => Promise<void>;
   archiveRun: (id: string, archived?: boolean) => Promise<void>;
@@ -402,20 +397,6 @@ export function useAgentsBackend(): AgentsBackendState {
     [loadAll],
   );
 
-  const markRead = useCallback(
-    async (ids: string[]) => {
-      const done: string[] = [];
-      for (const id of ids) {
-        try { await markFeedRead(id); done.push(id); } catch { /* silent: it stays unread and is retried on the next view */ }
-      }
-      if (done.length === 0 || !mountedRef.current) return;
-      const at = Date.now();
-      setFeed((prev) => prev.map((item) => (done.includes(item.id) && !item.readAt ? { ...item, readAt: at } : item)));
-      void refreshSummary();
-    },
-    [refreshSummary],
-  );
-
   const dismissFeed = useCallback(
     async (id: string) => {
       await dismissFeedItem(id);
@@ -474,6 +455,6 @@ export function useAgentsBackend(): AgentsBackendState {
 
   return {
     available, loading, error, summary, settings, feed, runs, queuedReasons,
-    refresh: loadAll, decideApproval, markRead, dismissFeed, cancelRun, archiveRun, startBrief, setPaused, stopAll,
+    refresh: loadAll, decideApproval, dismissFeed, cancelRun, archiveRun, startBrief, setPaused, stopAll,
   };
 }

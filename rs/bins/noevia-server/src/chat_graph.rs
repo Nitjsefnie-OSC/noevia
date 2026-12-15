@@ -719,7 +719,38 @@ pub fn read_block_pages_with(
         id: chat.to_owned(),
         title: hint.filter(|t| !t.is_empty()),
     };
-    let ctx = reader.read_context(&target, now_ms, limits).ok()?;
+    // What an admin deleted or superseded through the memory view is not shown to the model. The overlay is read
+    // whole; if it cannot be, this graph gives no context at all (a deleted item must not come back).
+    let owner = user_dir.file_name().and_then(|n| n.to_str())?;
+    let scope = match &place {
+        Place::Project { id, .. } => ScopeTarget::Project((*id).to_owned()),
+        _ => ScopeTarget::Global,
+    };
+    let hidden = chat_graph_writer::memory::Hidden::of(
+        &reader,
+        &chat_graph_writer::memory::LoadConfig {
+            owner,
+            scope,
+            current_chat: None,
+            max_item_chars: 2000,
+        },
+    );
+    let hidden = match hidden {
+        Ok(h) => h,
+        Err(e) => {
+            warn_overlay_unreadable(user_dir, e, now_ms);
+            return None;
+        }
+    };
+    let ctx = match &hidden {
+        Some(h) => {
+            let hide =
+                |p: &chat_graph_writer::PageDump, b: &chat_graph_writer::PageBlock| h.hides(p, b);
+            reader.read_context_hiding(&target, now_ms, limits, Some(&hide))
+        }
+        None => reader.read_context(&target, now_ms, limits),
+    }
+    .ok()?;
     let pages = ctx
         .pages
         .iter()
@@ -734,6 +765,29 @@ pub fn read_block_pages_with(
         })
         .collect();
     Some((render_context(&ctx, &nonce()?)?, pages))
+}
+
+/// Last time (ms) the unreadable-overlay warning was logged per account, so a bad file is one line a minute and
+/// not one per chat turn.
+static OVERLAY_WARNED: LazyLock<Mutex<HashMap<PathBuf, i64>>> = LazyLock::new(Mutex::default);
+
+/// An account's memory-change page cannot be read whole, so this turn gets no graph context for the scope (a
+/// deleted item must not come back). Says which account and why, never any text.
+fn warn_overlay_unreadable(user_dir: &Path, e: GraphError, now_ms: i64) {
+    let due = OVERLAY_WARNED.lock().is_ok_and(|mut m| {
+        let last = m.entry(user_dir.to_path_buf()).or_insert(i64::MIN);
+        let due = now_ms.saturating_sub(*last) >= 60_000;
+        if due {
+            *last = now_ms;
+        }
+        due
+    });
+    if due {
+        let who = user_dir.file_name().and_then(|n| n.to_str()).unwrap_or("?");
+        eprintln!(
+            "chat graph: the memory changes page of account {who} cannot be read ({e}); no Brain context is added for it until the file is fixed or removed"
+        );
+    }
 }
 
 /// Most context reads running at once, all accounts together (each holds a blocking thread).
@@ -1478,6 +1532,56 @@ mod tests {
         );
         let chat = std::fs::read_to_string(root.join("pages/Tomatoes.md")).unwrap();
         assert!(chat.contains("[[Garden plan]]"), "{chat}");
+    }
+
+    #[test]
+    fn a_deleted_item_is_not_shown_to_the_model_and_a_broken_overlay_shows_nothing() {
+        use chat_graph_writer::changes::{ChangeAction, MemoryChange};
+        use chat_graph_writer::memory::{load_graph, LoadConfig};
+        let t = data();
+        seed(&t, ALICE, "Tomatoes", HISTORY);
+        run(&t, ALICE).unwrap();
+        let u = udir(&t, ALICE);
+        let limits = prompt_limits();
+        let read = || read_block_pages(&u, "c1", None, NOW + 10, &limits);
+        let (before, _) = read().unwrap();
+        assert!(
+            before.contains("San Marzano") && before.contains("Which tomatoes"),
+            "{before}"
+        );
+        let brain = Brain::new(graph_root(&u));
+        let reader = brain.reader(&Place::Legacy).unwrap();
+        let cfg = LoadConfig {
+            owner: ALICE,
+            scope: ScopeTarget::Global,
+            current_chat: None,
+            max_item_chars: 2000,
+        };
+        let id = load_graph(&reader, &cfg, &ReadLimits::default(), 100)
+            .items
+            .into_iter()
+            .find(|i| i.text.contains("San Marzano"))
+            .unwrap()
+            .id;
+        brain
+            .writer(&Place::Legacy)
+            .unwrap()
+            .record_memory_change(&MemoryChange {
+                target: id,
+                action: ChangeAction::Deleted,
+                reason: "asked to forget it".into(),
+                by: "admin".into(),
+                at_ms: NOW,
+                replaced_by: None,
+            })
+            .unwrap();
+        let (after, _) = read().unwrap();
+        assert!(!after.contains("San Marzano"), "{after}");
+        assert!(!after.contains("asked to forget it"), "{after}");
+        assert!(after.contains("Which tomatoes"), "{after}");
+        // An overlay that cannot be read whole: no context at all, never the raw pages.
+        std::fs::write(graph_root(&u).join("pages/Memory changes.md"), [0xff, 0xfe]).unwrap();
+        assert!(read().is_none());
     }
 
     const V2: Memory = Memory { v2: true };

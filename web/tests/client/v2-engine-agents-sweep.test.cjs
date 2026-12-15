@@ -109,10 +109,9 @@ test('engine model list: loading, empty, headings, status and suggested labels c
 });
 
 // --- 4. The agents backend error is shown, not a "no agent runner" sample claim.
-test('agents: a failed first read shows the real error instead of the no-agent-runner sample claim', () => {
-  assert.match(agents, /const previewBanner = live \|\| !unfinished\s+\? undefined\s+: backend\.error \? <span role="alert" className="text-danger">\{backend\.error\}<\/span> : t\('agents\.sample\.banner'\);/);
-  assert.match(EN_GB['agents.sample.banner'], /^Sample data: the server has no agent runner/);
-  assert.match(agents, /\{backend\.error && \(live \|\| !unfinished\) && <p role="alert"/, 'the tab body alert shows whenever there is no preview banner to carry it');
+test('agents: a failed first read shows the real error, and there is no no-agent-runner sample claim any more', () => {
+  assert.doesNotMatch(agents, /previewBanner|agents\.sample\.banner/);
+  assert.match(agents, /\{backend\.error && <p role="alert"/, 'the tab body alert shows the real error');
 });
 
 // --- 5. The tool-list wait is capped.
@@ -134,20 +133,9 @@ test('tool list retry: LiveTools uses the capped rule and shows the stalled mess
 
 // --- 6. Token usage sentence is translated and locale-formatted.
 test('agents token usage: one translated sentence, numbers formatted in the interface locale', () => {
-  assert.match(agents, /\{t\('agents\.ctl\.tokens', \{ used: formatCount\(settings\.usedToday\), cap: formatCount\(settings\.dailyTokenCap\) \}\)\}/);
-  assert.doesNotMatch(agents, /tokens today<\/span>/);
+  const home = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'v2', 'surfaces', 'AgentHome.tsx'), 'utf8');
+  assert.match(home, /t\('agents\.ctl\.tokens', \{ used: formatCount\(backend\.settings\.usedToday\), cap: formatCount\(backend\.settings\.dailyTokenCap\) \}\)/);
+  assert.doesNotMatch(home, /tokens today<\/span>/);
   assert.equal(EN_GB['agents.ctl.tokens'], '{used} of {cap} tokens today');
 });
 
-// --- 7. The run chooser's buttons and visible copy are translated (the chooser lives in AgentHarnesses.tsx since UI PR4).
-test('agents run chooser: buttons and visible copy come from keys', () => {
-  const chooser = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'v2', 'surfaces', 'AgentHarnesses.tsx'), 'utf8');
-  assert.ok(chooser.includes('export function HarnessChooser'), 'HarnessChooser found');
-  for (const literal of ['Run this with…', '>Cancel<', 'Start ↵', 'Sign in in terminal', 'Writes always ask']) {
-    assert.ok(!chooser.includes(literal), `English copy still in HarnessChooser: ${literal}`);
-  }
-  for (const key of ['agents.harness.runWith', 'agents.harness.start', 'agents.harness.missing', 'agents.harness.signInTerminal', 'agents.policy.writesAsk', 'agents.policy.commandsAsk', 'common.cancel']) {
-    assert.ok(chooser.includes(`t('${key}')`), `chooser uses ${key}`);
-    assert.ok(EN_GB[key], `en-GB has ${key}`);
-  }
-});

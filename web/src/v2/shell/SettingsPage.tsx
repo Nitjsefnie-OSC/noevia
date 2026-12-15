@@ -8,7 +8,7 @@ import {
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
 } from '../components/ui/alert-dialog';
 import {
-  AGENT_MODES, DENSITY, INSPECTOR_DEFAULT, MODE_SWITCH, RAIL_SECTIONS, SHOW_HIDE, type AgentMode,
+  DENSITY, INSPECTOR_DEFAULT, RAIL_SECTIONS, SHOW_HIDE,
   moveRailSection, reorderRail, setRailVisible, type Layout, type RailSectionId, type useLayout,
   moveAgentRail, reorderAgentRail, setAgentRailVisible, type AgentRailId,
 } from './layout';
@@ -314,64 +314,6 @@ function ResetUiButton({ onReset }: { onReset: () => void }) {
   );
 }
 
-/** Tiny schematic of each Agent Workspace Mode, drawn with tokens only (no images). */
-function AgentModeSketch({ mode }: { mode: AgentMode }) {
-  const bar = 'rounded-sm bg-border';
-  if (mode === 'stream') {
-    return (
-      <div aria-hidden className="flex h-16 flex-col justify-end gap-1 rounded-md bg-bg p-2">
-        <span className="flex gap-1 self-end"><span className="size-1 rounded-full bg-success" /><span className="size-1 rounded-full bg-warning" /><span className="size-1 rounded-full bg-fg-subtle" /></span>
-        <span className={cn(bar, 'h-1.5 w-3/4')} />
-        <span className={cn(bar, 'h-1.5 w-1/2 self-end')} />
-        <span className="h-2.5 rounded-sm bg-field" />
-      </div>
-    );
-  }
-  if (mode === 'console') {
-    return (
-      <div aria-hidden className="grid h-16 grid-cols-3 gap-1 rounded-md bg-bg p-2">
-        <span className="flex flex-col gap-1"><span className={cn(bar, 'h-1.5')} /><span className={cn(bar, 'h-1.5')} /><span className={cn(bar, 'h-1.5 w-2/3')} /></span>
-        <span className="flex flex-col gap-1 border-x border-border px-1"><span className={cn(bar, 'h-1.5 w-2/3')} /><span className={cn(bar, 'ml-1 h-1.5 w-2/3')} /><span className={cn(bar, 'ml-2 h-1.5 w-1/2')} /></span>
-        <span className="flex flex-col gap-1"><span className={cn(bar, 'h-1.5 w-1/2')} /><span className="flex-1 rounded-sm bg-field" /></span>
-      </div>
-    );
-  }
-  return (
-    <div aria-hidden className="flex h-16 flex-col gap-1 rounded-md bg-bg p-2">
-      <span className="h-3 rounded-sm bg-brand/10" />
-      <span className="flex gap-1"><span className="h-1.5 w-6 rounded-full bg-selected" /><span className="h-1.5 w-6 rounded-full bg-border" /><span className="h-1.5 w-6 rounded-full bg-border" /></span>
-      <span className="h-3 rounded-sm bg-warning/10" />
-    </div>
-  );
-}
-
-function AgentModePicker({ value, onChange }: { value: AgentMode; onChange: (m: AgentMode) => void }) {
-  return (
-    <div role="radiogroup" aria-label="Agent workspace mode" className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-      {AGENT_MODES.map((m) => (
-        <button
-          key={m.id}
-          type="button"
-          role="radio"
-          aria-checked={value === m.id}
-          onClick={() => onChange(m.id)}
-          className={cn(
-            'flex flex-col gap-2 rounded-lg p-2 text-left transition-colors duration-fast hover:bg-hover bg-field',
-            value === m.id ? 'ring-2 ring-brand' : '',
-          )}
-        >
-          <AgentModeSketch mode={m.id} />
-          <span className="flex items-center gap-1.5 text-sm font-medium">
-            {m.label}
-            {value === m.id && <Check className="size-3.5 text-brand" strokeWidth={2} />}
-          </span>
-          <span className="text-xs text-fg-subtle">{m.hint}</span>
-        </button>
-      ))}
-    </div>
-  );
-}
-
 function LayoutPane({ layoutState }: { layoutState: ReturnType<typeof useLayout> }) {
   const t = useT();
   const { layout, setLayout } = layoutState;
@@ -417,11 +359,6 @@ function LayoutPane({ layoutState }: { layoutState: ReturnType<typeof useLayout>
       <Section title={t('settings.layout.startFrom')} hint={t('settings.layout.startFromHint')}>
         <LayoutPresetTiles layoutState={layoutState} />
       </Section>
-      {unfinished && (
-        <Section title="Agent workspace mode" hint="How the Agents surface looks. Switch any time; it is also in the Agents header.">
-          <AgentModePicker value={layout.agentMode} onChange={(v) => set('agentMode', v)} />
-        </Section>
-      )}
 
       <Section title={t('settings.rail.title')} hint={t('settings.rail.hint')}>
         <ol aria-label={t('settings.rail.list')} className="flex flex-col gap-1.5">
@@ -518,7 +455,6 @@ function LayoutPane({ layoutState }: { layoutState: ReturnType<typeof useLayout>
       )}
 
       <Section title={t('settings.workspace.title')}>
-        {unfinished && <Segmented label="Chat | Agent switcher" options={MODE_SWITCH} value={layout.modeSwitch} onChange={(v) => set('modeSwitch', v)} />}
         <Segmented label={t('settings.workspace.suggestions')} options={onOff} value={layout.suggestions} onChange={(v) => set('suggestions', v)} />
         <Segmented label={unfinished ? 'Top-right Engine pill' : t('settings.workspace.status')} options={onOff} value={layout.quickPills} onChange={(v) => set('quickPills', v)} />
         <Segmented label={t('settings.workspace.inspector')} options={INSPECTOR_DEFAULT.map((o) => ({ id: o.id, label: t(o.id === 'auto' ? 'settings.opt.inspectorAuto' : o.id === 'pinned' ? 'settings.opt.inspectorPinned' : 'settings.opt.inspectorCollapsed') }))} value={layout.inspector} onChange={(v) => set('inspector', v)} />

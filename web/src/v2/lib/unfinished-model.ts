@@ -1,6 +1,7 @@
 // "Show unfinished features" (docs/qa/v2-ia-proposal-2026-11-29.md): pure rules, no imports, so the
 // unit tests in tests/client/v2-unfinished.test.cjs load this file directly (Node type stripping).
-// Anything that looks real but does nothing stays hidden unless an administrator switches this on.
+// The switch only ever gates a real feature that is still in beta (for example the Stream and Console Agents layouts and the Run panel).
+// Nothing with sample data, and nothing that looks real but does nothing, is behind it: those controls are removed, not hidden.
 
 /** Stored under the shared `noevia.v2.` prefix (lib/persist.ts): the full key is `noevia.v2.showUnfinished`. */
 export const SHOW_UNFINISHED_PREF = 'showUnfinished';
@@ -37,12 +38,13 @@ export interface NavFacts {
 
 /**
  * Which surfaces have something real to show.
- * Agents: the feed and runs need the backend; an administrator keeps it for the live code tasks.
+ * Agents: only where the server confirms it is on for this account (the availability probe answered). Not for an administrator or the switch alone: with the
+ * backend off or the account not allowed, every /api/agents/* call is a 404 by design, so the page opens as one "not switched on" panel instead (AgentsOff).
  * Diary: only for an account that has Diary switched on.
  */
 export function surfaceVisible(surface: SurfaceId, f: NavFacts): boolean {
   switch (surface) {
-    case 'agents': return f.unfinished || f.agentsAvailable || f.isAdmin;
+    case 'agents': return f.agentsAvailable;
     case 'diary': return f.unfinished || f.diaryEnabled;
     case 'spaces': return f.spacesAvailable === true;
     case 'assistants': return f.assistantsAvailable === true;
@@ -63,10 +65,4 @@ export function resolveSurface(surface: SurfaceId, f: NavFacts): SurfaceId {
   return surfaceVisible(surface, f) ? surface : 'chat';
 }
 
-export type QuickActionId = 'new' | 'scheduled';
-
-/** The rail's quick actions: New chat always; Scheduled has no backend at all yet. */
-export function quickActionVisible(id: QuickActionId, f: Pick<NavFacts, 'unfinished'>): boolean {
-  if (id === 'new') return true;
-  return f.unfinished;
-}
+export type QuickActionId = 'new';
