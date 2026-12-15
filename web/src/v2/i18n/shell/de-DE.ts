@@ -39,6 +39,7 @@ export const DE_DE_SHELL: Record<ShellKey, string> = {
   "settingsPage.advanced": "Erweitert",
   "shell.nav.agents": "Agenten",
   "shell.nav.main": "Hauptnavigation",
+  "shell.nav.homeLink": "Noevia-Startseite",
   "shell.mode.label": "Modus",
   "shell.mode.agent": "Agent",
   "shell.mode.classic": "Klassisch",
