@@ -379,7 +379,7 @@ const EGRESS_CAP = 'egress-gate-v1';
  * its turn-fence token, so without one the turn stays here.
  */
 function egressRow(t) {
-  return !!t && t.providers === true && t.egressGate === true && t.turnFenceCap === true && t.providerId !== t.defaultProviderId
+  return !!t && t.cliTurn !== true && t.providers === true && t.egressGate === true && t.turnFenceCap === true && t.providerId !== t.defaultProviderId
     && !t.machine && !t.chatgpt && (t.routeTarget ? t.routeCloud === true : t.external === true && t.routingCloudRow === false);
 }
 
@@ -481,7 +481,7 @@ function egressCallRefusal(entry, name, rawArgs, storage) {
 const egressTurnUnknown = (name) => `ERROR: ${name} was not run: this chat has a turn answered through an external provider, and this call names no turn its rules could be checked for. Do not retry; tell the user to use a local model for this.`;
 
 /** Whether the turn's row is the front's (a plain provider row, the sign-in row or an egress row): the frame then carries its facts. */
-const frontRow = (t) => plainProviderRow(t) || signinRow(t) || egressRow(t);
+const frontRow = (t) => t.cliTurn !== true && (plainProviderRow(t) || signinRow(t) || egressRow(t));
 
 const REFUSALS = [
   // A chat id that is not text (a hand-made request): chat.cjs's permission checks throw on it, which the
