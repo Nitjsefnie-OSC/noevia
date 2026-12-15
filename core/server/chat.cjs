@@ -570,16 +570,17 @@ function createChatHandler({
     // The web choice (`webMode`, the older Web chip ON, the saved opt-out, else automatic) and whether the web is open on
     // this Node turn (tools-mode.cjs webOpenOnNode, as the front's web_need::node_open). A closed web removes every web
     // box, even a saved one, except one the message `@` mentions; an explicit `on` also keeps it past a saved opt-out.
-    const webChoice = tm.webChoice({ webMode: typeof body.webMode === 'string' ? body.webMode : undefined,
-      webChip: typeof body.webChip === 'boolean' ? body.webChip : (Array.isArray(body.turnToolboxes) && body.turnToolboxes.includes('web-search') ? true : undefined), userOff: toolPrefs.off.includes('web-search') });
+    const pickedWeb = Array.isArray(body.turnToolboxes) && body.turnToolboxes.includes('web-search');
+    const webChoice = tm.relayedWebChoice({ webMode: typeof body.webMode === 'string' ? body.webMode : undefined,
+      webChip: typeof body.webChip === 'boolean' ? body.webChip : undefined, userOff: toolPrefs.off.includes('web-search'), pickedWeb });
     // What a follow-up inherits the web from: the recent user messages and tool results, oldest first.
     const earlierForWeb = (Array.isArray(history) ? history : []).flatMap((h) => (!h || typeof h !== 'object' ? []
       : h.role === 'user' && typeof h.content === 'string' ? [h.content]
-      : (h.role === 'tool' || h.role === 'function') && typeof h.name === 'string' ? [{ tool: h.name }] : []));
+      : (h.role === 'tool' || h.role === 'function') ? [{ tool: typeof h.name === 'string' ? h.name : '' }] : []));
     const toolNamesOf = (id) => ((allToolboxes().find((b) => b && b.id === id) || {}).tools || []).map((x) => x?.function?.name).filter((n) => typeof n === 'string');
     const toolKind = (name) => (!tm.isPublicToolName(name, allToolboxes()) ? 'private' : toolNamesOf('web-search').includes(name) ? 'web' : 'public');
     const webOpen = tm.webOpenOnNode(webChoice, message, earlierForWeb, inDiary(), toolKind);
-    const webAllowed = (id) => webChoice === 'on' || !toolPrefs.off.includes(id);
+    const webAllowed = (id) => tm.webBoxAllowed(webChoice, id, toolPrefs.off);
     // A web box already selected survives a closed web only when the message `@` mentions it (or one of its tools).
     const boxOk = (id) => (tm.WEB_EGRESS_BOXES.includes(id)
       ? (webOpen || tm.mentionsBox(message, id, toolNamesOf(id))) && webAllowed(id)

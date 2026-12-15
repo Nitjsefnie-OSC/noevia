@@ -457,7 +457,7 @@ async fn turn(
                     .iter()
                     .any(|id| id == chat_prepare::tools_mode::WEB_SEARCH_BOX)
             }),
-        diary_enabled: authn.user.diary_enabled,
+        diary_enabled: authn.user.diary_enabled && !authn.is_service(),
     };
     let web_off = (target == TURN_PATH)
         .then(|| crate::web_chip_turns::mark_with(&authn.user.id, &bytes, facts))

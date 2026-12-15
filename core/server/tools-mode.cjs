@@ -189,6 +189,20 @@ function webChoice({ webMode, webChip, userOff } = {}) {
   if (userOff === true) return 'off';
   return 'auto';
 }
+/** The web choice on a turn the front relays to Node, as `web_need::relayed_choice`: `webChoice`, except that an older
+ *  client's `webChip: false` with no recognised `webMode` is still Off, and a pick of the web box (`pickedWeb`) is On when
+ *  nothing else chose (the saved opt-out beats a pick). A turn with no chip at all is Auto here: the front still marks it. */
+function relayedWebChoice({ webMode, webChip, userOff, pickedWeb } = {}) {
+  const c = webChoice({ webMode, webChip, userOff });
+  if (c !== 'auto') return c;
+  if (pickedWeb === true && webChip !== false) return 'on';
+  return webMode !== 'auto' && webChip === false ? 'off' : 'auto';
+}
+/** Whether the saved opt-out lets web box `id` be offered: only a turn's own On beats it, and only for Web search
+ *  (as `web_need::web_box_allowed` and the offer's rule). */
+function webBoxAllowed(choice, id, savedOff = []) {
+  return (id === 'web-search' && choice === 'on') || !savedOff.includes(id);
+}
 /** Whether the web is open on a turn Node serves. Node has no web decision call: an automatic turn is open only where
  *  the rules alone call for the web (automaticBoxesFor names web-search), never in the Diary. A follow-up the rules do
  *  not open inherits the web from the recent history, newest first, over the last CARRY_USER_TURNS user messages: a
@@ -207,22 +221,27 @@ function webOpenOnNode(choice, message, earlier = [], diary = false, toolKind = 
   };
   const own = verdict(message);
   if (own !== 'no') return own === 'yes';
+  // The whole window is read (as carriedPublicBoxes does): the web was in use in it, and nothing in it is the person's
+  // own data, a Diary tool result, or any tool result that is not positively public (an unnamed one included).
   const list = Array.isArray(earlier) ? earlier : [];
   let users = 0;
+  let sawWeb = false;
+  let stop = false;
   for (let i = list.length - 1; i >= 0 && users < CARRY_USER_TURNS; i--) {
     const e = list[i];
     if (typeof e === 'string') {
       users++;
       const v = verdict(e);
-      if (v !== 'no') return v === 'yes';
+      if (v === 'yes') sawWeb = true;
+      else if (v === 'personal') stop = true;
     } else if (e && typeof e.tool === 'string') {
-      if (e.tool.startsWith('diary_')) return false;
+      if (e.tool.startsWith('diary_')) { stop = true; continue; }
       const kind = toolKind(e.tool);
-      if (kind === 'web') return true;
-      if (kind !== 'public') return false;
+      if (kind === 'web') sawWeb = true;
+      else if (kind !== 'public') stop = true;
     }
   }
-  return false;
+  return sawWeb && !stop;
 }
 /** An `@` mention of a box id, or of one of its tools (`toolNames`), in the message (the one exception a closed web keeps). */
 function mentionsBox(message, id, toolNames = []) {
@@ -421,6 +440,6 @@ function createAutomaticToolsReady({ getStorage, originAllowed }) {
 module.exports = { toolsModeOf, initialToolsMode, gateSaysToolNeeded, toolCapableRoute, FALLBACK_ROLES,
   automaticBoxesFor, automaticEligible, automaticAdditions, carriedPublicBoxes, CARRY_USER_TURNS, orderWithAdditions, wantsWeb, MAX_ADDED, PUBLIC_BOXES,
   CLOUD_SAFE_BOXES, PRIVATE_CORE_TOOLS, HEALTH_PUBLIC_BOXES, isPrivateDataBox, isPublicToolName,
-  NON_PERSONAL_BOXES, isPersonalBox, boxAllowed, WEB_EGRESS_BOXES, webChoice, webOpenOnNode, mentionsBox,
+  NON_PERSONAL_BOXES, isPersonalBox, boxAllowed, WEB_EGRESS_BOXES, webChoice, relayedWebChoice, webBoxAllowed, webOpenOnNode, mentionsBox,
   DIARY_RE, DIARY_MINE_RE, creativeRequest, CREATIVE_VERBS, CREATIVE_PIECES, CREATIVE_WINDOW,
   nextcloudStorageConnected, createAutomaticToolsReady };

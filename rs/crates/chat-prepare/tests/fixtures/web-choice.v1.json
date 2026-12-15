@@ -46,18 +46,19 @@
       "earlier": []
     },
     {
-      "name": "an older client's chip OFF is not a choice: the decision still runs",
+      "name": "an older client's chip OFF is not a choice for web_choice, but a relayed turn keeps it Off (as before)",
       "webMode": null,
       "webChip": false,
       "userOff": false,
       "message": "what's the weather in Osaka",
       "diary": false,
       "choice": "auto",
-      "open": true,
-      "earlier": []
+      "open": false,
+      "earlier": [],
+      "relayed": "off"
     },
     {
-      "name": "no choice at all is automatic",
+      "name": "no webMode and no chip (an older client): Auto here, the front still marks it",
       "webMode": null,
       "webChip": null,
       "userOff": false,
@@ -68,7 +69,7 @@
       "earlier": []
     },
     {
-      "name": "an unknown mode is no choice",
+      "name": "an unknown webMode is no choice: Auto here",
       "webMode": "sometimes",
       "webChip": null,
       "userOff": false,
@@ -170,7 +171,7 @@
     },
     {
       "name": "the carry looks back three user messages, newest first",
-      "webMode": null,
+      "webMode": "auto",
       "webChip": null,
       "userOff": false,
       "message": "and tomorrow?",
@@ -185,7 +186,7 @@
     },
     {
       "name": "the carry stops at the fourth",
-      "webMode": null,
+      "webMode": "auto",
       "webChip": null,
       "userOff": false,
       "message": "and tomorrow?",
@@ -400,6 +401,171 @@
       "diary": false,
       "choice": "off",
       "open": false
+    },
+    {
+      "name": "an unnamed tool result stops the carry (fail closed)",
+      "webMode": "auto",
+      "webChip": null,
+      "userOff": false,
+      "message": "and tomorrow?",
+      "earlier": [
+        "what's the weather in Osaka",
+        {
+          "tool": ""
+        }
+      ],
+      "diary": false,
+      "choice": "auto",
+      "open": false
+    },
+    {
+      "name": "a private result before a web result in the window stops the carry",
+      "webMode": "auto",
+      "webChip": null,
+      "userOff": false,
+      "message": "and tomorrow?",
+      "earlier": [
+        "Find that for me please.",
+        {
+          "tool": "diary_search"
+        },
+        {
+          "tool": "tavily_search"
+        }
+      ],
+      "diary": false,
+      "choice": "auto",
+      "open": false
+    },
+    {
+      "name": "a web result before a private result in the window stops the carry",
+      "webMode": "auto",
+      "webChip": null,
+      "userOff": false,
+      "message": "and tomorrow?",
+      "earlier": [
+        "Find that for me please.",
+        {
+          "tool": "tavily_search"
+        },
+        {
+          "tool": "nc_list"
+        }
+      ],
+      "diary": false,
+      "choice": "auto",
+      "open": false
+    },
+    {
+      "name": "an older message about the person's own data in the window stops a newer web carry",
+      "webMode": "auto",
+      "webChip": null,
+      "userOff": false,
+      "message": "and tomorrow?",
+      "earlier": [
+        "what's in my notes about the garden",
+        "what's the weather in Osaka"
+      ],
+      "diary": false,
+      "choice": "auto",
+      "open": false
+    },
+    {
+      "name": "a turn pick of the web box is On on a relayed turn",
+      "webMode": null,
+      "webChip": null,
+      "userOff": false,
+      "message": "summarise this paragraph",
+      "earlier": [],
+      "diary": false,
+      "choice": "auto",
+      "open": true,
+      "relayed": "on",
+      "turnToolboxes": [
+        "web-search"
+      ]
+    },
+    {
+      "name": "a turn pick of the web box does not beat the saved opt-out",
+      "webMode": null,
+      "webChip": null,
+      "userOff": true,
+      "message": "summarise this paragraph",
+      "earlier": [],
+      "diary": false,
+      "choice": "off",
+      "open": false,
+      "relayed": "off",
+      "turnToolboxes": [
+        "web-search"
+      ]
+    },
+    {
+      "name": "a turn pick with the older chip OFF is Off",
+      "webMode": null,
+      "webChip": false,
+      "userOff": false,
+      "message": "summarise this paragraph",
+      "earlier": [],
+      "diary": false,
+      "choice": "auto",
+      "open": false,
+      "relayed": "off",
+      "turnToolboxes": [
+        "web-search"
+      ]
+    },
+    {
+      "name": "webMode auto with the older chip OFF riding along is automatic",
+      "webMode": "auto",
+      "webChip": false,
+      "userOff": false,
+      "message": "what's the weather in Osaka",
+      "earlier": [],
+      "diary": false,
+      "choice": "auto",
+      "open": true
+    },
+    {
+      "name": "an older client with the chip ON is On",
+      "webMode": null,
+      "webChip": true,
+      "userOff": false,
+      "message": "what's the weather in Osaka",
+      "earlier": [],
+      "diary": false,
+      "choice": "on",
+      "open": true,
+      "relayed": "on"
+    },
+    {
+      "name": "a pick of the web box is On under webMode auto",
+      "webMode": "auto",
+      "webChip": null,
+      "userOff": false,
+      "message": "summarise this paragraph",
+      "earlier": [],
+      "diary": false,
+      "choice": "auto",
+      "relayed": "on",
+      "turnToolboxes": [
+        "web-search"
+      ],
+      "open": true
+    },
+    {
+      "name": "a pick of the web box under webMode auto, with the saved opt-out, is Off",
+      "webMode": "auto",
+      "webChip": null,
+      "userOff": true,
+      "message": "summarise this paragraph",
+      "earlier": [],
+      "diary": false,
+      "choice": "off",
+      "turnToolboxes": [
+        "web-search"
+      ],
+      "open": false
     }
   ],
   "toolKinds": {
@@ -407,5 +573,48 @@
     "wikipedia_search": "public",
     "diary_search": "private",
     "nc_list": "private"
-  }
+  },
+  "boxes": [
+    {
+      "name": "On keeps web-search past the saved opt-out",
+      "relayed": "on",
+      "box": "web-search",
+      "savedOff": [
+        "web-search"
+      ],
+      "allowed": true
+    },
+    {
+      "name": "On does not override a saved web-crawl opt-out",
+      "relayed": "on",
+      "box": "web-crawl",
+      "savedOff": [
+        "web-crawl"
+      ],
+      "allowed": false
+    },
+    {
+      "name": "Auto keeps the saved web-search opt-out",
+      "relayed": "auto",
+      "box": "web-search",
+      "savedOff": [
+        "web-search"
+      ],
+      "allowed": false
+    },
+    {
+      "name": "nothing saved: allowed at this level",
+      "relayed": "auto",
+      "box": "web-crawl",
+      "savedOff": [],
+      "allowed": true
+    },
+    {
+      "name": "Off does not remove a box by itself here (the open rule does)",
+      "relayed": "off",
+      "box": "web-search",
+      "savedOff": [],
+      "allowed": true
+    }
+  ]
 }

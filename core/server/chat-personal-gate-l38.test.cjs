@@ -138,10 +138,11 @@ test('webMode off removes every web box, a saved one too, except one the message
   assert.deepEqual(web(await run(t, { message: WEB, prefs: { off: ['web-search'] }, ...saved })), [], 'the saved opt-out is off');
 });
 
-test('webMode auto (or none): the web opens only where the rules call for it, never in the Diary, and the older chip OFF is no choice', async (t) => {
+test('webMode auto (or none): the web opens only where the rules call for it, never in the Diary, and webMode auto beats an older chip OFF', async (t) => {
   assert.deepEqual(web(await run(t, { message: WEB, webMode: 'auto' })), ['web-search']);
-  assert.deepEqual(web(await run(t, { message: WEB })), ['web-search'], 'no mode at all is automatic');
-  assert.deepEqual(web(await run(t, { message: WEB, webChip: false })), ['web-search'], 'chip OFF is not a choice');
+  assert.deepEqual(web(await run(t, { message: WEB })), ['web-search'], 'no mode at all is automatic here (the front still marks an older client\'s turn)');
+  assert.deepEqual(web(await run(t, { message: WEB, webChip: true })), ['web-search'], 'an older client\'s chip ON');
+  assert.deepEqual(web(await run(t, { message: WEB, webMode: 'auto', webChip: false })), ['web-search'], 'webMode auto beats the older chip OFF');
   assert.deepEqual(web(await run(t, { message: 'summarise this paragraph', webMode: 'auto' })), []);
   assert.deepEqual(web(await run(t, { message: 'how did the Lakers do last night', webMode: 'auto' })), [], 'what only a model could judge is closed on Node');
   assert.deepEqual(web(await run(t, { message: WEB, webMode: 'auto', spaceId: 'diary-extras' })), [], 'never in the Diary on its own');
@@ -172,4 +173,37 @@ test('a follow-up inherits the web from a recent web search result, not past a p
   assert.deepEqual(web(await run(t, { message: 'and tomorrow?', history: hist('diary_search'), ...saved })), []);
   assert.deepEqual(web(await run(t, { message: 'and tomorrow?', history: hist('nc_list'), ...saved })), []);
   assert.deepEqual(web(await run(t, { message: 'and tomorrow?', history: hist('web_search'), webMode: 'off', ...saved })), []);
+});
+
+// T2 N1: an older client's `webChip:false` (no webMode) is still Off on a relayed turn, as on main: the front refuses
+// it, so Node must agree where the front let it through.
+test('an older client\'s chip OFF closes the web on a Node turn, even for web wording and a saved box', async (t) => {
+  const saved = { toolsMode: 'manual', projectToolboxes: ['core', 'web-search', 'web-crawl'] };
+  assert.deepEqual(web(await run(t, { message: WEB, webChip: false })), []);
+  assert.deepEqual(web(await run(t, { message: WEB, webChip: false, ...saved })), []);
+  assert.deepEqual(web(await run(t, { message: WEB, webChip: false, turnToolboxes: ['web-search'] })), [], 'a pick with the chip OFF is Off');
+});
+
+// T2 N2: the whole window is read; an unnamed tool result and any private result stop the carry. The window opens with
+// a message the rules call web wording, so only the tool results can stop it.
+test('a follow-up inherits no web past an unnamed tool result or a private result anywhere in the window', async (t) => {
+  const saved = { toolsMode: 'manual', projectToolboxes: ['core', 'web-search'] };
+  const U = { role: 'user', content: WEB };
+  const T = (name) => ({ role: 'tool', ...(name === undefined ? { tool_call_id: 'c1' } : { name }), content: 'synthetic' });
+  const follow = async (history) => web(await run(t, { message: 'and tomorrow?', history, webMode: 'auto', ...saved }));
+  assert.deepEqual(await follow([U, T('web_search')]), ['web-search'], 'the control');
+  assert.deepEqual(await follow([U]), ['web-search'], 'the control: the opening message alone');
+  assert.deepEqual(await follow([U, T(undefined)]), [], 'an unnamed result is not public');
+  assert.deepEqual(await follow([U, T('diary_search')]), [], 'a Diary result');
+  assert.deepEqual(await follow([U, T('nc_list'), T('web_search')]), [], 'private then web');
+  assert.deepEqual(await follow([U, T('web_search'), T('nc_list')]), [], 'web then private');
+  assert.deepEqual(await follow([U, T('web_search'), T(undefined)]), [], 'web then unnamed');
+});
+
+// T2 N3: the saved opt-out holds against a turn pick, and webMode on does not bring back a saved web-crawl opt-out.
+test('a saved web opt-out beats a turn pick, and webMode on keeps the saved web-crawl opt-out', async (t) => {
+  assert.deepEqual(web(await run(t, { message: 'summarise this paragraph', turnToolboxes: ['web-search'], prefs: { off: ['web-search'] } })), []);
+  const saved = { toolsMode: 'manual', projectToolboxes: ['core', 'web-search', 'web-crawl'] };
+  assert.deepEqual(web(await run(t, { message: 'summarise this paragraph', webMode: 'on', prefs: { off: ['web-crawl'] }, ...saved })), ['web-search']);
+  assert.deepEqual(web(await run(t, { message: 'summarise this paragraph', webMode: 'on', prefs: { off: ['web-search'] } })), ['web-search'], 'the saved web-search opt-out is the one On beats');
 });

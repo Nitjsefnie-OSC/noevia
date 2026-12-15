@@ -265,15 +265,19 @@ pub fn mark_with(user: &str, body: &[u8], facts: Facts) -> Option<Mark> {
     // L38 F8: the web choice is `webMode`, then an older client's chip ON, then the saved opt-out, then the
     // automatic one, and a turn Node serves has no web decision call: automatic is open only where the rules
     // alone call for the web. Anything else is closed here, as chip OFF was.
-    let choice = web_need::web_choice(body.get("webMode").as_str(), chip, facts.user_off);
+    let picked_web = matches!(body.get("turnToolboxes"), JValue::Arr(a) if a.iter().any(|t| t.as_str() == Some("web-search")));
+    let choice = web_need::relayed_choice(
+        body.get("webMode").as_str(),
+        chip,
+        facts.user_off,
+        picked_web,
+    );
     // The real Diary only: its own space or extras project, for an account that has the add-on on (a made-up
     // `spaceId` that merely starts with "diary" is an ordinary turn).
     let diary = facts.diary_enabled
         && (matches!(body.get("spaceId").as_str(), Some("diary" | "diary-extras"))
             || body.get("projectId").as_str()
                 == Some(chat_prepare::retrieval::DIARY_EXTRAS_PROJECT));
-    let picked =
-        choice == web_need::WebChoice::Auto && web_chip_on(chip, body.get("turnToolboxes"));
     let earlier = earlier_entries(&body);
     let kind_of = |name: &str| {
         if offers("web-search", name) {
@@ -284,7 +288,13 @@ pub fn mark_with(user: &str, body: &[u8], facts: Facts) -> Option<Mark> {
             web_need::ToolKind::Private
         }
     };
-    if picked || web_need::node_open(choice, message, &earlier, diary, &kind_of) {
+    // An older client's turn with no chip at all (no `webMode`, no pick, no saved opt-out) is marked whatever the
+    // wording says: its web calls are refused, as before the automatic decision. It is not an explicit OFF.
+    let silent_legacy = !matches!(body.get("webMode").as_str(), Some("on" | "off" | "auto"))
+        && chip.is_none()
+        && !picked_web
+        && !facts.user_off;
+    if !silent_legacy && web_need::node_open(choice, message, &earlier, diary, &kind_of) {
         return None;
     }
     let off = web_egress_off(Some(false), body.get("turnToolboxes"), message, &offers);
@@ -301,7 +311,7 @@ pub fn mark_with(user: &str, body: &[u8], facts: Facts) -> Option<Mark> {
     Some(Mark {
         id,
         off,
-        chip_off: choice == web_need::WebChoice::Off || chip == Some(false),
+        chip_off: choice == web_need::WebChoice::Off,
         ended: false,
     })
 }
@@ -315,7 +325,10 @@ fn earlier_entries(body: &JValue) -> Vec<web_need::Earlier<'_>> {
         .iter()
         .filter_map(|h| match h.get("role").as_str() {
             Some("user") => h.get("content").as_str().map(web_need::Earlier::User),
-            Some("tool" | "function") => h.get("name").as_str().map(web_need::Earlier::Tool),
+            // A tool result with no name (a bare `tool_call_id`) is not positively public: it stops the carry.
+            Some("tool" | "function") => Some(web_need::Earlier::Tool(
+                h.get("name").as_str().unwrap_or(""),
+            )),
             _ => None,
         })
         .collect()
@@ -656,8 +669,105 @@ mod tests {
         assert_eq!(refused(&user, "tavily_search"), None, "the turn ended");
     }
 
+    /// T2 N1: an older client's `webChip:false` with no `webMode` is Off on a relayed turn whatever the wording says
+    /// (it was refused on main), so a web-wording turn is marked and refused, not relayed.
+    /// An older client with no chip at all is marked but not an explicit OFF (it is relayed, as on main); a saved
+    /// opt-out, `webMode: off` and a legacy `webChip: false` are explicit.
+    #[test]
+    fn only_an_explicit_off_is_a_chip_off() {
+        // Web wording, so the rules alone would open the web: only the mark's own rule can hold these.
+        let b =
+            |f: &str| format!(r#"{{"message":"what's the weather in Osaka",{f}}}"#).into_bytes();
+        for (what, fields, facts, off) in [
+            ("no chip", r#""turnToolboxes":[]"#, Facts::default(), false),
+            (
+                "legacy chip off",
+                r#""webChip":false"#,
+                Facts::default(),
+                true,
+            ),
+            ("mode off", r#""webMode":"off""#, Facts::default(), true),
+            (
+                "saved opt-out",
+                r#""webMode":"auto""#,
+                Facts {
+                    user_off: true,
+                    diary_enabled: false,
+                },
+                true,
+            ),
+        ] {
+            let user = format!("{USER}-explicit-{what}");
+            let m = mark_with(&user, &b(fields), facts).unwrap_or_else(|| panic!("{what}: marked"));
+            assert_eq!(m.chip_off(), off, "{what}");
+            m.end();
+        }
+    }
+
+    #[test]
+    fn an_older_chip_off_is_off_even_for_web_wording() {
+        for (what, fields) in [
+            ("chip only", r#""webChip":false"#),
+            ("odd mode", r#""webMode":"bogus","webChip":false"#),
+            (
+                "pick and chip off",
+                r#""webChip":false,"turnToolboxes":["web-search"]"#,
+            ),
+        ] {
+            let user = format!("{USER}-legacy-{what}");
+            let b = format!(r#"{{"message":"what's the weather in Osaka",{fields}}}"#).into_bytes();
+            let m = mark(&user, &b).unwrap_or_else(|| panic!("{what}: must be marked"));
+            assert!(m.chip_off(), "{what}");
+            assert!(refused(&user, "tavily_search").is_some(), "{what}");
+            m.end();
+        }
+    }
+
+    /// T2 N2: the carry reads the whole window; an unnamed tool result and any private result stop it.
+    #[test]
+    fn a_private_or_unnamed_tool_result_anywhere_in_the_window_stops_the_web_carry() {
+        // The window opens with a message the rules call web wording, so only the tool results can stop the carry.
+        let hist = |tools: &str| {
+            format!(r#"{{"message":"and tomorrow?","webMode":"auto","history":[{{"role":"user","content":"what's the weather in Osaka"}},{tools}]}}"#).into_bytes()
+        };
+        let web = r#"{"role":"tool","name":"tavily_search","content":"x"}"#;
+        let diary = r#"{"role":"tool","name":"diary_search","content":"x"}"#;
+        let private = r#"{"role":"tool","name":"nc_list","content":"x"}"#;
+        let unnamed = r#"{"role":"tool","tool_call_id":"c1","content":"x"}"#;
+        assert!(
+            mark(USER, &hist(web)).is_none(),
+            "the control: a web result opens the carry"
+        );
+        for (what, tools) in [
+            ("unnamed", unnamed.to_string()),
+            ("diary", diary.to_string()),
+            ("private then web", format!("{private},{web}")),
+            ("web then private", format!("{web},{private}")),
+            ("web then unnamed", format!("{web},{unnamed}")),
+        ] {
+            let user = format!("{USER}-carry-{what}");
+            let m = mark(&user, &hist(&tools)).unwrap_or_else(|| panic!("{what}: must be marked"));
+            m.end();
+        }
+    }
+
+    /// T2 N3: a turn pick of the web box is On, but the saved opt-out beats it.
+    #[test]
+    fn a_turn_pick_is_on_and_the_saved_opt_out_beats_it() {
+        let b = br#"{"message":"summarise this paragraph","turnToolboxes":["web-search"]}"#;
+        assert!(mark(USER, b).is_none(), "a pick opens the web");
+        let facts = Facts {
+            user_off: true,
+            diary_enabled: false,
+        };
+        let user = format!("{USER}-pick-off");
+        let m = mark_with(&user, b, facts).expect("the saved opt-out beats a pick");
+        assert!(m.chip_off());
+        m.end();
+    }
+
     /// L38 F8: `webMode` is the choice; an automatic turn is open only where the rules call for the web, and never
-    /// in the Diary; the older chip OFF is no longer a choice.
+    /// in the Diary. An older client's chip OFF (no `webMode`) is still Off, as before (see the next test).
     #[test]
     fn the_web_mode_and_the_automatic_rule_decide_whether_a_node_turn_is_marked() {
         let weather = |fields: &str| {
@@ -669,7 +779,7 @@ mod tests {
         // On, or an automatic turn the rules open: not marked, even with the older chip OFF riding along.
         assert!(mark(USER, &weather(r#""webMode":"on""#)).is_none());
         assert!(mark(USER, &weather(r#""webMode":"auto""#)).is_none());
-        assert!(mark(USER, &weather(r#""webChip":false"#)).is_none());
+        assert!(mark(USER, &weather(r#""webMode":"auto","webChip":false"#)).is_none());
         assert!(mark(USER, &neutral(r#""webMode":"on""#)).is_none());
         // A follow-up inherits the web from a recent message the rules opened.
         let follow = br#"{"message":"and tomorrow?","webMode":"auto","history":[{"role":"user","content":"what's the weather in Osaka"},{"role":"assistant","content":"Sunny."}]}"#;
@@ -683,6 +793,7 @@ mod tests {
             ),
             ("rule no", neutral(r#""webMode":"auto""#)),
             ("no mode", neutral(r#""webChip":false"#)),
+            ("chip off, web wording", weather(r#""webChip":false"#)),
         ] {
             let user = format!("{USER}-mode-{what}");
             let m = mark(&user, &b).unwrap_or_else(|| panic!("{what} should be marked"));
@@ -696,7 +807,8 @@ mod tests {
     #[test]
     fn only_the_real_diary_of_an_account_with_the_add_on_closes_the_automatic_web() {
         let weather = |fields: &str| {
-            format!(r#"{{"message":"what's the weather in Osaka",{fields}}}"#).into_bytes()
+            format!(r#"{{"message":"what's the weather in Osaka","webMode":"auto",{fields}}}"#)
+                .into_bytes()
         };
         let on = Facts {
             diary_enabled: true,

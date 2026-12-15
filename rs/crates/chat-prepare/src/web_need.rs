@@ -78,6 +78,38 @@ pub fn web_choice(web_mode: Option<&str>, web_chip: Option<bool>, user_off: bool
     WebChoice::Auto
 }
 
+/// The web choice on a turn the front relays to Node: [`web_choice`], except that an older client's `webChip: false`
+/// with no recognised `webMode` is still Off (as before: its web egress is refused and the turn is held), and a pick
+/// of the web search box (`picked_web`: `turnToolboxes` names it, the chip not OFF) is On when nothing else chose.
+/// The person's saved opt-out beats a pick. An older client's turn with no chip at all is Auto here (Node offers by
+/// the rules); the front still marks it and refuses its web calls, as before (`web_chip_turns::mark_with`).
+pub fn relayed_choice(
+    web_mode: Option<&str>,
+    web_chip: Option<bool>,
+    user_off: bool,
+    picked_web: bool,
+) -> WebChoice {
+    let choice = web_choice(web_mode, web_chip, user_off);
+    if choice != WebChoice::Auto {
+        return choice;
+    }
+    if picked_web && web_chip != Some(false) {
+        return WebChoice::On;
+    }
+    if !matches!(web_mode, Some("auto")) && web_chip == Some(false) {
+        return WebChoice::Off;
+    }
+    WebChoice::Auto
+}
+
+/// Whether the person's saved opt-out lets web box `id` be offered on a turn with `choice`: only a turn's own On
+/// beats a saved opt-out, and only for Web search (offer.rs: `(WEB_SEARCH_BOX && web_chip == Some(true)) ||
+/// policy.allows`); a saved web-crawl opt-out holds even then.
+pub fn web_box_allowed(choice: WebChoice, id: &str, saved_off: &[String]) -> bool {
+    (id == tools_mode::WEB_SEARCH_BOX && choice == WebChoice::On)
+        || !saved_off.iter().any(|o| o == id)
+}
+
 /// The turn's `webChip` as the offer reads it ([`crate::offer::ToolTurn::web_chip`]): `Some(true)` opens the web
 /// search box, `Some(false)` is "no web egress" (every web box and web tool goes, as the old client's chip OFF
 /// did), `None` leaves the turn as it was saved. `auto_web` is [`Verdict::web`], read only for
@@ -120,8 +152,9 @@ pub enum ToolKind {
 /// same fail-closed default as Rust's "no answer". A follow-up the rules do not open inherits the web from the
 /// recent history, newest first, over the last [`CARRY_USER_TURNS`] user messages: a user message the rules open
 /// opens it, one about the person's own data stops the carry, a Diary tool result or a tool result that is not
-/// positively public stops it, and a result of a Web search tool opens it (as Node's `carriedPublicBoxes`). A
-/// current message about their own data inherits nothing. Node's `webOpenOnNode` is the same rule.
+/// positively public stops it, and a result of a Web search tool opens it (as Node's `carriedPublicBoxes`): the
+/// whole window is read, so a private result anywhere in it stops the carry whatever else it holds. A current
+/// message about their own data inherits nothing. Node's `webOpenOnNode` is the same rule.
 pub fn node_open(
     choice: WebChoice,
     message: &str,
@@ -141,7 +174,11 @@ pub fn node_open(
                 Stage1::No("personal") => return false,
                 _ => {}
             }
+            // The whole window, as Node's `carriedPublicBoxes` reads it (#1702): the web was in use in it, and
+            // nothing in it is the person's own data: a message about it, a Diary tool result, or any tool result
+            // that is not positively public (an unnamed one included).
             let mut users = 0;
+            let (mut saw_web, mut stop) = (false, false);
             for e in earlier.iter().rev() {
                 if users >= CARRY_USER_TURNS {
                     break;
@@ -150,24 +187,25 @@ pub fn node_open(
                     Earlier::User(m) => {
                         users += 1;
                         match stage1(m) {
-                            Stage1::Yes(_) => return true,
-                            Stage1::No("personal") => return false,
+                            Stage1::Yes(_) => saw_web = true,
+                            Stage1::No("personal") => stop = true,
                             _ => {}
                         }
                     }
                     Earlier::Tool(name) => {
                         if name.starts_with("diary_") {
-                            return false;
+                            stop = true;
+                            continue;
                         }
                         match tool_kind(name) {
-                            ToolKind::Web => return true,
+                            ToolKind::Web => saw_web = true,
                             ToolKind::Public => {}
-                            ToolKind::Private => return false,
+                            ToolKind::Private => stop = true,
                         }
                     }
                 }
             }
-            false
+            saw_web && !stop
         }
     }
 }
@@ -357,7 +395,7 @@ mod tests {
         let js_json::JValue::Arr(cases) = doc.get("cases") else {
             panic!("cases")
         };
-        assert!(cases.len() >= 30);
+        assert!(cases.len() >= 40);
         for c in cases {
             let name = c.get("name").as_str().unwrap();
             let choice = web_choice(
@@ -365,12 +403,28 @@ mod tests {
                 c.get("webChip").as_bool(),
                 c.get("userOff").as_bool().unwrap(),
             );
-            let expect = match c.get("choice").as_str().unwrap() {
+            let word = |v: &str| match v {
                 "on" => WebChoice::On,
                 "off" => WebChoice::Off,
                 _ => WebChoice::Auto,
             };
-            assert_eq!(choice, expect, "{name}");
+            assert_eq!(choice, word(c.get("choice").as_str().unwrap()), "{name}");
+            let picked = match c.get("turnToolboxes") {
+                js_json::JValue::Arr(a) => a.iter().any(|t| t.as_str() == Some("web-search")),
+                _ => false,
+            };
+            let relayed = relayed_choice(
+                c.get("webMode").as_str(),
+                c.get("webChip").as_bool(),
+                c.get("userOff").as_bool().unwrap(),
+                picked,
+            );
+            let want = c
+                .get("relayed")
+                .as_str()
+                .unwrap_or(c.get("choice").as_str().unwrap());
+            assert_eq!(relayed, word(want), "{name}: relayed");
+            let choice = relayed;
             let diary = c.get("diary").as_bool().unwrap();
             let earlier: Vec<Earlier<'_>> = match c.get("earlier") {
                 js_json::JValue::Arr(a) => a
@@ -399,6 +453,39 @@ mod tests {
                 c.get("open").as_bool().unwrap(),
                 "{name}"
             );
+        }
+    }
+
+    /// The box rows of the shared table: a turn's own On beats a saved opt-out for Web search only, and the rule is
+    /// the offer's (`(WEB_SEARCH_BOX && chip ON) || ToolPolicy::allows`).
+    #[test]
+    fn the_shared_web_box_rows_hold_and_match_the_offer() {
+        let doc = js_json::parse(include_str!("../tests/fixtures/web-choice.v1.json")).unwrap();
+        let js_json::JValue::Arr(rows) = doc.get("boxes") else {
+            panic!("boxes")
+        };
+        assert!(rows.len() >= 5);
+        for r in rows {
+            let name = r.get("name").as_str().unwrap();
+            let choice = match r.get("relayed").as_str().unwrap() {
+                "on" => WebChoice::On,
+                "off" => WebChoice::Off,
+                _ => WebChoice::Auto,
+            };
+            let id = r.get("box").as_str().unwrap();
+            let saved: Vec<String> = match r.get("savedOff") {
+                js_json::JValue::Arr(a) => a
+                    .iter()
+                    .filter_map(|x| x.as_str().map(str::to_owned))
+                    .collect(),
+                _ => vec![],
+            };
+            let want = r.get("allowed").as_bool().unwrap();
+            assert_eq!(web_box_allowed(choice, id, &saved), want, "{name}");
+            let policy = crate::offer::ToolPolicy::for_turn(false, vec![], saved.clone());
+            let offer = (id == tools_mode::WEB_SEARCH_BOX && choice == WebChoice::On)
+                || policy.allows(id, false);
+            assert_eq!(offer, want, "{name}: the offer's rule");
         }
     }
 
