@@ -29,6 +29,19 @@ if ! bash "$here/release-hooks.sh" stop; then
   [ -z "$ids" ] || timeout -k 5 60 "$DOCKER" stop -t 10 $ids >/dev/null
   timeout -k 5 60 bash "$here/cli-homes.sh" close || true
 fi
+# Last resort (T2): a mount that will not let go is detached lazily, so the backup sees an empty directory instead of
+# the plaintext. The LUKS mapping may stay open until whatever holds the mount lets go; a person must still look.
+detached=0
+if bash "$here/cli-homes.sh" status 2>&1 | grep -q 'mounted=yes'; then
+  echo "backup-prerun: the homes are still mounted: detaching them (umount -l) so the backup sees an empty directory" >&2
+  timeout -k 5 30 "${CLI_HOMES_UMOUNT:-umount}" -l "${CLI_HOMES_MNT:-/mnt/docker/appdata/cowork/cli-homes}" && detached=1
+fi
+if [ "$detached" = 1 ] && ! bash "$here/cli-homes.sh" status 2>&1 | grep -qE 'open=yes|mounted=yes'; then
+  msg="backup-check refused and the CLI homes would not unmount: they were detached lazily (umount -l), so the backup sees an empty directory; check the host and close them"
+  echo "backup-prerun: $msg" >&2
+  if [ -x "$NOTIFY" ]; then timeout 10 "$NOTIFY" -e "Noevia CLI homes" -s "CLI homes need attention" -d "$msg" -i alert >/dev/null 2>&1 || true; fi
+  exit 2
+fi
 if bash "$here/cli-homes.sh" status 2>&1 | grep -qE 'open=yes|mounted=yes'; then
   msg="backup-check refused and the CLI homes are STILL OPEN while Appdata Backup runs: stop the backup and close them"
   echo "backup-prerun: $msg" >&2

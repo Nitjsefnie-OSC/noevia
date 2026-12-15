@@ -396,6 +396,15 @@ printf '#!/bin/bash\necho "$*" >>"%s"\n' "$P/notify.log" >"$P/bin/notify"; chmod
 run env -C / PATH="$P/bin:$PATH" "${lenv[@]:1}" CLI_HOMES_DOCKER="$P/bin/docker" CLI_HOMES_BACKUP_CONFIG="$B/config.json" CLI_HOMES_MOUNTPOINT="$P/bin/mounted" \
   CLI_HOMES_UMOUNT="$P/bin/stuck" CLI_HOOKS_NOTIFY="$P/bin/notify" bash "$PR"
 check "pre-run: homes still mounted after every try: exit 2 and an alert" '[ $rc = 2 ] && grep -q "STILL OPEN" <<<"$out" && grep -q -- "-i alert" "$P/notify.log"'
+# A mount that refuses a normal umount is detached lazily as the last resort: the backup then sees an empty directory.
+: >"$P/mounted.state"; : >"$P/umount.log"; : >"$P/notify.log"
+printf '#!/bin/bash\n[ -e "%s" ]\n' "$P/mounted.state" >"$P/bin/mp-state"
+printf '#!/bin/bash\necho "$*" >>"%s"\nif [ "$1" = -l ]; then rm -f "%s"; exit 0; fi\nexit 1\n' "$P/umount.log" "$P/mounted.state" >"$P/bin/umount-lazy-only"
+chmod +x "$P/bin/mp-state" "$P/bin/umount-lazy-only"
+run env -C / PATH="$P/bin:$PATH" "${lenv[@]:1}" CLI_HOMES_DOCKER="$P/bin/docker" CLI_HOMES_BACKUP_CONFIG="$B/config.json" CLI_HOMES_MOUNTPOINT="$P/bin/mp-state" \
+  CLI_HOMES_UMOUNT="$P/bin/umount-lazy-only" CLI_HOOKS_NOTIFY="$P/bin/notify" bash "$PR"
+check "pre-run: a stuck mount is detached lazily (umount -l), so the backup sees an empty dir; still exit 2 and an alert" \
+  '[ $rc = 2 ] && grep -q "^-l " "$P/umount.log" && [ ! -e "$P/mounted.state" ] && grep -q "detached lazily" <<<"$out" && grep -q -- "-i alert" "$P/notify.log"'
 rm -f "$L/cli-homes.img"
 
 echo "test-cli-homes: $passes passed, $fails failed"
