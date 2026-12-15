@@ -272,5 +272,221 @@ fi
         self.assertIn('BIND_SOURCE_GUARD=off', (self.root / 'guard.log').read_text())
 
 
+PREFLIGHT = UP.parent
+
+
+@unittest.skipUnless(shutil.which('jq'), 'jq is required by the guard under test')
+class BindGuardReReview(BindSourceGuard):
+    """T2 re-review of the bind guard (M-A..M-D, I8). Reuses the harness of BindSourceGuard."""
+
+    def make_state(self, name='state', *, sentinel=False, data=False):
+        d = self.root / name
+        d.mkdir(exist_ok=True)
+        if sentinel:
+            (d / '.noevia-bind-id').write_text('id')
+        if data:
+            (d / 'data.bin').write_text('x')
+        return d
+
+    def web_binds(self, *sources_targets, ro=False):
+        self.config({'web': {'volumes': [{'type': 'bind', 'source': str(s), 'target': t, **({'read_only': True} if ro else {})}
+                                         for s, t in sources_targets]}})
+
+    def up_web(self, **kw):
+        return self.run_up('--', '-d', '--no-deps', 'web', **kw)
+
+    # ---- M-A: the variable has a default and the guard-off path still points at the real archive ----
+    def test_MA_guard_off_still_exports_the_optional_var(self):
+        arc = self.make_state('archive', sentinel=True, data=True)
+        self.optional_archive(arc)
+        self.config(self.arc_service())
+        r = self.up_web(env={'BIND_SOURCE_GUARD': 'off'})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(f'NOEVIA_ARCHIVE_SOURCE={arc}', self.config_text(), 'off must not leave the variable unset')
+        self.assertIn('BIND_SOURCE_GUARD=off', r.stderr)
+
+    def test_MA_guard_off_tolerates_a_broken_conf(self):
+        self.conf.write_text('frobnicate /x\noptional-var BAD=/y\n')
+        self.config({})
+        r = self.run_up(env={'BIND_SOURCE_GUARD': 'off'})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('ignoring', r.stderr)
+
+    # ---- M-B: an optional-var can never cover a required bind ----
+    def test_MB_optional_var_over_a_sentinel_path_is_refused(self):
+        state = self.make_state()
+        self.config({'web': {'volumes': [{'type': 'bind', 'source': '@ARC@', 'target': '/data'}]}})
+        for line in (f'sentinel {state}\noptional-var NOEVIA_STATE_SOURCE={state}\n',
+                     f'sentinel {state}\noptional-var NOEVIA_STATE_SOURCE={state}/\n',
+                     f'sentinel {state}\noptional-var NOEVIA_STATE_SOURCE={state}/sub\n',
+                     f'sentinel {state}/sub\noptional-var NOEVIA_STATE_SOURCE={state}\n'):
+            self.conf.write_text(line)
+            r = self.up_web()
+            self.assertEqual(r.returncode, 2, (line, r.stderr))
+            self.assertIn('covers the required (sentinel) path', r.stderr)
+            self.assertFalse(self.started(), line)
+        alias = self.root / 'state-alias'
+        alias.symlink_to(state)
+        self.conf.write_text(f'sentinel {state}\noptional-var NOEVIA_STATE_SOURCE={alias}\n')
+        self.assertEqual(self.up_web().returncode, 2, 'a symlink alias is the same directory')
+
+    def test_MB_optional_var_must_be_a_NOEVIA_SOURCE_name(self):
+        for name in ('COWORK_STATE_DIR', 'COMPOSE_FILE', 'PATH', 'NOEVIA_ARCHIVE', 'NOEVIA_x_SOURCE'):
+            self.conf.write_text(f'optional-var {name}=/x\n')
+            self.config({})
+            r = self.run_up()
+            self.assertEqual(r.returncode, 2, name + r.stderr)
+            self.assertIn('bad optional-var line', r.stderr)
+        self.conf.write_text('optional-var NOEVIA_MODEL_ARCHIVE_SOURCE=/x\n')
+        self.assertEqual(self.run_up().returncode, 0)
+
+    def test_MB_the_fallback_may_only_stand_in_for_a_read_only_mount(self):
+        arc = self.root / 'archive'  # missing: degraded
+        self.optional_archive(arc)
+        self.config({'web': {'volumes': [{'type': 'bind', 'source': '@ARC@', 'target': '/archive'}]}})  # writable
+        r = self.up_web()
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertIn('bind_fallback_not_read_only service=web', r.stderr)
+        self.assertFalse(self.started())
+        self.config(self.arc_service())
+        self.assertEqual(self.up_web().returncode, 0)
+
+    # ---- M-C: the fallback is checked before every use ----
+    def test_MC_a_fresh_fallback_is_created_empty_and_read_only(self):
+        self.optional_archive(self.root / 'gone')
+        self.config(self.arc_service())
+        self.assertEqual(self.up_web().returncode, 0)
+        fb = self.root / 'empty-bind'
+        self.assertEqual(list(fb.iterdir()), [])
+        self.assertEqual(oct(fb.stat().st_mode & 0o777), '0o555')
+
+    def test_MC_a_fallback_with_content_is_refused(self):
+        self.optional_archive(self.root / 'gone')
+        self.config(self.arc_service())
+        fb = self.root / 'empty-bind'
+        fb.mkdir()
+        (fb / 'fake-model.gguf').write_text('x')
+        (fb / '.noevia-bind-id').write_text('id')
+        fb.chmod(0o755)
+        r = self.up_web()
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn('bind_fallback_unsafe', r.stderr)
+        self.assertIn('not empty', r.stderr)
+        self.assertFalse(self.started())
+
+    def test_MC_a_writable_or_symlinked_fallback_is_refused(self):
+        self.optional_archive(self.root / 'gone')
+        self.config(self.arc_service())
+        fb = self.root / 'empty-bind'
+        fb.mkdir()
+        fb.chmod(0o755)
+        r = self.up_web()
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn('writable', r.stderr)
+        fb.rmdir()
+        real = self.root / 'real-empty'
+        real.mkdir()
+        real.chmod(0o555)
+        fb.symlink_to(real)
+        r = self.up_web()
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn('not a plain directory', r.stderr)
+        self.assertFalse(self.started())
+
+    # ---- M-D: sentinels match by real path ----
+    def test_MD_trailing_slash_symlink_alias_and_subdir_cannot_dodge_a_sentinel(self):
+        state = self.make_state()  # exists and is EMPTY: the Docker-created shape
+        alias = self.root / 'state-alias'
+        alias.symlink_to(state)
+        sub = state / 'web'
+        sub.mkdir()
+        cases = [(f'sentinel {state}/\n', state), (f'sentinel {state}\n', f'{state}/'), (f'sentinel {alias}\n', state),
+                 (f'sentinel {state}\n', alias), (f'sentinel {state}\n', sub), (f'sentinel {state}//\n', sub)]
+        for conf, bound in cases:
+            self.conf.write_text(conf)
+            self.web_binds((bound, '/m'))
+            r = self.up_web()
+            self.assertEqual(r.returncode, 3, (conf, bound, r.stderr))
+            self.assertIn('bind_sentinel_missing', r.stderr)
+            self.assertFalse(self.started())
+            if self.log.exists():
+                self.log.unlink()
+        # the same binds start once the sentinel directory holds its sentinel and data
+        (state / '.noevia-bind-id').write_text('id')
+        (state / 'data.bin').write_text('x')
+        for conf, bound in cases:
+            self.conf.write_text(conf)
+            self.web_binds((bound, '/m'))
+            self.assertEqual(self.up_web().returncode, 0, (conf, bound))
+
+    def test_MD_a_bind_next_to_a_sentinel_directory_is_not_caught(self):
+        state = self.make_state()
+        other = self.make_state('state-other')
+        self.conf.write_text(f'sentinel {state}\n')
+        self.web_binds((other, '/m'))
+        self.assertEqual(self.up_web().returncode, 0, 'a sibling whose name starts the same is not under the sentinel')
+
+    # ---- I8: required binds by container path (the shipped default) ----
+    def test_I8_sentinel_target_requires_the_sentinel_whatever_the_host_path(self):
+        state = self.make_state()
+        self.conf.write_text('sentinel-target /app/server/ui-data\n')
+        self.web_binds((state, '/app/server/ui-data'))
+        r = self.up_web()
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertIn('sentinel-target /app/server/ui-data', r.stderr)
+        (state / '.noevia-bind-id').write_text('id')
+        self.assertEqual(self.up_web().returncode, 3, 'sentinel alone is an emptied directory')
+        (state / 'data.bin').write_text('x')
+        self.assertEqual(self.up_web().returncode, 0)
+        other = self.make_state('other')
+        self.web_binds((other, '/elsewhere'))
+        self.assertEqual(self.up_web().returncode, 0, 'only the named mount point is required')
+
+    def test_I8_the_default_conf_refuses_an_empty_state_dir_after_install(self):
+        dest = self.root / 'installed'
+        r = subprocess.run(['bash', str(PREFLIGHT / 'install.sh'), str(dest)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue((dest / 'bind-guard.conf').is_file(), 'install ships the default conf')
+        web, diary = self.make_state('web'), self.make_state('diary')
+        self.config({'web': {'volumes': [{'type': 'bind', 'source': str(web), 'target': '/app/server/ui-data'}]},
+                     'diary': {'volumes': [{'type': 'bind', 'source': str(diary), 'target': '/app/data'}]}})
+        self.write_docker()
+        env = {k: v for k, v in os.environ.items() if not k.startswith('BIND_')}
+        env.update({'PATH': f'{self.root}{os.pathsep}{env["PATH"]}', 'QA_LOG': str(self.log), 'QA_CONFIG': str(self.cfg),
+                    'COWORK_PROJECT_DIR': str(self.project)})
+        up = lambda: subprocess.run(['bash', str(dest / 'up.sh'), '--', '-d'], env=env, capture_output=True, text=True, timeout=60)
+        r = up()
+        self.assertEqual(r.returncode, 3, 'default install, empty state dirs: ' + r.stderr)
+        self.assertIn('bind_sentinel_missing', r.stderr)
+        self.assertFalse(self.started())
+        for d in (web, diary):
+            (d / '.noevia-bind-id').write_text('id')
+            (d / 'data.bin').write_text('x')
+        r = up()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(self.started())
+
+    def test_I8_install_creates_the_fallback_and_never_touches_an_existing_conf(self):
+        dest = self.root / 'installed'
+        install = lambda: subprocess.run(['bash', str(PREFLIGHT / 'install.sh'), str(dest)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(install().returncode, 0)
+        fb = dest / 'empty-bind'
+        self.assertEqual(list(fb.iterdir()), [])
+        self.assertEqual(oct(fb.stat().st_mode & 0o777), '0o555')
+        (dest / 'bind-guard.conf').write_text('# mine\nsentinel /x\n')
+        r = install()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((dest / 'bind-guard.conf').read_text(), '# mine\nsentinel /x\n')
+        self.assertIn('kept the existing', r.stdout)
+        # a fallback that holds something is not installed over: nothing changes
+        fb.chmod(0o755)
+        (fb / 'x').write_text('x')
+        before = (dest / 'up.sh').stat().st_mtime_ns
+        r = install()
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn('not an empty directory', r.stderr)
+        self.assertEqual((dest / 'up.sh').stat().st_mtime_ns, before)
+
+
 if __name__ == '__main__':
     unittest.main()

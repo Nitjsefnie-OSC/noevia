@@ -14,6 +14,12 @@
 # Any other installed up.sh makes the install stop before anything is copied, naming the file; nothing
 # is changed. To replace it anyway, pass --replace-local-up-sh: the installed file is first kept as
 # up.sh.local-<UTC time>.bak beside it, so the local steps can be merged back into the new up.sh.
+#
+# Bind-source guard: the install also creates DEST/empty-bind (empty, root-owned when run as root, mode 0555), the
+# directory up.sh and archive-step.sh mount in place of a missing OPTIONAL mount, and copies bind-guard.conf.default
+# to DEST/bind-guard.conf when that file does not exist yet (an existing bind-guard.conf is the operator's and is never
+# touched). The default conf makes the web state and the Diary data REQUIRED binds: until the operator places a
+# .noevia-bind-id on the real data (see README.md), up.sh refuses to start them (exit 3).
 set -euo pipefail
 src="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 dest=""
@@ -69,6 +75,12 @@ if [[ -e "$dest/up.sh" || -L "$dest/up.sh" ]]; then
   fi
 fi
 
+empty_dir="$dest/empty-bind"
+if [[ -e "$empty_dir" || -L "$empty_dir" ]]; then
+  [[ -d "$empty_dir" && ! -L "$empty_dir" && -z "$(ls -A -- "$empty_dir" 2>/dev/null)" ]] \
+    || { echo "error: $empty_dir exists but is not an empty directory; it is mounted in place of missing data, so it must stay empty; not installing" >&2; exit 1; }
+fi
+
 mkdir -p "$dest"
 copied=()
 for f in "${required[@]}" ${optional[@]+"${optional[@]}"}; do
@@ -79,6 +91,22 @@ for f in "${required[@]}" ${optional[@]+"${optional[@]}"}; do
   mv -f "$dest/.$f.new" "$dest/$f"
   copied+=("$f")
 done
+if [[ ! -e "$empty_dir" ]]; then mkdir -p -- "$empty_dir"; fi
+chmod 0555 "$empty_dir"
+if [[ "$(id -u)" == 0 ]]; then
+  chown root:root "$empty_dir" 2>/dev/null || echo "warning: could not make $empty_dir root-owned" >&2
+else
+  echo "note: not running as root, so $empty_dir is owned by $(id -un); re-run install.sh as root on the Docker host to make it root-owned" >&2
+fi
+copied+=(empty-bind/)
+if [[ -f "$src/bind-guard.conf.default" ]]; then
+  if [[ -e "$dest/bind-guard.conf" ]]; then
+    echo "kept the existing $dest/bind-guard.conf (see $src/bind-guard.conf.default for the shipped default)"
+  else
+    cp "$src/bind-guard.conf.default" "$dest/.bind-guard.conf.new" && chmod 644 "$dest/.bind-guard.conf.new" && mv -f "$dest/.bind-guard.conf.new" "$dest/bind-guard.conf"
+    copied+=(bind-guard.conf)
+  fi
+fi
 for f in "${required[@]}"; do
   [[ -f "$dest/$f" ]] && cmp -s "$src/$f" "$dest/$f" || { echo "error: $dest/$f is missing or differs after install" >&2; exit 1; }
 done

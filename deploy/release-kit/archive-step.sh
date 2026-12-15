@@ -13,11 +13,16 @@
 #     deliberate first fill); a missing or empty source stops the step before the override is touched;
 #   * the archive must carry the sentinel file .noevia-bind-id (placed by the owner/operator, never by this script) and
 #     something besides it and README.PROTECTED, so a Docker-created empty directory is never taken for the archive;
-#   * the mount is written in long syntax with bind.create_host_path: false and its source is ${NOEVIA_ARCHIVE_SOURCE},
-#     which deploy/preflight/up.sh sets from an `optional-var` line in bind-guard.conf (written here, idempotently): when
-#     the archive later goes missing or loses its sentinel, up.sh starts web WITHOUT the archive (an empty fallback
-#     directory is mounted, the feature reads as unavailable), logs loudly and runs BIND_ALERT_CMD. A missing optional
-#     archive never keeps web down; required binds still refuse (bind_source_missing / bind_sentinel_missing);
+#   * the mount is written in long syntax with bind.create_host_path: false and its source is
+#     ${NOEVIA_ARCHIVE_SOURCE:-<empty-bind>}. deploy/preflight/up.sh sets the variable from an `optional-var` line in
+#     bind-guard.conf (written here, idempotently): when the archive later goes missing or loses its sentinel, up.sh starts
+#     web WITHOUT the archive (the empty fallback directory is mounted, the feature reads as unavailable), logs loudly and
+#     runs BIND_ALERT_CMD. A Compose call that does not go through up.sh (the release kit's `config`, Compose Manager, a
+#     daemon restart) does not set the variable: the default is the same empty directory, so nothing breaks, and web
+#     comes back WITHOUT the archive until it is recreated through up.sh. <empty-bind> is the directory install.sh
+#     creates beside up.sh (empty, root-owned, 0555); this script refuses to write the override unless it is empty and
+#     read-only. A missing optional archive never keeps web down; required binds still refuse (bind_source_missing /
+#     bind_sentinel_missing);
 #   * a failed recreate in apply restores the override and recreates web again; rollback is allowed at any hour, only
 #     apply is bound to the release window.
 set -euo pipefail
@@ -30,14 +35,23 @@ ST=${ARCHIVE_STATE:-/mnt/docker/appdata/cowork/release-prep/archive-step.state}
 UP=${ARCHIVE_UP:-/mnt/docker/appdata/cowork/tools/preflight/up.sh}
 WEB=${ARCHIVE_WEB_CONTAINER:-cowork-web-1}
 GUARD_CONF=${ARCHIVE_GUARD_CONF:-$(dirname "$UP")/bind-guard.conf}
+EMPTY=${ARCHIVE_EMPTY_DIR:-$(dirname "$UP")/empty-bind}
 SENT=.noevia-bind-id; VARNAME=NOEVIA_ARCHIVE_SOURCE
 ANCH='      - ${LLAMACPP_CACHE_DIR}:/cache:ro'; ENVANCH='      LLAMACPP_MODELS_PATH: /models'
 fail() { echo "archive_error=$1"; exit "${2:-1}"; }
+empty_ok() { # the fallback that stands in for the archive: a real directory, empty, no write bit for anyone
+  local m
+  [ -d "$EMPTY" ] && [ ! -L "$EMPTY" ] || fail "empty_bind_dir_missing $EMPTY (run deploy/preflight/install.sh; the override falls back to it when up.sh does not set the variable)"
+  [ -z "$(ls -A -- "$EMPTY" 2>/dev/null)" ] || fail "empty_bind_dir_not_empty $EMPTY (it would be mounted as the archive)"
+  m=$(ls -ld -- "$EMPTY" | cut -c1-10)
+  [ "${m:2:1}${m:5:1}${m:8:1}" = --- ] || fail "empty_bind_dir_writable $EMPTY ($m; chmod 0555 it, install.sh does)"
+}
 
 [ "$MODE" = rollback ] || { # rollback must work when the archive is already gone: it only removes the mount
   [ -n "$ARC" ] && [ "${ARC#/}" != "$ARC" ] || fail archive_dir_not_set_use_ARCHIVE_DIR_in_kit_conf 64
   [ -d "$ARC" ] || fail "archive_missing $ARC (not creating it; Docker would create it empty)"
   [ -f "$ARC/$SENT" ] || fail "archive_sentinel_missing $ARC/$SENT (not creating it; an operator places it on the real archive)"
+  empty_ok
   [ "${ARCHIVE_ALLOW_EMPTY:-0}" = 1 ] || [ -n "$(ls -A "$ARC" 2>/dev/null | grep -vxF -e "$SENT" -e README.PROTECTED || true)" ] || fail "archive_empty $ARC (refusing to mount an empty archive; ARCHIVE_ALLOW_EMPTY=1 for a deliberate first fill)"
 }
 if [ "$MODE" = apply ] && [ -z "${ARCHIVE_NO_WINDOW:-}" ]; then
@@ -45,8 +59,8 @@ if [ "$MODE" = apply ] && [ -z "${ARCHIVE_NO_WINDOW:-}" ]; then
 fi
 [ "$(grep -cxF "$ANCH" "$OVR")" = 1 ] && [ "$(grep -cxF "$ENVANCH" "$OVR")" = 1 ] || fail anchor_not_unique
 render() {
-  awk -v a="$ANCH" -v e="$ENVANCH" -v var="$VARNAME" '{print}
-    $0==a{print "      - type: bind"; print "        source: ${" var ":?set by up.sh from bind-guard.conf}"; print "        target: /archive"; print "        read_only: true"; print "        bind:"; print "          create_host_path: false"}
+  awk -v a="$ANCH" -v e="$ENVANCH" -v var="$VARNAME" -v emp="$EMPTY" '{print}
+    $0==a{print "      - type: bind";  print "        source: ${" var ":-" emp "}"; print "        target: /archive"; print "        read_only: true"; print "        bind:"; print "          create_host_path: false"}
     $0==e{print "      NOEVIA_MODEL_ARCHIVE_PATH: /archive"}' "$OVR"
 }
 health() { for _ in $(seq 1 40); do [ "$(docker inspect -f '{{.State.Health.Status}}' "$WEB" 2>/dev/null)" = healthy ] && return 0; sleep 3; done; return 1; }
@@ -55,10 +69,14 @@ set_conf() { # idempotent: exactly one optional-var line for the archive, nothin
   local tmp="$GUARD_CONF.new.$$"; mkdir -p "$(dirname "$GUARD_CONF")"
   { grep -v "^optional-var $VARNAME=" "$GUARD_CONF" 2>/dev/null || true; echo "optional-var $VARNAME=$ARC"; } >"$tmp" && mv "$tmp" "$GUARD_CONF"
 }
-undo() { cp -p "$B" "$OVR"; recreate >/dev/null 2>&1 || true; rm -f "$ST"; }
+unset_conf() { # the mount is gone: drop its optional-var line so up.sh stops reporting a degraded mount nobody uses
+  [ -f "$GUARD_CONF" ] || return 0
+  local tmp="$GUARD_CONF.new.$$"; { grep -v "^optional-var $VARNAME=" "$GUARD_CONF" || true; } >"$tmp" && mv "$tmp" "$GUARD_CONF"
+}
+undo() { cp -p "$B" "$OVR"; unset_conf; recreate >/dev/null 2>&1 || true; rm -f "$ST"; }
 case "$MODE" in
 dry) echo "DRY override diff:"; diff <(cat "$OVR") <(render) || true
-     echo "DRY: bind-guard.conf gets: optional-var $VARNAME=$ARC ($GUARD_CONF)"
+     echo "DRY: bind-guard.conf gets: optional-var $VARNAME=$ARC ($GUARD_CONF); the override falls back to $EMPTY"
      echo "DRY: web-only recreate via up.sh; web restarts=$(docker inspect -f '{{.RestartCount}}' "$WEB")";;
 apply) [ ! -e "$ST" ] || fail "already_applied_see_$ST"
      B=$OVR.bak-archive-$(date -u +%Y%m%dT%H%M%SZ); cp -p "$OVR" "$B"; echo "$B" > "$ST"; set_conf; render > "$OVR.new" && mv "$OVR.new" "$OVR"
@@ -68,6 +86,8 @@ apply) [ ! -e "$ST" ] || fail "already_applied_see_$ST"
      case "$chk" in *mount_ro_ok*) echo "$chk";; *) echo "archive_error=mount_check_failed (read-only archive with its sentinel not seen in web): rolling back"; undo; exit 1;; esac
      echo "archive=applied backup=$B restarts=$(docker inspect -f '{{.RestartCount}}' "$WEB")";;
 rollback) [ -f "$ST" ] || fail nothing_to_roll_back; B=$(cat "$ST"); [ -f "$B" ] || fail "backup_missing $B"
-     cp -p "$B" "$OVR"; recreate || fail web_recreate_failed_override_restored; health && rm -f "$ST" && echo "archive=rolled_back restarts=$(docker inspect -f '{{.RestartCount}}' "$WEB")";;
+     cp -p "$B" "$OVR"; unset_conf; recreate || fail web_recreate_failed_override_restored
+     health || fail web_not_healthy_after_rollback_override_restored
+     rm -f "$ST"; echo "archive=rolled_back restarts=$(docker inspect -f '{{.RestartCount}}' "$WEB")";;
 *) echo "usage: archive-step.sh dry|apply|rollback"; exit 64;;
 esac

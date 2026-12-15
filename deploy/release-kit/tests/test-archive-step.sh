@@ -30,6 +30,7 @@ if [ -n "${QA_UP_FAIL:-}" ]; then exit 1; fi
 if [ -n "${QA_UP_FAIL_ONCE:-}" ] && [ "$(wc -l <"$QA_UPLOG" | tr -d " ")" = 1 ]; then exit 1; fi
 U
 cp "$kit/archive-step.sh" "$work/k/"
+EMPTY="$work/empty-bind"; mkdir -p "$EMPTY"; chmod 555 "$EMPTY"   # what install.sh creates beside up.sh (ARCHIVE_UP is $work/up.sh)
 export PATH="$work/bin:$PATH" QA_UPLOG="$work/uplog" ARCHIVE_UP="$work/up.sh" ARCHIVE_STATE="$work/state" ARCHIVE_GUARD_CONF="$work/bind-guard.conf" ARCHIVE_NO_WINDOW=1
 mkovr() { cat >"$work/override.yml" <<'Y'
 services:
@@ -56,13 +57,16 @@ rm -f "$ARC/model.gguf"; : >"$ARC/.noevia-bind-id"; echo p >"$ARC/README.PROTECT
 run apply; check "empty archive (Docker-created shape): apply refuses, override untouched" '[ $rc = 1 ] && grep -q "archive_error=archive_empty" <<<"$out" && [ "$(cksum <"$ARCHIVE_OVERRIDE")" = "$before" ] && [ ! -e "$QA_UPLOG" ]'
 
 echo x >"$ARC/model.gguf"
-run dry; check "filled archive: dry prints a long-syntax mount with create_host_path false" '[ $rc = 0 ] && grep -q "create_host_path: false" <<<"$out" && grep -q "source: \${NOEVIA_ARCHIVE_SOURCE:?" <<<"$out" && grep -q "optional-var NOEVIA_ARCHIVE_SOURCE=$ARC" <<<"$out" && grep -q "NOEVIA_MODEL_ARCHIVE_PATH: /archive" <<<"$out"'
+run dry; check "filled archive: dry prints a long-syntax mount with create_host_path false" '[ $rc = 0 ] && grep -q "create_host_path: false" <<<"$out" && grep -qF "source: \${NOEVIA_ARCHIVE_SOURCE:-$EMPTY}" <<<"$out" && grep -q "optional-var NOEVIA_ARCHIVE_SOURCE=$ARC" <<<"$out" && grep -q "NOEVIA_MODEL_ARCHIVE_PATH: /archive" <<<"$out"'
 check "dry changed nothing" '[ "$(cksum <"$ARCHIVE_OVERRIDE")" = "$before" ] && [ ! -e "$QA_UPLOG" ] && [ ! -e "$work/bind-guard.conf" ]'
 run apply; check "filled archive: apply edits the override and recreates web once" '[ $rc = 0 ] && grep -q "archive=applied" <<<"$out" && grep -q "create_host_path: false" "$ARCHIVE_OVERRIDE" && [ "$(wc -l <"$QA_UPLOG" | tr -d " ")" = 1 ] && [ -s "$work/state" ]'
+check "M-A: the override has a DEFAULT for the variable (no :? that breaks every Compose call outside up.sh)" '! grep -q "NOEVIA_ARCHIVE_SOURCE:?" "$ARCHIVE_OVERRIDE" && grep -qF "NOEVIA_ARCHIVE_SOURCE:-$EMPTY}" "$ARCHIVE_OVERRIDE"'
+check "M-A: interpolated with the variable UNSET (a plain docker compose config), the source is the empty directory" 'src=$(sed -n "s/^ *source: \${NOEVIA_ARCHIVE_SOURCE:-\(.*\)}\$/\1/p" "$ARCHIVE_OVERRIDE") && [ "$src" = "$EMPTY" ] && [ -d "$src" ] && [ -z "$(ls -A "$src")" ]'
 check "apply wrote exactly one optional-var line for the archive" '[ "$(grep -c "^optional-var NOEVIA_ARCHIVE_SOURCE=$ARC\$" "$work/bind-guard.conf")" = 1 ]'
 run apply; check "a second apply is refused" '[ $rc = 1 ] && grep -q already_applied <<<"$out"'
 
 run rollback; check "rollback with the archive present works" '[ $rc = 0 ]'
+check "M-F: rollback drops the optional-var line (no stale BIND DEGRADED for a mount nobody uses)" '! grep -q "^optional-var NOEVIA_ARCHIVE_SOURCE=" "$work/bind-guard.conf"'
 run apply; [ $rc = 0 ] || echo "setup apply failed"
 rm -rf "$ARC"
 run rollback; check "rollback works with the archive gone and restores the override byte for byte" '[ $rc = 0 ] && grep -q "archive=rolled_back" <<<"$out" && [ "$(cksum <"$ARCHIVE_OVERRIDE")" = "$before" ]'
@@ -90,5 +94,33 @@ QA_EXEC_BAD=1 run apply; check "mount check failed in web: rolled back, override
 # a stale conf line pointing elsewhere is replaced, not duplicated
 mkovr; printf '%s\n' "optional-var NOEVIA_ARCHIVE_SOURCE=/old/place" "sentinel /srv/db" >"$work/bind-guard.conf"
 run apply; check "conf: stale archive line replaced, unrelated lines kept" '[ $rc = 0 ] && [ "$(grep -c "^optional-var NOEVIA_ARCHIVE_SOURCE=" "$work/bind-guard.conf")" = 1 ] && grep -q "^sentinel /srv/db\$" "$work/bind-guard.conf" && ! grep -q /old/place "$work/bind-guard.conf"'
+
+# M-C: the fallback directory must be empty, read-only and present before the override is written
+mkovr; before=$(cksum <"$ARCHIVE_OVERRIDE")
+chmod 755 "$EMPTY"; run apply
+check "M-C: a writable fallback directory: refused before the override is touched" '[ $rc = 1 ] && grep -q "archive_error=empty_bind_dir_writable" <<<"$out" && [ "$(cksum <"$ARCHIVE_OVERRIDE")" = "$before" ] && [ ! -e "$QA_UPLOG" ]'
+echo stale >"$EMPTY/fake-model.gguf"; chmod 555 "$EMPTY"; run apply
+check "M-C: a fallback directory with files in it: refused (it would be mounted as the archive)" '[ $rc = 1 ] && grep -q "archive_error=empty_bind_dir_not_empty" <<<"$out" && [ "$(cksum <"$ARCHIVE_OVERRIDE")" = "$before" ]'
+chmod 755 "$EMPTY"; rm -f "$EMPTY/fake-model.gguf"; chmod 555 "$EMPTY"; mv "$EMPTY" "$work/empty-moved"; run apply
+check "M-C: a missing fallback directory: refused, names install.sh" '[ $rc = 1 ] && grep -q "archive_error=empty_bind_dir_missing" <<<"$out" && grep -q install.sh <<<"$out" && [ "$(cksum <"$ARCHIVE_OVERRIDE")" = "$before" ]'
+run dry; check "M-C: dry refuses the same way" '[ $rc = 1 ] && grep -q empty_bind_dir_missing <<<"$out"'
+run rollback; check "M-C: rollback needs no fallback directory (only removes the mount)" '! grep -q empty_bind_dir <<<"$out"'
+mv "$work/empty-moved" "$EMPTY"
+# M-F: a failed apply leaves no optional-var line behind
+mkovr; QA_UP_FAIL_ONCE=1 run apply
+check "M-F: failed recreate: the optional-var line is removed again" '[ $rc = 1 ] && ! grep -q "^optional-var NOEVIA_ARCHIVE_SOURCE=" "$work/bind-guard.conf" 2>/dev/null'
+# M-G: web never healthy after the rollback: say so
+mkovr; run apply; [ $rc = 0 ] || echo "setup apply failed"
+cat >"$work/bin/docker" <<'D'
+#!/bin/bash
+case "$1" in inspect) case "$*" in *Health*) echo starting;; *RestartCount*) echo 0;; esac;; esac
+D
+cat >"$work/bin/sleep" <<'D'
+#!/bin/bash
+exit 0
+D
+chmod +x "$work/bin/sleep"
+run rollback
+check "M-G: web not healthy after rollback: exit 1 with a message, override restored, state kept" '[ $rc = 1 ] && grep -q "archive_error=web_not_healthy_after_rollback" <<<"$out" && [ -s "$work/state" ]'
 
 echo "archive-step tests: $passes passed, $fails failed"; [ "$fails" = 0 ]

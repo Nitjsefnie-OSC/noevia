@@ -3,7 +3,7 @@
 # here; any other installed up.sh carries local edits and the install refuses (see README.md).
 # Append the sha256 of up.sh (and the commit) whenever it changes; test_preflight_install_2113.py
 # fails until the current file is listed.
-2cb0a04bc7435cb10f59f2899254fbf62e5d4fcf60fd6373d10f146d8dd2283b  bind-source-guard 2026-12-15
+5edf33617759cc4134549a85128f53d1af8e2cb1eaa3700ee3098f1667aee0fb  bind-guard 2026-12-15
 6ccd9b3f27daefd6885540281f10acab52b90a47d8cab86e5f0bf8e47cab4ac2  c7b8420d 2026-10-17
 dad4dde38feba162c8724fc5b8b873ce910077095b69b1332335ff6172aaf9eb  6f0ba588 2026-10-15
 a72bf073d8acdddfbd106e0dd16e638728f851172861edfae80305660abe2b89  8b4b85d9 2026-10-12
@@ -12,4 +12,3 @@ e72f110760d0da9b84c4fc8d9891015fd377d88d12de16170f455689e0c1039c  d16c4210 2026-
 cf022e7279111d8b0f29162fd153c6936b1f99cbc8da66ada871c5509b7e757f  ff3d3bd9 2026-09-24
 36297f2536e0c2611ee324204efa20124dcdb4b2eb656a045a86e8239d500e10  dbf7fcd5 2026-09-15
 95c2033d0319bf1b5d3acc2489c00babc5bd9f930dac5311f69a71d6df4d61bb  325118ad 2026-09-13
-b26ed0206c1c4300a106630effb018a9621bf6b1ba8be8bdc8cb3a8ace7e0f87  bind-guard-sentinel-optional 2026-12-15

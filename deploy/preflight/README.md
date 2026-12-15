@@ -48,16 +48,33 @@ with none named, every service is checked.
 
 - A source that is really meant to be created on first start is listed, one absolute path per line, in
   `bind-source-allow.txt` beside `up.sh` (or `BIND_SOURCE_ALLOW_FILE`); `#` comments are allowed. It still warns.
-- `bind-guard.conf` beside `up.sh` (or `BIND_GUARD_CONF`), one directive per line, `#` comments allowed:
-  - `sentinel <abs path>`: a REQUIRED bind that must hold a `.noevia-bind-id` file and something besides it (and
-    `README.PROTECTED`). Missing or empty-looking: exit 3 `bind_sentinel_missing`. An operator places the sentinel;
-    nothing here creates it.
-  - `optional-var VAR=<abs path>`: the Compose files use `source: ${VAR}` for an OPTIONAL mount (the model archive).
-    When the path is missing or has no sentinel/contents, `VAR` is pointed at an empty fallback directory
-    (`BIND_FALLBACK_DIR`, default `empty-bind` beside `up.sh`) so the service still starts, without that data. This is
-    logged loudly to stderr and `BIND_GUARD_LOG` (default `bind-guard.log` beside `up.sh`) and passed to `BIND_ALERT_CMD`
-    (`$1` = the message; never fatal). A missing optional archive never keeps web down; required binds still refuse.
-- `BIND_SOURCE_GUARD=off` skips the check, says so on stderr and in `BIND_GUARD_LOG`. It needs `jq` and fails closed (exit 2) without it.
+- `bind-guard.conf` beside `up.sh` (or `BIND_GUARD_CONF`), one directive per line, `#` comments allowed. `install.sh` copies
+  `bind-guard.conf.default` there when no conf exists (an existing one is never touched), so a default install guards
+  the web state and the Diary data without any editing:
+  - `sentinel-target <container path>` / `sentinel <abs host path>`: a REQUIRED bind, named by where it is mounted
+    (the default conf names `/app/server/ui-data` and `/app/data`; their host paths differ per install) or by its host
+    path. It must hold a `.noevia-bind-id` file and something besides it (and `README.PROTECTED`). Missing or
+    empty-looking: exit 3 `bind_sentinel_missing`. Paths are compared by real path, so a trailing slash, a symlink alias
+    or a bind of a subdirectory cannot dodge a `sentinel`. An operator places the sentinel, once, on the real data
+    (`touch <state>/web/.noevia-bind-id <state>/diary/.noevia-bind-id`); nothing here creates it. **Upgrading an existing
+    installation:** place the sentinels before installing the default conf, or `up.sh` refuses to start web and Diary
+    (exit 3). A brand-new install starts once with `BIND_SOURCE_GUARD=off`, then places them.
+  - `optional-var NOEVIA_<NAME>_SOURCE=<abs path>`: the Compose files use `source: ${NOEVIA_<NAME>_SOURCE:-<empty-bind>}`
+    for an OPTIONAL read-only mount (the model archive). When the path is missing or has no sentinel/contents, the
+    variable is pointed at the empty fallback directory (`BIND_FALLBACK_DIR`, default `empty-bind` beside `up.sh`) so the
+    service still starts, without that data. This is logged loudly to stderr and `BIND_GUARD_LOG` (default
+    `bind-guard.log` beside `up.sh`) and passed to `BIND_ALERT_CMD` (`$1` = the message; never fatal). A missing optional
+    archive never keeps web down; required binds still refuse. Only `NOEVIA_*_SOURCE` names are accepted, an
+    `optional-var` that is, contains or sits under a `sentinel` path is refused (exit 2), and a bind whose source is the
+    fallback must be `read_only` (exit 3 `bind_fallback_not_read_only`).
+  - The fallback directory is created by `install.sh` (empty, root-owned when run as root, mode 0555) and checked before
+    every use: not a symlink, empty, no write bit. Anything else is refused (exit 2 `bind_fallback_unsafe`).
+- A Compose call that does not go through `up.sh` (the release kit's `config`, Compose Manager buttons and autostart, a daemon
+  restart, the nightly Appdata Backup restart) leaves `NOEVIA_ARCHIVE_SOURCE` unset, so the override's default, the same
+  empty directory, is used: nothing breaks, and web comes back WITHOUT the archive until it is recreated through `up.sh`.
+  With `create_host_path: false` a start that bypasses `up.sh` also fails if that default directory is gone, which is why
+  `archive-step.sh` refuses to write the override unless it exists.
+- `BIND_SOURCE_GUARD=off` skips the checks, says so on stderr and in `BIND_GUARD_LOG`, but still reads `optional-var` lines so an applied archive mount keeps pointing at the real archive. With the guard on, it needs `jq` and fails closed (exit 2) without it.
 - Mount archives and other irreplaceable data with the long syntax and `bind: {create_host_path: false}` so Compose
   refuses too (`deploy/release-kit/archive-step.sh` does).
 - Tests: `deploy/tests/test_bind_sources_preflight.py`.
