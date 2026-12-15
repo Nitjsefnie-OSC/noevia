@@ -39,7 +39,7 @@ function DialogContent({ className, children, onOpenAutoFocus, onCloseAutoFocus,
         {...props}
       >
         {children}
-        <DialogPrimitive.Close className="absolute top-3.5 right-3.5 flex size-8 items-center justify-center rounded-md bg-popover text-fg-muted hover:bg-hover hover:text-fg">
+        <DialogPrimitive.Close data-slot="dialog-close" className="absolute top-3.5 right-3.5 flex size-8 items-center justify-center rounded-md bg-popover text-fg-muted hover:bg-hover hover:text-fg">
           <XIcon className="size-4" />
           <span className="sr-only">{t('common.close')}</span>
         </DialogPrimitive.Close>

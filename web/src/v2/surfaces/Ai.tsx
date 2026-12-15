@@ -73,7 +73,7 @@ const DRIVER_ICONS: Record<string, LucideIcon> = {
 };
 
 // L31: on a phone the four tabs fit a 390 px screen (px-2.5) instead of clipping the last one at the edge.
-const TAB = 'inline-flex h-8 shrink-0 items-center whitespace-nowrap rounded-full px-3 max-md:px-2.5 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring';
+const TAB = 'inline-flex h-8 shrink-0 items-center justify-center whitespace-nowrap rounded-full px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:px-2.5 max-md:text-xs';
 const TAB_ON = 'bg-selected font-medium text-fg';
 const TAB_OFF = 'text-fg-muted transition-colors duration-fast hover:text-fg';
 
@@ -298,14 +298,20 @@ export function AiSurface({ embedded = false }: { embedded?: boolean } = {}) {
   // providers are not set up here. The Library, On <machine> and Available tabs of the Models view work without them.
   if (!enabled || hiddenBy404) {
     if (!libraryAvailable) return null;
+    const libraryOnly = (
+      <>
+        <header className="flex flex-col gap-2">
+          {!embedded && <h1 className="font-display text-display">{t('ai.tab.models')}</h1>}
+          <p data-providers-off className="max-w-prose text-sm text-fg-muted">{t('ai.libraryOnly.note')}</p>
+        </header>
+        <AiModels admin={isAdmin} catalogOn={catalogOn} machine={null} />
+      </>
+    );
+    if (embedded) return <div data-ai-embedded="" className="flex min-w-0 flex-col gap-6">{libraryOnly}</div>;
     return (
-      <SurfaceLayout title={embedded ? t('ai.tab.library') : t('ai.tab.models')}>
+      <SurfaceLayout title={t('ai.tab.models')}>
         <Column width="page" className="flex flex-col gap-6 py-10">
-          <header className="flex flex-col gap-2">
-            <h1 className="font-display text-display">{embedded ? t('ai.tab.library') : t('ai.tab.models')}</h1>
-            <p data-providers-off className="max-w-prose text-sm text-fg-muted">{t('ai.libraryOnly.note')}</p>
-          </header>
-          <AiModels admin={isAdmin} catalogOn={catalogOn} machine={null} />
+          {libraryOnly}
         </Column>
       </SurfaceLayout>
     );
@@ -340,9 +346,8 @@ export function AiSurface({ embedded = false }: { embedded?: boolean } = {}) {
       ? resolveProviderMachineName(selectedProvider, selectedDriver.id, machines)
       : null;
 
-  return (
-    <SurfaceLayout title={t('ai.page.title')}>
-      <Column width="page" className="flex flex-col gap-6 py-10">
+  const body = (
+    <>
         <header className="flex flex-col gap-2">
           {!embedded && <h1 className="font-display text-display">{t('ai.page.title')}</h1>}
           {scopeMachine ? (
@@ -358,7 +363,7 @@ export function AiSurface({ embedded = false }: { embedded?: boolean } = {}) {
         </header>
 
         <nav aria-label={t('ai.page.navAria')} className="flex flex-wrap items-center gap-4">
-          <span className="inline-flex w-fit max-w-full items-center gap-1 overflow-x-auto rounded-full bg-surface p-1 max-md:w-full max-md:justify-between">
+          <span data-ai-pill-tabs="" className="inline-flex w-fit max-w-full items-center gap-1 rounded-full bg-surface p-1 max-md:w-full max-md:flex-wrap max-md:gap-0.5 max-md:rounded-xl">
             <button
               type="button"
               data-ai-tab="providers"
@@ -649,18 +654,39 @@ export function AiSurface({ embedded = false }: { embedded?: boolean } = {}) {
           </div>
         </section>
         )}
+    </>
+  );
+
+  const wizard = (
+    <AddProviderDialog
+      open={wizardOpen}
+      onOpenChange={setWizardOpen}
+      drivers={drivers}
+      machines={machines}
+      prefill={wizardPrefill}
+      onCreated={async (created) => {
+        await reloadProvidersAndStatus(created?.id);
+      }}
+      renderDriverIcon={(icon, className) => <DriverIcon icon={icon} className={className} />}
+    />
+  );
+
+  // #3990: when embedded inside Models & connections, do not render a nested SurfaceLayout / second top bar.
+  if (embedded) {
+    return (
+      <div data-ai-embedded="" className="flex min-w-0 flex-col gap-6">
+        {body}
+        {wizard}
+      </div>
+    );
+  }
+
+  return (
+    <SurfaceLayout title={t('ai.page.title')}>
+      <Column width="page" className="flex flex-col gap-6 py-10">
+        {body}
       </Column>
-      <AddProviderDialog
-        open={wizardOpen}
-        onOpenChange={setWizardOpen}
-        drivers={drivers}
-        machines={machines}
-        prefill={wizardPrefill}
-        onCreated={async (created) => {
-          await reloadProvidersAndStatus(created?.id);
-        }}
-        renderDriverIcon={(icon, className) => <DriverIcon icon={icon} className={className} />}
-      />
+      {wizard}
     </SurfaceLayout>
   );
 }
