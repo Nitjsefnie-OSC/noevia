@@ -6,11 +6,11 @@
 # installer, auto-update off (the runner also sets DISABLE_AUTOUPDATER and AGY_CLI_DISABLE_AUTO_UPDATE).
 # A CLI whose pin is empty is simply not in the image (its row reads "Not installed").
 FROM rust:1.99-slim-bookworm@sha256:2c3a22f0a5533ea2dd5a16627bc841228151faa2d4de2644ac9987e4a2f1f2fa AS build
-# The rs/ subtree of one commit of this repo (main, after the sign-in fixes merged), staged by stage-rs-pins.sh as
+# The rs/ subtree of one commit of this repo (main with slice 3c, #3997), staged by stage-rs-pins.sh as
 # `git archive --prefix=noevia-rs-<ref>/ <ref>:rs` at that commit's time; NOEVIA_RS_SHA256 is that tar's sha256.
-ARG NOEVIA_RS_REF=404cecba0155cc3fe42ef73c5668a6753d21849e
+ARG NOEVIA_RS_REF=faaba8a232ae2631853597dc04d28ca503c29efd
 ARG NOEVIA_RS_SUBTREE=rs
-ARG NOEVIA_RS_SHA256=4f71b169d9d389672ac6c481184b2bf4db5debb8032166a5e5f59eb83cfcc99c
+ARG NOEVIA_RS_SHA256=176129ef7d3e90e9c1424a3802d139e784713d11215488088b13fc1b0350ba39
 ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never CARGO_BUILD_JOBS=2
 WORKDIR /src
 RUN --mount=type=bind,source=rs-pins,target=/pins \
@@ -36,10 +36,26 @@ RUN --mount=type=bind,source=cli-pins,target=/cli-pins \
       echo "${FREEBUFF_SHA256}  /cli-pins/freebuff-${FREEBUFF_VERSION}" | sha256sum -c -; \
       install -m 0755 "/cli-pins/freebuff-${FREEBUFF_VERSION}" /opt/noevia-cli/bin/freebuff; fi
 
+# The turn sidecar (sign-in slice 3a/3c, deploy/cli-runner/sidecar): Node 22.24.0 and the glue with its locked
+# dependencies (`npm ci --ignore-scripts`: every package by integrity from package-lock.json, nothing runs at install;
+# the same install CI's sidecar canary runs). Only src/ is copied: vendor/ is checked by check-vendor.sh and not used
+# yet. The runner starts it per account (config.rs: /opt/noevia-cli/node/bin/node, /opt/noevia-cli/sidecar/src/
+# server.mjs); without it a turn is refused as not installed. Turns stay off until `cliTurns`.
+FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS sidecar
+WORKDIR /opt/noevia-cli/sidecar
+COPY sidecar/package.json sidecar/package-lock.json ./
+# --omit=optional: the SDK's optional per-platform packages are its own bundled copies of Claude Code (about 460 MB);
+# the sidecar runs only the pinned /opt/noevia-cli/bin/claude (pathToClaudeCodeExecutable), so none of them is installed.
+RUN npm ci --ignore-scripts --omit=dev --omit=optional --no-audit --no-fund
+COPY sidecar/src ./src
+
 FROM debian:bookworm-slim@sha256:7c7b2c966bc9ee8cedfeef67e0e279108992c77681fa595db4a9d65c06ccc587 AS runtime
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
+# libstdc++6: the Node binary links it.
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libstdc++6 && rm -rf /var/lib/apt/lists/*
 COPY --from=build /src/target/release/cli-runner /usr/local/bin/cli-runner
 COPY --from=clis /opt/noevia-cli /opt/noevia-cli
+COPY --from=sidecar /usr/local/bin/node /opt/noevia-cli/node/bin/node
+COPY --from=sidecar /opt/noevia-cli/sidecar /opt/noevia-cli/sidecar
 # Root with only the capabilities compose.cli-runner.yaml adds; every CLI runs as its account's uid.
 USER 0:0
 ENTRYPOINT ["/usr/local/bin/cli-runner"]
