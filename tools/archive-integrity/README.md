@@ -49,7 +49,7 @@ change on the checking machine and waits for an explicit decision:
 ```sh
 mkdir -p ~/archive-integrity ~/.config ~/.config/systemd/user
 cp tools/archive-integrity/archive_integrity.py ~/archive-integrity/
-cp tools/archive-integrity/archive-integrity.env.example ~/.config/archive-integrity.env   # then edit it
+cp tools/archive-integrity/archive-integrity.env.example ~/.config/archive-integrity.env   # then edit it; absolute paths only (systemd does not expand %h or $HOME there)
 cp tools/archive-integrity/systemd/archive-integrity.* ~/.config/systemd/user/
 systemctl --user daemon-reload && systemctl --user enable --now archive-integrity.timer
 ```
