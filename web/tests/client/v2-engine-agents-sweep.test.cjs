@@ -131,11 +131,12 @@ test('tool list retry: LiveTools uses the capped rule and shows the stalled mess
   assert.ok(EN_GB['agents.tools.stillPreparing']);
 });
 
-// --- 6. Token usage sentence is translated and locale-formatted.
+// --- 6. Token usage sentence is translated and locale-formatted (standalone AgentsUsageCard rendered in Models > Usage).
 test('agents token usage: one translated sentence, numbers formatted in the interface locale', () => {
-  const home = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'v2', 'surfaces', 'AgentHome.tsx'), 'utf8');
-  assert.match(home, /t\('agents\.ctl\.tokens', \{ used: formatCount\(backend\.settings\.usedToday\), cap: formatCount\(backend\.settings\.dailyTokenCap\) \}\)/);
-  assert.doesNotMatch(home, /tokens today<\/span>/);
+  const usageCard = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'v2', 'surfaces', 'AgentsUsageCard.tsx'), 'utf8');
+  assert.match(usageCard, /t\('agents\.ctl\.tokens', \{ used: formatCount\(settings\.usedToday\), cap: formatCount\(settings\.dailyTokenCap\) \}\)/);
+  assert.doesNotMatch(usageCard, /tokens today<\/span>/);
+  assert.match(engine, /<AgentsUsageTodayCard \/>/, 'Engine.tsx mounts the extracted AgentsUsageTodayCard');
   assert.equal(EN_GB['agents.ctl.tokens'], '{used} of {cap} tokens today');
 });
 

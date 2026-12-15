@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
-  Archive, ArchiveRestore, ArrowLeft, Bot, BookOpen, LogOut, Cpu, Download, FolderInput, FolderKanban, LayoutGrid, ListFilter,
+  Archive, ArchiveRestore, ArrowLeft, Bot, BookOpen, LogOut, Cpu, Download, FolderInput, FolderKanban, Layers, LayoutGrid, ListFilter,
   MessageCircle, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Pencil, Pin, PinOff, Plus, Search, Settings, SlidersHorizontal, SquarePen, Trash2,
-  ChevronRight, Code2, FileText, Hash, Library, Users, type LucideIcon, Activity, ListChecks, Workflow, OctagonX, Play } from 'lucide-react';
+  ChevronRight, Code2, FileText, Hash, Library, Users, type LucideIcon, Activity, ListChecks, OctagonX, Play } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { plainError } from '../lib/errors';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../components/ui/tooltip';
@@ -24,9 +24,17 @@ import { useFeature } from '../data/features';
 import { FILTER_TAG_EVENT } from '../components/ChatLinks';
 import { currentRoute, go, goPath, useHashParts, useSubroute, useSurface, type Surface } from './routes';
 import { NoeviaMark } from '../components/NoeviaMark';
-import { DEFAULT_LAYOUT, visibleRailSections, type AgentRailEntry, type RailEntry } from './layout-model';
+import { visibleRailSections, type RailEntry } from './layout-model';
 import { useAgentStop } from './AgentStop';
-import { useRecentRuns } from './agent-recent';
+import { RECENT_RUNS, useRecentRuns } from './agent-recent';
+import {
+  createAgentChannel,
+  deleteAgentChannel,
+  isValidChannelName,
+  useAgentChannels,
+  type AgentChannel,
+} from '../data/agents-channels';
+import { useAgentsAvailable } from '../data/agents-availability';
 import { ARCHIVED_EVENT, takeArchivedRequest } from '../lib/entry-routes';
 import '../i18n/common';
 import '../i18n/shell';
@@ -35,7 +43,6 @@ import '../i18n/engine';
 import '../i18n/diary';
 import { surfaceLabel } from '../i18n/labels';
 import { WIRE_CODE_TASK_MODE } from '../../shared/legacy-wire-names';
-import type { Health } from '../data/workspaces';
 import { openPalette } from './CommandPalette';
 import type { RailMode } from './rail-mode';
 
@@ -398,11 +405,8 @@ function focusComposer(): void {
   requestAnimationFrame(tick);
 }
 
-/** What the Agents list needs from the shell: which embedded apps answer (Workflows shows only while n8n does), the Workflows row's switch, and whether Recent shows. */
+/** What the Agents list needs from the shell: whether the Sessions list shows. */
 export interface AgentNav {
-  health: Health;
-  /** Settings > Layout: whether the Workflows row shows (default: yes). */
-  items?: AgentRailEntry[];
   recent?: 'show' | 'hide';
 }
 
@@ -419,41 +423,277 @@ function ChatList({ surface, collapsed, rail, nav }: { surface: Surface | null; 
   );
 }
 
-/** Agents' list: the one New task entry lives in the primary slot above; here are Workflows (while n8n answers), the recent runs and the global Stop. */
+/** Isolated #Channels section inside the Agents rail: each channel owns its own backing store, memory namespace, persona, and worker lane. */
+function ChannelsList({
+  activeChannel,
+  runs,
+  onOpen,
+}: {
+  activeChannel: string | null;
+  runs: { channel: string; state: string }[];
+  onOpen: (name: string) => void;
+}) {
+  const t = useT();
+  const { channels, allowed, error } = useAgentChannels();
+  const [adding, setAdding] = useState(false);
+  const [nameDraft, setNameDraft] = useState('');
+  const [personaDraft, setPersonaDraft] = useState('');
+  const [formBusy, setFormBusy] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [filterQuery, setFilterQuery] = useState('');
+  const [confirmDelete, setConfirmDelete] = useState<AgentChannel | null>(null);
+
+  if (!allowed) return null;
+
+  const needle = filterQuery.trim().toLowerCase();
+  const visible = needle ? channels.filter((c) => c.name.toLowerCase().includes(needle)) : channels;
+
+  const submitCreate = async () => {
+    const clean = nameDraft.trim().toLowerCase();
+    if (!isValidChannelName(clean) || formBusy) return;
+    setFormBusy(true);
+    setFormError(null);
+    try {
+      const created = await createAgentChannel(clean, personaDraft);
+      setNameDraft('');
+      setPersonaDraft('');
+      setAdding(false);
+      onOpen(created.name);
+    } catch (e) {
+      setFormError(plainError(e, t('shell.make.channelsCreateError')));
+    } finally {
+      setFormBusy(false);
+    }
+  };
+
+  const confirmRemove = async (ch: AgentChannel) => {
+    setFormBusy(true);
+    setFormError(null);
+    try {
+      await deleteAgentChannel(ch.id);
+      if (activeChannel === ch.name) go('agents');
+    } catch (e) {
+      setFormError(plainError(e, t('shell.make.channelsDeleteError')));
+    } finally {
+      setFormBusy(false);
+    }
+  };
+
+  const channelStatus = (name: string): 'needs-input' | 'running' | null => {
+    const mine = runs.filter((r) => r.channel === name);
+    if (mine.some((r) => r.state === 'needs-input')) return 'needs-input';
+    if (mine.some((r) => r.state === 'running' || r.state === 'queued')) return 'running';
+    return null;
+  };
+
+  return (
+    <section aria-label={t('rail.agent.channels')} data-agent-channels-rail="" className="flex flex-col">
+      <SectionLabel
+        trailing={
+          <span className="flex items-center gap-0.5">
+            {channels.length > 0 && (
+              <button
+                type="button"
+                className={cn('icon-btn xs', filterOpen && 'bg-selected text-fg')}
+                aria-label={t('rail.agent.filterChannels')}
+                aria-pressed={filterOpen}
+                onClick={() => { setFilterOpen((o) => !o); setFilterQuery(''); }}
+              >
+                <Search className="i s" strokeWidth={1.6} />
+              </button>
+            )}
+            <button
+              type="button"
+              data-rail-add-channel=""
+              className="icon-btn xs"
+              aria-label={t('rail.agent.addChannel')}
+              aria-expanded={adding}
+              onClick={() => { setAdding((o) => !o); setFormError(null); }}
+            >
+              <Plus className="i s" strokeWidth={1.6} />
+            </button>
+          </span>
+        }
+      >
+        {t('rail.agent.channels')}
+      </SectionLabel>
+
+      {filterOpen && (
+        <label className="mx-1 mb-1 flex h-8 items-center gap-2 rounded-md bg-bg px-2 focus-within:ring-2 focus-within:ring-brand">
+          <Search className="size-3.5 shrink-0 text-fg-subtle" strokeWidth={1.75} />
+          <input
+            value={filterQuery}
+            onChange={(e) => setFilterQuery(e.target.value)}
+            placeholder={t('rail.agent.filterChannels')}
+            aria-label={t('rail.agent.filterChannels')}
+            className="min-w-0 flex-1 bg-transparent text-xs text-fg outline-none placeholder:text-fg-subtle"
+          />
+        </label>
+      )}
+
+      {adding && (
+        <form
+          data-rail-channel-form=""
+          onSubmit={(e) => { e.preventDefault(); void submitCreate(); }}
+          className="mx-1 mb-2 flex flex-col gap-1.5 rounded-lg bg-field p-2"
+        >
+          <input
+            autoFocus
+            maxLength={40}
+            data-rail-channel-name=""
+            value={nameDraft}
+            onChange={(e) => setNameDraft(e.target.value)}
+            placeholder={t('rail.agent.channelNamePlaceholder')}
+            aria-label={t('rail.agent.channelNamePlaceholder')}
+            className="h-7 rounded-sm bg-bg px-2 text-xs text-fg outline-none focus:ring-2 focus:ring-brand placeholder:text-fg-subtle"
+          />
+          <input
+            maxLength={4096}
+            data-rail-channel-persona=""
+            value={personaDraft}
+            onChange={(e) => setPersonaDraft(e.target.value)}
+            placeholder={t('rail.agent.channelPersonaPlaceholder')}
+            aria-label={t('rail.agent.channelPersonaPlaceholder')}
+            className="h-7 rounded-sm bg-bg px-2 text-xs text-fg outline-none focus:ring-2 focus:ring-brand placeholder:text-fg-subtle"
+          />
+          <div className="flex items-center gap-1.5">
+            <button
+              type="submit"
+              data-rail-channel-submit=""
+              disabled={formBusy || !isValidChannelName(nameDraft)}
+              className="btn sm ink flex-1"
+            >
+              {t('rail.agent.channelCreate')}
+            </button>
+            <button
+              type="button"
+              onClick={() => { setAdding(false); setFormError(null); }}
+              className="btn sm ghost"
+            >
+              {t('common.cancel')}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {formError && <p role="alert" className="px-2 py-1 text-xs text-danger">{formError}</p>}
+      {error && <p role="alert" className="px-2 py-1 text-xs text-danger">{error}</p>}
+
+      {visible.length === 0 ? (
+        <span className="px-2 py-1 text-xs text-fg-subtle">{t('rail.agent.channelsEmpty')}</span>
+      ) : (
+        visible.map((ch) => {
+          const st = channelStatus(ch.name);
+          const isCurrent = activeChannel === ch.name;
+          return (
+            <div key={ch.id} data-rail-channel-row={ch.name} className={cn(LIST_ROW, 'pr-1')}>
+              <a
+                href={`#/agents/channels/${encodeURIComponent(ch.name)}`}
+                data-rail-channel={ch.name}
+                aria-current={isCurrent ? 'page' : undefined}
+                onClick={(e) => { e.preventDefault(); onOpen(ch.name); }}
+                className="flex h-full min-w-0 flex-1 items-center gap-1.5 text-left"
+              >
+                <Hash className="size-3.5 shrink-0 text-fg-subtle" strokeWidth={1.75} aria-hidden />
+                <span className="ell">{ch.name}</span>
+                {st && (
+                  <span
+                    aria-hidden
+                    className={cn('ml-auto size-1.5 shrink-0 rounded-full', st === 'needs-input' ? 'bg-warning' : 'bg-brand')}
+                  />
+                )}
+              </a>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <button
+                    type="button"
+                    aria-label={t('rail.moreActions')}
+                    className="flex size-6 phone:min-h-touch phone:min-w-touch shrink-0 items-center justify-center rounded-sm text-fg-subtle opacity-0 transition-opacity duration-fast group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-hover hover:text-fg focus-visible:opacity-100 data-[state=open]:opacity-100 [@media(hover:none)]:opacity-100 max-md:opacity-100"
+                  >
+                    <MoreHorizontal className="size-3.5" strokeWidth={1.75} />
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start" side="right">
+                  <DropdownMenuItem
+                    data-rail-channel-delete={ch.name}
+                    onSelect={() => setConfirmDelete(ch)}
+                    className="text-danger"
+                  >
+                    <Trash2 /> {t('rail.agent.deleteChannel')}
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
+          );
+        })
+      )}
+
+      <AlertDialog open={confirmDelete !== null} onOpenChange={(o) => { if (!o) setConfirmDelete(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t('rail.agent.deleteChannelTitle', { name: confirmDelete?.name ?? '' })}</AlertDialogTitle>
+            <AlertDialogDescription>{t('rail.agent.deleteChannelBody')}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>
+            <AlertDialogAction onClick={() => { const target = confirmDelete; setConfirmDelete(null); if (target) void confirmRemove(target); }}>
+              {t('common.delete')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </section>
+  );
+}
+
+/** Agents' list: exact 3 top items (Everything in RailPrimary above, then Tasks and Make here), #Channels, Sessions, and Stop all agents. */
 function AgentsList({ surface, collapsed, agentNav, nav, onNavigate, stopFirst }: { surface: Surface | null; collapsed: boolean; agentNav: AgentNav; nav: Nav; onNavigate?: () => void; stopFirst?: boolean }) {
   const t = useT();
   const parts = useHashParts();
   const onAgents = surface === 'agents';
   const openRun = onAgents && parts[0] === 'tasks' && parts[1] ? parts[1] : null;
+  const activeChannel = onAgents && parts[0] === 'channels' && parts[1] ? parts[1].toLowerCase() : null;
+  const agentsAvailable = useAgentsAvailable();
   const recent = useRecentRuns();
   const stop = useAgentStop();
   const { needsYou } = useActiveTasks();
-  const workflowsOn = (agentNav.items ?? DEFAULT_LAYOUT.agentRail).some((e) => e.id === 'workflows' && e.visible);
+  const [showAllSessions, setShowAllSessions] = useState(false);
+
+  const visibleSessions = recent ? (showAllSessions ? recent : recent.slice(0, RECENT_RUNS)) : [];
+  const hasMoreSessions = Boolean(recent && recent.length > RECENT_RUNS);
+
   const stopSection = stop.shown && (
-        // The global Stop sits in the rail, outside the Agents page's own layout, so it is always one step away in Agents.
-        <section aria-label={t('rail.agent.controls')} data-agent-stop={stop.paused ? 'paused' : 'running'} className={cn('flex flex-col gap-0.5', stopFirst ? 'border-b border-border pb-3' : 'border-t border-border pt-3')}>
-          {stop.paused
-            ? <RailRow icon={Play} label={t('rail.agent.resume')} collapsed={collapsed} disabled={stop.busy} onClick={stop.resume}
-                trailing={<span className="text-xs text-warning">{t('rail.agent.pausedBadge')}</span>} />
-            : <RailRow icon={OctagonX} label={t('rail.agent.stop')} collapsed={collapsed} danger disabled={stop.busy} onClick={stop.askStop} />}
-          {!collapsed && <p role="status" className={cn('px-2 text-xs', stop.note?.tone === 'error' ? 'text-danger' : 'text-fg-subtle')}>{stop.note?.text ?? ''}</p>}
-          {stop.dialog}
-        </section>
+    // The global Stop sits in the rail, outside the Agents page's own layout, so it is always one step away in Agents.
+    <section aria-label={t('rail.agent.controls')} data-agent-stop={stop.paused ? 'paused' : 'running'} className={cn('flex flex-col gap-0.5', stopFirst ? 'border-b border-border pb-3' : 'border-t border-border pt-3')}>
+      {stop.paused
+        ? <RailRow icon={Play} label={t('rail.agent.resume')} collapsed={collapsed} disabled={stop.busy} onClick={stop.resume}
+            trailing={<span className="text-xs text-warning">{t('rail.agent.pausedBadge')}</span>} />
+        : <RailRow icon={OctagonX} label={t('rail.agent.stop')} collapsed={collapsed} danger disabled={stop.busy} onClick={stop.askStop} />}
+      {!collapsed && <p role="status" className={cn('px-2 text-xs', stop.note?.tone === 'error' ? 'text-danger' : 'text-fg-subtle')}>{stop.note?.text ?? ''}</p>}
+      {stop.dialog}
+    </section>
   );
   return (
     <>
       {stopFirst && stopSection}
-      {/* The task list is its own page (#/agents/tasks), a different one from New task, which is the Agents home with the composer. */}
+      {/* Exact 3 top items in Agents mode: Everything (RailPrimary above), Tasks (#/agents/tasks), Make (#/make). */}
       <RailRow icon={ListChecks} label={t('rail.agent.tasks')} collapsed={collapsed} active={onAgents && parts[0] === 'tasks' && !openRun}
         onClick={() => nav('agents', 'tasks')}
         trailing={needsYou > 0 ? <span aria-label={t('rail.waiting', { count: needsYou })} className="badge">{needsYou}</span> : null} />
-      {agentNav.health.n8n && workflowsOn && (
-        <RailRow icon={Workflow} label={t('rail.agent.workflows')} collapsed={collapsed} active={onAgents && parts[0] === 'workflows'} onClick={() => nav('agents', 'workflows')} />
+      <RailRow icon={LayoutGrid} label={t('shell.make.title')} collapsed={collapsed} active={surface === 'make'}
+        onClick={() => nav('make')} />
+      {!collapsed && agentsAvailable && (
+        <ChannelsList
+          activeChannel={activeChannel}
+          runs={recent ?? []}
+          onOpen={(name) => { goPath('agents', 'channels', name); onNavigate?.(); }}
+        />
       )}
-      {!collapsed && agentNav.recent !== 'hide' && recent && recent.length > 0 && (
-        <section aria-label={t('rail.recent')} data-agent-recent="" className="flex flex-col">
-          <div className="side-label"><span>{t('rail.recent')}</span></div>
-          {recent.map((r) => (
+      {!collapsed && agentNav.recent !== 'hide' && visibleSessions.length > 0 && (
+        <section aria-label={t('rail.agent.sessions')} data-agent-recent="" data-agent-sessions="" className="flex flex-col">
+          <div className="side-label"><span>{t('rail.agent.sessions')}</span></div>
+          {visibleSessions.map((r) => (
             <button key={r.id} type="button" data-recent-run={r.id} aria-current={openRun === r.id ? 'page' : undefined}
               onClick={() => { goPath('agents', 'tasks', r.id); onNavigate?.(); }}
               className="recent">
@@ -461,6 +701,16 @@ function AgentsList({ surface, collapsed, agentNav, nav, onNavigate, stopFirst }
               {r.createdAt ? <span className="end">{shortAge(r.createdAt)}</span> : null}
             </button>
           ))}
+          {hasMoreSessions && (
+            <button
+              type="button"
+              data-sessions-show-all=""
+              onClick={() => setShowAllSessions((v) => !v)}
+              className={cn(LIST_ROW, 'text-xs text-fg-subtle')}
+            >
+              <span className="ell">{showAllSessions ? t('rail.agent.showLessSessions') : t('rail.agent.showAllSessions')}</span>
+            </button>
+          )}
         </section>
       )}
       {!stopFirst && stopSection}
@@ -491,13 +741,14 @@ export function RailPrimary({ mode, collapsed, onNavigate }: { mode: RailMode; c
   const surface = useSurface();
   if (mode === 'diary') return null;
   const agents = mode === 'agents';
+  const onEverything = agents && surface === 'agents' && parts[0] !== 'tasks' && parts[0] !== 'workflows' && parts[0] !== 'channels';
   return (
     <RailRow
-      icon={SquarePen}
-      label={t(agents ? 'rail.agent.newTask' : 'rail.newChat')}
+      icon={agents ? Layers : SquarePen}
+      label={t(agents ? 'rail.agent.everything' : 'rail.newChat')}
       collapsed={collapsed}
       primary
-      active={agents && surface === 'agents' && parts[0] !== 'tasks' && parts[0] !== 'workflows'}
+      active={onEverything}
       onClick={() => { go(agents ? 'agents' : 'chat'); if (agents) focusComposer(); onNavigate?.(); }}
     />
   );

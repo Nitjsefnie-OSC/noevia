@@ -43,6 +43,7 @@ import { compactCount, usageGrid } from '../data/usage-grid';
 import { EngineCalibration } from './EngineCalibration';
 import { useEngineStatsState } from '../data/engine-status';
 import { usePolled } from '../data/poll';
+import { AgentsUsageTodayCard } from './AgentsUsageCard';
 import { useFeature } from '../data/features';
 import { Later, lazyNamed } from '../shell/lazy';
 
@@ -643,6 +644,7 @@ function RealUsage({ isAdmin = false }: { isAdmin?: boolean }) {
           </Button>
         </div>
       )}
+      {!activeAggregate && <AgentsUsageTodayCard />}
       <UsageBody key={activeAggregate ? 'all' : 'mine'} aggregate={activeAggregate} />
     </div>
   );

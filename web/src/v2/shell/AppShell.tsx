@@ -318,7 +318,7 @@ export function AppShell() {
               onToggle={() => (isTablet ? setTabletRailOpen(!tabletRailOpen) : setRailCollapsed(!railCollapsed))}
               onSettings={() => openSettingsPage()}
               livePanel={roomForPanel ? { open: livePanel, onToggle: () => setLivePanel(!livePanel) } : undefined}
-              agentNav={{ health, items: layout.agentRail, recent: layout.agentRecent }}
+              agentNav={{ recent: layout.agentRecent }}
               homeHref={homeHref}
             />
           )}
@@ -452,7 +452,7 @@ export function AppShell() {
                 <ScrollArea className="flex-1 px-2" data-history-rows="">
                   {/* The same rail as on a desktop: the mode's primary action and list. The modes themselves are in the bottom bar. */}
                   <RailPrimary mode={railMode} collapsed={false} onNavigate={() => setHistoryOpen(false)} />
-                  <RailList mode={railMode} surface={navSurface} collapsed={false} rail={layout.rail} agentNav={{ health, items: layout.agentRail, recent: layout.agentRecent }} onNavigate={() => setHistoryOpen(false)} stopFirst />
+                  <RailList mode={railMode} surface={navSurface} collapsed={false} rail={layout.rail} agentNav={{ recent: layout.agentRecent }} onNavigate={() => setHistoryOpen(false)} stopFirst />
                 </ScrollArea>
                 <div className="history-foot border-t border-border p-3"><ProfileButton collapsed={false} onSettings={() => { setHistoryOpen(false); openSettingsPage(); }} /></div>
               </SheetContent>
