@@ -2626,36 +2626,24 @@ async fn serve(
     );
     // L38 F8: the person's saved tool choices, and the turn's web search decided per request (no composer chip).
     let tool_prefs = server_account::tool_prefs(&user_dir);
-    // Diary turns reach this point only as the Diary-extras project (a `diary*` space is deferred to Core above).
-    let diary_context = project_for_prep
-        .is_some_and(|p| offer::is_diary_extras_project(p, retrieval::DIARY_EXTRAS_PROJECT));
-    let web_plan = web_need::plan(&web_need::Inputs {
-        web_mode: body.get("webMode").as_str(),
-        web_chip: body.get("webChip").as_bool(),
-        user_off: tool_prefs
-            .off
-            .iter()
-            .any(|id| id == chat_prepare::tools_mode::WEB_SEARCH_BOX),
-        diary_context,
-        compact,
-        has_web_box: cat
-            .boxes
+    let wiring = TurnToolWiring::new(
+        &body,
+        project_for_prep,
+        &tool_prefs,
+        cat.boxes
             .iter()
             .any(|b| b.id == chat_prepare::tools_mode::WEB_SEARCH_BOX),
+        compact,
         // A model whose template rejects tools gets none (unless an Automatic turn moves to one that takes them).
-        tools_possible: wants_auto || template_allows_tools(&model),
-    });
+        wants_auto || template_allows_tools(&model),
+    );
     let started = Instant::now();
-    let answer = if web_need::needs_model(&web_plan, message) {
+    let answer = if web_need::needs_model(&wiring.plan, message) {
         ask_web_need(app, message).await
     } else {
         None
     };
-    let web_decided = web_need::conclude(
-        &web_plan,
-        message,
-        answer.as_ref().map(|(id, c)| (id.as_str(), *c)),
-    );
+    let web_decided = wiring.decide(message, answer.as_ref().map(|(id, c)| (id.as_str(), *c)));
     if let Some(verdict) = web_decided.verdict {
         decision_logs.push((
             "web-need",
@@ -2671,11 +2659,7 @@ async fn serve(
     // What the offer and the tool gate read as the chip: ON opens the search box, OFF (and an automatic "no")
     // is no web egress at all.
     let web_chip = web_decided.chip;
-    let tool_policy = offer::ToolPolicy::for_turn(
-        diary_context,
-        tool_prefs.personal.clone(),
-        tool_prefs.off.clone(),
-    );
+    let tool_policy = wiring.policy.clone();
     let mapped_history = history::map_history(body.get("history"), HISTORY_CAP);
     let known_tool =
         |name: &str| PRIVATE_CORE_TOOLS.contains(&name) || cat.boxes.iter().any(|b| b.offers(name));
@@ -3531,6 +3515,56 @@ fn set_turn_fence(frame_fields: &mut [(String, JValue)], token: String) {
     }
 }
 
+/// L38 F8: what a turn's web decision and tool offer read, built in ONE place from the request body, the project
+/// and the person's saved tool choices. The server's turn reads the Diary flag, the web plan and the live tool
+/// policy only through this, so a test of it is a test of the live wiring (the call site holds none of them).
+struct TurnToolWiring {
+    /// How the web is decided: the person's choice and whether the automatic decision runs.
+    plan: web_need::Plan,
+    /// The live personal-tools gate (`ToolPolicy::for_turn`: gate on, the Diary flag, saved opt-ins and opt-outs).
+    policy: offer::ToolPolicy,
+}
+
+impl TurnToolWiring {
+    fn new(
+        body: &JValue,
+        project: Option<&JValue>,
+        prefs: &server_account::ToolPrefs,
+        has_web_box: bool,
+        compact: bool,
+        tools_possible: bool,
+    ) -> Self {
+        let diary_context = project
+            .is_some_and(|p| offer::is_diary_extras_project(p, retrieval::DIARY_EXTRAS_PROJECT));
+        let plan = web_need::plan(&web_need::Inputs {
+            web_mode: body.get("webMode").as_str(),
+            web_chip: body.get("webChip").as_bool(),
+            user_off: prefs
+                .off
+                .iter()
+                .any(|id| id == chat_prepare::tools_mode::WEB_SEARCH_BOX),
+            diary_context,
+            compact,
+            has_web_box,
+            tools_possible,
+        });
+        TurnToolWiring {
+            plan,
+            policy: offer::ToolPolicy::for_turn(
+                diary_context,
+                prefs.personal.clone(),
+                prefs.off.clone(),
+            ),
+        }
+    }
+
+    /// The last step of the web decision: the chip the offer and the tool gate read (an automatic "no" is a closed
+    /// web, never an unset chip) and the verdict for the decision log. `answer` as for [`web_need::conclude`].
+    fn decide(&self, message: &str, answer: Option<(&str, f64)>) -> web_need::Decided {
+        web_need::conclude(&self.plan, message, answer)
+    }
+}
+
 /// L38 F8: ask the decision service whether this message needs the web (`web.need`): `(selected id, confidence)`,
 /// or `None` for no answer (the service is unconfigured or down, it timed out or fell back). The message goes to
 /// the decision model only, which is local (the request forbids a cloud backend).
@@ -4058,6 +4092,188 @@ mod fallback_3505_tests {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    fn body(json: &str) -> JValue {
+        wtf16::parse(json).unwrap()
+    }
+    fn diary_project() -> JValue {
+        JValue::obj([("id", JValue::from(retrieval::DIARY_EXTRAS_PROJECT))])
+    }
+    fn prefs(personal: &[&str], off: &[&str]) -> server_account::ToolPrefs {
+        server_account::ToolPrefs {
+            personal: personal.iter().map(|s| s.to_string()).collect(),
+            off: off.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+    fn wire(b: &str, project: Option<&JValue>, p: &server_account::ToolPrefs) -> TurnToolWiring {
+        TurnToolWiring::new(&body(b), project, p, true, false, true)
+    }
+
+    /// L38 F8 T2 round 2: the call site holds none of the three wirings, so only the helper can regress them.
+    #[test]
+    fn the_server_reads_the_diary_flag_the_plan_and_the_policy_only_through_the_wiring() {
+        let src = include_str!("chat_prepare_native.rs");
+        let live = &src[..src.find("#[cfg(test)]").unwrap()];
+        for needle in [
+            "ToolPolicy::for_turn(",
+            "web_need::Inputs {",
+            "get(\"webChip\")",
+            "get(\"webMode\")",
+            "is_diary_extras_project(",
+            "web_need::conclude(",
+        ] {
+            assert_eq!(
+                live.matches(needle).count(),
+                1,
+                "{needle} only in the wiring"
+            );
+        }
+        for never in ["ToolPolicy {", "personal_gate", "personal_on:"] {
+            assert_eq!(
+                live.matches(never).count(),
+                0,
+                "{never} is built by the wiring's callee only"
+            );
+        }
+        assert!(live.contains("TurnToolWiring::new("));
+        assert!(live.contains("wiring.decide("));
+        assert!(live.contains("wiring.policy"));
+    }
+
+    #[test]
+    fn the_diary_flag_and_the_policy_follow_the_diary_extras_project_only() {
+        let d = diary_project();
+        let other = JValue::obj([("id", JValue::from("some-project"))]);
+        let in_diary = wire("{}", Some(&d), &prefs(&[], &[]));
+        assert!(in_diary.policy.diary_context);
+        // The Diary turn offers the Diary box without a pick; a project turn does not.
+        assert!(in_diary.policy.allows("diary", false));
+        for project in [Some(&other), None] {
+            let w = wire("{}", project, &prefs(&[], &[]));
+            assert!(!w.policy.diary_context);
+            assert!(!w.policy.allows("diary", false));
+            assert!(
+                w.policy.allows("diary", true),
+                "a turn or project pick still offers it"
+            );
+        }
+    }
+
+    #[test]
+    fn the_policy_is_the_live_gate_with_the_persons_saved_choices() {
+        let w = wire(
+            "{}",
+            None,
+            &prefs(&["gdrive"], &["storage-files", "web-search"]),
+        );
+        assert!(w.policy.personal_gate);
+        assert!(w.policy.allows("gdrive", false), "a saved opt-in opens it");
+        assert!(
+            !w.policy.allows("nextcloud-files", false),
+            "the default is off outside the Diary"
+        );
+        assert!(
+            !w.policy.allows("storage-files", true),
+            "a saved opt-out beats even a pick"
+        );
+        assert!(w.policy.allows("core", false));
+        assert!(!w.policy.allows("web-search", false));
+    }
+
+    #[test]
+    fn the_plan_reads_webmode_then_the_chip_then_the_saved_opt_out() {
+        use web_need::WebChoice::{Auto, Off, On};
+        let none = prefs(&[], &[]);
+        assert_eq!(wire("{}", None, &none).plan.choice, Auto);
+        assert_eq!(
+            wire(r#"{"webMode":"on","webChip":false}"#, None, &none)
+                .plan
+                .choice,
+            On
+        );
+        assert_eq!(
+            wire(r#"{"webMode":"off","webChip":true}"#, None, &none)
+                .plan
+                .choice,
+            Off
+        );
+        assert_eq!(wire(r#"{"webChip":true}"#, None, &none).plan.choice, On);
+        assert_eq!(
+            wire(r#"{"webChip":false}"#, None, &none).plan.choice,
+            Auto,
+            "chip OFF alone is no choice"
+        );
+        assert_eq!(
+            wire("{}", None, &prefs(&[], &["web-search"])).plan.choice,
+            Off
+        );
+        assert_eq!(
+            wire(r#"{"webMode":"on"}"#, None, &prefs(&[], &["web-search"]))
+                .plan
+                .choice,
+            On
+        );
+    }
+
+    #[test]
+    fn the_automatic_decision_runs_only_where_it_can_matter() {
+        let none = prefs(&[], &[]);
+        let d = diary_project();
+        let run = |project: Option<&JValue>, web_box: bool, compact: bool, tools: bool| {
+            TurnToolWiring::new(&body("{}"), project, &none, web_box, compact, tools)
+                .plan
+                .evaluate
+        };
+        assert!(run(None, true, false, true));
+        assert!(!run(Some(&d), true, false, true), "never in the Diary");
+        assert!(
+            !run(None, false, false, true),
+            "no web box in the catalogue"
+        );
+        assert!(!run(None, true, true, true), "a compaction turn");
+        assert!(
+            !run(None, true, false, false),
+            "a model that takes no tools"
+        );
+    }
+
+    #[test]
+    fn the_chip_the_offer_reads_is_the_decided_one_never_the_raw_body_chip() {
+        let none = prefs(&[], &[]);
+        // Automatic, the rules say no web: the chip is OFF (closed), not unset.
+        let w = wire("{}", None, &none);
+        assert_eq!(
+            w.decide("tell me a story about a fox", None).chip,
+            Some(false)
+        );
+        // Automatic with a clear web message: ON.
+        assert_eq!(
+            w.decide("what's the weather in Osaka today", None).chip,
+            Some(true)
+        );
+        // A webMode on / off wins over a chip the body also carries.
+        assert_eq!(
+            wire(r#"{"webMode":"on","webChip":false}"#, None, &none)
+                .decide("hi", None)
+                .chip,
+            Some(true)
+        );
+        assert_eq!(
+            wire(r#"{"webMode":"off","webChip":true}"#, None, &none)
+                .decide("weather in Osaka", None)
+                .chip,
+            Some(false)
+        );
+        // The Diary never opens the web by itself.
+        let d = diary_project();
+        assert_eq!(
+            wire("{}", Some(&d), &none)
+                .decide("what's the weather in Osaka today", None)
+                .chip,
+            Some(false)
+        );
+    }
+
     #[test]
     fn port6g_turn_fence_helpers_fail_closed() {
         let tok = "0123456789abcdef0123456789abcdef".to_owned();
