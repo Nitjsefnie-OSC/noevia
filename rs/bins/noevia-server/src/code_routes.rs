@@ -1381,7 +1381,10 @@ mod tests {
             r#"{"repository":"r","prompt":"m","clientSentAt":1797240063000,"clientTimeZone":"Australia/Sydney"}"#
         );
         let plain = js_json::parse(r#"{"repository":"r","message":"m"}"#).unwrap();
-        assert_eq!(js_json::stringify(&cowork_body(&plain)).unwrap(), r#"{"repository":"r","prompt":"m"}"#);
+        assert_eq!(
+            js_json::stringify(&cowork_body(&plain)).unwrap(),
+            r#"{"repository":"r","prompt":"m"}"#
+        );
     }
 
     /// #838: the Debug of the Code settings never prints credentials in the sandbox or verifier address

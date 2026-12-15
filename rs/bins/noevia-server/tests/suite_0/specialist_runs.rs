@@ -1674,29 +1674,82 @@ async fn features_endpoint_reports_specialist_runs_true() {
 #[tokio::test]
 async fn features_endpoint_reports_agents_only_for_an_allowed_account() {
     let off = rig().await;
-    let res = send(off.addr, "GET", "/api/features", COOKIE_A, None, Csrf::Valid, &[]).await;
+    let res = send(
+        off.addr,
+        "GET",
+        "/api/features",
+        COOKIE_A,
+        None,
+        Csrf::Valid,
+        &[],
+    )
+    .await;
     assert_eq!(res.status, 200, "body={}", res.body);
     assert_eq!(res.json["flags"]["agents"], false, "switch off");
 
     let r = rig_with(&[("NOEVIA_AGENTS_FEED", "1")]).await;
     for cookie in [COOKIE_A, COOKIE_B] {
-        let res = send(r.addr, "GET", "/api/features", cookie, None, Csrf::Valid, &[]).await;
+        let res = send(
+            r.addr,
+            "GET",
+            "/api/features",
+            cookie,
+            None,
+            Csrf::Valid,
+            &[],
+        )
+        .await;
         assert_eq!(res.status, 200, "body={}", res.body);
-        assert_eq!(res.json["flags"]["agents"], false, "not allowed yet: {cookie}");
+        assert_eq!(
+            res.json["flags"]["agents"], false,
+            "not allowed yet: {cookie}"
+        );
     }
-    let store = &r.app.agents.as_ref().expect("agents service with the switch on").store;
+    let store = &r
+        .app
+        .agents
+        .as_ref()
+        .expect("agents service with the switch on")
+        .store;
     let mut admin = store.admin().unwrap();
     admin.enabled = true;
     admin.allowed_users = vec![USER_A.to_owned()];
     store.put_admin(&admin).unwrap();
-    let a = send(r.addr, "GET", "/api/features", COOKIE_A, None, Csrf::Valid, &[]).await;
+    let a = send(
+        r.addr,
+        "GET",
+        "/api/features",
+        COOKIE_A,
+        None,
+        Csrf::Valid,
+        &[],
+    )
+    .await;
     assert_eq!(a.json["flags"]["agents"], true, "A is allowed");
-    let b = send(r.addr, "GET", "/api/features", COOKIE_B, None, Csrf::Valid, &[]).await;
+    let b = send(
+        r.addr,
+        "GET",
+        "/api/features",
+        COOKIE_B,
+        None,
+        Csrf::Valid,
+        &[],
+    )
+    .await;
     assert_eq!(b.json["flags"]["agents"], false, "B is not allowed");
 
     admin.enabled = false;
     store.put_admin(&admin).unwrap();
-    let a = send(r.addr, "GET", "/api/features", COOKIE_A, None, Csrf::Valid, &[]).await;
+    let a = send(
+        r.addr,
+        "GET",
+        "/api/features",
+        COOKIE_A,
+        None,
+        Csrf::Valid,
+        &[],
+    )
+    .await;
     assert_eq!(a.json["flags"]["agents"], false, "disabled: nobody");
 }
 

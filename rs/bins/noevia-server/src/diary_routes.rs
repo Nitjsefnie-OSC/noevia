@@ -253,10 +253,20 @@ async fn tag_suggestions(app: &Arc<App>, req: Request<Body>, path: String) -> Re
     let limited = app
         .llm_rate
         .lock()
-        .map(|mut r| r.limited(&format!("diary-tags:{user}"), 30, 60_000, identity::now_ms()))
+        .map(|mut r| {
+            r.limited(
+                &format!("diary-tags:{user}"),
+                30,
+                60_000,
+                identity::now_ms(),
+            )
+        })
         .unwrap_or(false);
     if limited {
-        return error(429, "Too many tag suggestions. Wait a minute and try again.");
+        return error(
+            429,
+            "Too many tag suggestions. Wait a minute and try again.",
+        );
     }
     let object = match read_object(body, 4096).await {
         Ok(o) => o,

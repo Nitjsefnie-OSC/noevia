@@ -70,7 +70,9 @@ async fn sidecar(answer: Answer) -> (String, Log) {
                             String::from_utf8_lossy(&body.collect().await.unwrap().to_bytes())
                                 .into_owned();
                         let path = parts.uri.path().to_owned();
-                        seen.lock().unwrap().push(format!("{user} {} {path}", parts.method));
+                        seen.lock()
+                            .unwrap()
+                            .push(format!("{user} {} {path}", parts.method));
                         let (status, text) = answer(&user, &path, &body);
                         Ok::<_, Infallible>(
                             hyper::Response::builder()
@@ -163,7 +165,10 @@ async fn call(
     let mut req = Request::builder().method(method).uri(PATH);
     if let Some(session) = session {
         req = req
-            .header("cookie", format!("cowork_session={session}; cowork_csrf={CSRF}"))
+            .header(
+                "cookie",
+                format!("cowork_session={session}; cowork_csrf={CSRF}"),
+            )
             .header("x-csrf-token", CSRF)
             .header("origin", ORIGIN);
     }
@@ -171,12 +176,19 @@ async fn call(
         peer: "127.0.0.1:1".parse().unwrap(),
         local: Some("127.0.0.1:8021".parse().unwrap()),
     };
-    diary_routes::serve(app, conn, req.body(Body::from(body.to_owned())).unwrap(), PATH.into()).await
+    diary_routes::serve(
+        app,
+        conn,
+        req.body(Body::from(body.to_owned())).unwrap(),
+        PATH.into(),
+    )
+    .await
 }
 
 async fn json(res: axum::http::Response<Body>) -> (StatusCode, String, serde_json::Value) {
     let status = res.status();
-    let text = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    let text =
+        String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
     let value = serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
     (status, text, value)
 }
@@ -198,7 +210,8 @@ async fn it_needs_a_signed_in_account_with_the_diary_and_a_post() {
     let app = app(dir.path(), &base);
     let (status, ..) = json(call(&app, "POST", None, r#"{"path":"ada.md"}"#).await).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    let (status, text, _) = json(call(&app, "POST", Some(BEN_SESSION), r#"{"path":"ada.md"}"#).await).await;
+    let (status, text, _) =
+        json(call(&app, "POST", Some(BEN_SESSION), r#"{"path":"ada.md"}"#).await).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(text, r#"{"error":"Diary add-on is disabled"}"#);
     let (status, ..) = json(call(&app, "GET", Some(ADA_SESSION), "").await).await;
@@ -212,12 +225,16 @@ async fn it_suggests_tags_from_the_callers_own_saved_file() {
     seed(dir.path(), true, true);
     let (base, heard) = sidecar(diary_of_ada()).await;
     let app = app(dir.path(), &base);
-    let (status, _, value) = json(call(&app, "POST", Some(ADA_SESSION), r#"{"path":"ada.md"}"#).await).await;
+    let (status, _, value) =
+        json(call(&app, "POST", Some(ADA_SESSION), r#"{"path":"ada.md"}"#).await).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(value["path"], "ada.md");
     assert_eq!(value["source"], "saved-text");
     assert_eq!(tags(&value), ["kayaking", "lakes", "trips", "river"]);
-    assert_eq!(heard.lock().unwrap().as_slice(), [format!("{ADA} POST /api/file")]);
+    assert_eq!(
+        heard.lock().unwrap().as_slice(),
+        [format!("{ADA} POST /api/file")]
+    );
 }
 
 #[tokio::test]
@@ -226,13 +243,17 @@ async fn another_accounts_file_is_not_found_and_none_of_its_text_comes_back() {
     seed(dir.path(), true, true);
     let (base, heard) = sidecar(diary_of_ada()).await;
     let app = app(dir.path(), &base);
-    let (status, text, _) = json(call(&app, "POST", Some(BEN_SESSION), r#"{"path":"ada.md"}"#).await).await;
+    let (status, text, _) =
+        json(call(&app, "POST", Some(BEN_SESSION), r#"{"path":"ada.md"}"#).await).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     for leaked in ["kayaking", "river", "lakes", "Trips"] {
         assert!(!text.to_lowercase().contains(leaked), "{text}");
     }
     // The Diary was asked as Ben, never as Ada.
-    assert_eq!(heard.lock().unwrap().as_slice(), [format!("{BEN} POST /api/file")]);
+    assert_eq!(
+        heard.lock().unwrap().as_slice(),
+        [format!("{BEN} POST /api/file")]
+    );
 }
 
 #[tokio::test]
@@ -241,7 +262,8 @@ async fn nothing_to_suggest_is_an_empty_list_not_an_error() {
     seed(dir.path(), true, false);
     let (base, _) = sidecar(diary_of_ada()).await;
     let app = app(dir.path(), &base);
-    let (status, _, value) = json(call(&app, "POST", Some(ADA_SESSION), r#"{"path":"blank.md"}"#).await).await;
+    let (status, _, value) =
+        json(call(&app, "POST", Some(ADA_SESSION), r#"{"path":"blank.md"}"#).await).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(tags(&value), Vec::<String>::new());
 }
@@ -260,7 +282,8 @@ async fn a_bad_request_and_a_diary_that_cannot_be_read_say_so() {
     let dir2 = tempfile::tempdir().unwrap();
     seed(dir2.path(), true, false);
     let broken = self::app(dir2.path(), &down);
-    let (status, text, _) = json(call(&broken, "POST", Some(ADA_SESSION), r#"{"path":"ada.md"}"#).await).await;
+    let (status, text, _) =
+        json(call(&broken, "POST", Some(ADA_SESSION), r#"{"path":"ada.md"}"#).await).await;
     assert!(status.is_server_error(), "{status} {text}");
     assert!(!text.contains("suggestions"), "{text}");
 }

@@ -11,11 +11,11 @@
     clippy::panic
 )]
 use noevia_server::{
-    App,
     config::Config,
-    serve::{Limits, serve},
+    serve::{serve, Limits},
+    App,
 };
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use server_store::rusqlite::Connection;
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, path::Path, sync::Arc};
