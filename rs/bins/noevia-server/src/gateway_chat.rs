@@ -46,7 +46,9 @@ const ALLOWED: &[&str] = &[
     "top_logprobs",
 ];
 /// Documented `llama-server` `reasoning_effort` values allowed inside `chat_template_kwargs`.
-const ALLOWED_REASONING_EFFORT: &[&str] = &["none", "minimal", "low", "medium", "high"];
+const ALLOWED_REASONING_EFFORT: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh"];
+/// Bounded prefix of an upstream 400 body inspected internally to detect rejected `chat_template_kwargs`.
+const MAX_ERROR_SNIFF: usize = 4096;
 /// `auto` picks the first of these the account has configured.
 const AUTO_ORDER: [&str; 4] = ["smart", "fast", "code", "creative"];
 
@@ -56,6 +58,9 @@ pub struct Plan {
     pub requested: String,
     pub stream: bool,
     pub body: Vec<u8>,
+    /// Identical request body with `chat_template_kwargs` removed, used for a single automatic retry
+    /// when a model's chat template rejects caller-supplied `reasoning_effort` / `enable_thinking`.
+    pub retry_without_template_kwargs: Option<Vec<u8>>,
     /// The model name when the caller PINNED a local model with a `local:` id (a role or `auto` is not a pin).
     pub pinned: Option<String>,
 }
@@ -111,7 +116,7 @@ pub fn media_is_inline(v: &Value) -> bool {
 
 /// Filters caller-supplied `chat_template_kwargs` down to documented `llama-server` keys with strict primitive types:
 /// - `enable_thinking`: boolean only (`llama-server` rejects string values);
-/// - `reasoning_effort`: closed lowercase enum (`none|minimal|low|medium|high`).
+/// - `reasoning_effort`: closed lowercase enum (`none|minimal|low|medium|high|xhigh`).
 ///
 /// Non-objects, unknown keys, wrong types, and nested structures are dropped; returns `None` when nothing survives
 /// so an empty object is never forwarded.
@@ -244,20 +249,26 @@ pub fn plan(
             out.insert((*key).to_owned(), v.clone());
         }
     }
-    if let Some(clean_kwargs) = input
+    out.insert("model".into(), Value::String(model));
+    let stream = out.get("stream").and_then(Value::as_bool).unwrap_or(false);
+    let retry_without_template_kwargs = if let Some(clean_kwargs) = input
         .get("chat_template_kwargs")
         .and_then(sanitize_chat_template_kwargs)
     {
+        let fallback = serde_json::to_vec(&Value::Object(out.clone()))
+            .map_err(|_| Box::new(bad("invalid_json", "The body could not be read.")))?;
         out.insert("chat_template_kwargs".into(), Value::Object(clean_kwargs));
-    }
-    out.insert("model".into(), Value::String(model));
-    let stream = out.get("stream").and_then(Value::as_bool).unwrap_or(false);
+        Some(fallback)
+    } else {
+        None
+    };
     let body = serde_json::to_vec(&Value::Object(out))
         .map_err(|_| Box::new(bad("invalid_json", "The body could not be read.")))?;
     Ok(Plan {
         requested: requested.to_owned(),
         stream,
         body,
+        retry_without_template_kwargs,
         pinned,
     })
 }
@@ -418,6 +429,34 @@ fn refused(status: u16) -> Response<Body> {
     }
 }
 
+/// True when an upstream 400 error body indicates the model's chat template rejected
+/// `reasoning_effort`, `chat_template_kwargs`, or `enable_thinking`.
+pub fn is_template_kwarg_rejection(status: u16, body: &[u8]) -> bool {
+    if status != StatusCode::BAD_REQUEST.as_u16() {
+        return false;
+    }
+    let lower = String::from_utf8_lossy(body).to_ascii_lowercase();
+    ["reasoning_effort", "chat_template_kwargs", "enable_thinking"]
+        .iter()
+        .any(|needle| lower.contains(needle))
+}
+
+async fn read_error_prefix(mut response: reqwest::Response) -> Vec<u8> {
+    let mut out = Vec::new();
+    while out.len() < MAX_ERROR_SNIFF {
+        match response.chunk().await {
+            Ok(Some(c)) => {
+                let take = (MAX_ERROR_SNIFF - out.len()).min(c.len());
+                if let Some(slice) = c.get(..take) {
+                    out.extend_from_slice(slice);
+                }
+            }
+            _ => break,
+        }
+    }
+    out
+}
+
 /// Requests each account has in flight (a stream counts until it ends).
 #[derive(Default)]
 pub struct Live(Mutex<HashMap<String, u32>>);
@@ -530,7 +569,36 @@ pub async fn chat(
         Ok(Err(_)) => return error_after_log(false, lane, 502, started),
         Ok(Ok(r)) => r,
     };
-    let status = response.status().as_u16();
+    let mut response = response;
+    let mut status = response.status().as_u16();
+    if status == StatusCode::BAD_REQUEST.as_u16() {
+        if let Some(fallback_body) = plan.retry_without_template_kwargs.as_ref() {
+            let remaining = max_wait.saturating_sub(started.elapsed());
+            let err_prefix = tokio::time::timeout(
+                remaining.min(Duration::from_secs(5)),
+                read_error_prefix(response),
+            )
+            .await
+            .unwrap_or_default();
+            if is_template_kwarg_rejection(status, &err_prefix) {
+                let retry_ticket = crate::inference_queue::new_ticket();
+                let remaining = max_wait.saturating_sub(started.elapsed());
+                let retry_call = gate.chat_completions(fallback_body.clone(), lane, &retry_ticket);
+                response = match tokio::time::timeout(remaining, retry_call).await {
+                    Err(_) => {
+                        log_counts(false, lane, 503, (None, None), started);
+                        return busy(30);
+                    }
+                    Ok(Err(_)) => return error_after_log(false, lane, 502, started),
+                    Ok(Ok(r)) => r,
+                };
+                status = response.status().as_u16();
+            } else {
+                log_counts(false, lane, status, (None, None), started);
+                return refused(status);
+            }
+        }
+    }
     if !(200..300).contains(&status) {
         log_counts(false, lane, status, (None, None), started);
         return refused(status);
@@ -648,6 +716,51 @@ fn stream(
                     return;
                 }
             }
+        };
+        let response = match response {
+            Ok(r)
+                if r.status() == StatusCode::BAD_REQUEST
+                    && plan.retry_without_template_kwargs.is_some() =>
+            {
+                let err_prefix = tokio::time::timeout(
+                    Duration::from_secs(5),
+                    read_error_prefix(r),
+                )
+                .await
+                .unwrap_or_default();
+                if is_template_kwarg_rejection(StatusCode::BAD_REQUEST.as_u16(), &err_prefix) {
+                    let retry_ticket = crate::inference_queue::new_ticket();
+                    let Some(fallback) = plan.retry_without_template_kwargs.clone() else {
+                        log_counts(true, lane, StatusCode::BAD_REQUEST.as_u16(), (None, None), started);
+                        finish_with(&tx, "upstream_error", "The model did not answer.", None).await;
+                        return;
+                    };
+                    let retry_call = gate.chat_completions(fallback, lane, &retry_ticket);
+                    tokio::pin!(retry_call);
+                    loop {
+                        tokio::select! {
+                            r = &mut retry_call => break r,
+                            _ = tick.tick() => {
+                                if !emit(&tx, Bytes::from_static(b": keep-alive
+
+"), SEND_TIMEOUT).await {
+                                    return;
+                                }
+                            }
+                            _ = tokio::time::sleep_until(wait_end) => {
+                                log_counts(true, lane, 503, (None, None), started);
+                                finish_with(&tx, "model_busy", "The model is busy; try again shortly.", Some(30)).await;
+                                return;
+                            }
+                        }
+                    }
+                } else {
+                    log_counts(true, lane, StatusCode::BAD_REQUEST.as_u16(), (None, None), started);
+                    finish_with(&tx, "upstream_error", "The model did not answer.", None).await;
+                    return;
+                }
+            }
+            other => other,
         };
         let mut response = match response {
             Ok(r) if r.status().is_success() => r,
@@ -1155,11 +1268,11 @@ mod tests {
             json!({"enable_thinking": false, "reasoning_effort": "low"})
         );
 
-        // enable_thinking: true also forwards cleanly.
-        let sent_on = run(json!({"chat_template_kwargs": {"enable_thinking": true}}));
+        // enable_thinking: true and reasoning_effort: xhigh also forward cleanly.
+        let sent_on = run(json!({"chat_template_kwargs": {"enable_thinking": true, "reasoning_effort": "xhigh"}}));
         assert_eq!(
             sent_on["chat_template_kwargs"],
-            json!({"enable_thinking": true})
+            json!({"enable_thinking": true, "reasoning_effort": "xhigh"})
         );
 
         // Wrong types, invalid enum values, unknown keys, and non-objects are dropped completely (no empty object).
@@ -1183,5 +1296,46 @@ mod tests {
                 "expected chat_template_kwargs to be omitted for junk={junk}, got {sent_junk}"
             );
         }
+    }
+
+    #[test]
+    fn plan_builds_retry_body_only_when_template_kwargs_present() {
+        let m = json!([{"role":"user","content":"x"}]);
+        let cat = Catalog {
+            served: vec!["qa-local-a".to_owned()],
+            providers: Vec::new(),
+            providers_allowed: false,
+            embed: false,
+        };
+        let without = plan(&roles(), &cat, &body(json!({"model": "smart", "messages": m}))).unwrap();
+        assert!(without.retry_without_template_kwargs.is_none());
+
+        let with = plan(
+            &roles(),
+            &cat,
+            &body(json!({
+                "model": "smart",
+                "messages": m,
+                "chat_template_kwargs": {"reasoning_effort": "medium"}
+            })),
+        )
+        .unwrap();
+        let fallback_bytes = with.retry_without_template_kwargs.expect("fallback body");
+        let fallback_json: Value = serde_json::from_slice(&fallback_bytes).unwrap();
+        assert!(fallback_json.get("chat_template_kwargs").is_none());
+        assert_eq!(fallback_json["model"], "qa-smart-real");
+        assert_eq!(fallback_json["messages"], m);
+    }
+
+    #[test]
+    fn template_kwarg_rejection_detection_is_strict() {
+        let qwen4_err = br#"{"error":{"code":400,"message":"reasoning_effort \"medium\" is not supported by the chat template, supported levels: low, high, xhigh","type":"invalid_request_error"}}"#;
+        assert!(is_template_kwarg_rejection(400, qwen4_err));
+        assert!(is_template_kwarg_rejection(400, b"unknown chat_template_kwargs key"));
+        assert!(is_template_kwarg_rejection(400, b"enable_thinking unsupported"));
+        assert!(!is_template_kwarg_rejection(500, qwen4_err));
+        assert!(!is_template_kwarg_rejection(503, qwen4_err));
+        assert!(!is_template_kwarg_rejection(400, b"context length exceeded"));
+        assert!(!is_template_kwarg_rejection(400, b""));
     }
 }

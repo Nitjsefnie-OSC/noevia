@@ -2867,3 +2867,108 @@ async fn contract_gateway_and_web_class_headers_activate_real_gate_owner_hold() 
 
     let _ = gate_stop.send(());
 }
+
+#[tokio::test]
+async fn chat_retries_once_without_template_kwargs_on_effort_rejection() {
+    use std::sync::{Arc, Mutex};
+
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+
+    let seen: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_srv = Arc::clone(&seen);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let engine_addr = listener.local_addr().unwrap();
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = listener.accept().await else {
+                break;
+            };
+            let seen_c = Arc::clone(&seen_srv);
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 65536];
+                let n = s.read(&mut buf).await.unwrap_or(0);
+                let text = String::from_utf8_lossy(&buf[..n]);
+                let body_str = text.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+                let parsed: Value = serde_json::from_str(body_str).unwrap_or(Value::Null);
+                let is_stream = parsed.get("stream").and_then(Value::as_bool).unwrap_or(false);
+                let effort = parsed
+                    .get("chat_template_kwargs")
+                    .and_then(|k| k.get("reasoning_effort"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let msg = parsed
+                    .get("messages")
+                    .and_then(|m| m.get(0))
+                    .and_then(|m| m.get("content"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                seen_c.lock().unwrap().push(parsed);
+
+                let resp = if msg == "trigger-unrelated-400" {
+                    let b = r#"{"error":{"code":400,"message":"context length exceeded","type":"invalid_request_error"}}"#;
+                    format!("HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len())
+                } else if effort.as_deref() == Some("medium") {
+                    let b = r#"{"error":{"code":400,"message":"reasoning_effort \"medium\" is not supported by the chat template, supported levels: low, high, xhigh","type":"invalid_request_error"}}"#;
+                    format!("HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len())
+                } else if is_stream {
+                    let b = "data: {\"id\":\"c1\",\"model\":\"qa-smart-real\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok-stream\"}}]}\n\ndata: [DONE]\n\n";
+                    format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len())
+                } else {
+                    let b = r#"{"id":"c1","model":"qa-smart-real","choices":[{"index":0,"message":{"role":"assistant","content":"ok-json"}}]}"#;
+                    format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len())
+                };
+                let _ = s.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let (addr, _stop, token) = chat_app(dir.path(), engine_addr, &[]).await;
+
+    // 1. Non-streaming: rejects reasoning_effort=medium, retries once without chat_template_kwargs -> 200 OK.
+    let body_json = json!({
+        "model": "smart",
+        "stream": false,
+        "messages": [{"role": "user", "content": "hi"}],
+        "chat_template_kwargs": {"reasoning_effort": "medium"}
+    })
+    .to_string();
+    let r1 = status(addr, "POST", "/v1/chat/completions", &token, &body_json).await;
+    assert_eq!(r1.status, 200, "{}", r1.body);
+    assert_eq!(r1.json()["choices"][0]["message"]["content"], "ok-json");
+
+    // 2. Streaming: rejects reasoning_effort=medium, retries once without chat_template_kwargs -> 200 SSE.
+    let body_stream = json!({
+        "model": "smart",
+        "stream": true,
+        "messages": [{"role": "user", "content": "hi"}],
+        "chat_template_kwargs": {"reasoning_effort": "medium"}
+    })
+    .to_string();
+    let r2 = status(addr, "POST", "/v1/chat/completions", &token, &body_stream).await;
+    assert_eq!(r2.status, 200, "{}", r2.body);
+    assert!(r2.body.contains("ok-stream"), "{}", r2.body);
+
+    // 3. Unrelated 400 (context length exceeded) must NOT retry and must not leak engine error words.
+    let body_unrelated = json!({
+        "model": "smart",
+        "stream": false,
+        "messages": [{"role": "user", "content": "trigger-unrelated-400"}],
+        "chat_template_kwargs": {"reasoning_effort": "xhigh"}
+    })
+    .to_string();
+    let r3 = status(addr, "POST", "/v1/chat/completions", &token, &body_unrelated).await;
+    assert_eq!(r3.status, 400, "{}", r3.body);
+    assert!(!r3.body.contains("context length"), "{}", r3.body);
+
+    let reqs = seen.lock().unwrap();
+    // 2 calls for non-stream + 2 calls for stream + 1 call for unrelated 400 = 5 total.
+    assert_eq!(reqs.len(), 5, "unexpected upstream call count: {:?}", *reqs);
+    assert_eq!(reqs[0]["chat_template_kwargs"]["reasoning_effort"], "medium");
+    assert!(reqs[1].get("chat_template_kwargs").is_none());
+    assert_eq!(reqs[2]["chat_template_kwargs"]["reasoning_effort"], "medium");
+    assert!(reqs[3].get("chat_template_kwargs").is_none());
+    assert_eq!(reqs[4]["chat_template_kwargs"]["reasoning_effort"], "xhigh");
+}
