@@ -26,6 +26,14 @@ browser ──https──▶ Noevia web (Rust front)  ──http, private networ
   `web` joins. Webhook URLs are under `/app/n8n/` and need the owner's session too, so no n8n endpoint is
   reachable from the public internet.
 - n8n keeps its own login on top (its owner account, created the first time the owner opens `/app/n8n/`).
+- Optional automatic owner sign-in: set `NOEVIA_WORKSPACE_N8N_LOGIN_FILE` to an absolute path of a `0600` regular
+  JSON file (`{"email":"...","password":"..."}`, password 16–512 printable characters; startup is refused
+  otherwise, and without `NOEVIA_WORKSPACE_N8N_UPSTREAM`). For authenticated administrator sessions only (never
+  for members, logged-out requests, cross-site requests, or workflow/form pages), the front signs in to n8n
+  server-side (`POST /rest/login`), caches n8n's `n8n-auth` session cookie in memory, injects it toward n8n,
+  and strips `n8n-auth` from both browser cookies and `Set-Cookie` responses so neither the n8n password nor
+  `n8n-auth` reaches the browser. Explicit `POST /app/n8n/rest/login` and `/app/n8n/healthz` pass through
+  without injection.
 
 Health, for the Noevia | Hermes | n8n switcher: `GET /app/n8n/healthz` with the owner's session (`200` and
 `{"status":"ok"}` when n8n is up; `502` when the container is down; `404` when the overlay is not enabled).
