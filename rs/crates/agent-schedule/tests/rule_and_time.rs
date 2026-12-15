@@ -302,8 +302,8 @@ fn a_step_in_a_day_field_is_not_every_day() {
     assert_eq!(next("0 8 */2 * *", "2026-12-01T09:00:00Z"), "2026-12-03T08:00:00Z");
     // Sunday, Tuesday, Thursday, Saturday: after Tuesday 15 Dec 09:00 the next is Thursday 17 Dec.
     assert_eq!(next("0 8 * * */2", "2026-12-15T09:00:00Z"), "2026-12-17T08:00:00Z");
-    // A starred day of month narrowed by a weekday: odd days that are also Mondays (1 Mar 2027 is a Monday).
-    assert_eq!(next("0 8 */2 * 1", "2027-02-01T09:00:00Z"), "2027-03-01T08:00:00Z");
+    // A starred day of month narrowed by a weekday: odd days that are also Mondays (Monday 1 Feb 2027 has passed, the next is the 15th).
+    assert_eq!(next("0 8 */2 * 1", "2027-02-01T09:00:00Z"), "2027-02-15T08:00:00Z");
     // Both restricted: either one (the 15th, or any Friday).
     assert_eq!(next("0 8 15 * 5", "2026-12-08T09:00:00Z"), "2026-12-11T08:00:00Z");
     assert_eq!(next("0 8 15 * 5", "2026-12-12T09:00:00Z"), "2026-12-15T08:00:00Z");

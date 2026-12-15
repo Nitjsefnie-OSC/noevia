@@ -946,8 +946,22 @@ async fn a_scheduled_task_is_recorded_with_the_schedule_trigger() {
     let spec = || -> TaskSpec {
         serde_json::from_value(json!({"prompt": "water the plants", "harness": "auto", "effort": "low", "approval": "ask"})).unwrap()
     };
-    let id = svc.create_task_triggered(A, "Scheduled", spec(), "schedule").unwrap().unwrap();
-    assert_eq!(svc.store.run(A, &id).unwrap().unwrap().trigger, "schedule");
+    // Through the scheduler's own start path, as the ticker does it.
+    let due = crate::agent_schedules::Due {
+        user: A.to_owned(),
+        id: "s1".to_owned(),
+        kind: "task".to_owned(),
+        title: "Scheduled".to_owned(),
+        prompt: "water the plants".to_owned(),
+        timezone: "America/New_York".to_owned(),
+    };
+    let svc2 = Arc::clone(&svc);
+    let result = tokio::task::spawn_blocking(move || start_scheduled(&svc2, &due)).await.unwrap();
+    assert_eq!(result, "started");
+    let runs = svc.store.runs(A, None, None, 10).unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].trigger, "schedule");
+    let id = runs[0].id.clone();
     until("finished", || state(&svc, &id) != "queued" && state(&svc, &id) != "running").await;
     let by_hand = svc.create_task(A, "By hand", spec()).unwrap().unwrap();
     assert_eq!(svc.store.run(A, &by_hand).unwrap().unwrap().trigger, "manual");
