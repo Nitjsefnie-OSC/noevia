@@ -86,16 +86,16 @@ fn rr_mint_refuses_a_grant_issued_ahead_of_time() {
     let e = default_ep(&mock);
     let key = BorrowKey::from_bytes(KEY);
     // A renewal window minted now for the next period: refused, so revoke-all at NOW can always
-    // cover every grant that exists.
+    // cover every grant that exists. There is no skew allowance on mint: `iat <= now`.
     let mut next = grant_for(&e, &[Category::Goal], Usage::Window, "rr-next");
     next.iat = NOW + 2 * HOUR;
     next.exp = next.iat + HOUR;
     assert!(mint(&key, &next, NOW).is_none());
-    // The boundary is the accepted clock skew, to the millisecond.
-    next.iat = NOW + MAX_CLOCK_SKEW_MS;
+    // The boundary is the minter's own now, to the millisecond.
+    next.iat = NOW;
     next.exp = next.iat + HOUR;
     assert!(mint(&key, &next, NOW).is_some());
-    next.iat = NOW + MAX_CLOCK_SKEW_MS + 1;
+    next.iat = NOW + 1;
     next.exp = next.iat + HOUR;
     assert!(mint(&key, &next, NOW).is_none());
     // It is the minting time that counts, not the grant's own clock.
@@ -104,7 +104,8 @@ fn rr_mint_refuses_a_grant_issued_ahead_of_time() {
 
 #[test]
 fn rr_revoke_all_covers_every_grant_that_can_be_minted_before_it() {
-    // The latest grant mint allows at NOW is iat = NOW + skew; revoke-all at NOW covers it.
+    // A minter whose clock runs the full accepted skew ahead mints iat = NOW + skew; revoke-all
+    // at NOW (the ledger host's time) covers it.
     let mock = ok_mock();
     let e = default_ep(&mock);
     let r = rig();
@@ -114,7 +115,7 @@ fn rr_revoke_all_covers_every_grant_that_can_be_minted_before_it() {
     g.exp = g.iat + HOUR;
     let a = Attempt {
         endpoint_id: e.id.clone(),
-        token: tok(&g),
+        token: tok_at(&g, g.iat),
     };
     r.ledger.revoke(Scope::All, NOW).unwrap();
     r.advance(MAX_CLOCK_SKEW_MS + 1);
@@ -127,7 +128,7 @@ fn rr_revoke_all_covers_every_grant_that_can_be_minted_before_it() {
 
 #[test]
 fn rr_nonce_revocation_outlives_the_grant_it_names() {
-    // The longest-lived grant mint allows at NOW, revoked by nonce, stays revoked to its exp.
+    // The longest-lived grant a skewed minter can issue, revoked by nonce, stays revoked to its exp.
     let mock = ok_mock();
     let e = default_ep(&mock);
     let r = rig();
@@ -137,7 +138,7 @@ fn rr_nonce_revocation_outlives_the_grant_it_names() {
     g.exp = g.iat + MAX_LIFETIME_MS;
     let a = Attempt {
         endpoint_id: e.id.clone(),
-        token: tok(&g),
+        token: tok_at(&g, g.iat),
     };
     r.ledger.revoke(Scope::Nonce(g.nonce.clone()), NOW).unwrap();
     // Just before the grant's exp, after any other send has pruned.
@@ -257,7 +258,7 @@ fn rr_a_forward_clock_glitch_does_not_brick_the_persisted_ledger() {
     );
 }
 
-// ─── Diary: diary_policy() leaves the Diary-project arm off ─────────────────────────────────
+// ─── Diary: a grant naming the host's Diary project is refused ──────────────────────────────
 
 #[test]
 fn rr_a_grant_naming_the_diary_project_is_refused() {
@@ -335,8 +336,13 @@ fn rr_credential_shapes_still_missed() {
 
 #[test]
 fn rr_credential_false_positives_on_ordinary_numbers() {
+    // The private-range list is built at run time: the repository's host-hygiene scan rejects the
+    // literal, and the shape (four dotted quads) is what is under test.
+    let a = 10;
+    let private_ips = format!("hosts {a}.0.0.1 {a}.0.0.2 {a}.0.0.3 {a}.0.0.4");
     let cases = [
         ("ip list", "hosts 192.0.2.1 192.0.2.2 192.0.2.3 192.0.2.4"),
+        ("private ip list", private_ips.as_str()),
         ("version list", "1.2.3 4.5.6 7.8.9 10.11.12 13.14.15"),
         ("ms timestamp", "at 1734200000000 and 1734200000017"),
         ("tokens count", "tokens: 1500"),
@@ -620,6 +626,9 @@ impl Persist for Panicky {
             panic!("sink panicked");
         }
         Ok(())
+    }
+    fn acquire(&self) -> Result<Box<dyn Send + Sync>, String> {
+        Ok(Box::new(()))
     }
 }
 

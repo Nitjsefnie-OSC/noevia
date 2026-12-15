@@ -30,11 +30,11 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use crate::grant::{verify, BorrowGrant, BorrowKey, GrantError, MAX_IDENT_LEN};
+use crate::grant::{valid_ident, verify, BorrowGrant, BorrowKey, GrantError, MAX_IDENT_LEN};
 use crate::ledger::{Ledger, LedgerError};
 use crate::packet::{compile, BorrowRequest, Packet, Policy};
 
@@ -253,6 +253,36 @@ pub trait Conn: Send {
     fn read_reply(&mut self) -> Result<(u16, String), String>;
 }
 
+/// The whole request (head and body) must be written within this time. A per-write timeout alone
+/// would let a remote that drains a few bytes before each timeout hold the send, and with it the
+/// revocation gate, for as long as it likes.
+pub const SEND_DEADLINE: Duration = Duration::from_secs(30);
+/// One write call waits at most this long, so the deadline is checked often.
+const WRITE_STEP: Duration = Duration::from_secs(1);
+
+/// Writes all of `data`, giving up when `deadline` has passed.
+fn write_by(w: &mut impl Write, data: &[u8], deadline: Instant) -> Result<(), String> {
+    let mut rest = data;
+    while !rest.is_empty() {
+        if Instant::now() >= deadline {
+            return Err("send deadline exceeded".into());
+        }
+        match w.write(rest) {
+            Ok(0) => return Err("connection closed".into()),
+            Ok(n) => rest = rest.get(n..).unwrap_or_default(),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::TimedOut
+                        | std::io::ErrorKind::Interrupted
+                ) => {}
+            Err(e) => return Err(e.kind().to_string()),
+        }
+    }
+    Ok(())
+}
+
 /// Plain TCP to a loopback address; it refuses any other address itself as well.
 pub struct TcpTransport;
 
@@ -267,8 +297,7 @@ impl Transport for TcpTransport {
         let s = TcpStream::connect_timeout(addr, Duration::from_secs(3)).map_err(t)?;
         s.set_read_timeout(Some(Duration::from_secs(10)))
             .map_err(t)?;
-        s.set_write_timeout(Some(Duration::from_secs(10)))
-            .map_err(t)?;
+        s.set_write_timeout(Some(WRITE_STEP)).map_err(t)?;
         Ok(Box::new(TcpConn(s)))
     }
 }
@@ -281,8 +310,9 @@ impl Conn for TcpConn {
             "POST /v1/borrow HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             body.len()
         );
-        self.0.write_all(head.as_bytes()).map_err(t)?;
-        self.0.write_all(body).map_err(t)?;
+        let deadline = Instant::now() + SEND_DEADLINE;
+        write_by(&mut self.0, head.as_bytes(), deadline)?;
+        write_by(&mut self.0, body, deadline)?;
         self.0.flush().map_err(t)
     }
 
@@ -423,7 +453,10 @@ impl Borrower {
             verify(&self.key, attempt.token.as_bytes(), self.now()).map_err(Refusal::Grant)?;
         // The Diary project is never lent out, whatever the grant says and however the items are
         // labelled: an item filter alone would leave a grant naming it half-honoured.
-        if self.policy.diary_project_id.is_empty() {
+        // The id must be a plain identifier, like a grant's project: an id that kept a trailing
+        // newline or a space from a file or an environment variable could never equal a real
+        // project id, and would switch the rule off without a sound.
+        if !valid_ident(&self.policy.diary_project_id) {
             return Err(Refusal::PolicyIncomplete);
         }
         if self.policy.is_diary_project(&grant.project)
@@ -579,4 +612,69 @@ fn parse_reply(body: &str) -> Result<RemoteReply, Refusal> {
         text,
         proposed_tools,
     })
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+mod deadline_tests {
+    use super::*;
+
+    /// Takes one byte per call after a pause, as a remote that drains just enough to keep each
+    /// write call from timing out.
+    struct Drip(usize);
+    impl Write for Drip {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            std::thread::sleep(Duration::from_millis(20));
+            self.0 += 1;
+            Ok(b.len().min(1))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Never takes a byte: every call times out.
+    struct Stuck;
+    impl Write for Stuck {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            std::thread::sleep(Duration::from_millis(5));
+            Err(std::io::ErrorKind::TimedOut.into())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_slow_drip_cannot_hold_the_send_past_the_deadline() {
+        let big = vec![b'x'; 1 << 20];
+        let t = Instant::now();
+        let mut w = Drip(0);
+        let r = write_by(&mut w, &big, Instant::now() + Duration::from_millis(300));
+        assert_eq!(r, Err("send deadline exceeded".to_owned()));
+        assert!(
+            t.elapsed() < Duration::from_secs(2),
+            "took {:?}",
+            t.elapsed()
+        );
+        assert!(w.0 > 0, "it did drip");
+    }
+
+    #[test]
+    fn a_stuck_remote_hits_the_deadline_and_a_normal_write_completes() {
+        let r = write_by(
+            &mut Stuck,
+            b"data",
+            Instant::now() + Duration::from_millis(100),
+        );
+        assert_eq!(r, Err("send deadline exceeded".to_owned()));
+        let mut out = Vec::new();
+        write_by(&mut out, b"hello", Instant::now() + Duration::from_secs(5)).unwrap();
+        assert_eq!(out, b"hello");
+    }
 }

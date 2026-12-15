@@ -35,6 +35,9 @@ impl Persist for Flaky {
             self.inner.store(s)
         }
     }
+    fn acquire(&self) -> Result<Box<dyn Send + Sync>, String> {
+        self.inner.acquire()
+    }
 }
 
 #[test]
@@ -641,9 +644,10 @@ fn f8_nonce_revocation_ignores_iat() {
     r.ledger.revoke(Scope::Nonce(g.nonce.clone()), NOW).unwrap();
     assert!(r.ledger.is_revoked(&g), "a nonce revocation covers any iat");
     let b = r.borrower(Flag::ON, &[&e]);
+    // Minted by a minter whose clock reads `iat` (30 s ahead of the ledger host).
     let a = Attempt {
         endpoint_id: e.id.clone(),
-        token: tok(&g),
+        token: tok_at(&g, g.iat),
     };
     assert_eq!(
         b.send(&request(), &a).unwrap_err(),
@@ -667,7 +671,7 @@ fn f8_a_grant_minted_before_the_revoke_with_a_future_iat_does_not_escape() {
     r.advance(40_000); // now the iat has arrived
     let a = Attempt {
         endpoint_id: e.id.clone(),
-        token: tok(&early),
+        token: tok_at(&early, early.iat),
     };
     assert_eq!(
         b.send(&request(), &a).unwrap_err(),

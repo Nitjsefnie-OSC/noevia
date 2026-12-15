@@ -160,7 +160,8 @@ fn a_refused_call_does_not_move_the_clock_mark_or_prune() {
         Err(LedgerError::Expired)
     );
     assert!(!ledger.snapshot().contains(r#""revocations":[]"#));
-    assert!(ledger.snapshot().contains(&format!(r#""mark":{NOW}"#)));
+    // Nor did the earlier revoke: a revocation never moves the mark.
+    assert!(ledger.snapshot().contains(r#""mark":0"#));
     // The same grant is still good at the real time.
     ledger.consume(&g, NOW + 1).unwrap();
 }

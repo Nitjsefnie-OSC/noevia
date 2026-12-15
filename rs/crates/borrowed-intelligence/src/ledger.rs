@@ -12,10 +12,12 @@
 //!
 //! **One owner per file.** Whole snapshots are written, last writer wins, so two live ledgers over
 //! one file would double-spend a `once` grant and lose revocations. [`Ledger::open`] therefore takes
-//! the sink's exclusive lock ([`Persist::acquire`]; for [`FileStore`] an exclusive `flock` on a
-//! sibling `.lock` file) and holds it until the ledger is dropped. A second open of the same file,
-//! from this process or another, is refused. A host with several workers must give the ledger to
-//! one of them.
+//! the sink's exclusive lock ([`Persist::acquire`]; for [`FileStore`] an exclusive `flock` on the
+//! ledger's directory, by its real path, so there is no lock file to delete) and holds it until the
+//! ledger is dropped. A second open of the same file, from this process or another, is refused, and
+//! so is a ledger file that is a symlink or has a second hard link (a second name could sit in
+//! another directory, with its own lock). **One ledger per directory.** A host with several
+//! workers must give the ledger to one of them.
 //!
 //! **The send gate.** A sender holds `Ledger::send_gate` (shared) from its last revocation check
 //! until its bytes are written; [`Ledger::revoke`] takes the same gate exclusively. So a revocation
@@ -23,10 +25,10 @@
 //! and applies to the next send. There is no window in which a revoked grant's bytes start after
 //! the revoke has returned. Delivered bytes cannot be recalled, as the design says.
 //!
-//! **Time.** The ledger keeps a high-water mark of the `now` of every send it admitted (and every
-//! revocation) and judges expiry and pruning by `max(now, mark)`, so a clock that steps backwards
-//! cannot resurrect an expired grant or forget a consumed nonce early. A refused call does not move
-//! the mark: one wild reading cannot brick the ledger, in memory or on disk.
+//! **Time.** The ledger keeps a high-water mark of the `now` of every send it admitted and judges
+//! expiry and pruning by `max(now, mark)`, so a clock that steps backwards cannot resurrect an
+//! expired grant or forget a consumed nonce early. A refused call does not move the mark, and a
+//! revocation never does: one wild reading cannot brick the ledger, in memory or on disk.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -44,15 +46,15 @@ pub trait Persist: Send + Sync {
     fn store(&self, snapshot: &str) -> Result<(), String>;
     /// Takes exclusive ownership of the saved state; [`Ledger::open`] calls it first and keeps the
     /// returned guard for the ledger's lifetime. It must fail, not wait, when another owner holds
-    /// the state. The default is for sinks that cannot be shared (an in-memory test sink).
-    fn acquire(&self) -> Result<Box<dyn Send + Sync>, String> {
-        Ok(Box::new(()))
-    }
+    /// the state. There is no default: a sink that cannot be shared says so by returning
+    /// `Ok(Box::new(()))` itself, so a host's own sink never gets a silent "no exclusivity".
+    fn acquire(&self) -> Result<Box<dyn Send + Sync>, String>;
 }
 
 /// A file store: write a temp file next to the target (mode 0600, created fresh, never through an
 /// existing file or symlink), fsync it, rename over the target, fsync the directory. Exclusive
-/// ownership is an `flock` on `<path>.lock` (see [`Persist::acquire`]).
+/// ownership is an `flock` on the ledger's directory, resolved to its real path (see
+/// [`Persist::acquire`]): **one ledger per directory**.
 #[derive(Debug, Clone)]
 pub struct FileStore {
     path: PathBuf,
@@ -66,20 +68,46 @@ impl FileStore {
 
 impl Persist for FileStore {
     fn acquire(&self) -> Result<Box<dyn Send + Sync>, String> {
-        let mut name = self.path.clone().into_os_string();
-        name.push(".lock");
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create(true).truncate(false);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
+        let err = |what: &str, e: std::io::Error| format!("{what}: {}", e.kind());
+        let name = self
+            .path
+            .file_name()
+            .ok_or("ledger path has no file name")?
+            .to_owned();
+        let dir = match self.path.parent() {
+            Some(d) if !d.as_os_str().is_empty() => d,
+            _ => std::path::Path::new("."),
+        };
+        // The lock is on the directory's real path, so `./x`, `a/../x` and a symlinked directory
+        // all reach the same lock, and there is no lock file for anyone to delete.
+        let dir = std::fs::canonicalize(dir).map_err(|e| err("ledger directory unavailable", e))?;
+        let dm = std::fs::metadata(&dir).map_err(|e| err("ledger directory unavailable", e))?;
+        if dm.permissions().readonly() {
+            return Err("ledger directory is read-only".into());
         }
-        let f = opts
-            .open(PathBuf::from(name))
-            .map_err(|e| format!("ledger lock unavailable: {}", e.kind()))?;
-        f.try_lock()
-            .map_err(|_| "ledger file is already open elsewhere".to_owned())?;
+        // The ledger file must be a plain file with one name. A symlink or a hard link from
+        // another directory would give the same state a second name, hence a second lock.
+        match std::fs::symlink_metadata(dir.join(&name)) {
+            Ok(m) => {
+                if !m.is_file() {
+                    return Err("ledger path is not a plain file (symlink or other)".into());
+                }
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    if m.nlink() > 1 {
+                        return Err("ledger file has more than one name".into());
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(err("ledger file unavailable", e)),
+        }
+        let f = std::fs::File::open(&dir).map_err(|e| err("ledger directory unavailable", e))?;
+        f.try_lock().map_err(|e| match e {
+            std::fs::TryLockError::WouldBlock => "ledger file is already open elsewhere".to_owned(),
+            std::fs::TryLockError::Error(e) => err("ledger lock failed", e),
+        })?;
         // The OS drops the lock when the file closes, so the ledger holding this box is the lock.
         Ok(Box::new(f))
     }
@@ -399,11 +427,14 @@ impl Ledger {
     /// nothing under this revocation is mid-flight and every later send sees it. It is durable
     /// before it returns `Ok`; on a write failure it still applies in memory and returns
     /// `Err(Persist)`.
+    ///
+    /// A revocation never moves the clock high-water mark. Its `at` is `max(now, mark)`: a time
+    /// ahead of the real one only widens what it covers (it fails closed), whereas moving the mark
+    /// would make every fresh grant read as expired, and the mark is saved.
     pub fn revoke(&self, scope: Scope, now_ms: u64) -> Result<(), LedgerError> {
         let _gate = self.gate.write().unwrap_or_else(|e| e.into_inner());
         let mut st = self.lock();
         let now = now_ms.max(st.mark);
-        st.mark = now;
         st.revocations.push(Revocation {
             scope,
             at: now,
@@ -420,7 +451,6 @@ impl Ledger {
         let _gate = self.gate.write().unwrap_or_else(|e| e.into_inner());
         let mut st = self.lock();
         let now = now_ms.max(st.mark);
-        st.mark = now;
         st.revocations.push(Revocation {
             scope: Scope::Nonce(g.nonce.clone()),
             at: now,
