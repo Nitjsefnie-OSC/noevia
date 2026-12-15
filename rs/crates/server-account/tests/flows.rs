@@ -1065,6 +1065,111 @@ fn app_passwords_appearance_and_records() {
         v.get("setupDone").is_none(),
         "an empty list reads as before"
     );
+    // L38 F8: the saved tool choices persist, merge by list, and are absent from the file until set.
+    let prefs_file = w
+        .dir
+        .path()
+        .join("users")
+        .join(&id)
+        .join("account-preferences.json");
+    assert!(!std::fs::read_to_string(&prefs_file)
+        .unwrap()
+        .contains("tools"));
+    let (s, v, _) = call(
+        &w,
+        &mut owner,
+        "PUT",
+        "/api/account/preferences",
+        r#"{"tools":{"personal":["nextcloud-notes","nextcloud-notes","gdrive"],"off":["offline-wikipedia"]}}"#,
+        T0 + 2,
+    );
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(
+        v["tools"],
+        serde_json::json!({"personal":["nextcloud-notes","gdrive"],"off":["offline-wikipedia"]})
+    );
+    // A later, unrelated save and a list sent alone keep the other list.
+    let (s, v, _) = call(
+        &w,
+        &mut owner,
+        "PUT",
+        "/api/account/preferences",
+        r#"{"sendKey":"enter"}"#,
+        T0 + 2,
+    );
+    assert_eq!(s, 200);
+    assert_eq!(
+        v["tools"]["personal"],
+        serde_json::json!(["nextcloud-notes", "gdrive"])
+    );
+    let (s, v, _) = call(
+        &w,
+        &mut owner,
+        "PUT",
+        "/api/account/preferences",
+        r#"{"tools":{"off":["web-search"]}}"#,
+        T0 + 2,
+    );
+    assert_eq!(s, 200);
+    assert_eq!(
+        v["tools"],
+        serde_json::json!({"personal":["nextcloud-notes","gdrive"],"off":["web-search"]})
+    );
+    let (s, v, _) = call(
+        &w,
+        &mut owner,
+        "GET",
+        "/api/account/preferences",
+        "",
+        T0 + 2,
+    );
+    assert_eq!(
+        (s, v["tools"]["off"].clone()),
+        (200, serde_json::json!(["web-search"]))
+    );
+    let saved = server_account::tool_prefs(prefs_file.parent().unwrap());
+    assert_eq!(saved.personal, vec!["nextcloud-notes", "gdrive"]);
+    assert_eq!(saved.off, vec!["web-search"]);
+    for (body, error) in [
+        (r#"{"tools":"all"}"#, "Send tool choices as an object."),
+        (r#"{"tools":["diary"]}"#, "Send tool choices as an object."),
+        (
+            r#"{"tools":{"personal":"diary"}}"#,
+            "Send personal as a list of tool ids.",
+        ),
+        (
+            r#"{"tools":{"personal":["Diary Box"]}}"#,
+            "Send personal as a list of tool ids.",
+        ),
+        (
+            r#"{"tools":{"off":["core"]}}"#,
+            "The core tools cannot be turned off.",
+        ),
+        (r#"{"tools":{"mail":[]}}"#, "Unknown tool choice: mail."),
+    ] {
+        let (s, v, _) = call(
+            &w,
+            &mut owner,
+            "PUT",
+            "/api/account/preferences",
+            body,
+            T0 + 2,
+        );
+        assert_eq!((s, v["error"].clone()), (400, error.into()), "{body}");
+    }
+    let (s, v, _) = call(
+        &w,
+        &mut owner,
+        "PUT",
+        "/api/account/preferences",
+        r#"{"tools":{"personal":[],"off":[]}}"#,
+        T0 + 2,
+    );
+    assert_eq!(s, 200);
+    assert!(v.get("tools").is_none(), "empty lists read as before");
+    assert!(!std::fs::read_to_string(&prefs_file)
+        .unwrap()
+        .contains("tools"));
     let (s, v, _) = call(
         &w,
         &mut owner,
