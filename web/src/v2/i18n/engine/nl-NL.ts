@@ -1003,4 +1003,10 @@ export const NL_NL_ENGINE: Record<EngineKey, string> = {
   "engine.caps.modelManagement": "Modelbeheer",
   "engine.caps.yes": "Ondersteund",
   "engine.caps.no": "Niet beschikbaar",
+  "engine.unified.openLive": "Live-weergave",
+  "engine.unified.modelsHeading": "Modellen op deze server",
+  "engine.unified.connectionsHeading": "Verbindingen en cloud-AI",
+  "engine.unified.advancedHeading": "Afstemmen, geheugen en gebruik",
+  "engine.unified.aiProviders": "AI-providers en aanmeldingen",
+  "engine.unified.getModelHide": "Model toevoegen verbergen",
 };

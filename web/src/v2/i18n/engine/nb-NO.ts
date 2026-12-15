@@ -1003,4 +1003,10 @@ export const NB_NO_ENGINE: Record<EngineKey, string> = {
   "engine.caps.modelManagement": "Modelladministrasjon",
   "engine.caps.yes": "Støttet",
   "engine.caps.no": "Ikke tilgjengelig",
+  "engine.unified.openLive": "Sanntidsvisning",
+  "engine.unified.modelsHeading": "Modeller på denne serveren",
+  "engine.unified.connectionsHeading": "Tilkoblinger og sky-AI",
+  "engine.unified.advancedHeading": "Finjustering, minne og bruk",
+  "engine.unified.aiProviders": "AI-leverandører og innlogginger",
+  "engine.unified.getModelHide": "Skjul legg til modell",
 };

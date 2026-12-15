@@ -39,13 +39,10 @@ test('#3990: embedded AiSurface inside EngineSurface renders exactly one header.
     assert.equal(topHeaders.length, 1, 'only the outer Models & connections top bar renders (no duplicate nested AI header.top)');
     assert.ok(d.q('[data-engine-ai-tab] [data-ai-embedded]'), 'embedded AI surface renders without SurfaceLayout wrapper');
 
-    const outerBar = d.q('[data-engine-pill-tabs]');
+    assert.equal(d.q('[data-engine-pill-tabs]'), null, 'outer 8-tab pill bar removed in unified Models & connections page');
     const innerBar = d.q('[data-ai-pill-tabs]');
-    assert.ok(outerBar, 'outer pill bar present');
     assert.ok(innerBar, 'inner pill bar present');
-    assert.ok(outerBar.className.includes('max-md:flex-wrap'), 'outer pill bar wraps cleanly on phone instead of clipping');
     assert.ok(innerBar.className.includes('max-md:flex-wrap'), 'inner pill bar wraps cleanly on phone instead of clipping');
-    assert.ok(!outerBar.className.includes('overflow-x-auto'), 'outer pill bar does not clip active pill behind horizontal scroll');
     assert.ok(!innerBar.className.includes('overflow-x-auto'), 'inner pill bar does not clip active pill behind horizontal scroll');
   });
 });

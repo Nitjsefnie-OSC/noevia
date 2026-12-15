@@ -421,7 +421,7 @@ test('Get a model: a Hugging Face link shows the files with size, quant and fit 
   const st = world();
   await withDom(server, { role: 'admin', hash: '#/engine/get', handler: st.handler }, async (d) => {
     await page(d);
-    assert.equal(d.q('nav [data-section][aria-current="page"]').textContent.trim(), 'Get a model');
+    assert.ok(d.q('[data-engine-get-panel]'), 'Get a model panel opened inline for #/engine/get');
     await paste(d, 'https://huggingface.co/owner/model-8B-GGUF');
     assert.equal(d.requests.filter((r) => r.url.startsWith('/api/model-manager/search/repo?repo=owner%2Fmodel-8B-GGUF')).length, 1);
     assert.equal(d.qa('[data-quant-row]').length, 3, 'the vision projector is not offered on its own');
@@ -829,15 +829,19 @@ test('Auto-tune: a picker of chat models only (never the embedding helper), Smar
   });
 });
 
-test('page navigation is buttons with aria-current, not tabs: no tab roles and no aria-controls pointing at missing panels', async () => {
+test('L43 unified Models & connections page: zero 8-tab bar, no orphan aria-controls, all capabilities reachable in one page', async () => {
   const st = world();
   await withDom(server, { role: 'admin', hash: '#/engine', handler: st.handler }, async (d) => {
     await page(d);
     assert.equal(d.qa('[role="tab"], [role="tablist"], [role="tabpanel"]').length, 0);
-    for (const el of d.qa('nav [aria-controls]')) assert.ok(d.w.document.getElementById(el.getAttribute('aria-controls')), el.outerHTML);
-    assert.deepEqual(d.qa('nav [data-section]').map((b) => [b.textContent.trim(), b.getAttribute('aria-current')]), [['Models', 'page'], ['Get a model', null], ['Connections', null], ['AI', null]]);
-    await d.click(d.q('nav [data-section="connections"]'));
-    assert.equal(d.w.location.hash, '#/engine/connections');
+    assert.equal(d.q('[data-engine-pill-tabs]'), null, 'old 8-tab pill bar removed');
+    assert.equal(d.qa('[data-more]').length, 0, 'old More sub-tab strip removed');
+    assert.ok(d.q('[data-engine-section="models"]'), 'Models section directly visible');
+    assert.ok(d.q('[data-engine-section="connections"]'), 'Connections section directly visible');
+    assert.ok(d.q('[data-engine-toggle="get"]'), 'Get a model reachable inline');
+    assert.ok(d.q('[data-engine-toggle="autotune"]'), 'Auto-tune reachable in disclosure');
+    assert.ok(d.q('[data-engine-toggle="memory"]'), 'Memory & idle reachable in disclosure');
+    assert.ok(d.q('[data-engine-toggle="usage"]'), 'Usage reachable in disclosure');
   });
 });
 

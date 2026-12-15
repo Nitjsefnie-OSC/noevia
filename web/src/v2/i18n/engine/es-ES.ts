@@ -1003,4 +1003,10 @@ export const ES_ES_ENGINE: Record<EngineKey, string> = {
   "engine.caps.modelManagement": "Gestión de modelos",
   "engine.caps.yes": "Compatible",
   "engine.caps.no": "No disponible",
+  "engine.unified.openLive": "Vista en vivo",
+  "engine.unified.modelsHeading": "Modelos en este servidor",
+  "engine.unified.connectionsHeading": "Conexiones e IA en la nube",
+  "engine.unified.advancedHeading": "Ajuste, memoria y uso",
+  "engine.unified.aiProviders": "Proveedores de IA e inicios de sesión",
+  "engine.unified.getModelHide": "Ocultar añadir modelo",
 };

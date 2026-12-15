@@ -1003,4 +1003,10 @@ export const DE_DE_ENGINE: Record<EngineKey, string> = {
   "engine.caps.modelManagement": "Modellverwaltung",
   "engine.caps.yes": "Unterstützt",
   "engine.caps.no": "Nicht verfügbar",
+  "engine.unified.openLive": "Live-Ansicht",
+  "engine.unified.modelsHeading": "Modelle auf diesem Server",
+  "engine.unified.connectionsHeading": "Verbindungen & Cloud-KI",
+  "engine.unified.advancedHeading": "Tuning, Speicher & Nutzung",
+  "engine.unified.aiProviders": "KI-Anbieter & Anmeldungen",
+  "engine.unified.getModelHide": "Modell hinzufügen ausblenden",
 };

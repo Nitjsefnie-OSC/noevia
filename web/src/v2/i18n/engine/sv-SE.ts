@@ -1003,4 +1003,10 @@ export const SV_SE_ENGINE: Record<EngineKey, string> = {
   "engine.caps.modelManagement": "Modellhantering",
   "engine.caps.yes": "Stöds",
   "engine.caps.no": "Inte tillgänglig",
+  "engine.unified.openLive": "Livevy",
+  "engine.unified.modelsHeading": "Modeller på denna server",
+  "engine.unified.connectionsHeading": "Anslutningar och moln-AI",
+  "engine.unified.advancedHeading": "Finjustering, minne och användning",
+  "engine.unified.aiProviders": "AI-leverantörer och inloggningar",
+  "engine.unified.getModelHide": "Dölj lägg till modell",
 };
