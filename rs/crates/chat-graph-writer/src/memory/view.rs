@@ -69,6 +69,14 @@ impl MemoryView {
         Ok(true)
     }
 
+    /// All of an account's items (any status), sorted by id.
+    pub fn items(&self, viewer: &str) -> Vec<&Item> {
+        self.items
+            .values()
+            .filter(|i| i.owner() == viewer)
+            .collect()
+    }
+
     /// The item, only for its owner.
     pub fn get(&self, viewer: &str, id: &str) -> Option<&Item> {
         self.items.get(id).filter(|i| i.owner() == viewer)

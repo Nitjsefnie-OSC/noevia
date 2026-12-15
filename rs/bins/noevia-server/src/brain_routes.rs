@@ -16,6 +16,12 @@ use axum::{
     http::{Method, Request, Response, StatusCode},
     response::IntoResponse,
 };
+use chat_graph_writer::memory::{
+    load_graph, resolve, Item as MemItem, LoadConfig, MemoryView, Status, ALL_KINDS,
+};
+use chat_graph_writer::root::{Brain, Place};
+use chat_graph_writer::scope::Target;
+use chat_graph_writer::ReadLimits;
 use serde_json::json;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -25,7 +31,12 @@ use std::time::UNIX_EPOCH;
 
 pub const STATUS: &str = "/api/brain/status";
 pub const ACTIVITY: &str = "/api/brain/activity";
-pub const PATHS: [&str; 2] = [STATUS, ACTIVITY];
+/// The account's graph as the seven memory kinds with provenance: administrator-only, behind
+/// [`VIEWS_SWITCH`] (404 while off).
+pub const VIEWS: &str = "/api/brain/views";
+/// The strict-boolean env switch of [`VIEWS`] (default off).
+pub const VIEWS_SWITCH: &str = "NOEVIA_BRAIN_VIEWS_V1";
+pub const PATHS: [&str; 3] = [STATUS, ACTIVITY, VIEWS];
 /// One page by name (`/api/brain/pages/<name>`, a namespace's `/` stays a path separator, each segment
 /// percent-encoded). The route row takes any suffix, which the route patterns cannot express (like the storage
 /// browse): routes.rs decides it before the generic table.
@@ -297,9 +308,169 @@ pub fn scan(root: &Path) -> Scan {
     }
 }
 
+/// Most items one views answer lists, and the default.
+const VIEWS_MAX_LIMIT: usize = 1000;
+const VIEWS_DEFAULT_LIMIT: usize = 200;
+/// Most pages (and, separately, journals) one views answer reads.
+const VIEWS_MAX_PAGES: usize = 300;
+
+fn scope_json(t: &Target) -> serde_json::Value {
+    match t {
+        Target::Global => json!({"kind": "global"}),
+        Target::Project(p) => json!({"kind": "project", "id": p}),
+        Target::Chat(c) => json!({"kind": "chat", "id": c}),
+    }
+}
+
+/// `GET /api/brain/views?scope=global|legacy|project&project=<id>&kind=<kind>&limit=<n>`: the account's own
+/// graph through the existing reader, as memory items. Without `scope` the v2 global scope is read when its
+/// folder exists, else the v1 flat graph. Errors are `(status, message)`.
+fn views(
+    user_dir: &Path,
+    owner: &str,
+    query: Option<&str>,
+    now_ms: i64,
+) -> Result<serde_json::Value, (StatusCode, &'static str)> {
+    let param = |k: &str| {
+        query
+            .into_iter()
+            .flat_map(|q| q.split('&'))
+            .find_map(|kv| kv.strip_prefix(k).and_then(|r| r.strip_prefix('=')))
+    };
+    let bad = |m: &'static str| (StatusCode::BAD_REQUEST, m);
+    let kind = match param("kind") {
+        None | Some("") => None,
+        Some(k) => Some(
+            ALL_KINDS
+                .into_iter()
+                .find(|c| c.as_str() == k)
+                .ok_or_else(|| bad("unknown kind"))?,
+        ),
+    };
+    let limit = match param("limit") {
+        None | Some("") => VIEWS_DEFAULT_LIMIT,
+        Some(n) => n
+            .parse::<usize>()
+            .ok()
+            .filter(|n| (1..=VIEWS_MAX_LIMIT).contains(n))
+            .ok_or_else(|| bad("limit must be 1 to 1000"))?,
+    };
+    let project = param("project").filter(|p| !p.is_empty());
+    if let Some(p) = project {
+        let ok = p.len() <= 128
+            && p.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+        if !ok {
+            return Err(bad("bad project id"));
+        }
+        // The Diary's extras are Diary, never Brain.
+        if p.eq_ignore_ascii_case(chat_graph_writer::scope::DIARY_EXTRAS) {
+            return Err((StatusCode::NOT_FOUND, "not found"));
+        }
+    }
+    let root = chat_graph::graph_root(user_dir);
+    let brain = Brain::new(&root);
+    let (place, scope, scope_name) = match (param("scope"), project) {
+        (Some("project"), Some(p)) | (None, Some(p)) => (
+            Place::Project { id: p, name: "" },
+            Target::Project(p.to_owned()),
+            "project",
+        ),
+        (Some("project"), None) => return Err(bad("project needs an id")),
+        (Some("global"), _) => (Place::Global, Target::Global, "global"),
+        (Some("legacy"), _) => (Place::Legacy, Target::Global, "legacy"),
+        (None | Some(""), None) => {
+            if is_real_dir(&root.join("global")) {
+                (Place::Global, Target::Global, "global")
+            } else {
+                (Place::Legacy, Target::Global, "legacy")
+            }
+        }
+        _ => return Err(bad("unknown scope")),
+    };
+    let mut view = MemoryView::new();
+    let (mut skipped, mut truncated, exists) = (0, false, brain.reader(&place).is_ok());
+    if let Ok(reader) = brain.reader(&place) {
+        let cfg = LoadConfig {
+            owner,
+            scope,
+            current_chat: None,
+            max_item_chars: 2000,
+        };
+        let loaded = load_graph(&reader, &cfg, &ReadLimits::default(), VIEWS_MAX_PAGES);
+        skipped = loaded.skipped;
+        truncated = loaded.truncated;
+        for i in loaded.items {
+            let _ = view.insert(i);
+        }
+    }
+    let all = view.items(owner);
+    let winners: std::collections::HashSet<&str> =
+        resolve(all.iter().copied().filter(|i| i.live(now_ms)))
+            .into_iter()
+            .map(|i| i.id.as_str())
+            .collect();
+    let mut shown: Vec<(&MemItem, bool)> = all
+        .iter()
+        .copied()
+        .filter(|i| kind.is_none_or(|k| i.kind == k))
+        .map(|i| (i, winners.contains(i.id.as_str())))
+        .collect();
+    shown.sort_by(|(a, ac), (b, bc)| {
+        bc.cmp(ac)
+            .then(b.prov.at_ms.cmp(&a.prov.at_ms))
+            .then(a.id.cmp(&b.id))
+    });
+    let total = shown.len();
+    let mut counts = serde_json::Map::new();
+    for k in ALL_KINDS {
+        let n = shown.iter().filter(|(i, cur)| *cur && i.kind == k).count();
+        counts.insert(k.as_str().to_owned(), json!(n));
+    }
+    let items: Vec<_> = shown
+        .iter()
+        .take(limit)
+        .map(|(i, current)| {
+            let (status, by) = match &i.status {
+                Status::Active => ("active", None),
+                Status::Superseded { by } => ("superseded", Some(by.as_str())),
+                Status::Deleted { .. } => ("deleted", None),
+            };
+            json!({
+                "id": i.id,
+                "kind": i.kind.as_str(),
+                "subject": i.subject,
+                "text": i.text,
+                "status": status,
+                "supersededBy": by,
+                "current": current,
+                "expiresAtMs": i.expires_at_ms,
+                "pinned": i.pinned,
+                "provenance": {
+                    "source": i.prov.source.as_str(),
+                    "atMs": (i.prov.at_ms > 0).then_some(i.prov.at_ms),
+                    "scope": scope_json(&i.prov.scope),
+                    "owner": i.prov.owner,
+                },
+            })
+        })
+        .collect();
+    Ok(json!({
+        "scope": scope_name,
+        "exists": exists,
+        "counts": counts,
+        "total": total,
+        "items": items,
+        "skipped": skipped,
+        "truncated": truncated,
+        "textIs": "untrusted",
+    }))
+}
+
 pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response<Body> {
     let (parts, _) = req.into_parts();
     let is_activity = path == ACTIVITY;
+    let is_views = path == VIEWS;
     let page_path = is_pages(&path).then(|| path.clone());
     let creds = identity::creds_of(&parts);
     let layer = Arc::clone(&app.identity);
@@ -310,8 +481,14 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
             Ok(Err(rejection)) => return rejection.into_response(),
             Err(_) => return identity::Rejection::Unavailable.into_response(),
         };
+    if is_views && !app.config.brain_views_v1 {
+        return reply::error(StatusCode::NOT_FOUND, "not found", true);
+    }
     if parts.method != Method::GET {
         return reply::error(StatusCode::METHOD_NOT_ALLOWED, "method not allowed", true);
+    }
+    if is_views && id.user.role != server_auth::Role::Admin {
+        return reply::error(StatusCode::FORBIDDEN, "Administrator required", true);
     }
     let Some(data_dir) = app.config.data_dir.clone() else {
         return reply::error(StatusCode::NOT_FOUND, "not found", true);
@@ -319,6 +496,20 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
     let Ok(user_dir) = server_projects::store::user_dir(&data_dir, &id.user.id) else {
         return reply::error(StatusCode::NOT_FOUND, "not found", true);
     };
+    if is_views {
+        // The account comes from the session alone: no parameter can name another account's folder.
+        let (owner, query) = (id.user.id.clone(), parts.uri.query().map(str::to_owned));
+        let now = identity::now_ms();
+        return match tokio::task::spawn_blocking(move || {
+            views(&user_dir, &owner, query.as_deref(), now)
+        })
+        .await
+        {
+            Ok(Ok(body)) => reply::json_text(StatusCode::OK, body.to_string(), true),
+            Ok(Err((status, message))) => reply::error(status, message, true),
+            Err(_) => reply::error(StatusCode::INTERNAL_SERVER_ERROR, "views unavailable", true),
+        };
+    }
     if let Some(p) = page_path {
         let Some(name) = page_name(&p) else {
             return reply::error(StatusCode::BAD_REQUEST, "bad page name", true);

@@ -29,6 +29,7 @@ Synthetic data only. Paths are relative to `rs/` unless they start with `web/`.
 | `GET /api/brain/status` | signed-in, own graph | `brain_routes.rs` | feature on/off, folder name, page and journal counts, last change; no path, bounded scan |
 | `GET /api/brain/activity?since=` | signed-in | `brain_routes.rs` | in-memory feed (last events per account), page names only |
 | `GET /api/brain/pages/<name>` | signed-in or `brain_read` token | `brain_routes.rs` | one page, markdown cut at 64 KiB, links/backlinks (200 max) |
+| `GET /api/brain/views` | admin only, own graph; 404 while `NOEVIA_BRAIN_VIEWS_V1` is off | `brain_routes.rs` (phase 2) | the account's graph as the seven kinds with provenance; `scope`, `project`, `kind`, `limit` |
 | `GET/PUT /api/memory/settings` | signed-in, own | `memory_settings.rs` | see S5 |
 | `GET /api/brain/harness/{now,feed,mind,memories,who}` | admin | `brain_harness.rs` | read-only, counts only |
 | `GET/POST /api/embedding` | admin | `embedding-admin`, `embedding-migration` | project and Diary embedding target switch |
@@ -74,3 +75,9 @@ One item can appear in one kind only; the mapping function (`memory::kind_of`) i
 Tests (synthetic fixtures only, `tests/memory_support/`): `memory_semantics` (kind table, block round trip, correction, expiry, deletion with embedding, conflicts, cross-account isolation, policy scopes, index rollback), and one file each for `memory_retrieval`, `memory_ranking`, `memory_grounded` and `memory_abstain`.
 
 Not in this phase: reading the real pages into the view (a loader over `GraphReader`), server wiring, a web surface, and a real embedding model.
+
+## 6. Phase 2 implementation
+
+- Loader: `GraphReader::enumerate` (new, same file rules as `read_context`: symlinks, hard links, oversized and non-UTF-8 files are skipped and counted; at most 500 pages and 500 journals) returns each page's `type::`, `log-kind::`, `pinned::`, `created::`/`updated::` and blocks. `memory::load_graph` maps a page to a store (`Source`) by those properties and builds items with the account, scope, time and store as provenance. View ids are namespaced by account, so two accounts that use the same `noevia-owned::` key never collide. Nested child blocks are not loaded (they stay in the page; a later change can add them).
+- Server: `GET /api/brain/views` in `brain_routes.rs`, behind `NOEVIA_BRAIN_VIEWS_V1` (strict boolean, default off, 404 while off). Order: sign-in (401), flag (404), method (405), administrator (403 for members). The account comes from the session only; no parameter names another account. `project=cowork-diary-extras` is 404. Text in the answer is marked `"textIs": "untrusted"`.
+- Not added: any embedding model. The index slot stays the injected `Embedder` trait; the endpoint builds no index. The Diary is not read, indexed or named.

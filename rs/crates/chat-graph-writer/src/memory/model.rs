@@ -42,6 +42,8 @@ impl Kind {
 pub enum Source {
     /// S1/S2: the current chat's page.
     ChatPage,
+    /// S1/S2: the page of another chat.
+    PastChat,
     /// S1/S2: a day's journal.
     Journal,
     /// S1/S2: a topic page.
@@ -76,6 +78,7 @@ impl Source {
     pub fn as_str(self) -> &'static str {
         match self {
             Source::ChatPage => "chat-page",
+            Source::PastChat => "past-chat",
             Source::Journal => "journal",
             Source::TopicPage => "topic-page",
             Source::Profile => "profile",
@@ -96,6 +99,7 @@ impl Source {
     pub fn parse(s: &str) -> Option<Source> {
         [
             Source::ChatPage,
+            Source::PastChat,
             Source::Journal,
             Source::TopicPage,
             Source::Profile,
@@ -124,7 +128,7 @@ impl Source {
             Source::ProjectLog | Source::ProjectPage | Source::MindLesson => 3,
             Source::ToolLog | Source::MindMethod | Source::MindFact => 2,
             Source::TopicPage | Source::MindItem => 1,
-            Source::ChatPage | Source::Journal => 0,
+            Source::ChatPage | Source::PastChat | Source::Journal => 0,
         }
     }
 }
@@ -133,7 +137,7 @@ impl Source {
 pub fn kind_of(source: Source) -> Kind {
     match source {
         Source::ChatPage | Source::MindItem => Kind::Working,
-        Source::Journal => Kind::Episodic,
+        Source::Journal | Source::PastChat => Kind::Episodic,
         Source::TopicPage | Source::MindFact => Kind::Semantic,
         Source::ToolLog | Source::MindMethod => Kind::Procedural,
         Source::Profile | Source::AccountMemory => Kind::Personal,

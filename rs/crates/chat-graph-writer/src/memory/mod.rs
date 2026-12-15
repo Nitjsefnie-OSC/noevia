@@ -16,6 +16,7 @@
 mod answer;
 mod block;
 mod index;
+mod load;
 mod model;
 mod retrieve;
 mod view;
@@ -23,6 +24,7 @@ mod view;
 pub use answer::{answer, Abstain, Answer, AnswerConfig};
 pub use block::{parse_block, render_block};
 pub use index::{cosine, Embedder};
+pub use load::{load_graph, LoadConfig, Loaded};
 pub use model::{kind_of, Item, Kind, Provenance, Source, Status, ALL_KINDS};
 pub use retrieve::{tokens, Hit, Query};
 pub use view::{resolve, MemoryError, MemoryView};

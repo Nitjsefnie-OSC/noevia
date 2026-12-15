@@ -27,6 +27,7 @@ fn q<'a>(
 fn every_source_maps_to_exactly_one_of_the_seven_kinds() {
     let all = [
         Source::ChatPage,
+        Source::PastChat,
         Source::Journal,
         Source::TopicPage,
         Source::Profile,

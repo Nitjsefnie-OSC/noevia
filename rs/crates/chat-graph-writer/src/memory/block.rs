@@ -2,6 +2,12 @@ use super::model::{kind_of, Item, Provenance, Source, Status};
 use crate::scope::Target;
 use sha2::{Digest, Sha256};
 
+/// A short, stable tag of an account, for ids that must not collide across accounts.
+pub(crate) fn owner_tag(owner: &str) -> String {
+    let digest = Sha256::digest(owner.as_bytes());
+    digest.iter().take(4).map(|b| format!("{b:02x}")).collect()
+}
+
 /// A stable id for a block that carries none: the first 16 hex digits of the SHA-256 of owner, scope kind,
 /// source and text.
 fn derived_id(owner: &str, scope: &Target, source: Source, text: &str) -> String {

@@ -108,8 +108,8 @@ pub use date::journal_stem;
 pub use doc::OWNED_PROP;
 pub use fs::MAX_EXISTING_BYTES;
 pub use reader::{
-    ContextPage, GraphContext, GraphReader, ReadLimits, Relation, Target, DEFAULT_MAX_PAGES,
-    DEFAULT_MAX_PAGE_BYTES, DEFAULT_MAX_TOTAL_BYTES,
+    ContextPage, Enumeration, GraphContext, GraphReader, PageBlock, PageDump, ReadLimits, Relation,
+    Target, DEFAULT_MAX_PAGES, DEFAULT_MAX_PAGE_BYTES, DEFAULT_MAX_TOTAL_BYTES,
 };
 pub use text::MAX_MESSAGE_BYTES;
 

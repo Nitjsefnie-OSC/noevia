@@ -76,6 +76,12 @@ owner = "rust"
 path = "/api/brain/activity"
 owner = "rust"
 
+# The memory views of the account's own graph (bins/noevia-server brain_routes.rs): administrator-only, 404
+# while NOEVIA_BRAIN_VIEWS_V1 is off, GET only. Node never had it.
+[[route]]
+path = "/api/brain/views"
+owner = "rust"
+
 # One page by name, any suffix (a namespace's "/" stays a separator, each segment percent-encoded): GET only,
 # the handler answers 405 for the rest.
 [[route]]
