@@ -244,6 +244,58 @@ pub(crate) fn queue_endpoint(
     }
 }
 
+/// `GET /gate/v1/user-waiting`: how many people are queued, and nothing else.
+pub(crate) const USER_WAITING_PATH: &str = "/gate/v1/user-waiting";
+
+/// Most requests the people-waiting endpoint answers per second, for everyone together.
+const USER_WAITING_PER_SECOND: u32 = 20;
+
+/// The one number an agent needs to yield to a person. It is read with the AGENT lane's own
+/// credential (`x-noevia-class-token`), or with the admin token, so an agent never holds the admin
+/// token to ask it. The body is `{"userWaiting": <count>}` and nothing else: no ids, clients,
+/// prompts or models. No credential is a 401; any other credential (the user lane's included) is a
+/// 403, and the endpoint is not part of the admin surface. Rate limited: past the limit, a 429.
+pub(crate) fn user_waiting_endpoint(gate: &Arc<Gate>, headers: &HeaderMap) -> Response {
+    let refuse = |status: u16, code: &str, message: &str| {
+        respond::json(
+            status,
+            &serde_json::json!({ "error": { "code": code, "message": message, "type": "gate_error", "retryable": status == 429 } }),
+        )
+    };
+    let given = single(headers, CLASS_TOKEN_HEADER);
+    let admin = gate.admin(headers);
+    if given.is_none() && !admin {
+        return refuse(401, "token_required", "This endpoint needs the agent token.");
+    }
+    let agent = given
+        .zip(gate.cfg.agent_token.as_deref())
+        .is_some_and(|(g, t)| token_matches(g, t));
+    if !agent && !admin {
+        return refuse(403, "forbidden", "This token may not read this endpoint.");
+    }
+    let now = gate.now();
+    let mut inner = gate.lock();
+    if now.saturating_sub(inner.uw_window.0) >= 1000 {
+        inner.uw_window = (now, 0);
+    }
+    if inner.uw_window.1 >= USER_WAITING_PER_SECOND {
+        drop(inner);
+        let mut response = refuse(429, "rate_limited", "Too many requests; ask again in a second.");
+        response
+            .headers_mut()
+            .insert("retry-after", axum::http::HeaderValue::from_static("1"));
+        return response;
+    }
+    inner.uw_window.1 += 1;
+    let waiting = inner.sched.queue_status(now).user_waiting;
+    drop(inner);
+    let mut response = respond::json(200, &serde_json::json!({ "userWaiting": waiting }));
+    response
+        .headers_mut()
+        .insert("cache-control", axum::http::HeaderValue::from_static("no-store"));
+    response
+}
+
 /// Seconds, rounded up, or `null`.
 fn eta_seconds(ms: Option<u64>) -> serde_json::Value {
     match ms {

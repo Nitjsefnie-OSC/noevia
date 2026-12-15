@@ -240,6 +240,8 @@ struct Inner {
     /// Tickets of admitted requests whose answer has not started yet (the model is loading or
     /// reading the prompt).
     prefill: HashSet<String>,
+    /// The people-waiting endpoint's rate window: (start in ms, requests in it).
+    uw_window: (u64, u32),
 }
 
 /// Most conversation ids remembered.
@@ -326,6 +328,7 @@ impl Gate {
                 hold: None,
                 hold_waiters: 0,
                 prefill: HashSet::new(),
+                uw_window: (0, 0),
             }),
             cfg,
             start: Instant::now(),
