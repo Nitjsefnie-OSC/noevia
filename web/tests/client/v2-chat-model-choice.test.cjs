@@ -100,7 +100,7 @@ for (const flag of [false, 'absent']) {
       await openList(d);
       assert.match(pop(d).textContent, /Free chats use your routing default\. Choose a model inside a project\./);
       assert.equal(rows(d).length, 0, 'no live rows');
-      const modelButtons = d.qa('[data-slot="popover-content"] button').filter((b) => /Synthetic-Chat/.test(b.textContent) || b.textContent.startsWith('AutoFast or Smart'));
+      const modelButtons = d.qa('[data-slot="popover-content"] button').filter((b) => /Synthetic-Chat/.test(b.textContent) || b.textContent.startsWith('AutoPicks a model'));
       assert.ok(modelButtons.length >= 3, 'Auto and both models are listed');
       assert.ok(modelButtons.every((b) => b.disabled), 'every one of them is disabled');
       await d.act(async () => { d.w.document.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
@@ -231,8 +231,10 @@ test('a project chat with the feature on (PR A\'s view): the project\'s own pick
     await screen(d);
     assert.equal(chip(d).getAttribute('aria-label'), 'Model Synthetic-Chat-A', "the project's model");
     await openList(d);
-    assert.equal(rows(d).length, 3, "PR B: a project chat's own list sits above the project's controls");
-    const pick = d.qa('[data-slot="popover-content"] button').find((b) => b.getAttribute('role') !== 'menuitemradio' && b.textContent.includes('Synthetic-Chat-B'));
+    assert.equal(rows(d).length, 3, 'flat list shows Auto and the two models');
+    await d.click(d.q('[data-slot="popover-content"] [data-picker-scope] [data-scope="project"]'));
+    await d.settle(50);
+    const pick = d.qa('[data-slot="popover-content"] [data-model-row]').find((b) => b.textContent.includes('Synthetic-Chat-B'));
     await d.click(pick);
     await d.settle(300);
     assert.deepEqual(w.configSaves, [{ routing: 'manual', model: 'Synthetic-Chat-B' }]);

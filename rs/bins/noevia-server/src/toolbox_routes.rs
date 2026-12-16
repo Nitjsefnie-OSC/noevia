@@ -901,6 +901,41 @@ mod differential {
         Some(out)
     }
 
+    /// noevia#4088: a tool is personal exactly when its box is, so a saved assistant conversation keeps a
+    /// result only from a box that reads none of the person's own data.
+    #[test]
+    fn each_manifest_tool_is_as_personal_as_its_box() {
+        let manifest = js_json::parse(include_str!("mcp_toolbox_manifest.json")).expect("manifest");
+        let js_json::JValue::Arr(boxes) = manifest else {
+            panic!("a list of boxes")
+        };
+        let mut checked = 0;
+        for b in &boxes {
+            let id = b.get("id").as_str().expect("id");
+            let js_json::JValue::Arr(tools) = b.get("tools") else {
+                panic!("{id}: tools")
+            };
+            for tool in tools {
+                let tool = tool.as_str().expect("a tool name");
+                assert_eq!(
+                    chat_egress::is_personal_tool(tool),
+                    chat_egress::is_personal_box(id),
+                    "{id}: {tool}"
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked > 100, "{checked}");
+        for tool in &chat_prepare::toolboxes::core_box().expect("core").tools {
+            let name = chat_prepare::toolboxes::tool_name(tool).ok().flatten();
+            let name = name.expect("a core tool name");
+            assert!(!chat_egress::is_personal_tool(name), "{name}");
+        }
+        assert!(!chat_egress::is_personal_tool(
+            chat_prepare::toolboxes::PAGE_SAVE
+        ));
+    }
+
     /// L38 F8 (T2 finding 4): the personal gate denies by default, so every curated box must be classified on
     /// purpose. A new id in the manifest (or in the frozen catalogue) that `chat_egress` names nowhere fails here,
     /// and the author decides whether it reads the person's own data.

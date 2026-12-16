@@ -94,9 +94,25 @@ export function publicRead(c: ToolCallView): c is ToolCallView & { result: strin
 
 const SOURCE_LABEL_MAX = 48;
 
+const TRACKING_QUERY_PARAMS = new Set([
+  'ref', 'ref_src', 'ref_url', 'source', 'fbclid', 'gclid', 'mc_cid', 'mc_eid', 'igshid', 'si',
+]);
+
+/** Normalizes a URL for source deduplication: strips `www.`, trailing slashes, fragments, and
+ *  tracking query params (`utm_*`, `ref`, etc.), and sorts remaining query parameters. */
 function canonicalWebKey(url: URL): string {
+  const host = url.hostname.toLowerCase().replace(/^www\./, '');
+  const port = url.port ? `:${url.port}` : '';
   const path = url.pathname.length > 1 ? url.pathname.replace(/\/+$/, '') : url.pathname;
-  return `${url.origin}${path}${url.search}`;
+  const kept: [string, string][] = [];
+  url.searchParams.forEach((v, k) => {
+    const lk = k.toLowerCase();
+    if (lk.startsWith('utm_') || TRACKING_QUERY_PARAMS.has(lk)) return;
+    kept.push([k, v]);
+  });
+  kept.sort(([a, av], [b, bv]) => (a < b ? -1 : a > b ? 1 : av < bv ? -1 : av > bv ? 1 : 0));
+  const search = kept.length ? `?${kept.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join('&')}` : '';
+  return `${url.protocol}//${host}${port}${path}${search}`;
 }
 
 function shortPathSnippet(url: URL): string {
@@ -182,8 +198,10 @@ export function parseSearchResults(raw: string | undefined): SearchResult[] | nu
     if (!item || typeof item !== 'object') continue;
     const rec = item as Record<string, unknown>;
     const url = webUrl(flat(rec.url));
-    if (!url || seen.has(url.href)) continue;
-    seen.add(url.href);
+    if (!url) continue;
+    const key = canonicalWebKey(url);
+    if (seen.has(key)) continue;
+    seen.add(key);
     const host = url.hostname.replace(/^www\./, '');
     const snippet = flat(rec.content ?? rec.snippet).replace(/^#+\s*/, '');
     out.push({ url: url.href, title: flat(rec.title) || host, host, snippet: snippet.length > SNIPPET_MAX ? `${snippet.slice(0, SNIPPET_MAX - 1).trimEnd()}…` : snippet });

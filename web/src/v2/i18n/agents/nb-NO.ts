@@ -68,6 +68,7 @@ export const NB_NO_AGENTS: Record<AgentsKey, string> = {
   "agents.tasks.actionFailed": "Handlingen mislyktes.",
   "agents.tasks.queuedElapsed": "i kø",
   "agents.reason.noModel": "venter på at en chattmodell lastes",
+  "agents.reason.loading": "laster en chattmodell",
   "agents.reason.busy": "venter på en ledig motor",
   "agents.reason.needsReconcile": "kontroller før du prøver på nytt",
   "agents.tools.title": "Verktøy denne kontoen kan bruke",
