@@ -2280,6 +2280,22 @@ impl Host for FrontHost {
         )
     }
 
+    async fn cancelled(&self) {
+        if self.left() {
+            return;
+        }
+        self.tx.closed().await;
+        if self.left() {
+            return;
+        }
+        let mut hold = self.hold.subscribe();
+        while !self.left() {
+            if hold.changed().await.is_err() {
+                break;
+            }
+        }
+    }
+
     fn now_ms(&self) -> f64 {
         // Milliseconds since 1970: exact in an f64 for the next quarter million years.
         #[allow(clippy::cast_precision_loss)]

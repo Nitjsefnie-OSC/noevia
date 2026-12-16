@@ -241,6 +241,9 @@ impl<H: Host, R: Rows> Host for ProviderHost<'_, H, R> {
     fn left(&self) -> bool {
         self.inner.left()
     }
+    fn cancelled(&self) -> impl Future<Output = ()> + Send {
+        self.inner.cancelled()
+    }
     fn now_ms(&self) -> f64 {
         self.inner.now_ms()
     }

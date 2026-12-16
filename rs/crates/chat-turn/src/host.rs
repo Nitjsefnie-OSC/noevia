@@ -166,6 +166,14 @@ pub trait Host: Sync {
     fn emit(&self, event: &JValue);
     /// The client went away.
     fn left(&self) -> bool;
+    /// Resolves once the run has been cancelled (client left or run aborted).
+    ///
+    /// Hosts that can observe cancellation asynchronously override this so in-flight concurrent
+    /// tool calls are dropped immediately. The default never resolves; the loop also polls
+    /// [`Host::left`] around every step.
+    fn cancelled(&self) -> impl Future<Output = ()> + Send {
+        std::future::pending()
+    }
     /// `Date.now()`.
     fn now_ms(&self) -> f64;
 

@@ -30,7 +30,7 @@ pub struct Runtime<'a> {
 }
 
 /// The behaviour line for a turn that offers tools (#994 F2).
-pub const TOOLS_LINE: &str = "You have tools. When an answer depends on current events, facts you are unsure about, or anything you can look up, use the tools first, without asking for permission. Do not argue about facts you can check: check them, then answer. If a check proves you wrong, say so once and move on.";
+pub const TOOLS_LINE: &str = "You have tools. When an answer depends on current events, facts you are unsure about, or anything you can look up, use the tools first, without asking for permission. Do not argue about facts you can check: check them, then answer. If a check proves you wrong, say so once and move on. When you need multiple independent read or search calls, emit them together in one turn so they run in parallel.";
 
 /// A label as it may appear in the prompt: one line, trimmed, at most 80 characters, no backticks.
 fn clean(v: Option<&str>) -> Option<String> {
@@ -170,6 +170,7 @@ mod tests {
             tools_offered: tools,
         };
         assert!(part(&r(true)).contains("without asking for permission"));
+        assert!(part(&r(true)).contains("run in parallel"));
         assert!(!part(&r(false)).contains("without asking for permission"));
         assert!(!part(&r(false)).contains("tools"));
     }

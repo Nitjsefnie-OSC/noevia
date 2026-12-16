@@ -1,0 +1,1146 @@
+//! Integration tests for bounded parallel execution of independent read-only tool calls
+//! in `chat_turn::native::run`. Synthetic tools and fixtures only.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use chat_turn::host::{
+    Answer, EditTarget, EngineRequest, GateRefusal, Host, Ran, Read, Scrub, Skill, Target, ToolRun,
+};
+use chat_turn::js;
+use chat_turn::native::{self, Ended, Helpers, Process};
+use chat_turn::parallel::ParallelConfig;
+use chat_turn::prepared::Prepared;
+use js_json::{wtf16, JValue};
+use tokio::sync::Notify;
+
+const FIXTURE: &str = include_str!("fixtures/node-turns.v1.json");
+
+struct MockBody {
+    chunks: VecDeque<Vec<u8>>,
+}
+
+impl MockBody {
+    fn sse(lines: Vec<String>) -> Self {
+        Self {
+            chunks: lines.into_iter().map(String::into_bytes).collect(),
+        }
+    }
+}
+
+#[derive(Clone)]
+enum ToolAction {
+    SleepOk {
+        delay: Duration,
+        text: String,
+    },
+    SleepThrow {
+        delay: Duration,
+        error: String,
+    },
+    SleepFail {
+        delay: Duration,
+        text: String,
+    },
+    HangUntilCancel {
+        entered: Arc<AtomicUsize>,
+        all_entered: Arc<Notify>,
+        target: usize,
+    },
+}
+
+#[derive(Debug, Clone)]
+struct ExecRecord {
+    name: String,
+    started_at: Instant,
+    ended_at: Instant,
+    active_on_enter: usize,
+}
+
+struct DropCounter {
+    dropped: Arc<AtomicUsize>,
+    armed: bool,
+}
+
+impl DropCounter {
+    fn new(dropped: Arc<AtomicUsize>) -> Self {
+        Self {
+            dropped,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for DropCounter {
+    fn drop(&mut self) {
+        if self.armed {
+            self.dropped.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+
+struct ParallelTestHost {
+    replies: Mutex<VecDeque<Vec<String>>>,
+    actions: Mutex<HashMap<(String, String), ToolAction>>,
+    policies: Mutex<HashMap<String, String>>,
+    approval_decision: Mutex<String>,
+    events: Mutex<Vec<JValue>>,
+    requests: Mutex<Vec<JValue>>,
+    approvals_asked: Mutex<Vec<String>>,
+    records: Mutex<Vec<ExecRecord>>,
+    completion_order: Mutex<Vec<String>>,
+    active_now: AtomicUsize,
+    peak_active: AtomicUsize,
+    approval_active_during_wait: AtomicUsize,
+    dropped_in_flight: Arc<AtomicUsize>,
+    completed_after_hang: AtomicUsize,
+    left: AtomicBool,
+    cancel_notify: Notify,
+    clock_base: Instant,
+    uuids: AtomicUsize,
+}
+
+impl ParallelTestHost {
+    fn new(replies: Vec<Vec<String>>, actions: HashMap<(String, String), ToolAction>) -> Self {
+        Self {
+            replies: Mutex::new(replies.into()),
+            actions: Mutex::new(actions),
+            policies: Mutex::new(HashMap::new()),
+            approval_decision: Mutex::new("deny".to_owned()),
+            events: Mutex::new(Vec::new()),
+            requests: Mutex::new(Vec::new()),
+            approvals_asked: Mutex::new(Vec::new()),
+            records: Mutex::new(Vec::new()),
+            completion_order: Mutex::new(Vec::new()),
+            active_now: AtomicUsize::new(0),
+            peak_active: AtomicUsize::new(0),
+            approval_active_during_wait: AtomicUsize::new(0),
+            dropped_in_flight: Arc::new(AtomicUsize::new(0)),
+            completed_after_hang: AtomicUsize::new(0),
+            left: AtomicBool::new(false),
+            cancel_notify: Notify::new(),
+            clock_base: Instant::now(),
+            uuids: AtomicUsize::new(0),
+        }
+    }
+
+    fn with_policy(self, tool: &str, policy: &str) -> Self {
+        self.policies
+            .lock()
+            .unwrap()
+            .insert(tool.to_owned(), policy.to_owned());
+        self
+    }
+
+    fn with_approval_decision(self, decision: &str) -> Self {
+        *self.approval_decision.lock().unwrap() = decision.to_owned();
+        self
+    }
+
+    fn cancel_run(&self) {
+        self.left.store(true, Ordering::SeqCst);
+        self.cancel_notify.notify_waiters();
+    }
+
+    fn peak_active(&self) -> usize {
+        self.peak_active.load(Ordering::SeqCst)
+    }
+
+    fn records(&self) -> Vec<ExecRecord> {
+        self.records.lock().unwrap().clone()
+    }
+
+    fn events(&self) -> Vec<JValue> {
+        self.events.lock().unwrap().clone()
+    }
+
+    fn requests(&self) -> Vec<JValue> {
+        self.requests.lock().unwrap().clone()
+    }
+
+    fn completion_order(&self) -> Vec<String> {
+        self.completion_order.lock().unwrap().clone()
+    }
+
+    fn approvals_asked(&self) -> Vec<String> {
+        self.approvals_asked.lock().unwrap().clone()
+    }
+}
+
+impl Host for ParallelTestHost {
+    type Body = MockBody;
+
+    fn emit(&self, event: &JValue) {
+        self.events.lock().unwrap().push(event.clone());
+    }
+
+    fn left(&self) -> bool {
+        self.left.load(Ordering::SeqCst)
+    }
+
+    async fn cancelled(&self) {
+        if self.left() {
+            return;
+        }
+        self.cancel_notify.notified().await;
+    }
+
+    fn now_ms(&self) -> f64 {
+        self.clock_base.elapsed().as_secs_f64() * 1000.0
+    }
+
+    async fn lease(&self, _model: &str) -> Result<Option<Vec<(String, String)>>, GateRefusal> {
+        Ok(None)
+    }
+
+    fn release_lease(&self) {}
+
+    async fn health(&self) -> Option<JValue> {
+        Some(js::obj([
+            ("manager", js::s("llamacpp")),
+            ("version", JValue::Null),
+            (
+                "all_models_loaded",
+                JValue::Arr(vec![js::obj([
+                    ("model_name", js::s("synth-model")),
+                    ("loaded", JValue::Bool(true)),
+                    ("backend_alive", JValue::Bool(true)),
+                    ("recipe_options", js::obj([("ctx_size", js::n(32768.0))])),
+                ])]),
+            ),
+        ]))
+    }
+
+    async fn load(&self, _model: &str) -> bool {
+        true
+    }
+
+    async fn template_allows_tools(&self, _model: &str) -> bool {
+        true
+    }
+
+    async fn request(&self, request: &EngineRequest) -> Result<Answer<Self::Body>, String> {
+        let parsed = wtf16::parse(&request.body).unwrap_or(JValue::Null);
+        self.requests.lock().unwrap().push(parsed);
+        let lines = self
+            .replies
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| sse_answer_lines("done"));
+        Ok(Answer {
+            status: 200,
+            headers: Vec::new(),
+            body: MockBody::sse(lines),
+        })
+    }
+
+    async fn read(&self, body: &mut Self::Body, _idle_ms: Option<u64>) -> Read {
+        match body.chunks.pop_front() {
+            Some(bytes) => Read::Chunk(bytes),
+            None => Read::End,
+        }
+    }
+
+    async fn text(&self, _body: Self::Body, _cap: usize) -> (String, bool) {
+        (String::new(), false)
+    }
+
+    async fn engine_busy(&self) -> bool {
+        false
+    }
+
+    fn read_state(&self, _id: &str) -> JValue {
+        JValue::Null
+    }
+
+    fn save_state(&self, _id: &str, _state: &JValue) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn mark_tools_unsupported(&self, _model: &str) {}
+
+    fn title_save(&self, _list: Option<&str>, _chat: &str, _title: &str, _source: &str) {}
+
+    fn record_usage(&self, _model: &str, _usage: &JValue) {}
+
+    async fn title_auto_named(&self, _list: Option<&str>, _chat: &str, _first: &str) -> bool {
+        false
+    }
+
+    fn user_id(&self) -> String {
+        "synth-user".to_owned()
+    }
+
+    fn uuid(&self) -> String {
+        let n = self.uuids.fetch_add(1, Ordering::SeqCst) + 1;
+        format!("synth-uuid-{n}")
+    }
+
+    fn tool_policy(&self, name: &str, write: bool) -> String {
+        if let Some(p) = self.policies.lock().unwrap().get(name) {
+            return p.clone();
+        }
+        if write {
+            "ask".to_owned()
+        } else {
+            "allow".to_owned()
+        }
+    }
+
+    fn audit(&self, _event: &str, _details: &JValue) {}
+
+    async fn write_target(&self, _name: &str, _args: &str, _chat_key: Option<&str>) -> Target {
+        Target::None
+    }
+
+    async fn edit_target(&self, _project_id: Option<&str>, _name: &str, _args: &str) -> EditTarget {
+        EditTarget::Failed
+    }
+
+    async fn permission_binding(
+        &self,
+        _chat_id: Option<&str>,
+        _scope: &str,
+        _holder: &JValue,
+    ) -> Result<JValue, ()> {
+        Ok(js::obj([("user", js::s("synth-user"))]))
+    }
+
+    async fn chat_wide_approved(
+        &self,
+        _chat_id: Option<&str>,
+        _scope: &str,
+        _binding: &JValue,
+        _exchange_key: &str,
+    ) -> Option<String> {
+        None
+    }
+
+    async fn open_approval(&self, request: &JValue) -> bool {
+        let id = request.get("id").as_str().unwrap_or("").to_owned();
+        self.approvals_asked.lock().unwrap().push(id);
+        true
+    }
+
+    async fn await_approval(&self, _request: &JValue) -> String {
+        let active = self.active_now.load(Ordering::SeqCst);
+        self.approval_active_during_wait
+            .fetch_max(active, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        self.approval_decision.lock().unwrap().clone()
+    }
+
+    async fn revoke_grant(&self, _chat_id: Option<&str>) {}
+
+    async fn execute_tool(&self, run: &ToolRun) -> Ran {
+        let active = self.active_now.fetch_add(1, Ordering::SeqCst) + 1;
+        self.peak_active.fetch_max(active, Ordering::SeqCst);
+        let started_at = Instant::now();
+
+        let action = self
+            .actions
+            .lock()
+            .unwrap()
+            .get(&(run.name.clone(), run.args.clone()))
+            .cloned()
+            .unwrap_or(ToolAction::SleepOk {
+                delay: Duration::from_millis(10),
+                text: format!("ok:{}:{}", run.name, run.args),
+            });
+
+        let mut drop_guard = DropCounter::new(Arc::clone(&self.dropped_in_flight));
+
+        let result = match action {
+            ToolAction::SleepOk { delay, text } => {
+                tokio::time::sleep(delay).await;
+                self.completion_order
+                    .lock()
+                    .unwrap()
+                    .push(format!("{}:{}", run.name, run.args));
+                Ran::Done {
+                    text,
+                    failed: false,
+                    not_run: false,
+                }
+            }
+            ToolAction::SleepThrow { delay, error } => {
+                tokio::time::sleep(delay).await;
+                self.completion_order
+                    .lock()
+                    .unwrap()
+                    .push(format!("{}:{}", run.name, run.args));
+                Ran::Threw(error)
+            }
+            ToolAction::SleepFail { delay, text } => {
+                tokio::time::sleep(delay).await;
+                self.completion_order
+                    .lock()
+                    .unwrap()
+                    .push(format!("{}:{}", run.name, run.args));
+                Ran::Done {
+                    text,
+                    failed: true,
+                    not_run: false,
+                }
+            }
+            ToolAction::HangUntilCancel {
+                entered,
+                all_entered,
+                target,
+            } => {
+                let n = entered.fetch_add(1, Ordering::SeqCst) + 1;
+                if n >= target {
+                    all_entered.notify_waiters();
+                }
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                self.completed_after_hang.fetch_add(1, Ordering::SeqCst);
+                Ran::Done {
+                    text: "unexpected-completion".to_owned(),
+                    failed: false,
+                    not_run: false,
+                }
+            }
+        };
+
+        drop_guard.disarm();
+        let ended_at = Instant::now();
+        self.active_now.fetch_sub(1, Ordering::SeqCst);
+        self.records.lock().unwrap().push(ExecRecord {
+            name: run.name.clone(),
+            started_at,
+            ended_at,
+            active_on_enter: active,
+        });
+        result
+    }
+
+    async fn skills_revoked(
+        &self,
+        _project_id: &str,
+        _loaded: &[Skill],
+    ) -> Option<Vec<(String, String)>> {
+        Some(Vec::new())
+    }
+
+    async fn skills_read(
+        &self,
+        _project_id: &str,
+        _chat_id: Option<&str>,
+        _candidates: &[Skill],
+        _args: &str,
+        _result: &str,
+    ) -> Option<Vec<Skill>> {
+        Some(Vec::new())
+    }
+
+    async fn skills_scrub(
+        &self,
+        _project_id: &str,
+        _chat_id: Option<&str>,
+        _messages: &[JValue],
+    ) -> Option<Scrub> {
+        Some(Scrub::default())
+    }
+
+    fn prefill_sample(&self, _model: &str, _prompt: f64, _first_token_ms: f64) {}
+    fn mtp_evidence(&self, _model: &str, _drafted: f64, _accepted: f64) {}
+    fn gate_record(&self, _event: &str, _tool: &str) {}
+
+    async fn supervise(
+        &self,
+        _round: i32,
+        _outputs: &[JValue],
+        _goal: &str,
+        _wrote: bool,
+    ) -> String {
+        "continue".to_owned()
+    }
+
+    async fn condense(
+        &self,
+        _kind: &str,
+        _message: &str,
+        _tool: &str,
+        _result_text: &str,
+        _model: &str,
+    ) -> Option<(String, JValue)> {
+        None
+    }
+
+    async fn reasoner_trace(&self, _trace: &JValue, _answer_chars: f64, _answer_ms: f64) {}
+}
+
+fn helpers() -> Helpers<'static> {
+    Helpers {
+        clean_search_args: &|n, a| chat_turn::helpers::clean_search_args(n, a).into_owned(),
+        announces_tool_action: &chat_turn::helpers::announces_tool_action,
+        announced_note: chat_turn::helpers::ANNOUNCED_NOTE,
+        reduce_tool_result: &|text, cap| chat_turn::reduce::reduce_tool_result(text, cap).text,
+        source_links: &chat_turn::helpers::source_links,
+        fallback_text: &|s| chat_turn::helpers::fallback_text(s),
+        final_answer_note: chat_turn::helpers::FINAL_ANSWER_NOTE,
+        tool_result_cap: 120_000,
+    }
+}
+
+fn prepared_with_tools(tools: &[&str], writes: &[&str]) -> Prepared {
+    let fixture = wtf16::parse(FIXTURE).unwrap();
+    let JValue::Arr(cases) = fixture.get("cases") else {
+        panic!("cases array");
+    };
+    let plain = cases
+        .iter()
+        .find(|c| c.get("name").as_str() == Some("plain"))
+        .unwrap();
+    let mut p = Prepared::read(plain.get("handoff").get("prepared")).unwrap();
+    p.model = "synth-model".to_owned();
+    p.model_lease = false;
+    p.manager_enabled = true;
+    p.title.enabled = false;
+    p.context_id = Some("synth-parallel-chat".to_owned());
+    p.messages = vec![
+        js::obj([
+            ("role", js::s("system")),
+            ("content", js::s("Synthetic test")),
+        ]),
+        js::obj([
+            ("role", js::s("user")),
+            ("content", js::s("Run synthetic tools")),
+        ]),
+    ];
+    p.tools = tools
+        .iter()
+        .map(|name| {
+            js::obj([
+                ("type", js::s("function")),
+                (
+                    "function",
+                    js::obj([
+                        ("name", js::s(*name)),
+                        ("description", js::s("Synthetic tool")),
+                        ("parameters", js::obj([("type", js::s("object"))])),
+                    ]),
+                ),
+            ])
+        })
+        .collect();
+    p.routes = tools
+        .iter()
+        .map(|name| ((*name).to_owned(), "local".to_owned()))
+        .collect();
+    p.writes = writes.iter().map(|w| (*w).to_owned()).collect();
+    p.public.clear();
+    p.edit_tools.clear();
+    p.once_tools.clear();
+    p.automatic_only_writes.clear();
+    p
+}
+
+fn sse_tool_calls_lines(calls: &[(&str, &str, &str)]) -> Vec<String> {
+    let mut lines = Vec::new();
+    for (idx, (id, name, args)) in calls.iter().enumerate() {
+        let args_json = serde_json::to_string(args).unwrap();
+        lines.push(format!(
+            "data: {{\"choices\":[{{\"delta\":{{\"tool_calls\":[{{\"index\":{idx},\"id\":\"{id}\",\"type\":\"function\",\"function\":{{\"name\":\"{name}\",\"arguments\":{args_json}}}}}]}}}}]}}\n\n"
+        ));
+    }
+    lines.push(
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n".to_owned(),
+    );
+    lines.push("data: [DONE]\n\n".to_owned());
+    lines
+}
+
+fn sse_answer_lines(text: &str) -> Vec<String> {
+    let text_json = serde_json::to_string(text).unwrap();
+    vec![
+        format!("data: {{\"choices\":[{{\"delta\":{{\"content\":{text_json}}}}}]}}\n\n"),
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n".to_owned(),
+        "data: [DONE]\n\n".to_owned(),
+    ]
+}
+
+fn tool_messages_from_second_request(host: &ParallelTestHost) -> Vec<(String, String)> {
+    let reqs = host.requests();
+    assert!(
+        reqs.len() >= 2,
+        "expected at least 2 engine requests, got {}",
+        reqs.len()
+    );
+    let JValue::Arr(msgs) = reqs[1].get("messages") else {
+        panic!("messages array missing");
+    };
+    msgs.iter()
+        .filter(|m| m.get("role").as_str() == Some("tool"))
+        .map(|m| {
+            (
+                m.get("tool_call_id").as_str().unwrap_or("").to_owned(),
+                m.get("content").as_str().unwrap_or("").to_owned(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn independent_read_only_calls_execute_concurrently() {
+    let delay = Duration::from_millis(160);
+    let calls = [
+        ("call-1", "drive_read_file", r#"{"id":"f1"}"#),
+        ("call-2", "project_read_file", r#"{"path":"a.md"}"#),
+        ("call-3", "web_search", r#"{"query":"q1"}"#),
+        ("call-4", "wikipedia_search", r#"{"query":"q2"}"#),
+    ];
+    let mut actions = HashMap::new();
+    for (id, name, args) in &calls {
+        actions.insert(
+            ((*name).to_owned(), (*args).to_owned()),
+            ToolAction::SleepOk {
+                delay,
+                text: format!("result-{id}"),
+            },
+        );
+    }
+
+    let host = ParallelTestHost::new(
+        vec![
+            sse_tool_calls_lines(&calls),
+            sse_answer_lines("All four reads done."),
+        ],
+        actions,
+    );
+    let prepared = prepared_with_tools(
+        &[
+            "drive_read_file",
+            "project_read_file",
+            "web_search",
+            "wikipedia_search",
+        ],
+        &[],
+    );
+    let process = Process::default();
+
+    let started = Instant::now();
+    let ended = native::run(&host, &process, &helpers(), &prepared).await;
+    let elapsed = started.elapsed();
+
+    assert_eq!(ended, Ended::Done);
+    // 4 calls x 160ms = 640ms serial; concurrently with semaphore=4 it should finish near ~160ms.
+    assert!(
+        elapsed < Duration::from_millis(420),
+        "expected concurrent wall time (~160ms), got {elapsed:?}"
+    );
+    assert_eq!(
+        host.peak_active(),
+        4,
+        "expected all 4 independent read-only calls in flight together"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bounded_concurrency_respects_semaphore_limit() {
+    let delay = Duration::from_millis(120);
+    let calls = [
+        ("c0", "drive_read_file", r#"{"id":"0"}"#),
+        ("c1", "drive_read_file", r#"{"id":"1"}"#),
+        ("c2", "drive_read_file", r#"{"id":"2"}"#),
+        ("c3", "drive_read_file", r#"{"id":"3"}"#),
+        ("c4", "drive_read_file", r#"{"id":"4"}"#),
+        ("c5", "drive_read_file", r#"{"id":"5"}"#),
+    ];
+    let mut actions = HashMap::new();
+    for (id, name, args) in &calls {
+        actions.insert(
+            ((*name).to_owned(), (*args).to_owned()),
+            ToolAction::SleepOk {
+                delay,
+                text: format!("res-{id}"),
+            },
+        );
+    }
+
+    let host = ParallelTestHost::new(
+        vec![sse_tool_calls_lines(&calls), sse_answer_lines("Done.")],
+        actions,
+    );
+    let prepared = prepared_with_tools(&["drive_read_file"], &[]);
+    let process = Process::default(); // default semaphore = 4
+
+    let started = Instant::now();
+    let ended = native::run(&host, &process, &helpers(), &prepared).await;
+    let elapsed = started.elapsed();
+
+    assert_eq!(ended, Ended::Done);
+    assert_eq!(host.peak_active(), 4, "semaphore must cap concurrency at 4");
+    // 2 waves of 120ms = ~240ms (vs 720ms serial).
+    assert!(
+        elapsed < Duration::from_millis(520),
+        "expected 2 bounded waves (~240ms), got {elapsed:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn result_order_is_stable_by_tool_call_id() {
+    let calls = [
+        ("call-slowest", "drive_read_file", r#"{"id":"1"}"#),
+        ("call-medium", "project_read_file", r#"{"path":"2"}"#),
+        ("call-fast", "web_search", r#"{"query":"3"}"#),
+        ("call-fastest", "wikipedia_search", r#"{"query":"4"}"#),
+    ];
+    let delays = [210u64, 140, 70, 15];
+    let mut actions = HashMap::new();
+    for ((id, name, args), ms) in calls.iter().zip(delays.iter()) {
+        actions.insert(
+            ((*name).to_owned(), (*args).to_owned()),
+            ToolAction::SleepOk {
+                delay: Duration::from_millis(*ms),
+                text: format!("payload-for-{id}"),
+            },
+        );
+    }
+
+    let host = ParallelTestHost::new(
+        vec![sse_tool_calls_lines(&calls), sse_answer_lines("Ordered.")],
+        actions,
+    );
+    let prepared = prepared_with_tools(
+        &[
+            "drive_read_file",
+            "project_read_file",
+            "web_search",
+            "wikipedia_search",
+        ],
+        &[],
+    );
+    let ended = native::run(&host, &Process::default(), &helpers(), &prepared).await;
+    assert_eq!(ended, Ended::Done);
+
+    // Confirm completion genuinely happened out of order (fastest finished before slowest).
+    let comp = host.completion_order();
+    assert_eq!(comp.len(), 4);
+    assert!(
+        comp[0].starts_with("wikipedia_search:"),
+        "fastest call should finish first, got {comp:?}"
+    );
+    assert!(
+        comp[3].starts_with("drive_read_file:"),
+        "slowest call should finish last, got {comp:?}"
+    );
+
+    // Next prefill messages MUST match exact original tool_call_id order.
+    let tool_msgs = tool_messages_from_second_request(&host);
+    let ids: Vec<&str> = tool_msgs.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec!["call-slowest", "call-medium", "call-fast", "call-fastest"]
+    );
+    for (id, content) in &tool_msgs {
+        assert!(
+            content.contains(&format!("payload-for-{id}")),
+            "message for {id} had wrong content: {content}"
+        );
+    }
+
+    // Emitted tool_result events MUST also preserve deterministic original order.
+    let evs = host.events();
+    let tr_names: Vec<&str> = evs
+        .iter()
+        .filter(|e| e.get("type").as_str() == Some("tool_result"))
+        .map(|e| e.get("name").as_str().unwrap_or(""))
+        .collect();
+    let tr_indices: Vec<f64> = evs
+        .iter()
+        .filter(|e| e.get("type").as_str() == Some("tool_result"))
+        .filter_map(|e| match e.get("index") {
+            JValue::Num(n) => Some(*n),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tr_indices, vec![0.0, 1.0, 2.0, 3.0]);
+    assert_eq!(
+        tr_names,
+        vec![
+            "drive_read_file",
+            "project_read_file",
+            "web_search",
+            "wikipedia_search"
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mutating_and_unknown_calls_run_serialized_with_barriers() {
+    let calls = [
+        ("c0", "drive_read_file", r#"{"id":"r1"}"#),
+        ("c1", "project_search", r#"{"query":"r2"}"#),
+        ("c2", "drive_create_file", r#"{"name":"w1"}"#),
+        ("c3", "custom_unknown_tool", r#"{"x":1}"#),
+        ("c4", "web_search", r#"{"query":"r3"}"#),
+        ("c5", "wikipedia_search", r#"{"query":"r4"}"#),
+    ];
+    let delay = Duration::from_millis(80);
+    let mut actions = HashMap::new();
+    for (id, name, args) in &calls {
+        actions.insert(
+            ((*name).to_owned(), (*args).to_owned()),
+            ToolAction::SleepOk {
+                delay,
+                text: format!("out-{id}"),
+            },
+        );
+    }
+
+    // Allow write/unknown policy so they execute (testing serialization barriers).
+    let host = ParallelTestHost::new(
+        vec![sse_tool_calls_lines(&calls), sse_answer_lines("Done.")],
+        actions,
+    )
+    .with_policy("drive_create_file", "allow")
+    .with_policy("custom_unknown_tool", "allow");
+
+    let prepared = prepared_with_tools(
+        &[
+            "drive_read_file",
+            "project_search",
+            "drive_create_file",
+            "custom_unknown_tool",
+            "web_search",
+            "wikipedia_search",
+        ],
+        &["drive_create_file"],
+    );
+
+    let ended = native::run(&host, &Process::default(), &helpers(), &prepared).await;
+    assert_eq!(ended, Ended::Done);
+
+    let recs = host.records();
+    assert_eq!(recs.len(), 6);
+    let find = |name: &str| recs.iter().find(|r| r.name == name).unwrap();
+    let r1 = find("drive_read_file");
+    let r2 = find("project_search");
+    let w1 = find("drive_create_file");
+    let unk = find("custom_unknown_tool");
+    let r3 = find("web_search");
+    let r4 = find("wikipedia_search");
+
+    // Pre-barrier reads overlap.
+    assert!(
+        r1.started_at < r2.ended_at && r2.started_at < r1.ended_at,
+        "r1 and r2 should overlap"
+    );
+    // Write runs strictly after both pre-barrier reads and alone.
+    assert!(
+        w1.started_at >= r1.ended_at && w1.started_at >= r2.ended_at,
+        "write must wait for earlier reads"
+    );
+    assert_eq!(w1.active_on_enter, 1, "write must execute serialized");
+    // Unknown tool defaults to sequential: starts strictly after write, runs alone.
+    assert!(
+        unk.started_at >= w1.ended_at,
+        "unknown tool must run after write"
+    );
+    assert_eq!(
+        unk.active_on_enter, 1,
+        "unknown tool must execute serialized"
+    );
+    // Post-barrier reads start only after unknown tool ends, and overlap each other.
+    assert!(
+        r3.started_at >= unk.ended_at && r4.started_at >= unk.ended_at,
+        "later reads must wait for barrier"
+    );
+    assert!(
+        r3.started_at < r4.ended_at && r4.started_at < r3.ended_at,
+        "r3 and r4 should overlap"
+    );
+
+    let tool_msgs = tool_messages_from_second_request(&host);
+    let ids: Vec<&str> = tool_msgs.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(ids, vec!["c0", "c1", "c2", "c3", "c4", "c5"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn approval_gated_call_never_runs_concurrently_or_without_approval() {
+    let calls = [
+        ("c0", "drive_read_file", r#"{"id":"1"}"#),
+        ("c1", "project_read_file", r#"{"path":"gated.md"}"#),
+        ("c2", "web_search", r#"{"query":"after"}"#),
+    ];
+    let mut actions = HashMap::new();
+    for (id, name, args) in &calls {
+        actions.insert(
+            ((*name).to_owned(), (*args).to_owned()),
+            ToolAction::SleepOk {
+                delay: Duration::from_millis(50),
+                text: format!("res-{id}"),
+            },
+        );
+    }
+
+    // Subcase 1: declined approval -> gated tool is NEVER executed.
+    let host_deny = ParallelTestHost::new(
+        vec![sse_tool_calls_lines(&calls), sse_answer_lines("Declined.")],
+        actions.clone(),
+    )
+    .with_policy("project_read_file", "ask")
+    .with_approval_decision("deny");
+
+    let prepared =
+        prepared_with_tools(&["drive_read_file", "project_read_file", "web_search"], &[]);
+    let ended = native::run(&host_deny, &Process::default(), &helpers(), &prepared).await;
+    assert_eq!(ended, Ended::Done);
+
+    assert_eq!(
+        host_deny.approvals_asked().len(),
+        1,
+        "approval card must be opened"
+    );
+    assert_eq!(
+        host_deny.approval_active_during_wait.load(Ordering::SeqCst),
+        0,
+        "no sibling tool may be in flight while waiting on approval"
+    );
+    assert!(
+        !host_deny
+            .records()
+            .iter()
+            .any(|r| r.name == "project_read_file"),
+        "declined call must never execute"
+    );
+    assert!(
+        host_deny.events().iter().any(|e| {
+            e.get("type").as_str() == Some("tool_pending")
+                && e.get("name").as_str() == Some("project_read_file")
+        }),
+        "tool_pending event must be emitted for approval-gated call"
+    );
+
+    // Subcase 2: approved -> gated tool runs only after approval, serialized (active == 1).
+    let host_allow = ParallelTestHost::new(
+        vec![sse_tool_calls_lines(&calls), sse_answer_lines("Approved.")],
+        actions,
+    )
+    .with_policy("project_read_file", "ask")
+    .with_approval_decision("approve");
+
+    let ended2 = native::run(&host_allow, &Process::default(), &helpers(), &prepared).await;
+    assert_eq!(ended2, Ended::Done);
+    assert_eq!(host_allow.approvals_asked().len(), 1);
+    assert_eq!(
+        host_allow
+            .approval_active_during_wait
+            .load(Ordering::SeqCst),
+        0,
+        "approval wait must never overlap with sibling tool execution"
+    );
+    let gated_rec = host_allow
+        .records()
+        .into_iter()
+        .find(|r| r.name == "project_read_file")
+        .expect("approved call must execute");
+    assert_eq!(
+        gated_rec.active_on_enter, 1,
+        "approval-gated call must run serialized"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn error_and_timeout_isolation_preserves_siblings() {
+    let calls = [
+        ("c-ok-1", "drive_read_file", r#"{"id":"ok1"}"#),
+        ("c-throw", "project_read_file", r#"{"path":"boom"}"#),
+        ("c-timeout", "web_search", r#"{"query":"hang"}"#),
+        ("c-fail", "wikipedia_search", r#"{"query":"fail"}"#),
+        ("c-ok-2", "storage_read_file", r#"{"path":"ok2"}"#),
+    ];
+    let mut actions = HashMap::new();
+    actions.insert(
+        ("drive_read_file".to_owned(), r#"{"id":"ok1"}"#.to_owned()),
+        ToolAction::SleepOk {
+            delay: Duration::from_millis(30),
+            text: "sibling-ok-1".to_owned(),
+        },
+    );
+    actions.insert(
+        (
+            "project_read_file".to_owned(),
+            r#"{"path":"boom"}"#.to_owned(),
+        ),
+        ToolAction::SleepThrow {
+            delay: Duration::from_millis(20),
+            error: "synthetic transport boom".to_owned(),
+        },
+    );
+    actions.insert(
+        ("web_search".to_owned(), r#"{"query":"hang"}"#.to_owned()),
+        ToolAction::SleepOk {
+            delay: Duration::from_secs(5),
+            text: "too-late".to_owned(),
+        },
+    );
+    actions.insert(
+        (
+            "wikipedia_search".to_owned(),
+            r#"{"query":"fail"}"#.to_owned(),
+        ),
+        ToolAction::SleepFail {
+            delay: Duration::from_millis(40),
+            text: "ERROR: synthetic tool reported failure".to_owned(),
+        },
+    );
+    actions.insert(
+        (
+            "storage_read_file".to_owned(),
+            r#"{"path":"ok2"}"#.to_owned(),
+        ),
+        ToolAction::SleepOk {
+            delay: Duration::from_millis(50),
+            text: "sibling-ok-2".to_owned(),
+        },
+    );
+
+    let host = ParallelTestHost::new(
+        vec![sse_tool_calls_lines(&calls), sse_answer_lines("Recovered.")],
+        actions,
+    );
+    let prepared = prepared_with_tools(
+        &[
+            "drive_read_file",
+            "project_read_file",
+            "web_search",
+            "wikipedia_search",
+            "storage_read_file",
+        ],
+        &[],
+    );
+    let process = Process::default().with_parallel(ParallelConfig {
+        max_concurrency: 4,
+        call_timeout: Some(Duration::from_millis(140)),
+    });
+
+    let started = Instant::now();
+    let ended = native::run(&host, &process, &helpers(), &prepared).await;
+    let elapsed = started.elapsed();
+
+    assert_eq!(ended, Ended::Done);
+    assert!(
+        elapsed < Duration::from_millis(600),
+        "per-call timeout must bound slow call without waiting 5s, got {elapsed:?}"
+    );
+
+    let tool_msgs = tool_messages_from_second_request(&host);
+    let ids: Vec<&str> = tool_msgs.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec!["c-ok-1", "c-throw", "c-timeout", "c-fail", "c-ok-2"]
+    );
+    assert!(
+        tool_msgs[0].1.contains("sibling-ok-1"),
+        "ok-1 got: {}",
+        tool_msgs[0].1
+    );
+    assert!(
+        tool_msgs[1].1.contains("ERROR") && tool_msgs[1].1.contains("synthetic transport boom"),
+        "throw got: {}",
+        tool_msgs[1].1
+    );
+    assert!(
+        tool_msgs[2].1.contains("ERROR") && tool_msgs[2].1.contains("timed out"),
+        "timeout got: {}",
+        tool_msgs[2].1
+    );
+    assert!(
+        tool_msgs[3].1.contains("synthetic tool reported failure"),
+        "fail got: {}",
+        tool_msgs[3].1
+    );
+    assert!(
+        tool_msgs[4].1.contains("sibling-ok-2"),
+        "ok-2 got: {}",
+        tool_msgs[4].1
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn run_cancellation_cancels_all_in_flight_calls() {
+    let calls = [
+        ("c0", "drive_read_file", r#"{"id":"0"}"#),
+        ("c1", "project_read_file", r#"{"path":"1"}"#),
+        ("c2", "web_search", r#"{"query":"2"}"#),
+        ("c3", "wikipedia_search", r#"{"query":"3"}"#),
+    ];
+    let entered = Arc::new(AtomicUsize::new(0));
+    let all_entered = Arc::new(Notify::new());
+    let mut actions = HashMap::new();
+    for (_, name, args) in &calls {
+        actions.insert(
+            ((*name).to_owned(), (*args).to_owned()),
+            ToolAction::HangUntilCancel {
+                entered: Arc::clone(&entered),
+                all_entered: Arc::clone(&all_entered),
+                target: 4,
+            },
+        );
+    }
+
+    let host = Arc::new(ParallelTestHost::new(
+        vec![
+            sse_tool_calls_lines(&calls),
+            sse_answer_lines("Never reached."),
+        ],
+        actions,
+    ));
+    let prepared = prepared_with_tools(
+        &[
+            "drive_read_file",
+            "project_read_file",
+            "web_search",
+            "wikipedia_search",
+        ],
+        &[],
+    );
+    let process = Process::default();
+
+    let host_for_cancel = Arc::clone(&host);
+    let cancel_task = tokio::spawn(async move {
+        all_entered.notified().await;
+        host_for_cancel.cancel_run();
+    });
+
+    let started = Instant::now();
+    let ended = native::run(host.as_ref(), &process, &helpers(), &prepared).await;
+    let elapsed = started.elapsed();
+    cancel_task.await.unwrap();
+
+    assert_eq!(
+        ended,
+        Ended::Left,
+        "cancelled run must end with Ended::Left"
+    );
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "cancellation must abort in-flight calls promptly, took {elapsed:?}"
+    );
+    assert_eq!(
+        host.dropped_in_flight.load(Ordering::SeqCst),
+        4,
+        "all 4 in-flight tool futures must be dropped on cancellation"
+    );
+    assert_eq!(
+        host.completed_after_hang.load(Ordering::SeqCst),
+        0,
+        "no cancelled tool may complete"
+    );
+}

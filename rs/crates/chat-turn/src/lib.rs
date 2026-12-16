@@ -38,6 +38,7 @@ pub mod helpers;
 pub mod host;
 pub mod js;
 pub mod native;
+pub mod parallel;
 pub mod prepared;
 pub mod record;
 pub mod reduce;

@@ -54,6 +54,7 @@ use crate::client_result::ClientResults;
 use crate::egress::Egress;
 use crate::host::{EditTarget, GrantRun, Host, Ran, Target, ToolRun};
 use crate::js;
+use crate::parallel::{self, ParallelOutcome};
 use crate::skills::Skills;
 use crate::taint::{self, Taint};
 
@@ -393,6 +394,25 @@ fn sentence(text: &str) -> String {
     format!("{}.", text.strip_suffix('.').unwrap_or(text))
 }
 
+/// A validated read-only allowlisted call ready for concurrent execution.
+pub(crate) struct PreparedParallel {
+    pub call: Call,
+    pub key: Vec<u16>,
+    pub name_units: Vec<u16>,
+    pub run: ToolRun,
+}
+
+/// Result of preflighting a call planned for a parallel segment.
+pub(crate) enum ParallelPreflight {
+    /// Call passed all read-only preflight checks and is ready to execute concurrently.
+    Ready(Box<PreparedParallel>),
+    /// Call was refused before execution (for example skill revocation or stale turn).
+    Immediate(Outcome),
+    /// Call must fall back to sequential execution (for example policy is `"ask"`).
+    /// Carries the already-read policy when one was queried, avoiding duplicate `Host::tool_policy` calls.
+    FallbackSequential(Option<String>),
+}
+
 /// The gate's answer before the call would run.
 enum Gate {
     Result(String),
@@ -526,6 +546,16 @@ impl<'a> Tools<'a> {
 
     /// Runs one call through the exchange and the gate and gives what the turn keeps of it.
     pub async fn call<H: Host>(&mut self, host: &H, call: &Call, offset: f64) -> Outcome {
+        self.call_with_policy(host, call, offset, None).await
+    }
+
+    pub(crate) async fn call_with_policy<H: Host>(
+        &mut self,
+        host: &H,
+        call: &Call,
+        offset: f64,
+        prechecked_policy: Option<String>,
+    ) -> Outcome {
         let cleaned;
         let call = match clean_schedule_args(&call.name, &call.args) {
             Cow::Borrowed(_) => call,
@@ -561,7 +591,14 @@ impl<'a> Tools<'a> {
                 None => {
                     let write = self.is_write(&call.name);
                     let r = match self
-                        .gate(host, call, offset, &mut card_target, &mut write_print)
+                        .gate(
+                            host,
+                            call,
+                            offset,
+                            &mut card_target,
+                            &mut write_print,
+                            prechecked_policy,
+                        )
                         .await
                     {
                         Gate::Result(r) => r,
@@ -755,6 +792,246 @@ impl<'a> Tools<'a> {
         }
     }
 
+    /// Returns the per-turn cache key if `call` is statically eligible for concurrent read-only
+    /// execution: explicitly allowlisted in [`parallel::PARALLEL_SAFE_TOOLS`], not a
+    /// write/edit/once/automatic-only write, allowed in this turn, not refused by egress, valid
+    /// under `tool_exchange::check`, and not already cached. Account policy (`"allow"` vs `"ask"`
+    /// vs `"block"`) is checked once per call in [`Self::preflight_parallel`].
+    pub(crate) fn parallel_key<H: Host>(&self, host: &H, call: &Call) -> Option<Vec<u16>> {
+        if !parallel::is_parallel_safe_tool(&call.name) || call.too_large {
+            return None;
+        }
+        if self.is_write(&call.name)
+            || self.edit_tools.contains(&call.name)
+            || self.automatic_only_writes.contains(&call.name)
+            || !self.allowed.contains(&call.name)
+        {
+            return None;
+        }
+        let cleaned_args = clean_schedule_args(&call.name, &call.args);
+        if self
+            .egress
+            .and_then(|e| e.refusal(&call.name, &cleaned_args))
+            .is_some()
+        {
+            return None;
+        }
+        let name_units = js::to_units(&call.name);
+        let args_units = (!cleaned_args.is_empty()).then(|| js::to_units(&cleaned_args));
+        match tool_exchange::check(host.left(), true, &name_units, args_units.as_deref()) {
+            Ok(tool_exchange::Check::Run(key)) if !self.cache.contains_key(&key) => Some(key),
+            _ => None,
+        }
+    }
+
+    /// Runs the pre-execution checks for a read-only call planned for a parallel segment
+    /// (skill revocation, account permission policy, turn confirmation) without invoking
+    /// `execute_tool`. Calls whose policy is not `"allow"` (for example `"ask"`) fall back to
+    /// sequential execution so approval gates are never bypassed or run concurrently.
+    pub(crate) async fn preflight_parallel<H: Host>(
+        &mut self,
+        host: &H,
+        call: &Call,
+        offset: f64,
+    ) -> ParallelPreflight {
+        let cleaned_args = clean_schedule_args(&call.name, &call.args).into_owned();
+        let cleaned = Call {
+            index: call.index,
+            id: call.id.clone(),
+            name: call.name.clone(),
+            args: cleaned_args,
+            too_large: call.too_large,
+        };
+        let Some(key) = self.parallel_key(host, &cleaned) else {
+            return ParallelPreflight::FallbackSequential(None);
+        };
+        let name_units = js::to_units(&cleaned.name);
+        if let Some(r) = self.skill_refusal(host, &cleaned.name).await {
+            self.cache.insert(key, (r.clone(), false));
+            return ParallelPreflight::Immediate(self.finalize_read_outcome(
+                host,
+                &cleaned,
+                &name_units,
+                offset,
+                r,
+                false,
+            ));
+        }
+        // First policy check (matches `gate()`).
+        let policy = self.policy(host, &cleaned.name, false);
+        if policy == "block" {
+            audit_denied(host, &cleaned.name, "blocked");
+            let r = blocked_text(&cleaned.name);
+            self.cache.insert(key, (r.clone(), false));
+            return ParallelPreflight::Immediate(self.finalize_read_outcome(
+                host,
+                &cleaned,
+                &name_units,
+                offset,
+                r,
+                false,
+            ));
+        }
+        if policy != "allow" {
+            return ParallelPreflight::FallbackSequential(Some(policy));
+        }
+        let mut final_binding = None;
+        if let Some(refused) = self
+            .after_answer(
+                host,
+                &cleaned,
+                &policy,
+                (None, None),
+                None,
+                None,
+                &mut final_binding,
+            )
+            .await
+        {
+            self.cache.insert(key, (refused.clone(), false));
+            return ParallelPreflight::Immediate(self.finalize_read_outcome(
+                host,
+                &cleaned,
+                &name_units,
+                offset,
+                refused,
+                false,
+            ));
+        }
+        let run = ToolRun {
+            project_id: self.project_id.clone(),
+            name: cleaned.name.clone(),
+            args: cleaned.args.clone(),
+            allowed: self.allowed_order.clone(),
+            routes: self.routes.clone(),
+            chat_key: self.chat_key.clone(),
+            exchange_key: self.exchange_key.clone(),
+            edit_target: None,
+            grant: None,
+        };
+        ParallelPreflight::Ready(Box::new(PreparedParallel {
+            call: cleaned,
+            key,
+            name_units,
+            run,
+        }))
+    }
+
+    /// Commits one completed (or timed-out/failed) read-only call from a parallel batch in deterministic
+    /// order, updating the per-turn cache and client result budget identically to [`Tools::call`].
+    pub(crate) fn commit_parallel<H: Host>(
+        &mut self,
+        host: &H,
+        prep: PreparedParallel,
+        outcome: ParallelOutcome,
+        offset: f64,
+    ) -> Outcome {
+        let mut failed = false;
+        let mut cacheable = true;
+        let result = match outcome {
+            ParallelOutcome::Completed { ran, .. } => match ran {
+                Ran::Refused => BINDING_CHANGED.to_string(),
+                Ran::Unavailable => self.not_checked(host, &prep.call.name),
+                Ran::Aborted => {
+                    cacheable = false;
+                    CANCELLED.to_string()
+                }
+                Ran::Done {
+                    text,
+                    not_run: true,
+                    ..
+                } => {
+                    self.not_run.insert(text.clone());
+                    audit_denied(host, &prep.call.name, "unavailable");
+                    text
+                }
+                Ran::Done {
+                    text, failed: f, ..
+                } => {
+                    failed = f;
+                    text
+                }
+                Ran::Threw(message) => {
+                    match tool_exchange::call_error(&prep.name_units, &js::to_units(&message)) {
+                        Ok(t) => js::from_units(&t),
+                        Err(_) => ERROR_FAULT.to_string(),
+                    }
+                }
+            },
+            ParallelOutcome::TimedOut { timeout, .. } => {
+                cacheable = false;
+                let msg = format!("timed out after {}ms", timeout.as_millis());
+                match tool_exchange::call_error(&prep.name_units, &js::to_units(&msg)) {
+                    Ok(t) => js::from_units(&t),
+                    Err(_) => ERROR_FAULT.to_string(),
+                }
+            }
+            ParallelOutcome::Cancelled => {
+                cacheable = false;
+                CANCELLED.to_string()
+            }
+        };
+        if cacheable {
+            self.cache.insert(prep.key, (result.clone(), false));
+        }
+        self.finalize_read_outcome(host, &prep.call, &prep.name_units, offset, result, failed)
+    }
+
+    fn finalize_read_outcome<H: Host>(
+        &mut self,
+        _host: &H,
+        call: &Call,
+        name_units: &[u16],
+        offset: f64,
+        result: String,
+        failed: bool,
+    ) -> Outcome {
+        let for_model = (self.reduce)(&result, self.tool_result_cap);
+        let framed = prompt_framing::framing::frame_untrusted(
+            &js::to_units("tool result"),
+            name_units,
+            &js::to_units(&for_model),
+        );
+        let is_error = result.starts_with("ERROR")
+            && !result.get(5..).is_some_and(|rest| {
+                rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            });
+        let mut event = vec![
+            ("type", js::s("tool_result")),
+            ("index", js::n(offset + call.index)),
+            ("name", js::s(call.name.clone())),
+            ("text", js::s(self.client.take(&result))),
+        ];
+        if self.not_approved.contains(&result) {
+            event.push(("declined", JValue::Bool(true)));
+        }
+        if self.not_run.contains(&result) {
+            event.push(("notRun", JValue::Bool(true)));
+        }
+        if self.is_public(&call.name, false) {
+            event.push(("public", JValue::Bool(true)));
+        }
+        let ok = !failed && !is_error;
+        let links = if ok {
+            (self.source_links)(&result)
+        } else {
+            Vec::new()
+        };
+        Outcome {
+            event: js::obj(event),
+            message: js::obj([
+                ("role", js::s("tool")),
+                ("tool_call_id", call.id.clone()),
+                ("content", js::s(js::from_units(&framed))),
+            ]),
+            applied: None,
+            wrote: false,
+            links,
+            read: ok.then(|| result.clone()),
+            result,
+        }
+    }
+
     /// The tool gate's prefetch (chat.cjs `prefetchTool`'s `runTool`): the read through the exchange checks and
     /// the turn's result cache, then core's execute bridge; no permission gate (core prefetches only a read the
     /// account allows, checked by the caller). The result and whether the tool said it failed.
@@ -822,6 +1099,7 @@ impl<'a> Tools<'a> {
         offset: f64,
         card_target: &mut Option<String>,
         write_print: &mut Option<String>,
+        prechecked_policy: Option<String>,
     ) -> Gate {
         let name = call.name.as_str();
         let write = self.is_write(name);
@@ -848,7 +1126,7 @@ impl<'a> Tools<'a> {
             audit_denied(host, name, audit);
             return Gate::Result(text);
         }
-        let permission = self.policy(host, name, write);
+        let permission = prechecked_policy.unwrap_or_else(|| self.policy(host, name, write));
         if permission == "block" {
             audit_denied(host, name, "blocked");
             return Gate::Result(blocked_text(name));
