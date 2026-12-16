@@ -506,10 +506,10 @@ fn coalesced_single_chunk_sse_frames_still_trip_repetition_guard() {
 #[test]
 fn legitimate_repetition_streams_without_warning() {
     let body = format!(
-        "{}\n{}\n{}\n{}\n",
+        "{}\n{}\n[{}]\n{}\n",
         "assert_eq!(resp.status(), StatusCode::OK);\n".repeat(4),
         "| None ".repeat(12),
-        format!("[{}]", "null, ".repeat(12)),
+        "null, ".repeat(12),
         "Hello world!\n".repeat(20),
     );
     let chars: Vec<char> = body.chars().collect();
