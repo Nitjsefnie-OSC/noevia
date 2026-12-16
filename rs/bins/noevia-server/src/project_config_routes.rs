@@ -59,11 +59,11 @@ fn ctx<'a>(data_dir: &'a std::path::Path, user: &'a str) -> Ctx<'a> {
     }
 }
 
-/// The model the patch names, when it names one (`typeof patch.model === 'string' && patch.model`).
-fn model_of(bytes: &[u8]) -> Option<String> {
+/// The non-empty string the patch holds under `key` (`typeof patch.model === 'string' && patch.model`).
+fn named_in(bytes: &[u8], key: &str) -> Option<String> {
     let parsed = js_json::wtf16::parse(&String::from_utf8_lossy(bytes)).ok()?;
     parsed
-        .get("model")
+        .get(key)
         .as_str()
         .filter(|m| !m.is_empty())
         .map(str::to_owned)
@@ -120,7 +120,16 @@ async fn run_config(work: Config) -> Response<Body> {
     };
     // The engine's word on the model the patch names (a model of another provider is never judged,
     // but that is known only with the stored project, so the listing is read for any named model).
-    let named = if over { None } else { model_of(&bytes) };
+    let named = if over {
+        None
+    } else {
+        named_in(&bytes, "model")
+    };
+    // Sign-in slice 3c: the account's Claude subscription row is never stored, so it can be picked
+    // exactly where the provider listing shows it (both flags on, this account signed in).
+    let picks_claude = !over
+        && named_in(&bytes, "provider").as_deref() == Some(crate::provider_routes::CLAUDE_CLI);
+    let claude = picks_claude && crate::cli_provider_routes::claude_signed_in(&app, &user).await;
     // #3516: the named model's kind from its metadata (its listing row, else its service
     // assignment or the installed list's last answer), never its name.
     let kind = match &named {
@@ -171,7 +180,14 @@ async fn run_config(work: Config) -> Response<Body> {
             .ok()
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| "default".into());
-        let known = |id: &str| provider_registered(&data_dir, &user, id, ai_providers);
+        // A stored row under the reserved id never counts, as in the listing.
+        let known = |id: &str| {
+            if id == crate::provider_routes::CLAUDE_CLI {
+                claude
+            } else {
+                provider_registered(&data_dir, &user, id, ai_providers)
+            }
+        };
         let chat = |name: &str| {
             kind.is_none_or(|k| k.is_chat_capable())
                 && crate::model_kind::is_chat_generation_model(&roles, name, None)
@@ -318,7 +334,7 @@ mod tests {
 
     #[test]
     fn the_model_is_found_only_when_it_is_a_nonempty_string() {
-        assert_eq!(model_of(br#"{"model":"m"}"#).as_deref(), Some("m"));
+        assert_eq!(named_in(br#"{"model":"m"}"#, "model").as_deref(), Some("m"));
         for none in [
             &br#"{"model":""}"#[..],
             br#"{"model":5}"#,
@@ -326,7 +342,7 @@ mod tests {
             b"nope",
             b"null",
         ] {
-            assert_eq!(model_of(none), None);
+            assert_eq!(named_in(none, "model"), None);
         }
     }
 }

@@ -6,9 +6,8 @@ import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Switch } from '../components/ui/switch';
 import { Row, Section, Choice } from './settings-ui';
-import { ConnectorsSection } from './ConnectorsSection';
 import { MfaSection } from './MfaSection';
-import { StorageSection } from './StorageSection';
+export { StorageSection } from './StorageSection';
 import { AutoRolesEditor } from './AutoRolesEditor';
 import '../i18n/engine';
 import {
@@ -34,7 +33,6 @@ import { t as tNow, useT, type V2Key } from '../i18n';
 import { formatDateTime } from '../i18n/format';
 import { relativeTime } from '../../shared/spaces-format';
 import { notificationsEnabled, setNotificationsEnabled } from '../../shared/notify';
-import { go } from './routes';
 
 // Settings pages on the live endpoints. Connections (storage sign-in, Google Drive) are built here in v2 (ConnectorsSection,
 // StorageSection). ChatGPT and AI services live on Models & connections (surfaces/EngineConnections.tsx); Integrations links there.
@@ -299,27 +297,6 @@ export function AccountPane() {
 }
 
 export { ConnectorsSection } from './ConnectorsSection';
-
-/** Integrations: storage and Google Drive, each with its own connect, repair and disconnect (G9, G10). AI services, cloud
- *  accounts (ChatGPT included) and engine addresses moved to Models & connections, so there is one place for everything that runs AI. */
-export function IntegrationsPane() {
-  return (
-    <>
-      <StorageSection />
-      <ConnectorsSection />
-      <AiServicesMoved />
-    </>
-  );
-}
-
-function AiServicesMoved() {
-  const t = useT();
-  return (
-    <Section title={t('account.prov.title')} hint={t('engine.conn.movedHint')}>
-      <Button variant="secondary" className="self-start" onClick={() => { go('engine', 'connections'); }}>{t('engine.conn.openPage')}</Button>
-    </Section>
-  );
-}
 
 export function PrivacyPane({ onOpenData }: { onOpenData?: () => void } = {}) {
   const t = useT();
