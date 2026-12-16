@@ -599,6 +599,7 @@ pub async fn execute<B: Backend>(b: &B, limits: &Mutex<RateLimit>, req: &Request
     if cooling > 0.0 && !own_storage {
         return Answer::plain(tool_rate_limit::cooling_down_text(name, cooling));
     }
+    let call_started_at = b.now_ms();
     let mut outcome = match native {
         Some(result) => Ok(result),
         None => b.call(&server, &headers, name, &req.arguments).await,
@@ -637,12 +638,16 @@ pub async fn execute<B: Backend>(b: &B, limits: &Mutex<RateLimit>, req: &Request
             };
             let is_error = result.truthy() && result.get("isError").truthy();
             if is_error && !own_storage && tool_rate_limit::is_rate_limited_text(&text) {
-                let wait = limited(limits, |l| l.hit(&rate_key, None, b.now_ms()));
+                let wait = limited(limits, |l| {
+                    l.hit_for_call(&rate_key, None, call_started_at, b.now_ms())
+                });
                 return Answer::plain(tool_rate_limit::rate_limited_text(name, wait));
             }
             // Nor does one of them end the server's back-off that other tools earned.
             if !is_error && !own_storage {
-                limited(limits, |l| l.clear(&rate_key));
+                limited(limits, |l| {
+                    l.clear_if_started_after(&rate_key, call_started_at)
+                });
             }
             if text.is_empty() {
                 return Answer::plain("(the tool returned no output)".into());
@@ -653,7 +658,9 @@ pub async fn execute<B: Backend>(b: &B, limits: &Mutex<RateLimit>, req: &Request
             Some(429) => {
                 let now = b.now_ms();
                 let after = tool_rate_limit::parse_retry_after(f.retry_after.as_deref(), now);
-                let wait = limited(limits, |l| l.hit(&rate_key, after, now));
+                let wait = limited(limits, |l| {
+                    l.hit_for_call(&rate_key, after, call_started_at, now)
+                });
                 Answer::plain(tool_rate_limit::rate_limited_text(name, wait))
             }
             Some(status) => Answer::plain(format!(

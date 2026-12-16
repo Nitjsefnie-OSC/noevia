@@ -20,6 +20,8 @@ export function formProblemText(p: FormProblem): string {
 }
 
 export function saveFailureText(code: string | undefined): string {
+  // The server answers `tools_unavailable` (503) while it is still reading the tool list; the same save works a moment later.
+  if (code === 'tools_unavailable') return t('spaces.asst.toolsPreparing');
   return code === 'specialist_limit' ? t('spaces.asst.limit') : assistantSaveFailed();
 }
 

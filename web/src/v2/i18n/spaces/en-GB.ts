@@ -118,6 +118,7 @@ export const EN_GB_SPACES = {
   "spaces.asst.mayWrite": "Spaces it may write to",
   "spaces.asst.spaceGone": "A Space that is no longer there",
   "spaces.asst.saveFailed": "That did not save. Your edits are still here; try again.",
+  "spaces.asst.toolsPreparing": "The tool list is still being prepared. Try again in a moment.",
   "spaces.asst.deleteFailed": "The assistant could not be deleted. Try again.",
   "spaces.asst.staleDelete": "This assistant changed somewhere else, so it was not deleted. Check the settings and try again.",
   "spaces.asst.limit": "You have reached the most assistants an account can have. Delete one to make room.",
@@ -177,5 +178,8 @@ export const EN_GB_SPACES = {
   "spaces.asst.run.approvalDeclined": "Declined.",
   "spaces.asst.run.approvalConflict": "This approval was already handled.",
   "spaces.asst.run.approvalError": "Could not send your response. Try again.",
+  "spaces.asst.noConversation": "There is no saved conversation yet.",
+  "spaces.asst.tool.coreDesc": "Always-safe built-ins: the server clock, and full reads of this assistant's own files.",
+  "spaces.asst.tool.filesDesc": "List, read, search and edit this assistant's own files.",
 };
 export type SpacesKey = keyof typeof EN_GB_SPACES;

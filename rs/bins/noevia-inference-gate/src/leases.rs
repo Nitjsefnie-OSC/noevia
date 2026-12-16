@@ -61,6 +61,9 @@ pub(crate) async fn gate_endpoint(gate: Arc<Gate>, request: Request) -> Response
         (Method::GET, crate::queue::USER_WAITING_PATH) => {
             crate::queue::user_waiting_endpoint(&gate, request.headers())
         }
+        (Method::GET, crate::queue::USER_ACTIVE_PATH) => {
+            crate::queue::user_active_endpoint(&gate, request.headers())
+        }
         (Method::GET, crate::agent_status::PATH) => {
             crate::agent_status::serve(&gate, request.headers()).await
         }

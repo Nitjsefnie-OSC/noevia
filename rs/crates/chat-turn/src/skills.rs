@@ -105,6 +105,20 @@ impl Skills {
         self.with(|s| s.failed).unwrap_or(true)
     }
 
+    /// True when enabled project skills remain unloaded, so every successful tool read must report
+    /// to the skills bridge in strict sequential order (fail-closed if the bridge drops out).
+    pub(crate) fn has_pending_read_candidates(&self) -> bool {
+        if self.project_id.is_none() || self.enabled.is_empty() {
+            return false;
+        }
+        self.with(|s| {
+            self.enabled
+                .iter()
+                .any(|k| !s.loaded.iter().any(|l| l.file == k.file))
+        })
+        .unwrap_or(true)
+    }
+
     fn fail(&self) {
         self.with(|s| s.failed = true);
     }

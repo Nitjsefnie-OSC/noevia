@@ -125,3 +125,58 @@ test('#1701: expired entries are pruned', () => {
   assert.equal(rl.remaining('a'), 0);
   assert.equal(rl.size(), 0, 'both stale keys are gone, not only the one looked up');
 });
+
+test('concurrent 429 burst counts as one strike and an earlier-started success does not clear cooldown', () => {
+  let clock = 1000;
+  const rl = createToolRateLimit({ now: () => clock });
+  const startedAt = clock;
+  clock = 1050; const w1 = rl.hitForCall('web:u1', null, startedAt);
+  clock = 1060; const w2 = rl.hitForCall('web:u1', null, startedAt);
+  clock = 1070; const w3 = rl.hitForCall('web:u1', null, startedAt);
+  clock = 1080; const w4 = rl.hitForCall('web:u1', null, startedAt);
+  assert.equal(w1, BASE_MS);
+  assert.ok(w2 <= BASE_MS && w3 <= BASE_MS && w4 <= BASE_MS);
+  assert.ok(rl.remaining('web:u1') > BASE_MS - 100 && rl.remaining('web:u1') <= BASE_MS);
+  // A slower sibling that started before the strike finishing with success must NOT clear cooldown.
+  clock = 1100;
+  rl.clearIfStartedAfter('web:u1', startedAt);
+  assert.ok(rl.remaining('web:u1') > BASE_MS - 200);
+  // A call started strictly after the strike clears cooldown on success.
+  clock = 17000;
+  rl.clearIfStartedAfter('web:u1', 17000);
+  assert.equal(rl.remaining('web:u1'), 0);
+});
+
+const deferred = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
+const reached = async (b, n) => { while (b.calls.length < n) await new Promise((r) => setImmediate(r)); };
+
+for (const [label, reply] of [
+  ['an HTTP 429', () => Promise.reject(Object.assign(new Error('MCP 429: slow down'), { httpStatus: 429 }))],
+  ['a 429 tool error', () => Promise.resolve(LIMITED)],
+]) {
+  test(`#4013: four overlapping calls each answered with ${label} are one strike`, async () => {
+    const together = deferred();
+    const b = build({ answer: () => together.promise.then(reply) });
+    await b.wiring.discoverMcpTools();
+    const running = [b.call(), b.call(), b.call(), b.call()];
+    await reached(b, 4);
+    together.resolve();
+    for (const text of await Promise.all(running)) assert.match(text, /wait about 15 s/);
+    b.advance(BASE_MS + 1);
+    await b.call();
+    assert.equal(b.calls.length, 5, 'the next call goes out after one backoff');
+  });
+}
+
+test('#4013: a success from a call that started before the 429 leaves the backoff in place', async () => {
+  const slow = deferred();
+  const b = build({ answer: (n) => (n === 1 ? slow.promise : LIMITED) });
+  await b.wiring.discoverMcpTools();
+  const first = b.call();
+  await reached(b, 1);
+  assert.match(await b.call(), /was rate limited/);
+  slow.resolve(OK);
+  assert.match(await first, /synthetic result/);
+  assert.match(await b.call(), /was not called/);
+  assert.equal(b.calls.length, 2);
+});

@@ -606,6 +606,15 @@ pub async fn serve(
             None => unavailable(),
         },
         (_, "/v1/models") => method_not_allowed("GET"),
+        // What the presented token may do, and nothing else about it. A caller that must be
+        // limited to local models (the sandbox model proxy) checks this before it forwards anything.
+        (Method::GET, "/v1/token") => {
+            let mut scopes: Vec<&str> = info.scopes.iter().map(|s| s.as_str()).collect();
+            scopes.sort_unstable();
+            let body = serde_json::json!({ "object": "token", "scopes": scopes });
+            reply::json(StatusCode::OK, &body, true)
+        }
+        (_, "/v1/token") => method_not_allowed("GET"),
         (Method::GET, p) if p.starts_with("/v1/models/") => {
             let id = p.strip_prefix("/v1/models/").unwrap_or("");
             let Some(roles) = roles_of(app, info).await else {

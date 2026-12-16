@@ -12,6 +12,7 @@ mod framing_settings;
 mod identity_and_follow_up_994_995;
 mod legacy_claim_cli;
 mod mcp_call_inapp_writes;
+mod mcp_rate_limit_burst;
 mod model_sizing;
 mod new_project_chat_oracle;
 mod project_reads;
