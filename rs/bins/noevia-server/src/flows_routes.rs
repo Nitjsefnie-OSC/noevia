@@ -146,6 +146,14 @@ fn err(status: StatusCode, message: &str) -> Response<Body> {
     json_resp(status, &json!({ "error": message }))
 }
 
+/// A request that cannot be drafted as asked; `reason` is what the client words it by.
+fn refused(reason: &str, message: &str) -> Response<Body> {
+    json_resp(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        &json!({ "error": message, "reason": reason }),
+    )
+}
+
 fn not_found() -> Response<Body> {
     err(StatusCode::NOT_FOUND, "not found")
 }
@@ -299,6 +307,10 @@ pub(crate) async fn write_or_try(
         Err(NoDraft::Invalid(message)) => err(StatusCode::BAD_REQUEST, &message),
         Err(NoDraft::Unavailable(message)) => err(StatusCode::SERVICE_UNAVAILABLE, &message),
         Err(NoDraft::Unusable(message)) => err(StatusCode::UNPROCESSABLE_ENTITY, &message),
+        Err(NoDraft::Refused(why)) => refused(why.code(), why.sentence()),
+        Err(NoDraft::Cannot(reason)) => {
+            refused("cannot", &format!("Noevia cannot do that yet. {reason}"))
+        }
     }
 }
 

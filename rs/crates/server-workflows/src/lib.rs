@@ -12,6 +12,7 @@
 
 pub mod definition;
 pub mod draft;
+pub mod request;
 pub mod runner;
 pub mod store;
 pub mod template;

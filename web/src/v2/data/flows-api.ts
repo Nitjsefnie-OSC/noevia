@@ -43,10 +43,13 @@ export interface FlowStepRun {
 
 export class FlowsApiError extends Error {
   status: number;
-  constructor(message: string, status: number) {
+  /** Why a request could not be drafted, as a code to word it by. */
+  reason?: string;
+  constructor(message: string, status: number, reason?: string) {
     super(message);
     this.name = 'FlowsApiError';
     this.status = status;
+    this.reason = reason;
   }
 }
 
@@ -57,8 +60,11 @@ async function flowsFetch<T>(path: string, method = 'GET', json?: unknown, signa
     init.body = JSON.stringify(json);
   }
   const resp = await apiFetch(path, init);
-  const body = (await resp.json().catch(() => null)) as (T & { error?: unknown }) | null;
-  if (!resp.ok) throw new FlowsApiError(typeof body?.error === 'string' ? body.error : `HTTP ${resp.status}`, resp.status);
+  const body = (await resp.json().catch(() => null)) as (T & { error?: unknown; reason?: unknown }) | null;
+  if (!resp.ok) {
+    const reason = typeof body?.reason === 'string' ? body.reason : undefined;
+    throw new FlowsApiError(typeof body?.error === 'string' ? body.error : `HTTP ${resp.status}`, resp.status, reason);
+  }
   return body as T;
 }
 
@@ -155,14 +161,16 @@ export interface FlowOutbound {
   body: string;
   destination: { kind: 'host'; host: string } | { kind: 'input'; name: string; label: string; default: string } | { kind: 'decided' };
   sends: FlowSent[];
-  /** False when the person's own words do not hold the host. */
-  named: boolean;
+  /** Set when the address was taken out of the draft for the person to add. */
+  blocked: { why: 'unnamed' | 'placeholder' | 'private' | 'missing'; address: string; required: boolean } | null;
 }
 
 export interface FlowDraft {
   definition: FlowDefinition;
   schedule: { cron: string; timezone: string; nextRunAt: number } | null;
   outbound: FlowOutbound[];
+  /** The model proposed a timetable the person's words did not ask for. */
+  timeDropped?: boolean;
 }
 
 export interface FlowDryStep {

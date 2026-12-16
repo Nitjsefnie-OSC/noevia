@@ -6,6 +6,7 @@ use crate::identity::now_ms;
 use serde_json::{json, Value};
 use server_workflows::definition::{Definition, Method};
 use server_workflows::draft::{self, Answer};
+use server_workflows::request::{self, Refusal};
 use server_workflows::runner::{self, BoxFut, Ports, StepError};
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
@@ -29,6 +30,10 @@ pub enum NoDraft {
     Unavailable(String),
     /// The model answered, but not with something that can be saved.
     Unusable(String),
+    /// No workflow can do what was asked, or it has to be asked differently.
+    Refused(Refusal),
+    /// The model says no workflow can do it, and why.
+    Cannot(String),
 }
 
 const BUSY_MODEL: &str = "Noevia is busy answering. Try again in a moment.";
@@ -38,10 +43,12 @@ fn timetable(definition: &Definition, cron: Option<&str>, zone: &str) -> Result<
     let Some(cron) = cron else {
         return Ok(Value::Null);
     };
+    // An address left empty is asked for on the card; anything else empty the model must fill.
+    let addresses = draft::address_inputs(definition);
     if definition
         .inputs
         .iter()
-        .any(|i| i.default.trim().is_empty())
+        .any(|i| i.default.trim().is_empty() && !addresses.contains(&i.name.as_str()))
     {
         return Err("With a schedule, every input needs a default.".into());
     }
@@ -70,11 +77,19 @@ impl Service {
         let zone = timezone
             .filter(|z| agent_schedule::parse_zone(z).is_some())
             .unwrap_or("UTC");
+        // What the person's words settle is settled before the model is asked.
+        if let Some(why) = request::missing(description) {
+            return Err(NoDraft::Refused(why));
+        }
+        let cron = request::timing(description).map_err(NoDraft::Refused)?;
         let _one = self.drafting.try_acquire().map_err(|_| NoDraft::Busy)?;
         let ports = ServerPorts { svc: self, user };
         let write = async {
             let mut problem: Option<String> = None;
-            for _ in 0..2 {
+            let mut refusal = None;
+            // A draft that would do, kept while a better one is asked for.
+            let mut spare = None;
+            for attempt in 0..2 {
                 let answer = ports
                     .ask(
                         draft::SYSTEM,
@@ -84,38 +99,65 @@ impl Service {
                     )
                     .await
                     .map_err(|e| NoDraft::Unavailable(e.message))?;
-                let read = draft::read(&answer).and_then(|answer| match answer {
-                    Answer::Cannot(reason) => Ok(Err(reason)),
-                    Answer::Draft {
+                let (mut definition, proposed) = match draft::read(&answer) {
+                    Ok(Answer::Cannot(reason)) => return Err(NoDraft::Cannot(reason)),
+                    Ok(Answer::Draft {
                         definition,
                         schedule,
-                    } => timetable(&definition, schedule.as_deref(), zone)
-                        .map(|schedule| Ok((definition, schedule))),
-                });
-                match read {
-                    Ok(Ok((definition, schedule))) => {
-                        return Ok(json!({
-                            "outbound": draft::outbound(&definition, description),
-                            "definition": definition,
-                            "schedule": schedule,
-                        }))
+                    }) => (definition, schedule),
+                    Err(e) => {
+                        problem = Some(e);
+                        refusal = None;
+                        continue;
                     }
-                    Ok(Err(reason)) => {
-                        return Err(NoDraft::Unusable(format!(
-                            "Noevia cannot do that yet. {reason}"
-                        )))
+                };
+                if let Err((why, e)) = draft::judge(&mut definition, description) {
+                    problem = Some(e);
+                    refusal = Some(why);
+                    continue;
+                }
+                let schedule = match timetable(&definition, cron.as_deref(), zone) {
+                    Ok(schedule) => schedule,
+                    Err(e) => {
+                        problem = Some(e);
+                        refusal = None;
+                        continue;
                     }
-                    Err(e) => problem = Some(e),
+                };
+                let dropped = cron.is_none() && proposed.is_some();
+                let weak = draft::second_look(&definition, description);
+                let found = (definition, schedule, dropped);
+                match weak {
+                    Some(e) if attempt == 0 => {
+                        problem = Some(e);
+                        spare = Some(found);
+                    }
+                    _ => return Ok(found),
                 }
             }
-            Err(NoDraft::Unusable(format!(
-                "The model's draft could not be used. Try saying it another way. ({})",
-                problem.unwrap_or_default()
-            )))
+            match spare {
+                Some(found) => Ok(found),
+                None => Err(refusal.map_or_else(
+                    || {
+                        NoDraft::Unusable(format!(
+                            "The model's draft could not be used. Try saying it another way. ({})",
+                            problem.unwrap_or_default()
+                        ))
+                    },
+                    NoDraft::Refused,
+                )),
+            }
         };
-        tokio::time::timeout(DRAFT_TIME, write)
+        let (mut definition, schedule, dropped) = tokio::time::timeout(DRAFT_TIME, write)
             .await
-            .unwrap_or_else(|_| Err(NoDraft::Unavailable(BUSY_MODEL.into())))
+            .unwrap_or_else(|_| Err(NoDraft::Unavailable(BUSY_MODEL.into())))?;
+        let outbound = draft::vet(&mut definition, description, cron.is_some());
+        Ok(json!({
+            "outbound": outbound,
+            "definition": definition,
+            "schedule": schedule,
+            "timeDropped": dropped,
+        }))
     }
 
     /// Runs a definition with nothing leaving this server and nothing kept: web requests and feed

@@ -332,13 +332,13 @@ const DRAFT = {
     ],
   },
   schedule: { cron: '30 7 * * 1-5', timezone: 'Europe/Oslo', nextRunAt: 1_797_100_000_000 },
-  outbound: [{ step: 'fetch', name: 'Read the page', method: 'GET', url: 'https://example.com/news?d={{today}}', body: '', destination: { kind: 'host', host: 'example.com' }, sends: [], named: false }],
+  outbound: [{ step: 'fetch', name: 'Read the page', method: 'GET', url: 'https://example.com/news?d={{today}}', body: '', destination: { kind: 'host', host: 'example.com' }, sends: [], blocked: null }],
 };
 
 function drafting() {
   const { state, handler } = backend();
   const all = (rel, method, body) => {
-    if (rel === '/api/flows/draft') { state.asked = body; return state.refuse ? json({ error: state.refuse }, 422) : DRAFT; }
+    if (rel === '/api/flows/draft') { state.asked = body; return state.refuse ? json({ error: state.refuse, reason: state.reason }, 422) : state.draft ?? DRAFT; }
     if (rel === '/api/flows/dry-run') {
       state.tried = body;
       return { state: 'succeeded', error: null, steps: [
@@ -362,7 +362,7 @@ test('a described workflow shows where it sends, can be tried, and is only saved
     await d.waitFor(() => d.q('[data-flows-review]'), { what: 'the draft' });
     assert.equal(state.asked.description, 'Points from the news each weekday');
     assert.equal(d.q('[data-flows-out-url]').textContent, 'https://example.com/news?d=‹today’s date›', 'what is filled in is named, not shown as code');
-    assert.ok(d.q('[data-flows-out-picked]'), 'an address the person did not name is flagged');
+    assert.equal(d.q('[data-flows-blocked]'), null);
     assert.match(d.q('[data-flows-review-when]').textContent, /Monday to Friday at 07:30\..*Europe\/Oslo/);
     assert.match(d.q('[data-flows-review-steps]').textContent, /<b>Points<\/b>/, 'the draft’s words are text, never markup');
     await d.click(d.q('[data-flows-try]'));
@@ -404,5 +404,56 @@ test('a refusal stays beside the typed words, and a draft taken to the editor ke
     await d.click(d.q('[data-flows-save]'));
     await d.waitFor(() => state.scheduled, { what: 'the timetable' });
     assert.equal(state.saved.name, 'Page points');
+  });
+});
+
+const TAKEN = {
+  definition: { ...DRAFT.definition, steps: DRAFT.definition.steps.map((step) => (step.id === 'fetch' ? { ...step, url: '' } : step)) },
+  schedule: DRAFT.schedule,
+  timeDropped: false,
+  outbound: [{ step: 'fetch', name: 'Read the page', method: 'GET', url: '', body: '', destination: { kind: 'host', host: '' }, sends: [], blocked: { why: 'unnamed', address: 'https://made-up.example.net/a', required: true } }],
+};
+
+test('an address taken out of a draft must be typed before it can be tried or saved', async () => {
+  const { state, handler } = drafting();
+  state.draft = TAKEN;
+  await withDom(server, { handler }, async (d) => {
+    await open(d);
+    await d.click(d.q('[data-flows-new]'));
+    await d.setValue(d.q('[data-flows-draft-ask]'), 'Points from the news each weekday');
+    await d.click(d.q('[data-flows-draft-go]'));
+    await d.waitFor(() => d.q('[data-flows-review]'), { what: 'the draft' });
+    assert.match(d.q('[data-flows-blocked="unnamed"]').textContent, /left out https:\/\/made-up\.example\.net\/a/);
+    assert.equal(d.q('[data-flows-out-url]'), null, 'nothing is shown as where it goes');
+    assert.ok(d.q('[data-flows-review-save]').disabled);
+    assert.ok(d.q('[data-flows-try]').disabled);
+    assert.ok(d.q('[data-flows-review-waiting]'));
+    await d.setValue(d.q('[data-flows-blocked-add="step:fetch"]'), 'http://news.ycombinator.com/');
+    assert.ok(d.q('[data-flows-review-save]').disabled, 'only https will do');
+    await d.setValue(d.q('[data-flows-blocked-add="step:fetch"]'), 'https://news.ycombinator.com/');
+    assert.match(d.q('[data-flows-out-step="fetch"]').textContent, /news\.ycombinator\.com/);
+    assert.ok(!d.q('[data-flows-try]').disabled);
+    await d.click(d.q('[data-flows-review-save]'));
+    await d.waitFor(() => state.saved, { what: 'the save' });
+    assert.equal(state.saved.steps[0].url, 'https://news.ycombinator.com/');
+  });
+});
+
+test('what a workflow cannot do is said plainly, apart from a failure', async () => {
+  const { state, handler } = drafting();
+  state.refuse = 'Noevia cannot do that yet: workflows have no email connector.';
+  state.reason = 'email';
+  await withDom(server, { handler }, async (d) => {
+    await open(d);
+    await d.click(d.q('[data-flows-new]'));
+    await d.setValue(d.q('[data-flows-draft-ask]'), 'Read my email');
+    await d.click(d.q('[data-flows-draft-go]'));
+    await d.waitFor(() => d.q('[data-flows-draft-refused="email"]'), { what: 'the refusal' });
+    const said = d.q('[data-flows-draft-refused]').textContent;
+    assert.match(said, /cannot do that yet/);
+    assert.match(said, /no email connector/);
+    assert.equal(d.q('[data-flows-draft-error]'), null);
+    await d.setValue(d.q('[data-flows-draft-ask]'), 'Read a page');
+    assert.equal(d.q('[data-flows-draft-refused]'), null, 'new words clear the old answer');
   });
 });

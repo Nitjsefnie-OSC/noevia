@@ -11,6 +11,7 @@ use crate::agents_runner::{Service as Agents, Timing};
 use crate::flows_routes::{handle, Target};
 use axum::http::Method as Verb;
 use server_workflows::definition::Definition;
+use server_workflows::request::Refusal as Unable;
 use server_workflows::store::Run;
 
 struct Fake {
@@ -519,7 +520,7 @@ async fn only_a_few_webhook_secrets_are_checked_at_once() {
     assert!(svc.hook_slot().await.is_some());
 }
 
-const DRAFTED: &str = r#"{"definition":{"name":"Page points","steps":[{"id":"fetch","name":"Read","kind":"http","method":"GET","url":"https://example.com/news"},{"id":"points","name":"Points","kind":"model","prompt":"{{steps.fetch}}"},{"id":"note","name":"Note","kind":"notify","title":"Points","body":"{{steps.points}}"}]},"schedule":"0 7 * * *"}"#;
+const DRAFTED: &str = r#"{"definition":{"name":"Page points","steps":[{"id":"fetch","name":"Read","kind":"http","method":"GET","url":"https://news.ycombinator.com/news"},{"id":"points","name":"Points","kind":"model","prompt":"{{steps.fetch}}"},{"id":"note","name":"Note","kind":"notify","title":"Points","body":"{{steps.points}}"}]},"schedule":"0 7 * * *"}"#;
 
 fn said(text: &str) -> Value {
     json!({"choices": [{"message": {"content": text}, "finish_reason": "stop"}]})
@@ -532,7 +533,7 @@ async fn a_draft_is_checked_lists_where_it_sends_and_saves_nothing() {
     let view = svc
         .draft(
             "u1",
-            "Points from https://example.com/news at 7",
+            "Points from https://news.ycombinator.com/news every day at 7",
             Some("Europe/Oslo"),
         )
         .await
@@ -544,9 +545,10 @@ async fn a_draft_is_checked_lists_where_it_sends_and_saves_nothing() {
     assert_eq!(view["outbound"].as_array().unwrap().len(), 1);
     assert_eq!(
         view["outbound"][0]["destination"],
-        json!({"kind": "host", "host": "example.com"})
+        json!({"kind": "host", "host": "news.ycombinator.com"})
     );
-    assert_eq!(view["outbound"][0]["named"], true);
+    assert_eq!(view["outbound"][0]["blocked"], Value::Null);
+    assert_eq!(view["timeDropped"], false);
     assert!(svc.store.list("u1").unwrap().is_empty());
     let sent = seen.lock().unwrap();
     assert_eq!(sent.len(), 1);
@@ -581,11 +583,21 @@ async fn a_refused_answer_gets_one_more_try_with_the_reason() {
 async fn a_draft_says_what_stops_it() {
     let dir = tempfile::tempdir().unwrap();
     let (svc, seen) = service(dir.path(), true, said(r#"{"cannot":"There is no email."}"#));
+    for (words, why) in [
+        ("email me the points", Unable::Email),
+        ("points every 5 minutes", Unable::TooOften),
+        ("fetch http://192.168.1.10/admin", Unable::LocalAddress), // host-hygiene: allow private-ipv4 -- made-up test fixture
+    ] {
+        assert_eq!(
+            svc.draft("u1", words, None).await,
+            Err(NoDraft::Refused(why)),
+            "{words}"
+        );
+    }
+    assert!(seen.lock().unwrap().is_empty(), "the model is not asked");
     assert_eq!(
-        svc.draft("u1", "email me", None).await,
-        Err(NoDraft::Unusable(
-            "Noevia cannot do that yet. There is no email.".into()
-        ))
+        svc.draft("u1", "points", None).await,
+        Err(NoDraft::Cannot("There is no email.".into()))
     );
     assert_eq!(seen.lock().unwrap().len(), 1);
     assert!(matches!(
@@ -603,6 +615,49 @@ async fn a_draft_says_what_stops_it() {
         Err(NoDraft::Unavailable(m)) if m.contains("No model is loaded")
     ));
     assert!(seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_draft_never_carries_an_address_the_person_did_not_give() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, _) = service(dir.path(), true, said(DRAFTED));
+    let view = svc.draft("u1", "points every day", None).await.unwrap();
+    assert_eq!(
+        view["outbound"][0]["blocked"],
+        json!({"why": "unnamed", "address": "https://news.ycombinator.com/news", "required": true})
+    );
+    assert_eq!(view["definition"]["steps"][0]["url"], "");
+    assert!(!view["definition"].to_string().contains("ycombinator"));
+    let definition: Definition = serde_json::from_value(view["definition"].clone()).unwrap();
+    assert!(definition.check().is_err());
+}
+
+#[tokio::test]
+async fn the_words_decide_the_timetable_not_the_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, _) = service(dir.path(), true, said(DRAFTED));
+    let words = "points from news.ycombinator.com";
+    let view = svc.draft("u1", words, None).await.unwrap();
+    assert_eq!(view["schedule"], Value::Null);
+    assert_eq!(view["timeDropped"], true);
+    let view = svc
+        .draft("u1", &format!("every weekday at 8, {words}"), None)
+        .await
+        .unwrap();
+    assert_eq!(view["schedule"]["cron"], "0 8 * * 1-5");
+    assert_eq!(view["timeDropped"], false);
+}
+
+#[tokio::test]
+async fn a_condition_that_compares_nothing_is_refused_after_two_tries() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, seen) = service(dir.path(), true, said(DRAFTED));
+    assert_eq!(
+        svc.draft("u1", "leave a note only if it matters", None)
+            .await,
+        Err(NoDraft::Refused(Unable::Compare))
+    );
+    assert_eq!(seen.lock().unwrap().len(), 2);
 }
 
 #[tokio::test]

@@ -1,7 +1,8 @@
 //! A workflow written from a person's own words: what the model is told, how its answer is read,
 //! and the plain facts about where it would send things, shown before anything is saved.
 
-use crate::definition::{public_https, Action, Definition, Method};
+use crate::definition::{public_https, Action, Definition, Method, Op};
+use crate::request::{self, Refusal};
 use crate::template::{self, Reference};
 use serde::Serialize;
 use serde_json::Value;
@@ -15,26 +16,36 @@ const MAX_REASON: usize = 300;
 pub const SYSTEM: &str = r#"You turn a person's request into one Noevia workflow. Answer with JSON only, in this shape:
 {"definition":{"name":"...","description":"...","inputs":[],"steps":[...]},"schedule":null}
 
+A workflow can only: read or send to a public web address, ask the local AI, turn a web page into text, compare text, leave a note in the person's Noevia feed, and check that Noevia works.
+It cannot read or send email, read calendars, files, notes or a diary, control lights or devices, send text or chat messages, look anything up without an address, or remember anything between runs. If the request needs one of those, answer {"cannot":"one sentence naming what is missing"}.
+
 Steps run in the order listed. Each has "id" (short, lower case, unique), "name" (a few words) and "kind":
 - "model": ask the local AI. "prompt", optional "system", optional "maxTokens" (at most 4000).
-- "http": a public web address. "method" "GET" or "POST", "url", and "body" for POST.
+- "http": "method" "GET" or "POST", "url", and "body" for POST. A JSON body is written as a JSON string.
 - "transform": "op" "page_text" turns a fetched web page into readable text. "input" is the text.
-- "condition": "value", "op" one of "equals" "contains" "not_empty" "greater_than" "less_than", and "other". A later step may add "when":{"step":"<the condition's id>","is":true}.
-- "notify": leave a note in the person's Noevia feed. "title", "body".
-- "system_check": report whether Noevia itself is working.
-An input is {"name":"url","label":"Web address","default":"https://..."}.
+- "condition": "value" (usually {{steps.id}}), "op" one of "equals" "contains" "not_empty" "greater_than" "less_than", and "other" (the word or number to compare with). The step that must only sometimes happen adds "when":{"step":"<the condition's id>","is":true}.
+- "notify": leave a note in the feed. "title", "body".
+- "system_check": report whether Noevia works. Its result starts with "All good" or "Something is down".
+An input is {"name":"url","label":"Web address","default":""}.
 
 Text fields may use {{input.name}}, {{steps.id}} (an earlier step's result) and {{today}}.
 
 Rules:
-- "url" is a full https:// address, or exactly {{input.name}}. Use an address the person gave; if they gave none, ask for it as an input. Never put a step's result in the host part.
-- Add an "http" step only when the request needs the web.
-- Workflows cannot read email, calendars, files, notes or control devices, and can only send to web addresses. If the request needs one of those, answer {"cannot":"one sentence saying what is missing"}.
-- "schedule" is null unless the person asked for it to run on its own. Then it is a five-field cron string such as "0 7 * * 1-5", and every input needs a default.
+- "url" is a full https:// address, or exactly {{input.name}}. Use only an address the person wrote. Never invent one: if they wrote none, use an input with an empty default. Never put a step's result in the host part.
+- Add an input only for something the person says they will type or give. Put other details straight into the text.
+- When the request asks for a summary, points, one line, a translation or a comparison, add a "model" step that does it.
+- "Only if" and "if ..., then" need a "condition" step and "when" on the step it guards.
+- "schedule" is a five-field cron string when the person asks for it to run on its own, else null. "every morning at 7" is "0 7 * * *"; "every weekday at 8" is "0 8 * * 1-5".
 - Write names, description and prompts in the language of the request.
 
-Request: Every weekday at 8, read https://example.org/news and leave me the three main points.
-Answer: {"definition":{"name":"Morning news points","description":"Reads one page and leaves three points in your feed.","inputs":[],"steps":[{"id":"fetch","name":"Read the page","kind":"http","method":"GET","url":"https://example.org/news"},{"id":"text","name":"Keep the text","kind":"transform","op":"page_text","input":"{{steps.fetch}}"},{"id":"points","name":"Pick three points","kind":"model","prompt":"Give the three main points of this page:\n{{steps.text}}"},{"id":"note","name":"Leave a note","kind":"notify","title":"News points","body":"{{steps.points}}"}]},"schedule":"0 8 * * 1-5"}"#;
+Request: Every weekday at 8, read https://news.example.org/today and leave me the three main points.
+Answer: {"definition":{"name":"Morning news points","description":"Reads one page and leaves three points in your feed.","inputs":[],"steps":[{"id":"fetch","name":"Read the page","kind":"http","method":"GET","url":"https://news.example.org/today"},{"id":"text","name":"Keep the text","kind":"transform","op":"page_text","input":"{{steps.fetch}}"},{"id":"points","name":"Pick three points","kind":"model","prompt":"Give the three main points of this page:\n{{steps.text}}"},{"id":"note","name":"Leave a note","kind":"notify","title":"News points","body":"{{steps.points}}"}]},"schedule":"0 8 * * 1-5"}
+
+Request: Every morning at 7, check Noevia and tell me only if something is down.
+Answer: {"definition":{"name":"Morning check","description":"Checks Noevia and leaves a note only when something is down.","inputs":[],"steps":[{"id":"check","name":"Check Noevia","kind":"system_check"},{"id":"down","name":"Is something down","kind":"condition","value":"{{steps.check}}","op":"contains","other":"Something is down"},{"id":"note","name":"Leave a note","kind":"notify","title":"Something is down","body":"{{steps.check}}","when":{"step":"down","is":true}}]},"schedule":"0 7 * * *"}
+
+Request: Summarise my unread email every evening.
+Answer: {"cannot":"Workflows have no email connector."}"#;
 
 /// What the model is asked; `problem` is why its last answer was refused.
 pub fn ask(description: &str, problem: Option<&str>) -> String {
@@ -75,7 +86,7 @@ pub fn read(answer: &str) -> Result<Answer, String> {
     let definition: Definition = serde_json::from_value(inner)
         .map_err(|e| format!("The workflow did not fit the shape: {e}."))?;
     definition.check().map_err(|e| e.0)?;
-    if let Some(step) = outbound(&definition, "")
+    if let Some(step) = outbound(&definition)
         .into_iter()
         .find(|o| o.destination == Destination::Decided)
     {
@@ -113,6 +124,30 @@ pub enum Destination {
     Decided,
 }
 
+/// Why a drafted address was taken out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Why {
+    /// The person's words do not hold its host.
+    Unnamed,
+    /// A made-up or reserved name, such as `example.com`.
+    Placeholder,
+    /// Not a public `https://` address.
+    Private,
+    /// A timetable needs an address and there is none.
+    Missing,
+}
+
+/// An address the person has to add themselves before the workflow can use it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Blocked {
+    pub why: Why,
+    /// What was taken out, for the person to read.
+    pub address: String,
+    /// Without it the workflow cannot be saved.
+    pub required: bool,
+}
+
 /// Something filled into the address or body, and so sent there.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -134,12 +169,12 @@ pub struct Outbound {
     pub body: String,
     pub destination: Destination,
     pub sends: Vec<Sent>,
-    /// Whether the person's own words hold the host; `false` means the model picked it.
-    pub named: bool,
+    /// Set by [`vet`].
+    pub blocked: Option<Blocked>,
 }
 
 /// Every request the workflow can make, in step order.
-pub fn outbound(definition: &Definition, description: &str) -> Vec<Outbound> {
+pub fn outbound(definition: &Definition) -> Vec<Outbound> {
     let label = |name: &str| {
         definition
             .inputs
@@ -165,28 +200,22 @@ pub fn outbound(definition: &Definition, description: &str) -> Vec<Outbound> {
                 Method::Post => body.as_str(),
                 Method::Get => "",
             };
-            let (destination, named) = if let Some(name) = whole_input(url) {
+            let destination = if let Some(name) = whole_input(url) {
                 let default = definition
                     .inputs
                     .iter()
                     .find(|i| i.name == name)
                     .map(|i| i.default.trim().to_owned())
                     .unwrap_or_default();
-                let named = default.is_empty()
-                    || fixed_host(&default).is_some_and(|h| names(description, &h));
-                (
-                    Destination::Input {
-                        name: name.to_owned(),
-                        label: label(name),
-                        default,
-                    },
-                    named,
-                )
+                Destination::Input {
+                    name: name.to_owned(),
+                    label: label(name),
+                    default,
+                }
             } else if let Some(host) = fixed_host(url) {
-                let named = names(description, &host);
-                (Destination::Fixed { host }, named)
+                Destination::Fixed { host }
             } else {
-                (Destination::Decided, false)
+                Destination::Decided
             };
             // An input that is the whole address is where it goes, not something sent there.
             let in_url = match destination {
@@ -220,10 +249,270 @@ pub fn outbound(definition: &Definition, description: &str) -> Vec<Outbound> {
                 body: body.to_owned(),
                 destination,
                 sends,
-                named,
+                blocked: None,
             })
         })
         .collect()
+}
+
+/// The inputs that are a web step's whole address.
+pub fn address_inputs(definition: &Definition) -> Vec<&str> {
+    definition
+        .steps
+        .iter()
+        .filter_map(|step| match &step.action {
+            Action::Http { url, .. } => whole_input(url.trim()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Names that stand for "put yours here": reserved for documents and tests, or saying so.
+fn placeholder(host: &str) -> bool {
+    let host = host.to_lowercase();
+    let labels: Vec<&str> = host.trim_end_matches('.').split('.').collect();
+    let second = labels.iter().rev().nth(1);
+    second.is_some_and(|l| *l == "example")
+        || labels
+            .last()
+            .is_some_and(|l| matches!(*l, "example" | "test" | "invalid"))
+        || labels
+            .iter()
+            .any(|l| l.starts_with("your") || l.contains("placeholder"))
+}
+
+/// Why this drafted address may not be used as it stands.
+fn refused(address: &str, description: &str) -> Option<Why> {
+    if !address.contains("://") && !address.contains('.') {
+        return Some(Why::Placeholder);
+    }
+    if !public_https(address) {
+        return Some(Why::Private);
+    }
+    let host = request::host_of(address).to_lowercase();
+    if placeholder(&host) {
+        Some(Why::Placeholder)
+    } else if !names(description, &host) {
+        Some(Why::Unnamed)
+    } else {
+        None
+    }
+}
+
+/// Takes every address the person did not give out of a draft, so nothing made up can be saved and
+/// run, and says what is left to add. `scheduled`: it must run with nobody there to type one.
+pub fn vet(definition: &mut Definition, description: &str, scheduled: bool) -> Vec<Outbound> {
+    let mut all = outbound(definition);
+    for out in &mut all {
+        match &mut out.destination {
+            Destination::Input { name, default, .. } => {
+                let why = if default.is_empty() {
+                    scheduled.then_some(Why::Missing)
+                } else {
+                    refused(default, description)
+                };
+                let Some(why) = why else { continue };
+                out.blocked = Some(Blocked {
+                    why,
+                    address: std::mem::take(default),
+                    required: scheduled,
+                });
+                for input in &mut definition.inputs {
+                    if input.name == *name {
+                        input.default.clear();
+                    }
+                }
+            }
+            Destination::Fixed { .. } | Destination::Decided => {
+                let why = refused(&out.url, description);
+                let Some(why) = why else { continue };
+                out.blocked = Some(Blocked {
+                    why,
+                    address: std::mem::take(&mut out.url),
+                    required: true,
+                });
+                out.destination = Destination::Fixed {
+                    host: String::new(),
+                };
+                for step in &mut definition.steps {
+                    if step.id == out.step {
+                        if let Action::Http { url, .. } = &mut step.action {
+                            url.clear();
+                        }
+                    }
+                }
+            }
+        }
+    }
+    all
+}
+
+/// A body meant as JSON that does not parse, mended if it was only escaped once too often.
+fn mend_bodies(definition: &mut Definition, description: &str) -> Result<(), (Refusal, String)> {
+    let asked = description.to_lowercase().contains("json");
+    for step in &mut definition.steps {
+        let Action::Http {
+            method: Method::Post,
+            body,
+            ..
+        } = &mut step.action
+        else {
+            continue;
+        };
+        let start = body.trim_start();
+        let looks = start.starts_with('[') || (start.starts_with('{') && !start.starts_with("{{"));
+        if !(looks || asked) || template::is_json(body) {
+            continue;
+        }
+        let unescaped = body.replace("\\\"", "\"");
+        if template::is_json(&unescaped) {
+            *body = unescaped;
+        } else {
+            return Err((
+                Refusal::Json,
+                format!("\"{}\": the body must be valid JSON.", step.name),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Whether every condition compares a result with something the person can check, and a request
+/// that only wants something done sometimes is guarded.
+fn conditions(definition: &Definition, description: &str) -> Result<(), (Refusal, String)> {
+    let words = description.to_lowercase();
+    let no = |message: String| Err((Refusal::Compare, message));
+    for step in &definition.steps {
+        let Action::Condition { value, op, other } = &step.action else {
+            continue;
+        };
+        let from: Vec<Reference<'_>> = template::references(value).unwrap_or_default();
+        if from.is_empty() {
+            return no(format!(
+                "\"{}\": \"value\" must be what is being looked at, such as {{{{steps.id}}}}.",
+                step.name
+            ));
+        }
+        let guards = definition
+            .steps
+            .iter()
+            .any(|s| s.when.as_ref().is_some_and(|w| w.step == step.id));
+        if !guards {
+            return no(format!(
+                "\"{}\": no step has \"when\" naming this condition.",
+                step.name
+            ));
+        }
+        if *op == Op::NotEmpty {
+            continue;
+        }
+        let other = other.trim().to_lowercase();
+        // A judgement may be put to the model as a yes or no question; the status check says "down".
+        let answered = from.iter().any(|r| {
+            let Reference::Step(id) = r else { return false };
+            definition.steps.iter().any(|s| {
+                s.id == *id
+                    && match s.action {
+                        Action::Model { .. } => {
+                            matches!(other.as_str(), "yes" | "no" | "true" | "false")
+                        }
+                        Action::SystemCheck => {
+                            matches!(other.as_str(), "down" | "something is down" | "all good")
+                        }
+                        _ => false,
+                    }
+            })
+        });
+        if other.is_empty() || !(answered || words.contains(&other)) {
+            return no(format!(
+                "\"{}\": \"other\" must be a word or number from the request.",
+                step.name
+            ));
+        }
+    }
+    if request::conditional(description) {
+        let unguarded = definition.steps.iter().find(|s| {
+            s.when.is_none()
+                && matches!(
+                    s.action,
+                    Action::Notify { .. }
+                        | Action::Http {
+                            method: Method::Post,
+                            ..
+                        }
+                )
+        });
+        let guarded = definition.steps.iter().any(|s| s.when.is_some());
+        if let Some(step) = unguarded {
+            return no(format!(
+                "\"{}\": the request only wants this sometimes, so it needs a condition and \"when\".",
+                step.name
+            ));
+        }
+        if !guarded {
+            return no(
+                "The request only wants something sometimes, so a step needs \"when\".".into(),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// What a draft must get right before it is shown. Mends what can be mended.
+pub fn judge(definition: &mut Definition, description: &str) -> Result<(), (Refusal, String)> {
+    mend_bodies(definition, description)?;
+    conditions(definition, description)
+}
+
+/// What is better asked for again, but not worth refusing over.
+pub fn second_look(definition: &Definition, description: &str) -> Option<String> {
+    let words = description.to_lowercase();
+    let any = |all: &[&str]| all.iter().any(|w| words.contains(w));
+    let works = any(&[
+        "summar",
+        "one line",
+        "translat",
+        "compare",
+        "differ",
+        "ideas",
+        "explain",
+        "points",
+        "oppsummer",
+        "sammendrag",
+        "oversett",
+    ]);
+    if works
+        && !definition
+            .steps
+            .iter()
+            .any(|s| matches!(s.action, Action::Model { .. }))
+    {
+        return Some("No \"model\" step does what was asked for with the text.".into());
+    }
+    let typed = any(&[
+        "i type",
+        "i give",
+        "i enter",
+        "i choose",
+        "i pick",
+        "i paste",
+        "i provide",
+        "ask me",
+        "jeg skriver",
+        "jeg gir",
+        "spør meg",
+    ]);
+    let addresses = address_inputs(definition);
+    definition
+        .inputs
+        .iter()
+        .find(|i| !typed && !addresses.contains(&i.name.as_str()))
+        .map(|i| {
+            format!(
+                "The person does not give \"{}\" themselves: remove that input and write the text.",
+                i.name
+            )
+        })
 }
 
 /// The input's name when the address is that one input and nothing else.
@@ -305,7 +594,7 @@ mod tests {
             r#"[{{"id":"a","name":"Ask","kind":"model","prompt":"p"}},{{"id":"b","name":"Send","kind":"http","method":"GET","url":{}}}]"#,
             serde_json::to_string(url).unwrap()
         );
-        outbound(&definition(&steps), "").remove(0)
+        outbound(&definition(&steps)).remove(0)
     }
 
     #[test]
@@ -353,7 +642,7 @@ mod tests {
                 {"id":"b","name":"Post","kind":"http","method":"POST","url":"https://example.com/{{input.q}}","body":"{\"t\":\"{{steps.a}}\",\"d\":\"{{today}}\",\"u\":\"{{input.url}}\",\"again\":\"{{steps.a}}\"}"},
                 {"id":"c","name":"Get","kind":"http","method":"GET","url":"{{input.url}}","body":"{{steps.a}}"}]"#,
         );
-        let all = outbound(&d, "post it to example.com please");
+        let all = outbound(&d);
         assert_eq!(
             all[0].sends,
             vec![
@@ -365,12 +654,8 @@ mod tests {
                 },
             ]
         );
-        assert!(all[0].named);
         // A GET sends no body, and the address input is the destination, not a thing sent.
         assert_eq!((all[1].body.as_str(), all[1].sends.len()), ("", 0));
-        assert!(all[1].named);
-        let unasked = outbound(&d, "summarise a page");
-        assert!(!unasked[0].named && !unasked[1].named);
     }
 
     #[test]
@@ -392,6 +677,147 @@ mod tests {
         ] {
             assert!(!names(text, "example.com"), "{text}");
         }
+    }
+
+    fn drafted(url: &str, default: &str) -> Definition {
+        serde_json::from_str(&format!(
+            r#"{{"name":"T","inputs":[{{"name":"url","default":{}}}],"steps":[{{"id":"a","name":"A","kind":"http","method":"GET","url":{}}}]}}"#,
+            serde_json::to_string(default).unwrap(),
+            serde_json::to_string(url).unwrap()
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn an_address_the_person_did_not_give_is_taken_out() {
+        for (url, words, why) in [
+            (
+                "https://query.yahoo.com/?q=Oslo",
+                "look at Oslo",
+                Why::Unnamed,
+            ),
+            (
+                "https://example.com/x",
+                "read example.com/x",
+                Why::Placeholder,
+            ),
+            ("https://api.your-service.com/", "call it", Why::Placeholder),
+        ] {
+            let mut d = drafted(url, "");
+            let out = vet(&mut d, words, false);
+            let blocked = out[0].blocked.clone().unwrap();
+            assert_eq!(
+                (blocked.why, blocked.address.as_str(), blocked.required),
+                (why, url, true)
+            );
+            assert_eq!(out[0].url, "", "{url}");
+            assert!(
+                d.check().is_err(),
+                "it cannot be saved without an address: {url}"
+            );
+            assert!(!serde_json::to_string(&d).unwrap().contains(url));
+        }
+        let mut kept = drafted("https://news.ycombinator.com/x", "");
+        assert_eq!(
+            vet(&mut kept, "read news.ycombinator.com", true)[0].blocked,
+            None
+        );
+        assert!(kept.check().is_ok());
+    }
+
+    #[test]
+    fn a_made_up_address_to_be_typed_is_left_empty() {
+        for (default, words, scheduled, why) in [
+            (
+                "https://mail.someplace.com/inbox",
+                "read it",
+                false,
+                Some(Why::Unnamed),
+            ),
+            (
+                "http://192.168.1.10/admin", // host-hygiene: allow private-ipv4 -- made-up test fixture
+                "fetch 192.168.1.10", // host-hygiene: allow private-ipv4 -- made-up test fixture
+                true,
+                Some(Why::Private),
+            ),
+            ("YOUR_URL", "read it", false, Some(Why::Placeholder)),
+            ("", "read a page I give", false, None),
+            ("", "read a page", true, Some(Why::Missing)),
+        ] {
+            let mut d = drafted("{{input.url}}", default);
+            let out = vet(&mut d, words, scheduled);
+            assert_eq!(out[0].blocked.as_ref().map(|b| b.why), why, "{default}");
+            assert_eq!(d.inputs[0].default, "");
+            if let Some(blocked) = &out[0].blocked {
+                assert_eq!(blocked.required, scheduled);
+            }
+        }
+    }
+
+    fn steps(all: &str) -> Definition {
+        serde_json::from_str(&format!(r#"{{"name":"T","steps":{all}}}"#)).unwrap()
+    }
+
+    #[test]
+    fn a_condition_must_compare_something_and_guard_something() {
+        let check = r#"{"id":"c","name":"Check","kind":"system_check"}"#;
+        let note = r#"{"id":"n","name":"Note","kind":"notify","title":"t","body":"b""#;
+        let when = r#","when":{"step":"is","is":true}}"#;
+        let cond = |value: &str, other: &str| {
+            format!(
+                r#"{{"id":"is","name":"Down","kind":"condition","value":"{value}","op":"contains","other":"{other}"}}"#
+            )
+        };
+        let words = "leave a note only if something is down";
+        let run = |all: String| judge(&mut steps(&all), words).map_err(|e| e.0);
+        assert_eq!(
+            run(format!(
+                "[{check},{},{note}{when}]",
+                cond("{{{{steps.c}}}}", "down")
+            )),
+            Err(Refusal::Compare),
+            "a doubled brace is not a reference"
+        );
+        assert_eq!(
+            run(format!(
+                "[{check},{},{note}{when}]",
+                cond("{{steps.c}}", "down")
+            )),
+            Ok(())
+        );
+        for all in [
+            format!("[{check},{note}}}]"),
+            format!("[{check},{},{note}{when}]", cond("down", "")),
+            format!("[{check},{},{note}{when}]", cond("{{steps.c}}", "")),
+            format!("[{check},{},{note}{when}]", cond("{{steps.c}}", "purple")),
+            format!("[{check},{},{note}}}]", cond("{{steps.c}}", "down")),
+        ] {
+            assert_eq!(run(all.clone()), Err(Refusal::Compare), "{all}");
+        }
+    }
+
+    #[test]
+    fn a_json_body_is_json_before_it_is_shown() {
+        let post = |body: &str| {
+            steps(&format!(
+                r#"[{{"id":"a","name":"Send","kind":"http","method":"POST","url":"https://a.org/","body":{}}}]"#,
+                serde_json::to_string(body).unwrap()
+            ))
+        };
+        let mut escaped = post(r#"{\"message\":\"Hello!\"}"#);
+        assert_eq!(judge(&mut escaped, "send as JSON"), Ok(()));
+        let Action::Http { body, .. } = &escaped.steps[0].action else {
+            panic!("not a web step");
+        };
+        assert_eq!(body, r#"{"message":"Hello!"}"#);
+        for bad in [r#"{"a":}"#, "hello"] {
+            assert_eq!(
+                judge(&mut post(bad), "send as JSON").map_err(|e| e.0),
+                Err(Refusal::Json),
+                "{bad}"
+            );
+        }
+        assert_eq!(judge(&mut post("hello"), "send a greeting"), Ok(()));
     }
 
     #[test]
@@ -429,8 +855,23 @@ mod tests {
     }
 
     #[test]
-    fn the_example_in_the_instructions_is_itself_a_good_answer() {
-        let (_, example) = SYSTEM.rsplit_once("Answer: ").unwrap();
-        assert!(matches!(read(example), Ok(Answer::Draft { .. })));
+    fn the_examples_in_the_instructions_are_themselves_good_answers() {
+        let mut drafts = 0;
+        for block in SYSTEM.split("\nRequest: ").skip(1) {
+            let (words, answer) = block.split_once("\nAnswer: ").unwrap();
+            match read(answer.trim()).unwrap() {
+                Answer::Draft {
+                    mut definition,
+                    schedule,
+                } => {
+                    assert_eq!(judge(&mut definition, words), Ok(()), "{words}");
+                    assert_eq!(second_look(&definition, words), None, "{words}");
+                    assert_eq!(request::timing(words), Ok(schedule), "{words}");
+                    drafts += 1;
+                }
+                Answer::Cannot(_) => assert!(request::missing(words).is_some(), "{words}"),
+            }
+        }
+        assert_eq!(drafts, 2);
     }
 }
