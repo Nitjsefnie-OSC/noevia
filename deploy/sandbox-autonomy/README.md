@@ -10,7 +10,7 @@ walls are enforced by the container runtime and by `sandbox-model-proxy`, not by
 | Unprivileged, no capabilities, read-only root | compose | `probe.py`, `attest.py` |
 | Process, memory, CPU and file-size limits | compose | `probe.py`, `attest.py` |
 | No account changes, purchases, e-mail or cloud calls | no route out; the proxy refuses `CONNECT` and forward requests | `probe.py`, `rs/bins/sandbox-model-proxy/tests` |
-| No cloud spend | `inference:local` token; `provider:` refused; a token that lists a provider stops everything | proxy tests |
+| No cloud spend | the proxy serves only while the gateway reports the token's scopes as exactly `inference:local` (`GET /v1/token`); `provider:` refused | proxy tests, gateway test, `test-walls.sh`, `attest.py` |
 | Owner chat takes the GPU | proxy polls `GET /gate/v1/user-active` and cuts running replies | `test-walls.sh`, proxy tests |
 
 ## Run the gate
@@ -25,7 +25,10 @@ It starts a disposable project with a synthetic gateway and gate, so it uses no 
 ## Before automatic approval is switched on
 
 1. `test-walls.sh` prints `WALLS: PASS` on the machine that will run the sandbox.
-2. `attest.py --container <sandbox> --tools-dir <dir>` prints `walls: ok` for the running sandbox.
+2. `attest.py --container <sandbox> --tools-dir <dir> --proxy-image <image@sha256> --proxy-sha256
+   <digest of the built binary>` prints `walls: ok` for the running sandbox. It inspects the sandbox
+   and the proxy: environment (an allowlist), mounts, networks, limits, the proxy's program and,
+   through the proxy, its token's scopes.
 3. A security review has read both outputs.
 
 Automatic approval stays **off** until then; nothing in this folder switches it on.

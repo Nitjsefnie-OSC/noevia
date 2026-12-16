@@ -20,6 +20,10 @@ struct Fake {
     owner: AtomicBool,
     gate_down: AtomicBool,
     provider: AtomicBool,
+    /// The `scopes` array the gateway reports; empty means local inference only.
+    scopes: Mutex<Option<&'static str>>,
+    /// The gateway has no token route (an older build).
+    no_token_route: AtomicBool,
     stream: AtomicBool,
     /// Streams whose connection the proxy closed.
     closed: AtomicUsize,
@@ -81,6 +85,17 @@ async fn upstream(fake: Arc<Fake>) -> SocketAddr {
                     let active = fake.owner.load(Ordering::SeqCst);
                     return respond(&mut sock, &format!(r#"{{"userActive":{active}}}"#)).await;
                 }
+                if req.starts_with("GET /v1/token ") {
+                    if fake.no_token_route.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    let scopes = fake
+                        .scopes
+                        .lock()
+                        .unwrap()
+                        .unwrap_or(r#"["inference:local"]"#);
+                    return respond(&mut sock, &format!(r#"{{"scopes":{scopes}}}"#)).await;
+                }
                 if req.starts_with("GET /v1/models ") {
                     let extra = if fake.provider.load(Ordering::SeqCst) {
                         r#",{"id":"provider:cloud/x"}"#
@@ -117,10 +132,15 @@ async fn upstream(fake: Arc<Fake>) -> SocketAddr {
 }
 
 async fn start(fake: Arc<Fake>) -> SocketAddr {
+    start_limited(fake, 8).await
+}
+
+async fn start_limited(fake: Arc<Fake>, max_requests: usize) -> SocketAddr {
     let up = upstream(fake).await.to_string();
     let mut cfg = Config::new(up.clone(), "local-token".into(), up, "gate-token".into());
     cfg.poll = Duration::from_millis(20);
     cfg.cloud_check = Duration::from_millis(50);
+    cfg.max_requests = max_requests;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(serve(listener, cfg));
@@ -258,4 +278,52 @@ async fn an_unreadable_gate_counts_as_an_active_owner() {
     let answer = raw(addr, &post("/v1/chat/completions", CHAT)).await;
     assert!(answer.contains("owner_active"), "{answer}");
     assert!(fake.seen.lock().unwrap().is_empty());
+}
+
+/// The model list shows only role names, so nothing but the reported scope gives a wide token away.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_token_wider_or_narrower_than_local_inference_stops_everything() {
+    for scopes in [
+        r#"["inference"]"#,
+        r#"["inference:local","inference:owner"]"#,
+        r#"["inference:local","inference:swap"]"#,
+        r#"["chat","inference:local"]"#,
+        r#"[]"#,
+    ] {
+        let fake = Arc::new(Fake::default());
+        *fake.scopes.lock().unwrap() = Some(scopes);
+        let addr = start(Arc::clone(&fake)).await;
+        for model in ["auto", "fast"] {
+            let body = format!(r#"{{"model":"{model}"}}"#);
+            let answer = raw(addr, &post("/v1/chat/completions", &body)).await;
+            assert!(answer.contains("token_too_broad"), "{scopes}: {answer}");
+        }
+        assert!(fake.seen.lock().unwrap().is_empty(), "{scopes}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_gateway_that_cannot_report_scopes_is_not_used() {
+    let fake = Arc::new(Fake::default());
+    fake.no_token_route.store(true, Ordering::SeqCst);
+    let addr = start(Arc::clone(&fake)).await;
+    let answer = raw(addr, &post("/v1/chat/completions", CHAT)).await;
+    assert!(answer.contains("gateway_unverified"), "{answer}");
+    assert!(fake.seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_request_limit_counts_replies_that_are_still_streaming() {
+    let fake = Arc::new(Fake::default());
+    fake.stream.store(true, Ordering::SeqCst);
+    let addr = start_limited(Arc::clone(&fake), 1).await;
+    let mut first = TcpStream::connect(addr).await.unwrap();
+    first
+        .write_all(post("/v1/chat/completions", CHAT).as_bytes())
+        .await
+        .unwrap();
+    let mut chunk = [0u8; 4096];
+    assert!(first.read(&mut chunk).await.unwrap() > 0);
+    let second = raw(addr, &post("/v1/chat/completions", CHAT)).await;
+    assert!(second.contains("busy"), "{second}");
 }

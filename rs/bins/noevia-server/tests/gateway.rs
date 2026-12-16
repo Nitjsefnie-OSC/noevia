@@ -3907,3 +3907,93 @@ async fn chat_effort_negative_cache_and_partial_merge() {
     );
     assert_eq!(cb[4]["chat_template_kwargs"]["reasoning_effort"], "low");
 }
+
+/// An inference gate that says the owner is not using the models.
+async fn idle_gate() -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut chunk = [0u8; 2048];
+                let _ = s.read(&mut chunk).await;
+                let b = r#"{"userActive":false}"#;
+                let _ = s
+                    .write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len()).as_bytes())
+                    .await;
+                let _ = s.shutdown().await;
+            });
+        }
+    });
+    addr
+}
+
+/// The proxy holding `token`, once it has heard from both the gate and the gateway.
+async fn proxy_with(gateway: SocketAddr, gate: SocketAddr, token: &str) -> (SocketAddr, Reply) {
+    let mut cfg = sandbox_model_proxy::Config::new(
+        gateway.to_string(),
+        token.to_owned(),
+        gate.to_string(),
+        "qa-agent-lane-secret".to_owned(),
+    );
+    cfg.poll = Duration::from_millis(20);
+    cfg.cloud_check = Duration::from_millis(50);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(sandbox_model_proxy::serve(listener, cfg));
+    let headers = vec!["Content-Type: application/json".to_owned()];
+    for _ in 0..250 {
+        let body = ask("auto", false);
+        let r = send(addr, "POST", "/v1/chat/completions", &headers, &body).await;
+        if r.status != 503 {
+            return (addr, r);
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the proxy never became ready");
+}
+
+#[tokio::test]
+async fn the_sandbox_proxy_serves_only_a_token_the_real_gateway_reports_as_local_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let _db = seed(dir.path());
+    let (engine, seen) = stub_engine("json", 0).await;
+    let (addr, _stop, full) = chat_app(dir.path(), engine, &[]).await;
+    let local = token_of(&issue(addr, "sbx-local", &["inference:local"]).await);
+    let owner = token_of(&issue(addr, "sbx-owner", &["inference:local", "inference:owner"]).await);
+
+    let r = status(addr, "GET", "/v1/token", &local, "").await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(
+        r.json(),
+        json!({"object": "token", "scopes": ["inference:local"]})
+    );
+    let r = status(addr, "GET", "/v1/token", &full, "").await;
+    assert_eq!(r.json()["scopes"], json!(["inference"]));
+    assert_eq!(
+        status(addr, "POST", "/v1/token", &local, "{}").await.status,
+        405
+    );
+    assert_eq!(
+        status(addr, "GET", "/v1/token", "nva_qa-not-a-token", "")
+            .await
+            .status,
+        401
+    );
+
+    let gate = idle_gate().await;
+    for token in [&full, &owner] {
+        let before = seen.lock().unwrap().reqs.len();
+        let (_proxy, r) = proxy_with(addr, gate, token).await;
+        assert_eq!(r.status, 403, "{}", r.body);
+        assert!(r.body.contains("token_too_broad"), "{}", r.body);
+        assert_eq!(
+            seen.lock().unwrap().reqs.len(),
+            before,
+            "nothing reached a model"
+        );
+    }
+    let (_proxy, r) = proxy_with(addr, gate, &local).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(r.body.contains("Hello"), "{}", r.body);
+}

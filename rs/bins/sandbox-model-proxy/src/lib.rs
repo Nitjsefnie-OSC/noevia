@@ -6,8 +6,10 @@
 //! * **No egress.** `CONNECT` and absolute-URI (forward proxy) requests are refused whatever they
 //!   name: account changes, purchases, e-mail and cloud APIs have no route out.
 //! * **Local models only.** Three routes are forwarded to the one configured model gateway, with
-//!   this proxy's own token (the sandbox never holds one). A `provider:` model is refused, and a
-//!   token that can list a cloud provider stops every request.
+//!   this proxy's own token (the sandbox never holds one). Nothing is forwarded until the gateway
+//!   itself says that token holds `inference:local` and no other scope: a role such as `auto` can
+//!   resolve to a cloud provider under a wider token, and no check of names here would see it.
+//!   A `provider:` model is refused as well.
 //! * **The owner comes first.** The inference gate is polled; while the owner is using the models
 //!   new requests get `503 owner_active` and replies already streaming are cut, which closes the
 //!   upstream connection and frees the GPU. An unreadable gate counts as an active owner.
@@ -30,7 +32,7 @@ use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, watch, Semaphore};
+use tokio::sync::{mpsc, watch, OwnedSemaphorePermit, Semaphore};
 
 /// Largest request body taken from the sandbox.
 pub const MAX_BODY: usize = 4 * 1024 * 1024;
@@ -40,6 +42,10 @@ const MAX_STATUS_BODY: usize = 256 * 1024;
 pub const GATE_TOKEN_HEADER: &str = "x-noevia-class-token";
 /// The gate route that says whether the owner is using the models.
 pub const GATE_PATH: &str = "/gate/v1/user-active";
+/// The gateway route that says what the presented token may do.
+pub const TOKEN_PATH: &str = "/v1/token";
+/// The one scope the proxy's token may hold.
+pub const TOKEN_SCOPE: &str = "inference:local";
 
 #[derive(Clone)]
 pub struct Config {
@@ -84,13 +90,15 @@ pub enum Cloud {
     Unknown,
     LocalOnly,
     Reachable,
+    /// The token holds more (or less) than local inference.
+    TooBroad,
 }
 
 struct State {
     cfg: Config,
     owner: watch::Receiver<bool>,
     cloud: watch::Receiver<Cloud>,
-    slots: Semaphore,
+    slots: Arc<Semaphore>,
 }
 
 type Reply = Response<ReplyBody>;
@@ -244,6 +252,23 @@ async fn owner_active(cfg: &Config) -> bool {
 
 async fn cloud_reach(cfg: &Config) -> Cloud {
     let bearer = format!("Bearer {}", cfg.gateway_token);
+    let token = get_json(
+        &cfg.gateway,
+        TOKEN_PATH,
+        (AUTHORIZATION.as_str(), &bearer),
+        Duration::from_secs(10),
+    )
+    .await;
+    let Some(scopes) = token
+        .as_ref()
+        .and_then(|v| v.get("scopes"))
+        .and_then(|s| s.as_array())
+    else {
+        return Cloud::Unknown;
+    };
+    if scopes.len() != 1 || scopes.iter().any(|s| s.as_str() != Some(TOKEN_SCOPE)) {
+        return Cloud::TooBroad;
+    }
     let got = get_json(
         &cfg.gateway,
         "/v1/models",
@@ -298,11 +323,12 @@ async fn handle(state: Arc<State>, req: Request<Incoming>) -> Reply {
             )
         }
         Cloud::Reachable => return denied(&method, StatusCode::FORBIDDEN, "cloud_route"),
+        Cloud::TooBroad => return denied(&method, StatusCode::FORBIDDEN, "token_too_broad"),
     }
     if *state.owner.borrow() {
         return denied(&method, StatusCode::SERVICE_UNAVAILABLE, "owner_active");
     }
-    let Ok(_slot) = state.slots.try_acquire() else {
+    let Ok(slot) = Arc::clone(&state.slots).try_acquire_owned() else {
         return denied(&method, StatusCode::SERVICE_UNAVAILABLE, "busy");
     };
     let read = Limited::new(req.into_body(), MAX_BODY).collect();
@@ -327,9 +353,9 @@ async fn handle(state: Arc<State>, req: Request<Incoming>) -> Reply {
         let Some(normalised) = parsed.and_then(|v| serde_json::to_vec(&v).ok()) else {
             return denied(&method, StatusCode::BAD_REQUEST, "model_required");
         };
-        return forward(&state, method, &path, Bytes::from(normalised)).await;
+        return forward(&state, slot, method, &path, Bytes::from(normalised)).await;
     }
-    forward(&state, method, &path, Bytes::new()).await
+    forward(&state, slot, method, &path, Bytes::new()).await
 }
 
 async fn until_owner(mut owner: watch::Receiver<bool>) {
@@ -337,7 +363,13 @@ async fn until_owner(mut owner: watch::Receiver<bool>) {
     let _ = owner.wait_for(|active| *active).await;
 }
 
-async fn forward(state: &Arc<State>, method: Method, path: &str, body: Bytes) -> Reply {
+async fn forward(
+    state: &Arc<State>,
+    slot: OwnedSemaphorePermit,
+    method: Method,
+    path: &str,
+    body: Bytes,
+) -> Reply {
     let cfg = &state.cfg;
     let Ok(request) = Request::builder()
         .method(method.clone())
@@ -371,6 +403,8 @@ async fn forward(state: &Arc<State>, method: Method, path: &str, body: Bytes) ->
     let idle = cfg.idle_timeout;
     tokio::spawn(async move {
         let _guard = AbortOnDrop(Some(connection));
+        // Held for as long as the reply streams, so the limit counts what is really running.
+        let _slot = slot;
         let pump = async {
             loop {
                 match tokio::time::timeout(idle, incoming.frame()).await {
@@ -403,6 +437,19 @@ async fn forward(state: &Arc<State>, method: Method, path: &str, body: Bytes) ->
     reply
 }
 
+/// Ask the gateway once whether this configuration would be served, for the attestation.
+///
+/// # Errors
+/// Why nothing would be forwarded.
+pub async fn verify(cfg: &Config) -> Result<(), &'static str> {
+    match cloud_reach(cfg).await {
+        Cloud::LocalOnly => Ok(()),
+        Cloud::Unknown => Err("the gateway did not confirm the token"),
+        Cloud::Reachable => Err("the token can list a cloud provider"),
+        Cloud::TooBroad => Err("the token's scopes are not exactly inference:local"),
+    }
+}
+
 /// Serve `listener` until the process ends.
 ///
 /// # Errors
@@ -433,7 +480,7 @@ pub async fn serve(listener: TcpListener, cfg: Config) -> io::Result<()> {
     });
     let connections = Arc::new(Semaphore::new(cfg.max_requests.saturating_mul(4).max(4)));
     let state = Arc::new(State {
-        slots: Semaphore::new(cfg.max_requests),
+        slots: Arc::new(Semaphore::new(cfg.max_requests)),
         cfg,
         owner: owner_rx,
         cloud: cloud_rx,

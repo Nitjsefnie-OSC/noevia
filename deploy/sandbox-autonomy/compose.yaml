@@ -51,6 +51,7 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+    ipc: private
     pids_limit: 128
     mem_limit: 256m
     cpus: 1
@@ -62,7 +63,8 @@ services:
       SMP_GATE_TOKEN_FILE: /run/smp/gate-token
     volumes:
       - ${SMP_BINARY:?path of the sandbox-model-proxy binary}:/usr/local/bin/sandbox-model-proxy:ro
-      # A service token with `inference:local` only, and the gate's agent-lane token.
+      # A service token with `inference:local` and no other scope (the proxy asks the gateway and
+      # serves nothing otherwise), and the gate's agent-lane token.
       - ${SMP_GATEWAY_TOKEN_FILE:?}:/run/smp/gateway-token:ro
       - ${SMP_GATE_TOKEN_FILE:?}:/run/smp/gate-token:ro
     networks:

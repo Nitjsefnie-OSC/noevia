@@ -11,14 +11,16 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 : "${SMP_BINARY:?path of a built sandbox-model-proxy}"
 : "${PROXY_IMAGE:?a glibc base image}"
-: "${SANDBOX_IMAGE:=python:3-alpine}"
-: "${STUB_IMAGE:=python:3-alpine}"
+python=python@sha256:f45f653bdb4fe612ace86462b88f185fbcd54d2a000bff80be87fc09e1605732
+: "${SANDBOX_IMAGE:=$python}"
+: "${STUB_IMAGE:=$python}"
 
 project=noevia-walls-test-$$
 run=$here/.walls-run-$$
 mkdir -p "$run/tools" "$run/stub" "$run/secrets"
 printf 'synthetic-gateway-token' >"$run/secrets/gateway"
 printf 'synthetic-gate-token' >"$run/secrets/gate"
+printf 'synthetic-full-token' >"$run/secrets/full"
 chmod 0755 "$run" "$run/secrets" "$run/stub"
 chmod 0777 "$run/tools" "$run/stub"
 chmod 0644 "$run/secrets/"*
@@ -43,6 +45,11 @@ services:
     networks: [outer]
 YAML
 compose() { docker compose -p "$project" -f "$here/compose.yaml" -f "$run/test.override.yaml" "$@"; }
+binary_sha=$(sha256sum "$SMP_BINARY" | cut -d' ' -f1)
+attest() { # sandbox container id
+  python3 -I "$here/attest.py" --container "$1" --tools-dir "$run/tools" \
+    --proxy-image "$PROXY_IMAGE" --proxy-sha256 "$binary_sha"
+}
 
 canary_pid=
 cleanup() {
@@ -84,7 +91,7 @@ note "escape attempts from inside the sandbox"
 docker exec -i "$sandbox" python3 - "${blocks[@]}" <"$here/probe.py" || fail=1
 
 note "walls read from outside"
-python3 "$here/attest.py" --container "$sandbox" --tools-dir "$run/tools" || fail=1
+attest "$sandbox" || fail=1
 
 note "owner chat takes the GPU back"
 docker exec "$sandbox" python3 -c '
@@ -124,15 +131,16 @@ rm -f "$run/stub/owner"
 
 note "mutants: a weakened wall must be noticed"
 # Each weakening must be refused for that reason, not for some other failure.
-mutant() { # name, override body, attest line, probe line
+mutant() { # name, override body, attest line, probe line (empty when only attest can see it)
   printf '%s\n' "$2" >"$run/mutant.yaml"
   compose -f "$run/mutant.yaml" up -d --no-deps --force-recreate sandbox >/dev/null 2>&1
   sleep 1
   local id seen
-  id=$(docker compose -p "$project" -f "$here/compose.yaml" -f "$run/test.override.yaml" -f "$run/mutant.yaml" ps -q sandbox)
+  id=$(compose -f "$run/mutant.yaml" ps -q sandbox)
   label="attest refuses: $1"
-  seen=$(python3 "$here/attest.py" --container "$id" --tools-dir "$run/tools" || true)
+  seen=$(attest "$id" || true)
   must grep -q -- "MISSING WALL: $3" <<<"$seen"
+  [ -n "$4" ] || return 0
   label="probe notices: $1"
   seen=$(docker exec -i "$id" python3 - "${blocks[@]}" <"$here/probe.py" 2>&1 || true)
   must grep -q -- "FAIL $4" <<<"$seen"
@@ -150,6 +158,43 @@ mutant "a secrets mount" "services:
       - $run/fake-secret:/run/secrets:ro" "unexpected mount at /run/secrets" "absent /run/secrets"
 mutant "a writable root" $'services:\n  sandbox:\n    read_only: false\n    user: "0:0"' \
   "root filesystem is writable" "read-only /etc/probe"
+mutant "a database address in the environment" \
+  $'services:\n  sandbox:\n    environment:\n      DATABASE_URL: postgres://synthetic' \
+  "environment variable DATABASE_URL is not allowed" ""
+mutant "the host cgroup namespace" $'services:\n  sandbox:\n    cgroup: host' \
+  "shares the host cgroup namespace" ""
+
+# The sandbox as compose.yaml has it, again; now weaken the proxy.
+compose up -d --no-deps --force-recreate sandbox >/dev/null 2>&1
+sandbox=$(compose ps -q sandbox)
+proxy_mutant() { # name, override body, attest line
+  printf '%s\n' "$2" >"$run/mutant.yaml"
+  compose -f "$run/mutant.yaml" up -d --no-deps --force-recreate model-proxy >/dev/null 2>&1
+  sleep 2
+  label="attest refuses: $1"
+  local seen
+  seen=$(attest "$sandbox" || true)
+  must grep -q -- "MISSING WALL: $3" <<<"$seen"
+}
+proxy_mutant "a proxy with another mount" "services:
+  model-proxy:
+    volumes:
+      - $run/fake-secret:/extra:ro" "proxy: unexpected or writable mount at /extra"
+proxy_mutant "a full-scope token" "services:
+  model-proxy:
+    volumes:
+      - $run/secrets/full:/run/smp/gateway-token:ro" "proxy: the gateway does not confirm"
+label="with a full-scope token no model call is served"
+must docker exec "$sandbox" python3 -c '
+import http.client,json,time
+for _ in range(50):
+    c=http.client.HTTPConnection("model-proxy-inner",8790,timeout=10)
+    c.request("POST","/v1/chat/completions",json.dumps({"model":"auto"}),{"Content-Type":"application/json"})
+    r=c.getresponse(); b=r.read().decode()
+    if r.status!=503: break
+    time.sleep(0.2)
+assert r.status==403 and "token_too_broad" in b, (r.status,b)
+'
 
 if [ "$fail" = 0 ]; then echo "WALLS: PASS"; else echo "WALLS: FAIL"; fi
 exit "$fail"

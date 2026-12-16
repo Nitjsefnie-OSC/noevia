@@ -25,6 +25,11 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/gate/v1/user-active":
             self.reply({"userActive": os.path.exists("/stub/owner")})
+        elif self.path == "/v1/token":
+            # The second token stands for a full one: it lists only roles, so a check of names passes it.
+            token = self.headers.get("Authorization", "").removeprefix("Bearer ")
+            scopes = {"synthetic-gateway-token": ["inference:local"], "synthetic-full-token": ["inference"]}
+            self.reply({"object": "token", "scopes": scopes.get(token, [])})
         elif self.path == "/v1/models":
             self.reply({"data": [{"id": "fast"}]})
         else:

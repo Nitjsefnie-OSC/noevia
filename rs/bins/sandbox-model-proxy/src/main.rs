@@ -3,11 +3,12 @@
 //! Environment: `SMP_LISTEN` (`host:port`, the sandbox-side address, never a wildcard),
 //! `SMP_GATEWAY` and `SMP_GATE` (`host:port`), `SMP_GATEWAY_TOKEN_FILE` (a service token holding
 //! `inference:local` and nothing wider) and `SMP_GATE_TOKEN_FILE` (the gate's agent-lane token).
+//! `sandbox-model-proxy check` asks the gateway about the token and exits without listening.
 #![forbid(unsafe_code)]
 
 use std::process::ExitCode;
 
-use sandbox_model_proxy::{listen_address, serve, Config};
+use sandbox_model_proxy::{listen_address, serve, verify, Config};
 
 fn var(name: &str) -> Result<String, String> {
     std::env::var(name)
@@ -33,6 +34,15 @@ async fn run() -> Result<(), String> {
         var("SMP_GATE")?,
         secret("SMP_GATE_TOKEN_FILE")?,
     );
+    match std::env::args().nth(1).as_deref() {
+        None => {}
+        Some("check") => {
+            verify(&cfg).await.map_err(str::to_owned)?;
+            println!("token: inference:local only");
+            return Ok(());
+        }
+        Some(_) => return Err("usage: sandbox-model-proxy [check]".to_owned()),
+    }
     let address = listen_address(&var("SMP_LISTEN")?).await?;
     let listener = tokio::net::TcpListener::bind(address)
         .await

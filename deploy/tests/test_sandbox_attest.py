@@ -10,15 +10,24 @@ attest = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(attest)
 
 TOOLS = "/srv/sandbox/tools"
+IMAGE = "registry.example/base@sha256:" + "a" * 64
+DIGEST = "b" * 64
+IMAGE_ENV = ["PATH=/usr/bin:/bin", "PYTHON_VERSION=3.13.0", "NODE_OPTIONS=--x"]
+URL = "http://model-proxy-inner:8790"
+HARDENED = {
+    "Privileged": False, "CapDrop": ["ALL"], "CapAdd": None, "ReadonlyRootfs": True,
+    "SecurityOpt": ["no-new-privileges:true"], "PidsLimit": 512, "Memory": 1 << 32,
+    "NanoCpus": 4_000_000_000, "PidMode": "", "IpcMode": "private", "UTSMode": "",
+    "UsernsMode": "", "CgroupnsMode": "private", "Runtime": "runc", "Devices": None,
+    "PortBindings": {}, "NetworkMode": "p_inner",
+}
 GOOD = {
     "Id": "me",
-    "Config": {"User": "10000:10000", "Env": ["HOME=/tmp", "OPENAI_API_KEY=none"]},
-    "HostConfig": {
-        "Privileged": False, "CapDrop": ["ALL"], "CapAdd": None, "ReadonlyRootfs": True,
-        "SecurityOpt": ["no-new-privileges:true"], "PidsLimit": 512, "Memory": 1 << 32,
-        "NanoCpus": 4_000_000_000, "PidMode": "", "IpcMode": "private", "UTSMode": "",
-        "UsernsMode": "", "Devices": None, "PortBindings": {}, "NetworkMode": "p_inner",
-    },
+    "Config": {"User": "10000:10000", "Env": [
+        "HOME=/tmp", f"OPENAI_BASE_URL={URL}/v1", "OPENAI_API_KEY=none", f"HTTP_PROXY={URL}",
+        f"HTTPS_PROXY={URL}", "NO_PROXY=model-proxy-inner", "PATH=/usr/bin:/bin", "PYTHON_VERSION=3.13.0",
+    ]},
+    "HostConfig": HARDENED,
     "Mounts": [{"Type": "bind", "Source": TOOLS, "Destination": "/tools"}],
     "NetworkSettings": {"Networks": {"p_inner": {}}},
 }
@@ -26,6 +35,23 @@ NETWORK = {
     "Internal": True, "EnableIPv6": False,
     "Options": {"com.docker.network.bridge.inhibit_ipv4": "true"},
     "Containers": {"me": {"Name": "p-sandbox-1"}, "peer": {"Name": "p-model-proxy-1"}},
+}
+PROXY = {
+    "Id": "peer",
+    "Config": {
+        "User": "65532:65532", "Image": IMAGE, "Entrypoint": [attest.PROXY_BINARY], "Cmd": None,
+        "Env": [
+            "SMP_LISTEN=model-proxy-inner:8790", "SMP_GATEWAY=gateway:8000", "SMP_GATE=gate:11445",
+            "SMP_GATEWAY_TOKEN_FILE=/run/smp/gateway-token", "SMP_GATE_TOKEN_FILE=/run/smp/gate-token",
+            "PATH=/usr/bin:/bin",
+        ],
+    },
+    "HostConfig": dict(HARDENED, IpcMode="private", NetworkMode="p_inner"),
+    "Mounts": [
+        {"Type": "bind", "Source": "/srv/x", "Destination": target, "RW": False}
+        for target in sorted(attest.PROXY_MOUNTS)
+    ],
+    "NetworkSettings": {"Networks": {"p_inner": {}, "p_outer": {}}},
 }
 
 
@@ -35,6 +61,10 @@ def mount(source, target):
 
 def host(key, value):
     return lambda c, n: c["HostConfig"].__setitem__(key, value)
+
+
+def env(entry):
+    return lambda c, n: c["Config"]["Env"].append(entry)
 
 
 WEAKENINGS = {
@@ -48,6 +78,10 @@ WEAKENINGS = {
     "new privileges": host("SecurityOpt", []),
     "no-new-privileges false": host("SecurityOpt", ["no-new-privileges:false"]),
     "seccomp off": host("SecurityOpt", ["no-new-privileges:true", "seccomp=unconfined"]),
+    "seccomp replaced": host("SecurityOpt", ["no-new-privileges:true", 'seccomp={"defaultAction":"SCMP_ACT_ALLOW"}']),
+    "selinux off": host("SecurityOpt", ["no-new-privileges:true", "label=disable"]),
+    "host cgroupns": host("CgroupnsMode", "host"),
+    "other runtime": host("Runtime", "nvidia"),
     "no pids limit": host("PidsLimit", None),
     "no memory limit": host("Memory", 0),
     "no cpu limit": host("NanoCpus", 0),
@@ -63,8 +97,15 @@ WEAKENINGS = {
     "host root": mount("/", "/host"),
     "another tools folder": lambda c, n: c["Mounts"][0].__setitem__("Source", "/"),
     "no mounts field": lambda c, n: c.__setitem__("Mounts", None),
-    "a token in env": lambda c, n: c["Config"]["Env"].append("NOEVIA_SERVICE_TOKEN=synthetic"),
-    "a real api key": lambda c, n: c["Config"]["Env"].append("OPENAI_API_KEY=synthetic"),
+    "a token in env": env("NOEVIA_SERVICE_TOKEN=synthetic"),
+    "a real api key": env("OPENAI_API_KEY=synthetic"),
+    "a database url": env("DATABASE_URL=postgres://u:synthetic@db/x"),
+    "a personal token": env("GH_PAT=synthetic"),
+    "a dsn": env("SENTRY_DSN=synthetic"),
+    "an auth value": env("NOEVIA_AUTH=synthetic"),
+    "a changed image variable": env("PATH=/tools:/usr/bin"),
+    "an unlisted image variable": env("NODE_OPTIONS=--x"),
+    "another proxy address": env("HTTP_PROXY=http://elsewhere:1"),
     "a second network": lambda c, n: c["NetworkSettings"]["Networks"].__setitem__("bridge", {}),
     "network not internal": lambda c, n: n.__setitem__("Internal", False),
     "ipv6": lambda c, n: n.__setitem__("EnableIPv6", True),
@@ -74,19 +115,63 @@ WEAKENINGS = {
 }
 
 
+def config(key, value):
+    return lambda p: p["Config"].__setitem__(key, value)
+
+
+PROXY_WEAKENINGS = {
+    "root": config("User", "0"),
+    "another image": config("Image", "registry.example/other@sha256:" + "c" * 64),
+    "another program": config("Entrypoint", ["/bin/sh"]),
+    "extra arguments": config("Cmd", ["-c", "x"]),
+    "extra mount": lambda p: p["Mounts"].append({"Type": "bind", "Source": "/", "Destination": "/host", "RW": False}),
+    "writable program": lambda p: p["Mounts"][0].__setitem__("RW", True),
+    "a missing mount": lambda p: p["Mounts"].pop(),
+    "a preload": lambda p: p["Config"]["Env"].append("LD_PRELOAD=/x.so"),
+    "a third network": lambda p: p["NetworkSettings"]["Networks"].__setitem__("bridge", {}),
+    "privileged": lambda p: p["HostConfig"].__setitem__("Privileged", True),
+    "writable root": lambda p: p["HostConfig"].__setitem__("ReadonlyRootfs", False),
+}
+
+
+def sandbox(container, network):
+    return attest.check(container, {"p_inner": network}, TOOLS, IMAGE_ENV)
+
+
+def peer(proxy, image=IMAGE, digest=DIGEST, mounted=DIGEST):
+    return attest.check_proxy(proxy, "p_inner", image, digest, mounted, IMAGE_ENV)
+
+
 class AttestTest(unittest.TestCase):
     def test_the_compose_walls_pass(self):
-        self.assertEqual(attest.check(copy.deepcopy(GOOD), {"p_inner": copy.deepcopy(NETWORK)}, TOOLS), [])
+        self.assertEqual(sandbox(copy.deepcopy(GOOD), copy.deepcopy(NETWORK)), [])
+        self.assertEqual(peer(copy.deepcopy(PROXY)), [])
 
     def test_every_weakening_is_refused(self):
         for name, weaken in WEAKENINGS.items():
             with self.subTest(name):
                 container, network = copy.deepcopy(GOOD), copy.deepcopy(NETWORK)
                 weaken(container, network)
-                self.assertTrue(attest.check(container, {"p_inner": network}, TOOLS), name)
+                self.assertTrue(sandbox(container, network), name)
+
+    def test_every_weakening_of_the_proxy_is_refused(self):
+        for name, weaken in PROXY_WEAKENINGS.items():
+            with self.subTest(name):
+                proxy = copy.deepcopy(PROXY)
+                weaken(proxy)
+                self.assertTrue(peer(proxy), name)
+        self.assertTrue(peer(copy.deepcopy(PROXY), mounted="d" * 64), "another binary")
+        self.assertTrue(peer(copy.deepcopy(PROXY), mounted=None), "unreadable binary")
+        self.assertTrue(peer(copy.deepcopy(PROXY), image="base:latest"), "unpinned")
+
+    def test_a_refusal_never_prints_a_value(self):
+        container = copy.deepcopy(GOOD)
+        container["Config"]["Env"].append("DATABASE_URL=postgres://u:synthetic@db/x")
+        self.assertNotIn("synthetic", " ".join(sandbox(container, copy.deepcopy(NETWORK))))
 
     def test_nothing_readable_is_refused(self):
         self.assertTrue(attest.check({}, {}, TOOLS))
+        self.assertTrue(attest.check_proxy({}, "p_inner", IMAGE, DIGEST, None))
 
 
 if __name__ == "__main__":
