@@ -556,6 +556,7 @@ export const NL_NL_AGENTS: Record<AgentsKey, string> = {
   "agents.flows.starter.add": "Toevoegen",
   "agents.flows.starter.addAria": "{name} toevoegen",
   "agents.flows.starter.added": "{name} is toegevoegd.",
+  "agents.flows.starter.have": "Al toegevoegd.",
   "agents.flows.starter.health.name": "Is Noevia gezond?",
   "agents.flows.starter.health.description": "Controleert of Noevia en de lokale modelengine antwoorden. Gebruikt geen AI en wijzigt niets.",
   "agents.flows.starter.health.check": "Noevia controleren",

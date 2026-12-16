@@ -556,6 +556,7 @@ export const PT_BR_AGENTS: Record<AgentsKey, string> = {
   "agents.flows.starter.add": "Adicionar",
   "agents.flows.starter.addAria": "Adicionar {name}",
   "agents.flows.starter.added": "{name} foi adicionado.",
+  "agents.flows.starter.have": "Já adicionado.",
   "agents.flows.starter.health.name": "O Noevia está bem?",
   "agents.flows.starter.health.description": "Verifica se o Noevia e o motor de modelos local respondem. Não usa IA e não altera nada.",
   "agents.flows.starter.health.check": "Verificar o Noevia",

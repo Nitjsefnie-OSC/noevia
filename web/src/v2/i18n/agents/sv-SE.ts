@@ -556,6 +556,7 @@ export const SV_SE_AGENTS: Record<AgentsKey, string> = {
   "agents.flows.starter.add": "Lägg till",
   "agents.flows.starter.addAria": "Lägg till {name}",
   "agents.flows.starter.added": "{name} har lagts till.",
+  "agents.flows.starter.have": "Redan tillagt.",
   "agents.flows.starter.health.name": "Mår Noevia bra?",
   "agents.flows.starter.health.description": "Kontrollerar att Noevia och den lokala modellmotorn svarar. Använder ingen AI och ändrar ingenting.",
   "agents.flows.starter.health.check": "Kontrollera Noevia",

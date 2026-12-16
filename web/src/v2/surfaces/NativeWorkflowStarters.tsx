@@ -6,8 +6,9 @@ import { Button } from '../components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { createFlow } from '../data/flows-api';
 import { flowStarters, type FlowStarter } from '../data/flow-starters';
+import { message } from './native-workflow-error';
 
-export function FlowStarters({ onClose, onAdded }: { onClose: () => void; onAdded: (name: string) => void }) {
+export function FlowStarters({ existing, onClose, onAdded }: { existing: string[]; onClose: () => void; onAdded: (name: string) => void }) {
   const [adding, setAdding] = useState(false);
   const [error, setError] = useState('');
 
@@ -18,7 +19,7 @@ export function FlowStarters({ onClose, onAdded }: { onClose: () => void; onAdde
       await createFlow(starter.definition);
       onAdded(starter.definition.name);
     } catch (err) {
-      setError(err instanceof Error && err.message && !(err instanceof TypeError) ? err.message : t('agents.workflows.error.generic'));
+      setError(message(err));
       setAdding(false);
     }
   };
@@ -37,6 +38,7 @@ export function FlowStarters({ onClose, onAdded }: { onClose: () => void; onAdde
                 <div className="min-w-0 flex-1">
                   <p className="t font-medium break-words">{starter.definition.name}</p>
                   <p className="m">{starter.definition.description}</p>
+                  {existing.includes(starter.definition.name) && <p className="m" data-flow-starter-have>{t('agents.flows.starter.have')}</p>}
                 </div>
                 <Button size="sm" variant="secondary" disabled={adding} aria-label={t('agents.flows.starter.addAria', { name: starter.definition.name })} onClick={() => void add(starter)} data-flow-starter-add={starter.id}>
                   {t('agents.flows.starter.add')}

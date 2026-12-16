@@ -130,10 +130,10 @@ fn definition() -> Value {
 /// By hand, against a real model server: the ready-made workflows run end to end. It uses the model
 /// that is already loaded and never loads one.
 ///
-///     NOEVIA_TEST_ROUTER=http://host:port/v1 NOEVIA_TEST_DEFINITIONS=starters.json \\
+///     NOEVIA_TEST_ROUTER=http://host:port/v1 NOEVIA_TEST_DEFINITIONS=starters.json \
 ///       cargo test -p noevia-server --test flows -- --ignored --nocapture
 ///
-/// The file is what the web test writes with `NOEVIA_WRITE_STARTERS`.
+/// The file is `web/contracts/flow-starters.json` (give its full path).
 #[tokio::test]
 #[ignore = "needs a model server"]
 async fn the_ready_made_workflows_run_on_a_real_model() {

@@ -556,6 +556,7 @@ export const NB_NO_AGENTS: Record<AgentsKey, string> = {
   "agents.flows.starter.add": "Legg til",
   "agents.flows.starter.addAria": "Legg til {name}",
   "agents.flows.starter.added": "{name} er lagt til.",
+  "agents.flows.starter.have": "Allerede lagt til.",
   "agents.flows.starter.health.name": "Har Noevia det bra?",
   "agents.flows.starter.health.description": "Sjekker at Noevia og den lokale modellmotoren svarer. Bruker ingen KI og endrer ingenting.",
   "agents.flows.starter.health.check": "Sjekk Noevia",

@@ -555,6 +555,7 @@ export const EN_GB_AGENTS = {
   "agents.flows.starter.add": "Add",
   "agents.flows.starter.addAria": "Add {name}",
   "agents.flows.starter.added": "Added {name}.",
+  "agents.flows.starter.have": "Already added.",
   "agents.flows.starter.health.name": "Is Noevia healthy?",
   "agents.flows.starter.health.description": "Checks that Noevia and its local model engine answer. Uses no AI and changes nothing.",
   "agents.flows.starter.health.check": "Check Noevia",
