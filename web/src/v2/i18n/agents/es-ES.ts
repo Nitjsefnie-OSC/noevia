@@ -579,4 +579,6 @@ export const ES_ES_AGENTS: Record<AgentsKey, string> = {
   "agents.flows.starter.summarize.summary": "Resumir",
   "agents.flows.starter.summarize.system": "Resume páginas web en un máximo de cinco puntos breves. Usa solo el texto proporcionado.",
   "agents.flows.starter.summarize.prompt": "Resume esta página:",
+  "agents.flows.hook.inputs": "Quien tenga la clave puede elegir las entradas de este flujo, incluida una página que lea.",
+  "agents.flows.auto.removed": "El horario de {name} ya no se podía usar y se ha quitado. Vuelve a configurarlo.",
 };

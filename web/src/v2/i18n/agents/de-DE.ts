@@ -579,4 +579,6 @@ export const DE_DE_AGENTS: Record<AgentsKey, string> = {
   "agents.flows.starter.summarize.summary": "Zusammenfassen",
   "agents.flows.starter.summarize.system": "Fasse Webseiten in höchstens fünf kurzen Stichpunkten zusammen. Verwende nur den vorgegebenen Text.",
   "agents.flows.starter.summarize.prompt": "Fasse diese Seite zusammen:",
+  "agents.flows.hook.inputs": "Wer das Geheimnis kennt, kann die Eingaben dieses Ablaufs wählen, auch eine Seite, die er liest.",
+  "agents.flows.auto.removed": "Der Zeitplan von {name} war nicht mehr verwendbar und wurde entfernt. Lege ihn neu fest.",
 };

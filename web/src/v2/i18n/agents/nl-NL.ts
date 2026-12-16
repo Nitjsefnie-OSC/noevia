@@ -579,4 +579,6 @@ export const NL_NL_AGENTS: Record<AgentsKey, string> = {
   "agents.flows.starter.summarize.summary": "Samenvatten",
   "agents.flows.starter.summarize.system": "Vat webpagina’s samen in hooguit vijf korte punten. Gebruik alleen de aangeleverde tekst.",
   "agents.flows.starter.summarize.prompt": "Vat deze pagina samen:",
+  "agents.flows.hook.inputs": "Iedereen met het geheim kan de invoer van deze workflow kiezen, ook een pagina die wordt gelezen.",
+  "agents.flows.auto.removed": "Het schema van {name} was niet meer bruikbaar en is verwijderd. Stel het opnieuw in.",
 };

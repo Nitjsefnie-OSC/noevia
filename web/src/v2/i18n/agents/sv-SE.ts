@@ -579,4 +579,6 @@ export const SV_SE_AGENTS: Record<AgentsKey, string> = {
   "agents.flows.starter.summarize.summary": "Sammanfatta",
   "agents.flows.starter.summarize.system": "Sammanfatta webbsidor i högst fem korta punkter. Använd bara den angivna texten.",
   "agents.flows.starter.summarize.prompt": "Sammanfatta den här sidan:",
+  "agents.flows.hook.inputs": "Den som har hemligheten kan välja flödets indata, även en sida som det läser.",
+  "agents.flows.auto.removed": "Schemat för {name} kunde inte längre användas och togs bort. Ställ in det igen.",
 };

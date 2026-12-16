@@ -448,6 +448,20 @@ fn a_file_from_the_first_version_gains_schedules_and_keeps_its_workflows() {
     );
 }
 
+/// What an earlier build does with this one's file, after a rollback: it says no and writes nothing.
+#[test]
+fn a_file_from_a_newer_build_is_refused_and_left_as_it_was() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let file = dir.path().join("workflows.db");
+    drop(Store::open(dir.path()).unwrap_or_else(|e| panic!("{e}")));
+    rusqlite::Connection::open(&file)
+        .and_then(|db| db.pragma_update(None, "user_version", 99))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let before = std::fs::read(&file).unwrap_or_else(|e| panic!("{e}"));
+    assert!(matches!(Store::open(dir.path()), Err(Error::SchemaTooNew)));
+    assert_eq!(std::fs::read(&file).ok(), Some(before));
+}
+
 #[tokio::test]
 async fn page_text_reads_past_a_large_style_block() {
     let definition = def(

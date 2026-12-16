@@ -579,4 +579,6 @@ export const PT_BR_AGENTS: Record<AgentsKey, string> = {
   "agents.flows.starter.summarize.summary": "Resumir",
   "agents.flows.starter.summarize.system": "Resuma páginas web em no máximo cinco tópicos curtos. Use apenas o texto fornecido.",
   "agents.flows.starter.summarize.prompt": "Resuma esta página:",
+  "agents.flows.hook.inputs": "Quem tiver o segredo pode escolher as entradas deste fluxo, inclusive uma página que ele lê.",
+  "agents.flows.auto.removed": "O agendamento de {name} não podia mais ser usado e foi removido. Configure-o novamente.",
 };

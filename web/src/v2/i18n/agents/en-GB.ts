@@ -578,5 +578,7 @@ export const EN_GB_AGENTS = {
   "agents.flows.starter.summarize.summary": "Summarise",
   "agents.flows.starter.summarize.system": "Summarise web pages in at most five short bullet points. Use only the text provided.",
   "agents.flows.starter.summarize.prompt": "Summarise this page:",
+  "agents.flows.hook.inputs": "Anyone with the secret can choose this workflow’s inputs, including a page it reads.",
+  "agents.flows.auto.removed": "The timetable of {name} could no longer be used and was removed. Set it again.",
 };
 export type AgentsKey = keyof typeof EN_GB_AGENTS;

@@ -579,4 +579,6 @@ export const NB_NO_AGENTS: Record<AgentsKey, string> = {
   "agents.flows.starter.summarize.summary": "Oppsummer",
   "agents.flows.starter.summarize.system": "Oppsummer nettsider i høyst fem korte kulepunkter. Bruk bare teksten du får.",
   "agents.flows.starter.summarize.prompt": "Oppsummer denne siden:",
+  "agents.flows.hook.inputs": "Alle med hemmeligheten kan velge inndataene til denne arbeidsflyten, også en side den leser.",
+  "agents.flows.auto.removed": "Tidsplanen for {name} kunne ikke lenger brukes og ble fjernet. Sett den opp på nytt.",
 };

@@ -579,4 +579,6 @@ export const FR_FR_AGENTS: Record<AgentsKey, string> = {
   "agents.flows.starter.summarize.summary": "Résumer",
   "agents.flows.starter.summarize.system": "Résume les pages web en cinq points courts au maximum. N’utilise que le texte fourni.",
   "agents.flows.starter.summarize.prompt": "Résume cette page :",
+  "agents.flows.hook.inputs": "Toute personne ayant le secret peut choisir les entrées de ce flux, y compris une page qu’il lit.",
+  "agents.flows.auto.removed": "Le planning de {name} n’était plus utilisable et a été retiré. Définissez-le à nouveau.",
 };
