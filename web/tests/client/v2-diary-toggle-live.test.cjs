@@ -41,7 +41,10 @@ async function mountApp(d) {
 
 const diaryButtons = (d) => d.qa('button, a').filter((b) => b.textContent.trim() === 'Diary' && !b.closest('[role="dialog"]'));
 const toAccount = async (d) => {
-  // On phone, tap Accounts & AI from the 6-group list first; on desktop Accounts & AI is already open.
+  // A wide screen has Account as its own page in the sidebar.
+  const pageBtn = d.q('[data-settings-page] [data-settings-page-btn="account"]');
+  if (pageBtn) { await d.click(pageBtn); return; }
+  // On phone, tap Accounts & AI from the 6-group list first.
   const listBtn = d.q('[data-settings-page] nav.snav-list [data-settings-group-btn="accounts-ai"]');
   if (listBtn) await d.click(listBtn);
   const toggle = await d.waitFor(() => d.q('[data-section-toggle="account"]'), { what: 'the Your Noevia account collapsible header' });
