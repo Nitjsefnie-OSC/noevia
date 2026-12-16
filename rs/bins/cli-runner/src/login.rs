@@ -497,6 +497,7 @@ mod tests {
             email: None,
             checked_at: None,
             login_id: None,
+            turns: false,
         }
     }
 

@@ -209,6 +209,7 @@ export const DE_DE_CHAT: Record<ChatKey, string> = {
   "chat.model.cloud": "Cloud",
   "chat.model.cloudNote": "An einen externen Dienst gesendet. Tagebuch und Erinnerungen sind für diesen Chat aus.",
   "chat.model.claudeNote": "Jede Nachricht beginnt neu: Claude sieht nur, was du jetzt schreibst, keine früheren Nachrichten oder Dateien. Es nutzt dein Claude-Abo.",
+  "chat.model.codexNote": "Jede Nachricht beginnt neu: ChatGPT sieht nur, was du jetzt schreibst, keine früheren Nachrichten oder Dateien. Es nutzt dein ChatGPT-Abo.",
   "chat.cloud.brainOff": "Gehirn-Kontext war für diese Antwort aus (Cloud-Modell).",
   "chat.model.role.fast": "Schnell",
   "chat.model.role.smart": "Smart",
