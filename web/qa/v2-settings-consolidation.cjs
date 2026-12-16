@@ -115,10 +115,14 @@ async function openAt(browser, base, size, hash, user = 'qa-v2') {
       check(groupCount === 6, `desktop 1440: 6 consolidated groups shown (${groupCount})`);
       const h1 = (await p.locator('[data-settings-page] h1').innerText()).trim();
       check(h1 === 'Accounts & AI', `desktop 1440: default landing page is Accounts & AI (${h1})`);
-      const cardCount = await p.locator('[data-cli-card]').count();
-      check(cardCount >= 2, `desktop 1440: big sign-in cards visible immediately at top (${cardCount})`);
-      const signInBtnCount = await p.locator('[data-cli-card] [data-cli-signin]').count();
-      check(signInBtnCount >= 1, `desktop 1440: direct Sign in buttons visible on cards (${signInBtnCount})`);
+      const cardIds = await p.locator('[data-cli-card]').evaluateAll((els) => els.map((e) => e.getAttribute('data-cli-card')));
+      check(JSON.stringify(cardIds) === JSON.stringify(['claude', 'agy', 'codex']), `desktop 1440: all 3 subscription cards (Claude, Gemini, ChatGPT) at top (${cardIds.join(',')})`);
+      const marks = await p.locator('[data-cli-mark]').evaluateAll((els) => els.map((e) => e.textContent.trim()));
+      check(JSON.stringify(marks) === JSON.stringify(['C', 'G', 'GPT']), `desktop 1440: distinct provider marks (${marks.join(',')})`);
+      const agyHasSignOut = await p.locator('[data-cli-card="agy"] [data-cli-signout]').count();
+      check(agyHasSignOut === 0, 'desktop 1440: Gemini unknown state never shows Sign out alongside Sign in');
+      const otherToolsVisible = await p.locator('[data-cli-other-tools] [data-cli-row="freebuff"]').isVisible();
+      check(otherToolsVisible, 'desktop 1440: Freebuff moved below into quiet Other tools row');
       const searchVisible = await p.locator('[data-settings-search]').isVisible();
       check(searchVisible, 'desktop 1440: top search bar is visible');
       check((await overflow(p)) <= 1, `desktop 1440: zero horizontal overflow (${await overflow(p)})`);
@@ -142,6 +146,37 @@ async function openAt(browser, base, size, hash, user = 'qa-v2') {
       const hashAfter = await p.evaluate(() => window.location.hash);
       check(hashAfter === '#/settings/accounts-ai', `desktop 1440: #/settings/account redirects to #/settings/accounts-ai (${hashAfter})`);
       check(await p.locator('[data-section-body="account"]').isVisible(), 'desktop 1440: #/settings/account auto-expands Your Noevia account');
+
+      // `#section` deep links: the section ends up open and on screen, after the lazy panes above it have loaded
+      const onScreen = (sel) => p.evaluate((s) => {
+        const r = document.querySelector(s)?.getBoundingClientRect();
+        return r ? Math.round(r.top) : null;
+      }, sel);
+      // A jump must scroll the settings pane only: any offset on a box that is not a scroller means the app shell moved
+      const shellShift = (sel) => p.evaluate((s) => {
+        let sum = window.scrollY;
+        for (let n = document.querySelector(s)?.parentElement; n; n = n.parentElement) {
+          if (!/(auto|scroll)/.test(getComputedStyle(n).overflowY)) sum += n.scrollTop;
+        }
+        return Math.round(sum);
+      }, sel);
+      await p.goto(`${base}/#/settings/system`);
+      await p.waitForTimeout(400);
+      await p.goto(`${base}/#/settings/accounts-ai#engine`);
+      await p.waitForTimeout(1500);
+      check(await p.locator('[data-section-body="engine"]').isVisible(), 'desktop 1440: accounts-ai#engine expands Local engine & models');
+      const engineTop = await onScreen('[data-settings-section="engine"]');
+      check(engineTop !== null && engineTop >= 0 && engineTop < 700, `desktop 1440: accounts-ai#engine is scrolled into view (top=${engineTop})`);
+      check((await shellShift('[data-settings-section="engine"]')) === 0, `desktop 1440: accounts-ai#engine leaves the app shell in place (shift=${await shellShift('[data-settings-section="engine"]')})`);
+      await shot(p, 'settings-desktop-1440-deeplink-engine');
+      await p.goto(`${base}/#/settings/system`);
+      await p.waitForTimeout(400);
+      await p.goto(`${base}/#/settings/appearance#layout`);
+      await p.waitForTimeout(1500);
+      const layoutTop = await onScreen('[data-settings-section="layout"]');
+      check(layoutTop !== null && layoutTop >= 48 && layoutTop < 450, `desktop 1440: appearance#layout is scrolled into view (top=${layoutTop})`);
+      check((await shellShift('[data-settings-section="layout"]')) === 0, `desktop 1440: appearance#layout leaves the app shell in place (shift=${await shellShift('[data-settings-section="layout"]')})`);
+      await shot(p, 'settings-desktop-1440-deeplink-layout');
 
       // Check Ai.tsx live-status link card (no duplicates)
       await p.goto(`${base}/#/ai`);
@@ -171,6 +206,19 @@ async function openAt(browser, base, size, hash, user = 'qa-v2') {
       check(await p.locator('[data-settings-back]').isVisible(), 'phone 390 detail: Back button visible');
       check((await overflow(p)) <= 1, `phone 390 detail: zero horizontal overflow (${await overflow(p)})`);
       await shot(p, 'settings-phone-390-accounts-ai');
+      await p.goto(`${base}/#/settings/appearance#layout`);
+      await p.waitForTimeout(1500);
+      const phoneJump = await p.evaluate(() => {
+        const el = document.querySelector('[data-settings-section="layout"]');
+        let shift = window.scrollY;
+        for (let n = el?.parentElement; n; n = n.parentElement) {
+          if (!/(auto|scroll)/.test(getComputedStyle(n).overflowY)) shift += n.scrollTop;
+        }
+        return { top: el ? Math.round(el.getBoundingClientRect().top) : null, shift: Math.round(shift) };
+      });
+      check(phoneJump.top !== null && phoneJump.top >= 0 && phoneJump.top < 420, `phone 390: appearance#layout is scrolled into view (top=${phoneJump.top})`);
+      check(phoneJump.shift === 0, `phone 390: appearance#layout leaves the app shell in place (shift=${phoneJump.shift})`);
+      await shot(p, 'settings-phone-390-deeplink-layout');
       check(errors.length === 0, `phone 390: zero page errors (${errors.join('; ')})`);
       await ctx.close();
     }
