@@ -29,22 +29,24 @@ export function ComposerChips({ items, inProject, disabled, onRemove }: { items:
   const t = useT();
   if (!items.length) return null;
   return (
-    <ul aria-label={t('chat.attach.filesOnMessage')} className="flex flex-wrap items-center gap-2 phone:gap-y-5">
+    <ul aria-label={t('chat.attach.filesOnMessage')} className="mb-1 flex flex-wrap items-center gap-2.5 phone:gap-y-5">
       {items.map((a) => {
         if (a.image && a.previewUrl) {
           return (
-            <li key={a.name} data-testid="composer-image-thumb" className="relative inline-flex size-14 shrink-0 rounded-lg bg-surface">
+            <li key={a.name} data-testid="composer-image-thumb" className="relative inline-flex size-14 shrink-0 rounded-lg bg-surface shadow-raised">
               <img src={a.previewUrl} alt={a.name} title={a.name} className="size-full rounded-lg object-cover" />
-              <Button
-                variant="ghost"
-                size="chip"
-                disabled={disabled}
-                aria-label={removeHint(inProject, a.name)}
-                className="absolute right-0.5 top-0.5 size-5 rounded-full bg-bg/90 text-fg hover:bg-surface"
-                onClick={() => onRemove(a.name)}
-              >
-                <X className="size-3" />
-              </Button>
+              <span className="absolute right-1 top-1">
+                <Button
+                  variant="ghost"
+                  size="chip"
+                  disabled={disabled}
+                  aria-label={removeHint(inProject, a.name)}
+                  className="size-5 rounded-full bg-surface/95 text-fg shadow-raised hover:bg-surface"
+                  onClick={() => onRemove(a.name)}
+                >
+                  <X className="size-3" />
+                </Button>
+              </span>
             </li>
           );
         }

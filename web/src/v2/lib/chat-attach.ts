@@ -31,6 +31,11 @@ const EXT_TO_PREVIEW_MIME: Record<string, string> = {
   avif: 'image/avif',
 };
 
+/** Target retina thumbnail edge in pixels (2x for a 56px composer tile). */
+export const THUMBNAIL_MAX_PX = 112;
+/** Ceiling for raw base64 fallback when canvas decoding is unavailable (keeps large photos out of the DOM). */
+export const RAW_PREVIEW_MAX_BASE64 = 128 * 1024;
+
 /** Safe raster `data:` URL for a composer image thumbnail (compatible with `img-src 'self' data:` CSP; never SVG). */
 export function imagePreviewDataUrl(file: { name: string; type?: string }, dataBase64: string): string | undefined {
   if (!dataBase64) return undefined;
@@ -38,6 +43,41 @@ export function imagePreviewDataUrl(file: { name: string; type?: string }, dataB
   const ext = (file.name.split('.').pop() || '').toLowerCase();
   const mime = SAFE_PREVIEW_MIMES.has(rawType) ? rawType : EXT_TO_PREVIEW_MIME[ext];
   return mime ? `data:${mime};base64,${dataBase64}` : undefined;
+}
+
+/** Downscales a raster image into a center-cropped `<= 112px` square `data:` URI so multi-megabyte photos
+ *  never bloat the composer DOM. Falls back to the raw `data:` URI only for small images when canvas is unavailable. */
+export async function createImageThumbnailDataUrl(file: { name: string; type?: string }, dataBase64: string): Promise<string | undefined> {
+  const raw = imagePreviewDataUrl(file, dataBase64);
+  if (!raw) return undefined;
+  const smallFallback = dataBase64.length <= RAW_PREVIEW_MAX_BASE64 ? raw : undefined;
+  if (typeof document === 'undefined' || typeof Image === 'undefined') return smallFallback;
+  try {
+    const img = await new Promise<HTMLImageElement | null>((resolve) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => resolve(null);
+      el.src = raw;
+    });
+    const w = img?.naturalWidth ?? 0;
+    const h = img?.naturalHeight ?? 0;
+    if (!img || w <= 0 || h <= 0) return smallFallback;
+    const side = Math.min(w, h);
+    const dst = Math.min(THUMBNAIL_MAX_PX, side);
+    const canvas = document.createElement('canvas');
+    canvas.width = dst;
+    canvas.height = dst;
+    const ctx = canvas.getContext?.('2d');
+    if (!ctx) return smallFallback;
+    const sx = Math.floor((w - side) / 2);
+    const sy = Math.floor((h - side) / 2);
+    ctx.drawImage(img, sx, sy, side, side, 0, 0, dst, dst);
+    const keepAlpha = raw.startsWith('data:image/png;') || raw.startsWith('data:image/webp;') || raw.startsWith('data:image/gif;') || raw.startsWith('data:image/avif;');
+    const out = keepAlpha ? canvas.toDataURL('image/png') : canvas.toDataURL('image/jpeg', 0.82);
+    return out.startsWith('data:image/') ? out : smallFallback;
+  } catch {
+    return smallFallback;
+  }
 }
 
 /** A picture pasted from the clipboard is always called "image.png"; give it a name that tells two of them apart. */

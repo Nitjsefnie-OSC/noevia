@@ -376,6 +376,9 @@ test('imagePreviewDataUrl builds safe raster data URIs and ComposerChips renders
     assert.equal(attach.imagePreviewDataUrl({ name: 'icon.svg', type: 'image/svg+xml' }, 'PHN2Zz4='), undefined);
     assert.equal(attach.imagePreviewDataUrl({ name: 'data.csv', type: 'text/csv' }, 'YSxi'), undefined);
     assert.equal(attach.imagePreviewDataUrl({ name: 'empty.png', type: 'image/png' }, ''), undefined);
+    // Oversized photos without canvas support never dump multi-megabyte raw base64 into the DOM.
+    assert.equal(await attach.createImageThumbnailDataUrl({ name: 'huge.jpg', type: 'image/jpeg' }, 'A'.repeat(attach.RAW_PREVIEW_MAX_BASE64 + 1)), undefined);
+    assert.equal(await attach.createImageThumbnailDataUrl({ name: 'small.png', type: 'image/png' }, 'iVBORw0KGgo='), 'data:image/png;base64,iVBORw0KGgo=');
 
     const removed = [];
     const previewUrl = attach.imagePreviewDataUrl({ name: 'red.png', type: 'image/png' }, 'iVBORw0KGgo=');
