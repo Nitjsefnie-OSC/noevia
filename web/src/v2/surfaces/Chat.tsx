@@ -710,12 +710,13 @@ export function ChatSurface() {
       </span>
     </div>
   ) : null;
-  const missing = !!sub && loaded && !row && !chat.loading && messages.length === 0;
   const assistantId = sub?.startsWith(ASSISTANT_CHAT_PREFIX) ? sub.slice(ASSISTANT_CHAT_PREFIX.length) : null;
+  // #4079: an assistant's conversation that could not be read is not an empty one: it says it could not be loaded, like any chat.
+  const missing = !!sub && loaded && !row && !chat.loading && messages.length === 0 && !(assistantId && chat.historyFailed);
   const transcript = () => messages.map((m) => `**${m.role === 'user' ? t('chat.transcriptYou') : `Noevia${m.senderLabel ? ` (${senderLabelText(t, m.senderLabel)})` : ''}`}**\n\n${m.content}`).join('\n\n');
   // Pin, rename, export and move live in the chat's rail menu; the header keeps only Copy chat.
   const chatActions = messages.length === 0 ? null : <>{framing && row && <ChatLinks chat={row} chats={chats} onOpen={(id) => go('chat', id)} />}<CopyButton text={transcript()} label={t('chat.copyChat')} /></>;
-  const title = row?.title || (empty ? t('chat.title.new') : messages.find((m) => m.role === 'user')?.content.slice(0, 60) || t('chat.title.fallback'));
+  const title = row?.title || (empty && !(missing && assistantId) ? t('chat.title.new') : messages.find((m) => m.role === 'user')?.content.slice(0, 60) || t('chat.title.fallback'));
 
   return (
     <SurfaceLayout title={title} actions={chatActions} compose={empty ? undefined : () => go('chat')} bare>

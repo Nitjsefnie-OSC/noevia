@@ -54,11 +54,35 @@ test('a direct link to an empty assistant conversation points back to the assist
   await withDom(server, at(handler, '#/chat/specialist-chat-cw1'), async (d) => {
     await mountShell(d);
     await d.settle(300);
-    assert.match(d.q('main').textContent, /This assistant has no saved conversation yet\./);
+    assert.match(d.q('main').textContent, /There is no saved conversation here\./);
     assert.doesNotMatch(d.q('main').textContent, /may have been deleted/);
     await d.click(d.byText('main button', 'Open the assistant'));
     await d.settle(200);
     assert.equal(d.w.location.hash, '#/assistants/cw1');
+  });
+});
+
+for (const [status, body] of [[500, { error: 'boom' }], [422, { error: 'This chat cannot be opened.' }]]) {
+  test(`a direct link whose history read answers ${status} says it could not be loaded, never that nothing is saved`, async () => {
+    const { handler } = talking(() => json(body, status));
+    await withDom(server, at(handler, '#/chat/specialist-chat-cw1'), async (d) => {
+      await mountShell(d);
+      await d.settle(300);
+      const main = d.q('main').textContent;
+      assert.match(main, /This chat could not be loaded\./);
+      assert.doesNotMatch(main, /no saved conversation|may have been deleted/);
+      assert.ok(d.q('main [inert] textarea'), 'nothing can be typed into a conversation that did not load');
+    });
+  });
+}
+
+test('the empty direct-link screen is not headed "New chat"', async () => {
+  const { handler } = talking(() => []);
+  await withDom(server, at(handler, '#/chat/specialist-chat-cw1'), async (d) => {
+    await mountShell(d);
+    await d.settle(300);
+    // The topbar title also names the tab.
+    assert.match(d.w.document.title, /^Chat · /);
   });
 });
 
@@ -102,5 +126,21 @@ test('choosing only a tool counts as an edit: closing asks before it is thrown a
     await d.click(d.q('[role=dialog] [data-slot="dialog-close"]'));
     await d.settle(150);
     assert.match(d.q('[role=alertdialog]').textContent, /Discard/);
+  });
+});
+
+
+test('a create refused while the tool list is being prepared says to try again in a moment', async () => {
+  const world = makeWorld();
+  const base = world.handler;
+  const handler = (rel, method, body) => (rel === '/api/specialists' && method === 'POST'
+    ? json({ error: 'The tool list is being prepared. Try again in a moment.', code: 'tools_unavailable' }, 503)
+    : base(rel, method, body));
+  await withDom(server, at(handler, '#/assistants'), async (d) => {
+    await openNew(d);
+    await d.setValue(d.q('[role=dialog] input'), 'Scout');
+    await d.click(d.byText('[role=dialog] button', 'Create assistant'));
+    await d.settle(250);
+    assert.match(d.q('[role=dialog]').textContent, /The tool list is still being prepared\. Try again in a moment\./);
   });
 });

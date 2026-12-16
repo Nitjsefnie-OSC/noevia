@@ -463,6 +463,6 @@ export const NB_NO_CHAT: Record<ChatKey, string> = {
   "chat.modelUnreachable": "Den lokale modellserveren svarer ikke.",
   "chat.openEngineToCheck": "Åpne Modeller",
   "chat.retryHealth": "Prøv igjen",
-  "chat.assistantNoConversation": "Denne assistenten har ingen lagret samtale ennå.",
+  "chat.assistantNoConversation": "Det er ingen lagret samtale her.",
   "chat.openAssistant": "Åpne assistenten",
 };

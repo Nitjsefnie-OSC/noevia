@@ -119,6 +119,7 @@ export const PT_BR_SPACES: Record<SpacesKey, string> = {
   "spaces.asst.mayWrite": "Espaços em que pode escrever",
   "spaces.asst.spaceGone": "Um Espaço que não existe mais",
   "spaces.asst.saveFailed": "Isso não foi salvo. Suas edições continuam aqui; tente de novo.",
+  "spaces.asst.toolsPreparing": "A lista de ferramentas ainda está sendo preparada. Tente novamente em instantes.",
   "spaces.asst.deleteFailed": "Não foi possível excluir o assistente. Tente de novo.",
   "spaces.asst.staleDelete": "Este assistente foi alterado em outro lugar, então não foi excluído. Verifique as configurações e tente de novo.",
   "spaces.asst.limit": "Você atingiu o máximo de assistentes que uma conta pode ter. Exclua um para abrir espaço.",
