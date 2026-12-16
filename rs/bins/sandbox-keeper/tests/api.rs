@@ -46,7 +46,13 @@ async fn the_missions_contract_end_to_end() {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(dir.join("tools/disk-report")).unwrap();
     let open = || {
-        Vault::open(dir.join("tools"), dir.join("vault"), "Hermes", Box::new(Passes)).unwrap()
+        Vault::open(
+            dir.join("tools"),
+            dir.join("vault"),
+            "Hermes",
+            Box::new(Passes),
+        )
+        .unwrap()
     };
     let keeper = Arc::new(Keeper::new(open(), open(), TOKEN.to_owned()));
     for (text, why) in [("one", "First version"), ("two", "Show GB")] {
@@ -77,7 +83,10 @@ async fn the_missions_contract_end_to_end() {
     let (_, page) = get("/api/missions/letters?limit=1".into()).await;
     let cursor = page["next"].as_str().unwrap().to_owned();
     let (_, rest) = get(format!("/api/missions/letters?limit=30&cursor={cursor}")).await;
-    assert_eq!(rest["letters"], Value::Array(vec![letters["letters"][1].clone()]));
+    assert_eq!(
+        rest["letters"],
+        Value::Array(vec![letters["letters"][1].clone()])
+    );
     let (status, bad) = get("/api/missions/letters?cursor=nope".into()).await;
     assert_eq!((status, bad["code"].as_str()), (400, Some("bad_cursor")));
 
@@ -110,7 +119,10 @@ async fn the_missions_contract_end_to_end() {
     let (status, done) = call(addr, TOKEN, "POST", path, &revert).await;
     assert_eq!(status, 200, "{done}");
     assert_eq!(done["head"], done["revertSha"]);
-    assert_eq!(fs::read_to_string(dir.join("tools/disk-report/a.txt")).unwrap(), "one");
+    assert_eq!(
+        fs::read_to_string(dir.join("tools/disk-report/a.txt")).unwrap(),
+        "one"
+    );
     let (status, again) = call(addr, TOKEN, "POST", path, &revert).await;
     assert_eq!((status, &again), (200, &done), "same key, same answer");
     let now = done["head"].as_str().unwrap();
@@ -124,7 +136,11 @@ async fn the_missions_contract_end_to_end() {
         (body(now, now, "has space"), 400, "bad_body"),
     ] {
         let (got, answer) = call(addr, TOKEN, "POST", path, &sent).await;
-        assert_eq!((got, answer["code"].as_str()), (status, Some(code)), "{sent}");
+        assert_eq!(
+            (got, answer["code"].as_str()),
+            (status, Some(code)),
+            "{sent}"
+        );
         assert!(answer["error"].as_str().unwrap().ends_with('.'), "{answer}");
     }
     let (_, history) = get("/api/missions/tools/disk-report/commits?limit=30".into()).await;

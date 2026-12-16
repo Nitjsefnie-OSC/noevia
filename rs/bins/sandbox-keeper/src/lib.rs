@@ -148,12 +148,26 @@ fn param<'a>(query: &'a str, name: &str) -> Option<&'a str> {
 }
 
 enum Ask {
-    Letters { cursor: Option<String>, limit: usize },
-    Letter { id: String },
+    Letters {
+        cursor: Option<String>,
+        limit: usize,
+    },
+    Letter {
+        id: String,
+    },
     Tools,
-    History { tool: String, before: Option<String>, limit: usize },
-    Files { tool: String, sha: String },
-    Revert { tool: String },
+    History {
+        tool: String,
+        before: Option<String>,
+        limit: usize,
+    },
+    Files {
+        tool: String,
+        sha: String,
+    },
+    Revert {
+        tool: String,
+    },
 }
 
 fn parse(method: &Method, path: &str, query: &str) -> Option<Ask> {
@@ -168,7 +182,9 @@ fn parse(method: &Method, path: &str, query: &str) -> Option<Ask> {
             cursor: param(query, "cursor").map(str::to_owned),
             limit,
         }),
-        (&Method::GET, ["letters", id]) => Some(Ask::Letter { id: (*id).to_owned() }),
+        (&Method::GET, ["letters", id]) => Some(Ask::Letter {
+            id: (*id).to_owned(),
+        }),
         (&Method::GET, ["tools"]) => Some(Ask::Tools),
         (&Method::GET, ["tools", tool, "commits"]) => Some(Ask::History {
             tool: (*tool).to_owned(),
@@ -199,12 +215,14 @@ fn run(keeper: &Keeper, ask: Ask, body: &[u8]) -> Response<Full<Bytes>> {
             None => not_found(),
         },
         Ask::Tools => ok(&json!({ "tools": keeper.read(Vault::tools) })),
-        Ask::History { tool, before, limit } => {
-            match keeper.read(|v| v.history(&tool, before.as_deref(), limit)) {
-                Ok(history) => ok(&history),
-                Err(e) => failed(&e),
-            }
-        }
+        Ask::History {
+            tool,
+            before,
+            limit,
+        } => match keeper.read(|v| v.history(&tool, before.as_deref(), limit)) {
+            Ok(history) => ok(&history),
+            Err(e) => failed(&e),
+        },
         Ask::Files { tool, sha } => match keeper.read(|v| v.files(&tool, &sha)) {
             Ok(files) => ok(&json!({ "sha": sha, "files": files })),
             Err(e) => failed(&e),

@@ -123,8 +123,16 @@ async fn only_an_admins_browser_session_reaches_missions_and_a_reply_lands_once(
     let letters = "/api/missions/letters?limit=30";
 
     assert_eq!(call(addr, "GET", letters, "", "").await.0, 401);
-    assert_eq!(call(addr, "GET", letters, COOKIE_A, "").await.0, 404, "a member");
-    assert_eq!(with_bearer(addr, LEGACY, letters).await, 404, "no browser session");
+    assert_eq!(
+        call(addr, "GET", letters, COOKIE_A, "").await.0,
+        404,
+        "a member"
+    );
+    assert_eq!(
+        with_bearer(addr, LEGACY, letters).await,
+        404,
+        "no browser session"
+    );
 
     // Before the account may use agents, nothing can be answered.
     let (status, page) = call(addr, "GET", letters, ADMIN, "").await;
@@ -134,7 +142,10 @@ async fn only_an_admins_browser_session_reaches_missions_and_a_reply_lands_once(
     let reply = "/api/missions/letters/l1/reply";
     let first = json!({"text": "Show GB as well", "key": "k1"}).to_string();
     let (status, body) = call(addr, "POST", reply, ADMIN, &first).await;
-    assert_eq!((status, body["code"].as_str()), (503, Some("reply_unavailable")));
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (503, Some("reply_unavailable"))
+    );
 
     let (status, _) = call(
         addr,
@@ -167,9 +178,23 @@ async fn only_an_admins_browser_session_reaches_missions_and_a_reply_lands_once(
     assert_eq!((status, &again), (202, &sent));
     let (_, runs) = call(addr, "GET", "/api/agents/runs", ADMIN, "").await;
     assert_eq!(runs["runs"].as_array().unwrap().len(), 1, "{runs}");
-    let (status, body) = call(addr, "POST", "/api/missions/letters/l2/reply", ADMIN, &first).await;
+    let (status, body) = call(
+        addr,
+        "POST",
+        "/api/missions/letters/l2/reply",
+        ADMIN,
+        &first,
+    )
+    .await;
     assert_eq!((status, body["code"].as_str()), (400, Some("key_reused")));
-    let (status, _) = call(addr, "POST", "/api/missions/letters/l9/reply", ADMIN, r#"{"text":"x","key":"k9"}"#).await;
+    let (status, _) = call(
+        addr,
+        "POST",
+        "/api/missions/letters/l9/reply",
+        ADMIN,
+        r#"{"text":"x","key":"k9"}"#,
+    )
+    .await;
     assert_eq!(status, 404);
 
     // A letter naming the run that is now waiting steers it; no second task.
@@ -177,7 +202,10 @@ async fn only_an_admins_browser_session_reaches_missions_and_a_reply_lands_once(
     let second = json!({"text": "Sort by size", "key": "k2"}).to_string();
     let (status, sent) = call(addr, "POST", reply, ADMIN, &second).await;
     assert_eq!(status, 202, "{sent}");
-    assert_eq!((sent["delivered"].as_str(), sent["runId"].as_str()), (Some("steered"), Some(run.as_str())));
+    assert_eq!(
+        (sent["delivered"].as_str(), sent["runId"].as_str()),
+        (Some("steered"), Some(run.as_str()))
+    );
     let (_, runs): (u16, Value) = call(addr, "GET", "/api/agents/runs", ADMIN, "").await;
     assert_eq!(runs["runs"].as_array().unwrap().len(), 1, "{runs}");
 }

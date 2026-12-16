@@ -158,14 +158,30 @@ impl Keeper {
 
 #[derive(Debug, PartialEq, Eq)]
 enum Ask {
-    Letters { cursor: Option<String>, limit: u32 },
+    Letters {
+        cursor: Option<String>,
+        limit: u32,
+    },
     /// Asked of the keeper while delivering a reply; no route of its own here.
-    Letter { id: String },
+    Letter {
+        id: String,
+    },
     Tools,
-    History { tool: String, before: Option<String>, limit: u32 },
-    Files { tool: String, sha: String },
-    Revert { tool: String },
-    Reply { id: String },
+    History {
+        tool: String,
+        before: Option<String>,
+        limit: u32,
+    },
+    Files {
+        tool: String,
+        sha: String,
+    },
+    Revert {
+        tool: String,
+    },
+    Reply {
+        id: String,
+    },
 }
 
 impl Ask {
@@ -180,7 +196,11 @@ impl Ask {
             }
             Self::Letter { id } | Self::Reply { id } => format!("{PREFIX}/letters/{id}"),
             Self::Tools => format!("{PREFIX}/tools"),
-            Self::History { tool, before, limit } => {
+            Self::History {
+                tool,
+                before,
+                limit,
+            } => {
                 let before = before
                     .as_ref()
                     .map_or_else(String::new, |b| format!("&before={b}"));
@@ -194,7 +214,10 @@ impl Ask {
 
 fn is_tool(name: &str) -> bool {
     name.len() <= 64
-        && name.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric())
+        && name
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_alphanumeric())
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
@@ -307,7 +330,9 @@ fn fail(status: StatusCode, code: &str) -> Response<Body> {
         "too_large" => "The request is too large.",
         "bad_body" => "The request is not complete or not valid.",
         "key_reused" => "That key was already used for something else.",
-        "reply_pending" => "An earlier try did not finish. Check the agent's runs before replying again.",
+        "reply_pending" => {
+            "An earlier try did not finish. Check the agent's runs before replying again."
+        }
         "reply_unavailable" => "Agents cannot be reached from this account.",
         "keeper_unavailable" => "The sandbox is not reachable right now.",
         _ => "Something went wrong.",
@@ -353,9 +378,10 @@ async fn agents_for(app: &Arc<App>, user: &str) -> Option<(Arc<agents_runner::Se
     let svc = app.agents.clone()?;
     let dir = app.config.data_dir.clone()?;
     let (s, user) = (Arc::clone(&svc), user.to_owned());
-    let allowed = tokio::task::spawn_blocking(move || s.store.admin().is_ok_and(|a| a.allows(&user)))
-        .await
-        .ok()?;
+    let allowed =
+        tokio::task::spawn_blocking(move || s.store.admin().is_ok_and(|a| a.allows(&user)))
+            .await
+            .ok()?;
     allowed.then_some((svc, dir))
 }
 
@@ -374,20 +400,20 @@ async fn steer(
     user: &str,
     run: &str,
     text: &str,
-) -> Result<bool, Response<Body>> {
+) -> Result<bool, Box<Response<Body>>> {
     let body = Body::from(json!({ "text": text }).to_string());
     match agents_routes::run_steer(Arc::clone(svc), user.to_owned(), run.to_owned(), body).await {
         Ok(response) => {
             let ok = response.status() == StatusCode::OK;
             let bytes = axum::body::to_bytes(response.into_body(), BODY_LIMIT)
                 .await
-                .map_err(|_| unavailable())?;
+                .map_err(|_| Box::new(unavailable()))?;
             let value: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
             Ok(ok && value.get("steerable") == Some(&Value::Bool(true)))
         }
         // Not this person's run, or gone.
         Err(response) if response.status() == StatusCode::NOT_FOUND => Ok(false),
-        Err(response) => Err(*response),
+        Err(response) => Err(response),
     }
 }
 
@@ -398,7 +424,7 @@ async fn follow_up(
     tool: &str,
     summary: &str,
     text: &str,
-) -> Result<String, Response<Body>> {
+) -> Result<String, Box<Response<Body>>> {
     let spec = agents_runner::TaskSpec {
         prompt: format!(
             "The owner replied to an update about the sandbox tool \"{tool}\".\n\
@@ -412,21 +438,38 @@ async fn follow_up(
         time_zone: None,
         channel: None,
         channel_context: None,
+        // The outcome is answered in Everything, where the owner will see it.
+        reply_scope: Some(String::new()),
     };
-    let title: String = text.lines().next().unwrap_or("Reply").chars().take(80).collect();
+    let title: String = text
+        .lines()
+        .next()
+        .unwrap_or("Reply")
+        .chars()
+        .take(80)
+        .collect();
     let (s, user) = (Arc::clone(svc), user.to_owned());
     match tokio::task::spawn_blocking(move || s.create_task(&user, &title, spec)).await {
         Ok(Ok(Ok(id))) => Ok(id),
-        Ok(Ok(Err(refusal))) => Err(reply::json(
+        Ok(Ok(Err(refusal))) => Err(Box::new(reply::json(
             StatusCode::CONFLICT,
             &json!({ "error": agents_routes::refusal_text(refusal), "code": refusal.code() }),
             true,
-        )),
-        _ => Err(fail(StatusCode::SERVICE_UNAVAILABLE, "reply_unavailable")),
+        ))),
+        _ => Err(Box::new(fail(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "reply_unavailable",
+        ))),
     }
 }
 
-async fn answer_letter(app: &Arc<App>, keeper: &Keeper, user: &str, id: &str, body: Body) -> Response<Body> {
+async fn answer_letter(
+    app: &Arc<App>,
+    keeper: &Keeper,
+    user: &str,
+    id: &str,
+    body: Body,
+) -> Response<Body> {
     let Ok(bytes) = axum::body::to_bytes(body, REPLY_LIMIT).await else {
         return fail(StatusCode::PAYLOAD_TOO_LARGE, "too_large");
     };
@@ -468,7 +511,11 @@ async fn answer_letter(app: &Arc<App>, keeper: &Keeper, user: &str, id: &str, bo
     }
     let run = Some(text_of("run")).filter(|r| server_agents::id_shaped(r));
     let prefixed = format!("About your tool \"{}\": {text}", text_of("tool"));
-    let steered = if prefixed.chars().count() <= MAX_STEER_CHARS { &prefixed } else { &text };
+    let steered = if prefixed.chars().count() <= MAX_STEER_CHARS {
+        &prefixed
+    } else {
+        &text
+    };
     let outcome = match run {
         Some(run) => match steer(&svc, user, run, steered).await {
             Ok(true) => Ok(("steered", run.to_owned())),
@@ -495,7 +542,7 @@ async fn answer_letter(app: &Arc<App>, keeper: &Keeper, user: &str, id: &str, bo
         Err(response) => {
             ledger.pop();
             let _ = store(&dir, &mut ledger);
-            response
+            *response
         }
     }
 }
@@ -564,15 +611,27 @@ mod tests {
             parse(&method, path, query).map(|a| a.upstream())
         };
         assert_eq!(
-            go(Method::GET, "/api/missions/letters", Some("limit=999&cursor=c5&x=%2F..")),
+            go(
+                Method::GET,
+                "/api/missions/letters",
+                Some("limit=999&cursor=c5&x=%2F..")
+            ),
             Some("/api/missions/letters?limit=100&cursor=c5".to_owned())
         );
         assert_eq!(
-            go(Method::GET, "/api/missions/letters", Some("cursor=c5%26limit%3D1")),
+            go(
+                Method::GET,
+                "/api/missions/letters",
+                Some("cursor=c5%26limit%3D1")
+            ),
             Some("/api/missions/letters?limit=30&cursor=invalid".to_owned())
         );
         assert_eq!(
-            go(Method::GET, "/api/missions/tools/a.b/commits", Some("before=HEAD%26limit%3D1")),
+            go(
+                Method::GET,
+                "/api/missions/tools/a.b/commits",
+                Some("before=HEAD%26limit%3D1")
+            ),
             Some("/api/missions/tools/a.b/commits?limit=30".to_owned())
         );
         for (method, path) in [
@@ -604,23 +663,34 @@ mod tests {
             reply_body(br#"{"text":" go on ","key":"k1"}"#),
             Some(("go on".to_owned(), "k1".to_owned()))
         );
-        for bad in [r#"{"text":" ","key":"k"}"#, r#"{"text":"a","key":"a b"}"#, r#"{"text":"a"}"#] {
+        for bad in [
+            r#"{"text":" ","key":"k"}"#,
+            r#"{"text":"a","key":"a b"}"#,
+            r#"{"text":"a"}"#,
+        ] {
             assert!(reply_body(bad.as_bytes()).is_none(), "{bad}");
         }
     }
 
     #[test]
     fn the_agents_run_claim_never_reaches_the_client() {
-        let out = for_client(json!({"letters": [{"id": "l1", "run": "abc"}], "next": null}), false);
-        assert_eq!(out, json!({"letters": [{"id": "l1", "canReply": false}], "next": null}));
+        let out = for_client(
+            json!({"letters": [{"id": "l1", "run": "abc"}], "next": null}),
+            false,
+        );
+        assert_eq!(
+            out,
+            json!({"letters": [{"id": "l1", "canReply": false}], "next": null})
+        );
     }
 
     #[test]
     fn the_keeper_must_be_a_private_address() {
-        // host-hygiene: allow-next-line private-ipv4 -- synthetic addresses for the address rule
-        assert_eq!(address("http://10.1.2.3:9/"), Some("http://10.1.2.3:9".to_owned()));
-        // host-hygiene: allow-next-line private-ipv4 -- synthetic addresses for the address rule
-        for bad in ["http://example.com:80", "https://10.0.0.1:1", "http://8.8.8.8:80", "http://10.0.0.1:0"] {
+        let near = "http://10.1.2.3:9"; // host-hygiene: allow private-ipv4 -- synthetic address for the address rule
+        assert_eq!(address(&format!("{near}/")), Some(near.to_owned()));
+        let tls = "https://10.0.0.1:1"; // host-hygiene: allow private-ipv4 -- synthetic address for the address rule
+        let no_port = "http://10.0.0.1:0"; // host-hygiene: allow private-ipv4 -- synthetic address for the address rule
+        for bad in ["http://example.com:80", tls, "http://8.8.8.8:80", no_port] {
             assert_eq!(address(bad), None, "{bad}");
         }
     }
