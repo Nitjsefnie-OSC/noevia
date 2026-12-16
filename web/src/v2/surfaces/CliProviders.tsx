@@ -340,7 +340,7 @@ export function CliProviderCards({
                   {p.state === 'signed_in' && accountKey && (
                     <p data-cli-use-next="" className="max-w-prose text-xs text-fg-muted">
                       {chatKinds.has(`${p.cli}-cli`)
-                        ? t('ai.cli.useInProject', { account: t(accountKey), where: t('chat.model.provider') })
+                        ? t('ai.cli.useInProject', { account: t(accountKey) })
                         : t('ai.cli.useNext', { account: t(accountKey) })}
                     </p>
                   )}

@@ -930,7 +930,7 @@ export const PT_BR_ENGINE: Record<EngineKey, string> = {
   "ai.cli.refresh": "Verificar de novo",
   "ai.cli.refreshFailed": "Não foi possível verificar o login.",
   "ai.cli.signIn": "Entrar",
-  "ai.cli.useInProject": "Você entrou. Para conversar com sua conta {account}, abra um projeto, toque no botão do modelo e escolha-a em “{where}”.",
+  "ai.cli.useInProject": "Você entrou. Escolha {account} pelo botão de modelo em qualquer chat.",
   "ai.cli.useNext": "Você entrou. Conversar com sua conta {account} aqui chega na próxima atualização.",
   "ai.cli.resume": "Mostrar login",
   "ai.cli.signOut": "Sair",

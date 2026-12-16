@@ -21,15 +21,51 @@ test('every dialog and sheet goes through the shared primitives', () => {
   assert.deepEqual(own, []);
 });
 
+// The whole opening tag, however many lines it takes: up to the `>` that is not inside braces or quotes.
+function openingTag(source, from) {
+  let depth = 0;
+  let quote = '';
+  for (let i = from; i < source.length; i += 1) {
+    const c = source[i];
+    if (quote) { if (c === quote && source[i - 1] !== '\\') quote = ''; continue; }
+    if (c === '/' && source[i + 1] === '/') { i = source.indexOf('\n', i); continue; }
+    if (c === '/' && source[i + 1] === '*') { i = source.indexOf('*/', i) + 1; continue; }
+    if (c === '"' || c === "'" || c === '`') quote = c;
+    else if (c === '{') depth += 1;
+    else if (c === '}') depth -= 1;
+    else if (c === '>' && depth === 0) return source.slice(from, i + 1);
+  }
+  return source.slice(from);
+}
+// Every class the tag names, whether className is a string or an expression such as cn(...).
+function classNames(tag) {
+  const at = tag.indexOf('className=');
+  if (at < 0) return '';
+  const rest = tag.slice(at + 'className='.length);
+  if (rest[0] === '"') return rest.slice(1, rest.indexOf('"', 1));
+  let depth = 0;
+  let end = 0;
+  while (end < rest.length) { depth += rest[end] === '{' ? 1 : rest[end] === '}' ? -1 : 0; end += 1; if (depth === 0) break; }
+  return [...rest.slice(0, end).matchAll(/'([^']*)'|"([^"]*)"|`([^`]*)`/g)].map((m) => m[1] ?? m[2] ?? m[3]).join(' ');
+}
+// The Settings dialog is larger than the others and scrolls its own pane; its height is checked in the browser with a keyboard up.
+const OWN_SIZE = { 'shell/SettingsDialog.tsx': ['h-settings', 'overflow-hidden'] };
+
+test('the guardrail reads a whole opening tag, not its first line', () => {
+  const source = '<DialogContent\n  onOpenAutoFocus={(e) => e.preventDefault()}\n  className={cn("a", wide && \'max-h-screen\')}\n>\n  <p className="h-4" />';
+  assert.equal(classNames(openingTag(source, 0)), 'a max-h-screen');
+});
+
 test('no dialog or sheet overrides the height, position or scrolling its primitive gives it', () => {
   let seen = 0;
   const bad = [];
   for (const [file, source] of outside) {
-    for (const tag of source.matchAll(/<(DialogContent|SheetContent|AlertDialogContent)\b[^\n]*/g)) {
+    for (const tag of source.matchAll(/<(DialogContent|SheetContent|AlertDialogContent)\b/g)) {
       seen += 1;
-      const classes = /className="([^"]*)"/.exec(tag[0])?.[1] ?? '';
+      const classes = classNames(openingTag(source, tag.index));
       const taken = classes.split(/\s+/).filter((c) => /^([a-z-]+:)*(max-h-|min-h-|h-|top-|bottom-|inset-|overflow-|translate-)/.test(c));
-      if (taken.length) bad.push(`${file}: ${taken.join(' ')}`);
+      const allowed = OWN_SIZE[file] ?? [];
+      if (taken.some((c) => !allowed.includes(c))) bad.push(`${file}: ${taken.join(' ')}`);
       // The pinned heading reaches the edges by undoing the dialog's own p-6, so a dialog with that heading keeps that padding.
       const padded = classes.split(/\s+/).filter((c) => /(^|:)!?p[xytlr]?-/.test(c));
       if (padded.length && tag[1] === 'DialogContent' && source.includes('<DialogHeader')) bad.push(`${file}: ${padded.join(' ')}`);

@@ -180,7 +180,7 @@ test('search and keyboard navigation: autofocus, live filter, ArrowDown/Up/Enter
 
     // Shortcut hints ⌘1..⌘4 on the 4 models
     const hints = d.qa('[data-shortcut-hint]').map((k) => k.textContent.trim());
-    assert.deepEqual(hints, ['⌘1', '⌘2', '⌘3', '⌘4', '⌘5']);
+    assert.deepEqual(hints, ['Alt+1', 'Alt+2', 'Alt+3', 'Alt+4', 'Alt+5']);
 
     // Search filters both local and cloud models
     await d.setValue(search, 'alpha-fast');
@@ -201,8 +201,13 @@ test('search and keyboard navigation: autofocus, live filter, ArrowDown/Up/Enter
   await withDom(server, { hash: '#/chat', handler: world().handler }, async (d) => {
     await openPicker(d, { onChoose: (c) => picks2.push(c) });
     const grid = d.q('[data-slot="popover-content"] .model-picker-grid');
+    // Meta+2 must NOT hijack browser tab switching
     await d.act(async () => {
-      grid.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: '2', metaKey: true, bubbles: true, cancelable: true }));
+      grid.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: '2', code: 'Digit2', metaKey: true, bubbles: true, cancelable: true }));
+    });
+    assert.equal(picks2.length, 0, 'Meta+2 does not hijack browser tab shortcut');
+    await d.act(async () => {
+      grid.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: '™', code: 'Digit2', altKey: true, bubbles: true, cancelable: true }));
     });
     await d.settle(150);
     assert.deepEqual(picks2.at(-1), { routing: 'manual', model: 'Synth-Plain-8B' });
@@ -309,6 +314,10 @@ test('i18n: all 9 locales + en-US overrides present, translated, no retired path
     'chat.model.unavailableProvider',
     'chat.model.searchPlaceholder',
     'chat.model.projectChatsOnly',
+    'chat.model.cliNote',
+    'chat.model.scopeAria',
+    'chat.model.scopeProjectDefault',
+    'chat.model.subscriptions',
   ];
   const RETIRED = /\b(?:Settings\s*[›>]\s*(?:Features|Security|Devices|Integrations)|under Integrations)\b/i;
   for (const loc of locales) {
@@ -317,6 +326,7 @@ test('i18n: all 9 locales + en-US overrides present, translated, no retired path
       const m = new RegExp(`"${k.replace(/\./g, '\\.')}":\\s*"([^"]+)"`).exec(src);
       assert.ok(m && m[1].trim(), `${loc}: missing ${k}`);
       assert.equal(RETIRED.test(m[1]), false, `${loc} ${k} must not name retired settings paths`);
+      if (k === 'chat.model.cliNote') assert.match(m[1], /\{account\}/, `${loc} chat.model.cliNote keeps {account} placeholder`);
     }
   }
   const us = fs.readFileSync(path.join(root, 'src/v2/i18n/chat/en-US.ts'), 'utf8');
@@ -482,20 +492,23 @@ test('project chat override mode: clicking cloud rail filters This chat instead 
   });
 });
 
-test('project home rail highlights active provider, skips redundant saves, and switches back to Local', async () => {
+test('project home flat rail filters without mutating config and saves provider+model on pick', async () => {
   const projCloud = { id: 'p1', name: 'Desk', goal: '', instructions: '', memories: [], files: [], chats: [], routing: 'manual', model: 'alpha-think', provider: 'prov-alpha', reasoningEffort: null, createdAt: 1, updatedAt: 1 };
   const w = world({ project: projCloud });
   await withDom(server, { hash: '#/projects/p1', handler: w.handler }, async (d) => {
     await openPicker(d, { project: projCloud, onChoose: null });
-    assert.equal(d.q('[data-rail-item="prov-alpha"]').getAttribute('aria-pressed'), 'true', 'active project provider is selected in rail');
-    assert.equal(d.q('[data-rail-item="local"]').getAttribute('aria-pressed'), 'false', 'local is not selected while on cloud provider');
     await d.click(d.q('[data-rail-item="prov-alpha"]'));
-    await d.settle(100);
-    assert.equal(w.puts.length, 0, 'clicking already-active provider does not re-save');
+    await d.settle(50);
+    assert.equal(d.q('[data-rail-item="prov-alpha"]').getAttribute('aria-pressed'), 'true', 'clicked rail item is active filter');
+    assert.equal(w.puts.length, 0, 'browsing rail does not prematurely save');
     await d.click(d.q('[data-rail-item="local"]'));
+    await d.settle(50);
+    assert.equal(w.puts.length, 0, 'filtering to Local does not save until a model is picked');
+    const localBtn = d.qa('[data-model-row]').find((b) => b.textContent.includes('Synth-Think-35B'));
+    await d.click(localBtn);
     await d.settle(100);
-    assert.equal(w.puts.length, 1, 'clicking Local saves providerPatch to switch back to local');
-    assert.equal(w.puts[0].provider, 'default');
+    assert.equal(w.puts.length, 1, 'picking a local model switches provider back to local and sets model');
+    assert.deepEqual(w.puts[0], { provider: 'default', routing: 'manual', model: 'Synth-Think-35B' });
   });
 });
 
@@ -509,28 +522,27 @@ test('project thinking level uses project.reasoningEffort ?? default instead of 
   });
 });
 
-test('MED-1: project chat override gives ⌘ hints to This chat (including cloud) and never to Project default rows', async () => {
+test('flat picker: project chat uses single scope toggle (no stacked sections), Alt+1..5 match single list', async () => {
   const proj = { id: 'p1', name: 'Desk', goal: '', instructions: '', memories: [], files: [], chats: [], routing: 'auto', model: null, provider: 'default', reasoningEffort: null, createdAt: 1, updatedAt: 1 };
   const picks = [];
   const w = world({ project: proj });
   await withDom(server, { hash: '#/chat/pc1', handler: w.handler }, async (d) => {
     await openPicker(d, { project: proj, choice: null, onChoose: (c) => picks.push(c), onClear: () => {} });
-    const chatSection = d.q('section');
-    const projectGroup = d.q('[role="group"][aria-labelledby$="-project"]');
-    assert.ok(chatSection && projectGroup, 'both This chat and Project default sections exist');
-    assert.equal(projectGroup.querySelectorAll('[data-shortcut-hint]').length, 0, 'Project default rows must not render ⌘ shortcut hints in override mode');
-    const chatHints = [...chatSection.querySelectorAll('[data-shortcut-hint]')].map((el) => el.textContent.trim());
-    assert.deepEqual(chatHints, ['⌘1', '⌘2', '⌘3', '⌘4', '⌘5'], 'This chat shows ⌘ hints for both local and cloud rows');
-    const cloudHint = chatSection.querySelector('[data-model-cloud-row="provider:prov-alpha/alpha-think"] [data-shortcut-hint]');
-    assert.equal(cloudHint?.textContent.trim(), '⌘3', 'cloud row in override mode gets ⌘3 hint');
-    // Pressing Meta+3 selects the cloud override for This chat without saving to project config
+    assert.equal(d.qa('[data-slot="popover-content"] section').length, 0, 'no stacked duplicate sections');
+    assert.equal(d.q('select[aria-label="Where the model runs"]'), null, 'no nested Where the model runs select');
+    assert.ok(d.q('[data-picker-scope] [data-scope="chat"]'), 'This chat scope toggle present');
+    assert.ok(d.q('[data-picker-scope] [data-scope="project"]'), 'Set as project default scope toggle present');
+    const hints = d.qa('[data-shortcut-hint]').map((el) => el.textContent.trim());
+    assert.deepEqual(hints, ['Alt+1', 'Alt+2', 'Alt+3', 'Alt+4', 'Alt+5'], 'single flat list gets Alt+1..5 hints');
+    const cloudHint = d.q('[data-model-cloud-row="provider:prov-alpha/alpha-think"] [data-shortcut-hint]');
+    assert.equal(cloudHint?.textContent.trim(), 'Alt+3', 'cloud row gets Alt+3 hint');
     const grid = d.q('.model-picker-grid');
     await d.act(async () => {
-      grid.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: '3', metaKey: true, bubbles: true, cancelable: true }));
+      grid.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: '3', code: 'Digit3', altKey: true, bubbles: true, cancelable: true }));
     });
     await d.settle(50);
     assert.deepEqual(picks.at(-1), { routing: 'manual', model: 'provider:prov-alpha/alpha-think' });
-    assert.equal(w.puts.length, 0, '⌘ shortcut in override mode does not mutate project config');
+    assert.equal(w.puts.length, 0, 'Alt+3 in This chat scope does not mutate project config');
   });
 });
 
@@ -553,7 +565,7 @@ test('MED-2: role=menu contains valid ARIA children (StarToggle is menuitemcheck
     const cloudNote = menu.querySelector('[data-cloud-note]');
     const cliNote = menu.querySelector('[data-cli-note="claude"]');
     assert.equal(cloudNote?.getAttribute('role'), 'none', 'cloud note uses role=none inside menu group');
-    assert.equal(cliNote?.getAttribute('role'), 'none', 'CLI note uses role=none inside menu group');
+    assert.ok(cliNote, 'CLI fresh-turn note renders inside subscription row');
     // Every direct child of role="menu" must be role=none, role=group, or a valid menuitem* role
     for (const child of [...menu.children]) {
       const r = child.getAttribute('role');
@@ -575,9 +587,13 @@ test('LOW-1, LOW-2, LOW-3, LOW-4, LOW-5: override effort source/scope, noevia-en
     await openPicker(d, { project: projCloud, onChoose: null });
     // LOW-3: CLI with no row in providers is omitted on project home
     assert.equal(d.q('[data-rail-item="agy-cli"]'), null, 'CLI without provider row is hidden on project home');
+    const { modelSource } = await d.ssr('/src/v2/lib/model-pick.ts');
+    assert.equal(modelSource({ id: 'local-eng', label: 'Local engine', driver: 'noevia-engine' }), 'local', 'r3 LOW-2: modelSource treats driver=noevia-engine as local');
     await d.click(d.q('[data-rail-item="local"]'));
+    await d.settle(50);
+    await d.click(d.qa('[data-model-row]').find((b) => b.textContent.includes('Synth-Think-35B')));
     await d.settle(100);
-    assert.equal(wEngine.puts.at(-1)?.provider, 'local-eng', 'Local rail button saves driver=noevia-engine provider id');
+    assert.equal(wEngine.puts.at(-1)?.provider, 'local-eng', 'Picking a local model saves driver=noevia-engine provider id');
   });
 
   // LOW-4: ArrowDown & Enter from search work on project home plain buttons
@@ -610,8 +626,379 @@ test('LOW-1, LOW-2, LOW-3, LOW-4, LOW-5: override effort source/scope, noevia-en
     const effortCol = d.q('[data-effort-column]');
     assert.ok(effortCol, 'effort column shows when overriding a CLI project with a local reasoning model');
     assert.match(effortCol.textContent, /Kitchen/, 'effort header reflects project scope');
-    assert.match(effortCol.textContent, /Project default/, 'effort caption reflects project scope');
+    assert.match(effortCol.textContent, /This chat/, 'effort caption reflects active This chat scope');
     const useProj = d.q('[role="menuitem"]');
     assert.ok(useProj?.closest('[data-model-row-group]'), 'Use project button is wrapped in data-model-row-group');
   });
+});
+
+test('#4074 final API shape: chatSource & pickable send {source, model, effort} omitting routing, and Auto clears source+model', async () => {
+  const m = await server.ssrLoadModule('/src/v2/lib/chat-model-choice.ts');
+  const claudePick = m.sourceChoice('cli:claude-cli', 'claude-cli');
+  assert.deepEqual(m.requestFields(claudePick), { source: 'cli:claude-cli', model: 'claude-cli' }, 'non-local source omits routing on POST /api/chat');
+  assert.deepEqual(m.metaFields(claudePick, undefined), { routing: 'manual', source: 'cli:claude-cli', model: 'claude-cli' }, 'saved chat sends routing:manual with source + model');
+  assert.deepEqual(m.choiceOf({ source: 'cli:claude-cli', model: 'claude-cli' }), { routing: 'manual', source: 'cli:claude-cli', model: 'claude-cli' });
+  assert.deepEqual(m.metaFields(m.AUTO_CHOICE, { source: 'cli:claude-cli', model: 'claude-cli' }), { routing: 'auto', model: null, source: null }, 'Auto clears prior source and model');
+  assert.deepEqual(m.metaFields(m.modelChoice('Synth-Think-35B'), { source: 'cli:claude-cli', model: 'claude-cli' }), { routing: 'manual', model: 'Synth-Think-35B', source: null }, 'switching back to local clears prior source');
+  assert.deepEqual(m.requestFields(m.sourceChoice('provider:prov-alpha', 'alpha-think', 'high')), { source: 'provider:prov-alpha', model: 'alpha-think', effort: 'high' });
+
+  // End-to-end picker: Claude subscription with chatSource is pickable in 2 clicks from composer (Click 1 open chip, Click 2 click Claude directly!)
+  const providers4074 = [
+    { id: 'default', label: 'Local engine', driver: 'noevia-engine', enabled: true, isDefault: true, managed: true },
+    { id: 'claude-cli', label: 'Claude', kind: 'claude-cli', enabled: true, chatSource: 'cli:claude-cli' },
+    { id: 'codex-cli', label: 'ChatGPT', kind: 'codex-cli', enabled: true, chatSource: 'cli:codex-cli' },
+    { id: 'prov-alpha', label: 'Alpha Cloud', driver: 'cloud', enabled: true, chatSource: 'provider:prov-alpha' },
+    { id: 'prov-unpickable', label: 'No Source', driver: 'cloud', enabled: true },
+  ];
+  const status4074 = [
+    { id: 'default', status: 'ready', checkedAt: 1, models: [] },
+    { id: 'prov-alpha', status: 'ready', checkedAt: 1, chatSource: 'provider:prov-alpha', models: [{ id: 'alpha-live', kind: 'chat', pickable: true }, { id: 'alpha-off', kind: 'chat' }] },
+    { id: 'prov-unpickable', status: 'ready', checkedAt: 1, models: [{ id: 'hidden-legacy', kind: 'chat' }] },
+  ];
+  const picks = [];
+  await withDom(server, { hash: '#/chat', handler: world({ providers: providers4074, status: status4074 }).handler }, async (d) => {
+    await openPicker(d, { onChoose: (c) => picks.push(c) });
+    const claudeRow = d.q('[data-subscription-row="claude-cli"]');
+    assert.ok(claudeRow, 'Claude subscription is immediately visible without rail hunting');
+    assert.match(claudeRow.textContent, /Claude/);
+    assert.ok(d.q('[data-model-cloud-row="provider:prov-alpha/alpha-live"]'), 'pickable:true model is selectable');
+    assert.equal(d.q('[data-model-cloud-row="provider:prov-alpha/alpha-off"]'), null, 'model with omitted pickable on #4074 server is not selectable');
+    assert.ok(d.q('[data-model-unavailable="provider-plain-off:prov-alpha/alpha-off"]'), 'model with omitted pickable shows unavailable with reason');
+    assert.equal(d.q('[data-model-cloud-row="provider:prov-unpickable/hidden-legacy"]'), null, 'row missing chatSource on #4074 server does not fall back to legacy id');
+    assert.ok(d.q('[data-model-unavailable="provider-plain-off:prov-unpickable/hidden-legacy"]'), 'row missing chatSource on #4074 server shows unavailable with reason');
+    await d.click(claudeRow);
+    assert.deepEqual(picks.at(-1), { routing: 'manual', source: 'cli:claude-cli', model: 'claude-cli' });
+  });
+});
+
+test('r3 LOW-3: search Enter in project chat selects matched model directly with no stacked fallback', async () => {
+  const proj = { id: 'p1', name: 'Desk', goal: '', instructions: '', memories: [], files: [], chats: [], routing: 'auto', model: null, provider: 'default', reasoningEffort: null, createdAt: 1, updatedAt: 1 };
+  const picks = [];
+  const w = world({ project: proj });
+  await withDom(server, { hash: '#/chat/pc1', handler: w.handler }, async (d) => {
+    await openPicker(d, { project: proj, choice: null, onChoose: (c) => picks.push(c), onClear: () => {} });
+    const search = d.q('[data-slot="popover-content"] input[type="search"]');
+    await d.setValue(search, 'Synth-Plain-8B');
+    await d.settle(50);
+    await d.act(async () => {
+      search.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    });
+    await d.settle(50);
+    assert.deepEqual(picks.at(-1), { routing: 'manual', model: 'Synth-Plain-8B' }, 'Enter selects matched model for This chat');
+    assert.equal(w.puts.length, 0, 'Enter never falls through to project config save');
+  });
+});
+
+test('copy audit: zero chat.model.provider or "Where the model runs" references remain in src/, and ai.cli.useInProject updated in all 9 locales', () => {
+  const srcRoot = path.join(__dirname, '../../src');
+  function walk(dir) {
+    let out = [];
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) out = out.concat(walk(full));
+      else if (/\.(ts|tsx|css)$/.test(e.name)) out.push(full);
+    }
+    return out;
+  }
+  for (const file of walk(srcRoot)) {
+    const text = fs.readFileSync(file, 'utf8');
+    assert.doesNotMatch(text, /chat\.model\.provider|Where the model runs|\bProviderChoice\b/, `${path.relative(srcRoot, file)} must not reference retired provider dropdown`);
+  }
+  const locales = ['en-GB', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE'];
+  const enText = fs.readFileSync(path.join(srcRoot, 'v2/i18n/engine/en-GB.ts'), 'utf8').match(/"ai\.cli\.useInProject": "([^"]+)"/)?.[1];
+  assert.equal(enText, "You're signed in. Pick {account} from the model button in any chat.");
+  for (const loc of locales) {
+    const body = fs.readFileSync(path.join(srcRoot, `v2/i18n/engine/${loc}.ts`), 'utf8');
+    const val = body.match(/"ai\.cli\.useInProject": "([^"]+)"/)?.[1];
+    assert.ok(val && val.includes('{account}') && !val.includes('{where}'), `engine/${loc}.ts ai.cli.useInProject updated without {where}`);
+    if (loc !== 'en-GB') assert.notEqual(val, enText, `engine/${loc}.ts ai.cli.useInProject is translated`);
+  }
+});
+
+
+test('T2 HIGH-3: generic *-cli seam supports gemini-cli across rail, plain chat, project default, effort hide, and chip', async () => {
+  const mp = await server.ssrLoadModule('/src/v2/lib/model-pick.ts');
+  const cm = await server.ssrLoadModule('/src/v2/lib/cloud-models.ts');
+  const st = await server.ssrLoadModule('/src/v2/lib/model-picker-state.ts');
+  const gemRow = { id: 'gemini-cli', kind: 'gemini-cli', label: 'Gemini (your subscription)', enabled: true, chatSource: 'cli:gemini-cli' };
+  assert.equal(mp.modelSource(gemRow), 'cli');
+  assert.equal(mp.isCliSource(mp.modelSource(gemRow)), true);
+  assert.equal(mp.cliName('gemini-cli'), 'Gemini');
+  assert.equal(st.isSubscriptionProviderRow(gemRow), true);
+  assert.deepEqual(mp.providerPatch([gemRow], 'gemini-cli', 'local'), { provider: 'gemini-cli', routing: 'manual', model: 'gemini-cli' });
+  assert.equal(cm.cloudChipName('gemini-cli', 'cli:gemini-cli'), 'Gemini');
+
+  const providers = [
+    { id: 'default', label: 'Local', driver: 'noevia-engine', isDefault: true, managed: true, enabled: true },
+    gemRow,
+  ];
+  const picks = [];
+  await withDom(server, { hash: '#/chat', handler: world({ providers }).handler }, async (d) => {
+    await openPicker(d, { onChoose: (c) => picks.push(c) });
+    const row = d.q('[data-subscription-row="gemini-cli"]');
+    assert.ok(row, 'gemini-cli appears in subscription list');
+    assert.match(row.textContent, /Gemini/);
+    assert.match(row.textContent, /Each message starts fresh/);
+    await d.click(row);
+    assert.deepEqual(picks.at(-1), { routing: 'manual', source: 'cli:gemini-cli', model: 'gemini-cli' });
+  });
+
+  // Project home on gemini-cli: onChoose:null enters real project home (no scope bar), clicking gemini-cli rail shows no HostedModel and no Thinking level
+  const gemProj = { id: 'p-gem', name: 'GemProj', goal: '', instructions: '', memories: [], files: [], chats: [], routing: 'manual', model: 'gemini-cli', provider: 'gemini-cli', reasoningEffort: null, createdAt: 1, updatedAt: 1 };
+  await withDom(server, { hash: '#/projects/p-gem', handler: world({ providers, project: gemProj }).handler }, async (d) => {
+    await openPicker(d, { project: gemProj, onChoose: null });
+    assert.equal(d.q('[data-picker-scope]'), null, 'project home has no scope bar');
+    const chip = d.q('button[aria-label^="Model "]');
+    assert.match(chip.textContent, /Gemini/);
+    await d.click(d.q('[data-rail-item="gemini-cli"]'));
+    await d.settle(50);
+    assert.equal(d.q('[data-slot="popover-content"] form input[placeholder="gpt-5.4"]'), null, 'no HostedModel input on gemini-cli');
+    assert.equal(d.q('[data-effort-column]'), null, 'Thinking level hidden on gemini-cli');
+  });
+});
+
+test('T2 HIGH-4: scope radiogroup uses roving tabIndex and arrow keys', async () => {
+  const proj = { id: 'p1', name: 'Desk', goal: '', instructions: '', memories: [], files: [], chats: [], routing: 'auto', model: null, provider: 'default', reasoningEffort: null, createdAt: 1, updatedAt: 1 };
+  await withDom(server, { hash: '#/chat/pc1', handler: world({ project: proj }).handler }, async (d) => {
+    await openPicker(d, { project: proj, choice: null, onChoose: () => {}, onClear: () => {} });
+    const group = d.q('[data-picker-scope] [role="radiogroup"]');
+    const chatRadio = group.querySelector('[data-scope="chat"]');
+    const projRadio = group.querySelector('[data-scope="project"]');
+    assert.equal(chatRadio.getAttribute('tabindex'), '0');
+    assert.equal(projRadio.getAttribute('tabindex'), '-1');
+    chatRadio.focus();
+    await d.act(async () => {
+      group.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+    });
+    await d.settle(50);
+    assert.equal(projRadio.getAttribute('aria-checked'), 'true');
+    assert.equal(projRadio.getAttribute('tabindex'), '0');
+    assert.equal(chatRadio.getAttribute('tabindex'), '-1');
+    assert.equal(d.w.document.activeElement, projRadio, 'focus moves to project radio on ArrowRight');
+    await d.act(async () => {
+      group.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }));
+    });
+    await d.settle(50);
+    assert.equal(chatRadio.getAttribute('aria-checked'), 'true');
+    assert.equal(chatRadio.getAttribute('tabindex'), '0');
+    assert.equal(d.w.document.activeElement, chatRadio, 'focus moves back to chat radio on ArrowLeft');
+  });
+});
+
+test('T2 MED-5 & LOW-11: This chat scope isolates effort & context from project defaults, and project scope follows project model', async () => {
+  const longModels = [
+    ...LOCAL_MODELS,
+    { name: 'Synth-Long-35B', sizeGB: 20, loaded: true, labels: [], capabilities: ['reasoning'], longVariant: 'Synth-Long-35B-256k' },
+  ];
+  const proj = { id: 'p1', name: 'Desk', goal: '', instructions: '', memories: [], files: [], chats: [], routing: 'manual', model: 'Synth-Long-35B', provider: 'default', reasoningEffort: 'low', contextProfile: 'low', createdAt: 1, updatedAt: 1 };
+  const w = world({ project: proj, models: longModels });
+  const picks = [];
+  await withDom(server, { hash: '#/chat/pc1', handler: w.handler }, async (d) => {
+    // Chat overrides to non-reasoning Synth-Plain-8B while project uses reasoning Synth-Long-35B
+    await openPicker(d, { project: proj, choice: { routing: 'manual', model: 'Synth-Plain-8B' }, onChoose: (c) => picks.push(c), onClear: () => {} });
+    // In "This chat" scope: ContextChoice must be hidden, and effort hidden because override Synth-Plain-8B lacks reasoning
+    assert.equal(d.q('[data-slot="popover-content"] [aria-label="How much it can remember"]'), null, 'ContextChoice hidden in This chat scope');
+    assert.equal(d.q('[data-effort-column]'), null, 'effort hidden for non-reasoning override in This chat scope');
+    // Switch to "Set as project default": effort column follows project model (Synth-Long-35B -> shown!) and ContextChoice appears
+    await d.click(d.q('[data-scope="project"]'));
+    await d.settle(50);
+    assert.ok(d.q('[data-effort-column]'), 'LOW-11: project scope shows effort for reasoning project model despite non-reasoning override');
+    assert.equal(d.q('[data-effort-option="low"]').getAttribute('aria-pressed'), 'true');
+    assert.ok(d.q('[data-slot="popover-content"] [aria-label="How much it can remember"]'), 'ContextChoice visible in project scope');
+  });
+
+  // In "This chat" scope on a reasoning model: picking effort writes per-chat effort via onChoose and NEVER calls saveProjectConfig
+  const w2 = world({ project: proj, models: longModels });
+  const picks2 = [];
+  await withDom(server, { hash: '#/chat/pc1', handler: w2.handler }, async (d) => {
+    await openPicker(d, { project: proj, choice: { routing: 'manual', model: 'Synth-Think-35B' }, onChoose: (c) => picks2.push(c), onClear: () => {} });
+    await d.click(d.q('[data-effort-option="high"]'));
+    await d.settle(100);
+    assert.equal(w2.puts.length, 0, 'MED-5: picking effort in This chat scope does not mutate project config');
+    assert.deepEqual(picks2.at(-1), { routing: 'manual', model: 'Synth-Think-35B', effort: 'high' });
+  });
+});
+
+test('T2 MED-6, MED-7, MED-8, LOW-12, LOW-14: disabled leak, ChatGPT plain chat, sameModel effort, loadProblemReason, composer chip', async () => {
+  const st = await server.ssrLoadModule('/src/v2/lib/model-picker-state.ts');
+  const cm = await server.ssrLoadModule('/src/v2/lib/cloud-models.ts');
+  const mc = await server.ssrLoadModule('/src/v2/lib/chat-model-choice.ts');
+
+  // MED-6: disabled CLI provider row must NOT leak back via cliProviders
+  const disabledProvs = [
+    { id: 'default', label: 'Local', driver: 'noevia-engine', isDefault: true, managed: true, enabled: true },
+    { id: 'claude-cli', label: 'Claude', kind: 'claude-cli', enabled: false },
+  ];
+  const cliSignedIn = [{ cli: 'claude', title: 'Claude', state: 'signed_in' }];
+  const rail = st.buildRailProviders({ localModels: LOCAL_MODELS, machineModels: [], providers: disabledProvs, providerStatus: [], cliProviders: cliSignedIn, cloud: [], includeCloud: true, localLabel: 'Local' });
+  assert.equal(rail.some((r) => r.id === 'claude-cli'), false, 'disabled claude-cli does not leak from cliProviders into rail');
+  const unavail = st.collectUnavailableModels({
+    allInstalled: [{ name: 'Broken-1', failed: true, loadProblemReason: 'VRAM full', failedReason: 'fallback', error: 'err' }],
+    providers: disabledProvs,
+    providerStatus: [],
+    cliProviders: cliSignedIn,
+    includeCloud: true,
+    localLabel: 'Local',
+    labels: { failed: 'Failed', missing: 'Missing', notServable: 'Not servable', providerUnavailable: 'Unavailable', projectOnly: 'Project only' },
+  });
+  assert.equal(unavail.some((u) => u.providerId === 'claude-cli'), false, 'disabled claude-cli does not leak from cliProviders into unavailable');
+  // LOW-12: loadProblemReason wins over failedReason and error
+  assert.equal(unavail.find((u) => u.id === 'Broken-1')?.reason, 'VRAM full');
+
+  // MED-7: chatgpt-oauth does not synthesize wireModel: p.id in cloudGroups, and AccountModels renders in plain chat
+  const gptProvs = [
+    { id: 'default', label: 'Local', driver: 'noevia-engine', isDefault: true, managed: true, enabled: true },
+    { id: 'gpt-acct', label: 'ChatGPT Account', kind: 'chatgpt-oauth', enabled: true, chatSource: 'provider:gpt-acct' },
+  ];
+  assert.equal(cm.cloudGroups(gptProvs, [], { projectDefault: false }).length, 0, 'chatgpt-oauth does not synthesize wireModel=p.id');
+  const picksGpt = [];
+  const baseW = world({ providers: gptProvs, status: [] });
+  const gptHandler = (rel, method, body) => {
+    if (rel.split('?')[0] === '/api/providers/chatgpt/models') return { models: ['o3-synth', 'gpt-5-synth'] };
+    return baseW.handler(rel, method, body);
+  };
+  await withDom(server, { hash: '#/chat', handler: gptHandler }, async (d) => {
+    await openPicker(d, { onChoose: (c) => picksGpt.push(c) });
+    await d.click(d.q('[data-rail-item="gpt-acct"]'));
+    await d.settle(200);
+    const modelBtn = d.qa('[data-slot="popover-content"] button').find((b) => b.textContent.includes('o3-synth'));
+    assert.ok(modelBtn, 'AccountModels renders in plain chat without project');
+    await d.click(modelBtn);
+    assert.deepEqual(picksGpt.at(-1), { routing: 'manual', source: 'provider:gpt-acct', model: 'o3-synth' });
+  });
+
+  // MED-8: sameModel compares effort
+  assert.equal(mc.sameModel({ routing: 'manual', model: 'a', effort: 'low' }, { routing: 'manual', model: 'a', effort: 'high' }), false);
+  assert.equal(mc.sameModel({ routing: 'manual', model: 'a', effort: 'high' }, { routing: 'manual', model: 'a', effort: 'high' }), true);
+
+  // LOW-14: Composer chip detects legacy provider:claude-cli/... and prefers per-chat effort over project effort
+  const projHigh = { id: 'p1', name: 'Desk', goal: '', instructions: '', memories: [], files: [], chats: [], routing: 'manual', model: 'Synth-Think-35B', provider: 'default', reasoningEffort: 'high', createdAt: 1, updatedAt: 1 };
+  await withDom(server, { hash: '#/chat/pc1', handler: world({ project: projHigh }).handler }, async (d) => {
+    const { ModelPicker } = await d.ssr('/src/v2/components/ModelPicker.tsx');
+    await d.mount(d.React.createElement(ModelPicker, { project: projHigh, chatModel: { choice: { routing: 'manual', model: 'provider:claude-cli/claude-cli' }, onChoose: () => {} } }));
+    await d.settle(50);
+    const chipText = d.q('button[aria-label^="Model "]').textContent;
+    assert.match(chipText, /Claude/, 'legacy provider:claude-cli/... renders Claude on chip');
+    assert.doesNotMatch(chipText, /High/, 'legacy CLI override suppresses project effort on chip');
+  });
+  await withDom(server, { hash: '#/chat/pc1', handler: world({ project: projHigh }).handler }, async (d) => {
+    const { ModelPicker } = await d.ssr('/src/v2/components/ModelPicker.tsx');
+    await d.mount(d.React.createElement(ModelPicker, { project: projHigh, chatModel: { choice: { routing: 'manual', model: 'Synth-Think-35B', effort: 'low' }, onChoose: () => {} } }));
+    await d.settle(50);
+    const chipText = d.q('button[aria-label^="Model "]').textContent;
+    assert.match(chipText, /Low/, 'per-chat effort Low takes precedence over project effort High');
+    assert.doesNotMatch(chipText, /High/);
+  });
+});
+
+test('T2 MED-10: useProjectIsLocal allows non-local project when server has chatSource or when all external providers are off', async () => {
+  const { useProjectIsLocal } = await server.ssrLoadModule('/src/v2/data/chat-model-choice.ts');
+  const probe = async (providers, projectProvider) => {
+    let val = null;
+    await withDom(server, { hash: '#/chat', handler: world({ providers }).handler }, async (d) => {
+      (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+      (await d.ssr('/src/shared/model-reads.ts')).invalidateModelReads();
+      function Probe() {
+        val = useProjectIsLocal({ provider: projectProvider });
+        return d.React.createElement('span', null, String(val));
+      }
+      await d.mount(d.React.createElement(Probe));
+      await d.settle(200);
+    });
+    return val;
+  };
+  // Missing project provider (!p) on a #4074 server still allows This chat
+  assert.equal(await probe([
+    { id: 'default', label: 'Local', isDefault: true, managed: true },
+    { id: 'prov-alpha', label: 'Alpha', enabled: true, chatSource: 'provider:prov-alpha' },
+  ], 'gone-provider'), true, '!p allowed when server advertises chatSource');
+  // All external providers disabled -> This chat is NOT hidden
+  assert.equal(await probe([
+    { id: 'default', label: 'Local', isDefault: true, managed: true },
+    { id: 'hosted1', label: 'Hosted', enabled: false },
+  ], 'hosted1'), true, 'This chat stays available when all external providers are disabled');
+});
+
+
+test('T2 r3 H1, M3, L4: my-proxy-cli hosted provider, connected-only gpt1 pre-#4074 guard, no defaultModel fallthrough', async () => {
+  const mp = await server.ssrLoadModule('/src/v2/lib/model-pick.ts');
+  const cm = await server.ssrLoadModule('/src/v2/lib/cloud-models.ts');
+  const st = await server.ssrLoadModule('/src/v2/lib/model-picker-state.ts');
+  const { useProjectIsLocal } = await server.ssrLoadModule('/src/v2/data/chat-model-choice.ts');
+
+  // H1: hosted provider whose id ends in -cli with chatSource provider:my-proxy-cli stays a normal hosted provider
+  const proxyRow = {
+    id: 'my-proxy-cli',
+    label: 'My Proxy',
+    driver: 'cloud',
+    enabled: true,
+    chatSource: 'provider:my-proxy-cli',
+    capabilities: { reasoningEffortParam: true },
+  };
+  assert.equal(mp.isCliProviderRow(proxyRow), false, 'provider:my-proxy-cli is not a CLI subscription');
+  assert.equal(mp.modelSource(proxyRow), 'hosted');
+  assert.equal(st.isSubscriptionProviderRow(proxyRow), false);
+  assert.equal(cm.cloudChipName('proxy-chat-cli', 'provider:my-proxy-cli'), 'proxy-chat-cli', 'cloudChipName does not rewrite non-CLI -cli model name');
+  assert.equal(cm.cloudChipName('provider:my-proxy-cli/proxy-chat-cli'), 'proxy-chat-cli');
+  assert.equal(cm.cloudChipName('provider:claude-cli/claude-cli'), 'Claude');
+  assert.equal(cm.cloudChipName('provider:claude-cli/other-model'), 'other-model');
+
+  const proxyProviders = [
+    { id: 'default', label: 'Local', driver: 'noevia-engine', isDefault: true, managed: true, enabled: true },
+    proxyRow,
+  ];
+  const proxyStatus = [
+    { id: 'default', status: 'ready', checkedAt: 1, models: [] },
+    { id: 'my-proxy-cli', status: 'ready', checkedAt: 1, chatSource: 'provider:my-proxy-cli', models: [{ id: 'proxy-chat-cli', kind: 'chat', pickable: true }] },
+  ];
+  const picks = [];
+  await withDom(server, { hash: '#/chat', handler: world({ providers: proxyProviders, status: proxyStatus }).handler }, async (d) => {
+    await openPicker(d, { choice: { routing: 'manual', source: 'provider:my-proxy-cli', model: 'proxy-chat-cli' }, onChoose: (c) => picks.push(c) });
+    assert.equal(d.q('[data-subscription-row="my-proxy-cli"]'), null, 'my-proxy-cli is not rendered as a subscription row');
+    const row = d.q('[data-model-cloud-row="provider:my-proxy-cli/proxy-chat-cli"]');
+    assert.ok(row, 'my-proxy-cli lists its real chat model');
+    assert.ok(d.q('[data-effort-column]'), 'Thinking level column shown for my-proxy-cli with reasoningEffortParam');
+    const chip = d.q('button[aria-label^="Model "]');
+    assert.match(chip.textContent, /proxy-chat-cli/, 'chip keeps raw model name for provider:my-proxy-cli');
+    await d.click(row);
+    assert.deepEqual(picks.at(-1), { routing: 'manual', source: 'provider:my-proxy-cli', model: 'proxy-chat-cli' });
+  });
+
+  // L4: do not fall through to defaultModel when s.models lists chat models that are all failed or unpickable
+  const allUnpickableProviders = [
+    { id: 'default', label: 'Local', isDefault: true, managed: true, enabled: true },
+    { id: 'prov-listed', label: 'Listed', driver: 'cloud', enabled: true, defaultModel: 'should-not-appear', chatSource: 'provider:prov-listed' },
+  ];
+  const allUnpickableStatus = [
+    { id: 'prov-listed', status: 'ready', checkedAt: 1, chatSource: 'provider:prov-listed', models: [{ id: 'm-failed', kind: 'chat', failed: true }, { id: 'm-off', kind: 'chat' }] },
+  ];
+  assert.equal(cm.cloudGroups(allUnpickableProviders, allUnpickableStatus, { projectDefault: false }).length, 0, 'L4: no defaultModel fallback when listed chat models are all failed/unpickable');
+  const allFailedStatus = [
+    { id: 'prov-listed', status: 'ready', checkedAt: 1, chatSource: 'provider:prov-listed', models: [{ id: 'm-failed', kind: 'chat', failed: true }] },
+  ];
+  assert.equal(cm.cloudGroups(allUnpickableProviders, allFailedStatus, { projectDefault: true }).length, 0, 'L4: no defaultModel fallback in projectDefault when all listed chat models failed');
+
+  // M3: pre-#4074 server with ONLY default + connected gpt1 (no chatSource) hides This chat on gpt1 project
+  const probe = async (providers, projectProvider) => {
+    let val = null;
+    await withDom(server, { hash: '#/chat', handler: world({ providers }).handler }, async (d) => {
+      (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+      (await d.ssr('/src/shared/model-reads.ts')).invalidateModelReads();
+      function Probe() {
+        val = useProjectIsLocal({ provider: projectProvider });
+        return d.React.createElement('span', null, String(val));
+      }
+      await d.mount(d.React.createElement(Probe));
+      await d.settle(200);
+    });
+    return val;
+  };
+  assert.equal(await probe([
+    { id: 'default', label: 'Local', isDefault: true, managed: true },
+    { id: 'gpt1', label: 'ChatGPT', kind: 'chatgpt-oauth', enabled: true, connection: 'connected' },
+  ], 'gpt1'), false, 'M3: connected gpt1 without chatSource keeps pre-#4074 R1 guard');
+  assert.equal(await probe([
+    { id: 'default', label: 'Local', isDefault: true, managed: true },
+    { id: 'gpt1', label: 'ChatGPT', kind: 'chatgpt-oauth', enabled: true, connection: 'disconnected' },
+  ], 'gpt1'), true, 'M3: disconnected gpt1 does not hide This chat');
 });

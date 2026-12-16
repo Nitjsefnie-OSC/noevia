@@ -1,4 +1,6 @@
 import { useEffect, type ReactNode } from 'react';
+import { ChevronLeft } from 'lucide-react';
+import { Button } from '../components/ui/button';
 import { Dialog, DialogContent, DialogTitle } from '../components/ui/dialog';
 import { ScrollArea } from '../components/ui/scroll-area';
 import '../i18n/common';
@@ -7,8 +9,10 @@ import { useT } from '../i18n';
 const TYPING = 'input,textarea,select,[contenteditable="true"]';
 
 /** Settings on desktop and tablet: one large dialog over the page you came from. x, Escape, Back and a click on the dimmed page leave it. */
-export function SettingsDialog({ onClose, onEscape, children }: {
+export function SettingsDialog({ onClose, onEscape, onBack, children }: {
   onClose: () => void;
+  /** Set when the content is one group of the narrow layout: goes back to the list of groups. */
+  onBack?: () => void;
   /** Called first; preventDefault keeps the dialog open. */
   onEscape: (e: KeyboardEvent) => void;
   children: ReactNode;
@@ -27,7 +31,7 @@ export function SettingsDialog({ onClose, onEscape, children }: {
         data-settings-modal=""
         // Its own header and scroller: Close stays in the header corner, and the height is the one set below.
         pinnedClose={false}
-        className="w-settings h-settings max-w-none gap-0 overflow-hidden bg-bg p-0 [&>[data-slot=dialog-close]]:bg-transparent [&>[data-slot=dialog-close]:hover]:bg-hover"
+        className="w-settings h-settings max-w-none gap-0 overflow-hidden bg-bg p-0 focus-visible:outline-none [&>[data-slot=dialog-close]]:top-7 [&>[data-slot=dialog-close]]:-translate-y-1/2 [&>[data-slot=dialog-close]]:bg-transparent [&>[data-slot=dialog-close]:hover]:bg-hover"
         // The page's own heading takes focus, not the close button.
         onOpenAutoFocus={(e) => {
           e.preventDefault();
@@ -45,7 +49,12 @@ export function SettingsDialog({ onClose, onEscape, children }: {
           if (e.type.includes('focus') || !(target instanceof Element) || !target.closest('[data-slot="dialog-overlay"]')) e.preventDefault();
         }}
       >
-        <div className="flex h-14 shrink-0 items-center border-b border-border px-6">
+        <div className="flex h-14 shrink-0 items-center gap-2 border-b border-border px-6">
+          {onBack && (
+            <Button variant="ghost" size="icon-sm" className="-ml-2 min-h-touch min-w-touch" data-settings-back="" aria-label={t('common.back')} onClick={onBack}>
+              <ChevronLeft aria-hidden strokeWidth={2} />
+            </Button>
+          )}
           <DialogTitle className="text-base">{title}</DialogTitle>
         </div>
         <ScrollArea className="min-h-0 flex-1">{children}</ScrollArea>

@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Dialog as SheetPrimitive } from 'radix-ui';
 import { XIcon } from 'lucide-react';
 import { cn } from '../../lib/utils';
+import { pinnedHeading } from '../../lib/pinned-heading';
 import '../../i18n/common';
 import { useT } from '../../i18n';
 
@@ -31,7 +32,7 @@ function SheetContent({ className, children, side = 'left', close = true, ...pro
         {close && (
           // Last in the tab order, first on screen: Close stays in the corner even when the sheet itself has to scroll.
           <div data-slot="sheet-close-pin" className="sticky top-0 z-overlay order-first h-0 shrink-0">
-            <SheetPrimitive.Close data-slot="sheet-close" className="absolute top-3 right-3 rounded-md p-1 text-fg-muted hover:bg-hover hover:text-fg">
+            <SheetPrimitive.Close data-slot="sheet-close" className="absolute top-3 right-3 rounded-md p-1 text-fg-muted hover:bg-hover hover:text-fg pointer-coarse:flex pointer-coarse:min-h-touch pointer-coarse:min-w-touch pointer-coarse:items-center pointer-coarse:justify-center">
               <XIcon className="size-4" />
               <span className="sr-only">{t('common.close')}</span>
             </SheetPrimitive.Close>
@@ -43,7 +44,7 @@ function SheetContent({ className, children, side = 'left', close = true, ...pro
 }
 
 function SheetTitle({ className, ...props }: React.ComponentProps<typeof SheetPrimitive.Title>) {
-  return <SheetPrimitive.Title className={cn('shrink-0 bg-surface px-4 pt-4 pr-12 pb-2 text-sm font-medium not-[.sr-only]:sticky not-[.sr-only]:top-0 not-[.sr-only]:z-sticky', className)} {...props} />;
+  return <SheetPrimitive.Title ref={pinnedHeading} className={cn('shrink-0 bg-surface px-4 pt-4 pr-12 pb-2 pointer-coarse:pr-16 text-sm font-medium not-[.sr-only]:sticky not-[.sr-only]:top-0 not-[.sr-only]:z-sticky', className)} {...props} />;
 }
 function SheetDescription({ className, ...props }: React.ComponentProps<typeof SheetPrimitive.Description>) {
   return <SheetPrimitive.Description className={cn('sr-only', className)} {...props} />;

@@ -3,6 +3,7 @@ import { Dialog as DialogPrimitive } from 'radix-ui';
 import { XIcon } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { useFocusReturn } from '../../lib/focus-return';
+import { pinnedHeading } from '../../lib/pinned-heading';
 import '../../i18n/common';
 import { useT } from '../../i18n';
 
@@ -28,7 +29,7 @@ function DialogContent({ className, children, onOpenAutoFocus, onCloseAutoFocus,
   const focus = useFocusReturn(onOpenAutoFocus, onCloseAutoFocus);
   const t = useT();
   const close = (
-    <DialogPrimitive.Close data-slot="dialog-close" className={cn('absolute flex size-8 items-center justify-center rounded-md bg-popover text-fg-muted hover:bg-hover hover:text-fg', pinnedClose ? '-top-2.5 -right-2.5' : 'top-3.5 right-3.5')}>
+    <DialogPrimitive.Close data-slot="dialog-close" className={cn('absolute flex size-8 items-center justify-center rounded-md bg-popover text-fg-muted hover:bg-hover hover:text-fg pointer-coarse:min-h-touch pointer-coarse:min-w-touch', pinnedClose ? '-top-2.5 -right-2.5' : 'top-3.5 right-3.5')}>
       <XIcon className="size-4" />
       <span className="sr-only">{t('common.close')}</span>
     </DialogPrimitive.Close>
@@ -55,7 +56,7 @@ function DialogContent({ className, children, onOpenAutoFocus, onCloseAutoFocus,
 }
 
 function DialogHeader({ className, ...props }: React.ComponentProps<'div'>) {
-  return <div data-slot="dialog-header" className={cn('sticky -top-6 z-sticky -mx-6 -mt-6 -mb-2 flex flex-col gap-1 bg-inherit pt-6 pr-12 pb-2 pl-6', className)} {...props} />;
+  return <div ref={pinnedHeading} data-slot="dialog-header" className={cn('sticky -top-6 z-sticky -mx-6 -mt-6 -mb-2 flex flex-col gap-1 bg-inherit pt-6 pr-12 pb-2 pl-6 pointer-coarse:pr-16', className)} {...props} />;
 }
 function DialogFooter({ className, ...props }: React.ComponentProps<'div'>) {
   return <div className={cn('flex justify-end gap-2', className)} {...props} />;

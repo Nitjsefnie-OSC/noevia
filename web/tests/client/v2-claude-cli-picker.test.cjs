@@ -29,7 +29,7 @@ async function open(d, p) {
   await d.mount(d.React.createElement(WorkspaceProvider, null, d.React.createElement(ModelPicker, { project: p })));
   await d.settle(150);
   await d.click(d.q('button[aria-label^="Model "]'));
-  await d.waitFor(() => d.q('[data-slot="popover-content"] select'), { what: 'the provider list' });
+  await d.waitFor(() => d.q('[data-slot="popover-content"] [data-provider-rail]'), { what: 'the flat provider rail' });
   await d.settle(150);
 }
 
@@ -55,7 +55,7 @@ test('a project on Claude: the chip reads Claude, the list says each message sta
 test('a project on this server shows no Claude words and keeps the effort choice', async () => {
   await withDom(server, { hash: '#/', handler: world }, async (d) => {
     await open(d, project({}));
-    assert.equal(d.q('[data-cli-note]'), null);
+    assert.equal(d.q('[data-subscription-row="claude-cli"]')?.getAttribute('aria-pressed'), 'false', 'Claude is not selected while project is on local');
     assert.match(d.q('[data-slot="popover-content"]').textContent, /Effort/);
   });
 });

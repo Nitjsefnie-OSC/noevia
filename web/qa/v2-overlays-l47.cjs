@@ -53,6 +53,17 @@ const CASES = [
   ['diary calendar drawer', '#/diary', button(/This month/), 'drawer'],
 ];
 
+// Far more content than any screen holds, then scroll to the end of it.
+const tallInside = (kind) => {
+  const e = [...document.querySelectorAll(kind === 'sheet' ? '[data-slot="sheet-content"]' : '[data-slot="dialog-content"]')].at(-1);
+  if (e.matches('.palette')) return;
+  // A sheet or dialog that places its own Close (the engine drawer, Settings) also owns its scroller: the content grows inside that one.
+  const own = !e.querySelector('[data-slot="sheet-close"], [data-slot="dialog-close-pin"]');
+  const into = own ? [...e.querySelectorAll('*')].find((c) => /(auto|scroll)/.test(getComputedStyle(c).overflowY)) ?? e : e;
+  const tall = document.createElement('div'); tall.style.height = '1200px'; tall.style.flexShrink = '0'; tall.textContent = 'tall'; into.appendChild(tall);
+  into.scrollTop = into.scrollHeight;
+};
+
 const measure = (p, kind) => p.evaluate((kind) => {
   const sel = { dialog: '[data-slot="dialog-content"]', sheet: '[data-slot="sheet-content"]', drawer: '[data-slot="drawer-content"]', alert: '[data-slot="alert-dialog-content"]' }[kind];
   const e = [...document.querySelectorAll(sel)].at(-1);
@@ -71,8 +82,8 @@ const measure = (p, kind) => p.evaluate((kind) => {
     for (let i = 0; i < 100; i++) { try { if ((await fetch(`${base}/api/ready`)).status < 500) break; } catch { /* not yet */ } await new Promise((r) => setTimeout(r, 100)); }
     browser = await chromium.launch(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {});
     if (SHOTS) fs.mkdirSync(SHOTS, { recursive: true });
-    const open = async ([w, h]) => {
-      const touch = w < 1000;
+    const open = async ([w, h], tablet = false) => {
+      const touch = w < 1000 || (tablet && w === 1180);
       const ctx = await browser.newContext({ viewport: { width: w, height: h }, reducedMotion: 'reduce', ...(touch ? { isMobile: true, hasTouch: true, deviceScaleFactor: 2, userAgent: UA } : {}) });
       const login = await ctx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
       if (login.status() !== 200) throw new Error(`login ${login.status()}`);
@@ -95,21 +106,79 @@ const measure = (p, kind) => p.evaluate((kind) => {
         if (kind === 'drawer') continue;
         if (kind !== 'alert') check(!!m.close && m.close.inside && m.close.hit, `${at}: Close is on screen and on top (${JSON.stringify(m.close)})`);
         // Far more content than any screen holds, then scroll to the end of it: Close and the heading must not move away.
-        await p.evaluate((kind) => {
-          const e = [...document.querySelectorAll(kind === 'sheet' ? '[data-slot="sheet-content"]' : '[data-slot="dialog-content"]')].at(-1);
-          if (e.matches('.palette')) return;
-          // A sheet or dialog that places its own Close (the engine drawer, Settings) also owns its scroller: the content grows inside that one.
-          const own = !e.querySelector('[data-slot="sheet-close"], [data-slot="dialog-close-pin"]');
-          const into = own ? [...e.querySelectorAll('*')].find((c) => /(auto|scroll)/.test(getComputedStyle(c).overflowY)) ?? e : e;
-          const tall = document.createElement('div'); tall.style.height = '1200px'; tall.style.flexShrink = '0'; tall.textContent = 'tall'; into.appendChild(tall);
-          into.scrollTop = into.scrollHeight;
-        }, kind);
+        await p.evaluate(tallInside, kind);
         await p.waitForTimeout(200);
         m = await measure(p, kind);
         if (SHOTS) await p.screenshot({ path: path.join(SHOTS, `${name.replace(/ /g, '-')}-${size.join('x')}-scrolled.png`) });
         check(m.box.inside, `${at}: still fits with tall content`);
         check(!!m.close && m.close.inside && m.close.hit, `${at}: Close stays put after scrolling to the end (${JSON.stringify(m.close)})`);
         if (m.title) check(m.title.inside && m.title.hit, `${at}: the heading stays put (${JSON.stringify(m.title)})`);
+      } catch (err) { check(false, `${at}: ${err.message.split('\n')[0]}`); }
+      finally { await ctx.close(); }
+    }
+
+    // An on-screen keyboard (the visible height the app is told) with a notch and a home bar: the whole dialog or sheet stays between them, Close
+    // included, and after scrolling to the end too. [name, address, opener, kind, size, visible height, [top inset, bottom inset]]
+    const settingsUp = async () => {};
+    const KEYBOARD = [
+      ['new project', '#/projects', button(/^New project$/), 'dialog', [390, 844], 480, [47, 34]],
+      ['new project', '#/projects', button(/^New project$/), 'dialog', [820, 1180], 760, [24, 20]],
+      ['command palette', '#/chat', async (p) => p.keyboard.press('Control+k'), 'dialog', [390, 844], 480, [47, 34]],
+      ['command palette', '#/chat', async (p) => p.keyboard.press('Control+k'), 'dialog', [820, 1180], 560, [24, 20]],
+      ['settings modal', '#/settings', settingsUp, 'dialog', [820, 1180], 760, [24, 20]],
+      ['settings modal', '#/settings', settingsUp, 'dialog', [1180, 820], 420, [24, 20]],
+      ['run panel sheet', '#/agents', button(/^Show /), 'sheet', [820, 1180], 760, [24, 20]],
+    ];
+    for (const [name, hash, act, kind, size, visible, [top, bottom]] of KEYBOARD) {
+      const { ctx, p } = await open(size, true);
+      const at = `${size.join('x')} ${name}, keyboard up`;
+      try {
+        const cdp = await ctx.newCDPSession(p);
+        await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { top, bottom, left: 0, right: 0 } });
+        await p.goto(`${base}/ui-v2.html${hash}`); await p.waitForTimeout(900);
+        await act(p); await p.waitForTimeout(500);
+        await p.evaluate((v) => { document.documentElement.style.setProperty('--visible-viewport-height', `${v}px`); document.documentElement.style.setProperty('--visible-viewport-top', '0px'); }, visible);
+        await p.waitForTimeout(400);
+        const between = (b) => !!b && b.t >= top - 1 && b.b <= visible + 1;
+        let m = await measure(p, kind);
+        const sheetBox = kind === 'sheet' ? !!m && m.box.t >= -1 && m.box.b <= visible + 1 : between(m?.box);
+        check(sheetBox, `${at}: stays on the visible screen (${JSON.stringify(m?.box)}, ${top}..${visible})`);
+        check(between(m?.close) && m.close.hit, `${at}: Close is below the notch and above the keyboard (${JSON.stringify(m?.close)})`);
+        if (size[0] < 1000 || size[0] === 1180) check(m.close.r - m.close.l >= 44 && m.close.b - m.close.t >= 44, `${at}: Close is at least 44px for a finger (${m.close.r - m.close.l}x${m.close.b - m.close.t})`);
+        if (SHOTS) await p.screenshot({ path: path.join(SHOTS, `keyboard-${name.replace(/ /g, '-')}-${size.join('x')}.png`) });
+        if (name !== 'command palette') {
+          await p.evaluate(tallInside, kind); await p.waitForTimeout(200);
+          m = await measure(p, kind);
+          check(between(m?.close) && m.close.hit, `${at}: Close stays there after scrolling to the end (${JSON.stringify(m?.close)})`);
+          if (m.title) check(between(m.title) && m.title.hit, `${at}: the heading stays below the notch (${JSON.stringify(m.title)})`);
+        }
+      } catch (err) { check(false, `${at}: ${err.message.split('\n')[0]}`); }
+      finally { await ctx.close(); }
+    }
+
+    // Going back up a long dialog with Shift+Tab: no field may come to rest hidden behind the pinned heading.
+    for (const size of [PHONES[0], PHONES[1]]) {
+      const { ctx, p } = await open(size);
+      const at = `${size.join('x')} new project`;
+      try {
+        await p.goto(`${base}/ui-v2.html#/projects`); await p.waitForTimeout(900);
+        await button(/^New project$/)(p); await p.waitForTimeout(500);
+        await p.evaluate(() => {
+          const e = document.querySelector('[data-slot="dialog-content"]');
+          for (let i = 0; i < 12; i++) { const f = document.createElement('input'); f.setAttribute('aria-label', `extra ${i}`); f.style.flexShrink = '0'; f.style.height = '44px'; e.appendChild(f); }
+          [...e.querySelectorAll('input')].at(-1).focus();
+        });
+        const hidden = [];
+        for (let i = 0; i < 12; i++) {
+          await p.keyboard.press('Shift+Tab'); await p.waitForTimeout(60);
+          const bad = await p.evaluate(() => {
+            const f = document.activeElement; const head = document.querySelector('[data-slot="dialog-header"]');
+            if (!f.matches('input,textarea')) return null;
+            return f.getBoundingClientRect().top < head.getBoundingClientRect().bottom - 1 ? f.getAttribute('aria-label') || f.name || f.tagName : null;
+          });
+          if (bad) hidden.push(bad);
+        }
+        check(!hidden.length, `${at}: Shift+Tab never leaves a field under the heading (${hidden.join(', ') || 'none'})`);
       } catch (err) { check(false, `${at}: ${err.message.split('\n')[0]}`); }
       finally { await ctx.close(); }
     }
