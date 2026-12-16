@@ -41,9 +41,11 @@ async function mountApp(d) {
 
 const diaryButtons = (d) => d.qa('button, a').filter((b) => b.textContent.trim() === 'Diary' && !b.closest('[role="dialog"]'));
 const toAccount = async (d) => {
-  // Settings is a routed page: the list of pages is the nav inside it (on a phone it is the whole screen until a page is chosen).
-  const btn = await d.waitFor(() => d.qa('[data-settings-page] nav button').find((b) => b.textContent.trim() === 'Account'), { what: 'the Account page link' });
-  await d.click(btn);
+  // On phone, tap Accounts & AI from the 6-group list first; on desktop Accounts & AI is already open.
+  const listBtn = d.q('[data-settings-page] nav.snav-list [data-settings-group-btn="accounts-ai"]');
+  if (listBtn) await d.click(listBtn);
+  const toggle = await d.waitFor(() => d.q('[data-section-toggle="account"]'), { what: 'the Your Noevia account collapsible header' });
+  if (toggle.getAttribute('aria-expanded') !== 'true') await d.click(toggle);
 };
 // Settings is the one item in the profile menu at the foot of the sidebar (L38 PR 3; on a phone, in the More sheet's profile button).
 const openSettings = async (d) => {

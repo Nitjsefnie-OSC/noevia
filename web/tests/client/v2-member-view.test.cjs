@@ -102,15 +102,13 @@ for (const [role, shows] of [['member', false], ['admin', true]]) {
       assert.equal(/Machines/.test(d.text()), shows, 'machines are for administrators');
     });
   });
-  test(`Settings > Integrations: storage address ${shows ? 'shown to' : 'hidden from'} a ${role}; AI services point to Models & connections`, async () => {
+  test(`Settings > Integrations: storage address ${shows ? 'shown to' : 'hidden from'} a ${role}`, async () => {
     await withDom(server, { role, handler }, async (d) => {
-      const { IntegrationsPane } = await d.ssr('/src/v2/shell/SettingsPanes.tsx');
-      await d.mount(d.React.createElement(IntegrationsPane));
+      const { StorageSection } = await d.ssr('/src/v2/shell/StorageSection.tsx');
+      const { ConnectorsSection } = await d.ssr('/src/v2/shell/ConnectorsSection.tsx');
+      await d.mount(d.React.createElement(d.React.Fragment, null, d.React.createElement(StorageSection), d.React.createElement(ConnectorsSection)));
       await d.settle(120);
       assert.equal(/internal-nextcloud/.test(d.text()), shows);
-      assert.match(d.text(), /now live on Models & connections/);
-      await d.click(d.byText('button', 'Open Models & connections'));
-      assert.equal(d.w.location.hash, '#/engine/connections');
     });
   });
 }

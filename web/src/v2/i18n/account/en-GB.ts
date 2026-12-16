@@ -301,7 +301,7 @@ export const EN_GB_ACCOUNT = {
   "account.admin.experiments": "Experiments",
   "account.admin.experimentsHint": "Try different behaviour for everyone on this server. Each one says what it changes. Switch it off to go back to how Noevia normally works.",
   "account.admin.featuresFooter": "These switches are for the whole server. The separate “Show unfinished features” switch under Advanced only changes this browser.",
-  "account.backups.reasonOff": "Off-site backups are switched off. Turn them on under Settings > Features.",
+  "account.backups.reasonOff": "Off-site backups are switched off. Turn them on under Settings > System > Features.",
   "account.backups.reasonNotConfigured": "Backups are not set up on this server yet. Whoever installed it needs to choose where backups go and give them a key.",
   "account.backups.reasonKey": "Backups are paused because the backup key cannot be used. Check that the key file on the server exists and is valid.",
   "account.backups.reasonNotReady": "Backups are not ready yet.",

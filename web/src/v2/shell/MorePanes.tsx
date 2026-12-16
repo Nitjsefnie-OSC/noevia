@@ -7,7 +7,7 @@ import { savePreferences, useAccountPreferences } from '../../shared/user-prefer
 import { restorePatch } from '../../shared/chat-archive';
 import { Button } from '../components/ui/button';
 import { Switch } from '../components/ui/switch';
-import { shortAge, useWorkspace } from '../data/workspace';
+import { shortAge, useOptionalWorkspace } from '../data/workspace';
 import { useT } from '../i18n';
 import '../i18n/common';
 import '../i18n/settings';
@@ -134,7 +134,7 @@ export function AboutPane() {
     <div data-about-pane="" className="flex flex-col gap-6">
       <p className="text-sm text-fg-muted">{t('settings.about.hint')}</p>
       <Section title="Noevia">
-        <Row label={t('settings.about.build')}><code data-about-build="" className="text-sm text-fg-muted">{__NOEVIA_BUILD__ || t('settings.about.unknown')}</code></Row>
+        <Row label={t('settings.about.build')}><code data-about-build="" className="text-sm text-fg-muted">{(typeof __NOEVIA_BUILD__ !== 'undefined' && __NOEVIA_BUILD__) || t('settings.about.unknown')}</code></Row>
         <Row label={t('settings.about.server')} hint={t('settings.about.serverHint')}><code data-about-served="" className="text-sm text-fg-muted">{served === null ? '…' : served || t('settings.about.unknown')}</code></Row>
       </Section>
       <Section title={t('settings.about.licenses')} hint={t('settings.about.licensesHint')}>
@@ -157,7 +157,10 @@ export function AboutPane() {
 
 export function ArchivePane() {
   const t = useT();
-  const { chats, loaded, patchChat } = useWorkspace();
+  const ws = useOptionalWorkspace();
+  const chats = ws?.chats ?? [];
+  const loaded = ws?.loaded ?? false;
+  const patchChat = ws?.patchChat ?? (async () => {});
   const [failed, setFailed] = useState(false);
   const archived = chats.filter((c) => c.archived);
   const restore = async (c: (typeof archived)[number]) => {
