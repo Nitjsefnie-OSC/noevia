@@ -463,4 +463,6 @@ export const SV_SE_CHAT: Record<ChatKey, string> = {
   "chat.modelUnreachable": "Den lokala modellservern svarar inte.",
   "chat.openEngineToCheck": "Öppna Modeller",
   "chat.retryHealth": "Försök igen",
+  "chat.assistantNoConversation": "Det finns ingen sparad konversation här.",
+  "chat.openAssistant": "Öppna assistenten",
 };

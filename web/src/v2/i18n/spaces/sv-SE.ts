@@ -119,6 +119,7 @@ export const SV_SE_SPACES: Record<SpacesKey, string> = {
   "spaces.asst.mayWrite": "Utrymmen den får skriva i",
   "spaces.asst.spaceGone": "Ett Utrymme som inte finns längre",
   "spaces.asst.saveFailed": "Det sparades inte. Dina ändringar finns kvar; försök igen.",
+  "spaces.asst.toolsPreparing": "Verktygslistan förbereds fortfarande. Försök igen om en stund.",
   "spaces.asst.deleteFailed": "Assistenten kunde inte raderas. Försök igen.",
   "spaces.asst.staleDelete": "Den här assistenten ändrades någon annanstans, så den raderades inte. Kontrollera inställningarna och försök igen.",
   "spaces.asst.limit": "Du har nått det högsta antalet assistenter ett konto kan ha. Radera en för att få plats.",
@@ -178,4 +179,7 @@ export const SV_SE_SPACES: Record<SpacesKey, string> = {
   "spaces.asst.run.approvalDeclined": "Avböjd.",
   "spaces.asst.run.approvalConflict": "Det här godkännandet har redan hanterats.",
   "spaces.asst.run.approvalError": "Kunde inte skicka ditt svar. Försök igen.",
+  "spaces.asst.noConversation": "Det finns ingen sparad konversation än.",
+  "spaces.asst.tool.coreDesc": "Alltid säkra inbyggda funktioner: serverklockan och full läsning av assistentens egna filer.",
+  "spaces.asst.tool.filesDesc": "Lista, läs, sök i och redigera assistentens egna filer.",
 };
