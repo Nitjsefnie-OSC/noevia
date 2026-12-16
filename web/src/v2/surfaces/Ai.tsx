@@ -189,16 +189,27 @@ export function AiSurface({ embedded = false }: { embedded?: boolean } = {}) {
         setLoadingStatus(false);
       });
 
+    return () => {
+      live = false;
+    };
+  }, [enabled]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // #4035: /api/models/machines is administrator-only; never trigger 403s for members.
+  useEffect(() => {
+    if (!enabled || !isAdmin) {
+      setMachines(null);
+      return;
+    }
+    let live = true;
     fetchMachines()
       .then((v) => {
         if (live) setMachines(v);
       })
       .catch(() => undefined);
-
     return () => {
       live = false;
     };
-  }, [enabled]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [enabled, isAdmin]);
 
   useEffect(() => {
     if (!enabled) return;

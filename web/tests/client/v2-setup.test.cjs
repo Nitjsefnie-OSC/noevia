@@ -59,7 +59,7 @@ async function gate(d, { passkeys = false } = {}) {
 }
 
 const heading = (d) => d.q('h1')?.textContent ?? '';
-const field = (d, label) => d.qa('label').find((l) => l.textContent.includes(label))?.querySelector('input');
+const field = (d, label) => { const l = d.qa('label').find((el) => el.textContent.includes(label)); return l ? (l.control ?? (l.htmlFor ? l.ownerDocument.getElementById(l.htmlFor) : null) ?? l.querySelector('input')) : undefined; };
 const button = (d, text) => d.qa('button').find((b) => b.textContent.trim() === text);
 const posts = (d, url) => d.requests.filter((r) => r.url === url && r.method !== 'GET');
 const adminCalls = (d) => d.requests.filter((r) => r.url.startsWith('/api/admin/'));

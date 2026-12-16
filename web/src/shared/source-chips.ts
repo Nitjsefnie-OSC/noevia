@@ -92,21 +92,65 @@ export function publicRead(c: ToolCallView): c is ToolCallView & { result: strin
   return c.public === true && c.status !== 'error' && c.status !== 'denied' && typeof c.result === 'string';
 }
 
-/** web#297 R5-3: the pages a reply's public reads returned, as http(s) links in their results, first seen first, each address once. A
- *  private tool's result is never read here. The label is the site's host name. */
+const SOURCE_LABEL_MAX = 48;
+
+function canonicalWebKey(url: URL): string {
+  const path = url.pathname.length > 1 ? url.pathname.replace(/\/+$/, '') : url.pathname;
+  return `${url.origin}${path}${url.search}`;
+}
+
+function shortPathSnippet(url: URL): string {
+  const clean = url.pathname.replace(/\/+$/, '');
+  if (!clean || clean === '/') return '';
+  return clean.length > 28 ? `…${clean.slice(-27)}` : clean;
+}
+
+function truncateLabel(text: string, max = SOURCE_LABEL_MAX): string {
+  return text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
+}
+
+/** web#297 R5-3 / #4034: the pages a reply's public reads returned, first seen first, deduplicated across
+ *  identical/fragment URLs. Prefers concise page titles from structured search results, and disambiguates
+ *  multiple untitled pages on the same host with a short path snippet so pills never repeat bare domains. */
 export function webSources(calls: ToolCallView[] | undefined): WebSource[] {
-  const out: WebSource[] = [];
+  const items: { url: string; host: string; path: string; title: string | null }[] = [];
   const seen = new Set<string>();
+  const push = (href: string, rawTitle: string | null) => {
+    const parsed = webUrl(href);
+    if (!parsed) return;
+    const key = canonicalWebKey(parsed);
+    if (seen.has(key)) return;
+    seen.add(key);
+    const host = parsed.hostname.replace(/^www\./, '');
+    const title = rawTitle && rawTitle.toLowerCase() !== host.toLowerCase() ? rawTitle : null;
+    items.push({ url: parsed.href, host, path: shortPathSnippet(parsed), title });
+  };
   for (const c of calls ?? []) {
     if (!c || !publicRead(c)) continue;
-    for (const part of linkParts(c.result)) {
-      if (!part.href || seen.has(part.href)) continue;
-      seen.add(part.href);
-      out.push({ url: part.href, label: new URL(part.href).hostname.replace(/^www\./, '') });
-      if (out.length === WEB_SOURCES_MAX) return out;
+    const results = parseSearchResults(c.result);
+    if (results) {
+      for (const r of results) {
+        push(r.url, r.title);
+        if (items.length === WEB_SOURCES_MAX) break;
+      }
+    } else {
+      for (const part of linkParts(c.result)) {
+        if (!part.href) continue;
+        push(part.href, null);
+        if (items.length === WEB_SOURCES_MAX) break;
+      }
     }
+    if (items.length === WEB_SOURCES_MAX) break;
   }
-  return out;
+  const hostCounts = new Map<string, number>();
+  for (const it of items) hostCounts.set(it.host, (hostCounts.get(it.host) ?? 0) + 1);
+  return items.map((it) => {
+    if (it.title) return { url: it.url, label: truncateLabel(it.title) };
+    if ((hostCounts.get(it.host) ?? 0) > 1 && it.path) {
+      return { url: it.url, label: truncateLabel(`${it.host}${it.path}`) };
+    }
+    return { url: it.url, label: it.host };
+  });
 }
 
 // web#307: a web search tool answers with JSON ({ results: [{ url, title, content }] }), sometimes after a one-line note that the server

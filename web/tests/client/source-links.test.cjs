@@ -73,3 +73,31 @@ test('readableResult indents JSON after any note and leaves other text as it is'
   assert.equal(readableResult('{"a":1}'), '{\n  "a": 1\n}');
   for (const raw of ['plain text', '{broken', 'Entries: {x}']) assert.equal(readableResult(raw), raw);
 });
+
+test("#4034: webSources renders concise page titles, disambiguates untitled same-domain URLs, and deduplicates fragments", () => {
+  const jsonResult = JSON.stringify({
+    query: "SQLite WAL mode",
+    results: [
+      { url: "https://sqlite.org/wal.html", title: "Write-Ahead Logging", content: "WAL mode..." },
+      { url: "https://sqlite.org/wal.html#auto", title: "Write-Ahead Logging", content: "Duplicate anchor..." },
+      { url: "https://sqlite.org/pragma.html", title: "Pragma statements supported by SQLite", content: "PRAGMA..." },
+      { url: "https://sqlite.org/c3ref/wal_checkpoint.html", title: "", content: "Checkpoint..." },
+      { url: "https://www2.sqlite.org/wal.html", title: "SQLite WAL Mirror", content: "Mirror..." },
+    ],
+  });
+  const got = plain(webSources([{ name: "web_search", result: jsonResult, status: "done", public: true }]));
+  assert.equal(got.length, 4, "fragment-only duplicate URL is deduplicated");
+  assert.equal(got[0].label, "Write-Ahead Logging");
+  assert.equal(got[1].label, "Pragma statements supported by SQLite");
+  assert.match(got[2].label, /sqlite\.org\/.*wal_checkpoint/, "untitled same-host URL includes path snippet");
+  assert.equal(got[3].label, "SQLite WAL Mirror");
+  assert.equal(got.filter((x) => x.label === "sqlite.org").length, 0, "no bare duplicate domain pills");
+
+  const plainMulti = plain(webSources([
+    { name: "web_search", result: "https://sqlite.org/wal.html https://sqlite.org/pragma.html", status: "done", public: true },
+  ]));
+  assert.equal(plainMulti.length, 2);
+  assert.notEqual(plainMulti[0].label, plainMulti[1].label, "plain-text same-host URLs are disambiguated");
+  assert.match(plainMulti[0].label, /wal\.html/);
+  assert.match(plainMulti[1].label, /pragma\.html/);
+});

@@ -377,6 +377,7 @@ export const IT_IT_CHAT: Record<ChatKey, string> = {
   "chat.routing.reason.remembered": "hai consentito il cloud per questa chat",
   "chat.scope.title": "Ciò che noevia ha fornito al modello per questa risposta",
   "chat.scope.using": "In uso: {tools}",
+  "chat.scope.available": "Strumenti disponibili: {tools}",
   "chat.answeredBy.cloud": "Risposto dal cloud",
   "chat.answeredBy.cloudTitle": "Questa risposta è arrivata da {label}, un servizio cloud.",
   "chat.overflow.busyUsing": "Occupato, uso {label}",
