@@ -132,8 +132,6 @@ export const NL_NL_SHELL: Record<ShellKey, string> = {
   "shell.workspace.moveTooLong": "Deze chat is te lang om te verplaatsen, dus hij blijft waar hij was. Begin daar in plaats daarvan een nieuwe chat.",
   "shell.activeTaskStatusFailed": "De status van codetaken kon nu niet worden geladen.",
   "shell.workspace.listsNotLoaded": "Je chats zijn nog niet geladen, dus deze wijziging is niet opgeslagen.",
-  "shell.more.workspace": "Werkruimte",
-  "shell.more.apps": "Apps",
   "shell.signOutFailed": "Kon niet uitloggen. Probeer het opnieuw.",
   "rail.searchChatsFailed": "Chats konden niet worden doorzocht. Probeer het opnieuw.",
   "shell.nav.ai": "AI",

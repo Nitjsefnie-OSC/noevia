@@ -132,8 +132,6 @@ export const PT_BR_SHELL: Record<ShellKey, string> = {
   "shell.workspace.moveTooLong": "Este chat está longo demais para ser movido, então ele ficou onde estava. Comece um novo chat lá.",
   "shell.activeTaskStatusFailed": "Não foi possível carregar o status das tarefas de código agora.",
   "shell.workspace.listsNotLoaded": "Seus chats ainda não foram carregados, então esta alteração não foi salva.",
-  "shell.more.workspace": "Espaço de trabalho",
-  "shell.more.apps": "Apps",
   "shell.signOutFailed": "Não foi possível sair. Tente novamente.",
   "rail.searchChatsFailed": "Não foi possível pesquisar os chats. Tente novamente.",
   "shell.nav.ai": "IA",

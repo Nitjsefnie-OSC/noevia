@@ -132,8 +132,6 @@ export const SV_SE_SHELL: Record<ShellKey, string> = {
   "shell.workspace.moveTooLong": "Den här chatten är för lång för att flyttas, så den stannar där den var. Starta en ny chatt där i stället.",
   "shell.activeTaskStatusFailed": "Status för kodaktiviteter kunde inte läsas in just nu.",
   "shell.workspace.listsNotLoaded": "Dina chattar har inte laddats, så ändringen sparades inte.",
-  "shell.more.workspace": "Arbetsyta",
-  "shell.more.apps": "Appar",
   "shell.signOutFailed": "Det gick inte att logga ut. Försök igen.",
   "rail.searchChatsFailed": "Kunde inte söka i chattarna. Försök igen.",
   "shell.nav.ai": "AI",

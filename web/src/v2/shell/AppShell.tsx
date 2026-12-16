@@ -423,7 +423,7 @@ export function AppShell() {
                   {/* The workspace row (Noevia | Hermes | n8n) lives here on a phone, where the top of the screen has no room for it (E-9). */}
                   {visibleWorkspaces(health).length > 0 && (
                     <>
-                      <div className="contents" role="group" aria-label={t('shell.more.apps')} data-more-workspaces="">
+                      <div className="contents" data-more-workspaces="">
                         {visibleWorkspaces(health).map((w) => (w.id === 'noevia' ? (
                           // The logo is a real link home (#3984): on a phone it lives here, with the apps. A plain tap from an open app comes back to Noevia; modified clicks open home natively.
                           <a key={w.id} href={homeHref} data-more-workspace={w.id} data-workspace={w.id} data-brand-home="" aria-label={t('shell.nav.homeLink')} aria-current={activeApp ? undefined : 'page'} className="more-row more-tile"
@@ -441,28 +441,26 @@ export function AppShell() {
                       </div>
                     </>
                   )}
-                  <div className="contents" role="group" aria-label={t('shell.more.workspace')}>
-                    {surfaceVisible('projects', facts) && (
-                      <button type="button" className="more-row more-tile" data-more-page="projects" aria-current={navSurface === 'projects' ? 'page' : undefined} onClick={() => { go('projects'); setMoreOpen(false); }}>
-                        <FolderKanban className="i" strokeWidth={1.75} /> <span>{surfaceLabel(t, 'projects')}</span>
-                      </button>
-                    )}
-                    {surfaceVisible('assistants', facts) && (
-                      <button type="button" className="more-row more-tile" data-more-page="assistants" aria-current={navSurface === 'assistants' ? 'page' : undefined} onClick={() => { go('assistants'); setMoreOpen(false); }}>
-                        <Users className="i" strokeWidth={1.75} /> <span>{surfaceLabel(t, 'assistants')}</span>
-                      </button>
-                    )}
-                    <button type="button" className="more-row more-tile" data-more-page="make" aria-current={navSurface === 'make' ? 'page' : undefined} onClick={() => { go('make'); setMoreOpen(false); }}>
-                      <LayoutGrid className="i" strokeWidth={1.75} /> <span>{t('shell.make.title')}</span>
+                  {surfaceVisible('projects', facts) && (
+                    <button type="button" className="more-row more-tile" data-more-page="projects" aria-current={navSurface === 'projects' ? 'page' : undefined} onClick={() => { go('projects'); setMoreOpen(false); }}>
+                      <FolderKanban className="i" strokeWidth={1.75} /> <span>{surfaceLabel(t, 'projects')}</span>
                     </button>
-                    <button type="button" className="more-row more-tile" data-more-engine aria-current={navSurface === 'engine' ? 'page' : undefined} onClick={() => { setMoreOpen(false); setEngineDrawerOpen(true); }}>
-                      <Cpu className="i" strokeWidth={1.75} /> <span>{surfaceLabel(t, 'engine')}</span>
+                  )}
+                  {surfaceVisible('assistants', facts) && (
+                    <button type="button" className="more-row more-tile" data-more-page="assistants" aria-current={navSurface === 'assistants' ? 'page' : undefined} onClick={() => { go('assistants'); setMoreOpen(false); }}>
+                      <Users className="i" strokeWidth={1.75} /> <span>{surfaceLabel(t, 'assistants')}</span>
                     </button>
-                    {/* The sheet's description promises settings, so it has a tile of its own, not only the profile menu below. */}
-                    <button type="button" className="more-row more-tile" data-more-page="settings" aria-current={navSurface === 'settings' ? 'page' : undefined} onClick={() => { setMoreOpen(false); openSettingsPage(); }}>
-                      <Settings className="i" strokeWidth={1.75} /> <span>{t('common.settings')}</span>
-                    </button>
-                  </div>
+                  )}
+                  <button type="button" className="more-row more-tile" data-more-page="make" aria-current={navSurface === 'make' ? 'page' : undefined} onClick={() => { go('make'); setMoreOpen(false); }}>
+                    <LayoutGrid className="i" strokeWidth={1.75} /> <span>{t('shell.make.title')}</span>
+                  </button>
+                  <button type="button" className="more-row more-tile" data-more-engine aria-current={navSurface === 'engine' ? 'page' : undefined} onClick={() => { setMoreOpen(false); setEngineDrawerOpen(true); }}>
+                    <Cpu className="i" strokeWidth={1.75} /> <span>{surfaceLabel(t, 'engine')}</span>
+                  </button>
+                  {/* The sheet's description promises settings, so it has a tile of its own, not only the profile menu below. */}
+                  <button type="button" className="more-row more-tile" data-more-page="settings" aria-current={navSurface === 'settings' ? 'page' : undefined} onClick={() => { setMoreOpen(false); openSettingsPage(); }}>
+                    <Settings className="i" strokeWidth={1.75} /> <span>{t('common.settings')}</span>
+                  </button>
                   </div>
                   {/* The header's "Open in a new tab" link is not drawn on a phone, so an open app keeps it here, under the app tiles. */}
                   {activeApp && (

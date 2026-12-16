@@ -242,12 +242,14 @@ test('on a phone the rows of More and the profile button are 44 px tall', () => 
   assert.match(css, /\.more-tile \{[^}]*min-height: 56px/, 'tiles');
 });
 
-test('T2 L2/L3: More names its apps group "Apps" (not "Workspaces", one letter from "Workspace"), and an open app keeps "Open in a new tab" there', async () => {
+test('T2 L3: More is one tile grid, the apps first and then the pages, and an open app keeps "Open in a new tab" there', async () => {
   await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
     await phoneShell(d, { settled: 700 });
     await openMore(d);
-    const groups = [...d.qa('[data-more-sheet] .more-tiles [role="group"]')].map((n) => n.getAttribute('aria-label'));
-    assert.deepEqual(groups, ['Apps', 'Workspace'], 'one tile grid: the apps group, then the pages');
+    const tiles = [...d.qa('[data-more-sheet] .more-tiles .more-tile')].map((n) => n.getAttribute('data-more-workspace') ?? n.getAttribute('data-more-page') ?? 'engine');
+    assert.deepEqual(tiles, ['noevia', 'hermes', 'n8n', 'projects', 'assistants', 'make', 'engine', 'settings'], 'one tile grid: the apps, then the pages');
+    // role="group" on a display:contents element loses its name in Safari, so the grid carries no half-working groups.
+    assert.equal(d.qa('[data-more-sheet] .more-tiles [role="group"]').length, 0);
     assert.equal(d.q('[data-more-new-tab]'), null, 'no new-tab row while Noevia itself is open');
   });
   await withDom(server, { role: 'admin', hash: '#/workspace/hermes', handler }, async (d) => {
@@ -259,6 +261,24 @@ test('T2 L2/L3: More names its apps group "Apps" (not "Workspaces", one letter f
     assert.equal(link.getAttribute('target'), '_blank');
     assert.match(link.getAttribute('rel'), /noopener/);
     assert.match(link.textContent, /Open in a new tab/);
+  });
+});
+
+test('the tab bar hides for the on-screen keyboard, and stays through pinch-zoom (the phone\'s only menu)', async () => {
+  await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
+    const listeners = new Set();
+    const vv = { height: d.w.innerHeight, scale: 1, addEventListener: (_, f) => listeners.add(f), removeEventListener: (_, f) => listeners.delete(f) };
+    Object.defineProperty(d.w, 'visualViewport', { configurable: true, value: vv });
+    await phoneShell(d, { settled: 500 });
+    const resize = async (height, scale) => { Object.assign(vv, { height, scale }); await d.act(async () => { listeners.forEach((f) => f()); }); };
+    await resize(d.w.innerHeight / 2, 2);
+    assert.ok(bar(d), 'zoomed to 2x: half the height in view, but nothing covers the page');
+    await resize(d.w.innerHeight / 2, 1);
+    assert.equal(bar(d), null, 'the keyboard is up');
+    await resize(d.w.innerHeight / 4, 2);
+    assert.equal(bar(d), null, 'still up while zoomed with the keyboard open');
+    await resize(d.w.innerHeight, 1);
+    assert.ok(bar(d), 'and back');
   });
 });
 

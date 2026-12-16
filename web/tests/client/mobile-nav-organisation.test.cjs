@@ -25,9 +25,8 @@ test('a phone has no sidebar: More draws the same mode list as the desktop rail'
 
 test('More is one tile grid (apps, then pages), then the mode list, with the profile button pinned last', () => {
   const at = (s) => appShell.indexOf(s);
-  const order = [at('className="more-tiles"'), at("aria-label={t('shell.more.apps')}"), at("aria-label={t('shell.more.workspace')}"), at("go('projects'); setMoreOpen(false);"), at('setMoreOpen(false); setEngineDrawerOpen(true);'), at('data-more-mode={railMode}'), at('className="more-foot"')];
+  const order = [at('className="more-tiles"'), at('data-more-workspaces=""'), at("go('projects'); setMoreOpen(false);"), at('setMoreOpen(false); setEngineDrawerOpen(true);'), at('data-more-mode={railMode}'), at('className="more-foot"')];
   assert.ok(order.every((n, i) => n > 0 && (i === 0 || n > order[i - 1])), `order: ${order.join(', ')}`);
-  assert.match(shellEn, /"shell\.more\.workspace": "Workspace"/);
 });
 
 test('the Settings page has a search field, and on a phone the list of pages is its own screen', () => {

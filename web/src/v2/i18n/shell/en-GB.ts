@@ -131,8 +131,6 @@ export const EN_GB_SHELL = {
   "shell.workspace.moveTooLong": "This chat is too long to move, so it stays where it was. Start a new chat there instead.",
   "shell.activeTaskStatusFailed": "Code task status could not be loaded right now.",
   "shell.workspace.listsNotLoaded": "Your chats have not loaded, so this change was not saved.",
-  "shell.more.workspace": "Workspace",
-  "shell.more.apps": "Apps",
   "shell.signOutFailed": "Could not sign out. Please retry.",
   "rail.searchChatsFailed": "Could not search chats. Try again.",
   "shell.nav.ai": "AI",

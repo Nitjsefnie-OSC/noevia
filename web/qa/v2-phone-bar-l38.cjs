@@ -115,8 +115,8 @@ async function phone(browser, base) {
   check(JSON.stringify(rows) === JSON.stringify(['noevia', 'hermes', 'n8n']), `390: More holds the workspace row (${rows.join(', ')})`);
   const home = sheet.locator('a[data-more-workspace="noevia"][data-brand-home]');
   check(await home.count() === 1 && (await home.getAttribute('href')) === '#/agents' && (await home.getAttribute('aria-label')) === 'Noevia home', '390: the Noevia row in More is the logo-as-home link (#3984)');
-  const groups = await sheet.locator('.more-tiles [role="group"]').evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')));
-  check(groups[0] === 'Apps' && groups[1] === 'Workspace', `390: one tile grid, the apps then the pages (${groups.join(' | ')})`);
+  const tiles = await sheet.locator('.more-tiles .more-tile').evaluateAll((els) => els.map((e) => e.getAttribute('data-more-workspace') ?? e.getAttribute('data-more-page') ?? 'engine'));
+  check(tiles.slice(0, 4).join(',') === 'noevia,hermes,n8n,projects', `390: one tile grid, the apps then the pages (${tiles.join(' | ')})`);
   const profileH = await sheet.locator('[data-profile-button]').evaluate((e) => Math.round(e.getBoundingClientRect().height));
   check(profileH >= 44, `390: the profile button in More is 44 px or more (${profileH})`);
   check(await sheet.locator('[data-more-new-tab]').count() === 0, '390: no new-tab row while Noevia itself is open');

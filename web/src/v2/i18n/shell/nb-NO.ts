@@ -132,8 +132,6 @@ export const NB_NO_SHELL: Record<ShellKey, string> = {
   "shell.workspace.moveTooLong": "Denne chatten er for lang til å flyttes, så den blir der den var. Start heller en ny chat der.",
   "shell.activeTaskStatusFailed": "Status for kodeoppgaver kunne ikke lastes akkurat nå.",
   "shell.workspace.listsNotLoaded": "Chattene dine er ikke lastet inn, så endringen ble ikke lagret.",
-  "shell.more.workspace": "Arbeidsområde",
-  "shell.more.apps": "Apper",
   "shell.signOutFailed": "Kunne ikke logge ut. Prøv igjen.",
   "rail.searchChatsFailed": "Kunne ikke søke i chattene. Prøv igjen.",
   "shell.nav.ai": "KI",
