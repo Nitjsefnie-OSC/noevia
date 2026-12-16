@@ -1,0 +1,83 @@
+# Private single-deployment SearXNG configuration for Noevia local search.
+# - Public-instance features disabled (public_instance: false, no image proxy, no autocomplete).
+# - Telemetry/metrics disabled (enable_metrics: false, debug: false).
+# - JSON-only API format; no query logging; cookies never persisted.
+# - Outgoing traffic stays inside the internal network and exits only via search-egress.
+use_default_settings: true
+
+general:
+  debug: false
+  instance_name: "private-search"
+  privacypolicy_url: false
+  donation_url: false
+  contact_url: false
+  enable_metrics: false
+
+search:
+  safe_search: 0
+  autocomplete: ""
+  default_lang: "auto"
+  ban_time_on_fail: 5
+  max_ban_time_on_fail: 60
+  formats:
+    - json
+
+server:
+  port: 8080
+  bind_address: "0.0.0.0"
+  base_url: false
+  limiter: true
+  public_instance: false
+  image_proxy: false
+  http_protocol_version: "1.1"
+  method: "GET"
+  default_http_headers:
+    X-Content-Type-Options: nosniff
+    X-Download-Options: noopen
+    X-Robots-Tag: noindex, nofollow
+    Referrer-Policy: no-referrer
+
+outgoing:
+  request_timeout: 4.0
+  max_request_timeout: 8.0
+  pool_connections: 32
+  pool_maxsize: 16
+  enable_http2: true
+  using_tor_proxy: false
+  useragent_suffix: ""
+
+# Curated privacy-oriented upstream engines. All disabled engines stay off.
+engines:
+  - name: duckduckgo
+    engine: duckduckgo
+    shortcut: ddg
+    disabled: false
+  - name: brave
+    engine: brave
+    shortcut: br
+    disabled: false
+  - name: wikipedia
+    engine: wikipedia
+    shortcut: wp
+    disabled: false
+  - name: wikidata
+    engine: wikidata
+    shortcut: wd
+    disabled: false
+  - name: mojeek
+    engine: mojeek
+    shortcut: mjk
+    disabled: false
+  - name: qwant
+    engine: qwant
+    shortcut: qw
+    disabled: false
+  - name: google
+    engine: google
+    disabled: true
+  - name: bing
+    engine: bing
+    disabled: true
+  - name: yahoo
+    engine: yahoo
+    disabled: true

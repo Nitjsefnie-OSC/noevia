@@ -2294,6 +2294,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "local-search"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "prompt-framing",
+ "regex",
+ "reqwest",
+ "research-core",
+ "serde",
+ "serde_json",
+ "ssrf-policy",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "log"
 version = "0.4.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2759,6 +2775,7 @@ dependencies = [
  "kiwix-tools",
  "llamacpp-autoconfig",
  "llamacpp-presets",
+ "local-search",
  "long-profile",
  "mcp-frame",
  "mcp-servers",

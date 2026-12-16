@@ -1,0 +1,26 @@
+[package]
+name = "local-search"
+version = "0.1.0"
+description = "Self-hosted web search provider adapter (SearXNG + Crawl4AI + CPU TEI reranker) behind NOEVIA_FEATURE_LOCAL_SEARCH"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+prompt-framing = { path = "../prompt-framing" }
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ssrf-policy = { path = "../ssrf-policy" }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync"] }
+url = "2.5"
+
+[dev-dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+research-core = { path = "../research-core" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time"] }

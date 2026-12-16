@@ -1,0 +1,17 @@
+[
+  {
+    "token": "replace-with-local-token",
+    "task": "searxng",
+    "domains": [
+      "duckduckgo.com",
+      "html.duckduckgo.com",
+      "lite.duckduckgo.com",
+      "search.brave.com",
+      "wikipedia.org",
+      "wikidata.org",
+      "mojeek.com",
+      "qwant.com",
+      "api.qwant.com"
+    ]
+  }
+]

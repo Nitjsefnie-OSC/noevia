@@ -1,0 +1,179 @@
+# Optional self-hosted web search sidecar stack (SearXNG + Crawl4AI + CPU TEI reranker) —
+# an OVERLAY with its own profile (`local-search`), OFF by default.
+#
+#   docker compose -f compose.yaml -f compose.local-search.yaml --profile local-search up -d
+#
+# Without `--profile local-search` none of the sidecar containers are created, and without
+# `NOEVIA_FEATURE_LOCAL_SEARCH=true` the server keeps its existing web-search behaviour unchanged.
+#
+# Security & privacy invariants:
+# - Every sidecar runs with `read_only: true`, `cap_drop: [ALL]`, `no-new-privileges:true`,
+#   explicit memory/CPU/PID ceilings, and ZERO published host ports.
+# - `searxng`, `crawl4ai`, and `search-rerank` sit ONLY on the internal `local-search-internal`
+#   network (no direct internet access). All outbound web egress flows solely through
+#   `search-egress` (`deploy/egress-proxy`), which enforces public-IP-only connections on 80/443
+#   plus explicit allowlists / short-lived signed `ngr1` grants.
+# - `search-rerank` runs strictly on CPU (`HF_HUB_OFFLINE=1`, no GPU devices, no egress).
+# - All third-party images are pinned by immutable `@sha256:` OCI digest.
+
+services:
+  searxng:
+    profiles: [local-search]
+    image: docker.io/searxng/searxng:2026.12.12-24d2ed53d@sha256:2c7656ab9a5f6d50783c9345174d126c070de859ac784045b603b90db7effcd0
+    restart: unless-stopped
+    read_only: true
+    user: "977:977"
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: ${LOCAL_SEARCH_SEARXNG_MEMORY_LIMIT:-512m}
+    memswap_limit: ${LOCAL_SEARCH_SEARXNG_MEMORY_LIMIT:-512m}
+    cpus: ${LOCAL_SEARCH_SEARXNG_CPUS:-1.0}
+    pids_limit: 128
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid
+      - /var/cache/searxng:size=64m,noexec,nosuid
+    environment:
+      SEARXNG_SECRET: ${SEARXNG_SECRET_KEY:-change-me-in-local-env-before-enabling}
+      SEARXNG_SETTINGS_PATH: /etc/searxng/settings.yml
+      SEARXNG_LIMITER_PATH: /etc/searxng/limiter.toml
+      SEARXNG_BIND_ADDRESS: "0.0.0.0"
+      SEARXNG_PORT: "8080"
+      SEARXNG_PUBLIC_INSTANCE: "false"
+      HTTP_PROXY: "http://searxng:${SEARXNG_EGRESS_TOKEN:-replace-with-local-token}@search-egress:8042"
+      HTTPS_PROXY: "http://searxng:${SEARXNG_EGRESS_TOKEN:-replace-with-local-token}@search-egress:8042"
+      NO_PROXY: "localhost,127.0.0.1"
+      DO_NOT_TRACK: "1"
+    volumes:
+      - ./deploy/local-search/searxng/settings.yml:/etc/searxng/settings.yml:ro
+      - ./deploy/local-search/searxng/limiter.toml:/etc/searxng/limiter.toml:ro
+    depends_on:
+      - search-egress
+    networks:
+      - local-search-internal
+
+  crawl4ai:
+    profiles: [local-search]
+    image: docker.io/unclecode/crawl4ai:0.9.6@sha256:4603d7c4d69769673dfa1214fa9abbcac2a874d4d9af07d784782af528b65c68
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: ${LOCAL_SEARCH_CRAWL4AI_MEMORY_LIMIT:-1536m}
+    memswap_limit: ${LOCAL_SEARCH_CRAWL4AI_MEMORY_LIMIT:-1536m}
+    cpus: ${LOCAL_SEARCH_CRAWL4AI_CPUS:-1.5}
+    pids_limit: 256
+    shm_size: 256m
+    tmpfs:
+      - /tmp:size=256m,noexec,nosuid
+    environment:
+      CRAWL4AI_TELEMETRY: "false"
+      ANONYMIZED_TELEMETRY: "false"
+      DO_NOT_TRACK: "1"
+      XDG_CACHE_HOME: "/tmp/cache"
+      MAX_CONCURRENT_TASKS: "${LOCAL_SEARCH_CRAWL4AI_CONCURRENCY:-4}"
+      HTTP_PROXY: "http://crawl4ai:${CRAWL4AI_EGRESS_TOKEN:-replace-with-local-token}@search-egress:8042"
+      HTTPS_PROXY: "http://crawl4ai:${CRAWL4AI_EGRESS_TOKEN:-replace-with-local-token}@search-egress:8042"
+      NO_PROXY: "localhost,127.0.0.1,searxng,search-rerank"
+    depends_on:
+      - search-egress
+    networks:
+      - local-search-internal
+
+  search-rerank:
+    profiles: [local-search]
+    # CPU-only TEI reranker (same pinned digest as compose.rerank.yaml). No GPU devices, no egress.
+    image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.9@sha256:2538ea1c9640d3763b15af668039d24172d063b42337b0c27796fc2be180c78d
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: ${LOCAL_SEARCH_RERANK_MEMORY_LIMIT:-2g}
+    memswap_limit: ${LOCAL_SEARCH_RERANK_MEMORY_LIMIT:-2g}
+    cpus: ${LOCAL_SEARCH_RERANK_CPUS:-2.0}
+    pids_limit: 128
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid
+    command:
+      - "--model-id"
+      - "/model"
+      - "--hostname"
+      - "0.0.0.0"
+      - "--port"
+      - "8080"
+      - "--auto-truncate"
+      - "--max-batch-tokens"
+      - "2048"
+      - "--max-client-batch-size"
+      - "32"
+    environment:
+      HF_HUB_OFFLINE: "1"
+      DO_NOT_TRACK: "1"
+    volumes:
+      - ${RERANK_MODEL_DIR:?Set RERANK_MODEL_DIR to the gte-multilingual-reranker-base ONNX snapshot folder}/onnx/model_int8.onnx:/model/onnx/model.onnx:ro
+      - ${RERANK_MODEL_DIR}/config.json:/model/config.json:ro
+      - ${RERANK_MODEL_DIR}/tokenizer.json:/model/tokenizer.json:ro
+      - ${RERANK_MODEL_DIR}/tokenizer_config.json:/model/tokenizer_config.json:ro
+      - ${RERANK_MODEL_DIR}/special_tokens_map.json:/model/special_tokens_map.json:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
+    networks:
+      - local-search-internal
+
+  # Dedicated deny-by-default egress proxy (deploy/egress-proxy) for the local search sidecars.
+  # Enforces public-IP-only DNS resolution on ports 80/443 and domain grants; never logs queries.
+  search-egress:
+    profiles: [local-search]
+    image: ${SEARCH_EGRESS_IMAGE:-noevia-egress-rs:latest}
+    restart: unless-stopped
+    read_only: true
+    user: "65532:65532"
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
+    memswap_limit: 128m
+    cpus: 0.5
+    pids_limit: 64
+    environment:
+      CODE_EGRESS_BIND: "0.0.0.0"
+      CODE_EGRESS_PORT: "8042"
+      CODE_EGRESS_GRANTS_FILE: "/run/search-egress/grants.json"
+      CODE_EGRESS_GRANT_KEY_FILE: "/run/search-egress-key/grant.key"
+      CODE_EGRESS_MAX_CONNECTIONS: "64"
+      CODE_EGRESS_MAX_CONNECTIONS_PER_TASK: "32"
+    volumes:
+      - ${LOCAL_SEARCH_EGRESS_GRANTS_FILE:-./deploy/local-search/egress-grants.example.json}:/run/search-egress/grants.json:ro
+      - search-egress-key:/run/search-egress-key:ro
+    networks:
+      - local-search-internal
+      - local-search-out
+
+  web:
+    networks:
+      - local-search-internal
+    environment:
+      NOEVIA_FEATURE_LOCAL_SEARCH: "${NOEVIA_FEATURE_LOCAL_SEARCH:-false}"
+      LOCAL_SEARCH_SEARXNG_URL: "${LOCAL_SEARCH_SEARXNG_URL:-http://searxng:8080}"
+      LOCAL_SEARCH_CRAWL4AI_URL: "${LOCAL_SEARCH_CRAWL4AI_URL:-http://crawl4ai:11235}"
+      LOCAL_SEARCH_RERANK_URL: "${LOCAL_SEARCH_RERANK_URL:-http://search-rerank:8080}"
+      LOCAL_SEARCH_FALLBACK_EXTERNAL: "${LOCAL_SEARCH_FALLBACK_EXTERNAL:-false}"
+    volumes:
+      - search-egress-key:/run/search-egress-key:ro
+
+networks:
+  # Internal-only bridge: searxng, crawl4ai and search-rerank have no direct internet route.
+  local-search-internal:
+    driver: bridge
+    internal: true
+  # Egress network attached ONLY to search-egress.
+  local-search-out: {}
+
+volumes:
+  search-egress-key:
