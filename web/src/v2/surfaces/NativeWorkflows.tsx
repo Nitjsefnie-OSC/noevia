@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertCircle, CheckCircle2, CircleSlash, Clock, MinusCircle, Pencil, Play, Plus, RefreshCw, Trash2, XCircle } from 'lucide-react';
+import { AlertCircle, CheckCircle2, CalendarClock, CircleSlash, Clock, MinusCircle, Pencil, Play, Plus, RefreshCw, Trash2, XCircle } from 'lucide-react';
 import { Column, SurfaceLayout } from '../shell/SurfaceLayout';
 import { cn } from '../lib/utils';
 import { t, tPlural } from '../i18n';
@@ -8,6 +8,8 @@ import '../i18n/agents';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Textarea } from '../components/ui/textarea';
+import { Switch } from '../components/ui/switch';
+import { FlowTriggers } from './NativeWorkflowTriggers';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '../components/ui/alert-dialog';
 import {
@@ -21,6 +23,7 @@ import {
   readFlowRun,
   runFlow,
   saveFlow,
+  setFlowEnabled,
   type Flow,
   type FlowRun,
   type FlowRunState,
@@ -50,6 +53,22 @@ const STATE_LABEL: Record<FlowRunState | FlowStepState, () => string> = {
   cancelled: () => t('agents.flows.state.cancelled'),
   interrupted: () => t('agents.flows.state.interrupted'),
 };
+
+const TRIGGER_LABEL: Record<string, () => string> = {
+  manual: () => t('agents.flows.trigger.manual'),
+  schedule: () => t('agents.flows.trigger.schedule'),
+  webhook: () => t('agents.flows.trigger.webhook'),
+};
+
+/** What starts a workflow on its own, in words. Empty when it only runs by hand. */
+function automatic(flow: Flow): string {
+  if (!flow.schedule && !flow.hasHook) return '';
+  if (!flow.enabled) return t('agents.flows.auto.off');
+  const next = flow.schedule?.nextRunAt;
+  return [next ? t('agents.flows.next', { when: formatDateTime(next) }) : '', flow.hasHook ? t('agents.flows.auto.hook') : '']
+    .filter(Boolean)
+    .join(' · ');
+}
 
 function StateIcon({ state }: { state: FlowRunState | FlowStepState }) {
   if (state === 'succeeded') return <CheckCircle2 className="i text-success" aria-hidden="true" />;
@@ -81,9 +100,12 @@ export function NativeWorkflowsSurface() {
   const [starting, setStarting] = useState<string | null>(null);
   const [editing, setEditing] = useState<Editing | null>(null);
   const [deleting, setDeleting] = useState<Flow | null>(null);
+  const [timing, setTiming] = useState<string | null>(null);
   const [confirmStop, setConfirmStop] = useState<FlowRun | null>(null);
   const [stopping, setStopping] = useState<ReadonlySet<string>>(new Set());
   const stopAsked = useRef(new Set<string>());
+  // Stops the server refused: the button comes back if the next read still shows the run going.
+  const stopRefused = useRef(new Set<string>());
   const editorSeq = useRef(0);
   const [tick, setTick] = useState(0);
   // Only the newest read may write: a slow answer for an earlier filter or run must not replace it.
@@ -107,6 +129,11 @@ export function NativeWorkflowsSurface() {
         setFlows(nextFlows);
         setRuns(nextRuns);
         setLoadError(null);
+        if (stopRefused.current.size) {
+          for (const run of nextRuns) if (stopRefused.current.has(run.id) && going(run.state)) stopAsked.current.delete(run.id);
+          stopRefused.current.clear();
+          setStopping(new Set(stopAsked.current));
+        }
         if (detail?.steps) setSteps(detail.steps);
         else if (detail) setNotice({ tone: 'error', text: detail.error });
       } catch (err) {
@@ -126,6 +153,25 @@ export function NativeWorkflowsSurface() {
     const timer = setTimeout(reload, POLL_MS);
     return () => clearTimeout(timer);
   }, [busy, readDone, selected, openRun, tick, reload]);
+
+  // Back (or any other way off this screen) would drop typed text: stay here and ask. Capture runs
+  // before the router's own listeners, so they never see the change.
+  const dirty = editing !== null && editing.text !== editing.was;
+  useEffect(() => {
+    if (!dirty) return;
+    const stay = (event: HashChangeEvent) => {
+      event.stopImmediatePropagation();
+      window.history.pushState(null, '', event.oldURL);
+      setEditing((open) => (open && !open.busy ? { ...open, discarding: true } : open));
+    };
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ''; };
+    window.addEventListener('hashchange', stay, true);
+    window.addEventListener('beforeunload', warn);
+    return () => {
+      window.removeEventListener('hashchange', stay, true);
+      window.removeEventListener('beforeunload', warn);
+    };
+  }, [dirty]);
 
   const showRun = (id: string | null) => {
     setSteps([]);
@@ -156,8 +202,10 @@ export function NativeWorkflowsSurface() {
     try {
       await cancelFlowRun(run.id);
     } catch (err) {
-      // 409: it is no longer going, which is what was asked for.
-      if (!(err instanceof FlowsApiError && err.status === 409)) {
+      // 409: usually it had just ended, which is what was asked for. The next read says.
+      if (err instanceof FlowsApiError && err.status === 409) {
+        stopRefused.current.add(run.id);
+      } else {
         stopAsked.current.delete(run.id);
         setStopping(new Set(stopAsked.current));
         setNotice({ tone: 'error', text: message(err) });
@@ -168,6 +216,16 @@ export function NativeWorkflowsSurface() {
 
   const patchEditor = (token: number, change: Partial<Editing>) =>
     setEditing((open) => (open?.token === token ? { ...open, ...change } : open));
+
+  const allow = async (flow: Flow, enabled: boolean) => {
+    setNotice(null);
+    try {
+      await setFlowEnabled(flow.id, enabled);
+    } catch (err) {
+      setNotice({ tone: 'error', text: message(err) });
+    }
+    reload();
+  };
 
   const edit = async (flow: Flow | null) => {
     setNotice(null);
@@ -229,6 +287,8 @@ export function NativeWorkflowsSurface() {
     reload();
   };
 
+  // Read from the newest list, so the dialog shows the next run after a save.
+  const timed = (flows ?? []).find((f) => f.id === timing);
   const names = new Map((flows ?? []).map((f) => [f.id, f.name]));
   const denied = loadError && (loadError.status === 401 || loadError.status === 403);
 
@@ -310,8 +370,12 @@ export function NativeWorkflowsSurface() {
                               ? t('agents.flows.lastRun', { state: STATE_LABEL[last.state](), when: formatDateTime(last.createdAt) })
                               : t('agents.flows.neverRun')}
                           </p>
+                          {automatic(flow) && <p className="m" data-flow-auto={flow.id}>{automatic(flow)}</p>}
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
+                          {(flow.schedule || flow.hasHook) && (
+                            <Switch checked={flow.enabled} aria-label={t('agents.flows.auto.aria', { name: flow.name })} onCheckedChange={(on) => void allow(flow, on)} data-flow-enabled={flow.id} />
+                          )}
                           <Button
                             size="sm"
                             variant="secondary"
@@ -322,6 +386,9 @@ export function NativeWorkflowsSurface() {
                             data-flow-run={flow.id}
                           >
                             <Play aria-hidden="true" /> {running ? t('agents.flows.state.running') : t('agents.workflows.action.run')}
+                          </Button>
+                          <Button size="icon-sm" variant="ghost" aria-label={t('agents.flows.when.title', { name: flow.name })} title={t('agents.flows.when.title', { name: flow.name })} onClick={() => setTiming(flow.id)} data-flow-timing={flow.id}>
+                            <CalendarClock aria-hidden="true" />
                           </Button>
                           <Button size="icon-sm" variant="ghost" aria-label={t('agents.flows.edit.aria', { name: flow.name })} title={t('agents.flows.edit.aria', { name: flow.name })} onClick={() => void edit(flow)} data-flow-edit={flow.id}>
                             <Pencil aria-hidden="true" />
@@ -384,6 +451,8 @@ export function NativeWorkflowsSurface() {
                             <span data-run-state={run.state} className="font-medium">{STATE_LABEL[run.state]()}</span>
                             {' · '}
                             {formatDateTime(run.createdAt)}
+                            {' · '}
+                            {TRIGGER_LABEL[run.trigger]?.() ?? run.trigger}
                           </span>
                           {run.error && <span className="m block text-danger">{run.error}</span>}
                         </button>
@@ -421,6 +490,8 @@ export function NativeWorkflowsSurface() {
         </>
       )}
 
+      {timed && <FlowTriggers key={timed.id} flow={timed} onClose={() => setTiming(null)} onChanged={reload} />}
+
       <Dialog open={editing !== null} onOpenChange={(open) => { if (!open) closeEditor(); }}>
         <DialogContent className="max-h-dvh overflow-y-auto" data-flows-editor>
           <DialogHeader>
@@ -440,8 +511,8 @@ export function NativeWorkflowsSurface() {
           {editing?.discarding ? (
             <DialogFooter className="flex-wrap items-center">
               <p role="alert" className="mr-auto text-sm">{t('agents.flows.discard.ask')}</p>
-              <Button variant="ghost" onClick={() => patchEditor(editing.token, { discarding: false })} data-flows-keep>{t('agents.flows.discard.keep')}</Button>
-              <Button variant="secondary" onClick={() => setEditing(null)} data-flows-discard>{t('agents.flows.discard.confirm')}</Button>
+              <Button variant="ghost" onClick={() => setEditing(null)} data-flows-discard>{t('agents.flows.discard.confirm')}</Button>
+              <Button onClick={() => patchEditor(editing.token, { discarding: false })} data-flows-keep>{t('agents.flows.discard.keep')}</Button>
             </DialogFooter>
           ) : (
             <DialogFooter>

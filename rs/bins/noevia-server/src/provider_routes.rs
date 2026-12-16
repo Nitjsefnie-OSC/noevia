@@ -359,7 +359,7 @@ pub(crate) fn view(
         from_shared_file: false,
     }];
     for raw in provider_rows::read_shared(data_dir).unwrap_or_default() {
-        if has_string_id(&raw, &dep.id) || is_claude_cli(&raw) {
+        if has_string_id(&raw, &dep.id) || is_cli_row(&raw) {
             continue;
         }
         let (key, unreadable) = open_key(&raw, raw.get("id"), keys, KeyFile::Shared);
@@ -386,7 +386,7 @@ pub(crate) fn view(
                 continue;
             }
             seen.push(id);
-            if raw.get("shared").truthy() || has_string_id(&raw, &dep.id) || is_claude_cli(&raw) {
+            if raw.get("shared").truthy() || has_string_id(&raw, &dep.id) || is_cli_row(&raw) {
                 continue;
             }
             let (key, unreadable) = open_key(&raw, &stored_id, keys, KeyFile::User(user));
@@ -409,19 +409,30 @@ pub(crate) fn is_chatgpt(raw: &JValue) -> bool {
 /// adds it for an account signed in to Claude Code through the CLI runner while `cliSignIn` and `cliTurns` are on.
 pub(crate) const CLAUDE_CLI: &str = "claude-cli";
 
-/// Whether a stored row claims to be the Claude subscription row (by id or kind). Such a row is dropped from every
-/// view (listing, slots, `/v1`): the real one is never on disk, so a stored one is only ever hand-made.
-pub(crate) fn is_claude_cli(raw: &JValue) -> bool {
-    raw.get("id").as_str() == Some(CLAUDE_CLI) || raw.get("kind").as_str() == Some(CLAUDE_CLI)
+/// The same for the account's ChatGPT subscription through the official Codex CLI (sign-in slice 3b, codex turns).
+/// Not the `chatgpt-oauth` row (Noevia's own sign-in), which stays until this one is proven.
+pub(crate) const CODEX_CLI: &str = "codex-cli";
+
+/// Whether `id` is one of the two CLI subscription rows.
+pub(crate) fn is_cli_row_id(id: &str) -> bool {
+    id == CLAUDE_CLI || id == CODEX_CLI
 }
 
-/// The Claude subscription row as the listing shows it: the account's own, private, a frontier cloud model reached
+/// Whether a stored row claims to be a CLI subscription row (by id or kind). Such a row is dropped from every view
+/// (listing, slots, `/v1`): the real ones are never on disk, so a stored one is only ever hand-made.
+pub(crate) fn is_cli_row(raw: &JValue) -> bool {
+    ["id", "kind"]
+        .into_iter()
+        .any(|key| raw.get(key).as_str().is_some_and(is_cli_row_id))
+}
+
+/// A CLI subscription row as the listing shows it: the account's own, private, a frontier cloud model reached
 /// through the account's own signed-in CLI, for turns its owner starts in a browser only.
-fn claude_cli_row() -> JValue {
+fn cli_row(id: &str, label: &str) -> JValue {
     JValue::obj([
-        ("id", JValue::Str(CLAUDE_CLI.into())),
-        ("label", JValue::Str("Claude (your subscription)".into())),
-        ("kind", JValue::Str(CLAUDE_CLI.into())),
+        ("id", JValue::Str(id.into())),
+        ("label", JValue::Str(label.into())),
+        ("kind", JValue::Str(id.into())),
         ("external", JValue::Bool(true)),
         ("shared", JValue::Bool(false)),
         ("connection", JValue::Str("connected".into())),
@@ -434,7 +445,7 @@ fn claude_cli_row() -> JValue {
 /// Claude subscription). A sign-in serves only the turns its owner starts in a browser: it is never selectable for a
 /// slot or a `cloud:` overflow, whatever the web client shows (#3977). The one rule every slot path reads.
 pub(crate) fn is_sign_in_row(raw: &JValue) -> bool {
-    is_chatgpt(raw) || is_claude_cli(raw)
+    is_chatgpt(raw) || is_cli_row(raw)
 }
 
 /// Whether a row is shared: the file it lives in says so, or its own flag does. A row in
@@ -998,8 +1009,15 @@ async fn list(app: &Arc<App>, data_dir: PathBuf, who: Who) -> Response<Body> {
         }
     }
     // Owner-started only (T2 #3997 H1): a device or service token never sees the row.
-    let claude_cli =
-        who.browser && crate::cli_provider_routes::claude_signed_in(app, &who.user).await;
+    let (claude_cli, codex_cli) = if who.browser {
+        use cli_runner_proto::Cli;
+        tokio::join!(
+            crate::cli_provider_routes::turns_signed_in(app, &who.user, Cli::Claude),
+            crate::cli_provider_routes::turns_signed_in(app, &who.user, Cli::Codex),
+        )
+    } else {
+        (false, false)
+    };
     let user = who.user.clone();
     let admin = who.admin;
     let ai_providers = app.config.ai_providers;
@@ -1032,7 +1050,10 @@ async fn list(app: &Arc<App>, data_dir: PathBuf, who: Who) -> Response<Body> {
     match rows {
         Ok(mut rows) => {
             if claude_cli {
-                rows.push(claude_cli_row());
+                rows.push(cli_row(CLAUDE_CLI, "Claude (your subscription)"));
+            }
+            if codex_cli {
+                rows.push(cli_row(CODEX_CLI, "ChatGPT via Codex (your subscription)"));
             }
             answer(200, &JValue::obj([("providers", JValue::Arr(rows))]))
         }

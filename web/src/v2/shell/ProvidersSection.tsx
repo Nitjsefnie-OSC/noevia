@@ -131,7 +131,7 @@ export function ProvidersSection({ onChanged, title, hint, addLabel, only, reloa
   const providers = managedExternally ? external.providers : ownProviders;
   const error = managedExternally ? external.error : ownError;
   const refresh = () => { if (managedExternally) external.onRetry(); else setTick((n) => n + 1); };
-  // A subscription sign-in (ChatGPT, Claude) is its own card and never a saved provider; the server is the authority on who may
+  // A subscription sign-in (ChatGPT, Claude, Codex) is its own card and never a saved provider; the server is the authority on who may
   // change a shared row, this only hides the button.
   const all = (providers ?? []).filter((p) => !isSignInRow(p));
   const rows = only ? only(all) : all;

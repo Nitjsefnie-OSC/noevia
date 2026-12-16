@@ -2212,7 +2212,7 @@ pub(crate) fn enrich_usage_with_context_size(event: &JValue, n_ctx: u64) -> JVal
         let total = num("totalTokens");
         let prompt = num("promptTokens");
         let completion = num("completionTokens");
-        let used = total.or_else(|| match (prompt, completion) {
+        let used = total.or(match (prompt, completion) {
             (Some(p), Some(c)) => Some(p + c),
             (Some(p), None) => Some(p),
             _ => None,

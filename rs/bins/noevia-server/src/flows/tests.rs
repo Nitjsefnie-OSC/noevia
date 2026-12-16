@@ -83,6 +83,8 @@ fn service_with(
         Some(Arc::new(engine)),
         Egress::new(false).unwrap(),
         agents,
+        // Only u1 is an active administrator.
+        Arc::new(|user: &str| user == "u1"),
     );
     (svc, seen)
 }
@@ -366,5 +368,132 @@ fn today_follows_the_persons_zone() {
     assert_eq!(
         today(just_after_midnight_utc, Some("America/New_York")),
         "Tuesday, December 15, 2026"
+    );
+}
+
+const NOTE: &str = r#"[{"id":"s","name":"Status","kind":"system_check"}]"#;
+
+/// 2026-12-16T01:05Z
+const NOW: i64 = 1_797_383_100_000;
+
+fn scheduled(svc: &Service, user: &str, next: i64) -> Workflow {
+    let definition: Definition =
+        serde_json::from_str(&format!(r#"{{"name":"T","steps":{NOTE}}}"#)).unwrap();
+    let id = svc.store.create(user, &definition, None, 1).unwrap();
+    assert!(svc
+        .store
+        .set_schedule(user, &id, Some(("0 * * * *", "UTC", next)), 1)
+        .unwrap());
+    svc.store.get(user, &id).unwrap().unwrap()
+}
+
+fn runs_of(svc: &Service, user: &str, id: &str) -> Vec<Run> {
+    svc.store.runs(user, Some(id), 10).unwrap()
+}
+
+fn next_of(svc: &Service, user: &str, id: &str) -> i64 {
+    let workflow = svc.store.get(user, id).unwrap().unwrap();
+    workflow.schedule.unwrap().next_run_at.unwrap()
+}
+
+#[tokio::test]
+async fn a_due_schedule_runs_once_and_moves_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, _) = service(dir.path(), true, json!({}));
+    let workflow = scheduled(&svc, "u1", NOW - 1000);
+    svc.tick(NOW);
+    svc.tick(NOW);
+    let runs = runs_of(&svc, "u1", &workflow.id);
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].trigger, "schedule");
+    assert_eq!(finished(&svc, &runs[0].id).await.state, "succeeded");
+    // 02:00Z, the next full hour.
+    assert_eq!(next_of(&svc, "u1", &workflow.id), 1_797_386_400_000);
+}
+
+#[tokio::test]
+async fn missed_switched_off_and_not_allowed_schedules_do_not_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, _) = service(dir.path(), true, json!({}));
+    let missed = scheduled(&svc, "u1", NOW - LATE_MS - 1000);
+    let off = scheduled(&svc, "u1", NOW - 1000);
+    assert!(svc.store.set_enabled("u1", &off.id, false, 1).unwrap());
+    let demoted = scheduled(&svc, "u2", NOW - 1000);
+    let later = scheduled(&svc, "u1", NOW + 60_000);
+    svc.tick(NOW);
+    for (user, w) in [
+        ("u1", &missed),
+        ("u1", &off),
+        ("u2", &demoted),
+        ("u1", &later),
+    ] {
+        assert!(runs_of(&svc, user, &w.id).is_empty());
+    }
+    assert!(next_of(&svc, "u1", &missed.id) > NOW);
+    assert!(next_of(&svc, "u2", &demoted.id) > NOW);
+    assert_eq!(next_of(&svc, "u1", &later.id), NOW + 60_000);
+}
+
+#[tokio::test]
+async fn a_second_front_starts_nothing_on_a_schedule() {
+    let dir = tempfile::tempdir().unwrap();
+    let (old, _) = service(dir.path(), true, json!({}));
+    assert!(old.leads());
+    let (new, _) = service(dir.path(), true, json!({}));
+    let workflow = scheduled(&new, "u1", NOW - 1000);
+    new.tick(NOW);
+    assert!(runs_of(&new, "u1", &workflow.id).is_empty());
+    assert_eq!(next_of(&new, "u1", &workflow.id), NOW - 1000);
+}
+
+#[tokio::test]
+async fn a_webhook_needs_its_secret_and_is_rate_limited() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, _) = service(dir.path(), true, json!({}));
+    let mine = add(&svc, NOTE);
+    let secret = server_workflows::store::new_secret();
+    assert!(secret.starts_with("nwh_") && secret.len() == 68);
+    let digest = server_auth::js::digest(&secret);
+    assert!(svc
+        .store
+        .set_hook("u1", &mine.id, Some(&digest), 1)
+        .unwrap());
+
+    assert_eq!(svc.check_hook(&mine.id, &secret, NOW), Ok("u1".to_string()));
+    for (id, given) in [
+        (mine.id.as_str(), "nwh_wrong"),
+        (mine.id.as_str(), ""),
+        ("0".repeat(32).as_str(), secret.as_str()),
+    ] {
+        assert_eq!(svc.check_hook(id, given, NOW), Err(HookRefusal::Unknown));
+    }
+    for _ in 1..HOOK_PER_MINUTE {
+        assert!(svc.check_hook(&mine.id, &secret, NOW).is_ok());
+    }
+    assert_eq!(
+        svc.check_hook(&mine.id, &secret, NOW),
+        Err(HookRefusal::TooMany)
+    );
+    assert!(svc.check_hook(&mine.id, &secret, NOW + 61_000).is_ok());
+
+    for _ in 0..HOOK_FAILURES_PER_MINUTE {
+        let _ = svc.check_hook(&mine.id, "nwh_wrong", NOW + 200_000);
+    }
+    assert_eq!(
+        svc.check_hook(&mine.id, "nwh_wrong", NOW + 200_000),
+        Err(HookRefusal::TooMany)
+    );
+    // Refused calls never use up the owner's own allowance.
+    assert!(svc.check_hook(&mine.id, &secret, NOW + 200_000).is_ok());
+
+    // Another account's secret is worth nothing once it is no longer an administrator.
+    let theirs = scheduled(&svc, "u2", NOW);
+    assert!(svc
+        .store
+        .set_hook("u2", &theirs.id, Some(&digest), 1)
+        .unwrap());
+    assert_eq!(
+        svc.check_hook(&theirs.id, &secret, NOW + 400_000),
+        Err(HookRefusal::Unknown)
     );
 }

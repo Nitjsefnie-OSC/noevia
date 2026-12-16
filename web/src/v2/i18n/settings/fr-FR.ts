@@ -177,7 +177,7 @@ export const FR_FR_SETTINGS: Record<SettingsKey, string> = {
   "settings.privacy.sensitive": "Quand un message semble sensible",
   "settings.privacy.sensitiveAsk": "Me demander",
   "settings.privacy.sensitiveLocal": "Le garder en local",
-  "settings.privacy.needCloud": "Ajoutez d’abord un service d’IA cloud dans Intégrations.",
+  "settings.privacy.needCloud": "Ajoutez d’abord un service d’IA cloud dans Comptes et IA.",
   "settings.privacy.organising": "Organisation des discussions",
   "settings.privacy.acceptTags": "Accepter les projets et étiquettes suggérés",
   "settings.privacy.acceptTagsHint": "Les nouvelles discussions sont classées sans demander.",

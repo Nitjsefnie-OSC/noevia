@@ -32,8 +32,10 @@ import {
 } from '../components/ui/alert-dialog';
 import { Button, buttonVariants } from '../components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
+import { fetchProviders } from '../../shared/api';
 import { useFeature } from '../data/features';
 import { useT, type V2Key } from '../i18n';
+import '../i18n/chat';
 import '../i18n/common';
 import '../i18n/engine';
 import {
@@ -193,6 +195,18 @@ export function CliProviderCards({
   const [confirmOutCli, setConfirmOutCli] = useState<CliName | null>(null);
   const [signingOut, setSigningOut] = useState(false);
 
+  // Which signed-in accounts the model picker already offers (a `<cli>-cli` provider row, listed only while chat turns are on).
+  const signedIn = providers.filter((p) => p.state === 'signed_in').map((p) => p.cli).join(',');
+  const [chatKinds, setChatKinds] = useState<ReadonlySet<string>>(new Set());
+  useEffect(() => {
+    if (!signedIn) return;
+    let alive = true;
+    fetchProviders()
+      .then((res) => { if (alive) setChatKinds(new Set((res?.providers ?? []).map((row) => String(row.kind ?? '')))); })
+      .catch(() => { if (alive) setChatKinds(new Set()); });
+    return () => { alive = false; };
+  }, [signedIn]);
+
   const byCli = new Map(providers.map((p) => [p.cli, p]));
   const primaryProviders = SUBSCRIPTION_CLIS.map((cli) => byCli.get(cli) ?? fallbackProvider(cli));
   const otherProviders = providers.filter((p) => !SUBSCRIPTION_CLIS.includes(p.cli));
@@ -325,7 +339,9 @@ export function CliProviderCards({
                   </div>
                   {p.state === 'signed_in' && accountKey && (
                     <p data-cli-use-next="" className="max-w-prose text-xs text-fg-muted">
-                      {t('ai.cli.useNext', { account: t(accountKey) })}
+                      {chatKinds.has(`${p.cli}-cli`)
+                        ? t('ai.cli.useInProject', { account: t(accountKey), where: t('chat.model.provider') })
+                        : t('ai.cli.useNext', { account: t(accountKey) })}
                     </p>
                   )}
                   {!isReal && (

@@ -1590,6 +1590,22 @@ owner = "rust"
 methods = ["POST"]
 
 [[route]]
+path = "/api/flows/{id}/schedule"
+owner = "rust"
+methods = ["PUT"]
+
+[[route]]
+path = "/api/flows/{id}/hook"
+owner = "rust"
+methods = ["POST", "DELETE"]
+
+[[route]]
+path = "/api/flows/hooks/{id}"
+owner = "rust"
+methods = ["POST"]
+client = false
+
+[[route]]
 path = "/api/constitution"
 methods = ["GET"]
 owner = "rust"
