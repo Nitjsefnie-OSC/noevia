@@ -93,6 +93,8 @@ struct Inner {
     /// Homes being removed now (claim id, account hash, the CLI or `None` for the whole account): no turn and no
     /// sign-in starts on one. Changed and read for a new turn only under the turn gate.
     closing: Mutex<Vec<(u64, String, Option<Cli>)>>,
+    /// How often each home was removed, so a status read that overlapped a removal saves nothing.
+    removals: Mutex<HashMap<(u32, Cli), u64>>,
     /// Held while a turn or sign-in is registered, while a home is claimed for removal, and while a cancel checks its id and reaches the sidecar, so a cancel meant for
     /// a turn that just ended can never reach the account's next turn (T2 #3975 L2).
     turn_gate: tokio::sync::Mutex<()>,
@@ -244,6 +246,7 @@ pub async fn start(mut cfg: Config) -> std::io::Result<Handle> {
         turns: Mutex::new(HashMap::new()),
         turn_seq: std::sync::atomic::AtomicU64::new(0),
         closing: Mutex::new(Vec::new()),
+        removals: Mutex::new(HashMap::new()),
         turn_gate: tokio::sync::Mutex::new(()),
     });
     let socket = inner.cfg.socket.clone();
@@ -733,8 +736,20 @@ impl Inner {
             return Err(());
         };
         let owner = self.cfg.privileged.then_some(uid);
-        let Ok(dir) = home::ensure_cli_home(&self.cfg.homes, uid, cli.as_str(), owner) else {
-            return Ok(());
+        let (removals, dir) = {
+            // Under the turn gate: a removal's claim is either seen here, or comes after and deletes what this makes.
+            let _gate = self.turn_gate.lock().await;
+            if self.going_or_gone(uid, cli) {
+                return Ok(());
+            }
+            let removals = self
+                .removals
+                .lock()
+                .map_or(0, |r| r.get(&(uid, cli)).copied().unwrap_or(0));
+            let Ok(dir) = home::ensure_cli_home(&self.cfg.homes, uid, cli.as_str(), owner) else {
+                return Ok(());
+            };
+            (removals, dir)
         };
         let version = match self
             .run_capture(cli, uid, &dir, &["--version"], STATUS_TIMEOUT)
@@ -782,8 +797,27 @@ impl Inner {
         };
         k.version = version.or(k.version);
         k.checked_at = Some(now_ms());
-        self.set_known(uid, cli, k);
+        // What was read is about a home that may be gone by now: saved only if none was removed or is being removed.
+        // The lock is the one a removal records itself under, so neither can slip between the check and the save.
+        if let Ok(now) = self.removals.lock() {
+            if now.get(&(uid, cli)).copied().unwrap_or(0) == removals
+                && !self.going_or_gone(uid, cli)
+            {
+                self.set_known(uid, cli, k);
+            }
+        }
         Ok(())
+    }
+
+    /// Whether the account of `uid` is deleted, or its `cli` home is being removed now.
+    fn going_or_gone(&self, uid: u32, cli: Cli) -> bool {
+        if !self.state.lock().is_ok_and(|s| s.is_live(uid)) {
+            return true;
+        }
+        self.closing.lock().map_or(true, |c| {
+            c.iter()
+                .any(|(_, h, which)| which.is_none_or(|w| w == cli) && self.uid_of(h) == Some(uid))
+        })
     }
 
     async fn probe_version(&self, cli: Cli) {
@@ -1395,7 +1429,10 @@ impl Inner {
             k.plan = None;
             k.email = None;
             k.checked_at = Some(now_ms());
-            self.set_known(uid, cli, k);
+            if let Ok(mut removals) = self.removals.lock() {
+                *removals.entry((uid, cli)).or_insert(0) += 1;
+                self.set_known(uid, cli, k);
+            }
         }
         drop(removal);
         let mut f = self.facts(hash, cli);
@@ -1652,6 +1689,56 @@ mod tests {
             assert!(removal.await.unwrap().ok);
             assert!(inner.begin_turn("a", Cli::Codex).await.is_some());
         }
+        runner.shutdown();
+    }
+
+    /// T2 #4063 L9: a status read that overlaps a sign-out or an account deletion saves nothing and makes no home.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_status_read_that_overlaps_a_removal_leaves_nothing() {
+        let t = tempfile::tempdir().unwrap();
+        let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bin");
+        let cfg = Config::defaults(t.path().join("homes"), t.path().join("run"), fixtures);
+        let runner = start(cfg).await.unwrap();
+        let inner = Arc::clone(&runner.inner);
+        let uid = inner.uid_for("a").unwrap();
+        let account = home::account_dir(&inner.cfg.homes, uid);
+        let dir = home::ensure_cli_home(&inner.cfg.homes, uid, "codex", None).unwrap();
+        std::fs::write(dir.join("auth.canary"), b"x").unwrap();
+        // The fake answers "signed in" from what it saw, a second later.
+        std::fs::write(account.join("slow-status"), b"").unwrap();
+        let read = tokio::spawn({
+            let inner = Arc::clone(&inner);
+            async move {
+                // Startup's own version probe may hold codex's one process for a moment.
+                while inner.refresh(uid, Cli::Codex).await.is_err() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !account.join("status-started").exists() {
+            assert!(std::time::Instant::now() < deadline, "no status read ran");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(inner.logout("a", Cli::Codex).await.ok);
+        read.await.unwrap();
+        assert_eq!(inner.known(uid, Cli::Codex).unwrap().state, "signed_out");
+        assert!(!dir.exists());
+
+        // Claimed for removal: a read makes no home.
+        let claim = inner
+            .claim_for_removal("a", Some(Cli::Codex))
+            .await
+            .unwrap();
+        inner.refresh(uid, Cli::Codex).await.unwrap();
+        assert!(!dir.exists());
+        drop(claim);
+
+        // Deleted account (a cancelled sign-in's read can come this late): no home, no status.
+        assert!(inner.wipe("a").await.ok);
+        inner.refresh(uid, Cli::Codex).await.unwrap();
+        assert!(!account.exists());
+        assert!(inner.known(uid, Cli::Codex).is_none());
         runner.shutdown();
     }
 

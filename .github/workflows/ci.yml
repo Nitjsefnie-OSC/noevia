@@ -115,6 +115,7 @@ jobs:
             codex:
               - 'deploy/cli-runner/pins.env'
               - 'deploy/cli-runner/check-codex-pin.sh'
+              - 'deploy/cli-runner/Dockerfile'
               - 'rs/bins/cli-runner/**'
               - 'rs/crates/cli-runner-proto/**'
               - 'rs/Cargo.lock'

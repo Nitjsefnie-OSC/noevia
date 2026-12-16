@@ -20,7 +20,12 @@ case "$1" in
     case "$2" in
       status)
         if [ -f "$TOKEN" ]; then
-          echo "token on stdout sk-proj-$(cat "$TOKEN")$(cat "$TOKEN")"
+          seen=$(cat "$TOKEN")
+          if [ -f "$CODEX_HOME/../slow-status" ]; then
+            : > "$CODEX_HOME/../status-started"
+            sleep 1
+          fi
+          echo "token on stdout sk-proj-$seen$seen"
           echo "Logged in using ChatGPT" >&2
           exit 0
         elif [ -f "$CODEX_HOME/apikey" ]; then
