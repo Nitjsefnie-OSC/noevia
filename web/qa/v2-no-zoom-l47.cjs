@@ -41,14 +41,23 @@ const fields = (p) => p.evaluate(() => [...document.querySelectorAll('input, tex
     const login = await ctx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
     if (login.status() !== 200) throw new Error(`login ${login.status()}`);
     const p = await ctx.newPage();
+    // The page editor has its own title and body fields; its address comes from the stub's first Space that holds a page.
+    const spaces = (await (await ctx.request.get(`${base}/api/spaces`)).json()).spaces;
+    let editor = '';
+    for (const space of spaces) {
+      const { pages } = await (await ctx.request.get(`${base}/api/spaces/${space.id}/pages`)).json();
+      if (pages?.length) { editor = `#/spaces/${space.id}/${pages[0].id}`; break; }
+    }
+    check(!!editor, `390: the stub has a Space page to edit (${editor || 'none'})`);
     let seen = 0;
-    for (const hash of ROUTES) {
+    for (const hash of [...ROUTES, ...(editor ? [editor] : [])]) {
       await p.goto(`${base}/ui-v2.html${hash}`);
       await p.locator('nav[data-phone-tabs]').waitFor({ state: 'visible', timeout: 15000 });
       await p.waitForTimeout(700);
       const list = await fields(p);
       seen += list.length;
       const small = list.filter((f) => f.px < 16);
+      if (hash === editor) check(list.length >= 2, `390 ${hash}: the editor shows its title and body fields (${list.length})`);
       check(small.length === 0, `390 ${hash}: ${list.length} fields, none under 16px${small.length ? ` (${small.map((f) => `${f.name}=${f.px}`).join(', ')})` : ''}`);
     }
     check(seen >= 3, `390: the walk met real fields (${seen})`);

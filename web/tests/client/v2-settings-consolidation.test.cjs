@@ -178,6 +178,9 @@ test('Accounts & AI: 3 subscription cards, distinct marks, one primary action pe
     assert.match(d.q('[data-section-summary="api-providers"]').textContent, /API providers: 2 connected/);
     assert.match(d.q('[data-section-summary="integrations"]').textContent, /Storage connected/);
     await d.waitFor(() => /1/.test(d.q('[data-section-summary="service-tokens"]')?.textContent ?? ''), { what: 'service tokens summary' });
+    // #4054: the coding agents are counted only once their section has been opened.
+    assert.ok(!d.requests.some((r) => r.url.startsWith('/api/code/harnesses')));
+    await d.click(d.q('[data-section-toggle="agent-providers"]'));
     await d.waitFor(() => /Agent providers: 1 ready/.test(d.q('[data-section-summary="agent-providers"]')?.textContent ?? ''), { what: 'agent providers summary' });
     assert.match(d.q('[data-section-summary="account"]').textContent, /Signed in as/);
 

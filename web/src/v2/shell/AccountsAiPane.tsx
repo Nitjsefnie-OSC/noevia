@@ -17,9 +17,8 @@ import { formatClock } from '../i18n/format';
 import { canStartSignIn } from '../lib/cli-provider-status';
 import { engineMachines, machineName } from '../lib/engine-machines';
 import { cn } from '../lib/utils';
-import { useHarnesses } from '../surfaces/AgentHarnesses';
 import { CliProviderCards, useCliProviders } from '../surfaces/CliProviders';
-import { AgentProvidersCard, harnessStatus } from './AgentProvidersCard';
+import { AgentProvidersCard } from './AgentProvidersCard';
 import { ConnectorsSection } from './ConnectorsSection';
 import { Later, lazyNamed } from './lazy';
 import { ProvidersSection } from './ProvidersSection';
@@ -112,7 +111,8 @@ export function AccountsAiPane({
   const { user } = useSession();
   const isAdmin = user.role === 'admin';
   const cli = useCliProviders(true);
-  const [harnessesState, retryHarnesses] = useHarnesses();
+  // Counted by the card once it has been opened: a closed section asks the server nothing.
+  const [readyHarnesses, setReadyHarnesses] = useState<number | null>(null);
 
   const [triggerSignIn, setTriggerSignIn] = useState<CliName | null>(null);
   const [quickNote, setQuickNote] = useState<string | null>(null);
@@ -173,7 +173,6 @@ export function AccountsAiPane({
   const recheck = async () => {
     setBusy(true);
     setQuickNote(null);
-    retryHarnesses();
     await Promise.all([cli.reload(), loadSummaries()]);
     setCheckedAt(Date.now());
     setBusy(false);
@@ -228,9 +227,6 @@ export function AccountsAiPane({
     ? t('settings.accountsAi.connectorsConnected')
     : t('settings.accountsAi.connectorsDefault');
 
-  const readyHarnesses = harnessesState.kind === 'ready'
-    ? harnessesState.harnesses.filter((h) => harnessStatus(h).tone === 'ready').length
-    : null;
   const agentProvidersSummary =
     readyHarnesses === null
       ? t('settings.accountsAi.agentsDefault')
@@ -383,7 +379,7 @@ export function AccountsAiPane({
           open={Boolean(openSections['agent-providers'])}
           onToggle={() => toggleSection('agent-providers')}
         >
-          <AgentProvidersCard refresh={checkedAt} />
+          <AgentProvidersCard refresh={checkedAt} onReady={setReadyHarnesses} />
         </CollapsibleSection>
 
         {isAdmin && (

@@ -73,6 +73,7 @@
   --dur-instant: 60ms;
   --dur-fast: 120ms;
   --dur-base: 200ms;
+  --dur-wake: 640ms;
   --dur-sheet: 300ms;
   --ease-out: cubic-bezier(.165, .84, .44, 1);
   --ease-snap: cubic-bezier(.32, .72, 0, 1);
@@ -457,6 +458,8 @@
   :where(input, textarea, select):not([data-field-size="large"]) { font-size: max(16px, 1em) !important; }
   /* A long press on a control must not select its label like page text. */
   :where(button, [role="button"], [role="tab"], summary) { -webkit-user-select: none; user-select: none; }
+  /* The small type sizes carry a 16px line, so a multi-line field needs its own line height once its type is 16px. */
+  textarea:is(.text-xs, .text-sm) { line-height: 1.5; }
 }
 
 /* Print (a chat as a document): let the page grow past the viewport instead of clipping to one screen. */

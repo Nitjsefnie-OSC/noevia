@@ -146,7 +146,7 @@ export const ES_ES_SHELL: Record<ShellKey, string> = {
   "settingsPage.serviceTokens": "Tokens de servicio",
   "shell.simple.navAria": "Navegación simple",
   "shell.make.title": "Crear",
-  "shell.make.lede": "Inicia un nuevo chat, proyecto, nota o tarea desde un solo lugar.",
+  "shell.make.lede": "Empieza algo: un chat, una página, un proyecto o una tarea.",
   "shell.make.searchPlaceholder": "Buscar qué crear",
   "shell.make.getStarted": "Empezar",
     "shell.make.channelsTitle": "Channels",

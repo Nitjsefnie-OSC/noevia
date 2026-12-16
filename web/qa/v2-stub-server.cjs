@@ -1967,7 +1967,8 @@ http.createServer(async (req, res) => {
     if (USER.role !== 'admin') return json({ error: 'Administrator access is required.' }, 403);
     if (process.env.QA_ENGINE_MACHINES_FAIL === '1') return json({ error: 'boom' }, 500);
     if (AI_PANE) return json({ machines: [{ id: 'web', builtIn: true, kind: 'server', name: 'Apphost', address: '127.0.0.1', services: ['reranker'] }, { id: 'modelhost', engineHost: true, roles: ['engine'], name: 'MODELHOST', address: 'http://10.250.0.133:18000', services: ['chatFast', 'chatSmart', 'embedding'] }],
-      services: [], health: { services: {}, machines: { web: 'up', modelhost: 'up' } } });
+      // QA_ROLES=1 (L47): jobs with models on them, so the Models page's "Who answers what" table has rows.
+      services: process.env.QA_ROLES === '1' ? [{ id: 'chatFast', mode: 'chat', machine: 'modelhost', model: 'Synthetic-Flash' }, { id: 'chatSmart', mode: 'chat', machine: 'modelhost', model: 'Synthetic-27B' }, { id: 'vision', mode: 'chat', machine: 'modelhost' }, { id: 'embedding', mode: 'reindex', machine: 'modelhost', model: 'Synthetic-Embed' }, { id: 'reranker', mode: 'runtime', machine: 'web' }] : [], health: { services: {}, machines: { web: 'up', modelhost: 'up' } } });
     return json({ machines: [{ id: 'local', builtIn: true, name: null, address: null, services: [] }, { id: 'qa-m1', name: 'Garage box', address: '10.0.0.42', services: ['embedding'] }],
       services: [{ id: 'chatFast', mode: 'chat', machine: 'local' }, { id: 'chatSmart', mode: 'chat', machine: 'local' }, { id: 'vision', mode: 'chat', machine: 'local' }, { id: 'embedding', mode: 'reindex', machine: 'qa-m1', model: 'Synthetic-Embed' }, { id: 'reranker', mode: 'runtime', machine: 'local' }],
       health: { services: {}, machines: { local: 'up', 'qa-m1': 'up' } } });
@@ -2030,8 +2031,9 @@ http.createServer(async (req, res) => {
       costs: { currency: 'USD', configured: false, allTime: cost(1000 * mult), last7: cost(500 * mult), last30: cost(1000 * mult) },
       ...(agg ? { aggregate: { accounts: 3, unreadableAccounts: 0, checkedAt: Date.now() } } : {}) });
   }
-  // QA_AGENT=1 serves GET /api/agent/status (administrators): the always-online agent's counts-only status, schemaVersion 1, synthetic. Unset: the route does not exist (404).
-  if (p === '/api/agent/status' && req.method === 'GET' && process.env.QA_AGENT) {
+  // QA_AGENT=1 serves GET /api/agent/status (administrators): the always-online agent's counts-only status, schemaVersion 1, synthetic. Unset: there is no status to give.
+  if (p === '/api/agent/status' && req.method === 'GET') {
+    if (!process.env.QA_AGENT) return json({ schemaVersion: 1, available: false });
     const now = Date.now();
     return json({ schemaVersion: 1, service: 'qa-agent', localOnly: true, state: 'idle', updatedAtUtc: new Date(now).toISOString(), lastTickUtc: new Date(now - 20000).toISOString(), lastTickOutcome: 'user_recent_activity', tickCount: 8,
       queue: { source: 'gate_status', waiting: 0, userWaiting: 0, running: 0, swapping: false, etaS: 0 },
