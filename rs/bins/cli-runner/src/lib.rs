@@ -98,6 +98,8 @@ struct Inner {
     /// Held while a turn or sign-in is registered, while a home is claimed for removal, and while a cancel checks its id and reaches the sidecar, so a cancel meant for
     /// a turn that just ended can never reach the account's next turn (T2 #3975 L2).
     turn_gate: tokio::sync::Mutex<()>,
+    /// `true` once the start-up version probes are done: until then they may hold a CLI's only process slot.
+    probed: tokio::sync::watch::Sender<bool>,
 }
 
 /// The turn an account runs now.
@@ -248,6 +250,7 @@ pub async fn start(mut cfg: Config) -> std::io::Result<Handle> {
         closing: Mutex::new(Vec::new()),
         removals: Mutex::new(HashMap::new()),
         turn_gate: tokio::sync::Mutex::new(()),
+        probed: tokio::sync::watch::Sender::new(false),
     });
     let socket = inner.cfg.socket.clone();
     let key_file = inner.cfg.key_file.clone();
@@ -273,6 +276,7 @@ pub async fn start(mut cfg: Config) -> std::io::Result<Handle> {
             for cli in [Cli::Claude, Cli::Freebuff, Cli::Codex] {
                 inner.probe_version(cli).await;
             }
+            inner.probed.send_replace(true);
         })
     };
     let upkeep = {
@@ -463,6 +467,10 @@ impl Inner {
         };
         let started = Instant::now();
         let hash = account_hash(&cap.user_id);
+        // What takes a process slot waits for the version probes, so that just after start it is not refused as busy.
+        if matches!(cap.op, Op::Login | Op::Turn | Op::Refresh) {
+            let _ = self.probed.subscribe().wait_for(|done| *done).await;
+        }
         if cap.op == Op::Events {
             self.events(&mut write, &hash, &cap, &req).await;
             log(&hash, cap.cli, "events", None, started, 0);
