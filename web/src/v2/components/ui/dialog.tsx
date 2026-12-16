@@ -21,17 +21,25 @@ function DialogOverlay({ className, ...props }: React.ComponentProps<typeof Dial
 }
 
 // Dialogs fade and scale .98 -> 1 over --dur-base (C8).
-function DialogContent({ className, children, onOpenAutoFocus, onCloseAutoFocus, ...props }: React.ComponentProps<typeof DialogPrimitive.Content>) {
+// A dialog is never taller than the visible screen: it scrolls inside, and its header and Close stay put (a phone held sideways is 320px tall).
+// `pinnedClose={false}` is for a dialog that does not scroll itself and places Close in its own header row (the command palette).
+function DialogContent({ className, children, onOpenAutoFocus, onCloseAutoFocus, pinnedClose = true, ...props }: React.ComponentProps<typeof DialogPrimitive.Content> & { pinnedClose?: boolean }) {
   // Dialogs opened from code (no DialogTrigger) would drop focus on <body> when they close: hand it back to the opener.
   const focus = useFocusReturn(onOpenAutoFocus, onCloseAutoFocus);
   const t = useT();
+  const close = (
+    <DialogPrimitive.Close data-slot="dialog-close" className={cn('absolute flex size-8 items-center justify-center rounded-md bg-popover text-fg-muted hover:bg-hover hover:text-fg', pinnedClose ? '-top-2.5 -right-2.5' : 'top-3.5 right-3.5')}>
+      <XIcon className="size-4" />
+      <span className="sr-only">{t('common.close')}</span>
+    </DialogPrimitive.Close>
+  );
   return (
     <DialogPrimitive.Portal>
       <DialogOverlay />
       <DialogPrimitive.Content
         data-slot="dialog-content"
         className={cn(
-          'fixed top-1/2 left-1/2 z-overlay flex w-full max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col gap-4 rounded-xl bg-popover p-6 text-fg shadow-overlay duration-base',
+          'fixed top-overlay left-1/2 z-overlay flex max-h-overlay w-overlay max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col gap-4 overflow-y-auto overscroll-contain rounded-xl bg-popover p-6 text-fg shadow-overlay duration-base *:shrink-0',
           'data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-98 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-98',
           className,
         )}
@@ -39,17 +47,15 @@ function DialogContent({ className, children, onOpenAutoFocus, onCloseAutoFocus,
         {...props}
       >
         {children}
-        <DialogPrimitive.Close data-slot="dialog-close" className="absolute top-3.5 right-3.5 flex size-8 items-center justify-center rounded-md bg-popover text-fg-muted hover:bg-hover hover:text-fg">
-          <XIcon className="size-4" />
-          <span className="sr-only">{t('common.close')}</span>
-        </DialogPrimitive.Close>
+        {/* Last in the tab order, first on screen: a zero-height sticky row holds Close in the corner while the body scrolls under it. */}
+        {pinnedClose ? <div data-slot="dialog-close-pin" className="sticky top-0 z-overlay order-first -mb-4 h-0">{close}</div> : close}
       </DialogPrimitive.Content>
     </DialogPrimitive.Portal>
   );
 }
 
 function DialogHeader({ className, ...props }: React.ComponentProps<'div'>) {
-  return <div className={cn('flex flex-col gap-1', className)} {...props} />;
+  return <div data-slot="dialog-header" className={cn('sticky -top-6 z-sticky -mx-6 -mt-6 -mb-2 flex flex-col gap-1 bg-inherit pt-6 pr-12 pb-2 pl-6', className)} {...props} />;
 }
 function DialogFooter({ className, ...props }: React.ComponentProps<'div'>) {
   return <div className={cn('flex justify-end gap-2', className)} {...props} />;

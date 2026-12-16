@@ -670,9 +670,9 @@ function CliSignInSheet({ provider, title, account, onClose, onProvider, reload,
   const ended = phase === 'ended' || phase === 'failed';
   return (
     <Dialog open onOpenChange={(o) => { if (!o) onClose(); }}>
-      <DialogContent data-cli-sheet={cli} className="max-h-sheet max-w-2xl overflow-y-auto">
+      <DialogContent data-cli-sheet={cli} className="max-w-2xl">
         <DialogHeader>
-          <DialogTitle className="pr-8">{t('ai.cli.sheet.title', { provider: title })}</DialogTitle>
+          <DialogTitle>{t('ai.cli.sheet.title', { provider: title })}</DialogTitle>
           <DialogDescription data-cli-member>{t('ai.cli.sheet.member', { account })}</DialogDescription>
         </DialogHeader>
         <ul className="flex flex-col gap-1 text-xs text-fg-muted">

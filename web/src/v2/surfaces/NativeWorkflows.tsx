@@ -493,7 +493,7 @@ export function NativeWorkflowsSurface() {
       {timed && <FlowTriggers key={timed.id} flow={timed} onClose={() => setTiming(null)} onChanged={reload} />}
 
       <Dialog open={editing !== null} onOpenChange={(open) => { if (!open) closeEditor(); }}>
-        <DialogContent className="max-h-dvh overflow-y-auto" data-flows-editor>
+        <DialogContent data-flows-editor>
           <DialogHeader>
             <DialogTitle>{editing?.id ? t('agents.flows.edit.title') : t('agents.flows.new')}</DialogTitle>
             <DialogDescription>{t('agents.flows.edit.hint')}</DialogDescription>

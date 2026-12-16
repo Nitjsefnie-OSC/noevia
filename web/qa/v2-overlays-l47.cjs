@@ -1,0 +1,130 @@
+#!/usr/bin/env node
+// L47 mobile and landscape sweep. Playwright against the built app and the synthetic stub server: on a phone held sideways (568x320), on an upright
+// phone and on two desktop screens, every dialog and sheet fits with Close on it, and keeps it there when the content is far taller than the screen;
+// bottom drawers fit too; on the phone held sideways the empty chat's composer is fully above the bottom bar and a deep link does not push the app frame.
+//   npm run build && QA_SHOTS=<dir> node qa/v2-overlays-l47.cjs
+'use strict';
+const path = require('node:path');
+const fs = require('node:fs');
+const { spawn } = require('node:child_process');
+
+const ROOT = path.join(__dirname, '..');
+const DIST = path.resolve(process.env.QA_DIST || path.join(ROOT, 'dist'));
+const SHOTS = process.env.QA_SHOTS ? path.join(process.env.QA_SHOTS, 'overlays') : '';
+const PORT = Number(process.env.QA_PORT || 4749);
+const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
+const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1';
+
+let failed = 0;
+const check = (ok, m) => { if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL'}: ${m}`); };
+
+const button = (name) => async (p) => p.getByRole('button', { name, exact: typeof name === 'string' }).filter({ visible: true }).first().click();
+const menu = (trigger, item) => async (p) => { await button(trigger)(p); await p.getByRole('menuitem', { name: item }).click(); };
+const more = (tile) => async (p) => { await p.locator('nav[data-phone-tabs] button').last().click(); if (tile) await p.locator('[data-slot="drawer-content"]').getByRole('button', { name: tile }).first().click(); };
+
+const PHONES = [[568, 320], [390, 844]];
+const DESKTOPS = [[1280, 720], [1440, 900]];
+const DIALOG_SIZES = [...PHONES, ...DESKTOPS];
+// [name, address, what opens it, kind, sizes (default: all four for a dialog, the phones for a drawer)]
+const CASES = [
+  ['command palette', '#/chat', async (p) => p.keyboard.press('Control+k'), 'dialog'],
+  ['new project', '#/projects', button(/^New project$/), 'dialog'],
+  ['diary new file', '#/diary/files', button('New file'), 'dialog'],
+  ['diary trash', '#/diary/files', button('Trash'), 'dialog'],
+  ['diary import and export', '#/diary/files', button('Import or export'), 'dialog'],
+  ['add provider', '#/ai', button(/Add provider/), 'dialog'],
+  ['subscription sign-in', '#/settings/providers', async (p) => p.locator('[data-cli-signin]').filter({ visible: true }).first().click(), 'dialog'],
+  ['new assistant', '#/assistants', button(/New assistant/), 'dialog'],
+  ['new space', '#/spaces', button(/New Space/), 'dialog'],
+  ['run panel sheet', '#/agents', button(/^Show /), 'sheet', [[900, 320], [900, 700]]],
+  ['engine sheet', '#/chat', async (p) => p.locator('[data-engine-entry] button').first().click(), 'sheet', DESKTOPS],
+  ['more drawer', '#/chat', more(), 'drawer'],
+  ['tools drawer', '#/chat', button('Tools'), 'drawer'],
+  ['engine drawer', '#/chat', async (p) => { await more()(p); await p.locator('[data-more-engine]').click(); }, 'drawer'],
+  ['diary calendar drawer', '#/diary', button(/This month/), 'drawer'],
+];
+
+const measure = (p, kind) => p.evaluate((kind) => {
+  const sel = { dialog: '[data-slot="dialog-content"]', sheet: '[data-slot="sheet-content"]', drawer: '[data-slot="drawer-content"]', alert: '[data-slot="alert-dialog-content"]' }[kind];
+  const e = [...document.querySelectorAll(sel)].at(-1);
+  if (!e) return null;
+  const box = (n) => { if (!n) return null; const r = n.getBoundingClientRect(); const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return { l: Math.round(r.left), t: Math.round(r.top), r: Math.round(r.right), b: Math.round(r.bottom), inside: r.left >= -1 && r.top >= -1 && r.right <= innerWidth + 1 && r.bottom <= innerHeight + 1, hit: !!hit && (n === hit || n.contains(hit)) }; };
+  const title = e.querySelector('h1,h2');
+  const header = e.querySelector('[data-slot="dialog-header"]');
+  return { box: box(e), close: box(e.querySelector('[data-slot="dialog-close"], [data-slot="sheet-close"], [data-engine-drawer-close]')), title: header && title ? box(title) : null, scrolls: e.scrollHeight > e.clientHeight + 1 };
+}, kind);
+
+(async () => {
+  const server = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(PORT)], { env: { ...process.env, QA_DIST: DIST, QA_AI_PANE: '1', QA_CLI_RUNNER: '1', AGENTS_BACKEND: '1', QA_AGENT_STATES: '1', QA_ROLES: '1', QA_SLOTS: '1' }, stdio: ['ignore', 'ignore', 'inherit'] });
+  let browser;
+  try {
+    const base = `http://127.0.0.1:${PORT}`;
+    for (let i = 0; i < 100; i++) { try { if ((await fetch(`${base}/api/ready`)).status < 500) break; } catch { /* not yet */ } await new Promise((r) => setTimeout(r, 100)); }
+    browser = await chromium.launch(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {});
+    if (SHOTS) fs.mkdirSync(SHOTS, { recursive: true });
+    const open = async ([w, h]) => {
+      const touch = w < 1000;
+      const ctx = await browser.newContext({ viewport: { width: w, height: h }, reducedMotion: 'reduce', ...(touch ? { isMobile: true, hasTouch: true, deviceScaleFactor: 2, userAgent: UA } : {}) });
+      const login = await ctx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
+      if (login.status() !== 200) throw new Error(`login ${login.status()}`);
+      const p = await ctx.newPage(); p.setDefaultTimeout(6000);
+      return { ctx, p };
+    };
+
+    for (const [name, hash, act, kind, sizes = kind === 'drawer' ? PHONES : DIALOG_SIZES] of CASES) for (const size of sizes) {
+      const { ctx, p } = await open(size);
+      const at = `${size.join('x')} ${name}`;
+      try {
+        await p.goto(`${base}/ui-v2.html${hash}`); await p.waitForTimeout(800);
+        await act(p); await p.waitForTimeout(600);
+        let m = await measure(p, kind);
+        check(!!m, `${at}: opens`);
+        if (!m) continue;
+        if (SHOTS) await p.screenshot({ path: path.join(SHOTS, `${name.replace(/ /g, '-')}-${size.join('x')}.png`) });
+        check(m.box.inside, `${at}: fits the screen (${JSON.stringify(m.box)})`);
+        if (kind === 'drawer') continue;
+        if (kind !== 'alert') check(!!m.close && m.close.inside && m.close.hit, `${at}: Close is on screen and on top (${JSON.stringify(m.close)})`);
+        // Far more content than any screen holds, then scroll to the end of it: Close and the heading must not move away.
+        await p.evaluate((kind) => {
+          const e = [...document.querySelectorAll(kind === 'sheet' ? '[data-slot="sheet-content"]' : '[data-slot="dialog-content"]')].at(-1);
+          if (e.matches('.palette')) return;
+          // A sheet that draws its own Close (the engine drawer) also owns its scroller: the content grows inside that one.
+          const own = kind === 'sheet' && !e.querySelector('[data-slot="sheet-close"]');
+          const into = own ? [...e.querySelectorAll('*')].find((c) => /(auto|scroll)/.test(getComputedStyle(c).overflowY)) ?? e : e;
+          const tall = document.createElement('div'); tall.style.height = '1200px'; tall.style.flexShrink = '0'; tall.textContent = 'tall'; into.appendChild(tall);
+          into.scrollTop = into.scrollHeight;
+        }, kind);
+        await p.waitForTimeout(200);
+        m = await measure(p, kind);
+        if (SHOTS) await p.screenshot({ path: path.join(SHOTS, `${name.replace(/ /g, '-')}-${size.join('x')}-scrolled.png`) });
+        check(m.box.inside, `${at}: still fits with tall content`);
+        check(!!m.close && m.close.inside && m.close.hit, `${at}: Close stays put after scrolling to the end (${JSON.stringify(m.close)})`);
+        if (m.title) check(m.title.inside && m.title.hit, `${at}: the heading stays put (${JSON.stringify(m.title)})`);
+      } catch (err) { check(false, `${at}: ${err.message.split('\n')[0]}`); }
+      finally { await ctx.close(); }
+    }
+
+    // The empty chat: every composer button is above the bottom bar and tappable.
+    {
+      const { ctx, p } = await open(PHONES[0]);
+      await p.goto(`${base}/ui-v2.html#/chat`); await p.waitForTimeout(1000);
+      const bar = await p.locator('nav[data-phone-tabs]').boundingBox();
+      for (const name of ['Attach files or pictures', 'Tools', 'Send']) {
+        const b = await p.getByRole('button', { name, exact: true }).first().boundingBox();
+        check(!!b && b.y + b.height <= bar.y + 1, `568x320 chat: ${name} sits above the bottom bar (${b && Math.round(b.y + b.height)} <= ${Math.round(bar.y)})`);
+      }
+      const tabs = await p.locator('nav[data-phone-tabs] button').evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().height)));
+      check(tabs.every((h) => h >= 44), `568x320 bottom bar: targets stay 44px (${tabs.join(',')})`);
+      if (SHOTS) await p.screenshot({ path: path.join(SHOTS, 'chat-empty.png') });
+      // Opening a section by address must scroll the page, not the app frame.
+      await p.goto(`${base}/ui-v2.html#/ai`); await p.waitForTimeout(1500);
+      const frame = await p.evaluate(() => ({ bar: Math.round(innerHeight - document.querySelector('nav[data-phone-tabs]').getBoundingClientRect().bottom), top: Math.round(document.querySelector('.top').getBoundingClientRect().top) }));
+      check(Math.abs(frame.bar) <= 1 && frame.top === 0, `568x320 #/ai: the app frame stays put (${JSON.stringify(frame)})`);
+      if (SHOTS) await p.screenshot({ path: path.join(SHOTS, 'models-link.png') });
+      await ctx.close();
+    }
+  } catch (err) { check(false, err.stack || String(err)); }
+  finally { if (browser) await browser.close(); server.kill(); }
+  console.log(failed ? `${failed} FAILED` : 'ALL PASS');
+  process.exit(failed ? 1 : 0);
+})();
