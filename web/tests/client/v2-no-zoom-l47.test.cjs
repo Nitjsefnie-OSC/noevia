@@ -21,5 +21,9 @@ test('pinch-zoom is never disabled', () => {
   for (const file of [path.join(WEB, 'ui-v2.html'), path.join(WEB, 'public', 'layout-mode.js')]) {
     assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /user-scalable\s*=\s*(no|0)|maximum-scale/i, file);
   }
-  assert.doesNotMatch(css, /touch-action: (none|pan-x pan-y);[^}]*\}\s*\/\* page/);
+  // No rule for the page itself may switch touch gestures off, or limit them to panning.
+  for (const [rule, selectors, body] of css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    if (!selectors.split(',').some((one) => /^\s*(\*|body\b[^\s>~+]*|(html|:root)\b[^\s>~+]*(\s+body\b[^\s>~+]*)?)\s*$/.test(one))) continue;
+    assert.doesNotMatch(body, /touch-action:\s*(none|pan-)/, rule);
+  }
 });

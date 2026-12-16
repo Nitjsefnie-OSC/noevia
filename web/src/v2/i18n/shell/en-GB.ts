@@ -145,7 +145,7 @@ export const EN_GB_SHELL = {
   "settingsPage.serviceTokens": "Service tokens",
   "shell.simple.navAria": "Simple navigation",
   "shell.make.title": "Make",
-  "shell.make.lede": "Start a new chat, project, note or task from one place.",
+  "shell.make.lede": "Start something: a chat, a page, a project or a task.",
   "shell.make.searchPlaceholder": "Search what to make",
   "shell.make.getStarted": "Get started",
     "shell.make.channelsTitle": "Channels",
