@@ -2868,6 +2868,7 @@ dependencies = [
  "rustix",
  "rustls",
  "s3-sign",
+ "sandbox-model-proxy",
  "secret-envelope",
  "secrets-rotate",
  "serde",
@@ -3922,6 +3923,18 @@ name = "sandbox-bridge-wasm"
 version = "0.1.0"
 dependencies = [
  "sandbox-bridge",
+]
+
+[[package]]
+name = "sandbox-model-proxy"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

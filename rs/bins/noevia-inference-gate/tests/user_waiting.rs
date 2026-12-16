@@ -65,7 +65,11 @@ async fn the_agent_token_reads_only_the_count_of_people_waiting() {
     spawn_chat(&gate, "user", USER_SECRET, 2);
     tokio::time::sleep(Duration::from_millis(150)).await;
     let one = ask().await;
-    assert_eq!(one, serde_json::json!({ "userWaiting": 1 }), "exactly the count: {one}");
+    assert_eq!(
+        one,
+        serde_json::json!({ "userWaiting": 1 }),
+        "exactly the count: {one}"
+    );
     assert_eq!(one.as_object().unwrap().len(), 1);
 }
 
@@ -79,7 +83,10 @@ async fn the_admin_token_may_read_it_and_every_other_credential_may_not() {
         .await
         .unwrap();
     assert_eq!(admin.status().as_u16(), 200);
-    assert_eq!(json_of(admin).await, serde_json::json!({ "userWaiting": 0 }));
+    assert_eq!(
+        json_of(admin).await,
+        serde_json::json!({ "userWaiting": 0 })
+    );
     let none = client().get(gate.url(PATH)).send().await.unwrap();
     assert_eq!(none.status().as_u16(), 401, "no token");
     for (name, value) in [
@@ -87,7 +94,12 @@ async fn the_admin_token_may_read_it_and_every_other_credential_may_not() {
         ("x-noevia-class-token", "wrong-token"),
         ("x-noevia-gate-admin", "wrong-admin"),
     ] {
-        let r = client().get(gate.url(PATH)).header(name, value).send().await.unwrap();
+        let r = client()
+            .get(gate.url(PATH))
+            .header(name, value)
+            .send()
+            .await
+            .unwrap();
         let status = r.status().as_u16();
         let body = r.text().await.unwrap();
         assert!(status == 403 || status == 401, "{name}: {status}");
@@ -135,4 +147,37 @@ async fn the_endpoint_is_rate_limited() {
         .await
         .unwrap();
     assert_eq!(r.status().as_u16(), 200, "a new second, a new window");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn user_active_is_true_while_a_person_is_answered_and_needs_the_same_token() {
+    let (_router, gate) = setup().await;
+    let gate = Arc::new(gate);
+    let ask = || async {
+        let resp = client()
+            .get(gate.url("/gate/v1/user-active"))
+            .header("x-noevia-class-token", AGENT_SECRET)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 200);
+        json_of(resp).await
+    };
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(ask().await, serde_json::json!({ "userActive": false }));
+    // Running, not waiting: the slot is free, so the count of people waiting stays zero.
+    spawn_chat(&gate, "user", USER_SECRET, 20);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(ask().await, serde_json::json!({ "userActive": true }));
+    for (value, want) in [(None, 401), (Some(USER_SECRET), 403), (Some("wrong"), 403)] {
+        let mut req = client().get(gate.url("/gate/v1/user-active"));
+        if let Some(v) = value {
+            req = req.header("x-noevia-class-token", v);
+        }
+        assert_eq!(
+            req.send().await.unwrap().status().as_u16(),
+            want,
+            "{value:?}"
+        );
+    }
 }

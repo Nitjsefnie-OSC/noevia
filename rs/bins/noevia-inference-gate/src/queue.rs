@@ -325,20 +325,54 @@ const USER_WAITING_PER_SECOND: u32 = 20;
 /// prompts or models. No credential is a 401; any other credential (the user lane's included) is a
 /// 403, and the endpoint is not part of the admin surface. Rate limited: past the limit, a 429.
 pub(crate) fn user_waiting_endpoint(gate: &Arc<Gate>, headers: &HeaderMap) -> Response {
+    let now = match admit_reader(gate, headers) {
+        Ok(now) => now,
+        Err(refused) => return *refused,
+    };
+    let waiting = gate.lock().sched.queue_status(now).user_waiting;
+    number(serde_json::json!({ "userWaiting": waiting }))
+}
+
+/// `GET /gate/v1/user-active`: whether a person is using the models, and nothing else.
+pub(crate) const USER_ACTIVE_PATH: &str = "/gate/v1/user-active";
+
+/// What a sandboxed agent needs to free the GPU for its owner: a person who is being answered is
+/// not "waiting". Same readers and rate window as [`user_waiting_endpoint`]; the body is
+/// `{"userActive": <bool>}`.
+pub(crate) fn user_active_endpoint(gate: &Arc<Gate>, headers: &HeaderMap) -> Response {
+    let now = match admit_reader(gate, headers) {
+        Ok(now) => now,
+        Err(refused) => return *refused,
+    };
+    let active = gate.lock().sched.owner_busy(now);
+    number(serde_json::json!({ "userActive": active }))
+}
+
+fn number(body: serde_json::Value) -> Response {
+    let mut response = respond::json(200, &body);
+    response.headers_mut().insert(
+        "cache-control",
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    response
+}
+
+/// Check the reader's credential and rate window; `Ok` is the gate's time of this read.
+fn admit_reader(gate: &Arc<Gate>, headers: &HeaderMap) -> Result<u64, Box<Response>> {
     let refuse = |status: u16, code: &str, message: &str| {
-        respond::json(
+        Box::new(respond::json(
             status,
             &serde_json::json!({ "error": { "code": code, "message": message, "type": "gate_error", "retryable": status == 429 } }),
-        )
+        ))
     };
     let given = single(headers, CLASS_TOKEN_HEADER);
     let admin = gate.admin(headers);
     if given.is_none() && !admin {
-        return refuse(
+        return Err(refuse(
             401,
             "token_required",
             "This endpoint needs the agent token.",
-        );
+        ));
     }
     let lane = if given.is_some() {
         lane_of_request(gate, headers)
@@ -351,13 +385,21 @@ pub(crate) fn user_waiting_endpoint(gate: &Arc<Gate>, headers: &HeaderMap) -> Re
         Lane::HermesAgent => 1,
         Lane::User | Lane::Unproven if admin => 2,
         Lane::User | Lane::Unproven => {
-            return refuse(403, "forbidden", "This token may not read this endpoint.");
+            return Err(refuse(
+                403,
+                "forbidden",
+                "This token may not read this endpoint.",
+            ));
         }
     };
     let now = gate.now();
     let mut inner = gate.lock();
     let Some(window) = inner.uw_windows.get_mut(reader) else {
-        return refuse(403, "forbidden", "This token may not read this endpoint.");
+        return Err(refuse(
+            403,
+            "forbidden",
+            "This token may not read this endpoint.",
+        ));
     };
     if now.saturating_sub(window.0) >= 1000 {
         *window = (now, 0);
@@ -372,17 +414,10 @@ pub(crate) fn user_waiting_endpoint(gate: &Arc<Gate>, headers: &HeaderMap) -> Re
         response
             .headers_mut()
             .insert("retry-after", axum::http::HeaderValue::from_static("1"));
-        return response;
+        return Err(response);
     }
     window.1 += 1;
-    let waiting = inner.sched.queue_status(now).user_waiting;
-    drop(inner);
-    let mut response = respond::json(200, &serde_json::json!({ "userWaiting": waiting }));
-    response.headers_mut().insert(
-        "cache-control",
-        axum::http::HeaderValue::from_static("no-store"),
-    );
-    response
+    Ok(now)
 }
 
 /// Seconds, rounded up, or `null`.
