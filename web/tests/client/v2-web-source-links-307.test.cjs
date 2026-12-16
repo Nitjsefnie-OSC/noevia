@@ -130,7 +130,7 @@ test('web#307: a prefetched search marked public shows the Sources row and linke
   await withDom(server, { hash: '#/chat/c1', role: 'member', handler: world(prefetchEvents({ public: true }), [], store) }, async (d) => {
     await ask(d);
     await d.waitFor(() => sourceSites(d).length, { what: 'the Sources row' });
-    assert.deepEqual(sourceSites(d), ['herodevs.com', 'nodejs.org']);
+    assert.deepEqual(sourceSites(d), ['Node.js EOL dates', 'Previous releases']);
     assert.equal(d.qa(`${SOURCES} a`).every((a) => a.getAttribute('rel') === 'noopener noreferrer' && a.getAttribute('target') === '_blank'), true);
     await d.waitFor(() => Array.isArray(store.history) && store.history.some((m) => m.role === 'assistant' && m.toolCalls?.length), { what: 'the saved transcript' });
   });
@@ -140,7 +140,7 @@ test('web#307: a prefetched search marked public shows the Sources row and linke
   await withDom(server, { hash: '#/chat/c1', role: 'member', handler: world([], store.history) }, async (d) => {
     await mountChat(d);
     await d.waitFor(() => sourceSites(d).length, { what: 'the Sources row after a reload' });
-    assert.deepEqual(sourceSites(d), ['herodevs.com', 'nodejs.org']);
+    assert.deepEqual(sourceSites(d), ['Node.js EOL dates', 'Previous releases']);
     await d.click(d.byText(`${CARDS} button`, 'Web search'));
     await d.waitFor(() => d.qa('a[data-tool-page]').length, { what: 'the page links in the reloaded card' });
     assert.deepEqual(d.qa('a[data-tool-page]').map((a) => a.getAttribute('href')), ['https://www.herodevs.com/blog-posts/node-eol', 'https://nodejs.org/en/about/previous-releases']);
