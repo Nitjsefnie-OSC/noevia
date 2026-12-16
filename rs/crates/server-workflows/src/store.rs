@@ -1,6 +1,8 @@
 //! `UI_DATA_DIR/workflows.db` (SQLite, WAL): the workflows, their runs and each run's steps.
-//! Every read and write is scoped to one user. A run keeps its own copy of each step's name and
-//! kind, so history stays readable after the workflow changes.
+//! Every read and write is scoped to one user, except what the scheduler and a webhook need to
+//! find their workflow ([`Store::due`], [`Store::hook`]). A run keeps its own copy of each step's
+//! name and kind, so history stays readable after the workflow changes. A webhook's secret is
+//! stored only as the digest the caller of [`Store::set_hook`] gives.
 
 use crate::definition::Definition;
 use crate::runner::{State, StepReport};
@@ -12,7 +14,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 pub const FILE: &str = "workflows.db";
-const SCHEMA: i64 = 1;
+const SCHEMA: i64 = 2;
 pub const MAX_PER_USER: i64 = 100;
 pub const KEPT_RUNS: i64 = 50;
 const MAX_STORED_CHARS: usize = 16_000;
@@ -35,6 +37,15 @@ CREATE TABLE IF NOT EXISTS run_steps(
   seq INTEGER NOT NULL, step_id TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL,
   state TEXT NOT NULL, attempts INTEGER NOT NULL, started_at INTEGER, ended_at INTEGER,
   output TEXT, error TEXT, PRIMARY KEY(run_id, seq));
+";
+
+/// Schema 2: when a workflow runs by itself (a schedule) and its webhook.
+const SCHEMA_2_SQL: &str = "
+ALTER TABLE workflows ADD COLUMN cron TEXT;
+ALTER TABLE workflows ADD COLUMN zone TEXT;
+ALTER TABLE workflows ADD COLUMN next_run_at INTEGER;
+ALTER TABLE workflows ADD COLUMN hook_hash TEXT;
+CREATE INDEX IF NOT EXISTS workflows_due ON workflows(next_run_at) WHERE next_run_at IS NOT NULL;
 ";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +83,32 @@ pub struct Workflow {
     pub template_id: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
+    pub schedule: Option<Schedule>,
+    pub has_hook: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Schedule {
+    pub cron: String,
+    pub timezone: String,
+    #[serde(rename = "nextRunAt")]
+    pub next_run_at: Option<i64>,
+}
+
+/// A schedule whose time has come.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Due {
+    pub user: String,
+    pub id: String,
+    pub cron: String,
+    pub zone: String,
+    pub at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hook {
+    pub user: String,
+    pub hash: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -109,6 +146,14 @@ fn new_id() -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
+/// A new webhook secret: 256 random bits.
+pub fn new_secret() -> String {
+    let mut b = [0u8; 32];
+    rand_core::OsRng.fill_bytes(&mut b);
+    let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    format!("nwh_{hex}")
+}
+
 fn stored(text: Option<&str>) -> Option<String> {
     text.map(|t| template::cap(t.to_string(), MAX_STORED_CHARS))
 }
@@ -128,7 +173,8 @@ fn run_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<Run> {
     })
 }
 
-const WORKFLOW_COLS: &str = "id,definition,enabled,template_id,created_at,updated_at";
+const WORKFLOW_COLS: &str =
+    "id,definition,enabled,template_id,created_at,updated_at,cron,zone,next_run_at,hook_hash IS NOT NULL";
 
 /// `None` for a definition this build cannot read (never guessed at).
 fn workflow_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Workflow>> {
@@ -136,6 +182,14 @@ fn workflow_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Workflow>> {
     let definition: String = r.get(1)?;
     let enabled: i64 = r.get(2)?;
     let (template_id, created_at, updated_at) = (r.get(3)?, r.get(4)?, r.get(5)?);
+    let (cron, zone): (Option<String>, Option<String>) = (r.get(6)?, r.get(7)?);
+    let next_run_at = r.get(8)?;
+    let schedule = cron.zip(zone).map(|(cron, timezone)| Schedule {
+        cron,
+        timezone,
+        next_run_at,
+    });
+    let has_hook: i64 = r.get(9)?;
     Ok(serde_json::from_str(&definition)
         .ok()
         .map(|definition| Workflow {
@@ -145,6 +199,8 @@ fn workflow_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Workflow>> {
             template_id,
             created_at,
             updated_at,
+            schedule,
+            has_hook: has_hook != 0,
         }))
 }
 
@@ -164,8 +220,13 @@ impl Store {
         if version > SCHEMA {
             return Err(Error::SchemaTooNew);
         }
-        if version < SCHEMA {
+        if version < 1 {
             tx.execute_batch(SCHEMA_SQL)?;
+        }
+        if version < 2 {
+            tx.execute_batch(SCHEMA_2_SQL)?;
+        }
+        if version < SCHEMA {
             tx.pragma_update(None, "user_version", SCHEMA)?;
         }
         tx.commit()?;
@@ -239,6 +300,88 @@ impl Store {
                 params![user, id, i64::from(enabled), now],
             )
             .map(|n| n > 0)
+        })
+    }
+
+    /// `(cron, zone, next run)`, or `None` to stop running on a schedule.
+    pub fn set_schedule(
+        &self,
+        user: &str,
+        id: &str,
+        schedule: Option<(&str, &str, i64)>,
+        now: i64,
+    ) -> Result<bool> {
+        let (cron, zone, next) = match schedule {
+            Some((cron, zone, next)) => (Some(cron), Some(zone), Some(next)),
+            None => (None, None, None),
+        };
+        self.with(|c| {
+            c.execute(
+                "UPDATE workflows SET cron=?3, zone=?4, next_run_at=?5, updated_at=?6 \
+                 WHERE user_id=?1 AND id=?2",
+                params![user, id, cron, zone, next, now],
+            )
+            .map(|n| n > 0)
+        })
+    }
+
+    /// Schedules of switched-on workflows whose time has come, oldest first.
+    pub fn due(&self, now: i64) -> Result<Vec<Due>> {
+        self.with(|c| {
+            let mut stmt = c.prepare(
+                "SELECT user_id,id,cron,zone,next_run_at FROM workflows \
+                 WHERE enabled=1 AND cron IS NOT NULL AND zone IS NOT NULL AND next_run_at<=?1 \
+                 ORDER BY next_run_at LIMIT 100",
+            )?;
+            let rows = stmt.query_map(params![now], |r| {
+                Ok(Due {
+                    user: r.get(0)?,
+                    id: r.get(1)?,
+                    cron: r.get(2)?,
+                    zone: r.get(3)?,
+                    at: r.get(4)?,
+                })
+            })?;
+            rows.collect()
+        })
+    }
+
+    /// Moves a due schedule on before its run starts, so one time fires at most once. `false`
+    /// when someone else moved it, or the workflow was switched off meanwhile.
+    pub fn claim(&self, id: &str, at: i64, next: Option<i64>) -> Result<bool> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE workflows SET next_run_at=?3 WHERE id=?1 AND next_run_at=?2 AND enabled=1",
+                params![id, at, next],
+            )
+            .map(|n| n > 0)
+        })
+    }
+
+    /// The digest of the webhook secret, or `None` to remove the webhook.
+    pub fn set_hook(&self, user: &str, id: &str, hash: Option<&str>, now: i64) -> Result<bool> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE workflows SET hook_hash=?3, updated_at=?4 WHERE user_id=?1 AND id=?2",
+                params![user, id, hash, now],
+            )
+            .map(|n| n > 0)
+        })
+    }
+
+    pub fn hook(&self, id: &str) -> Result<Option<Hook>> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT user_id,hook_hash FROM workflows WHERE id=?1 AND hook_hash IS NOT NULL",
+                params![id],
+                |r| {
+                    Ok(Hook {
+                        user: r.get(0)?,
+                        hash: r.get(1)?,
+                    })
+                },
+            )
+            .optional()
         })
     }
 

@@ -25,6 +25,8 @@ export interface Flow {
   inputs: FlowInput[];
   steps: { id: string; name: string; kind: string }[];
   lastRun: FlowRun | null;
+  schedule: { cron: string; timezone: string; nextRunAt: number | null } | null;
+  hasHook: boolean;
 }
 
 export interface FlowStepRun {
@@ -98,6 +100,24 @@ export async function deleteFlow(id: string): Promise<void> {
 export async function runFlow(id: string, input: Record<string, string>): Promise<string> {
   const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   return (await flowsFetch<{ runId: string }>(`${one(id)}/run`, 'POST', { input, timezone })).runId;
+}
+
+export async function setFlowEnabled(id: string, enabled: boolean): Promise<void> {
+  await flowsFetch(`${one(id)}/enabled`, 'POST', { enabled });
+}
+
+/** `cron: null` removes the timetable. */
+export async function setFlowSchedule(id: string, cron: string | null, timezone: string): Promise<void> {
+  await flowsFetch(`${one(id)}/schedule`, 'PUT', { cron, timezone });
+}
+
+/** A new secret for the workflow's web address. It is only ever returned here. */
+export async function createFlowHook(id: string): Promise<{ secret: string; path: string }> {
+  return flowsFetch(`${one(id)}/hook`, 'POST', {});
+}
+
+export async function removeFlowHook(id: string): Promise<void> {
+  await flowsFetch(`${one(id)}/hook`, 'DELETE');
 }
 
 export async function cancelFlowRun(runId: string): Promise<void> {

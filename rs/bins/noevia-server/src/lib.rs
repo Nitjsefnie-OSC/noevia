@@ -1038,6 +1038,7 @@ impl App {
             })
         });
         let agents = agents_runner::Service::from_config(&config);
+        let flows = flows::Service::from_config(&config, agents.clone(), Arc::clone(&identity));
         Arc::new(App {
             approvals,
             turn_fences,
@@ -1100,7 +1101,7 @@ impl App {
                 identity::now_ms(),
             )),
             activity: chat_activity::Activity::new(config.data_dir.clone()),
-            flows: flows::Service::from_config(&config, agents.clone()),
+            flows,
             agents,
             reasoning_settings: Arc::new(tokio::sync::Semaphore::new(4)),
             sampling_settings: Arc::new(tokio::sync::Semaphore::new(4)),

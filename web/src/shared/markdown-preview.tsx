@@ -235,6 +235,9 @@ export function MarkdownPreview({ text, internalLink, wikiLink, properties = fal
   const splitter = autolink ? new RegExp(INLINE_TOKENS.source.replace(/\)$/, () => `|${BARE_URL})`), 'g') : INLINE_TOKENS;
   const inline = (line: string, inCell = false) =>
     line.split(splitter).map((part, i) => {
+      // Unmatched plain-text segments occupy even indices (splitter has one capture group);
+      // they must never enter markdown token branches (e.g. plain `[INFO]` or `![tag]` text, #4046).
+      if (i % 2 === 0) return inCellBreaks(part, i, inCell);
       // Escapes the Diary sidecar writes inside saved prose so it cannot become entry structure
       // (#803): `\*\*` and `<\!--` show as the literal characters. Plain text only, never HTML (#835).
       // The sidecar also escapes a role label's `**` on the first line, so `\*\*Assistant:**` can follow
@@ -250,7 +253,9 @@ export function MarkdownPreview({ text, internalLink, wikiLink, properties = fal
       // was treated as a link (#390).
       if (part.startsWith('![')) {
         const split = part.indexOf('](');
-        return <MarkdownImage key={i} alt={part.slice(2, split)} src={part.slice(split + 2, -1)} />;
+        if (split !== -1 && part.endsWith(')')) {
+          return <MarkdownImage key={i} alt={part.slice(2, split)} src={part.slice(split + 2, -1)} />;
+        }
       }
       if (wikiLink && part.startsWith('[[') && part.endsWith(']]')) {
         const body = part.slice(2, -2);
@@ -269,13 +274,15 @@ export function MarkdownPreview({ text, internalLink, wikiLink, properties = fal
       if (part.startsWith('`')) return <code key={i}>{part.slice(1, -1)}</code>;
       if (part.startsWith('[')) {
         const split = part.indexOf('](');
-        const label = part.slice(1, split);
-        const href = part.slice(split + 2, -1);
-        if (!SAFE_LINK.test(href)) {
-          const open=internalLink?.(href);
-          return open ? <button key={i} className="diary-markdown-link" onClick={open}>{label}</button> : <span key={i}>{label} ({href})</span>;
+        if (split !== -1 && part.endsWith(')')) {
+          const label = part.slice(1, split);
+          const href = part.slice(split + 2, -1);
+          if (!SAFE_LINK.test(href)) {
+            const open=internalLink?.(href);
+            return open ? <button key={i} className="diary-markdown-link" onClick={open}>{label}</button> : <span key={i}>{label} ({href})</span>;
+          }
+          return <a key={i} href={href} target="_blank" rel="noopener noreferrer nofollow">{inCellBreaks(label, i, inCell)}</a>;
         }
-        return <a key={i} href={href} target="_blank" rel="noopener noreferrer nofollow">{inCellBreaks(label, i, inCell)}</a>;
       }
       if (autolink && /^https?:\/\//i.test(part)) {
         const { url, tail } = splitUrlTail(part);
