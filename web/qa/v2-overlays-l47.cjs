@@ -130,6 +130,15 @@ const measure = (p, kind) => p.evaluate((kind) => {
       const room = await p.evaluate(() => Math.round(document.querySelector('.composer').getBoundingClientRect().top - document.querySelector('.top').getBoundingClientRect().bottom));
       check(room >= 120, `568x320 conversation: room left to read (${room}px)`);
       if (SHOTS) await p.screenshot({ path: path.join(SHOTS, 'chat-conversation.png') });
+      // The diary's month picker: all twelve months can be tapped without scrolling.
+      await p.goto(`${base}/ui-v2.html#/diary`); await p.waitForTimeout(1200);
+      try {
+        await p.locator('.journal-heading').click(); await p.waitForTimeout(500);
+        const months = await p.locator('.journal-months button').evaluateAll((els) => els.map((e) => { const r = e.getBoundingClientRect(); const box = e.closest('.journal-picker').getBoundingClientRect(); return r.top >= box.top - 1 && r.bottom <= box.bottom + 1 && r.top >= -1 && r.bottom <= innerHeight + 1 && r.height >= 44; }));
+        check(months.length === 12 && months.every(Boolean), `568x320 diary month picker: all twelve months are on screen (${months.filter(Boolean).length}/${months.length})`);
+        if (SHOTS) await p.screenshot({ path: path.join(SHOTS, 'diary-month-picker.png') });
+        await p.keyboard.press('Escape');
+      } catch (err) { check(false, `568x320 diary month picker: ${err.message.split('\n')[0]}`); }
       // Opening a section by address must scroll the page, not the app frame.
       await p.goto(`${base}/ui-v2.html#/ai`); await p.waitForTimeout(1500);
       const frame = await p.evaluate(() => ({ bar: Math.round(innerHeight - document.querySelector('nav[data-phone-tabs]').getBoundingClientRect().bottom), top: Math.round(document.querySelector('.top').getBoundingClientRect().top) }));

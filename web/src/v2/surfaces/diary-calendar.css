@@ -36,8 +36,6 @@
 .journal-filename { font-size: var(--text-sm); color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .journal-picker .journal-toolbar { justify-content: space-between; }
 .journal-months { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
-/* A phone held sideways leaves the picker about 150px: two rows of six months fit where four rows of three did not. */
-@media (max-height: 30rem) { .journal-months { grid-template-columns: repeat(6, minmax(0, 1fr)); } }
 .journal-status, .journal-legend, .journal-days > span { font-size: var(--text-sm); color: var(--text-muted); }
 .journal-status { min-height: 44px; flex-wrap: nowrap; }
 .journal-status > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
