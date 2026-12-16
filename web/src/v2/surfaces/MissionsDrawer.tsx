@@ -6,7 +6,7 @@ import { Sheet, SheetContent, SheetDescription, SheetTitle } from '../components
 import { cn } from '../lib/utils';
 import { plainError } from '../lib/errors';
 import {
-  fetchCommitFiles, fetchHistory, MissionsApiError, revertCommit, shortSha,
+  fetchCommitFiles, fetchHistory, MissionsApiError, newKey, revertCommit, shortSha,
   type CommitFile, type ToolCommit, type ToolHistory,
 } from '../data/missions-api';
 import { useT } from '../i18n';
@@ -17,9 +17,20 @@ import '../i18n/common';
 /** A commit linked from an old letter may be several pages back; this many pages are read looking for it. */
 const MAX_PAGES_TO_FIND = 10;
 
+/** File headers only come before the first hunk, so a changed line that itself starts `++` or `--` keeps its colour. */
+function diffClasses(lines: string[]): (string | undefined)[] {
+  const hunk = lines.findIndex((l) => l.startsWith('@@'));
+  return lines.map((l, i) => {
+    if (i < hunk || (hunk < 0 && (l.startsWith('+++') || l.startsWith('---')))) return undefined;
+    return l.startsWith('+') ? 'a' : l.startsWith('-') ? 'd' : undefined;
+  });
+}
+
 /** The exact lines a commit changed. Plain text nodes only: a patch is whatever an agent wrote. */
 function FileDiff({ file }: { file: CommitFile }) {
   const t = useT();
+  const lines = file.patch?.split('\n') ?? [];
+  const classes = diffClasses(lines);
   return (
     <div data-commit-file={file.path} className="flex min-w-0 flex-col gap-1">
       <p className="flex min-w-0 items-baseline gap-2 text-xs">
@@ -30,9 +41,7 @@ function FileDiff({ file }: { file: CommitFile }) {
       </p>
       {file.patch === null ? <p className="text-xs text-fg-muted">{t('agents.missions.binary')}</p> : (
         <pre className="diff" aria-label={file.path} tabIndex={0}>
-          {file.patch.split('\n').map((line, i) => (
-            <span key={i} className={line.startsWith('+') && !line.startsWith('+++') ? 'a' : line.startsWith('-') && !line.startsWith('---') ? 'd' : undefined}>{line}{'\n'}</span>
-          ))}
+          {lines.map((line, i) => <span key={i} className={classes[i]}>{line}{'\n'}</span>)}
         </pre>
       )}
       {file.truncated && <p className="text-xs text-fg-muted">{t('agents.missions.truncated')}</p>}
@@ -79,7 +88,15 @@ export function ToolDrawer({ tool, sha, onOpenCommit, onClose, onReverted }: {
   const [history, setHistory] = useState<ToolHistory | null>(null);
   const [loadError, setLoadError] = useState<{ cause: unknown } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const [note, setNote] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
+  const [confirming, setConfirming] = useState<string | null>(null);
+  /** The result of an undo, shown on the commit it was asked for. */
+  const [note, setNote] = useState<{ sha: string; tone: 'ok' | 'err'; text: string } | null>(null);
+  /** Undone from this drawer, kept in case reading the history again fails. */
+  const [undoneHere, setUndoneHere] = useState<Record<string, string>>({});
+  const [listNote, setListNote] = useState<string | null>(null);
+  const keys = useRef<Record<string, string>>({});
+  const list = useRef<HTMLOListElement>(null);
+  const scrolledTo = useRef<string | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const epoch = useRef(0);
 
@@ -94,10 +111,11 @@ export function ToolDrawer({ tool, sha, onOpenCommit, onClose, onReverted }: {
       if (mine !== epoch.current) return;
       setHistory(next);
       setLoadError(null);
+      setListNote(find && next.next && !next.commits.some((c) => c.sha === find) ? t('agents.missions.furtherBack') : null);
     } catch (e) {
       if (mine === epoch.current) setLoadError({ cause: e });
     }
-  }, [tool]);
+  }, [tool, t]);
 
   // The address's commit is looked for when the drawer opens on a tool; opening another row later is already in the list.
   const wanted = useRef(sha);
@@ -106,9 +124,19 @@ export function ToolDrawer({ tool, sha, onOpenCommit, onClose, onReverted }: {
     setHistory(null);
     setNote(null);
     setBusy(null);
+    setConfirming(null);
     void load(wanted.current);
     return () => { epoch.current++; };
   }, [load]);
+
+  // A commit linked from a letter is brought on screen once, when it first appears in the list.
+  useEffect(() => {
+    if (!sha || !history || scrolledTo.current === sha) return;
+    const row = list.current?.querySelector(`[data-commit="${sha}"]`);
+    if (!row) return;
+    scrolledTo.current = sha;
+    row.scrollIntoView?.({ block: 'nearest' });
+  }, [sha, history]);
 
   const older = async () => {
     if (!history?.next || loadingOlder) return;
@@ -118,7 +146,7 @@ export function ToolDrawer({ tool, sha, onOpenCommit, onClose, onReverted }: {
       const page = await fetchHistory(tool, history.next);
       if (mine === epoch.current) setHistory((h) => (h ? { ...h, commits: [...h.commits, ...page.commits.filter((c) => !h.commits.some((x) => x.sha === c.sha))], next: page.next } : h));
     } catch (e) {
-      if (mine === epoch.current) setNote({ tone: 'err', text: plainError(e, t('agents.missions.loadFailed')) });
+      if (mine === epoch.current) setListNote(plainError(e, t('agents.missions.loadFailed')));
     } finally {
       setLoadingOlder(false);
     }
@@ -126,20 +154,32 @@ export function ToolDrawer({ tool, sha, onOpenCommit, onClose, onReverted }: {
 
   const undo = async (commit: ToolCommit) => {
     if (!history || busy) return;
+    setConfirming(null);
     setBusy(commit.sha);
     setNote(null);
+    const key = (keys.current[commit.sha] ??= newKey());
     try {
-      const done = await revertCommit(tool, commit.sha, history.head);
-      setNote({ tone: 'ok', text: t('agents.missions.undone', { sha: shortSha(done.revertSha) }) });
+      const done = await revertCommit(tool, commit.sha, history.head, key);
+      delete keys.current[commit.sha];
+      setUndoneHere((u) => ({ ...u, [commit.sha]: done.revertSha }));
+      setNote({ sha: commit.sha, tone: 'ok', text: t('agents.missions.undone', { sha: shortSha(done.revertSha) }) });
       onReverted();
-      await load(commit.sha);
     } catch (e) {
       const code = e instanceof MissionsApiError ? e.code : '';
-      setNote({ tone: 'err', text: code === 'head_moved' ? t('agents.missions.headMoved') : code === 'revert_conflict' ? t('agents.missions.conflict') : t('agents.missions.undoFailed') });
-      if (code === 'head_moved') { onReverted(); await load(null); }
+      const words = code === 'head_moved' ? t('agents.missions.headMoved') : code === 'revert_conflict' ? t('agents.missions.conflict')
+        : code === 'already_reverted' ? t('agents.missions.alreadyUndone') : code === 'tool_busy' ? t('agents.missions.toolBusy') : t('agents.missions.undoFailed');
+      setNote({ sha: commit.sha, tone: 'err', text: words });
+      onReverted();
     } finally {
+      // Whatever happened, even a lost answer, the list is read again before another undo.
+      await load(commit.sha);
       setBusy(null);
     }
+  };
+
+  const cancelUndo = (commitSha: string) => {
+    setConfirming(null);
+    window.setTimeout(() => list.current?.querySelector<HTMLElement>(`[data-revert="${commitSha}"]`)?.focus(), 0);
   };
 
   return (
@@ -148,7 +188,7 @@ export function ToolDrawer({ tool, sha, onOpenCommit, onClose, onReverted }: {
         <SheetTitle className="truncate pr-12">{t('agents.missions.historyFor', { tool })}</SheetTitle>
         <SheetDescription>{t('agents.missions.drawerHint')}</SheetDescription>
         <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 pb-4">
-          {note && <p role={note.tone === 'err' ? 'alert' : 'status'} data-revert-note={note.tone} className={cn('text-sm', note.tone === 'err' ? 'text-danger' : 'text-success')}>{note.text}</p>}
+          {listNote && <p role="status" data-history-note="" className="text-sm text-fg-muted">{listNote}</p>}
           {loadError && (
             <div role="alert" className="flex flex-col items-start gap-2 text-sm text-danger">
               <p>{plainError(loadError.cause, t('agents.missions.loadFailed'))}</p>
@@ -156,9 +196,12 @@ export function ToolDrawer({ tool, sha, onOpenCommit, onClose, onReverted }: {
             </div>
           )}
           {!history && !loadError && <p role="status" className="text-sm text-fg-muted">{t('common.loading')}</p>}
-          <ol className="flex flex-col gap-2">
+          <ol ref={list} className="flex flex-col gap-2">
             {history?.commits.map((c) => {
               const open = sha === c.sha;
+              const undoneBy = c.revertedBy ?? undoneHere[c.sha] ?? null;
+              const named = t('agents.missions.undoNamed', { message: c.message, sha: shortSha(c.sha) });
+              const mine = note?.sha === c.sha ? note : null;
               return (
                 <li key={c.sha} data-commit={c.sha} className="flex min-w-0 flex-col gap-2 rounded-lg bg-elevated px-3 py-2.5">
                   <button type="button" aria-expanded={open} onClick={() => onOpenCommit(open ? null : c.sha)} className="flex min-h-8 phone:min-h-touch min-w-0 flex-col items-start gap-1 rounded-md text-left">
@@ -173,11 +216,20 @@ export function ToolDrawer({ tool, sha, onOpenCommit, onClose, onReverted }: {
                     </span>
                   </button>
                   {open && <CommitFiles tool={tool} sha={c.sha} />}
-                  {c.revertable && (
-                    <Button type="button" size="sm" variant="outline" className="self-start" data-revert={c.sha} disabled={busy !== null} onClick={() => void undo(c)}>
+                  {undoneBy && mine?.tone !== 'ok' && <p data-commit-undone="" className="text-xs text-fg-muted">{t('agents.missions.undone', { sha: shortSha(undoneBy) })}</p>}
+                  {c.revertable && !undoneBy && confirming !== c.sha && (
+                    <Button type="button" size="sm" variant="outline" className="self-start" data-revert={c.sha} aria-label={named} disabled={busy !== null} onClick={() => { setNote(null); setConfirming(c.sha); }}>
                       <RotateCcw className="size-3.5" aria-hidden /> {busy === c.sha ? t('agents.missions.undoing') : t('agents.missions.undo')}
                     </Button>
                   )}
+                  {confirming === c.sha && !undoneBy && (
+                    <div role="group" aria-label={named} data-revert-confirm={c.sha} className="flex flex-wrap items-center gap-2">
+                      <p className="w-full text-xs text-fg-muted">{t('agents.missions.undoConfirm')}</p>
+                      <Button type="button" size="sm" autoFocus data-revert-yes="" disabled={busy !== null} onClick={() => void undo(c)}>{t('agents.missions.undoYes')}</Button>
+                      <Button type="button" size="sm" variant="ghost" data-revert-no="" onClick={() => cancelUndo(c.sha)}>{t('common.cancel')}</Button>
+                    </div>
+                  )}
+                  {mine && <p role={mine.tone === 'err' ? 'alert' : 'status'} data-revert-note={mine.tone} className={cn('text-sm', mine.tone === 'err' ? 'text-danger' : 'text-success')}>{mine.text}</p>}
                 </li>
               );
             })}

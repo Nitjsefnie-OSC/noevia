@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Browser check: Missions and tools against the stub server (QA_MISSIONS=1), desktop 1440 and phone 390. Letters and tools, a reply into the
-// session steer queue, the history drawer with its diff, one-click undo, and nothing offered while the switch is off.
+// Browser check: Missions and tools against the stub server (QA_MISSIONS=1), desktop 1440 and phone 390. Letters and tools, a reply the server
+// turns into a follow-up task, the history drawer with its diff, a confirmed undo, and nothing offered while the switch is off.
 //   npm run build && QA_SHOTS=<dir> node qa/v2-agent-missions.cjs
 'use strict';
 const path = require('node:path');
@@ -21,7 +21,7 @@ const freePort = () => new Promise((res, rej) => { const s = net.createServer();
 async function startStub(extra) {
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
-  const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST, AGENTS_BACKEND: '1', QA_AGENT_STATES: '1', QA_STEER_QUEUE: '1', ...extra }, stdio: 'ignore' });
+  const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST, AGENTS_BACKEND: '1', QA_AGENT_STATES: '1', ...extra }, stdio: 'ignore' });
   for (let i = 0; i < 100; i++) {
     try { if ((await fetch(`${base}/api/ready`)).status < 500) return { child, base }; } catch { /* not yet */ }
     await new Promise((r) => setTimeout(r, 100));
@@ -76,9 +76,10 @@ async function walk(browser, base, size) {
   await reply.locator('[data-letter-reply]').click();
   await reply.locator('input').fill('Add a total at the bottom');
   await reply.locator('[data-letter-send]').click();
-  await reply.locator('[data-reply-note="ok"]').waitFor({ state: 'visible', timeout: 10000 });
-  const queued = await p.evaluate(async () => (await (await fetch('/api/qa-steer-queue-log')).json()).queues.sess_missions?.map((i) => i.text) ?? []);
-  check(queued.includes('Add a total at the bottom'), `${size}: the reply is in the session's steer queue (${queued.length})`);
+  await reply.locator('[data-reply-note="task"]').waitFor({ state: 'visible', timeout: 10000 });
+  check(true, `${size}: the reply starts a follow-up task (${await reply.locator('[data-reply-note]').innerText()})`);
+  check((await overflow(p)) <= 1, `${size}: the reply adds no sideways scroll`);
+  await shot(p, `missions-${size}-replied`);
 
   await p.locator('[data-letter="l3"] [data-letter-change]').click();
   const drawer = p.locator('[data-tool-drawer="disk-report"]');
@@ -92,10 +93,14 @@ async function walk(browser, base, size) {
 
   const before = await drawer.locator('[data-commit]').count();
   await drawer.locator('[data-revert]').first().click();
+  await drawer.locator('[data-revert-confirm]').waitFor({ state: 'visible', timeout: 10000 });
+  check((await drawer.locator('[data-commit]').count()) === before, `${size}: the first press asks before anything changes`);
+  await shot(p, `missions-${size}-confirm`);
+  await drawer.locator('[data-revert-yes]').click();
   await drawer.locator('[data-revert-note]').waitFor({ state: 'visible', timeout: 10000 });
   check((await drawer.locator('[data-revert-note="ok"]').count()) === 1, `${size}: the undo is accepted (${await drawer.locator('[data-revert-note]').innerText()})`);
   await p.waitForTimeout(500);
-  check((await drawer.locator('[data-commit]').count()) === before + 1, `${size}: one click undoes a change with a new version`);
+  check((await drawer.locator('[data-commit]').count()) === before + 1, `${size}: a confirmed undo adds a new version`);
   await shot(p, `missions-${size}-undone`);
 
   await p.keyboard.press('Escape');

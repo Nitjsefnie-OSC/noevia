@@ -1,6 +1,6 @@
 'use strict';
-// PR 5b: Missions and tools. Letters from the agents, one tool's commit history with diffs and undo, and replies into the existing steer
-// queues. The backend is another lane's: these stubs follow the contract at the top of src/v2/data/missions-api.ts.
+// PR 5b: Missions and tools. Letters from the agents, one tool's commit history with diffs and undo, and replies the server delivers.
+// The backend is another lane's: these stubs follow the contract at the top of src/v2/data/missions-api.ts.
 if (!globalThis.DOMRect) {
   globalThis.DOMRect = class {
     constructor(x = 0, y = 0, w = 0, h = 0) {
@@ -19,8 +19,8 @@ test.after(async () => { await server.close(); });
 
 const sha = (c) => c.repeat(40);
 const [HEAD, MID, FIRST, UNDONE] = ['a', 'b', 'c', 'd'].map(sha);
-const commit = (id, message, extra = {}) => ({ sha: id, at: Date.parse('2026-12-16T05:00:00Z'), author: 'Hermes', message, test: 'pass', files: 1, reverts: null, revertable: true, ...extra });
-const letter = (id, verb, extra = {}) => ({ id, at: Date.parse('2026-12-16T05:00:00Z'), agent: 'Hermes', tool: 'disk-report', verb, summary: `summary ${id}`, sha: HEAD, reply: null, ...extra });
+const commit = (id, message, extra = {}) => ({ sha: id, at: Date.parse('2026-12-16T05:00:00Z'), author: 'Hermes', message, test: 'pass', files: 1, reverts: null, revertable: true, revertedBy: null, ...extra });
+const letter = (id, verb, extra = {}) => ({ id, at: Date.parse('2026-12-16T05:00:00Z'), agent: 'Hermes', tool: 'disk-report', verb, summary: `summary ${id}`, sha: HEAD, canReply: false, ...extra });
 const PATCH = '@@ -1 +1 @@\n-old line\n+<img src=x onerror="window.__xss=1">';
 
 /** A small contract-following backend; `over` answers first. */
@@ -36,7 +36,9 @@ function backend({ letters = [letter('l1', 'repaired')], over = () => undefined 
     if (p === '/api/missions/tools/disk-report/commits') return { tool: 'disk-report', head: world.commits[0].sha, lastGood: HEAD, commits: world.commits, next: null };
     if (p.startsWith('/api/missions/tools/disk-report/commits/')) return { sha: p.split('/').pop(), files: [{ path: 'report.py', status: 'modified', additions: 1, deletions: 1, patch: PATCH, truncated: false }] };
     if (p === '/api/missions/tools/disk-report/revert') {
-      world.commits.unshift(commit(UNDONE, 'Undo: Skip sleeping drives', { reverts: body.sha }));
+      const target = world.commits.find((c) => c.sha === body.sha);
+      target.revertedBy = UNDONE;
+      world.commits.unshift(commit(UNDONE, `Undo: ${target.message}`, { reverts: body.sha }));
       return { head: UNDONE, revertSha: UNDONE };
     }
     return undefined;
@@ -60,13 +62,15 @@ test('contract parsing drops anything that is not a well-formed letter, tool or 
     assert.equal(m.parseLetter(letter('ok', 'built')).verb, 'built');
     for (const bad of [null, letter('v', 'deleted'), letter('t', 'built', { tool: '../etc' }), letter('', 'built')]) assert.equal(m.parseLetter(bad), null);
     assert.equal(m.parseLetter(letter('s', 'built', { sha: 'abc1234' })).sha, null, 'a short sha is not a commit address');
-    assert.equal(m.parseLetter(letter('r', 'built', { reply: { kind: 'run', id: '../x' } })).reply, null);
-    assert.equal(m.parseLetter(letter('r2', 'built', { reply: { kind: 'mail', id: 'x' } })).reply, null);
+    assert.equal(m.parseLetter(letter('r', 'built', { canReply: 'yes' })).canReply, false);
+    assert.equal(m.parseLetter(letter('../r', 'built')), null, 'an id that would leave the route is no letter');
+    assert.equal(m.parseLetter(letter('b', 'built', { summary: 'safe\u202eexe.txt' })).summary, 'safe\u27e8U+202E\u27e9exe.txt', 'direction controls are shown, not obeyed');
     assert.equal(m.parseCommit({ sha: 'HEAD' }), null);
     assert.equal(m.parseCommit(commit(HEAD, 'x', { revertable: 'yes' })).revertable, false);
     assert.equal(m.parseTool({ name: 'a/b', head: HEAD }), null);
     await assert.rejects(() => m.fetchHistory('..'), /invalid_tool/);
-    await assert.rejects(() => m.revertCommit('disk-report', 'HEAD~1', HEAD), /invalid_sha/);
+    await assert.rejects(() => m.revertCommit('disk-report', 'HEAD~1', HEAD, 'key-12345678'), /invalid_sha/);
+    await assert.rejects(() => m.replyToLetter('..', 'x', 'key-12345678'), /invalid_letter/);
     assert.equal(d.requests.filter((r) => r.url.includes('/api/missions')).length, 0, 'an invalid name never reaches the server');
   });
 });
@@ -79,7 +83,7 @@ test('the feed reads as short letters and lists the tools; a server without the 
     assert.ok(d.q('[data-letter="l1"]').textContent.includes('summary l1'));
     assert.equal(d.q('[data-letter="l1"] [data-letter-change]').textContent.trim(), HEAD.slice(0, 7));
     assert.ok(d.q('[data-mission-tool="disk-report"]'));
-    assert.equal(d.q('[data-letter-reply]'), null, 'no reply without a queue to put it in');
+    assert.equal(d.q('[data-letter-reply]'), null, 'no reply where the server cannot deliver one');
     await d.click(d.q('[data-letter="l1"] [data-letter-change]'));
     assert.equal(d.w.location.hash, `#/agents/missions/disk-report/${HEAD}`);
   });
@@ -90,12 +94,15 @@ test('the feed reads as short letters and lists the tools; a server without the 
   });
 });
 
-test('a reply goes into the steer queue the letter names, and keeps the words when the run takes no more', async () => {
-  const letters = [letter('run', 'repaired', { reply: { kind: 'run', id: 'run-1' } }), letter('ses', 'built', { reply: { kind: 'session', id: 'sess-1' } })];
-  let steerable = false;
-  const over = (p, method) => {
-    if (p === '/api/agents/runs/run-1/steer') return steerable ? { steerable: true, steer: { id: 's1', instruction: 'x', createdAt: 1, appliedAt: null } } : { steerable: false, reason: 'past_steerable_point' };
-    if (p === '/hermes/api/sessions/sess-1/queue' && method === 'POST') return { item: { id: `q_${'0'.repeat(32)}`, text: 'x', position: 0 } };
+test('a reply goes to the server, which steers the run or starts a follow-up; a retry keeps its key', async () => {
+  const letters = [letter('live', 'repaired', { canReply: true }), letter('old', 'built', { canReply: true })];
+  let lose = true;
+  const over = (p) => {
+    if (p === '/api/missions/letters/live/reply') {
+      if (lose) { lose = false; return new Response('gateway', { status: 502 }); }
+      return { delivered: 'steered', runId: 'run-1' };
+    }
+    if (p === '/api/missions/letters/old/reply') return { delivered: 'task', runId: 'run-2' };
     return undefined;
   };
   await withDom(server, { hash: '#/agents/missions', handler: backend({ letters, over }).handler }, async (d) => {
@@ -107,16 +114,22 @@ test('a reply goes into the steer queue the letter names, and keeps the words wh
       await d.click(d.q(`[data-letter="${id}"] [data-letter-send]`));
       await d.settle(100);
     };
-    await send('run', 'use TB instead');
-    assert.equal(d.q('[data-letter="run"] [data-reply-note]').getAttribute('data-reply-note'), 'warn');
-    assert.equal(d.q('[data-letter="run"] input').value, 'use TB instead', 'nothing was queued, so nothing is lost');
-    steerable = true;
-    await send('run', 'use TB instead');
-    assert.equal(d.q('[data-letter="run"] input').value, '');
-    assert.equal(d.q('[data-letter="run"] [data-reply-note]').getAttribute('data-reply-note'), 'ok');
-    assert.equal(posts(d, '/api/agents/runs/run-1/steer').at(-1).body.text, 'use TB instead');
-    await send('ses', '  add a total  ');
-    assert.deepEqual(posts(d, '/hermes/api/sessions/sess-1/queue').map((r) => r.body), [{ text: 'add a total' }]);
+    await send('live', 'use TB instead');
+    assert.equal(d.q('[data-letter="live"] [data-reply-note]').getAttribute('data-reply-note'), 'err');
+    assert.equal(d.q('[data-letter="live"] input').value, 'use TB instead', 'nothing is lost');
+    await send('live', 'use TB instead');
+    const [first, again] = posts(d, '/api/missions/letters/live/reply').map((r) => r.body);
+    assert.deepEqual(again, first, 'the same words are the same request');
+    assert.match(first.key, /^[A-Za-z0-9-]{8,64}$/);
+    assert.equal(d.q('[data-letter="live"] input').value, '');
+    assert.equal(d.q('[data-letter="live"] [data-reply-note]').getAttribute('data-reply-note'), 'steered');
+    await send('old', '  add a total  ');
+    assert.equal(posts(d, '/api/missions/letters/old/reply')[0].body.text, 'add a total');
+    const note = d.q('[data-letter="old"] [data-reply-note="task"]');
+    assert.ok(note.textContent.startsWith('Started a follow-up task.'));
+    assert.equal(note.querySelector('a').getAttribute('href'), '#/agents/tasks/run-2');
+    await d.click(d.q('[data-letter="old"] [data-letter-reply-close]'));
+    assert.equal(d.q('[data-letter="old"] form'), null);
   });
 });
 
@@ -135,25 +148,54 @@ test('the drawer shows the timeline and the diff as plain text, and undo sends t
     assert.equal(drawer().querySelector('img'), null);
     assert.deepEqual([...pre.querySelectorAll('span.d')].map((n) => n.textContent.trim()), ['-old line']);
     assert.equal(pre.querySelectorAll('span.a').length, 1);
+    assert.equal(d.q(`[data-revert="${HEAD}"]`).getAttribute('aria-label'), `Undo this change: Skip sleeping drives (${HEAD.slice(0, 7)})`);
+    assert.equal(d.q(`[data-revert="${MID}"]`).getAttribute('aria-label'), `Undo this change: Show GB (${MID.slice(0, 7)})`);
     await d.click(d.q(`[data-revert="${HEAD}"]`));
+    assert.equal(posts(d, '/api/missions/tools/disk-report/revert').length, 0, 'the first press only asks');
+    await d.click(d.q(`[data-commit="${HEAD}"] [data-revert-no]`));
+    assert.equal(d.q('[data-revert-confirm]'), null);
+    await d.click(d.q(`[data-revert="${HEAD}"]`));
+    await d.click(d.q(`[data-commit="${HEAD}"] [data-revert-yes]`));
     await d.settle(150);
-    assert.deepEqual(posts(d, '/api/missions/tools/disk-report/revert').map((r) => r.body), [{ sha: HEAD, expectHead: HEAD }]);
-    assert.equal(d.q('[data-revert-note="ok"]').textContent, `Undone in ${UNDONE.slice(0, 7)}.`);
+    const [sent] = posts(d, '/api/missions/tools/disk-report/revert').map((r) => r.body);
+    assert.deepEqual([sent.sha, sent.expectHead], [HEAD, HEAD]);
+    assert.match(sent.key, /^[A-Za-z0-9-]{8,64}$/);
+    assert.equal(d.q(`[data-commit="${HEAD}"] [data-revert-note="ok"]`).textContent, `Undone in ${UNDONE.slice(0, 7)}.`, 'the result is on the row it was asked for');
+    assert.equal(d.q(`[data-revert="${HEAD}"]`), null, 'an undone change is not offered again');
     assert.equal(d.qa('[data-commit]')[0].getAttribute('data-commit'), UNDONE, 'the history is read again');
   });
 });
 
-test('undo explains a moved head and a conflict, and changes nothing', async () => {
-  for (const [code, words] of [['head_moved', 'changed while you were looking'], ['revert_conflict', 'later changes build on it']]) {
-    const over = (p) => (p.endsWith('/revert') ? new Response(JSON.stringify({ error: code }), { status: 409 }) : undefined);
+async function undoNow(d, id) {
+  await d.click(d.q(`[data-revert="${id}"]`));
+  await d.click(d.q(`[data-commit="${id}"] [data-revert-yes]`));
+  await d.settle(150);
+}
+
+test('a refused undo says why on its row, reads the history again and changes nothing', async () => {
+  for (const [code, words] of [['head_moved', 'changed while you were looking'], ['revert_conflict', 'later changes build on it'], ['already_reverted', 'already undone'], ['tool_busy', 'agent is working'], ['unavailable', "Couldn't undo"]]) {
+    const over = (p) => (p.endsWith('/revert') ? new Response(JSON.stringify({ error: 'a sentence', code }), { status: 409 }) : undefined);
     await withDom(server, { hash: '#/agents/missions/disk-report', handler: backend({ over }).handler }, async (d) => {
       await mountPage(d, { tool: 'disk-report' });
-      await d.click(d.q(`[data-revert="${MID}"]`));
-      await d.settle(150);
-      assert.ok(d.q('[data-revert-note="err"]').textContent.includes(words), `${code}: ${d.q('[data-revert-note="err"]').textContent}`);
+      const reads = () => d.requests.filter((r) => r.url.startsWith('/api/missions/tools/disk-report/commits?')).length;
+      const before = reads();
+      await undoNow(d, MID);
+      const note = d.q(`[data-commit="${MID}"] [data-revert-note="err"]`);
+      assert.ok(note.textContent.includes(words), `${code}: ${note.textContent}`);
+      assert.equal(reads(), before + 1, `${code}: the list is read again`);
       assert.equal(d.qa('[data-commit]').length, 3);
     });
   }
+});
+
+test('a commit the server says is undone shows that instead of an undo button', async () => {
+  const api = backend();
+  api.world.commits[1].revertedBy = UNDONE;
+  await withDom(server, { hash: '#/agents/missions/disk-report', handler: api.handler }, async (d) => {
+    await mountPage(d, { tool: 'disk-report' });
+    assert.equal(d.q(`[data-revert="${MID}"]`), null);
+    assert.equal(d.q(`[data-commit="${MID}"] [data-commit-undone]`).textContent, `Undone in ${UNDONE.slice(0, 7)}.`);
+  });
 });
 
 test('a linked commit that is pages back is found and opened', async () => {
@@ -167,8 +209,7 @@ test('a linked commit that is pages back is found and opened', async () => {
     await mountPage(d, { tool: 'disk-report', sha: FIRST });
     assert.equal(d.q(`[data-commit="${FIRST}"] button[aria-expanded]`).getAttribute('aria-expanded'), 'true');
     assert.ok(d.q(`[data-commit="${FIRST}"] pre`));
-    await d.click(d.q(`[data-revert="${FIRST}"]`));
-    await d.settle(150);
+    await undoNow(d, FIRST);
     assert.ok(d.q(`[data-commit="${FIRST}"]`), 'undoing a commit from an older page leaves it in the list');
   });
 });
@@ -178,8 +219,8 @@ test('older letters stay when the newest page is read again, and a page with a g
     const { mergeLetters } = await d.ssr('/src/v2/surfaces/Missions.tsx');
     const at = (id, n) => ({ ...letter(id, 'built'), at: n });
     const old = { letters: [at('b', 2), at('a', 1)], next: null, tools: [] };
-    assert.deepEqual(mergeLetters(old, [at('c', 3), at('b', 2)], 2).letters.map((l) => l.id), ['c', 'b', 'a']);
-    assert.deepEqual(mergeLetters(old, [at('z', 9), at('y', 8)], 8), { letters: [at('z', 9), at('y', 8)], next: 8 });
+    assert.deepEqual(mergeLetters(old, [at('c', 3), at('b', 2)], 'c2').letters.map((l) => l.id), ['c', 'b', 'a']);
+    assert.deepEqual(mergeLetters(old, [at('z', 9), at('y', 8)], 'c8'), { letters: [at('z', 9), at('y', 8)], next: 'c8' });
   });
 });
 

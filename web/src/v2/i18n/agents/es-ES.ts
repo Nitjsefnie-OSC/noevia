@@ -450,4 +450,12 @@ export const ES_ES_AGENTS: Record<AgentsKey, string> = {
   "agents.missions.headMoved": "La herramienta ha cambiado mientras mirabas. Revisa la lista y vuelve a intentarlo.",
   "agents.missions.conflict": "Este cambio no se puede deshacer por sí solo porque hay cambios posteriores que dependen de él.",
   "agents.missions.undoFailed": "No se ha podido deshacer el cambio.",
+  "agents.missions.followUp": "Se ha iniciado una tarea de seguimiento.",
+  "agents.missions.replyClosed": "Esta novedad ya no admite respuesta.",
+  "agents.missions.undoNamed": "Deshacer este cambio: {message} ({sha})",
+  "agents.missions.undoConfirm": "¿Deshacer este cambio? Se añade una versión nueva; no se borra nada.",
+  "agents.missions.undoYes": "Sí, deshacer",
+  "agents.missions.alreadyUndone": "Este cambio ya se había deshecho.",
+  "agents.missions.toolBusy": "El agente está trabajando en esta herramienta. Vuelve a intentarlo en un momento.",
+  "agents.missions.furtherBack": "El cambio enlazado es anterior. Usa «Mostrar anteriores».",
 };

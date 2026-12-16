@@ -450,4 +450,12 @@ export const SV_SE_AGENTS: Record<AgentsKey, string> = {
   "agents.missions.headMoved": "Verktyget ändrades medan du tittade. Kontrollera listan och försök igen.",
   "agents.missions.conflict": "Den här ändringen kan inte ångras för sig, eftersom senare ändringar bygger på den.",
   "agents.missions.undoFailed": "Det gick inte att ångra ändringen.",
+  "agents.missions.followUp": "En uppföljningsuppgift har startats.",
+  "agents.missions.replyClosed": "Det går inte längre att svara på den här uppdateringen.",
+  "agents.missions.undoNamed": "Ångra den här ändringen: {message} ({sha})",
+  "agents.missions.undoConfirm": "Ångra den här ändringen? En ny version läggs till; inget tas bort.",
+  "agents.missions.undoYes": "Ja, ångra",
+  "agents.missions.alreadyUndone": "Ändringen har redan ångrats.",
+  "agents.missions.toolBusy": "Agenten arbetar med verktyget. Försök igen om en stund.",
+  "agents.missions.furtherBack": "Den länkade ändringen ligger längre bak. Använd ”Visa äldre”.",
 };

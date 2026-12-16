@@ -101,12 +101,12 @@ const STEER_QUEUE = process.env.QA_STEER_QUEUE === '1';
 // Opt-in synthetic states, fixed at startup. No request can enable them; no inference or external action.
 const AGENT_STATES = process.env.QA_AGENT_STATES === '1' && process.env.AGENTS_BACKEND === '1';
 // QA_MISSIONS=1 turns the `agentMissions` switch on and serves the Missions and tools contract (src/v2/data/missions-api.ts) with synthetic
-// sandbox tools: letters, commit timelines, diffs and undo (a new commit; 409 head_moved / revert_conflict). Unset: the routes 404.
+// sandbox tools: letters, commit timelines, diffs and replies, undo (a new commit; 409 head_moved / revert_conflict / already_reverted). Unset: the routes 404.
 const MISSIONS = process.env.QA_MISSIONS === '1';
 const missions = (() => {
   const sha = (label) => require('node:crypto').createHash('sha1').update(label).digest('hex');
   const t0 = Date.parse('2026-12-16T05:00:00Z');
-  const commit = (label, mins, message, extra = {}) => ({ sha: sha(label), at: t0 + mins * 60000, author: 'Hermes', message, test: 'pass', files: 1, reverts: null, revertable: true, ...extra });
+  const commit = (label, mins, message, extra = {}) => ({ sha: sha(label), at: t0 + mins * 60000, author: 'Hermes', message, test: 'pass', files: 1, reverts: null, revertable: true, revertedBy: null, ...extra });
   const tools = {
     'disk-report': { agent: 'Hermes', lastGood: sha('dr3'), commits: [
       commit('dr3', 30, 'Skip drives that are asleep instead of waking them'),
@@ -115,7 +115,7 @@ const missions = (() => {
     ] },
     'backup-check': { agent: 'Hermes', lastGood: sha('bc3'), commits: [
       commit('bc3', 40, 'Undo: check every archive on each run', { reverts: sha('bc2') }),
-      commit('bc2', 35, 'Check every archive on each run', { test: 'fail' }),
+      commit('bc2', 35, 'Check every archive on each run', { test: 'fail', revertedBy: sha('bc3') }),
       commit('bc1', 5, 'First version of the backup check', { revertable: false }),
     ] },
   };
@@ -127,29 +127,47 @@ const missions = (() => {
     [sha('bc2')]: [{ path: 'check.sh', status: 'modified', additions: 1, deletions: 1, truncated: false, patch: '@@ -3 +3 @@\n-check_latest\n+check_all' }],
     [sha('bc1')]: [{ path: 'check.sh', status: 'added', additions: 3, deletions: 0, truncated: false, patch: '@@ -0,0 +1,3 @@\n+#!/bin/sh\n+set -e\n+check_latest' }],
   };
-  const letter = (id, mins, tool, verb, summary, label, reply) => ({ id, at: t0 + mins * 60000, agent: 'Hermes', tool, verb, summary, sha: label ? sha(label) : null, reply });
+  const letter = (id, mins, tool, verb, summary, label, canReply) => ({ id, at: t0 + mins * 60000, agent: 'Hermes', tool, verb, summary, sha: label ? sha(label) : null, canReply });
   const letters = [
-    letter('l4', 41, 'backup-check', 'reverted', 'Checking every archive timed out, so I went back to the last version that passed.', 'bc3', { kind: 'session', id: 'sess_missions' }),
-    letter('l3', 30, 'disk-report', 'repaired', 'It no longer wakes sleeping drives.', 'dr3', { kind: 'session', id: 'sess_missions' }),
-    letter('l2', 12, 'disk-report', 'failed', 'I could not read one enclosure, so nothing was saved.', null, null),
-    letter('l1', 10, 'disk-report', 'built', 'A short report of free space per drive.', 'dr1', null),
+    letter('l4', 41, 'backup-check', 'reverted', 'Checking every archive timed out, so I went back to the last version that passed.', 'bc3', true),
+    letter('l3', 30, 'disk-report', 'repaired', 'It no longer wakes sleeping drives.', 'dr3', true),
+    letter('l2', 12, 'disk-report', 'failed', 'I could not read one enclosure, so nothing was saved.', null, false),
+    letter('l1', 10, 'disk-report', 'built', 'A short report of free space per drive.', 'dr1', false),
   ];
   let undos = 0;
-  return { tools, files, letters, sha, revert(name, target, expectHead) {
+  const done = new Map(); // key -> the answer that already succeeded
+  const fail = (status, code) => ({ status, body: { error: `stub: ${code}`, code } });
+  const once = (key, run) => {
+    if (!/^[A-Za-z0-9-]{8,64}$/.test(key || '')) return fail(400, 'bad_request');
+    if (done.has(key)) return done.get(key);
+    const out = run();
+    if (out.status < 300) done.set(key, out);
+    return out;
+  };
+  return { tools, files, letters, sha, reply(id, text, key) { return once(key, () => {
+    const l = letters.find((x) => x.id === id);
+    if (!l) return fail(404, 'not_found');
+    if (!l.canReply) return fail(409, 'not_repliable');
+    if (!String(text || '').trim()) return fail(400, 'bad_request');
+    return { status: 202, body: { delivered: 'task', runId: `r_mission_${done.size + 1}` } };
+  }); }, revert(name, target, expectHead, key) { return once(key, () => {
     const tool = tools[name];
     const at = tool.commits.findIndex((c) => c.sha === target);
-    if (at < 0 || !tool.commits[at].revertable) return { status: 404, body: { error: 'not_found' } };
-    if (tool.commits[0].sha !== expectHead) return { status: 409, body: { error: 'head_moved' } };
+    if (at < 0) return fail(404, 'not_found');
+    if (!tool.commits[at].revertable) return fail(409, 'not_revertable');
+    if (tool.commits[at].revertedBy) return fail(409, 'already_reverted');
+    if (tool.commits[0].sha !== expectHead) return fail(409, 'head_moved');
     const touched = new Set(files[target].map((f) => f.path));
     const undone = new Set(tool.commits.map((c) => c.reverts).filter(Boolean));
-    if (tool.commits.slice(0, at).some((c) => !c.reverts && !undone.has(c.sha) && files[c.sha].some((f) => touched.has(f.path)))) return { status: 409, body: { error: 'revert_conflict' } };
+    if (tool.commits.slice(0, at).some((c) => !c.reverts && !undone.has(c.sha) && files[c.sha].some((f) => touched.has(f.path)))) return fail(409, 'revert_conflict');
     const made = sha(`undo-${++undos}-${target}`);
     const message = `Undo: ${tool.commits[at].message}`;
-    tool.commits.unshift({ sha: made, at: Date.now(), author: 'You', message, test: 'none', files: files[target].length, reverts: target, revertable: true });
+    tool.commits[at].revertedBy = made;
+    tool.commits.unshift({ sha: made, at: Date.now(), author: 'You', message, test: 'none', files: files[target].length, reverts: target, revertable: true, revertedBy: null });
     files[made] = files[target].map((f) => ({ ...f, additions: f.deletions, deletions: f.additions, patch: f.patch.replace(/^([+-])/gm, (c) => (c === '+' ? '-' : '+')) }));
-    letters.unshift({ id: `l-undo-${undos}`, at: Date.now(), agent: 'Hermes', tool: name, verb: 'reverted', summary: message, sha: made, reply: null });
+    letters.unshift({ id: `l-undo-${undos}`, at: Date.now(), agent: 'Hermes', tool: name, verb: 'reverted', summary: message, sha: made, canReply: false });
     return { status: 200, body: { head: made, revertSha: made } };
-  } };
+  }); } };
 })();
 const steerQueueState = { queues: new Map(), ownedSessions: new Set(), activeRuns: new Map(), seq: 0, log: [], heldStreams: new Map() };
 /** What a saved chat keeps of a model choice (noevia-rs B2): `routing` only auto or manual, `model` only a string (at most 400 characters) beside manual; a key sent as null clears it. Without the feature neither field is kept. */
@@ -1566,7 +1584,8 @@ http.createServer(async (req, res) => {
   }
   if (MISSIONS && p.startsWith('/api/missions/')) {
     if (!state.signedIn) return json({ error: 'unauthorized' }, 401);
-    steerQueueState.ownedSessions.add('sess_missions');
+    const replying = /^\/api\/missions\/letters\/([^/]+)\/reply$/.exec(p);
+    if (replying && req.method === 'POST') { const out = missions.reply(replying[1], b.text, b.key); return json(out.body, out.status); }
     const head = (name) => missions.tools[name].commits[0];
     if (p === '/api/missions/letters') return json({ letters: missions.letters, next: null });
     if (p === '/api/missions/tools') return json({ tools: Object.keys(missions.tools).map((name) => ({ name, agent: missions.tools[name].agent, head: head(name).sha, lastGood: missions.tools[name].lastGood, updatedAt: head(name).at })) });
@@ -1575,7 +1594,7 @@ http.createServer(async (req, res) => {
     if (!tool) return json({ error: 'not_found' }, 404);
     if (m[2] === 'revert') {
       if (req.method !== 'POST') return json({ error: 'method_not_allowed' }, 405);
-      const out = missions.revert(m[1], b.sha, b.expectHead);
+      const out = missions.revert(m[1], b.sha, b.expectHead, b.key);
       return json(out.body, out.status);
     }
     if (m[3]) return tool.commits.some((c) => c.sha === m[3]) ? json({ sha: m[3], files: missions.files[m[3]] }) : json({ error: 'not_found' }, 404);

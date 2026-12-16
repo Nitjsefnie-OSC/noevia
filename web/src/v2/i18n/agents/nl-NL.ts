@@ -450,4 +450,12 @@ export const NL_NL_AGENTS: Record<AgentsKey, string> = {
   "agents.missions.headMoved": "Het hulpmiddel is veranderd terwijl je keek. Controleer de lijst en probeer het opnieuw.",
   "agents.missions.conflict": "Deze wijziging kan niet los worden teruggedraaid, omdat latere wijzigingen erop voortbouwen.",
   "agents.missions.undoFailed": "De wijziging kon niet worden teruggedraaid.",
+  "agents.missions.followUp": "Vervolgtaak gestart.",
+  "agents.missions.replyClosed": "Op deze update kan niet meer worden gereageerd.",
+  "agents.missions.undoNamed": "Deze wijziging ongedaan maken: {message} ({sha})",
+  "agents.missions.undoConfirm": "Deze wijziging ongedaan maken? Er komt een nieuwe versie bij; er wordt niets verwijderd.",
+  "agents.missions.undoYes": "Ja, ongedaan maken",
+  "agents.missions.alreadyUndone": "Deze wijziging is al ongedaan gemaakt.",
+  "agents.missions.toolBusy": "De agent werkt aan dit hulpmiddel. Probeer het zo opnieuw.",
+  "agents.missions.furtherBack": "De gelinkte wijziging is ouder. Gebruik ‘Oudere tonen’.",
 };

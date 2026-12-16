@@ -450,4 +450,12 @@ export const PT_BR_AGENTS: Record<AgentsKey, string> = {
   "agents.missions.headMoved": "A ferramenta mudou enquanto você olhava. Confira a lista e tente de novo.",
   "agents.missions.conflict": "Esta alteração não pode ser desfeita sozinha, porque alterações posteriores dependem dela.",
   "agents.missions.undoFailed": "Não foi possível desfazer a alteração.",
+  "agents.missions.followUp": "Tarefa de acompanhamento iniciada.",
+  "agents.missions.replyClosed": "Esta atualização não aceita mais resposta.",
+  "agents.missions.undoNamed": "Desfazer esta alteração: {message} ({sha})",
+  "agents.missions.undoConfirm": "Desfazer esta alteração? Uma nova versão é adicionada; nada é apagado.",
+  "agents.missions.undoYes": "Sim, desfazer",
+  "agents.missions.alreadyUndone": "Esta alteração já foi desfeita.",
+  "agents.missions.toolBusy": "O agente está trabalhando nesta ferramenta. Tente novamente em instantes.",
+  "agents.missions.furtherBack": "A alteração vinculada é mais antiga. Use “Mostrar anteriores”.",
 };

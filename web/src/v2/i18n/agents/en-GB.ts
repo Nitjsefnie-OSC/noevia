@@ -449,5 +449,13 @@ export const EN_GB_AGENTS = {
   "agents.missions.headMoved": "This tool changed while you were looking. Check the list, then try again.",
   "agents.missions.conflict": "This change can't be undone by itself, because later changes build on it.",
   "agents.missions.undoFailed": "Couldn't undo that change.",
+  "agents.missions.followUp": "Started a follow-up task.",
+  "agents.missions.replyClosed": "This update can't take a reply any more.",
+  "agents.missions.undoNamed": "Undo this change: {message} ({sha})",
+  "agents.missions.undoConfirm": "Undo this change? A new version is added; nothing is deleted.",
+  "agents.missions.undoYes": "Yes, undo",
+  "agents.missions.alreadyUndone": "This change was already undone.",
+  "agents.missions.toolBusy": "The agent is working on this tool. Try again in a moment.",
+  "agents.missions.furtherBack": "The linked change is further back. Use Show older.",
 };
 export type AgentsKey = keyof typeof EN_GB_AGENTS;

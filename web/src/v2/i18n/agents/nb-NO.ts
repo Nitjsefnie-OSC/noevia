@@ -450,4 +450,12 @@ export const NB_NO_AGENTS: Record<AgentsKey, string> = {
   "agents.missions.headMoved": "Verktøyet ble endret mens du så på det. Sjekk listen og prøv igjen.",
   "agents.missions.conflict": "Denne endringen kan ikke angres alene, fordi senere endringer bygger på den.",
   "agents.missions.undoFailed": "Kunne ikke angre endringen.",
+  "agents.missions.followUp": "Startet en oppfølgingsoppgave.",
+  "agents.missions.replyClosed": "Denne oppdateringen kan ikke lenger besvares.",
+  "agents.missions.undoNamed": "Angre denne endringen: {message} ({sha})",
+  "agents.missions.undoConfirm": "Angre denne endringen? En ny versjon legges til; ingenting slettes.",
+  "agents.missions.undoYes": "Ja, angre",
+  "agents.missions.alreadyUndone": "Denne endringen er allerede angret.",
+  "agents.missions.toolBusy": "Agenten arbeider med dette verktøyet. Prøv igjen om litt.",
+  "agents.missions.furtherBack": "Den lenkede endringen ligger lenger tilbake. Bruk «Vis eldre».",
 };

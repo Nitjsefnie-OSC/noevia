@@ -450,4 +450,12 @@ export const IT_IT_AGENTS: Record<AgentsKey, string> = {
   "agents.missions.headMoved": "Lo strumento è cambiato mentre lo guardavi. Controlla l’elenco e riprova.",
   "agents.missions.conflict": "Questa modifica non può essere annullata da sola perché modifiche successive si basano su di essa.",
   "agents.missions.undoFailed": "Impossibile annullare la modifica.",
+  "agents.missions.followUp": "Avviata un’attività di follow-up.",
+  "agents.missions.replyClosed": "Non è più possibile rispondere a questo aggiornamento.",
+  "agents.missions.undoNamed": "Annulla questa modifica: {message} ({sha})",
+  "agents.missions.undoConfirm": "Annullare questa modifica? Viene aggiunta una nuova versione; non si elimina nulla.",
+  "agents.missions.undoYes": "Sì, annulla",
+  "agents.missions.alreadyUndone": "Questa modifica è già stata annullata.",
+  "agents.missions.toolBusy": "L’agente sta lavorando su questo strumento. Riprova tra poco.",
+  "agents.missions.furtherBack": "La modifica collegata è più indietro. Usa «Mostra precedenti».",
 };

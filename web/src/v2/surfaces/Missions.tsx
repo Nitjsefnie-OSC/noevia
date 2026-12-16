@@ -6,12 +6,10 @@ import { cn } from '../lib/utils';
 import { plainError } from '../lib/errors';
 import { Column, SurfaceLayout } from '../shell/SurfaceLayout';
 import { go, goPath } from '../shell/routes';
-import { steerAgentRun } from '../data/agents-api';
-import { enqueueSessionMessage } from '../data/steer-queue-api';
 import { MAX_STEER_CHARS } from '../lib/run-detail-model';
 import {
-  fetchLetters, fetchTools, isSha, isToolName, MissionsApiError, shortSha,
-  type MissionLetter, type MissionReplyTarget, type MissionTool,
+  fetchLetters, fetchTools, isSha, isToolName, MissionsApiError, newKey, replyToLetter, shortSha,
+  type MissionLetter, type MissionReply, type MissionTool,
 } from '../data/missions-api';
 import { useT } from '../i18n';
 import { formatDateTime } from '../i18n/format';
@@ -21,31 +19,31 @@ import '../i18n/common';
 
 const REFRESH_MS = 20_000;
 
-/** The owner's answer to a letter, put straight into the steer queue the letter names. */
-function LetterReply({ agent, target }: { agent: string; target: MissionReplyTarget }) {
+/** The owner's answer to a letter. The server delivers it: into the run while it works, else as a follow-up task. */
+function LetterReply({ id, agent }: { id: string; agent: string }) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
-  const [note, setNote] = useState<{ tone: 'ok' | 'warn' | 'err'; text: string } | null>(null);
+  const [sent, setSent] = useState<MissionReply | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  // The same words sent again after a lost answer keep their key, so they arrive once.
+  const attempt = useRef<{ text: string; key: string } | null>(null);
 
   const send = async (e: FormEvent) => {
     e.preventDefault();
     const clean = text.trim();
     if (!clean || busy) return;
+    if (attempt.current?.text !== clean) attempt.current = { text: clean, key: newKey() };
     setBusy(true);
-    setNote(null);
+    setError(null);
+    setSent(null);
     try {
-      if (target.kind === 'session') await enqueueSessionMessage(target.id, clean);
-      else {
-        const res = await steerAgentRun(target.id, clean);
-        // A run past its last step takes nothing more: keep the words and say so.
-        if (!res.steerable) { setNote({ tone: 'warn', text: t(res.reason === 'past_steerable_point' ? 'agents.run.steerPastCutoff' : 'agents.run.steerNotActive') }); return; }
-      }
+      setSent(await replyToLetter(id, clean, attempt.current.key));
+      attempt.current = null;
       setText('');
-      setNote({ tone: 'ok', text: t('agents.run.steerQueued') });
-    } catch {
-      setNote({ tone: 'err', text: t('agents.run.steerError') });
+    } catch (err) {
+      setError(err instanceof MissionsApiError && err.code === 'not_repliable' ? t('agents.missions.replyClosed') : t('agents.run.steerError'));
     } finally {
       setBusy(false);
     }
@@ -59,14 +57,23 @@ function LetterReply({ agent, target }: { agent: string; target: MissionReplyTar
         </Button>
       )}
       {open && (
-        <form className="flex items-center gap-2" data-letter-reply-form="" onSubmit={(e) => void send(e)}>
-          <Input autoFocus value={text} maxLength={MAX_STEER_CHARS} disabled={busy} onChange={(e) => setText(e.target.value)} aria-label={t('agents.missions.replyTo', { agent })} placeholder={t('agents.missions.replyTo', { agent })} />
+        <form className="flex flex-wrap items-center gap-2" data-letter-reply-form="" onSubmit={(e) => void send(e)}>
+          <Input autoFocus value={text} maxLength={MAX_STEER_CHARS} disabled={busy} onChange={(e) => setText(e.target.value)} className="min-w-0 flex-1" aria-label={t('agents.missions.replyTo', { agent })} placeholder={t('agents.missions.replyTo', { agent })} />
           <Button type="submit" size="sm" data-letter-send="" disabled={busy || !text.trim()}>
             <SendHorizontal className="size-3.5" aria-hidden /> {t('agents.run.steerSend')}
           </Button>
+          <Button type="button" size="sm" variant="ghost" data-letter-reply-close="" disabled={busy} onClick={() => setOpen(false)}>{t('common.cancel')}</Button>
         </form>
       )}
-      {note && <p role={note.tone === 'err' ? 'alert' : 'status'} data-reply-note={note.tone} className={cn('text-xs', note.tone === 'err' ? 'text-danger' : note.tone === 'warn' ? 'text-warning' : 'text-fg-muted')}>{note.text}</p>}
+      {error && <p role="alert" data-reply-note="err" className="text-xs text-danger">{error}</p>}
+      {sent && (
+        <p role="status" data-reply-note={sent.delivered} className="text-xs text-fg-muted">
+          {sent.delivered === 'steered' ? t('agents.run.steerQueued') : t('agents.missions.followUp')}{' '}
+          <a href={`#/agents/tasks/${encodeURIComponent(sent.runId)}`} className="inline-flex items-center font-medium text-brand underline underline-offset-2 hover:text-fg phone:min-h-touch">
+            {t('agents.draft.openTask')}
+          </a>
+        </p>
+      )}
     </div>
   );
 }
@@ -88,15 +95,15 @@ function Letter({ letter }: { letter: MissionLetter }) {
           <History className="size-3.5" aria-hidden /> {sha ? <span className="font-mono">{shortSha(sha)}</span> : t('agents.missions.history')}
         </Button>
       </div>
-      {letter.reply && <LetterReply agent={letter.agent} target={letter.reply} />}
+      {letter.canReply && <LetterReply id={letter.id} agent={letter.agent} />}
     </article>
   );
 }
 
-interface Feed { letters: MissionLetter[]; next: number | null; tools: MissionTool[] }
+interface Feed { letters: MissionLetter[]; next: string | null; tools: MissionTool[] }
 
 /** Refresh the newest page without dropping the older pages already read. A page that no longer overlaps starts over, so no gap is hidden. */
-export function mergeLetters(old: Feed | null, letters: MissionLetter[], next: number | null): { letters: MissionLetter[]; next: number | null } {
+export function mergeLetters(old: Feed | null, letters: MissionLetter[], next: string | null): { letters: MissionLetter[]; next: string | null } {
   if (!old || (next !== null && !letters.some((l) => old.letters.some((o) => o.id === l.id)))) return { letters, next };
   const fresh = new Set(letters.map((l) => l.id));
   return { letters: [...letters, ...old.letters.filter((o) => !fresh.has(o.id))].sort((a, b) => b.at - a.at), next: old.next };
@@ -131,11 +138,13 @@ export function MissionsPage({ tool, sha }: { tool?: string; sha?: string }) {
   }, [load]);
 
   const older = async () => {
-    if (!feed?.next || loadingOlder) return;
+    const cursor = feed?.next;
+    if (!cursor || loadingOlder) return;
     setLoadingOlder(true);
     try {
-      const page = await fetchLetters(feed.next);
-      setFeed((f) => (f ? { ...f, letters: [...f.letters, ...page.letters.filter((l) => !f.letters.some((o) => o.id === l.id))], next: page.next } : f));
+      const page = await fetchLetters(cursor);
+      // A refresh that started the list over meanwhile has another cursor: this page would hide a gap.
+      setFeed((f) => (f && f.next === cursor ? { ...f, letters: [...f.letters, ...page.letters.filter((l) => !f.letters.some((o) => o.id === l.id))], next: page.next } : f));
     } catch (e) {
       setError({ unavailable: false, cause: e });
     } finally {

@@ -2,25 +2,41 @@ import { apiFetch } from '../../shared/api';
 
 // Missions and tools: what agents built, fixed or undid in their sandbox tool folders, and one-click undo.
 //
-// CONTRACT for the backend lane (the sandbox auto-git). Same origin, session auth + CSRF, scoped to the signed-in account. Behind the
-// `agentMissions` switch: while it is off, /api/features does not list it and every route below answers 404. Times are epoch ms, every
-// `sha` is the full 40 lower-case hex characters, `tool` is the folder name (^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$).
+// CONTRACT for the backend lane (the sandbox auto-git). Same origin, scoped to the signed-in account. Behind the `agentMissions` switch:
+// while it is off, /api/features does not list it and every route below answers 404. Times are epoch ms, every `sha` is the full 40
+// lower-case hex characters, `tool` is the folder name (^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$), a letter `id` matches ^[A-Za-z0-9._-]{1,128}$.
 //
-//   GET  /api/missions/letters?before=<ms>&limit=30   -> { letters: MissionLetter[], next: number | null }      newest first
+//   GET  /api/missions/letters?cursor=<next>&limit=30 -> { letters: MissionLetter[], next: string | null }      newest first; cursor is opaque
 //   GET  /api/missions/tools                          -> { tools: MissionTool[] }
 //   GET  /api/missions/tools/{tool}/commits?before=<sha>&limit=30
 //                                                     -> { tool, head, lastGood, commits: ToolCommit[], next: sha | null }   newest first
 //   GET  /api/missions/tools/{tool}/commits/{sha}     -> { sha, files: CommitFile[] }                            patch = unified diff, at most 64 KiB
-//   POST /api/missions/tools/{tool}/revert  { sha, expectHead }
+//   POST /api/missions/tools/{tool}/revert  { sha, expectHead, key }
 //                                                     -> { head, revertSha }   a NEW commit that undoes `sha`; history is never rewritten
-//                                                     409 { error: 'head_moved' }       the tool's head is no longer `expectHead`
-//                                                     409 { error: 'revert_conflict' }  later commits build on it
+//   POST /api/missions/letters/{id}/reply   { text, key }
+//                                                     -> 202 { delivered: 'steered' | 'task', runId }
 //
-// Owner replies need no new route: a letter's `reply` names a run (POST /api/agents/runs/{id}/steer) or a session
-// (POST /hermes/api/sessions/{id}/queue), the two steer queues that already exist.
+// REPLY. The server delivers it; the client has no queue of its own. If the run that wrote the letter is still active and can be
+// steered, the text steers it (`steered`). Otherwise the server starts a follow-up task (approval `ask`, the letter's tool and summary
+// as context) and answers `task` with the new run's id. A letter says `canReply: false` when the server can do neither.
+//
+// REVERT. `expectHead` is compared and the commit written under one per-tool lock. An empty revert answers already_reverted; a merge
+// commit and the first commit are `revertable: false`. A commit that was undone names the undo in `revertedBy`.
+//
+// KEYS. `key` (8-64 of [A-Za-z0-9-]) makes both POSTs safe to retry: a key that already succeeded returns that same answer and does
+// nothing again. A failed attempt is not remembered.
+//
+// ERRORS are { error: <sentence>, code: <machine> } like the agents routes. 400 bad_request; 401; 403 (CSRF); 404 not_found (another
+// account's tool or letter too); 409 head_moved | revert_conflict | already_reverted | tool_busy (the agent is writing, or the tree is
+// dirty) | not_revertable | not_repliable, plus the agents refusal codes for a follow-up task; 429; 503 unavailable.
+//
+// SERVER SAFETY. The agent writes these folders, so the backend does not trust them: git metadata lives outside the agent-writable
+// tree; hooks, fsmonitor, filters, textconv and external diff are off; symlinks and paths that leave the account's folder are refused.
+// Revert and reply need the signed-in browser session (session cookie + CSRF), never an agent's own credential or an API key.
+// Caps: 100 tools per account, 200 files per commit, 500 characters for a summary or commit message, 2048 for a reply.
 
 export type MissionVerb = 'built' | 'changed' | 'repaired' | 'reverted' | 'failed';
-export interface MissionReplyTarget { kind: 'run' | 'session'; id: string }
+export interface MissionReply { delivered: 'steered' | 'task'; runId: string }
 export interface MissionLetter {
   id: string;
   at: number;
@@ -32,7 +48,8 @@ export interface MissionLetter {
   summary: string;
   /** The commit the letter is about; null when nothing was committed. */
   sha: string | null;
-  reply: MissionReplyTarget | null;
+  /** Whether the server can deliver an answer to this letter. */
+  canReply: boolean;
 }
 export interface MissionTool { name: string; agent: string; head: string; lastGood: string | null; updatedAt: number }
 export interface ToolCommit {
@@ -46,8 +63,10 @@ export interface ToolCommit {
   files: number;
   /** The commit this one undid, if it is an undo. */
   reverts: string | null;
-  /** False for a commit that cannot be undone on its own (the first one). */
+  /** False for a commit that cannot be undone on its own (the first one, a merge). */
   revertable: boolean;
+  /** The later commit that undid this one, if any. */
+  revertedBy: string | null;
 }
 export interface ToolHistory { tool: string; head: string; lastGood: string | null; commits: ToolCommit[]; next: string | null }
 export interface CommitFile {
@@ -79,38 +98,36 @@ export const shortSha = (sha: string): string => sha.slice(0, 7);
 type Rec = Record<string, unknown>;
 const rec = (v: unknown): Rec => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Rec) : {});
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
+/** Text an agent wrote, with direction controls made visible so it cannot read differently from what it is. */
+const shown = (v: unknown): string =>
+  str(v).replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, (c) => `\u27e8U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}\u27e9`);
+const isId = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9._-]{1,128}$/.test(v) && v !== '.' && v !== '..';
 const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
 const list = <T>(v: unknown, one: (raw: unknown) => T | null): T[] => (Array.isArray(v) ? v.map(one).filter((x): x is T => x !== null) : []);
 const oneOf = <T extends string>(v: unknown, all: readonly T[]): T | null => (all.includes(v as T) ? (v as T) : null);
 
 const VERBS: readonly MissionVerb[] = ['built', 'changed', 'repaired', 'reverted', 'failed'];
 
-function parseReply(raw: unknown): MissionReplyTarget | null {
-  const r = rec(raw);
-  const kind = oneOf(r.kind, ['run', 'session'] as const);
-  const id = str(r.id);
-  return kind && /^[A-Za-z0-9._-]{1,128}$/.test(id) && id !== '.' && id !== '..' ? { kind, id } : null;
-}
-
 export function parseLetter(raw: unknown): MissionLetter | null {
   const r = rec(raw);
   const verb = oneOf(r.verb, VERBS);
-  if (!str(r.id) || !verb || !isToolName(r.tool)) return null;
-  return { id: str(r.id), at: num(r.at), agent: str(r.agent), tool: r.tool, verb, summary: str(r.summary), sha: isSha(r.sha) ? r.sha : null, reply: parseReply(r.reply) };
+  if (!isId(r.id) || !verb || !isToolName(r.tool)) return null;
+  return { id: r.id, at: num(r.at), agent: shown(r.agent), tool: r.tool, verb, summary: shown(r.summary), sha: isSha(r.sha) ? r.sha : null, canReply: r.canReply === true };
 }
 
 export function parseTool(raw: unknown): MissionTool | null {
   const r = rec(raw);
   if (!isToolName(r.name) || !isSha(r.head)) return null;
-  return { name: r.name, agent: str(r.agent), head: r.head, lastGood: isSha(r.lastGood) ? r.lastGood : null, updatedAt: num(r.updatedAt) };
+  return { name: r.name, agent: shown(r.agent), head: r.head, lastGood: isSha(r.lastGood) ? r.lastGood : null, updatedAt: num(r.updatedAt) };
 }
 
 export function parseCommit(raw: unknown): ToolCommit | null {
   const r = rec(raw);
   if (!isSha(r.sha)) return null;
   return {
-    sha: r.sha, at: num(r.at), author: str(r.author), message: str(r.message), test: oneOf(r.test, ['pass', 'fail', 'none'] as const) ?? 'none',
+    sha: r.sha, at: num(r.at), author: shown(r.author), message: shown(r.message), test: oneOf(r.test, ['pass', 'fail', 'none'] as const) ?? 'none',
     files: num(r.files), reverts: isSha(r.reverts) ? r.reverts : null, revertable: r.revertable === true,
+    revertedBy: isSha(r.revertedBy) ? r.revertedBy : null,
   };
 }
 
@@ -118,14 +135,14 @@ function parseFile(raw: unknown): CommitFile | null {
   const r = rec(raw);
   const status = oneOf(r.status, ['added', 'modified', 'deleted'] as const);
   if (!str(r.path) || !status) return null;
-  return { path: str(r.path), status, additions: num(r.additions), deletions: num(r.deletions), patch: typeof r.patch === 'string' ? r.patch : null, truncated: r.truncated === true };
+  return { path: shown(r.path), status, additions: num(r.additions), deletions: num(r.deletions), patch: typeof r.patch === 'string' ? shown(r.patch) : null, truncated: r.truncated === true };
 }
 
 async function json(path: string, init?: RequestInit): Promise<Rec> {
   const res = await apiFetch(path, init);
   let body: Rec | null = null;
   try { body = rec(await res.json()); } catch { /* not JSON */ }
-  if (!res.ok) throw new MissionsApiError(res.status, str(body?.error) || `http_${res.status}`);
+  if (!res.ok) throw new MissionsApiError(res.status, str(body?.code) || `http_${res.status}`);
   if (!body) throw new MissionsApiError(res.status, 'bad_response');
   return body;
 }
@@ -135,10 +152,10 @@ function toolBase(tool: string): string {
   return `/api/missions/tools/${encodeURIComponent(tool)}`;
 }
 
-export async function fetchLetters(before?: number, signal?: AbortSignal): Promise<{ letters: MissionLetter[]; next: number | null }> {
-  const body = await json(`/api/missions/letters?limit=30${before ? `&before=${before}` : ''}`, { signal });
+export async function fetchLetters(cursor?: string, signal?: AbortSignal): Promise<{ letters: MissionLetter[]; next: string | null }> {
+  const body = await json(`/api/missions/letters?limit=30${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`, { signal });
   if (!Array.isArray(body.letters)) throw new MissionsApiError(502, 'bad_response');
-  return { letters: list(body.letters, parseLetter), next: typeof body.next === 'number' ? body.next : null };
+  return { letters: list(body.letters, parseLetter), next: str(body.next) || null };
 }
 
 export async function fetchTools(signal?: AbortSignal): Promise<MissionTool[]> {
@@ -160,10 +177,24 @@ export async function fetchCommitFiles(tool: string, sha: string, signal?: Abort
   return list(body.files, parseFile);
 }
 
+/** One key per thing the person asked for, kept across retries so it happens once. */
+export const newKey = (): string => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12).padEnd(10, '0')}`;
+
+const post = (body: Rec): RequestInit => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+
 /** Undo one commit with a new commit. `expectHead` is the head the person was looking at, so a tool the agent changed meanwhile is not touched. */
-export async function revertCommit(tool: string, sha: string, expectHead: string): Promise<{ head: string; revertSha: string }> {
+export async function revertCommit(tool: string, sha: string, expectHead: string, key: string): Promise<{ head: string; revertSha: string }> {
   if (!isSha(sha) || !isSha(expectHead)) throw new MissionsApiError(400, 'invalid_sha');
-  const body = await json(`${toolBase(tool)}/revert`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sha, expectHead }) });
+  const body = await json(`${toolBase(tool)}/revert`, post({ sha, expectHead, key }));
   if (!isSha(body.head) || !isSha(body.revertSha)) throw new MissionsApiError(502, 'bad_response');
   return { head: body.head, revertSha: body.revertSha };
+}
+
+/** The owner's answer to a letter. The server steers the run or starts a follow-up task. */
+export async function replyToLetter(id: string, text: string, key: string): Promise<MissionReply> {
+  if (!isId(id)) throw new MissionsApiError(400, 'invalid_letter');
+  const body = await json(`/api/missions/letters/${encodeURIComponent(id)}/reply`, post({ text, key }));
+  const delivered = oneOf(body.delivered, ['steered', 'task'] as const);
+  if (!delivered || !isId(body.runId)) throw new MissionsApiError(502, 'bad_response');
+  return { delivered, runId: body.runId };
 }

@@ -450,4 +450,12 @@ export const DE_DE_AGENTS: Record<AgentsKey, string> = {
   "agents.missions.headMoved": "Das Werkzeug hat sich inzwischen geändert. Sieh dir die Liste an und versuche es erneut.",
   "agents.missions.conflict": "Diese Änderung lässt sich nicht einzeln zurücknehmen, weil spätere Änderungen darauf aufbauen.",
   "agents.missions.undoFailed": "Die Änderung konnte nicht zurückgenommen werden.",
+  "agents.missions.followUp": "Folgeaufgabe gestartet.",
+  "agents.missions.replyClosed": "Auf diese Meldung kann nicht mehr geantwortet werden.",
+  "agents.missions.undoNamed": "Diese Änderung rückgängig machen: {message} ({sha})",
+  "agents.missions.undoConfirm": "Diese Änderung rückgängig machen? Es wird eine neue Version angelegt; nichts wird gelöscht.",
+  "agents.missions.undoYes": "Ja, rückgängig machen",
+  "agents.missions.alreadyUndone": "Diese Änderung wurde bereits rückgängig gemacht.",
+  "agents.missions.toolBusy": "Der Agent arbeitet gerade an diesem Werkzeug. Versuche es gleich noch einmal.",
+  "agents.missions.furtherBack": "Die verlinkte Änderung liegt weiter zurück. Nutze „Ältere anzeigen“.",
 };
