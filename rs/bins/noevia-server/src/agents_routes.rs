@@ -568,6 +568,10 @@ fn is_url_key(key_lower: &str) -> bool {
     matches!(key_lower, "url" | "uri")
 }
 
+fn is_path_key(key_lower: &str) -> bool {
+    matches!(key_lower, "path" | "file" | "filename" | "dir")
+}
+
 /// Bounded, zero-allocation ASCII case-insensitive byte substring search.
 fn contains_ascii_ci_bounded(haystack: &str, needle_lower: &[u8], max_bytes: usize) -> bool {
     if needle_lower.is_empty() {
@@ -588,20 +592,35 @@ fn contains_ascii_ci_bounded(haystack: &str, needle_lower: &[u8], max_bytes: usi
     })
 }
 
+fn touches_diary_text(s: &str) -> bool {
+    DIARY_ARG_NEEDLES
+        .iter()
+        .any(|needle| contains_ascii_ci_bounded(s, needle, REDACT_SCAN_MAX_BYTES))
+}
+
 fn touches_diary(tool: Option<&str>, arg: Option<&str>) -> bool {
     if let Some(t) = tool {
         if contains_ascii_ci_bounded(t, b"diary", 256) {
             return true;
         }
     }
-    if let Some(a) = arg {
-        for needle in DIARY_ARG_NEEDLES {
-            if contains_ascii_ci_bounded(a, needle, REDACT_SCAN_MAX_BYTES) {
-                return true;
-            }
-        }
+    arg.is_some_and(touches_diary_text)
+}
+
+fn json_contains_diary(val: &Value) -> bool {
+    match val {
+        Value::String(s) => touches_diary_text(s),
+        Value::Array(arr) => arr.iter().any(json_contains_diary),
+        Value::Object(map) => map
+            .iter()
+            .any(|(k, v)| touches_diary_text(k) || json_contains_diary(v)),
+        _ => false,
     }
-    false
+}
+
+fn contains_pem(s: &str) -> bool {
+    contains_ascii_ci_bounded(s, b"-----begin", REDACT_SCAN_MAX_BYTES)
+        && contains_ascii_ci_bounded(s, b"private key", REDACT_SCAN_MAX_BYTES)
 }
 
 fn contains_percent_encoded(s: &str) -> bool {
@@ -662,6 +681,9 @@ fn is_word_char(b: u8) -> bool {
 fn replace_bearer_or_basic_tail(s: &str) -> String {
     let bytes = s.as_bytes();
     for i in 0..bytes.len() {
+        if !s.is_char_boundary(i) {
+            continue;
+        }
         if i > 0 && bytes.get(i - 1).is_some_and(|&b| is_word_char(b)) {
             continue;
         }
@@ -682,12 +704,15 @@ fn replace_bearer_or_basic_tail(s: &str) -> String {
         } else {
             continue;
         };
-        let after = rest_bytes.get(scheme_len..).unwrap_or(&[]);
-        let has_sep = after.first().is_some_and(|&b| {
-            b.is_ascii_whitespace() || b == b':' || b == b'='
-        }) || after
-            .get(..3)
-            .is_some_and(|w| w.eq_ignore_ascii_case(b"%20"));
+        let after_str = rest.get(scheme_len..).unwrap_or("");
+        let has_sep = after_str
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_whitespace() || c == ':' || c == '=')
+            || after_str
+                .as_bytes()
+                .get(..3)
+                .is_some_and(|w| w.eq_ignore_ascii_case(b"%20"));
         if has_sep {
             let prefix = s.get(..i).unwrap_or("");
             return format!("{prefix}[redacted]");
@@ -729,9 +754,7 @@ fn belt_and_braces_scrub(raw: &str) -> String {
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
-    if contains_ascii_ci_bounded(&cleaned, b"-----begin ", cleaned.len())
-        && contains_ascii_ci_bounded(&cleaned, b"private key-----", cleaned.len())
-    {
+    if contains_pem(&cleaned) {
         return "[redacted]".to_owned();
     }
     let bearer_done = replace_bearer_or_basic_tail(&cleaned);
@@ -739,9 +762,8 @@ fn belt_and_braces_scrub(raw: &str) -> String {
     let mut cursor = 0usize;
     let bytes = bearer_done.as_bytes();
     while cursor < bytes.len() {
-        let ch = match bearer_done.get(cursor..).and_then(|s| s.chars().next()) {
-            Some(c) => c,
-            None => break,
+        let Some(ch) = bearer_done.get(cursor..).and_then(|s| s.chars().next()) else {
+            break;
         };
         if ch.is_whitespace() {
             out.push(ch);
@@ -777,64 +799,101 @@ fn belt_and_braces_scrub(raw: &str) -> String {
     out
 }
 
-/// Sanitize URL to scheme://host[/safe-segments], stripping userinfo, query, fragment, `=`, `%`,
-/// `+`, known prefixes, and >=20-char token-like path segments.
+fn is_valid_host_label(label: &str) -> bool {
+    if label.is_empty() || label.len() >= 20 {
+        return false;
+    }
+    if label.starts_with('-') || label.ends_with('-') {
+        return false;
+    }
+    if !label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return false;
+    }
+    if has_known_secret_prefix(label) {
+        return false;
+    }
+    true
+}
+
+fn is_safe_path_segment(seg: &str) -> bool {
+    if seg.is_empty() {
+        return false;
+    }
+    if seg.contains('=') || seg.contains('+') || contains_percent_encoded(seg) {
+        return false;
+    }
+    if !seg
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return false;
+    }
+    if is_token_like_path_segment(seg) || has_known_secret_prefix(seg) {
+        return false;
+    }
+    if belt_and_braces_scrub(seg) != seg {
+        return false;
+    }
+    true
+}
+
+/// Strict URL sanitizer using `url::Url::parse`: http/https only, stripped userinfo/query/fragment,
+/// validated host labels and numeric port, per-segment path filtering.
 fn sanitize_url_display(raw: &str) -> String {
-    let cleaned: String = raw.chars().filter(|c| !c.is_control()).collect();
-    let trimmed = cleaned.trim();
-    let (scheme, rest) = if trimmed.len() >= 8
+    if raw.chars().any(|c| c.is_control() || c == '\\') {
+        return "[hidden]".to_owned();
+    }
+    let trimmed = raw.trim();
+    let ok_scheme_prefix = (trimmed.len() >= 8
         && trimmed
             .as_bytes()
             .get(..8)
-            .is_some_and(|w| w.eq_ignore_ascii_case(b"https://"))
-    {
-        ("https", trimmed.get(8..).unwrap_or(""))
-    } else if trimmed.len() >= 7
-        && trimmed
-            .as_bytes()
-            .get(..7)
-            .is_some_and(|w| w.eq_ignore_ascii_case(b"http://"))
-    {
-        ("http", trimmed.get(7..).unwrap_or(""))
-    } else {
-        return "[hidden]".to_owned();
-    };
-
-    let no_frag = rest.split('#').next().unwrap_or("");
-    let no_query = no_frag.split('?').next().unwrap_or("");
-    let (mut authority, path_part) = match no_query.split_once('/') {
-        Some((a, p)) => (a, p),
-        None => (no_query, ""),
-    };
-    if let Some((_, after_at)) = authority.rsplit_once('@') {
-        authority = after_at;
-    }
-    if authority.is_empty()
-        || authority
-            .chars()
-            .any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '=' | '<' | '>' | '%'))
-    {
+            .is_some_and(|w| w.eq_ignore_ascii_case(b"https://")))
+        || (trimmed.len() >= 7
+            && trimmed
+                .as_bytes()
+                .get(..7)
+                .is_some_and(|w| w.eq_ignore_ascii_case(b"http://")));
+    if !ok_scheme_prefix {
         return "[hidden]".to_owned();
     }
-
-    let mut kept: Vec<&str> = Vec::new();
-    if !path_part.is_empty() {
-        for seg in path_part.split('/') {
-            if seg.is_empty() {
-                continue;
-            }
-            if seg.contains('=') || seg.contains('+') || contains_percent_encoded(seg) {
-                continue;
-            }
-            if is_token_like_path_segment(seg) || has_known_secret_prefix(seg) {
-                continue;
-            }
-            if belt_and_braces_scrub(seg) != seg {
-                continue;
-            }
-            kept.push(seg);
+    let Ok(parsed) = url::Url::parse(trimmed) else {
+        return "[hidden]".to_owned();
+    };
+    let scheme = match parsed.scheme() {
+        "https" => "https",
+        "http" => "http",
+        _ => return "[hidden]".to_owned(),
+    };
+    let Some(host) = parsed.host_str() else {
+        return "[hidden]".to_owned();
+    };
+    if host.is_empty() {
+        return "[hidden]".to_owned();
+    }
+    if host.starts_with('[') && host.ends_with(']') {
+        let inner = host.get(1..host.len() - 1).unwrap_or("");
+        if inner.is_empty()
+            || !inner
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.')
+        {
+            return "[hidden]".to_owned();
         }
+    } else if host.split('.').any(|lbl| !is_valid_host_label(lbl)) {
+        return "[hidden]".to_owned();
     }
+
+    let kept: Vec<&str> = parsed
+        .path()
+        .split('/')
+        .filter(|seg| !seg.is_empty() && is_safe_path_segment(seg))
+        .collect();
+
+    let authority = match parsed.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
+    };
     if kept.is_empty() {
         format!("{scheme}://{authority}")
     } else {
@@ -842,209 +901,292 @@ fn sanitize_url_display(raw: &str) -> String {
     }
 }
 
-fn join_units_bounded(units: &[String], max_chars: usize) -> String {
-    let mut out = String::new();
-    let mut out_len = 0usize;
-    let mut truncated = false;
-    for (idx, unit) in units.iter().enumerate() {
-        let unit_len = unit.chars().count();
-        let sep_len = if out_len == 0 { 0 } else { 2 };
-        let has_more = idx + 1 < units.len();
-        let reserve = if has_more { 3 } else { 0 };
-        if out_len + sep_len + unit_len + reserve <= max_chars {
-            if out_len > 0 {
-                out.push_str(", ");
-                out_len += 2;
-            }
-            out.push_str(unit);
-            out_len += unit_len;
-        } else {
-            truncated = true;
-            break;
-        }
-    }
-    if truncated {
-        if out_len == 0 {
-            "…".to_owned()
-        } else {
-            format!("{out}, …")
-        }
-    } else {
-        out
-    }
-}
-
-fn try_parse_json_str(raw: &str) -> Option<Value> {
-    let t = raw.trim();
-    if !t.starts_with('{') && !t.starts_with('[') {
-        return None;
-    }
-    serde_json::from_str::<Value>(t).ok()
-}
-
-fn format_safe_string(raw: &str, depth: usize) -> String {
-    let cleaned_owned: String = raw
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    let cleaned = cleaned_owned.trim();
-    if cleaned.is_empty() {
-        return String::new();
-    }
-    if cleaned.contains('{') || cleaned.contains('[') {
-        if let Some(val) = try_parse_json_str(cleaned) {
-            return if depth + 1 >= MAX_JSON_DEPTH {
-                "[hidden]".to_owned()
-            } else {
-                format_json_value(&val, depth + 1, true)
-            };
-        }
-        if cleaned.contains("\\\"") {
-            let unescaped = cleaned.replace("\\\\", "\\").replace("\\\"", "\"");
-            if let Some(val) = try_parse_json_str(&unescaped) {
-                return if depth + 1 >= MAX_JSON_DEPTH {
-                    "[hidden]".to_owned()
-                } else {
-                    format_json_value(&val, depth + 1, true)
-                };
-            }
-        }
+/// Segment-by-segment path sanitizer: preserves normal long paths while dropping token-like,
+/// `=`, `%`, and secret-prefix segments.
+fn sanitize_path_display(raw: &str) -> String {
+    if raw.chars().any(|c| c.is_control() || c == '\\') {
         return "[hidden]".to_owned();
     }
-    let has_ws = cleaned.chars().any(char::is_whitespace);
-    if !has_ws
-        && ((cleaned.len() >= 8
-            && cleaned
-                .as_bytes()
-                .get(..8)
-                .is_some_and(|w| w.eq_ignore_ascii_case(b"https://")))
-            || (cleaned.len() >= 7
-                && cleaned
-                    .as_bytes()
-                    .get(..7)
-                    .is_some_and(|w| w.eq_ignore_ascii_case(b"http://"))))
-    {
-        return sanitize_url_display(cleaned);
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || contains_pem(trimmed) {
+        return "[hidden]".to_owned();
     }
-    belt_and_braces_scrub(cleaned)
+    if trimmed
+        .chars()
+        .any(|c| c.is_whitespace() || matches!(c, '?' | '#' | '@' | ':' | '`'))
+    {
+        return "[hidden]".to_owned();
+    }
+    let leading_slash = trimmed.starts_with('/');
+    let kept: Vec<&str> = trimmed
+        .split('/')
+        .filter(|seg| !seg.is_empty() && is_safe_path_segment(seg))
+        .collect();
+    if kept.is_empty() {
+        return "[hidden]".to_owned();
+    }
+    if leading_slash {
+        format!("/{}", kept.join("/"))
+    } else {
+        kept.join("/")
+    }
+}
+
+fn is_allowed_free_text_char(c: char) -> bool {
+    c.is_alphabetic()
+        || c.is_ascii_digit()
+        || matches!(c, ' ' | '.' | ',' | '-' | '_' | '\'' | '?' | '!')
+}
+
+/// Strict free-text gate: allowed charset only, every word < 20 chars, no forbidden punctuation,
+/// no PEM, no known prefixes, no Bearer/Basic.
+fn format_free_text_display(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if contains_pem(trimmed) {
+        return "[hidden]".to_owned();
+    }
+    if !trimmed.chars().all(is_allowed_free_text_char) {
+        return "[hidden]".to_owned();
+    }
+    if belt_and_braces_scrub(trimmed) != trimmed {
+        return "[hidden]".to_owned();
+    }
+    for word in trimmed.split(' ') {
+        if word.is_empty() {
+            continue;
+        }
+        if word.chars().count() >= 20 {
+            return "[hidden]".to_owned();
+        }
+        let bare = word.trim_matches(|c: char| matches!(c, '.' | ',' | '\'' | '?' | '!'));
+        if has_known_secret_prefix(bare) {
+            return "[hidden]".to_owned();
+        }
+    }
+    trimmed.to_owned()
+}
+
+fn is_safe_identifier_key(k: &str) -> bool {
+    if k.is_empty() || k.len() > 48 {
+        return false;
+    }
+    if !k
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+    {
+        return false;
+    }
+    if has_known_secret_prefix(k) {
+        return false;
+    }
+    if belt_and_braces_scrub(k) != k {
+        return false;
+    }
+    true
+}
+
+fn json_quote(s: &str) -> String {
+    serde_json::to_string(s).unwrap_or_else(|_| "\"[hidden]\"".to_owned())
 }
 
 fn format_json_object(
     map: &serde_json::Map<String, Value>,
     depth: usize,
-    wrap_braces: bool,
+    max_chars: usize,
 ) -> String {
     if depth >= MAX_JSON_DEPTH {
-        return "[hidden]".to_owned();
+        return "\"[hidden]\"".to_owned();
     }
     let mut keys: Vec<&String> = map.keys().collect();
     keys.sort();
-    let mut units: Vec<String> = Vec::with_capacity(keys.len());
+    let mut entries: Vec<(String, String)> = Vec::with_capacity(keys.len());
+    let mut seen_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
+
     for k in keys {
         let Some(v) = map.get(k) else {
             continue;
         };
-        let clean_k_raw: String = k
-            .chars()
-            .map(|c| if c.is_control() { ' ' } else { c })
-            .collect();
-        let clean_k = belt_and_braces_scrub(clean_k_raw.trim());
-        let safe_k = if !clean_k.is_empty() && clean_k.chars().count() <= 48 {
-            clean_k
+        if k == "…" && v.as_str() == Some("…") {
+            if seen_keys.insert("…".to_owned()) {
+                entries.push(("…".to_owned(), "\"…\"".to_owned()));
+            }
+            continue;
+        }
+        let safe_k = if is_safe_identifier_key(k) {
+            k.clone()
         } else {
             "[hidden]".to_owned()
         };
+        if !seen_keys.insert(safe_k.clone()) {
+            continue;
+        }
         let k_low = k.to_ascii_lowercase();
-        let formatted_val = match v {
+        let val_json = match v {
             Value::Object(sub) => {
                 if depth + 1 >= MAX_JSON_DEPTH {
-                    "[hidden]".to_owned()
+                    "\"[hidden]\"".to_owned()
                 } else {
-                    format_json_object(sub, depth + 1, true)
+                    format_json_object(sub, depth + 1, max_chars.saturating_sub(16).max(32))
                 }
             }
-            _ if is_safe_display_key(&k_low) => match v {
+            _ if safe_k != "[hidden]" && is_safe_display_key(&k_low) => match v {
                 Value::String(s) => {
-                    if is_url_key(&k_low) {
+                    let display = if is_url_key(&k_low) {
                         sanitize_url_display(s)
+                    } else if is_path_key(&k_low) {
+                        sanitize_path_display(s)
                     } else {
-                        format_safe_string(s, depth)
-                    }
+                        format_free_text_display(s)
+                    };
+                    json_quote(&display)
                 }
                 Value::Number(n) => n.to_string(),
                 Value::Bool(b) => b.to_string(),
                 Value::Null => "null".to_owned(),
                 Value::Array(arr) => {
                     if depth + 1 >= MAX_JSON_DEPTH {
-                        "[hidden]".to_owned()
+                        "\"[hidden]\"".to_owned()
                     } else {
-                        format_json_array(arr, depth + 1)
+                        format_json_array(
+                            arr,
+                            depth + 1,
+                            &k_low,
+                            max_chars.saturating_sub(16).max(32),
+                        )
                     }
                 }
-                Value::Object(_) => "[hidden]".to_owned(),
+                Value::Object(_) => "\"[hidden]\"".to_owned(),
             },
-            _ => "[hidden]".to_owned(),
+            _ => "\"[hidden]\"".to_owned(),
         };
-        units.push(format!("{safe_k}: {formatted_val}"));
+        entries.push((safe_k, val_json));
     }
-    let budget = if wrap_braces {
-        MAX_DISPLAY_CHARS.saturating_sub(2)
+
+    // Sort by emitted safe_k (with "…" always last) so f(f(x)) == f(x) even when raw keys remap to "[hidden]".
+    entries.sort_by(|a, b| match (a.0 == "…", b.0 == "…") {
+        (true, false) => std::cmp::Ordering::Greater,
+        (false, true) => std::cmp::Ordering::Less,
+        _ => a.0.cmp(&b.0),
+    });
+
+    let ellipsis_pair = "\"…\":\"…\"";
+    let ellipsis_len = ellipsis_pair.chars().count();
+    let mut body = String::new();
+    let mut body_len = 0usize;
+    let mut truncated = false;
+
+    for (idx, (ek, ev)) in entries.iter().enumerate() {
+        let pair = format!("{}:{ev}", json_quote(ek));
+        let pair_len = pair.chars().count();
+        let sep_len = if body_len == 0 { 0 } else { 1 };
+        let has_more = idx + 1 < entries.len();
+        let reserve = if has_more { 1 + ellipsis_len } else { 0 };
+        if 2 + body_len + sep_len + pair_len + reserve <= max_chars {
+            if body_len > 0 {
+                body.push(',');
+                body_len += 1;
+            }
+            body.push_str(&pair);
+            body_len += pair_len;
+        } else {
+            truncated = true;
+            break;
+        }
+    }
+
+    if truncated {
+        if body_len == 0 {
+            format!("{{{ellipsis_pair}}}")
+        } else {
+            format!("{{{body},{ellipsis_pair}}}")
+        }
     } else {
-        MAX_DISPLAY_CHARS
-    };
-    let joined = join_units_bounded(&units, budget);
-    if wrap_braces {
-        format!("{{{joined}}}")
-    } else {
-        joined
+        format!("{{{body}}}")
     }
 }
 
-fn format_json_array(arr: &[Value], depth: usize) -> String {
+fn format_json_array(
+    arr: &[Value],
+    depth: usize,
+    key_lower: &str,
+    max_chars: usize,
+) -> String {
     if depth >= MAX_JSON_DEPTH {
-        return "[hidden]".to_owned();
+        return "\"[hidden]\"".to_owned();
     }
-    let mut units: Vec<String> = Vec::new();
+    let mut items: Vec<String> = Vec::new();
     for item in arr.iter().take(MAX_ARRAY_ITEMS) {
         let s = match item {
+            Value::String(st) if st == "…" => "\"…\"".to_owned(),
             Value::Null => "null".to_owned(),
             Value::Bool(b) => b.to_string(),
             Value::Number(n) => n.to_string(),
-            Value::String(st) => format_safe_string(st, depth),
+            Value::String(st) => {
+                let display = if is_url_key(key_lower) {
+                    sanitize_url_display(st)
+                } else if is_path_key(key_lower) {
+                    sanitize_path_display(st)
+                } else {
+                    format_free_text_display(st)
+                };
+                json_quote(&display)
+            }
             Value::Array(sub) => {
                 if depth + 1 >= MAX_JSON_DEPTH {
-                    "[hidden]".to_owned()
+                    "\"[hidden]\"".to_owned()
                 } else {
-                    format_json_array(sub, depth + 1)
+                    format_json_array(
+                        sub,
+                        depth + 1,
+                        key_lower,
+                        max_chars.saturating_sub(8).max(24),
+                    )
                 }
             }
             Value::Object(sub) => {
                 if depth + 1 >= MAX_JSON_DEPTH {
-                    "[hidden]".to_owned()
+                    "\"[hidden]\"".to_owned()
                 } else {
-                    format_json_object(sub, depth + 1, true)
+                    format_json_object(sub, depth + 1, max_chars.saturating_sub(8).max(24))
                 }
             }
         };
-        units.push(s);
+        items.push(s);
     }
-    if arr.len() > MAX_ARRAY_ITEMS {
-        units.push("…".to_owned());
+    let has_overflow = arr.len() > MAX_ARRAY_ITEMS;
+    let ell = "\"…\"";
+    let ell_len = ell.chars().count();
+    let mut body = String::new();
+    let mut body_len = 0usize;
+    let mut truncated = has_overflow;
+    for (idx, it) in items.iter().enumerate() {
+        let it_len = it.chars().count();
+        let sep_len = if body_len == 0 { 0 } else { 1 };
+        let more = has_overflow || idx + 1 < items.len();
+        let reserve = if more { 1 + ell_len } else { 0 };
+        if 2 + body_len + sep_len + it_len + reserve <= max_chars {
+            if body_len > 0 {
+                body.push(',');
+                body_len += 1;
+            }
+            body.push_str(it);
+            body_len += it_len;
+        } else {
+            truncated = true;
+            break;
+        }
     }
-    format!(
-        "[{}]",
-        join_units_bounded(&units, MAX_DISPLAY_CHARS.saturating_sub(2))
-    )
-}
-
-fn format_json_value(val: &Value, depth: usize, wrap_object_braces: bool) -> String {
-    match val {
-        Value::Object(map) => format_json_object(map, depth, wrap_object_braces),
-        Value::Array(arr) => format_json_array(arr, depth),
-        Value::String(s) => format_safe_string(s, depth),
-        Value::Number(n) => n.to_string(),
-        Value::Bool(b) => b.to_string(),
-        Value::Null => "null".to_owned(),
+    if truncated {
+        if body_len == 0 {
+            format!("[{ell}]")
+        } else {
+            format!("[{body},{ell}]")
+        }
+    } else {
+        format!("[{body}]")
     }
 }
 
@@ -1059,11 +1201,19 @@ fn allowlisted_tool_summary(tool: Option<&str>, raw: &str) -> Option<String> {
             }
         }
     }
+    if let Some(mid) = raw
+        .strip_prefix("argument hidden (")
+        .and_then(|s| s.strip_suffix(" chars)"))
+    {
+        if !mid.is_empty() && mid.bytes().all(|b| b.is_ascii_digit()) {
+            return Some(raw.to_owned());
+        }
+    }
     None
 }
 
-/// Unified allowlist display & redaction for a single tool event (`(tool, arg, diary_hidden)`).
-/// Both `tools()` and `redact_tool_arg()` call this so Diary/cap paths can never disagree.
+/// Unified idempotent allowlist display & redaction for a single tool event (`(tool, arg, diary_hidden)`).
+/// Top-level JSON must be an object; output is a fixed point (`f(f(x)) == f(x)`).
 pub(crate) fn redact_tool_entry(
     tool: Option<&str>,
     arg: Option<&str>,
@@ -1089,8 +1239,24 @@ pub(crate) fn redact_tool_entry(
             false,
         );
     }
-    if let Some(val) = try_parse_json_str(raw) {
-        return (display_tool, Some(format_json_value(&val, 0, false)), false);
+    let trimmed = raw.trim();
+    if trimmed.starts_with('{') {
+        if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+            if let Value::Object(ref map) = val {
+                if json_contains_diary(&val) {
+                    return (
+                        Some(DIARY_PLACEHOLDER.to_owned()),
+                        Some(DIARY_PLACEHOLDER.to_owned()),
+                        true,
+                    );
+                }
+                return (
+                    display_tool,
+                    Some(format_json_object(map, 0, MAX_DISPLAY_CHARS)),
+                    false,
+                );
+            }
+        }
     }
     if let Some(summary) = allowlisted_tool_summary(tool, raw) {
         return (display_tool, Some(summary), false);
@@ -1113,10 +1279,11 @@ fn events_allow_steering(events: &[server_agents::Event]) -> bool {
     }
 }
 
-/// v2 TOOL_LOG: one entry per call, `ok` null while it runs. Tool args/results use allowlist
-/// display and any Diary touch is replaced strictly with `Diary (hidden)`.
+/// v2 TOOL_LOG: one entry per call, `ok` null while it runs. Pairs completed to started by raw
+/// tool name in a parallel vec; if either event touches the Diary, both are hidden and closed.
 fn tools(events: &[server_agents::Event]) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
+    let mut raw_tools: Vec<Option<String>> = Vec::new();
     for e in events {
         let (display_tool, safe_arg, is_diary) =
             redact_tool_entry(e.tool.as_deref(), e.arg.as_deref());
@@ -1128,7 +1295,6 @@ fn tools(events: &[server_agents::Event]) -> Vec<Value> {
                     "tool": display_tool_ref,
                     "arg": safe_arg,
                     "ok": null,
-                    "redacted": true,
                 });
                 if is_diary {
                     if let Some(m) = obj.as_object_mut() {
@@ -1136,20 +1302,29 @@ fn tools(events: &[server_agents::Event]) -> Vec<Value> {
                     }
                 }
                 out.push(obj);
+                raw_tools.push(e.tool.clone());
             }
             "tool.completed" => {
-                let open = out.iter_mut().rev().find(|t| {
-                    t.get("ok").is_some_and(Value::is_null)
-                        && t.get("tool").and_then(Value::as_str) == display_tool_ref
+                let match_idx = out.iter().enumerate().rev().find_map(|(idx, t)| {
+                    let is_open = t.get("ok").is_some_and(Value::is_null);
+                    let raw_match = raw_tools
+                        .get(idx)
+                        .and_then(Option::as_deref)
+                        == e.tool.as_deref();
+                    (is_open && raw_match).then_some(idx)
                 });
-                if let Some(t) = open.and_then(Value::as_object_mut) {
+                if let Some(t) = match_idx.and_then(|idx| out.get_mut(idx)).and_then(Value::as_object_mut) {
+                    let already_diary = t
+                        .get("diaryHidden")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
                     t.insert("ok".into(), json!(e.ok));
-                    t.insert("redacted".into(), json!(true));
-                    if let Some(arg) = safe_arg {
-                        t.insert("arg".into(), json!(arg));
-                    }
-                    if is_diary {
+                    if is_diary || already_diary {
+                        t.insert("tool".into(), json!(DIARY_PLACEHOLDER));
+                        t.insert("arg".into(), json!(DIARY_PLACEHOLDER));
                         t.insert("diaryHidden".into(), json!(true));
+                    } else if let Some(arg) = safe_arg {
+                        t.insert("arg".into(), json!(arg));
                     }
                 }
             }
@@ -4867,8 +5042,9 @@ mod channels_authz_tests {
         for forbidden in ["raw_bearer_secret_42", "sk-proj-secret123456", "ghp_abc1234567890", "/var/lib/noevia-diary", "private thought", "private reflection"] {
             assert!(!raw_detail.contains(forbidden), "detail leaked sensitive text {forbidden}: {raw_detail}");
         }
-        assert!(raw_detail.contains("api_key: [hidden]"), "non-allowlisted secret key must show as [hidden]: {raw_detail}");
-        assert!(raw_detail.contains("url: https://api.example.com/v1/items"), "allowlisted URL must keep safe path only: {raw_detail}");
+        let first_tool_arg = detail["tools"][0]["arg"].as_str().unwrap_or("");
+        assert!(first_tool_arg.contains(r#""api_key":"[hidden]""#), "non-allowlisted secret key must show as [hidden]: {first_tool_arg}");
+        assert!(first_tool_arg.contains(r#""url":"https://api.example.com/v1/items""#), "allowlisted URL must keep safe path only: {first_tool_arg}");
         assert!(raw_detail.contains("Diary (hidden)"), "Diary touch must render Diary (hidden): {raw_detail}");
         assert_eq!(detail["steerable"], true);
         assert_eq!(detail["outputs"].as_array().unwrap().len(), 1);
@@ -4991,6 +5167,62 @@ mod channels_authz_tests {
                     );
                 }
             }
+            // Fixed-point idempotency check: f(f(x)) == f(x)
+            let (again_tool, again_arg, again_diary) =
+                redact_tool_entry(got_tool.as_deref(), got_arg.as_deref());
+            assert_eq!(again_tool, got_tool, "[{id}] fixed-point tool mismatch");
+            assert_eq!(again_arg, got_arg, "[{id}] fixed-point arg mismatch");
+            assert_eq!(again_diary, got_diary, "[{id}] fixed-point diaryHidden mismatch");
+        }
+    }
+
+    #[test]
+    fn d6_tools_pairing_hides_and_closes_when_either_started_or_completed_touches_diary() {
+        let evs = vec![
+            server_agents::Event {
+                seq: 1,
+                at: 100,
+                event: "tool.started".to_owned(),
+                step: None,
+                tool: Some("fs.read".to_owned()),
+                arg: Some(r#"{"path":"/tmp/ok.txt"}"#.to_owned()),
+                ok: None,
+            },
+            server_agents::Event {
+                seq: 2,
+                at: 105,
+                event: "tool.completed".to_owned(),
+                step: None,
+                tool: Some("fs.read".to_owned()),
+                arg: Some(r#"{"path":"/var/lib/noevia-diary/entries/1.md"}"#.to_owned()),
+                ok: Some(true),
+            },
+            server_agents::Event {
+                seq: 3,
+                at: 200,
+                event: "tool.started".to_owned(),
+                step: None,
+                tool: Some("fs.read".to_owned()),
+                arg: Some(r#"{"path":"/var/lib/noevia-diary/entries/2.md"}"#.to_owned()),
+                ok: None,
+            },
+            server_agents::Event {
+                seq: 4,
+                at: 205,
+                event: "tool.completed".to_owned(),
+                step: None,
+                tool: Some("fs.read".to_owned()),
+                arg: Some(r#"{"status":"ok"}"#.to_owned()),
+                ok: Some(true),
+            },
+        ];
+        let rows = tools(&evs);
+        assert_eq!(rows.len(), 2, "both pairs must close into 2 rows: {rows:?}");
+        for row in &rows {
+            assert_eq!(row["tool"], "Diary (hidden)");
+            assert_eq!(row["arg"], "Diary (hidden)");
+            assert_eq!(row["diaryHidden"], true);
+            assert_eq!(row["ok"], true, "completed event must close started row");
         }
     }
 }

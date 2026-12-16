@@ -1,13 +1,13 @@
 {
-  "version": 1,
-  "description": "Shared allowlist tool-arg display and redaction test vectors for server (Rust) and web (TypeScript).",
+  "version": 2,
+  "description": "Shared idempotent allowlist tool-arg display and redaction test vectors for server (Rust) and web (TypeScript). Every expected output must satisfy f(f(x)) == f(x).",
   "vectors": [
     {
       "id": "json_safe_and_hidden_keys",
       "tool": "http.get",
       "arg": "{\"url\":\"https://api.example.com/v1/items\",\"api_key\":\"sk-proj-secret123456\",\"token\":\"ghp_abc1234567890\",\"limit\":10}",
       "expectedTool": "http.get",
-      "expectedArg": "api_key: [hidden], limit: 10, token: [hidden], url: https://api.example.com/v1/items",
+      "expectedArg": "{\"api_key\":\"[hidden]\",\"limit\":10,\"token\":\"[hidden]\",\"url\":\"https://api.example.com/v1/items\"}",
       "expectedDiaryHidden": false,
       "mustNotContain": ["sk-proj-secret123456", "ghp_abc1234567890"]
     },
@@ -16,7 +16,7 @@
       "tool": "http.post",
       "arg": "{\"auth\":{\"token\":\"nested_tok_123\",\"secret\":\"my super secret phrase\"},\"config\":{\"api_key\":\"sk-proj-nested12345\",\"model\":\"synth-27b\"}}",
       "expectedTool": "http.post",
-      "expectedArg": "auth: {secret: [hidden], token: [hidden]}, config: {api_key: [hidden], model: synth-27b}",
+      "expectedArg": "{\"auth\":{\"secret\":\"[hidden]\",\"token\":\"[hidden]\"},\"config\":{\"api_key\":\"[hidden]\",\"model\":\"synth-27b\"}}",
       "expectedDiaryHidden": false,
       "mustNotContain": ["nested_tok_123", "my super secret phrase", "sk-proj-nested12345"]
     },
@@ -25,90 +25,171 @@
       "tool": "http.get",
       "arg": "{\"authorization\":\"Bearer compact_bearer_99\",\"method\":\"GET\"}",
       "expectedTool": "http.get",
-      "expectedArg": "authorization: [hidden], method: GET",
+      "expectedArg": "{\"authorization\":\"[hidden]\",\"method\":\"GET\"}",
       "expectedDiaryHidden": false,
       "mustNotContain": ["compact_bearer_99", "Bearer"]
+    },
+    {
+      "id": "top_level_json_array_hidden",
+      "tool": "http.post",
+      "arg": "[\"sk-proj-arrsecret123\",\"token=abc\"]",
+      "expectedTool": "http.post",
+      "expectedArg": "argument hidden (36 chars)",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["sk-proj-arrsecret123", "token=abc"]
+    },
+    {
+      "id": "top_level_json_scalar_string_hidden",
+      "tool": "http.post",
+      "arg": "\"sk-proj-scalarsecret123\"",
+      "expectedTool": "http.post",
+      "expectedArg": "argument hidden (25 chars)",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["sk-proj-scalarsecret123"]
+    },
+    {
+      "id": "top_level_json_scalar_number_hidden",
+      "tool": "http.post",
+      "arg": "12345",
+      "expectedTool": "http.post",
+      "expectedArg": "argument hidden (5 chars)",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["12345"]
+    },
+    {
+      "id": "free_text_plain_search_words_preserved",
+      "tool": "search.run",
+      "arg": "{\"query\":\"NVMe drive temperature check\",\"title\":\"Weekly report, Q4 - what's new?!\",\"lang\":\"en-GB\"}",
+      "expectedTool": "search.run",
+      "expectedArg": "{\"lang\":\"en-GB\",\"query\":\"NVMe drive temperature check\",\"title\":\"Weekly report, Q4 - what's new?!\"}",
+      "expectedDiaryHidden": false,
+      "mustNotContain": []
+    },
+    {
+      "id": "free_text_forbidden_chars_and_long_word_hidden",
+      "tool": "search.run",
+      "arg": "{\"query\":\"user@host.com\",\"title\":\"token=secret123\",\"name\":\"https://evil.com/x\",\"q\":\"a/b/c\",\"mode\":\"foo\\\\bar\",\"scope\":\"sk%2Dproj\",\"category\":\"`whoami`\",\"type\":\"#frag\",\"status\":\"AbCdEfGhIjKlMnOpQrSt\"}",
+      "expectedTool": "search.run",
+      "expectedArg": "{\"category\":\"[hidden]\",\"mode\":\"[hidden]\",\"name\":\"[hidden]\",\"q\":\"[hidden]\",\"query\":\"[hidden]\",\"scope\":\"[hidden]\",\"status\":\"[hidden]\",\"title\":\"[hidden]\",\"type\":\"[hidden]\"}",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["user@host.com", "secret123", "evil.com", "whoami", "frag", "AbCdEfGhIjKlMnOpQrSt", "sk%2Dproj"]
+    },
+    {
+      "id": "free_text_bearer_basic_and_nbsp_hidden",
+      "tool": "search.run",
+      "arg": "{\"query\":\"Bearer my secret tok\",\"name\":\"Basic dXNlcjpwYXNz\",\"title\":\"Bearer\u00a0nbsp_secret\"}",
+      "expectedTool": "search.run",
+      "expectedArg": "{\"name\":\"[hidden]\",\"query\":\"[hidden]\",\"title\":\"[hidden]\"}",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["my secret tok", "dXNlcjpwYXNz", "nbsp_secret", "Bearer", "Basic"]
+    },
+    {
+      "id": "free_text_known_short_prefixes_hidden",
+      "tool": "search.run",
+      "arg": "{\"query\":\"sk-proj-abc12\",\"title\":\"ghp_short1\",\"name\":\"AKIA12345\",\"q\":\"ngr1.short\",\"mode\":\"xoxb-123\"}",
+      "expectedTool": "search.run",
+      "expectedArg": "{\"mode\":\"[hidden]\",\"name\":\"[hidden]\",\"q\":\"[hidden]\",\"query\":\"[hidden]\",\"title\":\"[hidden]\"}",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["sk-proj", "ghp_", "AKIA", "ngr1.", "xoxb-"]
+    },
+    {
+      "id": "free_text_escaped_json_hidden",
+      "tool": "search.run",
+      "arg": "{\"query\":\"{\\\"auth\\\":{\\\"token\\\":\\\"esc_secret_123\\\"}}\",\"title\":\"{\\\\\\\"token\\\\\\\":\\\\\\\"dbl_456\\\\\\\"}\"}",
+      "expectedTool": "search.run",
+      "expectedArg": "{\"query\":\"[hidden]\",\"title\":\"[hidden]\"}",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["esc_secret_123", "dbl_456"]
     },
     {
       "id": "url_strips_query_and_fragment",
       "tool": "http.get",
       "arg": "{\"url\":\"https://api.example.com/v1/items?a=1&token=qs_tok_99&api_key=qs_key_88#access_token=frag_tok_77\"}",
       "expectedTool": "http.get",
-      "expectedArg": "url: https://api.example.com/v1/items",
+      "expectedArg": "{\"url\":\"https://api.example.com/v1/items\"}",
       "expectedDiaryHidden": false,
       "mustNotContain": ["qs_tok_99", "qs_key_88", "frag_tok_77", "access_token", "token="]
     },
     {
-      "id": "url_drops_eq_path_segments",
+      "id": "url_drops_eq_token_and_percent_segments",
       "tool": "http.get",
-      "arg": "{\"url\":\"https://api.example.com/v1/token=path_tok_11/items/access_token=path_tok_22/status#secret=frag99\"}",
+      "arg": "{\"url\":\"https://api.example.com/v1/token=path_tok_11/AbCdEfGhIjKlMnOpQrStUvWx/sk%2Dproj%2Dsecret12/sk-short1/items#frag99\"}",
       "expectedTool": "http.get",
-      "expectedArg": "url: https://api.example.com/v1/items/status",
+      "expectedArg": "{\"url\":\"https://api.example.com/v1/items\"}",
       "expectedDiaryHidden": false,
-      "mustNotContain": ["path_tok_11", "path_tok_22", "frag99", "token=", "access_token="]
+      "mustNotContain": ["path_tok_11", "AbCdEfGhIjKlMnOpQrStUvWx", "sk%2D", "sk-short1", "frag99"]
     },
     {
-      "id": "url_drops_token_like_20char_segment",
+      "id": "url_strips_userinfo_including_double_at_and_keeps_numeric_port",
       "tool": "http.get",
-      "arg": "{\"url\":\"https://api.example.com/v1/AbCdEfGhIjKlMnOpQrStUvWx/items\"}",
+      "arg": "{\"url\":\"https://alice:p@ss@api.example.com:8443/v1/health\",\"uri\":\"https://bob:secret@api.example.com/v1/ok\"}",
       "expectedTool": "http.get",
-      "expectedArg": "url: https://api.example.com/v1/items",
+      "expectedArg": "{\"uri\":\"https://api.example.com/v1/ok\",\"url\":\"https://api.example.com:8443/v1/health\"}",
       "expectedDiaryHidden": false,
-      "mustNotContain": ["AbCdEfGhIjKlMnOpQrStUvWx"]
+      "mustNotContain": ["alice", "p@ss", "bob", "secret"]
     },
     {
-      "id": "url_drops_percent_encoded_sk_segment",
+      "id": "url_rejects_non_http_bad_port_and_secret_or_long_host_labels",
       "tool": "http.get",
-      "arg": "{\"url\":\"https://api.example.com/v1/sk%2Dproj%2Dsecret12345/items\"}",
+      "arg": "{\"url\":\"javascript:alert(1)\",\"uri\":\"https://sk-proj-host123.evil.com/v1\",\"a\":{\"url\":\"https://AbCdEfGhIjKlMnOpQrStUvWx.evil.com/v1\",\"uri\":\"https://api.example.com:badport/v1\"}}",
       "expectedTool": "http.get",
-      "expectedArg": "url: https://api.example.com/v1/items",
+      "expectedArg": "{\"a\":{\"uri\":\"[hidden]\",\"url\":\"[hidden]\"},\"uri\":\"[hidden]\",\"url\":\"[hidden]\"}",
       "expectedDiaryHidden": false,
-      "mustNotContain": ["sk%2D", "secret12345"]
+      "mustNotContain": ["javascript", "sk-proj-host123", "AbCdEfGhIjKlMnOpQrStUvWx", "badport"]
     },
     {
-      "id": "url_strips_userinfo",
-      "tool": "http.get",
-      "arg": "{\"url\":\"https://alice:supersecretpass@api.example.com/v1/health\"}",
-      "expectedTool": "http.get",
-      "expectedArg": "url: https://api.example.com/v1/health",
+      "id": "path_long_normal_path_preserved",
+      "tool": "fs.read",
+      "arg": "{\"path\":\"/srv/workspace/projects/storage-audit/2026/weekly-report.md\",\"dir\":\"docs/notes/2026/summary\"}",
+      "expectedTool": "fs.read",
+      "expectedArg": "{\"dir\":\"docs/notes/2026/summary\",\"path\":\"/srv/workspace/projects/storage-audit/2026/weekly-report.md\"}",
       "expectedDiaryHidden": false,
-      "mustNotContain": ["alice", "supersecretpass"]
+      "mustNotContain": []
     },
     {
-      "id": "escaped_json_inside_allowlisted_string",
+      "id": "path_drops_short_token_eq_percent_and_xoxb_segments",
+      "tool": "fs.read",
+      "arg": "{\"path\":\"/v1/sk-proj-abc12/token=abc/xoxb-123/AbCdEfGhIjKlMnOpQrStUvWx/report.md\",\"file\":\"sk-proj-only\"}",
+      "expectedTool": "fs.read",
+      "expectedArg": "{\"file\":\"[hidden]\",\"path\":\"/v1/report.md\"}",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["sk-proj-abc12", "token=abc", "xoxb-123", "AbCdEfGhIjKlMnOpQrStUvWx", "sk-proj-only"]
+    },
+    {
+      "id": "pgp_and_rsa_pem_in_allowlisted_key_hidden",
+      "tool": "ssh.read",
+      "arg": "{\"title\":\"-----BEGIN PGP PRIVATE KEY BLOCK-----\\nabc\\n-----END PGP PRIVATE KEY BLOCK-----\",\"name\":\"-----BEGIN RSA PRIVATE KEY-----\\nxyz\\n-----END RSA PRIVATE KEY-----\"}",
+      "expectedTool": "ssh.read",
+      "expectedArg": "{\"name\":\"[hidden]\",\"title\":\"[hidden]\"}",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["PRIVATE KEY", "abc", "xyz"]
+    },
+    {
+      "id": "kelvin_sign_key_not_allowlisted",
       "tool": "search.run",
-      "arg": "{\"query\":\"{\\\"auth\\\":{\\\"token\\\":\\\"esc_secret_123\\\"},\\\"name\\\":\\\"safe-item\\\"}\"}",
+      "arg": "{\"Kind\":\"kelvin_secret_val\",\"kind\":\"task\"}",
       "expectedTool": "search.run",
-      "expectedArg": "query: {auth: {token: [hidden]}, name: safe-item}",
+      "expectedArg": "{\"[hidden]\":\"[hidden]\",\"kind\":\"task\"}",
       "expectedDiaryHidden": false,
-      "mustNotContain": ["esc_secret_123"]
+      "mustNotContain": ["kelvin_secret_val", "Kind"]
     },
     {
-      "id": "double_escaped_json_inside_allowlisted_string",
+      "id": "json_depth_cap_at_4",
       "tool": "search.run",
-      "arg": "{\"query\":\"{\\\\\\\"auth\\\\\\\":{\\\\\\\"token\\\\\\\":\\\\\\\"dbl_esc_456\\\\\\\"}}\"}",
+      "arg": "{\"a\":{\"b\":{\"c\":{\"d\":{\"name\":\"deep_leaf\",\"token\":\"deep_tok\"},\"title\":\"ok3\"}}}}",
       "expectedTool": "search.run",
-      "expectedArg": "query: {auth: {token: [hidden]}}",
+      "expectedArg": "{\"a\":{\"b\":{\"c\":{\"d\":\"[hidden]\",\"title\":\"ok3\"}}}}",
       "expectedDiaryHidden": false,
-      "mustNotContain": ["dbl_esc_456"]
+      "mustNotContain": ["deep_leaf", "deep_tok"]
     },
     {
-      "id": "malformed_embedded_json_inside_allowlisted_string",
+      "id": "whole_unit_truncation_valid_json_fixed_point",
       "tool": "search.run",
-      "arg": "{\"query\":\"find {\\\"token\\\":\\\"leak_789\\\"\"}",
+      "arg": "{\"action\":\"scan\",\"category\":\"storage\",\"channel\":\"ops\",\"dir\":\"notes\",\"file\":\"audit.md\",\"format\":\"markdown\",\"from\":\"2026-01-01\",\"kind\":\"task\",\"lang\":\"en\",\"limit\":50,\"method\":\"GET\",\"mode\":\"safe\",\"model\":\"synth-27b\",\"name\":\"nvme-health\",\"order\":\"desc\",\"page\":1,\"path\":\"docs/nvme.md\",\"query\":\"drive temperature summary\",\"scope\":\"local\",\"sort\":\"date\",\"status\":\"ok\",\"title\":\"NVMe Storage Check\",\"to\":\"2026-12-15\",\"type\":\"report\"}",
       "expectedTool": "search.run",
-      "expectedArg": "query: [hidden]",
+      "expectedArg": "{\"action\":\"scan\",\"category\":\"storage\",\"channel\":\"ops\",\"dir\":\"notes\",\"file\":\"audit.md\",\"format\":\"markdown\",\"from\":\"2026-01-01\",\"kind\":\"task\",\"lang\":\"en\",\"limit\":50,\"method\":\"GET\",\"mode\":\"safe\",\"model\":\"synth-27b\",\"name\":\"nvme-health\",\"order\":\"desc\",\"page\":1,\"path\":\"docs/nvme.md\",\"…\":\"…\"}",
       "expectedDiaryHidden": false,
-      "mustNotContain": ["leak_789"]
-    },
-    {
-      "id": "multi_word_and_delim_quoted_secrets_in_json",
-      "tool": "http.post",
-      "arg": "{\"secret\":\"my super secret,with;delims&val=1\",\"title\":\"Weekly Report\"}",
-      "expectedTool": "http.post",
-      "expectedArg": "secret: [hidden], title: Weekly Report",
-      "expectedDiaryHidden": false,
-      "mustNotContain": ["my super secret", "delims", "val=1"]
+      "mustNotContain": []
     },
     {
       "id": "non_json_plain_text_hidden",
@@ -118,87 +199,6 @@
       "expectedArg": "argument hidden (71 chars)",
       "expectedDiaryHidden": false,
       "mustNotContain": ["super_secret_tok", "Bearer", "a,b;c&d=e", "token"]
-    },
-    {
-      "id": "non_json_url_hidden",
-      "tool": "http.get",
-      "arg": "https://api.example.com/v1/token=abc#access_token=xyz",
-      "expectedTool": "http.get",
-      "expectedArg": "argument hidden (53 chars)",
-      "expectedDiaryHidden": false,
-      "mustNotContain": ["token=abc", "access_token=xyz"]
-    },
-    {
-      "id": "non_json_pem_hidden",
-      "tool": "ssh.read",
-      "arg": "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----",
-      "expectedTool": "ssh.read",
-      "expectedArg": "argument hidden (73 chars)",
-      "expectedDiaryHidden": false,
-      "mustNotContain": ["PRIVATE KEY", "abc"]
-    },
-    {
-      "id": "json_pem_in_allowlisted_key_redacted",
-      "tool": "ssh.read",
-      "arg": "{\"title\":\"-----BEGIN RSA PRIVATE KEY-----\\nabc\\n-----END RSA PRIVATE KEY-----\"}",
-      "expectedTool": "ssh.read",
-      "expectedArg": "title: [redacted]",
-      "expectedDiaryHidden": false,
-      "mustNotContain": ["PRIVATE KEY", "abc"]
-    },
-    {
-      "id": "belt_and_braces_url_encoded_sk_in_query",
-      "tool": "search.run",
-      "arg": "{\"query\":\"check sk%2Dproj%2Dsecret12345 now\"}",
-      "expectedTool": "search.run",
-      "expectedArg": "query: check [redacted] now",
-      "expectedDiaryHidden": false,
-      "mustNotContain": ["sk%2D", "secret12345"]
-    },
-    {
-      "id": "belt_and_braces_known_prefixes_in_query",
-      "tool": "search.run",
-      "arg": "{\"query\":\"sk-proj-abc123 ghp_abc123456 AKIAIOSFODNN7EXAMPLE ngr1.tok123 xoxb-123456\"}",
-      "expectedTool": "search.run",
-      "expectedArg": "query: [redacted] [redacted] [redacted] [redacted] [redacted]",
-      "expectedDiaryHidden": false,
-      "mustNotContain": ["sk-proj", "ghp_", "AKIA", "ngr1.", "xoxb-"]
-    },
-    {
-      "id": "belt_and_braces_bearer_and_basic_in_query",
-      "tool": "search.run",
-      "arg": "{\"query\":\"header Bearer my secret bearer tok\",\"name\":\"Basic dXNlcjpwYXNz\"}",
-      "expectedTool": "search.run",
-      "expectedArg": "name: [redacted], query: header [redacted]",
-      "expectedDiaryHidden": false,
-      "mustNotContain": ["my secret bearer tok", "dXNlcjpwYXNz", "Bearer", "Basic"]
-    },
-    {
-      "id": "belt_and_braces_long_base64_run_in_query",
-      "tool": "search.run",
-      "arg": "{\"query\":\"id AbCdEfGhIjKlMnOpQrStUvWx== done\"}",
-      "expectedTool": "search.run",
-      "expectedArg": "query: id [redacted] done",
-      "expectedDiaryHidden": false,
-      "mustNotContain": ["AbCdEfGhIjKlMnOpQrStUvWx"]
-    },
-    {
-      "id": "json_depth_cap_at_4",
-      "tool": "search.run",
-      "arg": "{\"a\":{\"b\":{\"c\":{\"d\":{\"name\":\"deep_leaf\",\"token\":\"deep_tok\"},\"title\":\"ok3\"}}}}",
-      "expectedTool": "search.run",
-      "expectedArg": "a: {b: {c: {d: [hidden], title: ok3}}}",
-      "expectedDiaryHidden": false,
-      "mustNotContain": ["deep_leaf", "deep_tok"]
-    },
-    {
-      "id": "whole_unit_truncation_never_cuts_mid_value",
-      "tool": "search.run",
-      "arg": "{\"action\":\"scan\",\"category\":\"storage\",\"channel\":\"ops\",\"dir\":\"notes\",\"file\":\"audit.md\",\"format\":\"markdown\",\"from\":\"2026-01-01\",\"kind\":\"task\",\"lang\":\"en\",\"limit\":50,\"method\":\"GET\",\"mode\":\"safe\",\"model\":\"synth-27b\",\"name\":\"nvme-health\",\"order\":\"desc\",\"page\":1,\"path\":\"docs/nvme.md\",\"query\":\"drive temperature summary\",\"scope\":\"local\",\"sort\":\"date\",\"status\":\"ok\",\"title\":\"NVMe Storage Check\",\"to\":\"2026-12-15\",\"type\":\"report\"}",
-      "expectedTool": "search.run",
-      "expectedArg": "action: scan, category: storage, channel: ops, dir: notes, file: audit.md, format: markdown, from: 2026-01-01, kind: task, lang: en, limit: 50, method: GET, mode: safe, model: synth-27b, name: nvme-health, order: desc, page: 1, path: docs/nvme.md, query: drive temperature summary, scope: local, sort: date, …",
-      "expectedDiaryHidden": false,
-      "mustNotContain": []
     },
     {
       "id": "oversized_over_4kib_hides_entire_arg_preventing_boundary_cut",
@@ -233,13 +233,22 @@
       "mustNotContain": ["fs.read", "noevia-diary", "2026-12-15"]
     },
     {
-      "id": "diary_case_insensitive_plain_arg_hidden",
+      "id": "diary_unicode_escaped_inside_json_string_hidden",
       "tool": "fs.read",
-      "arg": "Reading /VAR/LIB/NOEVIA-DIARY/x",
+      "arg": "{\"path\":\"/var/lib/\\u006eoevia-diary/entries/2026-12-15.md\",\"title\":\"ok\"}",
       "expectedTool": "Diary (hidden)",
       "expectedArg": "Diary (hidden)",
       "expectedDiaryHidden": true,
-      "mustNotContain": ["NOEVIA-DIARY", "Reading"]
+      "mustNotContain": ["fs.read", "noevia-diary", "2026-12-15", "ok"]
+    },
+    {
+      "id": "diary_unicode_escaped_inside_hidden_key_hides_whole_entry",
+      "tool": "search.run",
+      "arg": "{\"secret\":\"my \\u0064iary_entry note\",\"title\":\"safe\"}",
+      "expectedTool": "Diary (hidden)",
+      "expectedArg": "Diary (hidden)",
+      "expectedDiaryHidden": true,
+      "mustNotContain": ["search.run", "diary_entry", "safe"]
     },
     {
       "id": "runs_finished_allowlisted_summarizer",

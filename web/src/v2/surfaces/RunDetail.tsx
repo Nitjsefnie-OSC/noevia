@@ -34,6 +34,7 @@ import {
 } from '../data/agents-api';
 import type { AgentTask, TaskLink, TaskState } from '../data/agents-types';
 import {
+  formatRedactedArgForDisplay,
   MAX_STEER_CHARS,
   runOutputDownloadUrl,
   stepProgressSummary,
@@ -127,6 +128,9 @@ export function RunDetail({
   const runEpochRef = useRef(0);
   const detailSeqRef = useRef(0);
   const detailAbortRef = useRef<AbortController | null>(null);
+  const prevRunStateRef = useRef<{ id: string; state: string | undefined }>({ id, state: run?.state });
+  const currentRunStateRef = useRef<string | undefined>(run?.state);
+  currentRunStateRef.current = run?.state;
 
   // Mid-run steering state
   const [steerText, setSteerText] = useState('');
@@ -167,6 +171,7 @@ export function RunDetail({
   useEffect(() => {
     runEpochRef.current += 1;
     setDetail(null);
+    setDetailSettledId(null);
     setSteerText('');
     setSteerBusy(false);
     setSteerFeedback(null);
@@ -179,6 +184,7 @@ export function RunDetail({
     setSaveError(null);
     setActionBusy(false);
     setActionError(null);
+    prevRunStateRef.current = { id, state: currentRunStateRef.current };
     void loadDetail();
     return () => {
       runEpochRef.current += 1;
@@ -189,10 +195,14 @@ export function RunDetail({
     };
   }, [id, loadDetail]);
 
-  // Refresh run detail when the run's state changes or an Agents mutation event fires.
+  // Refresh run detail only when the same run's state actually transitions.
   useEffect(() => {
-    if (run?.state) void loadDetail();
-  }, [run?.state, loadDetail]);
+    const prev = prevRunStateRef.current;
+    prevRunStateRef.current = { id, state: run?.state };
+    if (prev.id === id && prev.state !== run?.state && run?.state) {
+      void loadDetail();
+    }
+  }, [id, run?.state, loadDetail]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
@@ -729,7 +739,9 @@ export function RunDetail({
                       <>
                         <span className="font-mono font-medium text-fg">{tool.tool}</span>
                         {tool.arg && (
-                          <span className="min-w-0 flex-1 break-all font-mono text-fg-muted">{tool.arg}</span>
+                          <span className="min-w-0 flex-1 break-all font-mono text-fg-muted">
+                            {formatRedactedArgForDisplay(tool.arg)}
+                          </span>
                         )}
                       </>
                     )}

@@ -45,9 +45,9 @@ async function mountRunDetail(d, props, { withAreas = true } = {}) {
   await d.settle(200);
 }
 
-test('pure model: redactClientToolDisplay matches every shared redaction vector exactly', async () => {
+test('pure model: redactClientToolDisplay matches every shared redaction vector and is a fixed point f(f(x)) == f(x)', async () => {
   const vectorDoc = JSON.parse(fs.readFileSync(SHARED_VECTORS_PATH, 'utf8'));
-  assert.ok(Array.isArray(vectorDoc.vectors) && vectorDoc.vectors.length >= 20, 'shared vectors file must be populated');
+  assert.ok(Array.isArray(vectorDoc.vectors) && vectorDoc.vectors.length >= 25, 'shared vectors file must be populated');
 
   await withDom(server, { role: 'admin', hash: '#/agents' }, async (d) => {
     const m = await d.ssr('/src/v2/lib/run-detail-model.ts');
@@ -65,6 +65,11 @@ test('pure model: redactClientToolDisplay matches every shared redaction vector 
         assert.ok(!(got.tool || '').includes(forbidden), `[${vec.id}] tool leaked ${forbidden}: ${got.tool}`);
         assert.ok(!(got.arg || '').includes(forbidden), `[${vec.id}] arg leaked ${forbidden}: ${got.arg}`);
       }
+      // Fixed-point idempotency check: f(f(x)) == f(x)
+      const again = m.redactClientToolDisplay(got.tool, got.arg);
+      assert.equal(again.tool, got.tool, `[${vec.id}] fixed-point tool mismatch`);
+      assert.equal(again.arg, got.arg, `[${vec.id}] fixed-point arg mismatch`);
+      assert.equal(again.diaryHidden, got.diaryHidden, `[${vec.id}] fixed-point diaryHidden mismatch`);
     }
   });
 });
