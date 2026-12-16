@@ -462,4 +462,11 @@ export const NB_NO_AGENTS: Record<AgentsKey, string> = {
   "agents.flows.example.name": "Sjekk Noevia",
   "agents.flows.example.description": "Ser om Noevia og modellen svarer, og legger så igjen et notat.",
   "agents.flows.example.note": "Legg igjen et notat",
+  "agents.flows.discard.ask": "Vil du forkaste endringene?",
+  "agents.flows.discard.keep": "Fortsett å redigere",
+  "agents.flows.discard.confirm": "Forkast",
+  "agents.flows.stopAsk.title": "Vil du stoppe denne kjøringen?",
+  "agents.flows.stopAsk.body": "{name} stopper der den er. Trinn som er utført, forblir utført.",
+  "agents.flows.stopAsk.keep": "La den kjøre",
+  "agents.flows.delete.running": "En pågående kjøring stoppes.",
 };

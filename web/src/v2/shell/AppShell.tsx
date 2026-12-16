@@ -80,10 +80,11 @@ function AgentsRoute() {
 }
 
 /** #/workflows: Noevia's own workflows where the server offers them (it says so only to administrators), else why not. */
-function WorkflowsRoute() {
+export function WorkflowsRoute() {
   const { flags, settled } = useFeatureFlagState();
-  if (flags.nativeWorkflows === true) return <NativeWorkflowsPage />;
-  return settled ? <WorkflowsRouteOff /> : null;
+  // Not from the cached paint: the page asks for the workflows as soon as it mounts.
+  if (!settled) return null;
+  return flags.nativeWorkflows === true ? <NativeWorkflowsPage /> : <WorkflowsRouteOff />;
 }
 
 function SurfaceView({ surface }: { surface: Surface }) {

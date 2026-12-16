@@ -462,4 +462,11 @@ export const NL_NL_AGENTS: Record<AgentsKey, string> = {
   "agents.flows.example.name": "Noevia controleren",
   "agents.flows.example.description": "Kijkt of Noevia en zijn model antwoorden en laat dan een notitie achter.",
   "agents.flows.example.note": "Notitie achterlaten",
+  "agents.flows.discard.ask": "Wijzigingen weggooien?",
+  "agents.flows.discard.keep": "Verder bewerken",
+  "agents.flows.discard.confirm": "Weggooien",
+  "agents.flows.stopAsk.title": "Deze uitvoering stoppen?",
+  "agents.flows.stopAsk.body": "{name} stopt waar het is. Voltooide stappen blijven voltooid.",
+  "agents.flows.stopAsk.keep": "Laten doorlopen",
+  "agents.flows.delete.running": "Een lopende uitvoering wordt gestopt.",
 };

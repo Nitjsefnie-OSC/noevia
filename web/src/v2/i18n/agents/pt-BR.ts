@@ -462,4 +462,11 @@ export const PT_BR_AGENTS: Record<AgentsKey, string> = {
   "agents.flows.example.name": "Verificar o Noevia",
   "agents.flows.example.description": "Vê se o Noevia e o seu modelo respondem e depois deixa uma nota.",
   "agents.flows.example.note": "Deixar uma nota",
+  "agents.flows.discard.ask": "Descartar as alterações?",
+  "agents.flows.discard.keep": "Continuar editando",
+  "agents.flows.discard.confirm": "Descartar",
+  "agents.flows.stopAsk.title": "Parar esta execução?",
+  "agents.flows.stopAsk.body": "{name} para onde está. As etapas já feitas continuam feitas.",
+  "agents.flows.stopAsk.keep": "Deixar executar",
+  "agents.flows.delete.running": "Uma execução em andamento é interrompida.",
 };

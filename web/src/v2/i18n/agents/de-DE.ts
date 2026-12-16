@@ -462,4 +462,11 @@ export const DE_DE_AGENTS: Record<AgentsKey, string> = {
   "agents.flows.example.name": "Noevia prüfen",
   "agents.flows.example.description": "Prüft, ob Noevia und sein Modell antworten, und hinterlässt dann eine Notiz.",
   "agents.flows.example.note": "Notiz hinterlassen",
+  "agents.flows.discard.ask": "Änderungen verwerfen?",
+  "agents.flows.discard.keep": "Weiter bearbeiten",
+  "agents.flows.discard.confirm": "Verwerfen",
+  "agents.flows.stopAsk.title": "Diesen Lauf anhalten?",
+  "agents.flows.stopAsk.body": "{name} hält an der aktuellen Stelle an. Erledigte Schritte bleiben erledigt.",
+  "agents.flows.stopAsk.keep": "Weiterlaufen lassen",
+  "agents.flows.delete.running": "Ein laufender Lauf wird angehalten.",
 };

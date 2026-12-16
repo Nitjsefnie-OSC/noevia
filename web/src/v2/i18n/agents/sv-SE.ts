@@ -462,4 +462,11 @@ export const SV_SE_AGENTS: Record<AgentsKey, string> = {
   "agents.flows.example.name": "Kontrollera Noevia",
   "agents.flows.example.description": "Ser om Noevia och modellen svarar och lämnar sedan en anteckning.",
   "agents.flows.example.note": "Lämna en anteckning",
+  "agents.flows.discard.ask": "Vill du kasta dina ändringar?",
+  "agents.flows.discard.keep": "Fortsätt redigera",
+  "agents.flows.discard.confirm": "Kasta",
+  "agents.flows.stopAsk.title": "Stoppa den här körningen?",
+  "agents.flows.stopAsk.body": "{name} stannar där den är. Redan utförda steg förblir utförda.",
+  "agents.flows.stopAsk.keep": "Låt den köra",
+  "agents.flows.delete.running": "En pågående körning stoppas.",
 };

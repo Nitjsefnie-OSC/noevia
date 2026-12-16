@@ -461,5 +461,12 @@ export const EN_GB_AGENTS = {
   "agents.flows.example.name": "Check Noevia",
   "agents.flows.example.description": "Looks whether Noevia and its model answer, then leaves a note.",
   "agents.flows.example.note": "Leave a note",
+  "agents.flows.discard.ask": "Discard your changes?",
+  "agents.flows.discard.keep": "Keep editing",
+  "agents.flows.discard.confirm": "Discard",
+  "agents.flows.stopAsk.title": "Stop this run?",
+  "agents.flows.stopAsk.body": "{name} stops where it is. Steps already done stay done.",
+  "agents.flows.stopAsk.keep": "Keep running",
+  "agents.flows.delete.running": "A run that is going is stopped.",
 };
 export type AgentsKey = keyof typeof EN_GB_AGENTS;

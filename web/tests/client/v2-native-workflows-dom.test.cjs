@@ -96,3 +96,91 @@ test('a new workflow starts from an example the server can check, and a member i
     assert.equal(d.q('[data-flows-list]'), null);
   });
 });
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const runOf = (state) => ({ id: RUN, workflowId: ID, trigger: 'manual', state, output: null, error: null, createdAt: 1_797_000_000_000, endedAt: null });
+
+test('stopping asks first, sends one request, and a run that had just ended is not an error', async () => {
+  const { state, handler } = backend();
+  state.runs = [runOf('running')];
+  let answer;
+  const held = new Promise((resolve) => { answer = resolve; });
+  const stopping = async (rel, method, body) => {
+    if (rel === `/api/flows/runs/${RUN}/cancel`) { await held; return json({ error: 'That run is not going any more.' }, 409); }
+    return handler(rel, method, body);
+  };
+  await withDom(server, { handler: stopping }, async (d) => {
+    await open(d);
+    await d.click(d.q('[data-flow-run-stop]'));
+    await d.waitFor(() => d.q('[data-flows-stop-confirm]'), { what: 'the question' });
+    const cancels = () => d.requests.filter((r) => r.url.endsWith('/cancel')).length;
+    assert.equal(cancels(), 0, 'nothing is stopped before the person confirms');
+    await d.click(d.q('[data-flows-stop-confirm]'));
+    await d.waitFor(() => d.q('[data-flow-run-stop]')?.disabled, { what: 'the button held' });
+    answer();
+    await d.settle(100);
+    assert.equal(cancels(), 1);
+    assert.equal(d.q('[data-flows-notice]'), null);
+  });
+});
+
+test('a server slower than the poll interval still shows the run finishing', async () => {
+  const { state, handler } = backend();
+  let reads = 0;
+  const slow = async (rel, method, body) => {
+    if (rel.startsWith('/api/flows/runs?')) state.runs = [runOf(reads++ === 0 ? 'running' : 'succeeded')];
+    const answer = handler(rel, method, body);
+    await sleep(2300);
+    return answer;
+  };
+  await withDom(server, { handler: slow }, async (d) => {
+    await open(d);
+    await d.waitFor(() => d.q('[data-run-state="succeeded"]'), { timeout: 20000, what: 'the finished run' });
+  });
+});
+
+test('typed JSON is not dropped without asking, or changed by a save that is still going', async () => {
+  const { handler } = backend();
+  let answer;
+  const held = new Promise((resolve) => { answer = resolve; });
+  const saving = async (rel, method, body) => {
+    if (rel === `/api/flows/${ID}` && method === 'PUT') { await held; return json({ error: 'A workflow needs at least one step.' }, 400); }
+    return handler(rel, method, body);
+  };
+  await withDom(server, { handler: saving }, async (d) => {
+    await open(d);
+    await d.click(d.q('[data-flow-edit]'));
+    await d.waitFor(() => d.q('[data-flows-editor] textarea'), { what: 'the editor' });
+    const box = () => d.q('[data-flows-editor] textarea');
+    const escape = () => d.act(async () => { d.w.document.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+    await d.setValue(box(), '{"name":"mine"}');
+    await escape();
+    await d.waitFor(() => d.q('[data-flows-discard]'), { what: 'the question' });
+    await d.click(d.q('[data-flows-keep]'));
+    assert.equal(box().value, '{"name":"mine"}');
+    await d.click(d.q('[data-flows-save]'));
+    assert.equal(box().readOnly, true);
+    await escape();
+    assert.ok(box(), 'the editor stays while it saves');
+    answer();
+    await d.waitFor(() => d.q('[data-flows-editor-error]'), { what: 'the refusal' });
+    assert.equal(box().value, '{"name":"mine"}', 'a failed save keeps the text');
+    await d.click(d.q('[data-flows-cancel]'));
+    await d.click(d.q('[data-flows-discard]'));
+    await d.waitFor(() => !d.q('[data-flows-editor]'), { what: 'the editor closed' });
+  });
+});
+
+test('without the live switch the Workflows route asks for no workflows, whatever was cached', async () => {
+  const off = async (rel) => {
+    if (rel === '/api/features') { await sleep(200); return { flags: {} }; }
+    return undefined;
+  };
+  await withDom(server, { role: 'member', hash: '#/workflows', handler: off }, async (d) => {
+    d.w.localStorage.setItem('noevia:feature-flags', JSON.stringify({ nativeWorkflows: true }));
+    const { WorkflowsRoute } = await d.ssr('/src/v2/shell/AppShell.tsx');
+    await d.mount(d.React.createElement(WorkflowsRoute));
+    await d.waitFor(() => d.q('[data-workflows-off]'), { what: 'the explanation' });
+    assert.deepEqual(d.requests.filter((r) => r.url.startsWith('/api/flows')), []);
+  });
+});

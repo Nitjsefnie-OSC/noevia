@@ -770,7 +770,7 @@ export function AgentsSurface() {
   const channelState = useAgentChannels();
   // The Remote browser is offered only while the server reports it switched on.
   const remoteBrowser = useRemoteBrowserEnabled(useAgentsAvailable()) === true;
-  const { flags } = useFeatureFlagState();
+  const { flags, settled: flagsSettled } = useFeatureFlagState();
   const personasAvailable = useAreas().assistants;
   const nativeWorkflows = flags.nativeWorkflows === true;
   const workflowsAvailable = nativeWorkflows || flags.workspaceN8n === true;
@@ -784,7 +784,7 @@ export function AgentsSurface() {
   if (sub === 'workflows') {
     return (
       <SurfaceLayout title={t('agents.workflows.title')}>
-        {nativeWorkflows ? <NativeWorkflowsSurface /> : <WorkflowsSurface />}
+        {nativeWorkflows ? (flagsSettled ? <NativeWorkflowsSurface /> : null) : <WorkflowsSurface />}
       </SurfaceLayout>
     );
   }

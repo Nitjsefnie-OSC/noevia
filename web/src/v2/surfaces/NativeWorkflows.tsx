@@ -59,9 +59,14 @@ function StateIcon({ state }: { state: FlowRunState | FlowStepState }) {
   return <Clock className="i text-warning" aria-hidden="true" />;
 }
 
-const message = (err: unknown) => (err instanceof Error && err.message ? err.message : t('agents.workflows.error.generic'));
+// The server's sentences are shown as they come; the browser's own ("Failed to fetch", "HTTP 502") are not.
+const message = (err: unknown) =>
+  err instanceof Error && err.message && !(err instanceof TypeError) && !/^HTTP \d+$/.test(err.message)
+    ? err.message
+    : t('agents.workflows.error.generic');
 
-type Editing = { id: string | null; text: string; error: string; busy: boolean };
+/** One opening of the editor. `token` ties a late answer to the editor that asked, `was` is what would be lost. */
+type Editing = { token: number; id: string | null; text: string; was: string; error: string; busy: boolean; discarding: boolean };
 
 /** The Workflows page when Noevia runs its workflows itself (`nativeWorkflows`). */
 export function NativeWorkflowsSurface() {
@@ -76,44 +81,51 @@ export function NativeWorkflowsSurface() {
   const [starting, setStarting] = useState<string | null>(null);
   const [editing, setEditing] = useState<Editing | null>(null);
   const [deleting, setDeleting] = useState<Flow | null>(null);
+  const [confirmStop, setConfirmStop] = useState<FlowRun | null>(null);
+  const [stopping, setStopping] = useState<ReadonlySet<string>>(new Set());
+  const stopAsked = useRef(new Set<string>());
+  const editorSeq = useRef(0);
   const [tick, setTick] = useState(0);
   // Only the newest read may write: a slow answer for an earlier filter or run must not replace it.
   const listSeq = useRef(0);
+  const [readDone, setReadDone] = useState(0);
   const reload = useCallback(() => setTick((n) => n + 1), []);
 
   useEffect(() => {
     const seq = ++listSeq.current;
-    void Promise.all([listFlows(), listFlowRuns(selected)]).then(
-      ([nextFlows, nextRuns]) => {
+    const read = async () => {
+      try {
+        const [nextFlows, nextRuns] = await Promise.all([listFlows(), listFlowRuns(selected)]);
+        // Read after the runs, so an open run's steps are never older than the state shown above them.
+        const detail = openRun
+          ? await readFlowRun(openRun).then(
+            (found) => ({ steps: found.steps, error: '' }),
+            (err: unknown) => ({ steps: null, error: message(err) }),
+          )
+          : null;
         if (seq !== listSeq.current) return;
         setFlows(nextFlows);
         setRuns(nextRuns);
         setLoadError(null);
-      },
-      (err: unknown) => {
+        if (detail?.steps) setSteps(detail.steps);
+        else if (detail) setNotice({ tone: 'error', text: detail.error });
+      } catch (err) {
         if (seq !== listSeq.current) return;
         setLoadError({ status: err instanceof FlowsApiError ? err.status : 0, text: message(err) });
-      },
-    );
-  }, [selected, tick]);
+      }
+      setReadDone(seq);
+    };
+    void read();
+  }, [selected, openRun, tick]);
 
-  useEffect(() => {
-    if (!openRun) return;
-    let live = true;
-    void readFlowRun(openRun).then(
-      (detail) => { if (live) setSteps(detail.steps); },
-      (err: unknown) => { if (live) setNotice({ tone: 'error', text: message(err) }); },
-    );
-    return () => { live = false; };
-  }, [openRun, tick]);
-
-  // Runs change on the server: look again while one is going.
+  // Runs change on the server: look again while one is going. The wait starts when a read has answered,
+  // so a server slower than the interval is still heard.
   const busy = runs.some((r) => going(r.state)) || (flows ?? []).some((f) => f.lastRun && going(f.lastRun.state));
   useEffect(() => {
-    if (!busy) return;
+    if (!busy || readDone !== listSeq.current) return;
     const timer = setTimeout(reload, POLL_MS);
     return () => clearTimeout(timer);
-  }, [busy, tick, reload]);
+  }, [busy, readDone, selected, openRun, tick, reload]);
 
   const showRun = (id: string | null) => {
     setSteps([]);
@@ -137,46 +149,71 @@ export function NativeWorkflowsSurface() {
   };
 
   const stop = async (run: FlowRun) => {
+    setConfirmStop(null);
+    if (stopAsked.current.has(run.id)) return;
+    stopAsked.current.add(run.id);
+    setStopping(new Set(stopAsked.current));
     try {
       await cancelFlowRun(run.id);
     } catch (err) {
-      setNotice({ tone: 'error', text: message(err) });
+      // 409: it is no longer going, which is what was asked for.
+      if (!(err instanceof FlowsApiError && err.status === 409)) {
+        stopAsked.current.delete(run.id);
+        setStopping(new Set(stopAsked.current));
+        setNotice({ tone: 'error', text: message(err) });
+      }
     }
     reload();
   };
 
+  const patchEditor = (token: number, change: Partial<Editing>) =>
+    setEditing((open) => (open?.token === token ? { ...open, ...change } : open));
+
   const edit = async (flow: Flow | null) => {
     setNotice(null);
+    const token = ++editorSeq.current;
+    const open = (id: string | null, definition: unknown) => {
+      const text = JSON.stringify(definition, null, 2);
+      setEditing({ token, id, text, was: text, error: '', busy: false, discarding: false });
+    };
     if (!flow) {
-      setEditing({ id: null, text: JSON.stringify(example(), null, 2), error: '', busy: false });
+      open(null, example());
       return;
     }
     try {
       const definition = await readFlowDefinition(flow.id);
-      setEditing({ id: flow.id, text: JSON.stringify(definition, null, 2), error: '', busy: false });
+      if (token === editorSeq.current) open(flow.id, definition);
     } catch (err) {
       setNotice({ tone: 'error', text: message(err) });
     }
   };
 
   const save = async () => {
-    if (!editing) return;
+    if (!editing || editing.busy) return;
+    const { token, id, text } = editing;
     let definition: unknown;
     try {
-      definition = JSON.parse(editing.text);
+      definition = JSON.parse(text);
     } catch {
-      setEditing({ ...editing, error: t('agents.flows.edit.notJson') });
+      patchEditor(token, { error: t('agents.flows.edit.notJson') });
       return;
     }
-    setEditing({ ...editing, busy: true, error: '' });
+    patchEditor(token, { busy: true, error: '', discarding: false });
     try {
-      if (editing.id) await saveFlow(editing.id, definition);
+      if (id) await saveFlow(id, definition);
       else await createFlow(definition);
-      setEditing(null);
+      setEditing((open) => (open?.token === token ? null : open));
       reload();
     } catch (err) {
-      setEditing({ ...editing, busy: false, error: message(err) });
+      patchEditor(token, { busy: false, error: message(err) });
     }
+  };
+
+  // Every way out of the editor comes through here: typed text is not dropped without a question.
+  const closeEditor = () => {
+    if (!editing || editing.busy) return;
+    if (editing.text === editing.was) setEditing(null);
+    else patchEditor(editing.token, { discarding: true });
   };
 
   const remove = async (flow: Flow) => {
@@ -342,16 +379,16 @@ export function NativeWorkflowsSurface() {
                       <div className="lrow">
                         <StateIcon state={run.state} />
                         <button type="button" aria-expanded={open} onClick={() => showRun(open ? null : run.id)} className="min-w-0 flex-1 text-left" data-flow-run-open={run.id}>
-                          <div className="t truncate">{names.get(run.workflowId) ?? run.workflowId}</div>
-                          <div className="m">
+                          <span className="t block truncate">{names.get(run.workflowId) ?? run.workflowId}</span>
+                          <span className="m block">
                             <span data-run-state={run.state} className="font-medium">{STATE_LABEL[run.state]()}</span>
                             {' · '}
                             {formatDateTime(run.createdAt)}
-                          </div>
-                          {run.error && <p className="m text-danger">{run.error}</p>}
+                          </span>
+                          {run.error && <span className="m block text-danger">{run.error}</span>}
                         </button>
                         {going(run.state) && (
-                          <Button size="sm" variant="ghost" onClick={() => void stop(run)} data-flow-run-stop={run.id}>{t('agents.flows.stop')}</Button>
+                          <Button size="sm" variant="ghost" disabled={stopping.has(run.id)} onClick={() => setConfirmStop(run)} data-flow-run-stop={run.id}>{t('agents.flows.stop')}</Button>
                         )}
                       </div>
                       {open && (
@@ -360,7 +397,7 @@ export function NativeWorkflowsSurface() {
                             <li key={step.stepId} className="flex gap-3" data-flow-step={step.stepId}>
                               <StateIcon state={step.state} />
                               <div className="min-w-0 flex-1">
-                                <div className="text-sm">
+                                <div className="text-sm break-words">
                                   <span className="font-medium">{step.name}</span>
                                   <span className="text-fg-subtle">
                                     {' · '}
@@ -368,7 +405,7 @@ export function NativeWorkflowsSurface() {
                                     {step.attempts > 1 && ` · ${tPlural('agents.flows.attempts', step.attempts)}`}
                                   </span>
                                 </div>
-                                {step.error && <p className="text-sm text-danger">{step.error}</p>}
+                                {step.error && <p className="text-sm break-words text-danger">{step.error}</p>}
                                 {step.output && <pre className="mt-1 max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-md bg-field p-2 text-xs">{step.output}</pre>}
                               </div>
                             </li>
@@ -384,8 +421,8 @@ export function NativeWorkflowsSurface() {
         </>
       )}
 
-      <Dialog open={editing !== null} onOpenChange={(open) => { if (!open) setEditing(null); }}>
-        <DialogContent data-flows-editor>
+      <Dialog open={editing !== null} onOpenChange={(open) => { if (!open) closeEditor(); }}>
+        <DialogContent className="max-h-dvh overflow-y-auto" data-flows-editor>
           <DialogHeader>
             <DialogTitle>{editing?.id ? t('agents.flows.edit.title') : t('agents.flows.new')}</DialogTitle>
             <DialogDescription>{t('agents.flows.edit.hint')}</DialogDescription>
@@ -393,16 +430,25 @@ export function NativeWorkflowsSurface() {
           <Textarea
             rows={16}
             spellCheck={false}
-            className="max-h-96 font-mono text-xs"
+            className="max-h-96 min-h-48 shrink-0 overflow-auto rounded-md bg-field p-3 font-mono text-xs focus-visible:ring-2 focus-visible:ring-brand"
             aria-label={t('agents.flows.edit.label')}
             value={editing?.text ?? ''}
-            onChange={(e) => editing && setEditing({ ...editing, text: e.target.value })}
+            readOnly={editing?.busy}
+            onChange={(e) => editing && patchEditor(editing.token, { text: e.target.value, discarding: false })}
           />
           {editing?.error && <p role="alert" className="text-sm text-danger" data-flows-editor-error>{editing.error}</p>}
-          <DialogFooter>
-            <Button variant="ghost" onClick={() => setEditing(null)}>{t('agents.flows.cancel')}</Button>
-            <Button disabled={editing?.busy} onClick={() => void save()} data-flows-save>{t('agents.flows.save')}</Button>
-          </DialogFooter>
+          {editing?.discarding ? (
+            <DialogFooter className="flex-wrap items-center">
+              <p role="alert" className="mr-auto text-sm">{t('agents.flows.discard.ask')}</p>
+              <Button variant="ghost" onClick={() => patchEditor(editing.token, { discarding: false })} data-flows-keep>{t('agents.flows.discard.keep')}</Button>
+              <Button variant="secondary" onClick={() => setEditing(null)} data-flows-discard>{t('agents.flows.discard.confirm')}</Button>
+            </DialogFooter>
+          ) : (
+            <DialogFooter>
+              <Button variant="ghost" disabled={editing?.busy} onClick={closeEditor} data-flows-cancel>{t('agents.flows.cancel')}</Button>
+              <Button disabled={editing?.busy} onClick={() => void save()} data-flows-save>{t('agents.flows.save')}</Button>
+            </DialogFooter>
+          )}
         </DialogContent>
       </Dialog>
 
@@ -410,11 +456,27 @@ export function NativeWorkflowsSurface() {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t('agents.flows.delete.title', { name: deleting?.name ?? '' })}</AlertDialogTitle>
-            <AlertDialogDescription>{t('agents.flows.delete.body')}</AlertDialogDescription>
+            <AlertDialogDescription>
+              {t('agents.flows.delete.body')}
+              {deleting?.lastRun && going(deleting.lastRun.state) && ` ${t('agents.flows.delete.running')}`}
+            </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{t('agents.flows.cancel')}</AlertDialogCancel>
             <AlertDialogAction onClick={() => deleting && void remove(deleting)} data-flows-delete-confirm>{t('agents.flows.delete.confirm')}</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog open={confirmStop !== null} onOpenChange={(open) => { if (!open) setConfirmStop(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t('agents.flows.stopAsk.title')}</AlertDialogTitle>
+            <AlertDialogDescription>{t('agents.flows.stopAsk.body', { name: names.get(confirmStop?.workflowId ?? '') ?? '' })}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t('agents.flows.stopAsk.keep')}</AlertDialogCancel>
+            <AlertDialogAction onClick={() => confirmStop && void stop(confirmStop)} data-flows-stop-confirm>{t('agents.flows.stop')}</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
