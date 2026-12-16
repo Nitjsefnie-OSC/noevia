@@ -302,6 +302,9 @@ fn keep_choice(next: &mut JValue, current: Option<&JValue>, chat: &JValue) {
     let routing_clear = has(chat, "routing") && chat.get("routing") == &JValue::Null;
     let model_in = choice_model(chat.get("model")).map(str::to_owned);
     let model_clear = has(chat, "model") && chat.get("model") == &JValue::Null;
+    let source_in = choice_source(chat.get("source")).map(str::to_owned);
+    // A source names where its model is: saved without a routing, the two are a manual pick, over a stored Auto.
+    let picked = routing_in.is_none() && source_in.is_some();
     let mut routing = if routing_clear {
         None
     } else {
@@ -318,7 +321,7 @@ fn keep_choice(next: &mut JValue, current: Option<&JValue>, chat: &JValue) {
             .clone()
             .or_else(|| stored("model").and_then(choice_model).map(str::to_owned))
     };
-    if model_in.is_some() && routing.is_none() {
+    if model_in.is_some() && (routing.is_none() || picked) {
         routing = Some("manual".to_string());
     }
     if routing.as_deref() == Some("auto") {
@@ -332,7 +335,6 @@ fn keep_choice(next: &mut JValue, current: Option<&JValue>, chat: &JValue) {
     }
     // noevia#4074: the source belongs to the model: a model saved without one that differs from the stored one is
     // local, so a source never sticks to another model. "local" is not stored.
-    let source_in = choice_source(chat.get("source")).map(str::to_owned);
     let source_clear = has(chat, "source") && chat.get("source") == &JValue::Null;
     let kept_model = model_in
         .as_deref()
@@ -1161,6 +1163,37 @@ mod tests {
         assert_eq!(after(r#","effort":null"#), want(Some("m"), Some("provider:p"), None));
         // Not a source, not an effort: left out, so the stored ones stand.
         assert_eq!(after(r#","source":"elsewhere","effort":"max""#), kept);
+    }
+
+    /// A picker that sends a source and a model but no routing still picks, over a stored Auto.
+    #[test]
+    fn a_source_and_model_without_a_routing_win_over_a_stored_auto() {
+        let stored = r#"{"id":"c1","routing":"auto"}"#;
+        let after = |incoming: &str| {
+            let body = format!(r#"{{"chats":[{{"id":"c1","updatedAt":5{incoming}}}]}}"#);
+            let metas = incoming_metas_with(body.as_bytes(), false, 1, "New task", true).unwrap();
+            let next = with_kept_fields(Some(&wtf16::parse(stored).unwrap()), &metas[0], true);
+            let text = |k: &str| next.get(k).as_str().map(str::to_owned);
+            (text("routing"), text("model"), text("source"))
+        };
+        let want = |r: &str, m: Option<&str>, s: Option<&str>| {
+            (Some(r.to_owned()), m.map(str::to_owned), s.map(str::to_owned))
+        };
+        assert_eq!(
+            after(r#","source":"provider:p","model":"m""#),
+            want("manual", Some("m"), Some("provider:p"))
+        );
+        assert_eq!(
+            after(r#","source":"local","model":"m""#),
+            want("manual", Some("m"), None)
+        );
+        // A named routing stands, and a model alone keeps the stored Auto as before.
+        assert_eq!(
+            after(r#","routing":"auto","source":"provider:p","model":"m""#),
+            want("auto", None, None)
+        );
+        assert_eq!(after(r#","model":"m""#), want("auto", None, None));
+        assert_eq!(after(r#","source":"provider:p""#), want("auto", None, None));
     }
 
     #[test]
