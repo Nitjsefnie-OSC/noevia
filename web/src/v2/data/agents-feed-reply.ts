@@ -2,7 +2,7 @@ import { apiFetch } from '../../shared/api';
 import { AgentsApiError, startTaskRun } from './agents-api';
 import { parseScheduleProposal, type ScheduleProposal } from './agents-schedules-api';
 
-export type FeedReplyAction = 'task' | 'steer' | 'steer_unavailable' | 'schedule_proposal' | '';
+export type FeedReplyAction = 'task' | 'task_done' | 'task_failed' | 'steer' | 'steer_unavailable' | 'schedule_proposal' | '';
 export type FeedProposalStatus = 'pending' | 'confirmed' | 'cancelled';
 
 export interface FeedScheduleProposal extends ScheduleProposal {
@@ -48,7 +48,7 @@ export interface FeedReplyResult {
 }
 
 function asAction(v: unknown): FeedReplyAction {
-  return v === 'task' || v === 'steer' || v === 'steer_unavailable' || v === 'schedule_proposal' ? v : '';
+  return v === 'task' || v === 'task_done' || v === 'task_failed' || v === 'steer' || v === 'steer_unavailable' || v === 'schedule_proposal' ? v : '';
 }
 
 function asProposalStatus(v: unknown): FeedProposalStatus {
