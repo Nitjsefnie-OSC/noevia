@@ -89,9 +89,22 @@ struct Ran {
     work_files: Vec<String>,
 }
 
+fn pinned() -> std::path::PathBuf {
+    std::env::var_os("NOEVIA_TEST_CODEX")
+        .expect("NOEVIA_TEST_CODEX names the pinned codex")
+        .into()
+}
+
 /// One turn through the runner's code. `plant`: run in the home before the runner sweeps it.
 async fn run(script: Vec<Vec<Value>>, plant: impl Fn(&std::path::Path, &std::path::Path)) -> Ran {
-    let bin = std::env::var("NOEVIA_TEST_CODEX").expect("NOEVIA_TEST_CODEX names the pinned codex");
+    run_as(&pinned(), script, plant).await
+}
+
+async fn run_as(
+    bin: &std::path::Path,
+    script: Vec<Vec<Value>>,
+    plant: impl Fn(&std::path::Path, &std::path::Path),
+) -> Ran {
     let t = tempfile::Builder::new()
         .prefix("codex-pinned")
         .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
@@ -199,7 +212,8 @@ async fn the_pinned_codex_answers_in_pieces_and_is_offered_nothing_that_runs() {
             }
         }
     }
-    // `exec` is code mode, whose host is not installed (the adversarial test calls it); the rest send text.
+    // `exec` is code mode, which the model list turns on whatever the flags say; its host is disabled, so it cannot run
+    // (the tests below call it). The rest send text.
     for name in &offered {
         assert!(
             [
@@ -298,4 +312,32 @@ async fn a_planted_config_is_gone_before_the_pinned_codex_reads_the_home() {
     .await;
     assert_eq!(answer(&r.events), "hello mock", "{:?}", r.events);
     assert!(!marker.lock().unwrap().exists(), "the MCP command ran");
+}
+
+/// With a code-mode host installed exactly where codex looks for one (beside its binary), the runner's
+/// `--disable code_mode_host` still means it is never started and `exec` is refused: nothing rests on the image
+/// leaving that program out.
+#[tokio::test]
+#[ignore = "needs the pinned codex (NOEVIA_TEST_CODEX)"]
+async fn an_installed_code_mode_host_is_never_started() {
+    let t = tempfile::Builder::new()
+        .prefix("codex-host")
+        .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+        .unwrap();
+    let bin = t.path().join("codex");
+    std::fs::copy(pinned(), &bin).unwrap();
+    let ran = t.path().join("host-ran");
+    let host = t.path().join("codex-code-mode-host");
+    std::fs::write(&host, format!("#!/bin/sh\ntouch '{}'\n", ran.display())).unwrap();
+    std::fs::set_permissions(&host, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let exec = json!({"type": "custom_tool_call", "id": "f1", "call_id": "c1", "name": "exec", "input": "text(\"x\")"});
+    let r = run_as(&bin, vec![vec![exec]], |_, _| {}).await;
+    assert!(!ran.exists(), "the code-mode host was started");
+    let seen = r.seen.lock().unwrap();
+    let body = seen.bodies.get(1).map(Value::to_string).unwrap_or_default();
+    assert!(
+        body.contains("code-mode host is disabled"),
+        "{:?} {body}",
+        r.events
+    );
 }

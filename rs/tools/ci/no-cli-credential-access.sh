@@ -2,8 +2,9 @@
 # Subscription sign-in (plan 2026-12-04 §E1): no Noevia code may touch the official CLIs' own
 # credential stores. Fails on any mention, in any file under crates/ or bins/, of a CLI credential
 # file or store, outside one allowlisted file: bins/cli-runner/src/home.rs, which may only create,
-# chown and remove directories (it is also checked for any file read). One listing is let through: a line marked
-# `// guard:names-only`, the Codex home sweep, which looks at entry names to remove them.
+# chown and remove directories (it is also checked for any file read). Two lines are let through, each only as
+# written below: the Codex home sweep's listing of entry names (`// guard:names-only`) and its open of a directory
+# handle (`// guard:directory-only`, with flags that open nothing but a directory).
 #
 # Usage: tools/ci/no-cli-credential-access.sh [root]   (default: this repository)
 # Exit: 0 clean, 1 a violation (each printed as path:line), 2 usage.
@@ -16,7 +17,10 @@ ALLOW="bins/cli-runner/src/home.rs"
 # a method such as `self.credentials()` is not a hit.
 PATTERN='\.credentials(\.json|["'"'"'/\\])|auth\.json|oauth_creds|acp_token|google_accounts|\.claude\.json|keychain|find-generic-password|claudeAiOauth'
 # What the allowlisted file must never do: open, read, copy, map or list a file, or run a program.
-READS='File::open|fs::read|read_to_string|read_to_end|OpenOptions|read_dir|fs::copy|io::copy|Command::new|mmap|BufReader'
+READS='File::open|fs::read|read_to_string|read_to_end|OpenOptions|read_dir|read_from|openat|fs::open|io::read|fs::copy|io::copy|Command::new|mmap|BufReader'
+LISTS='let entries = rustix::fs::Dir::read_from\(dir\)\?; // guard:names-only$'
+OPENS='Ok\(rustix::fs::openat\(parent, name, DIRECTORY_ONLY, Mode::empty\(\)\)\?\) // guard:directory-only$'
+FLAGS='const DIRECTORY_ONLY: OFlags = OFlags::DIRECTORY.union(OFlags::NOFOLLOW).union(OFlags::CLOEXEC);'
 dirs=()
 for d in crates bins; do [ -d "$d" ] && dirs+=("$d"); done
 fail=0
@@ -29,7 +33,7 @@ if [ ${#dirs[@]} -gt 0 ]; then
   fi
 fi
 if [ -f "$ALLOW" ]; then
-  reads=$(grep -nE "$READS" "$ALLOW" | grep -vE 'let entries = std::fs::read_dir\(dir\)\?; // guard:names-only$' || true)
+  reads=$(grep -nE "$READS" "$ALLOW" | grep -vE "$LISTS" | { if grep -qxF "$FLAGS" "$ALLOW"; then grep -vE "$OPENS"; else cat; fi; } || true)
   if [ -n "$reads" ]; then
     echo "no-cli-credential-access: $ALLOW may only create, chown and remove directories, but reads:" >&2
     echo "$reads" | sed "s|^|$ALLOW:|" >&2

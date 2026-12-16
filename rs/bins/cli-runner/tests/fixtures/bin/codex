@@ -92,6 +92,10 @@ case "$1" in
     esac
     ;;
   logout)
+    if [ -f "$CODEX_HOME/../slow-logout" ]; then
+      : > "$CODEX_HOME/../logout-started"
+      sleep 1
+    fi
     rm -f "$TOKEN"
     printf '%s' "$flags" > "$CODEX_HOME/../codex.logout"
     echo "Successfully logged out" >&2

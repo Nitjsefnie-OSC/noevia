@@ -1771,6 +1771,28 @@ fn an_owner_started_codex_turn_is_text_only_and_leaves_nothing() {
     assert!(!t.path().join("homes/20002/codex.args").exists());
 }
 
+/// A sign-in still waiting for its code holds codex's one process: no turn empties the home under it, whosever.
+#[test]
+fn no_codex_turn_runs_while_a_sign_in_waits() {
+    let t = tempfile::tempdir().unwrap();
+    let r = codex_runner(t.path());
+    let home = t.path().join("homes/20001/codex");
+    let (a, _, raw) = r.call(&r.req(A, Op::Login, Some(Cli::Codex)));
+    assert!(a.ok, "{raw}");
+    assert!(appears_within(
+        &home.join("flags.seen"),
+        Duration::from_secs(10)
+    ));
+    for user in [A, B] {
+        let (a, _, _) = turn(&r, user, Cli::Codex, prompt("x"));
+        assert_eq!(a.refusal, Some(Refusal::Busy));
+    }
+    assert!(
+        home.join("flags.seen").exists(),
+        "the sign-in's files stayed"
+    );
+}
+
 /// No egress grant and no proxy: no turn.
 #[test]
 fn a_codex_turn_without_egress_is_unavailable() {
@@ -1844,6 +1866,9 @@ fn cancel_and_sign_out_stop_a_running_codex_turn() {
     let mut cleanup = KillOnDrop(vec![pid]);
     let (a, _, _) = turn(&r, A, Cli::Codex, prompt("second"));
     assert_eq!(a.refusal, Some(Refusal::Busy), "one turn at a time");
+    // The turn holds codex's one process: no sign-in writes into the home while it runs.
+    let (a, _, raw) = r.call(&r.req(A, Op::Login, Some(Cli::Codex)));
+    assert_eq!(a.refusal, Some(Refusal::Busy), "{raw}");
     cancel(id + 1);
     std::thread::sleep(Duration::from_millis(300));
     assert!(alive(pid), "a cancel for another turn does nothing");
