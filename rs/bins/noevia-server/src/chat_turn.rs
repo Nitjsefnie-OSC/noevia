@@ -100,6 +100,23 @@ fn service_chat_refused(bytes: &[u8]) -> bool {
     })
 }
 
+/// An API client's `webChip: false` with no `webMode` is Off. From the older web client that pair is a default and not a
+/// choice (`web_need::web_choice`), but no browser holds a service token: an n8n workflow sends it to mean no web.
+/// `Some`: the body with `webMode: "off"` added, its other bytes as sent.
+fn service_web_off(bytes: &[u8]) -> Option<Vec<u8>> {
+    let body = js_json::wtf16::parse(&String::from_utf8_lossy(bytes))
+        .ok()
+        .filter(JValue::is_object)?;
+    let chosen = matches!(body.get("webMode").as_str(), Some("on" | "off" | "auto"));
+    if chosen || body.get("webChip").as_bool() != Some(false) {
+        return None;
+    }
+    // The object's closing brace: only whitespace may follow it in a body that parsed. A repeated key's last value wins.
+    let end = bytes.iter().rposition(|b| *b == b'}')?;
+    let (head, brace) = bytes.split_at_checked(end)?;
+    Some([head, br#","webMode":"off""#, brace].concat())
+}
+
 /// Core rust-chat-turn.cjs `SERVICE_HEADER`: set by this front, and only on a relayed turn of a service token.
 /// Core then offers that turn no Diary tool whatever the account's own Diary setting says (the identity this
 /// front authenticated has the Diary off; core reads the account's row). A client's copy is always removed.
@@ -109,13 +126,13 @@ pub const SERVICE_HEADER: &str = "x-noevia-chat-service";
 const SERVICE_BODY_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// A service token's turn, before it is served (even by the in-process executor): its own gate, then the
-/// body, which must not ask for the Diary. The body is handed on unchanged.
+/// body, which must not ask for the Diary. The body is handed on unchanged but for [`service_web_off`].
 async fn service_precheck(
     app: &Arc<App>,
     req: Request<Body>,
     path: &str,
 ) -> Result<Request<Body>, Box<Response<Body>>> {
-    let (parts, body) = req.into_parts();
+    let (mut parts, body) = req.into_parts();
     let creds = identity::creds_of(&parts);
     if server_auth::request::service_bearer_token(&creds).is_none() {
         return Ok(Request::from_parts(parts, body));
@@ -159,7 +176,14 @@ async fn service_precheck(
     if service_chat_refused(&bytes) {
         return Err(Box::new(identity::forbidden()));
     }
-    Ok(Request::from_parts(parts, Body::from(bytes)))
+    let Some(off) = service_web_off(&bytes) else {
+        return Ok(Request::from_parts(parts, Body::from(bytes)));
+    };
+    parts.headers.remove(header::TRANSFER_ENCODING);
+    parts
+        .headers
+        .insert(header::CONTENT_LENGTH, HeaderValue::from(off.len()));
+    Ok(Request::from_parts(parts, Body::from(off)))
 }
 
 /// One POST to exactly [`PATH`] (WHATWG pathname `path`).
@@ -701,6 +725,41 @@ mod front_cowork_tests {
                     );
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod service_web_off_tests {
+    use super::service_web_off;
+
+    fn rewritten(body: &str) -> Option<String> {
+        service_web_off(body.as_bytes()).map(|b| String::from_utf8(b).unwrap())
+    }
+
+    #[test]
+    fn only_a_chip_false_with_no_choice_is_made_off() {
+        assert_eq!(
+            rewritten(r#"{"message":"q","webChip":false}"#).unwrap(),
+            r#"{"message":"q","webChip":false,"webMode":"off"}"#
+        );
+        // Whitespace after the object stays; a value that is no choice is overridden (the last key wins).
+        let junk = rewritten("{\"webChip\":false,\"webMode\":\"x\"}\n").unwrap();
+        assert!(junk.ends_with(",\"webMode\":\"off\"}\n"), "{junk}");
+        let read = js_json::wtf16::parse(&junk).unwrap();
+        assert_eq!(read.get("webMode").as_str(), Some("off"));
+        for kept in [
+            r#"{"webChip":false,"webMode":"auto"}"#,
+            r#"{"webChip":false,"webMode":"on"}"#,
+            r#"{"webChip":false,"webMode":"off"}"#,
+            r#"{"webChip":true}"#,
+            r#"{"message":"q"}"#,
+            r#"{"webChip":false,"webChip":true}"#,
+            r#"[{"webChip":false}]"#,
+            r#"{"webChip":false"#,
+        ] {
+            assert_eq!(rewritten(kept), None, "{kept}");
         }
     }
 }
