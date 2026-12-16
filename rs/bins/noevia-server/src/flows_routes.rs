@@ -255,6 +255,7 @@ fn handle(
         }
         (&Method::DELETE, Target::One(id)) => {
             audit("delete", id);
+            svc.cancel_workflow(user, id);
             changed(svc.store.delete(user, id), json!({ "deleted": true }))
         }
         (&Method::POST, Target::Enabled(id)) => {

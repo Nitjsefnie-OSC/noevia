@@ -180,6 +180,18 @@ impl Service {
         self.cancels().remove(&run_id);
     }
 
+    /// Stops this workflow's unfinished run, if it has one (a workflow runs once at a time), so
+    /// that deleting it also ends what it is doing.
+    pub fn cancel_workflow(&self, user: &str, workflow_id: &str) {
+        let newest = self
+            .store
+            .runs(user, Some(workflow_id), 1)
+            .unwrap_or_default();
+        if let Some(run) = newest.first() {
+            self.cancel(user, &run.id);
+        }
+    }
+
     /// Asks a run of this person's to stop; `false` when there is no such run going.
     pub fn cancel(&self, user: &str, run_id: &str) -> bool {
         if !matches!(self.store.run(user, run_id), Ok(Some(_))) {

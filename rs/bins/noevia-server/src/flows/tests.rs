@@ -16,6 +16,9 @@ struct Fake {
     seen: Arc<Mutex<Vec<Value>>>,
 }
 
+/// A reply of this text never arrives.
+const HANG: &str = "hang";
+
 impl Engine for Fake {
     fn models(&self) -> crate::agents_runner::BoxFut<'_, Option<Vec<Value>>> {
         let status = if self.loaded { "loaded" } else { "unloaded" };
@@ -32,7 +35,12 @@ impl Engine for Fake {
     ) -> crate::agents_runner::BoxFut<'_, Result<Value, ()>> {
         self.seen.lock().unwrap().push(body);
         let reply = self.reply.clone();
-        Box::pin(async move { Ok(reply) })
+        Box::pin(async move {
+            if reply == HANG {
+                std::future::pending::<()>().await;
+            }
+            Ok(reply)
+        })
     }
 }
 
@@ -134,6 +142,30 @@ async fn the_status_check_runs_without_any_model_call() {
         Some("All good\nOK    Noevia web app\nOK    Local model engine (1 models, loaded: local-model)")
     );
     assert!(seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn cancelling_a_workflow_stops_the_run_it_has_going() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, seen) = service(dir.path(), true, json!(HANG));
+    let workflow = add(&svc, ASK);
+    let workflow_id = workflow.id.clone();
+    let id = svc
+        .start("u1", workflow, "manual", &HashMap::new(), None)
+        .unwrap();
+    for _ in 0..500 {
+        if !seen.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    svc.cancel_workflow("u2", &workflow_id);
+    assert_eq!(
+        svc.store.run("u1", &id).unwrap().unwrap().0.state,
+        "running"
+    );
+    svc.cancel_workflow("u1", &workflow_id);
+    assert_eq!(finished(&svc, &id).await.state, "cancelled");
 }
 
 #[test]
