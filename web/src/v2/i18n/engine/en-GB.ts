@@ -929,6 +929,7 @@ export const EN_GB_ENGINE = {
   "ai.cli.refresh": "Check again",
   "ai.cli.refreshFailed": "Could not check the sign-in.",
   "ai.cli.signIn": "Sign in",
+  "ai.cli.useInProject": "You're signed in. To chat with your {account} account, open a project, tap the model button and choose it under “{where}”.",
   "ai.cli.useNext": "You're signed in. Chatting with your {account} account here is coming in the next update.",
   "ai.cli.resume": "Show sign-in",
   "ai.cli.signOut": "Sign out",

@@ -305,6 +305,14 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
                 "workspaceN8n",
                 r,
             );
+            // Noevia's own workflows are admin only, so the page is offered to the same viewers.
+            let r = crate::chat_model::with_flag_named(
+                viewer_may_open_workspaces && app.config.native_workflows,
+                &request.method,
+                &request.path,
+                "nativeWorkflows",
+                r,
+            );
             let r = crate::chat_model::with_flag_named(
                 app.config.ai_providers,
                 &request.method,
@@ -802,6 +810,7 @@ mod tests {
             "PUBLIC_ORIGIN" => Some("https://noevia.example.test".into()),
             "TRUST_PROXY" => Some("true".into()),
             "NOEVIA_WORKSPACE_N8N_UPSTREAM" => Some("http://127.0.0.1:5678".into()),
+            "NOEVIA_FEATURE_NATIVE_WORKFLOWS" => Some("1".into()),
             _ => None,
         })?;
         let app = App::new(config);
@@ -846,10 +855,22 @@ mod tests {
             "{admin_flags}"
         );
 
+        assert_eq!(
+            admin_flags
+                .get("nativeWorkflows")
+                .and_then(serde_json::Value::as_bool),
+            Some(true),
+            "{admin_flags}"
+        );
+
         // 2. Member browser session: neither workspace is offered (even though n8n is configured).
         db.execute("UPDATE users SET role='member'", [])?;
         let member_flags = fetch_flags(&app).await?;
         assert!(member_flags.get("workspaceN8n").is_none(), "{member_flags}");
+        assert!(
+            member_flags.get("nativeWorkflows").is_none(),
+            "{member_flags}"
+        );
         assert!(
             member_flags.get("workspaceHermes").is_none(),
             "{member_flags}"

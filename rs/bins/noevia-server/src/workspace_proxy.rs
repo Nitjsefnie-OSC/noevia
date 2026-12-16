@@ -1036,6 +1036,9 @@ fn upstream_headers(
         HeaderValue::from_static(if https { "https" } else { "http" }),
     );
     if prefix == HERMES_PREFIX {
+        // #4041: request uncompressed upstream HTML so remote Google Fonts `<link>` tags can be
+        // stripped before reaching the browser (keeping `HERMES_CSP` strict).
+        out.remove(header::ACCEPT_ENCODING);
         out.insert(
             "x-forwarded-prefix",
             HeaderValue::from_static(HERMES_PREFIX),
@@ -1305,8 +1308,107 @@ pub async fn serve(
         workflow_page,
         manage_n8n_auth,
     );
+    if prefix == HERMES_PREFIX && rparts.status.is_success() && is_unencoded_html(&rparts.headers) {
+        let Ok(collected) = Limited::new(UpstreamBody::new(incoming, guard), HERMES_HTML_CAP)
+            .collect()
+            .await
+        else {
+            return deny(
+                StatusCode::BAD_GATEWAY,
+                "the workspace returned an unreadable page",
+            );
+        };
+        let bytes = collected.to_bytes();
+        if let Ok(html) = std::str::from_utf8(&bytes) {
+            let cleaned = strip_hermes_google_fonts(html);
+            if cleaned.len() != html.len() {
+                rparts
+                    .headers
+                    .insert(header::CONTENT_LENGTH, HeaderValue::from(cleaned.len()));
+                rparts.headers.remove(header::ETAG);
+            }
+            return Response::from_parts(rparts, Body::from(cleaned));
+        }
+        return Response::from_parts(rparts, Body::from(bytes));
+    }
     let body = UpstreamBody::new(incoming, guard);
     Response::from_parts(rparts, Body::new(body))
+}
+
+/// Upper bound for buffering a proxied Hermes HTML shell to strip remote Google Fonts links (#4041).
+const HERMES_HTML_CAP: usize = 512 * 1024;
+
+/// True when the response is plain `text/html` without transport compression.
+fn is_unencoded_html(h: &HeaderMap) -> bool {
+    let html = h
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| {
+            ct.split(';')
+                .next()
+                .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/html"))
+        });
+    let encoded = h
+        .get(header::CONTENT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|e| {
+            let e = e.trim();
+            !e.is_empty() && !e.eq_ignore_ascii_case("identity")
+        });
+    html && !encoded
+}
+
+/// #4041: removes remote Google Fonts `<link ...>` tags (`fonts.googleapis.com` /
+/// `fonts.gstatic.com`) from proxied Hermes HTML so the dashboard makes zero third-party font
+/// requests and logs zero CSP violations against `style-src 'self' 'unsafe-inline'`.
+fn strip_hermes_google_fonts(html: &str) -> String {
+    let bytes = html.as_bytes();
+    let mut out = String::with_capacity(html.len());
+    let mut i = 0;
+    let mut last = 0;
+    while i < bytes.len() {
+        let is_link = bytes.get(i) == Some(&b'<')
+            && bytes
+                .get(i + 1..i + 5)
+                .is_some_and(|w| w.eq_ignore_ascii_case(b"link"))
+            && bytes.get(i + 5).is_some_and(u8::is_ascii_whitespace);
+        if is_link {
+            let mut j = i + 5;
+            let mut quote: Option<u8> = None;
+            while let Some(&b) = bytes.get(j) {
+                if let Some(q) = quote {
+                    if b == q {
+                        quote = None;
+                    }
+                } else if b == b'"' || b == b'\'' {
+                    quote = Some(b);
+                } else if b == b'>' {
+                    break;
+                }
+                j += 1;
+            }
+            if bytes.get(j) == Some(&b'>') {
+                let end = j + 1;
+                if let Some(tag) = html.get(i..end) {
+                    let lower = tag.to_ascii_lowercase();
+                    if lower.contains("fonts.googleapis.com") || lower.contains("fonts.gstatic.com")
+                    {
+                        if let Some(prefix) = html.get(last..i) {
+                            out.push_str(prefix);
+                        }
+                        last = end;
+                    }
+                }
+                i = end;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    if let Some(tail) = html.get(last..) {
+        out.push_str(tail);
+    }
+    out
 }
 
 async fn send_upstream(
@@ -1849,5 +1951,24 @@ mod tests {
             .observe_response(&clear_hdrs, Some("fresh-tok"))
             .await;
         assert!(bridge.state.lock().await.cookie.is_none());
+    }
+
+    #[test]
+    fn strip_hermes_google_fonts_removes_remote_font_links_only() {
+        let html = concat!(
+            "<!doctype html><head>",
+            "<link rel=\"preconnect\" href=\"https://fonts.googleapis.com\">",
+            "<LINK rel='preconnect' href='https://fonts.gstatic.com' crossorigin>",
+            "<link href=\"https://fonts.googleapis.com/css2?family=Courier+Prime:wght@400;700&display=swap\" rel=\"stylesheet\">",
+            "<link rel=\"stylesheet\" href=\"/app/hermes/assets/index.css\">",
+            "</head><body>ok</body>"
+        );
+        let cleaned = strip_hermes_google_fonts(html);
+        assert_eq!(
+            cleaned,
+            "<!doctype html><head><link rel=\"stylesheet\" href=\"/app/hermes/assets/index.css\"></head><body>ok</body>"
+        );
+        assert!(!HERMES_CSP.contains("fonts.googleapis.com"));
+        assert!(!HERMES_CSP.contains("fonts.gstatic.com"));
     }
 }

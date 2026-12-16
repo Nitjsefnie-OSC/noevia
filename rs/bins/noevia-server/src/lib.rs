@@ -94,6 +94,8 @@ pub mod export_routes;
 pub mod extraction;
 pub mod feature_context;
 pub mod feature_context_native;
+pub mod flows;
+pub mod flows_routes;
 pub mod framing_settings_routes;
 pub mod gdrive;
 pub mod gdrive_tools;
@@ -892,6 +894,8 @@ pub struct App {
     pub activity: Arc<chat_activity::Activity>,
     /// Agents S1 (agents_runner.rs, agents_routes.rs): only with `NOEVIA_AGENTS_FEED=1`; `None` otherwise.
     pub agents: Option<Arc<agents_runner::Service>>,
+    /// Native workflows (flows.rs): only with `NOEVIA_FEATURE_NATIVE_WORKFLOWS`; `None` otherwise.
+    pub flows: Option<Arc<flows::Service>>,
     pub reasoning_settings: Arc<tokio::sync::Semaphore>,
     pub sampling_settings: Arc<tokio::sync::Semaphore>,
     pub routing_mode: Arc<tokio::sync::Semaphore>,
@@ -1034,6 +1038,8 @@ impl App {
                 owner
             })
         });
+        let agents = agents_runner::Service::from_config(&config);
+        let flows = flows::Service::from_config(&config, agents.clone(), Arc::clone(&identity));
         Arc::new(App {
             approvals,
             turn_fences,
@@ -1096,7 +1102,8 @@ impl App {
                 identity::now_ms(),
             )),
             activity: chat_activity::Activity::new(config.data_dir.clone()),
-            agents: agents_runner::Service::from_config(&config),
+            flows,
+            agents,
             reasoning_settings: Arc::new(tokio::sync::Semaphore::new(4)),
             sampling_settings: Arc::new(tokio::sync::Semaphore::new(4)),
             routing_mode: Arc::new(tokio::sync::Semaphore::new(4)),
@@ -1364,6 +1371,7 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
                     | routes::Native::WebAddress
                     | routes::Native::Usage
                     | routes::Native::Workflows
+                    | routes::Native::Flows
                     | routes::Native::Constitution
                     | routes::Native::SamplingSettings
                     | routes::Native::ReasoningSettings
@@ -1519,6 +1527,7 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
             | routes::Native::WebAddress
             | routes::Native::Usage
             | routes::Native::Workflows
+            | routes::Native::Flows
             | routes::Native::SamplingSettings
             | routes::Native::ReasoningSettings
             | routes::Native::StorageMetadata
@@ -1713,6 +1722,12 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
                 return reply::error(StatusCode::BAD_REQUEST, "invalid URL", true);
             };
             workflows_routes::serve(&app, conn, req, p).await
+        }
+        Some(routes::Native::Flows) => {
+            let Some(p) = whatwg else {
+                return reply::error(StatusCode::BAD_REQUEST, "invalid URL", true);
+            };
+            flows_routes::serve(&app, conn, req, p).await
         }
         Some(routes::Native::Constitution) => {
             let Some(p) = whatwg else {

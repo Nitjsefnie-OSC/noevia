@@ -1076,12 +1076,10 @@ async fn drive_prepared(
         }
         None => None,
     };
-    let model_ctx = crate::chat_tool_move_native::context_size(
-        app.config.maint.router.as_ref(),
-        &p.model,
-    )
-    .await
-    .unwrap_or(0);
+    let model_ctx =
+        crate::chat_tool_move_native::context_size(app.config.maint.router.as_ref(), &p.model)
+            .await
+            .unwrap_or(0);
     let host = Arc::new(FrontHost {
         app: Arc::clone(&app),
         user,
@@ -2193,7 +2191,6 @@ impl FrontHost {
     }
 }
 
-
 /// Attach `/props`-sourced `contextSize` and `contextUsed` onto `usage` SSE events when known.
 pub(crate) fn enrich_usage_with_context_size(event: &JValue, n_ctx: u64) -> JValue {
     if n_ctx == 0 || event.get("type").as_str() != Some("usage") {
@@ -2214,7 +2211,7 @@ pub(crate) fn enrich_usage_with_context_size(event: &JValue, n_ctx: u64) -> JVal
         let total = num("totalTokens");
         let prompt = num("promptTokens");
         let completion = num("completionTokens");
-        let used = total.or_else(|| match (prompt, completion) {
+        let used = total.or(match (prompt, completion) {
             (Some(p), Some(c)) => Some(p + c),
             (Some(p), None) => Some(p),
             _ => None,
@@ -2232,10 +2229,8 @@ impl Host for FrontHost {
     type Body = EngineBody;
 
     fn emit(&self, event: &JValue) {
-        let enriched = enrich_usage_with_context_size(
-            event,
-            self.context_size.load(Ordering::Relaxed),
-        );
+        let enriched =
+            enrich_usage_with_context_size(event, self.context_size.load(Ordering::Relaxed));
         let event = &enriched;
         let left = self.left();
         // chat.cjs `send` journals every event, the client gone or not.
@@ -5895,7 +5890,6 @@ mod tests {
     }
 }
 
-
 #[cfg(test)]
 mod engine_metrics_captured_fixture_tests {
     use super::*;
@@ -5926,7 +5920,9 @@ mod engine_metrics_captured_fixture_tests {
             ex.report_usage(&round, &u, &t, &mut effects);
         }
         let base_usage = effects.iter().rev().find_map(|e| match e {
-            chat_turn::round::Effect::Event(v) if v.get("type").as_str() == Some("usage") => Some(v),
+            chat_turn::round::Effect::Event(v) if v.get("type").as_str() == Some("usage") => {
+                Some(v)
+            }
             _ => None,
         });
         assert!(base_usage.is_some());

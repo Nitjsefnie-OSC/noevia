@@ -17,6 +17,7 @@ import '../i18n/common';
 import '../i18n/account';
 import { useT } from '../i18n';
 import { Row, Section } from './settings-ui';
+import { isSignInRow } from '../../shared/slots-api';
 
 // G12 AI services (providers): the OpenAI-compatible services this server can send chats to. Same requests as classic's
 // ProviderForm.tsx and the providers card (POST /api/providers/test, then POST /api/providers; PUT /api/providers/:id to change one;
@@ -130,8 +131,9 @@ export function ProvidersSection({ onChanged, title, hint, addLabel, only, reloa
   const providers = managedExternally ? external.providers : ownProviders;
   const error = managedExternally ? external.error : ownError;
   const refresh = () => { if (managedExternally) external.onRetry(); else setTick((n) => n + 1); };
-  // A ChatGPT connection is its own card; the server is the authority on who may change a shared row, this only hides the button.
-  const all = (providers ?? []).filter((p) => p.kind !== 'chatgpt-oauth');
+  // A subscription sign-in (ChatGPT, Claude, Codex) is its own card and never a saved provider; the server is the authority on who may
+  // change a shared row, this only hides the button.
+  const all = (providers ?? []).filter((p) => !isSignInRow(p));
   const rows = only ? only(all) : all;
   const canEdit = (p: Provider) => !p.isDefault && !p.managed && (!p.shared || isAdmin);
   const remove = async (p: Provider) => {

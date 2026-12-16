@@ -2868,6 +2868,7 @@ dependencies = [
  "rustix",
  "rustls",
  "s3-sign",
+ "sandbox-model-proxy",
  "secret-envelope",
  "secrets-rotate",
  "serde",
@@ -2890,6 +2891,7 @@ dependencies = [
  "server-storage-reads",
  "server-store",
  "server-usage",
+ "server-workflows",
  "sha2",
  "ssrf-policy",
  "storage-path",
@@ -3924,26 +3926,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "sandbox-keeper"
+name = "sandbox-model-proxy"
 version = "0.1.0"
 dependencies = [
  "bytes",
  "http-body-util",
  "hyper",
  "hyper-util",
- "sandbox-vault",
- "serde",
  "serde_json",
  "tokio",
-]
-
-[[package]]
-name = "sandbox-vault"
-version = "0.1.0"
-dependencies = [
- "rustix",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -4423,6 +4414,19 @@ dependencies = [
  "serde_json",
  "server-store",
  "tempfile",
+]
+
+[[package]]
+name = "server-workflows"
+version = "0.1.0"
+dependencies = [
+ "rand_core 0.6.4",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "ssrf-policy",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

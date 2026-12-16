@@ -197,6 +197,11 @@ impl Egress {
         })
     }
 
+    /// A request on this client, to be sent with [`Egress::send`] (which checks the address).
+    pub fn request(&self, method: reqwest::Method, url: &str) -> reqwest::RequestBuilder {
+        self.client.request(method, url)
+    }
+
     pub fn qa_loopback(&self) -> bool {
         self.qa_loopback
     }

@@ -160,7 +160,11 @@ export function CodeTab({ project, initial, canAct }: { project: Project; initia
             ? <label className="flex min-w-0 flex-col gap-1 text-sm">{t('projects.code.assistant')}
                 <select value={harness} disabled={running || !!busy} onChange={(e) => setHarness(e.target.value)} aria-label={t('projects.code.assistant')} className={SELECT}>{state.harnesses.map((h) => <option key={h.id} value={h.id}>{harnessLabel(h)}</option>)}</select>
               </label>
-            : <p className="text-sm"><span className="text-fg-subtle">{t('projects.code.assistantColon')} </span>{state.harnesses[0] ? harnessLabel(state.harnesses[0]) : t('projects.code.noHarness')}</p>}
+            : (() => {
+                const single = state.harnesses[0] ? harnessLabel(state.harnesses[0]) : '';
+                if (single && single === t('projects.code.assistant')) return <p className="text-sm text-fg-subtle">{single}</p>;
+                return <p className="text-sm"><span className="text-fg-subtle">{t('projects.code.assistantColon')} </span>{single || t('projects.code.noHarness')}</p>;
+              })()}
           {offered.length > 0 && (
             <div className="flex min-w-0 flex-col gap-1 text-sm">
               <label className="flex min-w-0 flex-col gap-1">{t('projects.code.prepares')}
@@ -174,7 +178,7 @@ export function CodeTab({ project, initial, canAct }: { project: Project; initia
           )}
         </div>
         <p className={state.sandboxed ? 'text-xs text-fg-subtle' : 'text-xs text-danger'}>
-          {state.sandboxed ? (online ? t('projects.code.sandboxNet') : t('projects.code.sandboxNone')) : t('projects.code.noSandbox')}
+          {state.sandboxed ? (online && needsDomains(state, capabilities) && domainList(domains).length > 0 ? t('projects.code.sandboxNet') : t('projects.code.sandboxNone')) : t('projects.code.noSandbox')}
           {!state.sandboxed && <> <span className="text-fg-subtle">{t('projects.code.technical')} <code>CODE_HARNESS_ENDPOINT</code></span></>}
         </p>
         <label className="flex flex-col gap-1 text-sm">{t('projects.code.whatShould')}

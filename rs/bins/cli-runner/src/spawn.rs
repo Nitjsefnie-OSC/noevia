@@ -74,7 +74,7 @@ pub fn child_env(cfg: &Config, cli: Cli, home: &Path, tty: bool) -> Vec<(String,
             }
         }
         Cli::Freebuff => {}
-        // Its config, its sign-in (auth.json, file store: see lib.rs CODEX_FLAGS) and its logs all live here.
+        // Its config, its sign-in (a file store: see lib.rs CODEX_FLAGS) and its logs all live here.
         Cli::Codex => env.push(("CODEX_HOME".to_owned(), home_s.clone())),
     }
     env

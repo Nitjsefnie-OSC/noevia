@@ -647,6 +647,15 @@ impl Scheduler {
             || self.owner_hold.as_ref().is_some_and(|h| now < h.until)
     }
 
+    /// Whether a person is using the models now or just did: the owner hold, and, with the hold
+    /// switched off, a running or queued `user` request. Unknown activity counts as busy.
+    pub fn owner_busy(&self, now: u64) -> bool {
+        self.owner_activity_unknown()
+            || self.user_active()
+            || self.user_waiting() > 0
+            || self.owner_hold_active(now)
+    }
+
     /// Milliseconds remaining in the sticky owner-session hold at `now` (`0` when inactive).
     pub fn owner_hold_remaining_ms(&self, now: u64) -> u64 {
         if self.cfg.owner_hold_ms == 0 {
