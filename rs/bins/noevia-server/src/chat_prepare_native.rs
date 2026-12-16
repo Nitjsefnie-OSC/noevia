@@ -37,7 +37,7 @@ use chat_prepare::retrieval::{self, Answer as RetrievalAnswer, Loaded};
 use chat_prepare::roles::{
     apply_warm_hysteresis, chat_model_fallback_why, creative_move_is_free, fall_back_stale_roles,
     fallbacks_note, fallbacks_note_with_chat, is_chat_generation_model, missing_roles, model_text,
-    stale_roles_error, Fallback, Role,
+    stale_roles_error, Fallback, HysteresisTurn, Role,
 };
 use chat_prepare::shadow::{ShadowRetrieval, CODE_ROUTE_NOTE};
 use chat_prepare::toolboxes::{Toolbox, Writes};
@@ -176,6 +176,8 @@ pub struct CatalogueRow {
     pub name: String,
     pub labels: Vec<String>,
     pub loaded: bool,
+    /// The router is currently cold-loading this model (`status.value == "loading"`).
+    pub loading: bool,
     /// The router reports the model failed to load (#3505: never a stand-in for a gone role).
     pub failed: bool,
     /// The folder scan holds no file for this preset (core `missingFile`): it serves nothing, so a
@@ -187,6 +189,14 @@ pub struct CatalogueRow {
     pub model_path: Option<String>,
     pub long_variant: Option<String>,
     pub long_loaded: bool,
+    /// The router is currently cold-loading the paired `-long` variant.
+    pub long_loading: bool,
+    /// Configured context window (`--ctx-size` / `-c`) for the base variant, if advertised.
+    pub n_ctx: Option<u32>,
+    /// Configured context window for the paired `-long` variant, if advertised.
+    pub long_n_ctx: Option<u32>,
+    /// Approximate model weight footprint in GB, if reported by the engine listing.
+    pub size_gb: Option<f64>,
     /// False when the model's GGUF header or cached installed `kind` says it cannot chat
     /// (e.g. an unlabelled drafter, embedding, reranker, projector or control vector).
     pub chat_capable: bool,
@@ -257,9 +267,27 @@ impl EngineCatalogue {
                     if r.missing_file {
                         fields.push(("missingFile".to_string(), JValue::Bool(true)));
                     }
+                    if r.loading {
+                        fields.push(("loading".to_string(), JValue::Bool(true)));
+                    }
+                    if !r.chat_capable {
+                        fields.push(("chatCapable".to_string(), JValue::Bool(false)));
+                    }
+                    if let Some(ctx) = r.n_ctx {
+                        fields.push(("nCtx".to_string(), JValue::Num(f64::from(ctx))));
+                    }
+                    if let Some(gb) = r.size_gb {
+                        fields.push(("sizeGb".to_string(), JValue::Num(gb)));
+                    }
                     if let Some(lv) = &r.long_variant {
                         fields.push(("longVariant".to_string(), JValue::Str(lv.clone())));
                         fields.push(("longLoaded".to_string(), JValue::Bool(r.long_loaded)));
+                        if r.long_loading {
+                            fields.push(("longLoading".to_string(), JValue::Bool(true)));
+                        }
+                        if let Some(ctx) = r.long_n_ctx {
+                            fields.push(("longNCtx".to_string(), JValue::Num(f64::from(ctx))));
+                        }
                     }
                     JValue::Obj(fields)
                 })
@@ -277,6 +305,67 @@ impl EngineCatalogue {
             })
             .collect()
     }
+}
+
+/// Extracts `--ctx-size` / `-c` from a llama.cpp router row's launch arguments, if present.
+fn ctx_size_from_args(args: &[String]) -> Option<u32> {
+    let mut i = 0;
+    while i < args.len() {
+        let a = args.get(i)?.as_str();
+        if let Some(rest) = a
+            .strip_prefix("--ctx-size=")
+            .or_else(|| a.strip_prefix("-c="))
+        {
+            return rest.trim().parse::<u32>().ok().filter(|n| *n > 0);
+        }
+        if a == "--ctx-size" || a == "-c" {
+            return args
+                .get(i + 1)
+                .and_then(|v| v.trim().parse::<u32>().ok())
+                .filter(|n| *n > 0);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Extracts an approximate model footprint (GB) from an engine `/models` row if reported.
+fn size_gb_from_row(row: &prompt_framing::json::Value) -> Option<f64> {
+    let num = |v: Option<&prompt_framing::json::Value>| match v {
+        Some(prompt_framing::json::Value::Num(n)) if n.is_finite() => Some(*n),
+        _ => None,
+    };
+    if let Some(gb) = num(row.get("sizeGb")).filter(|n| *n > 0.0) {
+        return Some(gb);
+    }
+    let bytes = num(row.get("size"))
+        .or_else(|| num(row.get("meta").and_then(|m| m.get("size"))))
+        .filter(|n| *n > 1_000_000.0)?;
+    Some(bytes / 1_000_000_000.0)
+}
+
+/// Conservative ~4 chars/token estimate across message, chat history, and retrieved project files.
+fn estimate_turn_input_tokens(message: &str, history: &JValue, files_block: Option<&str>) -> usize {
+    let mut chars = message.len();
+    if let Some(fb) = files_block {
+        chars = chars.saturating_add(fb.len());
+    }
+    if let JValue::Arr(items) = history {
+        for item in items {
+            match item.get("content") {
+                JValue::Str(s) => chars = chars.saturating_add(s.len()),
+                JValue::Arr(parts) => {
+                    for part in parts {
+                        if let Some(t) = part.get("text").as_str() {
+                            chars = chars.saturating_add(t.len());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    chars / 4
 }
 
 /// Builds the local engine's served catalogue directly from `app.config.sizing.listing()` (no Node
@@ -308,6 +397,19 @@ pub async fn served_catalogue_and_loaded(app: &App) -> Option<EngineCatalogue> {
             .filter(|r| crate::model_state_routes::available(r))
             .filter_map(|r| crate::model_state_routes::id_of(r))
             .collect();
+        let router_resident: HashSet<String> = rows
+            .iter()
+            .filter(|r| crate::model_state_routes::resident(r))
+            .filter_map(|r| crate::model_state_routes::id_of(r))
+            .collect();
+        let row_ctx_by_id: HashMap<String, u32> = rows
+            .iter()
+            .filter_map(|r| {
+                let id = crate::model_state_routes::id_of(r)?;
+                let ctx = ctx_size_from_args(&crate::model_state_routes::args_of(r))?;
+                Some((id, ctx))
+            })
+            .collect();
         let mut out = Vec::new();
         let mut first_loaded: Option<String> = None;
         for row in rows {
@@ -325,9 +427,11 @@ pub async fn served_catalogue_and_loaded(app: &App) -> Option<EngineCatalogue> {
                 .map(str::to_owned)
                 .collect();
             let loaded = router_loaded.contains(&id);
-            let model_path =
-                crate::model_state_routes::model_path(&crate::model_state_routes::args_of(row))
-                    .map(str::to_owned);
+            let loading = !loaded && router_resident.contains(&id);
+            let row_args = crate::model_state_routes::args_of(row);
+            let model_path = crate::model_state_routes::model_path(&row_args).map(str::to_owned);
+            let n_ctx = ctx_size_from_args(&row_args);
+            let size_gb = size_gb_from_row(row);
             let chat_capable = kind.is_chat_capable()
                 && crate::model_header_kind::cached_row_kind(&id)
                     .is_none_or(|k| k.is_chat_capable());
@@ -338,6 +442,13 @@ pub async fn served_catalogue_and_loaded(app: &App) -> Option<EngineCatalogue> {
             let long_loaded = long_variant
                 .as_deref()
                 .is_some_and(|lv| router_loaded.contains(lv));
+            let long_loading = !long_loaded
+                && long_variant
+                    .as_deref()
+                    .is_some_and(|lv| router_resident.contains(lv));
+            let long_n_ctx = long_variant
+                .as_deref()
+                .and_then(|lv| row_ctx_by_id.get(lv).copied());
             // noevia#3551: a row whose projector does not fit its text model can only fail to load. The
             // list request's cached answer (a map lookup, no file read) makes Auto and a chat's saved
             // choice fall back with the existing "model gone" note instead of failing the turn.
@@ -359,8 +470,13 @@ pub async fn served_catalogue_and_loaded(app: &App) -> Option<EngineCatalogue> {
                 name: id,
                 labels,
                 loaded,
+                loading,
                 long_variant,
                 long_loaded,
+                long_loading,
+                n_ctx,
+                long_n_ctx,
+                size_gb,
                 chat_capable,
             });
         }
@@ -2412,6 +2528,7 @@ async fn serve(
         let mut decided: Option<(chat_prepare::roles::Classification, JValue)> = None;
         // A skipped classifier's text-free entry (core records it after System One's route entry).
         let mut classifier_log: Option<JValue> = None;
+        let mut llm_classified = false;
         let (fallback_reason, simple) = match s1.start(message) {
             chat_prepare::system_one::Start::Fallback(r) => (r, None),
             chat_prepare::system_one::Start::Simple(c) => ("", Some(c)),
@@ -2442,6 +2559,7 @@ async fn serve(
                             {
                                 Ok((r, entry)) => {
                                     classifier_log = entry;
+                                    llm_classified = true;
                                     r
                                 }
                                 Err(u) => return Outcome::Defer(u.0),
@@ -2473,6 +2591,7 @@ async fn serve(
                     {
                         Ok((r, entry)) => {
                             classifier_log = entry;
+                            llm_classified = true;
                             r
                         }
                         Err(u) => return Outcome::Defer(u.0),
@@ -2488,14 +2607,29 @@ async fn serve(
                 Role::Fast
             };
         }
-        // #4104: prefer the already-loaded local chat model over a ~35–80 s cold swap unless the
-        // prompt clearly needs the colder role.
+        // #4104: prefer the already-loaded local chat model over a cold swap unless the prompt
+        // clearly needs the colder role or capability/context gates forbid the warm alternative.
+        let context_high = project_for_prep.is_some_and(chat_prepare::reroute::context_high);
+        let estimated_input_tokens = estimate_turn_input_tokens(
+            message,
+            body.get("history"),
+            ret_opt.as_ref().and_then(|r| r.files_block.as_deref()),
+        );
+        let turn_may_use_tools =
+            !compact && project_for_prep.and_then(|p| p.get("toolsMode").as_str()) != Some("off");
         role = apply_warm_hysteresis(
             role,
             &roles,
             &cat_jvalue,
-            message,
-            decided.as_ref().map(|(c, _)| c.decision.get("scores")),
+            &HysteresisTurn {
+                message,
+                decision_scores: decided.as_ref().map(|(c, _)| c.decision.get("scores")),
+                context_high,
+                estimated_input_tokens,
+                needs_tools: turn_may_use_tools,
+                llm_classified,
+            },
+            template_allows_tools,
         );
         if !creative_gone
             && sampling::creative_route(Some(role.as_str()), message, &roles)
