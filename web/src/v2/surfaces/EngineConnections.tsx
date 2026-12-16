@@ -174,7 +174,7 @@ function ChatGptAccount() {
   const t = useT();
   return (
     <li aria-labelledby="v2-acct-chatgpt" data-account="chatgpt" className="flex min-w-0 flex-col gap-2 rounded-lg bg-field p-3">
-      <h3 id="v2-acct-chatgpt" className="text-sm font-medium text-fg">{t('account.gpt.title')}</h3>
+      <h3 id="v2-acct-chatgpt" className="text-sm font-medium text-fg">{t('engine.acct.gptTitle')}</h3>
       <p className={note}>{t('engine.acct.gptNote')}</p>
       <ChatGptCard />
     </li>
@@ -362,20 +362,20 @@ function WhoAnswers({ machines, roles, models, routing, providers, failed, onCha
       {rows.length === 0 && <p data-roles-empty="" className="rounded-lg bg-field px-3 py-3 text-sm text-fg-muted">{t('engine.who.none')}</p>}
       {rows.length > 0 && (
         <div className="overflow-x-auto rounded-lg bg-field" role="region" aria-label={t('engine.conn.who')} tabIndex={0}>
-          <table className="w-full text-sm">
-            <thead className="text-left text-xs text-fg-subtle max-sm:sr-only">
-              <tr className="border-b border-border">
-                <th scope="col" className="px-3 py-2 font-normal">{t('engine.who.job')}</th>
-                <th scope="col" className="px-3 py-2 font-normal">{t('engine.who.model')}</th>
-                <th scope="col" className="px-3 py-2 font-normal">{t('engine.who.where')}</th>
+          <table role="table" className="w-full text-sm">
+            <thead role="rowgroup" className="text-left text-xs text-fg-subtle max-sm:sr-only">
+              <tr role="row" className="border-b border-border">
+                <th role="columnheader" scope="col" className="px-3 py-2 font-normal">{t('engine.who.job')}</th>
+                <th role="columnheader" scope="col" className="px-3 py-2 font-normal">{t('engine.who.model')}</th>
+                <th role="columnheader" scope="col" className="px-3 py-2 font-normal">{t('engine.who.where')}</th>
               </tr>
             </thead>
-            <tbody>
+            <tbody role="rowgroup">
               {/* On a phone each job is a small stack (job, model, where) instead of three squeezed columns. */}
               {rows.map((r) => (
-                <tr key={r.id} data-service={r.id} className="border-b border-border last:border-b-0 max-sm:flex max-sm:flex-col max-sm:py-2">
-                  <td className="whitespace-nowrap px-3 py-2 align-top text-fg-muted max-sm:py-0 max-sm:text-xs">{t(SERVICE_KEY[r.id] ?? 'engine.svc.chatFast')}</td>
-                  <td className="max-w-64 px-3 py-2 align-top text-xs text-fg max-sm:max-w-full max-sm:py-0.5">
+                <tr role="row" key={r.id} data-service={r.id} className="border-b border-border last:border-b-0 max-sm:flex max-sm:flex-col max-sm:py-2">
+                  <td role="cell" className="whitespace-nowrap px-3 py-2 align-top text-fg-muted max-sm:py-0 max-sm:text-xs">{t(SERVICE_KEY[r.id] ?? 'engine.svc.chatFast')}</td>
+                  <td role="cell" className="max-w-64 px-3 py-2 align-top text-xs text-fg max-sm:max-w-full max-sm:py-0.5">
                     <span className="flex min-w-0 flex-col gap-1">
                       <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                         <span className="truncate font-mono" title={r.model ?? ''}>{r.model ?? <span className="font-sans text-fg-subtle">{t('engine.who.auto')}</span>}</span>
@@ -385,7 +385,7 @@ function WhoAnswers({ machines, roles, models, routing, providers, failed, onCha
                       {r.fallback && <span className="text-xs text-fg-subtle">{r.fallback}</span>}
                     </span>
                   </td>
-                  <td className="px-3 py-2 align-top text-fg-muted max-sm:py-0 max-sm:text-xs max-sm:text-fg-subtle">{r.where}</td>
+                  <td role="cell" className="px-3 py-2 align-top text-fg-muted max-sm:py-0 max-sm:text-xs max-sm:text-fg-subtle">{r.where}</td>
                 </tr>
               ))}
             </tbody>

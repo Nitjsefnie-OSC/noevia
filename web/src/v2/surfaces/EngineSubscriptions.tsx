@@ -23,7 +23,12 @@ export function Subscriptions({ extra }: { extra?: ReactNode }) {
         <p className="text-xs text-fg-subtle">{t('engine.subs.hint')}</p>
       </div>
       {cli.loading && <p className="text-xs text-fg-subtle">{t('common.loading')}</p>}
-      {cli.error && <p role="alert" className="text-xs text-danger">{t('ai.cli.loadFailed')}</p>}
+      {cli.error && (
+        <p role="alert" className="flex flex-wrap items-center gap-2 text-xs text-danger">
+          {t('ai.cli.loadFailed')}
+          <Button size="sm" variant="ghost" className="phone:min-h-touch" data-subscriptions-retry="" onClick={() => void cli.reload()}>{t('common.tryAgain')}</Button>
+        </p>
+      )}
       {rows.length > 0 && (
         <ul className="divide-y divide-border rounded-lg bg-field">
           {rows.map((p) => {

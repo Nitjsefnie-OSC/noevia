@@ -47,6 +47,8 @@ import { engineGpus, engineMachine } from '../data/engine-health';
 import { usePolled } from '../data/poll';
 import { AgentsUsageTodayCard } from './AgentsUsageCard';
 import { useFeature } from '../data/features';
+import { holdInView } from '../lib/hold-in-view';
+import { useSlotsAvailable } from './SlotEditor';
 import { Later, lazyNamed } from '../shell/lazy';
 
 /** The Live section is its own chunk (fetched the first time it is opened, and never while the `engineView` switch is off). */
@@ -784,8 +786,10 @@ function TelemetryStrip({
   );
 }
 
-/** Legacy deep-link aliases kept working on the unified page: #/engine/downloads opens Get a model, #/engine/machines opens Connections. */
-const ALIASES: Record<string, string> = { downloads: 'get', machines: 'connections' };
+/** Legacy deep-link aliases kept working on the unified page: #/engine/downloads opens Get a model. */
+const ALIASES: Record<string, string> = { downloads: 'get' };
+/** The deep links that are plain parts of the page. The older "connections" link is about accounts, so it lands on the API keys. */
+const SECTION_FOR: Record<string, string> = { roles: 'roles', connections: 'keys', machines: 'machines' };
 /** Members see the models (read only), their own cloud accounts and their usage; everything else stays with administrators. */
 export const MEMBER_ENGINE_TABS = ['models', 'live', 'connections', 'usage'];
 
@@ -844,7 +848,11 @@ function JumpNav({ admin }: { admin: boolean }) {
   ];
   const jump = (id: string) => {
     const calm = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    document.querySelector(`[data-engine-section="${id}"]`)?.scrollIntoView?.({ block: 'start', behavior: calm ? 'auto' : 'smooth' });
+    const section = document.querySelector<HTMLElement>(`[data-engine-section="${id}"]`);
+    if (!section) return;
+    section.scrollIntoView?.({ block: 'start', behavior: calm ? 'auto' : 'smooth' });
+    section.tabIndex = -1;
+    section.focus({ preventScroll: true });
   };
   return (
     <nav data-engine-jump="" aria-label={t('engine.jump.aria')} className="sticky top-0 z-sticky -mx-2 -my-2 flex gap-1 overflow-x-auto bg-bg px-2 py-2">
@@ -863,7 +871,7 @@ function UnifiedDisclosure({
 }: { id: string; title: string; open: boolean; onToggle: () => void; children: React.ReactNode }) {
   const panelId = `v2-engine-panel-${id}`;
   return (
-    <div data-engine-disclosure={id} className="rounded-lg bg-surface">
+    <div data-engine-disclosure={id} className="scroll-mt-14 rounded-lg bg-surface">
       <button
         type="button"
         data-engine-toggle={id}
@@ -903,12 +911,13 @@ export function EngineSurface({ defaultTab }: { defaultTab?: string } = {}) {
 
   // Target section from deep link (e.g. #/engine/get, #/engine/ai, #/engine/autotune, #/engine/memory, #/engine/usage, #/engine/live).
   // When defaultTab is set (e.g. #/ai/models or #/ai/who where sub belongs to AiSurface), defaultTab wins.
-  const KNOWN_SECTIONS = ['models', 'live', 'get', 'connections', 'ai', 'autotune', 'memory', 'usage'];
+  const KNOWN_SECTIONS = ['models', 'live', 'get', 'roles', 'connections', 'machines', 'ai', 'who', 'autotune', 'memory', 'usage'];
   const initialFocus = defaultTab || (KNOWN_SECTIONS.includes(sub) ? sub : '');
   const showLiveView = initialFocus === 'live' && liveOn;
 
   const [getOpen, setGetOpen] = useState(() => isAdmin && initialFocus === 'get');
-  const [aiOpen, setAiOpen] = useState(() => aiOn && initialFocus === 'ai');
+  // #/engine/who is the routing slot editor, which lives inside the provider details disclosure.
+  const [aiOpen, setAiOpen] = useState(() => aiOn && (initialFocus === 'ai' || initialFocus === 'who'));
   const [tuneOpen, setTuneOpen] = useState(() => isAdmin && initialFocus === 'autotune');
   const [memoryOpen, setMemoryOpen] = useState(() => isAdmin && initialFocus === 'memory');
   const [usageOpen, setUsageOpen] = useState(() => initialFocus === 'usage');
@@ -916,21 +925,23 @@ export function EngineSurface({ defaultTab }: { defaultTab?: string } = {}) {
   // When a deep link opens or changes, expand the matching section and scroll it into view.
   useEffect(() => {
     const target = defaultTab || (KNOWN_SECTIONS.includes(sub) ? sub : '');
+    if (!target || typeof document === 'undefined') return undefined;
+    const ai = (target === 'ai' || target === 'who') && aiOn;
     if (target === 'get' && isAdmin) setGetOpen(true);
-    else if (target === 'ai' && aiOn) setAiOpen(true);
+    else if (ai) setAiOpen(true);
     else if (target === 'autotune' && isAdmin) setTuneOpen(true);
     else if (target === 'memory' && isAdmin) setMemoryOpen(true);
     else if (target === 'usage') setUsageOpen(true);
-    const selector = target === 'connections'
-      ? '[data-engine-section="connections"]'
+    const selector = SECTION_FOR[target]
+      ? `[data-engine-section="${SECTION_FOR[target]}"]`
       : target === 'get' && isAdmin
-        ? '[data-engine-toggle="get"]'
-        : (target === 'ai' && aiOn) || (target === 'autotune' && isAdmin) || (target === 'memory' && isAdmin) || target === 'usage'
-          ? `[data-engine-disclosure="${target}"]`
-          : null;
-    if (selector && typeof document !== 'undefined') {
-      document.querySelector(selector)?.scrollIntoView?.({ block: 'nearest' });
-    }
+        ? '[data-engine-section="models"]'
+        : ai
+          ? '[data-engine-disclosure="ai"]'
+          : (target === 'autotune' && isAdmin) || (target === 'memory' && isAdmin) || target === 'usage'
+            ? `[data-engine-disclosure="${target}"]`
+            : null;
+    return selector ? holdInView(selector, '[data-engine-unified]') : undefined;
   }, [sub, defaultTab, isAdmin, aiOn]);
 
   // Read the list (again) after a load, unload, delete, role change or clean-up. A failed re-read keeps the list that is on screen.
@@ -948,11 +959,11 @@ export function EngineSurface({ defaultTab }: { defaultTab?: string } = {}) {
   const handleMachines = useCallback((v: MachinesView) => { setEngineHost(engineHostName(v)); }, []);
   useModelsChanged(refresh);
 
-  const changeRoles = () => {
-    setAiOpen(true);
-    go('ai', 'who');
-    requestAnimationFrame(() => document.querySelector('[data-engine-disclosure="ai"]')?.scrollIntoView?.({ block: 'start' }));
-  };
+  // The slot editor is the only thing that changes routing from here, so the button exists only where the server has slots.
+  const aiPaneOn = useFeature('aiPane').on;
+  const aiProvidersOn = useFeature('aiProviders').on;
+  const slotsOn = useSlotsAvailable(isAdmin && aiPaneOn && aiProvidersOn);
+  const changeRoles = slotsOn ? () => go('engine', 'who') : undefined;
 
   const counts = models ? { loaded: models.filter((m) => !m.missingFile && isResident(m)).length, all: models.filter((m) => !m.missingFile).length } : null;
   const openLive = liveOn
@@ -981,7 +992,7 @@ export function EngineSurface({ defaultTab }: { defaultTab?: string } = {}) {
           <>
             <JumpNav admin={isAdmin} />
             {/* Jobs, this server's models, then subscriptions, API keys, other engines and machines. */}
-            <Connections isAdmin={isAdmin} models={models} roles={roles} onMachines={handleMachines} onChangeRoles={isAdmin && aiOn ? changeRoles : undefined}>
+            <Connections isAdmin={isAdmin} models={models} roles={roles} onMachines={handleMachines} onChangeRoles={aiOn ? changeRoles : undefined}>
               <section data-engine-section="models" aria-labelledby="v2-engine-models-h" className="flex scroll-mt-14 flex-col gap-4 border-t border-border pt-6">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h2 id="v2-engine-models-h" className="text-base font-semibold text-fg">{t('engine.unified.modelsHeading')}</h2>
