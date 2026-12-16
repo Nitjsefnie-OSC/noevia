@@ -498,12 +498,15 @@ async fn a_webhook_needs_its_secret_and_is_rate_limited() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn only_a_few_webhook_secrets_are_checked_at_once() {
     let dir = tempfile::tempdir().unwrap();
     let (svc, _) = service(dir.path(), true, json!({}));
-    let held: Vec<_> = (0..HOOK_CHECKS).map(|_| svc.hook_slot().unwrap()).collect();
-    assert!(svc.hook_slot().is_none());
+    let mut held = Vec::new();
+    for _ in 0..HOOK_CHECKS {
+        held.push(svc.hook_slot().await.unwrap());
+    }
+    assert!(svc.hook_slot().await.is_none());
     drop(held);
-    assert!(svc.hook_slot().is_some());
+    assert!(svc.hook_slot().await.is_some());
 }

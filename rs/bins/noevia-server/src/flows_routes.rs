@@ -9,7 +9,7 @@ use crate::flows::{next_after, HookRefusal, Refusal, Service};
 use crate::identity::{self, creds_of, now_ms};
 use crate::App;
 use axum::body::{to_bytes, Body};
-use axum::http::{header, Method, Request, Response, StatusCode};
+use axum::http::{header, HeaderMap, Method, Request, Response, StatusCode};
 use axum::response::IntoResponse;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -253,7 +253,7 @@ async fn hook(
         .unwrap_or_default()
         .to_owned();
     let (checker, wanted) = (Arc::clone(&svc), id.to_owned());
-    let Some(slot) = svc.hook_slot() else {
+    let Some(slot) = svc.hook_slot().await else {
         return too_many();
     };
     let checked = tokio::task::spawn_blocking(move || {
@@ -286,23 +286,31 @@ async fn hook(
             }
         }
     };
-    let forwarded = parts
-        .headers
-        .get_all("x-forwarded-for")
-        .iter()
-        .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let source = server_account::util::client_address(
-        peer,
-        (!forwarded.is_empty()).then_some(forwarded.as_str()),
-        app.config.trust_proxy,
-    );
+    let source = hook_source(peer, &parts.headers, app.config.trust_proxy);
     let id = id.to_owned();
     // SQLite, off the async threads; `start` still finds the runtime from here.
     tokio::task::spawn_blocking(move || start_from_hook(&svc, &user, &id, &request, &source))
         .await
         .unwrap_or_else(|_| unavailable(store::Error::Unavailable))
+}
+
+/// The address a webhook call came from, as the audit line records it.
+fn hook_source(peer: std::net::IpAddr, headers: &HeaderMap, trust_proxy: bool) -> String {
+    let forwarded = headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned())
+        .collect::<Vec<_>>()
+        .join(", ");
+    server_account::util::client_address(
+        peer,
+        (!forwarded.is_empty()).then_some(forwarded.as_str()),
+        trust_proxy,
+    )
+}
+
+fn hook_audit(user: &str, id: &str, source: &str) -> String {
+    format!("[audit] flows.hook user_id={user} id={id} source={source}")
 }
 
 fn start_from_hook(
@@ -320,7 +328,7 @@ fn start_from_hook(
     if !workflow.enabled {
         return err(StatusCode::CONFLICT, "This workflow is switched off.");
     }
-    eprintln!("[audit] flows.hook user_id={user} id={id} source={source}");
+    eprintln!("{}", hook_audit(user, id, source));
     let zone = workflow.schedule.as_ref().map(|s| s.timezone.clone());
     started(svc.start(user, workflow, "webhook", &request.input, zone.as_deref()))
 }
@@ -443,7 +451,10 @@ pub(crate) fn handle(
                     Err(r) => return *r,
                 };
                 if let Some(s) = workflow.schedule {
-                    let next = next_after(&s.cron, &s.timezone, now_ms());
+                    // Nobody is there to fill a blank input, so such a timetable is dropped.
+                    let next = (!missing_default(&workflow.definition))
+                        .then(|| next_after(&s.cron, &s.timezone, now_ms()))
+                        .flatten();
                     let kept = next.map(|at| (s.cron.as_str(), s.timezone.as_str(), at));
                     // Said in the answer, so a timetable never disappears without a word.
                     removed = kept.is_none();
@@ -600,5 +611,27 @@ mod tests {
         ] {
             assert_eq!(target(bad), None, "{bad}");
         }
+    }
+}
+
+#[cfg(test)]
+mod audit_tests {
+    use super::*;
+
+    #[test]
+    fn the_audit_line_names_the_caller_and_believes_a_proxy_only_when_told_to() {
+        let peer = std::net::IpAddr::from([198, 51, 100, 9]);
+        let mut headers = HeaderMap::new();
+        headers.append(
+            "x-forwarded-for",
+            header::HeaderValue::from_static("203.0.113.7"),
+        );
+        assert_eq!(hook_source(peer, &headers, false), "198.51.100.9");
+        assert_eq!(hook_source(peer, &headers, true), "203.0.113.7");
+        assert_eq!(hook_source(peer, &HeaderMap::new(), true), "198.51.100.9");
+        assert_eq!(
+            hook_audit("u", "w", "203.0.113.7"),
+            "[audit] flows.hook user_id=u id=w source=203.0.113.7"
+        );
     }
 }
