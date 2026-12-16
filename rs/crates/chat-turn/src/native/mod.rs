@@ -987,10 +987,14 @@ impl<H: Host> Turn<'_, H> {
                     s.last = current;
                     break;
                 }
-                // Cut off by the repetition guard (#4031): settle markup, mark any streamed tool
-                // calls notRun so they never execute, and skip retries/needs_final straight to close.
+                // Cut off by the repetition guard (#4031): trim repeated tail, settle markup, mark any
+                // streamed tool calls notRun so they never execute, emit a terminal repetition_loop
+                // error (so detached/Diary turns are not saved as complete and no title is generated),
+                // and return Ended::Error without running retries/needs_final or close().
                 StreamEnd::Repetition => {
                     self.settle_markup(&mut current);
+                    current.content = crate::repetition::trim_repeated_tail(&current.content);
+                    current.has_content = js::has_text(&current.content);
                     for (i, slot) in &current.tool_calls {
                         host.emit(&event(
                             "tool_result",
@@ -1007,8 +1011,14 @@ impl<H: Host> Turn<'_, H> {
                             ],
                         ));
                     }
-                    s.last = current;
-                    break;
+                    host.emit(&event(
+                        "error",
+                        vec![
+                            ("text", js::s(REPETITION_STOP_WARNING)),
+                            ("code", js::s("repetition_loop")),
+                        ],
+                    ));
+                    return Ended::Error;
                 }
                 StreamEnd::EndTurn => return Ended::Error,
                 StreamEnd::Left => return Ended::Left,
@@ -1993,12 +2003,12 @@ impl<H: Host> Turn<'_, H> {
 }
 
 /// #948: whether a request body offers any tool.
-fn offers_any(body: &JValue) -> bool {
+pub(super) fn offers_any(body: &JValue) -> bool {
     matches!(body.get("tools"), JValue::Arr(t) if !t.is_empty())
 }
 
 /// #948: whether the conversation holds an assistant tool call (a template renders it in its call markup).
-fn holds_calls(messages: &[JValue]) -> bool {
+pub(super) fn holds_calls(messages: &[JValue]) -> bool {
     messages
         .iter()
         .any(|m| matches!(m.get("tool_calls"), JValue::Arr(c) if !c.is_empty()))

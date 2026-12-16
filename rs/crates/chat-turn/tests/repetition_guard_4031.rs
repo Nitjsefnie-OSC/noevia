@@ -1,4 +1,4 @@
-//! #4031: end-to-end native turn repetition-guard tests (real loops + near-miss non-loops).
+//! #4031 / #4102: end-to-end native turn repetition-guard tests (real loops + near-miss non-loops).
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -19,6 +19,7 @@ use chat_turn::js;
 use chat_turn::native::text::{REPETITION_REASONING_WARNING, REPETITION_STOP_WARNING};
 use chat_turn::native::{self, Ended, Helpers, Process};
 use chat_turn::prepared::Prepared;
+use chat_turn::record::TurnRecord;
 use context_fit::CompactionCheckpoint;
 use js_json::{wtf16, JValue};
 
@@ -45,6 +46,7 @@ struct ScriptHost {
     requests: Mutex<Vec<JValue>>,
     reads: Mutex<usize>,
     tool_execs: Mutex<usize>,
+    title_calls: Mutex<usize>,
     clock: Mutex<f64>,
     uuids: Mutex<u64>,
 }
@@ -57,6 +59,7 @@ impl ScriptHost {
             requests: Mutex::new(Vec::new()),
             reads: Mutex::new(0),
             tool_execs: Mutex::new(0),
+            title_calls: Mutex::new(0),
             clock: Mutex::new(1_794_571_200_000.0),
             uuids: Mutex::new(0),
         }
@@ -76,6 +79,10 @@ impl ScriptHost {
 
     fn tool_execs(&self) -> usize {
         *self.tool_execs.lock().unwrap()
+    }
+
+    fn title_calls(&self) -> usize {
+        *self.title_calls.lock().unwrap()
     }
 }
 
@@ -159,10 +166,14 @@ impl Host for ScriptHost {
     }
 
     async fn title_auto_named(&self, _l: Option<&str>, _c: &str, _f: &str) -> bool {
-        false
+        *self.title_calls.lock().unwrap() += 1;
+        true
     }
 
-    fn title_save(&self, _l: Option<&str>, _c: &str, _t: &str, _f: &str) {}
+    fn title_save(&self, _l: Option<&str>, _c: &str, _t: &str, _f: &str) {
+        *self.title_calls.lock().unwrap() += 1;
+    }
+
     fn record_usage(&self, _m: &str, _r: &JValue) {}
 
     fn user_id(&self) -> String {
@@ -364,8 +375,14 @@ fn sse_tool_call(id: &str, name: &str, args: &str) -> String {
     format!("data: {}\n\n", js::stringify(&chunk))
 }
 
+fn is_repetition_error(e: &JValue) -> bool {
+    e.get("type").as_str() == Some("error")
+        && e.get("code").as_str() == Some("repetition_loop")
+        && e.get("text").as_str() == Some(REPETITION_STOP_WARNING)
+}
+
 #[test]
-fn content_repetition_loop_stops_early_with_warning() {
+fn content_repetition_loop_stops_early_as_error_skips_title_and_trims_record() {
     let row = "Alice,12,north\nBob,18,south\nCarol,25,east\n"; // 42 chars -> trips at 19 copies (798 chars)
     let mut stream = vec![sse_content("CSV summary:\n")];
     for _ in 0..40 {
@@ -374,22 +391,130 @@ fn content_repetition_loop_stops_early_with_warning() {
     stream.push("data: [DONE]\n\n".to_owned());
 
     let host = ScriptHost::new(vec![stream]);
-    let p = prepared_for("Qwen4-35B-A3B-Q8_0");
+    let mut p = prepared_for("Qwen4-35B-A3B-Q8_0");
+    // Even with auto-title enabled, a cut loop must NOT generate/save a title.
+    p.title.enabled = true;
+    p.title.chat_id = "qa-chat-rep".to_owned();
     let ended = block_on(native::run(&host, &Process::default(), &helpers(), &p));
-    assert_eq!(ended, Ended::Done);
+    assert_eq!(ended, Ended::Error);
     assert!(
         host.read_count() < 25,
         "must stop the looping stream early, got {} reads",
         host.read_count()
     );
+    assert_eq!(
+        host.title_calls(),
+        0,
+        "a repetition-cut turn must not trigger title generation"
+    );
     let events = host.events();
-    assert!(events.iter().any(|e| {
-        e.get("type").as_str() == Some("warning")
-            && e.get("text").as_str() == Some(REPETITION_STOP_WARNING)
-    }));
-    assert!(events
+    assert!(events.iter().any(is_repetition_error));
+    assert!(
+        !events
+            .iter()
+            .any(|e| e.get("type").as_str() == Some("done")),
+        "a repetition-cut turn must not emit a terminal done event"
+    );
+    // Feeding the emitted SSE stream into TurnRecord marks it failed so detached/Diary turns
+    // never save a cut loop as a complete or partial transcript entry.
+    let mut rec = TurnRecord::at(1_794_571_200_000);
+    for ev in &events {
+        rec.observe(ev);
+    }
+    assert!(
+        rec.assistant_entry().is_none(),
+        "failed repetition-cut turn with no applied writes must not save an assistant entry"
+    );
+    assert!(
+        rec.partial_entry().is_none(),
+        "failed repetition-cut turn must not save a partial entry"
+    );
+    // And verify the trimming helper collapses the streamed loop back to the legitimate prefix.
+    let streamed: String = events
         .iter()
-        .any(|e| e.get("type").as_str() == Some("done")));
+        .filter(|e| e.get("type").as_str() == Some("delta"))
+        .filter_map(|e| e.get("text").as_str())
+        .collect();
+    let trimmed = chat_turn::repetition::trim_repeated_tail(&streamed);
+    assert!(
+        trimmed.starts_with("CSV summary:\n"),
+        "legitimate prefix must be preserved: {trimmed:?}"
+    );
+    assert!(
+        trimmed.matches(row).count() <= 2,
+        "repeated tail must be trimmed, got {} copies in {trimmed:?}",
+        trimmed.matches(row).count()
+    );
+}
+
+#[test]
+fn short_two_to_five_char_repetition_loops_stop_early() {
+    for phrase in ["yes, ", "ok! ", "ab"] {
+        let mut stream = vec![sse_content("Answer:\n")];
+        for _ in 0..500 {
+            stream.push(sse_content(phrase));
+        }
+        stream.push("data: [DONE]\n\n".to_owned());
+
+        let host = ScriptHost::new(vec![stream]);
+        let p = prepared_for("Qwen4-35B-A3B-Q8_0");
+        let ended = block_on(native::run(&host, &Process::default(), &helpers(), &p));
+        assert_eq!(
+            ended,
+            Ended::Error,
+            "short loop {:?} must terminate with Ended::Error",
+            phrase
+        );
+        assert!(
+            host.read_count() < 450,
+            "short loop {:?} must stop before exhausting stream, got {} reads",
+            phrase,
+            host.read_count()
+        );
+        assert!(host.events().iter().any(is_repetition_error));
+    }
+}
+
+#[test]
+fn user_requested_repetition_is_not_cut() {
+    let row = "Alice,12,north\nBob,18,south\nCarol,25,east\n";
+    let mut stream = Vec::new();
+    for _ in 0..40 {
+        stream.push(sse_content(row));
+    }
+    stream.push(sse_finish("stop"));
+    stream.push("data: [DONE]\n\n".to_owned());
+
+    let host = ScriptHost::new(vec![stream]);
+    let mut p = prepared_for("Qwen4-35B-A3B-Q8_0");
+    p.message = "Repeat those 3 CSV rows 40 times verbatim.".to_owned();
+    let ended = block_on(native::run(&host, &Process::default(), &helpers(), &p));
+    assert_eq!(ended, Ended::Done);
+    assert!(
+        !host.events().iter().any(is_repetition_error),
+        "user-requested repetition must not be cut by the content guard"
+    );
+}
+
+#[test]
+fn cloud_provider_skips_repetition_guard_by_default() {
+    let row = "Alice,12,north\nBob,18,south\nCarol,25,east\n";
+    let mut stream = Vec::new();
+    for _ in 0..30 {
+        stream.push(sse_content(row));
+    }
+    stream.push(sse_finish("stop"));
+    stream.push("data: [DONE]\n\n".to_owned());
+
+    let host = ScriptHost::new(vec![stream]);
+    let mut p = prepared_for("claude-sonnet-4-6");
+    p.provider.local_engine = false;
+    let ended = block_on(native::run(&host, &Process::default(), &helpers(), &p));
+    assert_eq!(ended, Ended::Done);
+    assert!(
+        !host.events().iter().any(is_repetition_error),
+        "cloud providers should not trip local repetition guard by default"
+    );
 }
 
 #[test]
@@ -428,6 +553,54 @@ fn reasoning_repetition_loop_forces_clean_answer() {
 }
 
 #[test]
+fn reasoning_repetition_forced_answer_arms_markup_guard_when_tools_stripped() {
+    let thought = "Wait, let me re-read the 3 CSV rows carefully.\n";
+    let mut looping_reasoning = Vec::new();
+    for _ in 0..30 {
+        looping_reasoning.push(sse_reasoning(thought));
+    }
+    // forced_answer_body strips tools; if the model emits raw <tool_call> markup,
+    // the armed markup guard must block it from leaking into streamed delta events.
+    let forced_with_markup = vec![
+        sse_content("Sure! <tool_call>\n{\"name\":\"tavily_search\",\"arguments\":{\"query\":\"x\"}}\n</tool_call>"),
+        sse_finish("stop"),
+        "data: [DONE]\n\n".to_owned(),
+    ];
+    let clean_retry = vec![
+        sse_content("Here is the direct answer without tool markup."),
+        sse_finish("stop"),
+        "data: [DONE]\n\n".to_owned(),
+    ];
+
+    let host = ScriptHost::new(vec![looping_reasoning, forced_with_markup, clean_retry]);
+    let mut p = prepared_for("Qwen4-35B-A3B-Q8_0");
+    p.tools = vec![js::obj([
+        ("type", js::s("function")),
+        (
+            "function",
+            js::obj([
+                ("name", js::s("tavily_search")),
+                ("description", js::s("Web search")),
+            ]),
+        ),
+    ])];
+    p.routes = vec![("tavily_search".to_owned(), "tavily".to_owned())];
+
+    let ended = block_on(native::run(&host, &Process::default(), &helpers(), &p));
+    assert_eq!(ended, Ended::Done);
+    let all_deltas: String = host
+        .events()
+        .iter()
+        .filter(|e| e.get("type").as_str() == Some("delta"))
+        .filter_map(|e| e.get("text").as_str())
+        .collect();
+    assert!(
+        !all_deltas.contains("<tool_call>"),
+        "raw tool_call markup must not leak on forced_answer_body after reasoning loop: {all_deltas:?}"
+    );
+}
+
+#[test]
 fn repetition_stop_never_executes_streamed_tool_calls_or_starts_another_round() {
     let row = "Alice,12,north\nBob,18,south\nCarol,25,east\n";
     let mut stream = vec![sse_tool_call(
@@ -455,7 +628,7 @@ fn repetition_stop_never_executes_streamed_tool_calls_or_starts_another_round() 
     p.routes = vec![("tavily_search".to_owned(), "tavily".to_owned())];
 
     let ended = block_on(native::run(&host, &Process::default(), &helpers(), &p));
-    assert_eq!(ended, Ended::Done);
+    assert_eq!(ended, Ended::Error);
     assert_eq!(
         host.tool_execs(),
         0,
@@ -467,18 +640,27 @@ fn repetition_stop_never_executes_streamed_tool_calls_or_starts_another_round() 
         "no retry or final-answer round may run after StreamEnd::Repetition"
     );
     let events = host.events();
-    assert!(
-        events.iter().any(|e| {
+    let tr_pos = events
+        .iter()
+        .position(|e| {
             e.get("type").as_str() == Some("tool_result")
                 && e.get("name").as_str() == Some("tavily_search")
                 && e.get("notRun") == &JValue::Bool(true)
-        }),
-        "streamed tool call must be settled as notRun:true"
+        })
+        .expect("streamed tool call must be settled as notRun:true");
+    let err_pos = events
+        .iter()
+        .position(is_repetition_error)
+        .expect("must emit terminal repetition_loop error");
+    assert!(
+        tr_pos < err_pos,
+        "tool_result notRun:true must precede terminal error event"
     );
-    assert!(events.iter().any(|e| {
-        e.get("type").as_str() == Some("warning")
-            && e.get("text").as_str() == Some(REPETITION_STOP_WARNING)
-    }));
+    assert_eq!(
+        err_pos,
+        events.len() - 1,
+        "nothing may follow the terminal error event"
+    );
 }
 
 #[test]
@@ -493,18 +675,15 @@ fn coalesced_single_chunk_sse_frames_still_trip_repetition_guard() {
     let host = ScriptHost::new(vec![vec![coalesced]]);
     let p = prepared_for("Qwen4-35B-A3B-Q8_0");
     let ended = block_on(native::run(&host, &Process::default(), &helpers(), &p));
-    assert_eq!(ended, Ended::Done);
+    assert_eq!(ended, Ended::Error);
     assert!(
-        host.events().iter().any(|e| {
-            e.get("type").as_str() == Some("warning")
-                && e.get("text").as_str() == Some(REPETITION_STOP_WARNING)
-        }),
+        host.events().iter().any(is_repetition_error),
         "coalesced multi-frame TCP chunk must count parsed SSE frames and still trip"
     );
 }
 
 #[test]
-fn legitimate_repetition_streams_without_warning() {
+fn legitimate_repetition_streams_without_warning_or_error() {
     let body = format!(
         "{}\n{}\n[{}]\n{}\n",
         "assert_eq!(resp.status(), StatusCode::OK);\n".repeat(4),
@@ -528,7 +707,7 @@ fn legitimate_repetition_streams_without_warning() {
         !host
             .events()
             .iter()
-            .any(|e| e.get("type").as_str() == Some("warning")),
-        "legitimate repetition must emit zero warnings"
+            .any(|e| { matches!(e.get("type").as_str(), Some("warning") | Some("error")) }),
+        "legitimate repetition must emit zero warnings or errors"
     );
 }
