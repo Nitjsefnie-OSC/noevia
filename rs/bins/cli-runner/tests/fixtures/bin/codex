@@ -14,6 +14,10 @@ flags=""
 while [ "$1" = "-c" ]; do flags="$flags $2"; shift 2; done
 case "$1" in
   --version)
+    if [ -f "$CODEX_HOME/../slow-version" ]; then
+      : > "$CODEX_HOME/../version-started"
+      sleep 1
+    fi
     echo "codex-cli 9.8.7"
     ;;
   login)

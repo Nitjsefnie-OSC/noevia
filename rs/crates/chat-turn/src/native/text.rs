@@ -21,6 +21,8 @@ pub const REPETITION_STOP_WARNING: &str =
     "Stopped early because the model started repeating itself. Try again or choose another model.";
 pub const REPETITION_REASONING_WARNING: &str =
     "Thinking started repeating itself, so the answer was requested without further reasoning.";
+pub const LENGTH_EMPTY_LOW_NOTE: &str =
+    "The model reached its token limit before writing an answer. Try a shorter prompt or another model.";
 pub const CONTEXT_FULL_TEXT: &str =
     "The model ran out of context space. Compact this chat or reduce its sources before retrying.";
 pub const STREAM_FAILED_TEXT: &str = "The model stream failed. Check the backend before retrying.";

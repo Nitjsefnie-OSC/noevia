@@ -1236,6 +1236,44 @@ fn cancel_reaches_the_sidecar_and_logout_stops_it() {
     );
 }
 
+#[test]
+fn sign_out_during_a_running_claude_turn_ends_it_and_then_removes_the_home() {
+    let py = python3().expect("python3 is needed for the sidecar tests");
+    let t = tempfile::tempdir().unwrap();
+    let side = fake_sidecar();
+    let env = [
+        ("CLI_RUNNER_NODE", py.as_str()),
+        ("CLI_RUNNER_SIDECAR", side.as_str()),
+        ("CLI_RUNNER_SIDECAR_ALLOW_NO_PROXY", "1"),
+    ];
+    let r = std::sync::Arc::new(Runner::start_with(t.path(), &env));
+    let r2 = std::sync::Arc::clone(&r);
+    let slow = std::thread::spawn(move || turn(&r2, A, Cli::Claude, prompt("slow")));
+    let started = t.path().join("homes/20001/claude/turns.jsonl");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !started.exists() {
+        assert!(Instant::now() < deadline, "the turn never started");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let pid = sidecar_pid(t.path(), 20001);
+    let _cleanup = KillOnDrop(vec![pid]);
+    let (a, _, raw) = r.call(&r.req(A, Op::Logout, Some(Cli::Claude)));
+    assert!(a.ok, "{raw}");
+    let (_, evs, ended) = slow.join().unwrap();
+    // The sidecar is stopped under it: the stream ends with no `done` (the front reports that as interrupted).
+    assert!(ended, "the turn's stream ends");
+    assert!(evs.iter().all(|e| e["type"] != "done"), "{evs:?}");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while alive(pid) {
+        assert!(Instant::now() < deadline, "logout left the sidecar running");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        !t.path().join("homes/20001/claude").exists(),
+        "the home is deleted and stays deleted"
+    );
+}
+
 /// Starts a turn and returns its answer and the open stream (for a turn the test ends itself).
 fn start_turn(r: &Runner, user: &str, t: TurnRequest) -> (Answer, BufReader<UnixStream>) {
     let mut q = r.req(user, Op::Turn, Some(Cli::Claude));
@@ -1769,6 +1807,23 @@ fn an_owner_started_codex_turn_is_text_only_and_leaves_nothing() {
     assert_eq!(evs.len(), 1);
     assert_eq!(evs[0]["kind"], "not_signed_in");
     assert!(!t.path().join("homes/20002/codex.args").exists());
+}
+
+/// #4100: the version probe holds codex's one process just after start. A sign-in then waits for it, not "busy".
+#[test]
+fn a_codex_sign_in_right_after_start_waits_for_the_version_probe() {
+    let t = tempfile::tempdir().unwrap();
+    let probe = t.path().join("homes/20000");
+    std::fs::create_dir_all(&probe).unwrap();
+    std::fs::set_permissions(&probe, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    std::fs::write(probe.join("slow-version"), b"").unwrap();
+    let r = codex_runner(t.path());
+    assert!(appears_within(
+        &probe.join("version-started"),
+        Duration::from_secs(10)
+    ));
+    let (a, _, raw) = r.call(&r.req(A, Op::Login, Some(Cli::Codex)));
+    assert!(a.ok, "{raw}");
 }
 
 /// A sign-in still waiting for its code holds codex's one process: no turn empties the home under it, whosever.

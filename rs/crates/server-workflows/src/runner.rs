@@ -16,6 +16,9 @@ pub type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// The most of a step's output that later steps see.
 pub const MAX_PASSED_CHARS: usize = 100_000;
+/// A fetched page is kept whole, up to what a fetch may return, so that `page_text` sees all of
+/// it. Everything else that reads it takes the first `MAX_PASSED_CHARS`.
+const MAX_PAGE_CHARS: usize = 2 * 1024 * 1024;
 /// A whole run, however many steps.
 pub const MAX_RUN: Duration = Duration::from_secs(20 * 60);
 const MODEL_TIMEOUT_SECS: u64 = 300;
@@ -247,7 +250,11 @@ pub async fn execute(
                 (State::Cancelled, None, None)
             }
             Some(Ok(output)) => {
-                let output = template::cap(output, MAX_PASSED_CHARS);
+                let keep = match step.action {
+                    Action::Http { .. } => MAX_PAGE_CHARS,
+                    _ => MAX_PASSED_CHARS,
+                };
+                let output = template::cap(output, keep);
                 (State::Succeeded, Some(output), None)
             }
             Some(Err(e)) => (State::Failed, None, Some(e.message)),
@@ -262,7 +269,7 @@ pub async fn execute(
         });
         if let Some(output) = output {
             if !matches!(step.action, Action::Condition { .. }) {
-                last = Some(output.clone());
+                last = Some(template::cap(output.clone(), MAX_PASSED_CHARS));
             }
             outputs.insert(step.id.clone(), output);
         }
@@ -335,10 +342,11 @@ async fn perform(
             input,
             max_chars,
         } => {
-            let filled = fill(input);
             let out = match op {
-                Reshape::Text => filled,
-                Reshape::PageText => template::page_text(&filled),
+                Reshape::Text => fill(input),
+                Reshape::PageText => {
+                    template::page_text(&template::fill(input, values, MAX_PAGE_CHARS))
+                }
             };
             if out.trim().is_empty() {
                 return Err(StepError::fixed("There was no readable text."));
