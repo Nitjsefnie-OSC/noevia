@@ -397,6 +397,8 @@ export const EN_GB_AGENTS = {
   "agents.feed.emptyTitle": "What should Noevia work on?",
   "agents.feed.emptyBody": "Ask for a task, a check-in, or a recurring routine. Every running task stays inspectable in the Tasks panel.",
   "agents.feed.routedStarted": "Started — track progress or inspect the run in",
+  "agents.feed.taskDone": "Task finished",
+  "agents.feed.taskFailed": "The task did not finish",
   "agents.feed.openTasks": "Tasks",
   "agents.feed.inspectRun": "Inspect run",
   "agents.feed.aria": "Agents feed",

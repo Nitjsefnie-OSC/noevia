@@ -25,7 +25,7 @@
 //! would schedule, saved nowhere), `PUT|DELETE /api/agents/schedules/{id}`, `POST /api/agents/schedules/{id}/pause|resume`.
 //! `GET|PUT /api/agents/briefing/schedule` still work: they read and edit the schedule `brief`.
 use crate::agent_schedules as schedules;
-use crate::agents_runner::{BRIEF_STEPS, Service, TaskSpec};
+use crate::agents_runner::{BRIEF_STEPS, Service, TASK_STEPS, TaskSpec};
 use crate::{App, identity, reply};
 use axum::{
     body::Body,
@@ -473,9 +473,14 @@ async fn runs(svc: Arc<Service>, user: String, q: Vec<(String, String)>) -> Answ
     ))
 }
 
-/// v2 RUN_FLOW: the brief's fixed steps with their state from the log.
+/// v2 RUN_FLOW: the run kind's fixed steps with their state from the log.
 fn steps(run: &Run, events: &[server_agents::Event]) -> Vec<Value> {
-    BRIEF_STEPS
+    let fixed = if run.kind == "task" {
+        TASK_STEPS
+    } else {
+        BRIEF_STEPS
+    };
+    fixed
         .iter()
         .map(|(id, label)| {
             let mine: Vec<&server_agents::Event> = events
@@ -1990,6 +1995,7 @@ async fn create(svc: Arc<Service>, user: String, body: Body) -> Answer {
                 _ => return Err(Box::new(bad("Invalid channel name.", "bad_channel"))),
             };
             let spec = TaskSpec {
+                reply_scope: None,
                 prompt: prompt.to_owned(),
                 harness,
                 effort,
@@ -4012,6 +4018,7 @@ async fn feed_reply(
         .take(80)
         .collect();
     let spec = TaskSpec {
+        reply_scope: Some(scope_name.to_owned()),
         prompt: text.to_owned(),
         harness,
         effort,
@@ -5135,6 +5142,7 @@ mod channels_authz_tests {
         svc.save_task_spec(
             &run_id,
             &crate::agents_runner::TaskSpec {
+                reply_scope: None,
                 prompt: "Inspect NVMe pool".to_owned(),
                 harness: "auto".to_owned(),
                 effort: "medium".to_owned(),
