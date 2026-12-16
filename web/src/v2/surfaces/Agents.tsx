@@ -35,6 +35,7 @@ import { EverythingFeed } from './EverythingFeed';
 
 import { WorkflowsSurface } from './Workflows';
 import { MissionsPage } from './Missions';
+import { NativeWorkflowsSurface } from './NativeWorkflows';
 import { go, goPath, useHashParts, useSubroute } from '../shell/routes';
 
 import { useAreas } from '../data/areas';
@@ -774,7 +775,8 @@ export function AgentsSurface() {
   // Missions and tools: dark until the server lists the switch (data/missions-api.ts holds the contract).
   const missionsAvailable = flagsSettled && flags.agentMissions === true;
   const personasAvailable = useAreas().assistants;
-  const workflowsAvailable = flags.workspaceN8n === true;
+  const nativeWorkflows = flags.nativeWorkflows === true;
+  const workflowsAvailable = nativeWorkflows || flags.workspaceN8n === true;
   const liveRuns = useMemo(() => backend.runs.map((r) => ({ ...apiRunToUiTask(r), reason: backend.queuedReasons[r.id] ?? r.reason })), [backend.runs, backend.queuedReasons]);
   const liveFeedItems = useMemo(() => backend.feed.map(apiFeedToUiFeed), [backend.feed]);
 
@@ -785,7 +787,7 @@ export function AgentsSurface() {
   if (sub === 'workflows') {
     return (
       <SurfaceLayout title={t('agents.workflows.title')}>
-        <WorkflowsSurface />
+        {nativeWorkflows ? (flagsSettled ? <NativeWorkflowsSurface /> : null) : <WorkflowsSurface />}
       </SurfaceLayout>
     );
   }

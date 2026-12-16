@@ -112,6 +112,7 @@ const EDGES = [
   'sk-Qa7x9Kp2Lm4Nz8Rt5Vw1Yb3D', 'sk-Qa7x9Kp2Lm4Nz8Rt5Vw1Yb3', 'ghp_QaQaQaQaQaQaQaQaQaQaQaQa', 'ghp_123456789012345678901234', 'qa_Q12345678901234567890123',
   'Sk-Qa7x9Kp2Lm4Nz8Rt5Vw1Yb3D', 'qaqaqaqaq-Qa7x9Kp2Lm4Nz8Rt5Vw1Yb3D', 'q-Qa7x9Kp2Lm4Nz8Rt5Vw1Yb3D', 'sk-Qa7x9Kp2Lm4Nz8Rt5Vw1Yb3D-', 'sk-_123456789012345678901234',
   'cowork-chat-context-c-1794571200000-qa1x9z/notes.md', 'cowork-chat-context-c-1794571200000-qa1x9zzzz/notes.md', 'xcowork-chat-context-c-1794571200000-qa1x9z/n',
+  'cowork-chat-context-1794571200000-qa1x9z/latency.csv', 'cowork-chat-context-1794571200000-qa1x9zzzz/latency.csv', 'cowork-chat-context-1794571200000-qa1x9z',
   'cowork-chat-context-c-1794571200000-qa1x9z', 'files/cowork-chat-context-c-123456789-qa/x', 'see data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
   'DATA:IMAGE/JPEG;BASE64,sk-Qa7x9Kp2Lm4Nz8Rt5Vw1Yb3D', 'data:image/svg+xml;base64,sk-Qa7x9Kp2Lm4Nz8Rt5Vw1Yb3D', 'data:image/png;base64,sk-Qa7x9Kp2Lm4Nz8Rt5Vw1Yb3D==x',
   // IBAN and cards

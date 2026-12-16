@@ -94,7 +94,28 @@ export function useHashParts(): string[] {
   );
 }
 
+let freshChatNonce = 0;
+const freshChatListeners = new Set<() => void>();
+
+/** #4045: bumped whenever the user explicitly opens a fresh `#/chat`, even if already on `#/chat`. */
+export function requestFreshChat() {
+  freshChatNonce += 1;
+  for (const fn of freshChatListeners) fn();
+}
+
+export function useFreshChatNonce(): number {
+  return useSyncExternalStore(
+    (onChange) => {
+      freshChatListeners.add(onChange);
+      return () => { freshChatListeners.delete(onChange); };
+    },
+    () => freshChatNonce,
+    () => 0,
+  );
+}
+
 export function go(surface: Surface, sub?: string) {
+  if (surface === 'chat' && !sub) requestFreshChat();
   window.location.hash = sub ? `/${surface}/${sub}` : `/${surface}`;
 }
 
