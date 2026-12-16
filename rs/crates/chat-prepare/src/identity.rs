@@ -29,8 +29,11 @@ pub struct Runtime<'a> {
     pub tools_offered: bool,
 }
 
-/// The behaviour line for a turn that offers tools (#994 F2).
-pub const TOOLS_LINE: &str = "You have tools. When an answer depends on current events, facts you are unsure about, or anything you can look up, use the tools first, without asking for permission. Do not argue about facts you can check: check them, then answer. If a check proves you wrong, say so once and move on. When you need multiple independent read or search calls, emit them together in one turn so they can run in parallel.";
+/// The behaviour line for a turn that offers tools (#994 F2, #4031).
+pub const TOOLS_LINE: &str = "You have only the tools explicitly provided in this turn. When an answer depends on current events, facts you are unsure about, or anything a provided tool can look up, use the tools first, without asking for permission. Do not argue about facts you can check: check them, then answer. If a check proves you wrong, say so once and move on. When you need multiple independent read or search calls, emit them together in one turn so they can run in parallel. Unless a tool provided in this turn does it, do not claim you can run code, execute shell commands, or access files on the owner's computer. Never claim a tool that is not provided, and never invent tool calls or results.";
+
+/// The capability boundary for a turn that offers no tools (#4031).
+pub const NO_TOOLS_LINE: &str = "No tools are available in this turn, so you cannot open anything beyond what is shown in this conversation. Do not claim you can run code, execute shell commands, access other files on the owner's computer, or search the web, and never invent tool results.";
 
 /// A label as it may appear in the prompt: one line, trimmed, at most 80 characters, no backticks.
 fn clean(v: Option<&str>) -> Option<String> {
@@ -77,9 +80,11 @@ pub fn part(r: &Runtime<'_>) -> String {
     }
     lines.push("When the owner states a fact about their own setup, believe it.".to_string());
     let mut text = lines.join(" ");
+    text.push('\n');
     if r.tools_offered {
-        text.push('\n');
         text.push_str(TOOLS_LINE);
+    } else {
+        text.push_str(NO_TOOLS_LINE);
     }
     text
 }
@@ -144,7 +149,9 @@ mod tests {
         });
         assert_eq!(
             t,
-            "You are Noevia, the owner's personal assistant. When the owner states a fact about their own setup, believe it."
+            format!(
+                "You are Noevia, the owner's personal assistant. When the owner states a fact about their own setup, believe it.\n{NO_TOOLS_LINE}"
+            )
         );
         assert!(!t.contains("model"), "{t}");
     }
@@ -169,9 +176,60 @@ mod tests {
             served_by: ServedBy::Local { machine: None },
             tools_offered: tools,
         };
-        assert!(part(&r(true)).contains("without asking for permission"));
-        assert!(part(&r(true)).contains("can run in parallel"));
-        assert!(!part(&r(false)).contains("without asking for permission"));
-        assert!(!part(&r(false)).contains("tools"));
+        let with_tools = part(&r(true));
+        let without_tools = part(&r(false));
+        assert!(with_tools.contains("without asking for permission"));
+        assert!(with_tools.contains("can run in parallel"));
+        assert!(with_tools.contains(TOOLS_LINE));
+        assert!(!with_tools.contains(NO_TOOLS_LINE));
+        assert!(!without_tools.contains("without asking for permission"));
+        assert!(!without_tools.contains("can run in parallel"));
+        assert!(!without_tools.contains(TOOLS_LINE));
+        assert!(without_tools.contains(NO_TOOLS_LINE));
+    }
+
+    #[test]
+    fn both_tool_modes_forbid_fabricated_execution_or_tool_results_4031() {
+        let with_tools = part(&Runtime {
+            model: Some(MODEL),
+            served_by: ServedBy::Local {
+                machine: Some("Box One"),
+            },
+            tools_offered: true,
+        });
+        assert!(
+            with_tools.contains(
+                "Unless a tool provided in this turn does it, do not claim you can run code"
+            ),
+            "{with_tools}"
+        );
+        assert!(
+            with_tools.contains("Never claim a tool that is not provided"),
+            "{with_tools}"
+        );
+        assert!(
+            with_tools.contains("never invent tool calls or results"),
+            "{with_tools}"
+        );
+
+        let without_tools = part(&Runtime {
+            model: Some(MODEL),
+            served_by: ServedBy::Local {
+                machine: Some("Box One"),
+            },
+            tools_offered: false,
+        });
+        assert!(
+            without_tools.contains("beyond what is shown in this conversation"),
+            "{without_tools}"
+        );
+        assert!(
+            without_tools.contains("Do not claim you can run code"),
+            "{without_tools}"
+        );
+        assert!(
+            without_tools.contains("never invent tool results"),
+            "{without_tools}"
+        );
     }
 }

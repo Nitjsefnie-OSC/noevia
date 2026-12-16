@@ -131,6 +131,7 @@ struct ParallelTestHost {
     skills_change_after_confirm: Option<(usize, bool)>,
     /// `cancelled()` never resolves (the trait's default), so only `left()` says the client went.
     never_signals: bool,
+    skill_checks: AtomicUsize,
     clock_base: Instant,
     uuids: AtomicUsize,
 }
@@ -161,6 +162,7 @@ impl ParallelTestHost {
             refuse_confirm: None,
             skills_change_after_confirm: None,
             never_signals: false,
+            skill_checks: AtomicUsize::new(0),
             clock_base: Instant::now(),
             uuids: AtomicUsize::new(0),
         }
@@ -511,6 +513,7 @@ impl Host for ParallelTestHost {
         _project_id: &str,
         loaded: &[Skill],
     ) -> Option<Vec<(String, String)>> {
+        self.skill_checks.fetch_add(1, Ordering::SeqCst);
         match self.skills_change_after_confirm {
             Some((after, revoke)) if self.confirms.load(Ordering::SeqCst) >= after => {
                 revoke.then(|| {
@@ -1592,6 +1595,11 @@ fn saved_partial(host: &ParallelTestHost) -> String {
     js::stringify(&entry)
 }
 
+/// How the saved reply lists a drive read that was still running at Stop.
+fn stopped_call(slot: usize) -> String {
+    format!(r#""args":"{{\"id\":\"{slot}\"}}","status":"stopped""#)
+}
+
 /// Four drive reads of which `hanging` never answers; the run is stopped once `ready` holds.
 async fn stop_with_one_hanging(
     hanging: usize,
@@ -1659,6 +1667,7 @@ async fn stop_keeps_the_results_already_committed_ahead_of_a_hanging_call() {
     for slot in 0..3 {
         assert!(saved.contains(&format!("kept-{slot}")), "got: {saved}");
     }
+    assert!(saved.contains(&stopped_call(3)), "got: {saved}");
 }
 
 /// Results finished behind a hanging call wait for their turn, and Stop commits them.
@@ -1680,6 +1689,7 @@ async fn stop_commits_the_results_that_finished_behind_a_hanging_call() {
     for slot in 1..4 {
         assert!(saved.contains(&format!("kept-{slot}")), "got: {saved}");
     }
+    assert!(saved.contains(&stopped_call(0)), "got: {saved}");
 }
 
 /// A second call to one web provider is gated when it is about to run, not while it waits.
@@ -1734,6 +1744,24 @@ async fn a_policy_read_before_a_batch_is_not_reused_after_it() {
     assert_eq!(tool_results(&host).len(), 3);
 }
 
+/// `prepared` as a project turn with one skill loaded.
+fn with_a_skill(mut prepared: Prepared) -> Prepared {
+    let skill = || Skill {
+        file: "skills/synth.md".to_owned(),
+        hash: "synth-hash".to_owned(),
+        name: "synth-skill".to_owned(),
+    };
+    prepared.project_id = Some("synth-project".to_owned());
+    prepared.skills = Some(Skills {
+        loaded: vec![skill()],
+        enabled: vec![skill()],
+        revoked_in_history: Vec::new(),
+        image_warning: String::new(),
+        coverage_warning: String::new(),
+    });
+    prepared
+}
+
 /// Four drive reads in a project turn that has one skill loaded.
 async fn four_reads_with_a_skill(set: impl FnOnce(&mut ParallelTestHost)) -> ParallelTestHost {
     let calls = [
@@ -1747,20 +1775,7 @@ async fn four_reads_with_a_skill(set: impl FnOnce(&mut ParallelTestHost)) -> Par
         HashMap::new(),
     );
     set(&mut host);
-    let skill = || Skill {
-        file: "skills/synth.md".to_owned(),
-        hash: "synth-hash".to_owned(),
-        name: "synth-skill".to_owned(),
-    };
-    let mut prepared = prepared_with_tools(&["drive_read_file"], &[]);
-    prepared.project_id = Some("synth-project".to_owned());
-    prepared.skills = Some(Skills {
-        loaded: vec![skill()],
-        enabled: vec![skill()],
-        revoked_in_history: Vec::new(),
-        image_warning: String::new(),
-        coverage_warning: String::new(),
-    });
+    let prepared = with_a_skill(prepared_with_tools(&["drive_read_file"], &[]));
     let ended = native::run(&host, &Process::default(), &helpers(), &prepared).await;
     // A revoked or uncheckable skill ends the reply with its notice, as on the serial path.
     assert_eq!(ended, Ended::Error);
@@ -1966,4 +1981,62 @@ async fn a_batch_ends_when_the_client_left_without_a_cancel_signal() {
     assert!(results.is_empty());
     assert!(batch.cancelled());
     assert_eq!(host.aborted_exchanges(), vec!["qa-batch".to_owned()]);
+}
+
+/// An allowed call in a batch is skill checked by `after_answer` alone: on entry and just before the
+/// call, with no third check ahead of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_batched_call_is_skill_checked_twice_not_three_times() {
+    let two = skill_checks_for(2).await;
+    let four = skill_checks_for(4).await;
+    assert_eq!(four - two, 4, "two checks for each of the two extra calls");
+}
+
+async fn skill_checks_for(reads: usize) -> usize {
+    let args: Vec<String> = (0..reads).map(|i| format!(r#"{{"id":"{i}"}}"#)).collect();
+    let calls: Vec<(&str, &str, &str)> = args
+        .iter()
+        .map(|a| ("call", "drive_read_file", a.as_str()))
+        .collect();
+    let host = ParallelTestHost::new(
+        vec![sse_tool_calls_lines(&calls), sse_answer_lines("Done.")],
+        HashMap::new(),
+    );
+    let prepared = with_a_skill(prepared_with_tools(&["drive_read_file"], &[]));
+    let ended = native::run(&host, &Process::default(), &helpers(), &prepared).await;
+    assert_eq!(ended, Ended::Done);
+    assert_eq!(host.records().len(), reads);
+    host.skill_checks.load(Ordering::SeqCst)
+}
+
+/// A call that is both blocked and under a revoked skill reads the same from a batch as serially.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_revoked_skill_outranks_a_block_inside_a_batch() {
+    let calls = [
+        ("c0", "drive_read_file", r#"{"id":"0"}"#),
+        ("c1", "wikipedia_search", r#"{"query":"q"}"#),
+    ];
+    let mut sent = Vec::new();
+    for max_concurrency in [1, 4] {
+        let mut host = ParallelTestHost::new(
+            vec![sse_tool_calls_lines(&calls), sse_answer_lines("Done.")],
+            HashMap::new(),
+        )
+        .with_policy("wikipedia_search", "block");
+        host.skills_change_after_confirm = Some((1, true));
+        let prepared = with_a_skill(prepared_with_tools(
+            &["drive_read_file", "wikipedia_search"],
+            &[],
+        ));
+        let process = Process::default().with_parallel(ParallelConfig {
+            max_concurrency,
+            ..ParallelConfig::default()
+        });
+        native::run(&host, &process, &helpers(), &prepared).await;
+        sent.push(tool_results(&host));
+    }
+
+    assert_eq!(sent[1], sent[0]);
+    assert_eq!(sent[0].len(), 2);
+    assert!(sent[0][1].1.contains("synth-skill"), "got: {:?}", sent[0]);
 }

@@ -27,7 +27,7 @@ export const EN_GB_AUTH = {
   "auth.invite.chooseUsername": "Choose a username. You will type it each time you sign in.",
   "auth.invite.submit": "Create account",
   "auth.invite.submitting": "Creating your account…",
-  "auth.invite.afterNote": "After this you can add a passkey in Settings > Accounts & AI, under Your Noevia account.",
+  "auth.invite.afterNote": "After this you can add a passkey in Settings › Accounts & AI, under Your Noevia account.",
   "auth.invite.haveAccount": "I already have an account",
   "auth.reset.title": "Choose a new password",
   "auth.reset.intro": "Pick a new password for your account. Every device you were signed in on will be signed out. Passkeys and app passwords you set up before will need setting up again.",
