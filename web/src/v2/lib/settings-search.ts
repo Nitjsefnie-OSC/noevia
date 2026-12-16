@@ -125,6 +125,7 @@ export const SETTINGS_LEGACY_REDIRECTS: Readonly<Record<string, SettingsLegacyRe
     ...SETTINGS_CONSOLIDATED_GROUPS.flatMap((g) =>
       g.sections.map((s) => [s.slug, { group: g.id, section: s.slug, page: s.page, adminOnly: Boolean(s.adminOnly) }] as const),
     ),
+    ['tokens', { group: 'accounts-ai' as SettingsGroupId, section: 'service-tokens', page: 'Service tokens' as SettingsPageName, adminOnly: true }],
     ['api-providers', { group: 'accounts-ai' as SettingsGroupId, section: 'api-providers', page: 'Providers' as SettingsPageName, adminOnly: false }],
     ['agent-providers', { group: 'accounts-ai' as SettingsGroupId, section: 'agent-providers', page: 'Providers' as SettingsPageName, adminOnly: false }],
   ]),

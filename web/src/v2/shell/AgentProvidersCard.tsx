@@ -59,9 +59,11 @@ function AgentProviderRow({ h }: { h: Harness }) {
 }
 
 /** `refresh` changes when the page's own "Check again" runs, so the coding agents are re-read with everything else. */
-export function AgentProvidersCard({ refresh }: { refresh: number }) {
+export function AgentProvidersCard({ refresh, onReady }: { refresh: number; onReady?: (ready: number | null) => void }) {
   const t = useT();
   const [state, retry] = useHarnesses();
+  const ready = state.kind === 'ready' ? state.harnesses.filter((h) => harnessStatus(h).tone === 'ready').length : null;
+  useEffect(() => { onReady?.(ready); }, [onReady, ready]);
   const first = useRef(true);
   useEffect(() => {
     if (first.current) { first.current = false; return; }

@@ -628,7 +628,7 @@ export function EverythingFeed({
   const [confirmPause, setConfirmPause] = useState(false);
   const [dismissError, setDismissError] = useState<string | null>(null);
 
-  const [registry, retryHarnesses] = useHarnesses();
+  const [registry, retryHarnesses] = useHarnesses(plusOpen);
   const choices = registry.kind === 'ready' ? registry.harnesses : [];
   const taskHarnessOk = (id: string) => id === 'auto';
   const selectedHarness = choices.find((h) => h.id === provider && taskHarnessOk(h.id) && h.available && (h.signedIn || h.localEndpoint));

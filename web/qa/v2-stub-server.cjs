@@ -1943,8 +1943,9 @@ http.createServer(async (req, res) => {
       costs: { currency: 'USD', configured: false, allTime: cost(1000 * mult), last7: cost(500 * mult), last30: cost(1000 * mult) },
       ...(agg ? { aggregate: { accounts: 3, unreadableAccounts: 0, checkedAt: Date.now() } } : {}) });
   }
-  // QA_AGENT=1 serves GET /api/agent/status (administrators): the always-online agent's counts-only status, schemaVersion 1, synthetic. Unset: the route does not exist (404).
-  if (p === '/api/agent/status' && req.method === 'GET' && process.env.QA_AGENT) {
+  // QA_AGENT=1 serves GET /api/agent/status (administrators): the always-online agent's counts-only status, schemaVersion 1, synthetic. Unset: there is no status to give.
+  if (p === '/api/agent/status' && req.method === 'GET') {
+    if (!process.env.QA_AGENT) return json({ schemaVersion: 1, available: false });
     const now = Date.now();
     return json({ schemaVersion: 1, service: 'qa-agent', localOnly: true, state: 'idle', updatedAtUtc: new Date(now).toISOString(), lastTickUtc: new Date(now - 20000).toISOString(), lastTickOutcome: 'user_recent_activity', tickCount: 8,
       queue: { source: 'gate_status', waiting: 0, userWaiting: 0, running: 0, swapping: false, etaS: 0 },
