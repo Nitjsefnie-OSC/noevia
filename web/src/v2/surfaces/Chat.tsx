@@ -67,10 +67,10 @@ const SUGGESTION_ICON: Record<(typeof STARTERS)[number]['icon'], LucideIcon> = {
 
 /** The mark wakes once per page load: not on every visit to a new chat, nor when the greeting is shown again after typing on a phone. */
 let markWoke = false;
-function Greet({ children }: { children: ReactNode }) {
+function Greet({ className, children }: { className: string; children: ReactNode }) {
   const [wake, setWake] = useState(() => !markWoke);
   useEffect(() => { markWoke = true; }, []);
-  return <div className="greet max-md:group-has-[textarea:focus]/home:hidden" data-wake={wake ? '' : undefined} onAnimationEnd={() => setWake(false)}>{children}</div>;
+  return <div className={className} data-wake={wake ? '' : undefined} onAnimationEnd={() => setWake(false)}>{children}</div>;
 }
 
 /** What a person sees on the chat home: generic starters. */
@@ -727,7 +727,7 @@ export function ChatSurface() {
         <div className="min-h-0 flex-1 overflow-y-auto">
           <div className="chat-home group/home" onMouseDown={keepMessageFocus}>
             <div className="chat-home-body">
-              <Greet>
+              <Greet className="greet max-md:group-has-[textarea:focus]/home:hidden">
                 <NoeviaMark className="logo" />
                 <h1 className="display">{greeting(t, user.displayName || user.username)}</h1>
               </Greet>
