@@ -1880,7 +1880,8 @@ http.createServer(async (req, res) => {
     if (USER.role !== 'admin') return json({ error: 'Administrator access is required.' }, 403);
     if (process.env.QA_ENGINE_MACHINES_FAIL === '1') return json({ error: 'boom' }, 500);
     if (AI_PANE) return json({ machines: [{ id: 'web', builtIn: true, kind: 'server', name: 'Apphost', address: '127.0.0.1', services: ['reranker'] }, { id: 'modelhost', engineHost: true, roles: ['engine'], name: 'MODELHOST', address: 'http://10.250.0.133:18000', services: ['chatFast', 'chatSmart', 'embedding'] }],
-      services: [], health: { services: {}, machines: { web: 'up', modelhost: 'up' } } });
+      // QA_ROLES=1 (L47): jobs with models on them, so the Models page's "Who answers what" table has rows.
+      services: process.env.QA_ROLES === '1' ? [{ id: 'chatFast', mode: 'chat', machine: 'modelhost', model: 'Synthetic-Flash' }, { id: 'chatSmart', mode: 'chat', machine: 'modelhost', model: 'Synthetic-27B' }, { id: 'vision', mode: 'chat', machine: 'modelhost' }, { id: 'embedding', mode: 'reindex', machine: 'modelhost', model: 'Synthetic-Embed' }, { id: 'reranker', mode: 'runtime', machine: 'web' }] : [], health: { services: {}, machines: { web: 'up', modelhost: 'up' } } });
     return json({ machines: [{ id: 'local', builtIn: true, name: null, address: null, services: [] }, { id: 'qa-m1', name: 'Garage box', address: '10.0.0.42', services: ['embedding'] }],
       services: [{ id: 'chatFast', mode: 'chat', machine: 'local' }, { id: 'chatSmart', mode: 'chat', machine: 'local' }, { id: 'vision', mode: 'chat', machine: 'local' }, { id: 'embedding', mode: 'reindex', machine: 'qa-m1', model: 'Synthetic-Embed' }, { id: 'reranker', mode: 'runtime', machine: 'local' }],
       health: { services: {}, machines: { local: 'up', 'qa-m1': 'up' } } });

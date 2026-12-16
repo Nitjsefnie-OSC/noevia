@@ -23,7 +23,7 @@ import type { AutoRoles } from '../../shared/api';
 import { isResident, isSleeping } from '../../shared/model-residency';
 import { drafterTargetOf, helperKindOf, isChatKindRow, isChatModelRow } from '../../shared/model-kind';
 import { engineHostName, machineDisplayName, machineTitleTipKey, mergeDuplicateMachines, servicesOnMachine } from '../lib/machines-view';
-import { t, useT } from '../i18n';
+import { t, useT, type V2Key } from '../i18n';
 import { formatDay, formatFixed, formatSizeGB } from '../i18n/format';
 import '../i18n/engine';
 import '../i18n/common';
@@ -803,12 +803,15 @@ function CapabilitiesCard() {
     { id: 'modelManagement', label: t('engine.caps.modelManagement'), on: !!caps.modelManagement },
   ];
   return (
-    <section data-engine-capabilities="" aria-label={t('engine.caps.title')} className="mt-2 flex flex-col gap-3 rounded-lg bg-surface p-4">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 className="text-sm font-medium text-fg">{t('engine.caps.title')}</h2>
-        <span className="text-xs text-fg-subtle">{t('engine.caps.backend', { kind: kindLabel })}</span>
-      </div>
-      <dl className="grid grid-cols-1 gap-x-6 gap-y-2 sm:grid-cols-2">
+    <details data-engine-capabilities="" className="group rounded-lg bg-surface">
+      <summary className="flex min-h-touch cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 text-sm font-medium text-fg hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
+        <span>{t('engine.caps.title')}</span>
+        <span className="flex items-center gap-3 text-xs font-normal text-fg-subtle">
+          {t('engine.caps.backend', { kind: kindLabel })}
+          <ChevronRight className="size-4 shrink-0 text-fg-muted group-open:rotate-90" aria-hidden />
+        </span>
+      </summary>
+      <dl className="grid grid-cols-1 gap-x-6 gap-y-2 border-t border-border px-4 py-3 sm:grid-cols-2">
         {rows.map((r) => (
           <div key={r.id} data-cap={r.id} data-supported={String(r.on)} className="flex items-center justify-between gap-2 text-xs">
             <dt className="text-fg-muted">{r.label}</dt>
@@ -816,7 +819,33 @@ function CapabilitiesCard() {
           </div>
         ))}
       </dl>
-    </section>
+    </details>
+  );
+}
+
+/** The page's parts, one tap away. Scrolls inside the page: the address bar keeps its own deep links. */
+function JumpNav({ admin }: { admin: boolean }) {
+  const t = useT();
+  const items: [string, V2Key][] = [
+    ...(admin ? [['roles', 'engine.jump.roles'] as [string, V2Key]] : []),
+    ['models', 'engine.jump.models'],
+    ['subscriptions', 'engine.jump.subs'],
+    ['keys', 'engine.jump.keys'],
+    ['machines', 'engine.jump.services'],
+    ['advanced', 'engine.jump.more'],
+  ];
+  const jump = (id: string) => {
+    const calm = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    document.querySelector(`[data-engine-section="${id}"]`)?.scrollIntoView?.({ block: 'start', behavior: calm ? 'auto' : 'smooth' });
+  };
+  return (
+    <nav data-engine-jump="" aria-label={t('engine.jump.aria')} className="sticky top-0 z-sticky -mx-2 -my-2 flex gap-1 overflow-x-auto bg-bg px-2 py-2">
+      {items.map(([id, key]) => (
+        <button key={id} type="button" data-jump={id} onClick={() => jump(id)} className="min-h-8 shrink-0 rounded-full bg-surface px-3 text-xs font-medium text-fg-muted transition-colors duration-instant hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring phone:min-h-touch">
+          {t(key)}
+        </button>
+      ))}
+    </nav>
   );
 }
 
@@ -911,6 +940,12 @@ export function EngineSurface({ defaultTab }: { defaultTab?: string } = {}) {
   const handleMachines = useCallback((v: MachinesView) => { setEngineHost(engineHostName(v)); }, []);
   useModelsChanged(refresh);
 
+  const changeRoles = () => {
+    setAiOpen(true);
+    go('ai', 'who');
+    requestAnimationFrame(() => document.querySelector('[data-engine-disclosure="ai"]')?.scrollIntoView?.({ block: 'start' }));
+  };
+
   const counts = models ? { loaded: models.filter((m) => !m.missingFile && isResident(m)).length, all: models.filter((m) => !m.missingFile).length } : null;
   const openLive = liveOn
     ? (shell?.setEngineDrawerOpen ? () => shell.setEngineDrawerOpen!(true) : () => go('engine', 'live'))
@@ -936,56 +971,42 @@ export function EngineSurface({ defaultTab }: { defaultTab?: string } = {}) {
           </div>
         ) : (
           <>
-            {/* 1. Installed models + inline Get a model */}
-            <section data-engine-section="models" aria-labelledby="v2-engine-models-h" className="flex flex-col gap-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 id="v2-engine-models-h" className="text-base font-semibold text-fg">{t('engine.unified.modelsHeading')}</h2>
-                {isAdmin && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant={getOpen ? 'secondary' : 'outline'}
-                    data-engine-toggle="get"
-                    aria-expanded={getOpen}
-                    onClick={() => setGetOpen((v) => !v)}
-                  >
-                    <Plus className="mr-1.5 size-3.5" strokeWidth={1.75} aria-hidden />
-                    {getOpen ? t('engine.unified.getModelHide') : t('engine.tab.get')}
-                  </Button>
-                )}
-              </div>
-
-              {isAdmin && getOpen && (
-                <div data-engine-get-panel="" className="flex flex-col gap-6 rounded-lg bg-surface p-4">
-                  <GetModel machine={engineHost} onQueued={() => setQueuedCount((n) => n + 1)} />
-                  <Downloads refreshKey={queuedCount} onFinished={refresh} />
+            <JumpNav admin={isAdmin} />
+            {/* Jobs, this server's models, then subscriptions, API keys, other engines and machines. */}
+            <Connections isAdmin={isAdmin} models={models} roles={roles} onMachines={handleMachines} onChangeRoles={isAdmin && aiOn ? changeRoles : undefined}>
+              <section data-engine-section="models" aria-labelledby="v2-engine-models-h" className="flex scroll-mt-14 flex-col gap-4 border-t border-border pt-6">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 id="v2-engine-models-h" className="text-base font-semibold text-fg">{t('engine.unified.modelsHeading')}</h2>
+                  {isAdmin && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={getOpen ? 'secondary' : 'outline'}
+                      data-engine-toggle="get"
+                      aria-expanded={getOpen}
+                      onClick={() => setGetOpen((v) => !v)}
+                    >
+                      <Plus className="mr-1.5 size-3.5" strokeWidth={1.75} aria-hidden />
+                      {getOpen ? t('engine.unified.getModelHide') : t('engine.tab.get')}
+                    </Button>
+                  )}
                 </div>
-              )}
 
-              {isAdmin && notice && <p id="v2-engine-notice" tabIndex={-1} role={notice.ok ? 'status' : 'alert'} className={cn('break-words text-sm outline-none', notice.ok ? 'text-fg-muted' : 'text-danger')}>{notice.text}</p>}
-              {isAdmin && <p className="text-xs text-fg-subtle">{t('engine.selectHint2')}</p>}
-              <Models models={models} error={error} roles={roles} admin={isAdmin} onChanged={refresh} onNotice={setNotice} />
-              <CapabilitiesCard />
-            </section>
+                {isAdmin && getOpen && (
+                  <div data-engine-get-panel="" className="flex flex-col gap-6 rounded-lg bg-surface p-4">
+                    <GetModel machine={engineHost} onQueued={() => setQueuedCount((n) => n + 1)} />
+                    <Downloads refreshKey={queuedCount} onFinished={refresh} />
+                  </div>
+                )}
 
-            {/* 2. Connections & Cloud AI */}
-            <section data-engine-section="connections" aria-labelledby="v2-engine-conn-h" className="flex flex-col gap-4 border-t border-border pt-6">
-              <h2 id="v2-engine-conn-h" className="text-base font-semibold text-fg">{t('engine.unified.connectionsHeading')}</h2>
-              <Connections isAdmin={isAdmin} models={models} roles={roles} onMachines={handleMachines} />
-              {aiOn && (
-                <UnifiedDisclosure
-                  id="ai"
-                  title={t('engine.unified.aiProviders')}
-                  open={aiOpen}
-                  onToggle={() => setAiOpen((v) => !v)}
-                >
-                  <div data-engine-ai-tab=""><AiSurface embedded /></div>
-                </UnifiedDisclosure>
-              )}
-            </section>
+                {isAdmin && notice && <p id="v2-engine-notice" tabIndex={-1} role={notice.ok ? 'status' : 'alert'} className={cn('break-words text-sm outline-none', notice.ok ? 'text-fg-muted' : 'text-danger')}>{notice.text}</p>}
+                {isAdmin && <p className="text-xs text-fg-subtle">{t('engine.selectHint2')}</p>}
+                <Models models={models} error={error} roles={roles} admin={isAdmin} onChanged={refresh} onNotice={setNotice} />
+              </section>
+            </Connections>
 
             {/* 3. Tuning, Memory & Usage (collapsed by default, one click to expand) */}
-            <section data-engine-section="advanced" aria-labelledby="v2-engine-adv-h" className="flex flex-col gap-3 border-t border-border pt-6">
+            <section data-engine-section="advanced" aria-labelledby="v2-engine-adv-h" className="flex scroll-mt-14 flex-col gap-3 border-t border-border pt-6">
               <h2 id="v2-engine-adv-h" className="text-base font-semibold text-fg">{t('engine.unified.advancedHeading')}</h2>
               {isAdmin && (
                 <UnifiedDisclosure
@@ -1018,6 +1039,17 @@ export function EngineSurface({ defaultTab }: { defaultTab?: string } = {}) {
               >
                 <Usage isAdmin={isAdmin} />
               </UnifiedDisclosure>
+              {aiOn && (
+                <UnifiedDisclosure
+                  id="ai"
+                  title={t('engine.unified.aiProviders')}
+                  open={aiOpen}
+                  onToggle={() => setAiOpen((v) => !v)}
+                >
+                  <div data-engine-ai-tab=""><AiSurface embedded /></div>
+                </UnifiedDisclosure>
+              )}
+              <CapabilitiesCard />
             </section>
           </>
         )}

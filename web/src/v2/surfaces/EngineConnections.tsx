@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { ExternalLink, Plus, Trash2 } from 'lucide-react';
 import { Button, buttonVariants } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
@@ -19,6 +19,7 @@ import { ACCOUNT_PRESETS, accountProvider, canEditProvider, otherProviders, role
 import { parseContextInput, providerFailure, providerProblem } from '../lib/connections-model';
 import { ProvidersSection } from '../shell/ProvidersSection';
 import { SlotEditor } from './SlotEditor';
+import { Subscriptions } from './EngineSubscriptions';
 import { ChatGptCard } from '../shell/ChatGptSection';
 import { useFeature } from '../data/features';
 import { useChatGptAccountModels } from '../data/chatgpt-models';
@@ -101,33 +102,29 @@ function AccountCard({ preset, provider, admin, routing, onChanged }: { preset: 
   };
 
   return (
-    <li aria-labelledby={titleId} data-account={preset.id} className="flex min-w-0 flex-col gap-3 rounded-lg bg-field p-3">
-      <div className="flex min-w-0 items-start gap-3">
-        <StatusDot state={connected ? 'connected' : 'disconnected'} className="mt-1.5" />
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+    <li aria-labelledby={titleId} data-account={preset.id} className="flex min-w-0 flex-col gap-2 px-3 py-2">
+      <div className={cn('flex min-w-0 flex-wrap gap-x-3 gap-y-1', connected ? 'items-start' : 'items-center')}>
+        <StatusDot state={connected ? 'connected' : 'disconnected'} className={connected ? 'mt-1.5' : undefined} />
+        <div className="flex min-w-0 flex-1 basis-40 flex-col gap-0.5">
           <span className="flex flex-wrap items-center gap-2">
-            <h4 id={titleId} className="text-sm font-medium text-fg">{preset.name}</h4>
+            <h3 id={titleId} className="text-sm font-medium text-fg">{preset.name}</h3>
             <Badge variant={connected ? 'success' : 'outline'}>{connected ? t('account.conn.badgeConnected') : t('account.conn.badgeDisconnected')}</Badge>
           </span>
-          <span className={cn(note, 'break-words')}>
-            {connected
-              ? [provider!.apiKeyMasked ? t('engine.acct.withKey', { key: provider!.apiKeyMasked }) : t('engine.acct.withKeySaved'), provider!.shared ? t('account.prov.sharedWith') : ''].filter(Boolean).join(' · ')
-              : t('engine.acct.signInWith')}
-          </span>
+          {connected && <span className={cn(note, 'break-words')}>{[provider!.apiKeyMasked ? t('engine.acct.withKey', { key: provider!.apiKeyMasked }) : t('engine.acct.withKeySaved'), provider!.shared ? t('account.prov.sharedWith') : ''].filter(Boolean).join(' · ')}</span>}
           {connected && (provider!.defaultModel || provider!.contextTokens) && (
             <span className={cn(note, 'break-words')}>{[provider!.defaultModel ? t('engine.acct.model', { model: provider!.defaultModel }) : '', provider!.contextTokens ? t('engine.acct.context', { n: formatCount(provider!.contextTokens, undefined, 0) }) : ''].filter(Boolean).join(' · ')}</span>
           )}
           {connected && <span className={note}>{serves.length ? t('engine.acct.serves', { roles: serves.map((s) => `${t(ROLE_KEY[s.role])} (${s.model})`).join(', ') }) : t('engine.acct.servesNone')}</span>}
         </div>
+        {!form && (
+          <div className="flex flex-wrap items-center gap-1 max-sm:w-full max-sm:pl-5">
+            {editable && <Button size="sm" variant={connected ? 'outline' : 'secondary'} className="phone:min-h-touch" disabled={busy} aria-label={t(connected ? 'engine.acct.editName' : 'engine.acct.signInName', { name: preset.name })} onClick={open}>{connected ? t('engine.acct.edit') : t('engine.acct.signIn')}</Button>}
+            {connected && editable && <Button size="sm" variant="ghost" className="phone:min-h-touch" disabled={busy} aria-label={t('engine.acct.disconnectName', { name: preset.name })} onClick={() => setConfirmOff(true)}>{t('account.backups.disconnect')}</Button>}
+            {connected && !editable && <span className={note}>{t('engine.acct.sharedByAdmin')}</span>}
+            <a className={cn(buttonVariants({ variant: 'link', size: 'sm' }), 'px-1 phone:min-h-touch')} href={preset.keyPage} target="_blank" rel="noopener noreferrer">{t('engine.acct.getKey')} <ExternalLink aria-hidden /></a>
+          </div>
+        )}
       </div>
-      {!form && (
-        <div className="flex flex-wrap items-center gap-2">
-          {editable && <Button size="sm" variant={connected ? 'outline' : 'secondary'} disabled={busy} aria-label={t(connected ? 'engine.acct.editName' : 'engine.acct.signInName', { name: preset.name })} onClick={open}>{connected ? t('engine.acct.edit') : t('engine.acct.signIn')}</Button>}
-          {connected && editable && <Button size="sm" variant="ghost" disabled={busy} aria-label={t('engine.acct.disconnectName', { name: preset.name })} onClick={() => setConfirmOff(true)}>{t('account.backups.disconnect')}</Button>}
-          {connected && !editable && <span className={note}>{t('engine.acct.sharedByAdmin')}</span>}
-          <a className={cn(buttonVariants({ variant: 'link', size: 'sm' }), 'px-1')} href={preset.keyPage} target="_blank" rel="noopener noreferrer">{t('engine.acct.getKey')} <ExternalLink aria-hidden /></a>
-        </div>
-      )}
       {form && (
         <form className="flex flex-col gap-2" aria-label={t(connected ? 'engine.acct.editName' : 'engine.acct.formAria', { name: preset.name })} onSubmit={(e) => { e.preventDefault(); void save(); }}>
           <label className="flex min-w-0 flex-col gap-1 text-xs text-fg-muted">
@@ -172,12 +169,12 @@ function AccountCard({ preset, provider, admin, routing, onChanged }: { preset: 
   );
 }
 
-/** The ChatGPT plan sign-in (OpenAI's device-code flow for third-party apps), as one more account card. Administrators, server switch on. */
+/** The ChatGPT plan sign-in (OpenAI's device-code flow for third-party apps), listed with the other subscriptions. Administrators, server switch on. */
 function ChatGptAccount() {
   const t = useT();
   return (
     <li aria-labelledby="v2-acct-chatgpt" data-account="chatgpt" className="flex min-w-0 flex-col gap-2 rounded-lg bg-field p-3">
-      <h4 id="v2-acct-chatgpt" className="text-sm font-medium text-fg">{t('account.gpt.title')}</h4>
+      <h3 id="v2-acct-chatgpt" className="text-sm font-medium text-fg">{t('account.gpt.title')}</h3>
       <p className={note}>{t('engine.acct.gptNote')}</p>
       <ChatGptCard />
     </li>
@@ -186,18 +183,16 @@ function ChatGptAccount() {
 
 function Accounts({ admin, providers, routing, error, onRetry, onChanged }: { admin: boolean; providers: Provider[] | null; routing: RoutingModeSettings | null; error: string; onRetry: () => void; onChanged: () => void }) {
   const t = useT();
-  const gpt = useFeature('chatgptOAuth');
   return (
-    <section aria-labelledby="v2-conn-accounts" className="flex flex-col gap-3">
+    <section data-engine-section="keys" aria-labelledby="v2-conn-accounts" className="flex scroll-mt-14 flex-col gap-3 border-t border-border pt-6">
       <div>
-        <h3 id="v2-conn-accounts" className="text-sm font-medium text-fg">{t('engine.conn.accounts')}</h3>
+        <h2 id="v2-conn-accounts" className="text-base font-semibold text-fg">{t('engine.conn.accounts')}</h2>
         <p className={note}>{t('engine.conn.accountsHint')}</p>
       </div>
       {error && <p role="alert" className="text-xs text-danger">{error} <Button size="sm" variant="ghost" onClick={onRetry}>{t('common.tryAgain')}</Button></p>}
       {!error && !providers && <p className={note}>{t('common.loading')}</p>}
       {providers && (
-        <ul className="grid gap-2 md:grid-cols-2">
-          {admin && gpt.on && <ChatGptAccount />}
+        <ul className="divide-y divide-border rounded-lg bg-field">
           {ACCOUNT_PRESETS.map((p) => <AccountCard key={p.id} preset={p} provider={accountProvider(p, providers, admin)} admin={admin} routing={routing} onChanged={onChanged} />)}
         </ul>
       )}
@@ -207,7 +202,7 @@ function Accounts({ admin, providers, routing, error, onRetry, onChanged }: { ad
 
 // ---------- Machines ----------
 
-function MachinesPanel({ onChanged }: { onChanged: (v: MachinesView) => void }) {
+function MachinesPanel({ onChanged, onFailed }: { onChanged: (v: MachinesView) => void; onFailed?: (failed: boolean) => void }) {
   const t = useT();
   const [view, setView] = useState<MachinesView | null>(null);
   const [error, setError] = useState('');
@@ -218,7 +213,7 @@ function MachinesPanel({ onChanged }: { onChanged: (v: MachinesView) => void }) 
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const [removing, setRemoving] = useState<{ id: string; name: string } | null>(null);
   const load = useCallback(() => {
-    fetchMachines({ health: true }).then((v) => { setView(v); setError(''); onChanged(v); }).catch((e: unknown) => setError(plainError(e, t('engine.mach.failed'))));
+    fetchMachines({ health: true }).then((v) => { setView(v); setError(''); onFailed?.(false); onChanged(v); }).catch((e: unknown) => { setError(plainError(e, t('engine.mach.failed'))); onFailed?.(true); });
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { load(); }, [load]);
   const add = async () => {
@@ -265,15 +260,12 @@ function MachinesPanel({ onChanged }: { onChanged: (v: MachinesView) => void }) 
                   </span>
                   {!m.builtIn && <Button size="icon-sm" variant="ghost" aria-label={t('engine.mach.removeName', { name: label })} onClick={() => setRemoving({ id: m.id, name: label })}><Trash2 /></Button>}
                 </div>
-                <div className="flex flex-col gap-1">
-                  {here.length === 0 && <span className={note}>{t('engine.mach.nothing')}</span>}
-                  {here.map((sv) => (
-                    <span key={sv.id} className="flex min-w-0 items-center justify-between gap-2 text-xs">
-                      <span className="text-fg-muted">{t(SERVICE_KEY[sv.id] ?? 'engine.svc.chatFast')}</span>
-                      {sv.model && <span className="truncate font-mono text-fg-subtle" title={sv.model}>{sv.model}</span>}
-                    </span>
-                  ))}
-                </div>
+                {/* Which jobs run here. The models are named once, in the table at the top of the page. */}
+                {here.length === 0 ? <span className={note}>{t('engine.mach.nothing')}</span> : (
+                  <p data-machine-jobs="" className="text-xs text-fg-muted">
+                    {here.map((sv, i) => <span key={sv.id} title={sv.model ?? undefined}>{i > 0 && ' · '}{t(SERVICE_KEY[sv.id] ?? 'engine.svc.chatFast')}</span>)}
+                  </p>
+                )}
               </li>
             );
           })}
@@ -313,13 +305,14 @@ const CLOUD_ROLE: Partial<Record<MachineServiceId, 'fast' | 'smart' | 'code'>> =
 /** Each job, the model that does it and where it runs. A chat role that cloud routing sends to an account (Cloud or Hybrid mode, the
  *  administrator's own routing, Settings > Privacy) is answered there, flags models not offered on the connected account, and shows the
  *  local fallback under every cloud row; a local model the list does not have is marked. */
-function WhoAnswers({ machines, roles, models, routing, providers }: { machines: MachinesView | null; roles: AutoRoles | null; models: InstalledModel[] | null; routing: RoutingModeSettings | null; providers: Provider[] | null }) {
+function WhoAnswers({ machines, roles, models, routing, providers, failed, onChange }: { machines: MachinesView | null; roles: AutoRoles | null; models: InstalledModel[] | null; routing: RoutingModeSettings | null; providers: Provider[] | null; failed: boolean; onChange?: () => void }) {
   const t = useT();
   const cloudOn = !!routing && routing.enabled !== false && (routing.mode === 'cloud' || routing.mode === 'hybrid') && !!routing.cloud?.providerId;
   const cloudProvider = cloudOn ? providers?.find((p) => p.id === routing!.cloud!.providerId) ?? null : null;
   const cloudIsChatGpt = cloudOn && (cloudProvider?.kind === 'chatgpt-oauth' || routing!.cloud!.providerId === 'chatgpt-oauth');
   const { models: accountModels } = useChatGptAccountModels(cloudIsChatGpt);
-  if (!machines) return null;
+  // The list arrives with the machines' health check. Hold its place so the page does not jump; the Machines part below reports a failure.
+  if (!machines) return failed ? null : <p className={cn(note, 'min-h-24')}>{t('engine.mach.reading')}</p>;
   const merged = mergeDuplicateMachines(machines);
   const cloudName = cloudOn ? cloudProvider?.label ?? t('engine.who.cloudAccount') : '';
   const localMachineOf = (sv: MachinesView['services'][number]) => serviceHostLabel(sv, merged, t('engine.mach.primaryHost'));
@@ -356,49 +349,59 @@ function WhoAnswers({ machines, roles, models, routing, providers }: { machines:
       fallback: null as string | null,
     };
   });
-  if (rows.length === 0) return null;
   return (
     <section aria-labelledby="v2-conn-who" className="flex flex-col gap-3">
-      <div>
-        <h3 id="v2-conn-who" className="text-sm font-medium text-fg">{t('engine.conn.who')}</h3>
-        <p className={note}>{t('engine.conn.whoHint')}</p>
-        {rows.some((r) => r.cloud) && <p className={note}>{t('engine.who.routingNote')}</p>}
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h2 id="v2-conn-who" className="text-base font-semibold text-fg">{t('engine.conn.who')}</h2>
+          <p className={note}>{t('engine.conn.whoHint')}</p>
+          {rows.some((r) => r.cloud) && <p className={note}>{t('engine.who.routingNote')}</p>}
+        </div>
+        {onChange && <Button size="sm" variant="outline" className="shrink-0 phone:min-h-touch" data-roles-change="" onClick={onChange}>{t('engine.who.change')}</Button>}
       </div>
-      <div className="overflow-x-auto rounded-lg bg-field" role="region" aria-label={t('engine.conn.who')} tabIndex={0}>
-        <table className="w-full text-sm">
-          <thead className="text-left text-xs text-fg-subtle">
-            <tr className="border-b border-border">
-              <th scope="col" className="px-3 py-2 font-normal">{t('engine.who.job')}</th>
-              <th scope="col" className="px-3 py-2 font-normal">{t('engine.who.model')}</th>
-              <th scope="col" className="px-3 py-2 font-normal">{t('engine.who.where')}</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((r) => (
-              <tr key={r.id} data-service={r.id} className="border-b border-border last:border-b-0">
-                <td className="whitespace-nowrap px-3 py-2 align-top text-fg-muted">{t(SERVICE_KEY[r.id] ?? 'engine.svc.chatFast')}</td>
-                <td className="max-w-64 px-3 py-2 align-top text-xs text-fg">
-                  <span className="flex min-w-0 flex-col gap-1">
-                    <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-                      <span className="truncate font-mono" title={r.model ?? ''}>{r.model ?? <span className="font-sans text-fg-subtle">{t('engine.who.auto')}</span>}</span>
-                      {r.missing && <Badge variant="warning">{t('engine.who.missing')}</Badge>}
-                      {r.notOffered && <Badge variant="warning">{t('engine.who.notOffered')}</Badge>}
-                    </span>
-                    {r.fallback && <span className="text-xs text-fg-subtle">{r.fallback}</span>}
-                  </span>
-                </td>
-                <td className="px-3 py-2 align-top text-fg-muted">{r.where}</td>
+      {rows.length === 0 && <p data-roles-empty="" className="rounded-lg bg-field px-3 py-3 text-sm text-fg-muted">{t('engine.who.none')}</p>}
+      {rows.length > 0 && (
+        <div className="overflow-x-auto rounded-lg bg-field" role="region" aria-label={t('engine.conn.who')} tabIndex={0}>
+          <table className="w-full text-sm">
+            <thead className="text-left text-xs text-fg-subtle max-sm:sr-only">
+              <tr className="border-b border-border">
+                <th scope="col" className="px-3 py-2 font-normal">{t('engine.who.job')}</th>
+                <th scope="col" className="px-3 py-2 font-normal">{t('engine.who.model')}</th>
+                <th scope="col" className="px-3 py-2 font-normal">{t('engine.who.where')}</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+            </thead>
+            <tbody>
+              {/* On a phone each job is a small stack (job, model, where) instead of three squeezed columns. */}
+              {rows.map((r) => (
+                <tr key={r.id} data-service={r.id} className="border-b border-border last:border-b-0 max-sm:flex max-sm:flex-col max-sm:py-2">
+                  <td className="whitespace-nowrap px-3 py-2 align-top text-fg-muted max-sm:py-0 max-sm:text-xs">{t(SERVICE_KEY[r.id] ?? 'engine.svc.chatFast')}</td>
+                  <td className="max-w-64 px-3 py-2 align-top text-xs text-fg max-sm:max-w-full max-sm:py-0.5">
+                    <span className="flex min-w-0 flex-col gap-1">
+                      <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                        <span className="truncate font-mono" title={r.model ?? ''}>{r.model ?? <span className="font-sans text-fg-subtle">{t('engine.who.auto')}</span>}</span>
+                        {r.missing && <Badge variant="warning">{t('engine.who.missing')}</Badge>}
+                        {r.notOffered && <Badge variant="warning">{t('engine.who.notOffered')}</Badge>}
+                      </span>
+                      {r.fallback && <span className="text-xs text-fg-subtle">{r.fallback}</span>}
+                    </span>
+                  </td>
+                  <td className="px-3 py-2 align-top text-fg-muted max-sm:py-0 max-sm:text-xs max-sm:text-fg-subtle">{r.where}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
     </section>
   );
 }
 
-export function Connections({ isAdmin, models, roles, onMachines }: { isAdmin: boolean; models: InstalledModel[] | null; roles: AutoRoles | null; onMachines?: (v: MachinesView) => void }) {
+/** Everything on the Models page about what answers: the jobs first, then (`children`, this server's own models), then the accounts,
+ *  other engines and machines. One read of providers, routing and machines feeds all of them. */
+export function Connections({ isAdmin, models, roles, onMachines, onChangeRoles, children }: { isAdmin: boolean; models: InstalledModel[] | null; roles: AutoRoles | null; onMachines?: (v: MachinesView) => void; onChangeRoles?: () => void; children?: ReactNode }) {
   const t = useT();
+  const gpt = useFeature('chatgptOAuth');
+  const [machinesFailed, setMachinesFailed] = useState(false);
   // One read of the saved providers and the routing for the account cards and the role table; the services list below reads its own and
   // re-reads when either side changes, so a provider moving between a card and the list shows in both.
   const [tick, setTick] = useState(0);
@@ -414,21 +417,28 @@ export function Connections({ isAdmin, models, roles, onMachines }: { isAdmin: b
   }, [tick]);
   const reload = () => setTick((n) => n + 1);
   return (
-    <div className="flex flex-col gap-10">
-      <Accounts admin={isAdmin} providers={providers} routing={routing} error={error} onRetry={reload} onChanged={reload} />
-      <ProvidersSection
-        title={t('engine.conn.otherTitle')}
-        hint={t('engine.conn.otherHint')}
-        addLabel={t('engine.conn.addOther')}
-        only={(rows) => otherProviders(rows, isAdmin)}
-        external={{ providers, error, onRetry: reload }}
-        reloadKey={tick}
-        onChanged={reload}
-      />
-      {isAdmin && <MachinesPanel onChanged={(v) => { setMachines(v); onMachines?.(v); }} />}
-      {isAdmin && <WhoAnswers machines={machines} roles={roles} models={models} routing={routing} providers={providers} />}
-      {/* Members see who answers each kind of work (slots, read only); administrators edit it on the AI page. Nothing when the server has no slots. */}
-      {!isAdmin && <SlotEditor admin={false} />}
+    <div className="flex flex-col gap-8 max-sm:gap-6">
+      {/* Members see who answers each kind of work (slots, read only); nothing when the server has no slots. */}
+      <div data-engine-section="roles" className="scroll-mt-14 empty:hidden">
+        {isAdmin ? <WhoAnswers machines={machines} roles={roles} models={models} routing={routing} providers={providers} failed={machinesFailed} onChange={onChangeRoles} /> : <SlotEditor admin={false} />}
+      </div>
+      {children}
+      <div data-engine-section="connections" className="flex scroll-mt-14 flex-col gap-8 max-sm:gap-6">
+        <Subscriptions extra={isAdmin && gpt.on ? <ul><ChatGptAccount /></ul> : undefined} />
+        <Accounts admin={isAdmin} providers={providers} routing={routing} error={error} onRetry={reload} onChanged={reload} />
+        <div data-engine-section="machines" className="flex scroll-mt-14 flex-col gap-6 border-t border-border pt-6">
+          <ProvidersSection
+            title={t('engine.conn.otherTitle')}
+            hint={t('engine.conn.otherHint')}
+            addLabel={t('engine.conn.addOther')}
+            only={(rows) => otherProviders(rows, isAdmin)}
+            external={{ providers, error, onRetry: reload }}
+            reloadKey={tick}
+            onChanged={reload}
+          />
+          {isAdmin && <MachinesPanel onFailed={setMachinesFailed} onChanged={(v) => { setMachines(v); onMachines?.(v); }} />}
+        </div>
+      </div>
     </div>
   );
 }
