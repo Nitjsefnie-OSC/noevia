@@ -14,7 +14,7 @@ use std::sync::Mutex;
 pub const FILE: &str = "workflows.db";
 const SCHEMA: i64 = 1;
 pub const MAX_PER_USER: i64 = 100;
-pub const KEPT_RUNS: i64 = 200;
+pub const KEPT_RUNS: i64 = 50;
 const MAX_STORED_CHARS: usize = 16_000;
 
 const SCHEMA_SQL: &str = "

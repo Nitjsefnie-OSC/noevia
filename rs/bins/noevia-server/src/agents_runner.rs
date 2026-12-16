@@ -1705,8 +1705,16 @@ impl Service {
         }
     }
 
+    /// Waits until no chat or Diary turn is being answered and the quiet window has passed, for
+    /// other background work that must not get in front of a person.
+    pub(crate) async fn wait_until_quiet(&self) {
+        while self.busy(crate::identity::now_ms()) {
+            tokio::time::sleep(self.timing.poll).await;
+        }
+    }
+
     /// Resolves when interactive inference shows up (the step must yield).
-    async fn interactive_arrives(&self) {
+    pub(crate) async fn interactive_arrives(&self) {
         loop {
             let notified = self.interactive.notified();
             if self.busy(crate::identity::now_ms()) {
