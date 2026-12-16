@@ -135,6 +135,14 @@ fn timing() -> Timing {
 }
 
 fn service(engine: Arc<Mock>, held: Arc<AtomicUsize>) -> (tempfile::TempDir, Arc<Service>) {
+    service_timed(engine, held, timing())
+}
+
+fn service_timed(
+    engine: Arc<Mock>,
+    held: Arc<AtomicUsize>,
+    timing: Timing,
+) -> (tempfile::TempDir, Arc<Service>) {
     let d = tempfile::tempdir().unwrap();
     let store = Arc::new(Store::open(d.path()).unwrap());
     allow(&store);
@@ -142,7 +150,7 @@ fn service(engine: Arc<Mock>, held: Arc<AtomicUsize>) -> (tempfile::TempDir, Arc
     let svc = Service::new(
         store,
         Some(engine as Arc<dyn Engine>),
-        timing(),
+        timing,
         Arc::new(move || h.load(Ordering::SeqCst)),
         Some(d.path().join(LOCK_FILE)),
     );
@@ -1017,6 +1025,8 @@ struct StubLoader {
     calls: Mutex<Vec<String>>,
     /// Loads never answer.
     hang: bool,
+    /// The account may press Load.
+    admin: std::sync::atomic::AtomicBool,
 }
 
 impl StubLoader {
@@ -1027,6 +1037,7 @@ impl StubLoader {
             script: Mutex::new(script.iter().copied().collect()),
             calls: Mutex::new(Vec::new()),
             hang,
+            admin: std::sync::atomic::AtomicBool::new(true),
         })
     }
     fn calls(&self) -> Vec<String> {
@@ -1037,6 +1048,10 @@ impl StubLoader {
 impl Loader for StubLoader {
     fn defaults(&self, _user: &str) -> Vec<String> {
         self.defaults.clone()
+    }
+    fn may_load<'a>(&'a self, _user: &'a str) -> BoxFut<'a, bool> {
+        let admin = self.admin.load(Ordering::SeqCst);
+        Box::pin(async move { admin })
     }
     fn load<'a>(&'a self, model: &'a str) -> BoxFut<'a, LoadResult> {
         self.calls.lock().unwrap().push(model.to_owned());
@@ -1073,12 +1088,20 @@ fn cold_service(
     script: &[LoadResult],
     hang: bool,
 ) -> (tempfile::TempDir, Arc<Service>, Arc<Mock>, Arc<StubLoader>) {
+    cold_service_timed(script, hang, timing())
+}
+
+fn cold_service_timed(
+    script: &[LoadResult],
+    hang: bool,
+    timing: Timing,
+) -> (tempfile::TempDir, Arc<Service>, Arc<Mock>, Arc<StubLoader>) {
     let mock = Mock::new(
         cold_rows(),
         answer("QA task done.", "qa-b", 1, 1),
         Duration::from_millis(1),
     );
-    let (d, svc) = service(Arc::clone(&mock), Arc::new(AtomicUsize::new(0)));
+    let (d, svc) = service_timed(Arc::clone(&mock), Arc::new(AtomicUsize::new(0)), timing);
     let loader = StubLoader::new(&mock, script, hang);
     svc.set_loader(Arc::clone(&loader) as Arc<dyn Loader>);
     (d, svc, mock, loader)
@@ -1167,6 +1190,150 @@ async fn cancelling_a_run_while_its_model_loads_frees_the_run_slot() {
     svc.cancel(A, next.borrow().as_deref().unwrap(), "user");
 }
 
+fn reason(svc: &Service, id: &str) -> Option<String> {
+    svc.store.run(A, id).unwrap().unwrap().reason
+}
+
+#[tokio::test]
+async fn a_scheduled_brief_never_loads_a_model() {
+    let (_d, svc, mock, loader) = cold_service(&[], false);
+    let due = crate::agent_schedules::Due {
+        user: A.into(),
+        id: "brief".into(),
+        kind: "brief".into(),
+        title: "Daily brief".into(),
+        prompt: String::new(),
+        timezone: "UTC".into(),
+        channel: None,
+        channel_id: None,
+    };
+    assert_eq!(start_scheduled(&svc, &due), "started");
+    let run = svc.store.runs(A, None, None, 10).unwrap().remove(0);
+    assert_eq!(run.trigger, "schedule");
+    until("waiting", || {
+        reason(&svc, &run.id).as_deref() == Some("no-model")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert_eq!(state(&svc, &run.id), "queued");
+    assert!(loader.calls().is_empty());
+    assert_eq!(mock.complete_calls.load(Ordering::SeqCst), 0);
+    svc.cancel(A, &run.id, "user");
+}
+
+#[tokio::test]
+async fn a_run_a_service_token_asked_for_never_loads_a_model() {
+    let (_d, svc, _mock, loader) = cold_service(&[], false);
+    let id = svc
+        .create_triggered(A, "Daily brief", "service")
+        .unwrap()
+        .unwrap();
+    until("waiting", || {
+        reason(&svc, &id).as_deref() == Some("no-model")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert!(loader.calls().is_empty());
+    assert_eq!(state(&svc, &id), "queued");
+    svc.cancel(A, &id, "user");
+}
+
+#[tokio::test]
+async fn an_account_that_may_not_press_load_only_waits() {
+    let (_d, svc, _mock, loader) = cold_service(&[], false);
+    loader.admin.store(false, Ordering::SeqCst);
+    let id = warm_task(&svc, "manual");
+    until("waiting", || {
+        reason(&svc, &id).as_deref() == Some("no-model")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert!(loader.calls().is_empty());
+    assert_eq!(state(&svc, &id), "queued");
+    svc.cancel(A, &id, "user");
+}
+
+#[tokio::test]
+async fn a_run_loading_its_model_is_not_replaced_by_a_newer_one() {
+    let (_d, svc, _mock, _loader) = cold_service(&[], true);
+    let id = warm_task(&svc, "manual");
+    until("loading", || {
+        reason(&svc, &id).as_deref() == Some("loading")
+    })
+    .await;
+    assert_eq!(
+        svc.create(A, "Daily brief").unwrap(),
+        Err(server_agents::Refusal::Busy)
+    );
+    assert_eq!(state(&svc, &id), "queued");
+    svc.cancel(A, &id, "user");
+}
+
+#[tokio::test]
+async fn a_run_refused_a_load_for_now_can_be_replaced_again() {
+    let (_d, svc, _mock, loader) = cold_service(&[LoadResult::Busy; 500], false);
+    let id = warm_task(&svc, "manual");
+    until("asked", || !loader.calls().is_empty()).await;
+    until("waiting", || {
+        reason(&svc, &id).as_deref() == Some("no-model")
+    })
+    .await;
+    svc.cancel(A, &id, "user");
+}
+
+#[tokio::test]
+async fn one_bound_covers_the_whole_warm_up() {
+    let (_d, svc, _mock, loader) = cold_service_timed(
+        &[],
+        true,
+        Timing {
+            no_model_max: Duration::from_millis(250),
+            ..timing()
+        },
+    );
+    let id = warm_task(&svc, "manual");
+    until("failed", || state(&svc, &id) == "failed").await;
+    let run = svc.store.run(A, &id).unwrap().unwrap();
+    assert_eq!(run.error_code.as_deref(), Some("no-model"));
+    assert_eq!(loader.calls(), ["qa-b"]);
+}
+
+/// Deleting the channel tells the worker: its load is dropped and the run slot comes free. The row is
+/// looked at only every 30 s here, so only the signal can end the load in time.
+#[tokio::test]
+async fn deleting_a_channel_signals_the_worker_of_its_run() {
+    let (_d, svc, _mock, loader) = cold_service_timed(
+        &[],
+        true,
+        Timing {
+            poll: Duration::from_secs(30),
+            poll_max: Duration::from_secs(30),
+            ..timing()
+        },
+    );
+    let channel = svc
+        .store
+        .create_channel_with(A, "ops", "Ops", crate::identity::now_ms())
+        .unwrap();
+    let spec: TaskSpec = serde_json::from_value(json!({
+        "prompt": "check", "harness": "auto", "effort": "low", "approval": "ask", "channel": "ops"
+    }))
+    .unwrap();
+    let id = svc.create_task(A, "QA ops", spec).unwrap().unwrap();
+    until("loading", || !loader.calls().is_empty()).await;
+    let _ =
+        crate::agents_routes::channels_delete(None, Arc::clone(&svc), A.into(), channel.id).await;
+    assert_eq!(state(&svc, &id), "cancelled");
+    until("slot", || {
+        let again: TaskSpec = serde_json::from_value(json!({
+            "prompt": "again", "harness": "auto", "effort": "low", "approval": "ask"
+        }))
+        .unwrap();
+        svc.create_task(A, "QA again", again).unwrap().is_ok()
+    })
+    .await;
+}
+
 #[test]
 fn warm_candidates_prefer_what_is_cheapest_and_wait_for_a_loading_model() {
     let row = |id: &str, status: &str| json!({"id": id, "status": {"value": status}});
@@ -1195,6 +1362,19 @@ fn warm_candidates_prefer_what_is_cheapest_and_wait_for_a_loading_model() {
 #[test]
 fn the_load_routes_answer_is_read_as_loaded_busy_or_refused() {
     assert_eq!(load_result(200, r#"{"ok":true}"#), LoadResult::Loaded);
+    // The router did not answer, or answered 500: nothing is known about the model.
+    assert_eq!(
+        load_result(500, r#"{"error":"Internal error"}"#),
+        LoadResult::Busy
+    );
+    assert_eq!(
+        load_result(502, r#"{"error":"load failed: 500"}"#),
+        LoadResult::Busy
+    );
+    assert_eq!(
+        load_result(502, r#"{"error":"load failed: 502"}"#),
+        LoadResult::Refused
+    );
     assert_eq!(
         load_result(409, r#"{"error":"model limit reached","retryable":true}"#),
         LoadResult::Busy

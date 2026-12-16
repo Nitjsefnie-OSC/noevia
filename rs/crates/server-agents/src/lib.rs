@@ -82,6 +82,9 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// A created run: its id, and the `(user, id)` of each waiting run it superseded.
 pub type Created = (String, Vec<(String, String)>);
 
+/// Channels every account has without a row in `agent_channels`.
+const BUILT_IN_CHANNELS: [&str; 2] = ["brief", "tasks"];
+
 /// Why a run was not created (`409 {code}`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
@@ -94,6 +97,8 @@ pub enum Refusal {
     NotAllowed,
     /// The user's daily token cap, or the admin's deployment cap, is used up.
     Cap,
+    /// The run names a channel that does not exist (deleted meanwhile).
+    ChannelGone,
 }
 
 impl Refusal {
@@ -103,6 +108,7 @@ impl Refusal {
             Refusal::Busy => "busy",
             Refusal::Cap => "cap",
             Refusal::NotAllowed => "not_allowed",
+            Refusal::ChannelGone => "channel_missing",
         }
     }
 }
@@ -466,6 +472,16 @@ impl Store {
     fn recover_inner(&self, now: i64, resume: bool) -> Result<(usize, Option<(String, String)>)> {
         self.with(|c| {
             let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            // An unfinished run whose channel is gone is cancelled, never kept or resumed.
+            let orphaned = tx.execute(
+                &format!(
+                    "UPDATE runs SET state='cancelled', error_code='channel-deleted', ended_at=?1, \
+                     reason=NULL, archived=1 WHERE state IN {ACTIVE} AND channel NOT IN ('brief','tasks') \
+                     AND NOT EXISTS(SELECT 1 FROM agent_channels c \
+                     WHERE c.user_id=runs.user_id AND lower(c.name)=lower(runs.channel))"
+                ),
+                [now],
+            )?;
             let active: Vec<(String, String, bool, bool, i64)> = {
                 let mut stmt = tx.prepare(&format!(
                     "SELECT r.id, r.user_id, \
@@ -488,7 +504,7 @@ impl Store {
                 })?;
                 rows.collect::<rusqlite::Result<_>>()?
             };
-            let mut count = 0usize;
+            let mut count = orphaned;
             // The one run that keeps waiting: the newest queued run that never started and did nothing.
             let kept: Option<(String, String)> = if resume {
                 active
@@ -647,6 +663,18 @@ impl Store {
             let settings = settings_in(&tx, user)?;
             if settings.paused {
                 return Ok(Err(Refusal::Paused));
+            }
+            // Read with the insert, so a channel deleted meanwhile never gets a run; and before the
+            // supersede, so a refused ask ends nobody's run.
+            if !BUILT_IN_CHANNELS.contains(&channel) {
+                let known: i64 = tx.query_row(
+                    "SELECT COUNT(*) FROM agent_channels WHERE user_id=?1 AND lower(name)=lower(?2)",
+                    params![user, channel],
+                    |r| r.get(0),
+                )?;
+                if known == 0 {
+                    return Ok(Err(Refusal::ChannelGone));
+                }
             }
             let active_count = |tx: &rusqlite::Transaction<'_>| -> rusqlite::Result<i64> {
                 tx.query_row(

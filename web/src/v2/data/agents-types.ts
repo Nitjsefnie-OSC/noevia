@@ -23,7 +23,7 @@ export interface AgentTask {
   id: string; title: string; channel: string; state: TaskState; elapsed: string;
   bucket: 'today' | 'earlier' | 'needs-you' | 'active' | 'finished'; archived?: boolean;
   /** Why a queued run waits or an interrupted run needs verification. */
-  reason?: 'busy' | 'no-model' | 'needs_reconcile';
+  reason?: 'busy' | 'no-model' | 'loading' | 'needs_reconcile';
 }
 
 export type OutputKind = 'page' | 'design' | 'report' | 'script';

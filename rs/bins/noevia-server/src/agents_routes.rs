@@ -207,6 +207,12 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         return unavailable();
     };
     let user = authn.user.id.clone();
+    // A service token (n8n and the like) is no person at the keyboard: its runs never load a model.
+    let trigger = if authn.is_service() {
+        "service"
+    } else {
+        "manual"
+    };
     let segs: Vec<&str> = path.trim_start_matches('/').split('/').collect();
     let q = query(&parts.uri);
     let m = parts.method.clone();
@@ -287,7 +293,7 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         }
         (Method::GET, ["summary"]) => summary(svc, user, q).await,
         (Method::GET, ["runs"]) => runs(svc, user, q).await,
-        (Method::POST, ["runs"]) => create(svc, user, body).await,
+        (Method::POST, ["runs"]) => create(svc, user, body, trigger).await,
         (Method::GET, ["runs", id]) => run(svc, user, (*id).to_owned()).await,
         (Method::POST, ["runs", id, "cancel"]) => cancel(svc, user, (*id).to_owned(), body).await,
         (Method::POST, ["runs", id, "archive"]) => archive(svc, user, (*id).to_owned(), body).await,
@@ -1859,7 +1865,7 @@ pub(crate) async fn run_steer(svc: Arc<Service>, user: String, id: String, body:
     }
 }
 
-async fn create(svc: Arc<Service>, user: String, body: Body) -> Answer {
+async fn create(svc: Arc<Service>, user: String, body: Body, trigger: &'static str) -> Answer {
     let o = object(body).await?;
     if o.contains_key("routineId") {
         return Err(Box::new(bad(
@@ -1878,7 +1884,7 @@ async fn create(svc: Arc<Service>, user: String, body: Body) -> Answer {
             }
             let s = Arc::clone(&svc);
             let u = user.clone();
-            blocking(move || s.create(&u, "Daily brief")).await?
+            blocking(move || s.create_triggered(&u, "Daily brief", trigger)).await?
         }
         Some("task") => {
             for k in o.keys() {
@@ -2013,7 +2019,7 @@ async fn create(svc: Arc<Service>, user: String, body: Body) -> Answer {
             };
             let s = Arc::clone(&svc);
             let u = user.clone();
-            blocking(move || s.create_task(&u, &title, spec)).await?
+            blocking(move || s.create_task_triggered(&u, &title, spec, trigger)).await?
         }
         _ => {
             return Err(Box::new(bad(
@@ -2043,6 +2049,7 @@ pub(crate) fn refusal_text(r: server_agents::Refusal) -> &'static str {
         server_agents::Refusal::Busy => "Another agent run is in progress.",
         server_agents::Refusal::Cap => "The agents' token budget for today is used up.",
         server_agents::Refusal::NotAllowed => "not found",
+        server_agents::Refusal::ChannelGone => "That channel no longer exists.",
     }
 }
 
@@ -3325,7 +3332,7 @@ async fn channels_update(svc: Arc<Service>, user: String, id: String, body: Body
     Ok(ok(json!({ "channel": channel_json(&ch) })))
 }
 
-async fn channels_delete(
+pub(crate) async fn channels_delete(
     data_dir: Option<std::path::PathBuf>,
     svc: Arc<Service>,
     user: String,
@@ -4480,6 +4487,7 @@ mod channels_authz_tests {
                 Arc::clone(&svc),
                 "user-b".into(),
                 Body::from(json!({"kind": "task", "prompt": "Sneak", "channel": "ops"}).to_string()),
+                "manual",
             ).await,
         ).await;
         assert_eq!(st, 404, "another user's channel must return 404: {v}");
@@ -4490,6 +4498,7 @@ mod channels_authz_tests {
                 Arc::clone(&svc),
                 "user-a".into(),
                 Body::from(json!({"kind": "task", "prompt": "Missing", "channel": "does-not-exist"}).to_string()),
+                "manual",
             ).await,
         ).await;
         assert_eq!(st, 404, "missing channel must return 404: {v}");
@@ -4500,6 +4509,7 @@ mod channels_authz_tests {
                 Arc::clone(&svc),
                 "user-a".into(),
                 Body::from(json!({"kind": "task", "prompt": "Bad", "channel": "bad slug!"}).to_string()),
+                "manual",
             ).await,
         ).await;
         assert_eq!(st, 400, "invalid channel name must return 400: {v}");
@@ -4510,6 +4520,7 @@ mod channels_authz_tests {
                 Arc::clone(&svc),
                 "user-a".into(),
                 Body::from(json!({"kind": "task", "prompt": "Reserved", "channel": "brief"}).to_string()),
+                "manual",
             ).await,
         ).await;
         assert_eq!(st, 400, "reserved channel slug must return 400: {v}");
@@ -4521,6 +4532,7 @@ mod channels_authz_tests {
                 Arc::clone(&svc),
                 "user-a".into(),
                 Body::from(json!({"kind": "task", "prompt": "Check ops disks", "channel": "OPS"}).to_string()),
+                "manual",
             ).await,
         ).await;
         assert_eq!(st, 202, "own channel task must be accepted: {v}");
@@ -4534,6 +4546,9 @@ mod channels_authz_tests {
         let _ = store.finish("user-a", &run_id, "done", None, 1_700_000_005_000);
 
         // Seed runs for user-a (#finance) and user-b (#ops) to verify GET /runs?channel= filters both user and channel
+        store
+            .create_channel_with("user-b", "ops", "User B ops.", 1_700_000_005_600)
+            .unwrap();
         let (fin_id, _) = store
             .create_run_with("user-a", "task", "manual", "finance", "Finance run", 1_700_000_006_000, true, false)
             .unwrap()
@@ -4925,6 +4940,9 @@ mod channels_authz_tests {
         let ops = store
             .create_channel_with("user-a", "ops", "User A ops.", 1_700_000_000_000)
             .expect("ops a");
+        store
+            .create_channel_with("user-b", "ops", "User B ops.", 1_700_000_000_001)
+            .unwrap();
         let queue = |user: &str, channel: &str| {
             store
                 .create_run(user, "task", "manual", channel, "QA run", 1_700_000_000_100)
@@ -4977,7 +4995,7 @@ mod channels_authz_tests {
             .expect("ops a");
         let ops_b = store
             .create_channel_with("user-b", "ops", "User B ops.", 1_700_000_000_001)
-            .expect("ops b");
+            .unwrap();
         let svc = crate::agents_runner::Service::new(
             Arc::clone(&store),
             None,

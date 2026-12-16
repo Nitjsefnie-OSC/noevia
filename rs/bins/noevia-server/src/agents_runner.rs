@@ -96,6 +96,8 @@ pub enum LoadResult {
 pub trait Loader: Send + Sync {
     /// The chat models this account's turns use, best first.
     fn defaults(&self, user: &str) -> Vec<String>;
+    /// Whether this account may load a model: the Load button's own rule (an enabled administrator).
+    fn may_load<'a>(&'a self, user: &'a str) -> BoxFut<'a, bool>;
     /// Loads `model` as the Models page's Load button does.
     fn load<'a>(&'a self, model: &'a str) -> BoxFut<'a, LoadResult>;
 }
@@ -123,6 +125,18 @@ impl Loader for AppLoader {
             .collect()
     }
 
+    fn may_load<'a>(&'a self, user: &'a str) -> BoxFut<'a, bool> {
+        Box::pin(async move {
+            let Some(app) = self.0.upgrade() else {
+                return false;
+            };
+            let user = user.to_owned();
+            tokio::task::spawn_blocking(move || crate::provider_status::is_user_admin(&app, &user))
+                .await
+                .unwrap_or(false)
+        })
+    }
+
     fn load<'a>(&'a self, model: &'a str) -> BoxFut<'a, LoadResult> {
         Box::pin(async move {
             let Some(app) = self.0.upgrade() else {
@@ -136,15 +150,20 @@ impl Loader for AppLoader {
     }
 }
 
-/// The load route's answer as the runner reads it: a retryable refusal, a maintenance job (503) and a
-/// load still starting (504) are worth another look.
+/// The load route's answer as the runner reads it: a retryable refusal, a maintenance job (503), a
+/// router that did not answer or answered 500 (which says nothing about the model) and a load still
+/// starting (504) are worth another look.
 pub fn load_result(status: u16, body: &str) -> LoadResult {
     if status == 200 {
         return LoadResult::Loaded;
     }
     let retryable = serde_json::from_str::<Value>(body)
         .is_ok_and(|v| v.get("retryable") == Some(&Value::Bool(true)));
-    if retryable || status == 503 || body.contains("load failed: 504") {
+    if retryable
+        || matches!(status, 500 | 503)
+        || body.contains("load failed: 500")
+        || body.contains("load failed: 504")
+    {
         LoadResult::Busy
     } else {
         LoadResult::Refused
@@ -909,6 +928,17 @@ impl Service {
         user: &str,
         title: &str,
     ) -> Result<Result<String, server_agents::Refusal>, server_agents::Error> {
+        self.create_triggered(user, title, "manual")
+    }
+
+    /// [`Service::create`] with the run's trigger named: only `manual` (a person asked) may load a
+    /// model; `schedule` and `service` (a service token asked) never do.
+    pub fn create_triggered(
+        self: &Arc<Self>,
+        user: &str,
+        title: &str,
+        trigger: &str,
+    ) -> Result<Result<String, server_agents::Refusal>, server_agents::Error> {
         let now = crate::identity::now_ms();
         // Serialised with every other front's create and restart recovery until the run holds the lock.
         let _handoff = match self.lock.as_deref() {
@@ -922,7 +952,7 @@ impl Service {
             let made = self.store.create_run_with(
                 user,
                 "brief",
-                "manual",
+                trigger,
                 BRIEF_CHANNEL,
                 title,
                 now,
@@ -941,7 +971,7 @@ impl Service {
                 let made = self.store.create_run_with(
                     user,
                     "brief",
-                    "manual",
+                    trigger,
                     BRIEF_CHANNEL,
                     title,
                     now,
@@ -957,7 +987,7 @@ impl Service {
                 let made = self.store.create_run_with(
                     user,
                     "brief",
-                    "manual",
+                    trigger,
                     BRIEF_CHANNEL,
                     title,
                     now,
@@ -1785,9 +1815,14 @@ impl Service {
                             .as_deref()
                             .and_then(|rows| pick_model(rows, preferred.as_deref()));
                         if let (None, Some(rows)) = (&picked, rows.as_deref()) {
+                            // One bound for the whole wait for a model, loading included.
+                            let since = *no_model.get_or_insert_with(Instant::now);
+                            let left = self.timing.no_model_max.saturating_sub(since.elapsed());
                             picked = self
-                                .warm_up(user, run, rows, preferred.as_deref(), cancel)
+                                .warm_up(user, run, rows, preferred.as_deref(), cancel, left)
                                 .await?;
+                            // The row may read `loading`: write the reason again below.
+                            reason = "";
                         }
                         picked
                     }
@@ -1871,7 +1906,9 @@ impl Service {
     }
 
     /// Loads a chat model for the run when none is loaded: the model, or `None` when the run is to
-    /// wait and look again. Fails the run when every candidate is refused.
+    /// wait and look again. Only a run a person started, of an account that may press Load, loads one.
+    /// While it loads the run reads `loading`, which no newer run replaces. The whole warm-up ends
+    /// within `left`; the run fails then, or when every candidate is refused.
     async fn warm_up(
         &self,
         user: &str,
@@ -1879,6 +1916,7 @@ impl Service {
         rows: &[Value],
         preferred: Option<&str>,
         cancel: &mut watch::Receiver<bool>,
+        left: Duration,
     ) -> Result<Option<String>, Stop> {
         let Some(loader) = self.loader.get() else {
             return Ok(None);
@@ -1888,34 +1926,42 @@ impl Service {
         if asked.is_none_or(|r| r.trigger != "manual") {
             return Ok(None);
         }
+        if !loader.may_load(user).await {
+            return Ok(None);
+        }
         let candidates = warm_candidates(rows, preferred, &loader.defaults(user));
         if candidates.is_empty() {
             return Ok(None);
         }
-        // A load takes a while: the run reads as waiting for a model meanwhile.
+        // Not `no-model`: a newer run must not end this one while its load is under way.
         let now = crate::identity::now_ms();
         let _ = self
             .store
-            .set_state(user, run, "queued", Some("no-model"), now);
-        for model in candidates {
-            let result = tokio::select! {
-                r = loader.load(&model) => r,
-                _ = cancel.changed() => return Err(Stop::Cancelled),
-                () = self.revoked(user, run) => return Err(Stop::Cancelled),
-            };
-            let outcome = match result {
-                LoadResult::Loaded => "ok",
-                LoadResult::Busy => "busy",
-                LoadResult::Refused => "refused",
-            };
-            self.audit(user, Some(run), "system", "model.load", outcome, None);
-            match result {
-                LoadResult::Loaded => return Ok(Some(model)),
-                LoadResult::Busy => return Ok(None),
-                LoadResult::Refused => {}
+            .set_state(user, run, "queued", Some("loading"), now);
+        let tries = async {
+            for model in candidates {
+                let result = tokio::select! {
+                    r = loader.load(&model) => r,
+                    _ = cancel.changed() => return Err(Stop::Cancelled),
+                    () = self.revoked(user, run) => return Err(Stop::Cancelled),
+                };
+                let outcome = match result {
+                    LoadResult::Loaded => "ok",
+                    LoadResult::Busy => "busy",
+                    LoadResult::Refused => "refused",
+                };
+                self.audit(user, Some(run), "system", "model.load", outcome, None);
+                match result {
+                    LoadResult::Loaded => return Ok(Some(model)),
+                    LoadResult::Busy => return Ok(None),
+                    LoadResult::Refused => {}
+                }
             }
-        }
-        Err(Stop::Failed("load-failed"))
+            Err(Stop::Failed("load-failed"))
+        };
+        tokio::time::timeout(left, tries)
+            .await
+            .unwrap_or(Err(Stop::Failed("no-model")))
     }
 
     /// Resolves when the run's account is no longer allowed (or is paused) or the run ended: read
@@ -2454,7 +2500,7 @@ fn schedule_tick(
 
 fn start_scheduled(svc: &Arc<Service>, due: &crate::agent_schedules::Due) -> &'static str {
     let made = if due.kind == "brief" {
-        svc.create(&due.user, "Scheduled briefing")
+        svc.create_triggered(&due.user, "Scheduled briefing", "schedule")
     } else {
         let (channel, channel_context) = match due.channel.as_deref() {
             Some(ch_name) if !ch_name.is_empty() => {
@@ -2848,6 +2894,12 @@ mod task_tests {
             a.allowed_users.push("alice".to_owned());
         });
         // Seed a finished run in another channel (#finance) to prove task runs NEVER gather/leak it.
+        store
+            .create_channel_with("alice", "finance", "Money.", 1)
+            .unwrap();
+        store
+            .create_channel_with("alice", "ops", "Ops.", 1)
+            .unwrap();
         let (fin_id, _) = store
             .create_run_with("alice", "task", "manual", "finance", "Secret finance budget", 1_700_000_000_000, true, false)
             .unwrap()
@@ -2968,6 +3020,7 @@ mod task_tests {
             channel: Some("ops".to_owned()),
             channel_context: None,
         };
+        store.create_channel_with("alice", "ops", "Ops.", 1).unwrap();
         let run_id = svc.create_task("alice", "Ops check", spec).unwrap().unwrap();
         for _ in 0..100 {
             if store.run("alice", &run_id).unwrap().is_some_and(|r| !r.active()) {
@@ -3043,6 +3096,9 @@ mod task_tests {
             Some(dir.path().join("agents.lock")),
         );
         // Create a kind="task" row in #ops directly WITHOUT writing task.json, then spawn it.
+        store
+            .create_channel_with("alice", "ops", "Ops.", 1)
+            .unwrap();
         let (run_id, _) = store
             .create_run_with("alice", "task", "manual", "ops", "Missing spec task", 1_700_000_000_000, true, true)
             .unwrap()
