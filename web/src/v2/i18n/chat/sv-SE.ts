@@ -378,6 +378,7 @@ export const SV_SE_CHAT: Record<ChatKey, string> = {
   "chat.routing.reason.remembered": "du tillät moln för den här chatten",
   "chat.scope.title": "Vad noevia gav modellen för det här svaret",
   "chat.scope.using": "Använder: {tools}",
+  "chat.scope.available": "Tillgängliga verktyg: {tools}",
   "chat.answeredBy.cloud": "Besvarat av molnet",
   "chat.answeredBy.cloudTitle": "Det här svaret kom från {label}, en molntjänst.",
   "chat.overflow.busyUsing": "Upptagen, använder {label}",

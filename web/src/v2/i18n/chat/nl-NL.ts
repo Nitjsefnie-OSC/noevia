@@ -378,6 +378,7 @@ export const NL_NL_CHAT: Record<ChatKey, string> = {
   "chat.routing.reason.remembered": "je hebt cloud toegestaan voor deze chat",
   "chat.scope.title": "Wat noevia het model voor dit antwoord meegaf",
   "chat.scope.using": "Gebruikt: {tools}",
+  "chat.scope.available": "Beschikbare hulpmiddelen: {tools}",
   "chat.answeredBy.cloud": "Beantwoord door de cloud",
   "chat.answeredBy.cloudTitle": "Dit antwoord kwam van {label}, een clouddienst.",
   "chat.overflow.busyUsing": "Bezet, gebruikt {label}",

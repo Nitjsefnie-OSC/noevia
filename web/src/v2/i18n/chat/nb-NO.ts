@@ -378,6 +378,7 @@ export const NB_NO_CHAT: Record<ChatKey, string> = {
   "chat.routing.reason.remembered": "du tillot sky for denne chatten",
   "chat.scope.title": "Hva noevia ga modellen for dette svaret",
   "chat.scope.using": "Bruker: {tools}",
+  "chat.scope.available": "Tilgjengelige verktøy: {tools}",
   "chat.answeredBy.cloud": "Besvart av skyen",
   "chat.answeredBy.cloudTitle": "Dette svaret kom fra {label}, en skytjeneste.",
   "chat.overflow.busyUsing": "Opptatt, bruker {label}",

@@ -377,6 +377,7 @@ export const EN_GB_CHAT = {
   "chat.routing.reason.remembered": "you allowed cloud for this chat",
   "chat.scope.title": "What noevia gave the model for this reply",
   "chat.scope.using": "Using: {tools}",
+  "chat.scope.available": "Tools available: {tools}",
   "chat.answeredBy.cloud": "Answered by cloud",
   "chat.answeredBy.cloudTitle": "This reply came from {label}, a cloud service.",
   "chat.overflow.busyUsing": "Busy, using {label}",

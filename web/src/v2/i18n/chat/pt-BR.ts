@@ -378,6 +378,7 @@ export const PT_BR_CHAT: Record<ChatKey, string> = {
   "chat.routing.reason.remembered": "você permitiu a nuvem neste chat",
   "chat.scope.title": "O que a noevia deu ao modelo para esta resposta",
   "chat.scope.using": "Usando: {tools}",
+  "chat.scope.available": "Ferramentas disponíveis: {tools}",
   "chat.answeredBy.cloud": "Respondido pela nuvem",
   "chat.answeredBy.cloudTitle": "Esta resposta veio de {label}, um serviço em nuvem.",
   "chat.overflow.busyUsing": "Ocupado, usando {label}",
