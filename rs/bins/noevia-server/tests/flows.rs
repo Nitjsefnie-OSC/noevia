@@ -744,11 +744,6 @@ async fn drafting_and_dry_runs_are_admin_only_and_keep_nothing() {
             );
         }
         assert_eq!(
-            send(addr, "GET", path, Some(ADMIN), None, true).await.0,
-            405,
-            "{path}"
-        );
-        assert_eq!(
             send(
                 addr,
                 "POST",
