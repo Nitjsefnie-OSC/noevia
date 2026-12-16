@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle, Archive, ArrowDown, ArrowUp, Bot, Brain, Check, Cpu, Database, Globe, GripVertical, HardDriveDownload, Info, Keyboard, KeyRound, LayoutDashboard,
   MessageSquare, Monitor, Moon, Palette, PenLine, Plug, Puzzle, RotateCcw, Server, Shield, SlidersHorizontal, Smartphone, Sparkles, Sun, ToggleRight, User, Users,
@@ -830,16 +830,27 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
   const pageTitle = isMobile ? groupLabel(activeGroup) : pageLabel(view.page);
   const appearancePage = isMobile ? activeGroup === 'appearance' : view.page === 'Appearance' || view.page === 'Layout';
 
+  // Keeps the open page's entry inside the list's own scroll box (scrollIntoView would move the boxes above it too).
+  const revealCurrent = useCallback((list: HTMLElement | null) => {
+    const current = list?.querySelector('[aria-current="page"]');
+    if (!list || !current) return;
+    const box = list.getBoundingClientRect();
+    const item = current.getBoundingClientRect();
+    // One more row beyond it, so it is plain that the list goes on.
+    if (item.bottom > box.bottom) list.scrollTop += item.bottom - box.bottom + item.height;
+    else if (item.top < box.top) list.scrollTop -= box.top - item.top + item.height;
+  }, [view.page]);
+
   const sidebar = (
     <div className="snav-col">
       {searchBar}
-      <nav aria-label={t('settings.pagesNav')} className="snav">
+      <nav ref={revealCurrent} aria-label={t('settings.pagesNav')} className="snav">
         {SETTINGS_GROUPS.map((g) => {
           const shown = pageMatches.filter((m) => g.pages.includes(m.page));
           if (!shown.length) return null;
           return (
             <div key={g.id} role="group" aria-labelledby={`settings-group-${g.id}`} data-settings-group={g.id} className="snav-group">
-              <p id={`settings-group-${g.id}`} className="grp">{t(`settings.group.${g.id}` as V2Key)}</p>
+              <p id={`settings-group-${g.id}`} className={cn('grp', g.id === 'general' && 'sr-only')}>{t(`settings.group.${g.id}` as V2Key)}</p>
               {shown.map(({ page, via }) => {
                 const Icon = PAGE_ICONS[page];
                 const id = settingsSlug(page);
