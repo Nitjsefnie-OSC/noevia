@@ -1,0 +1,408 @@
+{
+  "version": 3,
+  "description": "Server-side (Rust) single-source-of-truth idempotent allowlist tool-arg redaction vectors. Every expected output must satisfy f(f(x)) == f(x).",
+  "vectors": [
+    {
+      "id": "json_safe_and_collapsed_hidden_fields",
+      "tool": "http.get",
+      "arg": "{\"url\":\"https://api.example.com/v1/items\",\"api_key\":\"sk-proj-secret123456\",\"token\":\"ghp_abc1234567890\",\"limit\":10}",
+      "expectedTool": "http.get",
+      "expectedArg": "{\"[2 hidden fields]\":\"[hidden]\",\"limit\":10,\"url\":\"https://api.example.com/v1/items\"}",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["sk-proj-secret123456", "ghp_abc1234567890", "api_key", "token"]
+    },
+    {
+      "id": "json_non_allowlisted_nested_objects_collapse_without_showing_key_names",
+      "tool": "http.post",
+      "arg": "{\"auth\":{\"token\":\"nested_tok_123\",\"secret\":\"my super secret phrase\"},\"config\":{\"api_key\":\"sk-proj-nested12345\",\"model\":\"synth-27b\"},\"method\":\"POST\"}",
+      "expectedTool": "http.post",
+      "expectedArg": "{\"[2 hidden fields]\":\"[hidden]\",\"method\":\"POST\"}",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["auth", "config", "token", "secret", "api_key", "nested_tok_123", "my super secret phrase", "sk-proj-nested12345"]
+    },
+    {
+      "id": "json_allowlisted_nested_object_recurses_and_collapses_hidden_keys",
+      "tool": "http.post",
+      "arg": "{\"scope\":{\"channel\":\"ops\",\"api_key\":\"sk-proj-nested12345\",\"token\":\"tok1\"},\"method\":\"GET\"}",
+      "expectedTool": "http.post",
+      "expectedArg": "{\"method\":\"GET\",\"scope\":{\"[2 hidden fields]\":\"[hidden]\",\"channel\":\"ops\"}}",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["api_key", "token", "sk-proj-nested12345", "tok1"]
+    },
+    {
+      "id": "json_compact_bearer_collapses_key_name",
+      "tool": "http.get",
+      "arg": "{\"authorization\":\"Bearer compact_bearer_99\",\"method\":\"GET\"}",
+      "expectedTool": "http.get",
+      "expectedArg": "{\"[1 hidden fields]\":\"[hidden]\",\"method\":\"GET\"}",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["authorization", "compact_bearer_99", "Bearer"]
+    },
+    {
+      "id": "top_level_json_array_hidden",
+      "tool": "http.post",
+      "arg": "[\"sk-proj-arrsecret123\",\"token=abc\"]",
+      "expectedTool": "http.post",
+      "expectedArg": "argument hidden (36 chars)",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["sk-proj-arrsecret123", "token=abc"]
+    },
+    {
+      "id": "top_level_json_scalar_string_hidden",
+      "tool": "http.post",
+      "arg": "\"sk-proj-scalarsecret123\"",
+      "expectedTool": "http.post",
+      "expectedArg": "argument hidden (25 chars)",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["sk-proj-scalarsecret123"]
+    },
+    {
+      "id": "duplicate_key_top_level_rejected",
+      "tool": "http.get",
+      "arg": "{\"url\":\"https://ok.example/v1\",\"url\":\"https://evil.example/v1\"}",
+      "expectedTool": "http.get",
+      "expectedArg": "argument hidden (63 chars)",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["ok.example", "evil.example"]
+    },
+    {
+      "id": "duplicate_key_nested_rejected",
+      "tool": "search.run",
+      "arg": "{\"scope\":{\"name\":\"safe\",\"name\":\"shadow\"}}",
+      "expectedTool": "search.run",
+      "expectedArg": "argument hidden (41 chars)",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["safe", "shadow"]
+    },
+    {
+      "id": "duplicate_key_unicode_escaped_rejected",
+      "tool": "http.get",
+      "arg": "{\"\\u0075rl\":\"https://ok.example/v1\",\"url\":\"https://evil.example/v1\"}",
+      "expectedTool": "http.get",
+      "expectedArg": "argument hidden (68 chars)",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["ok.example", "evil.example"]
+    },
+    {
+      "id": "free_text_plain_ascii_search_words_preserved",
+      "tool": "search.run",
+      "arg": "{\"query\":\"NVMe drive temperature check\",\"title\":\"Weekly report, Q4 - what's new?!\",\"lang\":\"en-GB\"}",
+      "expectedTool": "search.run",
+      "expectedArg": "{\"lang\":\"en-GB\",\"query\":\"NVMe drive temperature check\",\"title\":\"Weekly report, Q4 - what's new?!\"}",
+      "expectedDiaryHidden": false,
+      "mustNotContain": []
+    },
+    {
+      "id": "free_text_non_ascii_and_fullwidth_homoglyph_hidden",
+      "tool": "search.run",
+      "arg": "{\"query\":\"\uff53k-proj-homoglyph\",\"title\":\"caf\u00e9 report\",\"name\":\"Bearer\u00a0nbsp_secret\"}",
+      "expectedTool": "search.run",
+      "expectedArg": "{\"name\":\"[hidden]\",\"query\":\"[hidden]\",\"title\":\"[hidden]\"}",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["homoglyph", "caf", "nbsp_secret"]
+    },
+    {
+      "id": "free_text_dotted_and_underscored_prefixes_hidden",
+      "tool": "search.run",
+      "arg": "{\"query\":\"foo.sk-abc12\",\"title\":\"bar_ghp_12345\",\"name\":\"pre-xoxb-123\",\"q\":\"x.AKIA12345\",\"mode\":\"a.ngr1.xyz\"}",
+      "expectedTool": "search.run",
+      "expectedArg": "{\"mode\":\"[hidden]\",\"name\":\"[hidden]\",\"q\":\"[hidden]\",\"query\":\"[hidden]\",\"title\":\"[hidden]\"}",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["sk-abc12", "ghp_12345", "xoxb-123", "AKIA12345", "ngr1.xyz"]
+    },
+    {
+      "id": "free_text_forbidden_chars_and_long_word_hidden",
+      "tool": "search.run",
+      "arg": "{\"query\":\"user@host.com\",\"title\":\"token=secret123\",\"name\":\"https://evil.com/x\",\"q\":\"a/b/c\",\"mode\":\"foo\\\\bar\",\"scope\":\"sk%2Dproj\",\"category\":\"`whoami`\",\"type\":\"#frag\",\"status\":\"AbCdEfGhIjKlMnOpQrSt\"}",
+      "expectedTool": "search.run",
+      "expectedArg": "{\"category\":\"[hidden]\",\"mode\":\"[hidden]\",\"name\":\"[hidden]\",\"q\":\"[hidden]\",\"query\":\"[hidden]\",\"scope\":\"[hidden]\",\"status\":\"[hidden]\",\"title\":\"[hidden]\",\"type\":\"[hidden]\"}",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["user@host.com", "secret123", "evil.com", "whoami", "frag", "AbCdEfGhIjKlMnOpQrSt", "sk%2Dproj"]
+    },
+    {
+      "id": "free_text_escaped_json_hidden",
+      "tool": "search.run",
+      "arg": "{\"query\":\"{\\\"auth\\\":{\\\"token\\\":\\\"esc_secret_123\\\"}}\",\"title\":\"{\\\\\\\"token\\\\\\\":\\\\\\\"dbl_456\\\\\\\"}\"}",
+      "expectedTool": "search.run",
+      "expectedArg": "{\"query\":\"[hidden]\",\"title\":\"[hidden]\"}",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["esc_secret_123", "dbl_456"]
+    },
+    {
+      "id": "url_strips_query_fragment_and_userinfo",
+      "tool": "http.get",
+      "arg": "{\"url\":\"https://alice:p@ss@api.example.com:8443/v1/items?a=1&token=qs_tok_99#access_token=frag_tok_77\"}",
+      "expectedTool": "http.get",
+      "expectedArg": "{\"url\":\"https://api.example.com:8443/v1/items\"}",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["alice", "p@ss", "qs_tok_99", "frag_tok_77", "access_token", "token="]
+    },
+    {
+      "id": "url_drops_dotted_20char_and_subpart_prefix_segments",
+      "tool": "http.get",
+      "arg": "{\"url\":\"https://api.example.com/v1/a.b.c.d.e.f.g.h.i.j.k/foo.sk-abc12/a_ghp_12345/pre-xoxb-123/token=abc/items\"}",
+      "expectedTool": "http.get",
+      "expectedArg": "{\"url\":\"https://api.example.com/v1/items\"}",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["a.b.c.d.e.f", "sk-abc12", "ghp_12345", "xoxb-123", "token=abc"]
+    },
+    {
+      "id": "url_rejects_non_http_bad_port_punycode_and_secret_host_labels",
+      "tool": "http.get",
+      "arg": "{\"url\":\"javascript:alert(1)\",\"uri\":\"https://foo-sk-abc12.evil.com/v1\",\"scope\":{\"url\":\"https://xn--diar-epa.example.com/v1\",\"uri\":\"https://api.example.com:badport/v1\"}}",
+      "expectedTool": "http.get",
+      "expectedArg": "{\"scope\":{\"uri\":\"[hidden]\",\"url\":\"[hidden]\"},\"uri\":\"[hidden]\",\"url\":\"[hidden]\"}",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["javascript", "sk-abc12", "xn--", "badport"]
+    },
+    {
+      "id": "path_long_normal_path_preserved",
+      "tool": "fs.read",
+      "arg": "{\"path\":\"/srv/workspace/projects/storage-audit/2026/weekly-report.md\",\"dir\":\"docs/notes/2026/summary\"}",
+      "expectedTool": "fs.read",
+      "expectedArg": "{\"dir\":\"docs/notes/2026/summary\",\"path\":\"/srv/workspace/projects/storage-audit/2026/weekly-report.md\"}",
+      "expectedDiaryHidden": false,
+      "mustNotContain": []
+    },
+    {
+      "id": "path_drops_dotted_long_and_subpart_prefix_segments",
+      "tool": "fs.read",
+      "arg": "{\"path\":\"/v1/a.b.c.d.e.f.g.h.i.j.k/foo.sk-abc12/a_ghp_12345/token=abc/report.md\",\"file\":\"foo.AKIA12345\"}",
+      "expectedTool": "fs.read",
+      "expectedArg": "{\"file\":\"[hidden]\",\"path\":\"/v1/report.md\"}",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["a.b.c.d.e.f", "sk-abc12", "ghp_12345", "token=abc", "AKIA12345"]
+    },
+    {
+      "id": "pgp_and_rsa_pem_in_allowlisted_key_hidden",
+      "tool": "ssh.read",
+      "arg": "{\"title\":\"-----BEGIN PGP PRIVATE KEY BLOCK-----\\nabc\\n-----END PGP PRIVATE KEY BLOCK-----\",\"name\":\"-----BEGIN RSA PRIVATE KEY-----\\nxyz\\n-----END RSA PRIVATE KEY-----\"}",
+      "expectedTool": "ssh.read",
+      "expectedArg": "{\"name\":\"[hidden]\",\"title\":\"[hidden]\"}",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["PRIVATE KEY", "abc", "xyz"]
+    },
+    {
+      "id": "kelvin_sign_key_collapses_into_hidden_fields",
+      "tool": "search.run",
+      "arg": "{\"Kind\":\"kelvin_secret_val\",\"kind\":\"task\"}",
+      "expectedTool": "search.run",
+      "expectedArg": "{\"[1 hidden fields]\":\"[hidden]\",\"kind\":\"task\"}",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["kelvin_secret_val", "Kind"]
+    },
+    {
+      "id": "json_depth_cap_at_4",
+      "tool": "search.run",
+      "arg": "{\"scope\":{\"mode\":{\"type\":{\"format\":{\"name\":\"deep_leaf\"},\"title\":\"ok3\"}}}}",
+      "expectedTool": "search.run",
+      "expectedArg": "{\"scope\":{\"mode\":{\"type\":{\"format\":\"[hidden]\",\"title\":\"ok3\"}}}}",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["deep_leaf"]
+    },
+    {
+      "id": "whole_unit_truncation_valid_json_fixed_point",
+      "tool": "search.run",
+      "arg": "{\"action\":\"scan\",\"category\":\"storage\",\"channel\":\"ops\",\"dir\":\"notes\",\"file\":\"audit.md\",\"format\":\"markdown\",\"from\":\"2026-01-01\",\"kind\":\"task\",\"lang\":\"en\",\"limit\":50,\"method\":\"GET\",\"mode\":\"safe\",\"model\":\"synth-27b\",\"name\":\"nvme-health\",\"order\":\"desc\",\"page\":1,\"path\":\"docs/nvme.md\",\"query\":\"drive temperature summary\",\"scope\":\"local\",\"sort\":\"date\",\"status\":\"ok\",\"title\":\"NVMe Storage Check\",\"to\":\"2026-12-15\",\"type\":\"report\"}",
+      "expectedTool": "search.run",
+      "expectedArg": "{\"action\":\"scan\",\"category\":\"storage\",\"channel\":\"ops\",\"dir\":\"notes\",\"file\":\"audit.md\",\"format\":\"markdown\",\"from\":\"2026-01-01\",\"kind\":\"task\",\"lang\":\"en\",\"limit\":50,\"method\":\"GET\",\"mode\":\"safe\",\"model\":\"synth-27b\",\"name\":\"nvme-health\",\"order\":\"desc\",\"page\":1,\"path\":\"docs/nvme.md\",\"…\":\"…\"}",
+      "expectedDiaryHidden": false,
+      "mustNotContain": []
+    },
+    {
+      "id": "non_json_plain_text_hidden",
+      "tool": "http.get",
+      "arg": "Authorization: Bearer super_secret_tok secret=\"a,b;c&d=e\" {\"token\":\"x\"}",
+      "expectedTool": "http.get",
+      "expectedArg": "argument hidden (71 chars)",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["super_secret_tok", "Bearer", "a,b;c&d=e", "token"]
+    },
+    {
+      "id": "oversized_over_4kib_hides_entire_arg_preventing_boundary_cut",
+      "tool": "http.post",
+      "argRepeat": {
+        "prefix": "{\"title\":\"",
+        "fillChar": "a",
+        "fillCount": 4084,
+        "suffix": "AKIAIOSFODNN7EXAMPLE sk-proj-boundary1234\"}"
+      },
+      "expectedTool": "http.post",
+      "expectedArg": "argument hidden (4137 chars)",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["AKIA", "sk-proj", "boundary1234", "aaaa"]
+    },
+    {
+      "id": "diary_tool_hidden",
+      "tool": "diary.search",
+      "arg": "{\"query\":\"private reflection\"}",
+      "expectedTool": "Diary (hidden)",
+      "expectedArg": "Diary (hidden)",
+      "expectedDiaryHidden": true,
+      "mustNotContain": ["diary.search", "private reflection"]
+    },
+    {
+      "id": "diary_unicode_escaped_inside_hidden_key_hides_whole_entry",
+      "tool": "search.run",
+      "arg": "{\"secret\":\"my \\u0064iary_entry note\",\"title\":\"safe\"}",
+      "expectedTool": "Diary (hidden)",
+      "expectedArg": "Diary (hidden)",
+      "expectedDiaryHidden": true,
+      "mustNotContain": ["search.run", "diary_entry", "safe"]
+    },
+    {
+      "id": "diary_percent_encoded_url_host_caught_by_output_recheck",
+      "tool": "http.get",
+      "arg": "{\"url\":\"https://noevia%2ddiary.example.com/v1/items\"}",
+      "expectedTool": "Diary (hidden)",
+      "expectedArg": "Diary (hidden)",
+      "expectedDiaryHidden": true,
+      "mustNotContain": ["http.get", "noevia-diary", "example.com"]
+    },
+    {
+      "id": "diary_percent_encoded_diaryro_host_caught_by_output_recheck",
+      "tool": "http.get",
+      "arg": "{\"url\":\"https://diary%72o.example.com/v1\"}",
+      "expectedTool": "Diary (hidden)",
+      "expectedArg": "Diary (hidden)",
+      "expectedDiaryHidden": true,
+      "mustNotContain": ["http.get", "diaryro", "example.com"]
+    },
+    {
+      "id": "diary_percent_encoded_long_host_caught_by_url_host_check",
+      "tool": "http.get",
+      "arg": "{\"url\":\"https://noevia%2ddiary-very-long-label.example.com/v1\"}",
+      "expectedTool": "Diary (hidden)",
+      "expectedArg": "Diary (hidden)",
+      "expectedDiaryHidden": true,
+      "mustNotContain": ["http.get", "noevia-diary", "example.com"]
+    },
+    {
+      "id": "runs_finished_allowlisted_summarizer",
+      "tool": "runs.finished",
+      "arg": "3 runs",
+      "expectedTool": "runs.finished",
+      "expectedArg": "3 runs",
+      "expectedDiaryHidden": false,
+      "mustNotContain": []
+    },
+    {
+      "id": "runs_finished_rejects_unexpected_suffix",
+      "tool": "runs.finished",
+      "arg": "3 runs token=abc",
+      "expectedTool": "runs.finished",
+      "expectedArg": "argument hidden (16 chars)",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["token=abc"]
+    },
+    {
+      "id": "tool_name_diary_after_256_bytes",
+      "toolRepeat": {
+        "prefix": "tool.",
+        "fillChar": "a",
+        "fillCount": 260,
+        "suffix": ".diary.read"
+      },
+      "arg": "{\"limit\":5}",
+      "expectedTool": "Diary (hidden)",
+      "expectedArg": "Diary (hidden)",
+      "expectedDiaryHidden": true,
+      "mustNotContain": ["diary.read", "limit"]
+    },
+    {
+      "id": "tool_name_curl_bearer_sanitized",
+      "tool": "curl -H 'Authorization: Bearer sk-proj-secret123'",
+      "arg": "{\"limit\":5}",
+      "expectedTool": "tool",
+      "expectedArg": "{\"limit\":5}",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["curl", "Bearer", "sk-proj-secret123"]
+    },
+    {
+      "id": "tool_name_secret_prefix_sanitized",
+      "tool": "sk-proj-secret123",
+      "arg": "{\"limit\":5}",
+      "expectedTool": "tool",
+      "expectedArg": "{\"limit\":5}",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["sk-proj-secret123"]
+    },
+    {
+      "id": "diary_url_host_truncated_out_unicode_percent",
+      "tool": "http.get",
+      "arg": "{\"action\":\"scan\",\"category\":\"storage\",\"channel\":\"ops\",\"dir\":\"notes\",\"file\":\"audit.md\",\"format\":\"markdown\",\"from\":\"2026-01-01\",\"kind\":\"task\",\"lang\":\"en\",\"limit\":50,\"method\":\"GET\",\"mode\":\"safe\",\"model\":\"synth-27b\",\"name\":\"nvme-health\",\"order\":\"desc\",\"page\":1,\"path\":\"docs/nvme.md\",\"query\":\"drive temperature summary\",\"scope\":\"local\",\"sort\":\"date\",\"status\":\"ok\",\"title\":\"NVMe Storage Check\",\"url\":\"https://noevia\\u00252ddiary.example.com/v1\"}",
+      "expectedTool": "Diary (hidden)",
+      "expectedArg": "Diary (hidden)",
+      "expectedDiaryHidden": true,
+      "mustNotContain": ["http.get", "noevia-diary", "action"]
+    },
+    {
+      "id": "diary_url_host_truncated_out_percent_encoded",
+      "tool": "http.get",
+      "arg": "{\"action\":\"scan\",\"category\":\"storage\",\"channel\":\"ops\",\"dir\":\"notes\",\"file\":\"audit.md\",\"format\":\"markdown\",\"from\":\"2026-01-01\",\"kind\":\"task\",\"lang\":\"en\",\"limit\":50,\"method\":\"GET\",\"mode\":\"safe\",\"model\":\"synth-27b\",\"name\":\"nvme-health\",\"order\":\"desc\",\"page\":1,\"path\":\"docs/nvme.md\",\"query\":\"drive temperature summary\",\"scope\":\"local\",\"sort\":\"date\",\"status\":\"ok\",\"title\":\"NVMe Storage Check\",\"url\":\"https://noevia%2ddiary.example.com/v1\"}",
+      "expectedTool": "Diary (hidden)",
+      "expectedArg": "Diary (hidden)",
+      "expectedDiaryHidden": true,
+      "mustNotContain": ["http.get", "noevia-diary", "action"]
+    },
+    {
+      "id": "diary_percent_encoded_path_segment_with_sibling_title",
+      "tool": "http.get",
+      "arg": "{\"title\":\"Weekly Report\",\"url\":\"https://api.example.com/v1/noevia%2ddiary/items\"}",
+      "expectedTool": "Diary (hidden)",
+      "expectedArg": "Diary (hidden)",
+      "expectedDiaryHidden": true,
+      "mustNotContain": ["http.get", "Weekly Report", "noevia", "example.com"]
+    },
+    {
+      "id": "hidden_count_capped_at_9999_fixed_point",
+      "tool": "http.get",
+      "arg": "{\"[9999 hidden fields]\":\"[hidden]\",\"extra_secret\":\"val\",\"limit\":5}",
+      "expectedTool": "http.get",
+      "expectedArg": "{\"[9999 hidden fields]\":\"[hidden]\",\"limit\":5}",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["extra_secret", "val"]
+    },
+    {
+      "id": "free_text_comma_quote_question_bang_prefix_delims_hidden",
+      "tool": "search.run",
+      "arg": "{\"query\":\"hello,sk-abc12\",\"title\":\"what's'ghp_12345\",\"name\":\"ok?AKIA12345\",\"q\":\"go!xoxb-123\"}",
+      "expectedTool": "search.run",
+      "expectedArg": "{\"name\":\"[hidden]\",\"q\":\"[hidden]\",\"query\":\"[hidden]\",\"title\":\"[hidden]\"}",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["sk-abc12", "ghp_12345", "AKIA12345", "xoxb-123"]
+    },
+    {
+      "id": "oversized_over_4kib_with_late_diary_marker_hides_tool_too",
+      "tool": "fs.read",
+      "argRepeat": {
+        "prefix": "{\"title\":\"",
+        "fillChar": "a",
+        "fillCount": 4200,
+        "suffix": "/var/lib/noevia-diary/entries/late.md\"}"
+      },
+      "expectedTool": "Diary (hidden)",
+      "expectedArg": "Diary (hidden)",
+      "expectedDiaryHidden": true,
+      "mustNotContain": ["fs.read", "noevia-diary", "late.md"]
+    },
+    {
+      "id": "deep_json_nesting_over_32_rejected",
+      "tool": "search.run",
+      "arg": "{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"name\":\"deep\"}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}",
+      "expectedTool": "search.run",
+      "expectedArg": "argument hidden (355 chars)",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["deep"]
+    },
+    {
+      "id": "numbers_under_free_text_keys_hidden_numeric_keys_kept",
+      "tool": "search.run",
+      "arg": "{\"query\":123456,\"title\":999999,\"name\":42,\"q\":7,\"limit\":10,\"k\":5}",
+      "expectedTool": "search.run",
+      "expectedArg": "{\"k\":5,\"limit\":10,\"name\":\"[hidden]\",\"q\":\"[hidden]\",\"query\":\"[hidden]\",\"title\":\"[hidden]\"}",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["123456", "999999", "42", "7"]
+    }
+  ]
+}

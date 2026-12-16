@@ -297,6 +297,15 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         (Method::POST, ["runs", id, "attachments"]) => {
             attachments_upload(svc, user, (*id).to_owned(), body).await
         }
+        (Method::GET, ["runs", id, "outputs"]) => {
+            run_outputs_list(svc, user, (*id).to_owned()).await
+        }
+        (Method::GET, ["runs", id, "outputs", name]) => {
+            run_output_download(svc, user, (*id).to_owned(), (*name).to_owned()).await
+        }
+        (Method::POST, ["runs", id, "steer"]) => {
+            run_steer(svc, user, (*id).to_owned(), body).await
+        }
         (Method::GET, ["settings"]) => settings_get(svc, user).await,
         (Method::PUT, ["settings"]) => settings_put(svc, user, body).await,
         (Method::POST, ["stop"]) => stop(svc, user, body).await,
@@ -488,23 +497,1057 @@ fn steps(run: &Run, events: &[server_agents::Event]) -> Vec<Value> {
         .collect()
 }
 
-/// v2 TOOL_LOG: one entry per call, `ok` null while it runs.
+const DIARY_PLACEHOLDER: &str = "Diary (hidden)";
+const REDACT_SCAN_MAX_BYTES: usize = 4096;
+const MAX_JSON_DEPTH: usize = 4;
+const MAX_PARSE_JSON_DEPTH: usize = 32;
+const MAX_DISPLAY_CHARS: usize = 320;
+const MAX_ARRAY_ITEMS: usize = 6;
+
+const DIARY_ARG_NEEDLES: &[&[u8]] = &[
+    b"/var/lib/noevia-diary",
+    b"noevia-diary",
+    b"diaryro",
+    b"diary_entry",
+    b"diary-entry",
+];
+
+fn is_safe_display_key(key_lower: &str) -> bool {
+    matches!(
+        key_lower,
+        "action"
+            | "category"
+            | "channel"
+            | "channel_id"
+            | "channelid"
+            | "count"
+            | "days"
+            | "dir"
+            | "file"
+            | "filename"
+            | "format"
+            | "from"
+            | "hours"
+            | "id"
+            | "k"
+            | "kind"
+            | "lang"
+            | "language"
+            | "limit"
+            | "locale"
+            | "max"
+            | "method"
+            | "min"
+            | "mode"
+            | "model"
+            | "name"
+            | "offset"
+            | "order"
+            | "page"
+            | "page_id"
+            | "pageid"
+            | "path"
+            | "q"
+            | "query"
+            | "run_id"
+            | "runid"
+            | "scope"
+            | "since"
+            | "sort"
+            | "space_id"
+            | "spaceid"
+            | "status"
+            | "title"
+            | "to"
+            | "type"
+            | "until"
+            | "uri"
+            | "url"
+    )
+}
+
+fn is_url_key(key_lower: &str) -> bool {
+    matches!(key_lower, "url" | "uri")
+}
+
+fn is_path_key(key_lower: &str) -> bool {
+    matches!(key_lower, "path" | "file" | "filename" | "dir")
+}
+
+fn is_numeric_key(key_lower: &str) -> bool {
+    matches!(
+        key_lower,
+        "limit" | "offset" | "count" | "page" | "days" | "hours" | "max" | "min" | "k"
+    )
+}
+
+/// Bounded, zero-allocation ASCII case-insensitive byte substring search.
+fn contains_ascii_ci_bounded(haystack: &str, needle_lower: &[u8], max_bytes: usize) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    let bytes = haystack.as_bytes();
+    let end = bytes.len().min(max_bytes);
+    let Some(window_src) = bytes.get(..end) else {
+        return false;
+    };
+    if window_src.len() < needle_lower.len() {
+        return false;
+    }
+    window_src.windows(needle_lower.len()).any(|w| {
+        w.iter()
+            .zip(needle_lower.iter())
+            .all(|(a, b)| a.to_ascii_lowercase() == *b)
+    })
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Bounded lossy UTF-8 percent-decoding for Diary detection (scans at most `max_bytes`).
+fn percent_decode_bounded_lossy(raw: &str, max_bytes: usize) -> String {
+    let bytes = raw.as_bytes();
+    let end = bytes.len().min(max_bytes);
+    let mut out = Vec::with_capacity(end);
+    let mut i = 0usize;
+    while i < end {
+        if bytes.get(i) == Some(&b'%') && i + 2 < end {
+            if let (Some(h1), Some(h2)) = (
+                bytes.get(i + 1).copied().and_then(hex_val),
+                bytes.get(i + 2).copied().and_then(hex_val),
+            ) {
+                out.push((h1 << 4) | h2);
+                i += 3;
+                continue;
+            }
+        }
+        if let Some(&b) = bytes.get(i) {
+            out.push(b);
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn touches_diary_text_full(s: &str) -> bool {
+    DIARY_ARG_NEEDLES
+        .iter()
+        .any(|needle| contains_ascii_ci_bounded(s, needle, s.len()))
+}
+
+fn touches_diary_text(s: &str) -> bool {
+    DIARY_ARG_NEEDLES
+        .iter()
+        .any(|needle| contains_ascii_ci_bounded(s, needle, REDACT_SCAN_MAX_BYTES))
+}
+
+fn touches_diary(tool: Option<&str>, arg: Option<&str>) -> bool {
+    if let Some(t) = tool {
+        if contains_ascii_ci_bounded(t, b"diary", REDACT_SCAN_MAX_BYTES) {
+            return true;
+        }
+    }
+    if let Some(a) = arg {
+        // Zero-allocation scan over full raw arg catches late Diary markers even when arg > 4 KiB.
+        if touches_diary_text_full(a) {
+            return true;
+        }
+        if a.as_bytes().iter().take(REDACT_SCAN_MAX_BYTES).any(|&b| b == b'%') {
+            let decoded = percent_decode_bounded_lossy(a, REDACT_SCAN_MAX_BYTES);
+            if touches_diary_text(&decoded) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn json_contains_diary(val: &Value) -> bool {
+    match val {
+        Value::String(s) => touches_diary_text(s),
+        Value::Array(arr) => arr.iter().any(json_contains_diary),
+        Value::Object(map) => map
+            .iter()
+            .any(|(k, v)| touches_diary_text(k) || json_contains_diary(v)),
+        _ => false,
+    }
+}
+
+fn contains_pem(s: &str) -> bool {
+    contains_ascii_ci_bounded(s, b"-----begin", REDACT_SCAN_MAX_BYTES)
+        && contains_ascii_ci_bounded(s, b"private key", REDACT_SCAN_MAX_BYTES)
+}
+
+fn contains_percent_encoded(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    bytes.windows(3).any(|w| {
+        matches!(w, [b'%', h1, h2] if h1.is_ascii_hexdigit() && h2.is_ascii_hexdigit())
+    })
+}
+
+fn is_token_run_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'+' | b'/' | b'=' | b'-')
+}
+
+fn has_known_secret_prefix(tok: &str) -> bool {
+    if tok.starts_with("AKIA") && tok.len() > 4 {
+        return true;
+    }
+    let low = tok.to_ascii_lowercase();
+    if low.starts_with("sk-") && tok.len() > 3 {
+        return true;
+    }
+    if (low.starts_with("ghp_")
+        || low.starts_with("gho_")
+        || low.starts_with("ghu_")
+        || low.starts_with("ghs_"))
+        && tok.len() > 4
+    {
+        return true;
+    }
+    if low.starts_with("github_pat_") && tok.len() > 11 {
+        return true;
+    }
+    if low.starts_with("ngr1.") && tok.len() > 5 {
+        return true;
+    }
+    let lb = low.as_bytes();
+    if lb.len() > 5
+        && lb.starts_with(b"xox")
+        && matches!(lb.get(3), Some(b'b' | b'p' | b'a' | b's' | b'r'))
+        && lb.get(4) == Some(&b'-')
+    {
+        return true;
+    }
+    false
+}
+
+/// Checks whether `s` itself OR any `.`, `_`, or `-` separated sub-part starts with a known secret prefix.
+fn has_prefix_at_any_subpart(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    for i in 0..bytes.len() {
+        if i == 0
+            || bytes
+                .get(i - 1)
+                .is_some_and(|&b| matches!(b, b'.' | b'_' | b'-' | b',' | b'\'' | b'?' | b'!'))
+        {
+            if let Some(sub) = s.get(i..) {
+                if has_known_secret_prefix(sub) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn is_word_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn replace_bearer_or_basic_tail(s: &str) -> String {
+    let bytes = s.as_bytes();
+    for i in 0..bytes.len() {
+        if !s.is_char_boundary(i) {
+            continue;
+        }
+        if i > 0 && bytes.get(i - 1).is_some_and(|&b| is_word_char(b)) {
+            continue;
+        }
+        let rest = s.get(i..).unwrap_or("");
+        let rest_bytes = rest.as_bytes();
+        let scheme_len = if rest_bytes.len() >= 6
+            && rest_bytes
+                .get(..6)
+                .is_some_and(|w| w.eq_ignore_ascii_case(b"bearer"))
+        {
+            6
+        } else if rest_bytes.len() >= 5
+            && rest_bytes
+                .get(..5)
+                .is_some_and(|w| w.eq_ignore_ascii_case(b"basic"))
+        {
+            5
+        } else {
+            continue;
+        };
+        let after_str = rest.get(scheme_len..).unwrap_or("");
+        let has_sep = after_str
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_whitespace() || c == ':' || c == '=')
+            || after_str
+                .as_bytes()
+                .get(..3)
+                .is_some_and(|w| w.eq_ignore_ascii_case(b"%20"));
+        if has_sep {
+            let prefix = s.get(..i).unwrap_or("");
+            return format!("{prefix}[redacted]");
+        }
+    }
+    s.to_owned()
+}
+
+fn scrub_long_token_runs(tok: &str) -> String {
+    let bytes = tok.as_bytes();
+    let mut out = String::with_capacity(tok.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes.get(i).is_some_and(|&b| is_token_run_byte(b)) {
+            let mut j = i;
+            while j < bytes.len() && bytes.get(j).is_some_and(|&b| is_token_run_byte(b)) {
+                j += 1;
+            }
+            if j - i >= 20 {
+                out.push_str("[redacted]");
+            } else if let Some(seg) = tok.get(i..j) {
+                out.push_str(seg);
+            }
+            i = j;
+        } else if let Some(ch) = tok.get(i..).and_then(|s| s.chars().next()) {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+/// Final belt-and-braces pass: PEM blocks, Bearer/Basic + anything, known prefixes, %-encoded runs,
+/// and >=20-char runs of [A-Za-z0-9_+/=-].
+fn belt_and_braces_scrub(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if contains_pem(&cleaned) {
+        return "[redacted]".to_owned();
+    }
+    let bearer_done = replace_bearer_or_basic_tail(&cleaned);
+    let mut out = String::with_capacity(bearer_done.len());
+    let mut cursor = 0usize;
+    let bytes = bearer_done.as_bytes();
+    while cursor < bytes.len() {
+        let Some(ch) = bearer_done.get(cursor..).and_then(|s| s.chars().next()) else {
+            break;
+        };
+        if ch.is_whitespace() {
+            out.push(ch);
+            cursor += ch.len_utf8();
+            continue;
+        }
+        let mut end = cursor + ch.len_utf8();
+        while let Some(nc) = bearer_done.get(end..).and_then(|s| s.chars().next()) {
+            if nc.is_whitespace() {
+                break;
+            }
+            end += nc.len_utf8();
+        }
+        let part = bearer_done.get(cursor..end).unwrap_or("");
+        cursor = end;
+        if part == "[redacted]" || part == "[hidden]" {
+            out.push_str(part);
+            continue;
+        }
+        if contains_percent_encoded(part) {
+            out.push_str("[redacted]");
+            continue;
+        }
+        let trimmed = part.trim_matches(|c: char| {
+            matches!(c, '"' | '\'' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';')
+        });
+        if has_prefix_at_any_subpart(trimmed) {
+            out.push_str("[redacted]");
+            continue;
+        }
+        out.push_str(&scrub_long_token_runs(part));
+    }
+    out
+}
+
+fn is_valid_host_label(label: &str) -> bool {
+    if label.is_empty() || label.len() >= 20 {
+        return false;
+    }
+    if label.starts_with('-') || label.ends_with('-') {
+        return false;
+    }
+    if label
+        .as_bytes()
+        .get(..4)
+        .is_some_and(|w| w.eq_ignore_ascii_case(b"xn--"))
+    {
+        return false;
+    }
+    if !label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return false;
+    }
+    if has_prefix_at_any_subpart(label) {
+        return false;
+    }
+    true
+}
+
+/// A path or URL segment is shown only if it is under 20 chars TOTAL (dots included), ASCII safe,
+/// and no `.`, `_`, or `-` separated sub-part matches a known secret prefix.
+fn is_safe_path_segment(seg: &str) -> bool {
+    if seg.is_empty() || seg.len() >= 20 {
+        return false;
+    }
+    if !seg
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return false;
+    }
+    if has_prefix_at_any_subpart(seg) {
+        return false;
+    }
+    if belt_and_braces_scrub(seg) != seg {
+        return false;
+    }
+    true
+}
+
+/// Strict URL sanitizer using `url::Url::parse`: http/https only, stripped userinfo/query/fragment,
+/// validated host labels and numeric port, per-segment path filtering. Also flags `diary_hit` if a
+/// rejected/long parsed URL host touches the Diary.
+fn sanitize_url_display(raw: &str, diary_hit: &mut bool) -> String {
+    if raw.chars().any(|c| c.is_control() || c == '\\') {
+        return "[hidden]".to_owned();
+    }
+    let trimmed = raw.trim();
+    let ok_scheme_prefix = (trimmed.len() >= 8
+        && trimmed
+            .as_bytes()
+            .get(..8)
+            .is_some_and(|w| w.eq_ignore_ascii_case(b"https://")))
+        || (trimmed.len() >= 7
+            && trimmed
+                .as_bytes()
+                .get(..7)
+                .is_some_and(|w| w.eq_ignore_ascii_case(b"http://")));
+    if !ok_scheme_prefix {
+        return "[hidden]".to_owned();
+    }
+    let Ok(parsed) = url::Url::parse(trimmed) else {
+        return "[hidden]".to_owned();
+    };
+    let scheme = match parsed.scheme() {
+        "https" => "https",
+        "http" => "http",
+        _ => return "[hidden]".to_owned(),
+    };
+    let Some(host) = parsed.host_str() else {
+        return "[hidden]".to_owned();
+    };
+    if host.is_empty() {
+        return "[hidden]".to_owned();
+    }
+    if touches_diary_text(host) {
+        *diary_hit = true;
+    }
+    let host_ok = if host.starts_with('[') && host.ends_with(']') {
+        let inner = host.get(1..host.len() - 1).unwrap_or("");
+        !inner.is_empty()
+            && inner
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.')
+    } else {
+        !host.split('.').any(|lbl| !is_valid_host_label(lbl))
+    };
+    if !host_ok {
+        return "[hidden]".to_owned();
+    }
+
+    let kept: Vec<&str> = parsed
+        .path()
+        .split('/')
+        .filter(|seg| !seg.is_empty() && is_safe_path_segment(seg))
+        .collect();
+
+    let authority = match parsed.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
+    };
+    if kept.is_empty() {
+        format!("{scheme}://{authority}")
+    } else {
+        format!("{scheme}://{authority}/{}", kept.join("/"))
+    }
+}
+
+/// Segment-by-segment path sanitizer: preserves normal long paths while dropping segments >=20 chars
+/// total or with any `.`/`_`/`-` sub-part matching a known secret prefix.
+fn sanitize_path_display(raw: &str) -> String {
+    if raw.chars().any(|c| c.is_control() || c == '\\') {
+        return "[hidden]".to_owned();
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || contains_pem(trimmed) {
+        return "[hidden]".to_owned();
+    }
+    if trimmed
+        .chars()
+        .any(|c| c.is_whitespace() || matches!(c, '?' | '#' | '@' | ':' | '`'))
+    {
+        return "[hidden]".to_owned();
+    }
+    let leading_slash = trimmed.starts_with('/');
+    let kept: Vec<&str> = trimmed
+        .split('/')
+        .filter(|seg| !seg.is_empty() && is_safe_path_segment(seg))
+        .collect();
+    if kept.is_empty() {
+        return "[hidden]".to_owned();
+    }
+    if leading_slash {
+        format!("/{}", kept.join("/"))
+    } else {
+        kept.join("/")
+    }
+}
+
+/// ASCII-only free-text charset: printable ASCII letters, digits, spaces, and `.,-_'?!`.
+/// Non-ASCII free text (including fullwidth homoglyphs) is rejected as `[hidden]`.
+fn is_allowed_free_text_char(c: char) -> bool {
+    c.is_ascii_alphabetic()
+        || c.is_ascii_digit()
+        || matches!(c, ' ' | '.' | ',' | '-' | '_' | '\'' | '?' | '!')
+}
+
+/// Strict ASCII-only free-text gate: allowed charset only, every word < 20 chars, every `.`/`_`/`-`
+/// sub-part checked for known secret prefixes, no PEM, no Bearer/Basic.
+fn format_free_text_display(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if contains_pem(trimmed) {
+        return "[hidden]".to_owned();
+    }
+    if !trimmed.chars().all(is_allowed_free_text_char) {
+        return "[hidden]".to_owned();
+    }
+    if belt_and_braces_scrub(trimmed) != trimmed {
+        return "[hidden]".to_owned();
+    }
+    for word in trimmed.split(' ') {
+        if word.is_empty() {
+            continue;
+        }
+        if word.len() >= 20 {
+            return "[hidden]".to_owned();
+        }
+        let bare = word.trim_matches(|c: char| matches!(c, '.' | ',' | '\'' | '?' | '!'));
+        if has_prefix_at_any_subpart(bare) {
+            return "[hidden]".to_owned();
+        }
+    }
+    trimmed.to_owned()
+}
+
+fn json_quote(s: &str) -> String {
+    serde_json::to_string(s).unwrap_or_else(|_| "\"[hidden]\"".to_owned())
+}
+
+/// Recognizes our canonical collapsed hidden-fields marker `"[N hidden fields]"` (with value `"[hidden]"`)
+/// so re-running `redact_tool_entry` is a fixed point (`f(f(x)) == f(x)`).
+fn parse_hidden_fields_marker(k: &str, v: &Value) -> Option<usize> {
+    if v.as_str() != Some("[hidden]") {
+        return None;
+    }
+    let mid = k
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(" hidden fields]").or_else(|| s.strip_suffix(" hidden field]")))?;
+    if mid.is_empty() || mid.len() > 4 || !mid.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let n: usize = mid.parse().ok()?;
+    (n > 0).then_some(n)
+}
+
+/// Strict JSON parser that rejects duplicate object keys at any depth (including Unicode-escaped
+/// duplicates) and enforces a hard nesting depth cap (<= `MAX_PARSE_JSON_DEPTH`).
+struct StrictJsonValue(usize);
+
+impl<'de> serde::de::DeserializeSeed<'de> for StrictJsonValue {
+    type Value = Value;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct StrictVisitor(usize);
+
+        impl<'de> serde::de::Visitor<'de> for StrictVisitor {
+            type Value = Value;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON value without duplicate object keys")
+            }
+
+            fn visit_bool<E>(self, v: bool) -> Result<Value, E> {
+                Ok(Value::Bool(v))
+            }
+
+            fn visit_i64<E>(self, v: i64) -> Result<Value, E> {
+                Ok(Value::from(v))
+            }
+
+            fn visit_u64<E>(self, v: u64) -> Result<Value, E> {
+                Ok(Value::from(v))
+            }
+
+            fn visit_f64<E>(self, v: f64) -> Result<Value, E> {
+                Ok(serde_json::Number::from_f64(v).map_or(Value::Null, Value::Number))
+            }
+
+            fn visit_str<E>(self, v: &str) -> Result<Value, E> {
+                Ok(Value::String(v.to_owned()))
+            }
+
+            fn visit_string<E>(self, v: String) -> Result<Value, E> {
+                Ok(Value::String(v))
+            }
+
+            fn visit_none<E>(self) -> Result<Value, E> {
+                Ok(Value::Null)
+            }
+
+            fn visit_unit<E>(self) -> Result<Value, E> {
+                Ok(Value::Null)
+            }
+
+            fn visit_seq<A>(self, mut seq: A) -> Result<Value, A::Error>
+            where
+                A: serde::de::SeqAccess<'de>,
+            {
+                if self.0 >= MAX_PARSE_JSON_DEPTH {
+                    return Err(serde::de::Error::custom("json depth limit exceeded"));
+                }
+                let mut vec = Vec::new();
+                while let Some(elem) = seq.next_element_seed(StrictJsonValue(self.0 + 1))? {
+                    vec.push(elem);
+                }
+                Ok(Value::Array(vec))
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                if self.0 >= MAX_PARSE_JSON_DEPTH {
+                    return Err(serde::de::Error::custom("json depth limit exceeded"));
+                }
+                let mut obj = serde_json::Map::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    if obj.contains_key(&key) {
+                        return Err(serde::de::Error::custom("duplicate json key"));
+                    }
+                    let val = map.next_value_seed(StrictJsonValue(self.0 + 1))?;
+                    obj.insert(key, val);
+                }
+                Ok(Value::Object(obj))
+            }
+        }
+
+        deserializer.deserialize_any(StrictVisitor(self.0))
+    }
+}
+
+fn parse_json_no_duplicates(s: &str) -> Result<Value, ()> {
+    let mut de = serde_json::Deserializer::from_str(s);
+    let val = serde::de::DeserializeSeed::deserialize(StrictJsonValue(0), &mut de).map_err(|_| ())?;
+    de.end().map_err(|_| ())?;
+    Ok(val)
+}
+
+fn format_json_object(
+    map: &serde_json::Map<String, Value>,
+    depth: usize,
+    max_chars: usize,
+    diary_hit: &mut bool,
+) -> String {
+    if depth >= MAX_JSON_DEPTH {
+        return "\"[hidden]\"".to_owned();
+    }
+    let mut keys: Vec<&String> = map.keys().collect();
+    keys.sort();
+    let mut entries: Vec<(String, String)> = Vec::with_capacity(keys.len());
+    let mut hidden_count: usize = 0;
+    let mut has_ellipsis = false;
+
+    for k in keys {
+        let Some(v) = map.get(k) else {
+            continue;
+        };
+        if k == "…" && v.as_str() == Some("…") {
+            has_ellipsis = true;
+            continue;
+        }
+        if let Some(prev_n) = parse_hidden_fields_marker(k, v) {
+            hidden_count = hidden_count.saturating_add(prev_n).min(9999);
+            continue;
+        }
+        let k_low = k.to_ascii_lowercase();
+        if !k.is_ascii() || !is_safe_display_key(&k_low) {
+            hidden_count = hidden_count.saturating_add(1).min(9999);
+            continue;
+        }
+        let val_json = match v {
+            Value::Object(sub) => {
+                if depth + 1 >= MAX_JSON_DEPTH {
+                    "\"[hidden]\"".to_owned()
+                } else {
+                    format_json_object(sub, depth + 1, max_chars.saturating_sub(16).max(32), diary_hit)
+                }
+            }
+            Value::String(s) => {
+                let display = if is_url_key(&k_low) {
+                    sanitize_url_display(s, diary_hit)
+                } else if is_path_key(&k_low) {
+                    sanitize_path_display(s)
+                } else {
+                    format_free_text_display(s)
+                };
+                json_quote(&display)
+            }
+            Value::Number(n) => {
+                if is_numeric_key(&k_low) {
+                    n.to_string()
+                } else {
+                    "\"[hidden]\"".to_owned()
+                }
+            }
+            Value::Bool(b) => b.to_string(),
+            Value::Null => "null".to_owned(),
+            Value::Array(arr) => {
+                if depth + 1 >= MAX_JSON_DEPTH {
+                    "\"[hidden]\"".to_owned()
+                } else {
+                    format_json_array(
+                        arr,
+                        depth + 1,
+                        &k_low,
+                        max_chars.saturating_sub(16).max(32),
+                        diary_hit,
+                    )
+                }
+            }
+        };
+        entries.push((k.clone(), val_json));
+    }
+
+    if hidden_count > 0 {
+        entries.push((format!("[{hidden_count} hidden fields]"), "\"[hidden]\"".to_owned()));
+    }
+    if has_ellipsis {
+        entries.push(("…".to_owned(), "\"…\"".to_owned()));
+    }
+
+    // Sort deterministically (with "…" always last) so f(f(x)) == f(x).
+    entries.sort_by(|a, b| match (a.0 == "…", b.0 == "…") {
+        (true, false) => std::cmp::Ordering::Greater,
+        (false, true) => std::cmp::Ordering::Less,
+        _ => a.0.cmp(&b.0),
+    });
+
+    let ellipsis_pair = "\"…\":\"…\"";
+    let ellipsis_len = ellipsis_pair.chars().count();
+    let mut body = String::new();
+    let mut body_len = 0usize;
+    let mut truncated = false;
+
+    for (idx, (ek, ev)) in entries.iter().enumerate() {
+        let pair = format!("{}:{ev}", json_quote(ek));
+        let pair_len = pair.chars().count();
+        let sep_len = if body_len == 0 { 0 } else { 1 };
+        let has_more = idx + 1 < entries.len();
+        let reserve = if has_more { 1 + ellipsis_len } else { 0 };
+        if 2 + body_len + sep_len + pair_len + reserve <= max_chars {
+            if body_len > 0 {
+                body.push(',');
+                body_len += 1;
+            }
+            body.push_str(&pair);
+            body_len += pair_len;
+        } else {
+            truncated = true;
+            break;
+        }
+    }
+
+    if truncated {
+        if body_len == 0 {
+            format!("{{{ellipsis_pair}}}")
+        } else {
+            format!("{{{body},{ellipsis_pair}}}")
+        }
+    } else {
+        format!("{{{body}}}")
+    }
+}
+
+fn format_json_array(
+    arr: &[Value],
+    depth: usize,
+    key_lower: &str,
+    max_chars: usize,
+    diary_hit: &mut bool,
+) -> String {
+    if depth >= MAX_JSON_DEPTH {
+        return "\"[hidden]\"".to_owned();
+    }
+    let mut items: Vec<String> = Vec::new();
+    for item in arr.iter().take(MAX_ARRAY_ITEMS) {
+        let s = match item {
+            Value::String(st) if st == "…" => "\"…\"".to_owned(),
+            Value::Null => "null".to_owned(),
+            Value::Bool(b) => b.to_string(),
+            Value::Number(n) => {
+                if is_numeric_key(key_lower) {
+                    n.to_string()
+                } else {
+                    "\"[hidden]\"".to_owned()
+                }
+            }
+            Value::String(st) => {
+                let display = if is_url_key(key_lower) {
+                    sanitize_url_display(st, diary_hit)
+                } else if is_path_key(key_lower) {
+                    sanitize_path_display(st)
+                } else {
+                    format_free_text_display(st)
+                };
+                json_quote(&display)
+            }
+            Value::Array(sub) => {
+                if depth + 1 >= MAX_JSON_DEPTH {
+                    "\"[hidden]\"".to_owned()
+                } else {
+                    format_json_array(
+                        sub,
+                        depth + 1,
+                        key_lower,
+                        max_chars.saturating_sub(8).max(24),
+                        diary_hit,
+                    )
+                }
+            }
+            Value::Object(sub) => {
+                if depth + 1 >= MAX_JSON_DEPTH {
+                    "\"[hidden]\"".to_owned()
+                } else {
+                    format_json_object(sub, depth + 1, max_chars.saturating_sub(8).max(24), diary_hit)
+                }
+            }
+        };
+        items.push(s);
+    }
+    let has_overflow = arr.len() > MAX_ARRAY_ITEMS;
+    let ell = "\"…\"";
+    let ell_len = ell.chars().count();
+    let mut body = String::new();
+    let mut body_len = 0usize;
+    let mut truncated = has_overflow;
+    for (idx, it) in items.iter().enumerate() {
+        let it_len = it.chars().count();
+        let sep_len = if body_len == 0 { 0 } else { 1 };
+        let more = has_overflow || idx + 1 < items.len();
+        let reserve = if more { 1 + ell_len } else { 0 };
+        if 2 + body_len + sep_len + it_len + reserve <= max_chars {
+            if body_len > 0 {
+                body.push(',');
+                body_len += 1;
+            }
+            body.push_str(it);
+            body_len += it_len;
+        } else {
+            truncated = true;
+            break;
+        }
+    }
+    if truncated {
+        if body_len == 0 {
+            format!("[{ell}]")
+        } else {
+            format!("[{body},{ell}]")
+        }
+    } else {
+        format!("[{body}]")
+    }
+}
+
+fn allowlisted_tool_summary(tool: Option<&str>, raw: &str) -> Option<String> {
+    if tool == Some("runs.finished") {
+        if let Some(prefix) = raw.strip_suffix(" runs") {
+            if !prefix.is_empty()
+                && prefix.len() <= 6
+                && prefix.bytes().all(|b| b.is_ascii_digit())
+            {
+                return Some(raw.to_owned());
+            }
+        }
+    }
+    if let Some(mid) = raw
+        .strip_prefix("argument hidden (")
+        .and_then(|s| s.strip_suffix(" chars)"))
+    {
+        if !mid.is_empty() && mid.bytes().all(|b| b.is_ascii_digit()) {
+            return Some(raw.to_owned());
+        }
+    }
+    None
+}
+
+/// Single-source-of-truth idempotent allowlist redaction for a tool event (`(tool, arg, diary_hidden)`).
+/// Rejects duplicate keys and non-object top-level JSON, collapses non-allowlisted key names into
+/// `"[N hidden fields]"`, enforces ASCII-only free text and per-segment path/URL filtering, re-checks
+/// the final emitted string for Diary hits, and guarantees `f(f(x)) == f(x)`.
+fn sanitize_tool_name(tool: Option<&str>) -> Option<String> {
+    let t = tool?;
+    let ok_shape = !t.is_empty()
+        && t.len() <= 64
+        && t.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+        && !has_prefix_at_any_subpart(t);
+    if ok_shape {
+        Some(t.to_owned())
+    } else {
+        Some("tool".to_owned())
+    }
+}
+
+pub(crate) fn redact_tool_entry(
+    tool: Option<&str>,
+    arg: Option<&str>,
+) -> (Option<String>, Option<String>, bool) {
+    if touches_diary(tool, arg) {
+        return (
+            Some(DIARY_PLACEHOLDER.to_owned()),
+            Some(DIARY_PLACEHOLDER.to_owned()),
+            true,
+        );
+    }
+    if tool.is_some_and(|t| t.len() > REDACT_SCAN_MAX_BYTES) {
+        let hidden_arg = arg.and_then(|a| {
+            (!a.is_empty()).then(|| format!("argument hidden ({} chars)", a.chars().count()))
+        });
+        return (Some("tool".to_owned()), hidden_arg, false);
+    }
+    let display_tool = sanitize_tool_name(tool);
+    let Some(raw) = arg else {
+        return (display_tool, None, false);
+    };
+    if raw.is_empty() {
+        return (display_tool, None, false);
+    }
+    if raw.len() > REDACT_SCAN_MAX_BYTES {
+        return (
+            display_tool,
+            Some(format!("argument hidden ({} chars)", raw.chars().count())),
+            false,
+        );
+    }
+    let trimmed = raw.trim();
+    if trimmed.starts_with('{') {
+        if let Ok(val) = parse_json_no_duplicates(trimmed) {
+            if let Value::Object(ref map) = val {
+                if json_contains_diary(&val) {
+                    return (
+                        Some(DIARY_PLACEHOLDER.to_owned()),
+                        Some(DIARY_PLACEHOLDER.to_owned()),
+                        true,
+                    );
+                }
+                let mut diary_hit = false;
+                let formatted = format_json_object(map, 0, MAX_DISPLAY_CHARS, &mut diary_hit);
+                if diary_hit || touches_diary_text(&formatted) {
+                    return (
+                        Some(DIARY_PLACEHOLDER.to_owned()),
+                        Some(DIARY_PLACEHOLDER.to_owned()),
+                        true,
+                    );
+                }
+                return (display_tool, Some(formatted), false);
+            }
+        }
+    }
+    if let Some(summary) = allowlisted_tool_summary(tool, raw) {
+        return (display_tool, Some(summary), false);
+    }
+    (
+        display_tool,
+        Some(format!("argument hidden ({} chars)", raw.chars().count())),
+        false,
+    )
+}
+
+fn events_allow_steering(events: &[server_agents::Event]) -> bool {
+    let last_model = events
+        .iter()
+        .rev()
+        .find(|e| e.tool.as_deref() == Some("model.complete"));
+    match last_model {
+        None => true,
+        Some(e) => e.event == "tool.completed" && e.arg.as_deref() == Some("yielded"),
+    }
+}
+
+/// v2 TOOL_LOG: one entry per call, `ok` null while it runs. Pairs completed to started by raw
+/// tool name in a parallel vec; if either event touches the Diary, both are hidden and closed.
 fn tools(events: &[server_agents::Event]) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
+    let mut raw_tools: Vec<Option<String>> = Vec::new();
     for e in events {
+        let (display_tool, safe_arg, is_diary) =
+            redact_tool_entry(e.tool.as_deref(), e.arg.as_deref());
+        let display_tool_ref = display_tool.as_deref();
         match e.event.as_str() {
             "tool.started" => {
-                out.push(json!({"at": e.at, "tool": e.tool, "arg": e.arg, "ok": null}))
+                let mut obj = json!({
+                    "at": e.at,
+                    "tool": display_tool_ref,
+                    "arg": safe_arg,
+                    "ok": null,
+                });
+                if is_diary {
+                    if let Some(m) = obj.as_object_mut() {
+                        m.insert("diaryHidden".into(), json!(true));
+                    }
+                }
+                out.push(obj);
+                raw_tools.push(e.tool.clone());
             }
             "tool.completed" => {
-                let open = out.iter_mut().rev().find(|t| {
-                    t.get("ok").is_some_and(Value::is_null)
-                        && t.get("tool").and_then(Value::as_str) == e.tool.as_deref()
+                let match_idx = out.iter().enumerate().rev().find_map(|(idx, t)| {
+                    let is_open = t.get("ok").is_some_and(Value::is_null);
+                    let raw_match = raw_tools
+                        .get(idx)
+                        .and_then(Option::as_deref)
+                        == e.tool.as_deref();
+                    (is_open && raw_match).then_some(idx)
                 });
-                if let Some(t) = open.and_then(Value::as_object_mut) {
+                if let Some(t) = match_idx.and_then(|idx| out.get_mut(idx)).and_then(Value::as_object_mut) {
+                    let already_diary = t
+                        .get("diaryHidden")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
                     t.insert("ok".into(), json!(e.ok));
-                    if e.arg.is_some() {
-                        t.insert("arg".into(), json!(e.arg));
+                    if is_diary || already_diary {
+                        t.insert("tool".into(), json!(DIARY_PLACEHOLDER));
+                        t.insert("arg".into(), json!(DIARY_PLACEHOLDER));
+                        t.insert("diaryHidden".into(), json!(true));
+                    } else if let Some(arg) = safe_arg {
+                        t.insert("arg".into(), json!(arg));
                     }
                 }
             }
@@ -512,6 +1555,34 @@ fn tools(events: &[server_agents::Event]) -> Vec<Value> {
         }
     }
     out
+}
+
+fn list_attachments_meta(svc: &Service, run_id: &str) -> Vec<Value> {
+    let dir = svc.attachments_dir(run_id);
+    let mut items: Vec<Value> = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for entry in rd.flatten() {
+            if let Ok(meta) = std::fs::symlink_metadata(entry.path()) {
+                if meta.file_type().is_file() {
+                    if let Some(name) = entry.file_name().to_str() {
+                        items.push(json!({"name": name, "bytes": meta.len()}));
+                    }
+                }
+            }
+        }
+    }
+    items
+}
+
+fn steer_json(s: &server_agents::ChannelSteer) -> Value {
+    json!({
+        "id": s.id,
+        "channel": s.channel,
+        "runId": s.run_id,
+        "instruction": s.instruction,
+        "createdAt": s.created_at,
+        "appliedAt": s.applied_at,
+    })
 }
 
 async fn run(svc: Arc<Service>, user: String, id: String) -> Answer {
@@ -526,17 +1597,40 @@ async fn run(svc: Arc<Service>, user: String, id: String) -> Answer {
             return Ok(None);
         };
         let events = s.store.events(&user, &rid)?;
-        Ok(Some((run, events)))
+        let steers = s
+            .store
+            .list_channel_steers(&user, &run.channel, Some(&rid))?;
+        Ok(Some((run, events, steers)))
     })
     .await?;
-    let Some((run, events)) = found else {
+    let Some((run, events, steers)) = found else {
         return Err(Box::new(not_found()));
     };
+    let s_io = Arc::clone(&svc);
+    let rid_io = id.clone();
+    let (spec, run_outputs, attachments) = tokio::task::spawn_blocking(move || {
+        let spec = s_io.load_task_spec(&rid_io);
+        let run_outputs = s_io.list_run_outputs(&rid_io);
+        let attachments = list_attachments_meta(&s_io, &rid_io);
+        (spec, run_outputs, attachments)
+    })
+    .await
+    .map_err(|_| Box::new(unavailable()))?;
+
+    let steerable = run.kind == "task"
+        && (run.state == "queued" || (run.state == "running" && events_allow_steering(&events)));
     let mut v = run.detail_json(now);
     if let Some(o) = v.as_object_mut() {
         o.insert("steps".into(), json!(steps(&run, &events)));
         o.insert("tools".into(), json!(tools(&events)));
-        if let Some(spec) = svc.load_task_spec(&id) {
+        o.insert("steerable".into(), json!(steerable));
+        o.insert(
+            "steers".into(),
+            json!(steers.iter().map(steer_json).collect::<Vec<_>>()),
+        );
+        o.insert("outputs".into(), json!(run_outputs));
+        o.insert("attachments".into(), json!(attachments));
+        if let Some(spec) = spec {
             o.insert(
                 "task".into(),
                 serde_json::to_value(&spec).unwrap_or(Value::Null),
@@ -544,6 +1638,220 @@ async fn run(svc: Arc<Service>, user: String, id: String) -> Answer {
         }
     }
     Ok(ok(v))
+}
+
+async fn run_outputs_list(svc: Arc<Service>, user: String, id: String) -> Answer {
+    if !server_agents::id_shaped(&id) {
+        return Err(Box::new(not_found()));
+    }
+    let s = Arc::clone(&svc);
+    let rid = id.clone();
+    let owned = blocking(move || s.store.run(&user, &rid)).await?;
+    if owned.is_none() {
+        return Err(Box::new(not_found()));
+    }
+    let s_io = Arc::clone(&svc);
+    let rid_io = id;
+    let items = tokio::task::spawn_blocking(move || s_io.list_run_outputs(&rid_io))
+        .await
+        .map_err(|_| Box::new(unavailable()))?;
+    Ok(ok(json!({ "outputs": items })))
+}
+
+async fn run_output_download(
+    svc: Arc<Service>,
+    user: String,
+    id: String,
+    name: String,
+) -> Answer {
+    if !server_agents::id_shaped(&id) {
+        return Err(Box::new(not_found()));
+    }
+    // Check run ownership FIRST so cross-user probes always get 404 regardless of filename.
+    let s = Arc::clone(&svc);
+    let rid = id.clone();
+    let owned = blocking(move || s.store.run(&user, &rid)).await?;
+    if owned.is_none() {
+        return Err(Box::new(not_found()));
+    }
+    if !crate::agents_runner::is_allowed_output_name(&name) {
+        return Err(Box::new(bad(
+            "Output filename is not allowed.",
+            "bad_output_name",
+        )));
+    }
+    let s_io = Arc::clone(&svc);
+    let rid_io = id;
+    let name_io = name;
+    let loaded = tokio::task::spawn_blocking(move || s_io.read_run_output(&rid_io, &name_io))
+        .await
+        .map_err(|_| Box::new(unavailable()))?;
+    let Some((meta, bytes)) = loaded else {
+        return Err(Box::new(not_found()));
+    };
+    let safe_mime = crate::agents_runner::output_mime_type(&meta.name)
+        .ok_or_else(|| Box::new(bad("Output filename is not allowed.", "bad_output_name")))?;
+    let content_type = format!("{safe_mime}; charset=utf-8");
+    let disposition = format!("attachment; filename=\"{}\"", meta.name);
+    let resp = Response::builder()
+        .status(StatusCode::OK)
+        .header(axum::http::header::CONTENT_TYPE, content_type)
+        .header(axum::http::header::CONTENT_DISPOSITION, disposition)
+        .header(axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(
+            axum::http::header::CONTENT_SECURITY_POLICY,
+            "default-src 'none'; sandbox",
+        )
+        .header(axum::http::header::CACHE_CONTROL, "no-store")
+        .body(Body::from(bytes))
+        .map_err(|_| Box::new(unavailable()))?;
+    Ok(resp)
+}
+
+async fn run_steer(svc: Arc<Service>, user: String, id: String, body: Body) -> Answer {
+    if !server_agents::id_shaped(&id) {
+        return Err(Box::new(not_found()));
+    }
+    // Check run ownership FIRST before body validation or load_task_spec so non-owners get 404 even on empty/invalid body.
+    let s_own = Arc::clone(&svc);
+    let u_own = user.clone();
+    let rid_own = id.clone();
+    let Some(run_row) = blocking(move || s_own.store.run(&u_own, &rid_own)).await? else {
+        return Err(Box::new(not_found()));
+    };
+
+    let o = object(body).await?;
+    let text = o
+        .get("text")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if text.is_empty() || text.chars().count() > crate::agents_runner::MAX_STEER_CHARS {
+        return Err(Box::new(bad(
+            "Steer text must be between 1 and 2048 characters.",
+            "bad_text",
+        )));
+    }
+    if run_row.kind != "task" {
+        return Ok(ok(json!({
+            "steerable": false,
+            "reason": "not_steerable",
+        })));
+    }
+    let text_owned = text.to_owned();
+    let now = identity::now_ms();
+    let spec = tokio::task::spawn_blocking({
+        let s_io = Arc::clone(&svc);
+        let rid_io = id.clone();
+        move || s_io.load_task_spec(&rid_io)
+    })
+    .await
+    .map_err(|_| Box::new(unavailable()))?;
+
+    enum SteerRouteResult {
+        RunNotFound,
+        ChannelNotFound,
+        NotSteerable(&'static str),
+        Queued(server_agents::ChannelSteer),
+    }
+
+    let s = Arc::clone(&svc);
+    let u_q = user.clone();
+    let rid = id.clone();
+    let outcome = blocking(move || {
+        // Re-check ownership in the steer transaction path.
+        let Some(run_row) = s.store.run(&u_q, &rid)? else {
+            return Ok(SteerRouteResult::RunNotFound);
+        };
+        // Resolve the real channel and real worker_lane strictly on the server side.
+        let channel = spec
+            .as_ref()
+            .and_then(|sp| sp.channel.as_deref())
+            .filter(|c| !c.is_empty())
+            .unwrap_or(if run_row.channel.is_empty() {
+                "tasks"
+            } else {
+                run_row.channel.as_str()
+            })
+            .to_owned();
+        let worker_lane = if channel == "tasks" {
+            "lane_tasks".to_owned()
+        } else {
+            let Some(ch) = s.store.channel_by_name(&u_q, &channel)? else {
+                return Ok(SteerRouteResult::ChannelNotFound);
+            };
+            if let Some(expected_id) = spec
+                .as_ref()
+                .and_then(|sp| sp.channel_context.as_ref())
+                .map(|ctx| ctx.channel_id.as_str())
+            {
+                if ch.id != expected_id {
+                    return Ok(SteerRouteResult::ChannelNotFound);
+                }
+            }
+            ch.worker_lane
+        };
+        match s.store.queue_channel_steer_if_steerable(
+            &u_q,
+            &channel,
+            &worker_lane,
+            &rid,
+            &text_owned,
+            now,
+        )? {
+            server_agents::SteerQueueOutcome::Queued(st) => {
+                let _ = s.store.audit(
+                    &u_q,
+                    now,
+                    &server_agents::Audit {
+                        run_id: Some(&rid),
+                        actor: &u_q,
+                        action: "channel.steer",
+                        target: Some(&worker_lane),
+                        outcome: "queued",
+                        detail_code: None,
+                    },
+                );
+                Ok(SteerRouteResult::Queued(st))
+            }
+            server_agents::SteerQueueOutcome::PastSteerablePoint => {
+                let _ = s.store.audit(
+                    &u_q,
+                    now,
+                    &server_agents::Audit {
+                        run_id: Some(&rid),
+                        actor: &u_q,
+                        action: "channel.steer",
+                        target: Some(&worker_lane),
+                        outcome: "past_steerable_point",
+                        detail_code: None,
+                    },
+                );
+                Ok(SteerRouteResult::NotSteerable("past_steerable_point"))
+            }
+            server_agents::SteerQueueOutcome::NotActive => {
+                Ok(SteerRouteResult::NotSteerable("not_active"))
+            }
+        }
+    })
+    .await?;
+
+    match outcome {
+        SteerRouteResult::RunNotFound => Err(Box::new(not_found())),
+        SteerRouteResult::ChannelNotFound => Err(Box::new(reply::json(
+            StatusCode::NOT_FOUND,
+            &json!({"error": "That channel no longer exists.", "code": "channel_not_found"}),
+            true,
+        ))),
+        SteerRouteResult::NotSteerable(reason) => Ok(ok(json!({
+            "steerable": false,
+            "reason": reason,
+        }))),
+        SteerRouteResult::Queued(st) => Ok(ok(json!({
+            "steerable": true,
+            "steer": steer_json(&st),
+        }))),
+    }
 }
 
 async fn create(svc: Arc<Service>, user: String, body: Body) -> Answer {
@@ -1197,10 +2505,13 @@ async fn attachments_upload(svc: Arc<Service>, user: String, id: String, body: B
 
 
 async fn outputs(svc: Arc<Service>, user: String, q: Vec<(String, String)>) -> Answer {
+    let channel = param(&q, "channel")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
     let before = int(&q, "before")?;
     let n = limit(&q)?;
     let (items, states) = blocking(move || {
-        let items = svc.store.feed(&user, None, before, n)?;
+        let items = svc.store.feed(&user, channel.as_deref(), before, n)?;
         let states = svc.store.states_of(&user, &link_ids(&items))?;
         Ok((items, states))
     })
@@ -3786,6 +5097,366 @@ mod channels_authz_tests {
         let b_scheds = schedules::list(tmp.path(), "user-b", 1_700_000_000_100).unwrap();
         assert_eq!(b_scheds.len(), 1, "user-b's #ops schedule must remain untouched");
         assert_eq!(b_scheds[0].channel.as_deref(), Some("ops"));
+    }
+
+    #[tokio::test]
+    async fn d6_outputs_steer_and_redaction_enforce_ownership_traversal_no_inline_html_cutoff_and_diary() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(server_agents::Store::open(tmp.path()).unwrap());
+        let _ = store.update_admin(|a| {
+            a.enabled = true;
+            a.allowed_users.push("user-a".to_owned());
+            a.allowed_users.push("user-b".to_owned());
+        });
+        let ops_a = store
+            .create_channel_with("user-a", "ops", "Ops only", 1_700_000_000_000)
+            .unwrap();
+        let svc = Service::new(
+            Arc::clone(&store),
+            None,
+            crate::agents_runner::Timing::default(),
+            Arc::new(|| 0),
+            Some(tmp.path().join("agents.lock")),
+        );
+
+        let (run_id, _) = store
+            .create_run_with(
+                "user-a",
+                "task",
+                "manual",
+                "ops",
+                "Inspect NVMe pool",
+                1_700_000_000_010,
+                false,
+                false,
+            )
+            .unwrap()
+            .unwrap();
+        svc.save_task_spec(
+            &run_id,
+            &crate::agents_runner::TaskSpec {
+                prompt: "Inspect NVMe pool".to_owned(),
+                harness: "auto".to_owned(),
+                effort: "medium".to_owned(),
+                approval: "ask".to_owned(),
+                client_sent_at: None,
+                time_zone: None,
+                channel: Some("ops".to_owned()),
+                channel_context: Some(crate::agents_runner::ChannelContext {
+                    channel_id: ops_a.id.clone(),
+                    project_id: ops_a.project_id.clone(),
+                    memory_namespace: ops_a.memory_namespace.clone(),
+                    worker_lane: ops_a.worker_lane.clone(),
+                    persona_prompt: ops_a.persona_prompt.clone(),
+                }),
+            },
+        );
+        store.set_state("user-a", &run_id, "running", None, 1_700_000_000_020).unwrap();
+        svc.save_run_output(
+            &run_id,
+            "report.md",
+            "NVMe Report",
+            "# NVMe Report\n\nAll drives healthy.\n",
+            1_700_000_000_030,
+        )
+        .expect("persist report.md");
+
+        // Record a secret-bearing tool call AND a Diary-touching tool call
+        store
+            .append_event(
+                "user-a",
+                &run_id,
+                1_700_000_000_040,
+                server_agents::NewEvent {
+                    event: "tool.started",
+                    step: None,
+                    tool: Some("http.get"),
+                    arg: Some("{\"url\":\"https://api.example.com/v1/items?token=raw_bearer_secret_42\",\"api_key\":\"sk-proj-secret123456\",\"token\":\"ghp_abc1234567890\"}"),
+                    ok: None,
+                },
+            )
+            .unwrap();
+        store
+            .append_event(
+                "user-a",
+                &run_id,
+                1_700_000_000_045,
+                server_agents::NewEvent {
+                    event: "tool.completed",
+                    step: None,
+                    tool: Some("http.get"),
+                    arg: None,
+                    ok: Some(true),
+                },
+            )
+            .unwrap();
+        store
+            .append_event(
+                "user-a",
+                &run_id,
+                1_700_000_000_050,
+                server_agents::NewEvent {
+                    event: "tool.started",
+                    step: None,
+                    tool: Some("diary.read"),
+                    arg: Some("/var/lib/noevia-diary/entries/2026-12-15.md private thought"),
+                    ok: None,
+                },
+            )
+            .unwrap();
+        store
+            .append_event(
+                "user-a",
+                &run_id,
+                1_700_000_000_055,
+                server_agents::NewEvent {
+                    event: "tool.completed",
+                    step: None,
+                    tool: Some("diary.read"),
+                    arg: Some("private reflection text"),
+                    ok: Some(true),
+                },
+            )
+            .unwrap();
+
+        // 1. Cross-user 404 on ALL new routes + detail
+        let (st, _) = decode(run(Arc::clone(&svc), "user-b".into(), run_id.clone()).await).await;
+        assert_eq!(st, 404, "cross-user GET /runs/{{id}} must return 404");
+        let (st, _) = decode(run_outputs_list(Arc::clone(&svc), "user-b".into(), run_id.clone()).await).await;
+        assert_eq!(st, 404, "cross-user GET /runs/{{id}}/outputs must return 404");
+        let (st, _) = decode(run_output_download(Arc::clone(&svc), "user-b".into(), run_id.clone(), "report.md".into()).await).await;
+        assert_eq!(st, 404, "cross-user GET /runs/{{id}}/outputs/report.md must return 404");
+        let (st, _) = decode(run_output_download(Arc::clone(&svc), "user-b".into(), run_id.clone(), "../task.json".into()).await).await;
+        assert_eq!(st, 404, "cross-user traversal probe must STILL return 404");
+        let (st, _) = decode(run_steer(Arc::clone(&svc), "user-b".into(), run_id.clone(), Body::from(r#"{"text":"hijack"}"#)).await).await;
+        assert_eq!(st, 404, "cross-user POST /runs/{{id}}/steer must return 404");
+        // Cross-user steer with EMPTY body {} MUST return 404 (ownership before body validation), never 400.
+        let (st, _) = decode(run_steer(Arc::clone(&svc), "user-b".into(), run_id.clone(), Body::from("{}")).await).await;
+        assert_eq!(st, 404, "cross-user POST /runs/{{id}}/steer with empty body must return 404, not 400");
+
+        // 2. Owner path traversal & non-allowlisted / HTML / SVG names -> 400 bad_output_name
+        for bad_name in ["../task.json", "..%2Ftask.json", "index.html", "xss.svg", "notes.md"] {
+            let (st, v) = decode(run_output_download(Arc::clone(&svc), "user-a".into(), run_id.clone(), bad_name.into()).await).await;
+            assert_eq!(st, 400, "owner bad output name {bad_name} must be rejected: {v}");
+            assert_eq!(v["code"], "bad_output_name");
+        }
+
+        // 3. Owner download headers: attachment, nosniff, sandbox CSP, never inline HTML/SVG
+        let dl_resp = run_output_download(Arc::clone(&svc), "user-a".into(), run_id.clone(), "report.md".into())
+            .await
+            .unwrap();
+        assert_eq!(dl_resp.status(), StatusCode::OK);
+        let ct = dl_resp.headers().get(axum::http::header::CONTENT_TYPE).unwrap().to_str().unwrap();
+        assert_eq!(ct, "text/markdown; charset=utf-8");
+        assert!(!ct.contains("html") && !ct.contains("svg"));
+        let disp = dl_resp.headers().get(axum::http::header::CONTENT_DISPOSITION).unwrap().to_str().unwrap();
+        assert_eq!(disp, "attachment; filename=\"report.md\"");
+        let nosniff = dl_resp.headers().get(axum::http::header::X_CONTENT_TYPE_OPTIONS).unwrap().to_str().unwrap();
+        assert_eq!(nosniff, "nosniff");
+        let csp = dl_resp.headers().get(axum::http::header::CONTENT_SECURITY_POLICY).unwrap().to_str().unwrap();
+        assert!(csp.contains("sandbox"));
+        let cc = dl_resp.headers().get(axum::http::header::CACHE_CONTROL).unwrap().to_str().unwrap();
+        assert_eq!(cc, "no-store");
+
+        // 4. Owner GET /runs/{{id}}: redaction + Diary (hidden) + outputs + steerable=true
+        let (st, detail) = decode(run(Arc::clone(&svc), "user-a".into(), run_id.clone()).await).await;
+        assert_eq!(st, 200, "{detail}");
+        let raw_detail = detail.to_string();
+        for forbidden in ["raw_bearer_secret_42", "sk-proj-secret123456", "ghp_abc1234567890", "/var/lib/noevia-diary", "private thought", "private reflection"] {
+            assert!(!raw_detail.contains(forbidden), "detail leaked sensitive text {forbidden}: {raw_detail}");
+        }
+        let first_tool_arg = detail["tools"][0]["arg"].as_str().unwrap_or("");
+        assert!(first_tool_arg.contains(r#""[2 hidden fields]":"[hidden]""#), "non-allowlisted keys must collapse into [N hidden fields]: {first_tool_arg}");
+        assert!(!first_tool_arg.contains("api_key") && !first_tool_arg.contains("token"), "non-allowlisted key names must not appear: {first_tool_arg}");
+        assert!(first_tool_arg.contains(r#""url":"https://api.example.com/v1/items""#), "allowlisted URL must keep safe path only: {first_tool_arg}");
+        assert!(raw_detail.contains("Diary (hidden)"), "Diary touch must render Diary (hidden): {raw_detail}");
+        assert_eq!(detail["steerable"], true);
+        assert_eq!(detail["outputs"].as_array().unwrap().len(), 1);
+        assert_eq!(detail["outputs"][0]["name"], "report.md");
+
+        // 5. Steer route: succeeds while steerable using real worker_lane, refuses honestly past cutoff
+        let (st, vs1) = decode(
+            run_steer(Arc::clone(&svc), "user-a".into(), run_id.clone(), Body::from(r#"{"text":"Check drive 0 first"}"#)).await,
+        )
+        .await;
+        assert_eq!(st, 200, "{vs1}");
+        assert_eq!(vs1["steerable"], true);
+        let stored = store.list_channel_steers("user-a", "ops", Some(&run_id)).unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].worker_lane, ops_a.worker_lane);
+
+        // Close steer window atomically (simulate runner starting model.complete)
+        let taken = store
+            .take_pending_channel_steers_and_close_window("user-a", "ops", &ops_a.worker_lane, &run_id, "synth-model", 1_700_000_000_060)
+            .unwrap();
+        assert_eq!(taken.len(), 1);
+
+        let (st, vs2) = decode(
+            run_steer(Arc::clone(&svc), "user-a".into(), run_id.clone(), Body::from(r#"{"text":"Too late"}"#)).await,
+        )
+        .await;
+        assert_eq!(st, 200, "{vs2}");
+        assert_eq!(vs2["steerable"], false);
+        assert_eq!(vs2["reason"], "past_steerable_point");
+        assert_eq!(store.list_channel_steers("user-a", "ops", Some(&run_id)).unwrap().len(), 1, "refused steer must not be queued");
+
+        let (st, detail_after) = decode(run(Arc::clone(&svc), "user-a".into(), run_id.clone()).await).await;
+        assert_eq!(st, 200);
+        assert_eq!(detail_after["steerable"], false);
+
+        // 6. Owner steer > MAX_STEER_CHARS (2048) returns 400 bad_text
+        let too_long = serde_json::json!({ "text": "x".repeat(crate::agents_runner::MAX_STEER_CHARS + 1) }).to_string();
+        let (st, v_long) = decode(
+            run_steer(Arc::clone(&svc), "user-a".into(), run_id.clone(), Body::from(too_long)).await,
+        )
+        .await;
+        assert_eq!(st, 400, "steer over 2048 chars must return 400: {v_long}");
+        assert_eq!(v_long["code"], "bad_text");
+
+        // 7. Direct steer wrote channel.steer audit entries for both queued and past_steerable_point
+        let entries = store.audit_entries("user-a", None, 50).unwrap();
+        let steer_audits: Vec<_> = entries
+            .iter()
+            .filter(|e| e.action == "channel.steer" && e.run_id.as_deref() == Some(run_id.as_str()))
+            .collect();
+        assert!(
+            steer_audits.iter().any(|e| e.outcome == "queued" && e.target.as_deref() == Some(ops_a.worker_lane.as_str())),
+            "missing channel.steer queued audit entry: {steer_audits:?}"
+        );
+        assert!(
+            steer_audits.iter().any(|e| e.outcome == "past_steerable_point" && e.target.as_deref() == Some(ops_a.worker_lane.as_str())),
+            "missing channel.steer past_steerable_point audit entry: {steer_audits:?}"
+        );
+
+        // 8. list_attachments_meta skips symlinks (LOW 8)
+        #[cfg(unix)]
+        {
+            let att_dir = svc.attachments_dir(&run_id);
+            std::fs::create_dir_all(&att_dir).unwrap();
+            std::fs::write(att_dir.join("real.txt"), b"hello").unwrap();
+            let task_path = svc.attachments_dir(&run_id).parent().unwrap().join("task.json");
+            std::fs::write(&task_path, br#"{"secret":true}"#).unwrap();
+            std::os::unix::fs::symlink(&task_path, att_dir.join("link.txt")).unwrap();
+            let listed = list_attachments_meta(&svc, &run_id);
+            assert_eq!(listed.len(), 1, "list_attachments_meta must skip symlinks: {listed:?}");
+            assert_eq!(listed[0]["name"], "real.txt");
+            assert_eq!(listed[0]["bytes"], 5);
+        }
+    }
+
+    #[test]
+    fn d6_tool_arg_redaction_matches_shared_vectors() {
+        let raw_json = include_str!("../../../../core/contracts/tool-arg-redaction.v1.vectors.json");
+        let doc: Value = serde_json::from_str(raw_json).expect("valid shared vector json");
+        let vectors = doc["vectors"].as_array().expect("vectors array");
+        assert!(vectors.len() >= 20, "expected >= 20 shared vectors");
+        for v in vectors {
+            let id = v["id"].as_str().unwrap();
+            let tool_owned: Option<String> = if let Some(rep) = v.get("toolRepeat").and_then(Value::as_object) {
+                let prefix = rep["prefix"].as_str().unwrap();
+                let fill_char = rep["fillChar"].as_str().unwrap();
+                let fill_count = usize::try_from(rep["fillCount"].as_u64().unwrap()).unwrap();
+                let suffix = rep["suffix"].as_str().unwrap();
+                Some(format!("{prefix}{}{suffix}", fill_char.repeat(fill_count)))
+            } else {
+                v.get("tool").and_then(Value::as_str).map(str::to_owned)
+            };
+            let tool = tool_owned.as_deref();
+            let arg_owned: Option<String> = if let Some(rep) = v.get("argRepeat").and_then(Value::as_object) {
+                let prefix = rep["prefix"].as_str().unwrap();
+                let fill_char = rep["fillChar"].as_str().unwrap();
+                let fill_count = usize::try_from(rep["fillCount"].as_u64().unwrap()).unwrap();
+                let suffix = rep["suffix"].as_str().unwrap();
+                Some(format!("{prefix}{}{suffix}", fill_char.repeat(fill_count)))
+            } else {
+                v.get("arg").and_then(Value::as_str).map(str::to_owned)
+            };
+            let (got_tool, got_arg, got_diary) = redact_tool_entry(tool, arg_owned.as_deref());
+            assert_eq!(
+                got_tool.as_deref(),
+                v["expectedTool"].as_str(),
+                "[{id}] tool mismatch"
+            );
+            assert_eq!(
+                got_arg.as_deref(),
+                v["expectedArg"].as_str(),
+                "[{id}] arg mismatch"
+            );
+            assert_eq!(
+                got_diary,
+                v["expectedDiaryHidden"].as_bool().unwrap(),
+                "[{id}] diaryHidden mismatch"
+            );
+            if let Some(forbidden) = v.get("mustNotContain").and_then(Value::as_array) {
+                for f in forbidden {
+                    let needle = f.as_str().unwrap();
+                    assert!(
+                        !got_tool.as_deref().unwrap_or("").contains(needle),
+                        "[{id}] tool leaked {needle}: {got_tool:?}"
+                    );
+                    assert!(
+                        !got_arg.as_deref().unwrap_or("").contains(needle),
+                        "[{id}] arg leaked {needle}: {got_arg:?}"
+                    );
+                }
+            }
+            // Fixed-point idempotency check: f(f(x)) == f(x)
+            let (again_tool, again_arg, again_diary) =
+                redact_tool_entry(got_tool.as_deref(), got_arg.as_deref());
+            assert_eq!(again_tool, got_tool, "[{id}] fixed-point tool mismatch");
+            assert_eq!(again_arg, got_arg, "[{id}] fixed-point arg mismatch");
+            assert_eq!(again_diary, got_diary, "[{id}] fixed-point diaryHidden mismatch");
+        }
+    }
+
+    #[test]
+    fn d6_tools_pairing_hides_and_closes_when_either_started_or_completed_touches_diary() {
+        let evs = vec![
+            server_agents::Event {
+                seq: 1,
+                at: 100,
+                event: "tool.started".to_owned(),
+                step: None,
+                tool: Some("fs.read".to_owned()),
+                arg: Some(r#"{"path":"/tmp/ok.txt"}"#.to_owned()),
+                ok: None,
+            },
+            server_agents::Event {
+                seq: 2,
+                at: 105,
+                event: "tool.completed".to_owned(),
+                step: None,
+                tool: Some("fs.read".to_owned()),
+                arg: Some(r#"{"path":"/var/lib/noevia-diary/entries/1.md"}"#.to_owned()),
+                ok: Some(true),
+            },
+            server_agents::Event {
+                seq: 3,
+                at: 200,
+                event: "tool.started".to_owned(),
+                step: None,
+                tool: Some("fs.read".to_owned()),
+                arg: Some(r#"{"path":"/var/lib/noevia-diary/entries/2.md"}"#.to_owned()),
+                ok: None,
+            },
+            server_agents::Event {
+                seq: 4,
+                at: 205,
+                event: "tool.completed".to_owned(),
+                step: None,
+                tool: Some("fs.read".to_owned()),
+                arg: Some(r#"{"status":"ok"}"#.to_owned()),
+                ok: Some(true),
+            },
+        ];
+        let rows = tools(&evs);
+        assert_eq!(rows.len(), 2, "both pairs must close into 2 rows: {rows:?}");
+        for row in &rows {
+            assert_eq!(row["tool"], "Diary (hidden)");
+            assert_eq!(row["arg"], "Diary (hidden)");
+            assert_eq!(row["diaryHidden"], true);
+            assert_eq!(row["ok"], true, "completed event must close started row");
+        }
     }
 }
 

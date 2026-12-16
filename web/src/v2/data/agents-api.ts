@@ -1,4 +1,13 @@
 import { clientTimeFields } from '../../shared/turn-time';
+import {
+  parseRunDetail,
+  parseRunOutputs,
+  parseRunSteerResponse,
+  runOutputDownloadUrl,
+  type RunDetailPayload,
+  type RunOutputArtifact,
+  type RunSteerResponse,
+} from '../lib/run-detail-model';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiFetch } from '../../shared/api';
 import {
@@ -117,6 +126,39 @@ export async function fetchAgentsAudit(params: { before?: number; limit?: number
 export async function fetchRunReason(id: string): Promise<QueuedReason | null> {
   const raw = await agentsFetch(`/api/agents/runs/${encodeURIComponent(id)}`, { allow404: true });
   return parseRunReason(raw);
+}
+
+/** Reads full D6 run detail (steps, redacted tools, steers, steerable, persisted outputs, attachments). */
+export async function fetchRunDetail(id: string, signal?: AbortSignal): Promise<RunDetailPayload | null> {
+  const raw = await agentsFetch(`/api/agents/runs/${encodeURIComponent(id)}`, { allow404: true, signal });
+  return raw === null ? null : parseRunDetail(raw);
+}
+
+/** Lists persisted output artifacts for one run (`GET /api/agents/runs/{id}/outputs`). */
+export async function fetchRunOutputs(id: string, signal?: AbortSignal): Promise<RunOutputArtifact[]> {
+  const raw = await agentsFetch(`/api/agents/runs/${encodeURIComponent(id)}/outputs`, { allow404: true, signal });
+  return raw === null ? [] : parseRunOutputs(raw);
+}
+
+/** Reads the plain-text/Markdown body of one allowlisted run output (`GET /api/agents/runs/{id}/outputs/{name}`). */
+export async function fetchRunOutputText(id: string, name: string, signal?: AbortSignal): Promise<string> {
+  const res = await apiFetch(runOutputDownloadUrl(id, name), { signal });
+  if (!res.ok) {
+    await res.body?.cancel?.().catch(() => undefined);
+    throw new AgentsApiError(describeAgentsError(res.status, undefined, undefined), res.status);
+  }
+  return res.text();
+}
+
+/** Submits a mid-run steer directly on a run (`POST /api/agents/runs/{id}/steer`). */
+export async function steerAgentRun(id: string, text: string): Promise<RunSteerResponse> {
+  const raw = await agentsFetch(`/api/agents/runs/${encodeURIComponent(id)}/steer`, {
+    method: 'POST',
+    json: { text },
+  });
+  const parsed = parseRunSteerResponse(raw, id);
+  if (parsed.steerable) announce('run-steer');
+  return parsed;
 }
 
 export async function startBriefRun(): Promise<{ runId: string }> {
