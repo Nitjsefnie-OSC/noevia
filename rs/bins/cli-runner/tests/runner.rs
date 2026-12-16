@@ -1771,6 +1771,23 @@ fn an_owner_started_codex_turn_is_text_only_and_leaves_nothing() {
     assert!(!t.path().join("homes/20002/codex.args").exists());
 }
 
+/// #4100: the version probe holds codex's one process just after start. A sign-in then waits for it, not "busy".
+#[test]
+fn a_codex_sign_in_right_after_start_waits_for_the_version_probe() {
+    let t = tempfile::tempdir().unwrap();
+    let probe = t.path().join("homes/20000");
+    std::fs::create_dir_all(&probe).unwrap();
+    std::fs::set_permissions(&probe, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    std::fs::write(probe.join("slow-version"), b"").unwrap();
+    let r = codex_runner(t.path());
+    assert!(appears_within(
+        &probe.join("version-started"),
+        Duration::from_secs(10)
+    ));
+    let (a, _, raw) = r.call(&r.req(A, Op::Login, Some(Cli::Codex)));
+    assert!(a.ok, "{raw}");
+}
+
 /// A sign-in still waiting for its code holds codex's one process: no turn empties the home under it, whosever.
 #[test]
 fn no_codex_turn_runs_while_a_sign_in_waits() {
