@@ -126,7 +126,7 @@ proxy (`deploy/egress-proxy`, image `CLI_EGRESS_IMAGE`) on `cli` and its own `cl
 - At start the runner writes `/run/cli-egress/grants.json` (volume `cli-egress-grants`, root:65532, file 0640 in a
   0750 directory: no account's CLI can read it) with **one grant per CLI**: a random token and that CLI's hosts
   (`bins/cli-runner/src/egress.rs`: claude = `api.anthropic.com`, `claude.ai`, `platform.claude.com`,
-  `console.anthropic.com`; agy = `accounts.google.com`, `oauth2.googleapis.com`, `www.googleapis.com`,
+  `console.anthropic.com`; agy = `accounts.google.com`, `oauth2.googleapis.com`,
   `cloudcode-pa.googleapis.com`, `antigravity.google`; freebuff = none, so no egress). It reuses the file on restart.
 - Each CLI is started with its own grant in its proxy URL (`http://cli:<token>@cli-egress:8041`), so claude can reach
   only Anthropic and agy only Google. The proxy refuses any other host (403), any request without a grant (407), and
