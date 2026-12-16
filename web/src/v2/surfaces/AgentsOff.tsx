@@ -1,5 +1,5 @@
 import { formatClock } from '../i18n/format';
-import { Bot, TriangleAlert } from 'lucide-react';
+import { Bot, Code2, TriangleAlert, Workflow } from 'lucide-react';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
 import { useNavFacts } from '../shell/nav-facts';
 import { useAgentsProbeError } from '../data/agents-availability';
@@ -45,6 +45,44 @@ export function AgentsUnreachable() {
           {again ? t('agents.unreachable.still', { time: formatClock(new Date(failedAt), t.locale) }) : t('agents.unreachable.title')}
         </p>
         <Button onClick={retry} disabled={checking}>{checking ? t('agents.unreachable.trying') : t('common.tryAgain')}</Button>
+      </div>
+    </SurfaceLayout>
+  );
+}
+
+/** #4036: #/code explains itself instead of silently redirecting to #/chat. */
+export function CodeRouteOff() {
+  const t = useT();
+  const { isAdmin } = useNavFacts();
+  return (
+    <SurfaceLayout title={t('shell.nav.code')}>
+      <div role="status" data-code-off="" className="mx-auto flex max-w-md flex-1 flex-col items-center justify-center gap-3 px-6 py-16 text-center">
+        <Code2 className="size-8 text-fg-subtle" strokeWidth={1.5} aria-hidden />
+        <h2 className="text-lg font-semibold text-fg">{t(isAdmin ? 'agents.codeOff.adminTitle' : 'agents.codeOff.title')}</h2>
+        <p className="text-sm text-fg-muted">{t(isAdmin ? 'agents.codeOff.adminBody' : 'agents.codeOff.body')}</p>
+        <div className="mt-2 flex flex-wrap justify-center gap-2">
+          {isAdmin && <Button variant="outline" onClick={() => go('projects')}>{t('agents.codeOff.projects')}</Button>}
+          <Button onClick={() => go('chat')}>{t('agents.off.chat')}</Button>
+        </div>
+      </div>
+    </SurfaceLayout>
+  );
+}
+
+/** #4036: #/workflows explains itself instead of silently redirecting to #/chat (native workflows UI is separate). */
+export function WorkflowsRouteOff() {
+  const t = useT();
+  const { isAdmin, agentsAvailable } = useNavFacts();
+  return (
+    <SurfaceLayout title={t('shell.nav.workflows')}>
+      <div role="status" data-workflows-off="" className="mx-auto flex max-w-md flex-1 flex-col items-center justify-center gap-3 px-6 py-16 text-center">
+        <Workflow className="size-8 text-fg-subtle" strokeWidth={1.5} aria-hidden />
+        <h2 className="text-lg font-semibold text-fg">{t(isAdmin ? 'agents.workflowsOff.adminTitle' : 'agents.workflowsOff.title')}</h2>
+        <p className="text-sm text-fg-muted">{t(isAdmin ? 'agents.workflowsOff.adminBody' : 'agents.workflowsOff.body')}</p>
+        <div className="mt-2 flex flex-wrap justify-center gap-2">
+          {agentsAvailable && <Button variant="outline" onClick={() => go('agents')}>{t('agents.workflowsOff.agents')}</Button>}
+          <Button onClick={() => go('chat')}>{t('agents.off.chat')}</Button>
+        </div>
       </div>
     </SurfaceLayout>
   );

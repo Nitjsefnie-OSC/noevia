@@ -4,7 +4,7 @@ import { isWorkspaceHash, workspaceFromHash } from '../data/workspaces';
 
 // Five fixed surfaces (NEON plan §2). Hash routing keeps the Phase 1 shell independent of the
 // legacy client router and of the server's SPA fallback.
-export const SURFACES = ['chat', 'agents', 'projects', 'diary', 'engine', 'spaces', 'assistants', 'ai', 'make', 'settings'] as const;
+export const SURFACES = ['chat', 'agents', 'projects', 'diary', 'engine', 'spaces', 'assistants', 'ai', 'make', 'settings', 'code', 'workflows'] as const;
 export type Surface = (typeof SURFACES)[number];
 
 /** Optional in-page section fragment after a second `#` (`#/settings/accounts-ai#engine` → `engine`). */
@@ -94,7 +94,28 @@ export function useHashParts(): string[] {
   );
 }
 
+let freshChatNonce = 0;
+const freshChatListeners = new Set<() => void>();
+
+/** #4045: bumped whenever the user explicitly opens a fresh `#/chat`, even if already on `#/chat`. */
+export function requestFreshChat() {
+  freshChatNonce += 1;
+  for (const fn of freshChatListeners) fn();
+}
+
+export function useFreshChatNonce(): number {
+  return useSyncExternalStore(
+    (onChange) => {
+      freshChatListeners.add(onChange);
+      return () => { freshChatListeners.delete(onChange); };
+    },
+    () => freshChatNonce,
+    () => 0,
+  );
+}
+
 export function go(surface: Surface, sub?: string) {
+  if (surface === 'chat' && !sub) requestFreshChat();
   window.location.hash = sub ? `/${surface}/${sub}` : `/${surface}`;
 }
 

@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type ReactNode } from 'react';
+import { useId, useState, type FormEvent, type ReactNode } from 'react';
 import { Eye, EyeOff } from 'lucide-react';
 import { NoeviaMark } from '../components/NoeviaMark';
 import { Button } from '../components/ui/button';
@@ -57,7 +57,16 @@ export function LinkWhileSignedInScreen({ kind, name, onSignOut, onStay }: { kin
   );
 }
 
-export function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+export function Field({ label, hint, htmlFor, children }: { label: string; hint?: string; htmlFor?: string; children: ReactNode }) {
+  if (htmlFor) {
+    return (
+      <div className="flex flex-col gap-1.5 text-sm">
+        <label htmlFor={htmlFor} className="text-fg-muted">{label}</label>
+        {children}
+        {hint && <span className="text-xs text-fg-subtle">{hint}</span>}
+      </div>
+    );
+  }
   return (
     <label className="flex flex-col gap-1.5 text-sm">
       <span className="text-fg-muted">{label}</span>
@@ -68,14 +77,24 @@ export function Field({ label, hint, children }: { label: string; hint?: string;
 }
 
 /** A password box with a Show / Hide button, so a new password can be checked before it is saved. */
-export function PasswordInput({ value, onChange, autoComplete, autoFocus }: { value: string; onChange: (v: string) => void; autoComplete: string; autoFocus?: boolean }) {
+export function PasswordInput({ id, value, onChange, autoComplete, autoFocus }: { id?: string; value: string; onChange: (v: string) => void; autoComplete: string; autoFocus?: boolean }) {
   const [shown, setShown] = useState(false);
   const t = useT();
   return (
     <span className="flex gap-2">
-      <Input type={shown ? 'text' : 'password'} autoComplete={autoComplete} autoCapitalize="none" autoCorrect="off" spellCheck={false} maxLength={MAX_PASSWORD_LENGTH} value={value} onChange={(e) => onChange(e.target.value)} autoFocus={autoFocus} />
+      <Input id={id} type={shown ? 'text' : 'password'} autoComplete={autoComplete} autoCapitalize="none" autoCorrect="off" spellCheck={false} maxLength={MAX_PASSWORD_LENGTH} value={value} onChange={(e) => onChange(e.target.value)} autoFocus={autoFocus} />
       <Button type="button" variant="ghost" size="icon" aria-label={shown ? t('auth.hidePassword') : t('auth.showPassword')} aria-pressed={shown} onClick={() => setShown((v) => !v)}>{shown ? <EyeOff /> : <Eye />}</Button>
     </span>
+  );
+}
+
+/** #4036: associates the Password <label> strictly with <input type="password"> via htmlFor so the Show password button stays outside the label. */
+export function PasswordField({ label, hint, value, onChange, autoComplete, autoFocus }: { label: string; hint?: string; value: string; onChange: (v: string) => void; autoComplete: string; autoFocus?: boolean }) {
+  const id = useId();
+  return (
+    <Field label={label} hint={hint} htmlFor={id}>
+      <PasswordInput id={id} value={value} onChange={onChange} autoComplete={autoComplete} autoFocus={autoFocus} />
+    </Field>
   );
 }
 
@@ -108,9 +127,7 @@ export function AcceptInviteForm({ onAccept, onLeave, error }: { onAccept: (form
       <Field label={t('auth.invite.nameLabel')} hint={t('auth.invite.nameHint')}>
         <Input autoComplete="name" maxLength={80} value={displayName} onChange={(e) => setDisplayName(e.target.value)} />
       </Field>
-      <Field label={t('auth.password')} hint={t('auth.invite.passwordHint', { min: MIN_PASSWORD_LENGTH })}>
-        <PasswordInput value={password} onChange={setPassword} autoComplete="new-password" />
-      </Field>
+      <PasswordField label={t('auth.password')} hint={t('auth.invite.passwordHint', { min: MIN_PASSWORD_LENGTH })} value={password} onChange={setPassword} autoComplete="new-password" />
       <label className="flex items-start gap-3 text-sm">
         <Switch aria-label={t('auth.invite.diaryLabel')} checked={diaryEnabled} onCheckedChange={setDiaryEnabled} />
         <span className="flex flex-col">
@@ -144,9 +161,7 @@ export function ResetPasswordForm({ onReset, onLeave, error }: { onReset: (passw
   return (
     <GetInCard title={t('auth.reset.title')} onSubmit={(e) => void submit(e)}>
       <p className="text-sm text-fg-muted">{t('auth.reset.intro')}</p>
-      <Field label={t('auth.reset.label')} hint={t('auth.reset.hint', { min: MIN_PASSWORD_LENGTH })}>
-        <PasswordInput value={password} onChange={setPassword} autoComplete="new-password" autoFocus />
-      </Field>
+      <PasswordField label={t('auth.reset.label')} hint={t('auth.reset.hint', { min: MIN_PASSWORD_LENGTH })} value={password} onChange={setPassword} autoComplete="new-password" autoFocus />
       {shown && <p role="alert" className="text-sm text-danger">{shown}</p>}
       <Button type="submit" variant="brand" disabled={busy}>{busy ? t('auth.reset.saving') : t('auth.reset.submit')}</Button>
       <Button type="button" variant="link" size="sm" onClick={onLeave}>{t('auth.reset.back')}</Button>
