@@ -17,6 +17,7 @@ const { createToolExchange } = require('./tool-exchange.cjs');
 const { createVisionProbe } = require('./vision.cjs');
 const { createProviderRegistry } = require('./providers.cjs');
 const choice = require('./chat-model-choice.cjs');
+const { HINTS } = require('./reasoning-effort.cjs');
 const turn = require('./rust-chat-turn.cjs');
 
 const SECRET = 'synthetic-front-secret-0123456789abcdef';
@@ -81,7 +82,7 @@ async function send(t, { user = 'alice', source, model, body = {}, device, req, 
   const registry = createProviderRegistry({ PROVIDERS: ROWS[user], DEFAULT_PROVIDER_ID: 'default' });
   const chatgptAsked = [];
   const { handleChat } = createChatHandler({
-    modelManager: { enabled: true, health: async () => ({ ok: true, body: { all_models_loaded: [] } }) },
+    modelManager: { enabled: true, health: async () => ({ ok: true, body: { all_models_loaded: [{ model_name: 'synthetic-smart', loaded: true, recipe_options: { ctx_size: 32768 } }] } }) },
     reasoningEffort: require('./reasoning-effort.cjs'), authService: { audit() {}, diaryEnabled: () => true },
     crypto: require('node:crypto'), path, fs, fetch, HISTORY_CAP: 20, DEFAULT_PROVIDER_ID: 'default', createToolExchange,
     currentWorkspace: () => ({ userId: user, dir, assetDir: () => '/synthetic-only' }),
@@ -200,7 +201,8 @@ test('a turned-off row, a malformed pick and a Diary chat send nothing', async (
   assert.equal(bad.refusal.body.code, choice.INVALID_CODE);
   for (const [source, model] of [['provider:alice-api', 'm'], ['cli:claude-cli', 'claude-cli']]) {
     const diary = await send(t, { source, model, body: { spaceId: 'diary' } });
-    assert.ok(diary.refusal, `${model}: ${JSON.stringify(diary.replies)}`);
+    assert.equal(diary.refusal?.status, 409, `${model}: ${JSON.stringify(diary.replies)}`);
+    assert.equal(diary.refusal.body.error, choice.PICK_DIARY_TEXT);
     assert.equal(diary.upstream.length, 0, model);
   }
   assert.equal(off.upstream.length + bad.upstream.length, 0);
@@ -247,7 +249,13 @@ test('the chat\'s effort is the one the turn runs at, on a picked provider and o
     for (const pick of [{ source: 'provider:alice-api', model: 'm' }, { model: 'synthetic-smart' }]) {
       const r = await send(t, { ...pick, body: { effort } });
       assert.equal(r.refusal, undefined, JSON.stringify(r.refusal));
-      assert.ok(r.sse.includes(`"effort":"${effort}"`), `${effort} ${pick.model}: ${r.sse.slice(0, 600)}`);
+      // Sent as the provider's own field where it has one, else as the hint (reasoning-effort.cjs).
+      assert.ok(completions(r).length, `${effort} ${pick.model}: ${JSON.stringify(r.upstream.map((u) => u.url))} ${r.sse.slice(-900)}`);
+      const sent = completions(r)[0].body;
+      const other = effort === 'low' ? 'high' : 'low';
+      const hinted = (level) => sent.messages.some((m) => m.content === HINTS[level]);
+      assert.ok(sent.reasoning_effort === effort || hinted(effort), `${effort} ${pick.model}: ${JSON.stringify(sent).slice(0, 600)}`);
+      assert.ok(!hinted(other), `${effort} ${pick.model}`);
     }
   }
 });

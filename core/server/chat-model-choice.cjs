@@ -38,6 +38,7 @@ const EFFORTS = ['default', 'low', 'high'];
 const PICK_GONE_TEXT = 'The provider picked for this chat is not available to your account. Nothing was sent. Pick another model.';
 const PICK_ENGINE_TEXT = 'Pick a model on this server from the model list by its name. Nothing was sent.';
 const PICK_OFF_TEXT = 'The provider picked for this chat is turned off. Nothing was sent. Pick another model.';
+const PICK_DIARY_TEXT = 'Diary chats run only on this server. Nothing was sent. Start a chat outside the Diary to use that model.';
 const PICK_TOKEN_TEXT = 'A model from a provider picked in a chat answers only messages you send yourself in the browser.';
 
 /** { cli, rowId } for a source that is not this box, null for this box, undefined for one that is not valid. */
@@ -109,4 +110,4 @@ const notChatAnswer = (model) => ({
   code: NOT_CHAT_CODE,
 });
 
-module.exports = { MODEL_MAX, INVALID_CODE, NOT_CHAT_CODE, INHERIT, parse, fromTurn, invalidAnswer, goneNote, notChatAnswer, pickRefusal };
+module.exports = { MODEL_MAX, INVALID_CODE, NOT_CHAT_CODE, INHERIT, parse, fromTurn, invalidAnswer, goneNote, notChatAnswer, pickRefusal, PICK_DIARY_TEXT };

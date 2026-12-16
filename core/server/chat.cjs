@@ -431,6 +431,8 @@ function createChatHandler({
     if (chatChoice.kind === 'invalid') return json(res, 400, modelChoice.invalidAnswer());
     // noevia#4074: the chat picked a provider's model (`provider:<row>/<model>`), not one served on this box.
     const pick = chatChoice.pick || null;
+    // The Diary branch below returns before any provider is read, so a pick is refused here rather than ignored.
+    if (pick && spaceId === 'diary') return json(res, 409, { error: modelChoice.PICK_DIARY_TEXT });
     // The chat's own effort (noevia#4074), kept even where the model choice below changes.
     const turnEffort = chatChoice.effort || null;
     // Per-request sampling overrides (issue #3797): top-level temperature/top_k/top_p/seed for this turn only.
