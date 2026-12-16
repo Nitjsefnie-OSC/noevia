@@ -1,6 +1,8 @@
 import { createContext, useCallback, useContext, useState, useSyncExternalStore } from 'react';
 import { isHashCommand } from '../lib/entry-routes';
 import { isWorkspaceHash, workspaceFromHash } from '../data/workspaces';
+import { isPhoneNow } from '../lib/use-mobile';
+import { cameFromApp } from './came-from-app';
 
 // Five fixed surfaces (NEON plan §2). Hash routing keeps the Phase 1 shell independent of the
 // legacy client router and of the server's SPA fallback.
@@ -115,9 +117,33 @@ export function useFreshChatNonce(): number {
   );
 }
 
+/** `#/engine` and `#/ai` are not pages on a wide screen: the Settings dialog's Models page holds them. The part asked for becomes the fragment
+ *  (`#/engine/get` → `#/settings/engine#get`, `#/ai/who` → `#/settings/engine#ai-who`). Null: not one of those addresses. */
+export function modelsModalHash(hash: string): string | null {
+  const { known, surface, rest } = parseHash(hash);
+  if (!known || (surface !== 'engine' && surface !== 'ai')) return null;
+  const sub = rest[0] ?? '';
+  const part = surface === 'engine' ? sub : sub === 'models' || sub === 'who' ? `ai-${sub}` : 'ai';
+  return part ? `#/settings/engine#${part}` : '#/settings/engine';
+}
+
+/** Links, bookmarks and typed addresses that name the old pages: rewritten in place, ahead of every hash subscriber (capture), so none reads them. */
+export function redirectModelsHash(event?: HashChangeEvent): void {
+  if (isPhoneNow()) return;
+  const modal = modelsModalHash(window.location.hash);
+  if (!modal) return;
+  if (event && parseHash(new URL(event.oldURL).hash).surface !== 'settings') cameFromApp.current = true;
+  window.history.replaceState(window.history.state, '', modal);
+}
+
 export function go(surface: Surface, sub?: string) {
   if (surface === 'chat' && !sub) requestFreshChat();
-  window.location.hash = sub ? `/${surface}/${sub}` : `/${surface}`;
+  const hash = sub ? `/${surface}/${sub}` : `/${surface}`;
+  // Inside the Settings dialog, the Models page's own links are a change of page: replaced, so one Back still leaves Settings. From anywhere
+  // else the address is set as written and redirectModelsHash opens the dialog for it.
+  const modal = read() === 'settings' && !isPhoneNow() ? modelsModalHash(`#${hash}`) : null;
+  if (modal) window.location.replace(modal);
+  else window.location.hash = hash;
 }
 
 /** Go to a deeper address: `goPath('spaces', space, page)` → `#/spaces/<space>/<page>`. Each part is encoded. */

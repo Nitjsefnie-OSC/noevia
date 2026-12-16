@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, useLayoutEffect } from 'react';
 import { useActiveTasks } from '../data/active-tasks';
 import { Bot, Cpu, ExternalLink, FolderKanban, LayoutGrid, ListChecks, MoreHorizontal, Search, Settings, Users, Workflow, X } from 'lucide-react';
 import { cn } from '../lib/utils';
@@ -13,7 +13,7 @@ import { CommandPalette, openPalette } from './CommandPalette';
 import { railModeOf } from './rail-mode';
 import { hashCommand, renamedHash, requestArchivedList, entryNotice, setEntryNotice, subscribeEntryNotice } from '../lib/entry-routes';
 import { NoeviaMark } from '../components/NoeviaMark';
-import { go, hashIsUnknownSurface, useSurface, type Surface, HeldHash, parseHash, useBeneathHash } from './routes';
+import { go, hashIsUnknownSurface, useSurface, type Surface, HeldHash, parseHash, useBeneathHash, redirectModelsHash } from './routes';
 import { resolveSurface, surfaceVisible } from '../lib/unfinished-model';
 import { useNavFacts } from './nav-facts';
 import { useAgentsAvailable, useAgentsProbeError, useAgentsProbeSettled } from '../data/agents-availability';
@@ -115,6 +115,13 @@ export function AppShell() {
   const canOpenAgent = surfaceVisible('agents', facts);
   const agentsProbed = useAgentsProbeSettled();
   const startMode = useStartMode(sessionUser?.id ?? '', canOpenAgent, agentsProbed);
+  // A wide screen has no Engine or AI page: those addresses open the Models page of the Settings dialog.
+  useState(() => redirectModelsHash());
+  useLayoutEffect(() => {
+    redirectModelsHash();
+    window.addEventListener('hashchange', redirectModelsHash, true);
+    return () => window.removeEventListener('hashchange', redirectModelsHash, true);
+  }, []);
   const routeSurface = useSurface();
   const urlSurface = startMode.landing ? 'agents' : routeSurface;
   // Agents is the one surface a link may open with nothing behind it: it says so (AgentsRoute) instead of falling back to Chat.

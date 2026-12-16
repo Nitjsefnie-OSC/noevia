@@ -185,6 +185,7 @@ export function resolveSettingsRoute(slug: string, isAdmin: boolean, fragment = 
 /** Desktop and tablet list one entry per page, under the SETTINGS_GROUPS headings. This one opens when the address names none. */
 export const DEFAULT_SETTINGS_PAGE: SettingsPageName = 'Providers';
 
+const ENGINE_PART = /^(models|live|get|downloads|roles|connections|machines|who|autotune|memory|usage|ai|ai-models|ai-who)$/;
 const PAGE_BY_SLUG = new Map<string, SettingsPageName>(SETTINGS_PAGE_LIST.map((p) => [sec(p).slug, p]));
 
 /** Where an old group address lands on a wide screen: the first of these pages the person may open. */
@@ -213,6 +214,8 @@ export function resolveSettingsPage(slug: string, isAdmin: boolean, fragment = '
   const [head = '', inline = ''] = slug.trim().toLowerCase().split('#');
   const raw = head.trim();
   const frag = (fragment || inline).trim().toLowerCase();
+  // The Models page also takes a part of itself as the fragment (`#get`, `#live`, `#ai-who`), and it stays in the address.
+  if (raw === 'engine' && ENGINE_PART.test(frag)) return { page: 'Engine', sectionId: null, canonical: null };
   const allowed = (p: SettingsPageName) => isAdmin || !ADMIN_SET.has(p);
   const find = (s: string): { page: SettingsPageName; sectionId: string | null } | null => {
     const inside = PAGE_SECTIONS[s];

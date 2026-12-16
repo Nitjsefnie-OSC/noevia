@@ -252,7 +252,7 @@ test('unified shell removes Classic mode toggle while preserving direct native r
     const { AgentsAvailabilityOverride } = await d.ssr('/src/v2/data/agents-availability.tsx');
     await d.mount(d.React.createElement(AgentsAvailabilityOverride, { value: { available: false, settled: true } }, d.React.createElement(WorkspaceProvider, null, d.React.createElement(ActiveTasksProvider, null, d.React.createElement(AppShell)))));
     await d.settle(120);
-    assert.equal(d.w.location.hash, '#/engine', 'direct #/engine route preserved');
+    assert.equal(d.w.location.hash, '#/settings/engine', 'a direct #/engine address opens the Models page of the Settings dialog');
     assert.ok(d.q('[data-mode="classic"]'));
   });
 });

@@ -25,9 +25,12 @@ import { ProvidersSection } from './ProvidersSection';
 import { SettingCard, SettingRow } from './settings-ui';
 import { StorageSection } from './StorageSection';
 import { isSignInRow } from '../../shared/slots-api';
+import { useIsMobile } from '../lib/use-mobile';
+import { go, useHashFragment } from './routes';
 
 const AccountPane = lazyNamed(() => import('./SettingsPanes'), 'AccountPane');
 const EnginePane = lazyNamed(() => import('./SettingsPanes'), 'EnginePane');
+const EngineSurface = lazyNamed(() => import('../surfaces/Engine'), 'EngineSurface');
 const ServiceTokensPane = lazyNamed(() => import('./ServiceTokensPane'), 'ServiceTokensPane');
 
 const PRIMARY_SIGNIN_CLIS: readonly {
@@ -123,7 +126,7 @@ function LocalEngineCard({ view, failed }: { view: MachinesView | null; failed: 
       </SettingCard>
       {!isAdmin && <p data-provider-readonly="" className="text-xs text-fg-subtle">{t('settings.prov.adminNote')}</p>}
       {failed && <p role="status" className="text-xs text-warning">{t('settings.env.loadFailed')}</p>}
-      <Button size="sm" variant="outline" className="self-start" onClick={() => { window.location.hash = '#/ai'; }}>
+      <Button size="sm" variant="outline" className="self-start" onClick={() => go('ai')}>
         {t('settings.prov.manage')}
       </Button>
     </div>
@@ -266,6 +269,19 @@ export function ProvidersPagePane() {
 
 /** The sidebar's Engine page. */
 export function EnginePagePane() {
+  // The dialog's Models page. A phone layout reaches it only by narrowing an open dialog, and keeps what it opened with, so nothing typed is lost.
+  const isMobile = useIsMobile();
+  const [phone] = useState(isMobile);
+  return phone ? <EnginePhonePane /> : <EngineModelsPane />;
+}
+
+/** Everything the full Engine page holds, with the person's own chat defaults on top. */
+function EngineModelsPane() {
+  const section = useHashFragment();
+  return <Later><EngineSurface embedded={{ section, lead: <Later><EnginePane /></Later> }} /></Later>;
+}
+
+function EnginePhonePane() {
   const isAdmin = useSession().user.role === 'admin';
   const [view, setView] = useState<MachinesView | null>(null);
   const [failed, setFailed] = useState(false);
