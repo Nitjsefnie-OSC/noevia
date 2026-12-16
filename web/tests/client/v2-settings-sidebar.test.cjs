@@ -1,0 +1,136 @@
+'use strict';
+// Settings on a wide screen: one sidebar entry per page under its group heading, one page on screen, and every older
+// address still lands somewhere that holds what it named.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { startServer, withDom, json } = require('./v2-dom-harness.cjs');
+
+let server;
+test.before(async () => { server = await startServer(); });
+test.after(async () => { await server.close(); });
+
+const handler = () => json({}, 404);
+const lib = () => server.ssrLoadModule('/src/v2/lib/settings-search.ts');
+const slugOf = (page) => page.toLowerCase().replace(/ /g, '-');
+
+async function mount(d) {
+  (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+  const { SettingsPage } = await d.ssr('/src/v2/shell/SettingsPage.tsx');
+  const { useTheme } = await d.ssr('/src/v2/shell/theme.ts');
+  const { useLayout } = await d.ssr('/src/v2/shell/layout.ts');
+  const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
+  const Host = () => d.React.createElement(SettingsPage, { themeState: useTheme(), layoutState: useLayout(), onResetUi() {} });
+  await d.mount(d.React.createElement(WorkspaceProvider, null, d.React.createElement(Host)));
+  await d.settle(150);
+}
+const entries = (d) => d.qa('[data-settings-page-btn]').map((b) => b.getAttribute('data-settings-page-btn'));
+const current = (d) => d.q('nav[aria-label="Settings pages"] [aria-current="page"]')?.getAttribute('data-settings-page-btn');
+const adminCalls = (d) => d.requests.filter((r) => /^\/api\/(admin\/|models\/machines)/.test(r.url)).map((r) => r.url);
+
+test('an administrator sees every page once, under its group heading; a member sees no administrator page', async () => {
+  const { SETTINGS_GROUPS, SETTINGS_PAGE_LIST, SETTINGS_ADMIN_ONLY } = await lib();
+  for (const role of ['admin', 'member']) {
+    await withDom(server, { role, hash: '#/settings', handler }, async (d) => {
+      await mount(d);
+      const allowed = (p) => role === 'admin' || !SETTINGS_ADMIN_ONLY.includes(p);
+      const wanted = SETTINGS_GROUPS.flatMap((g) => g.pages).filter(allowed).map(slugOf);
+      assert.deepEqual(entries(d), wanted);
+      assert.deepEqual([...wanted].sort(), SETTINGS_PAGE_LIST.filter(allowed).map(slugOf).sort(), 'no page is left out of the sidebar');
+      for (const g of d.qa('[data-settings-group]')) assert.ok(g.querySelector('.grp').textContent.trim(), g.getAttribute('data-settings-group'));
+      assert.equal(d.qa('[data-settings-group-btn]').length, 0, 'no group level to open first');
+      assert.equal(current(d), 'providers', 'no page named: Providers, where signing in starts');
+      assert.equal(d.w.location.hash, '#/settings', 'and the address is left alone');
+    });
+  }
+});
+
+test('every page opens from its own address with its own content', async () => {
+  const { SETTINGS_PAGE_LIST } = await lib();
+  for (const page of SETTINGS_PAGE_LIST) {
+    const slug = slugOf(page);
+    await withDom(server, { role: 'admin', hash: `#/settings/${slug}`, handler }, async (d) => {
+      await mount(d);
+      const section = () => d.q(`[data-settings-section="${slug}"]`);
+      await d.waitFor(() => section()?.textContent.trim(), { what: `the content of ${slug}` });
+      assert.equal(current(d), slug);
+      assert.equal(d.w.location.hash, `#/settings/${slug}`);
+      assert.ok(d.q('[data-settings-page] h1').textContent.trim(), `${slug} has a heading`);
+    });
+  }
+});
+
+test('a member who follows an administrator address gets a page of their own and no administrator request', async () => {
+  const { SETTINGS_ADMIN_ONLY } = await lib();
+  for (const page of SETTINGS_ADMIN_ONLY) {
+    const slug = slugOf(page);
+    await withDom(server, { role: 'member', hash: `#/settings/${slug}`, handler }, async (d) => {
+      await mount(d);
+      await d.waitFor(() => d.w.location.hash === '#/settings', { what: `${slug} rewritten` });
+      await d.settle(100);
+      assert.equal(d.q(`[data-settings-section="${slug}"]`), null, slug);
+      assert.ok(current(d) && current(d) !== slug, `${slug} -> ${current(d)}`);
+      assert.deepEqual(adminCalls(d), [], slug);
+    });
+  }
+});
+
+test('older group and section addresses land on the page that holds what they named', async () => {
+  const { resolveSettingsPage } = await lib();
+  const cases = [
+    ['accounts-ai', '', true, 'providers', null],
+    ['chat-assistant', '', true, 'general', null],
+    ['agents-automation', '', true, 'agent', null],
+    ['agents-automation', '', false, 'environments', null],
+    ['privacy-data', '', true, 'privacy', null],
+    ['system', '', false, 'devices', null],
+    ['accounts-ai', 'engine', true, 'engine', null],
+    ['accounts-ai', 'integrations', false, 'integrations', null],
+    ['accounts-ai', 'account', false, 'account', null],
+    ['accounts-ai', 'service-tokens', true, 'service-tokens', null],
+    ['accounts-ai', 'service-tokens', false, 'providers', null],
+    ['accounts-ai', 'api-providers', false, 'providers', 'api-providers'],
+    ['accounts-ai', 'agent-providers', false, 'providers', 'agent-providers'],
+    ['agents-automation', 'workspaces', false, 'environments', 'workspaces'],
+    ['appearance', 'layout', false, 'layout', null],
+    ['appearance', 'mods', false, 'mods', null],
+    ['tokens', '', true, 'service-tokens', null],
+  ];
+  for (const [slug, fragment, isAdmin, page, sectionId] of cases) {
+    const got = resolveSettingsPage(slug, isAdmin, fragment);
+    const at = `${slug}#${fragment} admin=${isAdmin}`;
+    assert.equal(slugOf(got.page), page, at);
+    assert.equal(got.sectionId, sectionId, at);
+    assert.equal(got.canonical, `#/settings/${page}${sectionId ? `#${sectionId}` : ''}`, at);
+    // The rewritten address is stable.
+    assert.equal(resolveSettingsPage(`${page}`, isAdmin, sectionId ?? '').canonical, null, `${at}: no second rewrite`);
+  }
+  assert.deepEqual(resolveSettingsPage('', false), { page: 'Providers', sectionId: null, canonical: null });
+  assert.deepEqual(resolveSettingsPage('no-such-page', false), { page: 'Providers', sectionId: null, canonical: '#/settings' });
+
+  await withDom(server, { role: 'member', hash: '#/settings/accounts-ai#engine', handler }, async (d) => {
+    await mount(d);
+    await d.waitFor(() => d.w.location.hash === '#/settings/engine', { what: 'the Engine page' });
+    assert.equal(current(d), 'engine');
+  });
+});
+
+test('search narrows the sidebar, keeps the page while it still matches, and Enter opens the best match', async () => {
+  await withDom(server, { role: 'member', hash: '#/settings/appearance', handler }, async (d) => {
+    await mount(d);
+    const all = entries(d).length;
+    const box = () => d.q('[data-settings-search]');
+    await d.setValue(box(), 'theme');
+    assert.ok(entries(d).includes('appearance') && entries(d).length < all, entries(d).join());
+    assert.equal(current(d), 'appearance', 'the open page matches, so it stays');
+    await d.setValue(box(), 'memory');
+    await d.waitFor(() => current(d) === 'memory', { what: 'the page named by the search' });
+    await d.act(async () => { box().dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
+    assert.equal(d.w.location.hash, '#/settings/memory');
+    await d.setValue(box(), 'service tokens');
+    assert.deepEqual(entries(d), [], 'a member never finds an administrator page');
+    assert.ok(d.q('[data-testid="settings-no-match"]'));
+    await d.click(d.byText('[data-testid="settings-no-match"] button', 'Clear search'));
+    assert.equal(entries(d).length, all);
+    assert.deepEqual(adminCalls(d), []);
+  });
+});
