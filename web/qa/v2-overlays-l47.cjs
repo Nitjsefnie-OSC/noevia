@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // L47 mobile and landscape sweep. Playwright against the built app and the synthetic stub server: on a phone held sideways (568x320), on an upright
-// phone and on two desktop screens, every dialog and sheet fits with Close on it, and keeps it there when the content is far taller than the screen;
+// phone, a touch tablet and two desktop screens, every dialog and sheet fits with Close on it, and keeps it there when the content is far taller than the screen;
 // bottom drawers fit too; on the phone held sideways the empty chat's composer is fully above the bottom bar and a deep link does not push the app frame.
 //   npm run build && QA_SHOTS=<dir> node qa/v2-overlays-l47.cjs
 'use strict';
@@ -22,10 +22,16 @@ const button = (name) => async (p) => p.getByRole('button', { name, exact: typeo
 const menu = (trigger, item) => async (p) => { await button(trigger)(p); await p.getByRole('menuitem', { name: item }).click(); };
 const more = (tile) => async (p) => { await p.locator('nav[data-phone-tabs] button').last().click(); if (tile) await p.locator('[data-slot="drawer-content"]').getByRole('button', { name: tile }).first().click(); };
 
+// Noevia's own workflows are off on the test server: the page is told they are on, with none saved yet.
+const withWorkflows = async (p) => {
+  await p.route('**/api/features', async (r) => { const res = await r.fetch(); const j = await res.json(); await r.fulfill({ response: res, json: { ...j, flags: { ...j.flags, nativeWorkflows: true } } }); });
+  await p.route('**/api/flows**', (r) => r.fulfill({ json: r.request().url().includes('/runs') ? { runs: [] } : { flows: [] } }));
+};
+
 const PHONES = [[568, 320], [390, 844]];
 const DESKTOPS = [[1280, 720], [1440, 900]];
-const DIALOG_SIZES = [...PHONES, ...DESKTOPS];
-// [name, address, what opens it, kind, sizes (default: all four for a dialog, the phones for a drawer)]
+const DIALOG_SIZES = [...PHONES, [820, 1180], ...DESKTOPS];
+// [name, address, what opens it, kind, sizes (default: all five for a dialog, the phones for a drawer), set-up before the page loads]
 const CASES = [
   ['command palette', '#/chat', async (p) => p.keyboard.press('Control+k'), 'dialog'],
   ['new project', '#/projects', button(/^New project$/), 'dialog'],
@@ -36,7 +42,9 @@ const CASES = [
   ['subscription sign-in', '#/settings/providers', async (p) => p.locator('[data-cli-signin]').filter({ visible: true }).first().click(), 'dialog'],
   ['new assistant', '#/assistants', button(/New assistant/), 'dialog'],
   ['new space', '#/spaces', button(/New Space/), 'dialog'],
-  ['run panel sheet', '#/agents', button(/^Show /), 'sheet', [[900, 320], [900, 700]]],
+  ['file preview', '#/projects/proj-qa1', async (p) => p.locator('[data-file-preview]').filter({ visible: true }).first().click(), 'dialog'],
+  ['workflow templates', '#/agents/workflows', async (p) => p.locator('[data-flows-starters-open]').click(), 'dialog', undefined, withWorkflows],
+  ['run panel sheet', '#/agents', button(/^Show /), 'sheet', [[900, 320], [820, 1180]]],
   ['engine sheet', '#/chat', async (p) => p.locator('[data-engine-entry] button').first().click(), 'sheet', DESKTOPS],
   ['more drawer', '#/chat', more(), 'drawer'],
   ['tools drawer', '#/chat', button('Tools'), 'drawer'],
@@ -71,10 +79,11 @@ const measure = (p, kind) => p.evaluate((kind) => {
       return { ctx, p };
     };
 
-    for (const [name, hash, act, kind, sizes = kind === 'drawer' ? PHONES : DIALOG_SIZES] of CASES) for (const size of sizes) {
+    for (const [name, hash, act, kind, sizes = kind === 'drawer' ? PHONES : DIALOG_SIZES, before] of CASES) for (const size of sizes) {
       const { ctx, p } = await open(size);
       const at = `${size.join('x')} ${name}`;
       try {
+        if (before) await before(p);
         await p.goto(`${base}/ui-v2.html${hash}`); await p.waitForTimeout(800);
         await act(p); await p.waitForTimeout(600);
         let m = await measure(p, kind);
@@ -116,6 +125,11 @@ const measure = (p, kind) => p.evaluate((kind) => {
       const tabs = await p.locator('nav[data-phone-tabs] button').evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().height)));
       check(tabs.every((h) => h >= 44), `568x320 bottom bar: targets stay 44px (${tabs.join(',')})`);
       if (SHOTS) await p.screenshot({ path: path.join(SHOTS, 'chat-empty.png') });
+      // A conversation must keep room to read: the bars and the message box leave at least 120 of the 320px.
+      await p.goto(`${base}/ui-v2.html#/chat/qa-c1`); await p.waitForTimeout(1200);
+      const room = await p.evaluate(() => Math.round(document.querySelector('.composer').getBoundingClientRect().top - document.querySelector('.top').getBoundingClientRect().bottom));
+      check(room >= 120, `568x320 conversation: room left to read (${room}px)`);
+      if (SHOTS) await p.screenshot({ path: path.join(SHOTS, 'chat-conversation.png') });
       // Opening a section by address must scroll the page, not the app frame.
       await p.goto(`${base}/ui-v2.html#/ai`); await p.waitForTimeout(1500);
       const frame = await p.evaluate(() => ({ bar: Math.round(innerHeight - document.querySelector('nav[data-phone-tabs]').getBoundingClientRect().bottom), top: Math.round(document.querySelector('.top').getBoundingClientRect().top) }));

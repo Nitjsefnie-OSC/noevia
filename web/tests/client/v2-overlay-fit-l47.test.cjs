@@ -30,6 +30,9 @@ test('no dialog or sheet overrides the height, position or scrolling its primiti
       const classes = /className="([^"]*)"/.exec(tag[0])?.[1] ?? '';
       const taken = classes.split(/\s+/).filter((c) => /^([a-z-]+:)*(max-h-|min-h-|h-|top-|bottom-|inset-|overflow-|translate-)/.test(c));
       if (taken.length) bad.push(`${file}: ${taken.join(' ')}`);
+      // The pinned heading reaches the edges by undoing the dialog's own p-6, so a dialog with that heading keeps that padding.
+      const padded = classes.split(/\s+/).filter((c) => /(^|:)!?p[xytlr]?-/.test(c));
+      if (padded.length && tag[1] === 'DialogContent' && source.includes('<DialogHeader')) bad.push(`${file}: ${padded.join(' ')}`);
     }
   }
   assert.ok(seen > 30, `the scan found the dialogs (${seen})`);
