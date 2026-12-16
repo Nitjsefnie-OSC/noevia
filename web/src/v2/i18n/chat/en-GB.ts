@@ -207,6 +207,7 @@ export const EN_GB_CHAT = {
   "chat.model.roles": "Roles",
   "chat.model.cloud": "Cloud",
   "chat.model.cloudNote": "Sent to an outside service. Diary and memories are off for this chat.",
+  "chat.model.claudeNote": "Each message starts fresh: Claude sees only what you type now, not earlier messages or files. It uses your Claude plan.",
   "chat.cloud.brainOff": "Brain context was off for this reply (cloud model).",
   "chat.model.role.fast": "Fast",
   "chat.model.role.smart": "Smart",

@@ -1261,6 +1261,53 @@ async fn the_claude_subscription_row_is_its_signed_in_owner_s_only_with_both_fla
     );
 }
 
+/// A project can pick the Claude row exactly where the listing shows it; a stored row under that id
+/// never makes it pickable.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_takes_the_claude_row_only_where_the_listing_shows_it() {
+    const PICK: &str = r#"{"provider":"claude-cli","routing":"manual","model":"claude-cli"}"#;
+    const PATH: &str = "/api/projects/proj-1/config";
+    let w = World::new();
+    let _runner = Shutdown(Some(w.runner().await));
+    let on = front_with(&w, true, true).await;
+    let sign_in_only = front_with(&w, true, false).await;
+    for uid in [A, B] {
+        std::fs::write(
+            w.data.join("users").join(uid).join("projects.json"),
+            r#"{"projects":[{"id":"proj-1","name":"Synthetic","files":[],"routing":"auto","provider":"default"}]}"#,
+        )
+        .unwrap();
+    }
+    std::fs::write(
+        w.data.join("users").join(B).join("providers.json"),
+        r#"{"providers":[{"id":"claude-cli","label":"planted","baseUrl":"http://127.0.0.1:9/v1"}]}"#,
+    )
+    .unwrap();
+    let r = call(on, "POST", PATH, MEMBER, PICK).await;
+    assert_eq!(r.status, 400, "not signed in: {}", r.body);
+    let (login, _) = sign_in(on, MEMBER, "claude", "good-code").await;
+    let (_, done) = sse(
+        on,
+        &events_path("claude", &login),
+        MEMBER,
+        "",
+        "\"t\":\"status\"",
+        15,
+    )
+    .await;
+    assert!(done.contains("\"state\":\"signed_in\""), "{done}");
+    let r = call(sign_in_only, "POST", PATH, MEMBER, PICK).await;
+    assert_eq!(r.status, 400, "cliTurns off: {}", r.body);
+    let r = call(on, "POST", PATH, ADMIN, PICK).await;
+    assert_eq!(r.status, 400, "another account: {}", r.body);
+    let r = call(on, "POST", PATH, MEMBER, PICK).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let stored =
+        std::fs::read_to_string(w.data.join("users").join(B).join("projects.json")).unwrap();
+    let stored: Value = serde_json::from_str(&stored).unwrap();
+    assert_eq!(stored["projects"][0]["provider"], "claude-cli", "{stored}");
+}
+
 // ---- Slice 3c: Node's internal turn path (POST /v1/cli/turn on the store listener) ----
 
 const STORE_TOKEN: &str = "synthetic-store-token-0123456789abcdef";
