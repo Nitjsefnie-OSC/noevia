@@ -152,8 +152,8 @@ function runner({ flag = true, list404 = false, rows = {}, busy = 0, retryAfter 
 async function openPane(d) {
   (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
   const { TooltipProvider } = await d.ssr('/src/v2/components/ui/tooltip.tsx');
-  const { AiSurface } = await d.ssr('/src/v2/surfaces/Ai.tsx');
-  await d.mount(d.React.createElement(TooltipProvider, null, d.React.createElement(AiSurface)));
+  const { AccountsAiPane } = await d.ssr('/src/v2/shell/AccountsAiPane.tsx');
+  await d.mount(d.React.createElement(TooltipProvider, null, d.React.createElement(AccountsAiPane)));
 }
 const has = (d, sel) => d.q(sel) !== null;
 /** Waits for a selector, then asserts it is there (so a missing feature fails on the assertion, not on a timeout). */
@@ -168,8 +168,7 @@ async function soon(d, check, what, timeout = 5000) {
 }
 const termText = () => globalThis.__fakeXterm?.text ?? '';
 async function openSheet(d, cli = 'claude') {
-  await d.click(await need(d, `[data-cli-row="${cli}"]`, `${cli} row`));
-  await d.click(await need(d, '[data-cli-signin]', 'Sign in button'));
+  await d.click(await need(d, `[data-cli-row="${cli}"] [data-cli-signin]`, `${cli} Sign in button`));
   await need(d, `[data-cli-sheet="${cli}"]`, 'sign-in sheet');
 }
 async function type(d, text) { await d.act(async () => { globalThis.__fakeXterm.type(text); }); await d.settle(30); }
@@ -177,9 +176,9 @@ async function type(d, text) { await d.act(async () => { globalThis.__fakeXterm.
 test('flag off, or GET /api/cli-providers answers 404: no sign-in rows', async () => {
   for (const opts of [{ flag: false }, { list404: true }]) {
     const r = runner(opts);
-    await withDom(server, { hash: '#/ai', handler: r.handler }, async (d) => {
+    await withDom(server, { hash: '#/settings/accounts-ai', handler: r.handler }, async (d) => {
       await openPane(d);
-      await d.waitFor(() => d.requests.some((q) => q.url === '/api/providers/drivers'), { timeout: 5000, what: 'pane read' }).catch(() => {});
+      await d.waitFor(() => d.requests.some((q) => q.url === '/api/features'), { timeout: 5000, what: 'pane read' }).catch(() => {});
       await d.settle(200);
       assert.equal(d.qa('[data-cli-row]').length, 0, `no rows (${JSON.stringify(opts)})`);
       assert.equal(has(d, '[data-cli-load-error]'), false, 'a 404 is not an error');
@@ -268,8 +267,7 @@ test('not signed in: no "coming next" line, only Sign in', async () => {
   const r = runner();
   await withDom(server, { role: 'member', hash: '#/ai', handler: r.handler }, async (d) => {
     await openPane(d);
-    await d.click(await need(d, '[data-cli-row="claude"]', 'claude row'));
-    await need(d, '[data-cli-signin]', 'Sign in');
+    await need(d, '[data-cli-row="claude"] [data-cli-signin]', 'Sign in');
     assert.equal(has(d, '[data-cli-use-next]'), false);
   });
 });
@@ -318,8 +316,7 @@ test('reattach: a row with loginId reattaches without a new login; a replay clea
   const r = runner({ existing: { id: LOGIN_ID, events: [{ t: 'out', d: 'First line.\r\n' }, { t: 'out', d: 'Paste code here if prompted > ' }] } });
   await withDom(server, { hash: '#/ai', handler: r.handler }, async (d) => {
     await openPane(d);
-    await d.click(await need(d, '[data-cli-row="claude"]', 'claude row'));
-    const btn = await need(d, '[data-cli-signin]', 'Show sign-in');
+    const btn = await need(d, '[data-cli-row="claude"] [data-cli-signin]', 'Show sign-in');
     assert.equal(btn.textContent, 'Show sign-in');
     await d.click(btn);
     await soon(d, () => termText() === 'First line.\r\nPaste code here if prompted > ', `replayed buffer shown once (${JSON.stringify(termText())})`);
@@ -349,9 +346,9 @@ test('Sign out asks first, posts …/logout, and the row reads "Not signed in"',
   const r = runner({ rows: { claude: { state: 'signed_in', plan: 'Max', email: 's…@gmail.com' } } });
   await withDom(server, { role: 'member', hash: '#/ai', handler: r.handler }, async (d) => {
     await openPane(d);
-    await d.click(await need(d, '[data-cli-row="claude"]', 'claude row'));
-    assert.equal(has(d, '[data-cli-signin]'), false, 'no Sign in while signed in');
-    await d.click(await need(d, '[data-cli-signout]', 'Sign out'));
+    await need(d, '[data-cli-row="claude"]', 'claude row');
+    assert.equal(has(d, '[data-cli-row="claude"] [data-cli-signin]'), false, 'no Sign in while signed in');
+    await d.click(await need(d, '[data-cli-row="claude"] [data-cli-signout]', 'Sign out'));
     await need(d, '[data-cli-signout-dialog]', 'confirm dialog');
     assert.equal(d.requests.some((q) => q.url.endsWith('/logout')), false, 'nothing is sent before the confirm');
     await d.click(d.q('[data-cli-signout-confirm]'));
@@ -365,11 +362,10 @@ test('Freebuff: status only, no Sign in or Sign out', async () => {
   const r = runner({ rows: { freebuff: { installed: true, version: '0.3.0', state: 'signed_in' } } });
   await withDom(server, { hash: '#/ai', handler: r.handler }, async (d) => {
     await openPane(d);
-    await d.click(await need(d, '[data-cli-row="freebuff"]', 'freebuff row'));
-    await need(d, '[data-cli-detail="freebuff"]', 'freebuff detail');
-    assert.equal(d.q('[data-cli-detail="freebuff"]').textContent.includes('Terminal only'), true);
-    assert.equal(has(d, '[data-cli-signin]'), false, 'no Sign in');
-    assert.equal(has(d, '[data-cli-signout]'), false, 'no Sign out');
+    const fb = await need(d, '[data-cli-row="freebuff"]', 'freebuff row');
+    assert.equal(fb.textContent.includes('Terminal only'), true);
+    assert.equal(fb.querySelector('[data-cli-signin]'), null, 'no Sign in');
+    assert.equal(fb.querySelector('[data-cli-signout]'), null, 'no Sign out');
     assert.equal(d.requests.some((q) => q.url.startsWith('/api/cli-providers/freebuff/login')), false);
   });
 });
@@ -404,8 +400,7 @@ test('a drop right after an `out` and before a `url`: the resume asks for the id
   const r = runner({ existing: { id: LOGIN_ID, events: [{ t: 'out', d: 'Open this address to sign in:\r\n' }] } });
   await withDom(server, { hash: '#/ai', handler: r.handler }, async (d) => {
     await openPane(d);
-    await d.click(await need(d, '[data-cli-row="claude"]', 'claude row'));
-    await d.click(await need(d, '[data-cli-signin]', 'Show sign-in'));
+    await d.click(await need(d, '[data-cli-row="claude"] [data-cli-signin]', 'Show sign-in'));
     await soon(d, () => termText().includes('Open this address'), 'replayed buffer shown');
     r.emit({ t: 'out', d: `${CLAUDE_URL}\r\n` });
     await soon(d, () => termText().includes(CLAUDE_URL), 'the address line arrives live');

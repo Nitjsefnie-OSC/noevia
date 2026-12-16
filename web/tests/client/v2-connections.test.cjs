@@ -633,10 +633,9 @@ test('Integrations as a whole page: a member sends zero /api/admin/*, sees no Ch
       const { IntegrationsPane } = await d.ssr('/src/v2/shell/SettingsPanes.tsx');
       await d.mount(d.React.createElement(IntegrationsPane));
       await d.settle(150);
-      for (const re of [/Storage/, /Google Drive/, /AI services/]) assert.match(d.text(), re);
-      // Since 2026-12-01 the ChatGPT card and AI services live on Models & connections; Integrations only points there.
+      for (const re of [/Storage/, /Google Drive/]) assert.match(d.text(), re);
+      // Storage and Google Drive connectors live cleanly here with no duplicate ChatGPT card.
       assert.doesNotMatch(d.text(), /ChatGPT subscription/);
-      assert.match(d.text(), /Open Models & connections/);
       assert.equal(adminCalls(d).length, 0);
       assert.equal(d.qa('a').filter((a) => /^\/(settings|customise)/.test(a.getAttribute('href') || '')).length, 0, 'no link out to the classic pages');
     });

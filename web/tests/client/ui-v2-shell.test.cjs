@@ -195,7 +195,7 @@ test('Reset UI clears appearance, layout and rail/inspector prefs and nothing el
 test('Reset UI to default sits in Appearance and Layout behind an AlertDialog confirmation', () => {
   const settings = fs.readFileSync(path.join(V2, 'shell', 'SettingsPage.tsx'), 'utf8');
   assert.match(fs.readFileSync(path.join(V2, 'lib', 'settings-search.ts'), 'utf8'), /'Appearance', 'Layout'/, 'the page list lives in lib/settings-search.ts (one list for the dialog, its search and the rail search)');
-  assert.match(settings, /cat === 'Appearance' \|\| cat === 'Layout'[\s\S]*<ResetUiButton onReset=\{onResetUi\} \/>/);
+  assert.match(settings, /activeGroup === 'appearance' && !noMatch && <ResetUiButton onReset=\{onResetUi\} \/>/);
   const reset = settings.slice(settings.indexOf('function ResetUiButton'), settings.indexOf('function LayoutPane'));
   assert.match(reset, /<AlertDialogTrigger asChild>[\s\S]*RotateCcw[\s\S]*settings\.restoreDefaults/);
   assert.match(reset, /<AlertDialogCancel>\{t\('common\.cancel'\)\}<\/AlertDialogCancel>/);
@@ -274,7 +274,9 @@ test('Phase 2: v2 runs on the live API (session, chat lists, transcript, stream)
   }
   const settings = fs.readFileSync(path.join(V2, 'shell', 'SettingsPage.tsx'), 'utf8');
   assert.match(fs.readFileSync(path.join(V2, 'lib', 'settings-search.ts'), 'utf8'), /'Account', 'Devices', 'Assistant', 'Memory', 'Integrations', 'Privacy', 'Your data', 'Providers', 'Engine'/);
-  assert.match(settings, /<AccountPane \/>[\s\S]*<IntegrationsPane \/>[\s\S]*<PrivacyPane[\s\S]*<DataPane \/>[\s\S]*<EnginePane \/>/);
+  const accountsAi = fs.readFileSync(path.join(V2, 'shell', 'AccountsAiPane.tsx'), 'utf8');
+  assert.match(settings, /<PrivacyPane[\s\S]*<DataPane \/>[\s\S]*<AccountsAiPane/);
+  assert.match(accountsAi, /<EnginePane \/>[\s\S]*<StorageSection \/>[\s\S]*<ConnectorsSection \/>[\s\S]*<AccountPane \/>/);
 });
 
 test('Phase 2: the rail lists Projects once (the surface row hides while the Projects section shows)', () => {

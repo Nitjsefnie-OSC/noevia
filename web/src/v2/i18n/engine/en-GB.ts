@@ -1050,5 +1050,13 @@ export const EN_GB_ENGINE = {
   "engine.unified.advancedHeading": "Tuning, memory & usage",
   "engine.unified.aiProviders": "AI providers & sign-ins",
   "engine.unified.getModelHide": "Hide add model",
+  "ai.accounts.title": "AI accounts",
+  "ai.accounts.manage": "Manage in Accounts & AI",
+  "ai.accounts.item": "{provider}: {status}",
+  "ai.accounts.noneSignedIn": "Sign in to use your Claude, Gemini or ChatGPT subscription",
+  "ai.accounts.short.claude": "Claude",
+  "ai.accounts.short.agy": "Gemini",
+  "ai.accounts.short.codex": "ChatGPT",
+  "ai.accounts.short.freebuff": "Freebuff",
 };
 export type EngineKey = keyof typeof EN_GB_ENGINE;

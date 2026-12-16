@@ -1051,4 +1051,12 @@ export const NB_NO_ENGINE: Record<EngineKey, string> = {
   "engine.unified.advancedHeading": "Finjustering, minne og bruk",
   "engine.unified.aiProviders": "AI-leverandører og innlogginger",
   "engine.unified.getModelHide": "Skjul legg til modell",
+  "ai.accounts.title": "KI-kontoer",
+  "ai.accounts.manage": "Administrer i Kontoer og KI",
+  "ai.accounts.item": "{provider}: {status}",
+  "ai.accounts.noneSignedIn": "Logg inn for å bruke Claude-, Gemini- eller ChatGPT-abonnementet ditt",
+  "ai.accounts.short.claude": "Claude",
+  "ai.accounts.short.agy": "Gemini",
+  "ai.accounts.short.codex": "ChatGPT",
+  "ai.accounts.short.freebuff": "Freebuff",
 };

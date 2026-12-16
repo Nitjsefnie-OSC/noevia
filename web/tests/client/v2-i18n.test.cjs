@@ -341,12 +341,14 @@ test('the shell and the chat home are written in the account language, the langu
 
       // Settings is a page that replaces the chat, so the rail (which stays) is what shows the language change in place.
       const sameRail = d.q('[aria-label="Chats durchsuchen"]');
-      // Settings opens in German, and the language chooser is on the General page.
+      // Settings opens in German on Accounts & AI; Appearance is Darstellung, and the language chooser is under Chat & Assistent.
       await openSettings(d);
       await until(d, () => d.q('nav[aria-label="Einstellungsseiten"]'), 'Settings in German');
-      assert.ok(d.byText('nav button', 'Darstellung'), 'Appearance is Darstellung');
-      assert.ok(d.byText('button', 'Hell'), 'the Light button');
-      await d.click(d.byText('nav button', 'Allgemein'));
+      const appearanceBtn = d.q('[data-settings-group-btn="appearance"]');
+      assert.ok(appearanceBtn && appearanceBtn.textContent.includes('Darstellung'), 'Appearance is Darstellung');
+      await d.click(appearanceBtn);
+      await until(d, () => d.byText('button', 'Hell'), 'the Light button');
+      await d.click(d.q('[data-settings-group-btn="chat-assistant"]'));
       await until(d, () => d.q('select[aria-label="Sprache der Oberfläche"]'), 'the language chooser');
       const select = d.q('select[aria-label="Sprache der Oberfläche"]');
       assert.ok(select, 'the language chooser');
@@ -372,7 +374,7 @@ test('the shell and the chat home are written in the account language, the langu
       assert.deepEqual(saved.puts.map((p) => p.locale), ['nb-NO', 'en-US']);
       // Back in the chat (Esc leaves the page), the composer is in the chosen language too.
       await d.act(async () => { d.w.document.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
-      await d.waitFor(() => d.q('textarea'), { what: 'the chat home after leaving Settings' });
+      await d.waitFor(() => !d.q('[data-settings-page]') && d.q('textarea'), { what: 'the chat home after leaving Settings' });
       assert.equal(d.q('textarea').getAttribute('placeholder'), 'How can I help you today?');
     });
   } finally { await lang.restore(); }
@@ -390,7 +392,7 @@ test('a language that cannot be saved goes back to the previous one', async () =
       await d.settle(300);
       await openSettings(d);
       await until(d, () => d.q('nav[aria-label="Settings pages"]'), 'Settings');
-      await d.click(d.byText('nav button', 'General'));
+      await d.click(d.q('[data-settings-group-btn="chat-assistant"]'));
       await until(d, () => d.q('select[aria-label="Interface language"]'), 'the language chooser');
       const select = d.q('select[aria-label="Interface language"]');
       await lang.reg.whenReady('fr-FR', 8000);
@@ -398,7 +400,7 @@ test('a language that cannot be saved goes back to the previous one', async () =
       await d.settle(300);
       assert.equal(d.q('select[aria-label="Interface language"]').value, 'en-GB');
       await d.act(async () => { d.w.document.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
-      await d.waitFor(() => d.q('textarea'), { what: 'the chat home after leaving Settings' });
+      await d.waitFor(() => !d.q('[data-settings-page]') && d.q('textarea'), { what: 'the chat home after leaving Settings' });
       assert.equal(d.q('textarea').getAttribute('placeholder'), 'How can I help you today?', 'back in English');
     });
   } finally { await lang.restore(); }
@@ -469,7 +471,7 @@ const CODE_STATE = { available: true, repositories: [{ id: 'noevia-web' }], harn
 const PHASE_B_SCREENS = [
   { name: 'PrivacyPane', module: '/src/v2/shell/SettingsPanes.tsx', handler: PANE_SETTINGS, keys: ['settings.privacy.organising', 'settings.privacy.acceptTags', 'settings.privacy.mirror', 'settings.privacy.dataHint'] },
   { name: 'EnginePane', module: '/src/v2/shell/SettingsPanes.tsx', handler: PANE_SETTINGS, keys: ['settings.engine.routingTitle', 'settings.engine.thinking', 'settings.engine.sampling', 'settings.engine.mtpTitle', 'settings.engine.mtpNone'] },
-  { name: 'IntegrationsPane', module: '/src/v2/shell/SettingsPanes.tsx', handler: EMPTY, keys: ['account.storage.title', 'account.conn.title', 'account.prov.title'] },
+  { name: 'IntegrationsPane', module: '/src/v2/shell/SettingsPanes.tsx', handler: EMPTY, keys: ['account.storage.title', 'account.conn.title'] },
   { name: 'DevicesPane', module: '/src/v2/shell/DevicesPane.tsx', keys: ['account.devices.connectTitle', 'account.devices.connectHint', 'account.devices.giveName', 'account.devices.appPasswordsTitle', 'account.devices.makeTitle', 'account.devices.whereUsed'],
     handler: (rel) => (rel === '/api/profile/sharing' ? { available: true, scope: 'off', endpointScope: 'lan', cleartext: true, url: 'http://x.local/dav/sam', eligible: true } : rel === '/api/profile/app-passwords' ? { appPasswords: [] } : rel === '/api/features' ? { flags: { nativeClientAuth: false } } : undefined) },
   { name: 'AssistantPane', module: '/src/v2/shell/AssistantPane.tsx', handler: (rel) => (rel === '/api/account/instructions' ? { text: '', style: 'default', advanced: {}, language: '', maxChars: 4000 } : undefined),
@@ -561,7 +563,7 @@ const CONVERTED = [
   { file: 'shell/ModsPane.tsx' }, { file: 'shell/ModsPreview.tsx' },
   { file: 'shell/SettingsPanes.tsx', only: ['PreferencesSection', 'PasskeysSection', 'LanguageSection', 'AccountPane', 'PrivacyPane', 'EnginePane', 'IntegrationsPane'] },
   // Phase B: Settings (Devices, Assistant, Memory, Your data, Members, Features, Backups, Web address, Integrations), setup and device approval.
-  { file: 'shell/lazy.tsx' }, { file: 'shell/AutoRolesEditor.tsx' }, { file: 'shell/DevicesPane.tsx' }, { file: 'shell/AssistantPane.tsx' }, { file: 'shell/MemoryPane.tsx' }, { file: 'shell/BrainMemorySection.tsx' }, { file: 'data/memory-settings.ts' }, { file: 'shell/DataPane.tsx' }, { file: 'shell/AdminPanes.tsx' }, { file: 'shell/ServiceTokensPane.tsx' },
+  { file: 'shell/lazy.tsx' }, { file: 'shell/AutoRolesEditor.tsx' }, { file: 'shell/DevicesPane.tsx' }, { file: 'shell/AssistantPane.tsx' }, { file: 'shell/MemoryPane.tsx' }, { file: 'shell/BrainMemorySection.tsx' }, { file: 'data/memory-settings.ts' }, { file: 'shell/DataPane.tsx' }, { file: 'shell/AdminPanes.tsx' }, { file: 'shell/ServiceTokensPane.tsx' }, { file: 'shell/AccountsAiPane.tsx' },
   { file: 'shell/BackupsPane.tsx' }, { file: 'shell/WebAddressPane.tsx' }, { file: 'shell/StorageSection.tsx' }, { file: 'shell/ProvidersSection.tsx' }, { file: 'shell/ChatGptSection.tsx' },
   { file: 'shell/ConnectorsSection.tsx', allow: ['Google Drive'] },
   { file: 'lib/connections-model.ts' }, { file: 'lib/devices-model.ts' }, { file: 'data/account-data.ts' }, { file: 'components/RouteBadge.tsx' }, { file: 'components/RouteFallbackNote.tsx' }, { file: 'lib/route-fallback-note.ts' },{ file: 'shell/ErrorBoundary.tsx' }, { file: 'data/backup-api.ts' }, { file: 'data/use-source-sync.ts' }, { file: 'data/connections-api.ts' },

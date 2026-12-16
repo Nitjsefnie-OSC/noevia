@@ -195,7 +195,7 @@ test('the Settings dialog lists Memory for a member', async () => {
     const Host = () => d.React.createElement(SettingsPage, { themeState: useTheme(), layoutState: useLayout(), onResetUi() {} });
     await d.mount(d.React.createElement(Host));
     await d.settle();
-    assert.ok(d.qa('button').some((b) => b.textContent.trim() === 'Memory'), 'Memory is a Settings page');
+    assert.ok(d.q('[data-settings-section="memory"]'), 'Memory is a section inside Chat & Assistant');
     assert.match(d.text(), /What the assistant remembers about you/);
     assert.match(d.text(), /I live in Oslo/);
     assert.deepEqual(d.requests.filter((r) => r.url.startsWith('/api/admin/')), []);

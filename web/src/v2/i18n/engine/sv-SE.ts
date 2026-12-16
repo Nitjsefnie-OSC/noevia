@@ -1051,4 +1051,12 @@ export const SV_SE_ENGINE: Record<EngineKey, string> = {
   "engine.unified.advancedHeading": "Finjustering, minne och användning",
   "engine.unified.aiProviders": "AI-leverantörer och inloggningar",
   "engine.unified.getModelHide": "Dölj lägg till modell",
+  "ai.accounts.title": "AI-konton",
+  "ai.accounts.manage": "Hantera i Konton och AI",
+  "ai.accounts.item": "{provider}: {status}",
+  "ai.accounts.noneSignedIn": "Logga in för att använda din Claude-, Gemini- eller ChatGPT-prenumeration",
+  "ai.accounts.short.claude": "Claude",
+  "ai.accounts.short.agy": "Gemini",
+  "ai.accounts.short.codex": "ChatGPT",
+  "ai.accounts.short.freebuff": "Freebuff",
 };

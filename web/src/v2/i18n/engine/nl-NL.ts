@@ -1051,4 +1051,12 @@ export const NL_NL_ENGINE: Record<EngineKey, string> = {
   "engine.unified.advancedHeading": "Afstemmen, geheugen en gebruik",
   "engine.unified.aiProviders": "AI-providers en aanmeldingen",
   "engine.unified.getModelHide": "Model toevoegen verbergen",
+  "ai.accounts.title": "AI-accounts",
+  "ai.accounts.manage": "Beheren in Accounts en AI",
+  "ai.accounts.item": "{provider}: {status}",
+  "ai.accounts.noneSignedIn": "Meld je aan om je Claude-, Gemini- of ChatGPT-abonnement te gebruiken",
+  "ai.accounts.short.claude": "Claude",
+  "ai.accounts.short.agy": "Gemini",
+  "ai.accounts.short.codex": "ChatGPT",
+  "ai.accounts.short.freebuff": "Freebuff",
 };

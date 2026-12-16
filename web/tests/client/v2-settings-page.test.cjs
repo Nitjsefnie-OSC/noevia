@@ -49,7 +49,8 @@ test('typing "back" in the search box keeps focus in the box while the page swit
       assert.equal(d.w.document.activeElement, searchBox(d), `focus is still in the search box after "${typed}"`);
     }
     assert.equal(searchBox(d).value, 'back');
-    assert.equal(d.q('[data-settings-page] h1').textContent.trim(), 'Backups', 'the page followed the search');
+    assert.equal(d.q('[data-settings-page] h1').textContent.trim(), 'Privacy & Data', 'the page followed the search');
+    assert.ok(d.q('[data-settings-section="backups"]'), 'Backups section rendered inside Privacy & Data');
   });
 });
 
@@ -58,7 +59,7 @@ test('Phone layout on a wide window: the list or the page is the one child that 
     phone(d);
     await mountPage(d);
     assert.match(d.q('[data-settings-page] nav').className, /\bsnav-list\b/);
-    await d.click(d.qa('[data-settings-page] nav button').find((b) => b.textContent.trim() === 'Memory'));
+    await d.click(d.q('[data-settings-group-btn="chat-assistant"]'));
     await d.settle(60);
     assert.match(d.q('[data-settings-page] .sbody').className, /\bsbody-only\b/);
   });
@@ -104,8 +105,8 @@ test('opening Settings from code on a named page lands on that page with its hea
     await shell(d);
     const nav = await d.ssr('/src/v2/shell/settings-nav.ts');
     await d.act(async () => { nav.openSettingsPage('Integrations'); });
-    await d.waitFor(() => d.q('[data-settings-page] h1'), { what: 'the heading' });
-    assert.equal(d.w.location.hash, '#/settings/integrations');
-    assert.equal(d.q('[data-settings-page] h1').textContent.trim(), 'Integrations');
+    await d.waitFor(() => d.w.location.hash === '#/settings/accounts-ai', { what: 'redirected to Accounts & AI' });
+    assert.equal(d.q('[data-settings-page] h1').textContent.trim(), 'Accounts & AI');
+    assert.equal(d.q('[data-section-toggle="integrations"]')?.getAttribute('aria-expanded'), 'true', 'Integrations section expanded on deep link');
   });
 });

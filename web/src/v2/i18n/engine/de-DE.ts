@@ -1051,4 +1051,12 @@ export const DE_DE_ENGINE: Record<EngineKey, string> = {
   "engine.unified.advancedHeading": "Tuning, Speicher & Nutzung",
   "engine.unified.aiProviders": "KI-Anbieter & Anmeldungen",
   "engine.unified.getModelHide": "Modell hinzufügen ausblenden",
+  "ai.accounts.title": "KI-Konten",
+  "ai.accounts.manage": "In Konten & KI verwalten",
+  "ai.accounts.item": "{provider}: {status}",
+  "ai.accounts.noneSignedIn": "Melde dich an, um dein Claude-, Gemini- oder ChatGPT-Abo zu nutzen",
+  "ai.accounts.short.claude": "Claude",
+  "ai.accounts.short.agy": "Gemini",
+  "ai.accounts.short.codex": "ChatGPT",
+  "ai.accounts.short.freebuff": "Freebuff",
 };

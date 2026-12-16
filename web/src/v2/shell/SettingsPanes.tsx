@@ -34,7 +34,6 @@ import { t as tNow, useT, type V2Key } from '../i18n';
 import { formatDateTime } from '../i18n/format';
 import { relativeTime } from '../../shared/spaces-format';
 import { notificationsEnabled, setNotificationsEnabled } from '../../shared/notify';
-import { go } from './routes';
 
 // Settings pages on the live endpoints. Connections (storage sign-in, Google Drive) are built here in v2 (ConnectorsSection,
 // StorageSection). ChatGPT and AI services live on Models & connections (surfaces/EngineConnections.tsx); Integrations links there.
@@ -307,17 +306,7 @@ export function IntegrationsPane() {
     <>
       <StorageSection />
       <ConnectorsSection />
-      <AiServicesMoved />
     </>
-  );
-}
-
-function AiServicesMoved() {
-  const t = useT();
-  return (
-    <Section title={t('account.prov.title')} hint={t('engine.conn.movedHint')}>
-      <Button variant="secondary" className="self-start" onClick={() => { go('engine', 'connections'); }}>{t('engine.conn.openPage')}</Button>
-    </Section>
   );
 }
 

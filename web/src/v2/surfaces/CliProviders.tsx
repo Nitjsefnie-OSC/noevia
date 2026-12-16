@@ -4,7 +4,7 @@
 // same rows, each for their own account only. Behind the `cliSignIn` switch; a 404 from GET /api/cli-providers also hides the rows.
 // What the terminal shows and what is typed into it go only to the terminal and to the input POST: never to logs, storage or telemetry.
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { CircleUserRound, ExternalLink, RefreshCw, SquareTerminal, type LucideIcon } from 'lucide-react';
+import { Bot, CircleUserRound, ExternalLink, RefreshCw, Sparkles, SquareTerminal, type LucideIcon } from 'lucide-react';
 import {
   cancelCliLogin,
   fetchCliProviders,
@@ -162,6 +162,240 @@ function Row({ title, children }: { title: string; children: ReactNode }) {
       <dt className="text-xs font-medium text-fg-subtle sm:pt-2">{title}</dt>
       <dd className="flex min-w-0 flex-col gap-1.5">{children}</dd>
     </>
+  );
+}
+
+
+const CARD_ICON: Record<CliName, LucideIcon> = {
+  claude: Sparkles,
+  agy: Sparkles,
+  codex: Bot,
+  freebuff: SquareTerminal,
+};
+
+function CardStatusDot({ state, dot }: { state: CliProvider['state']; dot: 'warning' | 'error' | null }) {
+  const cls =
+    state === 'signed_in'
+      ? 'bg-success'
+      : dot === 'error'
+        ? 'bg-danger'
+        : dot === 'warning'
+          ? 'bg-warning'
+          : 'bg-fg-subtle';
+  return <span aria-hidden data-status-dot={state === 'signed_in' ? 'ok' : (dot ?? 'idle')} className={cn('size-2 shrink-0 rounded-full', cls)} />;
+}
+
+/** Big, unmistakable subscription sign-in cards for Accounts & AI: each provider shows its mark, live status,
+ *  and one direct Sign in (or Sign out) button right on the card with no master-detail hunting. */
+export function CliProviderCards({
+  providers,
+  onProvider,
+  reload,
+  onGone,
+  triggerSignIn = null,
+  onTriggerHandled,
+}: {
+  providers: CliProvider[];
+  onProvider: (p: CliProvider) => void;
+  reload: () => Promise<CliProvider[] | null>;
+  onGone: () => void;
+  triggerSignIn?: CliName | null;
+  onTriggerHandled?: () => void;
+}) {
+  const t = useT();
+  const words = useCliWords();
+  const [refreshingCli, setRefreshingCli] = useState<CliName | null>(null);
+  const [errorByCli, setErrorByCli] = useState<Partial<Record<CliName, V2Key>>>({});
+  const [sheetCli, setSheetCli] = useState<CliName | null>(null);
+  const [confirmOutCli, setConfirmOutCli] = useState<CliName | null>(null);
+  const [signingOut, setSigningOut] = useState(false);
+
+  useEffect(() => {
+    if (!triggerSignIn) return;
+    const match = providers.find((p) => p.cli === triggerSignIn);
+    if (match && CLI_ACCOUNT_KEY[match.cli] && match.installed && (match.loginId || canStartSignIn(match))) {
+      setSheetCli(match.cli);
+    }
+    onTriggerHandled?.();
+  }, [triggerSignIn, providers, onTriggerHandled]);
+
+  const fail = (cli: CliName, err: unknown, key: V2Key) => {
+    if (status(err) === 404) onGone();
+    else {
+      const mapped: V2Key =
+        status(err) === 429 || status(err) === 504
+          ? 'ai.cli.sheet.busy'
+          : status(err) === 503
+            ? 'ai.cli.status.unavailable'
+            : key;
+      setErrorByCli((prev) => ({ ...prev, [cli]: mapped }));
+    }
+  };
+
+  const refresh = async (p: CliProvider) => {
+    setRefreshingCli(p.cli);
+    setErrorByCli((prev) => ({ ...prev, [p.cli]: undefined }));
+    try {
+      onProvider(await refreshCliProvider(p.cli));
+    } catch (err: unknown) {
+      fail(p.cli, err, 'ai.cli.refreshFailed');
+    } finally {
+      setRefreshingCli(null);
+    }
+  };
+
+  const signOut = async (p: CliProvider) => {
+    setSigningOut(true);
+    setErrorByCli((prev) => ({ ...prev, [p.cli]: undefined }));
+    try {
+      onProvider(await logoutCli(p.cli));
+      setConfirmOutCli(null);
+    } catch (err: unknown) {
+      setConfirmOutCli(null);
+      fail(p.cli, err, 'ai.cli.signOutFailed');
+    } finally {
+      setSigningOut(false);
+    }
+  };
+
+  if (providers.length === 0) return null;
+
+  const sheetProvider = sheetCli ? providers.find((p) => p.cli === sheetCli) ?? null : null;
+  const sheetAccountKey = sheetProvider ? CLI_ACCOUNT_KEY[sheetProvider.cli] : undefined;
+  const confirmProvider = confirmOutCli ? providers.find((p) => p.cli === confirmOutCli) ?? null : null;
+
+  return (
+    <div data-cli-cards="" role="list" aria-label={t('ai.cli.group')} className="flex flex-col gap-3">
+      {providers.map((p) => {
+        const Icon = CARD_ICON[p.cli] ?? CircleUserRound;
+        const line = cliStatusLine(p);
+        const title = words.title(p);
+        const accountKey = CLI_ACCOUNT_KEY[p.cli];
+        const rowError = errorByCli[p.cli];
+        const isRefreshing = refreshingCli === p.cli;
+        const showSignIn = Boolean(accountKey && p.installed && (p.loginId || canStartSignIn(p)));
+        const showSignOut = Boolean(accountKey && p.installed && canSignOut(p) && !p.loginId);
+        return (
+          <div
+            key={p.cli}
+            role="listitem"
+            data-cli-card={p.cli}
+            data-cli-row={p.cli}
+            data-cli-detail={p.cli}
+            className="flex flex-col gap-3 rounded-xl bg-surface p-4 sm:flex-row sm:items-center sm:justify-between"
+          >
+            <div className="flex min-w-0 items-start gap-3.5">
+              <span
+                aria-hidden
+                className={cn(
+                  'flex size-10 shrink-0 items-center justify-center rounded-lg',
+                  p.state === 'signed_in' ? 'bg-selected text-fg' : 'bg-field text-fg-muted',
+                )}
+              >
+                <Icon strokeWidth={1.75} className="size-5" />
+              </span>
+              <div className="flex min-w-0 flex-1 flex-col gap-1">
+                <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                  <span data-cli-title="" className="truncate text-base font-medium text-fg">{title}</span>
+                  <span data-cli-via="" className="truncate text-xs text-fg-subtle">{words.via(p)}</span>
+                  {p.version && <code className="shrink-0 text-xs text-fg-subtle">{p.version}</code>}
+                </div>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+                  <span className="inline-flex items-center gap-1.5 font-medium text-fg-muted" aria-live="polite">
+                    <CardStatusDot state={p.state} dot={line.dot} />
+                    <span data-cli-status="" data-cli-detail-status="">{t(line.key, line.params)}</span>
+                  </span>
+                  {p.email && <span data-cli-email="" className="truncate text-xs text-fg-subtle">{p.email}</span>}
+                </div>
+                {p.state === 'signed_in' && accountKey && (
+                  <p data-cli-use-next="" className="max-w-prose text-xs text-fg-muted">
+                    {t('ai.cli.useNext', { account: t(accountKey) })}
+                  </p>
+                )}
+                {rowError && (
+                  <p role="alert" data-cli-error="" className="text-xs text-danger">
+                    {t(rowError)}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="flex shrink-0 flex-wrap items-center gap-2 sm:justify-end">
+              {showSignIn && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="brand"
+                  data-cli-signin=""
+                  className="max-md:min-h-touch"
+                  onClick={() => setSheetCli(p.cli)}
+                >
+                  {t(p.loginId ? 'ai.cli.resume' : 'ai.cli.signIn')}
+                </Button>
+              )}
+              {showSignOut && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  data-cli-signout=""
+                  className="max-md:min-h-touch"
+                  onClick={() => setConfirmOutCli(p.cli)}
+                >
+                  {t('ai.cli.signOut')}
+                </Button>
+              )}
+              <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  data-cli-refresh=""
+                  className="max-md:min-h-touch"
+                  disabled={isRefreshing}
+                  aria-label={t('ai.cli.refresh')}
+                  onClick={() => void refresh(p)}
+                >
+                  <RefreshCw aria-hidden strokeWidth={1.75} className={cn('size-3.5', isRefreshing && 'animate-spin')} />
+                  <span className="sm:sr-only">{t('ai.cli.refresh')}</span>
+                </Button>
+            </div>
+          </div>
+        );
+      })}
+
+      {sheetProvider && sheetAccountKey && (
+        <CliSignInSheet
+          provider={sheetProvider}
+          title={words.title(sheetProvider)}
+          account={t(sheetAccountKey)}
+          onClose={() => { setSheetCli(null); void reload(); }}
+          onProvider={onProvider}
+          reload={reload}
+          onGone={() => { setSheetCli(null); onGone(); }}
+        />
+      )}
+
+      <AlertDialog open={Boolean(confirmProvider)} onOpenChange={(o) => { if (!o && !signingOut) setConfirmOutCli(null); }}>
+        {confirmProvider && (
+          <AlertDialogContent data-cli-signout-dialog="">
+            <AlertDialogHeader>
+              <AlertDialogTitle>{t('ai.cli.signOutTitle', { provider: words.title(confirmProvider) })}</AlertDialogTitle>
+              <AlertDialogDescription>{t('ai.cli.signOutBody')}</AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel disabled={signingOut}>{t('ai.providers.wizard.cancel')}</AlertDialogCancel>
+              <AlertDialogAction
+                data-cli-signout-confirm=""
+                disabled={signingOut}
+                onClick={(e) => { e.preventDefault(); void signOut(confirmProvider); }}
+              >
+                {t('ai.cli.signOut')}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        )}
+      </AlertDialog>
+    </div>
   );
 }
 

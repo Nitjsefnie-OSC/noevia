@@ -18,7 +18,7 @@ export const SETTINGS_KEYWORDS: Record<string, string> = {
   Appearance: 'theme dark light mode colour color palette accent font text motion animation reduce screen layout phone desktop tablet',
   Layout: 'sidebar rail order sections hide show density compact inspector home suggestions workspace',
   Mods: 'mods mod theme tokens json import custom colour color radius font override',
-  Account: 'profile name display password passkey fingerprint sign out sessions login security devices notifications enter send key diary',
+  Account: 'account profile name display password passkey fingerprint sign out sessions login security devices notifications enter send key diary',
   Devices: 'app password passwords obsidian webdav sync connect device native apps phone files',
   // The page's id stays "Assistant" (its address, `#/settings/assistant`); its visible name is "Response style" (#187), so "assistant" stays a task word.
   Assistant: 'response style assistant answer style tone length custom instructions emoji headings lists language reply personalisation personalization',
@@ -32,7 +32,7 @@ export const SETTINGS_KEYWORDS: Record<string, string> = {
   About: 'version build licence license licenses open source notices credits mit third party attribution',
   Agent: 'agent always online mind loop status wake tick queue memory memories tools methods actions recent hermes autonomous background',
   Archive: 'archived chats restore unarchive threads old',
-  Providers: 'provider providers account sign in sign out subscription claude gemini google chatgpt codex local engine binary runtime status',
+  Providers: 'provider providers account accounts sign in login sign out subscription claude gemini google chatgpt codex local engine binary runtime status api key agent providers',
   Environments: 'environment environments machine machines map list link online offline standby host server inference ssh',
   Engine: 'model models roles automatic auto fast smart code creative vision thinking effort sampling mtp memory budget idle unload speed gpu download',
   Members: 'users people invite invitation recovery link add remove accounts disable',
@@ -42,6 +42,194 @@ export const SETTINGS_KEYWORDS: Record<string, string> = {
   'Web address': 'domain url https public address passkeys origin',
   Advanced: 'unfinished sample preview testing',
 };
+
+export type SettingsPageName = (typeof SETTINGS_PAGE_LIST)[number];
+
+export type SettingsGroupId =
+  | 'accounts-ai'
+  | 'chat-assistant'
+  | 'agents-automation'
+  | 'appearance'
+  | 'privacy-data'
+  | 'system';
+
+export interface SettingsSectionDef {
+  /** Stable page id from SETTINGS_PAGE_LIST (used for labels, keywords, and legacy hash matching). */
+  page: SettingsPageName;
+  /** Section anchor slug (matches legacy `#/settings/<slug>`). */
+  slug: string;
+  /** True when only administrators may view this section. */
+  adminOnly?: boolean;
+}
+
+export interface SettingsConsolidatedGroup {
+  id: SettingsGroupId;
+  /** Non-admin-only group-level search keywords (admin-only terms stay on their section's SETTINGS_KEYWORDS). */
+  keywords: string;
+  sections: readonly SettingsSectionDef[];
+}
+
+const ADMIN_SET = new Set<string>(SETTINGS_ADMIN_ONLY);
+const sec = (page: SettingsPageName): SettingsSectionDef => ({
+  page,
+  slug: page.toLowerCase().replace(/ /g, '-'),
+  ...(ADMIN_SET.has(page) ? { adminOnly: true } : {}),
+});
+
+/** Consolidated 6-group Settings map. Accounts & AI is first and the desktop default; Account is last inside Accounts & AI. */
+export const SETTINGS_CONSOLIDATED_GROUPS: readonly SettingsConsolidatedGroup[] = [
+  {
+    id: 'accounts-ai',
+    keywords: 'accounts ai sign in login claude gemini chatgpt codex subscription providers local engine models api providers connectors storage agent providers account',
+    sections: [sec('Providers'), sec('Engine'), sec('Integrations'), sec('Service tokens'), sec('Account')],
+  },
+  {
+    id: 'chat-assistant',
+    keywords: 'chat assistant response style memory keybindings shortcuts general language notifications',
+    sections: [sec('General'), sec('Chat'), sec('Assistant'), sec('Memory'), sec('Keybindings')],
+  },
+  {
+    id: 'agents-automation',
+    keywords: 'agents automation environments machines hermes n8n workspaces',
+    sections: [sec('Agent'), sec('Environments')],
+  },
+  {
+    id: 'appearance',
+    keywords: 'appearance theme dark light layout sidebar rail mods colors fonts',
+    sections: [sec('Appearance'), sec('Layout'), sec('Mods')],
+  },
+  {
+    id: 'privacy-data',
+    keywords: 'privacy data export import archive cloud local routing diary',
+    sections: [sec('Privacy'), sec('Your data'), sec('Archive'), sec('Backups')],
+  },
+  {
+    id: 'system',
+    keywords: 'system devices about version licenses',
+    sections: [sec('Devices'), sec('Members'), sec('Web address'), sec('Features'), sec('Advanced'), sec('About')],
+  },
+];
+
+export const DEFAULT_SETTINGS_GROUP: SettingsGroupId = 'accounts-ai';
+
+export interface SettingsLegacyRedirect {
+  group: SettingsGroupId;
+  section: string;
+  page: SettingsPageName;
+  adminOnly: boolean;
+}
+
+/** Every legacy `#/settings/<old-slug>` hash mapped to its consolidated group and section anchor. */
+export const SETTINGS_LEGACY_REDIRECTS: Readonly<Record<string, SettingsLegacyRedirect>> = Object.freeze(
+  Object.fromEntries([
+    ...SETTINGS_CONSOLIDATED_GROUPS.flatMap((g) =>
+      g.sections.map((s) => [s.slug, { group: g.id, section: s.slug, page: s.page, adminOnly: Boolean(s.adminOnly) }] as const),
+    ),
+    ['api-providers', { group: 'accounts-ai' as SettingsGroupId, section: 'api-providers', page: 'Providers' as SettingsPageName, adminOnly: false }],
+    ['agent-providers', { group: 'accounts-ai' as SettingsGroupId, section: 'agent-providers', page: 'Providers' as SettingsPageName, adminOnly: false }],
+  ]),
+);
+
+const GROUP_IDS = new Set<string>(SETTINGS_CONSOLIDATED_GROUPS.map((g) => g.id));
+
+export interface ResolvedSettingsRoute {
+  groupId: SettingsGroupId | null;
+  /** Section anchor to expand/scroll to, or null (always null for non-admins hitting an admin-only legacy slug). */
+  sectionId: string | null;
+  /** True when the incoming slug was a legacy category slug that should rewrite to `#/settings/<groupId>`. */
+  redirected: boolean;
+}
+
+/** Resolve a `#/settings/<slug>` sub-route into a consolidated group + optional section anchor. */
+export function resolveSettingsRoute(slug: string, isAdmin: boolean): ResolvedSettingsRoute {
+  const raw = slug.trim().toLowerCase();
+  if (!raw) return { groupId: null, sectionId: null, redirected: false };
+  if (GROUP_IDS.has(raw)) {
+    return {
+      groupId: raw as SettingsGroupId,
+      sectionId: raw === 'appearance' ? 'appearance' : null,
+      redirected: false,
+    };
+  }
+  const legacy = SETTINGS_LEGACY_REDIRECTS[raw];
+  if (legacy) {
+    return {
+      groupId: legacy.group,
+      sectionId: legacy.adminOnly && !isAdmin ? null : legacy.section,
+      redirected: true,
+    };
+  }
+  return { groupId: null, sectionId: null, redirected: false };
+}
+
+export interface ConsolidatedSearchMatch {
+  groupId: SettingsGroupId;
+  /** Specific matching section inside the group (to auto-expand/scroll), or null when matched at the group level. */
+  sectionId: string | null;
+  /** Human-readable hint showing why this group matched (e.g. a sub-section name or keyword), or null. */
+  via: string | null;
+}
+
+/** Search across the 6 consolidated Settings groups and their role-visible sub-sections. */
+export function searchConsolidatedSettings(
+  isAdmin: boolean,
+  query: string,
+  groupLabel: (id: SettingsGroupId) => string,
+  pageLabel: (page: SettingsPageName) => string,
+): ConsolidatedSearchMatch[] {
+  const q = query.trim().toLowerCase();
+  if (!q) {
+    return SETTINGS_CONSOLIDATED_GROUPS.map((g) => ({ groupId: g.id, sectionId: null, via: null }));
+  }
+  const ranked: { score: number; match: ConsolidatedSearchMatch }[] = [];
+  for (const g of SETTINGS_CONSOLIDATED_GROUPS) {
+    const visibleSections = g.sections.filter((s) => isAdmin || !s.adminOnly);
+    const title = groupLabel(g.id);
+    const titleHit = title.toLowerCase().includes(q) || g.id.includes(q);
+
+    // Rank direct section/group title matches (score 0) ahead of keyword-only matches (score 1).
+    let nameHit: { slug: string; via: string } | null = null;
+    for (const s of visibleSections) {
+      const label = pageLabel(s.page);
+      if (label.toLowerCase().includes(q) || s.page.toLowerCase().includes(q) || s.slug.includes(q)) {
+        nameHit = { slug: s.slug, via: label };
+        break;
+      }
+    }
+    if (nameHit) {
+      ranked.push({
+        score: 0,
+        match: { groupId: g.id, sectionId: nameHit.slug, via: titleHit ? null : nameHit.via },
+      });
+      continue;
+    }
+    if (titleHit) {
+      ranked.push({ score: 0, match: { groupId: g.id, sectionId: null, via: null } });
+      continue;
+    }
+
+    let kwHit: { slug: string; via: string } | null = null;
+    for (const s of visibleSections) {
+      const words = (SETTINGS_KEYWORDS[s.page] ?? '').toLowerCase();
+      if (words.includes(q)) {
+        const word = words.split(/\s+/).find((w) => w.includes(q)) ?? q;
+        kwHit = { slug: s.slug, via: `${pageLabel(s.page)} · ${word}` };
+        break;
+      }
+    }
+    if (kwHit) {
+      ranked.push({ score: 1, match: { groupId: g.id, sectionId: kwHit.slug, via: kwHit.via } });
+      continue;
+    }
+
+    const gWords = g.keywords.toLowerCase();
+    if (gWords.includes(q)) {
+      const word = gWords.split(/\s+/).find((w) => w.includes(q)) ?? q;
+      ranked.push({ score: 1, match: { groupId: g.id, sectionId: null, via: word } });
+    }
+  }
+  return ranked.sort((a, b) => a.score - b.score).map((r) => r.match);
+}
 
 export interface SettingsMatch { id: string; /** The task word that put this page in the list when its name does not hold the text; null otherwise. */ via: string | null }
 

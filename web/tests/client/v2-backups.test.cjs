@@ -81,9 +81,8 @@ test('the Settings page lists Backups and Web address for an administrator only,
         const Host = () => d.React.createElement(SettingsPage, { themeState: useTheme(), layoutState: useLayout(), onResetUi() {} });
         await d.mount(d.React.createElement(Host));
         await d.settle();
-        const nav = [...d.w.document.querySelectorAll('button')].map((b) => b.textContent.trim());
-        assert.equal(nav.includes('Backups'), shows);
-        assert.equal(nav.includes('Web address'), shows);
+        const slug = category.toLowerCase().replace(/ /g, '-');
+        assert.equal(Boolean(d.q(`[data-settings-section="${slug}"]`)), shows, `${role}/${category}`);
         assert.equal(adminRequests(d.requests).some((r) => /offsite-backup|web-address/.test(r.url)), shows, `${role}/${category}`);
       });
     }

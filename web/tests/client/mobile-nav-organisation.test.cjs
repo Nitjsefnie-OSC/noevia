@@ -40,14 +40,14 @@ test('the Settings page has a search field, and on a phone the list of pages is 
   assert.match(settings, /type="search"\s+aria-label=\{t\('settings\.search'\)\}/);
   // As a page there is no close button to keep clear of: on a phone the list of pages is its own screen with the search at the top.
   assert.match(settings, /data-settings-search=""/);
-  assert.match(settings, /const onList = isMobile && !named;/);
+  assert.match(settings, /const onList = isMobile && !resolved\.groupId;/);
   // One status region for a no-match search, in the page body (it replaces the page behind it).
-  assert.match(settings, /const noMatch = !!query\.trim\(\) && matches\.length === 0;/);
+  assert.match(settings, /const noMatch = Boolean\(query\.trim\(\)\) && matches\.length === 0;/);
   assert.match(settings, /<div role="status" data-testid="settings-no-match"/);
   assert.equal((settings.match(/t\('settings\.noMatch'\)/g) || []).length, 1, 'the no-match text is rendered once');
 });
 
 test('searching settings jumps the content to the first match when the open page is filtered out', () => {
   assert.match(settings, /onChange=\{\(e\) => searchFor\(e\.target\.value\)\}/);
-  assert.match(settings, /if \(!isMobile && next\.trim\(\) && found\.length && !found\.some\(\(m\) => m\.id === cat\)\) setCat\(found\[0\]\.id/);
+  assert.match(settings, /openGroup\(found\[0\]\.groupId, found\[0\]\.sectionId\)/);
 });
