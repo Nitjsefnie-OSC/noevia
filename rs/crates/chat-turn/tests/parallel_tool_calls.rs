@@ -19,7 +19,7 @@ use chat_turn::host::{
 };
 use chat_turn::js;
 use chat_turn::native::{self, Ended, Helpers, Process};
-use chat_turn::parallel::ParallelConfig;
+use chat_turn::parallel::{execute_batch, ParallelConfig};
 use chat_turn::prepared::Prepared;
 use js_json::{wtf16, JValue};
 use tokio::sync::Notify;
@@ -212,10 +212,12 @@ impl Host for ParallelTestHost {
     }
 
     async fn cancelled(&self) {
+        // Registered before the check, so a `cancel_run` between the two is not lost.
+        let notified = self.cancel_notify.notified();
         if self.left() {
             return;
         }
-        self.cancel_notify.notified().await;
+        notified.await;
     }
 
     fn abort_in_flight_tools(&self, exchange_key: &str) {
@@ -437,7 +439,7 @@ impl Host for ParallelTestHost {
             } => {
                 let n = entered.fetch_add(1, Ordering::SeqCst) + 1;
                 if n >= target {
-                    all_entered.notify_waiters();
+                    all_entered.notify_one();
                 }
                 tokio::time::sleep(Duration::from_secs(30)).await;
                 self.completed_after_hang.fetch_add(1, Ordering::SeqCst);
@@ -1442,4 +1444,70 @@ async fn diary_call_in_the_middle_of_a_batch_is_refused_by_the_privacy_gate() {
     );
     // The Diary refusal also trips the cloud hold, as on the serial path: nothing more is sent.
     assert_eq!(host.requests().len(), 1);
+}
+
+fn direct_run(slot: usize) -> (usize, ToolRun) {
+    let run = ToolRun {
+        project_id: None,
+        name: "drive_read_file".to_owned(),
+        args: format!(r#"{{"id":"{slot}"}}"#),
+        allowed: vec!["drive_read_file".to_owned()],
+        routes: Vec::new(),
+        chat_key: None,
+        exchange_key: "qa-batch".to_owned(),
+        edit_target: None,
+        grant: None,
+    };
+    (slot, run)
+}
+
+/// The executor bounds itself: a caller handing it more calls than the cap never has more in flight.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn execute_batch_itself_bounds_concurrency_and_keeps_the_tool_deadline() {
+    let host = ParallelTestHost::new(Vec::new(), HashMap::new());
+    let config = ParallelConfig {
+        max_concurrency: 2,
+        ..ParallelConfig::default()
+    };
+    assert_eq!(config.call_timeout, Some(Duration::from_secs(15 * 60)));
+
+    let results = execute_batch(&host, (0..6).map(direct_run).collect(), config)
+        .await
+        .expect("not cancelled");
+
+    assert_eq!(host.peak_active(), 2);
+    let order: Vec<usize> = results.iter().map(|(idx, _)| *idx).collect();
+    assert_eq!(order, vec![0, 1, 2, 3, 4, 5]);
+}
+
+/// `cancelled()` alone ends the batch, even before the host reports the client as gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn execute_batch_stops_on_cancelled_before_left_turns_true() {
+    let actions = (0..2)
+        .map(|slot| {
+            (
+                ("drive_read_file".to_owned(), direct_run(slot).1.args),
+                ToolAction::SleepOk {
+                    delay: Duration::from_millis(400),
+                    text: "late".to_owned(),
+                },
+            )
+        })
+        .collect();
+    let host = ParallelTestHost::new(Vec::new(), actions);
+    let batch = execute_batch(
+        &host,
+        (0..2).map(direct_run).collect(),
+        ParallelConfig::default(),
+    );
+    let cancel = async {
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        host.cancel_notify.notify_waiters();
+    };
+
+    let (results, ()) = tokio::join!(batch, cancel);
+
+    assert!(results.is_none(), "a cancelled batch commits nothing");
+    assert!(!host.left());
+    assert_eq!(host.aborted_exchanges(), vec!["qa-batch".to_owned()]);
 }

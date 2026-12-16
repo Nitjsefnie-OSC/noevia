@@ -4891,13 +4891,13 @@ mod tests {
                             .into_owned();
                     if path == "/internal/chat/tools/abort" {
                         abort_bodies_c.lock().unwrap().push(body_str);
-                        abort_seen_c.notify_waiters();
+                        abort_seen_c.notify_one();
                         let reply =
                             "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}";
                         let _ = sock.write_all(reply.as_bytes()).await;
                     } else if path == "/internal/chat/tools/execute" {
                         if exec_entered_c.fetch_add(1, Ordering::SeqCst) + 1 >= 2 {
-                            all_entered_c.notify_waiters();
+                            all_entered_c.notify_one();
                         }
                         // Hold open until client cancels and drops the request.
                         tokio::time::sleep(Duration::from_secs(30)).await;
