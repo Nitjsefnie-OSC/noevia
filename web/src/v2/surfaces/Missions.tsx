@@ -58,7 +58,7 @@ function LetterReply({ id, agent }: { id: string; agent: string }) {
       )}
       {open && (
         <form className="flex flex-wrap items-center gap-2" data-letter-reply-form="" onSubmit={(e) => void send(e)}>
-          <Input autoFocus value={text} maxLength={MAX_STEER_CHARS} disabled={busy} onChange={(e) => setText(e.target.value)} className="min-w-0 flex-1 phone:basis-full" aria-label={t('agents.missions.replyTo', { agent })} placeholder={t('agents.missions.replyTo', { agent })} />
+          <Input autoFocus value={text} maxLength={MAX_STEER_CHARS} disabled={busy} onChange={(e) => setText(e.target.value)} className="min-w-0 basis-full md:basis-0 md:flex-1" aria-label={t('agents.missions.replyTo', { agent })} placeholder={t('agents.missions.replyTo', { agent })} />
           <Button type="submit" size="sm" data-letter-send="" disabled={busy || !text.trim()}>
             <SendHorizontal className="size-3.5" aria-hidden /> {t('agents.run.steerSend')}
           </Button>
