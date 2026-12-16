@@ -2959,7 +2959,7 @@ http.createServer(async (req, res) => {
       if (run.qaFixture) {
         const closed = run.bucket === 'finished';
         const d6Tools = process.env.QA_D6_FIXTURES === '1' ? [
-          { at: run.createdAt, tool: 'http.get', arg: '{"url":"https://api.example.com/v1/items?token=stub_secret","api_key":"sk-proj-stubsecret123"}', ok: true },
+          { at: run.createdAt, tool: 'http.get', arg: '{"[1 hidden fields]":"[hidden]","url":"https://api.example.com/v1/items"}', ok: true },
           { at: run.createdAt + 1000, tool: 'Diary (hidden)', arg: 'Diary (hidden)', ok: true, diaryHidden: true },
         ] : [];
         return json({ ...run, endedAt: closed ? run.createdAt + run.elapsedMs : null, model: 'Synthetic model',

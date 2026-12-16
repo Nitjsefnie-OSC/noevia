@@ -11,11 +11,7 @@ if (!globalThis.DOMRect) {
 }
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const { startServer, withDom } = require('./v2-dom-harness.cjs');
-
-const SHARED_VECTORS_PATH = path.resolve(__dirname, '../../../core/contracts/tool-arg-redaction.v1.vectors.json');
 
 let server;
 test.before(async () => { server = await startServer(); });
@@ -45,32 +41,38 @@ async function mountRunDetail(d, props, { withAreas = true } = {}) {
   await d.settle(200);
 }
 
-test('pure model: redactClientToolDisplay matches every shared redaction vector and is a fixed point f(f(x)) == f(x)', async () => {
-  const vectorDoc = JSON.parse(fs.readFileSync(SHARED_VECTORS_PATH, 'utf8'));
-  assert.ok(Array.isArray(vectorDoc.vectors) && vectorDoc.vectors.length >= 25, 'shared vectors file must be populated');
-
+test('pure model: parseRunDetail preserves server-redacted tool strings verbatim and cosmetic formatter falls back safely', async () => {
   await withDom(server, { role: 'admin', hash: '#/agents' }, async (d) => {
     const m = await d.ssr('/src/v2/lib/run-detail-model.ts');
     assert.equal(m.MAX_STEER_CHARS, 2048);
+    assert.equal(m.redactClientToolDisplay, undefined, 'client must not duplicate server redaction logic');
 
-    for (const vec of vectorDoc.vectors) {
-      const arg = vec.argRepeat
-        ? `${vec.argRepeat.prefix}${vec.argRepeat.fillChar.repeat(vec.argRepeat.fillCount)}${vec.argRepeat.suffix}`
-        : vec.arg;
-      const got = m.redactClientToolDisplay(vec.tool, arg);
-      assert.equal(got.tool, vec.expectedTool, `[${vec.id}] tool mismatch`);
-      assert.equal(got.arg, vec.expectedArg, `[${vec.id}] arg mismatch`);
-      assert.equal(got.diaryHidden, vec.expectedDiaryHidden, `[${vec.id}] diaryHidden mismatch`);
-      for (const forbidden of vec.mustNotContain || []) {
-        assert.ok(!(got.tool || '').includes(forbidden), `[${vec.id}] tool leaked ${forbidden}: ${got.tool}`);
-        assert.ok(!(got.arg || '').includes(forbidden), `[${vec.id}] arg leaked ${forbidden}: ${got.arg}`);
-      }
-      // Fixed-point idempotency check: f(f(x)) == f(x)
-      const again = m.redactClientToolDisplay(got.tool, got.arg);
-      assert.equal(again.tool, got.tool, `[${vec.id}] fixed-point tool mismatch`);
-      assert.equal(again.arg, got.arg, `[${vec.id}] fixed-point arg mismatch`);
-      assert.equal(again.diaryHidden, got.diaryHidden, `[${vec.id}] fixed-point diaryHidden mismatch`);
-    }
+    const detail = m.parseRunDetail({
+      id: 'run-1',
+      title: 'T',
+      channel: 'ops',
+      kind: 'task',
+      state: 'done',
+      tools: [
+        { at: 1, tool: 'http.get', arg: '{"[2 hidden fields]":"[hidden]","url":"https://api.example.com/v1/items"}', ok: true },
+        { at: 2, tool: 'http.post', arg: 'argument hidden (71 chars)', ok: true },
+        { at: 3, tool: 'Diary (hidden)', arg: 'Diary (hidden)', ok: true, diaryHidden: true },
+      ],
+    });
+    assert.equal(detail.tools[0].arg, '{"[2 hidden fields]":"[hidden]","url":"https://api.example.com/v1/items"}');
+    assert.equal(detail.tools[1].arg, 'argument hidden (71 chars)');
+    assert.equal(detail.tools[2].tool, 'Diary (hidden)');
+    assert.equal(detail.tools[2].arg, 'Diary (hidden)');
+    assert.equal(detail.tools[2].diaryHidden, true);
+
+    // Cosmetic display formatter renders canonical JSON objects cleanly and returns non-JSON strings verbatim
+    assert.equal(
+      m.formatRedactedArgForDisplay('{"[2 hidden fields]":"[hidden]","url":"https://api.example.com/v1/items"}'),
+      '[2 hidden fields], url: https://api.example.com/v1/items',
+    );
+    assert.equal(m.formatRedactedArgForDisplay('argument hidden (71 chars)'), 'argument hidden (71 chars)');
+    assert.equal(m.formatRedactedArgForDisplay('3 runs'), '3 runs');
+    assert.equal(m.formatRedactedArgForDisplay('{not valid json}'), '{not valid json}');
   });
 });
 
@@ -107,8 +109,9 @@ test('RunDetail renders live steps, redacted tools + Diary (hidden), XSS-safe ou
           { id: 'write', label: 'Write result', state: 'done' },
         ],
         tools: [
-          { at: now - 3000, tool: 'http.get', arg: '{"url":"https://api.example.com/v1/items?token=raw_leak_999","api_key":"sk-proj-rawleak9999"}', ok: true },
-          { at: now - 2000, tool: 'diary.read', arg: 'secret diary text', ok: true },
+          { at: now - 3000, tool: 'http.get', arg: '{"[1 hidden fields]":"[hidden]","url":"https://api.example.com/v1/items"}', ok: true },
+          { at: now - 2500, tool: 'http.post', arg: 'argument hidden (42 chars)', ok: true },
+          { at: now - 2000, tool: 'Diary (hidden)', arg: 'Diary (hidden)', ok: true, diaryHidden: true },
         ],
         outputs: [
           { id: `${runId}:report.md`, name: 'report.md', title: 'Storage Audit', mimeType: 'text/markdown', bytes: outputMarkdown.length, excerpt: 'All NVMe drives healthy.', createdAt: now - 1000 },
@@ -145,11 +148,11 @@ test('RunDetail renders live steps, redacted tools + Diary (hidden), XSS-safe ou
     await d.waitFor(() => d.q('[data-run-detail-outputs]'), { what: 'persisted outputs section' });
     await d.waitFor(() => d.q('[data-run-detail-tools]'), { what: 'redacted tools section' });
 
-    // Redaction & Diary (hidden) assertions
+    // Server-redacted tool display & Diary (hidden) assertions
     const toolsText = d.q('[data-run-detail-tools]').textContent;
-    assert.doesNotMatch(toolsText, /raw_leak_999|sk-proj-rawleak9999|secret diary text/, 'raw secrets and diary content must never render');
-    assert.match(toolsText, /api_key: \[hidden\]/, 'non-allowlisted secret key renders as [hidden]');
-    assert.match(toolsText, /url: https:\/\/api\.example\.com\/v1\/items/, 'allowlisted URL shows scheme/host/path without query');
+    assert.match(toolsText, /\[1 hidden fields\]/, 'collapsed hidden field count renders verbatim');
+    assert.match(toolsText, /url: https:\/\/api\.example\.com\/v1\/items/, 'allowlisted URL displays cleanly');
+    assert.match(toolsText, /argument hidden \(42 chars\)/, 'non-JSON server string displays verbatim');
     assert.ok(d.q('[data-run-tool-diary-hidden]'), 'Diary touch renders Diary (hidden) placeholder');
     assert.match(d.q('[data-run-tool-diary-hidden]').textContent, /Diary \(hidden\)/);
 

@@ -634,13 +634,6 @@ fn is_token_run_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'_' | b'+' | b'/' | b'=' | b'-')
 }
 
-fn is_token_like_path_segment(seg: &str) -> bool {
-    seg.len() >= 20
-        && seg
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-}
-
 fn has_known_secret_prefix(tok: &str) -> bool {
     if tok.starts_with("AKIA") && tok.len() > 4 {
         return true;
@@ -670,6 +663,25 @@ fn has_known_secret_prefix(tok: &str) -> bool {
         && lb.get(4) == Some(&b'-')
     {
         return true;
+    }
+    false
+}
+
+/// Checks whether `s` itself OR any `.`, `_`, or `-` separated sub-part starts with a known secret prefix.
+fn has_prefix_at_any_subpart(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    for i in 0..bytes.len() {
+        if i == 0
+            || bytes
+                .get(i - 1)
+                .is_some_and(|&b| matches!(b, b'.' | b'_' | b'-'))
+        {
+            if let Some(sub) = s.get(i..) {
+                if has_known_secret_prefix(sub) {
+                    return true;
+                }
+            }
+        }
     }
     false
 }
@@ -790,7 +802,7 @@ fn belt_and_braces_scrub(raw: &str) -> String {
         let trimmed = part.trim_matches(|c: char| {
             matches!(c, '"' | '\'' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';')
         });
-        if has_known_secret_prefix(trimmed) {
+        if has_prefix_at_any_subpart(trimmed) {
             out.push_str("[redacted]");
             continue;
         }
@@ -806,20 +818,26 @@ fn is_valid_host_label(label: &str) -> bool {
     if label.starts_with('-') || label.ends_with('-') {
         return false;
     }
+    if label
+        .as_bytes()
+        .get(..4)
+        .is_some_and(|w| w.eq_ignore_ascii_case(b"xn--"))
+    {
+        return false;
+    }
     if !label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
         return false;
     }
-    if has_known_secret_prefix(label) {
+    if has_prefix_at_any_subpart(label) {
         return false;
     }
     true
 }
 
+/// A path or URL segment is shown only if it is under 20 chars TOTAL (dots included), ASCII safe,
+/// and no `.`, `_`, or `-` separated sub-part matches a known secret prefix.
 fn is_safe_path_segment(seg: &str) -> bool {
-    if seg.is_empty() {
-        return false;
-    }
-    if seg.contains('=') || seg.contains('+') || contains_percent_encoded(seg) {
+    if seg.is_empty() || seg.len() >= 20 {
         return false;
     }
     if !seg
@@ -828,7 +846,7 @@ fn is_safe_path_segment(seg: &str) -> bool {
     {
         return false;
     }
-    if is_token_like_path_segment(seg) || has_known_secret_prefix(seg) {
+    if has_prefix_at_any_subpart(seg) {
         return false;
     }
     if belt_and_braces_scrub(seg) != seg {
@@ -838,8 +856,9 @@ fn is_safe_path_segment(seg: &str) -> bool {
 }
 
 /// Strict URL sanitizer using `url::Url::parse`: http/https only, stripped userinfo/query/fragment,
-/// validated host labels and numeric port, per-segment path filtering.
-fn sanitize_url_display(raw: &str) -> String {
+/// validated host labels and numeric port, per-segment path filtering. Also flags `diary_hit` if a
+/// rejected/long parsed URL host touches the Diary.
+fn sanitize_url_display(raw: &str, diary_hit: &mut bool) -> String {
     if raw.chars().any(|c| c.is_control() || c == '\\') {
         return "[hidden]".to_owned();
     }
@@ -871,16 +890,20 @@ fn sanitize_url_display(raw: &str) -> String {
     if host.is_empty() {
         return "[hidden]".to_owned();
     }
-    if host.starts_with('[') && host.ends_with(']') {
+    let host_ok = if host.starts_with('[') && host.ends_with(']') {
         let inner = host.get(1..host.len() - 1).unwrap_or("");
-        if inner.is_empty()
-            || !inner
+        !inner.is_empty()
+            && inner
                 .bytes()
                 .all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.')
-        {
-            return "[hidden]".to_owned();
+    } else {
+        !host.split('.').any(|lbl| !is_valid_host_label(lbl))
+    };
+    if !host_ok {
+        // Even if the host is hidden (e.g. >=20-char label), still hide the whole entry if it touched Diary.
+        if touches_diary_text(host) {
+            *diary_hit = true;
         }
-    } else if host.split('.').any(|lbl| !is_valid_host_label(lbl)) {
         return "[hidden]".to_owned();
     }
 
@@ -901,8 +924,8 @@ fn sanitize_url_display(raw: &str) -> String {
     }
 }
 
-/// Segment-by-segment path sanitizer: preserves normal long paths while dropping token-like,
-/// `=`, `%`, and secret-prefix segments.
+/// Segment-by-segment path sanitizer: preserves normal long paths while dropping segments >=20 chars
+/// total or with any `.`/`_`/`-` sub-part matching a known secret prefix.
 fn sanitize_path_display(raw: &str) -> String {
     if raw.chars().any(|c| c.is_control() || c == '\\') {
         return "[hidden]".to_owned();
@@ -932,14 +955,16 @@ fn sanitize_path_display(raw: &str) -> String {
     }
 }
 
+/// ASCII-only free-text charset: printable ASCII letters, digits, spaces, and `.,-_'?!`.
+/// Non-ASCII free text (including fullwidth homoglyphs) is rejected as `[hidden]`.
 fn is_allowed_free_text_char(c: char) -> bool {
-    c.is_alphabetic()
+    c.is_ascii_alphabetic()
         || c.is_ascii_digit()
         || matches!(c, ' ' | '.' | ',' | '-' | '_' | '\'' | '?' | '!')
 }
 
-/// Strict free-text gate: allowed charset only, every word < 20 chars, no forbidden punctuation,
-/// no PEM, no known prefixes, no Bearer/Basic.
+/// Strict ASCII-only free-text gate: allowed charset only, every word < 20 chars, every `.`/`_`/`-`
+/// sub-part checked for known secret prefixes, no PEM, no Bearer/Basic.
 fn format_free_text_display(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -958,44 +983,131 @@ fn format_free_text_display(raw: &str) -> String {
         if word.is_empty() {
             continue;
         }
-        if word.chars().count() >= 20 {
+        if word.len() >= 20 {
             return "[hidden]".to_owned();
         }
         let bare = word.trim_matches(|c: char| matches!(c, '.' | ',' | '\'' | '?' | '!'));
-        if has_known_secret_prefix(bare) {
+        if has_prefix_at_any_subpart(bare) {
             return "[hidden]".to_owned();
         }
     }
     trimmed.to_owned()
 }
 
-fn is_safe_identifier_key(k: &str) -> bool {
-    if k.is_empty() || k.len() > 48 {
-        return false;
-    }
-    if !k
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
-    {
-        return false;
-    }
-    if has_known_secret_prefix(k) {
-        return false;
-    }
-    if belt_and_braces_scrub(k) != k {
-        return false;
-    }
-    true
-}
-
 fn json_quote(s: &str) -> String {
     serde_json::to_string(s).unwrap_or_else(|_| "\"[hidden]\"".to_owned())
+}
+
+/// Recognizes our canonical collapsed hidden-fields marker `"[N hidden fields]"` (with value `"[hidden]"`)
+/// so re-running `redact_tool_entry` is a fixed point (`f(f(x)) == f(x)`).
+fn parse_hidden_fields_marker(k: &str, v: &Value) -> Option<usize> {
+    if v.as_str() != Some("[hidden]") {
+        return None;
+    }
+    let mid = k
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(" hidden fields]").or_else(|| s.strip_suffix(" hidden field]")))?;
+    if mid.is_empty() || mid.len() > 4 || !mid.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let n: usize = mid.parse().ok()?;
+    (n > 0).then_some(n)
+}
+
+/// Strict JSON parser that rejects duplicate object keys at any depth (including Unicode-escaped duplicates).
+struct StrictJsonValue;
+
+impl<'de> serde::de::DeserializeSeed<'de> for StrictJsonValue {
+    type Value = Value;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct StrictVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for StrictVisitor {
+            type Value = Value;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON value without duplicate object keys")
+            }
+
+            fn visit_bool<E>(self, v: bool) -> Result<Value, E> {
+                Ok(Value::Bool(v))
+            }
+
+            fn visit_i64<E>(self, v: i64) -> Result<Value, E> {
+                Ok(Value::from(v))
+            }
+
+            fn visit_u64<E>(self, v: u64) -> Result<Value, E> {
+                Ok(Value::from(v))
+            }
+
+            fn visit_f64<E>(self, v: f64) -> Result<Value, E> {
+                Ok(serde_json::Number::from_f64(v).map_or(Value::Null, Value::Number))
+            }
+
+            fn visit_str<E>(self, v: &str) -> Result<Value, E> {
+                Ok(Value::String(v.to_owned()))
+            }
+
+            fn visit_string<E>(self, v: String) -> Result<Value, E> {
+                Ok(Value::String(v))
+            }
+
+            fn visit_none<E>(self) -> Result<Value, E> {
+                Ok(Value::Null)
+            }
+
+            fn visit_unit<E>(self) -> Result<Value, E> {
+                Ok(Value::Null)
+            }
+
+            fn visit_seq<A>(self, mut seq: A) -> Result<Value, A::Error>
+            where
+                A: serde::de::SeqAccess<'de>,
+            {
+                let mut vec = Vec::new();
+                while let Some(elem) = seq.next_element_seed(StrictJsonValue)? {
+                    vec.push(elem);
+                }
+                Ok(Value::Array(vec))
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut obj = serde_json::Map::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    if obj.contains_key(&key) {
+                        return Err(serde::de::Error::custom("duplicate json key"));
+                    }
+                    let val = map.next_value_seed(StrictJsonValue)?;
+                    obj.insert(key, val);
+                }
+                Ok(Value::Object(obj))
+            }
+        }
+
+        deserializer.deserialize_any(StrictVisitor)
+    }
+}
+
+fn parse_json_no_duplicates(s: &str) -> Result<Value, ()> {
+    let mut de = serde_json::Deserializer::from_str(s);
+    let val = serde::de::DeserializeSeed::deserialize(StrictJsonValue, &mut de).map_err(|_| ())?;
+    de.end().map_err(|_| ())?;
+    Ok(val)
 }
 
 fn format_json_object(
     map: &serde_json::Map<String, Value>,
     depth: usize,
     max_chars: usize,
+    diary_hit: &mut bool,
 ) -> String {
     if depth >= MAX_JSON_DEPTH {
         return "\"[hidden]\"".to_owned();
@@ -1003,69 +1115,72 @@ fn format_json_object(
     let mut keys: Vec<&String> = map.keys().collect();
     keys.sort();
     let mut entries: Vec<(String, String)> = Vec::with_capacity(keys.len());
-    let mut seen_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut hidden_count: usize = 0;
+    let mut has_ellipsis = false;
 
     for k in keys {
         let Some(v) = map.get(k) else {
             continue;
         };
         if k == "…" && v.as_str() == Some("…") {
-            if seen_keys.insert("…".to_owned()) {
-                entries.push(("…".to_owned(), "\"…\"".to_owned()));
-            }
+            has_ellipsis = true;
             continue;
         }
-        let safe_k = if is_safe_identifier_key(k) {
-            k.clone()
-        } else {
-            "[hidden]".to_owned()
-        };
-        if !seen_keys.insert(safe_k.clone()) {
+        if let Some(prev_n) = parse_hidden_fields_marker(k, v) {
+            hidden_count = hidden_count.saturating_add(prev_n);
             continue;
         }
         let k_low = k.to_ascii_lowercase();
+        if !k.is_ascii() || !is_safe_display_key(&k_low) {
+            hidden_count = hidden_count.saturating_add(1);
+            continue;
+        }
         let val_json = match v {
             Value::Object(sub) => {
                 if depth + 1 >= MAX_JSON_DEPTH {
                     "\"[hidden]\"".to_owned()
                 } else {
-                    format_json_object(sub, depth + 1, max_chars.saturating_sub(16).max(32))
+                    format_json_object(sub, depth + 1, max_chars.saturating_sub(16).max(32), diary_hit)
                 }
             }
-            _ if safe_k != "[hidden]" && is_safe_display_key(&k_low) => match v {
-                Value::String(s) => {
-                    let display = if is_url_key(&k_low) {
-                        sanitize_url_display(s)
-                    } else if is_path_key(&k_low) {
-                        sanitize_path_display(s)
-                    } else {
-                        format_free_text_display(s)
-                    };
-                    json_quote(&display)
+            Value::String(s) => {
+                let display = if is_url_key(&k_low) {
+                    sanitize_url_display(s, diary_hit)
+                } else if is_path_key(&k_low) {
+                    sanitize_path_display(s)
+                } else {
+                    format_free_text_display(s)
+                };
+                json_quote(&display)
+            }
+            Value::Number(n) => n.to_string(),
+            Value::Bool(b) => b.to_string(),
+            Value::Null => "null".to_owned(),
+            Value::Array(arr) => {
+                if depth + 1 >= MAX_JSON_DEPTH {
+                    "\"[hidden]\"".to_owned()
+                } else {
+                    format_json_array(
+                        arr,
+                        depth + 1,
+                        &k_low,
+                        max_chars.saturating_sub(16).max(32),
+                        diary_hit,
+                    )
                 }
-                Value::Number(n) => n.to_string(),
-                Value::Bool(b) => b.to_string(),
-                Value::Null => "null".to_owned(),
-                Value::Array(arr) => {
-                    if depth + 1 >= MAX_JSON_DEPTH {
-                        "\"[hidden]\"".to_owned()
-                    } else {
-                        format_json_array(
-                            arr,
-                            depth + 1,
-                            &k_low,
-                            max_chars.saturating_sub(16).max(32),
-                        )
-                    }
-                }
-                Value::Object(_) => "\"[hidden]\"".to_owned(),
-            },
-            _ => "\"[hidden]\"".to_owned(),
+            }
         };
-        entries.push((safe_k, val_json));
+        entries.push((k.clone(), val_json));
     }
 
-    // Sort by emitted safe_k (with "…" always last) so f(f(x)) == f(x) even when raw keys remap to "[hidden]".
+    if hidden_count > 0 {
+        entries.push((format!("[{hidden_count} hidden fields]"), "\"[hidden]\"".to_owned()));
+    }
+    if has_ellipsis {
+        entries.push(("…".to_owned(), "\"…\"".to_owned()));
+    }
+
+    // Sort deterministically (with "…" always last) so f(f(x)) == f(x).
     entries.sort_by(|a, b| match (a.0 == "…", b.0 == "…") {
         (true, false) => std::cmp::Ordering::Greater,
         (false, true) => std::cmp::Ordering::Less,
@@ -1113,6 +1228,7 @@ fn format_json_array(
     depth: usize,
     key_lower: &str,
     max_chars: usize,
+    diary_hit: &mut bool,
 ) -> String {
     if depth >= MAX_JSON_DEPTH {
         return "\"[hidden]\"".to_owned();
@@ -1126,7 +1242,7 @@ fn format_json_array(
             Value::Number(n) => n.to_string(),
             Value::String(st) => {
                 let display = if is_url_key(key_lower) {
-                    sanitize_url_display(st)
+                    sanitize_url_display(st, diary_hit)
                 } else if is_path_key(key_lower) {
                     sanitize_path_display(st)
                 } else {
@@ -1143,6 +1259,7 @@ fn format_json_array(
                         depth + 1,
                         key_lower,
                         max_chars.saturating_sub(8).max(24),
+                        diary_hit,
                     )
                 }
             }
@@ -1150,7 +1267,7 @@ fn format_json_array(
                 if depth + 1 >= MAX_JSON_DEPTH {
                     "\"[hidden]\"".to_owned()
                 } else {
-                    format_json_object(sub, depth + 1, max_chars.saturating_sub(8).max(24))
+                    format_json_object(sub, depth + 1, max_chars.saturating_sub(8).max(24), diary_hit)
                 }
             }
         };
@@ -1212,8 +1329,10 @@ fn allowlisted_tool_summary(tool: Option<&str>, raw: &str) -> Option<String> {
     None
 }
 
-/// Unified idempotent allowlist display & redaction for a single tool event (`(tool, arg, diary_hidden)`).
-/// Top-level JSON must be an object; output is a fixed point (`f(f(x)) == f(x)`).
+/// Single-source-of-truth idempotent allowlist redaction for a tool event (`(tool, arg, diary_hidden)`).
+/// Rejects duplicate keys and non-object top-level JSON, collapses non-allowlisted key names into
+/// `"[N hidden fields]"`, enforces ASCII-only free text and per-segment path/URL filtering, re-checks
+/// the final emitted string for Diary hits, and guarantees `f(f(x)) == f(x)`.
 pub(crate) fn redact_tool_entry(
     tool: Option<&str>,
     arg: Option<&str>,
@@ -1241,7 +1360,7 @@ pub(crate) fn redact_tool_entry(
     }
     let trimmed = raw.trim();
     if trimmed.starts_with('{') {
-        if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+        if let Ok(val) = parse_json_no_duplicates(trimmed) {
             if let Value::Object(ref map) = val {
                 if json_contains_diary(&val) {
                     return (
@@ -1250,11 +1369,16 @@ pub(crate) fn redact_tool_entry(
                         true,
                     );
                 }
-                return (
-                    display_tool,
-                    Some(format_json_object(map, 0, MAX_DISPLAY_CHARS)),
-                    false,
-                );
+                let mut diary_hit = false;
+                let formatted = format_json_object(map, 0, MAX_DISPLAY_CHARS, &mut diary_hit);
+                if diary_hit || touches_diary_text(&formatted) {
+                    return (
+                        Some(DIARY_PLACEHOLDER.to_owned()),
+                        Some(DIARY_PLACEHOLDER.to_owned()),
+                        true,
+                    );
+                }
+                return (display_tool, Some(formatted), false);
             }
         }
     }
@@ -5043,7 +5167,8 @@ mod channels_authz_tests {
             assert!(!raw_detail.contains(forbidden), "detail leaked sensitive text {forbidden}: {raw_detail}");
         }
         let first_tool_arg = detail["tools"][0]["arg"].as_str().unwrap_or("");
-        assert!(first_tool_arg.contains(r#""api_key":"[hidden]""#), "non-allowlisted secret key must show as [hidden]: {first_tool_arg}");
+        assert!(first_tool_arg.contains(r#""[2 hidden fields]":"[hidden]""#), "non-allowlisted keys must collapse into [N hidden fields]: {first_tool_arg}");
+        assert!(!first_tool_arg.contains("api_key") && !first_tool_arg.contains("token"), "non-allowlisted key names must not appear: {first_tool_arg}");
         assert!(first_tool_arg.contains(r#""url":"https://api.example.com/v1/items""#), "allowlisted URL must keep safe path only: {first_tool_arg}");
         assert!(raw_detail.contains("Diary (hidden)"), "Diary touch must render Diary (hidden): {raw_detail}");
         assert_eq!(detail["steerable"], true);
