@@ -92,7 +92,6 @@ struct Crawl4aiBrowserConfig<'a> {
     user_agent: &'a str,
     text_mode: bool,
     java_script_enabled: bool,
-    extra_args: &'static [&'static str],
 }
 
 #[derive(Serialize)]
@@ -478,7 +477,6 @@ impl LocalSearchProvider {
                 user_agent: &self.config.user_agent,
                 text_mode: true,
                 java_script_enabled: self.config.crawl_javascript_enabled,
-                extra_args: &["--proxy-bypass-list=<-loopback>"],
             },
             crawler_config: Crawl4aiCrawlerConfig {
                 cache_mode: "bypass",

@@ -12,6 +12,7 @@
 #![forbid(unsafe_code)]
 
 pub mod control;
+pub mod dns;
 pub mod ingress;
 mod native;
 

@@ -32,6 +32,7 @@ use std::time::Duration;
 
 use egress::{Grant, GrantKey};
 use egress_proxy::control::{engine::Engine, keyfile::KeyFile};
+use egress_proxy::dns::{serve_dns, validate_dns_bind, SystemLookup};
 use egress_proxy::ingress::{serve_ingress, validate_ingress_bind, IngressConfig};
 use egress_proxy::{parse_grants_with_options, stderr_log, KeySource, Limits, ProxyBuilder};
 use std::{path::PathBuf, sync::Arc};
@@ -51,6 +52,7 @@ struct Args {
     static_grant: Option<Grant>,
     allow_public_any: bool,
     ingress: Option<IngressForward>,
+    dns_listen: Option<SocketAddr>,
     key: Option<KeySource>,
     listen: SocketAddr,
     max_connections: usize,
@@ -93,6 +95,8 @@ fn parse_options(args: Vec<String>, env: &impl Fn(&str) -> Option<String>) -> Re
     let ingress_token = env("CODE_EGRESS_INGRESS_TOKEN").filter(|v| !v.is_empty());
     let ingress_upstream_token =
         env("CODE_EGRESS_INGRESS_UPSTREAM_TOKEN").filter(|v| !v.is_empty());
+    let dns_bind = env("CODE_EGRESS_DNS_BIND").filter(|v| !v.trim().is_empty());
+    let dns_port = env("CODE_EGRESS_DNS_PORT").filter(|v| !v.trim().is_empty());
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -138,6 +142,8 @@ fn parse_options(args: Vec<String>, env: &impl Fn(&str) -> Option<String>) -> Re
             || ingress_upstream.is_some()
             || ingress_token.is_some()
             || ingress_upstream_token.is_some()
+            || dns_bind.is_some()
+            || dns_port.is_some()
         {
             return Err("native control refuses legacy grants and keys".into());
         }
@@ -240,6 +246,28 @@ fn parse_options(args: Vec<String>, env: &impl Fn(&str) -> Option<String>) -> Re
             )
         }
     };
+    let dns_listen = match (dns_bind, dns_port) {
+        (None, None) => None,
+        (Some(dbind), Some(dport)) => {
+            if !allow_public_any {
+                return Err("CODE_EGRESS_DNS_BIND requires CODE_EGRESS_ALLOW_PUBLIC_ANY=1".into());
+            }
+            let resolved = resolve_bind(dbind.trim())?;
+            let addr_str = if resolved.contains(':') {
+                format!("[{}]:{}", resolved, dport.trim())
+            } else {
+                format!("{}:{}", resolved, dport.trim())
+            };
+            let listen = addr_str
+                .parse::<SocketAddr>()
+                .map_err(|_| "invalid dns listen address")?;
+            validate_dns_bind(&dbind, listen)?;
+            Some(listen)
+        }
+        _ => {
+            return Err("CODE_EGRESS_DNS_BIND and CODE_EGRESS_DNS_PORT must be set together".into())
+        }
+    };
     if profile.is_none() && grants.is_none() && key.is_none() && static_grant.is_none() {
         return Err("no grants: no grant authority configured".into());
     }
@@ -298,6 +326,7 @@ fn parse_options(args: Vec<String>, env: &impl Fn(&str) -> Option<String>) -> Re
         static_grant,
         allow_public_any,
         ingress,
+        dns_listen,
         key,
         listen,
         max_connections,
@@ -495,6 +524,20 @@ fn main() -> ExitCode {
                 }
             };
             tokio::spawn(serve_ingress(ingress_listener, ingress.config));
+        }
+        if let Some(dns_addr) = args.dns_listen {
+            let dns_sock = match tokio::net::UdpSocket::bind(dns_addr).await {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!(
+                        "{}",
+                        serde_json::json!({ "event": "egress.dns_bind_failed", "error": e.to_string() })
+                    );
+                    return ExitCode::FAILURE;
+                }
+            };
+            let ipv4_only = std::env::var("CODE_EGRESS_DNS_ALLOW_IPV6").as_deref() != Ok("1");
+            tokio::spawn(serve_dns(dns_sock, Arc::new(SystemLookup), ipv4_only));
         }
         proxy.serve(listener).await;
         ExitCode::SUCCESS
@@ -807,5 +850,55 @@ mod tests {
             let parsed = options(&[], &env).ok();
             assert!(parsed.is_some_and(|a| a.ingress.is_some()));
         }
+    }
+    #[test]
+    fn dns_responder_requires_public_any_and_refuses_wildcard_bind() {
+        let base_no_public = [
+            ("CODE_EGRESS_BIND", "127.0.0.1"),
+            ("CODE_EGRESS_PORT", "8042"),
+            ("CODE_EGRESS_STATIC_TASK", "searxng"),
+            ("CODE_EGRESS_STATIC_DOMAINS", "example.com"),
+            (
+                "CODE_EGRESS_STATIC_TOKEN",
+                "0123456789abcdef0123456789abcdef",
+            ),
+            ("CODE_EGRESS_DNS_BIND", "127.0.0.1"),
+            ("CODE_EGRESS_DNS_PORT", "5353"),
+        ];
+        assert!(
+            options(&[], &base_no_public).is_err(),
+            "DNS responder must require CODE_EGRESS_ALLOW_PUBLIC_ANY=1"
+        );
+        let wildcard_env = [
+            ("CODE_EGRESS_BIND", "127.0.0.1"),
+            ("CODE_EGRESS_PORT", "8043"),
+            ("CODE_EGRESS_ALLOW_PUBLIC_ANY", "1"),
+            ("CODE_EGRESS_STATIC_PUBLIC_ANY", "1"),
+            ("CODE_EGRESS_STATIC_TASK", "crawl4ai"),
+            (
+                "CODE_EGRESS_STATIC_TOKEN",
+                "0123456789abcdef0123456789abcdef",
+            ),
+            ("CODE_EGRESS_DNS_BIND", "0.0.0.0"),
+            ("CODE_EGRESS_DNS_PORT", "5353"),
+        ];
+        assert!(
+            options(&[], &wildcard_env).is_err(),
+            "DNS responder must refuse wildcard bind"
+        );
+        let ok_env = [
+            ("CODE_EGRESS_BIND", "127.0.0.1"),
+            ("CODE_EGRESS_PORT", "8043"),
+            ("CODE_EGRESS_ALLOW_PUBLIC_ANY", "1"),
+            ("CODE_EGRESS_STATIC_PUBLIC_ANY", "1"),
+            ("CODE_EGRESS_STATIC_TASK", "crawl4ai"),
+            (
+                "CODE_EGRESS_STATIC_TOKEN",
+                "0123456789abcdef0123456789abcdef",
+            ),
+            ("CODE_EGRESS_DNS_BIND", "127.0.0.1"),
+            ("CODE_EGRESS_DNS_PORT", "5353"),
+        ];
+        assert!(options(&[], &ok_env).is_ok_and(|a| a.dns_listen.is_some()));
     }
 }

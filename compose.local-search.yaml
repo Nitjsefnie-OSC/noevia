@@ -25,6 +25,8 @@
 services:
   searxng:
     profiles: [local-search]
+    logging:
+      driver: "none"
     image: docker.io/searxng/searxng:2026.12.12-24d2ed53d@sha256:2c7656ab9a5f6d50783c9345174d126c070de859ac784045b603b90db7effcd0
     restart: unless-stopped
     read_only: true
@@ -62,7 +64,7 @@ services:
     image: docker.io/unclecode/crawl4ai:0.9.6@sha256:4603d7c4d69769673dfa1214fa9abbcac2a874d4d9af07d784782af528b65c68
     restart: unless-stopped
     read_only: true
-    user: "1000:1000"
+    user: "999:999"
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
@@ -73,17 +75,25 @@ services:
     shm_size: 256m
     tmpfs:
       - /tmp:size=256m,noexec,nosuid
+      - /var/lib/redis:size=64m,noexec,nosuid,uid=999,gid=999
+      - /home/appuser/.crawl4ai:size=64m,noexec,nosuid,uid=999,gid=999 # host-hygiene: allow home-path -- crawl4ai container appuser dir
+      - /home/appuser/.gunicorn:size=8m,noexec,nosuid,uid=999,gid=999 # host-hygiene: allow home-path -- crawl4ai container appuser dir
+    # Resolve public hostnames solely through crawl-egress's public-only UDP/53 responder so
+    # local-search-crawl stays internal:true with zero direct egress.
+    dns:
+      - "${LOCAL_SEARCH_CRAWL_EGRESS_IP:-172.30.246.2}" # host-hygiene: allow private-ipv4 -- internal Docker bridge DNS IP default
     environment:
       CRAWL4AI_TELEMETRY: "false"
       ANONYMIZED_TELEMETRY: "false"
+      CRAWL4AI_NO_CLOUD_NOTICE: "1"
       DO_NOT_TRACK: "1"
+      PLAYWRIGHT_BROWSERS_PATH: "/home/appuser/.cache/ms-playwright" # host-hygiene: allow home-path -- crawl4ai container image Playwright dir
       XDG_CACHE_HOME: "/tmp/cache"
       MAX_CONCURRENT_TASKS: "${LOCAL_SEARCH_CRAWL4AI_CONCURRENCY:-4}"
-      # Chromium --proxy-bypass-list=<-loopback> forces loopback traffic through crawl-egress too,
-      # which blocks loopback. Verify exact Crawl4AI 0.9.6 env/config keys in a disposable run
-      # before enabling NOEVIA_FEATURE_LOCAL_SEARCH.
+      # Live-verified on crawl4ai 0.9.6: AuthGateMiddleware enforces CRAWL4AI_API_TOKEN (401),
+      # Playwright routes loopback through crawl4ai's built-in PinningProxy -> crawl-egress (403),
+      # and BrowserConfig java_script_enabled=false disables JS execution.
       CRAWL4AI_API_TOKEN: "${CRAWL4AI_API_TOKEN:?Set CRAWL4AI_API_TOKEN (separate token, at least 16 printable chars)}"
-      CRAWL4AI_EXTRA_BROWSER_ARGS: "--proxy-bypass-list=<-loopback>"
       HTTP_PROXY: "http://crawl4ai:${CRAWL4AI_EGRESS_TOKEN:?Set CRAWL4AI_EGRESS_TOKEN (separate token, at least 16 printable chars)}@crawl-egress-internal:8043"
       HTTPS_PROXY: "http://crawl4ai:${CRAWL4AI_EGRESS_TOKEN:?Set CRAWL4AI_EGRESS_TOKEN (separate token, at least 16 printable chars)}@crawl-egress-internal:8043"
     depends_on:
@@ -157,7 +167,7 @@ services:
       CODE_EGRESS_PORT: "8042"
       CODE_EGRESS_STATIC_TASK: "searxng"
       CODE_EGRESS_STATIC_TOKEN: "${SEARXNG_EGRESS_TOKEN:?Set SEARXNG_EGRESS_TOKEN (at least 16 printable chars)}"
-      CODE_EGRESS_STATIC_DOMAINS: "duckduckgo.com,html.duckduckgo.com,lite.duckduckgo.com,search.brave.com,wikipedia.org,wikidata.org,mojeek.com,qwant.com,api.qwant.com"
+      CODE_EGRESS_STATIC_DOMAINS: "bing.com,www.bing.com,startpage.com,www.startpage.com,mojeek.com,www.mojeek.com,duckduckgo.com,html.duckduckgo.com,lite.duckduckgo.com,wikipedia.org"
       CODE_EGRESS_MAX_CONNECTIONS: "64"
       CODE_EGRESS_MAX_CONNECTIONS_PER_TASK: "32"
     networks:
@@ -178,6 +188,8 @@ services:
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: 53
     mem_limit: 128m
     memswap_limit: 128m
     cpus: 0.5
@@ -189,6 +201,8 @@ services:
       CODE_EGRESS_STATIC_PUBLIC_ANY: "1"
       CODE_EGRESS_STATIC_TASK: "crawl4ai"
       CODE_EGRESS_STATIC_TOKEN: "${CRAWL4AI_EGRESS_TOKEN:?Set CRAWL4AI_EGRESS_TOKEN (separate token, at least 16 printable chars)}"
+      CODE_EGRESS_DNS_BIND: "crawl-egress-internal"
+      CODE_EGRESS_DNS_PORT: "53"
       CODE_EGRESS_INGRESS_BIND: "crawl-egress-api"
       CODE_EGRESS_INGRESS_PORT: "11235"
       CODE_EGRESS_INGRESS_UPSTREAM: "crawl4ai:11235"
@@ -198,6 +212,7 @@ services:
       CODE_EGRESS_MAX_CONNECTIONS_PER_TASK: "32"
     networks:
       local-search-crawl:
+        ipv4_address: "${LOCAL_SEARCH_CRAWL_EGRESS_IP:-172.30.246.2}" # host-hygiene: allow private-ipv4 -- internal Docker bridge IPAM default
         aliases:
           - crawl-egress-internal
       local-search-crawl-api:
@@ -228,6 +243,9 @@ networks:
   local-search-crawl:
     driver: bridge
     internal: true
+    ipam:
+      config:
+        - subnet: "${LOCAL_SEARCH_CRAWL_SUBNET:-172.30.246.0/24}" # host-hygiene: allow private-ipv4 -- internal Docker bridge IPAM default
   # Internal-only bridge for web <-> crawl-egress ingress forwarder (unreachable from crawl4ai).
   local-search-crawl-api:
     driver: bridge

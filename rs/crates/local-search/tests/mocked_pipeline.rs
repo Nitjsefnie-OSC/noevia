@@ -304,10 +304,9 @@ async fn end_to_end_post_searxng_crawl4ai_rerank_and_provider_shape_parity() {
         Some(false),
         "JS must default OFF on crawls"
     );
-    assert_eq!(
-        crawl_reqs[0]["browser_config"]["extra_args"],
-        json!(["--proxy-bypass-list=<-loopback>"]),
-        "Chromium must route loopback through crawl-egress proxy"
+    assert!(
+        crawl_reqs[0]["browser_config"].get("extra_args").is_none(),
+        "crawl4ai 0.9.6 rejects extra_args from untrusted request bodies"
     );
     let crawl_hdrs = state.crawl_headers.lock().unwrap();
     assert_eq!(
