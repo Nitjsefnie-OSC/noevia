@@ -19,4 +19,6 @@ serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync"] }
 
 [dev-dependencies]
+# The real gate, so what `check-gate` expects of it cannot drift.
+noevia-inference-gate = { path = "../noevia-inference-gate" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync"] }

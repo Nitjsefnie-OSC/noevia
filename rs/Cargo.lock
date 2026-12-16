@@ -3949,6 +3949,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "noevia-inference-gate",
  "serde_json",
  "tokio",
 ]

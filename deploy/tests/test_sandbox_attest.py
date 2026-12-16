@@ -1,10 +1,12 @@
 """attest.py must pass the walls of compose.yaml and refuse every single weakening."""
+import argparse
 import contextlib
 import copy
 import importlib.util
 import io
 import pathlib
 import unittest
+from unittest import mock
 
 PATH = pathlib.Path(__file__).resolve().parents[1] / "sandbox-autonomy" / "attest.py"
 SPEC = importlib.util.spec_from_file_location("sandbox_attest", PATH)
@@ -25,6 +27,7 @@ HARDENED = {
 }
 GOOD = {
     "Id": "me",
+    "Image": "sha256:synthetic",
     "Config": {"User": "10000:10000", "Env": [
         "HOME=/tmp", f"OPENAI_BASE_URL={URL}/v1", "OPENAI_API_KEY=none", f"HTTP_PROXY={URL}",
         f"HTTPS_PROXY={URL}", "NO_PROXY=model-proxy-inner", "PATH=/usr/bin:/bin", "PYTHON_VERSION=3.13.0",
@@ -136,6 +139,9 @@ PROXY_WEAKENINGS = {
     "another gateway": lambda p: p["Config"]["Env"].__setitem__(1, "SMP_GATEWAY=stub:8000"),
     "a second gateway": lambda p: p["Config"]["Env"].append("SMP_GATEWAY=stub:8000"),
     "no gateway": lambda p: p["Config"]["Env"].pop(1),
+    "another gate": lambda p: p["Config"]["Env"].__setitem__(2, "SMP_GATE=stub:8000"),
+    "a second gate": lambda p: p["Config"]["Env"].append("SMP_GATE=stub:8000"),
+    "no gate": lambda p: p["Config"]["Env"].pop(2),
 }
 
 
@@ -182,8 +188,8 @@ def sandbox(container, network):
     return attest.check(container, {"p_inner": network}, TOOLS, IMAGE_ENV)
 
 
-def peer(proxy, image=IMAGE, digest=DIGEST, mounted=DIGEST, gateway="gateway:8000"):
-    return attest.check_proxy(proxy, "p_inner", image, digest, mounted, gateway, IMAGE_ENV)
+def peer(proxy, image=IMAGE, digest=DIGEST, mounted=DIGEST, gateway="gateway:8000", gate="gate:11445"):
+    return attest.check_proxy(proxy, "p_inner", image, digest, mounted, gateway, gate, IMAGE_ENV)
 
 
 class AttestTest(unittest.TestCase):
@@ -228,11 +234,35 @@ class AttestTest(unittest.TestCase):
         self.assertTrue(seen(other, IMAGE), "another image")
         self.assertTrue(seen("base:latest", "base:latest"), "unpinned")
 
+    def test_the_proxy_is_asked_about_its_token_and_its_gate(self):
+        args = argparse.Namespace(
+            container="c", tools_dir=TOOLS, gateway="gateway:8000", gate="gate:11445",
+            proxy_image=IMAGE, proxy_sha256=DIGEST, sandbox_image=None, allow_env=[],
+        )
+        found = {"c": GOOD, "peer": PROXY, "p_inner": NETWORK}
+        for failing, finding in (
+            (None, None),
+            ("check", "proxy: the gateway does not confirm an inference:local-only token"),
+            ("check-gate", "proxy: the gate does not answer as the inference gate"),
+        ):
+            def docker(*command, check_output=True, failing=failing):
+                return argparse.Namespace(returncode=int(command[-1] == failing))
+
+            with self.subTest(failing), mock.patch.multiple(
+                attest,
+                docker=docker,
+                inspect=lambda *command: copy.deepcopy(found[command[-1]]),
+                image_env=lambda container: IMAGE_ENV,
+                sha256_of_mount=lambda container: DIGEST,
+            ):
+                self.assertEqual(attest.attest_sandbox(args), [finding] if finding else [])
+
     def test_the_options_that_must_come_together(self):
         sandbox_args = [
             "--container", "c", "--tools-dir", TOOLS, "--proxy-image", IMAGE, "--proxy-sha256", DIGEST,
         ]
-        for argv in (sandbox_args, ["--sandbox-image", IMAGE], []):
+        one_missing = (sandbox_args + ["--gate", "g:1"], sandbox_args + ["--gateway", "g:1"])
+        for argv in (*one_missing, ["--sandbox-image", IMAGE], []):
             with self.subTest(argv=argv), self.assertRaises(SystemExit) as stopped:
                 with contextlib.redirect_stderr(io.StringIO()):
                     attest.main(argv)
@@ -245,7 +275,7 @@ class AttestTest(unittest.TestCase):
 
     def test_nothing_readable_is_refused(self):
         self.assertTrue(attest.check({}, {}, TOOLS))
-        self.assertTrue(attest.check_proxy({}, "p_inner", IMAGE, DIGEST, None, "gateway:8000"))
+        self.assertTrue(attest.check_proxy({}, "p_inner", IMAGE, DIGEST, None, "gateway:8000", "gate:1"))
 
 
 if __name__ == "__main__":

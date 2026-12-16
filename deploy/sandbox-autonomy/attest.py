@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Refuse automatic approval unless a running sandbox really has the walls of compose.yaml.
 
-    attest.py --container NAME --tools-dir /abs/tools --gateway HOST:PORT \
+    attest.py --container NAME --tools-dir /abs/tools --gateway HOST:PORT --gate HOST:PORT \
               --proxy-image IMAGE@sha256:... --proxy-sha256 HEX \
               [--sandbox-image IMAGE@sha256:...] [--allow-env NAME ...]
 
@@ -14,8 +14,9 @@ Reads `docker inspect` of the sandbox, its network, the one peer on that network
 networks, then asks the peer whether its token holds local inference and nothing else. Exit 0 and
 `walls: ok`, or exit 1 and one line per missing wall. Anything it cannot read is a missing wall.
 
-`--gateway` is the model gateway the proxy must be set to; without it a stand-in that answers
-`inference:local` would pass. `--proxy-sha256` is the digest of the sandbox-model-proxy binary that
+`--gateway` and `--gate` are the model gateway and inference gate the proxy must be set to; without
+them a stand-in would pass. The proxy is also asked whether its gate behaves as the inference gate,
+since a gate that never reports the owner would stop the sandbox from yielding. `--proxy-sha256` is the digest of the sandbox-model-proxy binary that
 was reviewed and built. `--sandbox-image` also requires the sandbox to be that image, by digest.
 `--allow-env` admits one more variable of the sandbox IMAGE (its value must be the image's own).
 """
@@ -42,7 +43,7 @@ SANDBOX_ENV = {
 PROXY_ENV = {
     "SMP_LISTEN": f"{PEER}:8790",
     "SMP_GATEWAY": None,  # must equal --gateway, checked in check_proxy
-    "SMP_GATE": None,
+    "SMP_GATE": None,  # must equal --gate, likewise
     "SMP_GATEWAY_TOKEN_FILE": "/run/smp/gateway-token",
     "SMP_GATE_TOKEN_FILE": "/run/smp/gate-token",
 }
@@ -168,9 +169,10 @@ def peers_of(container, network):
     return [key for key in peers if key != container.get("Id")]
 
 
-def check_proxy(proxy, inner, image, digest, mounted_digest, gateway, image_env=()):
+def check_proxy(proxy, inner, image, digest, mounted_digest, gateway, gate, image_env=()):
     """The one peer. `inner` is the sandbox's network name; `mounted_digest` the sha256 of the
-    file mounted as its program (None when unreadable); `gateway` the `host:port` it must use."""
+    file mounted as its program (None when unreadable); `gateway` and `gate` the `host:port` of
+    each that it must use."""
     bad = check_hardening(proxy, "proxy: ")
     config = proxy.get("Config") or {}
     if "@sha256:" not in image or config.get("Image") != image:
@@ -188,9 +190,10 @@ def check_proxy(proxy, inner, image, digest, mounted_digest, gateway, image_env=
     if mounted_digest is None or mounted_digest != digest.lower():
         bad.append("proxy: the mounted program is not the reviewed build")
     bad += check_env(config.get("Env"), PROXY_ENV, set(image_env), IMAGE_ENV, "proxy: ")
-    set_to = [e for e in config.get("Env") or [] if str(e).startswith("SMP_GATEWAY=")]
-    if set_to != [f"SMP_GATEWAY={gateway}"]:
-        bad.append("proxy: not the expected gateway")
+    for name, wanted, label in (("SMP_GATEWAY", gateway, "gateway"), ("SMP_GATE", gate, "gate")):
+        set_to = [e for e in config.get("Env") or [] if str(e).startswith(f"{name}=")]
+        if set_to != [f"{name}={wanted}"]:
+            bad.append(f"proxy: not the expected {label}")
     attached = (proxy.get("NetworkSettings") or {}).get("Networks") or {}
     if inner not in attached or len(attached) != 2:
         bad.append("proxy: must be on the sandbox's network and exactly one other")
@@ -296,17 +299,22 @@ def attest_sandbox(args):
             args.proxy_sha256,
             sha256_of_mount(proxy),
             args.gateway,
+            args.gate,
             image_env(proxy),
         )
-        # The program is the reviewed one, so its own answer about its token can be believed.
-        if docker("exec", peers[0], PROXY_BINARY, "check", check_output=False).returncode != 0:
-            bad.append("proxy: the gateway does not confirm an inference:local-only token")
+        # The program is the reviewed one, so its own answers can be believed.
+        for command, missing in (
+            ("check", "proxy: the gateway does not confirm an inference:local-only token"),
+            ("check-gate", "proxy: the gate does not answer as the inference gate"),
+        ):
+            if docker("exec", peers[0], PROXY_BINARY, command, check_output=False).returncode != 0:
+                bad.append(missing)
     return bad
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    sandbox_options = ("container", "tools_dir", "gateway", "proxy_image", "proxy_sha256")
+    sandbox_options = ("container", "tools_dir", "gateway", "gate", "proxy_image", "proxy_sha256")
     runner_options = ("runner", "jobs_dir", "results_dir", "keeper_sha256")
     for name in sandbox_options + runner_options:
         parser.add_argument("--" + name.replace("_", "-"))
