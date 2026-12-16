@@ -114,7 +114,7 @@ function ProjectsList({ nav, active }: { nav: Nav; active: boolean }) {
           <FolderKanban className="i s" strokeWidth={1.6} />
           {surfaceLabel(t, 'projects')}
         </button>
-        <button type="button" className="icon-btn xs" aria-label={t('rail.newProject')} onClick={() => go('projects', 'new')}><Plus className="i s" strokeWidth={1.6} /></button>
+        <button type="button" className="icon-btn xs" aria-label={t('rail.newProject')} onClick={() => nav('projects', 'new')}><Plus className="i s" strokeWidth={1.6} /></button>
       </div>
       {shown.map((p) => (
         <button key={p.id} type="button" onClick={() => nav('projects', p.id)} className="recent sub">
@@ -650,7 +650,7 @@ function ChannelsList({
 }
 
 /** Agents' list: exact 3 top items (Everything in RailPrimary above, then Tasks and Make here), #Channels, Sessions, and Stop all agents. */
-function AgentsList({ surface, collapsed, agentNav, nav, onNavigate, stopFirst }: { surface: Surface | null; collapsed: boolean; agentNav: AgentNav; nav: Nav; onNavigate?: () => void; stopFirst?: boolean }) {
+function AgentsList({ surface, collapsed, agentNav, nav, onNavigate, sheet }: { surface: Surface | null; collapsed: boolean; agentNav: AgentNav; nav: Nav; onNavigate?: () => void; sheet?: boolean }) {
   const t = useT();
   const parts = useHashParts();
   const onAgents = surface === 'agents';
@@ -667,7 +667,7 @@ function AgentsList({ surface, collapsed, agentNav, nav, onNavigate, stopFirst }
 
   const stopSection = stop.shown && (
     // The global Stop sits in the rail, outside the Agents page's own layout, so it is always one step away in Agents.
-    <section aria-label={t('rail.agent.controls')} data-agent-stop={stop.paused ? 'paused' : 'running'} className={cn('flex flex-col gap-0.5', stopFirst ? 'border-b border-border pb-3' : 'border-t border-border pt-3')}>
+    <section aria-label={t('rail.agent.controls')} data-agent-stop={stop.paused ? 'paused' : 'running'} className={cn('flex flex-col gap-0.5', sheet ? 'border-b border-border pb-3' : 'border-t border-border pt-3')}>
       {stop.paused
         ? <RailRow icon={Play} label={t('rail.agent.resume')} collapsed={collapsed} disabled={stop.busy} onClick={stop.resume}
             trailing={<span className="text-xs text-warning">{t('rail.agent.pausedBadge')}</span>} />
@@ -678,13 +678,13 @@ function AgentsList({ surface, collapsed, agentNav, nav, onNavigate, stopFirst }
   );
   return (
     <>
-      {stopFirst && stopSection}
+      {sheet && stopSection}
       {/* Exact 3 top items in Agents mode: Everything (RailPrimary above), Tasks (#/agents/tasks), Make (#/make). */}
       <RailRow icon={ListChecks} label={t('rail.agent.tasks')} collapsed={collapsed} active={onAgents && parts[0] === 'tasks' && !openRun}
         onClick={() => nav('agents', 'tasks')}
         trailing={needsYou > 0 ? <span aria-label={t('rail.waiting', { count: needsYou })} className="badge">{needsYou}</span> : null} />
-      <RailRow icon={LayoutGrid} label={t('shell.make.title')} collapsed={collapsed} active={surface === 'make'}
-        onClick={() => nav('make')} />
+      {!sheet && <RailRow icon={LayoutGrid} label={t('shell.make.title')} collapsed={collapsed} active={surface === 'make'}
+        onClick={() => nav('make')} />}
       {!collapsed && agentsAvailable && (
         <ChannelsList
           activeChannel={activeChannel}
@@ -715,20 +715,20 @@ function AgentsList({ surface, collapsed, agentNav, nav, onNavigate, stopFirst }
           )}
         </section>
       )}
-      {!stopFirst && stopSection}
+      {!sheet && stopSection}
     </>
   );
 }
 
 /** Diary's list: the two things you do in a diary. Sharing, Extras and Storage are settings, reached from Diary's own page. */
-function DiaryList({ collapsed }: { collapsed: boolean }) {
+function DiaryList({ collapsed, nav }: { collapsed: boolean; nav: Nav }) {
   const t = useT();
   const sub = useSubroute();
   const onFiles = sub === 'files';
   return (
     <>
-      <RailRow icon={BookOpen} label={t('diary.tab.journal')} collapsed={collapsed} active={!onFiles} onClick={() => go('diary')} />
-      <RailRow icon={FileText} label={t('diary.tab.files')} collapsed={collapsed} active={onFiles} onClick={() => go('diary', 'files')} />
+      <RailRow icon={BookOpen} label={t('diary.tab.journal')} collapsed={collapsed} active={!onFiles} onClick={() => nav('diary')} />
+      <RailRow icon={FileText} label={t('diary.tab.files')} collapsed={collapsed} active={onFiles} onClick={() => nav('diary', 'files')} />
     </>
   );
 }
@@ -757,16 +757,16 @@ export function RailPrimary({ mode, collapsed, onNavigate }: { mode: RailMode; c
 }
 
 /** The mode's own list: the only part of the rail that differs between Chat, Agents and Diary. */
-export function RailList({ mode, surface, collapsed, rail, agentNav, onNavigate, stopFirst }: {
+export function RailList({ mode, surface, collapsed, rail, agentNav, onNavigate, sheet }: {
   mode: RailMode; surface: Surface | null; collapsed: boolean; rail: RailEntry[]; agentNav: AgentNav; onNavigate?: () => void;
-  /** The phone drawer is the only way to Stop all there, so it puts the control first, where it is seen without scrolling. */
-  stopFirst?: boolean;
+  /** Drawn in the phone's More sheet: Stop all comes first (seen without scrolling) and pages that are already tiles are left out. */
+  sheet?: boolean;
 }) {
   const nav: Nav = (s, sub) => { go(s, sub); onNavigate?.(); };
   return (
     <div data-rail-list={mode} className="flex flex-col gap-3 pb-3">
-      {mode === 'agents' ? <AgentsList surface={surface} collapsed={collapsed} agentNav={agentNav} nav={nav} onNavigate={onNavigate} stopFirst={stopFirst} />
-        : mode === 'diary' ? <DiaryList collapsed={collapsed} />
+      {mode === 'agents' ? <AgentsList surface={surface} collapsed={collapsed} agentNav={agentNav} nav={nav} onNavigate={onNavigate} sheet={sheet} />
+        : mode === 'diary' ? <DiaryList collapsed={collapsed} nav={nav} />
         : <ChatList surface={surface} collapsed={collapsed} rail={rail} nav={nav} />}
     </div>
   );
