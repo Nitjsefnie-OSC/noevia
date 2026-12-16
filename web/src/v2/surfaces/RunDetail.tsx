@@ -168,12 +168,16 @@ export function RunDetail({
     runEpochRef.current += 1;
     setDetail(null);
     setSteerText('');
+    setSteerBusy(false);
     setSteerFeedback(null);
     setPreviewName(null);
     setPreviewBody(null);
+    setPreviewLoading(false);
     setPreviewError(null);
+    setSavingName(null);
     setSavedNames({});
     setSaveError(null);
+    setActionBusy(false);
     setActionError(null);
     void loadDetail();
     return () => {

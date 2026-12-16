@@ -11,7 +11,11 @@ if (!globalThis.DOMRect) {
 }
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const { startServer, withDom } = require('./v2-dom-harness.cjs');
+
+const SHARED_VECTORS_PATH = path.resolve(__dirname, '../../../core/contracts/tool-arg-redaction.v1.vectors.json');
 
 let server;
 test.before(async () => { server = await startServer(); });
@@ -41,59 +45,27 @@ async function mountRunDetail(d, props, { withAreas = true } = {}) {
   await d.settle(200);
 }
 
-test('pure model: redactClientToolDisplay masks nested/compact JSON, multi-word, query strings, huge inputs, and hides Diary touches', async () => {
+test('pure model: redactClientToolDisplay matches every shared redaction vector exactly', async () => {
+  const vectorDoc = JSON.parse(fs.readFileSync(SHARED_VECTORS_PATH, 'utf8'));
+  assert.ok(Array.isArray(vectorDoc.vectors) && vectorDoc.vectors.length >= 20, 'shared vectors file must be populated');
+
   await withDom(server, { role: 'admin', hash: '#/agents' }, async (d) => {
     const m = await d.ssr('/src/v2/lib/run-detail-model.ts');
     assert.equal(m.MAX_STEER_CHARS, 2048);
 
-    const sec = m.redactClientToolDisplay(
-      'http.get',
-      'Authorization: Bearer super_secret_tok {"url":"https://ok","api_key":"sk-proj-secret123456","token":"ghp_abc1234567890"}',
-    );
-    assert.equal(sec.diaryHidden, false);
-    assert.doesNotMatch(sec.arg, /super_secret_tok|sk-proj-secret123456|ghp_abc1234567890/);
-    assert.match(sec.arg, /\[redacted\]/);
-
-    // Nested JSON & compact JSON Bearer & multi-word JSON values
-    const nested = m.redactClientToolDisplay(
-      'http.post',
-      '{"auth":{"token":"nested_tok_123","secret":"my super secret phrase"},"config":{"api_key":"sk-proj-nested12345"},"authorization":"Bearer compact_bearer_99"}',
-    );
-    assert.doesNotMatch(nested.arg, /nested_tok_123|my super secret phrase|sk-proj-nested12345|compact_bearer_99/);
-    assert.match(nested.arg, /\[redacted\]/);
-
-    // Truncated / malformed nested JSON with multi-word secret still redacts cleanly
-    const malformed = m.redactClientToolDisplay(
-      'http.post',
-      '{"auth":{"secret":"my super secret phrase","token":"trunc_tok_77"',
-    );
-    assert.doesNotMatch(malformed.arg, /my super secret phrase|trunc_tok_77/);
-
-    // Query strings after & and ?
-    const qs = m.redactClientToolDisplay(
-      'http.get',
-      'https://host.example/path?a=1&token=qs_tok_99&api_key=qs_key_88&ok=yes',
-    );
-    assert.doesNotMatch(qs.arg, /qs_tok_99|qs_key_88/);
-    assert.match(qs.arg, /a=1&token=\[redacted\]&api_key=\[redacted\]&ok=yes/);
-
-    // Huge input (200 KiB) bounded before scanning
-    const huge = `{"auth":{"token":"huge_tok_123"},"pad":"${'x'.repeat(200_000)}"}`;
-    const hugeRes = m.redactClientToolDisplay('http.post', huge);
-    assert.doesNotMatch(hugeRes.arg, /huge_tok_123/);
-    assert.ok(hugeRes.arg.length <= 320);
-
-    const pem = m.redactClientToolDisplay('ssh.read', '-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----');
-    assert.equal(pem.arg, '[redacted]');
-
-    const diaryTool = m.redactClientToolDisplay('diary.search', 'private reflection');
-    assert.equal(diaryTool.diaryHidden, true);
-    assert.equal(diaryTool.tool, 'Diary (hidden)');
-    assert.equal(diaryTool.arg, 'Diary (hidden)');
-
-    const diaryPath = m.redactClientToolDisplay('fs.read', '/var/lib/noevia-diary/entries/2026-12-15.md');
-    assert.equal(diaryPath.diaryHidden, true);
-    assert.equal(diaryPath.arg, 'Diary (hidden)');
+    for (const vec of vectorDoc.vectors) {
+      const arg = vec.argRepeat
+        ? `${vec.argRepeat.prefix}${vec.argRepeat.fillChar.repeat(vec.argRepeat.fillCount)}${vec.argRepeat.suffix}`
+        : vec.arg;
+      const got = m.redactClientToolDisplay(vec.tool, arg);
+      assert.equal(got.tool, vec.expectedTool, `[${vec.id}] tool mismatch`);
+      assert.equal(got.arg, vec.expectedArg, `[${vec.id}] arg mismatch`);
+      assert.equal(got.diaryHidden, vec.expectedDiaryHidden, `[${vec.id}] diaryHidden mismatch`);
+      for (const forbidden of vec.mustNotContain || []) {
+        assert.ok(!(got.tool || '').includes(forbidden), `[${vec.id}] tool leaked ${forbidden}: ${got.tool}`);
+        assert.ok(!(got.arg || '').includes(forbidden), `[${vec.id}] arg leaked ${forbidden}: ${got.arg}`);
+      }
+    }
   });
 });
 
@@ -130,7 +102,7 @@ test('RunDetail renders live steps, redacted tools + Diary (hidden), XSS-safe ou
           { id: 'write', label: 'Write result', state: 'done' },
         ],
         tools: [
-          { at: now - 3000, tool: 'http.get', arg: 'Authorization: Bearer raw_leak_999 api_key=sk-proj-rawleak9999', ok: true },
+          { at: now - 3000, tool: 'http.get', arg: '{"url":"https://api.example.com/v1/items?token=raw_leak_999","api_key":"sk-proj-rawleak9999"}', ok: true },
           { at: now - 2000, tool: 'diary.read', arg: 'secret diary text', ok: true },
         ],
         outputs: [
@@ -171,7 +143,8 @@ test('RunDetail renders live steps, redacted tools + Diary (hidden), XSS-safe ou
     // Redaction & Diary (hidden) assertions
     const toolsText = d.q('[data-run-detail-tools]').textContent;
     assert.doesNotMatch(toolsText, /raw_leak_999|sk-proj-rawleak9999|secret diary text/, 'raw secrets and diary content must never render');
-    assert.match(toolsText, /\[redacted\]/, 'secrets masked as [redacted]');
+    assert.match(toolsText, /api_key: \[hidden\]/, 'non-allowlisted secret key renders as [hidden]');
+    assert.match(toolsText, /url: https:\/\/api\.example\.com\/v1\/items/, 'allowlisted URL shows scheme/host/path without query');
     assert.ok(d.q('[data-run-tool-diary-hidden]'), 'Diary touch renders Diary (hidden) placeholder');
     assert.match(d.q('[data-run-tool-diary-hidden]').textContent, /Diary \(hidden\)/);
 
@@ -351,5 +324,102 @@ test('RunDetail surfaces visible role=alert error when cancel or archive fails',
     const alert = await d.waitFor(() => d.q('[data-run-detail-action-error]'), { what: 'visible archive error alert' });
     assert.equal(alert.getAttribute('role'), 'alert');
     assert.ok(alert.textContent.trim().length > 0);
+  });
+});
+
+test('RunDetail resets actionBusy, steerBusy, and savingName when switching runs mid-action', async () => {
+  const now = Date.now();
+  const runA = 'e1e2e3e4e5e6e1e2e3e4e5e6e1e2e3e4';
+  const runB = 'f1f2f3f4f5f6f1f2f3f4f5f6f1f2f3f4';
+  const never = () => new Promise(() => {});
+
+  const handler = (rel, method) => {
+    const p = new URL(rel, 'http://localhost').pathname;
+    if (p === '/api/features') return { flags: { agents: true }, features: [] };
+    if (p === '/api/specialists') return { revision: 1, specialists: [] };
+    if (p === '/api/spaces') return { revision: 1, spaces: [{ id: 'sp-1', name: 'Notes', createdAt: now, updatedAt: now }] };
+    if (p === '/api/spaces/sp-1/pages' && method === 'POST') return never();
+    if ((p === `/api/agents/runs/${runA}` || p === `/api/agents/runs/${runB}`) && method === 'GET') {
+      const id = p.endsWith(runA) ? runA : runB;
+      return {
+        id,
+        title: id === runA ? 'Run A' : 'Run B',
+        channel: 'ops',
+        kind: 'task',
+        state: 'running',
+        archived: false,
+        steerable: true,
+        steers: [],
+        steps: [],
+        tools: [],
+        outputs: [{ id: `${id}:report.md`, name: 'report.md', title: 'Report', mimeType: 'text/markdown', bytes: 12, excerpt: 'ok', createdAt: now }],
+        attachments: [],
+      };
+    }
+    if (p === `/api/agents/runs/${runA}/outputs/report.md` && method === 'GET') return never();
+    if (p === `/api/agents/runs/${runA}/steer` && method === 'POST') return never();
+    if (p === '/api/agents/audit') return { entries: [] };
+    return undefined;
+  };
+
+  await withDom(server, { role: 'admin', hash: `#/agents/tasks/${runA}`, handler }, async (d) => {
+    ensureDomShims(d);
+    (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+    const { RunDetail } = await d.ssr('/src/v2/surfaces/RunDetail.tsx');
+    const { SessionContext } = await d.ssr('/src/v2/data/session.tsx');
+    const { AreasProvider } = await d.ssr('/src/v2/data/areas.tsx');
+    const { UnfinishedProvider } = await d.ssr('/src/v2/lib/unfinished.tsx');
+    const { AgentsAvailabilityOverride } = await d.ssr('/src/v2/data/agents-availability.tsx');
+    const h = d.React.createElement;
+    const session = { user: { id: 'alice-1', username: 'alice', role: 'admin', displayName: 'Alice' }, authenticated: true };
+
+    let setActiveId = null;
+    function Harness() {
+      const [activeId, _setActiveId] = d.React.useState(runA);
+      setActiveId = _setActiveId;
+      return h(RunDetail, {
+        id: activeId,
+        runs: [
+          { id: runA, title: 'Run A', channel: 'ops', state: 'running', elapsed: '1 s', archived: false },
+          { id: runB, title: 'Run B', channel: 'ops', state: 'running', elapsed: '1 s', archived: false },
+        ],
+        feedItems: [],
+        loading: false,
+        refresh: async () => {},
+        onOpen: () => {},
+        onCancelRun: () => never(),
+      });
+    }
+
+    await d.mount(
+      h(
+        SessionContext.Provider,
+        { value: session },
+        h(AreasProvider, null, h(UnfinishedProvider, null, h(AgentsAvailabilityOverride, { value: { available: true, settled: true } }, h(Harness)))),
+      ),
+    );
+    await d.waitFor(() => d.q('[data-run-steer-input]'), { what: 'Run A steer input' });
+    await d.waitFor(() => d.q('[data-run-output-save="report.md"]'), { what: 'Run A save button' });
+
+    // Start all three async actions on Run A (none resolve)
+    await d.click(d.q('[data-run-detail-cancel]'));
+    await d.setValue(d.q('[data-run-steer-input]'), 'Mid-flight steer');
+    await d.click(d.q('[data-run-steer-send]'));
+    await d.click(d.q('[data-run-output-save="report.md"]'));
+    await d.settle(50);
+
+    assert.equal(d.q('[data-run-detail-cancel]').disabled, true, 'Run A cancel is busy');
+    assert.equal(d.q('[data-run-steer-send]').disabled, true, 'Run A steer is busy');
+    assert.equal(d.q('[data-run-output-save="report.md"]').disabled, true, 'Run A save is busy');
+
+    // Switch to Run B while Run A actions are still pending
+    await d.act(async () => { setActiveId(runB); });
+    await d.waitFor(() => d.q(`[data-run-detail="${runB}"]`), { what: 'Run B mounted' });
+    await d.waitFor(() => d.q('[data-run-output-save="report.md"]'), { what: 'Run B save button' });
+    await d.setValue(d.q('[data-run-steer-input]'), 'Fresh steer on B');
+
+    assert.equal(d.q('[data-run-detail-cancel]').disabled, false, 'Run B cancel must NOT stay stuck disabled');
+    assert.equal(d.q('[data-run-steer-send]').disabled, false, 'Run B steer must NOT stay stuck disabled');
+    assert.equal(d.q('[data-run-output-save="report.md"]').disabled, false, 'Run B save must NOT stay stuck disabled');
   });
 });

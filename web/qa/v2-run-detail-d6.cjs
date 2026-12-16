@@ -53,7 +53,7 @@ async function runViewport(browser, base, opts) {
   check(await p.locator('[data-run-output-card="report.md"]').isVisible(), `${tag}: persisted report.md output card visible`);
   check(await p.locator('[data-run-tool-diary-hidden]').isVisible(), `${tag}: Diary (hidden) placeholder rendered`);
   const toolsText = await p.locator('[data-run-detail-tools]').innerText();
-  check(toolsText.includes('[redacted]'), `${tag}: redacted tool arg displayed`);
+  check(toolsText.includes('api_key: [hidden]') && toolsText.includes('https://api.example.com/v1/items') && !toolsText.includes('stub_secret') && !toolsText.includes('sk-proj-stubsecret123'), `${tag}: allowlist-redacted tool arg displayed`);
 
   // Preview output inline
   await tap(p.locator('[data-run-output-preview-btn="report.md"]'));

@@ -68,186 +68,405 @@ export type RunSteerResponse =
 export const DIARY_HIDDEN_PLACEHOLDER = 'Diary (hidden)';
 export const MAX_STEER_CHARS = 2048;
 
-const REDACT_SCAN_MAX_CHARS = 4096;
-const SENSITIVE_KEY_RE = /^(api[_-]?key|apikey|x-api-key|access_token|refresh_token|auth_token|id_token|token|password|passwd|secret|client_secret|private_key|authorization|cookie|set-cookie)$/i;
-const SECRET_PREFIX_RE = /^(sk-[a-zA-Z0-9_-]{7,}|gh[pous]_[a-zA-Z0-9]{6,}|github_pat_[a-zA-Z0-9_]{6,}|xox[bpas]-[a-zA-Z0-9-]{6,}|AKIA[0-9A-Z]{16}|ngr1\.[^\s,;]+)$/;
+const REDACT_SCAN_MAX_BYTES = 4096;
+const MAX_JSON_DEPTH = 4;
+const MAX_DISPLAY_CHARS = 320;
+const MAX_ARRAY_ITEMS = 6;
+
+const SAFE_KEYS = new Set([
+  'action', 'category', 'channel', 'channel_id', 'channelid', 'count', 'days', 'dir',
+  'file', 'filename', 'format', 'from', 'hours', 'id', 'kind', 'lang', 'language',
+  'limit', 'locale', 'max', 'method', 'min', 'mode', 'model', 'name', 'offset', 'order',
+  'page', 'page_id', 'pageid', 'path', 'q', 'query', 'run_id', 'runid', 'scope', 'since',
+  'sort', 'space_id', 'spaceid', 'status', 'title', 'to', 'type', 'until', 'uri', 'url',
+]);
+
+const URL_KEYS = new Set(['url', 'uri']);
+
+const DIARY_ARG_NEEDLES = [
+  '/var/lib/noevia-diary',
+  'noevia-diary',
+  'diaryro',
+  'diary_entry',
+  'diary-entry',
+];
+
+function utf8ByteLength(s: string): number {
+  let bytes = 0;
+  for (let i = 0; i < s.length; i += 1) {
+    const c = s.charCodeAt(i);
+    if (c < 0x80) bytes += 1;
+    else if (c < 0x800) bytes += 2;
+    else if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
+      const next = s.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i += 1;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
+function unicodeScalarCount(s: string): number {
+  let count = 0;
+  for (let i = 0; i < s.length; i += 1) {
+    const c = s.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
+      const next = s.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) i += 1;
+    }
+    count += 1;
+  }
+  return count;
+}
+
+function asciiLowerCode(code: number): number {
+  return code >= 65 && code <= 90 ? code + 32 : code;
+}
+
+/** Bounded, zero-allocation ASCII case-insensitive substring scan. */
+function containsAsciiCiBounded(haystack: string, needleLower: string, maxBytes: number): boolean {
+  const nLen = needleLower.length;
+  if (nLen === 0) return true;
+  // Determine max UTF-16 index within maxBytes UTF-8 bytes
+  let limit = haystack.length;
+  if (maxBytes < haystack.length * 3) {
+    let bytes = 0;
+    let idx = 0;
+    while (idx < haystack.length) {
+      const c = haystack.charCodeAt(idx);
+      let stepBytes = 1;
+      let stepIdx = 1;
+      if (c < 0x80) stepBytes = 1;
+      else if (c < 0x800) stepBytes = 2;
+      else if (c >= 0xd800 && c <= 0xdbff && idx + 1 < haystack.length) {
+        const next = haystack.charCodeAt(idx + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          stepBytes = 4;
+          stepIdx = 2;
+        } else {
+          stepBytes = 3;
+        }
+      } else {
+        stepBytes = 3;
+      }
+      if (bytes + stepBytes > maxBytes) break;
+      bytes += stepBytes;
+      idx += stepIdx;
+    }
+    limit = idx;
+  }
+  if (limit < nLen) return false;
+  for (let i = 0; i <= limit - nLen; i += 1) {
+    let match = true;
+    for (let j = 0; j < nLen; j += 1) {
+      if (asciiLowerCode(haystack.charCodeAt(i + j)) !== needleLower.charCodeAt(j)) {
+        match = false;
+        break;
+      }
+    }
+    if (match) return true;
+  }
+  return false;
+}
 
 function touchesDiary(tool: string | null, arg: string | null): boolean {
-  const t = (tool ?? '').slice(0, 256).toLowerCase();
-  if (t.includes('diary')) return true;
-  const a = (arg ?? '').slice(0, REDACT_SCAN_MAX_CHARS).toLowerCase();
+  if (tool && containsAsciiCiBounded(tool, 'diary', 256)) return true;
+  if (!arg) return false;
+  for (const needle of DIARY_ARG_NEEDLES) {
+    if (containsAsciiCiBounded(arg, needle, REDACT_SCAN_MAX_BYTES)) return true;
+  }
+  return false;
+}
+
+function isHexChar(ch: string): boolean {
+  const c = ch.charCodeAt(0);
+  return (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102);
+}
+
+function containsPercentEncoded(s: string): boolean {
+  for (let i = 0; i + 2 < s.length; i += 1) {
+    if (s[i] === '%' && isHexChar(s[i + 1]) && isHexChar(s[i + 2])) return true;
+  }
+  return false;
+}
+
+function isTokenRunChar(code: number): boolean {
   return (
-    a.includes('/var/lib/noevia-diary')
-    || a.includes('noevia-diary')
-    || a.includes('diaryro')
-    || a.includes('diary_entry')
-    || a.includes('diary-entry')
+    (code >= 48 && code <= 57) // 0-9
+    || (code >= 65 && code <= 90) // A-Z
+    || (code >= 97 && code <= 122) // a-z
+    || code === 95 // _
+    || code === 43 // +
+    || code === 47 // /
+    || code === 61 // =
+    || code === 45 // -
   );
 }
 
-function stripTrimPunct(s: string): string {
-  return s.replace(/^["'{[(),;]+|["'}\]),;]+$/g, '');
+function isUrlTokenSegChar(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57)
+    || (code >= 65 && code <= 90)
+    || (code >= 97 && code <= 122)
+    || code === 95 // _
+    || code === 45 // -
+  );
 }
 
-function hasUnclosedQuote(v: string): string | null {
-  if (v.length === 0) return null;
-  const q = v[0];
-  if (q !== '"' && q !== "'") return null;
-  return v.indexOf(q, 1) === -1 ? q : null;
+function isTokenLikePathSegment(seg: string): boolean {
+  if (seg.length < 20) return false;
+  for (let i = 0; i < seg.length; i += 1) {
+    if (!isUrlTokenSegChar(seg.charCodeAt(i))) return false;
+  }
+  return true;
 }
 
-interface RedactState {
-  redactNext: boolean;
-  redactUntilQuote: string | null;
+function hasKnownSecretPrefix(tok: string): boolean {
+  const low = tok.toLowerCase();
+  if (tok.startsWith('AKIA') && tok.length > 4) return true;
+  if (low.startsWith('sk-') && tok.length > 3) return true;
+  if (low.startsWith('ghp_') && tok.length > 4) return true;
+  if (low.startsWith('gho_') && tok.length > 4) return true;
+  if (low.startsWith('ghu_') && tok.length > 4) return true;
+  if (low.startsWith('ghs_') && tok.length > 4) return true;
+  if (low.startsWith('github_pat_') && tok.length > 11) return true;
+  if (low.startsWith('ngr1.') && tok.length > 5) return true;
+  if (low.startsWith('xox') && tok.length > 4 && (low[3] === 'b' || low[3] === 'p' || low[3] === 'a' || low[3] === 's' || low[3] === 'r') && low[4] === '-') return true;
+  return false;
 }
 
-function redactKvAtom(atom: string, state: RedactState): string {
-  const eq = atom.indexOf('=');
-  if (eq > 0) {
-    const k = atom.slice(0, eq);
-    const v = atom.slice(eq + 1);
-    const qIdx = k.indexOf('?');
-    const kParam = qIdx >= 0 ? k.slice(qIdx + 1) : k;
-    if (SENSITIVE_KEY_RE.test(stripTrimPunct(kParam)) || SECRET_PREFIX_RE.test(stripTrimPunct(v))) {
-      const openQ = hasUnclosedQuote(v);
-      if (openQ) state.redactUntilQuote = openQ;
-      return `${k}=[redacted]`;
-    }
-  }
-  const colon = atom.indexOf(':');
-  if (colon > 0) {
-    const k = atom.slice(0, colon);
-    const v = atom.slice(colon + 1);
-    if (SENSITIVE_KEY_RE.test(stripTrimPunct(k))) {
-      const vLow = stripTrimPunct(v).toLowerCase();
-      const openQ = hasUnclosedQuote(v);
-      if (openQ) {
-        state.redactUntilQuote = openQ;
-        return `${k}:[redacted]`;
-      }
-      if (!v || vLow === 'bearer' || vLow === 'basic') {
-        state.redactNext = true;
-        return !v ? `${k}:` : `${k}:[redacted]`;
-      }
-      return `${k}:[redacted]`;
-    }
-    if (SECRET_PREFIX_RE.test(stripTrimPunct(v))) {
-      return `${k}:[redacted]`;
-    }
-    if (v.includes(':') || v.includes('=')) {
-      return `${k}:${redactKvAtom(v, state)}`;
-    }
-  }
-  if (SECRET_PREFIX_RE.test(stripTrimPunct(atom))) {
-    return '[redacted]';
-  }
-  return atom;
-}
-
-function redactPlainToken(tok: string, state: RedactState): string {
-  const commaParts: string[] = [];
-  for (const cseg of tok.split(',')) {
-    const ampParts: string[] = [];
-    for (const aseg of cseg.split('&')) {
-      const semiParts: string[] = [];
-      for (const sseg of aseg.split(';')) {
-        semiParts.push(redactKvAtom(sseg, state));
-      }
-      ampParts.push(semiParts.join(';'));
-    }
-    commaParts.push(ampParts.join('&'));
-  }
-  return commaParts.join(',');
-}
-
-function redactPlainSegment(raw: string): string {
-  if (raw.includes('-----BEGIN ') && raw.includes('PRIVATE KEY-----')) {
-    return '[redacted]';
-  }
+/** Final belt-and-braces pass (Rule 4): PEM, Bearer/Basic + anything, known prefixes, %-encoded runs, >=20-char [A-Za-z0-9_+/=-] runs. */
+export function beltAndBracesScrub(raw: string): string {
   const cleaned = raw.replace(/[\u0000-\u001F\u007F]/g, ' ');
-  const out: string[] = [];
-  const state: RedactState = { redactNext: false, redactUntilQuote: null };
-  for (const tok of cleaned.split(/\s+/).filter(Boolean)) {
-    if (state.redactUntilQuote !== null) {
-      const closeIdx = tok.indexOf(state.redactUntilQuote);
-      if (closeIdx === -1) {
-        continue;
+  if (containsAsciiCiBounded(cleaned, '-----begin ', cleaned.length) && containsAsciiCiBounded(cleaned, 'private key-----', cleaned.length)) {
+    return '[redacted]';
+  }
+  // Bearer / Basic followed by anything (space, :, =, %20, etc.) -> [redacted]
+  const bearerReplaced = cleaned.replace(/(^|[^A-Za-z0-9_])(bearer|basic)(?:[\s:=]+|%20).*$/i, '$1[redacted]');
+  // Token-level pass for known prefixes and %-encoded runs
+  const parts = bearerReplaced.split(/(\s+)/);
+  const scrubbedTokens = parts.map((part) => {
+    if (!part || /^\s+$/.test(part)) return part;
+    if (part === '[redacted]' || part === '[hidden]') return part;
+    if (containsPercentEncoded(part)) return '[redacted]';
+    const trimmed = part.replace(/^["'()[\]{},;]+|["'()[\]{},;]+$/g, '');
+    if (hasKnownSecretPrefix(trimmed)) return '[redacted]';
+    // Replace any contiguous >=20-char run of [A-Za-z0-9_+/=-] inside the token
+    let out = '';
+    let i = 0;
+    while (i < part.length) {
+      if (isTokenRunChar(part.charCodeAt(i))) {
+        let j = i;
+        while (j < part.length && isTokenRunChar(part.charCodeAt(j))) j += 1;
+        if (j - i >= 20) {
+          out += '[redacted]';
+        } else {
+          out += part.slice(i, j);
+        }
+        i = j;
+      } else {
+        out += part[i];
+        i += 1;
       }
-      state.redactUntilQuote = null;
-      const tail = tok.slice(closeIdx + 1);
-      if (tail && tail !== '}' && tail !== ']' && tail !== ',' && tail !== ';') {
-        out.push(redactPlainToken(tail, state));
+    }
+    return out;
+  });
+  return scrubbedTokens.join('');
+}
+
+/** Sanitize URL to scheme://host[/safe-segments], stripping userinfo, query, fragment, `=`, `%`, `+`, prefixes, and >=20-char token segments. */
+function sanitizeUrlDisplay(raw: string): string {
+  const cleaned = raw.replace(/[\u0000-\u001F\u007F]/g, '').trim();
+  const low = cleaned.toLowerCase();
+  let scheme = '';
+  let rest = '';
+  if (low.startsWith('https://')) {
+    scheme = 'https';
+    rest = cleaned.slice(8);
+  } else if (low.startsWith('http://')) {
+    scheme = 'http';
+    rest = cleaned.slice(7);
+  } else {
+    return '[hidden]';
+  }
+  // Strip fragment then query
+  const hashIdx = rest.indexOf('#');
+  if (hashIdx >= 0) rest = rest.slice(0, hashIdx);
+  const qIdx = rest.indexOf('?');
+  if (qIdx >= 0) rest = rest.slice(0, qIdx);
+
+  const slashIdx = rest.indexOf('/');
+  let authority = slashIdx >= 0 ? rest.slice(0, slashIdx) : rest;
+  const pathPart = slashIdx >= 0 ? rest.slice(slashIdx + 1) : '';
+
+  // Strip userinfo@
+  const atIdx = authority.lastIndexOf('@');
+  if (atIdx >= 0) authority = authority.slice(atIdx + 1);
+  if (!authority || /[\s"'=<>%]/.test(authority)) return '[hidden]';
+
+  const kept: string[] = [];
+  if (pathPart) {
+    for (const seg of pathPart.split('/')) {
+      if (!seg) continue;
+      if (seg.includes('=') || seg.includes('+') || containsPercentEncoded(seg)) continue;
+      if (isTokenLikePathSegment(seg)) continue;
+      if (hasKnownSecretPrefix(seg)) continue;
+      if (beltAndBracesScrub(seg) !== seg) continue;
+      kept.push(seg);
+    }
+  }
+  return kept.length > 0 ? `${scheme}://${authority}/${kept.join('/')}` : `${scheme}://${authority}`;
+}
+
+function joinUnitsBounded(units: readonly string[], maxChars: number): string {
+  let out = '';
+  let outLen = 0;
+  let truncated = false;
+  for (let idx = 0; idx < units.length; idx += 1) {
+    const unit = units[idx];
+    const unitLen = unicodeScalarCount(unit);
+    const sepLen = outLen === 0 ? 0 : 2;
+    const hasMore = idx + 1 < units.length;
+    const reserve = hasMore ? 3 : 0; // ", …"
+    if (outLen + sepLen + unitLen + reserve <= maxChars) {
+      if (outLen > 0) {
+        out += ', ';
+        outLen += 2;
       }
-      continue;
+      out += unit;
+      outLen += unitLen;
+    } else {
+      truncated = true;
+      break;
     }
-    const bare = stripTrimPunct(tok).toLowerCase();
-    if (bare === 'bearer' || bare === 'basic') {
-      out.push(tok);
-      state.redactNext = true;
-      continue;
-    }
-    if (state.redactNext) {
-      const suffix = tok.endsWith('"') ? '"' : '';
-      out.push(`[redacted]${suffix}`);
-      state.redactNext = false;
-      continue;
-    }
-    out.push(redactPlainToken(tok, state));
   }
-  return out.join(' ');
+  if (truncated) {
+    return outLen === 0 ? '…' : `${out}, …`;
+  }
+  return out;
 }
 
-function redactJsonValue(val: unknown): unknown {
-  if (Array.isArray(val)) {
-    return val.map((item) => redactJsonValue(item));
+function tryParseJsonString(raw: string): { ok: true; value: unknown } | { ok: false } {
+  const t = raw.trim();
+  if (!t.startsWith('{') && !t.startsWith('[')) return { ok: false };
+  try {
+    return { ok: true, value: JSON.parse(t) };
+  } catch {
+    return { ok: false };
   }
-  if (val && typeof val === 'object') {
-    const obj = val as Record<string, unknown>;
-    const next: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(obj)) {
-      next[k] = SENSITIVE_KEY_RE.test(stripTrimPunct(k)) ? '[redacted]' : redactJsonValue(v);
-    }
-    return next;
-  }
-  if (typeof val === 'string') {
-    return redactPlainSegment(val);
-  }
-  return val;
 }
 
-function findBalancedJsonEnd(s: string, start: number): number {
-  const open = s[start];
-  const close = open === '{' ? '}' : open === '[' ? ']' : '';
-  if (!close) return -1;
-  let depth = 0;
-  let inStr = false;
-  let escaped = false;
-  for (let i = start; i < s.length; i += 1) {
-    const ch = s[i];
-    if (inStr) {
-      if (escaped) escaped = false;
-      else if (ch === '\\') escaped = true;
-      else if (ch === '"') inStr = false;
-      continue;
+function formatSafeString(raw: string, depth: number): string {
+  const cleaned = raw.replace(/[\u0000-\u001F\u007F]/g, ' ').trim();
+  if (!cleaned) return '';
+  if (cleaned.includes('{') || cleaned.includes('[')) {
+    const direct = tryParseJsonString(cleaned);
+    if (direct.ok) {
+      return depth + 1 >= MAX_JSON_DEPTH ? '[hidden]' : formatJsonValue(direct.value, depth + 1, true);
     }
-    if (ch === '"') inStr = true;
-    else if (ch === open) depth += 1;
-    else if (ch === close) {
-      depth -= 1;
-      if (depth === 0) return i + 1;
+    if (cleaned.includes('\\"')) {
+      const unescaped = cleaned.replace(/\\\\/g, '\\').replace(/\\"/g, '"');
+      const second = tryParseJsonString(unescaped);
+      if (second.ok) {
+        return depth + 1 >= MAX_JSON_DEPTH ? '[hidden]' : formatJsonValue(second.value, depth + 1, true);
+      }
     }
+    return '[hidden]';
   }
-  return -1;
+  const low = cleaned.toLowerCase();
+  if ((low.startsWith('http://') || low.startsWith('https://')) && !/\s/.test(cleaned)) {
+    return sanitizeUrlDisplay(cleaned);
+  }
+  return beltAndBracesScrub(cleaned);
 }
 
-/** Client-side defense-in-depth redaction mirroring server-side `redact_tool_arg`. */
+function formatJsonObject(obj: Record<string, unknown>, depth: number, wrapBraces: boolean): string {
+  if (depth >= MAX_JSON_DEPTH) return '[hidden]';
+  const keys = Object.keys(obj).sort();
+  const units: string[] = [];
+  for (const k of keys) {
+    const cleanKey = beltAndBracesScrub(k.replace(/[\u0000-\u001F\u007F]/g, ' ').trim());
+    const safeKey = cleanKey.length > 0 && cleanKey.length <= 48 ? cleanKey : '[hidden]';
+    const v = obj[k];
+    const kLow = k.toLowerCase();
+    let formattedVal: string;
+    if (v !== null && typeof v === 'object' && !Array.isArray(v)) {
+      formattedVal = depth + 1 >= MAX_JSON_DEPTH
+        ? '[hidden]'
+        : formatJsonObject(v as Record<string, unknown>, depth + 1, true);
+    } else if (SAFE_KEYS.has(kLow)) {
+      if (typeof v === 'string') {
+        formattedVal = URL_KEYS.has(kLow) ? sanitizeUrlDisplay(v) : formatSafeString(v, depth);
+      } else if (typeof v === 'number' || typeof v === 'boolean' || v === null) {
+        formattedVal = String(v);
+      } else if (Array.isArray(v)) {
+        formattedVal = depth + 1 >= MAX_JSON_DEPTH ? '[hidden]' : formatJsonArray(v, depth + 1);
+      } else {
+        formattedVal = '[hidden]';
+      }
+    } else {
+      formattedVal = '[hidden]';
+    }
+    units.push(`${safeKey}: ${formattedVal}`);
+  }
+  const budget = wrapBraces ? MAX_DISPLAY_CHARS - 2 : MAX_DISPLAY_CHARS;
+  const joined = joinUnitsBounded(units, budget);
+  return wrapBraces ? `{${joined}}` : joined;
+}
+
+function formatJsonArray(arr: unknown[], depth: number): string {
+  if (depth >= MAX_JSON_DEPTH) return '[hidden]';
+  const units: string[] = [];
+  const cap = Math.min(arr.length, MAX_ARRAY_ITEMS);
+  for (let i = 0; i < cap; i += 1) {
+    const item = arr[i];
+    if (item === null || typeof item === 'number' || typeof item === 'boolean') {
+      units.push(String(item));
+    } else if (typeof item === 'string') {
+      units.push(formatSafeString(item, depth));
+    } else if (Array.isArray(item)) {
+      units.push(depth + 1 >= MAX_JSON_DEPTH ? '[hidden]' : formatJsonArray(item, depth + 1));
+    } else if (typeof item === 'object') {
+      units.push(depth + 1 >= MAX_JSON_DEPTH ? '[hidden]' : formatJsonObject(item as Record<string, unknown>, depth + 1, true));
+    } else {
+      units.push('[hidden]');
+    }
+  }
+  if (arr.length > MAX_ARRAY_ITEMS) units.push('…');
+  return `[${joinUnitsBounded(units, MAX_DISPLAY_CHARS - 2)}]`;
+}
+
+function formatJsonValue(val: unknown, depth: number, wrapObjectBraces: boolean): string {
+  if (val !== null && typeof val === 'object') {
+    if (Array.isArray(val)) return formatJsonArray(val, depth);
+    return formatJsonObject(val as Record<string, unknown>, depth, wrapObjectBraces);
+  }
+  if (typeof val === 'string') return formatSafeString(val, depth);
+  if (typeof val === 'number' || typeof val === 'boolean' || val === null) return String(val);
+  return '[hidden]';
+}
+
+function allowlistedToolSummary(tool: string | null, raw: string): string | null {
+  if (tool === 'runs.finished' && /^\d{1,6} runs$/.test(raw)) {
+    return raw;
+  }
+  return null;
+}
+
+/** Client-side allowlist display & redaction mirroring server-side `redact_tool_arg` byte-for-byte. */
 export function redactClientToolDisplay(
   tool: string | null,
   arg: string | null,
   diaryHidden = false,
+  alreadyRedacted = false,
 ): { tool: string; arg: string | null; diaryHidden: boolean } {
-  const boundedArg = arg === null ? null : arg.slice(0, REDACT_SCAN_MAX_CHARS);
-  if (diaryHidden || touchesDiary(tool, boundedArg)) {
+  if (diaryHidden || touchesDiary(tool, arg)) {
     return {
       tool: DIARY_HIDDEN_PLACEHOLDER,
       arg: DIARY_HIDDEN_PLACEHOLDER,
@@ -255,56 +474,42 @@ export function redactClientToolDisplay(
     };
   }
   const safeTool = (tool ?? 'tool').trim() || 'tool';
-  if (!boundedArg) return { tool: safeTool, arg: null, diaryHidden: false };
-  if (boundedArg.includes('-----BEGIN ') && boundedArg.includes('PRIVATE KEY-----')) {
-    return { tool: safeTool, arg: '[redacted]', diaryHidden: false };
+  if (!arg) return { tool: safeTool, arg: null, diaryHidden: false };
+
+  // Server-redacted display strings still get a final belt-and-braces + URL defense-in-depth scrub.
+  if (alreadyRedacted) {
+    if (utf8ByteLength(arg) > REDACT_SCAN_MAX_BYTES) {
+      return { tool: safeTool, arg: `argument hidden (${unicodeScalarCount(arg)} chars)`, diaryHidden: false };
+    }
+    const scrubbedUnits = arg.split(', ').map((unit) => {
+      const m = /^(url|uri):\s+(https?:\/\/\S+)$/i.exec(unit);
+      if (m) return `${m[1]}: ${sanitizeUrlDisplay(m[2])}`;
+      return beltAndBracesScrub(unit);
+    });
+    return { tool: safeTool, arg: scrubbedUnits.join(', '), diaryHidden: false };
   }
-  const trimmed = boundedArg.trim();
-  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
-    try {
-      const parsed: unknown = JSON.parse(trimmed);
-      return {
-        tool: safeTool,
-        arg: JSON.stringify(redactJsonValue(parsed)).slice(0, 320),
-        diaryHidden: false,
-      };
-    } catch {
-      // Fall through to embedded JSON / plain-text scanning.
-    }
+
+  // Oversized args (> 4 KiB) are never sliced or parsed to avoid boundary-cut secret/Diary leaks.
+  if (utf8ByteLength(arg) > REDACT_SCAN_MAX_BYTES) {
+    return { tool: safeTool, arg: `argument hidden (${unicodeScalarCount(arg)} chars)`, diaryHidden: false };
   }
-  const chunks: string[] = [];
-  let cursor = 0;
-  while (cursor < boundedArg.length) {
-    let pos = -1;
-    for (let i = cursor; i < boundedArg.length; i += 1) {
-      if (boundedArg[i] === '{' || boundedArg[i] === '[') {
-        pos = i;
-        break;
-      }
-    }
-    if (pos === -1) {
-      const tail = boundedArg.slice(cursor).trim();
-      if (tail) chunks.push(redactPlainSegment(tail));
-      break;
-    }
-    const end = findBalancedJsonEnd(boundedArg, pos);
-    if (end !== -1) {
-      try {
-        const parsed: unknown = JSON.parse(boundedArg.slice(pos, end));
-        const prefix = boundedArg.slice(cursor, pos).trim();
-        if (prefix) chunks.push(redactPlainSegment(prefix));
-        chunks.push(JSON.stringify(redactJsonValue(parsed)));
-        cursor = end;
-        continue;
-      } catch {
-        // Not valid JSON at pos; advance one char.
-      }
-    }
-    const seg = boundedArg.slice(cursor, pos + 1).trim();
-    if (seg) chunks.push(redactPlainSegment(seg));
-    cursor = pos + 1;
+
+  const parsed = tryParseJsonString(arg);
+  if (parsed.ok) {
+    const formatted = formatJsonValue(parsed.value, 0, false);
+    return { tool: safeTool, arg: formatted, diaryHidden: false };
   }
-  return { tool: safeTool, arg: chunks.join(' ').trim().slice(0, 320), diaryHidden: false };
+
+  const summary = allowlistedToolSummary(safeTool, arg);
+  if (summary !== null) {
+    return { tool: safeTool, arg: summary, diaryHidden: false };
+  }
+
+  return {
+    tool: safeTool,
+    arg: `argument hidden (${unicodeScalarCount(arg)} chars)`,
+    diaryHidden: false,
+  };
 }
 
 export function parseRunOutputs(raw: unknown): RunOutputArtifact[] {
@@ -371,7 +576,7 @@ export function parseRunDetail(raw: unknown): RunDetailPayload | null {
         const r = entry as Record<string, unknown>;
         const rawTool = typeof r.tool === 'string' ? r.tool : null;
         const rawArg = typeof r.arg === 'string' ? r.arg : null;
-        const safe = redactClientToolDisplay(rawTool, rawArg, r.diaryHidden === true);
+        const safe = redactClientToolDisplay(rawTool, rawArg, r.diaryHidden === true, r.redacted === true);
         return [{
           at: typeof r.at === 'number' && Number.isFinite(r.at) ? r.at : 0,
           tool: safe.tool,

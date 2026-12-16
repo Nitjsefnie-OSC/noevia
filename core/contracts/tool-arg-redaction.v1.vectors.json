@@ -1,0 +1,263 @@
+{
+  "version": 1,
+  "description": "Shared allowlist tool-arg display and redaction test vectors for server (Rust) and web (TypeScript).",
+  "vectors": [
+    {
+      "id": "json_safe_and_hidden_keys",
+      "tool": "http.get",
+      "arg": "{\"url\":\"https://api.example.com/v1/items\",\"api_key\":\"sk-proj-secret123456\",\"token\":\"ghp_abc1234567890\",\"limit\":10}",
+      "expectedTool": "http.get",
+      "expectedArg": "api_key: [hidden], limit: 10, token: [hidden], url: https://api.example.com/v1/items",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["sk-proj-secret123456", "ghp_abc1234567890"]
+    },
+    {
+      "id": "json_nested_sensitive_and_safe",
+      "tool": "http.post",
+      "arg": "{\"auth\":{\"token\":\"nested_tok_123\",\"secret\":\"my super secret phrase\"},\"config\":{\"api_key\":\"sk-proj-nested12345\",\"model\":\"synth-27b\"}}",
+      "expectedTool": "http.post",
+      "expectedArg": "auth: {secret: [hidden], token: [hidden]}, config: {api_key: [hidden], model: synth-27b}",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["nested_tok_123", "my super secret phrase", "sk-proj-nested12345"]
+    },
+    {
+      "id": "json_compact_bearer",
+      "tool": "http.get",
+      "arg": "{\"authorization\":\"Bearer compact_bearer_99\",\"method\":\"GET\"}",
+      "expectedTool": "http.get",
+      "expectedArg": "authorization: [hidden], method: GET",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["compact_bearer_99", "Bearer"]
+    },
+    {
+      "id": "url_strips_query_and_fragment",
+      "tool": "http.get",
+      "arg": "{\"url\":\"https://api.example.com/v1/items?a=1&token=qs_tok_99&api_key=qs_key_88#access_token=frag_tok_77\"}",
+      "expectedTool": "http.get",
+      "expectedArg": "url: https://api.example.com/v1/items",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["qs_tok_99", "qs_key_88", "frag_tok_77", "access_token", "token="]
+    },
+    {
+      "id": "url_drops_eq_path_segments",
+      "tool": "http.get",
+      "arg": "{\"url\":\"https://api.example.com/v1/token=path_tok_11/items/access_token=path_tok_22/status#secret=frag99\"}",
+      "expectedTool": "http.get",
+      "expectedArg": "url: https://api.example.com/v1/items/status",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["path_tok_11", "path_tok_22", "frag99", "token=", "access_token="]
+    },
+    {
+      "id": "url_drops_token_like_20char_segment",
+      "tool": "http.get",
+      "arg": "{\"url\":\"https://api.example.com/v1/AbCdEfGhIjKlMnOpQrStUvWx/items\"}",
+      "expectedTool": "http.get",
+      "expectedArg": "url: https://api.example.com/v1/items",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["AbCdEfGhIjKlMnOpQrStUvWx"]
+    },
+    {
+      "id": "url_drops_percent_encoded_sk_segment",
+      "tool": "http.get",
+      "arg": "{\"url\":\"https://api.example.com/v1/sk%2Dproj%2Dsecret12345/items\"}",
+      "expectedTool": "http.get",
+      "expectedArg": "url: https://api.example.com/v1/items",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["sk%2D", "secret12345"]
+    },
+    {
+      "id": "url_strips_userinfo",
+      "tool": "http.get",
+      "arg": "{\"url\":\"https://alice:supersecretpass@api.example.com/v1/health\"}",
+      "expectedTool": "http.get",
+      "expectedArg": "url: https://api.example.com/v1/health",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["alice", "supersecretpass"]
+    },
+    {
+      "id": "escaped_json_inside_allowlisted_string",
+      "tool": "search.run",
+      "arg": "{\"query\":\"{\\\"auth\\\":{\\\"token\\\":\\\"esc_secret_123\\\"},\\\"name\\\":\\\"safe-item\\\"}\"}",
+      "expectedTool": "search.run",
+      "expectedArg": "query: {auth: {token: [hidden]}, name: safe-item}",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["esc_secret_123"]
+    },
+    {
+      "id": "double_escaped_json_inside_allowlisted_string",
+      "tool": "search.run",
+      "arg": "{\"query\":\"{\\\\\\\"auth\\\\\\\":{\\\\\\\"token\\\\\\\":\\\\\\\"dbl_esc_456\\\\\\\"}}\"}",
+      "expectedTool": "search.run",
+      "expectedArg": "query: {auth: {token: [hidden]}}",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["dbl_esc_456"]
+    },
+    {
+      "id": "malformed_embedded_json_inside_allowlisted_string",
+      "tool": "search.run",
+      "arg": "{\"query\":\"find {\\\"token\\\":\\\"leak_789\\\"\"}",
+      "expectedTool": "search.run",
+      "expectedArg": "query: [hidden]",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["leak_789"]
+    },
+    {
+      "id": "multi_word_and_delim_quoted_secrets_in_json",
+      "tool": "http.post",
+      "arg": "{\"secret\":\"my super secret,with;delims&val=1\",\"title\":\"Weekly Report\"}",
+      "expectedTool": "http.post",
+      "expectedArg": "secret: [hidden], title: Weekly Report",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["my super secret", "delims", "val=1"]
+    },
+    {
+      "id": "non_json_plain_text_hidden",
+      "tool": "http.get",
+      "arg": "Authorization: Bearer super_secret_tok secret=\"a,b;c&d=e\" {\"token\":\"x\"}",
+      "expectedTool": "http.get",
+      "expectedArg": "argument hidden (71 chars)",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["super_secret_tok", "Bearer", "a,b;c&d=e", "token"]
+    },
+    {
+      "id": "non_json_url_hidden",
+      "tool": "http.get",
+      "arg": "https://api.example.com/v1/token=abc#access_token=xyz",
+      "expectedTool": "http.get",
+      "expectedArg": "argument hidden (53 chars)",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["token=abc", "access_token=xyz"]
+    },
+    {
+      "id": "non_json_pem_hidden",
+      "tool": "ssh.read",
+      "arg": "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----",
+      "expectedTool": "ssh.read",
+      "expectedArg": "argument hidden (73 chars)",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["PRIVATE KEY", "abc"]
+    },
+    {
+      "id": "json_pem_in_allowlisted_key_redacted",
+      "tool": "ssh.read",
+      "arg": "{\"title\":\"-----BEGIN RSA PRIVATE KEY-----\\nabc\\n-----END RSA PRIVATE KEY-----\"}",
+      "expectedTool": "ssh.read",
+      "expectedArg": "title: [redacted]",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["PRIVATE KEY", "abc"]
+    },
+    {
+      "id": "belt_and_braces_url_encoded_sk_in_query",
+      "tool": "search.run",
+      "arg": "{\"query\":\"check sk%2Dproj%2Dsecret12345 now\"}",
+      "expectedTool": "search.run",
+      "expectedArg": "query: check [redacted] now",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["sk%2D", "secret12345"]
+    },
+    {
+      "id": "belt_and_braces_known_prefixes_in_query",
+      "tool": "search.run",
+      "arg": "{\"query\":\"sk-proj-abc123 ghp_abc123456 AKIAIOSFODNN7EXAMPLE ngr1.tok123 xoxb-123456\"}",
+      "expectedTool": "search.run",
+      "expectedArg": "query: [redacted] [redacted] [redacted] [redacted] [redacted]",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["sk-proj", "ghp_", "AKIA", "ngr1.", "xoxb-"]
+    },
+    {
+      "id": "belt_and_braces_bearer_and_basic_in_query",
+      "tool": "search.run",
+      "arg": "{\"query\":\"header Bearer my secret bearer tok\",\"name\":\"Basic dXNlcjpwYXNz\"}",
+      "expectedTool": "search.run",
+      "expectedArg": "name: [redacted], query: header [redacted]",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["my secret bearer tok", "dXNlcjpwYXNz", "Bearer", "Basic"]
+    },
+    {
+      "id": "belt_and_braces_long_base64_run_in_query",
+      "tool": "search.run",
+      "arg": "{\"query\":\"id AbCdEfGhIjKlMnOpQrStUvWx== done\"}",
+      "expectedTool": "search.run",
+      "expectedArg": "query: id [redacted] done",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["AbCdEfGhIjKlMnOpQrStUvWx"]
+    },
+    {
+      "id": "json_depth_cap_at_4",
+      "tool": "search.run",
+      "arg": "{\"a\":{\"b\":{\"c\":{\"d\":{\"name\":\"deep_leaf\",\"token\":\"deep_tok\"},\"title\":\"ok3\"}}}}",
+      "expectedTool": "search.run",
+      "expectedArg": "a: {b: {c: {d: [hidden], title: ok3}}}",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["deep_leaf", "deep_tok"]
+    },
+    {
+      "id": "whole_unit_truncation_never_cuts_mid_value",
+      "tool": "search.run",
+      "arg": "{\"action\":\"scan\",\"category\":\"storage\",\"channel\":\"ops\",\"dir\":\"notes\",\"file\":\"audit.md\",\"format\":\"markdown\",\"from\":\"2026-01-01\",\"kind\":\"task\",\"lang\":\"en\",\"limit\":50,\"method\":\"GET\",\"mode\":\"safe\",\"model\":\"synth-27b\",\"name\":\"nvme-health\",\"order\":\"desc\",\"page\":1,\"path\":\"docs/nvme.md\",\"query\":\"drive temperature summary\",\"scope\":\"local\",\"sort\":\"date\",\"status\":\"ok\",\"title\":\"NVMe Storage Check\",\"to\":\"2026-12-15\",\"type\":\"report\"}",
+      "expectedTool": "search.run",
+      "expectedArg": "action: scan, category: storage, channel: ops, dir: notes, file: audit.md, format: markdown, from: 2026-01-01, kind: task, lang: en, limit: 50, method: GET, mode: safe, model: synth-27b, name: nvme-health, order: desc, page: 1, path: docs/nvme.md, query: drive temperature summary, scope: local, sort: date, …",
+      "expectedDiaryHidden": false,
+      "mustNotContain": []
+    },
+    {
+      "id": "oversized_over_4kib_hides_entire_arg_preventing_boundary_cut",
+      "tool": "http.post",
+      "argRepeat": {
+        "prefix": "{\"title\":\"",
+        "fillChar": "a",
+        "fillCount": 4084,
+        "suffix": "AKIAIOSFODNN7EXAMPLE sk-proj-boundary1234\"}"
+      },
+      "expectedTool": "http.post",
+      "expectedArg": "argument hidden (4137 chars)",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["AKIA", "sk-proj", "boundary1234", "aaaa"]
+    },
+    {
+      "id": "diary_tool_hidden",
+      "tool": "diary.search",
+      "arg": "{\"query\":\"private reflection\"}",
+      "expectedTool": "Diary (hidden)",
+      "expectedArg": "Diary (hidden)",
+      "expectedDiaryHidden": true,
+      "mustNotContain": ["diary.search", "private reflection"]
+    },
+    {
+      "id": "diary_path_in_json_arg_hidden",
+      "tool": "fs.read",
+      "arg": "{\"path\":\"/var/lib/noevia-diary/entries/2026-12-15.md\"}",
+      "expectedTool": "Diary (hidden)",
+      "expectedArg": "Diary (hidden)",
+      "expectedDiaryHidden": true,
+      "mustNotContain": ["fs.read", "noevia-diary", "2026-12-15"]
+    },
+    {
+      "id": "diary_case_insensitive_plain_arg_hidden",
+      "tool": "fs.read",
+      "arg": "Reading /VAR/LIB/NOEVIA-DIARY/x",
+      "expectedTool": "Diary (hidden)",
+      "expectedArg": "Diary (hidden)",
+      "expectedDiaryHidden": true,
+      "mustNotContain": ["NOEVIA-DIARY", "Reading"]
+    },
+    {
+      "id": "runs_finished_allowlisted_summarizer",
+      "tool": "runs.finished",
+      "arg": "3 runs",
+      "expectedTool": "runs.finished",
+      "expectedArg": "3 runs",
+      "expectedDiaryHidden": false,
+      "mustNotContain": []
+    },
+    {
+      "id": "runs_finished_rejects_unexpected_suffix",
+      "tool": "runs.finished",
+      "arg": "3 runs token=abc",
+      "expectedTool": "runs.finished",
+      "expectedArg": "argument hidden (16 chars)",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["token=abc"]
+    }
+  ]
+}

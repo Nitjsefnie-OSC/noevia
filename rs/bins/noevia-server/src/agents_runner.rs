@@ -36,7 +36,7 @@ use serde_json::{Value, json};
 use server_agents::{Audit, NewEvent, Store, brief};
 use std::collections::HashMap;
 use std::future::Future;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -320,8 +320,127 @@ fn format_brief_markdown(b: &brief::Brief) -> String {
 
 static OUTPUT_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
+#[cfg(unix)]
+struct DirTmpGuard<'a> {
+    dir: &'a rustix::fd::OwnedFd,
+    name: Option<String>,
+}
+
+#[cfg(unix)]
+impl<'a> DirTmpGuard<'a> {
+    fn new(dir: &'a rustix::fd::OwnedFd, name: String) -> Self {
+        Self {
+            dir,
+            name: Some(name),
+        }
+    }
+    fn disarm(&mut self) {
+        self.name = None;
+    }
+}
+
+#[cfg(unix)]
+impl Drop for DirTmpGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(name) = self.name.take() {
+            let _ = rustix::fs::unlinkat(self.dir, name.as_str(), rustix::fs::AtFlags::empty());
+        }
+    }
+}
+
+#[cfg(unix)]
+fn stat_regular_in_dir(dir: &rustix::fd::OwnedFd, name: &str) -> Option<u64> {
+    use rustix::fs::{statat, AtFlags, FileType};
+    let st = statat(dir, name, AtFlags::SYMLINK_NOFOLLOW).ok()?;
+    if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
+        return None;
+    }
+    u64::try_from(st.st_size).ok()
+}
+
+#[cfg(unix)]
+fn read_file_in_dir(
+    dir: &rustix::fd::OwnedFd,
+    name: &str,
+    max_bytes: usize,
+) -> std::io::Result<Vec<u8>> {
+    use rustix::fs::{fstat, openat, FileType, Mode, OFlags};
+    use std::io::Read as _;
+    let fd = openat(
+        dir,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(std::io::Error::from)?;
+    let st = fstat(&fd).map_err(std::io::Error::from)?;
+    if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    let mut buf = Vec::new();
+    let limit = u64::try_from(max_bytes).unwrap_or(u64::MAX).saturating_add(1);
+    std::fs::File::from(fd).take(limit).read_to_end(&mut buf)?;
+    if buf.len() > max_bytes {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "output exceeds byte limit",
+        ));
+    }
+    Ok(buf)
+}
+
+#[cfg(unix)]
+fn write_atomic_in_dir(
+    dir: &rustix::fd::OwnedFd,
+    target_name: &str,
+    bytes: &[u8],
+) -> std::io::Result<()> {
+    use rustix::fs::{fsync, openat, renameat, statat, AtFlags, FileType, Mode, OFlags};
+    use std::io::Write as _;
+    if let Ok(st) = statat(dir, target_name, AtFlags::SYMLINK_NOFOLLOW) {
+        if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "target is not a regular file",
+            ));
+        }
+    }
+    let seq = OUTPUT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let tmp_name = format!(".{target_name}.{pid}.{seq}.tmp");
+    let fd = openat(
+        dir,
+        tmp_name.as_str(),
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::from_raw_mode(0o600),
+    )
+    .map_err(std::io::Error::from)?;
+    let mut guard = DirTmpGuard::new(dir, tmp_name.clone());
+    let mut file = std::fs::File::from(fd);
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    if let Ok(st) = statat(dir, target_name, AtFlags::SYMLINK_NOFOLLOW) {
+        if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "target changed to non-regular file",
+            ));
+        }
+    }
+    renameat(dir, tmp_name.as_str(), dir, target_name).map_err(std::io::Error::from)?;
+    guard.disarm();
+    let _ = fsync(dir);
+    Ok(())
+}
+
+#[cfg(not(unix))]
 struct TmpFileGuard(Option<PathBuf>);
 
+#[cfg(not(unix))]
 impl TmpFileGuard {
     fn new(path: PathBuf) -> Self {
         Self(Some(path))
@@ -331,6 +450,7 @@ impl TmpFileGuard {
     }
 }
 
+#[cfg(not(unix))]
 impl Drop for TmpFileGuard {
     fn drop(&mut self) {
         if let Some(p) = self.0.take() {
@@ -339,32 +459,17 @@ impl Drop for TmpFileGuard {
     }
 }
 
-fn apply_no_follow(options: &mut std::fs::OpenOptions) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        #[allow(clippy::cast_possible_wrap)]
-        options.custom_flags(
-            (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32,
-        );
-    }
-    #[cfg(not(unix))]
-    let _ = options;
-}
-
-fn read_file_no_follow(path: &Path, max_bytes: usize) -> std::io::Result<Vec<u8>> {
+#[cfg(not(unix))]
+fn read_file_no_follow(path: &std::path::Path, max_bytes: usize) -> std::io::Result<Vec<u8>> {
     use std::io::Read as _;
-    let mut opts = std::fs::OpenOptions::new();
-    opts.read(true);
-    apply_no_follow(&mut opts);
-    let file = opts.open(path)?;
-    let meta = file.metadata()?;
+    let meta = std::fs::symlink_metadata(path)?;
     if !meta.file_type().is_file() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "not a regular file",
         ));
     }
+    let file = std::fs::File::open(path)?;
     let mut buf = Vec::new();
     let limit = u64::try_from(max_bytes).unwrap_or(u64::MAX).saturating_add(1);
     file.take(limit).read_to_end(&mut buf)?;
@@ -377,8 +482,9 @@ fn read_file_no_follow(path: &Path, max_bytes: usize) -> std::io::Result<Vec<u8>
     Ok(buf)
 }
 
+#[cfg(not(unix))]
 fn write_atomic_no_follow(
-    canonical_dir: &Path,
+    canonical_dir: &std::path::Path,
     target_name: &str,
     bytes: &[u8],
 ) -> std::io::Result<()> {
@@ -394,23 +500,15 @@ fn write_atomic_no_follow(
     }
     let seq = OUTPUT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
-    let tmp_name = format!(".{target_name}.{pid}.{seq}.tmp");
-    let tmp_path = canonical_dir.join(tmp_name);
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    apply_no_follow(&mut opts);
-    let mut file = opts.open(&tmp_path)?;
+    let tmp_path = canonical_dir.join(format!(".{target_name}.{pid}.{seq}.tmp"));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp_path)?;
     let mut guard = TmpFileGuard::new(tmp_path.clone());
     file.write_all(bytes)?;
     file.sync_all()?;
     drop(file);
-    let canonical_tmp = std::fs::canonicalize(&tmp_path)?;
-    if !canonical_tmp.starts_with(canonical_dir) {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            "tmp escaped outputs directory",
-        ));
-    }
     std::fs::rename(&tmp_path, &target)?;
     guard.disarm();
     Ok(())
@@ -844,36 +942,21 @@ impl Service {
         self.run_dir(run_id).join("outputs")
     }
 
-    fn verify_outputs_dir_safe(&self, run_id: &str) -> Option<PathBuf> {
+    #[cfg(unix)]
+    fn open_outputs_dirfd(&self, run_id: &str) -> Option<rustix::fd::OwnedFd> {
+        use rustix::fs::{open, openat, Mode, OFlags};
         if !server_agents::id_shaped(run_id) {
             return None;
         }
-        let root = self.runs_root();
-        let root_meta = std::fs::symlink_metadata(&root).ok()?;
-        if !root_meta.file_type().is_dir() {
-            return None;
-        }
-        let canonical_root = std::fs::canonicalize(&root).ok()?;
-
-        let run_dir = self.run_dir(run_id);
-        let run_meta = std::fs::symlink_metadata(&run_dir).ok()?;
-        if !run_meta.file_type().is_dir() {
-            return None;
-        }
-
-        let dir = self.outputs_dir(run_id);
-        let meta = std::fs::symlink_metadata(&dir).ok()?;
-        if !meta.file_type().is_dir() {
-            return None;
-        }
-        let canonical_dir = std::fs::canonicalize(&dir).ok()?;
-        if !canonical_dir.starts_with(&canonical_root) {
-            return None;
-        }
-        Some(canonical_dir)
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let root_fd = open(self.runs_root(), flags, Mode::empty()).ok()?;
+        let run_fd = openat(&root_fd, run_id, flags, Mode::empty()).ok()?;
+        openat(&run_fd, "outputs", flags, Mode::empty()).ok()
     }
 
-    fn ensure_outputs_dir_safe(&self, run_id: &str) -> Option<PathBuf> {
+    #[cfg(unix)]
+    fn ensure_outputs_dirfd(&self, run_id: &str) -> Option<rustix::fd::OwnedFd> {
+        use rustix::fs::{mkdirat, open, openat, Mode, OFlags};
         if !server_agents::id_shaped(run_id) {
             return None;
         }
@@ -886,37 +969,68 @@ impl Service {
             eprintln!("[agents] save_run_output root mkdir failed for {run_id}: {e}");
             return None;
         }
-        let canonical_root = std::fs::canonicalize(&root).ok()?;
-
-        let run_dir = self.run_dir(run_id);
-        if let Ok(m) = std::fs::symlink_metadata(&run_dir) {
-            if !m.file_type().is_dir() {
-                return None;
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let dir_mode = Mode::from_raw_mode(0o700);
+        let root_fd = open(&root, flags, Mode::empty()).ok()?;
+        let run_fd = match openat(&root_fd, run_id, flags, Mode::empty()) {
+            Ok(fd) => fd,
+            Err(rustix::io::Errno::NOENT) => {
+                match mkdirat(&root_fd, run_id, dir_mode) {
+                    Ok(()) | Err(rustix::io::Errno::EXIST) => {}
+                    Err(e) => {
+                        eprintln!("[agents] save_run_output run_dir mkdirat failed for {run_id}: {e}");
+                        return None;
+                    }
+                }
+                openat(&root_fd, run_id, flags, Mode::empty()).ok()?
             }
-        } else if let Err(e) = std::fs::create_dir(&run_dir) {
-            eprintln!("[agents] save_run_output run_dir mkdir failed for {run_id}: {e}");
-            return None;
-        }
-
-        let dir = self.outputs_dir(run_id);
-        if let Ok(m) = std::fs::symlink_metadata(&dir) {
-            if !m.file_type().is_dir() {
-                return None;
+            Err(_) => return None,
+        };
+        match openat(&run_fd, "outputs", flags, Mode::empty()) {
+            Ok(fd) => Some(fd),
+            Err(rustix::io::Errno::NOENT) => {
+                match mkdirat(&run_fd, "outputs", dir_mode) {
+                    Ok(()) | Err(rustix::io::Errno::EXIST) => {}
+                    Err(e) => {
+                        eprintln!("[agents] save_run_output outputs mkdirat failed for {run_id}: {e}");
+                        return None;
+                    }
+                }
+                openat(&run_fd, "outputs", flags, Mode::empty()).ok()
             }
-        } else if let Err(e) = std::fs::create_dir(&dir) {
-            eprintln!("[agents] save_run_output outputs mkdir failed for {run_id}: {e}");
-            return None;
+            Err(_) => None,
         }
-        let canonical_dir = std::fs::canonicalize(&dir).ok()?;
-        if !canonical_dir.starts_with(&canonical_root) {
-            return None;
-        }
-        Some(canonical_dir)
     }
 
-    /// Atomically persist one allowlisted output artifact for `run_id`, enforcing real on-disk
-    /// file-count and total-run byte caps, `O_NOFOLLOW` + `create_new(true)` unique tmp writes,
-    /// RAII tmp cleanup on every error path, and canonical-prefix no-symlink checks.
+    #[cfg(unix)]
+    fn list_run_outputs_in_dir(dir: &rustix::fd::OwnedFd) -> Vec<RunOutputMeta> {
+        let Ok(raw) = read_file_in_dir(dir, "manifest.json", OUTPUT_MAX_BYTES) else {
+            return Vec::new();
+        };
+        let Ok(items) = serde_json::from_slice::<Vec<RunOutputMeta>>(&raw) else {
+            return Vec::new();
+        };
+        items
+            .into_iter()
+            .filter_map(|mut m| {
+                let mime_type = output_mime_type(&m.name)?;
+                let real_bytes = stat_regular_in_dir(dir, &m.name)?;
+                if real_bytes > OUTPUT_MAX_BYTES as u64 {
+                    return None;
+                }
+                // Never trust manifest mimeType or byte count.
+                m.mime_type = mime_type.to_owned();
+                m.bytes = real_bytes;
+                Some(m)
+            })
+            .take(MAX_OUTPUTS_PER_RUN)
+            .collect()
+    }
+
+    /// Atomically persist one allowlisted output artifact for `run_id`, pinned to an
+    /// `O_DIRECTORY | O_NOFOLLOW` dirfd on Unix (`openat`/`renameat`/`unlinkat`), enforcing
+    /// real on-disk file-count and total-run byte caps.
+    #[cfg(unix)]
     pub fn save_run_output(
         &self,
         run_id: &str,
@@ -925,6 +1039,7 @@ impl Service {
         content: &str,
         now: i64,
     ) -> Option<RunOutputMeta> {
+        use rustix::fs::{statat, AtFlags, FileType};
         if !server_agents::id_shaped(run_id) || !is_allowed_output_name(name) {
             return None;
         }
@@ -932,21 +1047,18 @@ impl Service {
         let bounded = truncate_utf8_bytes(content, OUTPUT_MAX_BYTES);
         let new_bytes = u64::try_from(bounded.len()).unwrap_or(u64::MAX);
 
-        let canonical_dir = self.ensure_outputs_dir_safe(run_id)?;
+        let dir_fd = self.ensure_outputs_dirfd(run_id)?;
 
-        // Compute real on-disk file count and total bytes (never trust manifest.json sizes).
+        // Compute real on-disk file count and total bytes via statat on the pinned dirfd.
         let mut other_count: usize = 0;
         let mut other_bytes: u64 = 0;
         for &allowed_name in ALLOWED_OUTPUT_NAMES {
             if allowed_name == name {
                 continue;
             }
-            let p = canonical_dir.join(allowed_name);
-            if let Ok(meta) = std::fs::symlink_metadata(&p) {
-                if meta.file_type().is_file() {
-                    other_count = other_count.saturating_add(1);
-                    other_bytes = other_bytes.saturating_add(meta.len());
-                }
+            if let Some(sz) = stat_regular_in_dir(&dir_fd, allowed_name) {
+                other_count = other_count.saturating_add(1);
+                other_bytes = other_bytes.saturating_add(sz);
             }
         }
         if other_count >= MAX_OUTPUTS_PER_RUN {
@@ -958,15 +1070,14 @@ impl Service {
             return None;
         }
 
-        let manifest_path = canonical_dir.join("manifest.json");
-        if let Ok(mm) = std::fs::symlink_metadata(&manifest_path) {
-            if !mm.file_type().is_file() {
+        if let Ok(st) = statat(&dir_fd, "manifest.json", AtFlags::SYMLINK_NOFOLLOW) {
+            if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
                 eprintln!("[agents] save_run_output rejected non-regular manifest for {run_id}");
                 return None;
             }
         }
 
-        if let Err(e) = write_atomic_no_follow(&canonical_dir, name, bounded.as_bytes()) {
+        if let Err(e) = write_atomic_in_dir(&dir_fd, name, bounded.as_bytes()) {
             eprintln!("[agents] save_run_output failed for {run_id}/{name}: {e}");
             return None;
         }
@@ -986,13 +1097,12 @@ impl Service {
             created_at: now,
         };
 
-        let mut existing = self.list_run_outputs(run_id);
+        let mut existing = Self::list_run_outputs_in_dir(&dir_fd);
         existing.retain(|m| m.name != name);
         existing.push(entry.clone());
 
         if let Ok(manifest_bytes) = serde_json::to_vec(&existing) {
-            if let Err(e) = write_atomic_no_follow(&canonical_dir, "manifest.json", &manifest_bytes)
-            {
+            if let Err(e) = write_atomic_in_dir(&dir_fd, "manifest.json", &manifest_bytes) {
                 eprintln!("[agents] save_run_output manifest write failed for {run_id}: {e}");
                 return None;
             }
@@ -1000,26 +1110,121 @@ impl Service {
         Some(entry)
     }
 
-    /// Lists verified persisted output artifacts for `run_id`, deriving `mime_type` strictly from
-    /// `output_mime_type(name)` and `bytes` strictly from `symlink_metadata().len()`.
+    /// Lists verified persisted output artifacts for `run_id` using a pinned `O_DIRECTORY|O_NOFOLLOW`
+    /// dirfd, deriving `mime_type` strictly from `output_mime_type(name)` and `bytes` from `statat`.
+    #[cfg(unix)]
+    pub fn list_run_outputs(&self, run_id: &str) -> Vec<RunOutputMeta> {
+        let Some(dir_fd) = self.open_outputs_dirfd(run_id) else {
+            return Vec::new();
+        };
+        Self::list_run_outputs_in_dir(&dir_fd)
+    }
+
+    /// Reads one allowlisted output artifact via a pinned `O_DIRECTORY|O_NOFOLLOW` dirfd + `openat`,
+    /// always deriving `mime_type` from `output_mime_type(name)` and `bytes` from real length.
+    #[cfg(unix)]
+    pub fn read_run_output(&self, run_id: &str, name: &str) -> Option<(RunOutputMeta, Vec<u8>)> {
+        if !server_agents::id_shaped(run_id) || !is_allowed_output_name(name) {
+            return None;
+        }
+        let mime_type = output_mime_type(name)?;
+        let dir_fd = self.open_outputs_dirfd(run_id)?;
+        let bytes = read_file_in_dir(&dir_fd, name, OUTPUT_MAX_BYTES).ok()?;
+        let real_len = u64::try_from(bytes.len()).unwrap_or(0);
+        let mut found_meta = Self::list_run_outputs_in_dir(&dir_fd)
+            .into_iter()
+            .find(|m| m.name == name)
+            .unwrap_or_else(|| RunOutputMeta {
+                id: format!("{run_id}:{name}"),
+                name: name.to_owned(),
+                title: name.to_owned(),
+                mime_type: mime_type.to_owned(),
+                bytes: real_len,
+                excerpt: output_excerpt(&String::from_utf8_lossy(&bytes)),
+                created_at: 0,
+            });
+        // Never trust manifest mimeType or bytes.
+        found_meta.mime_type = mime_type.to_owned();
+        found_meta.bytes = real_len;
+        Some((found_meta, bytes))
+    }
+
+    #[cfg(not(unix))]
+    fn verify_outputs_dir_safe(&self, run_id: &str) -> Option<PathBuf> {
+        if !server_agents::id_shaped(run_id) {
+            return None;
+        }
+        let root = self.runs_root();
+        let canonical_root = std::fs::canonicalize(&root).ok()?;
+        let dir = self.outputs_dir(run_id);
+        let meta = std::fs::symlink_metadata(&dir).ok()?;
+        if !meta.file_type().is_dir() {
+            return None;
+        }
+        let canonical_dir = std::fs::canonicalize(&dir).ok()?;
+        canonical_dir.starts_with(&canonical_root).then_some(canonical_dir)
+    }
+
+    #[cfg(not(unix))]
+    pub fn save_run_output(
+        &self,
+        run_id: &str,
+        name: &str,
+        title: &str,
+        content: &str,
+        now: i64,
+    ) -> Option<RunOutputMeta> {
+        if !server_agents::id_shaped(run_id) || !is_allowed_output_name(name) {
+            return None;
+        }
+        let mime_type = output_mime_type(name)?;
+        let bounded = truncate_utf8_bytes(content, OUTPUT_MAX_BYTES);
+        let new_bytes = u64::try_from(bounded.len()).unwrap_or(u64::MAX);
+        let dir = self.outputs_dir(run_id);
+        std::fs::create_dir_all(&dir).ok()?;
+        let canonical_dir = self.verify_outputs_dir_safe(run_id)?;
+        let mut other_count: usize = 0;
+        let mut other_bytes: u64 = 0;
+        for &allowed_name in ALLOWED_OUTPUT_NAMES {
+            if allowed_name == name {
+                continue;
+            }
+            if let Ok(meta) = std::fs::symlink_metadata(canonical_dir.join(allowed_name)) {
+                if meta.file_type().is_file() {
+                    other_count = other_count.saturating_add(1);
+                    other_bytes = other_bytes.saturating_add(meta.len());
+                }
+            }
+        }
+        if other_count >= MAX_OUTPUTS_PER_RUN || other_bytes.saturating_add(new_bytes) > OUTPUT_TOTAL_MAX_BYTES {
+            return None;
+        }
+        write_atomic_no_follow(&canonical_dir, name, bounded.as_bytes()).ok()?;
+        let clean_title = title.trim();
+        let entry = RunOutputMeta {
+            id: format!("{run_id}:{name}"),
+            name: name.to_owned(),
+            title: if clean_title.is_empty() { name.to_owned() } else { clean_title.chars().take(160).collect() },
+            mime_type: mime_type.to_owned(),
+            bytes: new_bytes,
+            excerpt: output_excerpt(bounded),
+            created_at: now,
+        };
+        let mut existing = self.list_run_outputs(run_id);
+        existing.retain(|m| m.name != name);
+        existing.push(entry.clone());
+        if let Ok(manifest_bytes) = serde_json::to_vec(&existing) {
+            write_atomic_no_follow(&canonical_dir, "manifest.json", &manifest_bytes).ok()?;
+        }
+        Some(entry)
+    }
+
+    #[cfg(not(unix))]
     pub fn list_run_outputs(&self, run_id: &str) -> Vec<RunOutputMeta> {
         let Some(canonical_dir) = self.verify_outputs_dir_safe(run_id) else {
             return Vec::new();
         };
-        let manifest_path = canonical_dir.join("manifest.json");
-        let Ok(manifest_meta) = std::fs::symlink_metadata(&manifest_path) else {
-            return Vec::new();
-        };
-        if !manifest_meta.file_type().is_file() || manifest_meta.len() > OUTPUT_MAX_BYTES as u64 {
-            return Vec::new();
-        }
-        let Ok(canonical_manifest) = std::fs::canonicalize(&manifest_path) else {
-            return Vec::new();
-        };
-        if !canonical_manifest.starts_with(&canonical_dir) {
-            return Vec::new();
-        }
-        let Ok(raw) = read_file_no_follow(&canonical_manifest, OUTPUT_MAX_BYTES) else {
+        let Ok(raw) = read_file_no_follow(&canonical_dir.join("manifest.json"), OUTPUT_MAX_BYTES) else {
             return Vec::new();
         };
         let Ok(items) = serde_json::from_slice::<Vec<RunOutputMeta>>(&raw) else {
@@ -1029,16 +1234,10 @@ impl Service {
             .into_iter()
             .filter_map(|mut m| {
                 let mime_type = output_mime_type(&m.name)?;
-                let p = canonical_dir.join(&m.name);
-                let meta = std::fs::symlink_metadata(&p).ok()?;
+                let meta = std::fs::symlink_metadata(canonical_dir.join(&m.name)).ok()?;
                 if !meta.file_type().is_file() || meta.len() > OUTPUT_MAX_BYTES as u64 {
                     return None;
                 }
-                let cp = std::fs::canonicalize(&p).ok()?;
-                if !cp.starts_with(&canonical_dir) {
-                    return None;
-                }
-                // Never trust manifest mimeType or byte count.
                 m.mime_type = mime_type.to_owned();
                 m.bytes = meta.len();
                 Some(m)
@@ -1047,25 +1246,15 @@ impl Service {
             .collect()
     }
 
-    /// Reads one allowlisted output artifact with strict lstat + `O_NOFOLLOW` + canonical-prefix
-    /// guard, always deriving `mime_type` from `output_mime_type(name)` and `bytes` from `meta.len()`.
+    #[cfg(not(unix))]
     pub fn read_run_output(&self, run_id: &str, name: &str) -> Option<(RunOutputMeta, Vec<u8>)> {
         if !server_agents::id_shaped(run_id) || !is_allowed_output_name(name) {
             return None;
         }
         let mime_type = output_mime_type(name)?;
         let canonical_dir = self.verify_outputs_dir_safe(run_id)?;
-        let path = canonical_dir.join(name);
-        let meta = std::fs::symlink_metadata(&path).ok()?;
-        if !meta.file_type().is_file() || meta.len() > OUTPUT_MAX_BYTES as u64 {
-            return None;
-        }
-        let canonical_path = std::fs::canonicalize(&path).ok()?;
-        if !canonical_path.starts_with(&canonical_dir) {
-            return None;
-        }
-        let bytes = read_file_no_follow(&canonical_path, OUTPUT_MAX_BYTES).ok()?;
-        let real_len = u64::try_from(bytes.len()).unwrap_or(meta.len());
+        let bytes = read_file_no_follow(&canonical_dir.join(name), OUTPUT_MAX_BYTES).ok()?;
+        let real_len = u64::try_from(bytes.len()).unwrap_or(0);
         let mut found_meta = self
             .list_run_outputs(run_id)
             .into_iter()
@@ -1079,7 +1268,6 @@ impl Service {
                 excerpt: output_excerpt(&String::from_utf8_lossy(&bytes)),
                 created_at: 0,
             });
-        // Never trust manifest mimeType or bytes.
         found_meta.mime_type = mime_type.to_owned();
         found_meta.bytes = real_len;
         Some((found_meta, bytes))
@@ -3121,7 +3309,7 @@ mod task_tests {
         // Symlink checks on read AND write (target, manifest, outputs dir) + zero stray .tmp files
         #[cfg(unix)]
         {
-            let count_tmp_files = |d: &Path| -> usize {
+            let count_tmp_files = |d: &std::path::Path| -> usize {
                 std::fs::read_dir(d)
                     .map(|rd| {
                         rd.flatten()
