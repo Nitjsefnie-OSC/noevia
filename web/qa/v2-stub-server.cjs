@@ -1253,7 +1253,7 @@ http.createServer(async (req, res) => {
   } }
   if (p === '/api/profile') { USER.displayName = b.displayName || USER.displayName; return json({ user: USER }); }
   if (p === '/api/profile/onboarding' && req.method === 'POST') { USER.onboarded = true; return json({ onboarded: true }); }
-  if (p === '/api/features' && req.method === 'GET') return json({ flags: { ...(AGENT_STATES ? { agents: true } : {}), nativeClientAuth: process.env.QA_NATIVE === '1', chatFraming: process.env.QA_FRAMING === '1', codeHarness: CODE_ON || HARNESSES_ON, deepResearch: ['1', 'fail', 'unavailable'].includes(RESEARCH), browserExecutor: ['1', 'noproxy', 'down'].includes(BROWSER), chatgptOAuth: process.env.QA_CHATGPT === '1', engineView: ENGINE_VIEW, perChatModel: PER_CHAT_MODEL, memorySettings: MEMORY_SETTINGS, generativeUi: GENUI, steerQueue: STEER_QUEUE, ...(MISSIONS ? { agentMissions: true } : {}), ...(configuredWorkspaces.has('hermes') ? { workspaceHermes: true } : {}), ...(configuredWorkspaces.has('n8n') ? { workspaceN8n: true } : {}), ...(AI_PANE ? { aiPane: true, aiProviders: true } : {}), ...(CATALOG ? { modelCatalog: true } : {}), ...(CLI_RUNNER ? { cliSignIn: true } : {}), ...(SLOTS ? { aiPane: true, aiProviders: true, aiSlots: SLOTS === 'routing' } : {}) } });
+  if (p === '/api/features' && req.method === 'GET') return json({ flags: { ...(AGENT_STATES ? { agents: true } : {}), nativeClientAuth: process.env.QA_NATIVE === '1', chatFraming: process.env.QA_FRAMING === '1', codeHarness: CODE_ON || HARNESSES_ON, deepResearch: ['1', 'fail', 'unavailable'].includes(RESEARCH), browserExecutor: ['1', 'noproxy', 'down'].includes(BROWSER), chatgptOAuth: process.env.QA_CHATGPT === '1', ...(process.env.QA_FLOWS === '1' ? { nativeWorkflows: true } : {}), engineView: ENGINE_VIEW, perChatModel: PER_CHAT_MODEL, memorySettings: MEMORY_SETTINGS, generativeUi: GENUI, steerQueue: STEER_QUEUE, ...(MISSIONS ? { agentMissions: true } : {}), ...(configuredWorkspaces.has('hermes') ? { workspaceHermes: true } : {}), ...(configuredWorkspaces.has('n8n') ? { workspaceN8n: true } : {}), ...(AI_PANE ? { aiPane: true, aiProviders: true } : {}), ...(CATALOG ? { modelCatalog: true } : {}), ...(CLI_RUNNER ? { cliSignIn: true } : {}), ...(SLOTS ? { aiPane: true, aiProviders: true, aiSlots: SLOTS === 'routing' } : {}) } });
   if (p === '/api/profile/sharing') {
     const available = process.env.QA_SHARING !== 'unavailable';
     if (req.method === 'PUT') { state.sharing.scope = b.scope === 'lan' ? 'lan' : 'off'; }
@@ -1284,6 +1284,7 @@ http.createServer(async (req, res) => {
   // noevia-rs lib.rs `hidden_project_path` (sbstndalton/noevia#2446, noevia-rs#896): no /api/projects/<id> route may name an assistant's backing project.
   if (/^\/api\/projects\/specialist-/.test((() => { try { return decodeURIComponent(p); } catch { return p; } })())) return json({ error: 'no such project' }, 404);
   if (p === '/api/workspace') return json({ projects: state.projects, freeChats: state.freeChats });
+  if (process.env.QA_PROJECT_PROVIDER && !state.cloudSeeded && state.projects[0]) { state.cloudSeeded = true; Object.assign(state.projects[0], { provider: process.env.QA_PROJECT_PROVIDER, routing: 'manual', model: 'gpt-5' }); }
   if (p === '/api/projects' && req.method === 'POST') { const pr = { id: `proj-${Date.now()}`, name: b.name, goal: b.goal || '', instructions: '', memories: [], files: [], routing: 'auto', chats: [] }; state.projects.push(pr); return json(pr); }
   const delProject = /^\/api\/projects\/([^/]+)$/.exec(p);
   if (delProject && req.method === 'DELETE') { state.projects = state.projects.filter((x) => x.id !== delProject[1]); return json({ ok: true }); }
@@ -1545,7 +1546,10 @@ http.createServer(async (req, res) => {
     if (STEER_QUEUE && msg.includes('holdstream')) return streamReply(res, 'Working on your synthetic request', { holdStream: String(b.chatId || 'default') });
     if (msg.includes('slow')) return streamReply(res, 'A slow synthetic reply that keeps going so Stop can be pressed while it streams word by word for a while yet', { slow: true, detach: kept });
     if (Array.isArray(b.turnImageIds) && b.turnImageIds.length) return streamReply(res, `I can see ${b.turnImageIds.length} attached ${b.turnImageIds.length === 1 ? 'picture' : 'pictures'}.`, {});
-    return streamReply(res, `Synthetic reply ${state.chatCalls} to: ${msg.slice(0, 60)}${choiceNote}`, { model: choiceModel, brainOff: typeof choiceModel === 'string' && choiceModel.startsWith('provider:'), tool: msg.includes('tool'), title: b.history?.length ? undefined : 'QA V2 generated title', detach: kept });
+    // A project answered by a signed-in subscription says so on the reply, as the server does.
+    const inProject = state.projects.find((x) => x.id === b.projectId || x.id === b.spaceId || (x.chats || []).some((c) => c.id === b.chatId));
+    const subscription = inProject?.provider === 'claude-cli' ? 'Claude' : undefined;
+    return streamReply(res, `Synthetic reply ${state.chatCalls} to: ${msg.slice(0, 60)}${choiceNote}`, { model: choiceModel || subscription, brainOff: typeof choiceModel === 'string' && choiceModel.startsWith('provider:'), tool: msg.includes('tool'), title: b.history?.length ? undefined : 'QA V2 generated title', detach: kept });
   }
   // noevia-rs#924: QA_WEB_SAVED=1 puts web search in the QA project's saved tools list (an `active` box), (the Tools sheet does not need it any more; kept for the permitted-list shape).
   // Every chat body (with its `webMode`) is kept in state.lastChat and read back at /api/qa-last-chat.
@@ -2339,7 +2343,17 @@ http.createServer(async (req, res) => {
   if (p === '/api/providers' && req.method === 'POST') { if (failWrite) return json({ error: 'boom' }, 500); const row = { id: `qa-prov-${state.providers.length + 1}`, label: b.label, baseUrl: b.baseUrl, defaultModel: b.defaultModel || '', shared: !!b.shared, apiKeyMasked: b.apiKey ? 'sk-…new1' : null }; state.providers = [...state.providers, row]; return json(row); }
   // rs#946: a member gets no address and no masked key on the default and the shared rows (web#315).
   const providerView = (r) => (USER.role === 'admin' || !(r.isDefault || r.shared) ? r : (({ baseUrl, apiKeyMasked, ...rest }) => rest)(r));
-  if (p === '/api/providers') return json({ providers: (process.env.QA_CHATGPT === '1' ? [...state.providers, { id: 'qa-gpt', label: 'ChatGPT', baseUrl: 'https://chatgpt.invalid', kind: 'chatgpt-oauth' }] : state.providers).map(providerView) });
+  // Like the server: a signed-in subscription adds its own row, so a project can be answered by it.
+  if (p === '/api/providers') return json({ providers: [...(process.env.QA_CHATGPT === '1' ? [...state.providers, { id: 'qa-gpt', label: 'ChatGPT', baseUrl: 'https://chatgpt.invalid', kind: 'chatgpt-oauth' }] : state.providers), ...(CLI_RUNNER && cliRows(USER.username).claude.state === 'signed_in' ? [{ id: 'claude-cli', label: 'Claude', baseUrl: '', kind: 'claude-cli' }] : [])].map(providerView) });
+  // QA_FLOWS=1: Noevia's own workflows, enough to list, add and see them.
+  if (process.env.QA_FLOWS === '1' && p === '/api/flows/runs') return json({ runs: [] });
+  if (process.env.QA_FLOWS === '1' && p === '/api/flows' && req.method === 'GET') return json({ flows: state.flows || [] });
+  if (process.env.QA_FLOWS === '1' && p === '/api/flows' && req.method === 'POST') {
+    const d = b.definition || {}; const id = String((state.flows || []).length + 1).padStart(32, 'a');
+    state.flows = [...(state.flows || []), { id, name: d.name || 'Workflow', description: d.description || '', enabled: true, inputs: d.inputs || [], steps: (d.steps || []).map((x) => ({ id: x.id, name: x.name, kind: x.kind })), lastRun: null, schedule: null, hasHook: false }];
+    return json({ id }, 201);
+  }
+  if (process.env.QA_FLOWS === '1' && /^\/api\/flows\/[^/]+\/schedule$/.test(p)) { const f = (state.flows || []).find((x) => p.includes(x.id)); if (f) f.schedule = b.cron ? { cron: b.cron, timezone: b.timezone, nextRunAt: Date.now() + 3600000 } : null; return json({ ok: true }); }
   // ── H1 Spaces and H2 Assistants (QA_SPACES / QA_ASSISTANTS: off = 404 like an older server, fail = 500) ──────────────────────────────────────────────
   const SP = state.spaces, CW = state.specialists;
   const pageRow = (pg) => ({ id: pg.id, title: pg.title, version: pg.version, bytes: Buffer.byteLength(pg.content), createdAt: pg.createdAt, updatedAt: pg.updatedAt, savedBy: pg.savedBy });

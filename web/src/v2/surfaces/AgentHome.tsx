@@ -597,7 +597,7 @@ export function AgentHome({
           <ul data-agent-list="" className="list">
             {runningRuns.map((run) => {
               const feedMatch = feedByRunId.get(run.id);
-              const queuedWhy = run.state === 'queued' && (run.reason === 'busy' || run.reason === 'no-model') ? describeQueuedReason(run.reason) : null;
+              const queuedWhy = run.state === 'queued' && (run.reason === 'busy' || run.reason === 'no-model' || run.reason === 'loading') ? describeQueuedReason(run.reason) : null;
               const isRunning = run.state === 'running';
               const meta = queuedWhy
                 ? `${t('agents.state.queued')} · ${queuedWhy}`

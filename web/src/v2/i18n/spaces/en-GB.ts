@@ -112,7 +112,6 @@ export const EN_GB_SPACES = {
   "spaces.asst.noBrief": "No instructions yet. Open Settings to tell this assistant how to work.",
   "spaces.asst.message": "Message {name}",
   "spaces.asst.ask": "Ask {name}…",
-  "spaces.asst.openOngoing": "Open the ongoing conversation",
   "spaces.asst.notReadyTitle": "The conversation is not ready yet",
   "spaces.asst.notReadyBody": "The conversation with this assistant is made by the server. Its settings are saved and will be used then.",
   "spaces.asst.mayWrite": "Spaces it may write to",
@@ -178,8 +177,11 @@ export const EN_GB_SPACES = {
   "spaces.asst.run.approvalDeclined": "Declined.",
   "spaces.asst.run.approvalConflict": "This approval was already handled.",
   "spaces.asst.run.approvalError": "Could not send your response. Try again.",
-  "spaces.asst.noConversation": "There is no saved conversation yet.",
+  "spaces.asst.noConversation": "No messages yet.",
   "spaces.asst.tool.coreDesc": "Always-safe built-ins: the server clock, and full reads of this assistant's own files.",
   "spaces.asst.tool.filesDesc": "List, read, search and edit this assistant's own files.",
+  "spaces.asst.conversation": "Conversation",
+  "spaces.asst.conversationFailed": "Could not load the conversation.",
+  "spaces.asst.earlier": "Show earlier messages",
 };
 export type SpacesKey = keyof typeof EN_GB_SPACES;

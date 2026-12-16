@@ -64,9 +64,10 @@ const RSI_LOCAL_MODELS = [
 
 const RSI_PROVIDERS = [
   { id: 'default', label: 'Local engine', driver: 'noevia-engine', enabled: true, isDefault: true, managed: true },
-  { id: 'cloud-alpha', label: 'Alpha API', driver: 'cloud', enabled: true, capabilities: { reasoningEffortParam: true, reasoningEffortModels: ['alpha-pro-think'] } },
+  { id: 'claude-cli', label: 'Claude', kind: 'claude-cli', enabled: true, chatSource: 'cli:claude-cli' },
+  { id: 'codex-cli', label: 'ChatGPT', kind: 'codex-cli', enabled: true, chatSource: 'cli:codex-cli' },
+  { id: 'cloud-alpha', label: 'Alpha API', driver: 'cloud', enabled: true, chatSource: 'provider:cloud-alpha', capabilities: { reasoningEffortParam: true, reasoningEffortModels: ['alpha-pro-think'] } },
   { id: 'cloud-beta', label: 'Beta Cloud', driver: 'cloud', enabled: true },
-  { id: 'claude-cli', label: 'Claude', kind: 'claude-cli', enabled: true },
 ];
 
 const RSI_PROVIDER_STATUS = [
@@ -75,9 +76,10 @@ const RSI_PROVIDER_STATUS = [
     id: 'cloud-alpha',
     status: 'ready',
     checkedAt: 1,
+    chatSource: 'provider:cloud-alpha',
     models: [
-      { id: 'alpha-pro-think', kind: 'chat' },
-      { id: 'alpha-lite-fast', kind: 'chat' },
+      { id: 'alpha-pro-think', kind: 'chat', pickable: true },
+      { id: 'alpha-lite-fast', kind: 'chat', pickable: true },
       { id: 'alpha-offline-v2', kind: 'chat', failed: true, failedReason: 'Rate limit reached' },
     ],
   },
@@ -260,6 +262,43 @@ async function runMobile(browser, base, name, viewport, scheme) {
   await ctx.close();
 }
 
+async function runMobileProjectScope(browser, base) {
+  for (const [label, opts] of [
+    ['mobile-project-fine-390x844', { viewport: { width: 390, height: 844 }, isMobile: false, hasTouch: false, colorScheme: 'dark' }],
+    ['mobile-project-touch-390x844', { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: 'dark' }],
+  ]) {
+    const { ctx, p, errors } = await openChat(browser, base, opts, true);
+    await p.goto(`${base}/#/chat/qa-p1`);
+    await p.waitForTimeout(600);
+    const chip = p.locator('button[aria-label^="Model "]').first();
+    await chip.click();
+    const sheet = p.locator('[data-slot="drawer-content"], [role="dialog"]').first();
+    await sheet.waitFor({ state: 'visible', timeout: 10000 });
+    await p.waitForTimeout(350);
+    if (label === 'mobile-project-touch-390x844') {
+      await shot(p, '390x844-project-scope-dark');
+    }
+    const scopeBtns = await p.evaluate(() => {
+      return [...document.querySelectorAll('[data-slot="drawer-content"] .model-picker-scope-btn')].map((b) => ({
+        scope: b.getAttribute('data-scope'),
+        h: Math.round(b.getBoundingClientRect().height),
+        tabIndex: b.getAttribute('tabindex'),
+        role: b.getAttribute('role'),
+      }));
+    });
+    check(
+      scopeBtns.length === 2 && scopeBtns.every((b) => b.h >= 44),
+      `${label}: mobile scope buttons >= 44px (${JSON.stringify(scopeBtns)})`,
+    );
+    check(
+      scopeBtns.some((b) => b.tabIndex === '0') && scopeBtns.some((b) => b.tabIndex === '-1'),
+      `${label}: scope radiogroup uses roving tabIndex (${JSON.stringify(scopeBtns)})`,
+    );
+    check(errors.length === 0, `${label}: no pageerrors (${errors.join('; ')})`);
+    await ctx.close();
+  }
+}
+
 async function runTabletTouch(browser, base) {
   const tag = 'tablet-820x1180-touch-dark';
   const { ctx, p, errors } = await openChat(browser, base, { viewport: { width: 820, height: 1180 }, hasTouch: true, isMobile: true, colorScheme: 'dark' }, true);
@@ -299,7 +338,88 @@ async function runTabletTouch(browser, base) {
   });
   check(touchCheck.count > 0 && touchCheck.offenders.length === 0, `${tag}: every interactive control >= 44px on coarse-pointer tablet (${touchCheck.count} checked, offenders: ${touchCheck.offenders.join(', ') || 'none'})`);
   check(touchCheck.stars.length > 0 && touchCheck.stars.every((s) => s.w >= 44 && s.h >= 44 && s.opacity >= 0.9), `${tag}: stars always visible & >= 44x44 (${JSON.stringify(touchCheck.stars[0])})`);
+  const headerAlign = await p.evaluate(() => {
+    const s = document.querySelector('[data-slot="popover-content"] .model-picker-search')?.getBoundingClientRect();
+    const e = document.querySelector('[data-slot="popover-content"] .model-picker-effort-head')?.getBoundingClientRect();
+    if (!s || !e) return null;
+    return { searchH: Math.round(s.height), effortH: Math.round(e.height), delta: Math.abs(Math.round(s.height) - Math.round(e.height)) };
+  });
+  check(!!headerAlign && headerAlign.searchH >= 44 && headerAlign.effortH >= 44 && headerAlign.delta <= 1, `${tag}: effort head matches 44px search head (${JSON.stringify(headerAlign)})`);
+  await p.locator('[data-slot="popover-content"] [data-rail-item="favorites"]').tap();
+  await p.waitForTimeout(150);
+  const showAllH = await p.evaluate(() => {
+    const b = document.querySelector('[data-slot="popover-content"] .model-picker-show-all');
+    return b ? Math.round(b.getBoundingClientRect().height) : 0;
+  });
+  check(showAllH >= 44, `${tag}: Show all button >= 44px on coarse-pointer tablet (${showAllH}px)`);
   check(errors.length === 0, `${tag}: no pageerrors (${errors.join('; ')})`);
+  await ctx.close();
+}
+
+async function runComputerUseWalkthrough(browser, base) {
+  // Computer-use UX walkthrough (no CSS/data-attr cheats — user-visible role/name clicks only):
+  // Goal 1: "Use your Claude subscription to send a message" in <= 2 clicks from composer!
+  const sentBodies = [];
+  const { ctx, p, errors } = await openChat(browser, base, { viewport: { width: 1280, height: 720 }, colorScheme: 'dark' }, true);
+  await p.route('**/api/chat', async (route) => {
+    try { sentBodies.push(route.request().postDataJSON()); } catch {}
+    await route.fulfill({
+      status: 200,
+      contentType: 'text/event-stream',
+      body: 'data: {"type":"meta","model":"claude-cli"}\n\ndata: {"type":"delta","text":"Hello from Claude subscription!"}\n\ndata: {"type":"done","model":"claude-cli"}\n\n',
+    });
+  });
+
+  let clicksFromComposer = 0;
+  // Click 1: open the model button in the composer
+  await p.getByRole('button', { name: /^Model /i }).first().click();
+  clicksFromComposer += 1;
+  await p.getByRole('menu').first().waitFor({ state: 'visible', timeout: 10000 });
+  // Click 2: click Claude directly (visible without rail hunting or scrolling!)
+  await p.getByRole('menuitemradio', { name: /Claude/i }).first().click();
+  clicksFromComposer += 1;
+  await p.waitForTimeout(250);
+  check(clicksFromComposer <= 2, `CU walkthrough plain chat: picked Claude subscription in ${clicksFromComposer} clicks (<= 2)`);
+  const chipLabel = await p.getByRole('button', { name: /^Model /i }).first().getAttribute('aria-label');
+  check(/Claude/i.test(chipLabel || ''), `CU walkthrough plain chat: composer button now reads Claude (${chipLabel})`);
+  await p.getByRole('textbox', { name: /Message/i }).fill('Say hi from Claude');
+  await p.getByRole('button', { name: /^Send$/i }).click();
+  await p.waitForTimeout(500);
+  check(sentBodies.length >= 1 && sentBodies[0]?.source === 'cli:claude-cli' && sentBodies[0]?.model === 'claude-cli' && !('routing' in (sentBodies[0] || {})),
+    `CU walkthrough plain chat: POST /api/chat sent #4074 {source:'cli:claude-cli', model:'claude-cli'} without routing (${JSON.stringify(sentBodies[0])})`);
+  if (RSI) await shot(p, '1280x720-cu-claude-selected');
+
+  // Goal 2: Navigate organically via sidebar to project "QA HomeLab" (no deep links!),
+  // start a project chat, and verify flat picker + "This chat" / "Set as project default" scope toggle!
+  const projSaves = [];
+  await p.route('**/api/projects/*/config', async (route) => {
+    try { projSaves.push(route.request().postDataJSON()); } catch {}
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) });
+  });
+  await p.getByText('QA HomeLab').first().click();
+  await p.waitForTimeout(500);
+  // Start a message in the project so we enter a real project chat (zero deep links!)
+  await p.getByRole('textbox', { name: /Message/i }).fill('Project kickoff');
+  await p.getByRole('button', { name: /^Send$/i }).click();
+  await p.waitForTimeout(700);
+  await p.getByRole('button', { name: /^Model /i }).first().click();
+  await p.getByRole('radio', { name: /Set as project default/i }).waitFor({ state: 'visible', timeout: 10000 });
+  await p.waitForTimeout(250);
+  const noOldDropdown = (await p.locator('select[aria-label="Where the model runs"]').count()) === 0;
+  const noStackedSections = (await p.locator('[data-slot="popover-content"] section').count()) === 0;
+  check(noOldDropdown && noStackedSections, 'CU walkthrough project chat: flat picker has no Where-the-model-runs select and no stacked sections');
+  if (RSI) await shot(p, '1280x720-project-chat-scope');
+  const effortHeadLines = await p.evaluate(() => {
+    const el = document.querySelector('[data-slot="popover-content"] .model-picker-effort-head span');
+    return el ? Math.round(el.getBoundingClientRect().height) : 0;
+  });
+  check(effortHeadLines > 0 && effortHeadLines <= 22, `CU walkthrough project chat: Thinking level label stays single-line (${effortHeadLines}px <= 22px)`);
+  await p.getByRole('radio', { name: /Set as project default/i }).click();
+  await p.waitForTimeout(150);
+  await p.getByRole('button', { name: /Claude.*Each message starts fresh/i }).first().click();
+  await p.waitForTimeout(300);
+  check(projSaves.some((s) => s?.provider === 'claude-cli' && s?.model === 'claude-cli'), `CU walkthrough project chat: Set as project default saved Claude (${JSON.stringify(projSaves)})`);
+  check(errors.length === 0, `CU walkthrough: no pageerrors (${errors.join('; ')})`);
   await ctx.close();
 }
 
@@ -437,7 +557,9 @@ async function runRsiMatrix(browser, base) {
     await runMobile(browser, base, 'mobile-390x844', { width: 390, height: 844 }, 'light');
     await runMobile(browser, base, 'mobile-320x568', { width: 320, height: 568 }, 'dark');
     await runMobile(browser, base, 'landscape-568x320', { width: 568, height: 320 }, 'dark');
+    await runMobileProjectScope(browser, base);
     await runTabletTouch(browser, base);
+    await runComputerUseWalkthrough(browser, base);
     await runShortPopover(browser, base);
     if (RSI) await runRsiMatrix(browser, base);
   } catch (e) {

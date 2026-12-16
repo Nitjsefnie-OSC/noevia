@@ -214,7 +214,7 @@ test('an assistant deleted somewhere else: saving returns to the list instead of
   });
 });
 
-test('a message to an assistant whose project is not hidden starts a chat in its project; its ongoing conversation and its Spaces open', async () => {
+test('a message to an assistant whose project is not hidden starts a chat in its project; its conversation is shown and its Spaces open', async () => {
   const world = makeWorld();
   await withDom(server, opts(world, { hash: '#/assistants/cw1' }), async (d) => {
     await mountShell(d);
@@ -230,11 +230,6 @@ test('a message to an assistant whose project is not hidden starts a chat in its
     const sent = d.requests.find((r) => r.url === '/api/chat' && r.method === 'POST');
     assert.ok(sent, 'the first message was sent');
     assert.deepEqual([sent.body.projectId, sent.body.message], ['pj1', 'Please tidy my notes.'], 'filed in the assistant\'s project from the first message');
-  });
-  await withDom(server, opts(world, { hash: '#/assistants/cw1' }), async (d) => {
-    await mountShell(d);
-    await d.click(d.byText('main button', 'Open the ongoing conversation'));
-    assert.equal(d.w.location.hash, '#/chat/ch1');
   });
   await withDom(server, opts(world, { hash: '#/assistants/cw1' }), async (d) => {
     await mountShell(d);

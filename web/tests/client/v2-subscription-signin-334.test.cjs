@@ -271,9 +271,9 @@ test('signed in and listed in the model picker: the line says where to pick the 
   await withDom(server, { role: 'member', hash: '#/ai', handler: r.handler }, async (d) => {
     await openPane(d);
     const line = (cli) => d.q(`[data-cli-row="${cli}"] [data-cli-use-next]`)?.textContent;
-    await soon(d, () => /choose it under/.test(line('claude') ?? ''), 'the Claude line points at the picker');
+    await soon(d, () => /model button in any chat/.test(line('claude') ?? ''), 'the Claude line points at the flat chat model picker');
     assert.equal(line('claude'),
-      "You're signed in. To chat with your Claude account, open a project, tap the model button and choose it under “Where the model runs”.");
+      "You're signed in. Pick Claude from the model button in any chat.");
     assert.match(line('agy'), /coming in the next update\.$/, 'an account the picker does not offer keeps the old line');
   });
 });

@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react';
+import { createContext, useContext, useRef, useSyncExternalStore } from 'react';
 import { isHashCommand } from '../lib/entry-routes';
 import { isWorkspaceHash, workspaceFromHash } from '../data/workspaces';
 
@@ -34,14 +34,34 @@ export function hashIsUnknownSurface(): boolean {
   return head !== '' && !known;
 }
 
+/** A page kept under the Settings dialog goes on reading the address it was drawn for (null: the real one). */
+export const HeldHash = createContext<string | null>(null);
+
+function subscribeHash(onChange: () => void): () => void {
+  window.addEventListener('hashchange', onChange);
+  return () => window.removeEventListener('hashchange', onChange);
+}
+
+function useHashValue<T>(read: (hash: string) => T, server: T): T {
+  const held = useContext(HeldHash);
+  return useSyncExternalStore(subscribeHash, () => read(held ?? window.location.hash), () => server);
+}
+
 export function useSurface(): Surface {
+  return useHashValue((h) => parseHash(h).surface, 'chat' as Surface);
+}
+
+/** The last address outside Settings: what the Settings dialog opens over. A first load straight into Settings has none, so it is chat. */
+export function useBeneathHash(): string {
+  const last = useRef('#/chat');
   return useSyncExternalStore(
-    (onChange) => {
-      window.addEventListener('hashchange', onChange);
-      return () => window.removeEventListener('hashchange', onChange);
+    subscribeHash,
+    () => {
+      const hash = window.location.hash;
+      if (parseHash(hash).surface !== 'settings' && !isWorkspaceHash(hash)) last.current = hash;
+      return last.current;
     },
-    read,
-    () => 'chat' as Surface,
+    () => '#/chat',
   );
 }
 
@@ -52,46 +72,27 @@ const readSub = (): string => parseHash(window.location.hash).rest[0] ?? '';
 export const currentRoute = (): { surface: Surface; sub: string } => ({ surface: read(), sub: readSub() });
 
 export function useSubroute(): string {
-  return useSyncExternalStore(
-    (onChange) => {
-      window.addEventListener('hashchange', onChange);
-      return () => window.removeEventListener('hashchange', onChange);
-    },
-    readSub,
-    () => '',
-  );
+  return useHashValue((h) => parseHash(h).rest[0] ?? '', '');
 }
-
-const readFragment = (): string => parseHashFragment(window.location.hash);
 
 export function useHashFragment(): string {
-  return useSyncExternalStore(
-    (onChange) => {
-      window.addEventListener('hashchange', onChange);
-      return () => window.removeEventListener('hashchange', onChange);
-    },
-    readFragment,
-    () => '',
-  );
+  return useHashValue(parseHashFragment, '');
 }
 
-/** The hash after the surface, split on `/` (`#/spaces/<space>/<page>` → `[<space>, <page>]`), for a surface with deeper addresses; empty when the first segment is not a surface. Read each time the address changes, so a re-render does not make a new array. */
-let partsKey = '';
-let partsValue: string[] = [];
-function readParts(): string[] {
-  const key = window.location.hash;
-  if (key !== partsKey) { partsKey = key; partsValue = parseHash(key).rest.filter(Boolean).map((p) => { try { return decodeURIComponent(p); } catch { return p; } }); }
-  return partsValue;
+/** The hash after the surface, split on `/` (`#/spaces/<space>/<page>` → `[<space>, <page>]`), for a surface with deeper addresses; empty when the first segment is not a surface. One array per address, so a re-render does not make a new one. */
+const parts = new Map<string, string[]>();
+function readParts(hash: string): string[] {
+  let value = parts.get(hash);
+  if (!value) {
+    value = parseHash(hash).rest.filter(Boolean).map((p) => { try { return decodeURIComponent(p); } catch { return p; } });
+    if (parts.size > 50) parts.clear();
+    parts.set(hash, value);
+  }
+  return value;
 }
+const NO_PARTS: string[] = [];
 export function useHashParts(): string[] {
-  return useSyncExternalStore(
-    (onChange) => {
-      window.addEventListener('hashchange', onChange);
-      return () => window.removeEventListener('hashchange', onChange);
-    },
-    readParts,
-    () => [],
-  );
+  return useHashValue(readParts, NO_PARTS);
 }
 
 let freshChatNonce = 0;

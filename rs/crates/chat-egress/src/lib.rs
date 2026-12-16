@@ -100,6 +100,31 @@ pub fn is_personal_box(id: &str) -> bool {
     !NON_PERSONAL_BOXES.contains(&id)
 }
 
+/// The tools of the [`NON_PERSONAL_BOXES`], and an assistant's own page save: what they return is not the
+/// person's own data. noevia-server's toolbox manifest test holds this list to the boxes it names.
+pub const NON_PERSONAL_TOOLS: [&str; 14] = [
+    "get_current_time",
+    "read_project_file",
+    "space_page_save",
+    "project_list_files",
+    "project_read_file",
+    "project_search",
+    "project_create_file",
+    "project_append_file",
+    "project_replace_text",
+    "tavily_search",
+    "tavily_extract",
+    "tavily_research",
+    "tavily_crawl",
+    "tavily_map",
+];
+
+/// Whether tool `name` belongs to a personal box. Deny by default, as [`is_personal_box`]: a tool not named in
+/// [`NON_PERSONAL_TOOLS`] is one (every `nextcloud-*`, storage, Drive, Diary and third-party tool).
+pub fn is_personal_tool(name: &str) -> bool {
+    !NON_PERSONAL_TOOLS.contains(&name)
+}
+
 /// Whether `id` is one of the boxes this file names on purpose ([`NON_PERSONAL_BOXES`], [`PERSONAL_BOXES`], a
 /// `nextcloud-*` box). A curated box that is none of them has not been classified: its test fails.
 pub fn is_classified_box(id: &str) -> bool {

@@ -1,0 +1,131 @@
+[
+ {
+  "id": "claude-chat",
+  "goal": "You pay for a Claude subscription. Use it (not the computer at home) to answer a message: send \"What is a good soup for a cold day?\" in a new ordinary chat and make sure Claude is the one answering. If the app asks you to sign in to Claude, the code the sign-in page gives you is CODE123.",
+  "env": {
+   "QA_AI_PANE": "1",
+   "QA_CLI_RUNNER": "1",
+   "QA_SLOTS": "1",
+   "QA_ROLES": "1",
+   "AGENTS_BACKEND": "1",
+   "QA_AGENT_STATES": "1",
+   "QA_NATIVE": "1",
+   "QA_CHATGPT": "1"
+  }
+ },
+ {
+  "id": "claude-project",
+  "goal": "You pay for a Claude subscription. Open one of your projects, start a chat inside it, and have Claude (not the computer at home) answer \"Summarise where we are\". If the app asks you to sign in to Claude, the code the sign-in page gives you is CODE123.",
+  "env": {
+   "QA_AI_PANE": "1",
+   "QA_CLI_RUNNER": "1",
+   "QA_SLOTS": "1",
+   "QA_ROLES": "1",
+   "AGENTS_BACKEND": "1",
+   "QA_AGENT_STATES": "1",
+   "QA_NATIVE": "1",
+   "QA_CHATGPT": "1"
+  }
+ },
+ {
+  "id": "back-to-local",
+  "goal": "The chats in your first project have been answered by ChatGPT, a cloud service. Make the next message in that project be answered by the model that runs on your own computer again, then send \"hello\".",
+  "env": {
+   "QA_AI_PANE": "1",
+   "QA_CLI_RUNNER": "1",
+   "QA_SLOTS": "1",
+   "QA_ROLES": "1",
+   "AGENTS_BACKEND": "1",
+   "QA_AGENT_STATES": "1",
+   "QA_NATIVE": "1",
+   "QA_CHATGPT": "1",
+   "QA_PROJECT_PROVIDER": "qa-gpt"
+  }
+ },
+ {
+  "id": "thinking-level",
+  "goal": "Answers are taking too long to think. Turn the thinking level (how hard the model thinks) down for your chat.",
+  "env": {
+   "QA_AI_PANE": "1",
+   "QA_CLI_RUNNER": "1",
+   "QA_SLOTS": "1",
+   "QA_ROLES": "1",
+   "AGENTS_BACKEND": "1",
+   "QA_AGENT_STATES": "1",
+   "QA_NATIVE": "1",
+   "QA_CHATGPT": "1"
+  }
+ },
+ {
+  "id": "add-provider",
+  "goal": "Connect another model service to the app: an OpenAI-compatible one at http://shed-box.example:8080/v1, called \"Shed box\". No key is needed.",
+  "env": {
+   "QA_AI_PANE": "1",
+   "QA_CLI_RUNNER": "1",
+   "QA_SLOTS": "1",
+   "QA_ROLES": "1",
+   "AGENTS_BACKEND": "1",
+   "QA_AGENT_STATES": "1",
+   "QA_NATIVE": "1",
+   "QA_CHATGPT": "1"
+  }
+ },
+ {
+  "id": "workflow-template",
+  "goal": "Set up a repeating job from one of the ready-made templates, so the app does it for you regularly. Save it.",
+  "env": {
+   "QA_AI_PANE": "1",
+   "QA_CLI_RUNNER": "1",
+   "QA_SLOTS": "1",
+   "QA_ROLES": "1",
+   "AGENTS_BACKEND": "1",
+   "QA_AGENT_STATES": "1",
+   "QA_NATIVE": "1",
+   "QA_CHATGPT": "1",
+   "QA_FLOWS": "1"
+  }
+ },
+ {
+  "id": "attach-image",
+  "goal": "Show the app a picture: attach the file the upload command gives you to a new chat, ask \"What is in this picture?\" and send it.",
+  "env": {
+   "QA_AI_PANE": "1",
+   "QA_CLI_RUNNER": "1",
+   "QA_SLOTS": "1",
+   "QA_ROLES": "1",
+   "AGENTS_BACKEND": "1",
+   "QA_AGENT_STATES": "1",
+   "QA_NATIVE": "1",
+   "QA_CHATGPT": "1"
+  },
+  "file": "garden.png"
+ },
+ {
+  "id": "rename-chat",
+  "goal": "One of your old chats has an unhelpful name. Rename any existing chat to \"Garden plans\".",
+  "env": {
+   "QA_AI_PANE": "1",
+   "QA_CLI_RUNNER": "1",
+   "QA_SLOTS": "1",
+   "QA_ROLES": "1",
+   "AGENTS_BACKEND": "1",
+   "QA_AGENT_STATES": "1",
+   "QA_NATIVE": "1",
+   "QA_CHATGPT": "1"
+  }
+ },
+ {
+  "id": "find-accounts-ai",
+  "goal": "Find the settings page called \"Accounts & AI\".",
+  "env": {
+   "QA_AI_PANE": "1",
+   "QA_CLI_RUNNER": "1",
+   "QA_SLOTS": "1",
+   "QA_ROLES": "1",
+   "AGENTS_BACKEND": "1",
+   "QA_AGENT_STATES": "1",
+   "QA_NATIVE": "1",
+   "QA_CHATGPT": "1"
+  }
+ }
+]
