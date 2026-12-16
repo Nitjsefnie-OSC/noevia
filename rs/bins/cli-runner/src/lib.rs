@@ -238,7 +238,7 @@ pub async fn start(mut cfg: Config) -> std::io::Result<Handle> {
     let probe = {
         let inner = Arc::clone(&inner);
         tokio::spawn(async move {
-            for cli in [Cli::Claude, Cli::Freebuff] {
+            for cli in [Cli::Claude, Cli::Freebuff, Cli::Codex] {
                 inner.probe_version(cli).await;
             }
         })
@@ -263,6 +263,13 @@ pub async fn start(mut cfg: Config) -> std::io::Result<Handle> {
     })
 }
 
+/// Which output of a short CLI run is read (`codex login status` reports on stderr).
+#[derive(Clone, Copy)]
+enum Stream {
+    Stdout,
+    Stderr,
+}
+
 async fn write_line<T: serde::Serialize>(w: &mut (impl AsyncWriteExt + Unpin), v: &T) -> bool {
     let Ok(mut s) = serde_json::to_vec(v) else {
         return false;
@@ -273,6 +280,47 @@ async fn write_line<T: serde::Serialize>(w: &mut (impl AsyncWriteExt + Unpin), v
 
 fn is_executable(p: &Path) -> bool {
     std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+/// Given before every `codex` subcommand (root `-c` overrides reach `login`, `login status` and `logout`): the sign-in
+/// stays a file in its own home, only a ChatGPT sign-in is allowed (never an API key), and no update check, analytics
+/// or feedback upload. Nothing is written into the home by the runner.
+const CODEX_FLAGS: [&str; 10] = [
+    "-c",
+    "cli_auth_credentials_store=\"file\"",
+    "-c",
+    "forced_login_method=\"chatgpt\"",
+    "-c",
+    "check_for_update_on_startup=false",
+    "-c",
+    "analytics.enabled=false",
+    "-c",
+    "feedback.enabled=false",
+];
+
+fn codex_args<'a>(tail: &[&'a str]) -> Vec<&'a str> {
+    CODEX_FLAGS
+        .iter()
+        .copied()
+        .chain(tail.iter().copied())
+        .collect()
+}
+
+/// `codex login status` (on stderr): exactly one line `Logged in using ChatGPT` (exit 0) is a subscription sign-in;
+/// exactly `Not logged in` (exit 1) is signed out (codex 0.177.4 prints one line for each, cli/src/login.rs). Anything
+/// else (an API key, an access token, an error, any extra line) is not a sign-in this page made: needs attention.
+fn parse_codex_status(code: Option<i32>, stderr: &[u8]) -> Known {
+    let text = String::from_utf8_lossy(stderr);
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    let state = match (code, lines.next(), lines.next()) {
+        (Some(0), Some("Logged in using ChatGPT"), None) => "signed_in",
+        (Some(1), Some("Not logged in"), None) => "signed_out",
+        _ => "needs_attention",
+    };
+    Known {
+        state: state.into(),
+        ..Known::default()
+    }
 }
 
 /// `claude auth status`: `{loggedIn, email, subscriptionType}` and nothing else is read.
@@ -447,6 +495,10 @@ impl Inner {
                 // SEC-1 R1: agy's sign-in terminal is the stdin of `agy acp --login`, an ACP JSON-RPC channel. Only
                 // what a person types or pastes for the sign-in code may reach it (login::agy_input). Keyed on the
                 // login's own cli, not the request's (T2 N3).
+                // codex's device-code sign-in reads nothing: whatever is typed never reaches it.
+                if l.cli == Cli::Codex {
+                    return Answer::refused(Refusal::BadRequest);
+                }
                 let bytes = if l.cli == Cli::Agy {
                     match login::agy_input(d.as_bytes()) {
                         Some(b) => b,
@@ -564,12 +616,12 @@ impl Inner {
             }
             None => {
                 f.state = match (cli, uid) {
-                    (Cli::Claude, Some(u)) => {
+                    (Cli::Claude | Cli::Codex, Some(u)) => {
                         self.refresh_in_background(u, cli);
                         "checking".into()
                     }
                     // No home yet: never signed in here.
-                    (Cli::Claude, None) => "signed_out".into(),
+                    (Cli::Claude | Cli::Codex, None) => "signed_out".into(),
                     _ => "unknown".into(),
                 };
             }
@@ -660,6 +712,23 @@ impl Inner {
                     ..Known::default()
                 },
             },
+            Cli::Codex => match self
+                .run_capture_from(
+                    cli,
+                    uid,
+                    &dir,
+                    &codex_args(&["login", "status"]),
+                    STATUS_TIMEOUT,
+                    Stream::Stderr,
+                )
+                .await
+            {
+                Some((code, err)) => parse_codex_status(code, &err),
+                None => Known {
+                    state: "unavailable".into(),
+                    ..Known::default()
+                },
+            },
             // agy has no cheap status command: its state stays what the last login or logout said.
             _ => self.known(uid, cli).unwrap_or(Known {
                 state: "unknown".into(),
@@ -705,18 +774,40 @@ impl Inner {
         args: &[&str],
         limit: Duration,
     ) -> Option<(Option<i32>, Vec<u8>)> {
+        self.run_capture_from(cli, uid, dir, args, limit, Stream::Stdout)
+            .await
+    }
+
+    /// One short CLI run; the exit code and the first [`STATUS_MAX`] bytes of `from` (the other stream goes nowhere).
+    async fn run_capture_from(
+        &self,
+        cli: Cli,
+        uid: u32,
+        dir: &Path,
+        args: &[&str],
+        limit: Duration,
+        from: Stream,
+    ) -> Option<(Option<i32>, Vec<u8>)> {
         let args: Vec<OsString> = args.iter().map(OsString::from).collect();
         let mut std_cmd = spawn::command(&self.cfg, cli, uid, dir, &args, false);
+        let (out, err) = match from {
+            Stream::Stdout => (std::process::Stdio::piped(), std::process::Stdio::null()),
+            Stream::Stderr => (std::process::Stdio::null(), std::process::Stdio::piped()),
+        };
         std_cmd
             .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null());
+            .stdout(out)
+            .stderr(err);
         let mut child = tokio::process::Command::from(std_cmd)
             .kill_on_drop(true)
             .spawn()
             .ok()?;
         let pid = child.id();
-        let mut stdout = child.stdout.take()?;
+        let mut stdout: Box<dyn tokio::io::AsyncRead + Unpin + Send> = match from {
+            Stream::Stdout => Box::new(child.stdout.take()?),
+            Stream::Stderr => Box::new(child.stderr.take()?),
+        };
+        let waiting = &mut child;
         let run = async {
             let mut out = Vec::new();
             let mut buf = [0u8; 4096];
@@ -730,17 +821,21 @@ impl Inner {
                     }
                 }
             }
-            let status = child.wait().await.ok();
+            let status = waiting.wait().await.ok();
             (status.and_then(|s| s.code()), out)
         };
         let res = tokio::time::timeout(limit, run).await.ok();
-        if let Some(pid) = pid {
-            // Too long: the CLI and its group; done: whatever it left behind in its group.
-            if res.is_none() {
+        // Too long: the CLI's group is killed while the CLI is still unreaped (its pid cannot be reused yet), then it
+        // is reaped here, never by the runtime later (T2 #4006 L3).
+        if res.is_none() {
+            if let Some(pid) = pid {
                 spawn::kill_group(pid);
-            } else {
-                spawn::kill_leftovers(pid);
             }
+            let _ = child.wait().await;
+        }
+        // Whatever it left behind in its group.
+        if let Some(pid) = pid {
+            spawn::kill_leftovers(pid);
         }
         res
     }
@@ -781,6 +876,11 @@ impl Inner {
                 "--login".into(),
             ],
             Cli::Freebuff => return Answer::refused(Refusal::TerminalOnly),
+            // Device code: the page shows the link and the one-time code; nothing is typed into this terminal.
+            Cli::Codex => codex_args(&["login", "--device-auth"])
+                .into_iter()
+                .map(OsString::from)
+                .collect(),
         };
         let Ok((master, slave)) = spawn::open_pty(100, 30) else {
             return Answer::refused(Refusal::Internal);
@@ -925,7 +1025,7 @@ impl Inner {
             k.state = "signed_in".into();
             k.checked_at = Some(now_ms());
             self.set_known(l.uid, l.cli, k);
-        } else if l.cli == Cli::Claude {
+        } else if matches!(l.cli, Cli::Claude | Cli::Codex) {
             let _ = self.refresh(l.uid, l.cli).await;
         }
         let mut facts = self.facts(&l.owner, l.cli);
@@ -1125,6 +1225,11 @@ impl Inner {
             }
             Cli::Agy => self.agy_logout(uid, &dir).await,
             Cli::Freebuff => {}
+            Cli::Codex => {
+                let _ = self
+                    .run_capture(cli, uid, &dir, &codex_args(&["logout"]), LOGOUT_TIMEOUT)
+                    .await;
+            }
         }
     }
 
@@ -1212,13 +1317,15 @@ impl Inner {
         }
     }
 
-    /// Contract §9: an idle signed-in claude row is re-read every 30 minutes.
+    /// Contract §9: an idle signed-in claude or codex row is re-read every 30 minutes (agy has no status command).
     async fn recheck(self: &Arc<Self>) {
         let due: Vec<(u32, Cli)> = match self.state.lock() {
             Ok(s) => s
                 .signed_in()
                 .into_iter()
-                .filter(|(_, cli, at)| *cli == Cli::Claude && now_ms() - at > RECHECK_MS)
+                .filter(|(_, cli, at)| {
+                    matches!(*cli, Cli::Claude | Cli::Codex) && now_ms() - at > RECHECK_MS
+                })
                 .map(|(u, c, _)| (u, c))
                 .collect(),
             Err(_) => return,
@@ -1284,6 +1391,31 @@ mod tests {
         // A web uid set inside the account range is still refused.
         cfg.peer_uid = Some(cfg.uid_base + 5);
         assert!(!peer_allowed(&cfg, Ok(cfg.uid_base + 5)));
+    }
+
+    #[test]
+    fn codex_status_is_signed_in_only_for_a_chatgpt_sign_in() {
+        let st = |code, err: &[u8]| parse_codex_status(code, err).state;
+        assert_eq!(st(Some(0), b"Logged in using ChatGPT\n"), "signed_in");
+        assert_eq!(st(Some(0), b"\nLogged in using ChatGPT\n"), "signed_in");
+        assert_eq!(st(Some(1), b"Not logged in\n"), "signed_out");
+        for (code, err) in [
+            (Some(0), &b"API key configured - sk-proj-***ABCD\nAuthentication is checked when you send a request.\n"[..]),
+            (Some(0), b"Logged in using access token\n"),
+            (Some(1), b"Error checking login status: boom\n"),
+            (Some(1), b"Logged in using ChatGPT\n"),
+            (Some(0), b"Not logged in\n"),
+            (None, b""),
+            (Some(0), b"Logged in using ChatGPT (forged)\n"),
+            (Some(0), b"Logged in using ChatGPT\nextra\n"),
+            (Some(1), b"Not logged in\nextra\n"),
+            (Some(0), b"Logged in using workload identity\nAccount email: Logged in using ChatGPT\n"),
+            (Some(0), b"Logged in using ChatGPT\nLogged in using ChatGPT\n"),
+        ] {
+            assert_eq!(st(code, err), "needs_attention", "{code:?} {:?}", String::from_utf8_lossy(err));
+        }
+        let k = parse_codex_status(Some(0), b"Logged in using ChatGPT\n");
+        assert_eq!((k.email, k.plan), (None, None));
     }
 
     #[test]

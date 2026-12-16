@@ -862,7 +862,7 @@ pub async fn serve(
     let who = Who {
         user: id.user.id.clone(),
         admin: id.user.role == server_auth::Role::Admin,
-        browser: !id.is_device(),
+        browser: is_browser(&id.credential),
     };
     // Node's workspace load made the account's directory on its first request, whichever route it
     // was; the stores here never do, so a new account's first provider write would find none
@@ -1784,10 +1784,31 @@ async fn disconnect(app: &Arc<App>, data_dir: PathBuf, who: Who) -> Response<Bod
     spawned(work).await.unwrap_or_else(failed)
 }
 
+/// A person at a browser: a session only, neither a device token nor the legacy shared token (T2 nit on #3997).
+pub(crate) fn is_browser(c: &server_auth::identity::Credential) -> bool {
+    matches!(c, server_auth::identity::Credential::Session { .. })
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_session_is_a_browser() {
+        use server_auth::identity::Credential;
+        assert!(is_browser(&Credential::Session {
+            id_hash: "h".into(),
+            csrf_hash: "c".into(),
+            credential_epoch: None,
+        }));
+        assert!(!is_browser(&Credential::Legacy));
+        assert!(!is_browser(&Credential::Device {
+            grant_id: "g".into(),
+            client_name: "phone".into(),
+            expires_at: 0,
+        }));
+    }
 
     fn j(s: &str) -> JValue {
         wtf16::parse(s).unwrap()

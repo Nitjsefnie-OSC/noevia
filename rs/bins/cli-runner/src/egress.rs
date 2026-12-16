@@ -31,6 +31,8 @@ pub const IDLE_MS: u64 = 10 * 365 * 24 * 60 * 60 * 1000;
 /// - claude: the API, the claude.ai sign-in pages and the token endpoints the official `claude auth login` uses.
 /// - agy: Google's sign-in and token endpoints and the Antigravity service hosts. Checked live in the release gate
 ///   (row R-AGY-HOSTS): the proxy logs every refused host, and a missing one is added here by a reviewed change.
+/// - codex: OpenAI's sign-in host only. `login --device-auth`, `login status` and `logout` reach nothing else (the
+///   device-code, token and refresh endpoints are all under auth.openai.com). Turns are not in this slice.
 pub fn hosts(cli: Cli) -> &'static [&'static str] {
     match cli {
         Cli::Claude => &[
@@ -47,6 +49,7 @@ pub fn hosts(cli: Cli) -> &'static [&'static str] {
             "antigravity.google",
         ],
         Cli::Freebuff => &[],
+        Cli::Codex => &["auth.openai.com"],
     }
 }
 
@@ -171,8 +174,13 @@ mod tests {
         assert!(hosts(Cli::Claude).contains(&"api.anthropic.com"));
         assert!(hosts(Cli::Agy).contains(&"accounts.google.com"));
         assert!(hosts(Cli::Freebuff).is_empty());
-        for h in hosts(Cli::Claude) {
-            assert!(!hosts(Cli::Agy).contains(h), "{h} is in both lists");
+        assert_eq!(hosts(Cli::Codex), &["auth.openai.com"]);
+        for (i, a) in Cli::ALL.iter().enumerate() {
+            for b in Cli::ALL.iter().skip(i + 1) {
+                for h in hosts(*a) {
+                    assert!(!hosts(*b).contains(h), "{h} is in two lists");
+                }
+            }
         }
         // No bare public suffix or wildcard that would open a whole cloud (storage, user content).
         for cli in Cli::ALL {
@@ -181,7 +189,11 @@ mod tests {
                 assert!(
                     !matches!(
                         *h,
-                        "googleapis.com" | "google.com" | "anthropic.com" | "googleusercontent.com"
+                        "googleapis.com"
+                            | "google.com"
+                            | "anthropic.com"
+                            | "googleusercontent.com"
+                            | "openai.com"
                     ),
                     "{h}"
                 );
@@ -197,10 +209,12 @@ mod tests {
         assert_eq!(o, Outcome::Written);
         assert_eq!(
             a.keys().copied().collect::<Vec<_>>(),
-            vec![Cli::Claude, Cli::Agy]
+            vec![Cli::Claude, Cli::Agy, Cli::Codex]
         );
         assert!(a.values().all(|t| token_ok(t)));
         assert_ne!(a[&Cli::Claude], a[&Cli::Agy]);
+        assert_ne!(a[&Cli::Codex], a[&Cli::Claude]);
+        assert_ne!(a[&Cli::Codex], a[&Cli::Agy]);
         let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&path), 0o640);
         assert_eq!(mode(path.parent().unwrap()), 0o750);

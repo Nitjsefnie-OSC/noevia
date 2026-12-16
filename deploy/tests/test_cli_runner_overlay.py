@@ -117,7 +117,7 @@ class Pins(unittest.TestCase):
                 out[k] = v
         return out
 
-    def test_claude_and_agy_are_pinned_to_official_urls_with_digests(self):
+    def test_official_clis_are_pinned_to_official_urls_with_digests(self):
         import re
         p = self.pins()
         self.assertRegex(p['CLAUDE_VERSION'], r'^\d+\.\d+\.\d+$')
@@ -129,6 +129,12 @@ class Pins(unittest.TestCase):
             r'https://storage\.googleapis\.com/antigravity-public/antigravity-cli/%s-\d+/linux-x64/cli_linux_x64\.tar\.gz'
             % re.escape(p['AGY_VERSION']), p['AGY_URL']), p['AGY_URL'])
         self.assertRegex(p['AGY_SHA512'], r'^[0-9a-f]{128}$')
+        # codex: OpenAI's own release asset on GitHub, the x86_64 musl build.
+        self.assertRegex(p['CODEX_VERSION'], r'^\d+\.\d+\.\d+$')
+        self.assertEqual(p['CODEX_URL'],
+                         'https://github.com/openai/codex/releases/download/rust-v%s/codex-x86_64-unknown-linux-musl.tar.gz'
+                         % p['CODEX_VERSION'])
+        self.assertRegex(p['CODEX_SHA256'], r'^[0-9a-f]{64}$')
         # freebuff stays out (terminal only; its terms are re-read before it ships).
         self.assertEqual(p['FREEBUFF_VERSION'], '')
 
