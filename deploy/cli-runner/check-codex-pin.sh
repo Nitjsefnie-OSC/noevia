@@ -16,6 +16,8 @@ version=$(val CODEX_VERSION); url=$(val CODEX_URL); sha=$(val CODEX_SHA256)
 [ -n "$version" ] || { echo "check-codex-pin: no codex is pinned"; exit 0; }
 case "$url" in "https://github.com/openai/codex/releases/download/rust-v$version/"*) ;; *) die "CODEX_URL is not the rust-v$version release";; esac
 [ -n "$sha" ] || die "no CODEX_SHA256"
+# The tests run the bare binary: a system config in the image could switch back on what they show to be off.
+! grep -q '/etc/codex' "$here/Dockerfile" || die "the image writes under /etc/codex, which these tests do not see"
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 tarball=${1:-}
 if [ -z "$tarball" ]; then
