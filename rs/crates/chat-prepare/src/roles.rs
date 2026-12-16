@@ -412,18 +412,12 @@ fn not_chat_label(label: &JValue) -> Result<bool, Thrown> {
 
 /// `creativeMoveIsFree(roles, routedRole, installed)`: the Creative model is the routed role's, is
 /// loaded, or no chat model is loaded. An unknown catalogue keeps the router's pick (false).
-pub fn creative_move_is_free(
-    roles: &JValue,
-    routed: Role,
-    installed: &JValue,
-) -> Result<bool, Thrown> {
-    let creative = roles.get("creative");
-    let (true, JValue::Arr(rows)) = (creative.truthy(), installed) else {
-        return Ok(false);
+/// Names of currently loaded local chat models in `installed`, excluding system, remote,
+/// sidecar-protected, and non-chat (embedding/reranker/OCR) entries.
+fn loaded_chat_models(installed: &JValue) -> Result<Vec<&JValue>, Thrown> {
+    let JValue::Arr(rows) = installed else {
+        return Ok(Vec::new());
     };
-    if strict_eq(roles.get(routed.as_str()), creative) {
-        return Ok(true);
-    }
     let mut loaded = Vec::new();
     for m in rows {
         if !m.truthy()
@@ -453,7 +447,83 @@ pub fn creative_move_is_free(
             loaded.push(m.get("name"));
         }
     }
+    Ok(loaded)
+}
+
+pub fn creative_move_is_free(
+    roles: &JValue,
+    routed: Role,
+    installed: &JValue,
+) -> Result<bool, Thrown> {
+    let creative = roles.get("creative");
+    if !creative.truthy() || !matches!(installed, JValue::Arr(_)) {
+        return Ok(false);
+    }
+    if strict_eq(roles.get(routed.as_str()), creative) {
+        return Ok(true);
+    }
+    let loaded = loaded_chat_models(installed)?;
     Ok(loaded.is_empty() || loaded.iter().any(|n| strict_eq(n, creative)))
+}
+
+/// Minimum System One score advantage (`smart - fast`) required to justify cold-evicting a warm
+/// Fast model in favor of a cold Smart model (#4104).
+pub const SWAP_TO_SMART_MARGIN: f64 = 0.35;
+/// Minimum standalone `smart` score when no `fast` score is present to justify cold-loading Smart.
+pub const SWAP_TO_SMART_SOLO_SCORE: f64 = 0.85;
+
+/// #4104: applies warm-model hysteresis and swap-cost awareness to an Auto routing decision.
+///
+/// Cold-swapping between Fast and Smart on a single-GPU host costs ~35–80 s.
+/// - If the chosen role's model is already loaded (or nothing is loaded yet), keep `role`.
+/// - If `Smart` is already warm and Auto picked `Fast`, stay on warm `Smart` (Smart is at least
+///   as capable as Fast and avoids a ~35 s cold downgrade swap).
+/// - If `Fast` is already warm and Auto picked `Smart`, only pay the ~60 s cold-load cost when
+///   the prompt clearly needs Smart (explicit `router::wants_smart` complexity signals or a strong
+///   System One score advantage >= [`SWAP_TO_SMART_MARGIN`]); otherwise stay on warm `Fast`.
+pub fn apply_warm_hysteresis(
+    role: Role,
+    roles: &JValue,
+    installed: &JValue,
+    message: &str,
+    decision_scores: Option<&JValue>,
+) -> Role {
+    let Ok(loaded) = loaded_chat_models(installed) else {
+        return role;
+    };
+    if loaded.is_empty() {
+        return role;
+    }
+    let is_warm = |r: Role| {
+        let m = roles.get(r.as_str());
+        m.truthy() && loaded.iter().any(|n| strict_eq(n, m))
+    };
+    if is_warm(role) {
+        return role;
+    }
+    if role == Role::Fast && is_warm(Role::Smart) {
+        return Role::Smart;
+    }
+    if role == Role::Smart && is_warm(Role::Fast) {
+        if crate::router::wants_smart(message) {
+            return Role::Smart;
+        }
+        let finite = |v: &JValue| v.as_num().filter(|n| n.is_finite());
+        let strong_smart = decision_scores.is_some_and(|scores| {
+            let Some(smart) = finite(scores.get("smart")) else {
+                return false;
+            };
+            match finite(scores.get("fast")) {
+                Some(fast) => smart - fast >= SWAP_TO_SMART_MARGIN,
+                None => smart >= SWAP_TO_SMART_SOLO_SCORE,
+            }
+        });
+        if strong_smart {
+            return Role::Smart;
+        }
+        return Role::Fast;
+    }
+    role
 }
 
 /// `route-preload.cjs` `preloadTarget(...)` as chat.cjs calls it (no role on an Inference machine):
@@ -1212,5 +1282,124 @@ mod fallback_tests {
             is_chat_generation_model(&JValue::from("syn-plain"), &vectors, &none),
             Ok(false)
         ));
+    }
+}
+
+#[cfg(test)]
+mod hysteresis_tests_4104 {
+    use super::*;
+
+    fn roles_pair() -> JValue {
+        JValue::obj([
+            ("fast", JValue::from("qwen-fast")),
+            ("smart", JValue::from("qwen-smart")),
+            ("code", JValue::from("qwen-code")),
+        ])
+    }
+
+    fn cat(loaded: &[(&str, bool, &[&str])]) -> JValue {
+        JValue::Arr(
+            loaded
+                .iter()
+                .map(|(name, on, labels)| {
+                    JValue::obj([
+                        ("name", JValue::from(*name)),
+                        ("loaded", JValue::Bool(*on)),
+                        (
+                            "labels",
+                            JValue::Arr(labels.iter().map(|l| JValue::from(*l)).collect()),
+                        ),
+                    ])
+                })
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn warm_smart_never_cold_swaps_back_to_fast_4104() {
+        let roles = roles_pair();
+        let installed = cat(&[("qwen-fast", false, &[]), ("qwen-smart", true, &[])]);
+        let scores = JValue::obj([("fast", JValue::Num(0.95)), ("smart", JValue::Num(0.05))]);
+        assert_eq!(
+            apply_warm_hysteresis(
+                Role::Fast,
+                &roles,
+                &installed,
+                "Which item in this CSV has the highest quantity? Reply in one sentence.",
+                Some(&scores),
+            ),
+            Role::Smart
+        );
+    }
+
+    #[test]
+    fn warm_fast_avoids_cold_swap_to_smart_on_marginal_or_trivial_turns_4104() {
+        let roles = roles_pair();
+        let installed = cat(&[("qwen-fast", true, &[]), ("qwen-smart", false, &[])]);
+        let marginal = JValue::obj([("fast", JValue::Num(0.42)), ("smart", JValue::Num(0.58))]);
+        for prompt in [
+            "6 * 7",
+            "What is the exact total cost across all rows in this CSV? Reply with just the calculation and total.",
+            "Check off Task A in the project checklist.",
+        ] {
+            assert_eq!(
+                apply_warm_hysteresis(Role::Smart, &roles, &installed, prompt, Some(&marginal)),
+                Role::Fast,
+                "prompt should stay on warm Fast: {prompt}"
+            );
+            assert_eq!(
+                apply_warm_hysteresis(Role::Smart, &roles, &installed, prompt, None),
+                Role::Fast,
+                "fallback classifier without strong signals should stay on warm Fast: {prompt}"
+            );
+        }
+    }
+
+    #[test]
+    fn warm_fast_swaps_to_smart_when_task_clearly_needs_smart_4104() {
+        let roles = roles_pair();
+        let installed = cat(&[("qwen-fast", true, &[]), ("qwen-smart", false, &[])]);
+        // Strong System One margin (>= 0.35)
+        let strong = JValue::obj([("fast", JValue::Num(0.10)), ("smart", JValue::Num(0.90))]);
+        assert_eq!(
+            apply_warm_hysteresis(
+                Role::Smart,
+                &roles,
+                &installed,
+                "Compare the geopolitical implications of these two treaties.",
+                Some(&strong),
+            ),
+            Role::Smart
+        );
+        // Explicit wants_smart signal even with marginal/no scores
+        assert_eq!(
+            apply_warm_hysteresis(
+                Role::Smart,
+                &roles,
+                &installed,
+                "Debug and refactor this distributed lock algorithm step-by-step.",
+                None,
+            ),
+            Role::Smart
+        );
+    }
+
+    #[test]
+    fn cold_start_and_non_chat_loaded_models_respect_classifier_4104() {
+        let roles = roles_pair();
+        let empty = cat(&[]);
+        assert_eq!(
+            apply_warm_hysteresis(Role::Smart, &roles, &empty, "6 * 7", None),
+            Role::Smart
+        );
+        let embed_only = cat(&[
+            ("nomic-embed", true, &["embeddings"]),
+            ("qwen-fast", false, &[]),
+            ("qwen-smart", false, &[]),
+        ]);
+        assert_eq!(
+            apply_warm_hysteresis(Role::Smart, &roles, &embed_only, "6 * 7", None),
+            Role::Smart
+        );
     }
 }

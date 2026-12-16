@@ -35,8 +35,8 @@ use axum::http::{Response, StatusCode};
 use chat_prepare::offer::{self, OfferInput, ToolTurn};
 use chat_prepare::retrieval::{self, Answer as RetrievalAnswer, Loaded};
 use chat_prepare::roles::{
-    chat_model_fallback_why, creative_move_is_free, fall_back_stale_roles, fallbacks_note,
-    fallbacks_note_with_chat, is_chat_generation_model, missing_roles, model_text,
+    apply_warm_hysteresis, chat_model_fallback_why, creative_move_is_free, fall_back_stale_roles,
+    fallbacks_note, fallbacks_note_with_chat, is_chat_generation_model, missing_roles, model_text,
     stale_roles_error, Fallback, Role,
 };
 use chat_prepare::shadow::{ShadowRetrieval, CODE_ROUTE_NOTE};
@@ -2488,6 +2488,15 @@ async fn serve(
                 Role::Fast
             };
         }
+        // #4104: prefer the already-loaded local chat model over a ~35–80 s cold swap unless the
+        // prompt clearly needs the colder role.
+        role = apply_warm_hysteresis(
+            role,
+            &roles,
+            &cat_jvalue,
+            message,
+            decided.as_ref().map(|(c, _)| c.decision.get("scores")),
+        );
         if !creative_gone
             && sampling::creative_route(Some(role.as_str()), message, &roles)
             && creative_move_is_free(&roles, role, &cat_jvalue).unwrap_or(false)
