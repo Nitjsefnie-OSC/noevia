@@ -463,8 +463,6 @@ export const NL_NL_CHAT: Record<ChatKey, string> = {
   "chat.modelUnreachable": "De lokale modelserver reageert niet.",
   "chat.openEngineToCheck": "Modellen openen",
   "chat.retryHealth": "Opnieuw proberen",
-  "chat.assistantNoConversation": "Hier is geen opgeslagen gesprek.",
-  "chat.openAssistant": "De assistent openen",
   "chat.model.sectionEveryChat": "Elke chat",
   "chat.model.thinkingLevel": "Denkniveau",
   "chat.model.favorites": "Favorieten",
