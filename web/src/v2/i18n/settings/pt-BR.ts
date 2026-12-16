@@ -177,7 +177,7 @@ export const PT_BR_SETTINGS: Record<SettingsKey, string> = {
   "settings.privacy.sensitive": "Quando uma mensagem parece sensível",
   "settings.privacy.sensitiveAsk": "Perguntar",
   "settings.privacy.sensitiveLocal": "Manter local",
-  "settings.privacy.needCloud": "Primeiro adicione um serviço de IA na nuvem em Integrações.",
+  "settings.privacy.needCloud": "Primeiro adicione um serviço de IA na nuvem em Contas e IA.",
   "settings.privacy.organising": "Organização dos chats",
   "settings.privacy.acceptTags": "Aceitar projetos e etiquetas sugeridos",
   "settings.privacy.acceptTagsHint": "Os novos chats são arquivados sem perguntar.",
