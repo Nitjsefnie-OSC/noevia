@@ -11,6 +11,7 @@ import { queueProjectChat } from '../data/new-chat';
 import { uid } from '../data/use-chat';
 import { useFeature } from '../data/features';
 import { useSpecialistRun } from '../data/use-specialist-run';
+import { fetchChatHistoryRevision } from '../../shared/api';
 import { isHiddenBackingProject, listSpecialists, readSpecialist, type Specialist, type SpecialistList } from '../../shared/specialists-api';
 import { MarkdownPreview } from '../../shared/markdown-preview';
 import { statusOf, validId } from '../lib/spaces-model';
@@ -242,6 +243,23 @@ function SpecialistRunView({ run }: { run: ReturnType<typeof useSpecialistRun> }
   );
 }
 
+/**
+ * #4079: whether the assistant's own conversation holds anything, so the page never offers to open an empty one. Read again when a run changes.
+ * A read that fails counts as 'some': the chat screen says what it finds, and a real conversation is never hidden by a passing error.
+ */
+function useConversation(chatId: string | null, runStatus: string): 'unknown' | 'none' | 'some' {
+  const [held, setHeld] = useState<'unknown' | 'none' | 'some'>('unknown');
+  useEffect(() => {
+    if (!chatId) return;
+    let live = true;
+    fetchChatHistoryRevision(chatId)
+      .then((r) => { if (live) setHeld(r.history.length ? 'some' : 'none'); })
+      .catch(() => { if (live) setHeld('some'); });
+    return () => { live = false; };
+  }, [chatId, runStatus]);
+  return held;
+}
+
 function AssistantPage({ id }: { id: string }) {
   const t = useT();
   const { on: specialistRuns } = useFeature('specialistRuns');
@@ -260,6 +278,7 @@ function AssistantPage({ id }: { id: string }) {
 
   const c = record?.specialist ?? null;
   const projectId = c?.projectId ?? null;
+  const conversation = useConversation(c?.chatId ?? null, run.status);
   // noevia-rs#896: a new chat cannot be filed in a hidden backing project (its list save would 404), so a message to such an assistant always goes to
   // its runs, which continue its ongoing conversation. The old path (a new chat in the project) is kept only for a project that is not hidden.
   const live = specialistRuns || isHiddenBackingProject(projectId);
@@ -301,7 +320,8 @@ function AssistantPage({ id }: { id: string }) {
               }}
             />
             {live && <SpecialistRunView run={run} />}
-            {c.chatId && <div><Button variant="outline" size="sm" onClick={() => go('chat', c.chatId!)}><MessageCircle /> {t('spaces.asst.openOngoing')}</Button></div>}
+            {c.chatId && conversation === 'some' && <div><Button variant="outline" size="sm" onClick={() => go('chat', c.chatId!)}><MessageCircle /> {t('spaces.asst.openOngoing')}</Button></div>}
+            {c.chatId && conversation === 'none' && <p className="text-xs text-fg-subtle">{t('spaces.asst.noConversation')}</p>}
           </>
         ) : <Notice title={t('spaces.asst.notReadyTitle')}>{t('spaces.asst.notReadyBody')}</Notice>}
       </section>

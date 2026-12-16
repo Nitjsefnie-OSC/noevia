@@ -119,6 +119,7 @@ export const NL_NL_SPACES: Record<SpacesKey, string> = {
   "spaces.asst.mayWrite": "Spaces waarin hij mag schrijven",
   "spaces.asst.spaceGone": "Een Space die er niet meer is",
   "spaces.asst.saveFailed": "Dat is niet opgeslagen. Je wijzigingen staan er nog; probeer het opnieuw.",
+  "spaces.asst.toolsPreparing": "De lijst met tools wordt nog voorbereid. Probeer het zo opnieuw.",
   "spaces.asst.deleteFailed": "De assistent kon niet worden verwijderd. Probeer het opnieuw.",
   "spaces.asst.staleDelete": "Deze assistent is ergens anders gewijzigd, dus is niet verwijderd. Controleer de instellingen en probeer het opnieuw.",
   "spaces.asst.limit": "Je hebt het maximale aantal assistenten bereikt dat een account kan hebben. Verwijder er een om ruimte te maken.",
@@ -178,4 +179,7 @@ export const NL_NL_SPACES: Record<SpacesKey, string> = {
   "spaces.asst.run.approvalDeclined": "Geweigerd.",
   "spaces.asst.run.approvalConflict": "Deze goedkeuring is al verwerkt.",
   "spaces.asst.run.approvalError": "Kon je antwoord niet verzenden. Probeer het opnieuw.",
+  "spaces.asst.noConversation": "Er is nog geen opgeslagen gesprek.",
+  "spaces.asst.tool.coreDesc": "Altijd veilige ingebouwde functies: de serverklok en het volledig lezen van de eigen bestanden van deze assistent.",
+  "spaces.asst.tool.filesDesc": "De eigen bestanden van deze assistent weergeven, lezen, doorzoeken en bewerken.",
 };

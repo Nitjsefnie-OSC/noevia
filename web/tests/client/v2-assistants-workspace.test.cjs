@@ -22,6 +22,7 @@ function hiddenWorld(flags = {}) {
   const enc = new TextEncoder();
   const handler = (rel, method, body) => {
     if (rel === '/api/features') return { flags };
+    if (rel === '/api/chats/specialist-chat-cw1/history' && method === 'GET') return { history: [{ role: 'user', content: 'Earlier note.' }], revision: 'r1' };
     if (rel === '/api/specialists/cw1/runs' && method === 'POST') return json({ run: { id: 'run-896' } }, 201);
     if (rel === '/api/specialists/cw1/runs/run-896/events' && method === 'GET') {
       const frames = [
