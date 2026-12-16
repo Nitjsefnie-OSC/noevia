@@ -30,7 +30,7 @@ export function FlowStarters({ existing, onClose, onAdded }: { existing: string[
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
-      <DialogContent className="max-h-dvh overflow-y-auto" data-flows-starters>
+      <DialogContent data-flows-starters>
         <DialogHeader>
           <DialogTitle>{t('agents.flows.starter.title')}</DialogTitle>
           <DialogDescription>{t('agents.flows.starter.hint')}</DialogDescription>

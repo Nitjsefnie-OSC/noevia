@@ -10,7 +10,6 @@ import { Card, CardHeader, CardTitle } from '../components/ui/card';
 import { Input } from '../components/ui/input';
 import { Progress } from '../components/ui/progress';
 import { Textarea } from '../components/ui/textarea';
-import { ScrollArea } from '../components/ui/scroll-area';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
@@ -190,7 +189,7 @@ export function ResearchTab({ project, initial }: { project: Project; initial: R
       <Dialog open={!!reading} onOpenChange={(o) => { if (!o) setReading(null); }}>
         <DialogContent className="max-w-chat">
           <DialogHeader><DialogTitle className="break-words">{reading ? jobTitle(reading) : ''}</DialogTitle><DialogDescription>{t('projects.research.reportDesc')}</DialogDescription></DialogHeader>
-          <ScrollArea className="max-h-96"><div className="break-words pr-3 text-sm">{reading?.result?.markdown ? <MarkdownPreview text={reading.result.markdown} /> : null}</div></ScrollArea>
+          <div className="break-words text-sm">{reading?.result?.markdown ? <MarkdownPreview text={reading.result.markdown} /> : null}</div>
         </DialogContent>
       </Dialog>
     </div>

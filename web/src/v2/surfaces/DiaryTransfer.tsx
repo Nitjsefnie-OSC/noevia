@@ -71,7 +71,7 @@ export function DiaryTransfer({ open, onOpenChange, managed, onImported }: { ope
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-sheet overflow-y-auto">
+      <DialogContent>
         <DialogHeader>
           <DialogTitle>{t('diary.tf.title')}</DialogTitle>
           <DialogDescription>{t('diary.tf.desc')}</DialogDescription>

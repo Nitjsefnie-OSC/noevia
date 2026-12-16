@@ -81,6 +81,7 @@ import '../i18n/settings';
 import { useT, type Translate, type V2Key } from '../i18n';
 import { formatCount, formatFixed } from '../i18n/format';
 import { settingsPageLabel, surfaceLabel } from '../i18n/labels';
+import { scrollPaneTo } from '../lib/scroll-pane';
 
 /** Only an administrator is offered these (the panes also render nothing for anyone else). */
 const ADMIN_ONLY = SETTINGS_ADMIN_ONLY;
@@ -504,16 +505,6 @@ function WorkspacesJumpSection() {
       </div>
     </section>
   );
-}
-
-/** Scrolls the section to the top of the pane that scrolls it, and nothing else. `scrollIntoView` also moves every clipping
- *  box above that pane, which pushed the app's header and rail off screen on `#/settings/appearance#layout`. */
-function scrollPaneTo(el: Element) {
-  let pane = el.parentElement;
-  while (pane && !/(auto|scroll)/.test(getComputedStyle(pane).overflowY)) pane = pane.parentElement;
-  if (!pane) { el.scrollIntoView?.({ block: 'start' }); return; }
-  const off = el.getBoundingClientRect().top - pane.getBoundingClientRect().top;
-  if (Math.abs(off) >= 1) pane.scrollTop += off;
 }
 
 /** How long a jump waits for its section to exist, and then holds it in place while the panes above it load. */

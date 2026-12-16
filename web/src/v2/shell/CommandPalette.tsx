@@ -138,7 +138,7 @@ export function CommandPalette() {
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogContent className="palette" data-palette="">
+      <DialogContent className="palette" data-palette="" pinnedClose={false}>
         <DialogTitle className="sr-only">{t('rail.searchChats')}</DialogTitle>
         <DialogDescription className="sr-only">{t('rail.searchLabel')}</DialogDescription>
         <label className="palette-field">

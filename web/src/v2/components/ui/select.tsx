@@ -26,7 +26,7 @@ function SelectContent({ className, children, position = 'popper', ...props }: R
         data-slot="select-content"
         position={position}
         sideOffset={6}
-        className={cn('z-overlay min-w-40 rounded-lg bg-popover p-1 text-popover-foreground shadow-overlay', className)}
+        className={cn('z-overlay max-h-(--radix-select-content-available-height) min-w-40 rounded-lg bg-popover p-1 text-popover-foreground shadow-overlay', className)}
         {...props}
       >
         <SelectPrimitive.Viewport>{children}</SelectPrimitive.Viewport>

@@ -125,7 +125,7 @@ test('the preview button keeps the file status in its name, and the dialog fits 
     assert.equal(button.getAttribute('aria-label'), null, 'an aria-label would hide the status');
     assert.ok(button.textContent.length > 'Preview notes.md'.length, button.textContent);
     await open(d, 'notes.md');
-    assert.match(dialog(d).className, /\bmax-h-dvh\b/);
+    assert.match(dialog(d).className, /\bmax-h-overlay\b/); // the shared dialog owns the height since L47
     assert.match(dialog(d).className, /\boverflow-y-auto\b/);
   });
 });
