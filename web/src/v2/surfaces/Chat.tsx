@@ -380,13 +380,16 @@ function AssistantMessage({ m, prev, last, chat, project, resetModel, contextLim
       {m.overflow && !m.error && (
         <small data-testid="overflow-notice" className="text-xs text-fg-muted">{t('chat.overflow.busyUsing', { label: m.overflow.label })}</small>
       )}
-      {(m.toolScope || m.skillScope) && !m.error && (
-        <small data-testid="tool-scope" title={t('chat.scope.title')} className="text-xs text-fg-subtle">
-          {m.toolScope && t('chat.scope.using', { tools: m.toolScope === 'all tools' ? t('chat.scope.allTools') : m.toolScopeBoxes?.length ? toolScopeText(sharedT, m.toolScopeBoxes) : m.toolScope })}
-          {m.toolScope && m.skillScope && ' · '}
-          {m.skillScope && t('chat.scope.skill', { name: m.skillScope })}
-        </small>
-      )}
+      {(m.toolScope || m.skillScope) && !m.error && (() => {
+        const ranTools = !!m.toolCalls?.some((c) => c.status !== 'denied' && c.status !== 'stopped');
+        return (
+          <small data-testid="tool-scope" title={t('chat.scope.title')} className="text-xs text-fg-subtle">
+            {m.toolScope && t(ranTools ? 'chat.scope.using' : 'chat.scope.available', { tools: m.toolScope === 'all tools' ? t('chat.scope.allTools') : m.toolScopeBoxes?.length ? toolScopeText(sharedT, m.toolScopeBoxes) : m.toolScope })}
+            {m.toolScope && m.skillScope && ' · '}
+            {m.skillScope && t('chat.scope.skill', { name: m.skillScope })}
+          </small>
+        );
+      })()}
       {!live && (() => {
         const fullInfo = replyFooterLine(m, {
           senderLabel: m.senderLabel ? senderLabelText(t, m.senderLabel) : '',
