@@ -16,12 +16,13 @@ import { displayNamer, modelDisplayName } from '../../shared/model-display-name'
 import type { InstalledModel, Project, Provider } from '../../shared/types';
 import { plainError } from '../lib/errors';
 import { engineHostName } from '../lib/machines-view';
-import { PICK_WORDS, activeProviderId, cliName, contextChoiceOffered, isCliSource, machineModels, modelSource, providerPatch } from '../lib/model-pick';
+import { PICK_WORDS, activeProviderId, cliName, contextChoiceOffered, isCliSource, machineModels, modelSource, providerPatch, type ModelSource } from '../lib/model-pick';
 import { AUTO_CHOICE, chipName, modelChoice, roleChoice, type ChatModelChoice } from '../lib/chat-model-choice';
 import { groupModels, matchesQuery, tierModel } from '../lib/model-tiers';
 import {
   buildRailProviders,
   collectUnavailableModels,
+  isLocalProviderRow,
   modelSupportsEffort,
   monogramFor,
   providerIconKey,
@@ -125,27 +126,29 @@ interface ShortcutTarget {
   select: () => void;
 }
 
-function StarToggle({ id, name, starred, isMobile = false, onToggle }: { id: string; name: string; starred: boolean; isMobile?: boolean; onToggle: (id: string) => void }) {
+function StarToggle({ id, name, starred, isMobile = false, inMenu = false, onToggle }: { id: string; name: string; starred: boolean; isMobile?: boolean; inMenu?: boolean; onToggle: (id: string) => void }) {
   const t = useT();
   return (
     <button
       type="button"
+      role={inMenu ? 'menuitemcheckbox' : undefined}
+      aria-checked={inMenu ? starred : undefined}
+      aria-pressed={inMenu ? undefined : starred}
       tabIndex={-1}
       data-tap={isMobile ? undefined : 'own'}
       data-star-toggle={id}
       data-starred={starred ? 'true' : 'false'}
-      aria-pressed={starred}
       aria-label={t(starred ? 'chat.model.starRemove' : 'chat.model.starAdd', { name })}
       title={t(starred ? 'chat.model.starRemove' : 'chat.model.starAdd', { name })}
       onClick={(e) => { e.stopPropagation(); onToggle(id); }}
       onKeyDown={(e) => {
         if (e.key === 'ArrowLeft') {
-          const row = e.currentTarget.closest('.group')?.querySelector<HTMLElement>('[role="menuitemradio"], button:not([data-star-toggle])');
+          const row = e.currentTarget.closest('[data-model-row-group]')?.querySelector<HTMLElement>('[role="menuitemradio"], [data-model-row]');
           if (row) { e.preventDefault(); e.stopPropagation(); row.focus(); }
         }
       }}
       className={cn(
-        'inline-flex shrink-0 items-center justify-center rounded-sm text-fg-subtle transition-opacity duration-instant hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+        'model-picker-star inline-flex shrink-0 items-center justify-center rounded-sm text-fg-subtle transition-opacity duration-instant hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
         isMobile
           ? cn('size-11 opacity-100', starred && 'text-brand')
           : cn(
@@ -169,7 +172,6 @@ function UnavailableRows({ items }: { items: readonly UnavailableModelItem[] }) 
         <div
           key={item.id}
           role="note"
-          aria-disabled="true"
           data-model-unavailable={item.id}
           title={`${item.name} — ${item.reason}`}
           className="flex min-w-0 items-center gap-2 rounded-md px-2 py-1 text-left opacity-70"
@@ -280,7 +282,7 @@ function ChatModelRows({
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     const active = document.activeElement as HTMLElement | null;
     if (e.key === 'ArrowRight' && active) {
-      const star = active.closest('.group')?.querySelector<HTMLElement>('[data-star-toggle]');
+      const star = active.closest('[data-model-row-group]')?.querySelector<HTMLElement>('[data-star-toggle]');
       if (star && star !== active) {
         e.preventDefault();
         star.focus();
@@ -298,7 +300,7 @@ function ChatModelRows({
     const keys = ['ArrowDown', 'ArrowUp', 'Home', 'End'];
     if (!keys.includes(e.key)) return;
     const items = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('[role="menuitemradio"], [role="menuitem"]'));
-    const rowEl = active?.closest('.group')?.querySelector<HTMLElement>('[role="menuitemradio"], [role="menuitem"]') ?? active;
+    const rowEl = active?.closest('[data-model-row-group]')?.querySelector<HTMLElement>('[role="menuitemradio"], [role="menuitem"]') ?? active;
     const at = items.indexOf(rowEl as HTMLElement);
     if (!items.length) return;
     e.preventDefault();
@@ -307,7 +309,7 @@ function ChatModelRows({
   };
 
   const rowBtn = cn(
-    'flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-left outline-none focus-visible:bg-hover focus-visible:ring-2 focus-visible:ring-ring',
+    'model-picker-row-btn flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-left outline-none focus-visible:bg-hover focus-visible:ring-2 focus-visible:ring-ring',
     isMobile ? 'min-h-11 py-2' : 'min-h-8 py-1',
   );
   const rowWrap = 'group flex items-center gap-0.5 rounded-md hover:bg-hover focus-within:bg-hover';
@@ -318,7 +320,7 @@ function ChatModelRows({
     <>
     <div role="menu" aria-label={t('chat.model.title')} data-model-list onKeyDown={onKeyDown} className="flex flex-col gap-0.5">
       {showAuto && (
-        <div className={rowWrap}>
+        <div role="none" data-model-row-group className={rowWrap}>
           <button
             type="button"
             role="menuitemradio"
@@ -340,9 +342,9 @@ function ChatModelRows({
 
       {roleList.length > 0 && (
         <div role="group" aria-label={t('chat.model.roles')} data-model-roles className="flex flex-col gap-0.5 pt-1">
-          <p aria-hidden className="sticky top-0 bg-popover px-2 py-0.5 text-xs font-medium text-fg-subtle">{t('chat.model.roles')}</p>
+          <p role="none" aria-hidden className="sticky top-0 bg-popover px-2 py-0.5 text-xs font-medium text-fg-subtle">{t('chat.model.roles')}</p>
           {roleList.map((r) => (
-            <div key={r.id} className={rowWrap}>
+            <div key={r.id} role="none" data-model-row-group className={rowWrap}>
               <button
                 type="button"
                 role="menuitemradio"
@@ -374,7 +376,7 @@ function ChatModelRows({
         const hint = shortcutMap.get(m.name);
         const isFav = favorites.includes(m.name);
         return (
-          <div key={m.name} className={rowWrap}>
+          <div key={m.name} role="none" data-model-row-group className={rowWrap}>
             <button
               type="button"
               role="menuitemradio"
@@ -395,17 +397,17 @@ function ChatModelRows({
               {checked && <Check data-model-check aria-hidden className="size-3.5 shrink-0 text-brand" />}
               {!isMobile && hint !== undefined && <kbd aria-hidden data-shortcut-hint={hint} className="model-picker-kbd">⌘{hint}</kbd>}
             </button>
-            <StarToggle id={m.name} name={label} starred={isFav} isMobile={isMobile} onToggle={onToggleFavorite} />
+            <StarToggle id={m.name} name={label} starred={isFav} isMobile={isMobile} inMenu onToggle={onToggleFavorite} />
           </div>
         );
       })}
 
       {cloudList.length > 0 && (
         <div role="group" aria-label={t('chat.model.cloud')} data-model-cloud className="flex flex-col gap-0.5 pt-1">
-          <p aria-hidden className="px-2 text-xs font-medium text-fg-subtle">{t('chat.model.cloud')}</p>
-          <p data-cloud-note className="px-2 pb-0.5 text-xs text-fg-subtle">{t('chat.model.cloudNote')}</p>
-          {cloudList.some((g) => g.subscription === 'claude') && <p data-cli-note="claude" className="px-2 pb-0.5 text-xs text-fg-subtle">{t('chat.model.claudeNote')}</p>}
-          {cloudList.some((g) => g.subscription === 'codex') && <p data-cli-note="codex" className="px-2 pb-0.5 text-xs text-fg-subtle">{t('chat.model.codexNote')}</p>}
+          <p role="none" aria-hidden className="px-2 text-xs font-medium text-fg-subtle">{t('chat.model.cloud')}</p>
+          <p role="none" data-cloud-note className="px-2 pb-0.5 text-xs text-fg-subtle">{t('chat.model.cloudNote')}</p>
+          {cloudList.some((g) => g.subscription === 'claude') && <p role="none" data-cli-note="claude" className="px-2 pb-0.5 text-xs text-fg-subtle">{t('chat.model.claudeNote')}</p>}
+          {cloudList.some((g) => g.subscription === 'codex') && <p role="none" data-cli-note="codex" className="px-2 pb-0.5 text-xs text-fg-subtle">{t('chat.model.codexNote')}</p>}
           {cloudList.flatMap((g) => {
             const prov = providers.find((p) => p.id === g.providerId);
             const icon = providerIconKey(prov);
@@ -414,7 +416,7 @@ function ChatModelRows({
               const hint = shortcutMap.get(m.id);
               const isFav = favorites.includes(m.id);
               return (
-                <div key={m.id} className={rowWrap}>
+                <div key={m.id} role="none" data-model-row-group className={rowWrap}>
                   <button
                     type="button"
                     role="menuitemradio"
@@ -434,7 +436,7 @@ function ChatModelRows({
                     {checked && <Check data-model-check aria-hidden className="size-3.5 shrink-0 text-brand" />}
                     {!isMobile && hint !== undefined && <kbd aria-hidden data-shortcut-hint={hint} className="model-picker-kbd">⌘{hint}</kbd>}
                   </button>
-                  <StarToggle id={m.id} name={m.name} starred={isFav} isMobile={isMobile} onToggle={onToggleFavorite} />
+                  <StarToggle id={m.id} name={m.name} starred={isFav} isMobile={isMobile} inMenu onToggle={onToggleFavorite} />
                 </div>
               );
             });
@@ -443,18 +445,20 @@ function ChatModelRows({
       )}
 
       {onClear && choice && (
-        <button
-          type="button"
-          role="menuitem"
-          tabIndex={-1}
-          onClick={onClear}
-          className={cn(
-            'mt-1 flex w-full items-center rounded-md border-t border-border px-2 text-left text-sm text-fg-muted hover:bg-hover hover:text-fg focus-visible:bg-hover',
-            isMobile ? 'min-h-11 py-2' : 'min-h-8 py-1.5',
-          )}
-        >
-          {t('chat.model.useProject', { name: projectName ?? t('chat.model.auto') })}
-        </button>
+        <div role="none" data-model-row-group>
+          <button
+            type="button"
+            role="menuitem"
+            tabIndex={-1}
+            onClick={onClear}
+            className={cn(
+              'model-picker-row-btn mt-1 flex w-full items-center rounded-md border-t border-border px-2 text-left text-sm text-fg-muted hover:bg-hover hover:text-fg focus-visible:bg-hover',
+              isMobile ? 'min-h-11 py-2' : 'min-h-8 py-1.5',
+            )}
+          >
+            {t('chat.model.useProject', { name: projectName ?? t('chat.model.auto') })}
+          </button>
+        </div>
       )}
     </div>
 
@@ -616,7 +620,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     machineModels: otherMachines,
     providers,
     providerStatus,
-    cliProviders,
+    cliProviders: project && !override ? [] : cliProviders,
     cloud,
     includeCloud,
     includeHosted: !!project && !override,
@@ -646,14 +650,25 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     return project && project.routing === 'manual' && project.model ? project.model : null;
   }, [perChat, override, chatModel, project]);
 
+  const overrideSource: ModelSource = useMemo(() => {
+    if (!override || !chatModel.choice) return source;
+    if (chatModel.choice.routing === 'manual' && isCloudModel(chatModel.choice.model)) {
+      const rest = chatModel.choice.model.slice('provider:'.length);
+      const slash = rest.indexOf('/');
+      const rowId = slash > 0 ? rest.slice(0, slash) : rest;
+      return modelSource(providers.find((p) => p.id === rowId));
+    }
+    return 'local';
+  }, [override, chatModel, source, providers]);
+
   const showEffort = useMemo(() => modelSupportsEffort({
-    source: perChat ? 'local' : source,
+    source: perChat ? 'local' : overrideSource,
     selectedModelId: activeSelectedId,
     models,
     providers,
     activeProviderId: providerId,
     reasoningMode: effort?.mode ?? null,
-  }), [perChat, source, activeSelectedId, models, providers, providerId, effort]);
+  }), [perChat, overrideSource, activeSelectedId, models, providers, providerId, effort]);
 
   const activeListed = !activeSelectedId || isCloudModel(activeSelectedId) || (models?.some((m) => m.name === activeSelectedId) ?? false);
   const activeModelShortName = !activeListed
@@ -661,6 +676,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     : activeSelectedId
       ? (isCloudModel(activeSelectedId) ? cloudChipName(activeSelectedId) : labelFor(activeSelectedId))
       : t('chat.model.auto');
+  const effortScopeLabel = override ? (project?.name || t('chat.model.sectionProject')) : activeModelShortName;
 
   // Build ordered shortcut map (⌘1…⌘9) for visible selectable models in the center list.
   const { shortcutTargets, shortcutMap } = useMemo(() => {
@@ -676,7 +692,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
           targets.push({ id: m.name, select: () => { chatModel?.onChoose(modelChoice(m.name)); onDone(); } });
         }
       }
-      if (perChat && railFilter !== 'local') {
+      if ((perChat || override) && railFilter !== 'local') {
         for (const g of cloud) {
           if (railFilter !== 'all' && railFilter !== 'favorites' && railFilter !== g.providerId) continue;
           for (const m of g.models) {
@@ -710,7 +726,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     }
   };
 
-  const localProviderId = providers.find((p) => p.isDefault || p.managed)?.id || 'default';
+  const localProviderId = providers.find((p) => p.isDefault)?.id || providers.find((p) => isLocalProviderRow(p))?.id || 'default';
   const activeProjectRailId = source === 'local' ? 'local' : providerId;
   const isRailSelected = (entryId: string) => (project && !override
     ? railFilter !== 'favorites' && activeProjectRailId === entryId
@@ -767,7 +783,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   }, [unavailable, query]);
 
   const rowBtn = cn(
-    'flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-left outline-none focus-visible:bg-hover disabled:opacity-60',
+    'model-picker-row-btn flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-left outline-none focus-visible:bg-hover disabled:opacity-60',
     isMobile ? 'min-h-11 py-2' : 'min-h-8 py-1',
   );
 
@@ -776,9 +792,10 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
       {!project && !perChat && <p className="px-2 pb-1 text-xs text-fg-subtle">{t('chat.model.freeChats')}</p>}
       {project && <ProviderChoice providers={providers} value={providerId} busy={busy} engineHost={engineHost} onPick={(id) => void save(providerPatch(providers, id, source), false)} />}
       {project && isCliSource(source) && <p data-cli-note={source} className="px-2 pb-1.5 text-xs text-fg-muted">{source === 'codex' ? t('chat.model.codexNote') : t('chat.model.claudeNote')}</p>}
-      {!perChat && (
+      {!perChat && (!query.trim() || t('chat.model.auto').toLowerCase().includes(query.trim().toLowerCase()) || t('chat.model.autoHint').toLowerCase().includes(query.trim().toLowerCase())) && (
         <button
           type="button"
+          data-model-row
           disabled={!project || busy}
           onClick={() => void pickModel(null)}
           title={`${t('chat.model.auto')} — ${t('chat.model.autoHint')}`}
@@ -802,11 +819,12 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
         const hasVision = tiered.badges.includes('vision');
         const facts = modelFacts(m, t, paramsOf(m.name));
         const checked = !auto && project?.model === m.name;
-        const hint = shortcutMap.get(m.name);
+        const hint = override ? undefined : shortcutMap.get(m.name);
         const isFav = favorites.includes(m.name);
         return (
           <div
             key={m.name}
+            data-model-row-group
             onKeyDown={(e) => {
               const active = document.activeElement as HTMLElement | null;
               if (e.key === 'ArrowRight' && active && !active.hasAttribute('data-star-toggle')) {
@@ -823,6 +841,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
           >
             <button
               type="button"
+              data-model-row
               data-fav-id={m.name}
               disabled={!project || busy}
               onClick={() => void pickModel(m.name)}
@@ -859,10 +878,10 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
         onChange={(e) => setQuery(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === 'ArrowDown') {
-            const first = e.currentTarget.closest('[data-model-picker-center]')?.querySelector<HTMLElement>('[role="menuitemradio"], [role="menuitem"]');
+            const first = e.currentTarget.closest('[data-model-picker-center]')?.querySelector<HTMLElement>('[role="menuitemradio"], [role="menuitem"], [data-model-row]');
             if (first) { e.preventDefault(); first.focus(); }
           } else if (e.key === 'Enter' && query.trim()) {
-            const first = e.currentTarget.closest('[data-model-picker-center]')?.querySelector<HTMLElement>('[role="menuitemradio"]:not([disabled])');
+            const first = e.currentTarget.closest('[data-model-picker-center]')?.querySelector<HTMLElement>('[role="menuitemradio"]:not([disabled]), [data-model-row]:not([disabled])');
             if (first) { e.preventDefault(); first.click(); }
           }
         }}
@@ -947,11 +966,11 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     <div data-effort-column className={isMobile ? 'shrink-0 border-t border-border px-3 py-2' : 'model-picker-effort'}>
       <div className={isMobile ? 'flex items-baseline justify-between gap-2 pb-1' : 'model-picker-effort-head'}>
         <span className="text-xs font-medium text-fg-muted">{t('chat.model.thinkingLevel')}</span>
-        <span className="max-w-24 truncate text-xs text-fg-subtle" title={activeModelShortName}>{activeModelShortName}</span>
+        <span className="max-w-24 truncate text-xs text-fg-subtle" title={effortScopeLabel}>{effortScopeLabel}</span>
       </div>
       <div className={cn('flex flex-col gap-1', isMobile ? '' : 'p-2')}>
         {project ? (
-          <p className="px-1 text-xs text-fg-subtle">{t('chat.model.effort')}</p>
+          <p className="px-1 text-xs text-fg-subtle">{override ? `${t('chat.model.sectionProject')} · ${t('chat.model.effort')}` : t('chat.model.effort')}</p>
         ) : (
           <div className="px-1 pb-0.5">
             <h3 className="text-xs font-semibold text-fg">{t('chat.model.sectionEveryChat')}</h3>

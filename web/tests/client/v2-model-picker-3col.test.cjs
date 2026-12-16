@@ -259,7 +259,7 @@ test('unavailable local and cloud models render disabled with their reasons', as
     await openPicker(d);
     const rows = d.qa('[data-model-unavailable]');
     assert.equal(rows.length, 3, 'failed local model, failed cloud model, and down provider all shown');
-    assert.ok(rows.every((r) => r.getAttribute('aria-disabled') === 'true'));
+    assert.ok(rows.every((r) => r.getAttribute('role') === 'note' && r.getAttribute('aria-disabled') === null));
     const text = rows.map((r) => r.textContent).join(' | ');
     assert.match(text, /Synth-Broken-7B/);
     assert.match(text, /Out of memory on card/);
@@ -387,7 +387,8 @@ test('all provider kinds: API-key, custom-endpoint, signed-in subscriptions (Cla
     for (const uid of ['provider-plain-off:api-key-1/api-gated', 'provider-project-only:custom-ep-1', 'provider-project-only:chatgpt-acct', 'provider-project-only:claude-cli', 'provider-project-only:codex-cli', 'provider-project-only:agy-cli']) {
       const el = d.q(`[data-model-unavailable="${uid}"]`);
       assert.ok(el, `disabled row present for ${uid}`);
-      assert.equal(el.getAttribute('aria-disabled'), 'true');
+      assert.equal(el.getAttribute('role'), 'note');
+      assert.equal(el.getAttribute('aria-disabled'), null, 'role=note must not carry aria-disabled');
       assert.match(el.textContent, /Coming to plain chats/);
     }
     await d.click(customReadyRow);
@@ -505,5 +506,112 @@ test('project thinking level uses project.reasoningEffort ?? default instead of 
     await openPicker(d, { project: projUnset, onChoose: null });
     assert.equal(d.q('[data-effort-option="default"]').getAttribute('aria-pressed'), 'true', 'unset project shows Auto even when global effort is high');
     assert.equal(d.q('[data-effort-option="high"]').getAttribute('aria-pressed'), 'false', 'global high effort does not override unset project Auto');
+  });
+});
+
+test('MED-1: project chat override gives ⌘ hints to This chat (including cloud) and never to Project default rows', async () => {
+  const proj = { id: 'p1', name: 'Desk', goal: '', instructions: '', memories: [], files: [], chats: [], routing: 'auto', model: null, provider: 'default', reasoningEffort: null, createdAt: 1, updatedAt: 1 };
+  const picks = [];
+  const w = world({ project: proj });
+  await withDom(server, { hash: '#/chat/pc1', handler: w.handler }, async (d) => {
+    await openPicker(d, { project: proj, choice: null, onChoose: (c) => picks.push(c), onClear: () => {} });
+    const chatSection = d.q('section');
+    const projectGroup = d.q('[role="group"][aria-labelledby$="-project"]');
+    assert.ok(chatSection && projectGroup, 'both This chat and Project default sections exist');
+    assert.equal(projectGroup.querySelectorAll('[data-shortcut-hint]').length, 0, 'Project default rows must not render ⌘ shortcut hints in override mode');
+    const chatHints = [...chatSection.querySelectorAll('[data-shortcut-hint]')].map((el) => el.textContent.trim());
+    assert.deepEqual(chatHints, ['⌘1', '⌘2', '⌘3', '⌘4', '⌘5'], 'This chat shows ⌘ hints for both local and cloud rows');
+    const cloudHint = chatSection.querySelector('[data-model-cloud-row="provider:prov-alpha/alpha-think"] [data-shortcut-hint]');
+    assert.equal(cloudHint?.textContent.trim(), '⌘3', 'cloud row in override mode gets ⌘3 hint');
+    // Pressing Meta+3 selects the cloud override for This chat without saving to project config
+    const grid = d.q('.model-picker-grid');
+    await d.act(async () => {
+      grid.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: '3', metaKey: true, bubbles: true, cancelable: true }));
+    });
+    await d.settle(50);
+    assert.deepEqual(picks.at(-1), { routing: 'manual', model: 'provider:prov-alpha/alpha-think' });
+    assert.equal(w.puts.length, 0, '⌘ shortcut in override mode does not mutate project config');
+  });
+});
+
+test('MED-2: role=menu contains valid ARIA children (StarToggle is menuitemcheckbox with aria-checked, notes/wrappers are role=none)', async () => {
+  const subProviders = [
+    ...PROVIDERS,
+    { id: 'claude-cli', label: 'Claude', kind: 'claude-cli', enabled: true, plainChat: true },
+  ];
+  await withDom(server, { hash: '#/chat', handler: world({ providers: subProviders }).handler }, async (d) => {
+    await openPicker(d);
+    const menu = d.q('[role="menu"]');
+    assert.ok(menu, 'menu exists');
+    const stars = [...menu.querySelectorAll('[data-star-toggle]')];
+    assert.ok(stars.length >= 3, 'star toggles rendered inside menu');
+    for (const s of stars) {
+      assert.equal(s.getAttribute('role'), 'menuitemcheckbox', 'StarToggle inside menu uses role=menuitemcheckbox');
+      assert.ok(s.getAttribute('aria-checked') === 'true' || s.getAttribute('aria-checked') === 'false', 'StarToggle uses aria-checked');
+      assert.equal(s.getAttribute('aria-pressed'), null, 'StarToggle inside menu omits aria-pressed');
+    }
+    const cloudNote = menu.querySelector('[data-cloud-note]');
+    const cliNote = menu.querySelector('[data-cli-note="claude"]');
+    assert.equal(cloudNote?.getAttribute('role'), 'none', 'cloud note uses role=none inside menu group');
+    assert.equal(cliNote?.getAttribute('role'), 'none', 'CLI note uses role=none inside menu group');
+    // Every direct child of role="menu" must be role=none, role=group, or a valid menuitem* role
+    for (const child of [...menu.children]) {
+      const r = child.getAttribute('role');
+      assert.ok(['none', 'presentation', 'group', 'menuitem', 'menuitemradio', 'menuitemcheckbox'].includes(r), `direct menu child has valid role (got ${r})`);
+    }
+  });
+});
+
+test('LOW-1, LOW-2, LOW-3, LOW-4, LOW-5: override effort source/scope, noevia-engine local id, project-home CLI hiding, search ArrowDown/Enter, Use-project group guard', async () => {
+  // LOW-2: local provider identified by driver="noevia-engine" (not isDefault/managed)
+  const engineProviders = [
+    { id: 'local-eng', label: 'Local engine', driver: 'noevia-engine', enabled: true },
+    { id: 'prov-alpha', label: 'Alpha Cloud', driver: 'cloud', enabled: true },
+  ];
+  const projCloud = { id: 'p1', name: 'Desk', goal: '', instructions: '', memories: [], files: [], chats: [], routing: 'manual', model: 'alpha-think', provider: 'prov-alpha', reasoningEffort: null, createdAt: 1, updatedAt: 1 };
+  const cli = [{ cli: 'agy', title: 'Gemini', via: 'cli', installed: true, version: '1.0', state: 'signed_in', plan: 'Ultra', email: null, checkedAt: 1, canSignIn: false, loginId: null }];
+  const wEngine = world({ project: projCloud, providers: engineProviders, cliProviders: cli });
+  await withDom(server, { hash: '#/projects/p1', handler: wEngine.handler }, async (d) => {
+    await openPicker(d, { project: projCloud, onChoose: null });
+    // LOW-3: CLI with no row in providers is omitted on project home
+    assert.equal(d.q('[data-rail-item="agy-cli"]'), null, 'CLI without provider row is hidden on project home');
+    await d.click(d.q('[data-rail-item="local"]'));
+    await d.settle(100);
+    assert.equal(wEngine.puts.at(-1)?.provider, 'local-eng', 'Local rail button saves driver=noevia-engine provider id');
+  });
+
+  // LOW-4: ArrowDown & Enter from search work on project home plain buttons
+  const projLocal = { id: 'p1', name: 'Desk', goal: '', instructions: '', memories: [], files: [], chats: [], routing: 'auto', model: null, provider: 'default', reasoningEffort: null, createdAt: 1, updatedAt: 1 };
+  const wHome = world({ project: projLocal });
+  await withDom(server, { hash: '#/projects/p1', handler: wHome.handler }, async (d) => {
+    await openPicker(d, { project: projLocal, onChoose: null });
+    const search = d.q('[data-slot="popover-content"] input[type="search"]');
+    await d.setValue(search, 'Synth-Plain-8B');
+    await d.settle(50);
+    await d.act(async () => {
+      search.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+    });
+    assert.ok(d.w.document.activeElement?.hasAttribute('data-model-row'), 'ArrowDown from search focuses project-home model row');
+    await d.act(async () => {
+      search.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    });
+    await d.settle(100);
+    assert.equal(wHome.puts.at(-1)?.model, 'Synth-Plain-8B', 'Enter from search selects project-home model row');
+  });
+
+  // LOW-1 & LOW-5: override on a CLI project choosing a local reasoning model shows effort + project scope, and Use project is wrapped in data-model-row-group
+  const cliProviders = [
+    ...PROVIDERS,
+    { id: 'claude-cli', label: 'Claude', kind: 'claude-cli', enabled: true },
+  ];
+  const projCli = { id: 'p1', name: 'Kitchen', goal: '', instructions: '', memories: [], files: [], chats: [], routing: 'manual', model: 'claude-cli', provider: 'claude-cli', reasoningEffort: null, createdAt: 1, updatedAt: 1 };
+  await withDom(server, { hash: '#/chat/pc1', handler: world({ project: projCli, providers: cliProviders }).handler }, async (d) => {
+    await openPicker(d, { project: projCli, choice: { routing: 'manual', model: 'Synth-Think-35B' }, onChoose: () => {}, onClear: () => {} });
+    const effortCol = d.q('[data-effort-column]');
+    assert.ok(effortCol, 'effort column shows when overriding a CLI project with a local reasoning model');
+    assert.match(effortCol.textContent, /Kitchen/, 'effort header reflects project scope');
+    assert.match(effortCol.textContent, /Project default/, 'effort caption reflects project scope');
+    const useProj = d.q('[role="menuitem"]');
+    assert.ok(useProj?.closest('[data-model-row-group]'), 'Use project button is wrapped in data-model-row-group');
   });
 });

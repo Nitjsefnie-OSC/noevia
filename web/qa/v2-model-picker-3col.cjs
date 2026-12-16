@@ -260,6 +260,49 @@ async function runMobile(browser, base, name, viewport, scheme) {
   await ctx.close();
 }
 
+async function runTabletTouch(browser, base) {
+  const tag = 'tablet-820x1180-touch-dark';
+  const { ctx, p, errors } = await openChat(browser, base, { viewport: { width: 820, height: 1180 }, hasTouch: true, isMobile: true, colorScheme: 'dark' }, true);
+  await p.locator('button[aria-label^="Model "]').first().tap();
+  const pop = p.locator('[data-slot="popover-content"]').first();
+  await pop.waitFor({ state: 'visible', timeout: 10000 });
+  await p.waitForTimeout(350);
+  await shot(p, RSI ? '820x1180-tablet-touch-dark' : 'after-tablet-820x1180-dark');
+
+  const rects = await measureDesktopRects(p);
+  check(!!rects.pop && rects.pop.height <= 420 && rects.pop.height <= 1180, `${tag}: popover height ${rects.pop?.height}px bounded`);
+  check(!rects.nav || !rects.pop || rects.pop.top >= rects.nav.bottom - 1, `${tag}: clears top chrome (pop.top=${rects.pop?.top}, nav.bottom=${rects.nav?.bottom})`);
+  const noComp = !rects.composer || !rects.pop || rects.pop.bottom <= rects.composer.top + 1 || rects.pop.top >= rects.composer.bottom - 1;
+  check(noComp, `${tag}: clears composer (pop=${rects.pop?.top}..${rects.pop?.bottom}, composer=${rects.composer?.top}..${rects.composer?.bottom})`);
+  check((await overflow(p)) <= 0, `${tag}: no sideways scroll`);
+
+  const touchCheck = await p.evaluate(() => {
+    const popEl = document.querySelector('[data-slot="popover-content"]');
+    if (!popEl) return { count: 0, offenders: ['missing popover'], stars: [] };
+    const els = [...popEl.querySelectorAll('button, input, select, [role="menuitemradio"], [role="menuitemcheckbox"], [role="menuitem"]')]
+      .filter((e) => e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden' && getComputedStyle(e).display !== 'none');
+    const offenders = [];
+    for (const e of els) {
+      const b = e.getBoundingClientRect();
+      const h = Math.round(b.height);
+      const w = Math.round(b.width);
+      const isIcon = e.hasAttribute('data-rail-item') || e.hasAttribute('data-rail-add') || e.hasAttribute('data-star-toggle');
+      if (h < 44 || (isIcon && w < 44)) {
+        offenders.push(`${e.tagName.toLowerCase()}[${e.getAttribute('aria-label') || e.getAttribute('data-rail-item') || e.getAttribute('data-star-toggle') || e.type || ''}] ${w}x${h}`);
+      }
+    }
+    const stars = [...popEl.querySelectorAll('[data-star-toggle]')].map((e) => {
+      const b = e.getBoundingClientRect();
+      return { w: Math.round(b.width), h: Math.round(b.height), opacity: parseFloat(getComputedStyle(e).opacity) };
+    });
+    return { count: els.length, offenders, stars };
+  });
+  check(touchCheck.count > 0 && touchCheck.offenders.length === 0, `${tag}: every interactive control >= 44px on coarse-pointer tablet (${touchCheck.count} checked, offenders: ${touchCheck.offenders.join(', ') || 'none'})`);
+  check(touchCheck.stars.length > 0 && touchCheck.stars.every((s) => s.w >= 44 && s.h >= 44 && s.opacity >= 0.9), `${tag}: stars always visible & >= 44x44 (${JSON.stringify(touchCheck.stars[0])})`);
+  check(errors.length === 0, `${tag}: no pageerrors (${errors.join('; ')})`);
+  await ctx.close();
+}
+
 async function runShortPopover(browser, base) {
   const { ctx, p, errors } = await openChat(browser, base, { viewport: { width: 800, height: 320 }, colorScheme: 'dark' }, false);
   await p.locator('button[aria-label^="Model "]').first().click();
@@ -394,6 +437,7 @@ async function runRsiMatrix(browser, base) {
     await runMobile(browser, base, 'mobile-390x844', { width: 390, height: 844 }, 'light');
     await runMobile(browser, base, 'mobile-320x568', { width: 320, height: 568 }, 'dark');
     await runMobile(browser, base, 'landscape-568x320', { width: 568, height: 320 }, 'dark');
+    await runTabletTouch(browser, base);
     await runShortPopover(browser, base);
     if (RSI) await runRsiMatrix(browser, base);
   } catch (e) {
