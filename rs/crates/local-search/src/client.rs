@@ -1,25 +1,72 @@
-//! HTTP adapter orchestrating SearXNG metasearch, Crawl4AI fetch-and-clean, HTML sanitization,
-//! and local CPU reranking into the canonical Noevia web-search result shape.
+//! HTTP adapter orchestrating SearXNG metasearch (`POST`), DNS-resolved SSRF URL validation,
+//! Crawl4AI fetch-and-clean, `html5ever` text extraction, and local CPU reranking into the
+//! canonical Noevia web-search result shape.
 
 use crate::rerank::{lexical_rerank_scores, tei_rerank};
 use crate::sanitize::{frame_untrusted_text, strip_html, truncate_chars};
 use crate::{
     Config, DegradedNotes, ExtractResponse, SearchError, SearchRequest, SearchResponse,
-    SearchResult, CRAWL4AI_BODY_CAP_BYTES, HARD_MAX_EXCERPT_CHARS, HARD_MAX_RESULTS,
-    HARD_MAX_TOTAL_CHARS, MAX_CRAWL_CANDIDATES, MAX_QUERY_CHARS, MAX_TITLE_CHARS,
+    SearchResult, CRAWL4AI_BODY_CAP_BYTES, DNS_LOOKUP_TIMEOUT_MS, HARD_MAX_EXCERPT_CHARS,
+    HARD_MAX_RESULTS, HARD_MAX_TOTAL_CHARS, MAX_CRAWL_CANDIDATES, MAX_QUERY_CHARS, MAX_TITLE_CHARS,
     SEARXNG_BODY_CAP_BYTES,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use ssrf_policy::{addresses_public, check_url, Kind, Mode};
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
+use std::net::IpAddr;
+use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Duration;
 use url::Url;
 
+/// Async DNS resolver abstraction used by [`validate_public_url_with_dns`] so production uses
+/// `tokio::net::lookup_host` and tests can inject deterministic DNS answers.
+pub trait DnsResolver: Send + Sync {
+    fn resolve<'a>(
+        &'a self,
+        host: &'a str,
+        port: u16,
+    ) -> Pin<Box<dyn Future<Output = Vec<IpAddr>> + Send + 'a>>;
+}
+
+/// Default production DNS resolver backed by `tokio::net::lookup_host` with a bounded timeout.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SystemDnsResolver;
+
+impl DnsResolver for SystemDnsResolver {
+    fn resolve<'a>(
+        &'a self,
+        host: &'a str,
+        port: u16,
+    ) -> Pin<Box<dyn Future<Output = Vec<IpAddr>> + Send + 'a>> {
+        Box::pin(async move {
+            let fut = tokio::net::lookup_host((host, port));
+            match tokio::time::timeout(Duration::from_millis(DNS_LOOKUP_TIMEOUT_MS), fut).await {
+                Ok(Ok(addrs)) => addrs.map(|sa| sa.ip()).collect(),
+                _ => Vec::new(),
+            }
+        })
+    }
+}
+
 /// Provider adapter for the self-hosted SearXNG + Crawl4AI + CPU reranker stack.
-#[derive(Debug, Clone)]
+///
+/// Build once and reuse across requests so the internal `reqwest::Client` connection pool is shared.
+#[derive(Clone)]
 pub struct LocalSearchProvider {
     config: Config,
     http: reqwest::Client,
+    resolver: Arc<dyn DnsResolver>,
+}
+
+impl std::fmt::Debug for LocalSearchProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LocalSearchProvider")
+            .field("config", &self.config)
+            .finish()
+    }
 }
 
 #[derive(Deserialize)]
@@ -41,10 +88,27 @@ struct SearxngItem {
 }
 
 #[derive(Serialize)]
+struct Crawl4aiBrowserConfig<'a> {
+    user_agent: &'a str,
+    text_mode: bool,
+}
+
+#[derive(Serialize)]
+struct Crawl4aiCrawlerConfig {
+    cache_mode: &'static str,
+    word_count_threshold: u32,
+    page_timeout: u64,
+    follow_redirects: bool,
+    max_content_length: usize,
+}
+
+#[derive(Serialize)]
 struct Crawl4aiRequest<'a> {
     urls: &'a [String],
     cache_mode: &'static str,
     word_count_threshold: u32,
+    browser_config: Crawl4aiBrowserConfig<'a>,
+    crawler_config: Crawl4aiCrawlerConfig,
 }
 
 #[derive(Deserialize)]
@@ -110,19 +174,29 @@ struct Candidate {
 }
 
 impl LocalSearchProvider {
-    /// Build a provider from a validated [`Config`].
+    /// Build a reusable provider from a validated [`Config`] using [`SystemDnsResolver`].
     ///
-    /// Configures the HTTP client with:
-    /// - redirects disabled (`Policy::none()`) to prevent redirect-based SSRF;
-    /// - cookie store disabled (`cookie_store(false)`);
-    /// - generic non-identifying `User-Agent`.
+    /// Configures the HTTP client with redirects disabled (`Policy::none()`), no cookie store
+    /// (not compiled in), and the generic non-identifying `User-Agent`.
     pub fn new(config: Config) -> Result<Self, SearchError> {
+        Self::with_resolver(config, Arc::new(SystemDnsResolver))
+    }
+
+    /// Build a reusable provider with a custom [`DnsResolver`] (for deterministic SSRF tests).
+    pub fn with_resolver(
+        config: Config,
+        resolver: Arc<dyn DnsResolver>,
+    ) -> Result<Self, SearchError> {
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .user_agent(config.user_agent.clone())
             .build()
             .map_err(|_| SearchError::Transport)?;
-        Ok(Self { config, http })
+        Ok(Self {
+            config,
+            http,
+            resolver,
+        })
     }
 
     /// Borrow the active configuration.
@@ -130,7 +204,8 @@ impl LocalSearchProvider {
         &self.config
     }
 
-    /// Run a local web search: SearXNG -> URL hygiene -> Crawl4AI -> HTML strip -> CPU rerank -> cap.
+    /// Run a local web search: SearXNG (`POST`) -> DNS SSRF guard -> Crawl4AI -> `html5ever` ->
+    /// CPU rerank -> count & size caps.
     pub async fn search(&self, req: &SearchRequest) -> Result<SearchResponse, SearchError> {
         if !self.config.enabled {
             return Err(SearchError::Disabled);
@@ -152,7 +227,7 @@ impl LocalSearchProvider {
             .config
             .max_excerpt_chars
             .clamp(64, HARD_MAX_EXCERPT_CHARS);
-        let max_total_chars = self.config.max_total_chars.clamp(256, HARD_MAX_TOTAL_CHARS);
+        let max_total_chars = self.config.max_total_chars.clamp(1, HARD_MAX_TOTAL_CHARS);
 
         let raw_items = self.query_searxng(searxng_base, &clean_query).await?;
         if raw_items.is_empty() {
@@ -170,7 +245,9 @@ impl LocalSearchProvider {
 
         for (idx, item) in raw_items.into_iter().enumerate() {
             let trimmed_url = item.url.trim();
-            if trimmed_url.is_empty() || !is_allowed_public_url(trimmed_url) {
+            if trimmed_url.is_empty()
+                || !validate_public_url_with_dns(trimmed_url, self.resolver.as_ref()).await
+            {
                 continue;
             }
             if !seen_urls.insert(trimmed_url.to_owned()) {
@@ -222,7 +299,7 @@ impl LocalSearchProvider {
             }
         };
 
-        // Strip HTML from EVERY title and excerpt (both crawled passages and SearXNG snippets).
+        // Extract plain text via html5ever on EVERY title and excerpt.
         let mut prepared: Vec<(usize, String, String, String, f64)> =
             Vec::with_capacity(candidates.len());
         let mut rerank_docs: Vec<String> = Vec::with_capacity(candidates.len());
@@ -333,10 +410,10 @@ impl LocalSearchProvider {
             .as_deref()
             .ok_or(SearchError::Unconfigured)?;
         let target = raw_url.trim();
-        if !is_allowed_public_url(target) {
+        if !validate_public_url_with_dns(target, self.resolver.as_ref()).await {
             return Err(SearchError::InvalidUrl);
         }
-        let max_total_chars = self.config.max_total_chars.clamp(256, HARD_MAX_TOTAL_CHARS);
+        let max_total_chars = self.config.max_total_chars.clamp(1, HARD_MAX_TOTAL_CHARS);
         let urls = vec![target.to_owned()];
         let crawled = self.fetch_crawl4ai(crawl_base, &urls).await?;
         let raw_content = crawled.get(target).cloned().unwrap_or_default();
@@ -353,17 +430,21 @@ impl LocalSearchProvider {
         base_url: &str,
         query: &str,
     ) -> Result<Vec<SearxngItem>, SearchError> {
-        let mut url = Url::parse(&format!("{}/search", base_url.trim_end_matches('/')))
-            .map_err(|_| SearchError::Unconfigured)?;
-        url.query_pairs_mut()
+        let endpoint = format!("{}/search", base_url.trim_end_matches('/'));
+        let form_body = url::form_urlencoded::Serializer::new(String::new())
             .append_pair("q", query)
             .append_pair("format", "json")
-            .append_pair("safesearch", "0");
+            .append_pair("safesearch", "0")
+            .finish();
 
+        // Use POST with form-encoded body (SearXNG privacy default) so query text never appears
+        // in HTTP request lines or proxy/access URL logs.
         let bytes = read_capped_response(
             self.http
-                .get(url)
+                .post(&endpoint)
+                .header("content-type", "application/x-www-form-urlencoded")
                 .header("accept", "application/json")
+                .body(form_body)
                 .send(),
             self.config.searxng_timeout,
             SEARXNG_BODY_CAP_BYTES,
@@ -384,10 +465,24 @@ impl LocalSearchProvider {
             return Ok(HashMap::new());
         }
         let endpoint = format!("{}/crawl", base_url.trim_end_matches('/'));
+        let page_timeout = u64::try_from(self.config.crawl_timeout.as_millis())
+            .unwrap_or(8_000)
+            .clamp(500, 15_000);
         let payload = Crawl4aiRequest {
             urls,
             cache_mode: "bypass",
             word_count_threshold: 10,
+            browser_config: Crawl4aiBrowserConfig {
+                user_agent: &self.config.user_agent,
+                text_mode: true,
+            },
+            crawler_config: Crawl4aiCrawlerConfig {
+                cache_mode: "bypass",
+                word_count_threshold: 10,
+                page_timeout,
+                follow_redirects: false,
+                max_content_length: CRAWL4AI_BODY_CAP_BYTES,
+            },
         };
         let payload_bytes =
             serde_json::to_vec(&payload).map_err(|_| SearchError::MalformedResponse)?;
@@ -423,7 +518,7 @@ async fn read_capped_response<F>(
     cap_bytes: usize,
 ) -> Result<Vec<u8>, SearchError>
 where
-    F: std::future::Future<Output = Result<reqwest::Response, reqwest::Error>>,
+    F: Future<Output = Result<reqwest::Response, reqwest::Error>>,
 {
     let run = async {
         let mut res = fut.await.map_err(|_| SearchError::Transport)?;
@@ -446,10 +541,36 @@ where
         .map_err(|_| SearchError::Timeout)?
 }
 
-/// Public-URL guard using Noevia's `ssrf-policy` crate (`Mode::Fetch`): refuses non-http(s),
-/// userinfo credentials, loopback/private/link-local/metadata IPs, and blocked metadata hostnames.
-pub fn is_allowed_public_url(raw: &str) -> bool {
-    ssrf_policy::check_url(raw, ssrf_policy::Mode::Fetch, false).is_ok()
+/// Public-URL guard using `ssrf-policy` (`Mode::Fetch`) PLUS DNS resolution:
+/// 1. Validates scheme (`http`/`https` only), port (80/443 only), no credentials, no blocked hostnames.
+/// 2. If host is an IP literal, verifies it is public.
+/// 3. If host is a domain name, resolves DNS via `resolver` and verifies EVERY resolved address
+///    is public (`ssrf_policy::addresses_public`), blocking loopback, RFC1918, link-local/metadata,
+///    CGNAT (RFC 6598 shared address space), and IPv6 ULA/link-local before handing the URL to Crawl4AI.
+pub async fn validate_public_url_with_dns(raw: &str, resolver: &dyn DnsResolver) -> bool {
+    let Ok(parsed) = Url::parse(raw) else {
+        return false;
+    };
+    let port = match parsed.port_or_known_default() {
+        Some(80) => 80,
+        Some(443) => 443,
+        _ => return false,
+    };
+    match check_url(raw, Mode::Fetch, false) {
+        Ok(accepted) => match accepted.kind {
+            Kind::Ip => true,
+            Kind::Name => {
+                let addrs = resolver.resolve(&accepted.host, port).await;
+                if addrs.is_empty() {
+                    return false;
+                }
+                let as_strings: Vec<String> = addrs.iter().map(ToString::to_string).collect();
+                let refs: Vec<&str> = as_strings.iter().map(String::as_str).collect();
+                addresses_public(&refs)
+            }
+        },
+        Err(_) => false,
+    }
 }
 
 impl SearchResponse {
@@ -460,12 +581,15 @@ impl SearchResponse {
             .unwrap_or_else(|_| r#"{"query":"","provider":"local-search","results":[]}"#.to_owned())
     }
 
-    /// Render the tool-facing text wrapped inside Noevia's `<untrusted ...>` boundary, capped to
-    /// `max_total_chars`.
+    /// Render the tool-facing text wrapped inside Noevia's `<untrusted ...>` boundary, honoring
+    /// caller `max_total_chars` caps down to 1 character (including values < 256).
     pub fn to_framed_tool_text(&self, max_total_chars: usize) -> String {
-        let cap = max_total_chars.clamp(256, HARD_MAX_TOTAL_CHARS);
+        let cap = max_total_chars.clamp(1, HARD_MAX_TOTAL_CHARS);
         let inner = if self.results.is_empty() {
-            format!("No web search results found for \"{}\".", self.query)
+            truncate_chars(
+                &format!("No web search results found for \"{}\".", self.query),
+                cap,
+            )
         } else {
             truncate_chars(&self.to_provider_json(), cap)
         };
@@ -474,15 +598,19 @@ impl SearchResponse {
 }
 
 impl ExtractResponse {
-    /// Render the extracted page text wrapped inside Noevia's `<untrusted ...>` boundary.
+    /// Render the extracted page text wrapped inside Noevia's `<untrusted ...>` boundary, honoring
+    /// caller `max_total_chars` caps down to 1 character (including values < 256).
     pub fn to_framed_tool_text(&self, max_total_chars: usize) -> String {
-        let cap = max_total_chars.clamp(256, HARD_MAX_TOTAL_CHARS);
+        let cap = max_total_chars.clamp(1, HARD_MAX_TOTAL_CHARS);
         let label = Url::parse(&self.url)
             .ok()
             .and_then(|u| u.host_str().map(str::to_owned))
             .unwrap_or_else(|| crate::PROVIDER_ID.to_owned());
         let body = if self.content.is_empty() {
-            format!("No readable content extracted from {}.", self.url)
+            truncate_chars(
+                &format!("No readable content extracted from {}.", self.url),
+                cap,
+            )
         } else {
             truncate_chars(&self.content, cap)
         };

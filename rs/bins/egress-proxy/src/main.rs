@@ -30,9 +30,9 @@ use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use egress::GrantKey;
+use egress::{Grant, GrantKey};
 use egress_proxy::control::{engine::Engine, keyfile::KeyFile};
-use egress_proxy::{parse_grants, stderr_log, KeySource, Limits, ProxyBuilder};
+use egress_proxy::{parse_grants_with_options, stderr_log, KeySource, Limits, ProxyBuilder};
 use std::{path::PathBuf, sync::Arc};
 
 struct NativeProfile {
@@ -40,9 +40,16 @@ struct NativeProfile {
     uid: u32,
     gid: u32,
 }
+struct IngressForward {
+    listen: SocketAddr,
+    upstream: String,
+}
 struct Args {
     native: Option<NativeProfile>,
     grants: Option<String>,
+    static_grant: Option<Grant>,
+    allow_public_any: bool,
+    ingress: Option<IngressForward>,
     key: Option<KeySource>,
     listen: SocketAddr,
     max_connections: usize,
@@ -71,10 +78,19 @@ fn parse_options(args: Vec<String>, env: &impl Fn(&str) -> Option<String>) -> Re
     let mut max_connections = env("CODE_EGRESS_MAX_CONNECTIONS");
     let mut per_task = env("CODE_EGRESS_MAX_CONNECTIONS_PER_TASK");
     let mut tunnel_idle = env("CODE_EGRESS_TUNNEL_IDLE_MS");
+    let mut allow_public_any = env("CODE_EGRESS_ALLOW_PUBLIC_ANY").as_deref() == Some("1");
+    let static_token = env("CODE_EGRESS_STATIC_TOKEN").filter(|v| !v.is_empty());
+    let static_task = env("CODE_EGRESS_STATIC_TASK").filter(|v| !v.trim().is_empty());
+    let static_domains = env("CODE_EGRESS_STATIC_DOMAINS").filter(|v| !v.trim().is_empty());
+    let static_public_any = env("CODE_EGRESS_STATIC_PUBLIC_ANY").as_deref() == Some("1");
+    let ingress_bind = env("CODE_EGRESS_INGRESS_BIND").filter(|v| !v.trim().is_empty());
+    let ingress_port = env("CODE_EGRESS_INGRESS_PORT").filter(|v| !v.trim().is_empty());
+    let ingress_upstream = env("CODE_EGRESS_INGRESS_UPSTREAM").filter(|v| !v.trim().is_empty());
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--native-control-v1" => native = true,
+            "--allow-public-any" => allow_public_any = true,
             "--control-key-file" => control_path = Some(value(&mut it)?),
             "--control-key-uid" => control_uid = Some(value(&mut it)?),
             "--control-key-gid" => control_gid = Some(value(&mut it)?),
@@ -100,7 +116,18 @@ fn parse_options(args: Vec<String>, env: &impl Fn(&str) -> Option<String>) -> Re
     }
     let raw_key = env("CODE_EGRESS_GRANT_KEY").filter(|v| !v.trim().is_empty());
     let profile = if native {
-        if grants.is_some() || key_file.is_some() || raw_key.is_some() {
+        if grants.is_some()
+            || key_file.is_some()
+            || raw_key.is_some()
+            || allow_public_any
+            || static_token.is_some()
+            || static_task.is_some()
+            || static_domains.is_some()
+            || static_public_any
+            || ingress_bind.is_some()
+            || ingress_port.is_some()
+            || ingress_upstream.is_some()
+        {
             return Err("native control refuses legacy grants and keys".into());
         }
         let path = PathBuf::from(control_path.ok_or("missing native control key file")?);
@@ -128,7 +155,76 @@ fn parse_options(args: Vec<String>, env: &impl Fn(&str) -> Option<String>) -> Re
                 .transpose()?,
         }
     };
-    if profile.is_none() && grants.is_none() && key.is_none() {
+    let static_grant = if let Some(tok) = static_token {
+        if tok.len() < 16 || tok.bytes().any(|c| c.is_ascii_control() || c == b' ') {
+            return Err(
+                "static grant token must be at least 16 printable bytes without spaces".into(),
+            );
+        }
+        let task_id = static_task
+            .ok_or("CODE_EGRESS_STATIC_TASK is required with CODE_EGRESS_STATIC_TOKEN")?
+            .trim()
+            .to_owned();
+        if static_public_any && !allow_public_any {
+            return Err(
+                "CODE_EGRESS_STATIC_PUBLIC_ANY requires CODE_EGRESS_ALLOW_PUBLIC_ANY=1".into(),
+            );
+        }
+        let domains: Vec<String> = static_domains
+            .map(|s| {
+                s.split(',')
+                    .map(|d| d.trim().to_owned())
+                    .filter(|d| !d.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if static_public_any && !domains.is_empty() {
+            return Err(
+                "CODE_EGRESS_STATIC_PUBLIC_ANY cannot be combined with CODE_EGRESS_STATIC_DOMAINS"
+                    .into(),
+            );
+        }
+        if !static_public_any && domains.is_empty() {
+            return Err("static grant requires CODE_EGRESS_STATIC_DOMAINS or CODE_EGRESS_STATIC_PUBLIC_ANY=1".into());
+        }
+        Some(Grant {
+            token: tok,
+            task_id,
+            domains,
+            idle_ttl_ms: 0,
+            public_any: static_public_any,
+            no_expire: true,
+        })
+    } else if static_task.is_some() || static_domains.is_some() || static_public_any {
+        return Err("CODE_EGRESS_STATIC_TOKEN is required for static env grants".into());
+    } else {
+        None
+    };
+    let ingress = match (ingress_bind, ingress_port, ingress_upstream) {
+        (None, None, None) => None,
+        (Some(ibind), Some(iport), Some(iup)) => {
+            let resolved = resolve_bind(ibind.trim())?;
+            let addr_str = if resolved.contains(':') {
+                format!("[{}]:{}", resolved, iport.trim())
+            } else {
+                format!("{}:{}", resolved, iport.trim())
+            };
+            let listen = addr_str
+                .parse::<SocketAddr>()
+                .map_err(|_| "invalid ingress listen address")?;
+            Some(IngressForward {
+                listen,
+                upstream: iup.trim().to_owned(),
+            })
+        }
+        _ => {
+            return Err(
+                "CODE_EGRESS_INGRESS_BIND, CODE_EGRESS_INGRESS_PORT and CODE_EGRESS_INGRESS_UPSTREAM must all be set together"
+                    .into(),
+            )
+        }
+    };
+    if profile.is_none() && grants.is_none() && key.is_none() && static_grant.is_none() {
         return Err("no grants: no grant authority configured".into());
     }
     let listen = match listen {
@@ -183,6 +279,9 @@ fn parse_options(args: Vec<String>, env: &impl Fn(&str) -> Option<String>) -> Re
     Ok(Args {
         native: profile,
         grants,
+        static_grant,
+        allow_public_any,
+        ingress,
         key,
         listen,
         max_connections,
@@ -300,11 +399,11 @@ fn main() -> ExitCode {
         };
         return runtime.block_on(run_native(args, profile));
     }
-    let grants = match &args.grants {
+    let mut grants = match &args.grants {
         None => Vec::new(),
         Some(path) => match std::fs::read_to_string(path)
             .map_err(|e| format!("grants file {path:?}: {e}"))
-            .and_then(|t| parse_grants(&t))
+            .and_then(|t| parse_grants_with_options(&t, args.allow_public_any))
         {
             Ok(g) => g,
             Err(e) => {
@@ -313,8 +412,12 @@ fn main() -> ExitCode {
             }
         },
     };
+    if let Some(sg) = args.static_grant {
+        grants.push(sg);
+    }
     let sweep_every = grants
         .iter()
+        .filter(|g| !g.no_expire && g.idle_ttl_ms > 0)
         .map(|g| g.idle_ttl_ms)
         .min()
         .unwrap_or(60_000)
@@ -364,9 +467,145 @@ fn main() -> ExitCode {
                 sweeper.sweep();
             }
         });
+        if let Some(ingress) = args.ingress {
+            let ingress_listener = match tokio::net::TcpListener::bind(ingress.listen).await {
+                Ok(l) => l,
+                Err(e) => {
+                    eprintln!(
+                        "{}",
+                        serde_json::json!({ "event": "egress.ingress_bind_failed", "error": e.to_string() })
+                    );
+                    return ExitCode::FAILURE;
+                }
+            };
+            tokio::spawn(serve_crawl_ingress(ingress_listener, ingress.upstream));
+        }
         proxy.serve(listener).await;
         ExitCode::SUCCESS
     })
+}
+
+const INGRESS_BODY_CAP: usize = 4 * 1024 * 1024;
+
+/// Single-upstream ingress reverse proxy for isolated `crawl4ai`: binds exclusively to the
+/// web-facing internal network alias and forwards ONLY `POST /crawl` and `GET /health` to the
+/// fixed `crawl4ai` upstream on the crawl-only bridge.
+async fn serve_crawl_ingress(listener: tokio::net::TcpListener, upstream: String) {
+    use http_body_util::{BodyExt, Full, Limited};
+    use hyper::body::{Bytes, Incoming};
+    use hyper::server::conn::http1 as server_http1;
+    use hyper::service::service_fn;
+    use hyper::{Method, Request, Response, StatusCode};
+    use hyper_util::rt::TokioIo;
+
+    let upstream = Arc::new(upstream);
+    loop {
+        let Ok((stream, _)) = listener.accept().await else {
+            continue;
+        };
+        let upstream = upstream.clone();
+        tokio::spawn(async move {
+            let io = TokioIo::new(stream);
+            let svc = service_fn(move |req: Request<Incoming>| {
+                let upstream = upstream.clone();
+                async move {
+                    let allowed = (req.method() == Method::POST && req.uri().path() == "/crawl")
+                        || (req.method() == Method::GET && req.uri().path() == "/health");
+                    if !allowed {
+                        let mut r = Response::new(Full::new(Bytes::from_static(b"not found")));
+                        *r.status_mut() = StatusCode::NOT_FOUND;
+                        return Ok::<_, std::convert::Infallible>(r);
+                    }
+                    let method = req.method().clone();
+                    let path = req
+                        .uri()
+                        .path_and_query()
+                        .map(|pq| pq.as_str().to_owned())
+                        .unwrap_or_else(|| "/".to_owned());
+                    let content_type = req.headers().get(hyper::header::CONTENT_TYPE).cloned();
+                    let accept = req.headers().get(hyper::header::ACCEPT).cloned();
+                    let body = match Limited::new(req.into_body(), INGRESS_BODY_CAP)
+                        .collect()
+                        .await
+                    {
+                        Ok(collected) => collected.to_bytes(),
+                        Err(_) => {
+                            let mut r =
+                                Response::new(Full::new(Bytes::from_static(b"body too large")));
+                            *r.status_mut() = StatusCode::PAYLOAD_TOO_LARGE;
+                            return Ok(r);
+                        }
+                    };
+                    let conn = match tokio::net::TcpStream::connect(upstream.as_str()).await {
+                        Ok(s) => s,
+                        Err(_) => {
+                            let mut r = Response::new(Full::new(Bytes::from_static(
+                                b"upstream unavailable",
+                            )));
+                            *r.status_mut() = StatusCode::BAD_GATEWAY;
+                            return Ok(r);
+                        }
+                    };
+                    let Ok((mut sender, driver)) =
+                        hyper::client::conn::http1::handshake(TokioIo::new(conn)).await
+                    else {
+                        let mut r = Response::new(Full::new(Bytes::from_static(
+                            b"upstream handshake failed",
+                        )));
+                        *r.status_mut() = StatusCode::BAD_GATEWAY;
+                        return Ok(r);
+                    };
+                    tokio::spawn(async move {
+                        let _ = driver.await;
+                    });
+                    let mut out_req = Request::builder()
+                        .method(method)
+                        .uri(path)
+                        .header(hyper::header::HOST, upstream.as_str());
+                    if let Some(ct) = content_type {
+                        out_req = out_req.header(hyper::header::CONTENT_TYPE, ct);
+                    }
+                    if let Some(ac) = accept {
+                        out_req = out_req.header(hyper::header::ACCEPT, ac);
+                    }
+                    let Ok(out_req) = out_req.body(Full::new(body)) else {
+                        let mut r = Response::new(Full::new(Bytes::from_static(b"bad request")));
+                        *r.status_mut() = StatusCode::BAD_REQUEST;
+                        return Ok(r);
+                    };
+                    let Ok(up_res) = sender.send_request(out_req).await else {
+                        let mut r = Response::new(Full::new(Bytes::from_static(
+                            b"upstream request failed",
+                        )));
+                        *r.status_mut() = StatusCode::BAD_GATEWAY;
+                        return Ok(r);
+                    };
+                    let status = up_res.status();
+                    let up_ct = up_res.headers().get(hyper::header::CONTENT_TYPE).cloned();
+                    let up_body = match Limited::new(up_res.into_body(), INGRESS_BODY_CAP)
+                        .collect()
+                        .await
+                    {
+                        Ok(c) => c.to_bytes(),
+                        Err(_) => {
+                            let mut r = Response::new(Full::new(Bytes::from_static(
+                                b"upstream body too large",
+                            )));
+                            *r.status_mut() = StatusCode::BAD_GATEWAY;
+                            return Ok(r);
+                        }
+                    };
+                    let mut resp = Response::new(Full::new(up_body));
+                    *resp.status_mut() = status;
+                    if let Some(ct) = up_ct {
+                        resp.headers_mut().insert(hyper::header::CONTENT_TYPE, ct);
+                    }
+                    Ok(resp)
+                }
+            });
+            let _ = server_http1::Builder::new().serve_connection(io, svc).await;
+        });
+    }
 }
 
 #[cfg(test)]
@@ -498,5 +737,66 @@ mod tests {
         )
         .ok();
         assert!(parsed.is_some_and(|a| a.native.is_none() && a.grants.is_some()));
+    }
+
+    #[test]
+    fn static_public_any_requires_explicit_opt_in_and_strong_token() {
+        // Without CODE_EGRESS_ALLOW_PUBLIC_ANY=1, static publicAny is refused.
+        assert!(options(
+            &["--listen", "127.0.0.1:1"],
+            &[
+                ("CODE_EGRESS_STATIC_TOKEN", "strong-crawl-token-0123456789"),
+                ("CODE_EGRESS_STATIC_TASK", "crawl4ai"),
+                ("CODE_EGRESS_STATIC_PUBLIC_ANY", "1"),
+            ]
+        )
+        .is_err());
+
+        // Short token is refused fail-closed.
+        assert!(options(
+            &["--listen", "127.0.0.1:1"],
+            &[
+                ("CODE_EGRESS_ALLOW_PUBLIC_ANY", "1"),
+                ("CODE_EGRESS_STATIC_TOKEN", "too-short"),
+                ("CODE_EGRESS_STATIC_TASK", "crawl4ai"),
+                ("CODE_EGRESS_STATIC_PUBLIC_ANY", "1"),
+            ]
+        )
+        .is_err());
+
+        // With explicit opt-in and strong token, yields non-expiring public_any grant.
+        let parsed = options(
+            &["--listen", "127.0.0.1:1"],
+            &[
+                ("CODE_EGRESS_ALLOW_PUBLIC_ANY", "1"),
+                ("CODE_EGRESS_STATIC_TOKEN", "strong-crawl-token-0123456789"),
+                ("CODE_EGRESS_STATIC_TASK", "crawl4ai"),
+                ("CODE_EGRESS_STATIC_PUBLIC_ANY", "1"),
+            ],
+        )
+        .ok();
+        assert!(parsed.is_some_and(|a| a.allow_public_any
+            && a.static_grant
+                .is_some_and(|g| g.public_any && g.no_expire && g.task_id == "crawl4ai")));
+    }
+
+    #[test]
+    fn static_domain_grant_from_env_never_expires() {
+        let parsed = options(
+            &["--listen", "127.0.0.1:1"],
+            &[
+                ("CODE_EGRESS_STATIC_TOKEN", "strong-searx-token-0123456789"),
+                ("CODE_EGRESS_STATIC_TASK", "searxng"),
+                (
+                    "CODE_EGRESS_STATIC_DOMAINS",
+                    "duckduckgo.com, wikipedia.org",
+                ),
+            ],
+        )
+        .ok();
+        assert!(parsed.is_some_and(|a| !a.allow_public_any
+            && a.static_grant.is_some_and(|g| !g.public_any
+                && g.no_expire
+                && g.domains == vec!["duckduckgo.com", "wikipedia.org"])));
     }
 }

@@ -84,6 +84,8 @@ fn grant(domains: &[&str], ttl: u64) -> Grant {
         task_id: "task-synthetic-1".into(),
         domains: domains.iter().map(|d| (*d).to_owned()).collect(),
         idle_ttl_ms: ttl,
+        public_any: false,
+        no_expire: false,
     }
 }
 
@@ -923,6 +925,8 @@ fn second_task() -> Grant {
         task_id: "task-synthetic-2".into(),
         domains: vec!["allowed.test".into()],
         idle_ttl_ms: 60_000,
+        public_any: false,
+        no_expire: false,
     }
 }
 
@@ -1039,4 +1043,102 @@ async fn finished_plain_requests_release_their_task_slot() {
         }
         assert!(ok, "request {i} never got a slot");
     }
+}
+
+#[test]
+fn parse_grants_rejects_public_any_by_default_and_accepts_with_opt_in() {
+    let raw =
+        r#"{"token":"tok-public-any-0123456789","task":"crawl4ai","publicAny":true,"static":true}"#;
+    assert!(
+        egress_proxy::parse_grants(raw).is_err(),
+        "default parse_grants must reject publicAny"
+    );
+    let parsed = egress_proxy::parse_grants_with_options(raw, true).unwrap();
+    assert_eq!(parsed.len(), 1);
+    assert!(parsed[0].public_any);
+    assert!(parsed[0].no_expire);
+    assert!(parsed[0].domains.is_empty());
+}
+
+#[tokio::test]
+async fn public_any_grant_allows_public_pins_dns_blocks_private_cgnat_and_never_expires() {
+    let (up_addr, _seen) = http_upstream().await;
+    let public_grant = Grant {
+        token: TOKEN.into(),
+        task_id: "crawl4ai".into(),
+        domains: vec![],
+        idle_ttl_ms: 0,
+        public_any: true,
+        no_expire: true,
+    };
+    let h = start(
+        vec![public_grant],
+        vec![
+            vec![ip("93.184.216.34")],
+            vec![ip("100.64.0.1")], // host-hygiene: allow cgnat-tailnet -- SSRF CGNAT test fixture
+            vec![ip("169.254.169.254")], // host-hygiene: allow link-local-ula -- SSRF test fixture
+            vec![ip("10.0.0.5")],   // host-hygiene: allow private-ipv4 -- SSRF test fixture
+            vec![ip("127.0.0.1")],
+            vec![ip("93.184.216.34")],
+        ],
+        Some(up_addr),
+        Limits::default(),
+    )
+    .await;
+
+    // Public host on port 80 is allowed and pinned to the resolved public IP.
+    let ok = roundtrip(
+        h.addr,
+        &format!(
+            "GET http://docs.example.test/page HTTP/1.1\r\nHost: docs.example.test\r\n{}Connection: close\r\n\r\n",
+            auth(TOKEN)
+        ),
+    )
+    .await;
+    assert!(ok.starts_with("HTTP/1.1 200 "), "expected 200, got: {ok}");
+    assert_eq!(
+        h.connector.asked.lock().unwrap().first().copied(),
+        Some(SocketAddr::new(ip("93.184.216.34"), 80))
+    );
+
+    // CGNAT, link-local metadata, RFC1918, loopback, non-80/443 port, and localhost are refused.
+    for target in [
+        "cgnat.example.test:443",
+        "meta.example.test:80",
+        "lan.example.test:443",
+        "loop.example.test:443",
+        "badport.example.test:8080",
+        "localhost:443",
+    ] {
+        let resp = roundtrip(
+            h.addr,
+            &format!(
+                "CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n{}\r\n",
+                auth(TOKEN)
+            ),
+        )
+        .await;
+        assert!(
+            resp.starts_with("HTTP/1.1 403 "),
+            "{target} must be refused with 403, got: {resp}"
+        );
+    }
+
+    // Static grant survives a 1-year idle jump and sweep without expiring.
+    h.clock
+        .0
+        .fetch_add(365 * 24 * 60 * 60 * 1_000, Ordering::SeqCst);
+    h.proxy.sweep();
+    let still_ok = roundtrip(
+        h.addr,
+        &format!(
+            "GET http://still-live.example.test/ HTTP/1.1\r\nHost: still-live.example.test\r\n{}Connection: close\r\n\r\n",
+            auth(TOKEN)
+        ),
+    )
+    .await;
+    assert!(
+        still_ok.starts_with("HTTP/1.1 200 "),
+        "static grant must not idle-expire, got: {still_ok}"
+    );
 }

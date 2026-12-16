@@ -1,18 +1,17 @@
 //! Self-hosted web search sidecar hook (`local-search` crate: SearXNG + Crawl4AI + CPU TEI reranker).
 //!
 //! Switch: `NOEVIA_FEATURE_LOCAL_SEARCH` (default OFF).
-//! - While OFF: `POST /v1/local-search/tool` answers `404` and existing external web-search routing is
-//!   completely untouched.
+//! - While OFF: `POST /v1/local-search/tool` answers `404`, no sidecar URLs are parsed, no
+//!   `reqwest::Client` is allocated, and existing external web-search routing is untouched.
 //! - While ON: `POST /v1/local-search/tool` (protected by the internal store secret, same as
 //!   `/v1/kiwix/tool`) executes `web_search`/`tavily_search` and `fetch_url`/`tavily_extract`
-//!   against the local sidecars, stripping HTML and framing every excerpt as `<untrusted>`.
-//!   If the sidecar is unconfigured or fails, the response reports `fallback` according to
-//!   `LOCAL_SEARCH_FALLBACK_EXTERNAL` (default `false`: fail closed so queries are never silently
-//!   sent to an external provider without operator opt-in).
+//!   using a single shared [`LocalSearchProvider`] (reusing one `reqwest::Client`) stored on
+//!   [`crate::App`].
 
 use crate::App;
+pub use ::local_search::LocalSearchProvider;
+use ::local_search::{Config, SearchRequest};
 use axum::{body::Body, http::StatusCode, response::Response};
-use local_search::{Config, LocalSearchProvider, SearchRequest};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -58,8 +57,10 @@ fn json_reply(status: StatusCode, body: Value) -> Response<Body> {
     res
 }
 
-/// Execute one internal tool op (`POST /v1/local-search/tool`) against `config`.
-pub async fn run(config: &Config, raw: &[u8]) -> (StatusCode, Value) {
+/// Execute one internal tool op (`POST /v1/local-search/tool`) using an already-built
+/// [`LocalSearchProvider`] (reusing its `reqwest::Client`).
+pub async fn run_with_provider(provider: &LocalSearchProvider, raw: &[u8]) -> (StatusCode, Value) {
+    let config = provider.config();
     if !config.enabled {
         return (
             StatusCode::NOT_FOUND,
@@ -87,19 +88,6 @@ pub async fn run(config: &Config, raw: &[u8]) -> (StatusCode, Value) {
         .cap
         .unwrap_or(config.max_total_chars)
         .min(config.max_total_chars);
-
-    let provider = match LocalSearchProvider::new(config.clone()) {
-        Ok(p) => p,
-        Err(err) => {
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                json!({
-                    "error": err.code(),
-                    "fallback": config.fallback_to_external,
-                }),
-            )
-        }
-    };
 
     match req.name.as_str() {
         "web_search" | "tavily_search" => {
@@ -198,6 +186,7 @@ pub async fn run(config: &Config, raw: &[u8]) -> (StatusCode, Value) {
 }
 
 /// Internal store-authenticated entry point for `POST /v1/local-search/tool`.
+/// Reuses one `LocalSearchProvider` (and its `reqwest::Client`) cached in `app.local_search`.
 pub async fn internal_op(app: Option<Arc<App>>, raw: &[u8]) -> Response<Body> {
     let Some(app) = app else {
         return json_reply(
@@ -205,7 +194,26 @@ pub async fn internal_op(app: Option<Arc<App>>, raw: &[u8]) -> Response<Body> {
             json!({ "error": "local search is disabled" }),
         );
     };
-    let (status, body) = run(&app.config.local_search.config, raw).await;
+    let config = &app.config.local_search.config;
+    if !config.enabled {
+        return json_reply(
+            StatusCode::NOT_FOUND,
+            json!({ "error": "local search is disabled" }),
+        );
+    }
+    let provider = app
+        .local_search
+        .get_or_init(|| LocalSearchProvider::new(config.clone()).ok().map(Arc::new));
+    let Some(provider) = provider.as_ref() else {
+        return json_reply(
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({
+                "error": "transport",
+                "fallback": config.fallback_to_external,
+            }),
+        );
+    };
+    let (status, body) = run_with_provider(provider, raw).await;
     json_reply(status, body)
 }
 
@@ -213,10 +221,26 @@ pub async fn internal_op(app: Option<Arc<App>>, raw: &[u8]) -> Response<Body> {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
-    use axum::http::header;
-    use axum::routing::{get, post};
+    use axum::http::{header, Request};
+    use axum::routing::post;
     use axum::Router;
+    use local_search::DnsResolver;
+    use std::future::Future;
+    use std::net::{IpAddr, Ipv4Addr};
+    use std::pin::Pin;
     use tokio::net::TcpListener;
+    use tower::ServiceExt;
+
+    struct PublicTestDns;
+    impl DnsResolver for PublicTestDns {
+        fn resolve<'a>(
+            &'a self,
+            _host: &'a str,
+            _port: u16,
+        ) -> Pin<Box<dyn Future<Output = Vec<IpAddr>> + Send + 'a>> {
+            Box::pin(async { vec![IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))] })
+        }
+    }
 
     fn json_ok(val: Value) -> (StatusCode, [(header::HeaderName, &'static str); 1], String) {
         (
@@ -236,10 +260,78 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn http_layer_requires_store_token_401_and_flag_off_404() {
+        let dir = tempfile::tempdir().unwrap();
+        let secret = "synthetic-store-secret-0123456789abcdef";
+        let store = crate::project_store::Store {
+            data_dir: dir.path().to_path_buf(),
+            token: Arc::from(secret),
+            switch: server_store::RustProjects::owned(),
+            start_id: Arc::from("test-start"),
+        };
+        let app_router = crate::project_store::router_with_app(store, None, None);
+
+        // Missing token -> 401 Unauthorized.
+        let missing = app_router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/local-search/tool")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"name":"web_search","arguments":{"query":"rust"}}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(missing.status(), StatusCode::UNAUTHORIZED);
+
+        // Wrong token -> 401 Unauthorized.
+        let wrong = app_router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/local-search/tool")
+                    .header(
+                        crate::project_store::TOKEN_HEADER,
+                        "wrong-secret-0123456789abcdef012345",
+                    )
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"name":"web_search","arguments":{"query":"rust"}}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+
+        // Valid token with no enabled app (flag off) -> 404 Not Found.
+        let ok_auth_flag_off = app_router
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/local-search/tool")
+                    .header(crate::project_store::TOKEN_HEADER, secret)
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"name":"web_search","arguments":{"query":"rust"}}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok_auth_flag_off.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
     async fn flag_off_returns_404() {
-        let cfg = Config::default();
-        let (status, _) = run(
-            &cfg,
+        let provider = LocalSearchProvider::new(Config::default()).unwrap();
+        let (status, _) = run_with_provider(
+            &provider,
             br#"{"name":"web_search","arguments":{"query":"rust"}}"#,
         )
         .await;
@@ -248,33 +340,39 @@ mod tests {
 
     #[tokio::test]
     async fn flag_on_unconfigured_returns_503_and_bad_json_returns_400() {
-        let cfg = Config {
+        let provider = LocalSearchProvider::new(Config {
             enabled: true,
             ..Config::default()
-        };
-        assert_eq!(run(&cfg, b"{").await.0, StatusCode::BAD_REQUEST);
+        })
+        .unwrap();
         assert_eq!(
-            run(&cfg, br#"{"name":"web_search","cap":0}"#).await.0,
+            run_with_provider(&provider, b"{").await.0,
             StatusCode::BAD_REQUEST
         );
-        let (status, body) = run(
-            &cfg,
+        assert_eq!(
+            run_with_provider(&provider, br#"{"name":"web_search","cap":0}"#)
+                .await
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+        let (status, body) = run_with_provider(
+            &provider,
             br#"{"name":"web_search","arguments":{"query":"rust"}}"#,
         )
         .await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(body["fallback"], false);
         assert_eq!(
-            run(&cfg, br#"{"name":"unrelated_tool","arguments":{}}"#).await,
+            run_with_provider(&provider, br#"{"name":"unrelated_tool","arguments":{}}"#).await,
             (StatusCode::OK, json!({ "text": null }))
         );
     }
 
     #[tokio::test]
-    async fn flag_on_runs_mocked_search_and_extract() {
+    async fn flag_on_reuses_provider_for_mocked_search_and_extract() {
         let searxng = spawn(Router::new().route(
             "/search",
-            get(|| async {
+            post(|| async {
                 json_ok(json!({
                     "results": [{
                         "title": "Rust <b>Docs</b>",
@@ -299,29 +397,33 @@ mod tests {
         ))
         .await;
 
-        let cfg = Config {
-            enabled: true,
-            searxng_url: Some(searxng),
-            crawl4ai_url: Some(crawl4ai),
-            ..Config::default()
-        };
+        let provider = LocalSearchProvider::with_resolver(
+            Config {
+                enabled: true,
+                searxng_url: Some(searxng),
+                crawl4ai_url: Some(crawl4ai),
+                ..Config::default()
+            },
+            Arc::new(PublicTestDns),
+        )
+        .unwrap();
 
-        let (status, body) = run(
-            &cfg,
-            br#"{"name":"tavily_search","arguments":{"query":"rust docs","max_results":3}}"#,
+        let (status, body) = run_with_provider(
+            &provider,
+            br#"{"name":"tavily_search","arguments":{"query":"rust docs","max_results":3},"cap":120}"#,
         )
         .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["provider"], "local-search");
         assert_eq!(body["results"][0]["title"], "Rust Docs");
-        assert!(body["text"]
-            .as_str()
-            .unwrap()
-            .starts_with("<untrusted kind=\"web search\""));
-        assert!(!body["text"].as_str().unwrap().contains("<script>"));
+        let text = body["text"].as_str().unwrap();
+        assert!(text.starts_with("<untrusted kind=\"web search\""));
+        assert!(!text.contains("<script>"));
+        // Caller cap of 120 (< 256) is respected on the inner payload.
+        assert!(text.lines().nth(1).unwrap_or("").chars().count() <= 120);
 
-        let (ex_status, ex_body) = run(
-            &cfg,
+        let (ex_status, ex_body) = run_with_provider(
+            &provider,
             br#"{"name":"tavily_extract","arguments":{"urls":["https://docs.example.test/rust"]}}"#,
         )
         .await;

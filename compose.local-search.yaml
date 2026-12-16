@@ -7,14 +7,20 @@
 # `NOEVIA_FEATURE_LOCAL_SEARCH=true` the server keeps its existing web-search behaviour unchanged.
 #
 # Security & privacy invariants:
-# - Every sidecar runs with `read_only: true`, `cap_drop: [ALL]`, `no-new-privileges:true`,
+# - Every sidecar runs non-root with `read_only: true`, `cap_drop: [ALL]`, `no-new-privileges:true`,
 #   explicit memory/CPU/PID ceilings, and ZERO published host ports.
-# - `searxng`, `crawl4ai`, and `search-rerank` sit ONLY on the internal `local-search-internal`
-#   network (no direct internet access). All outbound web egress flows solely through
-#   `search-egress` (`deploy/egress-proxy`), which enforces public-IP-only connections on 80/443
-#   plus explicit allowlists / short-lived signed `ngr1` grants.
-# - `search-rerank` runs strictly on CPU (`HF_HUB_OFFLINE=1`, no GPU devices, no egress).
-# - All third-party images are pinned by immutable `@sha256:` OCI digest.
+# - Network segmentation (all internal bridges have `internal: true`):
+#     * `crawl4ai` sits ONLY on `local-search-crawl`, whose ONLY peer is `crawl-egress`.
+#       No shared bridge with `web`, `searxng`, or `search-rerank`, and no `NO_PROXY` for internal names.
+#       `web` reaches `crawl4ai` solely through `crawl-egress`'s single-upstream ingress listener
+#       (`POST /crawl` and `GET /health` only) on `local-search-crawl-api`.
+#     * `searxng` sits ONLY on `local-search-searxng` with `web` and `search-egress` (domain allowlist only).
+#     * `search-rerank` sits ONLY on `local-search-rerank` with `web` (CPU-only, `HF_HUB_OFFLINE=1`, zero egress).
+# - Both egress proxies bind exclusively to their internal network alias (never `0.0.0.0`), require
+#   a digest-pinned image (`SEARCH_EGRESS_IMAGE`), and take separate per-service static tokens via
+#   fail-closed `${VAR:?...}` env vars (no committed grants file default, no read-only key mount).
+# - Only `crawl-egress` opts into `CODE_EGRESS_ALLOW_PUBLIC_ANY=1` (ports 80/443, DNS pinned,
+#   loopback/RFC1918/link-local/metadata/CGNAT blocked on every connection including redirect hops).
 
 services:
   searxng:
@@ -34,29 +40,29 @@ services:
       - /tmp:size=64m,noexec,nosuid
       - /var/cache/searxng:size=64m,noexec,nosuid
     environment:
-      SEARXNG_SECRET: ${SEARXNG_SECRET_KEY:-change-me-in-local-env-before-enabling}
+      SEARXNG_SECRET: "${SEARXNG_SECRET_KEY:?Set SEARXNG_SECRET_KEY (e.g. openssl rand -hex 32)}"
       SEARXNG_SETTINGS_PATH: /etc/searxng/settings.yml
-      SEARXNG_LIMITER_PATH: /etc/searxng/limiter.toml
       SEARXNG_BIND_ADDRESS: "0.0.0.0"
       SEARXNG_PORT: "8080"
       SEARXNG_PUBLIC_INSTANCE: "false"
-      HTTP_PROXY: "http://searxng:${SEARXNG_EGRESS_TOKEN:-replace-with-local-token}@search-egress:8042"
-      HTTPS_PROXY: "http://searxng:${SEARXNG_EGRESS_TOKEN:-replace-with-local-token}@search-egress:8042"
-      NO_PROXY: "localhost,127.0.0.1"
+      GRANIAN_LOG_ACCESS: "false"
+      SEARXNG_UWSGI_DISABLE_LOGGING: "true"
+      HTTP_PROXY: "http://searxng:${SEARXNG_EGRESS_TOKEN:?Set SEARXNG_EGRESS_TOKEN (at least 16 printable chars)}@search-egress-internal:8042"
+      HTTPS_PROXY: "http://searxng:${SEARXNG_EGRESS_TOKEN:?Set SEARXNG_EGRESS_TOKEN (at least 16 printable chars)}@search-egress-internal:8042"
       DO_NOT_TRACK: "1"
     volumes:
       - ./deploy/local-search/searxng/settings.yml:/etc/searxng/settings.yml:ro
-      - ./deploy/local-search/searxng/limiter.toml:/etc/searxng/limiter.toml:ro
     depends_on:
       - search-egress
     networks:
-      - local-search-internal
+      - local-search-searxng
 
   crawl4ai:
     profiles: [local-search]
     image: docker.io/unclecode/crawl4ai:0.9.6@sha256:4603d7c4d69769673dfa1214fa9abbcac2a874d4d9af07d784782af528b65c68
     restart: unless-stopped
     read_only: true
+    user: "1000:1000"
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
@@ -73,13 +79,13 @@ services:
       DO_NOT_TRACK: "1"
       XDG_CACHE_HOME: "/tmp/cache"
       MAX_CONCURRENT_TASKS: "${LOCAL_SEARCH_CRAWL4AI_CONCURRENCY:-4}"
-      HTTP_PROXY: "http://crawl4ai:${CRAWL4AI_EGRESS_TOKEN:-replace-with-local-token}@search-egress:8042"
-      HTTPS_PROXY: "http://crawl4ai:${CRAWL4AI_EGRESS_TOKEN:-replace-with-local-token}@search-egress:8042"
-      NO_PROXY: "localhost,127.0.0.1,searxng,search-rerank"
+      HTTP_PROXY: "http://crawl4ai:${CRAWL4AI_EGRESS_TOKEN:?Set CRAWL4AI_EGRESS_TOKEN (separate token, at least 16 printable chars)}@crawl-egress-internal:8043"
+      HTTPS_PROXY: "http://crawl4ai:${CRAWL4AI_EGRESS_TOKEN:?Set CRAWL4AI_EGRESS_TOKEN (separate token, at least 16 printable chars)}@crawl-egress-internal:8043"
     depends_on:
-      - search-egress
+      - crawl-egress
     networks:
-      - local-search-internal
+      # Isolated crawl-only bridge: ONLY crawl4ai and crawl-egress exist on this network.
+      - local-search-crawl
 
   search-rerank:
     profiles: [local-search]
@@ -87,6 +93,7 @@ services:
     image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.9@sha256:2538ea1c9640d3763b15af668039d24172d063b42337b0c27796fc2be180c78d
     restart: unless-stopped
     read_only: true
+    user: "1000:1000"
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
@@ -124,13 +131,12 @@ services:
       retries: 3
       start_period: 120s
     networks:
-      - local-search-internal
+      - local-search-rerank
 
-  # Dedicated deny-by-default egress proxy (deploy/egress-proxy) for the local search sidecars.
-  # Enforces public-IP-only DNS resolution on ports 80/443 and domain grants; never logs queries.
+  # Domain-allowlisted egress proxy for SearXNG only (bound strictly to its internal alias).
   search-egress:
     profiles: [local-search]
-    image: ${SEARCH_EGRESS_IMAGE:-noevia-egress-rs:latest}
+    image: "${SEARCH_EGRESS_IMAGE:?Set SEARCH_EGRESS_IMAGE to a digest-pinned noevia-egress-rs@sha256:... image}"
     restart: unless-stopped
     read_only: true
     user: "65532:65532"
@@ -142,38 +148,86 @@ services:
     cpus: 0.5
     pids_limit: 64
     environment:
-      CODE_EGRESS_BIND: "0.0.0.0"
+      CODE_EGRESS_BIND: "search-egress-internal"
       CODE_EGRESS_PORT: "8042"
-      CODE_EGRESS_GRANTS_FILE: "/run/search-egress/grants.json"
-      CODE_EGRESS_GRANT_KEY_FILE: "/run/search-egress-key/grant.key"
+      CODE_EGRESS_STATIC_TASK: "searxng"
+      CODE_EGRESS_STATIC_TOKEN: "${SEARXNG_EGRESS_TOKEN:?Set SEARXNG_EGRESS_TOKEN (at least 16 printable chars)}"
+      CODE_EGRESS_STATIC_DOMAINS: "duckduckgo.com,html.duckduckgo.com,lite.duckduckgo.com,search.brave.com,wikipedia.org,wikidata.org,mojeek.com,qwant.com,api.qwant.com"
       CODE_EGRESS_MAX_CONNECTIONS: "64"
       CODE_EGRESS_MAX_CONNECTIONS_PER_TASK: "32"
-    volumes:
-      - ${LOCAL_SEARCH_EGRESS_GRANTS_FILE:-./deploy/local-search/egress-grants.example.json}:/run/search-egress/grants.json:ro
-      - search-egress-key:/run/search-egress-key:ro
     networks:
-      - local-search-internal
-      - local-search-out
+      local-search-searxng:
+        aliases:
+          - search-egress-internal
+      local-search-out: {}
+
+  # Dedicated publicAny egress proxy + single-upstream ingress forwarder for isolated Crawl4AI.
+  # Allows any PUBLIC host on 80/443 with DNS pinned and private/loopback/link-local/metadata/CGNAT
+  # IPs blocked on every connection (including redirect hops).
+  crawl-egress:
+    profiles: [local-search]
+    image: "${SEARCH_EGRESS_IMAGE:?Set SEARCH_EGRESS_IMAGE to a digest-pinned noevia-egress-rs@sha256:... image}"
+    restart: unless-stopped
+    read_only: true
+    user: "65532:65532"
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
+    memswap_limit: 128m
+    cpus: 0.5
+    pids_limit: 64
+    environment:
+      CODE_EGRESS_BIND: "crawl-egress-internal"
+      CODE_EGRESS_PORT: "8043"
+      CODE_EGRESS_ALLOW_PUBLIC_ANY: "1"
+      CODE_EGRESS_STATIC_PUBLIC_ANY: "1"
+      CODE_EGRESS_STATIC_TASK: "crawl4ai"
+      CODE_EGRESS_STATIC_TOKEN: "${CRAWL4AI_EGRESS_TOKEN:?Set CRAWL4AI_EGRESS_TOKEN (separate token, at least 16 printable chars)}"
+      CODE_EGRESS_INGRESS_BIND: "crawl-egress-api"
+      CODE_EGRESS_INGRESS_PORT: "11235"
+      CODE_EGRESS_INGRESS_UPSTREAM: "crawl4ai:11235"
+      CODE_EGRESS_MAX_CONNECTIONS: "64"
+      CODE_EGRESS_MAX_CONNECTIONS_PER_TASK: "32"
+    networks:
+      local-search-crawl:
+        aliases:
+          - crawl-egress-internal
+      local-search-crawl-api:
+        aliases:
+          - crawl-egress-api
+      local-search-crawl-out: {}
 
   web:
     networks:
-      - local-search-internal
+      - local-search-searxng
+      - local-search-crawl-api
+      - local-search-rerank
     environment:
       NOEVIA_FEATURE_LOCAL_SEARCH: "${NOEVIA_FEATURE_LOCAL_SEARCH:-false}"
       LOCAL_SEARCH_SEARXNG_URL: "${LOCAL_SEARCH_SEARXNG_URL:-http://searxng:8080}"
-      LOCAL_SEARCH_CRAWL4AI_URL: "${LOCAL_SEARCH_CRAWL4AI_URL:-http://crawl4ai:11235}"
+      LOCAL_SEARCH_CRAWL4AI_URL: "${LOCAL_SEARCH_CRAWL4AI_URL:-http://crawl-egress-api:11235}"
       LOCAL_SEARCH_RERANK_URL: "${LOCAL_SEARCH_RERANK_URL:-http://search-rerank:8080}"
       LOCAL_SEARCH_FALLBACK_EXTERNAL: "${LOCAL_SEARCH_FALLBACK_EXTERNAL:-false}"
-    volumes:
-      - search-egress-key:/run/search-egress-key:ro
 
 networks:
-  # Internal-only bridge: searxng, crawl4ai and search-rerank have no direct internet route.
-  local-search-internal:
+  # Internal-only bridge for web <-> searxng <-> search-egress.
+  local-search-searxng:
+    driver: bridge
+    internal: true
+  # Internal-only bridge whose ONLY peers are crawl4ai and crawl-egress.
+  local-search-crawl:
+    driver: bridge
+    internal: true
+  # Internal-only bridge for web <-> crawl-egress ingress forwarder (unreachable from crawl4ai).
+  local-search-crawl-api:
+    driver: bridge
+    internal: true
+  # Internal-only bridge for web <-> search-rerank (zero egress).
+  local-search-rerank:
     driver: bridge
     internal: true
   # Egress network attached ONLY to search-egress.
   local-search-out: {}
-
-volumes:
-  search-egress-key:
+  # Egress network attached ONLY to crawl-egress.
+  local-search-crawl-out: {}

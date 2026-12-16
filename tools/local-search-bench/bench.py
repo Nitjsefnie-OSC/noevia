@@ -1,15 +1,13 @@
 #!/usr/bin/env python3
-"""Local benchmark for the Noevia self-hosted search sidecar (SearXNG + Crawl4AI + CPU reranker).
+"""Fixture-mode BM25-fallback simulation for the Noevia self-hosted search sidecar.
 
-Runs 20 synthetic queries against either:
-  - `--mode fixture` (default): local loopback mock SearXNG + Crawl4AI servers + CPU reranker
-    (optional `--rerank-url` to benchmark a live CPU TEI container, otherwise uses the
-    deterministic CPU BM25+bigram reranker matching `local-search::rerank::lexical_rerank_scores`).
-  - `--mode live`: live local sidecars on the build host (`--searxng-url`, `--crawl4ai-url`,
-    `--rerank-url`). Never touches production.
+IMPORTANT: This script runs an OFFLINE FIXTURE SIMULATION over 20 synthetic queries
+(`fixtures/queries_20.json`) against in-process loopback mock SearXNG (`POST /search`) and mock
+Crawl4AI (`POST /crawl`) servers, scoring candidates with the deterministic CPU BM25+bigram
+fallback reranker (or an optional local CPU TEI container via `--rerank-url`).
 
-Compares baseline (un-reranked SearXNG order) vs reranked top-3 relevance (Precision@3, NDCG@3,
-MRR@3, Top-3 Hit Rate) and per-stage latency (mean, p50, p95).
+Real-world search engine recall, live Crawl4AI browser rendering time, and live cross-encoder
+reranking quality/latency are UNMEASURED by this script. Never touches production.
 """
 
 from __future__ import annotations
@@ -42,29 +40,17 @@ STOPWORDS = frozenset(
 RE_DANGEROUS_BLOCK = re.compile(
     r"(?is)<(script|style|noscript|iframe|object|embed|svg|template|head)\b[^>]*>[\s\S]*?</\s*(script|style|noscript|iframe|object|embed|svg|template|head)\s*>"
 )
-RE_DANGEROUS_UNCLOSED = re.compile(
-    r"(?is)<(script|style|noscript|iframe|object|embed|svg|template)\b[^>]*>[\s\S]*$"
-)
 RE_COMMENT = re.compile(r"(?s)<!--[\s\S]*?-->")
-RE_COMMENT_UNCLOSED = re.compile(r"(?s)<!--[\s\S]*$")
 RE_TAG = re.compile(r"(?s)</?[a-zA-Z!/?][^>]*>")
-RE_TAG_UNCLOSED = re.compile(r"(?s)<[a-zA-Z!/?][^>]*$")
 RE_DANGEROUS_URI = re.compile(r"(?i)\b(?:javascript|vbscript|data\s*:\s*text/html)\s*:")
 
 
-def strip_html(text: str) -> str:
-    def _once(s: str) -> str:
-        s = RE_DANGEROUS_BLOCK.sub(" ", s)
-        s = RE_DANGEROUS_UNCLOSED.sub(" ", s)
-        s = RE_COMMENT.sub(" ", s)
-        s = RE_COMMENT_UNCLOSED.sub(" ", s)
-        s = RE_TAG.sub(" ", s)
-        s = RE_TAG_UNCLOSED.sub(" ", s)
-        return s
-
-    s = _once(text)
+def strip_html_sim(text: str) -> str:
+    """Lightweight simulation sanitizer for the Python fixture harness (production uses html5ever in Rust)."""
+    s = RE_DANGEROUS_BLOCK.sub(" ", text)
+    s = RE_COMMENT.sub(" ", s)
+    s = RE_TAG.sub(" ", s)
     s = html.unescape(s)
-    s = _once(s)
     s = RE_DANGEROUS_URI.sub("", s)
     return " ".join(s.split())
 
@@ -190,56 +176,46 @@ def start_fixture_servers(fixture: dict[str, Any]) -> tuple[ThreadingHTTPServer,
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
             return
 
-        def do_GET(self) -> None:
-            parsed = urllib.parse.urlparse(self.path)
-            if parsed.path != "/search":
-                self.send_response(404)
-                self.end_headers()
-                return
-            params = urllib.parse.parse_qs(parsed.query)
-            q = params.get("q", [""])[0]
-            cands = by_query.get(q, [])
-            body = json.dumps(
-                {
-                    "results": [
-                        {
-                            "title": c["title"],
-                            "url": c["url"],
-                            "content": c["searxng_snippet"],
-                            "score": round(1.0 - i * 0.1, 2),
-                        }
-                        for i, c in enumerate(cands)
-                    ]
-                }
-            ).encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-
         def do_POST(self) -> None:
             parsed = urllib.parse.urlparse(self.path)
             length = int(self.headers.get("Content-Length", "0"))
             raw = self.rfile.read(length)
-            if parsed.path != "/crawl":
+            if parsed.path == "/search":
+                params = urllib.parse.parse_qs(raw.decode("utf-8"))
+                q = params.get("q", [""])[0]
+                cands = by_query.get(q, [])
+                body = json.dumps(
+                    {
+                        "results": [
+                            {
+                                "title": c["title"],
+                                "url": c["url"],
+                                "content": c["searxng_snippet"],
+                                "score": round(1.0 - i * 0.1, 2),
+                            }
+                            for i, c in enumerate(cands)
+                        ]
+                    }
+                ).encode("utf-8")
+            elif parsed.path == "/crawl":
+                req_json = json.loads(raw.decode("utf-8"))
+                urls = req_json.get("urls", [])
+                body = json.dumps(
+                    {
+                        "results": [
+                            {
+                                "url": u,
+                                "success": u in by_url,
+                                "markdown": {"fit_markdown": by_url.get(u, "")},
+                            }
+                            for u in urls
+                        ]
+                    }
+                ).encode("utf-8")
+            else:
                 self.send_response(404)
                 self.end_headers()
                 return
-            req_json = json.loads(raw.decode("utf-8"))
-            urls = req_json.get("urls", [])
-            body = json.dumps(
-                {
-                    "results": [
-                        {
-                            "url": u,
-                            "success": u in by_url,
-                            "markdown": {"fit_markdown": by_url.get(u, "")},
-                        }
-                        for u in urls
-                    ]
-                }
-            ).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -255,26 +231,13 @@ def start_fixture_servers(fixture: dict[str, Any]) -> tuple[ThreadingHTTPServer,
 
 def run_benchmark(
     fixture_path: Path = FIXTURE_PATH,
-    mode: str = "fixture",
-    searxng_url: str | None = None,
-    crawl4ai_url: str | None = None,
     rerank_url: str | None = None,
     timeout_s: float = 5.0,
 ) -> dict[str, Any]:
     fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
     queries = fixture["queries"]
-    server = None
+    server, mock_base = start_fixture_servers(fixture)
     try:
-        if mode == "fixture":
-            server, mock_base = start_fixture_servers(fixture)
-            searxng_base = searxng_url or mock_base
-            crawl4ai_base = crawl4ai_url or mock_base
-        else:
-            if not searxng_url or not crawl4ai_url:
-                raise ValueError("--mode live requires --searxng-url and --crawl4ai-url")
-            searxng_base = searxng_url
-            crawl4ai_base = crawl4ai_url
-
         per_query: list[dict[str, Any]] = []
         leaked_html_count = 0
 
@@ -284,10 +247,18 @@ def run_benchmark(
             ideal_rels = [int(c["relevance"]) for c in item["candidates"]]
 
             t0 = time.perf_counter()
-            qs = urllib.parse.urlencode({"q": q_text, "format": "json", "safesearch": "0"})
+            form_body = urllib.parse.urlencode(
+                {"q": q_text, "format": "json", "safesearch": "0"}
+            ).encode("utf-8")
             s_req = urllib.request.Request(
-                f"{searxng_base.rstrip('/')}/search?{qs}",
-                headers={"Accept": "application/json", "User-Agent": DEFAULT_USER_AGENT},
+                f"{mock_base}/search",
+                data=form_body,
+                headers={
+                    "Content-Type": "application/x-www-form-urlencoded",
+                    "Accept": "application/json",
+                    "User-Agent": DEFAULT_USER_AGENT,
+                },
+                method="POST",
             )
             with urllib.request.urlopen(s_req, timeout=timeout_s) as r:
                 s_data = json.loads(r.read().decode("utf-8"))
@@ -298,7 +269,7 @@ def run_benchmark(
 
             t1 = time.perf_counter()
             c_req = urllib.request.Request(
-                f"{crawl4ai_base.rstrip('/')}/crawl",
+                f"{mock_base}/crawl",
                 data=json.dumps(
                     {"urls": urls, "cache_mode": "bypass", "word_count_threshold": 10}
                 ).encode("utf-8"),
@@ -324,20 +295,22 @@ def run_benchmark(
             t2 = time.perf_counter()
             cleaned_docs: list[str] = []
             for r_item in raw_results:
-                title = strip_html(str(r_item.get("title", "")))
-                body = strip_html(crawled_by_url.get(r_item["url"], str(r_item.get("content", ""))))
+                title = strip_html_sim(str(r_item.get("title", "")))
+                body = strip_html_sim(
+                    crawled_by_url.get(r_item["url"], str(r_item.get("content", "")))
+                )
                 if "<script" in body.lower() or "<img" in body.lower() or "onerror=" in body.lower():
                     leaked_html_count += 1
                 cleaned_docs.append(f"{title}\n{body}"[:1400])
             t_strip = (time.perf_counter() - t2) * 1000.0
 
             t3 = time.perf_counter()
-            rerank_backend = "tei" if rerank_url else "cpu-lexical"
+            rerank_backend = "local-tei" if rerank_url else "bm25-fallback-simulation"
             if rerank_url:
                 try:
                     scores = tei_rerank(rerank_url, q_text, cleaned_docs, timeout_s)
                 except Exception:
-                    rerank_backend = "cpu-lexical-fallback"
+                    rerank_backend = "bm25-fallback-simulation"
                     scores = lexical_rerank(q_text, cleaned_docs)
             else:
                 scores = lexical_rerank(q_text, cleaned_docs)
@@ -359,8 +332,8 @@ def run_benchmark(
                     "category": item["category"],
                     "rerank_backend": rerank_backend,
                     "latency_ms": {
-                        "searxng": round(t_searxng, 3),
-                        "crawl4ai": round(t_crawl, 3),
+                        "mock_searxng": round(t_searxng, 3),
+                        "mock_crawl4ai": round(t_crawl, 3),
                         "strip_html": round(t_strip, 3),
                         "rerank": round(t_rerank, 3),
                         "total": round(t_total, 3),
@@ -382,8 +355,9 @@ def run_benchmark(
 
         totals = [q["latency_ms"]["total"] for q in per_query]
         reranks = [q["latency_ms"]["rerank"] for q in per_query]
-        summary = {
-            "mode": mode,
+        return {
+            "kind": "fixture-mode-bm25-fallback-simulation",
+            "live_containers_measured": False,
             "query_count": len(per_query),
             "rerank_backend": per_query[0]["rerank_backend"] if per_query else "none",
             "leaked_html_count": leaked_html_count,
@@ -408,11 +382,9 @@ def run_benchmark(
             },
             "queries": per_query,
         }
-        return summary
     finally:
-        if server is not None:
-            server.shutdown()
-            server.server_close()
+        server.shutdown()
+        server.server_close()
 
 
 def format_markdown(summary: dict[str, Any]) -> str:
@@ -420,38 +392,37 @@ def format_markdown(summary: dict[str, Any]) -> str:
     r = summary["reranked_top3"]
     lat = summary["latency_ms"]
     lines = [
-        f"## Local Search Sidecar Benchmark ({summary['query_count']} synthetic queries, mode={summary['mode']}, reranker={summary['rerank_backend']})",
+        f"## Local Search Fixture-Mode BM25-Fallback Simulation ({summary['query_count']} synthetic queries, scorer={summary['rerank_backend']})",
         "",
-        "| Metric | Baseline (SearXNG order) | Reranked (Crawl4AI + CPU) | Delta |",
+        "> **Simulation scope:** Runs offline against loopback mock SearXNG/Crawl4AI fixtures. "
+        "Real-world search engine quality, live browser fetch latency, and live TEI cross-encoder quality/latency are **unmeasured**.",
+        "",
+        "| Metric | Fixture Initial Order | BM25-Fallback Simulation | Delta |",
         "| --- | ---: | ---: | ---: |",
         f"| Precision@3 | {b['precision_at_3']:.4f} | {r['precision_at_3']:.4f} | {r['precision_at_3'] - b['precision_at_3']:+.4f} |",
         f"| NDCG@3 | {b['ndcg_at_3']:.4f} | {r['ndcg_at_3']:.4f} | {r['ndcg_at_3'] - b['ndcg_at_3']:+.4f} |",
         f"| MRR@3 | {b['mrr_at_3']:.4f} | {r['mrr_at_3']:.4f} | {r['mrr_at_3'] - b['mrr_at_3']:+.4f} |",
         f"| Top-3 Hit Rate | {b['hit_rate_at_3']:.4f} | {r['hit_rate_at_3']:.4f} | {r['hit_rate_at_3'] - b['hit_rate_at_3']:+.4f} |",
         "",
-        f"- **Latency (total):** mean `{lat['total_mean']:.2f} ms`, p50 `{lat['total_p50']:.2f} ms`, p95 `{lat['total_p95']:.2f} ms`",
-        f"- **Latency (rerank stage):** mean `{lat['rerank_mean']:.2f} ms`, p95 `{lat['rerank_p95']:.2f} ms`",
+        f"- **Loopback fixture latency (total):** mean `{lat['total_mean']:.2f} ms`, p50 `{lat['total_p50']:.2f} ms`, p95 `{lat['total_p95']:.2f} ms`",
+        f"- **Scorer latency (BM25 fallback):** mean `{lat['rerank_mean']:.2f} ms`, p95 `{lat['rerank_p95']:.2f} ms`",
         f"- **HTML injection leaks:** `{summary['leaked_html_count']}`",
     ]
     return "\n".join(lines)
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Benchmark local search sidecar on 20 synthetic queries.")
-    parser.add_argument("--mode", choices=("fixture", "live"), default="fixture")
+    parser = argparse.ArgumentParser(
+        description="Fixture-mode BM25-fallback simulation over 20 synthetic queries (no live containers)."
+    )
     parser.add_argument("--fixture", type=Path, default=FIXTURE_PATH)
-    parser.add_argument("--searxng-url", default=None)
-    parser.add_argument("--crawl4ai-url", default=None)
-    parser.add_argument("--rerank-url", default=None)
+    parser.add_argument("--rerank-url", default=None, help="Optional local CPU TEI URL on the build host.")
     parser.add_argument("--timeout", type=float, default=5.0)
     parser.add_argument("--json-out", type=Path, default=None)
     args = parser.parse_args()
 
     summary = run_benchmark(
         fixture_path=args.fixture,
-        mode=args.mode,
-        searxng_url=args.searxng_url,
-        crawl4ai_url=args.crawl4ai_url,
         rerank_url=args.rerank_url,
         timeout_s=args.timeout,
     )
@@ -462,7 +433,7 @@ def main() -> int:
         print("FAIL: raw HTML payload survived sanitization", file=sys.stderr)
         return 1
     if summary["reranked_top3"]["ndcg_at_3"] <= summary["baseline_top3"]["ndcg_at_3"]:
-        print("FAIL: reranker did not improve NDCG@3 over baseline", file=sys.stderr)
+        print("FAIL: simulation reranker did not improve NDCG@3 over fixture baseline", file=sys.stderr)
         return 1
     return 0
 

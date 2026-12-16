@@ -835,6 +835,8 @@ pub struct App {
     pub code_service: std::sync::OnceLock<Arc<code_harness::service::Service>>,
     /// Browser tasks, when the front runs them (browser_routes.rs, NOEVIA_RUST_BROWSER=1).
     pub browser_service: std::sync::OnceLock<Arc<browser_task::service::Service>>,
+    /// Shared local search sidecar provider (local_search.rs, NOEVIA_FEATURE_LOCAL_SEARCH, default off).
+    pub local_search: std::sync::OnceLock<Option<Arc<local_search::LocalSearchProvider>>>,
     /// GET /api/providers/{id}/models: the per-account list cache (sbstndalton/noevia#2190 round 5).
     #[cfg(feature = "rust-storage-reads")]
     pub provider_models: provider_models_routes::Lists,
@@ -1056,6 +1058,7 @@ impl App {
             code_egress: code_egress::Issuer::new(&config),
             code_service: std::sync::OnceLock::new(),
             browser_service: std::sync::OnceLock::new(),
+            local_search: std::sync::OnceLock::new(),
             #[cfg(feature = "rust-storage-reads")]
             mcp_discovery: std::sync::OnceLock::new(),
             #[cfg(feature = "rust-storage-reads")]

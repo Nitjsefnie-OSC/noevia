@@ -10,7 +10,9 @@ pub mod client;
 pub mod rerank;
 pub mod sanitize;
 
-pub use client::{is_allowed_public_url, LocalSearchProvider};
+pub use client::{
+    validate_public_url_with_dns, DnsResolver, LocalSearchProvider, SystemDnsResolver,
+};
 pub use rerank::{lexical_rerank_scores, tei_rerank, RerankError};
 pub use sanitize::{frame_untrusted_text, strip_html, truncate_chars};
 
@@ -41,6 +43,7 @@ pub const CRAWL4AI_BODY_CAP_BYTES: usize = 4 * 1024 * 1024;
 pub const DEFAULT_SEARXNG_TIMEOUT_MS: u64 = 5_000;
 pub const DEFAULT_CRAWL_TIMEOUT_MS: u64 = 8_000;
 pub const DEFAULT_RERANK_TIMEOUT_MS: u64 = 3_000;
+pub const DNS_LOOKUP_TIMEOUT_MS: u64 = 2_000;
 
 /// Validated sidecar configuration for [`LocalSearchProvider`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,7 +52,7 @@ pub struct Config {
     pub enabled: bool,
     /// Internal SearXNG origin (e.g. `http://searxng:8080`).
     pub searxng_url: Option<String>,
-    /// Internal Crawl4AI origin (e.g. `http://crawl4ai:11235`).
+    /// Internal Crawl4AI origin (e.g. `http://crawl-egress-api:11235`).
     pub crawl4ai_url: Option<String>,
     /// Internal CPU TEI reranker origin (e.g. `http://search-rerank:8080`).
     pub rerank_url: Option<String>,
@@ -63,7 +66,7 @@ pub struct Config {
     pub max_results: usize,
     /// Maximum characters per result excerpt (clamped `64..=2400`).
     pub max_excerpt_chars: usize,
-    /// Maximum total characters across all returned results (clamped `256..=12000`).
+    /// Maximum total characters across all returned results (clamped `1..=12000`).
     pub max_total_chars: usize,
     /// Generic non-identifying User-Agent header.
     pub user_agent: String,
@@ -94,11 +97,16 @@ impl Default for Config {
 impl Config {
     /// Parse configuration from an environment lookup closure.
     ///
-    /// Invalid boolean flag values or malformed service URLs fail closed with a static error string
-    /// (never echoing secret or raw environment text).
+    /// When `NOEVIA_FEATURE_LOCAL_SEARCH` is OFF (the default), sidecar URLs are NOT parsed so
+    /// unused or placeholder environment entries never prevent server startup. When ON, malformed
+    /// service URLs or invalid boolean flags fail closed with a static error string.
     pub fn from_lookup(get: &impl Fn(&str) -> Option<String>) -> Result<Self, String> {
         let enabled = parse_bool_env(get(FEATURE_FLAG).as_deref())
             .ok_or_else(|| format!("{FEATURE_FLAG}: expected true/false"))?;
+        if !enabled {
+            return Ok(Self::default());
+        }
+
         let fallback_to_external = parse_bool_env(get("LOCAL_SEARCH_FALLBACK_EXTERNAL").as_deref())
             .ok_or_else(|| "LOCAL_SEARCH_FALLBACK_EXTERNAL: expected true/false".to_owned())?;
 
@@ -149,7 +157,7 @@ impl Config {
         let max_total_chars = parse_usize_clamped(
             get("LOCAL_SEARCH_MAX_TOTAL_CHARS").as_deref(),
             DEFAULT_MAX_TOTAL_CHARS,
-            256,
+            1,
             HARD_MAX_TOTAL_CHARS,
         );
 
@@ -319,3 +327,27 @@ impl fmt::Display for SearchError {
 }
 
 impl std::error::Error for SearchError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flag_off_skips_url_validation() {
+        let cfg = Config::from_lookup(&|k| match k {
+            "LOCAL_SEARCH_SEARXNG_URL" => Some("not a valid url :::".to_owned()),
+            "LOCAL_SEARCH_CRAWL4AI_URL" => Some("ftp://bad.invalid".to_owned()),
+            _ => None,
+        });
+        assert!(cfg.is_ok(), "flag off must not fail startup on unused URLs");
+        assert!(!cfg.is_ok_and(|c| c.enabled));
+
+        // When enabled, invalid URLs fail closed.
+        let err = Config::from_lookup(&|k| match k {
+            "NOEVIA_FEATURE_LOCAL_SEARCH" => Some("true".to_owned()),
+            "LOCAL_SEARCH_SEARXNG_URL" => Some("not a valid url :::".to_owned()),
+            _ => None,
+        });
+        assert!(err.is_err());
+    }
+}
