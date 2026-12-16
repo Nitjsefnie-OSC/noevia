@@ -1,13 +1,37 @@
 import type { ChatMeta } from '../../shared/types';
 
-// #223 The model chosen for one chat. Pure, no React. A chat holds at most one choice: a named model (`manual`) or true Auto. No choice at all means the chat
-// follows its project or the account's routing default, which is what every chat did before. The two saved fields mirror a project's `routing` and `model`.
+// #223 + #4074 The model chosen for one chat. Pure, no React. A chat holds at most one choice: a named model
+// (`manual`, local or external `source` such as `cli:<rowId>` / `provider:<rowId>`) or true Auto. No choice at all
+// means the chat follows its project or the account's routing default.
 
-export type ChatModelChoice = { routing: 'auto' } | { routing: 'manual'; model: string; /** Set when the pick was a role row (Fast, Smart…) of the picker: the request then names the role too. */ role?: string };
+export type ChatEffort = 'default' | 'low' | 'high';
 
-/** The Auto choice, and a named model. */
+export type ChatModelChoice =
+  | { routing: 'auto'; effort?: ChatEffort }
+  | {
+    routing: 'manual';
+    model: string;
+    /** Set when the pick was a role row (Fast, Smart…) of the picker: the request then names the role too. */
+    role?: string;
+    /** #4074: non-local source (`cli:<rowId>` or `provider:<rowId>`), omitted or `'local'` for the built-in engine. */
+    source?: string;
+    /** #4074: per-chat thinking effort override. */
+    effort?: ChatEffort;
+  };
+
+/** The Auto choice, a named local model, or a named external-source model (#4074). */
 export const AUTO_CHOICE: ChatModelChoice = { routing: 'auto' };
 export const modelChoice = (model: string): ChatModelChoice => ({ routing: 'manual', model });
+export const sourceChoice = (source: string, model: string, effort?: ChatEffort): ChatModelChoice =>
+  source && source !== 'local'
+    ? { routing: 'manual', source, model, ...(effort ? { effort } : {}) }
+    : { routing: 'manual', model, ...(effort ? { effort } : {}) };
+
+/** Whether a source string names a non-local chat source (`cli:...` or `provider:...`). */
+export const isExternalSource = (source: string | null | undefined): boolean =>
+  typeof source === 'string' && source.trim().length > 0 && source !== 'local';
+
+const isEffort = (v: unknown): v is ChatEffort => v === 'default' || v === 'low' || v === 'high';
 
 /** The role ids the server reads in a chat request: lowercase letters, digits, `_` and `-`, at most 32. Anything else is never sent. */
 export const ROLE_ID = /^[a-z0-9_-]{1,32}$/;
@@ -15,37 +39,84 @@ export const ROLE_ID = /^[a-z0-9_-]{1,32}$/;
 export const roleChoice = (role: string, model: string): ChatModelChoice => ROLE_ID.test(role) ? { routing: 'manual', model, role } : modelChoice(model);
 
 /** What a chat's saved meta holds. A manual choice with no model, or any other value, is no choice (read defensively: the server decides what it stores). */
-export function choiceOf(meta: Pick<ChatMeta, 'routing' | 'model'> | null | undefined): ChatModelChoice | null {
+export function choiceOf(meta: Pick<ChatMeta, 'routing' | 'model' | 'source' | 'effort'> | null | undefined): ChatModelChoice | null {
   if (!meta) return null;
-  if (meta.routing === 'auto') return AUTO_CHOICE;
-  if (meta.routing === 'manual' && typeof meta.model === 'string' && meta.model.trim()) return modelChoice(meta.model);
+  const effort = isEffort(meta.effort) ? meta.effort : undefined;
+  if (isExternalSource(meta.source) && typeof meta.model === 'string' && meta.model.trim()) {
+    return { routing: 'manual', source: meta.source!, model: meta.model, ...(effort ? { effort } : {}) };
+  }
+  if (meta.routing === 'auto') return effort ? { routing: 'auto', effort } : AUTO_CHOICE;
+  if (meta.routing === 'manual' && typeof meta.model === 'string' && meta.model.trim()) {
+    return effort ? { routing: 'manual', model: meta.model, effort } : modelChoice(meta.model);
+  }
   return null;
 }
 
-/** The fields a message sends in its request body: nothing without a choice, `{ routing: 'auto' }` for Auto, `{ routing: 'manual', model }` for a model, and `role` too
- *  only for a pick of a role row (never for Auto or a plain model: the server turns thinking off only for a role it names). */
-export function requestFields(choice: ChatModelChoice | null): { routing?: 'auto' | 'manual'; model?: string; role?: string } {
+/** The fields a message sends in its request body:
+ *  - nothing without a choice,
+ *  - `{ routing: 'auto' }` for Auto (with optional `effort`),
+ *  - `{ source, model }` for a non-local #4074 source (omitting `routing`, with optional `effort`),
+ *  - `{ routing: 'manual', model }` for a local/legacy model, with `role` only for a role-row pick. */
+export function requestFields(choice: ChatModelChoice | null): { routing?: 'auto' | 'manual'; source?: string; model?: string; role?: string; effort?: ChatEffort } {
   if (!choice) return {};
-  if (choice.routing === 'auto') return { routing: 'auto' };
-  return choice.role && ROLE_ID.test(choice.role) ? { routing: 'manual', model: choice.model, role: choice.role } : { routing: 'manual', model: choice.model };
+  const effort = isEffort(choice.effort) ? { effort: choice.effort } : {};
+  if (choice.routing === 'auto') return { routing: 'auto', ...effort };
+  if (isExternalSource(choice.source)) return { source: choice.source, model: choice.model, ...effort };
+  return choice.role && ROLE_ID.test(choice.role)
+    ? { routing: 'manual', model: choice.model, role: choice.role, ...effort }
+    : { routing: 'manual', model: choice.model, ...effort };
 }
 
-/** The two fields saved on the chat. Auto keeps no model: `model: null` is sent only when the chat held one, so the server drops it (a key left out keeps the stored value). */
-export function metaFields(choice: ChatModelChoice, before: Pick<ChatMeta, 'model'> | null | undefined): Pick<ChatMeta, 'routing' | 'model'> {
-  if (choice.routing === 'manual') return { routing: 'manual', model: choice.model };
-  return before?.model ? { routing: 'auto', model: null } : { routing: 'auto' };
+/** The fields saved on the chat. Auto drops stored `model`/`source`; a non-local source echoes `source` + `model`
+ *  (omitting `routing`); switching back to local clears any prior `source` with `source: null`. */
+export function metaFields(
+  choice: ChatModelChoice,
+  before: Pick<ChatMeta, 'model' | 'source' | 'effort'> | null | undefined,
+): Pick<ChatMeta, 'routing' | 'model' | 'source' | 'effort'> {
+  const effortPart = isEffort(choice.effort)
+    ? { effort: choice.effort }
+    : before?.effort ? { effort: null } : {};
+  if (choice.routing === 'manual') {
+    if (isExternalSource(choice.source)) {
+      return { source: choice.source, model: choice.model, ...effortPart };
+    }
+    return {
+      routing: 'manual',
+      model: choice.model,
+      ...(before?.source ? { source: null } : {}),
+      ...effortPart,
+    };
+  }
+  return {
+    routing: 'auto',
+    ...(before?.model ? { model: null } : {}),
+    ...(before?.source ? { source: null } : {}),
+    ...effortPart,
+  };
 }
 
-/** Taking the chat's choice away: both saved fields sent as null (the server's "key present with null clears"), so the chat follows its project again. */
-export const clearedFields = (): Pick<ChatMeta, 'routing' | 'model'> => ({ routing: null, model: null });
+/** Taking the chat's choice away: saved fields sent as null so the chat follows its project again. */
+export const clearedFields = (before?: Pick<ChatMeta, 'source' | 'effort'> | null): Pick<ChatMeta, 'routing' | 'model' | 'source' | 'effort'> => ({
+  routing: null,
+  model: null,
+  ...(before?.source ? { source: null } : {}),
+  ...(before?.effort ? { effort: null } : {}),
+});
 
 export const sameChoice = (a: ChatModelChoice | null, b: ChatModelChoice | null): boolean =>
-  !a || !b ? a === b : a.routing === b.routing && (a.routing === 'auto' || (b.routing === 'manual' && a.model === b.model && (a.role ?? '') === (b.role ?? '')));
+  !a || !b
+    ? a === b
+    : a.routing === b.routing
+      && (a.effort ?? '') === (b.effort ?? '')
+      && (a.routing === 'auto' || (b.routing === 'manual' && a.model === b.model && (a.source ?? '') === (b.source ?? '') && (a.role ?? '') === (b.role ?? '')));
 
-/** Same model, whatever role it was picked through: what the saved chat can tell (the server keeps the model, not the role). */
+/** Same model and source, whatever role it was picked through: what the saved chat can tell (the server keeps the model, not the role). */
 export const sameModel = (a: ChatModelChoice | null, b: ChatModelChoice | null): boolean =>
-  !a || !b ? a === b : a.routing === b.routing && (a.routing === 'auto' || (b.routing === 'manual' && a.model === b.model));
+  !a || !b
+    ? a === b
+    : a.routing === b.routing
+      && (a.routing === 'auto' || (b.routing === 'manual' && a.model === b.model && (a.source ?? '') === (b.source ?? '')));
 
 /** The chip's words: the chosen model through `display` (the picker's own name helper), else Auto. A chat with no choice reads as Auto, as it answers. */
-export const chipName = (choice: ChatModelChoice | null, autoWord: string, display: (model: string) => string): string =>
-  choice?.routing === 'manual' ? display(choice.model) : autoWord;
+export const chipName = (choice: ChatModelChoice | null, autoWord: string, display: (model: string, source?: string) => string): string =>
+  choice?.routing === 'manual' ? display(choice.model, choice.source) : autoWord;

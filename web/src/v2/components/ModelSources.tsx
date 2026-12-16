@@ -2,12 +2,12 @@ import { useEffect, useState } from 'react';
 import { Check } from 'lucide-react';
 import { fetchChatGptModels, refreshChatGptModels } from '../../shared/api';
 import { refreshOutcome } from '../../shared/useRefreshNote';
-import type { InstalledModel, Project, Provider } from '../../shared/types';
+import type { InstalledModel, Project } from '../../shared/types';
 import { modelDisplayName } from '../../shared/model-display-name';
 import { cn } from '../lib/utils';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
-import { PICK_WORDS, providerName, refreshWords, type ModelSource } from '../lib/model-pick';
+import { PICK_WORDS, refreshWords, type ModelSource } from '../lib/model-pick';
 import type { MachineModel } from '../../shared/api';
 import '../i18n/chat';
 import { useT } from '../i18n';
@@ -17,20 +17,6 @@ import { useT } from '../i18n';
 // the same fields classic's model popup writes: { provider }, { routing: 'manual', model }, { contextProfile }.
 
 const row = 'flex items-start gap-3 rounded-md px-2 py-2 text-left hover:bg-hover disabled:hover:bg-transparent';
-
-export function ProviderChoice({ providers, value, busy, engineHost, onPick }: { providers: Provider[]; value: string; busy: boolean; engineHost?: string | null; onPick: (id: string) => void }) {
-  useT();
-  if (providers.length < 2) return null;
-  return (
-    <label className="flex flex-col gap-1 px-2 pb-2 text-xs text-fg-subtle">
-      <span>{PICK_WORDS.provider}</span>
-      <select aria-label={PICK_WORDS.provider} value={value} disabled={busy} onChange={(e) => onPick(e.target.value)} className="min-h-touch w-full rounded-md bg-field px-2 text-sm text-fg outline-none focus-visible:ring-2 focus-visible:ring-brand">
-        {providers.map((p) => <option key={p.id} value={p.id}>{providerName(p, engineHost)}</option>)}
-      </select>
-      <span>{PICK_WORDS.providerHint}</span>
-    </label>
-  );
-}
 
 /** A hosted service has no list to show: the model is the name its documentation gives. */
 export function HostedModel({ project, busy, onSet }: { project: Project; busy: boolean; onSet: (model: string) => void }) {

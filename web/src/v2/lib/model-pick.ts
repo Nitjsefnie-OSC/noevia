@@ -31,7 +31,7 @@ export function modelSource(provider: Provider | undefined): ModelSource {
   if (provider?.kind === 'chatgpt-oauth') return 'chatgpt';
   if (provider?.kind === CLAUDE_CLI) return 'claude';
   if (provider?.kind === CODEX_CLI) return 'codex';
-  return !provider || provider.managed || provider.isDefault ? 'local' : 'hosted';
+  return !provider || provider.managed || provider.isDefault || provider.driver === 'noevia-engine' ? 'local' : 'hosted';
 }
 
 /** What choosing a provider saves. A subscription row has no model to choose, so it takes a fixed name; leaving it hands the project back to Auto, so that name never reaches this server's engine. */
@@ -56,8 +56,6 @@ export function contextChoiceOffered(args: { source: ModelSource; auto: boolean;
 
 /** The model picker's words. Getters: each is read when a screen draws, in the language in force then. */
 export const PICK_WORDS = {
-  get provider() { return t('chat.model.provider'); },
-  get providerHint() { return t('chat.model.providerHint'); },
   get modelId() { return t('chat.model.modelId'); },
   get modelIdHint() { return t('chat.model.modelIdHint'); },
   get set() { return t('chat.model.set'); },

@@ -51,6 +51,7 @@ import { useWorkspace } from '../data/workspace';
 import { uid, useChat } from '../data/use-chat';
 import { useChatModelChoice, useProjectIsLocal, useProjectUsesDefaultProvider } from '../data/chat-model-choice';
 import { isCloudModel } from '../lib/cloud-models';
+import { isExternalSource } from '../lib/chat-model-choice';
 import { peekProjectChat, takeProjectChat } from '../data/new-chat';
 import { answerCount, branchCount } from '../../shared/transcript-variants';
 import '../i18n/common';
@@ -665,8 +666,8 @@ export function ChatSurface() {
   // A8: in-chat unreachable-model banner backed by GET /api/health (which probes only the env-default local provider).
   // Shown only when this chat's selected model is served by the default local provider, not a cloud or other registered provider.
   const projectUsesDefaultProvider = useProjectUsesDefaultProvider(attachProject);
-  const effectiveChatModel = modelChoice.choice ?? (row?.routing === 'manual' && row.model ? { routing: 'manual' as const, model: row.model } : null);
-  const selectedCloudModel = effectiveChatModel?.routing === 'manual' && isCloudModel(effectiveChatModel.model);
+  const effectiveChatModel = modelChoice.choice ?? (row?.source && row.source !== 'local' && row.model ? { routing: 'manual' as const, source: row.source, model: row.model } : row?.routing === 'manual' && row.model ? { routing: 'manual' as const, model: row.model } : null);
+  const selectedCloudModel = effectiveChatModel?.routing === 'manual' && (isCloudModel(effectiveChatModel.model) || isExternalSource(effectiveChatModel.source));
   const awaitingChatContext = (!!sub && !loaded) || (chatHome !== null && !attachProject);
   const usesDefaultLocalProvider = !awaitingChatContext && !selectedCloudModel && projectUsesDefaultProvider;
   const [inferenceDown, setInferenceDown] = useState(false);

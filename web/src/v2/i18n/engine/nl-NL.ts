@@ -930,7 +930,7 @@ export const NL_NL_ENGINE: Record<EngineKey, string> = {
   "ai.cli.refresh": "Opnieuw controleren",
   "ai.cli.refreshFailed": "De inlog kon niet worden gecontroleerd.",
   "ai.cli.signIn": "Inloggen",
-  "ai.cli.useInProject": "Je bent ingelogd. Om met je {account}-account te chatten, open je een project, tik je op de modelknop en kies je het onder ‘{where}’.",
+  "ai.cli.useInProject": "Je bent ingelogd. Kies {account} via de modelknop in elke chat.",
   "ai.cli.useNext": "Je bent ingelogd. Chatten met je {account}-account komt hier in de volgende update.",
   "ai.cli.resume": "Inloggen tonen",
   "ai.cli.signOut": "Uitloggen",

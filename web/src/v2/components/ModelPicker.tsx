@@ -1,4 +1,4 @@
-import { useContext, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { AlertCircle, Bot, Check, ChevronDown, Cloud, Cpu, Eye, Globe, KeyRound, Plug, Plus, Search, Server, Sparkles, Star, type LucideIcon } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { useIsMobile } from '../lib/use-mobile';
@@ -8,7 +8,7 @@ import { apiFetch, fetchAutoRoles, fetchInstalledModels, fetchProviders, fetchRe
 import { fetchMachines } from '../../shared/machines-api';
 import { fetchProviderStatus, type ProviderStatusEntry } from '../../shared/providers-api';
 import { fetchCliProviders, type CliProvider } from '../../shared/cli-providers-api';
-import { cloudChipName, cloudGroups, isCloudModel, type CloudGroup } from '../lib/cloud-models';
+import { choiceMatchesCloudEntry, cloudChipName, cloudChoiceFor, cloudGroups, isCloudModel, type CloudGroup, type CloudModelEntry } from '../lib/cloud-models';
 import { useAiAvailable } from '../data/ai-availability';
 import { invalidateReasoningSettings } from '../../shared/model-reads';
 import { isChatModelRow } from '../../shared/model-kind';
@@ -16,8 +16,8 @@ import { displayNamer, modelDisplayName } from '../../shared/model-display-name'
 import type { InstalledModel, Project, Provider } from '../../shared/types';
 import { plainError } from '../lib/errors';
 import { engineHostName } from '../lib/machines-view';
-import { PICK_WORDS, activeProviderId, cliName, contextChoiceOffered, isCliSource, machineModels, modelSource, providerPatch, type ModelSource } from '../lib/model-pick';
-import { AUTO_CHOICE, chipName, modelChoice, roleChoice, type ChatModelChoice } from '../lib/chat-model-choice';
+import { PICK_WORDS, activeProviderId, cliName, contextChoiceOffered, machineModels, modelSource, providerPatch, type ModelSource } from '../lib/model-pick';
+import { AUTO_CHOICE, chipName, isExternalSource, modelChoice, roleChoice, sourceChoice, type ChatModelChoice } from '../lib/chat-model-choice';
 import { groupModels, matchesQuery, tierModel } from '../lib/model-tiers';
 import {
   buildRailProviders,
@@ -33,7 +33,7 @@ import {
   type RailProviderEntry,
   type UnavailableModelItem,
 } from '../lib/model-picker-state';
-import { AccountModels, ContextChoice, HostedModel, MachineModelRows, ProviderChoice } from './ModelSources';
+import { AccountModels, ContextChoice, HostedModel, MachineModelRows } from './ModelSources';
 import { useParamsText } from './ModelTierRows';
 import { NoeviaMark } from './NoeviaMark';
 import { SessionContext } from '../data/session';
@@ -43,9 +43,10 @@ import '../i18n/chat';
 import { useT, type V2Key } from '../i18n';
 import { formatCount, formatSizeGB } from '../i18n/format';
 
-// Compact 3-column chat model picker on desktop (icon rail, searchable single-line model list,
-// contextual thinking-level column) and stacked bottom sheet on mobile. Preserves per-chat vs
-// default scope, project provider/context controls, favourites, and unavailable model reasons.
+// Flat 3-column chat model picker on desktop/tablet (icon rail, single searchable model list,
+// contextual thinking-level column) and stacked bottom sheet on mobile. In project chats a compact
+// scope toggle ("This chat" / "Set as project default") controls where a pick saves — no stacked
+// duplicate menus and no nested provider dropdown.
 
 const EFFORTS = [
   { id: 'default', label: 'chat.model.effort.auto', hint: 'chat.model.effort.autoHint' },
@@ -71,8 +72,8 @@ function ProviderMark({ icon, className }: { icon: string; className?: string })
   return <Icon aria-hidden strokeWidth={1.75} className={cn('size-4 shrink-0 text-fg-muted', className)} />;
 }
 
-/** The model choice of one chat (#223): what it holds now, and how a pick is stored. A free chat with no choice reads as Auto; a project chat with none follows its
- *  project, so nothing is ticked for it, and `onClear` (project chats) gives the choice back to the project. */
+/** The model choice of one chat (#223 + #4074): what it holds now, and how a pick is stored. A free chat with no choice reads as Auto;
+ *  a project chat with none follows its project, so `onClear` gives the choice back to the project. */
 export interface ChatModelProp { choice: ChatModelChoice | null; onChoose: (choice: ChatModelChoice) => void; onClear?: () => void }
 
 export function useChatModels(): { models: InstalledModel[] | null; failed: boolean } {
@@ -190,299 +191,15 @@ function UnavailableRows({ items }: { items: readonly UnavailableModelItem[] }) 
   );
 }
 
-function ChatModelRows({
-  models,
-  roles = null,
-  cloud = [],
-  providers = [],
-  unavailable = [],
-  favorites,
-  onToggleFavorite,
-  railFilter,
-  onClearFilter,
-  choice,
-  inherits = false,
-  projectName,
-  query = '',
-  isMobile,
-  shortcutMap,
-  onChoose,
-  onClear,
-}: {
-  models: InstalledModel[] | null;
-  roles?: object | null;
-  cloud?: CloudGroup[];
-  providers?: Provider[];
-  unavailable?: readonly UnavailableModelItem[];
-  favorites: readonly string[];
-  onToggleFavorite: (id: string) => void;
-  railFilter: RailFilter;
-  onClearFilter: () => void;
-  choice: ChatModelChoice | null;
-  inherits?: boolean;
-  projectName?: string;
-  query?: string;
-  isMobile: boolean;
-  shortcutMap: Map<string, number>;
-  onChoose: (choice: ChatModelChoice) => void;
-  onClear?: () => void;
-}) {
-  const t = useT();
-  const paramsOf = useParamsText();
-  const q = query.trim().toLowerCase();
-  const labelFor = useMemo(() => displayNamer(models?.map((m) => m.name) ?? []), [models]);
-  const chosen = choice?.routing === 'manual' ? choice.model : null;
-  const chosenRole = choice?.routing === 'manual' ? choice.role ?? null : null;
-  const checkedAuto = choice ? chosen === null : !inherits;
-
-  const showAuto = (railFilter === 'all' || railFilter === 'local') && (!q || t('chat.model.auto').toLowerCase().includes(q) || t('chat.model.autoHint').toLowerCase().includes(q));
-  const roleList = (railFilter === 'all' || railFilter === 'local')
-    ? roleRows(roles, models).filter((r) => !q || `${t(ROLE_LABEL[r.id])} ${r.model} ${labelFor(r.model)}`.toLowerCase().includes(q))
-    : [];
-  const roleOn = (r: { id: string; model: string }) => chosenRole === r.id && chosen === r.model;
-  const stopRole = roleList.find(roleOn)?.id ?? null;
-
-  const localVisible = useMemo(() => {
-    if (!models) return [];
-    if (railFilter !== 'all' && railFilter !== 'local' && railFilter !== 'favorites') return [];
-    return groupModels(models).flatMap((g) => g.rows.map((r) => r.model)).filter((m) => {
-      if (railFilter === 'favorites' && !favorites.includes(m.name)) return false;
-      const tiered = tierModel(m);
-      if (tiered.tier === 'system' && !q && chosen !== m.name) return false;
-      return matchesQuery(m, labelFor(m.name), query);
-    });
-  }, [models, railFilter, favorites, q, chosen, labelFor, query]);
-
-  const cloudList = useMemo(() => {
-    if (railFilter === 'local') return [];
-    return cloud
-      .filter((g) => railFilter === 'all' || railFilter === 'favorites' || railFilter === g.providerId)
-      .map((g) => ({
-        ...g,
-        models: g.models.filter((m) => {
-          if (railFilter === 'favorites' && !favorites.includes(m.id)) return false;
-          return !q || `${m.name} ${g.label}`.toLowerCase().includes(q);
-        }),
-      }))
-      .filter((g) => g.models.length > 0);
-  }, [cloud, railFilter, favorites, q]);
-
-  const unavailableVisible = useMemo(() => {
-    if (railFilter === 'favorites') return [];
-    return unavailable.filter((u) => {
-      if (railFilter !== 'all' && u.providerId !== railFilter) return false;
-      return !q || `${u.name} ${u.providerLabel} ${u.reason}`.toLowerCase().includes(q);
-    });
-  }, [unavailable, railFilter, q]);
-
-  const cloudOn = chosen !== null && isCloudModel(chosen);
-  const stop = stopRole === null && chosen !== null && (localVisible.some((m) => m.name === chosen) || (cloudOn && cloudList.some((g) => g.models.some((m) => m.id === chosen)))) ? chosen : null;
-  const autoHasTabStop = stop === null && stopRole === null;
-
-  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    const active = document.activeElement as HTMLElement | null;
-    if (e.key === 'ArrowRight' && active) {
-      const star = active.closest('[data-model-row-group]')?.querySelector<HTMLElement>('[data-star-toggle]');
-      if (star && star !== active) {
-        e.preventDefault();
-        star.focus();
-        return;
-      }
-    }
-    if (!e.metaKey && !e.ctrlKey && !e.altKey && (e.key === 's' || e.key === 'S' || e.key === 'f' || e.key === 'F')) {
-      const favId = active?.getAttribute('data-fav-id');
-      if (favId) {
-        e.preventDefault();
-        onToggleFavorite(favId);
-        return;
-      }
-    }
-    const keys = ['ArrowDown', 'ArrowUp', 'Home', 'End'];
-    if (!keys.includes(e.key)) return;
-    const items = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('[role="menuitemradio"], [role="menuitem"]'));
-    const rowEl = active?.closest('[data-model-row-group]')?.querySelector<HTMLElement>('[role="menuitemradio"], [role="menuitem"]') ?? active;
-    const at = items.indexOf(rowEl as HTMLElement);
-    if (!items.length) return;
-    e.preventDefault();
-    const next = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : e.key === 'ArrowDown' ? (at + 1) % items.length : (at <= 0 ? items.length - 1 : at - 1);
-    items[next].focus();
-  };
-
-  const rowBtn = cn(
-    'model-picker-row-btn flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-left outline-none focus-visible:bg-hover focus-visible:ring-2 focus-visible:ring-ring',
-    isMobile ? 'min-h-11 py-2' : 'min-h-8 py-1',
-  );
-  const rowWrap = 'group flex items-center gap-0.5 rounded-md hover:bg-hover focus-within:bg-hover';
-  const nothingMatched = !showAuto && roleList.length === 0 && localVisible.length === 0 && cloudList.length === 0 && unavailableVisible.length === 0;
-  const firstFallbackId = !showAuto && autoHasTabStop ? (localVisible[0]?.name ?? cloudList[0]?.models[0]?.id ?? null) : null;
-
-  return (
-    <>
-    <div role="menu" aria-label={t('chat.model.title')} data-model-list onKeyDown={onKeyDown} className="flex flex-col gap-0.5">
-      {showAuto && (
-        <div role="none" data-model-row-group className={rowWrap}>
-          <button
-            type="button"
-            role="menuitemradio"
-            aria-checked={checkedAuto && stopRole === null}
-            tabIndex={autoHasTabStop ? 0 : -1}
-            onClick={() => onChoose(AUTO_CHOICE)}
-            title={`${t('chat.model.auto')} — ${t('chat.model.autoHint')}`}
-            className={rowBtn}
-          >
-            <Sparkles aria-hidden strokeWidth={1.75} className="size-4 shrink-0 text-fg-muted" />
-            <span className="min-w-0 flex-1 leading-tight">
-              <span className="block truncate text-sm leading-tight text-fg">{t('chat.model.auto')}</span>
-              <span className="block truncate text-xs leading-tight text-fg-subtle">{t('chat.model.autoHint')}</span>
-            </span>
-            {checkedAuto && stopRole === null && <Check data-model-check aria-hidden className="size-3.5 shrink-0 text-brand" />}
-          </button>
-        </div>
-      )}
-
-      {roleList.length > 0 && (
-        <div role="group" aria-label={t('chat.model.roles')} data-model-roles className="flex flex-col gap-0.5 pt-1">
-          <p role="none" aria-hidden className="sticky top-0 bg-popover px-2 py-0.5 text-xs font-medium text-fg-subtle">{t('chat.model.roles')}</p>
-          {roleList.map((r) => (
-            <div key={r.id} role="none" data-model-row-group className={rowWrap}>
-              <button
-                type="button"
-                role="menuitemradio"
-                data-model-role={r.id}
-                aria-checked={roleOn(r)}
-                tabIndex={stopRole === r.id ? 0 : -1}
-                onClick={() => onChoose(roleChoice(r.id, r.model))}
-                title={`${t(ROLE_LABEL[r.id])} — ${labelFor(r.model)}`}
-                className={rowBtn}
-              >
-                <ProviderMark icon="local" />
-                <span className="min-w-0 flex-1 leading-tight">
-                  <span className="block truncate text-sm leading-tight text-fg">{t(ROLE_LABEL[r.id])}</span>
-                  <span className="block truncate text-xs leading-tight text-fg-subtle">{labelFor(r.model)}</span>
-                </span>
-                {roleOn(r) && <Check data-model-check aria-hidden className="size-3.5 shrink-0 text-brand" />}
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {localVisible.map((m) => {
-        const label = labelFor(m.name);
-        const tiered = tierModel(m);
-        const hasVision = tiered.badges.includes('vision');
-        const facts = modelFacts(m, t, paramsOf(m.name));
-        const checked = chosen === m.name && !(chosenRole && roleList.some(roleOn));
-        const hint = shortcutMap.get(m.name);
-        const isFav = favorites.includes(m.name);
-        return (
-          <div key={m.name} role="none" data-model-row-group className={rowWrap}>
-            <button
-              type="button"
-              role="menuitemradio"
-              data-fav-id={m.name}
-              aria-checked={checked}
-              tabIndex={stop === m.name || firstFallbackId === m.name ? 0 : -1}
-              onClick={() => onChoose(modelChoice(m.name))}
-              title={`${label} — ${facts}${hasVision ? ` · ${t('chat.model.badge.vision')}` : ''}`}
-              className={rowBtn}
-            >
-              <ProviderMark icon="local" />
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-sm text-fg">{label}</span>
-              </span>
-              {m.loaded && <span className="inline-flex shrink-0 items-center" title={t('chat.model.loaded')}><span aria-hidden className="size-1.5 rounded-full bg-success" /><span className="sr-only">{t('chat.model.loaded')}</span></span>}
-              {hasVision && <Eye aria-hidden className="size-3.5 shrink-0 text-fg-subtle" />}
-              {m.sizeGB ? <span className="shrink-0 text-xs tabular-nums text-fg-subtle">{formatSizeGB(m.sizeGB)}</span> : null}
-              {checked && <Check data-model-check aria-hidden className="size-3.5 shrink-0 text-brand" />}
-              {!isMobile && hint !== undefined && <kbd aria-hidden data-shortcut-hint={hint} className="model-picker-kbd">⌘{hint}</kbd>}
-            </button>
-            <StarToggle id={m.name} name={label} starred={isFav} isMobile={isMobile} inMenu onToggle={onToggleFavorite} />
-          </div>
-        );
-      })}
-
-      {cloudList.length > 0 && (
-        <div role="group" aria-label={t('chat.model.cloud')} data-model-cloud className="flex flex-col gap-0.5 pt-1">
-          <p role="none" aria-hidden className="px-2 text-xs font-medium text-fg-subtle">{t('chat.model.cloud')}</p>
-          <p role="none" data-cloud-note className="px-2 pb-0.5 text-xs text-fg-subtle">{t('chat.model.cloudNote')}</p>
-          {cloudList.some((g) => g.subscription === 'claude') && <p role="none" data-cli-note="claude" className="px-2 pb-0.5 text-xs text-fg-subtle">{t('chat.model.claudeNote')}</p>}
-          {cloudList.some((g) => g.subscription === 'codex') && <p role="none" data-cli-note="codex" className="px-2 pb-0.5 text-xs text-fg-subtle">{t('chat.model.codexNote')}</p>}
-          {cloudList.flatMap((g) => {
-            const prov = providers.find((p) => p.id === g.providerId);
-            const icon = providerIconKey(prov);
-            return g.models.map((m) => {
-              const checked = chosen === m.id;
-              const hint = shortcutMap.get(m.id);
-              const isFav = favorites.includes(m.id);
-              return (
-                <div key={m.id} role="none" data-model-row-group className={rowWrap}>
-                  <button
-                    type="button"
-                    role="menuitemradio"
-                    data-model-cloud-row={m.id}
-                    data-fav-id={m.id}
-                    aria-checked={checked}
-                    tabIndex={stop === m.id || firstFallbackId === m.id ? 0 : -1}
-                    onClick={() => onChoose(modelChoice(m.id))}
-                    title={`${m.name} — ${g.label}`}
-                    className={rowBtn}
-                  >
-                    <ProviderMark icon={icon} />
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-sm text-fg">{m.name}</span>
-                    </span>
-                    <span className="max-w-24 shrink-0 truncate text-xs text-fg-subtle">{g.label}</span>
-                    {checked && <Check data-model-check aria-hidden className="size-3.5 shrink-0 text-brand" />}
-                    {!isMobile && hint !== undefined && <kbd aria-hidden data-shortcut-hint={hint} className="model-picker-kbd">⌘{hint}</kbd>}
-                  </button>
-                  <StarToggle id={m.id} name={m.name} starred={isFav} isMobile={isMobile} inMenu onToggle={onToggleFavorite} />
-                </div>
-              );
-            });
-          })}
-        </div>
-      )}
-
-      {onClear && choice && (
-        <div role="none" data-model-row-group>
-          <button
-            type="button"
-            role="menuitem"
-            tabIndex={-1}
-            onClick={onClear}
-            className={cn(
-              'model-picker-row-btn mt-1 flex w-full items-center rounded-md border-t border-border px-2 text-left text-sm text-fg-muted hover:bg-hover hover:text-fg focus-visible:bg-hover',
-              isMobile ? 'min-h-11 py-2' : 'min-h-8 py-1.5',
-            )}
-          >
-            {t('chat.model.useProject', { name: projectName ?? t('chat.model.auto') })}
-          </button>
-        </div>
-      )}
-    </div>
-
-    {nothingMatched && (
-      <div role="status" className="flex flex-col items-start gap-1.5 px-2 py-3 text-xs text-fg-muted">
-        <span>{railFilter === 'favorites' && !q ? t('chat.model.favoritesEmpty') : t('chat.model.noMatch')}</span>
-        {railFilter !== 'all' && (
-          <button type="button" onClick={onClearFilter} className={cn('text-xs font-medium text-brand hover:underline', isMobile && 'inline-flex min-h-11 items-center')}>
-            {t('chat.model.showAll')}
-          </button>
-        )}
-      </div>
-    )}
-
-    <UnavailableRows items={unavailableVisible} />
-    </>
-  );
-}
-
 function PickerList({ project, chatModel, isMobile, onDone }: { project: Project | null; chatModel?: ChatModelProp; isMobile: boolean; onDone: () => void }) {
   const t = useT();
   const perChat = !project && !!chatModel;
-  const override = !!project && !!chatModel;
-  const sectionId = useId();
+  const canToggleScope = !!project && !!chatModel;
+  const readOnlyFree = !project && !chatModel;
+  const [scope, setScope] = useState<'chat' | 'project'>(chatModel ? 'chat' : 'project');
+  const effectiveScope: 'chat' | 'project' = canToggleScope ? scope : chatModel ? 'chat' : 'project';
+  const useMenuRoles = effectiveScope === 'chat' && !!chatModel;
+
   const searchRef = useRef<HTMLInputElement>(null);
   const { models, allInstalled, failed: modelsFailed } = useInstalledCatalog();
   const { refresh } = useWorkspace();
@@ -500,7 +217,6 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   const [engineHost, setEngineHost] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const aiPane = useAiAvailable();
-  const [cloud, setCloud] = useState<CloudGroup[]>([]);
   const isAdmin = useContext(SessionContext)?.user.role === 'admin';
 
   // Autofocus search on desktop only so mobile does not pop the software keyboard over the sheet.
@@ -509,49 +225,24 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   }, [isMobile]);
 
   useEffect(() => {
-    if (project || !perChat || !aiPane) return;
+    if (readOnlyFree) return;
     let live = true;
-    Promise.all([fetchProviders(), fetchProviderStatus(), fetchCliProviders().catch(() => [] as CliProvider[])])
-      .then(([p, st, cli]) => {
-        if (!live) return;
-        const provRows = p.providers ?? [];
-        const statusRows = st.providers ?? [];
-        setProviders(provRows);
-        setProviderStatus(statusRows);
-        setCliProviders(cli);
-        setCloud(cloudGroups(provRows, statusRows));
-      })
-      .catch(() => undefined);
-    return () => { live = false; };
-  }, [project, perChat, aiPane]);
-
-  useEffect(() => {
-    if (project || !perChat) return;
-    let live = true;
-    fetchAutoRoles().then((r) => { if (live) setRoles(r); }).catch(() => undefined);
-    return () => { live = false; };
-  }, [project, perChat]);
-
-  useEffect(() => {
-    if (!project) return;
-    let live = true;
+    const needProviders = !!project || aiPane;
+    const needStatus = aiPane;
     Promise.all([
-      fetchProviders().catch(() => ({ providers: [] as Provider[] })),
-      aiPane ? fetchProviderStatus().catch(() => ({ providers: [] as ProviderStatusEntry[] })) : Promise.resolve({ providers: [] as ProviderStatusEntry[] }),
-      aiPane ? fetchCliProviders().catch(() => [] as CliProvider[]) : Promise.resolve([] as CliProvider[]),
+      needProviders ? fetchProviders().catch(() => ({ providers: [] as Provider[] })) : Promise.resolve({ providers: [] as Provider[] }),
+      needStatus ? fetchProviderStatus().catch(() => ({ providers: [] as ProviderStatusEntry[] })) : Promise.resolve({ providers: [] as ProviderStatusEntry[] }),
+      needStatus ? fetchCliProviders().catch(() => [] as CliProvider[]) : Promise.resolve([] as CliProvider[]),
     ]).then(([p, st, cli]) => {
       if (!live) return;
-      const provRows = p.providers ?? [];
-      const statusRows = st.providers ?? [];
-      setProviders(provRows);
-      setProviderStatus(statusRows);
+      setProviders(p.providers ?? []);
+      setProviderStatus(st.providers ?? []);
       setCliProviders(cli);
-      if (override && aiPane) setCloud(cloudGroups(provRows, statusRows));
     }).catch(() => undefined);
     fetchAutoRoles().then((r) => { if (live) setRoles(r); }).catch(() => undefined);
-    if (isAdmin) fetchMachines().then((r) => { if (live) setEngineHost(engineHostName(r)); }).catch(() => undefined);
+    if (project && isAdmin) fetchMachines().then((r) => { if (live) setEngineHost(engineHostName(r)); }).catch(() => undefined);
     return () => { live = false; };
-  }, [project, override, isAdmin, aiPane]);
+  }, [readOnlyFree, project, aiPane, isAdmin]);
 
   useEffect(() => {
     let live = true;
@@ -570,8 +261,6 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     return () => { live = false; };
   }, [project]);
 
-  const auto = perChat ? chatModel.choice?.routing !== 'manual' : !project || project.routing !== 'manual';
-
   const save = async (patch: Parameters<typeof saveProjectConfig>[1], close: boolean) => {
     if (!project || busy) return;
     setError(''); setBusy(true);
@@ -581,11 +270,13 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
       if (close) onDone();
     } catch (e) { setError(plainError(e, PICK_WORDS.failed)); } finally { setBusy(false); }
   };
-  const pickModel = (model: string | null) => save(model ? { routing: 'manual', model } : { routing: 'auto', model: null }, true);
+
   const providerId = activeProviderId(project, providers);
-  const source = modelSource(providers.find((p) => p.id === providerId));
+  const localProviderId = providers.find((p) => p.isDefault)?.id || providers.find((p) => isLocalProviderRow(p))?.id || 'default';
+  const projectSource = modelSource(providers.find((p) => p.id === providerId));
+  const projectAuto = !project || project.routing !== 'manual';
   const answering = [roles?.roles?.fast, roles?.roles?.smart, roles?.roles?.code];
-  const offerContext = !!project && !!models && contextChoiceOffered({ source, auto, project, roles: answering, installed: models });
+  const offerContext = !!project && !!models && contextChoiceOffered({ source: projectSource, auto: projectAuto, project, roles: answering, installed: models });
   const otherMachines = machineModels(roles?.machineModels);
 
   const pickEffort = async (value: Effort) => {
@@ -603,7 +294,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   };
 
   const canEffort = !!project || !!effort?.admin;
-  const labelFor = displayNamer(models?.map((m) => m.name) ?? []);
+  const labelFor = useMemo(() => displayNamer(models?.map((m) => m.name) ?? []), [models]);
   const projectName = cliName(project?.provider) ?? (project && project.routing === 'manual' && project.model ? labelFor(project.model) : t('chat.model.auto'));
 
   const handleToggleFavorite = (id: string) => {
@@ -614,26 +305,32 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     });
   };
 
-  const includeCloud = perChat || override ? aiPane : !!project;
+  const includeCloud = effectiveScope === 'project' ? !!project : aiPane;
+  const cloud = useMemo(
+    () => (includeCloud ? cloudGroups(providers, providerStatus, { projectDefault: effectiveScope === 'project' }) : []),
+    [includeCloud, providers, providerStatus, effectiveScope],
+  );
+
   const railProviders: RailProviderEntry[] = useMemo(() => buildRailProviders({
     localModels: models,
     machineModels: otherMachines,
     providers,
     providerStatus,
-    cliProviders: project && !override ? [] : cliProviders,
+    cliProviders: effectiveScope === 'project' ? [] : cliProviders,
     cloud,
     includeCloud,
-    includeHosted: !!project && !override,
+    includeHosted: effectiveScope === 'project',
     engineHost,
     localLabel: t('chat.model.railLocal'),
-  }), [models, otherMachines, providers, providerStatus, cliProviders, cloud, includeCloud, project, override, engineHost, t]);
+  }), [models, otherMachines, providers, providerStatus, cliProviders, cloud, includeCloud, effectiveScope, engineHost, t]);
 
   const unavailable = useMemo(() => collectUnavailableModels({
     allInstalled,
     providers,
     providerStatus,
-    cliProviders,
-    includeCloud: (perChat || override) && aiPane,
+    cliProviders: effectiveScope === 'project' ? [] : cliProviders,
+    includeCloud,
+    projectDefault: effectiveScope === 'project',
     localLabel: engineHost?.trim() || t('chat.model.railLocal'),
     labels: {
       failed: t('chat.model.unavailableFailed'),
@@ -642,122 +339,248 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
       providerUnavailable: t('chat.model.unavailableProvider'),
       projectOnly: t('chat.model.projectChatsOnly'),
     },
-  }), [allInstalled, providers, providerStatus, cliProviders, perChat, override, aiPane, engineHost, t]);
+  }), [allInstalled, providers, providerStatus, cliProviders, includeCloud, effectiveScope, engineHost, t]);
 
+  // Active model/source for contextual effort column.
+  const activeChoice = chatModel?.choice ?? null;
   const activeSelectedId = useMemo(() => {
-    if (perChat) return chatModel.choice?.routing === 'manual' ? chatModel.choice.model : null;
-    if (override && chatModel.choice) return chatModel.choice.routing === 'manual' ? chatModel.choice.model : null;
+    if (perChat) return activeChoice?.routing === 'manual' ? activeChoice.model : null;
+    if (canToggleScope && activeChoice) return activeChoice.routing === 'manual' ? activeChoice.model : null;
     return project && project.routing === 'manual' && project.model ? project.model : null;
-  }, [perChat, override, chatModel, project]);
+  }, [perChat, canToggleScope, activeChoice, project]);
 
-  const overrideSource: ModelSource = useMemo(() => {
-    if (!override || !chatModel.choice) return source;
-    if (chatModel.choice.routing === 'manual' && isCloudModel(chatModel.choice.model)) {
-      const rest = chatModel.choice.model.slice('provider:'.length);
-      const slash = rest.indexOf('/');
-      const rowId = slash > 0 ? rest.slice(0, slash) : rest;
-      return modelSource(providers.find((p) => p.id === rowId));
+  const activeChatSource = useMemo(() => {
+    if ((perChat || canToggleScope) && activeChoice?.routing === 'manual' && activeChoice.source) return activeChoice.source;
+    return null;
+  }, [perChat, canToggleScope, activeChoice]);
+
+  const activeModelSource: ModelSource = useMemo(() => {
+    if (perChat) return 'local';
+    if (canToggleScope && activeChoice) {
+      if (activeChoice.routing === 'manual') {
+        if (activeChoice.source?.startsWith('cli:')) {
+          const rowId = activeChoice.source.slice('cli:'.length);
+          return modelSource(providers.find((p) => p.id === rowId));
+        }
+        if (activeChoice.source?.startsWith('provider:')) {
+          const rowId = activeChoice.source.slice('provider:'.length);
+          return modelSource(providers.find((p) => p.id === rowId));
+        }
+        if (isCloudModel(activeChoice.model)) {
+          const rest = activeChoice.model.slice('provider:'.length);
+          const slash = rest.indexOf('/');
+          const rowId = slash > 0 ? rest.slice(0, slash) : rest;
+          return modelSource(providers.find((p) => p.id === rowId));
+        }
+      }
+      return 'local';
     }
-    return 'local';
-  }, [override, chatModel, source, providers]);
+    return projectSource;
+  }, [perChat, canToggleScope, activeChoice, providers, projectSource]);
 
   const showEffort = useMemo(() => modelSupportsEffort({
-    source: perChat ? 'local' : overrideSource,
+    source: activeModelSource,
     selectedModelId: activeSelectedId,
+    chatSource: activeChatSource,
     models,
     providers,
     activeProviderId: providerId,
     reasoningMode: effort?.mode ?? null,
-  }), [perChat, overrideSource, activeSelectedId, models, providers, providerId, effort]);
+  }), [activeModelSource, activeSelectedId, activeChatSource, models, providers, providerId, effort]);
 
-  const activeListed = !activeSelectedId || isCloudModel(activeSelectedId) || (models?.some((m) => m.name === activeSelectedId) ?? false);
-  const activeModelShortName = !activeListed
-    ? ''
-    : activeSelectedId
-      ? (isCloudModel(activeSelectedId) ? cloudChipName(activeSelectedId) : labelFor(activeSelectedId))
-      : t('chat.model.auto');
-  const effortScopeLabel = override ? (project?.name || t('chat.model.sectionProject')) : activeModelShortName;
+  const activeEffortOption = EFFORTS.find((e) => e.id === effort?.value) ?? EFFORTS[0];
+  const effortHeaderValue = t(activeEffortOption.label);
 
-  // Build ordered shortcut map (⌘1…⌘9) for visible selectable models in the center list.
+  // Unified filtered flat list — single source of truth for rendering AND Alt+1..Alt+9 shortcuts.
+  const q = query.trim().toLowerCase();
+  const chosenLocalOrLegacy = effectiveScope === 'chat'
+    ? (activeChoice?.routing === 'manual' && !activeChoice.source ? activeChoice.model : null)
+    : (project && projectSource === 'local' && project.routing === 'manual' ? project.model ?? null : null);
+  const chosenRole = effectiveScope === 'chat' && activeChoice?.routing === 'manual' && !activeChoice.source ? activeChoice.role ?? null : null;
+  const checkedAuto = effectiveScope === 'chat'
+    ? (activeChoice ? activeChoice.routing === 'auto' : !project)
+    : (projectSource === 'local' && projectAuto);
+
+  const showAuto = (railFilter === 'all' || railFilter === 'local')
+    && (!q || t('chat.model.auto').toLowerCase().includes(q) || t('chat.model.autoHint').toLowerCase().includes(q));
+
+  const roleList = useMemo(() => {
+    if (effectiveScope !== 'chat' || !perChat) return [];
+    if (railFilter !== 'all' && railFilter !== 'local') return [];
+    return roleRows(roles?.roles ?? null, models).filter((r) => !q || `${t(ROLE_LABEL[r.id])} ${r.model} ${labelFor(r.model)}`.toLowerCase().includes(q));
+  }, [effectiveScope, perChat, railFilter, roles, models, q, t, labelFor]);
+  const roleOn = (r: { id: string; model: string }) => chosenRole === r.id && chosenLocalOrLegacy === r.model;
+  const stopRole = roleList.find(roleOn)?.id ?? null;
+
+  const localVisible = useMemo(() => {
+    if (!models) return [];
+    if (railFilter !== 'all' && railFilter !== 'local' && railFilter !== 'favorites') return [];
+    return groupModels(models).flatMap((g) => g.rows.map((r) => r.model)).filter((m) => {
+      if (railFilter === 'favorites' && !favorites.includes(m.name)) return false;
+      const tiered = tierModel(m);
+      if (tiered.tier === 'system' && !q && chosenLocalOrLegacy !== m.name) return false;
+      return matchesQuery(m, labelFor(m.name), query);
+    });
+  }, [models, railFilter, favorites, q, chosenLocalOrLegacy, labelFor, query]);
+
+  const cloudFiltered = useMemo(() => {
+    if (railFilter === 'local') return [];
+    return cloud
+      .filter((g) => railFilter === 'all' || railFilter === 'favorites' || railFilter === g.providerId)
+      .map((g) => ({
+        ...g,
+        models: g.models.filter((m) => {
+          if (railFilter === 'favorites' && !favorites.includes(m.id)) return false;
+          return !q || `${m.name} ${g.label}`.toLowerCase().includes(q);
+        }),
+      }))
+      .filter((g) => g.models.length > 0);
+  }, [cloud, railFilter, favorites, q]);
+
+  const subCloudList = useMemo(() => cloudFiltered.filter((g) => !!g.subscription), [cloudFiltered]);
+  const apiCloudList = useMemo(() => cloudFiltered.filter((g) => !g.subscription), [cloudFiltered]);
+
+  const unavailableVisible = useMemo(() => {
+    if (railFilter === 'favorites') return [];
+    return unavailable.filter((u) => {
+      if (railFilter !== 'all' && u.providerId !== railFilter) return false;
+      return !q || `${u.name} ${u.providerLabel} ${u.reason}`.toLowerCase().includes(q);
+    });
+  }, [unavailable, railFilter, q]);
+
+  // Special provider-scoped inline panels (ChatGPT OAuth account models or hosted manual model ID input)
+  // shown when filtered to that provider in project-default scope, or when already on that provider on project home.
+  const focusedProvider = useMemo(() => {
+    if (railFilter !== 'all' && railFilter !== 'favorites' && railFilter !== 'local') {
+      return providers.find((p) => p.id === railFilter) ?? null;
+    }
+    if (!chatModel && project && projectSource !== 'local' && railFilter === 'all') {
+      return providers.find((p) => p.id === providerId) ?? null;
+    }
+    return null;
+  }, [railFilter, providers, chatModel, project, projectSource, providerId]);
+  const focusedProviderSource = focusedProvider ? modelSource(focusedProvider) : 'local';
+  const showAccountPanel = !!focusedProvider && focusedProviderSource === 'chatgpt' && (effectiveScope === 'project' || !!focusedProvider.chatSource);
+  const focusedHasListedModels = (providerStatus.find((s) => s.id === focusedProvider?.id)?.models ?? []).some((m) => m.kind === 'chat' && !m.failed);
+  const showHostedPanel = !!focusedProvider && focusedProviderSource === 'hosted' && effectiveScope === 'project' && !focusedHasListedModels;
+
+  // Selection actions unified by effectiveScope.
+  const selectAuto = () => {
+    if (readOnlyFree) return;
+    if (effectiveScope === 'chat' && chatModel) {
+      chatModel.onChoose(AUTO_CHOICE);
+      onDone();
+      return;
+    }
+    if (project) {
+      const patch = projectSource !== 'local'
+        ? { provider: localProviderId, routing: 'auto' as const, model: null }
+        : { routing: 'auto' as const, model: null };
+      void save(patch, true);
+    }
+  };
+
+  const selectLocal = (name: string) => {
+    if (readOnlyFree) return;
+    if (effectiveScope === 'chat' && chatModel) {
+      chatModel.onChoose(modelChoice(name));
+      onDone();
+      return;
+    }
+    if (project) {
+      const patch = projectSource !== 'local'
+        ? { provider: localProviderId, routing: 'manual' as const, model: name }
+        : { routing: 'manual' as const, model: name };
+      void save(patch, true);
+    }
+  };
+
+  const selectCloud = (group: CloudGroup, entry: CloudModelEntry) => {
+    if (readOnlyFree) return;
+    if (effectiveScope === 'chat' && chatModel) {
+      chatModel.onChoose(cloudChoiceFor(entry));
+      onDone();
+      return;
+    }
+    if (project) {
+      if (group.subscription) {
+        void save(providerPatch(providers, group.providerId, projectSource), true);
+      } else {
+        void save({ provider: group.providerId, routing: 'manual', model: entry.wireModel }, true);
+      }
+    }
+  };
+
+  const isCloudEntryChecked = (group: CloudGroup, entry: CloudModelEntry): boolean => {
+    if (effectiveScope === 'chat') return choiceMatchesCloudEntry(activeChoice, entry);
+    if (!project) return false;
+    if (group.subscription) return project.provider === group.providerId;
+    return project.provider === group.providerId && project.routing === 'manual' && project.model === entry.wireModel;
+  };
+
+  // Ordered shortcut map (Alt+1…Alt+9) built from the exact same flat visible list — zero drift or off-by-one.
   const { shortcutTargets, shortcutMap } = useMemo(() => {
     const targets: ShortcutTarget[] = [];
-    const q = query.trim().toLowerCase();
-    if (perChat || override) {
-      if (models && (railFilter === 'all' || railFilter === 'local' || railFilter === 'favorites')) {
-        for (const m of groupModels(models).flatMap((g) => g.rows.map((r) => r.model))) {
-          if (railFilter === 'favorites' && !favorites.includes(m.name)) continue;
-          const tiered = tierModel(m);
-          if (tiered.tier === 'system' && !q && activeSelectedId !== m.name) continue;
-          if (!matchesQuery(m, labelFor(m.name), query)) continue;
-          targets.push({ id: m.name, select: () => { chatModel?.onChoose(modelChoice(m.name)); onDone(); } });
-        }
+    if (!readOnlyFree) {
+      for (const g of subCloudList) {
+        for (const m of g.models) targets.push({ id: m.id, select: () => selectCloud(g, m) });
       }
-      if ((perChat || override) && railFilter !== 'local') {
-        for (const g of cloud) {
-          if (railFilter !== 'all' && railFilter !== 'favorites' && railFilter !== g.providerId) continue;
-          for (const m of g.models) {
-            if (railFilter === 'favorites' && !favorites.includes(m.id)) continue;
-            if (q && !`${m.name} ${g.label}`.toLowerCase().includes(q)) continue;
-            targets.push({ id: m.id, select: () => { chatModel?.onChoose(modelChoice(m.id)); onDone(); } });
-          }
-        }
+      for (const m of localVisible) {
+        targets.push({ id: m.name, select: () => selectLocal(m.name) });
       }
-    } else if (project && source === 'local' && models) {
-      for (const m of models) {
-        if (railFilter === 'favorites' && !favorites.includes(m.name)) continue;
-        const tiered = tierModel(m);
-        if (tiered.tier === 'system' && !q && project.model !== m.name) continue;
-        if (!matchesQuery(m, labelFor(m.name), query)) continue;
-        targets.push({ id: m.name, select: () => void pickModel(m.name) });
+      for (const g of apiCloudList) {
+        for (const m of g.models) targets.push({ id: m.id, select: () => selectCloud(g, m) });
       }
     }
     const map = new Map<string, number>();
     targets.slice(0, 9).forEach((item, idx) => map.set(item.id, idx + 1));
     return { shortcutTargets: targets.slice(0, 9), shortcutMap: map };
-  }, [perChat, override, project, source, models, cloud, railFilter, favorites, query, activeSelectedId, labelFor, chatModel]);
+  }, [readOnlyFree, subCloudList, localVisible, apiCloudList, effectiveScope, chatModel, project, projectSource, providers, localProviderId]);
 
   const handleContainerKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && /^[1-9]$/.test(e.key)) {
-      const target = shortcutTargets[Number(e.key) - 1];
-      if (target) {
-        e.preventDefault();
-        target.select();
+    if (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
+      const dm = /^Digit([1-9])$/.exec(e.code) ?? /^([1-9])$/.exec(e.key);
+      if (dm) {
+        const target = shortcutTargets[Number(dm[1]) - 1];
+        if (target) {
+          e.preventDefault();
+          target.select();
+        }
       }
     }
   };
 
-  const localProviderId = providers.find((p) => p.isDefault)?.id || providers.find((p) => isLocalProviderRow(p))?.id || 'default';
-  const activeProjectRailId = source === 'local' ? 'local' : providerId;
-  const isRailSelected = (entryId: string) => (project && !override
-    ? railFilter !== 'favorites' && activeProjectRailId === entryId
-    : railFilter === entryId);
-
-  const toggleRail = (id: RailFilter) => {
-    if (project && !override) {
-      if (id === 'favorites') {
-        setRailFilter((cur) => (cur === 'favorites' ? 'all' : 'favorites'));
-        return;
-      }
-      if (id === 'all') {
-        setRailFilter('all');
-        return;
-      }
-      if (id === 'local') {
-        setRailFilter('all');
-        if (source !== 'local') {
-          void save(providerPatch(providers, localProviderId, source), false);
-        }
-        return;
-      }
-      const targetProv = providers.find((p) => p.id === id);
-      if (targetProv) {
-        setRailFilter('all');
-        if (id !== providerId) {
-          void save(providerPatch(providers, id, source), false);
-        }
+  const handleListKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    const active = document.activeElement as HTMLElement | null;
+    if (e.key === 'ArrowRight' && active) {
+      const star = active.closest('[data-model-row-group]')?.querySelector<HTMLElement>('[data-star-toggle]');
+      if (star && star !== active) {
+        e.preventDefault();
+        star.focus();
         return;
       }
     }
+    if (!e.metaKey && !e.ctrlKey && !e.altKey && (e.key === 's' || e.key === 'S' || e.key === 'f' || e.key === 'F')) {
+      const favId = active?.getAttribute('data-fav-id');
+      if (favId) {
+        e.preventDefault();
+        handleToggleFavorite(favId);
+        return;
+      }
+    }
+    const keys = ['ArrowDown', 'ArrowUp', 'Home', 'End'];
+    if (!keys.includes(e.key)) return;
+    const selector = useMenuRoles ? '[role="menuitemradio"], [role="menuitem"]' : '[data-model-row]';
+    const items = Array.from(e.currentTarget.querySelectorAll<HTMLElement>(selector));
+    const rowEl = active?.closest('[data-model-row-group]')?.querySelector<HTMLElement>(selector) ?? active;
+    const at = items.indexOf(rowEl as HTMLElement);
+    if (!items.length) return;
+    e.preventDefault();
+    const next = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : e.key === 'ArrowDown' ? (at + 1) % items.length : (at <= 0 ? items.length - 1 : at - 1);
+    items[next].focus();
+  };
+
+  const toggleRail = (id: RailFilter) => {
     setRailFilter((cur) => (cur === id ? 'all' : id));
   };
 
@@ -766,107 +589,38 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     openSettingsPage('accounts-ai');
   };
 
-  const filteredProjectLocal = useMemo(() => {
-    if (!models) return [];
-    const q = query.trim().toLowerCase();
-    return models.filter((m) => {
-      if (railFilter === 'favorites' && !favorites.includes(m.name)) return false;
-      const tiered = tierModel(m);
-      if (tiered.tier === 'system' && !q && project?.model !== m.name) return false;
-      return matchesQuery(m, labelFor(m.name), query);
-    });
-  }, [models, railFilter, favorites, query, project, labelFor]);
+  // Roving tabindex stop inside menu mode.
+  const checkedCloudId = useMemo(() => {
+    for (const g of cloudFiltered) {
+      for (const m of g.models) {
+        if (isCloudEntryChecked(g, m)) return m.id;
+      }
+    }
+    return null;
+  }, [cloudFiltered, effectiveScope, activeChoice, project]);
 
-  const projectLocalUnavailable = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return unavailable.filter((u) => u.providerId === 'local' && (!q || `${u.name} ${u.reason}`.toLowerCase().includes(q)));
-  }, [unavailable, query]);
+  const stop = stopRole === null
+    ? (checkedCloudId ?? (chosenLocalOrLegacy && localVisible.some((m) => m.name === chosenLocalOrLegacy) ? chosenLocalOrLegacy : null))
+    : null;
+  const autoHasTabStop = stop === null && stopRole === null;
+  const firstFallbackId = !showAuto && autoHasTabStop
+    ? (subCloudList[0]?.models[0]?.id ?? localVisible[0]?.name ?? apiCloudList[0]?.models[0]?.id ?? null)
+    : null;
 
   const rowBtn = cn(
-    'model-picker-row-btn flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-left outline-none focus-visible:bg-hover disabled:opacity-60',
+    'model-picker-row-btn flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-left outline-none focus-visible:bg-hover focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60',
     isMobile ? 'min-h-11 py-2' : 'min-h-8 py-1',
   );
+  const rowWrap = 'group flex items-center gap-0.5 rounded-md hover:bg-hover focus-within:bg-hover';
 
-  const projectControls = (
-    <div className="flex flex-col gap-0.5">
-      {!project && !perChat && <p className="px-2 pb-1 text-xs text-fg-subtle">{t('chat.model.freeChats')}</p>}
-      {project && <ProviderChoice providers={providers} value={providerId} busy={busy} engineHost={engineHost} onPick={(id) => void save(providerPatch(providers, id, source), false)} />}
-      {project && isCliSource(source) && <p data-cli-note={source} className="px-2 pb-1.5 text-xs text-fg-muted">{source === 'codex' ? t('chat.model.codexNote') : t('chat.model.claudeNote')}</p>}
-      {!perChat && (!query.trim() || t('chat.model.auto').toLowerCase().includes(query.trim().toLowerCase()) || t('chat.model.autoHint').toLowerCase().includes(query.trim().toLowerCase())) && (
-        <button
-          type="button"
-          data-model-row
-          disabled={!project || busy}
-          onClick={() => void pickModel(null)}
-          title={`${t('chat.model.auto')} — ${t('chat.model.autoHint')}`}
-          className={cn(rowBtn, 'w-full hover:bg-hover disabled:hover:bg-transparent')}
-        >
-          <Sparkles aria-hidden strokeWidth={1.75} className="size-4 shrink-0 text-fg-muted" />
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-sm text-fg">{t('chat.model.auto')}</span>
-            <span className="block truncate text-xs text-fg-subtle">{t('chat.model.autoHint')}</span>
-          </span>
-          {auto && <Check data-model-check aria-hidden className="size-3.5 shrink-0 text-brand" />}
-        </button>
-      )}
-      {project && source === 'chatgpt' && <AccountModels key={providerId} project={project} busy={busy} onPick={(m) => void save({ routing: 'manual', model: m }, true)} />}
-      {project && source === 'hosted' && <HostedModel key={providerId} project={project} busy={busy} onSet={(m) => void save({ routing: 'manual', model: m }, true)} />}
-      {source === 'local' && models === null && !modelsFailed && <span className="px-2 py-2 text-xs text-fg-subtle">{t('chat.model.loading')}</span>}
-      {source === 'local' && modelsFailed && <p role="alert" className="px-2 py-1 text-xs text-danger">{t('chat.model.loadError')}</p>}
-      {!perChat && source === 'local' && models && filteredProjectLocal.map((m) => {
-        const label = labelFor(m.name);
-        const tiered = tierModel(m);
-        const hasVision = tiered.badges.includes('vision');
-        const facts = modelFacts(m, t, paramsOf(m.name));
-        const checked = !auto && project?.model === m.name;
-        const hint = override ? undefined : shortcutMap.get(m.name);
-        const isFav = favorites.includes(m.name);
-        return (
-          <div
-            key={m.name}
-            data-model-row-group
-            onKeyDown={(e) => {
-              const active = document.activeElement as HTMLElement | null;
-              if (e.key === 'ArrowRight' && active && !active.hasAttribute('data-star-toggle')) {
-                const star = e.currentTarget.querySelector<HTMLElement>('[data-star-toggle]');
-                if (star) { e.preventDefault(); star.focus(); }
-              } else if (!e.metaKey && !e.ctrlKey && !e.altKey && (e.key === 's' || e.key === 'S' || e.key === 'f' || e.key === 'F')) {
-                if (active?.getAttribute('data-fav-id') === m.name) {
-                  e.preventDefault();
-                  handleToggleFavorite(m.name);
-                }
-              }
-            }}
-            className="group flex items-center gap-0.5 rounded-md hover:bg-hover focus-within:bg-hover"
-          >
-            <button
-              type="button"
-              data-model-row
-              data-fav-id={m.name}
-              disabled={!project || busy}
-              onClick={() => void pickModel(m.name)}
-              title={`${label} — ${facts}${hasVision ? ` · ${t('chat.model.badge.vision')}` : ''}`}
-              className={rowBtn}
-            >
-              <ProviderMark icon="local" />
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-sm text-fg">{label}</span>
-              </span>
-              {m.loaded && <span className="inline-flex shrink-0 items-center" title={t('chat.model.loaded')}><span aria-hidden className="size-1.5 rounded-full bg-success" /><span className="sr-only">{t('chat.model.loaded')}</span></span>}
-              {hasVision && <Eye aria-hidden className="size-3.5 shrink-0 text-fg-subtle" />}
-              {m.sizeGB ? <span className="shrink-0 text-xs tabular-nums text-fg-subtle">{formatSizeGB(m.sizeGB)}</span> : null}
-              {checked && <Check data-model-check aria-hidden className="size-3.5 shrink-0 text-brand" />}
-              {!isMobile && hint !== undefined && <kbd aria-hidden data-shortcut-hint={hint} className="model-picker-kbd">⌘{hint}</kbd>}
-            </button>
-            <StarToggle id={m.name} name={label} starred={isFav} isMobile={isMobile} onToggle={handleToggleFavorite} />
-          </div>
-        );
-      })}
-      {!perChat && source === 'local' && <UnavailableRows items={projectLocalUnavailable} />}
-      {project && source === 'local' && <MachineModelRows rows={otherMachines} project={project} busy={busy} onPick={(m) => void save({ routing: 'manual', model: m }, true)} />}
-      {project && offerContext && <ContextChoice project={project} auto={auto} busy={busy} onPick={(v) => void save({ contextProfile: v }, false)} />}
-    </div>
-  );
+  const nothingMatched = !showAuto
+    && roleList.length === 0
+    && subCloudList.length === 0
+    && localVisible.length === 0
+    && apiCloudList.length === 0
+    && !showAccountPanel
+    && !showHostedPanel
+    && unavailableVisible.length === 0;
 
   const searchBox = (
     <div className="model-picker-search">
@@ -892,71 +646,257 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     </div>
   );
 
+  const scopeBar = canToggleScope ? (
+    <div data-picker-scope className="model-picker-scope-bar">
+      <div role="radiogroup" aria-label={t('chat.model.scopeAria')} className="model-picker-scope">
+        <button
+          type="button"
+          role="radio"
+          data-scope="chat"
+          aria-checked={scope === 'chat'}
+          onClick={() => setScope('chat')}
+          className={cn('model-picker-scope-btn', scope === 'chat' && 'is-active')}
+        >
+          {t('chat.model.sectionThisChat')}
+        </button>
+        <button
+          type="button"
+          role="radio"
+          data-scope="project"
+          aria-checked={scope === 'project'}
+          onClick={() => setScope('project')}
+          className={cn('model-picker-scope-btn', scope === 'project' && 'is-active')}
+        >
+          {t('chat.model.scopeProjectDefault')}
+        </button>
+      </div>
+    </div>
+  ) : null;
+
+  const renderCloudRow = (g: CloudGroup, m: CloudModelEntry) => {
+    const prov = providers.find((p) => p.id === g.providerId);
+    const icon = providerIconKey(prov);
+    const checked = isCloudEntryChecked(g, m);
+    const hint = shortcutMap.get(m.id);
+    const isFav = favorites.includes(m.id);
+    const subNote = g.subscription === 'claude' ? t('chat.model.claudeNote') : g.subscription === 'codex' ? t('chat.model.codexNote') : null;
+    return (
+      <div key={m.id} role={useMenuRoles ? 'none' : undefined} data-model-row-group className={rowWrap}>
+        <button
+          type="button"
+          role={useMenuRoles ? 'menuitemradio' : undefined}
+          data-model-row={!useMenuRoles ? '' : undefined}
+          data-model-cloud-row={m.id}
+          data-subscription-row={g.subscription ? g.providerId : undefined}
+          data-fav-id={m.id}
+          aria-checked={useMenuRoles ? checked : undefined}
+          aria-pressed={!useMenuRoles ? checked : undefined}
+          tabIndex={useMenuRoles ? (stop === m.id || firstFallbackId === m.id ? 0 : -1) : undefined}
+          disabled={readOnlyFree || busy}
+          onClick={() => selectCloud(g, m)}
+          title={subNote ? `${m.name} — ${subNote}` : `${m.name} — ${g.label}`}
+          className={rowBtn}
+        >
+          <ProviderMark icon={icon} />
+          <span className="min-w-0 flex-1 leading-tight">
+            <span className="block truncate text-sm leading-tight text-fg">{m.name}</span>
+            {subNote && <span data-cli-note={g.subscription} className="block truncate text-xs leading-tight text-fg-subtle">{subNote}</span>}
+          </span>
+          {!g.subscription && <span className="max-w-24 shrink-0 truncate text-xs text-fg-subtle">{g.label}</span>}
+          {checked && <Check data-model-check aria-hidden className="size-3.5 shrink-0 text-brand" />}
+          {!isMobile && hint !== undefined && <kbd aria-hidden data-shortcut-hint={hint} className="model-picker-kbd">Alt+{hint}</kbd>}
+        </button>
+        <StarToggle id={m.id} name={m.name} starred={isFav} isMobile={isMobile} inMenu={useMenuRoles} onToggle={handleToggleFavorite} />
+      </div>
+    );
+  };
+
   const centerBody = (
     <div data-model-picker-list-scroll className="flex min-h-0 flex-1 flex-col overflow-y-auto px-1.5 pt-1.5 pb-2">
       {perChat && (
-        <>
-          <div className="flex flex-wrap items-baseline gap-x-1.5 px-2 pb-1">
-            <h3 className="text-xs font-semibold text-fg">{t('chat.model.sectionThisChat')}</h3>
-            <p className="text-xs text-fg-subtle">{t('chat.model.thisChat')}</p>
+        <div className="flex flex-wrap items-baseline gap-x-1.5 px-2 pb-1">
+          <h3 className="text-xs font-semibold text-fg">{t('chat.model.sectionThisChat')}</h3>
+          <p className="text-xs text-fg-subtle">{t('chat.model.thisChat')}</p>
+        </div>
+      )}
+      {readOnlyFree && <p className="px-2 pb-1 text-xs text-fg-subtle">{t('chat.model.freeChats')}</p>}
+
+      {models === null && !modelsFailed && <span className="px-2 py-2 text-xs text-fg-subtle">{t('chat.model.loading')}</span>}
+      {modelsFailed && <p role="alert" className="px-2 py-1 text-xs text-danger">{t('chat.model.loadError')}</p>}
+
+      <div
+        role={useMenuRoles ? 'menu' : undefined}
+        aria-label={useMenuRoles ? t('chat.model.title') : undefined}
+        data-model-list
+        onKeyDown={handleListKeyDown}
+        className="flex flex-col gap-0.5"
+      >
+        {showAuto && (
+          <div role={useMenuRoles ? 'none' : undefined} data-model-row-group className={rowWrap}>
+            <button
+              type="button"
+              role={useMenuRoles ? 'menuitemradio' : undefined}
+              data-model-row={!useMenuRoles ? '' : undefined}
+              aria-checked={useMenuRoles ? (checkedAuto && stopRole === null) : undefined}
+              aria-pressed={!useMenuRoles ? checkedAuto : undefined}
+              tabIndex={useMenuRoles ? (autoHasTabStop ? 0 : -1) : undefined}
+              disabled={readOnlyFree || busy}
+              onClick={selectAuto}
+              title={`${t('chat.model.auto')} — ${t('chat.model.autoHint')}`}
+              className={rowBtn}
+            >
+              <Sparkles aria-hidden strokeWidth={1.75} className="size-4 shrink-0 text-fg-muted" />
+              <span className="min-w-0 flex-1 leading-tight">
+                <span className="block truncate text-sm leading-tight text-fg">{t('chat.model.auto')}</span>
+                <span className="block truncate text-xs leading-tight text-fg-subtle">{t('chat.model.autoHint')}</span>
+              </span>
+              {checkedAuto && stopRole === null && <Check data-model-check aria-hidden className="size-3.5 shrink-0 text-brand" />}
+            </button>
           </div>
-          {models === null && !modelsFailed && <span className="px-2 py-2 text-xs text-fg-subtle">{t('chat.model.loading')}</span>}
-          {modelsFailed && <p role="alert" className="px-2 py-1 text-xs text-danger">{t('chat.model.loadError')}</p>}
-          <ChatModelRows
-            models={models}
-            roles={roles?.roles ?? null}
-            cloud={cloud}
-            providers={providers}
-            unavailable={unavailable}
-            favorites={favorites}
-            onToggleFavorite={handleToggleFavorite}
-            railFilter={railFilter}
-            onClearFilter={() => setRailFilter('all')}
-            choice={chatModel.choice}
-            query={query}
-            isMobile={isMobile}
-            shortcutMap={shortcutMap}
-            onChoose={(c) => { chatModel.onChoose(c); onDone(); }}
-          />
-        </>
+        )}
+
+        {subCloudList.length > 0 && (
+          <div role="group" aria-label={t('chat.model.subscriptions')} data-model-subscriptions className="flex flex-col gap-0.5 pt-0.5">
+            {subCloudList.flatMap((g) => g.models.map((m) => renderCloudRow(g, m)))}
+          </div>
+        )}
+
+        {roleList.length > 0 && (
+          <div role="group" aria-label={t('chat.model.roles')} data-model-roles className="flex flex-col gap-0.5 pt-1">
+            <p role="none" aria-hidden className="sticky top-0 bg-popover px-2 py-0.5 text-xs font-medium text-fg-subtle">{t('chat.model.roles')}</p>
+            {roleList.map((r) => (
+              <div key={r.id} role={useMenuRoles ? 'none' : undefined} data-model-row-group className={rowWrap}>
+                <button
+                  type="button"
+                  role={useMenuRoles ? 'menuitemradio' : undefined}
+                  data-model-role={r.id}
+                  aria-checked={useMenuRoles ? roleOn(r) : undefined}
+                  tabIndex={useMenuRoles ? (stopRole === r.id ? 0 : -1) : undefined}
+                  onClick={() => { chatModel?.onChoose(roleChoice(r.id, r.model)); onDone(); }}
+                  title={`${t(ROLE_LABEL[r.id])} — ${labelFor(r.model)}`}
+                  className={rowBtn}
+                >
+                  <ProviderMark icon="local" />
+                  <span className="min-w-0 flex-1 leading-tight">
+                    <span className="block truncate text-sm leading-tight text-fg">{t(ROLE_LABEL[r.id])}</span>
+                    <span className="block truncate text-xs leading-tight text-fg-subtle">{labelFor(r.model)}</span>
+                  </span>
+                  {roleOn(r) && <Check data-model-check aria-hidden className="size-3.5 shrink-0 text-brand" />}
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {localVisible.map((m) => {
+          const label = labelFor(m.name);
+          const tiered = tierModel(m);
+          const hasVision = tiered.badges.includes('vision');
+          const facts = modelFacts(m, t, paramsOf(m.name));
+          const checked = chosenLocalOrLegacy === m.name && !(chosenRole && roleList.some(roleOn));
+          const hint = shortcutMap.get(m.name);
+          const isFav = favorites.includes(m.name);
+          return (
+            <div key={m.name} role={useMenuRoles ? 'none' : undefined} data-model-row-group className={rowWrap}>
+              <button
+                type="button"
+                role={useMenuRoles ? 'menuitemradio' : undefined}
+                data-model-row={!useMenuRoles ? '' : undefined}
+                data-fav-id={m.name}
+                aria-checked={useMenuRoles ? checked : undefined}
+                aria-pressed={!useMenuRoles ? checked : undefined}
+                tabIndex={useMenuRoles ? (stop === m.name || firstFallbackId === m.name ? 0 : -1) : undefined}
+                disabled={readOnlyFree || busy}
+                onClick={() => selectLocal(m.name)}
+                title={`${label} — ${facts}${hasVision ? ` · ${t('chat.model.badge.vision')}` : ''}`}
+                className={rowBtn}
+              >
+                <ProviderMark icon="local" />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-sm text-fg">{label}</span>
+                </span>
+                {m.loaded && <span className="inline-flex shrink-0 items-center" title={t('chat.model.loaded')}><span aria-hidden className="size-1.5 rounded-full bg-success" /><span className="sr-only">{t('chat.model.loaded')}</span></span>}
+                {hasVision && <Eye aria-hidden className="size-3.5 shrink-0 text-fg-subtle" />}
+                {m.sizeGB ? <span className="shrink-0 text-xs tabular-nums text-fg-subtle">{formatSizeGB(m.sizeGB)}</span> : null}
+                {checked && <Check data-model-check aria-hidden className="size-3.5 shrink-0 text-brand" />}
+                {!isMobile && hint !== undefined && <kbd aria-hidden data-shortcut-hint={hint} className="model-picker-kbd">Alt+{hint}</kbd>}
+              </button>
+              <StarToggle id={m.name} name={label} starred={isFav} isMobile={isMobile} inMenu={useMenuRoles} onToggle={handleToggleFavorite} />
+            </div>
+          );
+        })}
+
+        {apiCloudList.length > 0 && (
+          <div role="group" aria-label={t('chat.model.cloud')} data-model-cloud className="flex flex-col gap-0.5 pt-1">
+            <p role="none" aria-hidden className="px-2 text-xs font-medium text-fg-subtle">{t('chat.model.cloud')}</p>
+            <p role="none" data-cloud-note className="px-2 pb-0.5 text-xs text-fg-subtle">{t('chat.model.cloudNote')}</p>
+            {apiCloudList.flatMap((g) => g.models.map((m) => renderCloudRow(g, m)))}
+          </div>
+        )}
+
+        {canToggleScope && effectiveScope === 'chat' && chatModel?.onClear && activeChoice && (
+          <div role="none" data-model-row-group>
+            <button
+              type="button"
+              role="menuitem"
+              tabIndex={-1}
+              onClick={() => { chatModel.onClear?.(); onDone(); }}
+              className={cn(
+                'model-picker-row-btn mt-1 flex w-full items-center rounded-md border-t border-border px-2 text-left text-sm text-fg-muted hover:bg-hover hover:text-fg focus-visible:bg-hover',
+                isMobile ? 'min-h-11 py-2' : 'min-h-8 py-1.5',
+              )}
+            >
+              {t('chat.model.useProject', { name: projectName ?? t('chat.model.auto') })}
+            </button>
+          </div>
+        )}
+      </div>
+
+      {showAccountPanel && focusedProvider && project && (
+        <AccountModels
+          key={focusedProvider.id}
+          project={project}
+          busy={busy}
+          onPick={(m) => {
+            if (effectiveScope === 'chat' && chatModel && focusedProvider.chatSource) {
+              chatModel.onChoose(sourceChoice(focusedProvider.chatSource, m));
+              onDone();
+            } else {
+              void save({ provider: focusedProvider.id, routing: 'manual', model: m }, true);
+            }
+          }}
+        />
       )}
 
-      {override && (
-        <>
-          <section aria-labelledby={`${sectionId}-chat`} className="flex flex-col">
-            <h3 id={`${sectionId}-chat`} className="px-2 text-xs font-semibold text-fg">{t('chat.model.sectionThisChat')}</h3>
-            <p className="px-2 pb-1 text-xs text-fg-muted">{t('chat.model.thisChat')}</p>
-            {source !== 'local' && models === null && !modelsFailed && <span className="px-2 py-2 text-xs text-fg-muted">{t('chat.model.loading')}</span>}
-            {source !== 'local' && modelsFailed && <p role="alert" className="px-2 py-1 text-xs text-danger">{t('chat.model.loadError')}</p>}
-            <ChatModelRows
-              models={models}
-              cloud={cloud}
-              providers={providers}
-              unavailable={unavailable}
-              favorites={favorites}
-              onToggleFavorite={handleToggleFavorite}
-              railFilter={railFilter}
-              onClearFilter={() => setRailFilter('all')}
-              choice={chatModel.choice}
-              inherits
-              projectName={projectName}
-              query={query}
-              isMobile={isMobile}
-              shortcutMap={shortcutMap}
-              onChoose={(c) => { chatModel.onChoose(c); onDone(); }}
-              onClear={chatModel.onClear && (() => { chatModel.onClear?.(); onDone(); })}
-            />
-            <div className="my-2 h-px bg-border" />
-          </section>
-          <div role="group" aria-labelledby={`${sectionId}-project`} className="flex flex-col">
-            <h3 id={`${sectionId}-project`} className="px-2 text-xs font-semibold text-fg">{t('chat.model.sectionProject')}</h3>
-            <p className="px-2 pb-1 text-xs text-fg-muted">{t('chat.model.sectionProjectHint')}</p>
-            {projectControls}
-          </div>
-        </>
+      {showHostedPanel && focusedProvider && project && (
+        <HostedModel
+          key={focusedProvider.id}
+          project={project}
+          busy={busy}
+          onSet={(m) => void save({ provider: focusedProvider.id, routing: 'manual', model: m }, true)}
+        />
       )}
 
-      {!perChat && !override && projectControls}
+      {project && effectiveScope === 'project' && (railFilter === 'all' || railFilter === 'local') && (
+        <MachineModelRows rows={otherMachines} project={project} busy={busy} onPick={(m) => void save({ routing: 'manual', model: m }, true)} />
+      )}
+
+      {project && offerContext && (railFilter === 'all' || railFilter === 'local') && (
+        <ContextChoice project={project} auto={projectAuto} busy={busy} onPick={(v) => void save({ contextProfile: v }, false)} />
+      )}
+
+      {nothingMatched && (
+        <div role="status" className="flex flex-col items-start gap-1.5 px-2 py-3 text-xs text-fg-muted">
+          <span>{railFilter === 'favorites' && !q ? t('chat.model.favoritesEmpty') : t('chat.model.noMatch')}</span>
+          {railFilter !== 'all' && (
+            <button type="button" onClick={() => setRailFilter('all')} className={cn('model-picker-show-all text-xs font-medium text-brand hover:underline', isMobile && 'inline-flex min-h-11 items-center')}>
+              {t('chat.model.showAll')}
+            </button>
+          )}
+        </div>
+      )}
+
+      <UnavailableRows items={unavailableVisible} />
 
       {error && <p role="alert" className="px-2 py-1 text-xs text-danger">{error}</p>}
     </div>
@@ -965,12 +905,15 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   const effortColumn = showEffort ? (
     <div data-effort-column className={isMobile ? 'shrink-0 border-t border-border px-3 py-2' : 'model-picker-effort'}>
       <div className={isMobile ? 'flex items-baseline justify-between gap-2 pb-1' : 'model-picker-effort-head'}>
-        <span className="text-xs font-medium text-fg-muted">{t('chat.model.thinkingLevel')}</span>
-        <span className="max-w-24 truncate text-xs text-fg-subtle" title={effortScopeLabel}>{effortScopeLabel}</span>
+        <span className="shrink-0 whitespace-nowrap text-xs font-medium text-fg-muted">{t('chat.model.thinkingLevel')}</span>
+        <span className="shrink-0 whitespace-nowrap text-right text-xs text-fg-subtle">{effortHeaderValue}</span>
       </div>
       <div className={cn('flex flex-col gap-1', isMobile ? '' : 'p-2')}>
         {project ? (
-          <p className="px-1 text-xs text-fg-subtle">{override ? `${t('chat.model.sectionProject')} · ${t('chat.model.effort')}` : t('chat.model.effort')}</p>
+          <div className="px-1 pb-0.5">
+            {project.name && <p className="truncate text-xs font-semibold text-fg" title={project.name}>{project.name}</p>}
+            <p className="text-xs leading-snug text-fg-subtle">{canToggleScope ? `${t('chat.model.sectionProject')} · ${t('chat.model.effort')}` : t('chat.model.effort')}</p>
+          </div>
         ) : (
           <div className="px-1 pb-0.5">
             <h3 className="text-xs font-semibold text-fg">{t('chat.model.sectionEveryChat')}</h3>
@@ -1011,17 +954,15 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     return (
       <div onKeyDown={handleContainerKeyDown} className="flex min-h-0 flex-1 flex-col overflow-hidden">
         <div role="toolbar" aria-label={t('chat.model.railAria')} data-provider-rail className="model-picker-chips">
-          {!(project && !override) && (
-            <button
-              type="button"
-              data-rail-item="all"
-              aria-pressed={railFilter === 'all'}
-              onClick={() => setRailFilter('all')}
-              className={cn('inline-flex min-h-11 shrink-0 items-center gap-1 rounded-full px-3.5 text-xs font-medium', railFilter === 'all' ? 'bg-selected text-fg' : 'bg-field text-fg-muted')}
-            >
-              {t('chat.model.railAll')}
-            </button>
-          )}
+          <button
+            type="button"
+            data-rail-item="all"
+            aria-pressed={railFilter === 'all'}
+            onClick={() => setRailFilter('all')}
+            className={cn('inline-flex min-h-11 shrink-0 items-center gap-1 rounded-full px-3.5 text-xs font-medium', railFilter === 'all' ? 'bg-selected text-fg' : 'bg-field text-fg-muted')}
+          >
+            {t('chat.model.railAll')}
+          </button>
           <button
             type="button"
             data-rail-item="favorites"
@@ -1034,7 +975,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
             <span>{t('chat.model.favorites')}</span>
           </button>
           {railProviders.map((entry) => {
-            const selected = isRailSelected(entry.id);
+            const selected = railFilter === entry.id;
             return (
               <button
                 key={entry.id}
@@ -1063,6 +1004,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
         <div className="model-picker-mobile-scroll">
           <div data-model-picker-center className="flex min-h-0 flex-1 flex-col overflow-hidden">
             {searchBox}
+            {scopeBar}
             {centerBody}
           </div>
           {effortColumn}
@@ -1092,7 +1034,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
               key={entry.id}
               type="button"
               data-rail-item={entry.id}
-              aria-pressed={isRailSelected(entry.id)}
+              aria-pressed={railFilter === entry.id}
               aria-label={entry.label}
               title={entry.reason ? `${entry.label} — ${entry.reason}` : entry.label}
               onClick={() => toggleRail(entry.id)}
@@ -1119,6 +1061,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
       </div>
       <div data-model-picker-center className="model-picker-center">
         {searchBox}
+        {scopeBar}
         {centerBody}
       </div>
       {effortColumn}
@@ -1137,8 +1080,8 @@ function topChromeBottom(): number {
   return Math.ceil(maxBottom);
 }
 
-/** Compact 3-column model & thinking-level picker on desktop, stacked bottom sheet on mobile. */
-export function ModelPicker({ project = null, chatModel, className }: { project?: Project | null; /** The chat's own choice (#223); without it a free chat follows the routing default and a project chat the project's setting. */ chatModel?: ChatModelProp; className?: string }) {
+/** Flat 3-column model & thinking-level picker on desktop/tablet, stacked bottom sheet on mobile. */
+export function ModelPicker({ project = null, chatModel, className }: { project?: Project | null; /** The chat's own choice (#223 + #4074); without it a free chat follows the routing default and a project chat the project's setting. */ chatModel?: ChatModelProp; className?: string }) {
   const t = useT();
   const isMobile = useIsMobile();
   const [open, setOpen] = useState(false);
@@ -1148,17 +1091,19 @@ export function ModelPicker({ project = null, chatModel, className }: { project?
   const held = chatModel?.choice ?? null;
   const [installedNames, setInstalledNames] = useState<string[] | null>(null);
   const heldModel = held?.routing === 'manual' ? held.model : '';
+  const heldExternal = held?.routing === 'manual' && (isCloudModel(held.model) || isExternalSource(held.source));
   useEffect(() => {
-    if (!heldModel) return;
+    if (!heldModel || heldExternal) return;
     let live = true;
     fetchInstalledModels().then((rows) => { if (live) setInstalledNames(rows.map((m) => m.name)); }).catch(() => undefined);
     return () => { live = false; };
-  }, [heldModel]);
-  const heldGone = !!heldModel && !isCloudModel(heldModel) && installedNames !== null && !installedNames.includes(heldModel);
+  }, [heldModel, heldExternal]);
+  const heldGone = !!heldModel && !heldExternal && installedNames !== null && !installedNames.includes(heldModel);
   const shown = heldGone ? { routing: 'auto' as const } : held;
   const own = !!project && !!shown;
-  const onCli = own ? null : cliName(project?.provider);
-  const name = perChat || own ? chipName(shown, t('chat.model.auto'), (m) => (isCloudModel(m) ? cloudChipName(m) : modelDisplayName(m)))
+  const onCli = own ? (shown?.routing === 'manual' && shown.source?.startsWith('cli:') ? cliName(shown.model) : null) : cliName(project?.provider);
+  const name = perChat || own
+    ? chipName(shown, t('chat.model.auto'), (m, src) => (isExternalSource(src) || isCloudModel(m) ? cloudChipName(m, src) : modelDisplayName(m)))
     : onCli ? onCli : project && project.routing === 'manual' && project.model ? modelDisplayName(project.model) : t('chat.model.auto');
   const effort = onCli ? '' : project?.reasoningEffort === 'low' ? t('chat.model.effort.low') : project?.reasoningEffort === 'high' ? t('chat.model.effort.high') : '';
   const label = own ? (effort ? t('chat.model.ariaThisChatEffort', { name, effort }) : t('chat.model.ariaThisChat', { name }))

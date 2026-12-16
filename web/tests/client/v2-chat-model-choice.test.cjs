@@ -231,8 +231,10 @@ test('a project chat with the feature on (PR A\'s view): the project\'s own pick
     await screen(d);
     assert.equal(chip(d).getAttribute('aria-label'), 'Model Synthetic-Chat-A', "the project's model");
     await openList(d);
-    assert.equal(rows(d).length, 3, "PR B: a project chat's own list sits above the project's controls");
-    const pick = d.qa('[data-slot="popover-content"] button').find((b) => b.getAttribute('role') !== 'menuitemradio' && b.textContent.includes('Synthetic-Chat-B'));
+    assert.equal(rows(d).length, 3, 'flat list shows Auto and the two models');
+    await d.click(d.q('[data-slot="popover-content"] [data-picker-scope] [data-scope="project"]'));
+    await d.settle(50);
+    const pick = d.qa('[data-slot="popover-content"] [data-model-row]').find((b) => b.textContent.includes('Synthetic-Chat-B'));
     await d.click(pick);
     await d.settle(300);
     assert.deepEqual(w.configSaves, [{ routing: 'manual', model: 'Synthetic-Chat-B' }]);

@@ -67,9 +67,9 @@ const pop = (d) => d.q('[data-slot="popover-content"]');
 const chatRows = (d) => d.qa('[data-slot="popover-content"] [role="menuitemradio"]');
 const rowText = (el) => el.querySelector('span span').textContent.trim();
 const chatRow = (d, name) => chatRows(d).find((r) => rowText(r) === name);
-// The project's own section; the picker's Roles group (a free chat's Fast / Smart rows) is a group too, and is not the project section.
-const group = (d) => d.q('[data-slot="popover-content"] [role="group"]:not([data-model-roles])');
-const projectButton = (d, text) => [...group(d).querySelectorAll('button')].find((b) => b.textContent.includes(text));
+const scopeBar = (d) => d.q('[data-slot="popover-content"] [data-picker-scope]');
+const scopeBtn = (d, id) => d.q(`[data-slot="popover-content"] [data-picker-scope] [data-scope="${id}"]`);
+const flatRow = (d, text) => d.qa('[data-slot="popover-content"] [data-model-row], [data-slot="popover-content"] [role="menuitemradio"]').find((b) => rowText(b) === text);
 const headings = (d) => d.qa('[data-slot="popover-content"] h3').map((h) => h.textContent.trim());
 async function openList(d) { await d.click(chip(d)); await d.settle(300); }
 const send = async (d, text) => { await d.setValue(d.q('textarea[aria-label="Message"]'), text); await d.click(d.q('button[aria-label="Send"]')); await d.settle(300); };
@@ -94,7 +94,7 @@ for (const flag of [false, 'absent']) {
       await openList(d);
       assert.equal(chatRows(d).length, 0, 'no per-chat rows');
       assert.deepEqual(headings(d), [], 'no sections');
-      assert.equal(group(d), null);
+      assert.equal(scopeBar(d), null);
       assert.doesNotMatch(pop(d).textContent, /This chat|Project default|applies to this chat only/);
       const pick = d.qa('[data-slot="popover-content"] button').find((b) => b.textContent.includes('Synthetic-Chat-B'));
       assert.ok(pick && !pick.disabled, 'the project rows are live, as today');
@@ -116,25 +116,19 @@ test('feature on, a project chat with no choice: "This chat" on top (nothing tic
     assert.equal(chip(d).getAttribute('aria-label'), 'Model Synthetic-Chat-A', 'no choice: what the project resolves to, not invented');
     assert.equal(chip(d).textContent.includes('this chat'), false, 'no marker without a choice');
     await openList(d);
-    assert.deepEqual(headings(d), ['This chat', 'Project default']);
-    const sections = d.qa('[data-slot="popover-content"] section, [data-slot="popover-content"] [role="group"]');
-    assert.equal(sections.length, 2);
-    for (const s of sections) assert.equal(d.w.document.getElementById(s.getAttribute('aria-labelledby')).tagName, 'H3', 'each section is named by its heading');
-    assert.match(pop(d).textContent, /This choice applies to this chat only\./);
-    assert.match(pop(d).textContent, /Saved to the project\. Every chat in it uses this, unless the chat has its own choice\./);
+    assert.ok(scopeBar(d), 'compact scope toggle is rendered instead of two stacked sections');
+    assert.equal(pop(d).querySelectorAll('section').length, 0, 'no stacked duplicate sections');
+    assert.equal(scopeBtn(d, 'chat').getAttribute('aria-checked'), 'true', 'This chat scope active by default');
+    assert.equal(scopeBtn(d, 'project').textContent.trim(), 'Set as project default');
     assert.deepEqual(chatRows(d).map(rowText), ['Auto', 'Synthetic-Chat-A', 'Synthetic-Chat-B']);
     assert.deepEqual(chatRows(d).map((r) => r.getAttribute('aria-checked')), ['false', 'false', 'false'], 'the chat holds no choice: nothing is ticked');
     assert.equal(pop(d).querySelector('[role="menuitem"]'), null, 'nothing to give back yet');
-    // The "This chat" section comes before the project's own controls.
-    const thisChat = pop(d).querySelector('section');
-    assert.ok(thisChat.compareDocumentPosition(group(d)) & d.w.Node.DOCUMENT_POSITION_FOLLOWING);
-    // The project's controls are the ones the project picker has: Auto and the models, the project's own model ticked.
-    const project = [...group(d).querySelectorAll('button')].map((b) => b.textContent);
-    assert.ok(project.some((t) => t.startsWith('Auto')), 'the project Auto');
-    assert.ok(project.some((t) => t.includes('Synthetic-Chat-A')) && project.some((t) => t.includes('Synthetic-Chat-B')));
-    assert.ok(projectButton(d, 'Synthetic-Chat-A').querySelector('[data-model-check]'), "the project's model is ticked");
-    assert.equal(projectButton(d, 'Synthetic-Chat-B').querySelector('[data-model-check]'), null);
-    assert.equal(group(d).querySelector('[role="menuitemradio"]'), null, 'the project rows are not the per-chat menu');
+    // Switching scope to "Set as project default" shows the project's own model ticked in the same flat list.
+    await d.click(scopeBtn(d, 'project'));
+    await d.settle(50);
+    assert.ok(flatRow(d, 'Auto'), 'the project Auto');
+    assert.ok(flatRow(d, 'Synthetic-Chat-A').querySelector('[data-model-check]'), "the project's model is ticked");
+    assert.equal(flatRow(d, 'Synthetic-Chat-B').querySelector('[data-model-check]'), null);
     await send(d, 'Plan Friday');
     noModelFields(chatBodies(d)[0]);
     assert.equal(w.configSaves.length, 0);
@@ -211,14 +205,17 @@ test('the project-level controls still save to the project, under "Project defau
   await withDom(server, { hash: '#/chat/pc1', handler: w.handler }, async (d) => {
     await screen(d);
     await openList(d);
-    assert.equal(d.w.document.getElementById(group(d).getAttribute('aria-labelledby')).textContent.trim(), 'Project default');
-    await d.click(projectButton(d, 'Synthetic-Chat-B'));
+    await d.click(scopeBtn(d, 'project'));
+    await d.settle(100);
+    await d.click(flatRow(d, 'Synthetic-Chat-B'));
     await d.settle(300);
     assert.deepEqual(w.configSaves, [{ routing: 'manual', model: 'Synthetic-Chat-B' }]);
     assert.equal(w.projectChatSaves.length, 0, 'the chat was not written');
     assert.equal(chip(d).getAttribute('aria-label'), 'Model Synthetic-Chat-B', 'no choice on the chat: the chip follows the project, with no marker');
     await openList(d);
-    await d.click(projectButton(d, 'Auto'));
+    await d.click(scopeBtn(d, 'project'));
+    await d.settle(100);
+    await d.click(flatRow(d, 'Auto'));
     await d.settle(300);
     assert.deepEqual(w.configSaves[1], { routing: 'auto', model: null }, "the project's own Auto clears the project's model (#228); the chat's 'Use the project default' is a different call");
     assert.equal(w.projectChatSaves.length, 0);
@@ -233,11 +230,13 @@ test('project rows stay disabled while a project save is in flight, as today; th
   await withDom(server, { hash: '#/chat/pc1', handler: w.handler }, async (d) => {
     await screen(d);
     await openList(d);
-    await d.click(projectButton(d, 'Synthetic-Chat-B'));
+    await d.click(scopeBtn(d, 'project'));
+    await d.settle(50);
+    await d.click(flatRow(d, 'Synthetic-Chat-B'));
     await d.settle(100);
     assert.equal(w.configSaves.length, 1);
-    assert.ok(projectButton(d, 'Synthetic-Chat-A').disabled, 'busy: the project rows are disabled');
-    assert.ok(projectButton(d, 'Auto').disabled);
+    assert.ok(flatRow(d, 'Synthetic-Chat-A').disabled, 'busy: the project rows are disabled');
+    assert.ok(flatRow(d, 'Auto').disabled);
     release();
     await d.settle(300);
   });
@@ -250,7 +249,11 @@ test('a saved choice on a project chat comes back after a reload; "Use the proje
     assert.equal(chip(d).getAttribute('aria-label'), 'Model Synthetic-Chat-B, this chat only', 'restored from the saved chat');
     await openList(d);
     assert.deepEqual(chatRows(d).map((r) => r.getAttribute('aria-checked')), ['false', 'false', 'true']);
-    assert.ok(projectButton(d, 'Synthetic-Chat-A').querySelector('[data-model-check]'), "the project's own tick is still on the project's model");
+    await d.click(scopeBtn(d, 'project'));
+    await d.settle(50);
+    assert.ok(flatRow(d, 'Synthetic-Chat-A').querySelector('[data-model-check]'), "the project's own tick is still on the project's model");
+    await d.click(scopeBtn(d, 'chat'));
+    await d.settle(50);
     await d.click(pop(d).querySelector('[role="menuitem"]'));
     await d.settle(300);
     assert.equal(chip(d).getAttribute('aria-label'), 'Model Synthetic-Chat-A', 'back to what the project says, no marker');
@@ -279,8 +282,10 @@ test('#228: a model the server says cannot chat or be served is not listed in "T
     assert.deepEqual(chatRows(d).map(rowText), ['Auto', 'Synthetic-Chat-A', 'Synthetic-Chat-B'], 'hidden rows are hidden here too');
     assert.deepEqual(chatRows(d).map((r) => r.getAttribute('aria-checked')), ['false', 'false', 'false'], 'no listed model is ticked');
     assert.doesNotMatch(pop(d).textContent, /Synthetic-No-/, 'the list says nothing of the hidden models');
-    assert.equal([...group(d).querySelectorAll('button')].some((b) => /Synthetic-No-/.test(b.textContent)), false, "nor in the project's list");
     assert.ok(pop(d).querySelector('[role="menuitem"]'), 'the way back to the project is offered');
+    await d.click(scopeBtn(d, 'project'));
+    await d.settle(50);
+    assert.doesNotMatch(pop(d).textContent, /Synthetic-No-/, "nor in project default scope");
     await send(d, 'Plan Friday');
     assert.equal(chatBodies(d)[0].model, 'Synthetic-No-Chat', 'the saved choice is still sent: the server decides what answers');
   });
@@ -304,7 +309,7 @@ test('a free chat still works as in PR A: no project section, Auto ticked, a pic
     assert.equal(chip(d).getAttribute('aria-label'), 'Model Auto');
     await openList(d);
     assert.deepEqual(headings(d), ['This chat', 'Every chat'], '#4069: the two scopes are named; no project section');
-    assert.equal(group(d), null);
+    assert.equal(scopeBar(d), null);
     assert.deepEqual(chatRows(d).map((r) => r.getAttribute('aria-checked')), ['true', 'false', 'false', 'false', 'false'], 'Auto, the Fast and Smart role rows, then the models');
     await d.click(chatRow(d, 'Synthetic-Chat-B'));
     await d.settle(250);
@@ -361,7 +366,7 @@ test('on a phone the same two sections are a bottom sheet; the rows are at least
     const sheet = d.q('[data-slot="drawer-content"]');
     assert.ok(sheet, 'a sheet, not a popover');
     assert.equal(pop(d), null);
-    assert.deepEqual([...sheet.querySelectorAll('h3')].map((h) => h.textContent.trim()), ['This chat', 'Project default']);
+    assert.deepEqual([...sheet.querySelectorAll('[data-picker-scope] [role="radio"]')].map((b) => b.textContent.trim()), ['This chat', 'Set as project default']);
     const items = [...sheet.querySelectorAll('[role="menuitemradio"]')];
     assert.deepEqual(items.map(rowText), ['Auto', 'Synthetic-Chat-A', 'Synthetic-Chat-B']);
     assert.ok(items.every((r) => /min-h-11/.test(r.className)), 'rows are at least 44 px tall');
@@ -378,9 +383,9 @@ test('the words come in the interface language', async () => {
     assert.equal(chip(d).getAttribute('aria-label'), 'Modell Synthetic-Chat-B, nur dieser Chat');
     assert.match(chip(d).textContent, /dieser Chat/);
     await openList(d);
-    assert.deepEqual(headings(d), ['Dieser Chat', 'Projekt-Standard']);
+    assert.deepEqual([...pop(d).querySelectorAll('[data-picker-scope] [role="radio"]')].map((b) => b.textContent.trim()), ['Dieser Chat', 'Als Projekt-Standard festlegen']);
     assert.match(pop(d).textContent, /Projekt-Standard verwenden \(Synthetic-Chat-A\)/);
-    assert.doesNotMatch(pop(d).textContent, /Project default|This chat/);
+    assert.doesNotMatch(pop(d).textContent, /Set as project default|This chat/);
   });
 });
 

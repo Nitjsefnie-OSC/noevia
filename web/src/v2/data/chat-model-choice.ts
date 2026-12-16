@@ -26,13 +26,13 @@ function writeRole(chatId: string, entry: { model: string; role: string } | null
 }
 /** The saved choice with its role put back, when this device remembers the chat picking that very model through a role. */
 export function withStoredRole(chatId: string, saved: ChatModelChoice | null): ChatModelChoice | null {
-  if (!saved || saved.routing !== 'manual') return saved;
+  if (!saved || saved.routing !== 'manual' || saved.source) return saved;
   const e = readRoles()[chatId];
   return e && e.model === saved.model && ROLE_ID.test(e.role) ? { ...saved, role: e.role } : saved;
 }
 
-/** #223 The model choice of the open chat (a free chat, or a project chat: PR B). It holds one only where the server says it honours it (`perChatModel`) and the
- *  caller says the chat may (`ready`); otherwise `choice` is null and `enabled` is false, so the picker stays as it was and no request carries the fields.
+/** #223 + #4074 The model choice of the open chat (a free chat, or a project chat). It holds one only where the server says it honours it (`perChatModel`) and the
+ *  caller says the chat may (`ready`); otherwise `choice` is null and `enabled` is false, so no request carries the fields.
  *  A pick on a chat the server already lists is saved on it at once; a pick on a new chat is kept here and saved with its first message (use-chat.ts), so nothing
  *  is written for a chat that is never sent. `clear` takes the chat's own choice away: it follows its project (or the default) again. Neither ever touches
  *  the project's own saved settings. */
@@ -43,43 +43,47 @@ export function useChatModelChoice(chatId: string, row: ChatRow | null, ready: b
   const [pick, setPick] = useState<{ chatId: string; choice: ChatModelChoice | null } | null>(null);
   const saved = withStoredRole(chatId, choiceOf(row));
   // The saved copy catches up with the pick (or another device changed it): the saved one is the truth again.
-  const savedKey = saved ? `${saved.routing}:${saved.routing === 'manual' ? saved.model : ''}:${saved.routing === 'manual' ? saved.role ?? '' : ''}` : '';
+  const savedKey = saved
+    ? `${saved.routing}:${saved.routing === 'manual' ? `${saved.source ?? ''}/${saved.model}/${saved.role ?? ''}` : ''}:${saved.effort ?? ''}`
+    : '';
   useEffect(() => { if (pick && (pick.chatId !== chatId || sameModel(saved, pick.choice))) setPick(null); }, [chatId, pick, savedKey]);
   const choice = !enabled ? null : pick && pick.chatId === chatId ? pick.choice : saved;
   const choose = useCallback((next: ChatModelChoice) => {
-    writeRole(chatId, next.routing === 'manual' && next.role ? { model: next.model, role: next.role } : null);
+    writeRole(chatId, next.routing === 'manual' && !next.source && next.role ? { model: next.model, role: next.role } : null);
     setPick({ chatId, choice: next });
     if (row) void patchChat(row, metaFields(next, row)).catch(() => undefined);
   }, [chatId, patchChat, row]);
   const clear = useCallback(() => {
     writeRole(chatId, null);
     setPick({ chatId, choice: null });
-    if (row && choiceOf(row)) void patchChat(row, clearedFields()).catch(() => undefined);
+    if (row && choiceOf(row)) void patchChat(row, clearedFields(row)).catch(() => undefined);
   }, [chatId, patchChat, row]);
   return { enabled, choice, choose, clear };
 }
 
-/** #223 Whether the project's models are this server's own. The chat's own list is the local installed models, and the server refuses (409 `chat_model_deferred`) a
- *  choice on a project that runs on a cloud service, a hosted one or another machine, so the "This chat" choice is offered only where the project is local.
- *  No project, or one on the built-in provider, is local at once; any other provider is looked up, and until that is known (or when it fails) the answer is no. */
+/** #223 + #4074 Whether a project chat may hold a per-chat choice: always true when the project runs on the built-in local
+ *  engine, and also true on non-local projects once the server advertises #4074 `chatSource` on providers. */
 export function useProjectIsLocal(project: Pick<Project, 'provider'> | null): boolean {
   const plain = !project || !project.provider || project.provider === 'lemonade';
   const providerId = plain ? '' : (project?.provider ?? '');
-  const [known, setKnown] = useState<{ id: string; local: boolean } | null>(null);
+  const [known, setKnown] = useState<{ id: string; allowed: boolean } | null>(null);
   useEffect(() => {
     if (!providerId) return;
     let live = true;
     fetchProviders()
-      .then((r) => { const p = (r.providers ?? []).find((x) => x.id === providerId); if (live) setKnown({ id: providerId, local: !!p && modelSource(p) === 'local' }); })
-      .catch(() => { if (live) setKnown({ id: providerId, local: false }); });
+      .then((r) => {
+        const list = r.providers ?? [];
+        const p = list.find((x) => x.id === providerId);
+        const supportsChatSource = list.some((x) => typeof x.chatSource === 'string' && x.chatSource.length > 0);
+        if (live) setKnown({ id: providerId, allowed: !!p && (modelSource(p) === 'local' || supportsChatSource) });
+      })
+      .catch(() => { if (live) setKnown({ id: providerId, allowed: false }); });
     return () => { live = false; };
   }, [providerId]);
-  return plain || (known?.id === providerId && known.local);
+  return plain || (known?.id === providerId && known.allowed);
 }
 
-/** Whether a project's model is served by the env-default local provider that GET /api/health probes.
- *  No project, or one with no provider (or legacy 'lemonade'), uses the default local provider unless its model is a cloud model (`provider:...`).
- *  Any other provider id is looked up via /api/providers and counts only when that row is marked `isDefault` (not external or ChatGPT OAuth). */
+/** Whether a project's model is served by the env-default local provider that GET /api/health probes. */
 export function useProjectUsesDefaultProvider(project: Pick<Project, 'provider' | 'model'> | null): boolean {
   const cloudModel = isCloudModel(project?.model);
   const plain = !cloudModel && (!project || !project.provider || project.provider === 'lemonade');

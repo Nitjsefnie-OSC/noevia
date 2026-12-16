@@ -7,7 +7,7 @@ import { isChatModelRow } from '../../shared/model-kind';
 import { isCloudModel, type CloudGroup } from './cloud-models';
 import { CLAUDE_CLI, CODEX_CLI, isCliSource, type ModelSource } from './model-pick';
 
-// Pure state helpers for the compact 3-column chat model picker: favourites storage,
+// Pure state helpers for the flat 3-column chat model picker: favourites storage,
 // provider rail entries, unavailable model reasons, and contextual thinking-level support.
 
 export const FAVORITE_MODELS_KEY = 'noevia.v2.favoriteModels';
@@ -132,7 +132,6 @@ export function buildRailProviders(args: {
       const st = statusById.get(p.id);
       const readyGroup = cloudById.get(p.id);
       const isDown = !!st && st.status !== 'ready';
-      // Include every enabled configured third-party provider (API-key, custom-endpoint, and subscription) in the rail.
       seen.add(p.id);
       out.push({
         id: p.id,
@@ -140,7 +139,7 @@ export function buildRailProviders(args: {
         kind: isSub ? 'subscription' : 'cloud',
         icon: providerIconKey(p),
         accentColor: p.accentColor ?? null,
-        available: isSub || !!readyGroup || (!!args.includeHosted && !isDown),
+        available: isSub || !!readyGroup || !!p.chatSource || (!!args.includeHosted && !isDown),
         reason: isDown ? (st.error || undefined) : undefined,
       });
     }
@@ -173,13 +172,14 @@ export function buildRailProviders(args: {
   return out;
 }
 
-/** Collects unavailable local and cloud chat models with human-readable reasons. */
+/** Collects disabled/unavailable local and cloud models together with plain-language reasons. */
 export function collectUnavailableModels(args: {
   allInstalled: readonly InstalledModel[] | null;
   providers: readonly Provider[];
   providerStatus: readonly ProviderStatusEntry[];
   cliProviders?: readonly CliProvider[];
   includeCloud: boolean;
+  projectDefault?: boolean;
   localLabel: string;
   labels: {
     failed: string;
@@ -192,21 +192,26 @@ export function collectUnavailableModels(args: {
   const out: UnavailableModelItem[] = [];
 
   for (const m of args.allInstalled ?? []) {
-    if (m.system || m.chatCapable === false || !isChatModelRow(m)) continue;
-    // Rows marked failed or missingFile are shown disabled with their reason; rows with only servable:false stay hidden per #228.
-    if (!m.failed && !m.missingFile) continue;
-    const reason = (m.loadProblemReason && m.loadProblemReason.trim())
-      || (m.failedReason && m.failedReason.trim())
-      || (m.error && m.error.trim())
-      || (m.missingFile ? args.labels.missing : args.labels.failed);
-    out.push({
-      id: m.name,
-      name: m.name,
-      providerId: 'local',
-      providerLabel: args.localLabel,
-      icon: 'local',
-      reason,
-    });
+    if (!isChatModelRow(m)) continue;
+    if (m.failed) {
+      out.push({
+        id: m.name,
+        name: m.name,
+        providerId: 'local',
+        providerLabel: args.localLabel,
+        icon: 'local',
+        reason: (m.failedReason && m.failedReason.trim()) || args.labels.failed,
+      });
+    } else if (m.missingFile) {
+      out.push({
+        id: m.name,
+        name: m.name,
+        providerId: 'local',
+        providerLabel: args.localLabel,
+        icon: 'local',
+        reason: args.labels.missing,
+      });
+    }
   }
 
   if (args.includeCloud) {
@@ -214,27 +219,28 @@ export function collectUnavailableModels(args: {
     const seenSub = new Set<string>();
     for (const p of args.providers) {
       if (p.enabled === false || isLocalProviderRow(p)) continue;
+      const icon = providerIconKey(p);
+      const st = statusById.get(p.id);
+      const chatSource = p.chatSource || st?.chatSource;
+
       if (isSubscriptionProviderRow(p)) {
         seenSub.add(p.id);
-        const stSub = statusById.get(p.id);
-        const hasReady = p.plainChat === true || (stSub?.status === 'ready' && (stSub.models ?? []).some((m) => m.kind === 'chat' && !m.failed && m.plainChat !== false));
-        if (!hasReady && args.labels.projectOnly) {
+        if (!args.projectDefault && !chatSource && p.plainChat !== true && args.labels.projectOnly) {
           out.push({
             id: `provider-project-only:${p.id}`,
             name: p.label,
             providerId: p.id,
             providerLabel: p.label,
-            icon: providerIconKey(p),
+            icon,
             reason: args.labels.projectOnly,
           });
         }
         continue;
       }
-      const st = statusById.get(p.id);
-      const icon = providerIconKey(p);
+
       if (st && st.status !== 'ready') {
         out.push({
-          id: `provider-status:${p.id}`,
+          id: `provider-down:${p.id}`,
           name: p.label,
           providerId: p.id,
           providerLabel: p.label,
@@ -243,6 +249,7 @@ export function collectUnavailableModels(args: {
         });
         continue;
       }
+
       const chatModels = (st?.models ?? []).filter((m) => m.kind === 'chat');
       for (const m of chatModels) {
         if (m.failed) {
@@ -254,7 +261,7 @@ export function collectUnavailableModels(args: {
             icon,
             reason: (m.failedReason && m.failedReason.trim()) || args.labels.failed,
           });
-        } else if (m.plainChat === false && args.labels.projectOnly) {
+        } else if (!args.projectDefault && (m.pickable === false || m.plainChat === false) && args.labels.projectOnly) {
           out.push({
             id: `provider-plain-off:${p.id}/${m.id}`,
             name: m.id,
@@ -265,8 +272,7 @@ export function collectUnavailableModels(args: {
           });
         }
       }
-      // Custom-endpoint / API-key provider with no listed chat models yet: disabled with "Coming to plain chats" until plainChat:true flips it on.
-      if (chatModels.length === 0 && p.plainChat !== true && args.labels.projectOnly) {
+      if (!args.projectDefault && chatModels.length === 0 && !chatSource && p.plainChat !== true && args.labels.projectOnly) {
         out.push({
           id: `provider-project-only:${p.id}`,
           name: (p.defaultModel && p.defaultModel.trim()) || p.label,
@@ -278,19 +284,21 @@ export function collectUnavailableModels(args: {
       }
     }
 
-    for (const cli of args.cliProviders ?? []) {
-      if (cli.cli === 'freebuff' || cli.state !== 'signed_in') continue;
-      const rowId = cliProviderRowId(cli.cli);
-      if (seenSub.has(rowId) || !args.labels.projectOnly) continue;
-      seenSub.add(rowId);
-      out.push({
-        id: `provider-project-only:${rowId}`,
-        name: cli.title,
-        providerId: rowId,
-        providerLabel: cli.title,
-        icon: 'sparkles',
-        reason: args.labels.projectOnly,
-      });
+    if (!args.projectDefault) {
+      for (const cli of args.cliProviders ?? []) {
+        if (cli.cli === 'freebuff' || cli.state !== 'signed_in') continue;
+        const rowId = cliProviderRowId(cli.cli);
+        if (seenSub.has(rowId) || !args.labels.projectOnly) continue;
+        seenSub.add(rowId);
+        out.push({
+          id: `provider-project-only:${rowId}`,
+          name: cli.title,
+          providerId: rowId,
+          providerLabel: cli.title,
+          icon: 'sparkles',
+          reason: args.labels.projectOnly,
+        });
+      }
     }
   }
 
@@ -301,14 +309,28 @@ export function collectUnavailableModels(args: {
 export function modelSupportsEffort(args: {
   source: ModelSource;
   selectedModelId: string | null;
+  chatSource?: string | null;
   models: readonly InstalledModel[] | null;
   providers: readonly Provider[];
   activeProviderId?: string | null;
   reasoningMode?: string | null;
 }): boolean {
   if (isCliSource(args.source)) return false;
+  if (args.chatSource?.startsWith('cli:')) return false;
 
   const sel = args.selectedModelId;
+  if (args.chatSource?.startsWith('provider:')) {
+    const rowId = args.chatSource.slice('provider:'.length);
+    const provider = args.providers.find((p) => p.id === rowId);
+    if (provider && isSubscriptionProviderRow(provider)) return false;
+    const caps = provider?.capabilities;
+    if (!caps?.reasoningEffortParam) return false;
+    if (sel && Array.isArray(caps.reasoningEffortModels) && caps.reasoningEffortModels.length > 0) {
+      return caps.reasoningEffortModels.includes(sel);
+    }
+    return true;
+  }
+
   if (sel && isCloudModel(sel)) {
     const rest = sel.slice('provider:'.length);
     const slash = rest.indexOf('/');
@@ -346,7 +368,6 @@ export function modelSupportsEffort(args: {
     return args.reasoningMode !== 'off';
   }
 
-  // Auto on local: show effort unless every installed chat model explicitly reports capabilities without 'reasoning'.
   if (args.models && args.models.length > 0 && args.models.every((m) => Array.isArray(m.capabilities))) {
     return args.models.some((m) => m.capabilities!.includes('reasoning'));
   }

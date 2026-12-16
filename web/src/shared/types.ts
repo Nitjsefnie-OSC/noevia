@@ -354,7 +354,9 @@ export interface Provider {
   driver?: string;
   machineId?: string | null;
   enabled?: boolean;
-  /** #4074: true when this provider row is pickable directly in a plain (non-project) chat. */
+  /** #4074: non-local chat source id ("cli:<rowId>" or "provider:<rowId>") when a chat may pick this provider directly. */
+  chatSource?: string;
+  /** Legacy #4074 boolean compatibility flag. */
   plainChat?: boolean;
   /** Backend gap (S3c): the list colour the owner picked. Present (even null) only once the server stores it. */
   accentColor?: string | null;
@@ -396,6 +398,10 @@ export interface ChatMeta {
    *  `routing: 'auto'` is true Auto. Absent means the chat follows its project (or the account default). `null` clears a stored value on a save. */
   routing?: 'auto' | 'manual' | null;
   model?: string | null;
+  /** #4074: per-chat source ('local' | 'cli:<rowId>' | 'provider:<rowId>'); null clears. */
+  source?: string | null;
+  /** #4074: per-chat thinking effort ('default' | 'low' | 'high'); null clears. */
+  effort?: 'default' | 'low' | 'high' | null;
 }
 
 export type ChatKind = 'search' | 'action' | 'idea' | 'question' | 'code';
