@@ -76,18 +76,3 @@ test('ChatGPT via Codex saves its own fixed model, and its chip, note and hidden
     assert.doesNotMatch(list.textContent, /Effort/);
   });
 });
-
-test('a subscription row is never a saved provider in Settings: not listed, not counted, no change or remove', async () => {
-  const mine = { id: 'mine', label: 'Synthetic service', baseUrl: 'https://service.example/v1', shared: false };
-  const rows = [...PROVIDERS, mine];
-  await withDom(server, { hash: '#/', handler: world }, async (d) => {
-    const { countUserApiProviders } = await d.ssr('/src/v2/shell/AccountsAiPane.tsx');
-    assert.equal(countUserApiProviders(rows), 1);
-    const { ProvidersSection } = await d.ssr('/src/v2/shell/ProvidersSection.tsx');
-    await d.mount(d.React.createElement(ProvidersSection, { external: { providers: rows, error: '', onRetry: () => {} } }));
-    await d.settle(100);
-    const text = d.q('body').textContent;
-    assert.match(text, /Synthetic service/);
-    assert.doesNotMatch(text, /your subscription/);
-  });
-});

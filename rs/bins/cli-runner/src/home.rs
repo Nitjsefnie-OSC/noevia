@@ -4,12 +4,22 @@
 //!
 //! This is the only file the credential guard (`tools/ci/no-cli-credential-access.sh`) allows near
 //! the CLIs' own files, and it only creates, chowns and removes directories: nothing here opens,
-//! reads, copies or lists a file's contents. Removal is `remove_dir_all`, which does not follow
-//! symbolic links (a link an account's CLI planted is removed, never its target).
+//! reads, copies or lists a file's contents. Whole homes are removed with `remove_dir_all`, which
+//! does not follow symbolic links (a link an account's CLI planted is removed, never its target).
+//!
+//! The runner is root, and an account's uid owns everything below `<homes>/<uid>`: it can rename a
+//! directory there and put a link in its place at any moment. So nothing below the account's home
+//! is reached by walking a path. Each step opens a directory without following a link and works
+//! relative to that handle (T2 #4063 M2).
 
+use std::ffi::CStr;
 use std::io;
-use std::os::unix::fs::{lchown, DirBuilderExt, MetadataExt, PermissionsExt};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+
+use rustix::fs::{AtFlags, Gid, Mode, OFlags, Uid, CWD};
+use rustix::io::Errno;
 
 /// `<homes>/<uid>`.
 pub fn account_dir(homes: &Path, uid: u32) -> PathBuf {
@@ -21,38 +31,52 @@ pub fn cli_dir(homes: &Path, uid: u32, cli: &str) -> PathBuf {
     account_dir(homes, uid).join(cli)
 }
 
-/// Make `dir` a real directory (never a link) with `mode`, owned by `owner` when given.
-fn ensure_dir(dir: &Path, mode: u32, owner: Option<u32>) -> io::Result<()> {
-    match std::fs::symlink_metadata(dir) {
-        Ok(meta) if meta.file_type().is_dir() => {}
-        Ok(_) => {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "a home path is not a directory",
-            ))
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            std::fs::DirBuilder::new().mode(mode).create(dir)?;
-        }
-        Err(e) => return Err(e),
+/// Only a directory opens with these, so a handle made here can read no file (the credential guard holds this line
+/// and the one open below, exactly as written).
+#[rustfmt::skip]
+const DIRECTORY_ONLY: OFlags = OFlags::DIRECTORY.union(OFlags::NOFOLLOW).union(OFlags::CLOEXEC);
+
+/// A handle on the directory `name` under `parent`, which never goes through a link at `name`.
+#[rustfmt::skip]
+fn open_dir(parent: BorrowedFd<'_>, name: impl rustix::path::Arg) -> io::Result<OwnedFd> {
+    Ok(rustix::fs::openat(parent, name, DIRECTORY_ONLY, Mode::empty())?) // guard:directory-only
+}
+
+/// Make `name` under `parent` a real directory (never a link) with `mode`, owned by `owner` when
+/// given, and return a handle on it.
+fn ensure_at(
+    parent: BorrowedFd<'_>,
+    name: impl rustix::path::Arg + Copy,
+    mode: u32,
+    owner: Option<u32>,
+) -> io::Result<OwnedFd> {
+    match rustix::fs::mkdirat(parent, name, Mode::from_raw_mode(mode)) {
+        Ok(()) | Err(Errno::EXIST) => {}
+        Err(e) => return Err(e.into()),
     }
+    let dir = open_dir(parent, name).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "a home path is not a directory",
+        )
+    })?;
     // The mode is set while the runner owns the directory, then it is given to the account: so the
     // runner needs CAP_CHOWN for this, never CAP_FOWNER (a directory made before is tightened the
     // same way: back to the runner, chmod, back to the account).
-    let meta = std::fs::symlink_metadata(dir)?;
+    let meta = rustix::fs::fstat(&dir)?;
     let me = rustix::process::geteuid().as_raw();
-    if meta.permissions().mode() & 0o7777 != mode {
-        if meta.uid() != me {
-            lchown(dir, Some(me), None)?;
+    if meta.st_mode & 0o7777 != mode {
+        if meta.st_uid != me {
+            rustix::fs::fchown(&dir, Some(Uid::from_raw(me)), None)?;
         }
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode))?;
+        rustix::fs::fchmod(&dir, Mode::from_raw_mode(mode))?;
     }
     if let Some(uid) = owner {
-        if meta.uid() != uid || meta.gid() != uid || meta.permissions().mode() & 0o7777 != mode {
-            lchown(dir, Some(uid), Some(uid))?;
+        if meta.st_uid != uid || meta.st_gid != uid || meta.st_mode & 0o7777 != mode {
+            rustix::fs::fchown(&dir, Some(Uid::from_raw(uid)), Some(Gid::from_raw(uid)))?;
         }
     }
-    Ok(())
+    Ok(dir)
 }
 
 /// The homes root (`0711`: anyone may pass through to their own home, nobody may list it) and the
@@ -60,7 +84,11 @@ fn ensure_dir(dir: &Path, mode: u32, owner: Option<u32>) -> io::Result<()> {
 pub fn ensure_root(homes: &Path, state: &Path) -> io::Result<()> {
     std::fs::create_dir_all(homes)?;
     std::fs::set_permissions(homes, std::fs::Permissions::from_mode(0o711))?;
-    ensure_dir(state, 0o700, None)
+    let (Some(parent), Some(name)) = (state.parent(), state.file_name()) else {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    };
+    ensure_at(open_dir(CWD, parent)?.as_fd(), name, 0o700, None)?;
+    Ok(())
 }
 
 /// The account's home and one cli's directory in it (plus that directory's `.tmp`), all 0700 and
@@ -71,11 +99,16 @@ pub fn ensure_cli_home(
     cli: &str,
     owner: Option<u32>,
 ) -> io::Result<PathBuf> {
-    ensure_dir(&account_dir(homes, uid), 0o700, owner)?;
-    let dir = cli_dir(homes, uid, cli);
-    ensure_dir(&dir, 0o700, owner)?;
-    ensure_dir(&dir.join(".tmp"), 0o700, owner)?;
-    Ok(dir)
+    open_cli_home(homes, uid, cli, owner)?;
+    Ok(cli_dir(homes, uid, cli))
+}
+
+/// [`ensure_cli_home`], returning a handle on the cli directory's `.tmp`.
+fn open_cli_home(homes: &Path, uid: u32, cli: &str, owner: Option<u32>) -> io::Result<OwnedFd> {
+    let root = open_dir(CWD, homes)?;
+    let account = ensure_at(root.as_fd(), uid.to_string().as_str(), 0o700, owner)?;
+    let dir = ensure_at(account.as_fd(), cli, 0o700, owner)?;
+    ensure_at(dir.as_fd(), ".tmp", 0o700, owner)
 }
 
 /// What a Codex home keeps between turns: the sign-in and the installation id.
@@ -83,21 +116,44 @@ const CODEX_KEPT: [&str; 2] = ["auth.json", "installation_id"];
 
 /// Empties a Codex home of everything but [`CODEX_KEPT`], by name: nothing in it is opened. `codex app-server` reads
 /// its config (MCP servers it would start), `.env` and more from there and has no switch to ignore them, so only the
-/// sign-in carries over into a turn, or out of it. A link is removed, never followed.
+/// sign-in carries over into a turn, or out of it. A link is removed, never followed. `dir` is `<homes>/<uid>/codex`:
+/// its parents are the runner's homes root and a name in it, neither of which an account can replace.
 pub fn sweep_codex_home(dir: &Path) -> io::Result<()> {
-    if !std::fs::symlink_metadata(dir)?.file_type().is_dir() {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "a home path is not a directory",
-        ));
+    let home = open_dir(CWD, dir)?;
+    empty(home.as_fd(), &CODEX_KEPT, 0)
+}
+
+/// How deep a home may nest before a sweep gives up (codex's own layout is a few levels).
+const MAX_DEPTH: usize = 64;
+
+/// Removes everything in the open directory `dir` but the names in `keep`.
+fn empty(dir: BorrowedFd<'_>, keep: &[&str], depth: usize) -> io::Result<()> {
+    if depth > MAX_DEPTH {
+        return Err(io::Error::other("a home is nested too deeply"));
     }
-    let entries = std::fs::read_dir(dir)?; // guard:names-only
+    let entries = rustix::fs::Dir::read_from(dir)?; // guard:names-only
     for entry in entries {
         let entry = entry?;
-        if !CODEX_KEPT.iter().any(|k| entry.file_name() == *k) {
-            remove(&entry.path())?;
+        let name = entry.file_name();
+        let bytes = name.to_bytes();
+        if bytes != b"." && bytes != b".." && !keep.iter().any(|k| k.as_bytes() == bytes) {
+            remove_at(dir, name, depth)?;
         }
     }
+    Ok(())
+}
+
+/// Removes the entry `name` of `dir`: a file or link itself, a directory with all in it.
+fn remove_at(dir: BorrowedFd<'_>, name: &CStr, depth: usize) -> io::Result<()> {
+    match rustix::fs::unlinkat(dir, name, AtFlags::empty()) {
+        Ok(()) | Err(Errno::NOENT) => return Ok(()),
+        // It is a directory (Linux: EISDIR; the standard also allows EPERM).
+        Err(Errno::ISDIR | Errno::PERM) => {}
+        Err(e) => return Err(e.into()),
+    }
+    let sub = open_dir(dir, name)?;
+    empty(sub.as_fd(), &[], depth + 1)?;
+    rustix::fs::unlinkat(dir, name, AtFlags::REMOVEDIR)?;
     Ok(())
 }
 
@@ -114,13 +170,12 @@ pub struct TurnDirs {
 pub fn fresh_codex_home(homes: &Path, uid: u32, owner: Option<u32>) -> io::Result<TurnDirs> {
     let home = ensure_cli_home(homes, uid, "codex", owner)?;
     sweep_codex_home(&home)?;
-    ensure_cli_home(homes, uid, "codex", owner)?;
+    let tmp = open_cli_home(homes, uid, "codex", owner)?;
+    ensure_at(tmp.as_fd(), "work", 0o700, owner)?;
     let scratch = home.join(".tmp");
-    let work = scratch.join("work");
-    ensure_dir(&work, 0o700, owner)?;
     Ok(TurnDirs {
+        work: scratch.join("work"),
         codex_home: home,
-        work,
         scratch,
     })
 }
@@ -224,5 +279,84 @@ mod tests {
             other.join("keep").exists(),
             "the link's target is untouched"
         );
+    }
+
+    /// An account's Codex home and another account's, both holding files a sweep removes.
+    fn two_codex_homes(homes: &Path) -> (PathBuf, PathBuf) {
+        ensure_root(homes, &homes.join(".runner")).unwrap();
+        let mine = ensure_cli_home(homes, 20001, "codex", None).unwrap();
+        let other = ensure_cli_home(homes, 20002, "codex", None).unwrap();
+        for dir in [&mine, &other] {
+            std::fs::create_dir_all(dir.join("sessions/a")).unwrap();
+            std::fs::write(dir.join("sessions/a/b"), b"x").unwrap();
+            std::fs::write(dir.join("config.toml"), b"x").unwrap();
+        }
+        (mine, other)
+    }
+
+    fn untouched(dir: &Path) -> bool {
+        dir.join("config.toml").exists() && dir.join("sessions/a/b").exists()
+    }
+
+    /// T2 #4063 M2: the sweep has the home open when the account swaps it for a link to another account's: it keeps
+    /// working in the home it opened.
+    #[test]
+    fn a_home_swapped_for_a_link_during_a_sweep_leads_it_nowhere() {
+        let t = tempfile::tempdir().unwrap();
+        let homes = t.path().join("homes");
+        let (mine, other) = two_codex_homes(&homes);
+        let held = open_dir(CWD, &mine).unwrap();
+        let moved = account_dir(&homes, 20001).join("moved");
+        std::fs::rename(&mine, &moved).unwrap();
+        std::os::unix::fs::symlink(&other, &mine).unwrap();
+        empty(held.as_fd(), &CODEX_KEPT, 0).unwrap();
+        assert!(untouched(&other));
+        assert!(!moved.join("config.toml").exists() && !moved.join("sessions").exists());
+        // Found already swapped: refused.
+        assert!(sweep_codex_home(&mine).is_err());
+        assert!(untouched(&other));
+    }
+
+    /// The same, raced: sweeps run while the home keeps turning into a link to another account's.
+    #[test]
+    fn sweeps_raced_by_link_swaps_never_reach_another_account() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let t = tempfile::tempdir().unwrap();
+        let homes = t.path().join("homes");
+        let (mine, other) = two_codex_homes(&homes);
+        let done = AtomicBool::new(false);
+        let aside = account_dir(&homes, 20001).join("aside");
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    let _ = std::fs::rename(&mine, &aside);
+                    let _ = std::os::unix::fs::symlink(&other, &mine);
+                    let _ = std::fs::remove_file(&mine);
+                    let _ = std::fs::rename(&aside, &mine);
+                }
+            });
+            for _ in 0..20000 {
+                // A lost race is an error (the turn is refused); reaching the other home would not be.
+                let _ = sweep_codex_home(&mine);
+            }
+            done.store(true, Ordering::Relaxed);
+        });
+        assert!(untouched(&other));
+    }
+
+    #[test]
+    fn a_home_nested_past_any_real_layout_fails_the_sweep() {
+        let t = tempfile::tempdir().unwrap();
+        let homes = t.path().join("homes");
+        let (mine, _) = two_codex_homes(&homes);
+        let mut deep = mine.clone();
+        for _ in 0..=MAX_DEPTH + 1 {
+            deep.push("d");
+        }
+        std::fs::create_dir_all(&deep).unwrap();
+        assert!(sweep_codex_home(&mine).is_err());
+        // Sign-out still removes it.
+        remove_cli_home(&homes, 20001, "codex").unwrap();
+        assert!(!mine.exists());
     }
 }
