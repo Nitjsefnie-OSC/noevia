@@ -133,6 +133,23 @@ test('a reply goes to the server, which steers the run or starts a follow-up; a 
   });
 });
 
+test('a refused reply says why and keeps the words', async () => {
+  const cases = [['busy', 'Another agent run'], ['paused', 'Agents are paused'], ['cap', 'token limit'], ['reply_pending', 'Check Tasks'], ['not_repliable', "can't take a reply"], ['unavailable', 'Could not send']];
+  for (const [code, words] of cases) {
+    const over = (p) => (p.endsWith('/reply') ? new Response(JSON.stringify({ error: 'a sentence', code }), { status: 409 }) : undefined);
+    await withDom(server, { hash: '#/agents/missions', handler: backend({ letters: [letter('l1', 'built', { canReply: true })], over }).handler }, async (d) => {
+      await mountPage(d);
+      await d.click(d.q('[data-letter-reply]'));
+      await d.setValue(d.q('[data-letter="l1"] input'), 'try again');
+      await d.click(d.q('[data-letter-send]'));
+      await d.settle(100);
+      const note = d.q('[data-reply-note="err"]');
+      assert.ok(note.textContent.includes(words), `${code}: ${note.textContent}`);
+      assert.equal(d.q('[data-letter="l1"] input').value, 'try again');
+    });
+  }
+});
+
 test('the drawer shows the timeline and the diff as plain text, and undo sends the head the person was looking at', async () => {
   const api = backend();
   await withDom(server, { hash: `#/agents/missions/disk-report/${HEAD}`, handler: api.handler }, async (d) => {

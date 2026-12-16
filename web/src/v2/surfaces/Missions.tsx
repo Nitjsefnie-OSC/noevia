@@ -43,7 +43,11 @@ function LetterReply({ id, agent }: { id: string; agent: string }) {
       attempt.current = null;
       setText('');
     } catch (err) {
-      setError(err instanceof MissionsApiError && err.code === 'not_repliable' ? t('agents.missions.replyClosed') : t('agents.run.steerError'));
+      const code = err instanceof MissionsApiError ? err.code : '';
+      // The key stays unless the server says it belongs to something else: a pending reply must not be sent twice.
+      if (code === 'key_reused') attempt.current = null;
+      setError(code === 'not_repliable' ? t('agents.missions.replyClosed') : code === 'busy' ? t('agents.missions.replyBusy') : code === 'paused' ? t('agents.missions.replyPaused')
+        : code === 'cap' ? t('agents.missions.replyCap') : code === 'reply_pending' ? t('agents.missions.replyPending') : t('agents.run.steerError'));
     } finally {
       setBusy(false);
     }

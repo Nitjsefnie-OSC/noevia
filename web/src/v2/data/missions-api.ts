@@ -23,12 +23,14 @@ import { apiFetch } from '../../shared/api';
 // REVERT. `expectHead` is compared and the commit written under one per-tool lock. An empty revert answers already_reverted; a merge
 // commit and the first commit are `revertable: false`. A commit that was undone names the undo in `revertedBy`.
 //
-// KEYS. `key` (8-64 of [A-Za-z0-9-]) makes both POSTs safe to retry: a key that already succeeded returns that same answer and does
-// nothing again. A failed attempt is not remembered.
+// KEYS. `key` (8-128 of [A-Za-z0-9._-]) makes both POSTs safe to retry: a key that already succeeded returns that same answer and does
+// nothing again. A failed attempt is not remembered. A key sent again for another thing is 400 key_reused; a reply whose earlier try
+// ended unknown is 409 reply_pending.
 //
 // ERRORS are { error: <sentence>, code: <machine> } like the agents routes. 400 bad_request; 401; 403 (CSRF); 404 not_found (another
 // account's tool or letter too); 409 head_moved | revert_conflict | already_reverted | tool_busy (the agent is writing, or the tree is
-// dirty) | not_revertable | not_repliable, plus the agents refusal codes for a follow-up task; 429; 503 unavailable.
+// dirty) | not_revertable | not_repliable | reply_pending, and for a follow-up task busy (one run at a time) | paused | cap; 429;
+// 503 unavailable.
 //
 // SERVER SAFETY. The agent writes these folders, so the backend does not trust them: git metadata lives outside the agent-writable
 // tree; hooks, fsmonitor, filters, textconv and external diff are off; symlinks and paths that leave the account's folder are refused.
