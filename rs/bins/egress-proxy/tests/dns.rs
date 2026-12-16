@@ -180,3 +180,168 @@ fn validate_dns_bind_refuses_wildcards() {
     assert!(validate_dns_bind("*", v4_lo).is_err());
     assert!(validate_dns_bind("127.0.0.1", v4_lo).is_ok());
 }
+
+#[tokio::test]
+async fn dns_drops_qr1_response_packets_silently_and_rejects_malformed_inputs() {
+    let lookup = MockLookup(HashMap::new());
+
+    // QR=1 (response packet) must be dropped silently (None) to avoid reflection loops.
+    let mut qr1 = build_query(0x4242, "example.com", 1);
+    qr1[2] |= 0x80;
+    assert!(
+        handle_dns_packet(&qr1, &lookup, true).await.is_none(),
+        "QR=1 response packet must be dropped silently"
+    );
+
+    // Packets shorter than 12 bytes are dropped silently.
+    assert!(handle_dns_packet(&[], &lookup, true).await.is_none());
+    assert!(handle_dns_packet(&[0u8; 11], &lookup, true).await.is_none());
+
+    // Non-zero OPCODE (with QR=0) -> REFUSED (5)
+    let mut bad_opcode = build_query(0x1111, "example.com", 1);
+    bad_opcode[2] = 0x20; // OPCODE=4 (NOTIFY)
+    let r = handle_dns_packet(&bad_opcode, &lookup, true).await.unwrap();
+    assert_eq!(r[3] & 0x0F, 5);
+    assert!(r.len() <= 512);
+
+    // QDCOUNT=0 and QDCOUNT=2 -> FORMERR (1)
+    for qdc in [0u16, 2u16] {
+        let mut pkt = build_query(0x1112, "example.com", 1);
+        let [hi, lo] = qdc.to_be_bytes();
+        pkt[4] = hi;
+        pkt[5] = lo;
+        let r = handle_dns_packet(&pkt, &lookup, true).await.unwrap();
+        assert_eq!(r[3] & 0x0F, 1, "qdcount={qdc} must return FORMERR");
+    }
+
+    // Compression pointer (0xC0 0x0C) inside question section -> FORMERR (1)
+    let mut ptr_pkt = vec![0x33, 0x44, 0x01, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0];
+    ptr_pkt.extend_from_slice(&[0xC0, 0x0C, 0x00, 0x01, 0x00, 0x01]);
+    let r = handle_dns_packet(&ptr_pkt, &lookup, true).await.unwrap();
+    assert_eq!(r[3] & 0x0F, 1);
+
+    // Oversized label (>63) -> FORMERR (1)
+    let mut big_lbl = vec![0x33, 0x45, 0x01, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0, 64];
+    big_lbl.extend_from_slice(&[b'a'; 64]);
+    big_lbl.extend_from_slice(&[0, 0, 1, 0, 1]);
+    let r = handle_dns_packet(&big_lbl, &lookup, true).await.unwrap();
+    assert_eq!(r[3] & 0x0F, 1);
+
+    // Truncated label / missing QTYPE -> FORMERR (1)
+    let trunc_lbl = vec![
+        0x33, 0x46, 0x01, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0, 10, b'a', b'b',
+    ];
+    let r = handle_dns_packet(&trunc_lbl, &lookup, true).await.unwrap();
+    assert_eq!(r[3] & 0x0F, 1);
+
+    let trunc_qtype = vec![
+        0x33, 0x47, 0x01, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0, 1, b'a', 0, 0,
+    ];
+    let r = handle_dns_packet(&trunc_qtype, &lookup, true)
+        .await
+        .unwrap();
+    assert_eq!(r[3] & 0x0F, 1);
+
+    // Invalid character in label (space / null) -> FORMERR (1)
+    let bad_ch = vec![
+        0x33, 0x48, 0x01, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0, 3, b'a', b' ', b'b', 0, 0, 1, 0, 1,
+    ];
+    let r = handle_dns_packet(&bad_ch, &lookup, true).await.unwrap();
+    assert_eq!(r[3] & 0x0F, 1);
+
+    // Root-only "." query -> REFUSED (5)
+    let root_q = vec![
+        0x33, 0x49, 0x01, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1,
+    ];
+    let r = handle_dns_packet(&root_q, &lookup, true).await.unwrap();
+    assert_eq!(r[3] & 0x0F, 5);
+}
+
+#[test]
+fn dns_rate_limiter_enforces_per_sender_allowance_and_resets_after_window() {
+    use egress_proxy::dns::DnsRateLimiter;
+    use std::time::{Duration, Instant};
+
+    let mut lim = DnsRateLimiter::with_window(3, Duration::from_secs(1));
+    let a = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1));
+    let b = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
+    let t0 = Instant::now();
+
+    assert!(lim.allow(a, t0));
+    assert!(lim.allow(a, t0));
+    assert!(lim.allow(a, t0));
+    assert!(
+        !lim.allow(a, t0),
+        "4th query in same window must be throttled"
+    );
+    // Distinct sender has an independent budget.
+    assert!(lim.allow(b, t0));
+    // After window elapses, sender a is allowed again.
+    assert!(lim.allow(a, t0 + Duration::from_secs(1)));
+}
+
+#[tokio::test]
+async fn serve_dns_with_rate_limit_throttles_burst_from_same_sender() {
+    use egress_proxy::dns::serve_dns_with_rate_limit;
+
+    let mut map = HashMap::new();
+    map.insert(
+        "burst.example.test".to_owned(),
+        vec![IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))],
+    );
+    let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let addr = sock.local_addr().unwrap();
+    tokio::spawn(serve_dns_with_rate_limit(
+        sock,
+        Arc::new(MockLookup(map)),
+        true,
+        2,
+    ));
+
+    let cli = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    for i in 0..5u16 {
+        cli.send_to(&build_query(0x5000 + i, "burst.example.test", 1), addr)
+            .await
+            .unwrap();
+    }
+    let mut got = 0usize;
+    let mut buf = [0u8; 512];
+    while let Ok(Ok(_)) = tokio::time::timeout(
+        std::time::Duration::from_millis(150),
+        cli.recv_from(&mut buf),
+    )
+    .await
+    {
+        got += 1;
+    }
+    assert_eq!(
+        got, 2,
+        "per-sender rate limit of 2/s must cap 5-packet burst"
+    );
+}
+
+proptest::proptest! {
+    #[test]
+    fn proptest_dns_packet_never_panics_and_reply_is_at_most_512_bytes(
+        pkt in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..=600)
+    ) {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let mut map = HashMap::new();
+        map.insert(
+            "a.b".to_owned(),
+            vec![IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))],
+        );
+        let lookup = MockLookup(map);
+        let reply = rt.block_on(handle_dns_packet(&pkt, &lookup, true));
+        if pkt.len() >= 12 && (pkt[2] & 0x80) != 0 {
+            proptest::prop_assert!(reply.is_none(), "QR=1 must always be dropped silently");
+        }
+        if let Some(bytes) = reply {
+            proptest::prop_assert!(bytes.len() >= 12);
+            proptest::prop_assert!(bytes.len() <= 512);
+        }
+    }
+}

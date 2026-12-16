@@ -55,6 +55,9 @@ class LocalSearchComposeTests(unittest.TestCase):
         self.assertNotIn("local-search-out", crawl)
         self.assertNotIn("local-search-crawl-out", crawl)
         self.assertNotIn("NO_PROXY", crawl, "crawl4ai must not bypass proxy for internal names")
+        self.assertIn("HTTP_PROXY:", crawl)
+        self.assertIn("HTTPS_PROXY:", crawl)
+        self.assertIn("@crawl-egress-internal:8043", crawl)
 
         for peer in ("web", "searxng", "search-rerank", "search-egress"):
             block = _service_block(self.compose_text, peer)
@@ -121,6 +124,8 @@ class LocalSearchComposeTests(unittest.TestCase):
 
         searxng = _service_block(self.compose_text, "searxng")
         self.assertIn('GRANIAN_LOG_ACCESS: "false"', searxng)
+        self.assertIn("uid=977,gid=977", searxng)
+        self.assertIn('driver: "none"', searxng)
         self.assertIn('SEARXNG_UWSGI_DISABLE_LOGGING: "true"', searxng)
 
         self.assertIn('method: "POST"', self.settings_text)

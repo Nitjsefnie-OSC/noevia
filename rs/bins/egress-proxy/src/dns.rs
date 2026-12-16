@@ -3,23 +3,31 @@
 //! Security properties:
 //! - Only enabled alongside explicit `CODE_EGRESS_ALLOW_PUBLIC_ANY=1` and refused in native mode.
 //! - Wildcard binds (`0.0.0.0`, `::`, unspecified) are refused before bind.
+//! - Silently drops response packets (`QR=1`) to prevent UDP amplification / reflection loops.
 //! - Accepts only standard single-question `IN` `A` (1) and `AAAA` (28) queries; refuses `TXT`,
-//!   `MX`, `CNAME`, `ANY`, etc. with `RCODE=5 (REFUSED)` to prevent DNS exfiltration channels.
+//!   `MX`, `CNAME`, `ANY`, etc. with `RCODE=5 (REFUSED)` to narrow the DNS attack surface and
+//!   reduce exfiltration bandwidth (not a complete exfiltration barrier on its own; paired with
+//!   per-sender rate limits).
 //! - Rejects blocked internal hostnames (`localhost`, `*.local`, `*.internal`, metadata, etc.).
+//! - Applies a per-sender (`IpAddr`) fixed-window rate limit before dispatching lookups.
 //! - Resolves via the egress container's resolver (bounded concurrency & timeout) and FAILS CLOSED
 //!   (`REFUSED`) if ANY returned address is private/loopback/link-local/metadata/CGNAT/ULA/special-IPv6.
 
 use egress::{is_blocked_public_any_host, is_private_ip};
+use std::collections::HashMap;
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::net::UdpSocket;
 use tokio::sync::Semaphore;
 
 pub const DEFAULT_DNS_MAX_CONNS: usize = 32;
 pub const DEFAULT_DNS_TIMEOUT: Duration = Duration::from_secs(3);
+pub const DEFAULT_DNS_RATE_LIMIT_PER_SEC: u32 = 20;
+const DNS_RATE_WINDOW: Duration = Duration::from_secs(1);
+const MAX_TRACKED_SENDERS: usize = 256;
 const MAX_UDP_DNS_PACKET: usize = 512;
 const MAX_ANSWER_RECORDS: usize = 8;
 const ANSWER_TTL_SECS: u32 = 60;
@@ -53,6 +61,52 @@ impl DnsLookup for SystemLookup {
     }
 }
 
+/// Bounded per-sender fixed-window rate limiter for UDP DNS lookups.
+pub struct DnsRateLimiter {
+    max_per_window: u32,
+    window: Duration,
+    buckets: HashMap<IpAddr, (Instant, u32)>,
+}
+
+impl DnsRateLimiter {
+    pub fn new(max_per_sec: u32) -> Self {
+        Self::with_window(max_per_sec, DNS_RATE_WINDOW)
+    }
+
+    pub fn with_window(max_per_window: u32, window: Duration) -> Self {
+        Self {
+            max_per_window: max_per_window.max(1),
+            window,
+            buckets: HashMap::new(),
+        }
+    }
+
+    /// Returns `true` if `sender` is within its per-window lookup allowance, `false` to drop.
+    pub fn allow(&mut self, sender: IpAddr, now: Instant) -> bool {
+        if let Some((start, count)) = self.buckets.get_mut(&sender) {
+            if now.saturating_duration_since(*start) >= self.window {
+                *start = now;
+                *count = 1;
+                return true;
+            }
+            if *count >= self.max_per_window {
+                return false;
+            }
+            *count += 1;
+            return true;
+        }
+        if self.buckets.len() >= MAX_TRACKED_SENDERS {
+            self.buckets
+                .retain(|_, (start, _)| now.saturating_duration_since(*start) < self.window);
+            if self.buckets.len() >= MAX_TRACKED_SENDERS {
+                return false;
+            }
+        }
+        self.buckets.insert(sender, (now, 1));
+        true
+    }
+}
+
 /// Refuse wildcard binds for the DNS responder.
 pub fn validate_dns_bind(raw_bind: &str, resolved: SocketAddr) -> Result<(), String> {
     let trimmed = raw_bind.trim();
@@ -68,16 +122,30 @@ pub fn validate_dns_bind(raw_bind: &str, resolved: SocketAddr) -> Result<(), Str
     Ok(())
 }
 
-/// Serve public-only A/AAAA UDP DNS queries on an already-bound socket.
+/// Serve public-only A/AAAA UDP DNS queries on an already-bound socket with default rate limiting.
 pub async fn serve_dns(socket: UdpSocket, lookup: Arc<dyn DnsLookup>, ipv4_only: bool) {
+    serve_dns_with_rate_limit(socket, lookup, ipv4_only, DEFAULT_DNS_RATE_LIMIT_PER_SEC).await;
+}
+
+/// Serve public-only A/AAAA UDP DNS queries with an explicit per-sender queries-per-second cap.
+pub async fn serve_dns_with_rate_limit(
+    socket: UdpSocket,
+    lookup: Arc<dyn DnsLookup>,
+    ipv4_only: bool,
+    max_per_sec: u32,
+) {
     let sock = Arc::new(socket);
     let sem = Arc::new(Semaphore::new(DEFAULT_DNS_MAX_CONNS));
+    let mut limiter = DnsRateLimiter::new(max_per_sec);
     let mut buf = [0u8; MAX_UDP_DNS_PACKET];
     loop {
         let Ok((len, peer)) = sock.recv_from(&mut buf).await else {
             tokio::time::sleep(Duration::from_millis(25)).await;
             continue;
         };
+        if !limiter.allow(peer.ip(), Instant::now()) {
+            continue;
+        }
         let packet = match buf.get(..len) {
             Some(slice) => slice.to_vec(),
             None => continue,
@@ -115,8 +183,12 @@ fn parse_question(pkt: &[u8]) -> Result<ParsedQuestion<'_>, Option<([u8; 2], u8)
     ];
     let flags_hi = pkt.get(2).copied().unwrap_or(0);
     let rd_bit = flags_hi & 0x01;
-    // Must be a standard query (QR=0, OPCODE=0).
-    if (flags_hi & 0xF8) != 0 {
+    // Silently drop response packets (QR=1) to avoid UDP reflection / ping-pong loops.
+    if (flags_hi & 0x80) != 0 {
+        return Err(None);
+    }
+    // Must be a standard query (OPCODE=0).
+    if (flags_hi & 0x78) != 0 {
         return Err(Some((tx_id, RCODE_REFUSED)));
     }
     let qdcount = u16::from_be_bytes([
@@ -194,8 +266,10 @@ fn parse_question(pkt: &[u8]) -> Result<ParsedQuestion<'_>, Option<([u8; 2], u8)
 }
 
 fn build_error_reply(tx_id: [u8; 2], rd_bit: u8, question_wire: &[u8], rcode: u8) -> Vec<u8> {
-    let qdcount: u16 = if question_wire.is_empty() { 0 } else { 1 };
-    let mut out = Vec::with_capacity(12 + question_wire.len());
+    let include_q = !question_wire.is_empty()
+        && 12usize.saturating_add(question_wire.len()) <= MAX_UDP_DNS_PACKET;
+    let qdcount: u16 = if include_q { 1 } else { 0 };
+    let mut out = Vec::with_capacity(12 + if include_q { question_wire.len() } else { 0 });
     out.extend_from_slice(&tx_id);
     out.push(0x80 | rd_bit); // QR=1, AA=0, TC=0, RD=rd_bit
     out.push(0x80 | (rcode & 0x0F)); // RA=1, RCODE
@@ -203,7 +277,9 @@ fn build_error_reply(tx_id: [u8; 2], rd_bit: u8, question_wire: &[u8], rcode: u8
     out.extend_from_slice(&0u16.to_be_bytes()); // ANCOUNT
     out.extend_from_slice(&0u16.to_be_bytes()); // NSCOUNT
     out.extend_from_slice(&0u16.to_be_bytes()); // ARCOUNT
-    out.extend_from_slice(question_wire);
+    if include_q {
+        out.extend_from_slice(question_wire);
+    }
     out
 }
 
