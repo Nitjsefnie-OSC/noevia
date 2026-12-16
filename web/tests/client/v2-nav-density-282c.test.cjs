@@ -93,8 +93,9 @@ test('3. More sheet has visible heading "More" and the pages as tiles', async ()
     const tiles = [...dlg.querySelectorAll('.more-tile')].map((n) => n.textContent.trim());
     for (const name of ['Projects', 'Assistants', 'Models']) assert.ok(tiles.includes(name), `${name} is a tile: ${tiles.join('|')}`);
     assert.equal(tiles.includes('Spaces'), false, `Spaces is not offered: ${tiles.join('|')}`);
-    assert.equal(tiles.includes('Settings'), false, `no Settings tile: ${tiles.join('|')}`);
-    assert.equal(dlg.querySelectorAll('[data-profile-button]').length, 1, 'the profile button is the one way to Settings');
+    // L48 (live use): the sheet says it has settings, so there is a Settings tile as well as the profile menu.
+    assert.ok(tiles.includes('Settings'), `a Settings tile: ${tiles.join('|')}`);
+    assert.equal(dlg.querySelectorAll('[data-profile-button]').length, 1, 'one profile button');
     assert.equal(dlg.querySelector('button[aria-label="Settings"]'), null, 'no second Settings control beside the name');
   });
 });

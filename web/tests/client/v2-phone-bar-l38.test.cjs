@@ -122,7 +122,7 @@ test('More holds the workspace row (Noevia | Hermes | n8n) when apps answer, ope
   });
 });
 
-test('More is Workspaces (when apps answer), Projects, Assistants, Models and the profile button: no Settings row beside the profile button, and no Chat or Diary rows', async () => {
+test('More is Workspaces (when apps answer), Projects, Assistants, Models Settings and the profile button, and no Chat or Diary rows', async () => {
   await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
     await phoneShell(d, { settled: 700 });
     await openMore(d);
@@ -131,7 +131,7 @@ test('More is Workspaces (when apps answer), Projects, Assistants, Models and th
     assert.equal(d.q('[data-more-page="diary"]'), null);
     assert.ok(d.q('[data-more-engine]'), 'Models (Engine) is a row');
     assert.equal(sheet.querySelectorAll('button.more-tile').length > 0, true);
-    assert.equal([...sheet.querySelectorAll('button')].filter((b) => /^Settings$/.test((b.getAttribute('aria-label') || b.textContent).trim())).length, 0, 'no Settings row beside the profile button');
+    assert.equal([...sheet.querySelectorAll('button')].filter((b) => /^Settings$/.test((b.getAttribute('aria-label') || b.textContent).trim())).length, 1, 'one Settings tile (L48: the sheet promises settings)');
     assert.equal(sheet.querySelectorAll('[data-profile-button]').length, 1, 'one profile button');
   });
 });

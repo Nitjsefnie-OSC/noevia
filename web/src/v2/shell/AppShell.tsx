@@ -1,6 +1,6 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useActiveTasks } from '../data/active-tasks';
-import { Bot, Cpu, ExternalLink, FolderKanban, LayoutGrid, ListChecks, MoreHorizontal, Search, Users, Workflow, X } from 'lucide-react';
+import { Bot, Cpu, ExternalLink, FolderKanban, LayoutGrid, ListChecks, MoreHorizontal, Search, Settings, Users, Workflow, X } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Button } from '../components/ui/button';
 import { useIsMobile, useIsTablet } from '../lib/use-mobile';
@@ -457,6 +457,10 @@ export function AppShell() {
                     </button>
                     <button type="button" className="more-row more-tile" data-more-engine aria-current={navSurface === 'engine' ? 'page' : undefined} onClick={() => { setMoreOpen(false); setEngineDrawerOpen(true); }}>
                       <Cpu className="i" strokeWidth={1.75} /> <span>{surfaceLabel(t, 'engine')}</span>
+                    </button>
+                    {/* The sheet's description promises settings, so it has a tile of its own, not only the profile menu below. */}
+                    <button type="button" className="more-row more-tile" data-more-page="settings" aria-current={navSurface === 'settings' ? 'page' : undefined} onClick={() => { setMoreOpen(false); openSettingsPage(); }}>
+                      <Settings className="i" strokeWidth={1.75} /> <span>{t('common.settings')}</span>
                     </button>
                   </div>
                   </div>

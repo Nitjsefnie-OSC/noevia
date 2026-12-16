@@ -53,7 +53,7 @@ test('phone: on #/projects the mode you came from stays lit and More is not a pl
   });
 });
 
-test('phone: More lists Projects and Models under Workspace, with the profile button as the one way to Settings', async () => {
+test('phone: More lists Projects, Models and Settings, and keeps the profile button', async () => {
   await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
     await phone(d);
     await d.click(barButton(d, 'More'));
@@ -62,7 +62,8 @@ test('phone: More lists Projects and Models under Workspace, with the profile bu
     const tiles = [...dlg.querySelectorAll('.more-tile[data-more-page], .more-tile[data-more-engine]')].map((n) => n.textContent.trim());
     // The Engine page is called Models (Models & connections) in the navigation since 2026-12-01.
     assert.ok(tiles.includes('Projects') && tiles.includes('Models'), `the pages: ${tiles.join('|')}`);
-    assert.equal(tiles.includes('Settings'), false, 'no Settings tile beside the profile button');
+    // L48 (live use): the sheet says it has settings, so Settings is a tile of its own on a phone, not only in the profile menu.
+    assert.ok(tiles.includes('Settings'), `a Settings tile: ${tiles.join('|')}`);
     assert.equal(dlg.querySelectorAll('[data-profile-button]').length, 1, 'one profile button');
   });
 });
