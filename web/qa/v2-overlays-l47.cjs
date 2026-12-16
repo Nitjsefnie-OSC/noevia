@@ -44,6 +44,7 @@ const CASES = [
   ['new space', '#/spaces', button(/New Space/), 'dialog'],
   ['file preview', '#/projects/proj-qa1', async (p) => p.locator('[data-file-preview]').filter({ visible: true }).first().click(), 'dialog'],
   ['workflow templates', '#/agents/workflows', async (p) => p.locator('[data-flows-starters-open]').click(), 'dialog', undefined, withWorkflows],
+  ['settings modal', '#/settings', async () => {}, 'dialog', [[820, 1180], ...DESKTOPS]],
   ['run panel sheet', '#/agents', button(/^Show /), 'sheet', [[900, 320], [820, 1180]]],
   ['engine sheet', '#/chat', async (p) => p.locator('[data-engine-entry] button').first().click(), 'sheet', DESKTOPS],
   ['more drawer', '#/chat', more(), 'drawer'],
@@ -97,8 +98,8 @@ const measure = (p, kind) => p.evaluate((kind) => {
         await p.evaluate((kind) => {
           const e = [...document.querySelectorAll(kind === 'sheet' ? '[data-slot="sheet-content"]' : '[data-slot="dialog-content"]')].at(-1);
           if (e.matches('.palette')) return;
-          // A sheet that draws its own Close (the engine drawer) also owns its scroller: the content grows inside that one.
-          const own = kind === 'sheet' && !e.querySelector('[data-slot="sheet-close"]');
+          // A sheet or dialog that places its own Close (the engine drawer, Settings) also owns its scroller: the content grows inside that one.
+          const own = !e.querySelector('[data-slot="sheet-close"], [data-slot="dialog-close-pin"]');
           const into = own ? [...e.querySelectorAll('*')].find((c) => /(auto|scroll)/.test(getComputedStyle(c).overflowY)) ?? e : e;
           const tall = document.createElement('div'); tall.style.height = '1200px'; tall.style.flexShrink = '0'; tall.textContent = 'tall'; into.appendChild(tall);
           into.scrollTop = into.scrollHeight;

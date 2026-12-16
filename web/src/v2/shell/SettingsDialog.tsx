@@ -25,6 +25,8 @@ export function SettingsDialog({ onClose, onEscape, children }: {
       <DialogContent
         aria-describedby={undefined}
         data-settings-modal=""
+        // Its own header and scroller: Close stays in the header corner, and the height is the one set below.
+        pinnedClose={false}
         className="w-settings h-settings max-w-none gap-0 overflow-hidden bg-bg p-0 [&>[data-slot=dialog-close]]:bg-transparent [&>[data-slot=dialog-close]:hover]:bg-hover"
         // The page's own heading takes focus, not the close button.
         onOpenAutoFocus={(e) => {
