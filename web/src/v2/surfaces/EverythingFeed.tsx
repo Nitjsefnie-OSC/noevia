@@ -564,6 +564,15 @@ export function EverythingFeed({
     };
   }, [activeChannel?.id, activeChannel?.name, loadMessages]);
 
+  // A finished run arrives as a new feed card on a poll; its reply is read with it.
+  const feedKey = feedItems.map((f) => f.id).join('|');
+  const feedKeyRef = useRef(feedKey);
+  useEffect(() => {
+    if (feedKeyRef.current === feedKey) return;
+    feedKeyRef.current = feedKey;
+    void loadMessages(activeChannel);
+  }, [feedKey, loadMessages]);
+
   // Reset cached scope state when a channel is deleted so recreating a channel with the same slug starts clean.
   useEffect(() => {
     const validScopes = new Set(['__everything__', ...channels.map((c) => `channel:${c.id}`)]);
@@ -1011,6 +1020,27 @@ export function EverythingFeed({
                             {t('agents.feed.inspectRun')}
                           </a>
                         )}
+                      </div>
+                    )}
+
+                    {entry.kind === 'agent-result' && (
+                      <div
+                        data-feed-card={entry.failed ? 'agent-failed' : 'agent-done'}
+                        role="status"
+                        className="flex w-full flex-col items-start gap-1 rounded-2xl bg-surface px-5 py-3.5 text-sm text-fg-muted"
+                      >
+                        <span className="font-medium text-fg">
+                          {entry.failed ? t('agents.feed.taskFailed') : t('agents.feed.taskDone')}
+                        </span>
+                        {entry.body && <bdi className="max-w-full break-words">{entry.body}</bdi>}
+                        <a
+                          href={`#/agents/tasks/${encodeURIComponent(entry.runId)}`}
+                          data-draft-open-task=""
+                          onClick={(ev) => { ev.preventDefault(); onTask(entry.runId); }}
+                          className="inline-flex items-center font-medium text-brand underline underline-offset-2 hover:text-fg phone:min-h-touch"
+                        >
+                          {t('agents.draft.openTask')}
+                        </a>
                       </div>
                     )}
 

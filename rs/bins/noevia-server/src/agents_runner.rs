@@ -57,6 +57,13 @@ pub const BRIEF_STEPS: &[(&str, &str)] = &[
     ("write", "Write the brief"),
     ("post", "Post to the feed"),
 ];
+/// A task's steps: the same run loop, but it gathers no facts and writes no brief (noevia#4039).
+pub const TASK_STEPS: &[(&str, &str)] = &[
+    ("budgets", "Check budgets"),
+    ("wait", "Wait for a free engine"),
+    ("write", "Do the task"),
+    ("post", "Post the result"),
+];
 const MAX_TOKENS: i64 = 600;
 
 /// The engine, as the runner may use it: list models and send one completion. There is no load,
@@ -229,6 +236,10 @@ pub struct TaskSpec {
     /// Isolated 1:1 backing-store context when dispatched inside a channel.
     #[serde(default, alias = "channel_context", skip_serializing_if = "Option::is_none")]
     pub channel_context: Option<ChannelContext>,
+    /// The conversation the task was asked in (`""` is Everything), so its end is answered there.
+    /// `None` for a task no conversation asked for (a schedule or a direct run).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_scope: Option<String>,
 }
 
 /// Strict allowlist of server-generated per-run output artifact filenames (never client-chosen,
@@ -278,7 +289,19 @@ fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
     &s[..end]
 }
 
+/// Drops the leading `# title` line the server writes above a report, which the lists already show.
+fn strip_title_heading(content: &str) -> &str {
+    let Some(rest) = content.trim_start().strip_prefix("# ") else {
+        return content;
+    };
+    match rest.split_once('\n') {
+        Some((_, body)) if !body.trim().is_empty() => body,
+        _ => rest,
+    }
+}
+
 fn output_excerpt(content: &str) -> String {
+    let content = strip_title_heading(content);
     let mut out = String::new();
     let mut prev_space = false;
     for ch in content.chars() {
@@ -908,6 +931,9 @@ impl Service {
                         )
                         .unwrap_or(false);
                     if ended {
+                        if let Some(spec) = spec.as_ref().filter(|_| is_task) {
+                            svc.reply_in_conversation(&user, &run, spec, "task_failed", body_text, now);
+                        }
                         svc.audit(&user, Some(&run), "agent", "run.end", "failed", Some(code));
                     }
                 }
@@ -1705,8 +1731,16 @@ impl Service {
         }
     }
 
+    /// Waits until no chat or Diary turn is being answered and the quiet window has passed, for
+    /// other background work that must not get in front of a person.
+    pub(crate) async fn wait_until_quiet(&self) {
+        while self.busy(crate::identity::now_ms()) {
+            tokio::time::sleep(self.timing.poll).await;
+        }
+    }
+
     /// Resolves when interactive inference shows up (the step must yield).
-    async fn interactive_arrives(&self) {
+    pub(crate) async fn interactive_arrives(&self) {
         loop {
             let notified = self.interactive.notified();
             if self.busy(crate::identity::now_ms()) {
@@ -1724,6 +1758,35 @@ impl Service {
             None => Ok(None),
             Some(path) => open_lock(path, wait).map(Some),
         }
+    }
+
+    /// The end of a task, said in the conversation that asked for it (noevia#4039).
+    fn reply_in_conversation(
+        &self,
+        user: &str,
+        run: &str,
+        spec: &TaskSpec,
+        action: &str,
+        body: &str,
+        now: i64,
+    ) {
+        let Some(scope) = spec.reply_scope.as_deref() else {
+            return;
+        };
+        let meta = json!({});
+        let _ = self.store.add_feed_reply(
+            user,
+            server_agents::NewFeedMessage {
+                channel: scope,
+                role: "agent",
+                body,
+                action,
+                run_id: Some(run),
+                target_channel: spec.channel.as_deref(),
+                meta: &meta,
+            },
+            now,
+        );
     }
 
     async fn run_brief(
@@ -1976,6 +2039,7 @@ impl Service {
                     )
                     .map_err(|_| Stop::Failed("store"))?;
                 if posted {
+                    self.reply_in_conversation(user, run, spec, "task_done", &output_excerpt(&output), now);
                     let md = format!("# {run_title}\n\n{output}\n");
                     let _ = self.save_run_output(run, "report.md", &run_title, &md, now);
                     self.step(user, run, "step.completed", "post", None);
@@ -2215,6 +2279,7 @@ fn start_scheduled(svc: &Arc<Service>, due: &crate::agent_schedules::Due) -> &'s
             &due.user,
             &due.title,
             TaskSpec {
+                reply_scope: None,
                 prompt: due.prompt.clone(),
                 harness: "auto".to_owned(),
                 effort: "medium".to_owned(),
@@ -2494,6 +2559,7 @@ mod task_tests {
             Some(dir.path().join("agents.lock")),
         );
         let spec = TaskSpec {
+            reply_scope: None,
             prompt: "Audit release notes".to_owned(),
             harness: "auto".to_owned(),
             effort: "high".to_owned(),
@@ -2534,6 +2600,7 @@ mod task_tests {
     fn task_request_body_frames_persona_strips_controls_caps_length_and_appends_policy() {
         let dirty = format!("Focus on storage\x00\x07health.\n{}", "x".repeat(5000));
         let spec = TaskSpec {
+            reply_scope: None,
             prompt: "Check SMART".to_owned(),
             harness: "auto".to_owned(),
             effort: "medium".to_owned(),
@@ -2595,6 +2662,7 @@ mod task_tests {
             Some(dir.path().join("agents.lock")),
         );
         let spec = TaskSpec {
+            reply_scope: Some(String::new()),
             prompt: "Inspect storage temperatures".to_owned(),
             harness: "auto".to_owned(),
             effort: "medium".to_owned(),
@@ -2638,6 +2706,16 @@ mod task_tests {
         assert!(!ops_body.contains("Secret finance budget"), "cross-channel title leaked: {ops_body}");
         assert!(!ops_body.contains(&fin_id), "cross-channel run id leaked: {ops_body}");
 
+        // noevia#4039: the conversation that asked is answered, stamped like the result card.
+        let replies = store.list_feed_messages("alice", None, 10).unwrap();
+        assert_eq!(replies.len(), 1, "{replies:?}");
+        assert_eq!(replies[0].action, "task_done");
+        assert_eq!(replies[0].role, "agent");
+        assert_eq!(replies[0].body, "All drives healthy (34C).");
+        assert_eq!(replies[0].run_id.as_deref(), Some(run_id.as_str()));
+        assert_eq!(replies[0].target_channel.as_deref(), Some("ops"));
+        assert_eq!(replies[0].created_at, ops_feed[0].created_at);
+
         assert!(store.feed("alice", Some("finance"), None, 20).unwrap().is_empty());
         assert!(store.feed("alice", Some(BRIEF_CHANNEL), None, 20).unwrap().is_empty());
     }
@@ -2669,6 +2747,7 @@ mod task_tests {
             Some(dir.path().join("agents.lock")),
         );
         let spec = TaskSpec {
+            reply_scope: Some(String::new()),
             prompt: "Ops check".to_owned(),
             harness: "auto".to_owned(),
             effort: "medium".to_owned(),
@@ -2699,6 +2778,31 @@ mod task_tests {
             store.feed("alice", Some(BRIEF_CHANNEL), None, 20).unwrap().is_empty(),
             "channel task failure/wait notices must NOT leak into brief channel"
         );
+        let replies = store.list_feed_messages("alice", None, 10).unwrap();
+        assert_eq!(replies.len(), 1, "{replies:?}");
+        assert_eq!(replies[0].action, "task_failed");
+        assert_eq!(replies[0].run_id.as_deref(), Some(run_id.as_str()));
+        // A channel deleted while the task ran gets no late reply.
+        let meta = serde_json::json!({});
+        let late = server_agents::NewFeedMessage {
+            channel: "gone",
+            role: "agent",
+            body: "late",
+            action: "task_done",
+            run_id: Some(&run_id),
+            target_channel: None,
+            meta: &meta,
+        };
+        assert!(!store.add_feed_reply("alice", late, 1).unwrap());
+        assert!(store.list_feed_messages("alice", Some("gone"), 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_excerpt_leaves_out_the_report_title_heading() {
+        assert_eq!(super::output_excerpt("# Weekly\n\nThree  things\nto do.\n"), "Three things to do.");
+        assert_eq!(super::output_excerpt("# Only a heading\n"), "Only a heading");
+        assert_eq!(super::output_excerpt("Plain # text"), "Plain # text");
+        assert_eq!(super::output_excerpt("## Section\nbody"), "## Section body");
     }
 
     #[tokio::test]
@@ -2783,6 +2887,7 @@ mod task_tests {
             Some(dir.path().join("agents.lock")),
         );
         let spec = TaskSpec {
+            reply_scope: None,
             prompt: "Check storage pool".to_owned(),
             harness: "auto".to_owned(),
             effort: "medium".to_owned(),
@@ -2967,6 +3072,7 @@ mod task_tests {
         );
         svc.fail_take_steers.store(true, Ordering::SeqCst);
         let spec = TaskSpec {
+            reply_scope: None,
             prompt: "Check storage pool".to_owned(),
             harness: "auto".to_owned(),
             effort: "medium".to_owned(),
@@ -3024,7 +3130,7 @@ mod task_tests {
             let entered = Arc::clone(&self.first_entered);
             Box::pin(async move {
                 if n == 0 {
-                    entered.notify_waiters();
+                    entered.notify_one();
                     // Park until select! cancels this attempt via interactive_arrives()
                     std::future::pending::<()>().await;
                 }
@@ -3073,6 +3179,7 @@ mod task_tests {
             Some(dir.path().join("agents.lock")),
         );
         let spec = TaskSpec {
+            reply_scope: None,
             prompt: "Inspect storage array".to_owned(),
             harness: "auto".to_owned(),
             effort: "medium".to_owned(),
@@ -3219,6 +3326,7 @@ mod task_tests {
             Some(dir.path().join("agents.lock")),
         );
         let spec = TaskSpec {
+            reply_scope: None,
             prompt: "Verify drives".to_owned(),
             harness: "auto".to_owned(),
             effort: "medium".to_owned(),
