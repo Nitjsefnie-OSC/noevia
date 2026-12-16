@@ -247,7 +247,7 @@ test('T2 L3: More is one tile grid, the apps first and then the pages, and an op
     await phoneShell(d, { settled: 700 });
     await openMore(d);
     const tiles = [...d.qa('[data-more-sheet] .more-tiles .more-tile')].map((n) => n.getAttribute('data-more-workspace') ?? n.getAttribute('data-more-page') ?? 'engine');
-    assert.deepEqual(tiles, ['noevia', 'hermes', 'n8n', 'projects', 'assistants', 'make', 'engine', 'settings'], 'one tile grid: the apps, then the pages');
+    assert.deepEqual(tiles, ['noevia', 'hermes', 'n8n', 'projects', 'make', 'engine', 'settings'], 'one tile grid: the apps, then the pages');
     // role="group" on a display:contents element loses its name in Safari, so the grid carries no half-working groups.
     assert.equal(d.qa('[data-more-sheet] .more-tiles [role="group"]').length, 0);
     assert.equal(d.q('[data-more-new-tab]'), null, 'no new-tab row while Noevia itself is open');
