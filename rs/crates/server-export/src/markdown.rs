@@ -596,6 +596,76 @@ fn find_inline_code_close(
 
 /// Matches a raw internal tool-call or echoed tool-result markup block starting at byte offset `i`
 /// in `text`, distinguishing real call markup from prose mentions (reusing `chat_template_caps::markup`).
+/// True when the interior of a closed `<tool_call>` / `<|tool_call|>` / `<function_call>` /
+/// `<|tool_call>` pair contains actual structured tool-call syntax rather than prose mentioning
+/// the tags (e.g. "Models wrap calls in <tool_call> tags... close with </tool_call>.").
+fn closed_pair_is_call(inner: &str) -> bool {
+    let trimmed = inner.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let tb = trimmed.as_bytes();
+    if starts_with_ci(tb, b"<function=")
+        || starts_with_ci(tb, b"<function ")
+        || starts_with_ci(tb, b"<parameter")
+        || starts_with_ci(tb, b"<invoke")
+        || starts_with_ci(tb, b"call:")
+    {
+        return true;
+    }
+    if matches!(tb.first(), Some(b'{' | b'[')) {
+        return extract_json_tool_name(trimmed).is_some() || find_json_end(tb, 0).is_some();
+    }
+    false
+}
+
+/// True when the interior of a closed `<|python_tag|>...` pair contains call syntax (`{...}`,
+/// `[...]`, or `func_name(...)`) rather than prose.
+fn closed_python_tag_is_call(inner: &str) -> bool {
+    let trimmed = inner.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let tb = trimmed.as_bytes();
+    if matches!(tb.first(), Some(b'{' | b'[')) {
+        return true;
+    }
+    let ident_len = tb
+        .iter()
+        .take(64)
+        .take_while(|&&c| is_ident_byte(c))
+        .count();
+    ident_len > 0 && tb.get(ident_len) == Some(&b'(')
+}
+
+/// True when the interior of a closed `<tool_response>` / `[TOOL_RESULTS]` pair holds structured
+/// tool output (JSON `{`/`[` or XML `<`) rather than prose mentioning the tags.
+fn closed_pair_is_result(inner: &str) -> bool {
+    let trimmed = inner.trim();
+    matches!(trimmed.as_bytes().first(), Some(b'{' | b'[' | b'<'))
+}
+
+/// True when the interior of a closed `<function=x>...</function>` or `<function name="x">...</function>`
+/// pair is a real tool call (empty body, `<parameter`, `<arg`, or JSON `{`/`[`), not prose.
+fn closed_function_pair_is_call(block: &str) -> bool {
+    let b = block.as_bytes();
+    let line_end = line_end_offset(b, 0);
+    let Some(gt) = b
+        .get(..line_end)
+        .and_then(|s| s.iter().position(|&c| c == b'>'))
+    else {
+        return false;
+    };
+    let inner = block.get(gt + 1..).unwrap_or_default().trim();
+    if inner.is_empty() {
+        return true;
+    }
+    let ib = inner.as_bytes();
+    starts_with_ci(ib, b"<parameter")
+        || starts_with_ci(ib, b"<arg")
+        || matches!(ib.first(), Some(b'{' | b'['))
+}
+
 fn match_raw_tool_markup(
     text: &str,
     i: usize,
@@ -609,10 +679,14 @@ fn match_raw_tool_markup(
     if starts_with_ci(rest_b, b"<tool_response>") {
         let inner_start = i + b"<tool_response>".len();
         if let Some(close) = find_closing_outside_fence(b, inner_start, b"</tool_response>") {
-            return Some((
-                close + b"</tool_response>".len(),
-                MarkupReplacement::ToolResult,
-            ));
+            let inner = text.get(inner_start..close).unwrap_or_default();
+            if closed_pair_is_result(inner) {
+                return Some((
+                    close + b"</tool_response>".len(),
+                    MarkupReplacement::ToolResult,
+                ));
+            }
+            return None;
         }
         let s = skip_ws(b, inner_start);
         if s == b.len() || matches!(b.get(s), Some(b'{' | b'[' | b'<')) {
@@ -628,10 +702,14 @@ fn match_raw_tool_markup(
     if starts_with_ci(rest_b, b"[TOOL_RESULTS]") {
         let inner_start = i + b"[TOOL_RESULTS]".len();
         if let Some(close) = find_closing_outside_fence(b, inner_start, b"[/TOOL_RESULTS]") {
-            return Some((
-                close + b"[/TOOL_RESULTS]".len(),
-                MarkupReplacement::ToolResult,
-            ));
+            let inner = text.get(inner_start..close).unwrap_or_default();
+            if closed_pair_is_result(inner) {
+                return Some((
+                    close + b"[/TOOL_RESULTS]".len(),
+                    MarkupReplacement::ToolResult,
+                ));
+            }
+            return None;
         }
         let s = skip_hspace(b, inner_start);
         if matches!(b.get(s), Some(b'{' | b'[')) {
@@ -655,11 +733,15 @@ fn match_raw_tool_markup(
         if starts_with_ci(rest_b, open) {
             let inner_start = i + open.len();
             if let Some(close) = find_closing_outside_fence(b, inner_start, close_tag) {
+                let end = close + close_tag.len();
                 let inner = text.get(inner_start..close).unwrap_or_default();
-                return Some((
-                    close + close_tag.len(),
-                    MarkupReplacement::ToolCall(extract_tool_name_from_inner(inner)),
-                ));
+                if closed_pair_is_call(inner) {
+                    return Some((
+                        end,
+                        MarkupReplacement::ToolCall(extract_tool_name_from_inner(inner)),
+                    ));
+                }
+                return None;
             }
             // Unclosed: require real call syntax via `chat_template_caps::markup::has_call`
             // (so prose like "Models emit <tool_call> tags when they call tools." is untouched).
@@ -693,19 +775,18 @@ fn match_raw_tool_markup(
     // 4. Llama 3.1/3.2 `<|python_tag|>...`.
     if starts_with_ci(rest_b, b"<|python_tag|>") {
         let inner_start = i + b"<|python_tag|>".len();
-        if let Some(close) = find_closing_outside_fence(b, inner_start, b"<|eom_id|>") {
-            let inner = text.get(inner_start..close).unwrap_or_default();
-            return Some((
-                close + b"<|eom_id|>".len(),
-                MarkupReplacement::ToolCall(extract_tool_name_from_inner(inner)),
-            ));
-        }
-        if let Some(close) = find_closing_outside_fence(b, inner_start, b"<|eot_id|>") {
-            let inner = text.get(inner_start..close).unwrap_or_default();
-            return Some((
-                close + b"<|eot_id|>".len(),
-                MarkupReplacement::ToolCall(extract_tool_name_from_inner(inner)),
-            ));
+        for close_tag in [b"<|eom_id|>".as_slice(), b"<|eot_id|>".as_slice()] {
+            if let Some(close) = find_closing_outside_fence(b, inner_start, close_tag) {
+                let end = close + close_tag.len();
+                let inner = text.get(inner_start..close).unwrap_or_default();
+                if closed_python_tag_is_call(inner) {
+                    return Some((
+                        end,
+                        MarkupReplacement::ToolCall(extract_tool_name_from_inner(inner)),
+                    ));
+                }
+                return None;
+            }
         }
         let after_ws = skip_ws(b, inner_start);
         if after_ws == b.len() || chat_template_caps::markup::has_call(rest, markers) {
@@ -739,10 +820,13 @@ fn match_raw_tool_markup(
     if is_fn_eq || is_fn_attr {
         if let Some(close) = find_closing_outside_fence(b, i + 9, b"</function>") {
             let block = text.get(i..close).unwrap_or_default();
-            return Some((
-                close + b"</function>".len(),
-                MarkupReplacement::ToolCall(extract_tool_name_from_inner(block)),
-            ));
+            if closed_function_pair_is_call(block) {
+                return Some((
+                    close + b"</function>".len(),
+                    MarkupReplacement::ToolCall(extract_tool_name_from_inner(block)),
+                ));
+            }
+            return None;
         }
         let line_end = line_end_offset(b, i);
         let gt_rel = b
@@ -1422,6 +1506,40 @@ mod tests {
 
         let md_user = render_as_node(&chat, &JValue::Arr(vec![user("<tool_call><function=x>")]))?;
         assert!(md_user.contains("<tool_call><function=x>"), "{md_user}");
+
+        // 10. L0 delta MED: closed paired tags in prose (multi-paragraph AND same-line without call syntax)
+        // must be preserved verbatim so explaining tool-call syntax never wipes paragraphs.
+        let multi_para_prose = concat!(
+            "Models wrap calls in <tool_call> tags.\n\n",
+            "Paragraph 2 explains arguments in detail.\n\n",
+            "Paragraph 3 explains streaming.\n\n",
+            "Finally, they close with </tool_call>."
+        );
+        let md_mp = render_as_node(&chat, &JValue::Arr(vec![assistant(multi_para_prose)]))?;
+        assert!(
+            md_mp.contains("Paragraph 2 explains arguments in detail.")
+                && md_mp.contains("Paragraph 3 explains streaming.")
+                && md_mp.contains("<tool_call>")
+                && md_mp.contains("</tool_call>")
+                && !md_mp.contains("_(Tool call"),
+            "multi-paragraph prose mentioning <tool_call> and </tool_call> must stay verbatim: {md_mp}"
+        );
+
+        let same_line_prose = concat!(
+            "Wrap calls in <tool_call> ... </tool_call> tags, ",
+            "results in <tool_response> plain text </tool_response>, ",
+            "and functions in <function=foo> body </function>."
+        );
+        let md_sl = render_as_node(&chat, &JValue::Arr(vec![assistant(same_line_prose)]))?;
+        assert!(
+            md_sl.contains("<tool_call> ... </tool_call>")
+                && md_sl.contains("<tool_response> plain text </tool_response>")
+                && md_sl.contains("<function=foo> body </function>")
+                && !md_sl.contains("_(Tool call")
+                && !md_sl.contains("_(Tool result"),
+            "same-line prose pairs without call syntax must stay verbatim: {md_sl}"
+        );
+
         Ok(())
     }
 }
