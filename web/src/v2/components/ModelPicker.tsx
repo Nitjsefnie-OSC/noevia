@@ -279,11 +279,36 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   const offerContext = !!project && !!models && contextChoiceOffered({ source: projectSource, auto: projectAuto, project, roles: answering, installed: models });
   const otherMachines = machineModels(roles?.machineModels);
 
+  const activeChoice = chatModel?.choice ?? null;
+
   const pickEffort = async (value: Effort) => {
     setError('');
     try {
-      if (project) { await saveProjectConfig(project.id, { reasoningEffort: value === 'default' ? null : value }); await refresh(); }
-      else {
+      if (project && effectiveScope === 'chat' && chatModel) {
+        // #4074: in "This chat" scope, write per-chat effort without mutating project defaults.
+        let next: ChatModelChoice;
+        if (activeChoice) {
+          next = { ...activeChoice, effort: value };
+        } else if (projectSource === 'local' && project.routing === 'manual' && project.model) {
+          next = { routing: 'manual', model: project.model, effort: value };
+        } else {
+          const projProv = providers.find((x) => x.id === providerId);
+          const projStatus = providerStatus.find((st) => st.id === providerId);
+          const projChatSource = projProv?.chatSource || projStatus?.chatSource;
+          if (projChatSource && project.routing === 'manual' && project.model) {
+            next = sourceChoice(projChatSource, project.model, value);
+          } else {
+            next = { routing: 'auto', effort: value };
+          }
+        }
+        chatModel.onChoose(next);
+        onDone();
+        return;
+      }
+      if (project) {
+        await saveProjectConfig(project.id, { reasoningEffort: value === 'default' ? null : value });
+        await refresh();
+      } else {
         const r = await apiFetch('/api/reasoning-settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ default: value }) });
         if (!r.ok) throw new Error(t('chat.model.effortAdminOnly'));
       }
@@ -293,7 +318,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     } catch (e) { setError(e instanceof Error ? e.message : t('chat.model.effortFailed')); }
   };
 
-  const canEffort = !!project || !!effort?.admin;
+  const canEffort = (!!project && (effectiveScope === 'project' || !!chatModel)) || !!effort?.admin;
   const labelFor = useMemo(() => displayNamer(models?.map((m) => m.name) ?? []), [models]);
   const projectName = cliName(project?.provider) ?? (project && project.routing === 'manual' && project.model ? labelFor(project.model) : t('chat.model.auto'));
 
@@ -341,42 +366,45 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     },
   }), [allInstalled, providers, providerStatus, cliProviders, includeCloud, effectiveScope, engineHost, t]);
 
-  // Active model/source for contextual effort column.
-  const activeChoice = chatModel?.choice ?? null;
+  // Active model/source for contextual effort column: in project scope follow the project's model, not the per-chat override.
   const activeSelectedId = useMemo(() => {
-    if (perChat) return activeChoice?.routing === 'manual' ? activeChoice.model : null;
-    if (canToggleScope && activeChoice) return activeChoice.routing === 'manual' ? activeChoice.model : null;
+    if (effectiveScope === 'chat') {
+      if (perChat) return activeChoice?.routing === 'manual' ? activeChoice.model : null;
+      if (activeChoice) return activeChoice.routing === 'manual' ? activeChoice.model : null;
+    }
     return project && project.routing === 'manual' && project.model ? project.model : null;
-  }, [perChat, canToggleScope, activeChoice, project]);
+  }, [effectiveScope, perChat, activeChoice, project]);
 
   const activeChatSource = useMemo(() => {
-    if ((perChat || canToggleScope) && activeChoice?.routing === 'manual' && activeChoice.source) return activeChoice.source;
+    if (effectiveScope === 'chat' && activeChoice?.routing === 'manual' && activeChoice.source) return activeChoice.source;
     return null;
-  }, [perChat, canToggleScope, activeChoice]);
+  }, [effectiveScope, activeChoice]);
 
   const activeModelSource: ModelSource = useMemo(() => {
-    if (perChat) return 'local';
-    if (canToggleScope && activeChoice) {
-      if (activeChoice.routing === 'manual') {
-        if (activeChoice.source?.startsWith('cli:')) {
-          const rowId = activeChoice.source.slice('cli:'.length);
-          return modelSource(providers.find((p) => p.id === rowId));
+    if (effectiveScope === 'chat') {
+      if (activeChoice) {
+        if (activeChoice.routing === 'manual') {
+          if (activeChoice.source?.startsWith('cli:')) {
+            const rowId = activeChoice.source.slice('cli:'.length);
+            return modelSource(providers.find((x) => x.id === rowId) ?? { id: rowId, label: rowId, chatSource: activeChoice.source });
+          }
+          if (activeChoice.source?.startsWith('provider:')) {
+            const rowId = activeChoice.source.slice('provider:'.length);
+            return modelSource(providers.find((x) => x.id === rowId));
+          }
+          if (isCloudModel(activeChoice.model)) {
+            const rest = activeChoice.model.slice('provider:'.length);
+            const slash = rest.indexOf('/');
+            const rowId = slash > 0 ? rest.slice(0, slash) : rest;
+            return modelSource(providers.find((x) => x.id === rowId));
+          }
         }
-        if (activeChoice.source?.startsWith('provider:')) {
-          const rowId = activeChoice.source.slice('provider:'.length);
-          return modelSource(providers.find((p) => p.id === rowId));
-        }
-        if (isCloudModel(activeChoice.model)) {
-          const rest = activeChoice.model.slice('provider:'.length);
-          const slash = rest.indexOf('/');
-          const rowId = slash > 0 ? rest.slice(0, slash) : rest;
-          return modelSource(providers.find((p) => p.id === rowId));
-        }
+        return 'local';
       }
-      return 'local';
+      if (perChat) return 'local';
     }
     return projectSource;
-  }, [perChat, canToggleScope, activeChoice, providers, projectSource]);
+  }, [effectiveScope, perChat, activeChoice, providers, projectSource]);
 
   const showEffort = useMemo(() => modelSupportsEffort({
     source: activeModelSource,
@@ -388,7 +416,14 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     reasoningMode: effort?.mode ?? null,
   }), [activeModelSource, activeSelectedId, activeChatSource, models, providers, providerId, effort]);
 
-  const activeEffortOption = EFFORTS.find((e) => e.id === effort?.value) ?? EFFORTS[0];
+  const validEffort = (raw: unknown): Effort => (EFFORTS.some((e) => e.id === raw) ? (raw as Effort) : 'default');
+  const projectEffortValue = validEffort(project?.reasoningEffort ?? 'default');
+  const displayedEffortValue: Effort = project
+    ? (effectiveScope === 'chat'
+      ? (activeChoice?.effort ? validEffort(activeChoice.effort) : projectEffortValue)
+      : projectEffortValue)
+    : (effort?.value ?? 'default');
+  const activeEffortOption = EFFORTS.find((e) => e.id === displayedEffortValue) ?? EFFORTS[0];
   const effortHeaderValue = t(activeEffortOption.label);
 
   // Unified filtered flat list — single source of truth for rendering AND Alt+1..Alt+9 shortcuts.
@@ -452,21 +487,22 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   // shown when filtered to that provider in project-default scope, or when already on that provider on project home.
   const focusedProvider = useMemo(() => {
     if (railFilter !== 'all' && railFilter !== 'favorites' && railFilter !== 'local') {
-      return providers.find((p) => p.id === railFilter) ?? null;
+      return providers.find((x) => x.id === railFilter && x.enabled !== false) ?? null;
     }
     if (!chatModel && project && projectSource !== 'local' && railFilter === 'all') {
-      return providers.find((p) => p.id === providerId) ?? null;
+      return providers.find((x) => x.id === providerId && x.enabled !== false) ?? null;
     }
     return null;
   }, [railFilter, providers, chatModel, project, projectSource, providerId]);
   const focusedProviderSource = focusedProvider ? modelSource(focusedProvider) : 'local';
-  const showAccountPanel = !!focusedProvider && focusedProviderSource === 'chatgpt' && (effectiveScope === 'project' || !!focusedProvider.chatSource);
+  const focusedChatSource = focusedProvider?.chatSource || providerStatus.find((st) => st.id === focusedProvider?.id)?.chatSource;
+  const showAccountPanel = !!focusedProvider && focusedProviderSource === 'chatgpt' && (effectiveScope === 'project' || !!focusedChatSource);
   const focusedHasListedModels = (providerStatus.find((s) => s.id === focusedProvider?.id)?.models ?? []).some((m) => m.kind === 'chat' && !m.failed);
   const showHostedPanel = !!focusedProvider && focusedProviderSource === 'hosted' && effectiveScope === 'project' && !focusedHasListedModels;
 
   // Selection actions unified by effectiveScope.
   const selectAuto = () => {
-    if (readOnlyFree) return;
+    if (readOnlyFree || busy) return;
     if (effectiveScope === 'chat' && chatModel) {
       chatModel.onChoose(AUTO_CHOICE);
       onDone();
@@ -481,7 +517,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   };
 
   const selectLocal = (name: string) => {
-    if (readOnlyFree) return;
+    if (readOnlyFree || busy) return;
     if (effectiveScope === 'chat' && chatModel) {
       chatModel.onChoose(modelChoice(name));
       onDone();
@@ -496,7 +532,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   };
 
   const selectCloud = (group: CloudGroup, entry: CloudModelEntry) => {
-    if (readOnlyFree) return;
+    if (readOnlyFree || busy) return;
     if (effectiveScope === 'chat' && chatModel) {
       chatModel.onChoose(cloudChoiceFor(entry));
       onDone();
@@ -535,7 +571,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     const map = new Map<string, number>();
     targets.slice(0, 9).forEach((item, idx) => map.set(item.id, idx + 1));
     return { shortcutTargets: targets.slice(0, 9), shortcutMap: map };
-  }, [readOnlyFree, subCloudList, localVisible, apiCloudList, effectiveScope, chatModel, project, projectSource, providers, localProviderId]);
+  }, [readOnlyFree, busy, onDone, subCloudList, localVisible, apiCloudList, effectiveScope, chatModel, project, projectSource, providers, localProviderId]);
 
   const handleContainerKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
@@ -646,14 +682,30 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     </div>
   );
 
+  const handleScopeKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    const nextScope: 'chat' | 'project' | null = e.key === 'Home'
+      ? 'chat'
+      : e.key === 'End'
+        ? 'project'
+        : (e.key === 'ArrowRight' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowUp')
+          ? (scope === 'chat' ? 'project' : 'chat')
+          : null;
+    if (!nextScope) return;
+    e.preventDefault();
+    setScope(nextScope);
+    const btn = e.currentTarget.querySelector<HTMLElement>(`[data-scope="${nextScope}"]`);
+    btn?.focus();
+  };
+
   const scopeBar = canToggleScope ? (
     <div data-picker-scope className="model-picker-scope-bar">
-      <div role="radiogroup" aria-label={t('chat.model.scopeAria')} className="model-picker-scope">
+      <div role="radiogroup" aria-label={t('chat.model.scopeAria')} onKeyDown={handleScopeKeyDown} className="model-picker-scope">
         <button
           type="button"
           role="radio"
           data-scope="chat"
           aria-checked={scope === 'chat'}
+          tabIndex={scope === 'chat' ? 0 : -1}
           onClick={() => setScope('chat')}
           className={cn('model-picker-scope-btn', scope === 'chat' && 'is-active')}
         >
@@ -664,6 +716,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
           role="radio"
           data-scope="project"
           aria-checked={scope === 'project'}
+          tabIndex={scope === 'project' ? 0 : -1}
           onClick={() => setScope('project')}
           className={cn('model-picker-scope-btn', scope === 'project' && 'is-active')}
         >
@@ -679,7 +732,13 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     const checked = isCloudEntryChecked(g, m);
     const hint = shortcutMap.get(m.id);
     const isFav = favorites.includes(m.id);
-    const subNote = g.subscription === 'claude' ? t('chat.model.claudeNote') : g.subscription === 'codex' ? t('chat.model.codexNote') : null;
+    const subNote = g.subscription === 'claude'
+      ? t('chat.model.claudeNote')
+      : g.subscription === 'codex'
+        ? t('chat.model.codexNote')
+        : g.subscription
+          ? t('chat.model.cliNote', { account: m.name })
+          : null;
     return (
       <div key={m.id} role={useMenuRoles ? 'none' : undefined} data-model-row-group className={rowWrap}>
         <button
@@ -852,16 +911,17 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
         )}
       </div>
 
-      {showAccountPanel && focusedProvider && project && (
+      {showAccountPanel && focusedProvider && (
         <AccountModels
           key={focusedProvider.id}
           project={project}
+          selectedModel={effectiveScope === 'chat' ? (activeChoice?.routing === 'manual' ? activeChoice.model : null) : (project?.model ?? null)}
           busy={busy}
           onPick={(m) => {
-            if (effectiveScope === 'chat' && chatModel && focusedProvider.chatSource) {
-              chatModel.onChoose(sourceChoice(focusedProvider.chatSource, m));
+            if (effectiveScope === 'chat' && chatModel && focusedChatSource) {
+              chatModel.onChoose(sourceChoice(focusedChatSource, m));
               onDone();
-            } else {
+            } else if (project) {
               void save({ provider: focusedProvider.id, routing: 'manual', model: m }, true);
             }
           }}
@@ -878,10 +938,15 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
       )}
 
       {project && effectiveScope === 'project' && (railFilter === 'all' || railFilter === 'local') && (
-        <MachineModelRows rows={otherMachines} project={project} busy={busy} onPick={(m) => void save({ routing: 'manual', model: m }, true)} />
+        <MachineModelRows
+          rows={otherMachines}
+          project={project}
+          busy={busy}
+          onPick={(m) => void save(projectSource !== 'local' ? { provider: localProviderId, routing: 'manual', model: m } : { routing: 'manual', model: m }, true)}
+        />
       )}
 
-      {project && offerContext && (railFilter === 'all' || railFilter === 'local') && (
+      {project && effectiveScope === 'project' && offerContext && (railFilter === 'all' || railFilter === 'local') && (
         <ContextChoice project={project} auto={projectAuto} busy={busy} onPick={(v) => void save({ contextProfile: v }, false)} />
       )}
 
@@ -912,7 +977,11 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
         {project ? (
           <div className="px-1 pb-0.5">
             {project.name && <p className="truncate text-xs font-semibold text-fg" title={project.name}>{project.name}</p>}
-            <p className="text-xs leading-snug text-fg-subtle">{canToggleScope ? `${t('chat.model.sectionProject')} · ${t('chat.model.effort')}` : t('chat.model.effort')}</p>
+            <p className="text-xs leading-snug text-fg-subtle">
+              {canToggleScope
+                ? `${effectiveScope === 'chat' ? t('chat.model.sectionThisChat') : t('chat.model.sectionProject')} · ${t('chat.model.effort')}`
+                : t('chat.model.effort')}
+            </p>
           </div>
         ) : (
           <div className="px-1 pb-0.5">
@@ -923,7 +992,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
         )}
         <div className={isMobile ? 'grid grid-cols-3 gap-1' : 'flex flex-col gap-0.5'}>
           {EFFORTS.map((e) => {
-            const active = effort?.value === e.id;
+            const active = displayedEffortValue === e.id;
             return (
               <button
                 key={e.id}
@@ -1101,11 +1170,21 @@ export function ModelPicker({ project = null, chatModel, className }: { project?
   const heldGone = !!heldModel && !heldExternal && installedNames !== null && !installedNames.includes(heldModel);
   const shown = heldGone ? { routing: 'auto' as const } : held;
   const own = !!project && !!shown;
-  const onCli = own ? (shown?.routing === 'manual' && shown.source?.startsWith('cli:') ? cliName(shown.model) : null) : cliName(project?.provider);
+  const legacyCliRow = shown?.routing === 'manual' && isCloudModel(shown.model)
+    ? shown.model.slice('provider:'.length).split('/')[0]
+    : null;
+  const onCli = own || perChat
+    ? (shown?.routing === 'manual'
+      ? (shown.source?.startsWith('cli:')
+        ? (cliName(shown.model) ?? cliName(shown.source.slice('cli:'.length)))
+        : cliName(legacyCliRow))
+      : null)
+    : cliName(project?.provider);
   const name = perChat || own
     ? chipName(shown, t('chat.model.auto'), (m, src) => (isExternalSource(src) || isCloudModel(m) ? cloudChipName(m, src) : modelDisplayName(m)))
     : onCli ? onCli : project && project.routing === 'manual' && project.model ? modelDisplayName(project.model) : t('chat.model.auto');
-  const effort = onCli ? '' : project?.reasoningEffort === 'low' ? t('chat.model.effort.low') : project?.reasoningEffort === 'high' ? t('chat.model.effort.high') : '';
+  const chipEffortRaw = shown?.effort ?? project?.reasoningEffort;
+  const effort = onCli ? '' : chipEffortRaw === 'low' ? t('chat.model.effort.low') : chipEffortRaw === 'high' ? t('chat.model.effort.high') : '';
   const label = own ? (effort ? t('chat.model.ariaThisChatEffort', { name, effort }) : t('chat.model.ariaThisChat', { name }))
     : effort ? t('chat.model.ariaEffort', { name, effort }) : t('chat.model.aria', { name });
   const triggerRef = useRef<HTMLButtonElement>(null);

@@ -4,8 +4,8 @@ import type { ProviderStatusEntry } from '../../shared/providers-api';
 import type { CliProvider } from '../../shared/cli-providers-api';
 import type { MachineModel } from '../../shared/api';
 import { isChatModelRow } from '../../shared/model-kind';
-import { isCloudModel, type CloudGroup } from './cloud-models';
-import { CLAUDE_CLI, CODEX_CLI, isCliSource, type ModelSource } from './model-pick';
+import { isCloudModel, serverSupportsChatSource, type CloudGroup } from './cloud-models';
+import { CLAUDE_CLI, CODEX_CLI, isCliProviderRow, isCliSource, type ModelSource } from './model-pick';
 
 // Pure state helpers for the flat 3-column chat model picker: favourites storage,
 // provider rail entries, unavailable model reasons, and contextual thinking-level support.
@@ -78,8 +78,8 @@ export function isLocalProviderRow(p: Pick<Provider, 'isDefault' | 'managed' | '
 }
 
 /** True when a provider row represents a signed-in subscription account. */
-export function isSubscriptionProviderRow(p: Pick<Provider, 'kind'>): boolean {
-  return p.kind === CLAUDE_CLI || p.kind === CODEX_CLI || p.kind === 'chatgpt-oauth';
+export function isSubscriptionProviderRow(p: Pick<Provider, 'id' | 'kind' | 'chatSource'>): boolean {
+  return isCliProviderRow(p) || p.kind === 'chatgpt-oauth';
 }
 
 /** Maps a CLI provider name to its canonical rail/provider id so providers + cli-providers deduplicate cleanly. */
@@ -90,7 +90,7 @@ export function cliProviderRowId(cli: CliProvider['cli']): string {
 }
 
 /** Maps a provider row to a neutral icon key matching the icon registry. */
-export function providerIconKey(p: Pick<Provider, 'driver' | 'kind' | 'isDefault' | 'managed'> | undefined): string {
+export function providerIconKey(p: Pick<Provider, 'id' | 'driver' | 'kind' | 'isDefault' | 'managed' | 'chatSource'> | undefined): string {
   if (!p || isLocalProviderRow(p)) return 'local';
   if (isSubscriptionProviderRow(p)) return 'sparkles';
   const d = (p.driver || '').toLowerCase();
@@ -126,7 +126,11 @@ export function buildRailProviders(args: {
 
   if (args.includeCloud) {
     for (const p of args.providers) {
-      if (p.enabled === false || isLocalProviderRow(p)) continue;
+      if (p.enabled === false) {
+        seen.add(p.id);
+        continue;
+      }
+      if (isLocalProviderRow(p)) continue;
       if (seen.has(p.id)) continue;
       const isSub = isSubscriptionProviderRow(p);
       const st = statusById.get(p.id);
@@ -192,40 +196,40 @@ export function collectUnavailableModels(args: {
   const out: UnavailableModelItem[] = [];
 
   for (const m of args.allInstalled ?? []) {
-    if (!isChatModelRow(m)) continue;
-    if (m.failed) {
-      out.push({
-        id: m.name,
-        name: m.name,
-        providerId: 'local',
-        providerLabel: args.localLabel,
-        icon: 'local',
-        reason: (m.failedReason && m.failedReason.trim()) || args.labels.failed,
-      });
-    } else if (m.missingFile) {
-      out.push({
-        id: m.name,
-        name: m.name,
-        providerId: 'local',
-        providerLabel: args.localLabel,
-        icon: 'local',
-        reason: args.labels.missing,
-      });
-    }
+    if (m.system || m.chatCapable === false || !isChatModelRow(m)) continue;
+    if (!m.failed && !m.missingFile) continue;
+    const reason = (m.loadProblemReason && m.loadProblemReason.trim())
+      || (m.failedReason && m.failedReason.trim())
+      || (m.error && m.error.trim())
+      || (m.missingFile ? args.labels.missing : args.labels.failed);
+    out.push({
+      id: m.name,
+      name: m.name,
+      providerId: 'local',
+      providerLabel: args.localLabel,
+      icon: 'local',
+      reason,
+    });
   }
 
   if (args.includeCloud) {
     const statusById = new Map(args.providerStatus.map((s) => [s.id, s]));
+    const hasChatSourceApi = serverSupportsChatSource(args.providers, args.providerStatus);
     const seenSub = new Set<string>();
     for (const p of args.providers) {
-      if (p.enabled === false || isLocalProviderRow(p)) continue;
+      if (p.enabled === false) {
+        seenSub.add(p.id);
+        continue;
+      }
+      if (isLocalProviderRow(p)) continue;
       const icon = providerIconKey(p);
       const st = statusById.get(p.id);
       const chatSource = p.chatSource || st?.chatSource;
 
       if (isSubscriptionProviderRow(p)) {
         seenSub.add(p.id);
-        if (!args.projectDefault && !chatSource && p.plainChat !== true && args.labels.projectOnly) {
+        const canPlainSub = !!chatSource || (!hasChatSourceApi && p.plainChat === true);
+        if (!args.projectDefault && !canPlainSub && args.labels.projectOnly) {
           out.push({
             id: `provider-project-only:${p.id}`,
             name: p.label,
@@ -261,18 +265,23 @@ export function collectUnavailableModels(args: {
             icon,
             reason: (m.failedReason && m.failedReason.trim()) || args.labels.failed,
           });
-        } else if (!args.projectDefault && (m.pickable === false || m.plainChat === false) && args.labels.projectOnly) {
-          out.push({
-            id: `provider-plain-off:${p.id}/${m.id}`,
-            name: m.id,
-            providerId: p.id,
-            providerLabel: p.label,
-            icon,
-            reason: args.labels.projectOnly,
-          });
+        } else if (!args.projectDefault && args.labels.projectOnly) {
+          const unpickable = hasChatSourceApi
+            ? (!chatSource || m.pickable !== true || m.plainChat === false)
+            : (m.pickable === false || m.plainChat === false);
+          if (unpickable) {
+            out.push({
+              id: `provider-plain-off:${p.id}/${m.id}`,
+              name: m.id,
+              providerId: p.id,
+              providerLabel: p.label,
+              icon,
+              reason: args.labels.projectOnly,
+            });
+          }
         }
       }
-      if (!args.projectDefault && chatModels.length === 0 && !chatSource && p.plainChat !== true && args.labels.projectOnly) {
+      if (!args.projectDefault && chatModels.length === 0 && !chatSource && (hasChatSourceApi || p.plainChat !== true) && args.labels.projectOnly) {
         out.push({
           id: `provider-project-only:${p.id}`,
           name: (p.defaultModel && p.defaultModel.trim()) || p.label,

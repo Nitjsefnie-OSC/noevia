@@ -67,8 +67,9 @@ export function requestFields(choice: ChatModelChoice | null): { routing?: 'auto
     : { routing: 'manual', model: choice.model, ...effort };
 }
 
-/** The fields saved on the chat. Auto drops stored `model`/`source`; a non-local source echoes `source` + `model`
- *  (omitting `routing`); switching back to local clears any prior `source` with `source: null`. */
+/** The fields saved on the chat. Auto drops stored `model`/`source`; a non-local source sends `routing: 'manual'`
+ *  alongside `source` + `model` so chats previously saved as `routing: 'auto'` keep the pick on reload; switching back
+ *  to local clears any prior `source` with `source: null`. */
 export function metaFields(
   choice: ChatModelChoice,
   before: Pick<ChatMeta, 'model' | 'source' | 'effort'> | null | undefined,
@@ -78,7 +79,7 @@ export function metaFields(
     : before?.effort ? { effort: null } : {};
   if (choice.routing === 'manual') {
     if (isExternalSource(choice.source)) {
-      return { source: choice.source, model: choice.model, ...effortPart };
+      return { routing: 'manual', source: choice.source, model: choice.model, ...effortPart };
     }
     return {
       routing: 'manual',
@@ -115,6 +116,7 @@ export const sameModel = (a: ChatModelChoice | null, b: ChatModelChoice | null):
   !a || !b
     ? a === b
     : a.routing === b.routing
+      && (a.effort ?? '') === (b.effort ?? '')
       && (a.routing === 'auto' || (b.routing === 'manual' && a.model === b.model && (a.source ?? '') === (b.source ?? '')));
 
 /** The chip's words: the chosen model through `display` (the picker's own name helper), else Auto. A chat with no choice reads as Auto, as it answers. */

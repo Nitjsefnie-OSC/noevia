@@ -214,6 +214,7 @@ export const NL_NL_CHAT: Record<ChatKey, string> = {
   "chat.model.cloudNote": "Verstuurd naar een externe dienst. Dagboek en herinneringen staan uit voor deze chat.",
   "chat.model.claudeNote": "Elk bericht begint opnieuw: Claude ziet alleen wat je nu typt, niet eerdere berichten of bestanden. Het gebruikt je Claude-abonnement.",
   "chat.model.codexNote": "Elk bericht begint opnieuw: ChatGPT ziet alleen wat je nu typt, niet eerdere berichten of bestanden. Het gebruikt je ChatGPT-abonnement.",
+  "chat.model.cliNote": "Elk bericht begint opnieuw: {account} ziet alleen wat je nu typt, geen eerdere berichten of bestanden. Dit gebruikt je {account}-abonnement.",
   "chat.cloud.brainOff": "Hersencontext stond uit voor dit antwoord (cloudmodel).",
   "chat.model.role.fast": "Snel",
   "chat.model.role.smart": "Slim",

@@ -4,6 +4,7 @@ import { safeLocal } from '../../shared/safe-storage';
 import type { Project } from '../../shared/types';
 import { isCloudModel } from '../lib/cloud-models';
 import { modelSource } from '../lib/model-pick';
+import { isLocalProviderRow } from '../lib/model-picker-state';
 import { ROLE_ID, choiceOf, clearedFields, metaFields, sameModel, type ChatModelChoice } from '../lib/chat-model-choice';
 import { useFeature } from './features';
 import { useWorkspace, type ChatRow } from './workspace';
@@ -75,7 +76,8 @@ export function useProjectIsLocal(project: Pick<Project, 'provider'> | null): bo
         const list = r.providers ?? [];
         const p = list.find((x) => x.id === providerId);
         const supportsChatSource = list.some((x) => typeof x.chatSource === 'string' && x.chatSource.length > 0);
-        if (live) setKnown({ id: providerId, allowed: !!p && (modelSource(p) === 'local' || supportsChatSource) });
+        const hasEnabledExternal = list.some((x) => !isLocalProviderRow(x) && x.enabled !== false && x.kind !== 'chatgpt-oauth');
+        if (live) setKnown({ id: providerId, allowed: (!!p && modelSource(p) === 'local') || supportsChatSource || !hasEnabledExternal });
       })
       .catch(() => { if (live) setKnown({ id: providerId, allowed: false }); });
     return () => { live = false; };

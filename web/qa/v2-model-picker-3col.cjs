@@ -262,6 +262,43 @@ async function runMobile(browser, base, name, viewport, scheme) {
   await ctx.close();
 }
 
+async function runMobileProjectScope(browser, base) {
+  for (const [label, opts] of [
+    ['mobile-project-fine-390x844', { viewport: { width: 390, height: 844 }, isMobile: false, hasTouch: false, colorScheme: 'dark' }],
+    ['mobile-project-touch-390x844', { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: 'dark' }],
+  ]) {
+    const { ctx, p, errors } = await openChat(browser, base, opts, true);
+    await p.goto(`${base}/#/chat/qa-p1`);
+    await p.waitForTimeout(600);
+    const chip = p.locator('button[aria-label^="Model "]').first();
+    await chip.click();
+    const sheet = p.locator('[data-slot="drawer-content"], [role="dialog"]').first();
+    await sheet.waitFor({ state: 'visible', timeout: 10000 });
+    await p.waitForTimeout(350);
+    if (label === 'mobile-project-touch-390x844') {
+      await shot(p, '390x844-project-scope-dark');
+    }
+    const scopeBtns = await p.evaluate(() => {
+      return [...document.querySelectorAll('[data-slot="drawer-content"] .model-picker-scope-btn')].map((b) => ({
+        scope: b.getAttribute('data-scope'),
+        h: Math.round(b.getBoundingClientRect().height),
+        tabIndex: b.getAttribute('tabindex'),
+        role: b.getAttribute('role'),
+      }));
+    });
+    check(
+      scopeBtns.length === 2 && scopeBtns.every((b) => b.h >= 44),
+      `${label}: mobile scope buttons >= 44px (${JSON.stringify(scopeBtns)})`,
+    );
+    check(
+      scopeBtns.some((b) => b.tabIndex === '0') && scopeBtns.some((b) => b.tabIndex === '-1'),
+      `${label}: scope radiogroup uses roving tabIndex (${JSON.stringify(scopeBtns)})`,
+    );
+    check(errors.length === 0, `${label}: no pageerrors (${errors.join('; ')})`);
+    await ctx.close();
+  }
+}
+
 async function runTabletTouch(browser, base) {
   const tag = 'tablet-820x1180-touch-dark';
   const { ctx, p, errors } = await openChat(browser, base, { viewport: { width: 820, height: 1180 }, hasTouch: true, isMobile: true, colorScheme: 'dark' }, true);
@@ -520,6 +557,7 @@ async function runRsiMatrix(browser, base) {
     await runMobile(browser, base, 'mobile-390x844', { width: 390, height: 844 }, 'light');
     await runMobile(browser, base, 'mobile-320x568', { width: 320, height: 568 }, 'dark');
     await runMobile(browser, base, 'landscape-568x320', { width: 568, height: 320 }, 'dark');
+    await runMobileProjectScope(browser, base);
     await runTabletTouch(browser, base);
     await runComputerUseWalkthrough(browser, base);
     await runShortPopover(browser, base);

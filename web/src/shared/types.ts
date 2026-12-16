@@ -347,7 +347,7 @@ export interface Provider {
   /** What the provider's API accepts (#675); the server fills a preset's default for older rows. */
   capabilities?: ProviderCapabilities;
   /** Sign in with ChatGPT (#447): the account's own private connection, sent to an external service. */
-  kind?: 'chatgpt-oauth' | 'claude-cli' | 'codex-cli';
+  kind?: 'chatgpt-oauth' | 'claude-cli' | 'codex-cli' | `${string}-cli`;
   external?: boolean;
   connection?: ChatGptConnectionState;
   /** S2a/S2b: registered driver id, assigned machine id, and enabled state when `aiProviders` is enabled. */

@@ -214,6 +214,7 @@ export const FR_FR_CHAT: Record<ChatKey, string> = {
   "chat.model.cloudNote": "Envoyé à un service externe. Le journal et les souvenirs sont désactivés pour ce chat.",
   "chat.model.claudeNote": "Chaque message repart de zéro : Claude ne voit que ce que vous écrivez maintenant, ni les messages précédents ni les fichiers. Votre abonnement Claude est utilisé.",
   "chat.model.codexNote": "Chaque message repart de zéro : ChatGPT ne voit que ce que vous écrivez maintenant, ni les messages précédents ni les fichiers. Votre abonnement ChatGPT est utilisé.",
+  "chat.model.cliNote": "Chaque message repart à zéro : {account} ne voit que ce que vous tapez maintenant, pas les messages ni fichiers précédents. Cela utilise votre abonnement {account}.",
   "chat.cloud.brainOff": "Le contexte du cerveau était désactivé pour cette réponse (modèle cloud).",
   "chat.model.role.fast": "Rapide",
   "chat.model.role.smart": "Intelligent",

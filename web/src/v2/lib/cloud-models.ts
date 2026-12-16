@@ -1,6 +1,6 @@
 import type { Provider } from '../../shared/types';
 import type { ProviderStatusEntry } from '../../shared/providers-api';
-import { CLAUDE_CLI, CODEX_CLI, cliName } from './model-pick';
+import { CLAUDE_CLI, CODEX_CLI, cliName, isCliProviderRow } from './model-pick';
 import { modelChoice, sourceChoice, type ChatModelChoice } from './chat-model-choice';
 
 // Connected cloud and subscription models for the chat model picker:
@@ -29,9 +29,25 @@ export function cloudModelName(id: string): string {
   return at > 0 ? id.slice(at + 1) : id.slice(CLOUD_PREFIX.length);
 }
 
+/** True when the server advertises the #4074 `chatSource` listing contract on any provider or status entry. */
+export function serverSupportsChatSource(
+  providers: readonly Provider[] | null | undefined,
+  status: readonly ProviderStatusEntry[] | null | undefined,
+): boolean {
+  return (providers?.some((p) => typeof p.chatSource === 'string' && p.chatSource.length > 0) ?? false)
+    || (status?.some((s) => typeof s.chatSource === 'string' && s.chatSource.length > 0) ?? false);
+}
+
 /** Display name for a cloud or subscription chip: subscription rows show their short account name rather than the wire id. */
 export function cloudChipName(id: string, source?: string): string {
-  if (source?.startsWith('cli:')) return cliName(id) ?? id;
+  if (source?.startsWith('cli:')) return cliName(id) ?? cliName(source.slice('cli:'.length)) ?? id;
+  if (isCloudModel(id)) {
+    const rest = id.slice(CLOUD_PREFIX.length);
+    const slash = rest.indexOf('/');
+    const rowId = slash > 0 ? rest.slice(0, slash) : rest;
+    const fromRow = cliName(rowId);
+    if (fromRow) return fromRow;
+  }
   const name = isCloudModel(id) ? cloudModelName(id) : id;
   return cliName(name) ?? name;
 }
@@ -50,7 +66,7 @@ export interface CloudModelEntry {
 export interface CloudGroup {
   providerId: string;
   label: string;
-  subscription?: 'claude' | 'codex';
+  subscription?: 'claude' | 'codex' | 'cli';
   chatSource?: string;
   models: CloudModelEntry[];
 }
@@ -79,23 +95,29 @@ export function cloudGroups(
 ): CloudGroup[] {
   if (!providers) return [];
   const projectDefault = !!opts?.projectDefault;
+  const hasChatSourceApi = serverSupportsChatSource(providers, status);
   const out: CloudGroup[] = [];
   for (const p of providers) {
     if (p.enabled === false || p.driver === 'noevia-engine' || p.isDefault || p.managed) continue;
     const s = status?.find((x) => x.id === p.id);
     const chatSource = p.chatSource || s?.chatSource;
 
-    if (p.kind === CLAUDE_CLI || p.kind === CODEX_CLI) {
-      const canPick = projectDefault || !!chatSource || p.plainChat === true;
+    if (isCliProviderRow(p)) {
+      const canPick = projectDefault || !!chatSource || (!hasChatSourceApi && p.plainChat === true);
       if (canPick) {
         const id = chatSource ? `${chatSource}/${p.id}` : cloudModelId(p.id, p.id);
         if (id) {
+          const subKind: 'claude' | 'codex' | 'cli' = p.kind === CLAUDE_CLI || p.id === CLAUDE_CLI
+            ? 'claude'
+            : p.kind === CODEX_CLI || p.id === CODEX_CLI
+              ? 'codex'
+              : 'cli';
           out.push({
             providerId: p.id,
             label: p.label,
-            subscription: p.kind === CODEX_CLI ? 'codex' : 'claude',
+            subscription: subKind,
             ...(chatSource ? { chatSource } : {}),
-            models: [{ id, name: cliName(p.id) ?? p.label, ...(chatSource ? { chatSource } : {}), wireModel: p.id }],
+            models: [{ id, name: cliName(p.id, p.label) ?? p.label, ...(chatSource ? { chatSource } : {}), wireModel: p.id }],
           });
         }
       }
@@ -103,18 +125,27 @@ export function cloudGroups(
     }
 
     if (s && s.status !== 'ready') continue;
+    // On a #4074 server, rows without `chatSource` are unpickable in plain/chat scope — never fall back to legacy ids.
+    if (!projectDefault && hasChatSourceApi && !chatSource) continue;
+
     const statusModels: CloudModelEntry[] = s
       ? (s.models ?? [])
           .filter((m) => {
             if (m.kind !== 'chat' || m.failed) return false;
-            if (!projectDefault && m.pickable === false) return false;
-            if (!projectDefault && m.plainChat === false) return false;
+            if (!projectDefault) {
+              if (chatSource) {
+                if (m.pickable !== true) return false;
+              } else {
+                if (m.pickable === false) return false;
+              }
+              if (m.plainChat === false) return false;
+            }
             return true;
           })
           .flatMap((m) => {
             const legacyId = cloudModelId(p.id, m.id);
             if (!legacyId) return [];
-            const useSource = !projectDefault && chatSource && (m.pickable === true || m.pickable === undefined) ? chatSource : undefined;
+            const useSource = !projectDefault && chatSource ? chatSource : undefined;
             const id = useSource ? `${useSource}/${m.id}` : legacyId;
             return [{ id, name: m.id, ...(useSource ? { chatSource: useSource } : {}), wireModel: m.id }];
           })
@@ -124,9 +155,9 @@ export function cloudGroups(
       continue;
     }
 
-    // Custom-endpoint or account provider with no listed models: pickable when #4074 chatSource / plainChat or project-default scope.
-    if (projectDefault || !!chatSource || p.plainChat === true) {
-      const fallback = (p.defaultModel && p.defaultModel.trim()) || (p.kind === 'chatgpt-oauth' ? p.id : '');
+    // Custom-endpoint provider with a configured defaultModel and no listed status models (never synthesize wireModel for chatgpt-oauth).
+    if (p.kind !== 'chatgpt-oauth' && (projectDefault || !!chatSource || (!hasChatSourceApi && p.plainChat === true))) {
+      const fallback = (p.defaultModel && p.defaultModel.trim()) || '';
       const legacyId = fallback ? cloudModelId(p.id, fallback) : null;
       if (legacyId) {
         const id = !projectDefault && chatSource ? `${chatSource}/${fallback}` : legacyId;
@@ -136,7 +167,7 @@ export function cloudGroups(
           ...(chatSource ? { chatSource } : {}),
           models: [{
             id,
-            name: p.defaultModel?.trim() || p.label,
+            name: fallback,
             ...(!projectDefault && chatSource ? { chatSource } : {}),
             wireModel: fallback,
           }],

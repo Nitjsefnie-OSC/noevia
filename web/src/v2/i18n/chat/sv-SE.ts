@@ -214,6 +214,7 @@ export const SV_SE_CHAT: Record<ChatKey, string> = {
   "chat.model.cloudNote": "Skickas till en extern tjänst. Dagbok och minnen är av för den här chatten.",
   "chat.model.claudeNote": "Varje meddelande börjar om: Claude ser bara det du skriver nu, inte tidigare meddelanden eller filer. Det använder din Claude-prenumeration.",
   "chat.model.codexNote": "Varje meddelande börjar om: ChatGPT ser bara det du skriver nu, inte tidigare meddelanden eller filer. Det använder din ChatGPT-prenumeration.",
+  "chat.model.cliNote": "Varje meddelande börjar om från början: {account} ser bara det du skriver nu, inte tidigare meddelanden eller filer. Det använder ditt {account}-abonnemang.",
   "chat.cloud.brainOff": "Hjärnkontexten var av för det här svaret (molnmodell).",
   "chat.model.role.fast": "Snabb",
   "chat.model.role.smart": "Smart",

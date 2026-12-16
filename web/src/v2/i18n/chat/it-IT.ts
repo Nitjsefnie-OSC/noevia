@@ -214,6 +214,7 @@ export const IT_IT_CHAT: Record<ChatKey, string> = {
   "chat.model.cloudNote": "Inviato a un servizio esterno. Diario e ricordi sono disattivati per questa chat.",
   "chat.model.claudeNote": "Ogni messaggio riparte da zero: Claude vede solo ciò che scrivi ora, non i messaggi precedenti né i file. Usa il tuo piano Claude.",
   "chat.model.codexNote": "Ogni messaggio riparte da zero: ChatGPT vede solo ciò che scrivi ora, non i messaggi precedenti né i file. Usa il tuo piano ChatGPT.",
+  "chat.model.cliNote": "Ogni messaggio riparte da capo: {account} vede solo ciò che scrivi ora, non i messaggi o i file precedenti. Usa il tuo piano {account}.",
   "chat.cloud.brainOff": "Il contesto del cervello era disattivato per questa risposta (modello cloud).",
   "chat.model.role.fast": "Veloce",
   "chat.model.role.smart": "Intelligente",

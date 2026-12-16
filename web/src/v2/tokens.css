@@ -1158,6 +1158,14 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   outline: none;
   box-shadow: inset 0 0 0 1px var(--accent);
 }
+[data-model-picker="mobile"] .model-picker-scope-btn {
+  min-height: 44px;
+}
+@media (max-width: 767px) {
+  .model-picker-scope-btn {
+    min-height: 44px;
+  }
+}
 @media (pointer: coarse) {
   [data-slot="popover-content"].model-picker-pop {
     width: min(540px, calc(100vw - 1.5rem));
