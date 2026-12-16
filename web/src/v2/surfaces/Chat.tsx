@@ -73,11 +73,14 @@ export const STARTERS = [
 ] as const;
 
 function greeting(t: Translate, name: string) {
-  const h = new Date().getHours();
-  if (h < 5 || h >= 22) return t('chat.greeting.lateNight');
-  if (h < 12) return t('chat.greeting.morning', { name });
-  if (h < 18) return t('chat.greeting.afternoon', { name });
-  return t('chat.greeting.evening', { name });
+  const now = new Date();
+  const h = now.getHours();
+  // Two lines for each part of the day, swapping by date: it changes between days, never between two looks at the page.
+  const other = now.getDate() % 2 === 0;
+  if (h < 5 || h >= 22) return t(other ? 'chat.greeting.lateNightAlt' : 'chat.greeting.lateNight', { name });
+  if (h < 12) return t(other ? 'chat.greeting.morningAlt' : 'chat.greeting.morning', { name });
+  if (h < 18) return t(other ? 'chat.greeting.afternoonAlt' : 'chat.greeting.afternoon', { name });
+  return t(other ? 'chat.greeting.eveningAlt' : 'chat.greeting.evening', { name });
 }
 
 function CopyButton({ text, label }: { text: string; label?: string }) {

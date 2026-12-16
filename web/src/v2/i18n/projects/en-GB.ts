@@ -20,7 +20,7 @@ export const EN_GB_PROJECTS = {
   "projects.lib.restoreProject": "Restore project",
   "projects.lib.archiveProject": "Archive project…",
   "projects.lib.deleteProject": "Delete project…",
-  "projects.lib.noDescription": "No description yet.",
+  "projects.lib.noDescription": "No goal yet. One line here helps future you.",
   "projects.lib.restore": "Restore",
   "projects.lib.chats.one": "1 chat",
   "projects.lib.chats.other": "{count} chats",

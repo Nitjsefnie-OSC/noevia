@@ -103,8 +103,15 @@
 .chat-home-body { display: flex; flex-direction: column; min-width: 0 }
 .suggest { display: grid; gap: var(--sp-half); margin-top: var(--sp-6); list-style: none; padding: 0 }
 .suggest button { display: flex; align-items: flex-start; gap: var(--row-gap); width: 100%; padding: var(--sp-3); border-radius: var(--radius-md); color: var(--text-muted); font-size: 15px; line-height: 1.35; text-align: left }
-.suggest .i { color: var(--text-subtle); height: 1.35em }
-@media (hover: hover) and (pointer: fine) { .suggest button:hover { background: var(--hover); color: var(--text) } }
+.suggest .i { color: var(--text-subtle); height: 1.35em; transition: color var(--dur-fast) ease }
+.suggest button { transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease, transform var(--dur-fast) var(--ease-out) }
+.suggest button:active { transform: scale(.985) }
+@media (hover: hover) and (pointer: fine) { .suggest button:hover { background: var(--hover); color: var(--text) } .suggest button:hover .i { color: var(--accent) } }
+/* A new chat: the mark's inner stone comes on once, like a machine waking. One short play; nothing loops. */
+@media (prefers-reduced-motion: no-preference) {
+  .chat-home .greet .logo circle { transform-box: fill-box; transform-origin: center; animation: mark-wake var(--dur-wake) var(--ease-out) both }
+  @keyframes mark-wake { from { opacity: 0; transform: scale(.4) } 60% { opacity: 1; transform: scale(1.18) } to { opacity: 1; transform: scale(1) } }
+}
 .thread { max-width: calc(var(--prose-max) + var(--gutter) * 2); width: 100%; min-width: 0; margin: 0 auto; padding: var(--page-top) var(--gutter) var(--sp-6); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-6) }
 .msg-u { justify-self: end; max-width: 80%; padding: var(--sp-3) var(--sp-4); border-radius: var(--radius-xl); background: var(--surface); font-size: 15px }
 .msg-a { font-size: 15px; line-height: 1.65; min-width: 0 }
@@ -131,7 +138,8 @@
 
 /* Projects library (prototype .pgrid / .pcard) */
 .pgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); gap: var(--sp-3) }
-.pcard { display: block; padding: var(--card-pad); border-radius: var(--radius-lg); background: var(--surface); text-align: left; min-height: 128px; transition: background-color var(--dur-fast) ease }
+.pcard { display: block; padding: var(--card-pad); border-radius: var(--radius-lg); background: var(--surface); text-align: left; min-height: 128px; transition: background-color var(--dur-fast) ease, transform var(--dur-fast) var(--ease-out) }
+.pcard:active { transform: scale(.99) }
 @media (hover: hover) and (pointer: fine) { .pcard:hover { background: color-mix(in oklab, var(--text) 8%, var(--surface)) } }
 .pcard .t { display: flex; align-items: center; gap: var(--icon-gap); font-weight: 500 }
 .pcard .d { display: block; font-size: var(--fs-row); color: var(--text-muted); margin-top: var(--sp-2) }
@@ -174,7 +182,8 @@
 .h2 { font-size: 15px; font-weight: 600; letter-spacing: -.005em }
 .help { font-size: var(--fs-row); color: var(--text-muted); margin-bottom: var(--sp-3); max-width: 62ch }
 .tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-3) }
-.tile { display: grid; justify-items: center; align-content: center; gap: var(--sp-2); min-height: 80px; padding: var(--sp-4) var(--sp-2); border-radius: var(--radius-lg); background: var(--surface); font-size: 14px; color: var(--text-muted); transition: box-shadow var(--dur-fast) ease }
+.tile { display: grid; justify-items: center; align-content: center; gap: var(--sp-2); min-height: 80px; padding: var(--sp-4) var(--sp-2); border-radius: var(--radius-lg); background: var(--surface); font-size: 14px; color: var(--text-muted); transition: box-shadow var(--dur-fast) ease, transform var(--dur-fast) var(--ease-out) }
+.tile:active { transform: scale(.97) }
 .tile.left { justify-items: start; text-align: left; padding: var(--sp-4) }
 .tile[aria-checked="true"], .tile[aria-pressed="true"] { box-shadow: inset 0 0 0 1.5px var(--accent); color: var(--text) }
 

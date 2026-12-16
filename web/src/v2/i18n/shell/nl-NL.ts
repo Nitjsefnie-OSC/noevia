@@ -150,7 +150,7 @@ export const NL_NL_SHELL: Record<ShellKey, string> = {
   "settingsPage.serviceTokens": "Servicetokens",
   "shell.simple.navAria": "Eenvoudige navigatie",
   "shell.make.title": "Maken",
-  "shell.make.lede": "Start een nieuwe chat, project, notitie of taak vanaf één plek.",
+  "shell.make.lede": "Begin iets: een chat, pagina, project of taak.",
   "shell.make.searchPlaceholder": "Zoeken wat je wilt maken",
   "shell.make.getStarted": "Aan de slag",
     "shell.make.channelsTitle": "Channels",

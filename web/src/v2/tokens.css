@@ -73,6 +73,7 @@
   --dur-instant: 60ms;
   --dur-fast: 120ms;
   --dur-base: 200ms;
+  --dur-wake: 640ms;
   --dur-sheet: 300ms;
   --ease-out: cubic-bezier(.165, .84, .44, 1);
   --ease-snap: cubic-bezier(.32, .72, 0, 1);
@@ -453,6 +454,8 @@
   :root { --control-h: 44px; }
   /* iOS Safari zooms the page on focus when a text field's font is under 16px (the v2 inputs use text-sm). */
   input, textarea, select { font-size: max(16px, 1em); }
+  /* The small type sizes carry a 16px line, so a multi-line field needs its own line height once its type is 16px. */
+  textarea { line-height: 1.5; }
 }
 
 /* Print (a chat as a document): let the page grow past the viewport instead of clipping to one screen. */

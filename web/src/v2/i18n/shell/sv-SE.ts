@@ -150,7 +150,7 @@ export const SV_SE_SHELL: Record<ShellKey, string> = {
   "settingsPage.serviceTokens": "Tjänstetokens",
   "shell.simple.navAria": "Enkel navigering",
   "shell.make.title": "Skapa",
-  "shell.make.lede": "Starta en ny chatt, ett projekt, en anteckning eller en uppgift från ett ställe.",
+  "shell.make.lede": "Starta något: en chatt, en sida, ett projekt eller en uppgift.",
   "shell.make.searchPlaceholder": "Sök vad du vill skapa",
   "shell.make.getStarted": "Kom igång",
     "shell.make.channelsTitle": "Channels",

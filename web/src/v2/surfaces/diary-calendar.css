@@ -67,6 +67,17 @@
 .journal-aside { display: none; }
 .journal-month-button { gap: 6px; background: var(--surface); }
 .journal-month-button svg { width: 16px; height: 16px; }
+/* A phone's month row holds five things (back, month, forward, Today, this month): a slightly smaller month name and the space between them
+   pulled into the margins keep all five on one line. */
+@media (max-width: 479px) {
+  .journal-calendar .journal-toolbar { gap: 0; margin-inline: -8px; }
+  .journal-toolbar .journal-heading { font-size: var(--text-lg); padding-inline: 4px; }
+}
+/* A phone has no room for the words beside Today: the calendar icon stands for them, and they are still read out. */
+@media (max-width: 767px) {
+  .journal-month-button { position: relative; justify-content: center; min-width: 44px; }
+  .journal-month-words { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
 @container journal (min-width: 860px) {
   .journal-month { display: grid; grid-template-columns: minmax(0, 1fr) 248px; gap: 32px; align-items: start; }
   .journal-aside { display: flex; flex-direction: column; gap: 8px; padding-inline-start: 24px; border-inline-start: 1px solid var(--border); }

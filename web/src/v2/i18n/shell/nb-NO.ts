@@ -150,7 +150,7 @@ export const NB_NO_SHELL: Record<ShellKey, string> = {
   "settingsPage.serviceTokens": "Tjenestetokener",
   "shell.simple.navAria": "Enkel navigasjon",
   "shell.make.title": "Lag",
-  "shell.make.lede": "Start en ny chat, et prosjekt, et notat eller en oppgave fra ett sted.",
+  "shell.make.lede": "Start noe: en chat, en side, et prosjekt eller en oppgave.",
   "shell.make.searchPlaceholder": "Søk etter hva du vil lage",
   "shell.make.getStarted": "Kom i gang",
     "shell.make.channelsTitle": "Channels",
