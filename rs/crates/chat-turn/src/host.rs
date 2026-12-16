@@ -174,6 +174,9 @@ pub trait Host: Sync {
     fn cancelled(&self) -> impl Future<Output = ()> + Send {
         std::future::pending()
     }
+    /// Asks the host to abort any in-flight tool executions for `exchange_key` before their
+    /// futures are dropped on run cancellation.
+    fn abort_in_flight_tools(&self, _exchange_key: &str) {}
     /// `Date.now()`.
     fn now_ms(&self) -> f64;
 

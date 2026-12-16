@@ -7,10 +7,13 @@
 //! is anything other than `"allow"` (for example `"ask"` or `"block"`), if egress refuses them, or
 //! if a duplicate call in the same batch should hit the per-turn result cache.
 
-use std::collections::HashSet;
+use std::any::Any;
+use std::collections::{HashMap, HashSet};
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures_util::future::FutureExt;
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use tokio::sync::Semaphore;
 
@@ -19,8 +22,9 @@ use crate::host::{Host, Ran, ToolRun};
 /// Default maximum number of independent read-only tool calls executed concurrently in a turn.
 pub const DEFAULT_MAX_CONCURRENCY: usize = 4;
 
-/// Default per-call wall-clock timeout for concurrent tool execution.
-pub const DEFAULT_CALL_TIMEOUT: Duration = Duration::from_secs(60);
+/// Default per-call wall-clock timeout for tool execution (15 minutes), shared with
+/// `noevia-server`'s `TOOL_TIMEOUT` so batching never shortens tool deadlines.
+pub const DEFAULT_CALL_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 /// Explicit allowlist of read-only, side-effect-free tools eligible for concurrent execution.
 ///
@@ -152,12 +156,42 @@ pub fn is_parallel_safe_tool(name: &str) -> bool {
     PARALLEL_SAFE_TOOLS.contains(&name)
 }
 
+/// Returns the per-provider concurrency key for rate-limited external web search/fetch tools.
+///
+/// Calls sharing a rate-limited provider key are capped at concurrency 1 to prevent parallel HTTP
+/// 429 bursts against the same external search/fetch provider while preserving cross-provider
+/// parallelism (for example web search alongside project/Drive/Wikipedia reads).
+#[must_use]
+pub fn rate_limited_provider_key(name: &str, routes: &[(String, String)]) -> Option<String> {
+    let is_web = matches!(
+        name,
+        "tavily_search"
+            | "tavily_extract"
+            | "tavily_research"
+            | "tavily_crawl"
+            | "tavily_map"
+            | "web_search"
+            | "web_fetch"
+            | "fetch_url"
+    );
+    if !is_web {
+        return None;
+    }
+    let route = routes
+        .iter()
+        .find(|(n, _)| n == name)
+        .map(|(_, s)| s.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("web-search");
+    Some(format!("web:{route}"))
+}
+
 /// Configuration for concurrent read-only tool call execution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ParallelConfig {
     /// Maximum number of concurrent read-only calls in flight (`<= 1` forces sequential).
     pub max_concurrency: usize,
-    /// Optional per-call timeout enforced once a call acquires a concurrency permit.
+    /// Optional per-call timeout enforced once a call acquires its concurrency permits.
     pub call_timeout: Option<Duration>,
 }
 
@@ -232,12 +266,24 @@ pub enum ParallelOutcome {
     Cancelled,
 }
 
-/// Execute `runs` concurrently with bounded concurrency (`config.max_concurrency`), per-call timeout
-/// (`config.call_timeout`), error isolation, and immediate cancellation when `host.cancelled()`
-/// resolves or `host.left()` becomes true.
+fn panic_message(payload: Box<dyn Any + Send>) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_owned()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "tool call panicked".to_owned()
+    }
+}
+
+/// Execute `runs` concurrently with bounded concurrency (`config.max_concurrency`), per-provider
+/// concurrency 1 for rate-limited web search/fetch providers, per-call timeout
+/// (`config.call_timeout`), panic and error isolation, and immediate cancellation when
+/// `host.cancelled()` resolves or `host.left()` becomes true.
 ///
-/// Returns `None` if the run was cancelled mid-batch (dropping all in-flight tool futures);
-/// otherwise returns `Some(outcomes)` in the exact input order of `runs`.
+/// On cancellation, notifies `host.abort_in_flight_tools` for every distinct exchange key in the
+/// batch before dropping in-flight tool futures, and returns `None`. Otherwise returns
+/// `Some(outcomes)` in the exact input order of `runs`.
 pub async fn execute_batch<H: Host>(
     host: &H,
     runs: Vec<(usize, ToolRun)>,
@@ -256,10 +302,34 @@ pub async fn execute_batch<H: Host>(
     let total = runs.len();
     let mut ordered: Vec<Option<(usize, ParallelOutcome)>> = (0..total).map(|_| None).collect();
 
+    let mut exchange_keys: Vec<String> = Vec::new();
+    let mut provider_sems: HashMap<String, Arc<Semaphore>> = HashMap::new();
+    for (_, run) in &runs {
+        if !run.exchange_key.is_empty() && !exchange_keys.contains(&run.exchange_key) {
+            exchange_keys.push(run.exchange_key.clone());
+        }
+        if let Some(pkey) = rate_limited_provider_key(&run.name, &run.routes) {
+            provider_sems
+                .entry(pkey)
+                .or_insert_with(|| Arc::new(Semaphore::new(1)));
+        }
+    }
+
     let mut in_flight = FuturesUnordered::new();
     for (slot, (orig_idx, run)) in runs.into_iter().enumerate() {
         let sem = Arc::clone(&semaphore);
+        let provider_sem = rate_limited_provider_key(&run.name, &run.routes)
+            .and_then(|k| provider_sems.get(&k).cloned());
         in_flight.push(async move {
+            // Acquire per-provider permit before the global batch permit so queued same-provider
+            // calls never hold global concurrency slots idle (strict lock order avoids deadlocks).
+            let _provider_permit = match provider_sem {
+                Some(psem) => match psem.acquire_owned().await {
+                    Ok(permit) => Some(permit),
+                    Err(_) => return (slot, orig_idx, ParallelOutcome::Cancelled),
+                },
+                None => None,
+            };
             let Ok(_permit) = sem.acquire_owned().await else {
                 return (slot, orig_idx, ParallelOutcome::Cancelled);
             };
@@ -267,11 +337,15 @@ pub async fn execute_batch<H: Host>(
                 return (slot, orig_idx, ParallelOutcome::Cancelled);
             }
             let started = host.now_ms();
+            let call_fut = AssertUnwindSafe(host.execute_tool(&run)).catch_unwind();
             let outcome = match (timeout, tokio::runtime::Handle::try_current().is_ok()) {
-                (Some(dur), true) => match tokio::time::timeout(dur, host.execute_tool(&run)).await
-                {
-                    Ok(ran) => ParallelOutcome::Completed {
+                (Some(dur), true) => match tokio::time::timeout(dur, call_fut).await {
+                    Ok(Ok(ran)) => ParallelOutcome::Completed {
                         ran,
+                        elapsed_ms: host.now_ms() - started,
+                    },
+                    Ok(Err(payload)) => ParallelOutcome::Completed {
+                        ran: Ran::Threw(format!("internal error: {}", panic_message(payload))),
                         elapsed_ms: host.now_ms() - started,
                     },
                     Err(_) => ParallelOutcome::TimedOut {
@@ -279,13 +353,16 @@ pub async fn execute_batch<H: Host>(
                         elapsed_ms: host.now_ms() - started,
                     },
                 },
-                _ => {
-                    let ran = host.execute_tool(&run).await;
-                    ParallelOutcome::Completed {
+                _ => match call_fut.await {
+                    Ok(ran) => ParallelOutcome::Completed {
                         ran,
                         elapsed_ms: host.now_ms() - started,
-                    }
-                }
+                    },
+                    Err(payload) => ParallelOutcome::Completed {
+                        ran: Ran::Threw(format!("internal error: {}", panic_message(payload))),
+                        elapsed_ms: host.now_ms() - started,
+                    },
+                },
             };
             (slot, orig_idx, outcome)
         });
@@ -307,13 +384,15 @@ pub async fn execute_batch<H: Host>(
         } => done,
     };
 
-    // Dropping `in_flight` on cancellation immediately drops and cancels every in-flight future.
-    drop(in_flight);
-
     if !completed || host.left() {
+        for key in &exchange_keys {
+            host.abort_in_flight_tools(key);
+        }
+        drop(in_flight);
         return None;
     }
 
+    drop(in_flight);
     Some(ordered.into_iter().flatten().collect())
 }
 
@@ -384,6 +463,32 @@ mod tests {
                 Segment::Sequential(2),
                 Segment::Sequential(3),
             ]
+        );
+    }
+
+    #[test]
+    fn rate_limited_provider_key_scopes_web_tools_only() {
+        let routes = vec![
+            ("tavily_search".to_owned(), "tavily".to_owned()),
+            ("tavily_extract".to_owned(), "tavily".to_owned()),
+            ("drive_read_file".to_owned(), "gdrive".to_owned()),
+        ];
+        assert_eq!(
+            rate_limited_provider_key("tavily_search", &routes).as_deref(),
+            Some("web:tavily")
+        );
+        assert_eq!(
+            rate_limited_provider_key("tavily_extract", &routes).as_deref(),
+            Some("web:tavily")
+        );
+        assert_eq!(
+            rate_limited_provider_key("web_search", &routes).as_deref(),
+            Some("web:web-search")
+        );
+        assert_eq!(rate_limited_provider_key("drive_read_file", &routes), None);
+        assert_eq!(
+            rate_limited_provider_key("project_read_file", &routes),
+            None
         );
     }
 }

@@ -244,6 +244,9 @@ impl<H: Host, R: Rows> Host for ProviderHost<'_, H, R> {
     fn cancelled(&self) -> impl Future<Output = ()> + Send {
         self.inner.cancelled()
     }
+    fn abort_in_flight_tools(&self, exchange_key: &str) {
+        self.inner.abort_in_flight_tools(exchange_key);
+    }
     fn now_ms(&self) -> f64 {
         self.inner.now_ms()
     }

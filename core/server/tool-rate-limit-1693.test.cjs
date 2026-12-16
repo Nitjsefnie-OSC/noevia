@@ -125,3 +125,24 @@ test('#1701: expired entries are pruned', () => {
   assert.equal(rl.remaining('a'), 0);
   assert.equal(rl.size(), 0, 'both stale keys are gone, not only the one looked up');
 });
+
+test('concurrent 429 burst counts as one strike and an earlier-started success does not clear cooldown', () => {
+  let clock = 1000;
+  const rl = createToolRateLimit({ now: () => clock });
+  const startedAt = clock;
+  clock = 1050; const w1 = rl.hitForCall('web:u1', null, startedAt);
+  clock = 1060; const w2 = rl.hitForCall('web:u1', null, startedAt);
+  clock = 1070; const w3 = rl.hitForCall('web:u1', null, startedAt);
+  clock = 1080; const w4 = rl.hitForCall('web:u1', null, startedAt);
+  assert.equal(w1, BASE_MS);
+  assert.ok(w2 <= BASE_MS && w3 <= BASE_MS && w4 <= BASE_MS);
+  assert.ok(rl.remaining('web:u1') > BASE_MS - 100 && rl.remaining('web:u1') <= BASE_MS);
+  // A slower sibling that started before the strike finishing with success must NOT clear cooldown.
+  clock = 1100;
+  rl.clearIfStartedAfter('web:u1', startedAt);
+  assert.ok(rl.remaining('web:u1') > BASE_MS - 200);
+  // A call started strictly after the strike clears cooldown on success.
+  clock = 17000;
+  rl.clearIfStartedAfter('web:u1', 17000);
+  assert.equal(rl.remaining('web:u1'), 0);
+});

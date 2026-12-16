@@ -88,7 +88,8 @@ const GRANT_PATH: &str = "/internal/chat/tools/grant";
 /// Core's revoke of the chat's grant (rust-chat-native.cjs REVOKE_PATH; Node's revokeChatGrant).
 const REVOKE_PATH: &str = "/internal/chat/tools/revoke";
 /// Tool runs can take long (a browser task, a large Drive read); core's own call has no deadline either.
-const TOOL_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+/// Shared with `chat_turn::parallel::DEFAULT_CALL_TIMEOUT` so batched calls keep the same deadline.
+const TOOL_TIMEOUT: Duration = chat_turn::parallel::DEFAULT_CALL_TIMEOUT;
 
 /// Which accounts the native executor runs.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -1066,12 +1067,10 @@ async fn drive_prepared(
         }
         None => None,
     };
-    let model_ctx = crate::chat_tool_move_native::context_size(
-        app.config.maint.router.as_ref(),
-        &p.model,
-    )
-    .await
-    .unwrap_or(0);
+    let model_ctx =
+        crate::chat_tool_move_native::context_size(app.config.maint.router.as_ref(), &p.model)
+            .await
+            .unwrap_or(0);
     let host = Arc::new(FrontHost {
         app: Arc::clone(&app),
         user,
@@ -2183,7 +2182,6 @@ impl FrontHost {
     }
 }
 
-
 /// Attach `/props`-sourced `contextSize` and `contextUsed` onto `usage` SSE events when known.
 pub(crate) fn enrich_usage_with_context_size(event: &JValue, n_ctx: u64) -> JValue {
     if n_ctx == 0 || event.get("type").as_str() != Some("usage") {
@@ -2222,10 +2220,8 @@ impl Host for FrontHost {
     type Body = EngineBody;
 
     fn emit(&self, event: &JValue) {
-        let enriched = enrich_usage_with_context_size(
-            event,
-            self.context_size.load(Ordering::Relaxed),
-        );
+        let enriched =
+            enrich_usage_with_context_size(event, self.context_size.load(Ordering::Relaxed));
         let event = &enriched;
         let left = self.left();
         // chat.cjs `send` journals every event, the client gone or not.
@@ -2294,6 +2290,16 @@ impl Host for FrontHost {
                 break;
             }
         }
+    }
+
+    fn abort_in_flight_tools(&self, exchange_key: &str) {
+        self.core_later(
+            "/internal/chat/tools/abort",
+            js::obj([
+                ("user", js::s(self.user.clone())),
+                ("exchangeKey", js::s(exchange_key)),
+            ]),
+        );
     }
 
     fn now_ms(&self) -> f64 {
@@ -4797,6 +4803,144 @@ mod tests {
         assert_eq!(paths.lock().unwrap().clone(), [EXECUTE]);
     }
 
+    /// A batched tool call gets exactly the serial path's deadline.
+    #[test]
+    fn parallel_calls_keep_the_serial_tool_timeout() {
+        assert_eq!(TOOL_TIMEOUT, Duration::from_secs(15 * 60));
+        assert_eq!(
+            chat_turn::parallel::ParallelConfig::default().call_timeout,
+            Some(TOOL_TIMEOUT)
+        );
+    }
+
+    #[tokio::test]
+    async fn front_host_cancelled_sends_tools_abort_and_drops_in_flight_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let abort_seen = Arc::new(tokio::sync::Notify::new());
+        let abort_bodies: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let exec_entered = Arc::new(AtomicUsize::new(0));
+        let all_entered = Arc::new(tokio::sync::Notify::new());
+        let abort_seen_srv = Arc::clone(&abort_seen);
+        let abort_bodies_srv = Arc::clone(&abort_bodies);
+        let exec_entered_srv = Arc::clone(&exec_entered);
+        let all_entered_srv = Arc::clone(&all_entered);
+        let srv = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let abort_seen_c = Arc::clone(&abort_seen_srv);
+                let abort_bodies_c = Arc::clone(&abort_bodies_srv);
+                let exec_entered_c = Arc::clone(&exec_entered_srv);
+                let all_entered_c = Arc::clone(&all_entered_srv);
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 4096];
+                    let header_end = loop {
+                        let n = sock.read(&mut tmp).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(tmp.get(..n).unwrap_or_default());
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break pos + 4;
+                        }
+                    };
+                    let head = String::from_utf8_lossy(buf.get(..header_end).unwrap_or_default()).into_owned();
+                    let path = head
+                        .lines()
+                        .next()
+                        .and_then(|l| l.split_whitespace().nth(1))
+                        .unwrap_or("")
+                        .to_owned();
+                    let len = head
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    while buf.len() < header_end + len {
+                        let n = sock.read(&mut tmp).await.unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(tmp.get(..n).unwrap_or_default());
+                    }
+                    let body_end = buf.len().min(header_end + len);
+                    let body_str =
+                        String::from_utf8_lossy(buf.get(header_end..body_end).unwrap_or_default())
+                            .into_owned();
+                    if path == "/internal/chat/tools/abort" {
+                        abort_bodies_c.lock().unwrap().push(body_str);
+                        abort_seen_c.notify_waiters();
+                        let reply =
+                            "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}";
+                        let _ = sock.write_all(reply.as_bytes()).await;
+                    } else if path == "/internal/chat/tools/execute" {
+                        if exec_entered_c.fetch_add(1, Ordering::SeqCst) + 1 >= 2 {
+                            all_entered_c.notify_waiters();
+                        }
+                        // Hold open until client cancels and drops the request.
+                        tokio::time::sleep(Duration::from_secs(30)).await;
+                    }
+                });
+            }
+        });
+
+        let (host, rx) = tool_host(dir.path(), &format!("http://{addr}"), None, false);
+        let runs = vec![
+            (
+                0usize,
+                tool_call("drive_read_file", r#"{"id":"a"}"#, &["drive_read_file"]),
+            ),
+            (
+                1usize,
+                tool_call("drive_read_file", r#"{"id":"b"}"#, &["drive_read_file"]),
+            ),
+        ];
+
+        let cancel_rx = tokio::spawn(async move {
+            all_entered.notified().await;
+            drop(rx);
+        });
+
+        let started = std::time::Instant::now();
+        let res = chat_turn::parallel::execute_batch(
+            &host,
+            runs,
+            chat_turn::parallel::ParallelConfig::default(),
+        )
+        .await;
+        cancel_rx.await.unwrap();
+
+        assert!(
+            res.is_none(),
+            "dropping the client stream must cancel the in-flight parallel batch"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "batch cancellation must return promptly"
+        );
+        let posted = tokio::time::timeout(Duration::from_secs(2), abort_seen.notified()).await;
+        assert!(
+            posted.is_ok(),
+            "FrontHost::abort_in_flight_tools must POST /internal/chat/tools/abort"
+        );
+        let bodies = abort_bodies.lock().unwrap();
+        assert!(
+            bodies
+                .iter()
+                .any(|b| b.contains(r#""exchangeKey":"qa-exchange""#)),
+            "abort body must name exchangeKey, got: {bodies:?}"
+        );
+        srv.abort();
+    }
+
     /// noevia-rs#937 (review finding 2): with NOEVIA_RUST_TOOL_EXEC on, an egress turn's Drive, page-save and MCP
     /// calls go to core's execute bridge; a local turn's are still planned and answered here.
     #[tokio::test]
@@ -5898,7 +6042,6 @@ mod tests {
     }
 }
 
-
 #[cfg(test)]
 mod engine_metrics_captured_fixture_tests {
     use super::*;
@@ -5929,7 +6072,9 @@ mod engine_metrics_captured_fixture_tests {
             ex.report_usage(&round, &u, &t, &mut effects);
         }
         let base_usage = effects.iter().rev().find_map(|e| match e {
-            chat_turn::round::Effect::Event(v) if v.get("type").as_str() == Some("usage") => Some(v),
+            chat_turn::round::Effect::Event(v) if v.get("type").as_str() == Some("usage") => {
+                Some(v)
+            }
             _ => None,
         });
         assert!(base_usage.is_some());

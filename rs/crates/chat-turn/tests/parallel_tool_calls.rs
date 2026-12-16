@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use chat_turn::egress::Egress;
 use chat_turn::host::{
     Answer, EditTarget, EngineRequest, GateRefusal, Host, Ran, Read, Scrub, Skill, Target, ToolRun,
 };
@@ -50,6 +51,10 @@ enum ToolAction {
     SleepFail {
         delay: Duration,
         text: String,
+    },
+    SleepPanic {
+        delay: Duration,
+        message: String,
     },
     HangUntilCancel {
         entered: Arc<AtomicUsize>,
@@ -107,6 +112,9 @@ struct ParallelTestHost {
     approval_active_during_wait: AtomicUsize,
     dropped_in_flight: Arc<AtomicUsize>,
     completed_after_hang: AtomicUsize,
+    aborted_exchanges: Mutex<Vec<String>>,
+    block_after_completed: Mutex<Option<(usize, String)>>,
+    completed_count: AtomicUsize,
     left: AtomicBool,
     cancel_notify: Notify,
     clock_base: Instant,
@@ -130,6 +138,9 @@ impl ParallelTestHost {
             approval_active_during_wait: AtomicUsize::new(0),
             dropped_in_flight: Arc::new(AtomicUsize::new(0)),
             completed_after_hang: AtomicUsize::new(0),
+            aborted_exchanges: Mutex::new(Vec::new()),
+            block_after_completed: Mutex::new(None),
+            completed_count: AtomicUsize::new(0),
             left: AtomicBool::new(false),
             cancel_notify: Notify::new(),
             clock_base: Instant::now(),
@@ -178,6 +189,15 @@ impl ParallelTestHost {
     fn approvals_asked(&self) -> Vec<String> {
         self.approvals_asked.lock().unwrap().clone()
     }
+
+    fn aborted_exchanges(&self) -> Vec<String> {
+        self.aborted_exchanges.lock().unwrap().clone()
+    }
+
+    fn block_tool_after_completed(self, after_n: usize, tool: &str) -> Self {
+        *self.block_after_completed.lock().unwrap() = Some((after_n, tool.to_owned()));
+        self
+    }
 }
 
 impl Host for ParallelTestHost {
@@ -196,6 +216,13 @@ impl Host for ParallelTestHost {
             return;
         }
         self.cancel_notify.notified().await;
+    }
+
+    fn abort_in_flight_tools(&self, exchange_key: &str) {
+        self.aborted_exchanges
+            .lock()
+            .unwrap()
+            .push(exchange_key.to_owned());
     }
 
     fn now_ms(&self) -> f64 {
@@ -397,6 +424,12 @@ impl Host for ParallelTestHost {
                     not_run: false,
                 }
             }
+            ToolAction::SleepPanic { delay, message } => {
+                tokio::time::sleep(delay).await;
+                drop_guard.disarm();
+                self.active_now.fetch_sub(1, Ordering::SeqCst);
+                panic!("{message}");
+            }
             ToolAction::HangUntilCancel {
                 entered,
                 all_entered,
@@ -425,6 +458,15 @@ impl Host for ParallelTestHost {
             ended_at,
             active_on_enter: active,
         });
+        let done = self.completed_count.fetch_add(1, Ordering::SeqCst) + 1;
+        if let Some((threshold, tool)) = self.block_after_completed.lock().unwrap().clone() {
+            if done >= threshold {
+                self.policies
+                    .lock()
+                    .unwrap()
+                    .insert(tool, "block".to_owned());
+            }
+        }
         result
     }
 
@@ -1142,5 +1184,248 @@ async fn run_cancellation_cancels_all_in_flight_calls() {
         host.completed_after_hang.load(Ordering::SeqCst),
         0,
         "no cancelled tool may complete"
+    );
+    assert!(
+        !host.aborted_exchanges().is_empty(),
+        "cancellation must call host.abort_in_flight_tools before dropping in-flight calls"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn policy_block_mid_batch_refuses_later_chunk() {
+    let calls = [
+        ("c0", "drive_read_file", r#"{"id":"0"}"#),
+        ("c1", "drive_read_file", r#"{"id":"1"}"#),
+        ("c2", "drive_read_file", r#"{"id":"2"}"#),
+        ("c3", "drive_read_file", r#"{"id":"3"}"#),
+        ("c4", "drive_read_file", r#"{"id":"4"}"#),
+        ("c5", "drive_read_file", r#"{"id":"5"}"#),
+    ];
+    let mut actions = HashMap::new();
+    for (id, name, args) in &calls {
+        actions.insert(
+            ((*name).to_owned(), (*args).to_owned()),
+            ToolAction::SleepOk {
+                delay: Duration::from_millis(60),
+                text: format!("ok-{id}"),
+            },
+        );
+    }
+
+    // Flip drive_read_file to "block" once chunk 1 (4 calls) completes.
+    let host = ParallelTestHost::new(
+        vec![sse_tool_calls_lines(&calls), sse_answer_lines("Done.")],
+        actions,
+    )
+    .block_tool_after_completed(4, "drive_read_file");
+
+    let prepared = prepared_with_tools(&["drive_read_file"], &[]);
+    let ended = native::run(&host, &Process::default(), &helpers(), &prepared).await;
+    assert_eq!(ended, Ended::Done);
+
+    // Only chunk 1 (calls 0..4) may have executed; chunk 2 (calls 4..6) MUST be refused.
+    assert_eq!(
+        host.records().len(),
+        4,
+        "calls 5-6 must be refused after policy flips to block between chunks"
+    );
+    let tool_msgs = tool_messages_from_second_request(&host);
+    let ids: Vec<&str> = tool_msgs.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(ids, vec!["c0", "c1", "c2", "c3", "c4", "c5"]);
+    for (idx, (_, content)) in tool_msgs.iter().enumerate().take(4) {
+        assert!(content.contains(&format!("ok-c{idx}")));
+    }
+    for (idx, (_, content)) in tool_msgs.iter().enumerate().skip(4) {
+        assert!(
+            content.contains("blocked"),
+            "call {idx} must be refused as blocked, got: {content}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn same_rate_limited_provider_calls_cap_at_one_while_cross_provider_stays_parallel() {
+    let calls = [
+        ("c0", "web_search", r#"{"query":"q1"}"#),
+        ("c1", "web_search", r#"{"query":"q2"}"#),
+        ("c2", "drive_read_file", r#"{"id":"f1"}"#),
+        ("c3", "project_read_file", r#"{"path":"p1"}"#),
+    ];
+    let delay = Duration::from_millis(120);
+    let mut actions = HashMap::new();
+    for (id, name, args) in &calls {
+        actions.insert(
+            ((*name).to_owned(), (*args).to_owned()),
+            ToolAction::SleepOk {
+                delay,
+                text: format!("res-{id}"),
+            },
+        );
+    }
+
+    let host = ParallelTestHost::new(
+        vec![sse_tool_calls_lines(&calls), sse_answer_lines("Done.")],
+        actions,
+    );
+    let prepared =
+        prepared_with_tools(&["web_search", "drive_read_file", "project_read_file"], &[]);
+    let ended = native::run(&host, &Process::default(), &helpers(), &prepared).await;
+    assert_eq!(ended, Ended::Done);
+
+    let recs = host.records();
+    let web_recs: Vec<&ExecRecord> = recs.iter().filter(|r| r.name == "web_search").collect();
+    assert_eq!(web_recs.len(), 2);
+    // The two web_search calls to the same provider MUST NOT overlap (concurrency capped at 1).
+    let (first_w, second_w) = if web_recs[0].started_at <= web_recs[1].started_at {
+        (web_recs[0], web_recs[1])
+    } else {
+        (web_recs[1], web_recs[0])
+    };
+    assert!(
+        second_w.started_at >= first_w.ended_at,
+        "same rate-limited web provider calls must not overlap"
+    );
+    // Cross-provider parallelism MUST still run web_search + drive_read_file + project_read_file together.
+    assert!(
+        host.peak_active() >= 3,
+        "cross-provider reads should still run concurrently, peak_active={}",
+        host.peak_active()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn panic_in_one_call_is_isolated_to_that_call() {
+    let calls = [
+        ("c0", "drive_read_file", r#"{"id":"ok0"}"#),
+        ("c1", "project_read_file", r#"{"path":"panic"}"#),
+        ("c2", "wikipedia_search", r#"{"query":"ok2"}"#),
+    ];
+    let mut actions = HashMap::new();
+    actions.insert(
+        ("drive_read_file".to_owned(), r#"{"id":"ok0"}"#.to_owned()),
+        ToolAction::SleepOk {
+            delay: Duration::from_millis(40),
+            text: "ok-sibling-0".to_owned(),
+        },
+    );
+    actions.insert(
+        (
+            "project_read_file".to_owned(),
+            r#"{"path":"panic"}"#.to_owned(),
+        ),
+        ToolAction::SleepPanic {
+            delay: Duration::from_millis(20),
+            message: "synthetic panic boom".to_owned(),
+        },
+    );
+    actions.insert(
+        (
+            "wikipedia_search".to_owned(),
+            r#"{"query":"ok2"}"#.to_owned(),
+        ),
+        ToolAction::SleepOk {
+            delay: Duration::from_millis(50),
+            text: "ok-sibling-2".to_owned(),
+        },
+    );
+
+    let host = ParallelTestHost::new(
+        vec![sse_tool_calls_lines(&calls), sse_answer_lines("Survived.")],
+        actions,
+    );
+    let prepared = prepared_with_tools(
+        &["drive_read_file", "project_read_file", "wikipedia_search"],
+        &[],
+    );
+    let ended = native::run(&host, &Process::default(), &helpers(), &prepared).await;
+    assert_eq!(
+        ended,
+        Ended::Done,
+        "single-call panic must not kill the turn"
+    );
+
+    let tool_msgs = tool_messages_from_second_request(&host);
+    let ids: Vec<&str> = tool_msgs.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(ids, vec!["c0", "c1", "c2"]);
+    assert!(tool_msgs[0].1.contains("ok-sibling-0"));
+    assert!(
+        tool_msgs[1].1.contains("ERROR") && tool_msgs[1].1.contains("synthetic panic boom"),
+        "panicking call must produce isolated error, got: {}",
+        tool_msgs[1].1
+    );
+    assert!(tool_msgs[2].1.contains("ok-sibling-2"));
+}
+
+/// Privacy/Diary rules are per call, not per batch: on an ungranted cloud route a Diary read in the middle of a batch
+/// is refused and never executed, while the public reads around it still run and results keep the model's order.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn diary_call_in_the_middle_of_a_batch_is_refused_by_the_privacy_gate() {
+    let calls = [
+        ("c0", "wikipedia_search", r#"{"query":"q0"}"#),
+        ("c1", "diary_read_today", r#"{}"#),
+        ("c2", "get_current_time", r#"{"tz":"UTC"}"#),
+        ("c3", "project_search", r#"{"query":"q3"}"#),
+    ];
+    let mut actions = HashMap::new();
+    for (id, name, args) in &calls {
+        actions.insert(
+            ((*name).to_owned(), (*args).to_owned()),
+            ToolAction::SleepOk {
+                delay: Duration::from_millis(40),
+                text: format!("ok-{id}"),
+            },
+        );
+    }
+    let host = ParallelTestHost::new(
+        vec![sse_tool_calls_lines(&calls), sse_answer_lines("Done.")],
+        actions,
+    );
+    let names = [
+        "wikipedia_search",
+        "diary_read_today",
+        "get_current_time",
+        "project_search",
+    ];
+    let mut prepared = prepared_with_tools(&names, &[]);
+    let frame = chat_egress::Frame {
+        route_cloud: true,
+        hybrid_ungranted: true,
+        private_tools: vec!["diary_read_today".to_owned()],
+        ..Default::default()
+    };
+    let boxes = [chat_egress::CatalogueBox {
+        id: "core",
+        tools: names.to_vec(),
+    }];
+    let gate = Egress {
+        turn: chat_egress::TurnEgress::build(&frame, true, &boxes).unwrap(),
+        provider: chat_egress::Provider::default(),
+        storage: None,
+    };
+    prepared.egress = Some(frame);
+
+    let ended = native::run_gated(
+        &host,
+        &Process::default(),
+        &helpers(),
+        &prepared,
+        Some(&gate),
+    )
+    .await;
+    assert_eq!(ended, Ended::Done);
+
+    let ran: Vec<String> = host.records().iter().map(|r| r.name.clone()).collect();
+    assert!(
+        !ran.iter().any(|n| n == "diary_read_today"),
+        "a Diary read refused by the privacy gate must never execute, ran: {ran:?}"
+    );
+    assert_eq!(ran.len(), 3, "the public reads still run: {ran:?}");
+    let tool_msgs = tool_messages_from_second_request(&host);
+    let ids: Vec<&str> = tool_msgs.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(ids, vec!["c0", "c1", "c2", "c3"]);
+    assert!(
+        !tool_msgs[1].1.contains("ok-c1"),
+        "the refused call carries the refusal, got: {}",
+        tool_msgs[1].1
     );
 }

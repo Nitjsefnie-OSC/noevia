@@ -1503,6 +1503,7 @@ impl<H: Host> Turn<'_, H> {
         }
 
         let host = self.host;
+        let chunk_limit = self.process.parallel.max_concurrency.max(1);
         let mut pos = 0;
         while pos < indices.len() {
             if host.left() || self.skills.failed() {
@@ -1510,7 +1511,10 @@ impl<H: Host> Turn<'_, H> {
             }
             let mut ready: Vec<PreparedParallel> = Vec::new();
             let mut stopper: Option<Stopper> = None;
-            while let Some(&call_idx) = indices.get(pos) {
+            while ready.len() < chunk_limit {
+                let Some(&call_idx) = indices.get(pos) else {
+                    break;
+                };
                 pos += 1;
                 let Some(call) = round_calls.get(call_idx) else {
                     continue;
