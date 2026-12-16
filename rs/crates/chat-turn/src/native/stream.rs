@@ -312,6 +312,17 @@ impl<H: Host> Turn<'_, H> {
             }
             started = false;
             let forced = effort::forced_answer_body(&built.request, &self.p.provider);
+            // #4108: forced_answer_body strips `tools` from the request (disabling the engine's
+            // tool-call parser). Arm the markup guard if it was not already active on this round
+            // so any raw `<tool_call>` emitted in the forced answer is cut instead of leaked.
+            if self.markup.is_none()
+                && !super::offers_any(&forced)
+                && (!self.p.tools.is_empty()
+                    || matches!(forced.get("messages"), JValue::Arr(m) if super::holds_calls(m)))
+            {
+                let markers = self.host.tool_call_markers(&self.p.model).await;
+                self.markup = Some(chat_template_caps::markup::Guard::new(markers));
+            }
             match self.send(&forced, true, None, self.first_byte_ms()).await {
                 Ok(a) if (200..300).contains(&a.status) => current = Some(a.body),
                 Ok(a) => {
