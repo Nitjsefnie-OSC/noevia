@@ -30,10 +30,10 @@ pub struct Runtime<'a> {
 }
 
 /// The behaviour line for a turn that offers tools (#994 F2, #4031).
-pub const TOOLS_LINE: &str = "You have only the tools explicitly provided in this turn. When an answer depends on current events, facts you are unsure about, or anything a provided tool can look up, use the tools first, without asking for permission. Do not argue about facts you can check: check them, then answer. If a check proves you wrong, say so once and move on. When you need multiple independent read or search calls, emit them together in one turn so they can run in parallel. Do not claim you can run code, execute shell commands, access files on the owner's computer, or use any tool that is not provided in this turn, and never invent tool calls or tool results.";
+pub const TOOLS_LINE: &str = "You have only the tools explicitly provided in this turn. When an answer depends on current events, facts you are unsure about, or anything a provided tool can look up, use the tools first, without asking for permission. Do not argue about facts you can check: check them, then answer. If a check proves you wrong, say so once and move on. When you need multiple independent read or search calls, emit them together in one turn so they can run in parallel. Unless a tool provided in this turn does it, do not claim you can run code, execute shell commands, or access files on the owner's computer. Never claim a tool that is not provided, and never invent tool calls or results.";
 
 /// The capability boundary for a turn that offers no tools (#4031).
-pub const NO_TOOLS_LINE: &str = "No tools are available in this turn. Do not claim you can run code, execute shell commands, access files on the owner's computer, or search the web, and never invent tool results.";
+pub const NO_TOOLS_LINE: &str = "No tools are available in this turn, so you cannot open anything beyond what is shown in this conversation. Do not claim you can run code, execute shell commands, access other files on the owner's computer, or search the web, and never invent tool results.";
 
 /// A label as it may appear in the prompt: one line, trimmed, at most 80 characters, no backticks.
 fn clean(v: Option<&str>) -> Option<String> {
@@ -190,16 +190,46 @@ mod tests {
 
     #[test]
     fn both_tool_modes_forbid_fabricated_execution_or_tool_results_4031() {
-        for tools_offered in [false, true] {
-            let t = part(&Runtime {
-                model: Some(MODEL),
-                served_by: ServedBy::Local {
-                    machine: Some("Box One"),
-                },
-                tools_offered,
-            });
-            assert!(t.contains("Do not claim you can run code"), "{t}");
-            assert!(t.contains("never invent"), "{t}");
-        }
+        let with_tools = part(&Runtime {
+            model: Some(MODEL),
+            served_by: ServedBy::Local {
+                machine: Some("Box One"),
+            },
+            tools_offered: true,
+        });
+        assert!(
+            with_tools.contains(
+                "Unless a tool provided in this turn does it, do not claim you can run code"
+            ),
+            "{with_tools}"
+        );
+        assert!(
+            with_tools.contains("Never claim a tool that is not provided"),
+            "{with_tools}"
+        );
+        assert!(
+            with_tools.contains("never invent tool calls or results"),
+            "{with_tools}"
+        );
+
+        let without_tools = part(&Runtime {
+            model: Some(MODEL),
+            served_by: ServedBy::Local {
+                machine: Some("Box One"),
+            },
+            tools_offered: false,
+        });
+        assert!(
+            without_tools.contains("beyond what is shown in this conversation"),
+            "{without_tools}"
+        );
+        assert!(
+            without_tools.contains("Do not claim you can run code"),
+            "{without_tools}"
+        );
+        assert!(
+            without_tools.contains("never invent tool results"),
+            "{without_tools}"
+        );
     }
 }
