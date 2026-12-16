@@ -12,6 +12,7 @@ use crate::cap::{Cap, Cut, Step, CUT_MARK};
 use crate::effort::{self, Built};
 use crate::host::{Host, Read};
 use crate::js;
+use crate::repetition::RepetitionGuard;
 use crate::round::{Effect, Flow, Round, Slot, MAX_TOOL_ARGS_UNITS};
 use crate::sse::Lines;
 
@@ -231,6 +232,9 @@ impl<H: Host> Turn<'_, H> {
         let mut lines = Lines::new();
         let first = self.first_byte_ms();
         let mut started = false;
+        let mut forced_used = false;
+        let mut rep_content = RepetitionGuard::new();
+        let mut rep_reasoning = RepetitionGuard::new();
         let mut current = Some(body);
         loop {
             let Some(b) = current.as_mut() else {
@@ -270,25 +274,62 @@ impl<H: Host> Turn<'_, H> {
                     return StreamEnd::Failed(provider_error(&js::s(message), None, self.exchange.shown_text));
                 }
                 Read::End => match cap.as_mut().map(|c| c.step(None)) {
-                    Some(Step::Cut { cut, before }) => (None, Some((cut, before))),
+                    Some(Step::Cut { cut, before }) => (None, Some((cut_warning(cut), before))),
                     _ => return StreamEnd::Done,
                 },
                 Read::Chunk(c) => match cap.as_mut().map(|cp| cp.step(Some(&c))) {
-                    Some(Step::Cut { cut, before }) => (None, Some((cut, before))),
+                    Some(Step::Cut { cut, before }) => (None, Some((cut_warning(cut), before))),
                     _ => (Some(c), None),
                 },
             };
-            if let Some(c) = chunk {
+            let cut_step = if let Some(c) = chunk {
                 if self.skill_cut().await {
                     return StreamEnd::Revoked;
                 }
+                let prev_content = round.content.len();
+                let prev_reasoning = round.reasoning.len();
                 if !self.feed(&mut lines, round, &c) {
                     return StreamEnd::EndTurn;
                 }
-                started = true;
+                if let Some(delta) = round.content.get(prev_content..) {
+                    if rep_content.push(delta) {
+                        drop(current.take());
+                        self.host.emit(&event(
+                            "warning",
+                            vec![("text", js::s(REPETITION_STOP_WARNING))],
+                        ));
+                        return StreamEnd::Done;
+                    }
+                }
+                if let Some(delta) = round.reasoning.get(prev_reasoning..) {
+                    if rep_reasoning.push(delta) {
+                        if !round.has_content && round.tool_calls.is_empty() && !forced_used {
+                            cap = None;
+                            rep_reasoning.reset();
+                            Some((REPETITION_REASONING_WARNING, None))
+                        } else {
+                            drop(current.take());
+                            self.host.emit(&event(
+                                "warning",
+                                vec![("text", js::s(REPETITION_STOP_WARNING))],
+                            ));
+                            return StreamEnd::Done;
+                        }
+                    } else {
+                        started = true;
+                        continue;
+                    }
+                } else {
+                    started = true;
+                    continue;
+                }
+            } else {
+                step
+            };
+            let Some((warning_text, before)) = cut_step else {
                 continue;
-            }
-            let Some((cut, before)) = step else { continue };
+            };
+            forced_used = true;
             // thinking-budget.cjs: the bytes before a held-back [DONE] reach the reader first, the stream
             // is cancelled, the warning is sent, the reader gets the cut mark (closing an open line), and
             // only then is the answer asked for.
@@ -303,7 +344,7 @@ impl<H: Host> Turn<'_, H> {
             // The old stream is cancelled before the forced answer is asked for (one engine slot).
             drop(current.take());
             self.host
-                .emit(&event("warning", vec![("text", js::s(cut_warning(cut)))]));
+                .emit(&event("warning", vec![("text", js::s(warning_text))]));
             if self.skill_cut().await {
                 return StreamEnd::Revoked;
             }

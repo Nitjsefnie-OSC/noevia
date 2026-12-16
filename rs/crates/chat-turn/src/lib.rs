@@ -42,6 +42,7 @@ pub mod parallel;
 pub mod prepared;
 pub mod record;
 pub mod reduce;
+pub mod repetition;
 pub mod round;
 pub mod sink;
 pub mod skills;
