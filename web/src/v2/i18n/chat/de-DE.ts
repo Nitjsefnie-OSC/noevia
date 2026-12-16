@@ -99,7 +99,7 @@ export const DE_DE_CHAT: Record<ChatKey, string> = {
   "chat.greeting.evening": "Guten Abend, {name}.",
   "chat.greeting.eveningAlt": "Feierabendstimmung, {name}?",
   "chat.starter.explain": "Entwirr etwas mit mir",
-  "chat.starter.write": "Eine Nachricht entwerfen, die ich aufschiebe",
+  "chat.starter.write": "Entwirf eine Nachricht, die ich vor mir herschiebe",
   "chat.starter.week": "Plane meine Woche",
   "chat.copyChat": "Chat kopieren",
   "chat.stepper.previousVersion": "Vorherige Version",

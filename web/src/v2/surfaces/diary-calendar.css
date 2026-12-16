@@ -58,8 +58,6 @@
 }
 @media (max-width: 359px) {
   .journal-days { margin-inline: -10px; gap: 4px 0; }
-  .journal-calendar .journal-toolbar { gap: 0; margin-inline: -8px; }
-  .journal-toolbar .journal-heading { font-size: var(--text-lg); }
 }
 
 /* This month (D3): beside the calendar once the journal has 860px of room; below that, the same summary opens as a bottom sheet. */
@@ -67,13 +65,18 @@
 .journal-aside { display: none; }
 .journal-month-button { gap: 6px; background: var(--surface); }
 .journal-month-button svg { width: 16px; height: 16px; }
-/* A phone's month row holds five things (back, month, forward, Today, this month). The row uses the margins and never wraps; a long month
-   name ("September 2026" on a narrow phone) breaks onto two lines inside its own button instead. */
+/* A phone's month row holds five things (back, month, forward, Today, this month). At 390px and up they share one row; a long month name
+   breaks onto two lines inside its own button. Narrower, there is no room in any language: the month keeps the first row and Today and
+   this month sit together under it. Nothing reaches into the page margins. */
 @media (max-width: 479px) {
-  .journal-calendar .journal-toolbar { gap: 0; margin-inline: -8px; flex-wrap: nowrap; }
+  .journal-calendar .journal-toolbar { gap: 0; flex-wrap: nowrap; }
   .journal-toolbar .journal-heading { flex: 0 1 auto; min-width: 0; padding-inline: 4px; font-size: var(--text-lg); line-height: 1.15; }
   .journal-calendar :is(.journal-today, .journal-month-button) { flex: none; }
   .journal-calendar .journal-month-button { margin-inline-start: 4px; }
+}
+@media (max-width: 389px) {
+  .journal-calendar .journal-toolbar { flex-wrap: wrap; row-gap: 4px; }
+  .journal-calendar .journal-toolbar > .journal-heading { flex: 1 0 calc(100% - 88px); }
 }
 /* A phone has no room for the words beside Today: the calendar icon stands for them, and they are still read out. */
 @media (max-width: 767px) {

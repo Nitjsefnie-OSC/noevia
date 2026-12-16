@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useRef, useState, type MouseEvent } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import {
   ArrowDown, CalendarDays, Check, Cloud, ChevronLeft, ChevronRight, Copy, Info, Lightbulb, Pencil, PenLine, Play, RotateCcw, Square, Wrench, type LucideIcon,
 } from 'lucide-react';
@@ -64,6 +64,14 @@ import type { Message, Project, ToolCallView } from '../../shared/types';
 const SUGGESTION_ICON: Record<(typeof STARTERS)[number]['icon'], LucideIcon> = {
   explain: Lightbulb, write: PenLine, week: CalendarDays,
 };
+
+/** The mark wakes once per page load: not on every visit to a new chat, nor when the greeting is shown again after typing on a phone. */
+let markWoke = false;
+function Greet({ children }: { children: ReactNode }) {
+  const [wake, setWake] = useState(() => !markWoke);
+  useEffect(() => { markWoke = true; }, []);
+  return <div className="greet max-md:group-has-[textarea:focus]/home:hidden" data-wake={wake ? '' : undefined} onAnimationEnd={() => setWake(false)}>{children}</div>;
+}
 
 /** What a person sees on the chat home: generic starters. */
 export const STARTERS = [
@@ -719,10 +727,10 @@ export function ChatSurface() {
         <div className="min-h-0 flex-1 overflow-y-auto">
           <div className="chat-home group/home" onMouseDown={keepMessageFocus}>
             <div className="chat-home-body">
-              <div className="greet max-md:group-has-[textarea:focus]/home:hidden">
+              <Greet>
                 <NoeviaMark className="logo" />
                 <h1 className="display">{greeting(t, user.displayName || user.username)}</h1>
-              </div>
+              </Greet>
               {noModel && (
                 <p role="status" className="-mt-2 text-center text-sm text-fg-muted">
                   {t('chat.noModel')}{' '}

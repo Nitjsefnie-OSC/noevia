@@ -57,6 +57,7 @@ const fields = (p) => p.evaluate(() => [...document.querySelectorAll('input, tex
       const list = await fields(p);
       seen += list.length;
       const small = list.filter((f) => f.px < 16);
+      if (hash === editor) check(list.length >= 2, `390 ${hash}: the editor shows its title and body fields (${list.length})`);
       check(small.length === 0, `390 ${hash}: ${list.length} fields, none under 16px${small.length ? ` (${small.map((f) => `${f.name}=${f.px}`).join(', ')})` : ''}`);
     }
     check(seen >= 3, `390: the walk met real fields (${seen})`);
