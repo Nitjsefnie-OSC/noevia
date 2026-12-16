@@ -118,6 +118,16 @@ downloaded at run time; auto-update is off. Empty pins leave a CLI out of the im
 `NOEVIA_RS_REF` pins the `rs/` subtree (`ARG NOEVIA_RS_SUBTREE=rs`) of a main commit of this repo; `assemble-release.sh`
 stages it with the other image contexts, and `deploy/tools/stage-rs-pins.sh deploy/cli-runner` stages it by hand.
 
+## Codex turns
+
+A Codex turn needs no sidecar: the runner drives the pinned `codex app-server --stdio` itself, as the account's uid,
+one message per process (text in, text out; each message starts fresh). The thread is ephemeral and read-only,
+approvals are never granted, tool features are off, and a turn that reports a command, a tool call or a web search is
+stopped. `app-server` reads `config.toml` from its home and would start an MCP server named there, so before and after
+each turn the runner removes everything in the account's Codex home except the sign-in (`auth.json`) and
+`installation_id`. Turns are shown only while `NOEVIA_FEATURE_CLI_TURNS` is on and the runner says it can run them, so
+an older runner pin keeps the row hidden.
+
 ## Network (slice 1b)
 
 `cli` is an internal network: no route out. The CLIs reach their providers only through **`cli-egress`**, the egress
@@ -127,9 +137,11 @@ proxy (`deploy/egress-proxy`, image `CLI_EGRESS_IMAGE`) on `cli` and its own `cl
   0750 directory: no account's CLI can read it) with **one grant per CLI**: a random token and that CLI's hosts
   (`bins/cli-runner/src/egress.rs`: claude = `api.anthropic.com`, `claude.ai`, `platform.claude.com`,
   `console.anthropic.com`; agy = `accounts.google.com`, `oauth2.googleapis.com`,
-  `cloudcode-pa.googleapis.com`, `antigravity.google`; freebuff = none, so no egress). It reuses the file on restart.
+  `cloudcode-pa.googleapis.com`, `antigravity.google`; codex = `auth.openai.com`, `chatgpt.com`; freebuff = none, so
+  no egress). It reuses the file on restart only while its hosts match this list, and rewrites it otherwise. A listed
+  host also allows its subdomains (the proxy's rule); Codex is started with analytics and telemetry export off.
 - Each CLI is started with its own grant in its proxy URL (`http://cli:<token>@cli-egress:8041`), so claude can reach
-  only Anthropic and agy only Google. The proxy refuses any other host (403), any request without a grant (407), and
+  only Anthropic, agy only Google and codex only OpenAI's sign-in and ChatGPT hosts. The proxy refuses any other host (403), any request without a grant (407), and
   any host with a private, loopback, link-local or metadata address. It sees TLS tunnels, never their content.
 - The tokens are the runner's own, never anyone's sign-in. The terminal redacts any `//user:secret@` it would show.
 - `release-hooks.sh start` recreates `cli-egress` after the runner has written the grants (the proxy reads them once).
