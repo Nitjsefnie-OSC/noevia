@@ -546,7 +546,7 @@ export function MakeSurface() {
                 <p role="status" className="rounded-lg bg-surface p-4 text-xs text-fg-muted">{t('shell.make.pageLoading')}</p>
               ) : visiblePages.length === 0 ? (
                 <p data-make-pages-empty="" className="rounded-lg bg-surface p-4 text-sm text-fg-subtle">
-                  {needle ? t('shell.make.noMatch') : t('shell.make.pagesEmpty')}
+                  {needle ? t('shell.make.noMatch') : spacesState.spaces.length === 0 ? t('shell.make.spacesEmpty') : t('shell.make.pagesEmpty')}
                 </p>
               ) : (
                 <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
