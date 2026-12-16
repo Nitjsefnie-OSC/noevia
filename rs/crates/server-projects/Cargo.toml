@@ -13,6 +13,8 @@ workspace = true
 [dependencies]
 server-store = { path = "../server-store" }
 js-json = { path = "../js-json" }
+# Which tools read the person's own data (#4088): a saved assistant conversation keeps none of it.
+chat-egress = { path = "../chat-egress" }
 completeness-report = { path = "../completeness-report" }
 sha2 = "0.10"
 rand_core = { version = "0.6", features = ["getrandom"] }

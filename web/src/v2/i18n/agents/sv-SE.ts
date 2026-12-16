@@ -68,6 +68,7 @@ export const SV_SE_AGENTS: Record<AgentsKey, string> = {
   "agents.tasks.actionFailed": "Åtgärden misslyckades.",
   "agents.tasks.queuedElapsed": "i kö",
   "agents.reason.noModel": "väntar på att en chattmodell ska laddas",
+  "agents.reason.loading": "laddar en chattmodell",
   "agents.reason.busy": "väntar på en ledig motor",
   "agents.reason.needsReconcile": "kontrollera innan du försöker igen",
   "agents.tools.title": "Verktyg som det här kontot kan använda",

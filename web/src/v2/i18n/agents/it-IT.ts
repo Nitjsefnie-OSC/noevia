@@ -68,6 +68,7 @@ export const IT_IT_AGENTS: Record<AgentsKey, string> = {
   "agents.tasks.actionFailed": "Azione non riuscita.",
   "agents.tasks.queuedElapsed": "in coda",
   "agents.reason.noModel": "in attesa che venga caricato un modello di chat",
+  "agents.reason.loading": "caricamento di un modello di chat",
   "agents.reason.busy": "in attesa di un motore libero",
   "agents.reason.needsReconcile": "verifica prima di riprovare",
   "agents.tools.title": "Strumenti che questo account può usare",
