@@ -33,3 +33,10 @@ test('the Workflows route shows the native page only behind its switch', () => {
   assert.match(agents, /nativeWorkflows \? <NativeWorkflowsSurface \/> : <WorkflowsSurface \/>/);
   assert.match(read('src/shared/features/api.ts'), /'nativeWorkflows'/);
 });
+
+test('#/workflows is the native page with the switch on and the explanation otherwise', () => {
+  const shell = read('src/v2/shell/AppShell.tsx');
+  assert.match(shell, /case 'workflows': return <WorkflowsRoute \/>;/);
+  assert.match(shell, /flags\.nativeWorkflows === true\) return <NativeWorkflowsPage \/>/);
+  assert.match(shell, /settled \? <WorkflowsRouteOff \/> : null/);
+});

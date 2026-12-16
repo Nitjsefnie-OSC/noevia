@@ -46,6 +46,7 @@ const EngineSurface = lazyNamed(() => import('../surfaces/Engine'), 'EngineSurfa
 const SpacesSurface = lazyNamed(() => import('../surfaces/Spaces'), 'SpacesSurface');
 const AssistantsSurface = lazyNamed(() => import('../surfaces/Assistants'), 'AssistantsSurface');
 const MakeSurface = lazyNamed(() => import('../surfaces/Make'), 'MakeSurface');
+const NativeWorkflowsPage = lazyNamed(() => import('../surfaces/NativeWorkflows'), 'NativeWorkflowsPage');
 const SettingsPage = lazyNamed(() => import('./SettingsPage'), 'SettingsPage');
 import { useRadioGroupKeys } from '../lib/radio-keys';
 const ActiveTasksBanner = lazyNamed(() => import('../components/ActiveTasksBanner'), 'ActiveTasksBanner');
@@ -78,6 +79,13 @@ function AgentsRoute() {
   return settled ? <AgentsOff /> : null;
 }
 
+/** #/workflows: Noevia's own workflows where the server offers them (it says so only to administrators), else why not. */
+function WorkflowsRoute() {
+  const { flags, settled } = useFeatureFlagState();
+  if (flags.nativeWorkflows === true) return <NativeWorkflowsPage />;
+  return settled ? <WorkflowsRouteOff /> : null;
+}
+
 function SurfaceView({ surface }: { surface: Surface }) {
   switch (surface) {
     case 'agents': return <AgentsRoute />;
@@ -89,7 +97,7 @@ function SurfaceView({ surface }: { surface: Surface }) {
     case 'assistants': return <AssistantsSurface />;
     case 'make': return <MakeSurface />;
     case 'code': return <CodeRouteOff />;
-    case 'workflows': return <WorkflowsRouteOff />;
+    case 'workflows': return <WorkflowsRoute />;
     default: return <ChatSurface />;
   }
 }

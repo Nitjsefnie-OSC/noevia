@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, CircleSlash, Clock, MinusCircle, Pencil, Play, Plus, RefreshCw, Trash2, XCircle } from 'lucide-react';
-import { Column } from '../shell/SurfaceLayout';
+import { Column, SurfaceLayout } from '../shell/SurfaceLayout';
 import { cn } from '../lib/utils';
 import { t, tPlural } from '../i18n';
 import { formatDateTime } from '../i18n/format';
@@ -419,5 +419,14 @@ export function NativeWorkflowsSurface() {
         </AlertDialogContent>
       </AlertDialog>
     </div></Column>
+  );
+}
+
+/** `#/workflows` with the switch on. */
+export function NativeWorkflowsPage() {
+  return (
+    <SurfaceLayout title={t('agents.workflows.title')}>
+      <NativeWorkflowsSurface />
+    </SurfaceLayout>
   );
 }
