@@ -14,6 +14,8 @@ export interface Specialist {
 }
 /** The server's id prefix for an assistant's backing project (noevia-rs `server_projects::store::SPECIALIST_PREFIX`). */
 const BACKING_PROJECT_PREFIX = 'specialist-';
+/** An assistant's own conversation is `specialist-chat-<assistant id>` (server-owned, like its hidden project). */
+export const ASSISTANT_CHAT_PREFIX = 'specialist-chat-';
 /**
  * Whether `projectId` names an assistant's hidden backing project. The server owns it (sbstndalton/noevia#2446): every
  * `/api/projects/<id>...` route answers 404 `{"error":"no such project"}` for it, so the client must not list, read or save
@@ -52,7 +54,7 @@ const enc = encodeURIComponent;
 
 export const listSpecialists = (signal?: AbortSignal) => call('', { signal }).then(parseSpecialistList);
 export const readSpecialist = (id: string, signal?: AbortSignal) => call(`/${enc(id)}`, { signal }).then(parseSpecialistRecord);
-/** Create takes the person's fields except the tools (the server makes the backing project and chat). */
-export const createSpecialist = (fields: Omit<SpecialistFields, 'toolboxes'>) => call('', { method: 'POST', body: fields }).then(parseSpecialistRecord);
+/** Create takes the person's fields; the server makes the backing project and chat. */
+export const createSpecialist = (fields: SpecialistFields) => call('', { method: 'POST', body: fields }).then(parseSpecialistRecord);
 export const patchSpecialist = (id: string, revision: number, changes: Partial<SpecialistFields>) => call(`/${enc(id)}`, { method: 'PATCH', body: { revision, ...changes } }).then(parseSpecialistRecord);
 export const deleteSpecialist = (id: string, revision: number) => call(`/${enc(id)}`, { method: 'DELETE', body: { revision } }).then(() => undefined);

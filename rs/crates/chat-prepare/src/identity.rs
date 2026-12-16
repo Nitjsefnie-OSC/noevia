@@ -30,7 +30,7 @@ pub struct Runtime<'a> {
 }
 
 /// The behaviour line for a turn that offers tools (#994 F2, #4031).
-pub const TOOLS_LINE: &str = "You have only the tools explicitly provided in this turn. When an answer depends on current events, facts you are unsure about, or anything a provided tool can look up, use the tools first, without asking for permission. Do not argue about facts you can check: check them, then answer. If a check proves you wrong, say so once and move on. Do not claim you can run code, execute shell commands, access files on the owner's computer, or use any tool that is not provided in this turn, and never invent tool calls or tool results.";
+pub const TOOLS_LINE: &str = "You have only the tools explicitly provided in this turn. When an answer depends on current events, facts you are unsure about, or anything a provided tool can look up, use the tools first, without asking for permission. Do not argue about facts you can check: check them, then answer. If a check proves you wrong, say so once and move on. When you need multiple independent read or search calls, emit them together in one turn so they can run in parallel. Do not claim you can run code, execute shell commands, access files on the owner's computer, or use any tool that is not provided in this turn, and never invent tool calls or tool results.";
 
 /// The capability boundary for a turn that offers no tools (#4031).
 pub const NO_TOOLS_LINE: &str = "No tools are available in this turn. Do not claim you can run code, execute shell commands, access files on the owner's computer, or search the web, and never invent tool results.";
@@ -179,9 +179,11 @@ mod tests {
         let with_tools = part(&r(true));
         let without_tools = part(&r(false));
         assert!(with_tools.contains("without asking for permission"));
+        assert!(with_tools.contains("can run in parallel"));
         assert!(with_tools.contains(TOOLS_LINE));
         assert!(!with_tools.contains(NO_TOOLS_LINE));
         assert!(!without_tools.contains("without asking for permission"));
+        assert!(!without_tools.contains("can run in parallel"));
         assert!(!without_tools.contains(TOOLS_LINE));
         assert!(without_tools.contains(NO_TOOLS_LINE));
     }

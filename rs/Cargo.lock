@@ -609,6 +609,7 @@ dependencies = [
  "chat-egress",
  "chat-template-caps",
  "context-fit",
+ "futures-util",
  "js-json",
  "prompt-framing",
  "provider-error",
@@ -616,6 +617,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "stream-guard",
+ "tokio",
  "tool-exchange",
 ]
 
@@ -2868,6 +2870,7 @@ dependencies = [
  "rustix",
  "rustls",
  "s3-sign",
+ "sandbox-model-proxy",
  "secret-envelope",
  "secrets-rotate",
  "serde",
@@ -3922,6 +3925,27 @@ name = "sandbox-bridge-wasm"
 version = "0.1.0"
 dependencies = [
  "sandbox-bridge",
+]
+
+[[package]]
+name = "sandbox-model-proxy"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "sandbox-vault"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

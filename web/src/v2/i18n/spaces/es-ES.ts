@@ -119,6 +119,7 @@ export const ES_ES_SPACES: Record<SpacesKey, string> = {
   "spaces.asst.mayWrite": "Espacios en los que puede escribir",
   "spaces.asst.spaceGone": "Un Espacio que ya no existe",
   "spaces.asst.saveFailed": "Eso no se guardó. Tus ediciones siguen aquí; inténtalo de nuevo.",
+  "spaces.asst.toolsPreparing": "La lista de herramientas aún se está preparando. Vuelve a intentarlo en un momento.",
   "spaces.asst.deleteFailed": "No se pudo eliminar el asistente. Inténtalo de nuevo.",
   "spaces.asst.staleDelete": "Este asistente cambió en otro lugar, así que no se eliminó. Revisa los ajustes e inténtalo de nuevo.",
   "spaces.asst.limit": "Has llegado al máximo de asistentes que puede tener una cuenta. Elimina uno para hacer sitio.",
@@ -178,4 +179,7 @@ export const ES_ES_SPACES: Record<SpacesKey, string> = {
   "spaces.asst.run.approvalDeclined": "Rechazado.",
   "spaces.asst.run.approvalConflict": "Esta aprobación ya se gestionó.",
   "spaces.asst.run.approvalError": "No se pudo enviar tu respuesta. Inténtalo de nuevo.",
+  "spaces.asst.noConversation": "Todavía no hay ninguna conversación guardada.",
+  "spaces.asst.tool.coreDesc": "Funciones integradas siempre seguras: el reloj del servidor y la lectura completa de los archivos propios de este asistente.",
+  "spaces.asst.tool.filesDesc": "Listar, leer, buscar y editar los archivos propios de este asistente.",
 };

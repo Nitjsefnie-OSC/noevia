@@ -499,6 +499,7 @@ function createMcpWiring({
     const rateKey = `${server.id}\u0000${PER_USER_AUTH.has(server.auth) ? String(scope.getStore()?.authn?.user?.id || '') : ''}`;
     const coolingMs = toolRateLimit.remaining(rateKey);
     if (coolingMs > 0) return rateLimit.coolingDownText(name, coolingMs);
+    const callStartedAt = typeof toolRateLimit.now === 'function' ? toolRateLimit.now() : Date.now();
     try {
       const transport = transportFor(server);
       const callOnce = async (headers) => {
@@ -550,9 +551,17 @@ function createMcpWiring({
       const text = mcp.resultToText(result);
       if (result && result.isError && rateLimit.isRateLimitedText(text)) {
         logger.warn(`[mcp] ${name} rate limited (tool error)`);
-        return rateLimit.rateLimitedText(name, toolRateLimit.hit(rateKey));
+        return rateLimit.rateLimitedText(
+          name,
+          typeof toolRateLimit.hitForCall === 'function'
+            ? toolRateLimit.hitForCall(rateKey, null, callStartedAt)
+            : toolRateLimit.hit(rateKey),
+        );
       }
-      if (!result || !result.isError) toolRateLimit.clear(rateKey);
+      if (!result || !result.isError) {
+        if (typeof toolRateLimit.clearIfStartedAfter === 'function') toolRateLimit.clearIfStartedAfter(rateKey, callStartedAt);
+        else toolRateLimit.clear(rateKey);
+      }
       if (!text) return '(the tool returned no output)';
       // Was a blind `slice(0, cap)`. A listing from the Nextcloud box is an
       // array of near-identical objects, so most of what that slice spent the
@@ -571,7 +580,13 @@ function createMcpWiring({
       // neutral line with the status only.
       if (err && err.httpStatus === 429) {
         logger.warn(`[mcp] ${name} rate limited (HTTP 429)`);
-        return rateLimit.rateLimitedText(name, toolRateLimit.hit(rateKey, rateLimit.parseRetryAfter(err.retryAfter)));
+        const retryAfter = rateLimit.parseRetryAfter(err.retryAfter);
+        return rateLimit.rateLimitedText(
+          name,
+          typeof toolRateLimit.hitForCall === 'function'
+            ? toolRateLimit.hitForCall(rateKey, retryAfter, callStartedAt)
+            : toolRateLimit.hit(rateKey, retryAfter),
+        );
       }
       if (err && Number.isInteger(err.httpStatus)) {
         logger.warn(`[mcp] ${name} failed: ${String(err.message).slice(0, 300)}`);
