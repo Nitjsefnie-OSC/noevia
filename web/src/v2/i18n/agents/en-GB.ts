@@ -67,6 +67,7 @@ export const EN_GB_AGENTS = {
   "agents.tasks.actionFailed": "Action failed.",
   "agents.tasks.queuedElapsed": "queued",
   "agents.reason.noModel": "waiting for a chat model to be loaded",
+  "agents.reason.loading": "loading a chat model",
   "agents.reason.busy": "waiting for a free engine",
   "agents.reason.needsReconcile": "verify before retrying",
   "agents.tools.title": "Tools this account can use",
