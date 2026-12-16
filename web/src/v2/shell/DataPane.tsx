@@ -26,12 +26,13 @@ type Pending = { days: number; count: number };
 
 const ago = (ms?: number) => (ms ? formatDay(ms) : tNow('account.data.unknown'));
 
-export function DataPane() {
+/** `archive={false}` where archived chats have a page of their own (the desktop sidebar). */
+export function DataPane({ archive = true }: { archive?: boolean }) {
   return (
     <>
       <ExportImport />
       <RetentionSection />
-      <ArchivedSection />
+      {archive && <ArchivedSection />}
     </>
   );
 }
@@ -203,7 +204,7 @@ function RetentionSection() {
   );
 }
 
-function ArchivedSection() {
+export function ArchivedSection() {
   const t = useT();
   const ws = useOptionalWorkspace();
   const chats = ws?.chats ?? [];

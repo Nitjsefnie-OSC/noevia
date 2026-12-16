@@ -629,13 +629,22 @@
 @utility max-h-composer-mobile { max-height: calc(var(--visible-viewport-height, 100dvh) * 0.3); }
 /* The Settings dialog fills the window but for a margin, as far as a comfortable width. */
 @utility w-settings { width: min(74rem, calc(100vw - 3rem)); }
-@utility h-settings { height: min(64rem, calc(100dvh - 3rem)); }
+@utility h-settings { height: var(--settings-h); }
+/* Its height follows the screen that is really visible (an on-screen keyboard, the notch), so its heading and Close stay on it. */
+[data-settings-modal] { --settings-h: min(64rem, calc(var(--visible-viewport-height, 100dvh) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 3rem)); }
 /* On a dark theme the dialog is told from the dimmed page by tone, not an outline: its page sits a step up, and its cards a step above that. */
 [data-theme="dark"] [data-settings-modal] { --bg: var(--elevated); --surface: color-mix(in oklab, var(--elevated) 95%, var(--text)); }
+/* Taller and wider than other dialogs: the general height and width caps do not apply. */
+[data-slot="dialog-content"][data-settings-modal] { width: min(74rem, calc(100vw - 3rem)); max-height: var(--settings-h); }
 /* Under the dialog's own header the page needs less room above its search. */
 [data-settings-modal] .settings { padding-top: var(--sp-5); }
-/* The page list stays a step under the dialog's header once the page scrolls, not flush against it. */
-[data-settings-modal] .snav { top: var(--sp-4); }
+/* The sidebar (search, then one entry per page) stays put while the page scrolls, and a long list scrolls on its own. */
+.snav-col { position: sticky; top: var(--sp-4); align-self: start; display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; max-height: calc(100dvh - 8rem); }
+[data-settings-modal] .snav-col { max-height: calc(var(--settings-h) - 3.5rem - var(--sp-4) * 2); }
+.snav-col .snav { position: static; align-self: stretch; overflow-y: auto; overscroll-behavior: contain; min-height: 0; gap: var(--sp-3); grid-auto-rows: max-content; margin: -3px; padding: 3px; }
+.snav-col .snav button { align-items: center; min-height: 2rem; padding-block: var(--sp-1); }
+.snav-col .snav .grp { padding: 0 var(--sp-3) var(--sp-1); }
+@media (pointer: coarse) { .snav-col .snav button { min-height: var(--tap); } }
 
 /* #4069: a file preview fits a short screen (a phone held sideways) without a second scroll of the dialog. */
 @utility max-h-preview-text { max-height: min(24rem, calc(100dvh - 10rem)); }
@@ -647,6 +656,14 @@
     linear-gradient(transparent, color-mix(in oklab, var(--text) 18%, transparent)) center bottom / 100% 14px no-repeat scroll,
     var(--elevated);
 }
+/* Dialogs and sheets fit the screen that is really visible: under the keyboard, on a phone held sideways, inside the notch.
+   On a tall screen a dialog keeps the roomier 85 % cap; on a short one it takes the whole height bar a hairline. */
+@utility max-h-overlay { max-height: calc(var(--visible-viewport-height, 100dvh) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 1rem); @media (min-height: 40rem) { max-height: min(calc(var(--visible-viewport-height, 100dvh) * 0.85), calc(var(--visible-viewport-height, 100dvh) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 1rem)); } }
+@utility w-overlay { width: calc(100% - 1rem - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)); }
+@utility top-overlay { top: calc(var(--visible-viewport-top, 0px) + var(--visible-viewport-height, 100dvh) / 2 + (env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)) / 2); }
+@utility inset-y-visible { top: var(--visible-viewport-top, 0px); height: var(--visible-viewport-height, 100dvh); }
+@utility pl-safe { padding-left: env(safe-area-inset-left, 0px); }
+@utility pr-safe { padding-right: env(safe-area-inset-right, 0px); }
 @utility rounded-inherit { border-radius: inherit; }
 @utility pb-safe { padding-bottom: env(safe-area-inset-bottom); }
 @utility pt-safe { padding-top: env(safe-area-inset-top); }
@@ -805,13 +822,20 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 @media (hover: hover) and (pointer: fine) { .profile:hover { background: var(--hover) } }
 
 /* ⌘K command palette (CommandPalette.tsx). */
-[data-slot="dialog-content"].palette { top: 14%; translate: -50% 0; max-width: 36rem; gap: 0; padding: 0; overflow: hidden }
+[data-slot="dialog-content"].palette { top: calc(var(--visible-viewport-top, 0px) + max(var(--visible-viewport-height, 100dvh) * 0.14, env(safe-area-inset-top, 0px) + 0.5rem)); translate: -50% 0; max-width: 36rem; max-height: min(calc(var(--visible-viewport-height, 100dvh) * 0.86 - 0.5rem), calc(var(--visible-viewport-height, 100dvh) - max(var(--visible-viewport-height, 100dvh) * 0.14, env(safe-area-inset-top, 0px) + 0.5rem) - env(safe-area-inset-bottom, 0px) - 0.5rem)); gap: 0; padding: 0; overflow: hidden }
+/* A phone held sideways has no room to hang the palette a seventh of the way down. */
+@media (max-height: 30rem) { [data-slot="dialog-content"].palette { top: calc(var(--visible-viewport-top, 0px) + env(safe-area-inset-top, 0px) + 0.5rem); max-height: calc(var(--visible-viewport-height, 100dvh) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 1rem) } }
 .palette-field { display: flex; align-items: center; gap: var(--sp-2); min-height: var(--topbar-h); padding: 0 calc(var(--tap) + var(--sp-2)) 0 var(--sp-4); border-bottom: 1px solid var(--border); color: var(--text-subtle); @variant phone { min-height: max(var(--topbar-h), calc(var(--tap) + 4px)); } }
 /* #3991: keep the close button vertically centred in the search header row on both desktop (32 px) and phone (44 px tap target) so it never drops onto the divider. */
 [data-slot="dialog-content"].palette > [data-slot="dialog-close"] { top: calc((var(--topbar-h) - 32px) / 2); right: var(--sp-2); @variant phone { top: calc((max(var(--topbar-h), calc(var(--tap) + 4px)) - var(--tap)) / 2); right: var(--sp-1); } }
+/* A finger gets the full-size Close on a tablet too, centred in a row tall enough for it. */
+@media (pointer: coarse) {
+  .palette-field { min-height: max(var(--topbar-h), calc(var(--tap) + 4px)); }
+  [data-slot="dialog-content"].palette > [data-slot="dialog-close"] { top: calc((max(var(--topbar-h), calc(var(--tap) + 4px)) - var(--tap)) / 2); right: var(--sp-1); }
+}
 .palette-field input { flex: 1; min-width: 0; align-self: stretch; background: transparent; color: var(--text); font-size: 15px; outline: none }
 .palette-field input::placeholder { color: var(--text-subtle) }
-.palette-list { max-height: 24rem; overflow: auto; padding: var(--sp-2) }
+.palette-list { flex: 0 1 auto; min-height: 0; max-height: 24rem; overflow: auto; padding: var(--sp-2) }
 .palette-label { padding: var(--sp-2) var(--sp-2) var(--sp-1); font-size: var(--fs-label); color: var(--text-subtle) }
 .palette-row { display: flex; align-items: center; gap: var(--sp-3); width: 100%; min-height: var(--row-h); padding: 0 var(--sp-2); border-radius: var(--radius-md); color: var(--text-muted); font-size: var(--fs-row); text-align: left }
 .palette-row.on { background: var(--selected); color: var(--text) }
@@ -887,6 +911,25 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 .tabbar .i { width: 22px; height: 22px }
 .tbadge { position: absolute; top: 2px; left: calc(50% + var(--sp-2)); min-width: 16px; height: 16px; padding: 0 var(--sp-1); border-radius: 999px; background: var(--accent); color: var(--accent-fg); font-size: 11px; font-weight: 600; line-height: 16px; text-align: center }
 @media (prefers-reduced-motion: reduce) { :root:not([data-motion="full"]) .tabbar button:active, :root:not([data-motion="full"]) .back-btn:active { transform: none } }
+
+/* A phone held sideways is about 320px tall (L47): the bottom bar slims down, the tab labels sit beside their icons, the greeting takes one line, and a
+   bottom sheet may use the whole height. Without this the composer's buttons start below the bottom bar. Every target stays at least 44px. */
+@media (max-width: 767px) and (max-height: 30rem) {
+  :root:root { --tabbar-h: 48px }
+  .tabbar { padding-block: 2px calc(2px + env(safe-area-inset-bottom, 0px)) }
+  .tabbar::before { inset-block: 2px calc(2px + env(safe-area-inset-bottom, 0px)) }
+  .tabbar button { grid-auto-flow: column; justify-content: center; align-items: center; gap: var(--sp-2) }
+  .chat-home { padding-block: var(--sp-2) }
+  .chat-home .greet { flex-direction: row; justify-content: center; gap: var(--sp-3); margin-bottom: var(--sp-3) }
+  [data-composer-hint] { display: none }
+  /* The message box and its buttons share one line, and the memory gauge waits until it has something to say: a conversation needs the height. */
+  .composer { display: flex; flex-wrap: wrap; align-items: flex-end; column-gap: var(--sp-2); padding-block: var(--sp-2) }
+  .composer > * { flex: 1 0 100% }
+  .composer > textarea { flex: 1 1 12rem; width: auto; min-width: 0; min-height: 2.75rem; max-height: 6rem; align-self: center; padding-block: 0.625rem }
+  .composer > .comp-row { flex: 0 0 auto; margin: 0 0 0 auto }
+  [data-context-meter="ok"] { display: none }
+  [data-slot="drawer-content"] { max-height: calc(var(--visible-viewport-height, 100dvh) - 0.5rem) }
+}
 .recent a { color: inherit }
 
 /* Compact 3-column chat model picker (desktop popover & mobile bottom sheet). */
@@ -1167,6 +1210,25 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 .model-picker-scope-btn:focus-visible {
   outline: none;
   box-shadow: inset 0 0 0 1px var(--accent);
+}
+.model-picker-signin-row {
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--selected) 45%, transparent);
+  transition: border-color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out);
+}
+.model-picker-signin-row:hover,
+.model-picker-signin-row:focus-visible {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--selected) 75%, transparent);
+}
+.model-picker-signin-cta {
+  border: 1px solid var(--border);
+  background: var(--elevated);
+  transition: border-color var(--dur-fast) var(--ease-out);
+}
+.model-picker-signin-row:hover .model-picker-signin-cta,
+.model-picker-signin-row:focus-visible .model-picker-signin-cta {
+  border-color: var(--accent);
 }
 [data-model-picker="mobile"] .model-picker-scope-btn {
   min-height: 44px;

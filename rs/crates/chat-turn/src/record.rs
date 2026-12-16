@@ -285,7 +285,12 @@ impl TurnRecord {
                 stats.push(("elapsedMs".into(), elapsed.into()));
                 self.stats = Some(JValue::Obj(stats));
             }
-            "error" => self.failed = true,
+            "error" => {
+                if ev.get("code").as_str() == Some("repetition_loop") {
+                    self.content = crate::repetition::trim_repeated_tail(&self.content);
+                }
+                self.failed = true;
+            }
             _ => {}
         }
     }

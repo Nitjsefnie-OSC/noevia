@@ -29,3 +29,12 @@ placeholders, or configurable values. Preserve required third-party attribution.
 Keep actual installation details only in private local configuration or documentation that
 is verified ignored and untracked. Preserve runtime functionality and compatibility contracts;
 this rule does not authorize a blanket rewrite, deployment, access change, or history rewrite.
+
+## UI gates
+
+Binding for every web UI change. Changes to wording or translations only are exempt.
+
+1. **Polish loop.** At least three rounds of screenshot, critique and fix (four or more for a new or reworked surface) at 1280x720, 1440x900, 390x844, 568x320 and 820x1180 with touch. The pull request shows before, round 1 and final.
+2. **Walkthrough.** A model drives a real browser toward plain-English goals on a synthetic account, with no selectors and no deep links (`web/qa/cu/`). Run the goals the change touches.
+3. **UX blocker.** A core action two or more submenus deep, split across places a person would not connect, a dead end, or more than two clicks of hunting. File it with the `ux-blocker` label; passing layout or contrast checks does not waive it.
+4. **Picking a model or provider** takes one or two clicks, in one flat list, in any chat.

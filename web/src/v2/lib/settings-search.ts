@@ -182,6 +182,87 @@ export function resolveSettingsRoute(slug: string, isAdmin: boolean, fragment = 
   return { groupId: null, sectionId: null, redirected: false };
 }
 
+/** Desktop and tablet list one entry per page, under the SETTINGS_GROUPS headings. This one opens when the address names none. */
+export const DEFAULT_SETTINGS_PAGE: SettingsPageName = 'Providers';
+
+const PAGE_BY_SLUG = new Map<string, SettingsPageName>(SETTINGS_PAGE_LIST.map((p) => [sec(p).slug, p]));
+
+/** Where an old group address lands on a wide screen: the first of these pages the person may open. */
+const GROUP_LANDING: Record<SettingsGroupId, readonly SettingsPageName[]> = {
+  'accounts-ai': ['Providers'],
+  'chat-assistant': ['General'],
+  'agents-automation': ['Agent', 'Environments'],
+  appearance: ['Appearance'],
+  'privacy-data': ['Privacy'],
+  system: ['Devices'],
+};
+
+/** Addresses that name a section inside a page rather than a page. */
+const PAGE_SECTIONS: Record<string, SettingsPageName> = { 'api-providers': 'Providers', 'agent-providers': 'Providers', workspaces: 'Environments' };
+
+export interface ResolvedSettingsPage {
+  page: SettingsPageName;
+  /** Section inside the page to scroll to, or null. */
+  sectionId: string | null;
+  /** The address to rewrite to, or null when the address already names this page (or names nothing). */
+  canonical: string | null;
+}
+
+/** Resolve a `#/settings/<page>` or older `#/settings/<group>#<section>` sub-route into one page of the sidebar. */
+export function resolveSettingsPage(slug: string, isAdmin: boolean, fragment = ''): ResolvedSettingsPage {
+  const [head = '', inline = ''] = slug.trim().toLowerCase().split('#');
+  const raw = head.trim();
+  const frag = (fragment || inline).trim().toLowerCase();
+  const allowed = (p: SettingsPageName) => isAdmin || !ADMIN_SET.has(p);
+  const find = (s: string): { page: SettingsPageName; sectionId: string | null } | null => {
+    const inside = PAGE_SECTIONS[s];
+    if (inside) return { page: inside, sectionId: s };
+    const page = PAGE_BY_SLUG.get(s === 'tokens' ? 'service-tokens' : s);
+    return page && allowed(page) ? { page, sectionId: null } : null;
+  };
+  const current = frag ? `${raw}#${frag}` : raw;
+  const to = (page: SettingsPageName, sectionId: string | null): ResolvedSettingsPage => {
+    const target = sectionId ? `${sec(page).slug}#${sectionId}` : sec(page).slug;
+    return { page, sectionId, canonical: !raw || target === current ? null : `#/settings/${target}` };
+  };
+  const landing = (group: SettingsGroupId) => GROUP_LANDING[group].find(allowed) ?? DEFAULT_SETTINGS_PAGE;
+
+  if (!raw) return to(DEFAULT_SETTINGS_PAGE, null);
+  const named = frag && GROUP_IDS.has(raw) ? find(frag) : null;
+  if (named) return to(named.page, named.sectionId);
+  const hit = find(raw);
+  if (hit) {
+    const inner = frag ? find(frag) : null;
+    return to(hit.page, inner && inner.page === hit.page ? inner.sectionId : hit.sectionId);
+  }
+  if (GROUP_IDS.has(raw)) return to(landing(raw as SettingsGroupId), null);
+  // A page this person may not open lands where its group does; anything unknown opens the default page.
+  const legacy = SETTINGS_LEGACY_REDIRECTS[raw];
+  if (!legacy) return { page: DEFAULT_SETTINGS_PAGE, sectionId: null, canonical: '#/settings' };
+  // The address names where they landed, so a reload stays there.
+  const page = landing(legacy.group);
+  return { page, sectionId: null, canonical: `#/settings/${sec(page).slug}` };
+}
+
+export interface SettingsPageMatch {
+  page: SettingsPageName;
+  /** True when the page's name holds the text (or nothing was typed). */
+  byName: boolean;
+  /** The task word that put this page in the list when its name does not hold the text. */
+  via: string | null;
+}
+
+/** Sidebar search: the pages, in the order given, whose name (interface language or English) or task words hold the text. */
+export function searchSettingsPages(pages: readonly SettingsPageName[], query: string, pageLabel: (page: SettingsPageName) => string): SettingsPageMatch[] {
+  const q = query.trim().toLowerCase();
+  return pages.flatMap<SettingsPageMatch>((page) => {
+    if (!q || pageLabel(page).toLowerCase().includes(q) || page.toLowerCase().includes(q)) return [{ page, byName: true, via: null }];
+    const words = (SETTINGS_KEYWORDS[page] ?? '').toLowerCase();
+    if (!words.includes(q)) return [];
+    return [{ page, byName: false, via: words.split(/\s+/).find((w) => w.includes(q)) ?? q }];
+  });
+}
+
 export interface ConsolidatedSearchMatch {
   groupId: SettingsGroupId;
   /** Specific matching section inside the group (to auto-expand/scroll), or null when matched at the group level. */

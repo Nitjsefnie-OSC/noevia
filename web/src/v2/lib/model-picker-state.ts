@@ -5,7 +5,7 @@ import type { CliProvider } from '../../shared/cli-providers-api';
 import type { MachineModel } from '../../shared/api';
 import { isChatModelRow } from '../../shared/model-kind';
 import { isCloudModel, serverSupportsChatSource, type CloudGroup } from './cloud-models';
-import { CLAUDE_CLI, CODEX_CLI, isCliProviderRow, isCliSource, type ModelSource } from './model-pick';
+import { CLAUDE_CLI, CODEX_CLI, SUBSCRIPTION_ROW_IDS, isCliProviderRow, isCliSource, type ModelSource } from './model-pick';
 
 // Pure state helpers for the flat 3-column chat model picker: favourites storage,
 // provider rail entries, unavailable model reasons, and contextual thinking-level support.
@@ -88,6 +88,33 @@ export function cliProviderRowId(cli: CliProvider['cli']): string {
   if (cli === 'codex') return CODEX_CLI;
   return `${cli}-cli`;
 }
+/** Returns the canonical subscription row ids that are not yet signed in (empty when all three are signed in). */
+export function unsignedSubscriptionIds(args: {
+  providers: readonly Provider[];
+  cliProviders?: readonly CliProvider[];
+}): string[] {
+  const signedIn = new Set<string>();
+  for (const p of args.providers) {
+    if (p.enabled === false) continue;
+    if (p.kind === 'chatgpt-oauth' && p.connection === 'connected') {
+      signedIn.add(CODEX_CLI);
+      continue;
+    }
+    if (isCliProviderRow(p)) {
+      signedIn.add(p.id);
+      if (p.kind) signedIn.add(p.kind);
+    }
+  }
+  for (const cli of args.cliProviders ?? []) {
+    if (cli.state !== 'signed_in') continue;
+    if (cli.cli === 'claude') signedIn.add(CLAUDE_CLI);
+    else if (cli.cli === 'codex') signedIn.add(CODEX_CLI);
+    else if (cli.cli === 'agy') signedIn.add(SUBSCRIPTION_ROW_IDS[2]);
+    else signedIn.add(cliProviderRowId(cli.cli));
+  }
+  return SUBSCRIPTION_ROW_IDS.filter((id) => !signedIn.has(id));
+}
+
 
 /** Maps a provider row to a neutral icon key matching the icon registry. */
 export function providerIconKey(p: Pick<Provider, 'id' | 'driver' | 'kind' | 'isDefault' | 'managed' | 'chatSource'> | undefined): string {

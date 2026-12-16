@@ -42,6 +42,7 @@ export const uid = () => `${Date.now()}-${Math.random().toString(36).slice(2, 8)
 const TOOL_RESULT_LIMIT = 4000;
 
 
+// Per-browser-session memory only: on another device a turn-1 edit keeps the old generated title (server replaceable_title is the long-term fix).
 const AUTO_TITLES_KEY = 'noevia:auto-titles';
 const AUTO_TITLES_CAP = 200;
 const autoTitles = new Map<string, string>();
@@ -980,6 +981,8 @@ export function clearChatStreams(): void {
   entries.clear();
   snapshots.clear();
   tooLong.clear();
+  autoTitles.clear();
+  safeSession.remove(AUTO_TITLES_KEY);
   clearAllKeptTurns();
   for (const [chatId, entry] of active) {
     entry.runToken = null;

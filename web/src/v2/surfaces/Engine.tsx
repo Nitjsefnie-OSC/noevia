@@ -48,6 +48,7 @@ import { usePolled } from '../data/poll';
 import { AgentsUsageTodayCard } from './AgentsUsageCard';
 import { useFeature } from '../data/features';
 import { holdInView } from '../lib/hold-in-view';
+import { scrollPaneTo } from '../lib/scroll-pane';
 import { useSlotsAvailable } from './SlotEditor';
 import { Later, lazyNamed } from '../shell/lazy';
 
@@ -850,7 +851,7 @@ function JumpNav({ admin }: { admin: boolean }) {
     const calm = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     const section = document.querySelector<HTMLElement>(`[data-engine-section="${id}"]`);
     if (!section) return;
-    section.scrollIntoView?.({ block: 'start', behavior: calm ? 'auto' : 'smooth' });
+    scrollPaneTo(section, calm ? 'auto' : 'smooth');
     section.tabIndex = -1;
     section.focus({ preventScroll: true });
   };

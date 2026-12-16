@@ -2018,20 +2018,50 @@ async fn hermes_html_strips_google_fonts_without_loosening_csp() {
                             .and_then(|v| v.to_str().ok())
                             .map(str::to_string);
                         let req_path = r.uri().path().to_string();
+                        let has_inm = r.headers().contains_key("if-none-match");
+                        let has_range = r.headers().contains_key("range");
+                        let has_cond_or_range =
+                            has_inm || r.headers().contains_key("if-modified-since") || has_range;
                         let _ = r.into_body().collect().await;
-                        if req_path.ends_with(".js") {
-                            let js = concat!(
-                                "const themes=[",
-                                "{id:\"a\",fontUrl:\"https://fonts.googleapis.com/css2?family=Inter&display=swap\"},",
-                                "{id:\"b\",url:\"https://nousresearch.github.io/hermes/plugins.json\"}",
-                                "];"
-                            );
+                        if req_path.ends_with(".mp4") {
+                            let status = if has_range { 206 } else { 200 };
                             return Ok::<_, std::convert::Infallible>(
                                 Response::builder()
-                                    .status(200)
-                                    .header("content-type", "application/javascript; charset=utf-8")
-                                    .header("content-length", js.len().to_string())
-                                    .body(Full::new(Bytes::from_static(js.as_bytes())))
+                                    .status(status)
+                                    .header("content-type", "video/mp4")
+                                    .header("accept-ranges", "bytes")
+                                    .body(Full::new(Bytes::from_static(b"MP4!")))
+                                    .unwrap(),
+                            );
+                        }
+                        if req_path.ends_with(".js") || req_path.ends_with(".png") {
+                            let status = if has_inm { 304 } else { 200 };
+                            let ct = if req_path.ends_with(".js") {
+                                "text/javascript; charset=utf-8"
+                            } else {
+                                "image/png"
+                            };
+                            let body = if status == 304 {
+                                Bytes::new()
+                            } else {
+                                Bytes::from_static(
+                                    b"const a=`x \"https://fonts.googleapis.com/x\" + `;const b=`y`;",
+                                )
+                            };
+                            return Ok::<_, std::convert::Infallible>(
+                                Response::builder()
+                                    .status(status)
+                                    .header("content-type", ct)
+                                    .header("etag", "\"asset-v1\"")
+                                    .body(Full::new(body))
+                                    .unwrap(),
+                            );
+                        }
+                        if has_cond_or_range {
+                            return Ok::<_, std::convert::Infallible>(
+                                Response::builder()
+                                    .status(304)
+                                    .body(Full::new(Bytes::new()))
                                     .unwrap(),
                             );
                         }
@@ -2043,10 +2073,43 @@ async fn hermes_html_strips_google_fonts_without_loosening_csp() {
                             "<link rel=\"stylesheet\" href=\"/app/hermes/assets/index.css\">",
                             "</head><body><div id=\"root\">Hermes</div></body></html>"
                         );
+                        if req_path.contains("gzipped") {
+                            use std::io::Write;
+                            let mut enc = flate2::write::GzEncoder::new(
+                                Vec::new(),
+                                flate2::Compression::default(),
+                            );
+                            enc.write_all(html.as_bytes()).unwrap();
+                            let gz = enc.finish().unwrap();
+                            return Ok::<_, std::convert::Infallible>(
+                                Response::builder()
+                                    .status(200)
+                                    .header("content-type", "text/html; charset=utf-8")
+                                    .header("content-encoding", "gzip")
+                                    .header("content-length", gz.len().to_string())
+                                    .body(Full::new(Bytes::from(gz)))
+                                    .unwrap(),
+                            );
+                        }
+                        if req_path.contains("unknown-enc") {
+                            return Ok::<_, std::convert::Infallible>(
+                                Response::builder()
+                                    .status(200)
+                                    .header("content-type", "text/html; charset=utf-8")
+                                    .header("content-encoding", "zstd")
+                                    .body(Full::new(Bytes::from_static(html.as_bytes())))
+                                    .unwrap(),
+                            );
+                        }
                         Ok::<_, std::convert::Infallible>(
                             Response::builder()
                                 .status(200)
                                 .header("content-type", "text/html; charset=utf-8")
+                                .header("etag", "\"html-v1\"")
+                                .header("last-modified", "Mon, 14 Dec 2026 12:36:48 GMT")
+                                .header("expires", "Tue, 14 Dec 2027 12:36:48 GMT")
+                                .header("accept-ranges", "bytes")
+                                .header("cache-control", "public, max-age=31536000, immutable")
                                 .header("content-length", html.len().to_string())
                                 .body(Full::new(Bytes::from_static(html.as_bytes())))
                                 .unwrap(),
@@ -2065,7 +2128,13 @@ async fn hermes_html_strips_google_fonts_without_loosening_csp() {
         front,
         "GET",
         "/app/hermes/",
-        &[("cookie", ADMIN), ("accept-encoding", "gzip, br")],
+        &[
+            ("cookie", ADMIN),
+            ("accept-encoding", "gzip, br"),
+            ("if-none-match", "\"html-v1\""),
+            ("if-modified-since", "Mon, 14 Dec 2026 12:36:48 GMT"),
+            ("range", "bytes=0-100"),
+        ],
     )
     .await;
     assert_eq!(r.0, 200);
@@ -2074,58 +2143,116 @@ async fn hermes_html_strips_google_fonts_without_loosening_csp() {
         HERMES_CSP_EXPECTED,
         "CSP must never be loosened"
     );
-    assert!(
-        !r.2.contains("fonts.googleapis.com"),
-        "remote Google Fonts stylesheet must be stripped: {}",
-        r.2
+    assert_eq!(
+        first(&r, "cache-control"),
+        "private, no-cache",
+        "rewritten HTML must not keep upstream immutable caching"
     );
     assert!(
-        !r.2.contains("fonts.gstatic.com"),
-        "remote Google Fonts preconnect must be stripped: {}",
-        r.2
+        first(&r, "etag").is_empty()
+            && first(&r, "last-modified").is_empty()
+            && first(&r, "expires").is_empty()
+            && first(&r, "accept-ranges").is_empty(),
+        "rewritten HTML must drop stale validators, expires, and accept-ranges"
     );
-    assert!(
-        r.2.contains("/app/hermes/assets/index.css"),
-        "local stylesheet link must stay intact: {}",
-        r.2
-    );
-    assert!(
-        r.2.contains("<div id=\"root\">Hermes</div>"),
-        "page body must stay intact"
-    );
-    assert!(
-        saw_accept_encoding.lock().unwrap().is_none(),
-        "upstream HTML request should avoid compressed transfer so Google Fonts links can be stripped"
+    assert!(!r.2.contains("fonts.googleapis.com"), "{}", r.2);
+    assert!(!r.2.contains("fonts.gstatic.com"), "{}", r.2);
+    assert!(r.2.contains("/app/hermes/assets/index.css"), "{}", r.2);
+    assert!(r.2.contains("<div id=\"root\">Hermes</div>"));
+    assert_eq!(
+        saw_accept_encoding.lock().unwrap().as_deref(),
+        Some("identity"),
+        "upstream HTML request must explicitly send Accept-Encoding: identity"
     );
 
-    // #4041 part 2: lazy JS chunks (e.g. backend-sync-*.js) also have runtime Google Fonts URLs emptied.
-    let js_res = call(
+    // Gzipped HTML is decompressed and stripped; unsupported encoding fails closed with 502.
+    let gz_html = call(
         front,
         "GET",
-        "/app/hermes/assets/backend-sync-abc123.js",
+        "/app/hermes/gzipped.html",
         &[("cookie", ADMIN), ("accept-encoding", "gzip, br")],
     )
     .await;
-    assert_eq!(js_res.0, 200);
+    assert_eq!(gz_html.0, 200);
+    assert!(first(&gz_html, "content-encoding").is_empty());
+    assert!(!gz_html.2.contains("fonts.googleapis.com"), "{}", gz_html.2);
+    assert!(gz_html.2.contains("<div id=\"root\">Hermes</div>"));
+
+    let bad_enc = call(
+        front,
+        "GET",
+        "/app/hermes/unknown-enc.html",
+        &[("cookie", ADMIN)],
+    )
+    .await;
     assert_eq!(
-        first(&js_res, "content-security-policy"),
-        HERMES_CSP_EXPECTED
+        bad_enc.0, 502,
+        "unsupported Content-Encoding on Hermes HTML must fail closed"
     );
+
+    // HEAD on HTML drops stale validators and Content-Length.
+    let head_html = call(front, "HEAD", "/app/hermes/", &[("cookie", ADMIN)]).await;
+    assert_eq!(head_html.0, 200);
+    assert_eq!(first(&head_html, "cache-control"), "private, no-cache");
     assert!(
-        !js_res.2.contains("fonts.googleapis.com"),
-        "proxied JS chunk must not carry remote Google Fonts URLs: {}",
-        js_res.2
+        first(&head_html, "etag").is_empty()
+            && first(&head_html, "last-modified").is_empty()
+            && first(&head_html, "expires").is_empty()
+            && first(&head_html, "accept-ranges").is_empty()
     );
-    assert!(
-        js_res.2.contains("fontUrl:\"\""),
-        "fontUrl literal should be emptied to valid JS: {}",
-        js_res.2
+
+    // JS bundles are NOT rewritten (zero syntax-corruption risk) and keep 304 + Accept-Encoding.
+    let js_get = call(
+        front,
+        "GET",
+        "/app/hermes/assets/backend-sync-BKTnd3Tq.js",
+        &[("cookie", ADMIN), ("accept-encoding", "gzip, br")],
+    )
+    .await;
+    assert_eq!(js_get.0, 200);
+    assert_eq!(
+        js_get.2,
+        "const a=`x \"https://fonts.googleapis.com/x\" + `;const b=`y`;"
     );
-    assert!(
-        js_res
-            .2
-            .contains("https://nousresearch.github.io/hermes/plugins.json"),
-        "other URLs in proxied JS must stay intact: {}",
-        js_res.2
+    assert_eq!(
+        saw_accept_encoding.lock().unwrap().as_deref(),
+        Some("gzip, br")
+    );
+    let js_304 = call(
+        front,
+        "GET",
+        "/app/hermes/assets/backend-sync-BKTnd3Tq.js",
+        &[("cookie", ADMIN), ("if-none-match", "\"asset-v1\"")],
+    )
+    .await;
+    assert_eq!(js_304.0, 304, "JS 304 revalidation must stay intact");
+
+    // Media Range (206) and static image 304 caching stay intact.
+    let mp4_res = call(
+        front,
+        "GET",
+        "/app/hermes/assets/clip.mp4",
+        &[
+            ("cookie", ADMIN),
+            ("range", "bytes=0-3"),
+            ("accept-encoding", "gzip, br"),
+        ],
+    )
+    .await;
+    assert_eq!(
+        mp4_res.0, 206,
+        "media Range requests must reach upstream intact"
+    );
+
+    let png_res = call(
+        front,
+        "GET",
+        "/app/hermes/assets/logo.png",
+        &[("cookie", ADMIN), ("if-none-match", "\"asset-v1\"")],
+    )
+    .await;
+    assert_eq!(
+        png_res.0, 304,
+        "static asset 304 revalidation must stay intact"
     );
 }

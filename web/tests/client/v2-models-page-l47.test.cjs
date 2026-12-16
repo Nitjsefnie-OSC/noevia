@@ -26,7 +26,13 @@ const handler = ({ slots = true, cliFails = () => false, flags = {}, cli = [{ cl
 };
 
 async function open(d, { into } = {}) {
-  if (into) d.w.HTMLElement.prototype.scrollIntoView = function scrollIntoView() { into.push(this.getAttribute('data-engine-section') ?? this.getAttribute('data-engine-disclosure')); };
+  if (into) {
+    // A jump measures its section and moves only the pane (L47), or falls back to scrollIntoView where nothing scrolls: either counts as bringing it into view.
+    const record = (e) => { const name = e.getAttribute('data-engine-section') ?? e.getAttribute('data-engine-disclosure'); if (name) into.push(name); };
+    d.w.HTMLElement.prototype.scrollIntoView = function scrollIntoView() { record(this); };
+    const rect = d.w.Element.prototype.getBoundingClientRect;
+    d.w.Element.prototype.getBoundingClientRect = function getBoundingClientRect() { record(this); return rect.call(this); };
+  }
   (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
   const { EngineSurface } = await d.ssr('/src/v2/surfaces/Engine.tsx');
   await d.mount(d.React.createElement(EngineSurface));
