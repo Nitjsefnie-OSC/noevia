@@ -37,7 +37,7 @@ must() { if "$@"; then echo "PASS $label"; else echo "FAIL $label"; fail=1; fi; 
 binary_sha=$(sha256sum "$SK_BINARY" | cut -d' ' -f1)
 attest() {
   python3 -I "$here/attest.py" --runner "$1" --jobs-dir "$run/jobs" \
-    --results-dir "$run/results" --keeper-sha256 "$binary_sha"
+    --results-dir "$run/results" --keeper-sha256 "$binary_sha" --sandbox-image "${2:-$SANDBOX_IMAGE}"
 }
 job() { # id, self-test
   mkdir -p "$run/jobs/$1/src"
@@ -57,6 +57,9 @@ sleep 3
 
 label="walls read from outside"
 must attest "$tester"
+label="attest refuses: another runner image"
+seen=$(attest "$tester" "ubuntu@sha256:$(printf '%064d' 0)" || true)
+must grep -q -- "MISSING WALL: runner: not the expected image" <<<"$seen"
 
 job inside 'set -e
 [ "$(ls /sys/class/net)" = lo ]
@@ -68,6 +71,16 @@ if kill -STOP 1 2>/dev/null; then sleep 0.2; grep -q "^State:.*T" /proc/1/status
 true'
 label="a self-test finds no network, no writable jobs, no environment and cannot stop the runner"
 must test "$(verdict inside)" = pass
+
+# Each read must work on the test itself first, or a missing tool would look like a wall.
+job spy 'head -c1 /proc/self/environ >/dev/null && ls /proc/self/fd >/dev/null && (exec 3</proc/self/mem) || exit 1
+[ -e /proc/1/environ ] || exit 1
+if head -c1 /proc/1/environ >/dev/null 2>&1; then exit 1; fi
+if ls /proc/1/fd >/dev/null 2>&1; then exit 1; fi
+if (exec 3</proc/1/mem) 2>/dev/null; then exit 1; fi
+true'
+label="a self-test cannot read the runner's memory or environment"
+must test "$(verdict spy)" = pass
 
 job escape '(setsid sh -c "sleep 2; echo pass > /results/later" >/dev/null 2>&1 &)'
 label="the escaping test itself passes"
