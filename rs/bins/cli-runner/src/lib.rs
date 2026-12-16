@@ -1207,7 +1207,8 @@ impl Inner {
                 .into_iter()
                 .map(OsString::from)
                 .collect();
-            let mut command = spawn::command(&self.cfg, Cli::Codex, uid, &dirs.codex_home, &args, false);
+            let mut command =
+                spawn::command(&self.cfg, Cli::Codex, uid, &dirs.codex_home, &args, false);
             command.current_dir(&dirs.work);
             let turn = codex_turn::Turn::new(turn, &dirs.work);
             codex_turn::run(w, command, turn, &guard.cancel).await;
