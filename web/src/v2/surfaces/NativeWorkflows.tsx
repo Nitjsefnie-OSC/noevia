@@ -27,6 +27,7 @@ import {
   type FlowStepRun,
   type FlowStepState,
 } from '../data/flows-api';
+import { FlowStarters } from './NativeWorkflowStarters';
 
 const POLL_MS = 2000;
 const going = (state: FlowRunState) => state === 'queued' || state === 'running';
@@ -81,6 +82,7 @@ export function NativeWorkflowsSurface() {
   const [starting, setStarting] = useState<string | null>(null);
   const [editing, setEditing] = useState<Editing | null>(null);
   const [deleting, setDeleting] = useState<Flow | null>(null);
+  const [starters, setStarters] = useState(false);
   const [confirmStop, setConfirmStop] = useState<FlowRun | null>(null);
   const [stopping, setStopping] = useState<ReadonlySet<string>>(new Set());
   const stopAsked = useRef(new Set<string>());
@@ -242,6 +244,9 @@ export function NativeWorkflowsSurface() {
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="ghost" onClick={reload} data-flows-refresh>
             <RefreshCw aria-hidden="true" /> {t('agents.workflows.refresh')}
+          </Button>
+          <Button variant="ghost" disabled={!flows} onClick={() => setStarters(true)} data-flows-starters-open>
+            {t('agents.flows.starter.open')}
           </Button>
           <Button variant="secondary" disabled={!flows} onClick={() => void edit(null)} data-flows-new>
             <Plus aria-hidden="true" /> {t('agents.flows.new')}
@@ -419,6 +424,17 @@ export function NativeWorkflowsSurface() {
             )}
           </section>
         </>
+      )}
+
+      {starters && (
+        <FlowStarters
+          onClose={() => setStarters(false)}
+          onAdded={(name) => {
+            setStarters(false);
+            setNotice({ tone: 'info', text: t('agents.flows.starter.added', { name }) });
+            reload();
+          }}
+        />
       )}
 
       <Dialog open={editing !== null} onOpenChange={(open) => { if (!open) closeEditor(); }}>

@@ -127,6 +127,82 @@ fn definition() -> Value {
     }})
 }
 
+/// By hand, against a real model server: the ready-made workflows run end to end. It uses the model
+/// that is already loaded and never loads one.
+///
+///     NOEVIA_TEST_ROUTER=http://host:port/v1 NOEVIA_TEST_DEFINITIONS=starters.json \\
+///       cargo test -p noevia-server --test flows -- --ignored --nocapture
+///
+/// The file is what the web test writes with `NOEVIA_WRITE_STARTERS`.
+#[tokio::test]
+#[ignore = "needs a model server"]
+async fn the_ready_made_workflows_run_on_a_real_model() {
+    let router = std::env::var("NOEVIA_TEST_ROUTER").expect("NOEVIA_TEST_ROUTER");
+    let file = std::env::var("NOEVIA_TEST_DEFINITIONS").expect("NOEVIA_TEST_DEFINITIONS");
+    let definitions: Vec<Value> =
+        serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path());
+    let dir_s = dir.path().to_string_lossy().to_string();
+    let cfg = Config::from_lookup(|k| match k {
+        "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".to_string()),
+        "UI_DATA_DIR" => Some(dir_s.clone()),
+        "NOEVIA_FEATURE_NATIVE_WORKFLOWS" | "NOEVIA_AGENTS_FEED" => Some("1".to_string()),
+        "MODEL_MANAGER_KIND" => Some("llamacpp".to_string()),
+        "MODEL_MANAGER_BASE_URL" => Some(router.clone()),
+        _ => None,
+    })
+    .unwrap();
+    let app = App::new(cfg);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = serve(listener, app, Limits::default(), std::future::pending()).await;
+    });
+    let mut failed = 0;
+    for definition in definitions {
+        let new = json!({ "definition": definition });
+        let (st, body) = send(addr, "POST", "/api/flows", Some(ADMIN), Some(&new), true).await;
+        assert_eq!(st, 201, "{body}");
+        let run = format!("/api/flows/{}/run", body["id"].as_str().unwrap());
+        let zone = json!({ "timezone": "America/New_York" });
+        let (st, body) = send(addr, "POST", &run, Some(ADMIN), Some(&zone), true).await;
+        assert_eq!(st, 202, "{body}");
+        let one = format!("/api/flows/runs/{}", body["runId"].as_str().unwrap());
+        let started = std::time::Instant::now();
+        let detail = loop {
+            let (_, detail) = send(addr, "GET", &one, Some(ADMIN), None, true).await;
+            let state = detail["run"]["state"].as_str().unwrap_or("").to_string();
+            if !matches!(state.as_str(), "queued" | "running") {
+                break detail;
+            }
+            assert!(started.elapsed() < Duration::from_secs(600), "{detail}");
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        };
+        println!(
+            "=== {} · {} · {:.1}s",
+            definition_name(&new),
+            detail["run"]["state"],
+            started.elapsed().as_secs_f64()
+        );
+        for step in detail["steps"].as_array().into_iter().flatten() {
+            let text = step["error"].as_str().or(step["output"].as_str());
+            println!(
+                "--- {} {}: {}",
+                step["name"],
+                step["state"],
+                text.unwrap_or("").chars().take(900).collect::<String>()
+            );
+        }
+        failed += usize::from(detail["run"]["state"] != "succeeded");
+    }
+    assert_eq!(failed, 0, "see the output above");
+}
+
+fn definition_name(new: &Value) -> &str {
+    new["definition"]["name"].as_str().unwrap_or("")
+}
+
 #[tokio::test]
 async fn flows_are_admin_only_saved_run_and_kept_with_step_results() {
     let dir = tempfile::tempdir().unwrap();
