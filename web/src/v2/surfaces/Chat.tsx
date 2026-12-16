@@ -20,7 +20,7 @@ import { replyWaitLine } from '../lib/queue-words';
 import { toolLabel } from '../../shared/tool-copy';
 import { keyLeavesEnd, wheelLeavesEnd, touchLeavesEnd, TOUCH_SLOP, reconcileScroll } from '../../shared/scroll-away';
 import { t as sharedT } from '../../shared/i18n';
-import { engineMetricsLine, statsLine } from '../lib/reply-stats';
+import { replyFooterLine } from '../lib/reply-stats';
 import { Later, lazyNamed } from '../shell/lazy';
 const TaskCard = lazyNamed(() => import('../components/TaskCard'), 'TaskCard');
 const PageSaveCard = lazyNamed(() => import('../components/PageSaveCard'), 'PageSaveCard');
@@ -285,7 +285,7 @@ function cardAnnouncement(t: Translate, spec: unknown): string {
   if (types.includes('table')) return t('chat.genui.announce.table');
   return t('chat.genui.announce.card');
 }
-function AssistantMessage({ m, prev, last, chat, project, resetModel }: { m: Message; prev?: Message; last: boolean; chat: ChatApi; project?: Project | null; /** #223: takes this chat's own model choice away (shown when the server refused it). */ resetModel?: () => void }) {
+function AssistantMessage({ m, prev, last, chat, project, resetModel, contextLimit }: { m: Message; prev?: Message; last: boolean; chat: ChatApi; project?: Project | null; /** #223: takes this chat's own model choice away (shown when the server refused it). */ resetModel?: () => void; contextLimit?: number | null }) {
   const t = useT();
   const openSettings = useContext(ShellContext)?.openSettings;
   const live = last && chat.streaming;
@@ -388,9 +388,10 @@ function AssistantMessage({ m, prev, last, chat, project, resetModel }: { m: Mes
         </small>
       )}
       {!live && (() => {
-        const metricsInfo = engineMetricsLine(m);
-        const replyInfo = [m.senderLabel ? senderLabelText(t, m.senderLabel) : '', statsLine(m)].filter(Boolean).join(' · ');
-        const fullInfo = [replyInfo, metricsInfo].filter(Boolean).join(' · ');
+        const fullInfo = replyFooterLine(m, {
+          senderLabel: m.senderLabel ? senderLabelText(t, m.senderLabel) : '',
+          contextLimit,
+        });
         return (
           <div className="flex min-w-0 items-center gap-1 opacity-0 transition-opacity duration-fast group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100 max-md:opacity-100">
             {m.content && <CopyButton text={m.content} />}
@@ -768,7 +769,7 @@ export function ChatSurface() {
                       )}
                     </div>
                   ) : (
-                    <AssistantMessage key={m.id} m={m} prev={messages[i - 1]?.role === 'user' ? messages[i - 1] : undefined} last={i === messages.length - 1} chat={chat} project={project} resetModel={modelChoice.enabled && modelChoice.choice ? modelChoice.clear : undefined} />
+                    <AssistantMessage key={m.id} m={m} prev={messages[i - 1]?.role === 'user' ? messages[i - 1] : undefined} last={i === messages.length - 1} chat={chat} project={project} resetModel={modelChoice.enabled && modelChoice.choice ? modelChoice.clear : undefined} contextLimit={context.view?.meter.limit ?? null} />
                   ));
                 })()}
                 <WaitingApproval chat={chat} />
