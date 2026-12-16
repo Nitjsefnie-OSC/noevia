@@ -32,8 +32,9 @@ pub const IDLE_MS: u64 = 10 * 365 * 24 * 60 * 60 * 1000;
 /// - agy: Google's sign-in and token endpoints and the Antigravity service hosts. Checked live in the release gate
 ///   (row R-AGY-HOSTS): the proxy logs every refused host, and a missing one is added here by a reviewed change.
 ///   `www.googleapis.com` is left out: the live sign-in used `oauth2.googleapis.com` only.
-/// - codex: OpenAI's sign-in host only. `login --device-auth`, `login status` and `logout` reach nothing else (the
-///   device-code, token and refresh endpoints are all under auth.openai.com). Turns are not in this slice.
+/// - codex: OpenAI's sign-in host (`login --device-auth`, `login status`, `logout`, token refresh) and, for turns,
+///   `chatgpt.com`, the only host the pinned build dialled for a signed-in turn with analytics and metrics off. Never
+///   `api.openai.com`, the API a signed-out codex would fall back to.
 pub fn hosts(cli: Cli) -> &'static [&'static str] {
     match cli {
         Cli::Claude => &[
@@ -49,7 +50,7 @@ pub fn hosts(cli: Cli) -> &'static [&'static str] {
             "antigravity.google",
         ],
         Cli::Freebuff => &[],
-        Cli::Codex => &["auth.openai.com"],
+        Cli::Codex => &["auth.openai.com", "chatgpt.com"],
     }
 }
 
@@ -174,7 +175,7 @@ mod tests {
         assert!(hosts(Cli::Claude).contains(&"api.anthropic.com"));
         assert!(hosts(Cli::Agy).contains(&"accounts.google.com"));
         assert!(hosts(Cli::Freebuff).is_empty());
-        assert_eq!(hosts(Cli::Codex), &["auth.openai.com"]);
+        assert_eq!(hosts(Cli::Codex), &["auth.openai.com", "chatgpt.com"]);
         for (i, a) in Cli::ALL.iter().enumerate() {
             for b in Cli::ALL.iter().skip(i + 1) {
                 for h in hosts(*a) {

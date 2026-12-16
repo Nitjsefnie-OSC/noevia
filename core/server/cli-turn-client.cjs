@@ -1,40 +1,60 @@
 'use strict';
-// ── The account's Claude subscription in chats (sign-in slice 3c) ───────────
-// A chat whose provider is the `claude-cli` row runs its turn in the person's own signed-in Claude Code, through the
+// ── The account's own subscriptions in chats (sign-in slice 3c) ─────────────
+// A chat whose provider is the `claude-cli` or `codex-cli` row runs its turn in the person's own signed-in Claude Code
+// or Codex, through the
 // Rust front's CLI runner (cli_provider_routes.rs `internal_turn`, POST /v1/cli/turn on the internal store listener:
-// 127.0.0.1:NOEVIA_PROJECT_STORE_PORT, header x-noevia-store-token). The row is never stored: the Rust provider
-// listing adds it for an account signed in to Claude while cliSignIn and cliTurns are on, and getProvider
+// 127.0.0.1:NOEVIA_PROJECT_STORE_PORT, header x-noevia-store-token). The rows are never stored: the Rust provider
+// listing adds one for an account signed in to that subscription while cliSignIn and cliTurns are on, and getProvider
 // (providers.cjs) answers it by id.
 //
-// fetchFor(ownerId) returns a fetch-shaped function that takes the /chat/completions body the chat loop builds and
+// fetchFor(ownerId, {providerId}) returns a fetch-shaped function that takes the /chat/completions body the chat loop builds and
 // answers in /chat/completions shape (streamed SSE chunks or one JSON completion), as chatgpt-oauth.cjs does.
 // Only the last message the person typed is sent: no system prompt, memory, earlier messages, tool definitions or
 // Diary text reach the CLI (each turn starts fresh for now). The caller's abort signal reaches the Rust front, which
 // cancels the turn in the runner. Owner-started only: chat.cjs calls this for the signed-in person's own chat.
 
-const KIND = 'claude-cli';
 const PROVIDER_ID = 'claude-cli';
-// Never resolvable (RFC 2606 `.invalid`): if any path ever used this row with a plain fetch, nothing would leave.
-const BASE_URL = 'http://claude-cli.invalid/v1';
+const CODEX_PROVIDER_ID = 'codex-cli';
+// Each row's id is also its kind. `cli` is the runner's name for the program; `app` and `name` are what people read.
+const ROWS = {
+  [PROVIDER_ID]: { cli: 'claude', label: 'Claude (your subscription)', name: 'Claude', app: 'Claude Code', subscription: 'Claude subscription' },
+  [CODEX_PROVIDER_ID]: { cli: 'codex', label: 'ChatGPT via Codex (your subscription)', name: 'ChatGPT', app: 'Codex', subscription: 'ChatGPT subscription' },
+};
+const rowFor = (id) => (typeof id === 'string' && Object.hasOwn(ROWS, id) ? ROWS[id] : null);
+// Never resolvable (RFC 2606 `.invalid`): if any path ever used a row with a plain fetch, nothing would leave.
+const baseUrlFor = (id) => `http://${id}.invalid/v1`;
+const BASE_URL = baseUrlFor(PROVIDER_ID);
 
-const isCliTurnProvider = (provider) => !!provider && (provider.kind === KIND || provider.id === PROVIDER_ID);
+/** The reserved id of the row a provider is, or null. */
+const cliTurnId = (provider) => (!provider ? null : rowFor(provider.kind) ? provider.kind : rowFor(provider.id) ? provider.id : null);
+const isCliTurnProvider = (provider) => cliTurnId(provider) !== null;
+/** "Claude subscription" or "ChatGPT subscription", for the messages chat.cjs writes. */
+const subscriptionName = (provider) => (rowFor(cliTurnId(provider)) || ROWS[PROVIDER_ID]).subscription;
 
-/** The row getProvider answers for the id: external, private, no key, no reachable endpoint. */
-function providerRow() {
-  return { id: PROVIDER_ID, kind: KIND, label: 'Claude (your subscription)', baseUrl: BASE_URL, apiKey: '', defaultModel: '', shared: false, external: true };
+/** The row getProvider answers for a reserved id (null for any other, including none): external, private, no key, no reachable endpoint. */
+function providerRow(id) {
+  const row = rowFor(id);
+  if (!row) return null;
+  return { id, kind: id, label: row.label, baseUrl: baseUrlFor(id), apiKey: '', defaultModel: '', shared: false, external: true };
 }
 
 function errorResponse(status, message) {
   return new Response(JSON.stringify({ error: { message } }), { status, headers: { 'content-type': 'application/json' } });
 }
 
-const REFUSALS = {
-  400: 'Claude could not take this message.',
-  401: 'Claude turns are not set up on this server.',
-  404: 'Claude turns are turned off on this server. Choose another provider in the model popup.',
-  409: 'Claude Code is not installed on this server.',
-  429: 'Claude is busy with another turn. Try again in a moment.',
-  503: 'Claude cannot be reached from this server right now.',
+const refusals = ({ name, app }) => ({
+  400: `${name} could not take this message.`,
+  401: `${name} turns are not set up on this server.`,
+  404: `${name} turns are turned off on this server. Choose another provider in the model popup.`,
+  409: `${app} is not installed on this server.`,
+  429: `${name} is busy with another turn. Try again in a moment.`,
+  503: `${name} cannot be reached from this server right now.`,
+});
+
+/** The runner's error events that name something the person can act on; any other kind is shown as it is. */
+const STOPPED = {
+  usage_limit: ({ name }) => `${name} has reached your plan's usage limit. Try again later.`,
+  not_signed_in: ({ name }) => `${name} is signed out. Sign in again in Settings → Providers.`,
 };
 
 /** The data payloads of an SSE byte stream, one JSON value each (comments and blank lines skipped). */
@@ -56,11 +76,11 @@ async function* sseData(body) {
 }
 
 /** The relayed turn as /chat/completions events: {content}, {finish, usage}, {error}. */
-async function* turnParts(body) {
+async function* turnParts(body, row) {
   for await (const f of sseData(body)) {
     if (f.t === 'end') {
-      if (f.error === 'too_long') yield { error: 'Claude ran too long and was stopped.' };
-      else if (f.error) yield { error: 'The Claude turn was interrupted.' };
+      if (f.error === 'too_long') yield { error: `${row.name} ran too long and was stopped.` };
+      else if (f.error) yield { error: `The ${row.name} turn was interrupted.` };
       return;
     }
     if (f.t !== 'turn' || !f.ev || typeof f.ev !== 'object') continue;
@@ -68,12 +88,15 @@ async function* turnParts(body) {
     if (ev.type === 'text' && typeof ev.text === 'string') yield { content: ev.text };
     else if (ev.type === 'result') {
       const u = ev.usage && typeof ev.usage === 'object' ? ev.usage : {};
-      // The sidecar reports {input, output} (turn-claude.mjs).
+      // The runner reports {input, output} for both programs.
       yield { finish: 'stop', usage: { prompt_tokens: Number(u.input ?? u.input_tokens) || 0, completion_tokens: Number(u.output ?? u.output_tokens) || 0 } };
-    } else if (ev.type === 'error') yield { error: `Claude stopped: ${String(ev.kind || 'error').slice(0, 80)}` };
+    } else if (ev.type === 'error') {
+      const kind = String(ev.kind || 'error').slice(0, 80);
+      yield { error: Object.hasOwn(STOPPED, kind) ? STOPPED[kind](row) : `${row.name} stopped: ${kind}` };
+    }
   }
   // The front's stream ended with no end frame (it restarted, or the connection dropped): an error, never a silent end.
-  yield { error: 'The Claude turn was interrupted.' };
+  yield { error: `The ${row.name} turn was interrupted.` };
 }
 
 function chunk(id, model, delta, finish, usage) {
@@ -89,17 +112,20 @@ function chunk(id, model, delta, finish, usage) {
  * session cookie, which the front checks again (owner-started only, H1). One turn per chat request: a second call
  * (a retry, a tool round, a summary) is refused, so it can never start another turn.
  */
-function fetchFor(ownerId, { prompt, cookie = '', env = process.env, fetchImpl = fetch } = {}) {
+function fetchFor(ownerId, { providerId = PROVIDER_ID, prompt, cookie = '', env = process.env, fetchImpl = fetch } = {}) {
+  const row = rowFor(providerId);
+  if (!row) throw new Error('not a subscription row');
+  const REFUSALS = refusals(row);
   let used = false;
   return async function cliTurnFetch(url, init = {}) {
     let pathname = '';
     try { pathname = new URL(String(url)).pathname; } catch { /* checked below */ }
-    if (!/\/chat\/completions$/.test(pathname)) return errorResponse(404, 'Only chats are available through your Claude subscription.');
+    if (!/\/chat\/completions$/.test(pathname)) return errorResponse(404, `Only chats are available through your ${row.subscription}.`);
     let body;
     try { body = JSON.parse(String(init.body || '')); } catch { return errorResponse(400, 'The chat request was not valid JSON.'); }
     if (!body || typeof body !== 'object') return errorResponse(400, 'The chat request was not valid JSON.');
-    if (typeof prompt !== 'string' || !prompt.trim()) return errorResponse(400, 'Type a message for Claude.');
-    if (used) return errorResponse(409, 'This message already went to Claude. Send a new message to ask again.');
+    if (typeof prompt !== 'string' || !prompt.trim()) return errorResponse(400, `Type a message for ${row.name}.`);
+    if (used) return errorResponse(409, `This message already went to ${row.name}. Send a new message to ask again.`);
     const port = Number(env.NOEVIA_PROJECT_STORE_PORT);
     const token = String(env.NOEVIA_PROJECT_STORE_TOKEN || '');
     if (!ownerId || !Number.isInteger(port) || port < 1 || port > 65535 || token.length < 32) return errorResponse(503, REFUSALS[503]);
@@ -109,16 +135,17 @@ function fetchFor(ownerId, { prompt, cookie = '', env = process.env, fetchImpl =
       r = await fetchImpl(`http://127.0.0.1:${port}/v1/cli/turn`, {
         method: 'POST', redirect: 'error', signal: init.signal,
         headers: { 'content-type': 'application/json', 'x-noevia-store-token': token, ...(typeof cookie === 'string' && cookie ? { cookie } : {}) },
-        body: JSON.stringify({ userId: String(ownerId), prompt }),
+        // The front takes "claude" when no program is named, so only Codex names one.
+        body: JSON.stringify({ userId: String(ownerId), prompt, ...(row.cli === 'claude' ? {} : { cli: row.cli }) }),
       });
     } catch (e) {
       if (init.signal?.aborted) throw e;
       return errorResponse(503, REFUSALS[503]);
     }
-    if (!r.ok || !r.body) return errorResponse(r.status >= 400 ? r.status : 502, REFUSALS[r.status] || 'Claude did not answer.');
-    const model = typeof body.model === 'string' && body.model ? body.model.slice(0, 80) : PROVIDER_ID;
+    if (!r.ok || !r.body) return errorResponse(r.status >= 400 ? r.status : 502, REFUSALS[r.status] || `${row.name} did not answer.`);
+    const model = typeof body.model === 'string' && body.model ? body.model.slice(0, 80) : providerId;
     const id = `chatcmpl-cli-${Date.now().toString(36)}`;
-    const parts = turnParts(r.body);
+    const parts = turnParts(r.body, row);
     if (body.stream === true) {
       const enc = new TextEncoder();
       const stream = new ReadableStream({
@@ -148,4 +175,4 @@ function fetchFor(ownerId, { prompt, cookie = '', env = process.env, fetchImpl =
   };
 }
 
-module.exports = { KIND, PROVIDER_ID, BASE_URL, isCliTurnProvider, providerRow, fetchFor };
+module.exports = { PROVIDER_ID, CODEX_PROVIDER_ID, BASE_URL, cliTurnId, isCliTurnProvider, subscriptionName, providerRow, fetchFor };
