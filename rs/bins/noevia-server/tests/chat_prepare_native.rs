@@ -4499,3 +4499,46 @@ async fn per_request_sampling_precedence_and_project_unchanged() {
     assert_eq!(sent2["top_p"].as_f64(), Some(0.9));
     assert!(sent2.get("seed").is_none());
 }
+
+/// noevia#4074: a chat's subscription or provider pick (`source` + `model`) is core's turn, which runs it under the project
+/// provider's rules or refuses it. It is never answered here by another model, and no routing mode holds it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_provider_pick_goes_to_node_and_never_falls_back_to_auto() {
+    const PICKS: [&str; 3] = [
+        r#"{"source":"provider:remote","model":"vendor/m-1"}"#,
+        r#"{"routing":"manual","source":"cli:claude-cli","model":"claude-cli","effort":"high"}"#,
+        r#"{"source":"provider:gone","model":"good"}"#,
+    ];
+    let on = per_chat_front(true).await;
+    for project in [None, Some("pb")] {
+        for fields in PICKS {
+            let r = deferred_turn(&on, project, "{}", fields).await;
+            assert_eq!(r.choice_header.as_deref(), Some("1"), "{project:?} {fields}");
+            let sent: serde_json::Value = serde_json::from_str(fields).unwrap();
+            assert_eq!(r.body["model"], sent["model"], "{project:?} {fields}");
+            assert_eq!(r.body["source"], sent["source"], "{project:?} {fields}");
+            assert!(
+                on.engine.chat_requests.lock().unwrap().is_empty(),
+                "{project:?} {fields}: the engine here answered"
+            );
+        }
+    }
+    // Under a mode that may route to the cloud a gone local model is refused (noevia#3556); a provider pick is not
+    // a local model, so it is relayed.
+    for mode in ["hybrid", "cloud"] {
+        let on = gone_pick_front(mode).await;
+        for fields in PICKS {
+            on.node.hits.lock().unwrap().clear();
+            let (st, body) = per_chat_turn(&on, Some("prm"), fields).await;
+            assert_eq!(st, 503, "{mode} {fields}: {body}");
+            assert!(!on.node.hits.lock().unwrap().is_empty(), "{mode} {fields}");
+        }
+    }
+    // Switch off: the field is not read, and the turn is answered here as it always was.
+    let off = per_chat_front(false).await;
+    off.node.hits.lock().unwrap().clear();
+    let (st, sse) = per_chat_turn(&off, None, PICKS[0]).await;
+    assert_eq!(st, 200, "{sse}");
+    assert!(off.node.hits.lock().unwrap().is_empty());
+    assert_eq!(streamed_model(&off), "good");
+}

@@ -429,6 +429,10 @@ function createChatHandler({
     const modelChoice = require('./chat-model-choice.cjs');
     let chatChoice = modelChoice.fromTurn(body, require('./rust-chat-turn.cjs').relayedChoice(req));
     if (chatChoice.kind === 'invalid') return json(res, 400, modelChoice.invalidAnswer());
+    // noevia#4074: the chat picked a provider's model (`provider:<row>/<model>`), not one served on this box.
+    const pick = chatChoice.pick || null;
+    // The chat's own effort (noevia#4074), kept even where the model choice below changes.
+    const turnEffort = chatChoice.effort || null;
     // Per-request sampling overrides (issue #3797): top-level temperature/top_k/top_p/seed for this turn only.
     const chatSampling = require('./chat-sampling.cjs');
     const reqSampling = chatSampling.parse(body);
@@ -991,7 +995,7 @@ function createChatHandler({
     // (`model_gone`, as the native path does). An unreadable catalogue cannot say it is gone, so the model stays. An
     // embedding/reranking model is not "gone": it keeps its 409 below.
     let chatGone = null;
-    if (chatChoice.kind === 'manual') {
+    if (chatChoice.kind === 'manual' && !pick) {
       let cat = null;
       try { cat = await servedCatalogue(); } catch { cat = null; }
       if (Array.isArray(cat)) {
@@ -1006,8 +1010,9 @@ function createChatHandler({
       }
     }
     // Projects without a provider field use the configured default provider.
-    // A chat's own model or Auto runs on this box's engine, whatever provider its project names.
-    const projectProvider = chatChoice.kind !== 'inherit' ? undefined : project?.provider === 'lemonade' ? DEFAULT_PROVIDER_ID : project?.provider;
+    // A chat's own model or Auto runs on this box's engine, whatever provider its project names; a chat's provider
+    // pick runs on that provider, under every rule a project on it has.
+    const projectProvider = pick ? pick.rowId : chatChoice.kind !== 'inherit' ? undefined : project?.provider === 'lemonade' ? DEFAULT_PROVIDER_ID : project?.provider;
     // Auto is the default, so Auto without Fast/Smart roles behaves as Manual rather than refusing.
     //
     // A free chat (no project at all — nobody has opened its per-chat model popup yet, so there
@@ -1117,6 +1122,12 @@ function createChatHandler({
     // External providers (#447, provider-egress.cjs): Diary text never goes to one, and a
     // ChatGPT connection is private to the account that made it and needs the feature flag.
     const egress = require('./provider-egress.cjs');
+    if (pick) {
+      const refused = modelChoice.pickRefusal({ pick, provider, defaultProviderId: DEFAULT_PROVIDER_ID, device: !!authn?.device, service: serviceTurn,
+        cliTurn: require('./cli-turn-client.cjs').isCliTurnProvider(provider),
+        signIn: require('./cli-turn-client.cjs').isCliTurnProvider(provider) || require('./chatgpt-oauth.cjs').isChatGptProvider(provider) });
+      if (refused) return json(res, refused.status, { error: refused.error });
+    }
     let externalProvider = egress.isExternalProvider(provider);
     // #1587: a provider off this box gets the day without the server's time-zone name (where the server is).
     if (offBoxTurn({ externalProvider, routeTarget, provider, DEFAULT_PROVIDER_ID })) {
@@ -1291,7 +1302,7 @@ function createChatHandler({
     // caveat in src/model-guidance.ts).
     // A chat's own model that is served here (or by a chat role's machine, #1849) must be a chat model, or the turn is
     // refused with a fixed code; one that is not served never gets here (it fell back to Auto above).
-    if (chatChoice.kind === 'manual') {
+    if (chatChoice.kind === 'manual' && !pick) {
       let catalogue = null;
       try { catalogue = await servedCatalogue(); } catch { catalogue = null; }
       const entry = Array.isArray(catalogue) ? catalogue.find((m) => m && m.name === model) : null;
@@ -1549,14 +1560,15 @@ function createChatHandler({
     const upstreamHeaders = providerHeaders(provider);
     // #1788: an Automatic turn routed Fast (after any move to a tool-capable role above) runs at Low, but only when the
     // effort is the account default: a project's own reasoningEffort is an explicit choice and is kept.
-    const resolvedEffort = reasoningEffort.resolveEffort(project, authService?.db?.prepare("SELECT value FROM settings WHERE key='reasoning_effort_default'").get()?.value);
-    const effort = reasoningEffort.validEffort(project?.reasoningEffort) ? resolvedEffort
+    const effortFrom = turnEffort ? { ...project, reasoningEffort: turnEffort } : project;
+    const resolvedEffort = reasoningEffort.resolveEffort(effortFrom, authService?.db?.prepare("SELECT value FROM settings WHERE key='reasoning_effort_default'").get()?.value);
+    const effort = reasoningEffort.validEffort(effortFrom?.reasoningEffort) ? resolvedEffort
       : reasoningEffort.effortForRoute(resolvedEffort, wantsAuto ? routedRole : null);
     // #1788 reopen: Low still let gemma-4 think for ~28 s on "hi" (about 11 tok/s: even the 512-token cap is ~45 s). An
     // Automatic turn routed Fast at the account-default effort runs with thinking OFF on the local engine, through the
     // template switch the describe call uses (enable_thinking: false; gemma-4 and Qwen3/3.5 templates read it, others
     // ignore it). An explicit project effort, Smart, Code and explicit picks keep their thinking.
-    const fastThinkingOff = reasoningEffort.fastRouteThinkingOff({ auto: wantsAuto, routedRole, projectEffort: project?.reasoningEffort })
+    const fastThinkingOff = reasoningEffort.fastRouteThinkingOff({ auto: wantsAuto, routedRole, projectEffort: effortFrom?.reasoningEffort })
       && ((provider.id === DEFAULT_PROVIDER_ID && typeof reasoningEffort.localEngine === 'function' && reasoningEffort.localEngine(provider)) || !!provider.machine);
     const thinkingOffFields = fastThinkingOff ? { chat_template_kwargs: { enable_thinking: false } } : {};
     // Task-aware sampling presets (issue #194): applied only when the operator has not turned

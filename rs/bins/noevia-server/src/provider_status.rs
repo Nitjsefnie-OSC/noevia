@@ -200,6 +200,30 @@ pub(crate) fn with_model_prefs(entry: JValue, prefs: &JValue) -> JValue {
     JValue::Obj(items)
 }
 
+/// noevia#4074: `entry` as one a chat may pick from: its `chatSource`, and `pickable: true` on every chat model
+/// that has not failed and whose id can be sent. The row is checked by the caller.
+pub(crate) fn with_chat_source(entry: JValue) -> JValue {
+    let entry = provider_routes::marked_chat_source(entry);
+    let JValue::Obj(mut items) = entry else {
+        return entry;
+    };
+    for (key, value) in &mut items {
+        if key != "models" {
+            continue;
+        }
+        let JValue::Arr(models) = value else { continue };
+        for model in models.iter_mut() {
+            let usable = model.get("kind").as_str() == Some("chat")
+                && !matches!(model.get("failed"), JValue::Bool(true))
+                && crate::gateway::provider_model_ok(&or_empty(model.get("id")));
+            if let (true, JValue::Obj(fields)) = (usable, model) {
+                fields.push((provider_routes::PICKABLE.to_owned(), JValue::Bool(true)));
+            }
+        }
+    }
+    JValue::Obj(items)
+}
+
 /// An upstream-reported version, as shown to the UI: control characters dropped, trimmed, and at
 /// most [`VERSION_MAX`] characters; empty reads as none.
 const VERSION_MAX: usize = 64;
@@ -375,14 +399,24 @@ pub async fn status_for_caller(
         } else {
             provider_model_prefs::for_provider(&user_prefs, &id)
         };
+        let pickable =
+            app.config.per_chat_model && provider_routes::pickable_row(&row, &default_id);
+        let shown = |status: &CachedStatus| {
+            let entry = with_model_prefs(status.to_json(), prefs);
+            if pickable && status.status == "ready" {
+                with_chat_source(entry)
+            } else {
+                entry
+            }
+        };
         if let Some(cached) = app.provider_status.get(owner_key, &id) {
-            out.push(with_model_prefs(cached.to_json(), prefs));
+            out.push(shown(&cached));
             continue;
         }
         let owner_admin = if shared { true } else { admin };
         let probed = probe_row(app, Some(user), owner_admin, &row, is_default).await;
         app.provider_status.insert(owner_key, &id, probed.clone());
-        out.push(with_model_prefs(probed.to_json(), prefs));
+        out.push(shown(&probed));
     }
     JValue::obj([("providers", JValue::Arr(out))])
 }

@@ -1295,6 +1295,11 @@ pub async fn held_pick(app: &Arc<App>, user: &str, bytes: &[u8]) -> Option<HeldP
         return None;
     }
     let pick = relayed_pick(bytes)?;
+    // noevia#4074: a subscription's or provider's model is not a local one to fall back from; core runs it or
+    // refuses it, never Auto.
+    if pick.sourced {
+        return None;
+    }
     // A Diary turn is kept on this box by core whatever the mode.
     if pick
         .turn
@@ -1330,6 +1335,8 @@ struct RelayedPick {
     turn: JValue,
     /// False when one of those three could not be held here.
     whole: bool,
+    /// The body's `source` names something other than this box.
+    sourced: bool,
 }
 
 /// The pick of a relayed body, read as core reads it (`JSON.parse` of the bytes decoded with
@@ -1348,6 +1355,8 @@ fn relayed_pick(bytes: &[u8]) -> Option<RelayedPick> {
             .map(|f| f.value.as_str())
             .filter(|v| *v != "null")
     };
+    // Anything written there but "local": the turn is not for a model of this box.
+    let sourced = written("source").is_some_and(|v| v != "\"local\"");
     let model = wtf16::parse(written("model")?)
         .ok()
         .and_then(|v| v.as_str().map(str::to_owned));
@@ -1364,6 +1373,7 @@ fn relayed_pick(bytes: &[u8]) -> Option<RelayedPick> {
         model,
         turn: JValue::Obj(turn),
         whole,
+        sourced,
     })
 }
 
@@ -1850,6 +1860,10 @@ async fn serve(
     } else {
         Choice::Inherit
     };
+    // noevia#4074: a subscription's or provider's model is not one this box serves; core runs the turn (or refuses it).
+    if choice == Choice::Source {
+        return Outcome::Defer("provider");
+    }
     // Looped Depth: `loop_depth` / `looped` / `loop_cd_omega` are read on every turn (a wrong type or range is
     // a 400, like a wrong model choice); they reach the engine only through `loop_adapter::resolve` below.
     let loop_ask = match loop_adapter::parse(&body) {
@@ -2224,6 +2238,7 @@ async fn serve(
         // not set up (no roles saved) it is an inherited Auto's turn: the manual default answers (the
         // project's own model is not what the chat chose), never a 400.
         Choice::Auto => roles.truthy(),
+        Choice::Source => return Outcome::Defer("provider"),
         Choice::Manual(m) => {
             // The same guard, and the same 409, as a project's manual model.
             if let Some(refusal) = non_chat_model_refusal(app, catalogue.as_ref(), m) {
@@ -2993,8 +3008,16 @@ async fn serve(
 
     // 6. Effort, thinkingOff, sampling, upstreamUrl, limitScope, chat & turn metadata.
     let project_ref = project_for_prep.unwrap_or(&JValue::Null);
-    let project_effort = project_ref.get("reasoningEffort");
-    let resolved_effort = effort::resolve_effort(project_ref, &effort_default);
+    // The chat's own effort (noevia#4074) stands over the project's; read only with the per-chat switch.
+    let turn_effort;
+    let effort_from = if app.config.per_chat_model && effort::valid_effort(body.get("effort")) {
+        turn_effort = JValue::obj([("reasoningEffort", body.get("effort").clone())]);
+        &turn_effort
+    } else {
+        project_ref
+    };
+    let project_effort = effort_from.get("reasoningEffort");
+    let resolved_effort = effort::resolve_effort(effort_from, &effort_default);
     let role_str = routed_role.map(Role::as_str);
     let chosen_effort = if effort::valid_effort(project_effort) {
         resolved_effort

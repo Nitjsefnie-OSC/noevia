@@ -258,7 +258,22 @@ fn choice_model(v: &JValue) -> Option<&str> {
         .filter(|m| !m.is_empty() && m.encode_utf16().count() <= CHAT_MODEL_MAX)
 }
 
-/// Per-chat model choice (`perChatModel`): the `routing` and `model` an incoming meta carries. A
+/// noevia#4074: where the chat's model is: "local" (this box), `cli:<row>` or `provider:<row>`.
+fn choice_source(v: &JValue) -> Option<&str> {
+    v.as_str().filter(|s| {
+        *s == "local"
+            || s.strip_prefix("cli:")
+                .or_else(|| s.strip_prefix("provider:"))
+                .is_some_and(|row| !row.is_empty() && row.len() <= 64)
+    })
+}
+
+/// noevia#4074: a chat's own reasoning effort.
+fn choice_effort(v: &JValue) -> Option<&str> {
+    v.as_str().filter(|e| ["default", "low", "high"].contains(e))
+}
+
+/// Per-chat model choice (`perChatModel`): the `routing`, `model`, `source` and `effort` an incoming meta carries. A
 /// valid value is kept; a JSON `null` is kept as the "clear" marker [`keep_choice`] reads; anything
 /// else (an unknown routing, a non-string or over-long model) is left out, as a non-boolean
 /// `forceLocal` is, so the stored choice stands.
@@ -266,6 +281,8 @@ fn incoming_choice(c: &JValue, meta: &mut Vec<(String, JValue)>) {
     for (key, valid) in [
         ("routing", choice_routing(c.get("routing")).is_some()),
         ("model", choice_model(c.get("model")).is_some()),
+        ("source", choice_source(c.get("source")).is_some()),
+        ("effort", choice_effort(c.get("effort")).is_some()),
     ] {
         if valid {
             meta.push((key.to_string(), c.get(key).clone()));
@@ -313,7 +330,35 @@ fn keep_choice(next: &mut JValue, current: Option<&JValue>, chat: &JValue) {
     if routing.is_none() {
         model = None;
     }
-    for (key, value) in [("routing", routing), ("model", model)] {
+    // noevia#4074: the source belongs to the model: a model saved without one that differs from the stored one is
+    // local, so a source never sticks to another model. "local" is not stored.
+    let source_in = choice_source(chat.get("source")).map(str::to_owned);
+    let source_clear = has(chat, "source") && chat.get("source") == &JValue::Null;
+    let kept_model = model_in
+        .as_deref()
+        .is_none_or(|m| stored("model").and_then(choice_model) == Some(m));
+    let source = match source_in {
+        _ if model.is_none() || source_clear => None,
+        Some(s) => Some(s),
+        None if kept_model => stored("source")
+            .and_then(choice_source)
+            .map(str::to_owned),
+        None => None,
+    }
+    .filter(|s| s != "local");
+    let effort = if has(chat, "effort") && chat.get("effort") == &JValue::Null {
+        None
+    } else {
+        choice_effort(chat.get("effort"))
+            .or_else(|| stored("effort").and_then(choice_effort))
+            .map(str::to_owned)
+    };
+    for (key, value) in [
+        ("routing", routing),
+        ("model", model),
+        ("source", source),
+        ("effort", effort),
+    ] {
         match value {
             Some(v) => store::set(next, key, JValue::Str(v)),
             None => remove(next, key),
@@ -1083,6 +1128,39 @@ mod tests {
             saved_choice(none, &format!(r#","model":"{fits}""#)),
             pair(Some("manual"), Some(&fits))
         );
+    }
+
+    /// noevia#4074: the source goes with its model; the effort is the chat's own.
+    #[test]
+    fn a_chats_source_stays_with_its_model_and_its_effort_is_kept() {
+        let stored = r#"{"id":"c1","routing":"manual","model":"m","source":"provider:p","effort":"high"}"#;
+        let after = |incoming: &str| {
+            let body = format!(r#"{{"chats":[{{"id":"c1","updatedAt":5{incoming}}}]}}"#);
+            let metas = incoming_metas_with(body.as_bytes(), false, 1, "New task", true).unwrap();
+            let next = with_kept_fields(Some(&wtf16::parse(stored).unwrap()), &metas[0], true);
+            let text = |k: &str| next.get(k).as_str().map(str::to_owned);
+            (text("model"), text("source"), text("effort"))
+        };
+        let want = |m: Option<&str>, s: Option<&str>, e: Option<&str>| {
+            (m.map(str::to_owned), s.map(str::to_owned), e.map(str::to_owned))
+        };
+        let kept = want(Some("m"), Some("provider:p"), Some("high"));
+        assert_eq!(after(""), kept);
+        // Echoing the model alone does not drop its source.
+        assert_eq!(after(r#","routing":"manual","model":"m""#), kept);
+        assert_eq!(
+            after(r#","model":"c","source":"cli:c","effort":"low""#),
+            want(Some("c"), Some("cli:c"), Some("low"))
+        );
+        // Another model saved without a source is local.
+        assert_eq!(after(r#","model":"n""#), want(Some("n"), None, Some("high")));
+        for local in [r#","source":"local""#, r#","source":null"#] {
+            assert_eq!(after(local), want(Some("m"), None, Some("high")), "{local}");
+        }
+        assert_eq!(after(r#","routing":"auto""#), want(None, None, Some("high")));
+        assert_eq!(after(r#","effort":null"#), want(Some("m"), Some("provider:p"), None));
+        // Not a source, not an effort: left out, so the stored ones stand.
+        assert_eq!(after(r#","source":"elsewhere","effort":"max""#), kept);
     }
 
     #[test]
