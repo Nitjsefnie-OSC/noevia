@@ -17,6 +17,10 @@ pub const REASONING_ONLY_NOTE: &str =
     "\n\nThe model returned reasoning without a final answer. Try again or choose another model.";
 pub const LENGTH_EMPTY_NOTE: &str =
     "The model reached its token limit before writing an answer. Try Low thinking, a shorter prompt, or another model.";
+pub const REPETITION_STOP_WARNING: &str =
+    "Stopped early because the model started repeating itself. Try again or choose another model.";
+pub const REPETITION_REASONING_WARNING: &str =
+    "Thinking started repeating itself, so the answer was requested without further reasoning.";
 pub const LENGTH_EMPTY_LOW_NOTE: &str =
     "The model reached its token limit before writing an answer. Try a shorter prompt or another model.";
 pub const CONTEXT_FULL_TEXT: &str =

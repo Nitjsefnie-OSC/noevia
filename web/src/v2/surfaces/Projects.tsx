@@ -100,7 +100,7 @@ function EditProjectDialog({ project, onClose }: { project: Project | null; onCl
         <DialogHeader><DialogTitle>{t('projects.edit.title')}</DialogTitle><DialogDescription>{t('projects.edit.desc')}</DialogDescription></DialogHeader>
         <form className="flex flex-col gap-3" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
           <label className="flex flex-col gap-1 text-sm">{t('projects.new.name')}<Input value={name} onChange={(e) => setName(e.target.value)} autoFocus maxLength={120} aria-label={t('projects.new.nameAria')} /></label>
-          <label className="flex flex-col gap-1 text-sm">{t('projects.new.goal')} <span className="text-xs text-fg-subtle">{t('projects.new.optional')}</span><Textarea value={goal} onChange={(e) => setGoal(e.target.value)} rows={3} maxLength={2000} aria-label={t('projects.new.goalAria')} className="min-h-20 rounded-md px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-brand bg-field" /></label>
+          <label className="flex flex-col gap-1 text-sm"><span>{t('projects.new.goal')} <span className="text-xs text-fg-subtle">{t('projects.new.optional')}</span></span><Textarea value={goal} onChange={(e) => setGoal(e.target.value)} rows={3} maxLength={2000} aria-label={t('projects.new.goalAria')} className="min-h-20 rounded-md px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-brand bg-field" /></label>
           <fieldset className="flex flex-col gap-1.5">
             <legend className="text-sm">{t('projects.edit.icon')}</legend>
             <div className="grid grid-cols-6 gap-1.5">
@@ -160,7 +160,7 @@ function NewProjectDialog({ open, onOpenChange, onCreated }: { open: boolean; on
         <DialogHeader><DialogTitle>{t('projects.new.title')}</DialogTitle><DialogDescription>{t('projects.new.desc')}</DialogDescription></DialogHeader>
         <form className="flex flex-col gap-3" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
           <label className="flex flex-col gap-1 text-sm">{t('projects.new.name')}<Input value={name} onChange={(e) => setName(e.target.value)} autoFocus maxLength={80} aria-label={t('projects.new.nameAria')} /></label>
-          <label className="flex flex-col gap-1 text-sm">{t('projects.new.goal')} <span className="text-xs text-fg-subtle">{t('projects.new.optional')}</span><Textarea value={goal} onChange={(e) => setGoal(e.target.value)} rows={3} aria-label={t('projects.new.goalAria')} className="min-h-20 rounded-md px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-brand bg-field" /></label>
+          <label className="flex flex-col gap-1 text-sm"><span>{t('projects.new.goal')} <span className="text-xs text-fg-subtle">{t('projects.new.optional')}</span></span><Textarea value={goal} onChange={(e) => setGoal(e.target.value)} rows={3} aria-label={t('projects.new.goalAria')} className="min-h-20 rounded-md px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-brand bg-field" /></label>
           {error && <p role="alert" className="text-sm text-danger">{error}</p>}
           <DialogFooter>
             <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>{t('common.cancel')}</Button>

@@ -76,9 +76,9 @@ export function FilePreview({ projectId, row, onClose }: { projectId: string; ro
   const t = useT();
   return (
     <Dialog open={!!row} onOpenChange={(o) => { if (!o) onClose(); }}>
-      <DialogContent aria-describedby={undefined} className="max-h-dvh overflow-y-auto sm:max-w-2xl [@media(max-height:480px)]:gap-2 [@media(max-height:480px)]:p-4 [@media(max-height:480px)]:[&>[data-slot=dialog-close]]:top-1">
+      <DialogContent aria-describedby={undefined} className="sm:max-w-2xl [@media(max-height:480px)]:gap-2">
         <DialogHeader>
-          <DialogTitle className="break-words pr-8 [@media(max-height:480px)]:text-base">{row?.label}</DialogTitle>
+          <DialogTitle className="break-words [@media(max-height:480px)]:text-base">{row?.label}</DialogTitle>
         </DialogHeader>
         {row && (row.imageSrc
           ? <img src={row.imageSrc} alt={t('projects.files.preview', { label: row.label })} className="max-h-preview-image w-full rounded-md bg-field object-contain" />

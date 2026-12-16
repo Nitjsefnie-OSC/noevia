@@ -1,5 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, ArrowDown, ArrowUp, Bot, Check, GripVertical, MessageSquare, Monitor, Moon, Palette, RotateCcw, Shield, SlidersHorizontal, Sparkles, Sun, Workflow, type LucideIcon } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  AlertTriangle, Archive, ArrowDown, ArrowUp, Bot, Brain, Check, Cpu, Database, Globe, GripVertical, HardDriveDownload, Info, Keyboard, KeyRound, LayoutDashboard,
+  MessageSquare, Monitor, Moon, Palette, PenLine, Plug, Puzzle, RotateCcw, Server, Shield, SlidersHorizontal, Smartphone, Sparkles, Sun, ToggleRight, User, Users,
+  Workflow, Wrench, type LucideIcon,
+} from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Switch } from '../components/ui/switch';
 import { Button, buttonVariants } from '../components/ui/button';
@@ -25,6 +29,12 @@ import { useIsMobile } from '../lib/use-mobile';
 
 // Each pane of Settings other than Appearance and Layout is fetched when it is first opened.
 const AccountsAiPane = lazyNamed(() => import('./AccountsAiPane'), 'AccountsAiPane');
+const ProvidersPagePane = lazyNamed(() => import('./AccountsAiPane'), 'ProvidersPagePane');
+const EnginePagePane = lazyNamed(() => import('./AccountsAiPane'), 'EnginePagePane');
+const IntegrationsPagePane = lazyNamed(() => import('./AccountsAiPane'), 'IntegrationsPagePane');
+const ServiceTokensPane = lazyNamed(() => import('./ServiceTokensPane'), 'ServiceTokensPane');
+const AccountPane = lazyNamed(() => import('./SettingsPanes'), 'AccountPane');
+const ArchivedSection = lazyNamed(() => import('./DataPane'), 'ArchivedSection');
 const AdvancedPane = lazyNamed(() => import('./SettingsPanes'), 'AdvancedPane');
 const PrivacyPane = lazyNamed(() => import('./SettingsPanes'), 'PrivacyPane');
 const FeaturesPane = lazyNamed(() => import('./AdminPanes'), 'FeaturesPane');
@@ -50,9 +60,13 @@ import {
   DEFAULT_SETTINGS_GROUP,
   SETTINGS_ADMIN_ONLY,
   SETTINGS_CONSOLIDATED_GROUPS,
+  SETTINGS_GROUPS,
+  resolveSettingsPage,
   resolveSettingsRoute,
   searchConsolidatedSettings,
+  searchSettingsPages,
   type SettingsGroupId,
+  type SettingsPageName,
 } from '../lib/settings-search';
 import { SettingCard, SettingRow } from './settings-ui';
 import { LayoutHistoryBar, LayoutImportExportSection, LayoutPresetTiles, LayoutPreview, LayoutSavedSection } from './LayoutEditor';
@@ -67,6 +81,7 @@ import '../i18n/settings';
 import { useT, type Translate, type V2Key } from '../i18n';
 import { formatCount, formatFixed } from '../i18n/format';
 import { settingsPageLabel, surfaceLabel } from '../i18n/labels';
+import { scrollPaneTo } from '../lib/scroll-pane';
 
 /** Only an administrator is offered these (the panes also render nothing for anyone else). */
 const ADMIN_ONLY = SETTINGS_ADMIN_ONLY;
@@ -78,6 +93,13 @@ const GROUP_META: Record<SettingsGroupId, { title: V2Key; subtitle: V2Key; Icon:
   appearance: { title: 'settings.cat.appearance', subtitle: 'settings.cat.appearanceSub', Icon: Palette },
   'privacy-data': { title: 'settings.cat.privacyData', subtitle: 'settings.cat.privacyDataSub', Icon: Shield },
   system: { title: 'settings.cat.system', subtitle: 'settings.cat.systemSub', Icon: SlidersHorizontal },
+};
+/** The desktop sidebar's icons. */
+const PAGE_ICONS: Record<SettingsPageName, LucideIcon> = {
+  General: SlidersHorizontal, Appearance: Palette, Layout: LayoutDashboard, Mods: Puzzle, Chat: MessageSquare, Keybindings: Keyboard, Account: User,
+  Assistant: PenLine, Memory: Brain, Privacy: Shield, 'Your data': Database, Providers: Sparkles, Engine: Cpu, Agent: Bot, Integrations: Plug,
+  Environments: Server, Devices: Smartphone, 'Web address': Globe, Members: Users, 'Service tokens': KeyRound, Features: ToggleRight,
+  Backups: HardDriveDownload, Advanced: Wrench, Archive, About: Info,
 };
 const COLOR_KEYS = { bg: 'settings.color.bg', surface: 'settings.color.surface', text: 'settings.color.text', accent: 'settings.color.accent' } as const satisfies Record<(typeof CUSTOM_KEYS)[number], V2Key>;
 /** The contrast checks (theme.ts names them in English) by the key that says them in the interface language. */
@@ -485,16 +507,6 @@ function WorkspacesJumpSection() {
   );
 }
 
-/** Scrolls the section to the top of the pane that scrolls it, and nothing else. `scrollIntoView` also moves every clipping
- *  box above that pane, which pushed the app's header and rail off screen on `#/settings/appearance#layout`. */
-function scrollPaneTo(el: Element) {
-  let pane = el.parentElement;
-  while (pane && !/(auto|scroll)/.test(getComputedStyle(pane).overflowY)) pane = pane.parentElement;
-  if (!pane) { el.scrollIntoView?.({ block: 'start' }); return; }
-  const off = el.getBoundingClientRect().top - pane.getBoundingClientRect().top;
-  if (Math.abs(off) >= 1) pane.scrollTop += off;
-}
-
 /** How long a jump waits for its section to exist, and then holds it in place while the panes above it load. */
 const ANCHOR_WAIT_MS = 2000;
 const ANCHOR_HOLD_MS = 4000;
@@ -512,10 +524,13 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
   const isAdmin = useSession().user.role === 'admin';
   const canSeePage = (c: string) => isAdmin || !(ADMIN_ONLY as readonly string[]).includes(c);
 
+  // A phone lists six groups; wider screens list every page in a sidebar and show one at a time.
   const resolved = resolveSettingsRoute(slug, isAdmin, fragment);
-  const [targetSection, setTargetSection] = useState<string | null>(() => resolved.sectionId);
+  const view = resolveSettingsPage(slug, isAdmin, fragment);
+  const arrival = isMobile ? resolved.sectionId : view.sectionId;
+  const [targetSection, setTargetSection] = useState<string | null>(() => arrival);
   const [targetNonce, setTargetNonce] = useState(0);
-  const [pendingScroll, setPendingScroll] = useState<string | null>(() => resolved.sectionId);
+  const [pendingScroll, setPendingScroll] = useState<string | null>(() => arrival);
 
   const triggerSection = (section: string | null) => {
     setTargetSection(section);
@@ -526,6 +541,11 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
   // Redirect legacy `#/settings/<old-slug>` hashes in place to their consolidated group while preserving the target section,
   // and react to `#/settings/<group>#<section>` fragment changes.
   useEffect(() => {
+    if (!isMobile) {
+      if (view.sectionId) triggerSection(view.sectionId);
+      if (view.canonical) window.location.replace(view.canonical);
+      return;
+    }
     if (resolved.redirected && resolved.groupId) {
       triggerSection(resolved.sectionId);
       // The section stays in the address, so the next read of it (and a reload) still names where to land.
@@ -533,18 +553,25 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
     } else if (resolved.sectionId) {
       triggerSection(resolved.sectionId);
     }
-  }, [slug, fragment, resolved.redirected, resolved.groupId, resolved.sectionId]);
+  }, [slug, fragment, isMobile, resolved.redirected, resolved.groupId, resolved.sectionId, view.sectionId, view.canonical]);
 
   // On a phone `#/settings` alone shows the clean 6-group home list; desktop opens Accounts & AI first.
   const onList = isMobile && !resolved.groupId;
   const activeGroup: SettingsGroupId = resolved.groupId ?? DEFAULT_SETTINGS_GROUP;
+  const viewKey: string = isMobile ? activeGroup : view.page;
+  const pageLabel = (p: SettingsPageName) => settingsPageLabel(t, p);
 
   const groupLabel = (id: SettingsGroupId) => t(GROUP_META[id].title);
   const openGroup = (id: SettingsGroupId, section: string | null = null) => {
     triggerSection(section);
     selectSettingsPage(id);
   };
+  const openPage = (page: SettingsPageName, section: string | null = null) => {
+    triggerSection(section);
+    selectSettingsPage(page);
+  };
   const openTargetPage = (pageName: string) => {
+    if (!isMobile) { openPage(pageName as SettingsPageName); return; }
     const r = resolveSettingsRoute(settingsSlug(pageName), isAdmin);
     if (r.groupId) openGroup(r.groupId, r.sectionId);
     else openGroup(DEFAULT_SETTINGS_GROUP, null);
@@ -552,11 +579,11 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
 
   // The jump: wait for the section to exist (lazy panes), then keep it at the top while the panes above it load and grow,
   // which would otherwise push it far down the page. Bounded, and the first wheel, touch, click or key ends it.
-  const reached = useRef<{ nonce: number; group: SettingsGroupId } | null>(null);
+  const reached = useRef<{ nonce: number; key: string } | null>(null);
   useEffect(() => {
     if (!pendingScroll || onList) return;
-    // Already landed, and the person has since moved to another group: the jump is over.
-    if (reached.current?.nonce === targetNonce && reached.current.group !== activeGroup) { setPendingScroll(null); return; }
+    // Already landed, and the person has since moved to another page: the jump is over.
+    if (reached.current?.nonce === targetNonce && reached.current.key !== viewKey) { setPendingScroll(null); return; }
     let until = Date.now() + ANCHOR_WAIT_MS;
     let found = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -580,7 +607,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
         if (!found) {
           found = true;
           until = Date.now() + ANCHOR_HOLD_MS;
-          reached.current = { nonce: targetNonce, group: activeGroup };
+          reached.current = { nonce: targetNonce, key: viewKey };
           setTargetSection(null);
         }
       }
@@ -590,21 +617,24 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
     frame = requestAnimationFrame(attempt);
     TAKEOVER_EVENTS.forEach((name) => window.addEventListener(name, done, { capture: true, passive: true }));
     return stop;
-  }, [activeGroup, pendingScroll, targetNonce, onList]);
+  }, [viewKey, pendingScroll, targetNonce, onList]);
 
   // Always-visible top search: finds any setting by group, sub-section, or keyword ("sign in", "login", "claude", "gemini", "chatgpt", "codex", "account", etc.).
   const [query, setQuery] = useState('');
-  const matches = searchConsolidatedSettings(isAdmin, query, groupLabel, (p) => settingsPageLabel(t, p));
-  const noMatch = Boolean(query.trim()) && matches.length === 0;
+  const matches = searchConsolidatedSettings(isAdmin, query, groupLabel, pageLabel);
+  const sidebarPages = SETTINGS_GROUPS.flatMap((g) => g.pages).filter(canSeePage);
+  const pageMatches = searchSettingsPages(sidebarPages, query, pageLabel);
+  const noMatch = Boolean(query.trim()) && (isMobile ? matches.length : pageMatches.length) === 0;
+  const bestPage = (found: typeof pageMatches) => (found.find((m) => m.byName) ?? found[0])?.page;
 
   // Typing switches groups on desktop when the current group is filtered out, without leaving collapsible sub-sections expanded mid-typing.
   const searchFor = (next: string) => {
     setQuery(next);
-    if (!next.trim()) return;
-    const found = searchConsolidatedSettings(isAdmin, next, groupLabel, (p) => settingsPageLabel(t, p));
-    if (!isMobile && found.length && !found.some((m) => m.groupId === activeGroup)) {
-      openGroup(found[0].groupId, found[0].groupId === 'accounts-ai' ? null : found[0].sectionId);
-    }
+    if (isMobile || !next.trim()) return;
+    // The page on screen stays while it still matches; otherwise the best match opens.
+    const found = searchSettingsPages(sidebarPages, next, pageLabel);
+    const best = bestPage(found);
+    if (best && !found.some((m) => m.page === view.page)) openPage(best);
   };
 
   // "/" jumps to the search box (as long as the person is not already typing somewhere).
@@ -649,7 +679,16 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
     if (!document.activeElement?.hasAttribute?.('data-settings-search')) {
       heading.current?.focus({ preventScroll: true });
     }
-  }, [activeGroup, onList]);
+  }, [viewKey, onList]);
+
+  // A page opens at its top, not at the last page's scroll position.
+  useEffect(() => {
+    if (isMobile || pendingScroll) return;
+    let pane = heading.current?.parentElement ?? null;
+    while (pane && !/(auto|scroll)/.test(getComputedStyle(pane).overflowY)) pane = pane.parentElement;
+    if (pane) pane.scrollTop = 0;
+    // Only a change of page does this: the end of a jump must not undo where it landed.
+  }, [view.page, isMobile]);
 
   const noMatchNote = (
     <div role="status" data-testid="settings-no-match" className="flex flex-col items-start gap-3 text-sm text-fg-muted">
@@ -671,10 +710,14 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
           className="h-10 pl-9"
           onChange={(e) => searchFor(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && matches[0]) {
+            if (e.key !== 'Enter') return;
+            if (!isMobile) {
+              const best = bestPage(pageMatches);
+              if (best) { e.preventDefault(); openPage(best); }
+            } else if (matches[0]) {
               e.preventDefault();
               openGroup(matches[0].groupId, matches[0].sectionId);
-              if (isMobile) setQuery('');
+              setQuery('');
             }
           }}
         />
@@ -727,7 +770,13 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
           : cat === 'Environments' ? <EnvironmentsPane />
           : cat === 'Agent' ? <AgentPane />
           : cat === 'Privacy' ? <PrivacyPane onOpenData={() => openTargetPage('Your data')} />
-          : cat === 'Your data' ? <DataPane />
+          : cat === 'Your data' ? <DataPane archive={isMobile} />
+          : cat === 'Providers' ? <ProvidersPagePane />
+          : cat === 'Engine' ? <EnginePagePane />
+          : cat === 'Integrations' ? <IntegrationsPagePane />
+          : cat === 'Service tokens' ? <ServiceTokensPane />
+          : cat === 'Account' ? <AccountPane />
+          : cat === 'Archive' ? <ArchivedSection />
           : cat === 'Members' ? <MembersPane />
           : cat === 'Features' ? <FeaturesPane />
           : cat === 'Backups' ? <BackupsPane />
@@ -745,7 +794,12 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
   // On a phone inside a group page the search results (above the page) carry the no-match note instead of the page body.
   const phoneDetail = isMobile && !onList;
   const headSrOnly = noMatch && !phoneDetail;
-  const pane = noMatch && !phoneDetail ? noMatchNote : activeGroup === 'accounts-ai' ? (
+  const pane = noMatch && !phoneDetail ? noMatchNote : !isMobile ? (
+    <section data-settings-section={settingsSlug(view.page)} className="flex flex-col gap-5">
+      {renderSectionPane(view.page)}
+      {view.page === 'Environments' && <WorkspacesJumpSection />}
+    </section>
+  ) : activeGroup === 'accounts-ai' ? (
     <Later><AccountsAiPane targetSection={targetSection} targetNonce={targetNonce} /></Later>
   ) : (
     <div className="flex flex-col gap-8">
@@ -764,26 +818,69 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
     </div>
   );
 
+  const pageTitle = isMobile ? groupLabel(activeGroup) : pageLabel(view.page);
+  const appearancePage = isMobile ? activeGroup === 'appearance' : view.page === 'Appearance' || view.page === 'Layout';
+
+  // Keeps the open page's entry inside the list's own scroll box (scrollIntoView would move the boxes above it too).
+  const revealCurrent = useCallback((list: HTMLElement | null) => {
+    const current = list?.querySelector('[aria-current="page"]');
+    if (!list || !current) return;
+    const box = list.getBoundingClientRect();
+    const item = current.getBoundingClientRect();
+    // One more row beyond it, so it is plain that the list goes on.
+    if (item.bottom > box.bottom) list.scrollTop += item.bottom - box.bottom + item.height;
+    else if (item.top < box.top) list.scrollTop -= box.top - item.top + item.height;
+  }, [view.page]);
+
+  const sidebar = (
+    <div className="snav-col">
+      {searchBar}
+      <nav ref={revealCurrent} aria-label={t('settings.pagesNav')} className="snav">
+        {SETTINGS_GROUPS.map((g) => {
+          const shown = pageMatches.filter((m) => g.pages.includes(m.page));
+          if (!shown.length) return null;
+          return (
+            <div key={g.id} role="group" aria-labelledby={`settings-group-${g.id}`} data-settings-group={g.id} className="snav-group">
+              <p id={`settings-group-${g.id}`} className={cn('grp', g.id === 'general' && 'sr-only')}>{t(`settings.group.${g.id}` as V2Key)}</p>
+              {shown.map(({ page, via }) => {
+                const Icon = PAGE_ICONS[page];
+                const id = settingsSlug(page);
+                const active = view.page === page;
+                return (
+                  <button key={page} type="button" data-settings-page-btn={id} onClick={() => openPage(page)} aria-current={active ? 'page' : undefined} aria-describedby={via ? `settings-match-${id}` : undefined}>
+                    <Icon aria-hidden strokeWidth={1.75} className={cn('size-4 shrink-0', active ? 'text-fg' : 'text-fg-subtle')} />
+                    <span className="flex min-w-0 flex-1 flex-col">
+                      <span className="truncate">{pageLabel(page)}</span>
+                      {via && <span id={`settings-match-${id}`} className="truncate text-xs text-fg-muted">{t('rail.matchesWord', { word: via })}</span>}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          );
+        })}
+      </nav>
+    </div>
+  );
+
   const body = (
     <div className="settings" data-settings-page="">
-      {searchBar}
-      {(!isMobile || onList) && (
-        <nav aria-label={t('settings.pagesNav')} className={cn('snav', onList && 'snav-list')}>
+      {isMobile ? searchBar : sidebar}
+      {onList && (
+        <nav aria-label={t('settings.pagesNav')} className="snav snav-list">
           <div role="group" data-settings-group="consolidated" className="snav-group">
             {matches.map((m) => {
               const { Icon, subtitle } = GROUP_META[m.groupId];
               const label = groupLabel(m.groupId);
-              const active = !onList && activeGroup === m.groupId;
-              return (
+                            return (
                 <button
                   key={m.groupId}
                   type="button"
                   data-settings-group-btn={m.groupId}
                   onClick={() => openGroup(m.groupId, m.sectionId)}
-                  aria-current={active ? 'page' : undefined}
                   aria-describedby={m.via ? `settings-match-${m.groupId}` : undefined}
                 >
-                  <Icon aria-hidden strokeWidth={1.75} className={cn('mt-0.5 size-4 shrink-0', active ? 'text-fg' : 'text-fg-subtle')} />
+                  <Icon aria-hidden strokeWidth={1.75} className="mt-0.5 size-4 shrink-0 text-fg-subtle" />
                   <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                     <span className="truncate font-medium text-fg">{label}</span>
                     {m.via ? (
@@ -798,20 +895,20 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
               );
             })}
           </div>
-          {onList && noMatch && pane}
+          {noMatch && pane}
         </nav>
       )}
       {!onList && (
         <div className={cn('sbody', isMobile && 'sbody-only')}>
           <div className={cn('row sbody-head', headSrOnly && 'sr-only')}>
             <div className="flex flex-col gap-1">
-              <h1 ref={heading} tabIndex={-1} className="outline-none">{groupLabel(activeGroup)}</h1>
-              <p className="text-sm text-fg-muted">{t(GROUP_META[activeGroup].subtitle)}</p>
+              <h1 ref={heading} tabIndex={-1} className="outline-none">{pageTitle}</h1>
+              {isMobile && <p className="text-sm text-fg-muted">{t(GROUP_META[activeGroup].subtitle)}</p>}
             </div>
             <span className="sp" />
-            {activeGroup === 'appearance' && !noMatch && <ResetUiButton onReset={onResetUi} />}
+            {appearancePage && !noMatch && <ResetUiButton onReset={onResetUi} />}
           </div>
-          <p className="sr-only">{t('settings.pageDescription', { page: groupLabel(activeGroup) })}</p>
+          <p className="sr-only">{t('settings.pageDescription', { page: pageTitle })}</p>
           <div className="flex flex-col gap-6 pt-5">{pane}</div>
         </div>
       )}
@@ -822,6 +919,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
     return (
       <SettingsDialog
         onClose={closeSettingsPage}
+        onBack={isMobile && !onList ? () => selectSettingsPage(undefined) : undefined}
         onEscape={(e) => {
           if (query && e.target instanceof HTMLElement && e.target.hasAttribute('data-settings-search')) { e.preventDefault(); setQuery(''); }
         }}

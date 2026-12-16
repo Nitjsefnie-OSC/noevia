@@ -1,4 +1,4 @@
-import { createContext, useContext, useRef, useSyncExternalStore } from 'react';
+import { createContext, useCallback, useContext, useState, useSyncExternalStore } from 'react';
 import { isHashCommand } from '../lib/entry-routes';
 import { isWorkspaceHash, workspaceFromHash } from '../data/workspaces';
 
@@ -51,18 +51,18 @@ export function useSurface(): Surface {
   return useHashValue((h) => parseHash(h).surface, 'chat' as Surface);
 }
 
+const outsideSettings = (hash: string): boolean => parseHash(hash).surface !== 'settings' && !isWorkspaceHash(hash);
+
 /** The last address outside Settings: what the Settings dialog opens over. A first load straight into Settings has none, so it is chat. */
 export function useBeneathHash(): string {
-  const last = useRef('#/chat');
-  return useSyncExternalStore(
-    subscribeHash,
-    () => {
-      const hash = window.location.hash;
-      if (parseHash(hash).surface !== 'settings' && !isWorkspaceHash(hash)) last.current = hash;
-      return last.current;
-    },
-    () => '#/chat',
-  );
+  const [last] = useState(() => ({ hash: typeof window !== 'undefined' && outsideSettings(window.location.hash) ? window.location.hash : '#/chat' }));
+  const subscribe = useCallback((onChange: () => void) => {
+    const note = () => { if (outsideSettings(window.location.hash)) last.hash = window.location.hash; };
+    // The address may have changed between the first render and now.
+    note();
+    return subscribeHash(() => { note(); onChange(); });
+  }, [last]);
+  return useSyncExternalStore(subscribe, () => last.hash, () => '#/chat');
 }
 
 /** Second hash segment (`#/agents/tasks` → `tasks`), for a surface's own sub-tabs; empty when the first segment is not a surface. */
