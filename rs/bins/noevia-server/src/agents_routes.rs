@@ -1713,7 +1713,7 @@ async fn run_output_download(
     Ok(resp)
 }
 
-async fn run_steer(svc: Arc<Service>, user: String, id: String, body: Body) -> Answer {
+pub(crate) async fn run_steer(svc: Arc<Service>, user: String, id: String, body: Body) -> Answer {
     if !server_agents::id_shaped(&id) {
         return Err(Box::new(not_found()));
     }
@@ -2037,7 +2037,7 @@ async fn create(svc: Arc<Service>, user: String, body: Body) -> Answer {
     }
 }
 
-fn refusal_text(r: server_agents::Refusal) -> &'static str {
+pub(crate) fn refusal_text(r: server_agents::Refusal) -> &'static str {
     match r {
         server_agents::Refusal::Paused => "Agents are paused.",
         server_agents::Refusal::Busy => "Another agent run is in progress.",

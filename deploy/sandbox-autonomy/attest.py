@@ -4,6 +4,11 @@
     attest.py --container NAME --tools-dir /abs/tools \
               --proxy-image IMAGE@sha256:... --proxy-sha256 HEX [--allow-env NAME ...]
 
+    attest.py --runner NAME --jobs-dir DIR --results-dir DIR --keeper-sha256 HEX
+
+The second form (it may be combined with the first) checks the self-test runner of
+compose.keeper.yaml: no network, only its program, the jobs folder read-only and the results folder.
+
 Reads `docker inspect` of the sandbox, its network, the one peer on that network and that peer's
 networks, then asks the peer whether its token holds local inference and nothing else. Exit 0 and
 `walls: ok`, or exit 1 and one line per missing wall. Anything it cannot read is a missing wall.
@@ -38,6 +43,8 @@ PROXY_ENV = {
     "SMP_GATEWAY_TOKEN_FILE": "/run/smp/gateway-token",
     "SMP_GATE_TOKEN_FILE": "/run/smp/gate-token",
 }
+KEEPER_BINARY = "/usr/local/bin/sandbox-keeper"
+RUNNER_ENV = {"SK_JOBS": "/jobs", "SK_RESULTS": "/results", "SK_SCRATCH": "/tmp"}
 # Ordinary variables a base image carries. GPG_KEY is the public signing key id of the Python image.
 IMAGE_ENV = {"PATH", "LANG", "LC_ALL", "PYTHON_VERSION", "PYTHON_SHA256", "PYTHON_PIP_VERSION", "GPG_KEY"}
 
@@ -181,6 +188,50 @@ def check_proxy(proxy, inner, image, digest, mounted_digest, image_env=()):
     return bad
 
 
+def check_runner(runner, jobs_dir, results_dir, digest, mounted_digest, image_env=()):
+    """Where agent-written self-tests run. `mounted_digest` is the sha256 of the file mounted as
+    its program (None when unreadable)."""
+    bad = check_hardening(runner, "runner: ")
+    state = runner.get("State") or {}
+    if state.get("Running") is not True or state.get("Restarting") is not False:
+        bad.append("runner: is not running")
+    config = runner.get("Config") or {}
+    if config.get("Entrypoint") != [KEEPER_BINARY, "test-runner"] or config.get("Cmd"):
+        bad.append("runner: does not run exactly the test runner")
+    if (runner.get("HostConfig") or {}).get("Init"):
+        bad.append("runner: must be the first process, or a test could stop it")
+    if (runner.get("HostConfig") or {}).get("NetworkMode") != "none":
+        bad.append("runner: has a network")
+    attached = (runner.get("NetworkSettings") or {}).get("Networks") or {}
+    if set(attached) - {"none"}:
+        bad.append("runner: is attached to a network")
+    expected = {
+        KEEPER_BINARY: (None, False),
+        "/jobs": (jobs_dir, False),
+        "/results": (results_dir, True),
+    }
+    mounts, unread = binds(runner, "runner: ")
+    bad += unread
+    seen = set()
+    for mount in mounts:
+        target = mount.get("Destination")
+        source, writable = expected.get(target, (None, None))
+        if (
+            mount.get("Type") != "bind"
+            or writable is None
+            or mount.get("RW") is not writable
+            or (source is not None and mount.get("Source") != source)
+        ):
+            bad.append(f"runner: unexpected mount at {target}")
+        seen.add(target)
+    if seen != set(expected):
+        bad.append("runner: its program, jobs and results are not all mounted")
+    if mounted_digest is None or mounted_digest != digest.lower():
+        bad.append("runner: the mounted program is not the reviewed build")
+    bad += check_env(config.get("Env"), RUNNER_ENV, set(image_env), IMAGE_ENV, "runner: ")
+    return bad
+
+
 def docker(*args, check_output=True):
     return subprocess.run(["docker", *args], check=check_output, capture_output=True, text=True, timeout=60)
 
@@ -194,9 +245,9 @@ def image_env(container):
     return config.get("Env") or []
 
 
-def sha256_of_mount(proxy):
-    for mount in proxy.get("Mounts") or []:
-        if mount.get("Destination") == PROXY_BINARY:
+def sha256_of_mount(container, program=PROXY_BINARY):
+    for mount in container.get("Mounts") or []:
+        if mount.get("Destination") == program:
             try:
                 with open(mount["Source"], "rb") as handle:
                     return hashlib.sha256(handle.read()).hexdigest()
@@ -205,7 +256,19 @@ def sha256_of_mount(proxy):
     return None
 
 
-def attest(args):
+def attest_runner(args):
+    runner = inspect("container", "inspect", args.runner)
+    return check_runner(
+        runner,
+        args.jobs_dir,
+        args.results_dir,
+        args.keeper_sha256,
+        sha256_of_mount(runner, KEEPER_BINARY),
+        image_env(runner),
+    )
+
+
+def attest_sandbox(args):
     container = inspect("container", "inspect", args.container)
     names = (container.get("NetworkSettings") or {}).get("Networks") or {}
     networks = {name: inspect("network", "inspect", name) for name in names}
@@ -226,16 +289,27 @@ def attest(args):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--container", required=True)
-    parser.add_argument("--tools-dir", required=True)
-    parser.add_argument("--proxy-image", required=True)
-    parser.add_argument("--proxy-sha256", required=True)
+    sandbox_options = ("container", "tools_dir", "proxy_image", "proxy_sha256")
+    runner_options = ("runner", "jobs_dir", "results_dir", "keeper_sha256")
+    for name in sandbox_options + runner_options:
+        parser.add_argument("--" + name.replace("_", "-"))
     parser.add_argument("--allow-env", action="append", default=[])
     args = parser.parse_args(argv)
+    wanted = []
+    for group, run in ((sandbox_options, attest_sandbox), (runner_options, attest_runner)):
+        given = [name for name in group if getattr(args, name)]
+        if given and len(given) != len(group):
+            parser.error("give all of " + " ".join("--" + n.replace("_", "-") for n in group))
+        if given:
+            wanted.append(run)
+    if not wanted:
+        parser.error("nothing to attest: give --container or --runner")
+    bad = []
     try:
-        bad = attest(args)
+        for run in wanted:
+            bad += run(args)
     except (subprocess.SubprocessError, OSError, ValueError, IndexError, KeyError) as error:
-        bad = [f"cannot inspect: {type(error).__name__}"]
+        bad.append(f"cannot inspect: {type(error).__name__}")
     for line in bad:
         print(f"MISSING WALL: {line}")
     if not bad:

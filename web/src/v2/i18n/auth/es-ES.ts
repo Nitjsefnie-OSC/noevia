@@ -28,7 +28,7 @@ export const ES_ES_AUTH: Record<AuthKey, string> = {
   "auth.invite.chooseUsername": "Elige un nombre de usuario. Lo escribirás cada vez que inicies sesión.",
   "auth.invite.submit": "Crear cuenta",
   "auth.invite.submitting": "Creando tu cuenta…",
-  "auth.invite.afterNote": "Después podrás añadir una llave de acceso en Ajustes > Cuentas e IA > Tu cuenta de Noevia.",
+  "auth.invite.afterNote": "Después podrás añadir una llave de acceso en Ajustes › Cuentas e IA › Tu cuenta de Noevia.",
   "auth.invite.haveAccount": "Ya tengo una cuenta",
   "auth.reset.title": "Elige una contraseña nueva",
   "auth.reset.intro": "Elige una contraseña nueva para tu cuenta. Se cerrará la sesión en todos los dispositivos en los que habías iniciado sesión. Las llaves de acceso y contraseñas de aplicación que configuraste antes habrá que configurarlas de nuevo.",

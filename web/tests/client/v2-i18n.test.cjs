@@ -573,7 +573,7 @@ const CONVERTED = [
   { file: 'surfaces/Projects.tsx' },
   { file: 'surfaces/ProjectCards.tsx' }, { file: 'surfaces/ProjectFiles.tsx' }, { file: 'surfaces/ProjectSkills.tsx' }, { file: 'surfaces/ProjectCode.tsx' }, { file: 'surfaces/ProjectResearch.tsx' },
   { file: 'surfaces/ProjectBrowser.tsx' }, { file: 'surfaces/Make.tsx' }, { file: 'surfaces/ProjectTabs.tsx' }, { file: 'components/PipelineCards.tsx' }, { file: 'components/TaskCard.tsx' }, { file: 'components/TaskApproval.tsx' }, { file: 'surfaces/RunTimeline.tsx' }, { file: 'shell/AgentStop.tsx' },
-  { file: 'components/UploadList.tsx' }, { file: 'surfaces/AssistantConversation.tsx' }, { file: 'lib/upload-words.ts' }, { file: 'lib/task-start-failure.ts' }, { file: 'components/ActiveTasksBanner.tsx' }, { file: 'lib/projects-model.ts' }, { file: 'lib/code-tab-model.ts' }, { file: 'lib/research-model.ts' }, { file: 'lib/browser-model.ts' },
+  { file: 'components/UploadList.tsx' }, { file: 'components/FilePreview.tsx' }, { file: 'surfaces/AssistantConversation.tsx' }, { file: 'lib/upload-words.ts' }, { file: 'lib/task-start-failure.ts' }, { file: 'components/ActiveTasksBanner.tsx' }, { file: 'lib/projects-model.ts' }, { file: 'lib/code-tab-model.ts' }, { file: 'lib/research-model.ts' }, { file: 'lib/browser-model.ts' },
   { file: 'lib/skills-model.ts' }, { file: 'lib/pipeline-model.ts' }, { file: 'lib/task-model.ts' }, { file: 'data/project-uploads.ts' }, { file: 'data/active-tasks.tsx' },
   // Phase C: the Diary (all tabs), Agents, Engine (and its administrator controls), Spaces and Assistants, with their model, API and rule files.
   { file: 'surfaces/Diary.tsx' }, { file: 'surfaces/DiaryCalendar.tsx' }, { file: 'surfaces/DiaryEditor.tsx' }, { file: 'surfaces/DiaryOnThisDay.tsx' }, { file: 'surfaces/DiaryExtras.tsx' }, { file: 'surfaces/DiaryFileEditor.tsx' }, { file: 'surfaces/DiaryFiles.tsx' },
@@ -595,6 +595,7 @@ const CONVERTED = [
   { file: 'surfaces/Workflows.tsx' },
   { file: 'surfaces/Missions.tsx' }, { file: 'surfaces/MissionsDrawer.tsx' },
   { file: 'surfaces/NativeWorkflows.tsx' }, { file: 'surfaces/NativeWorkflowTriggers.tsx' },
+  { file: 'surfaces/NativeWorkflowStarters.tsx' }, { file: 'data/flow-starters.ts' }, { file: 'surfaces/native-workflow-error.ts' },
 ];
 
 test('converted files hold no English sentence in JSX text, text attributes, status setters or plainError fallbacks (the rule behind phases B and C)', () => {

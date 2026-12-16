@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertCircle, CheckCircle2, CalendarClock, CircleSlash, Clock, MinusCircle, Pencil, Play, Plus, RefreshCw, Trash2, XCircle } from 'lucide-react';
+import { AlertCircle, CheckCircle2, CalendarClock, CircleSlash, Clock, LayoutTemplate, MinusCircle, Pencil, Play, Plus, RefreshCw, Trash2, XCircle } from 'lucide-react';
 import { Column, SurfaceLayout } from '../shell/SurfaceLayout';
 import { cn } from '../lib/utils';
 import { t, tPlural } from '../i18n';
@@ -30,6 +30,8 @@ import {
   type FlowStepRun,
   type FlowStepState,
 } from '../data/flows-api';
+import { FlowStarters } from './NativeWorkflowStarters';
+import { message } from './native-workflow-error';
 
 const POLL_MS = 2000;
 const going = (state: FlowRunState) => state === 'queued' || state === 'running';
@@ -79,11 +81,6 @@ function StateIcon({ state }: { state: FlowRunState | FlowStepState }) {
 }
 
 // The server's sentences are shown as they come; the browser's own ("Failed to fetch", "HTTP 502") are not.
-const message = (err: unknown) =>
-  err instanceof Error && err.message && !(err instanceof TypeError) && !/^HTTP \d+$/.test(err.message)
-    ? err.message
-    : t('agents.workflows.error.generic');
-
 /** One opening of the editor. `token` ties a late answer to the editor that asked, `was` is what would be lost. */
 type Editing = { token: number; id: string | null; text: string; was: string; error: string; busy: boolean; discarding: boolean };
 
@@ -101,6 +98,7 @@ export function NativeWorkflowsSurface() {
   const [editing, setEditing] = useState<Editing | null>(null);
   const [deleting, setDeleting] = useState<Flow | null>(null);
   const [timing, setTiming] = useState<string | null>(null);
+  const [starters, setStarters] = useState(false);
   const [confirmStop, setConfirmStop] = useState<FlowRun | null>(null);
   const [stopping, setStopping] = useState<ReadonlySet<string>>(new Set());
   const stopAsked = useRef(new Set<string>());
@@ -130,8 +128,8 @@ export function NativeWorkflowsSurface() {
         setRuns(nextRuns);
         setLoadError(null);
         if (stopRefused.current.size) {
-          for (const run of nextRuns) if (stopRefused.current.has(run.id) && going(run.state)) stopAsked.current.delete(run.id);
-          stopRefused.current.clear();
+          // A run this list does not hold (another workflow is picked) is decided by a later read.
+          for (const run of nextRuns) if (stopRefused.current.delete(run.id) && going(run.state)) stopAsked.current.delete(run.id);
           setStopping(new Set(stopAsked.current));
         }
         if (detail?.steps) setSteps(detail.steps);
@@ -220,7 +218,7 @@ export function NativeWorkflowsSurface() {
   const allow = async (flow: Flow, enabled: boolean) => {
     setNotice(null);
     try {
-      await setFlowEnabled(flow.id, enabled);
+      if (await setFlowEnabled(flow.id, enabled)) setNotice({ tone: 'error', text: t('agents.flows.auto.removed', { name: flow.name }) });
     } catch (err) {
       setNotice({ tone: 'error', text: message(err) });
     }
@@ -301,7 +299,10 @@ export function NativeWorkflowsSurface() {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="ghost" onClick={reload} data-flows-refresh>
-            <RefreshCw aria-hidden="true" /> {t('agents.workflows.refresh')}
+            <RefreshCw aria-hidden="true" /> <span className="max-sm:sr-only">{t('agents.workflows.refresh')}</span>
+          </Button>
+          <Button variant="ghost" disabled={!flows} onClick={() => setStarters(true)} data-flows-starters-open>
+            <LayoutTemplate aria-hidden="true" /> {t('agents.flows.starter.open')}
           </Button>
           <Button variant="secondary" disabled={!flows} onClick={() => void edit(null)} data-flows-new>
             <Plus aria-hidden="true" /> {t('agents.flows.new')}
@@ -343,7 +344,14 @@ export function NativeWorkflowsSurface() {
               <h2 id="flows-list-heading"><b>{t('agents.workflows.list.heading')}</b></h2>
             </div>
             {flows.length === 0 ? (
-              <p className="feed-card text-sm text-fg-subtle" data-flows-empty>{t('agents.flows.empty')}</p>
+              <div className="feed-card" data-flows-empty>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <p className="text-sm text-fg-subtle">{t('agents.flows.empty')}</p>
+                  <Button size="sm" variant="secondary" onClick={() => setStarters(true)} data-flows-empty-starters>
+                    <LayoutTemplate aria-hidden="true" /> {t('agents.flows.starter.title')}
+                  </Button>
+                </div>
+              </div>
             ) : (
               <ul className="list" data-flows-list>
                 {flows.map((flow) => {
@@ -491,6 +499,17 @@ export function NativeWorkflowsSurface() {
       )}
 
       {timed && <FlowTriggers key={timed.id} flow={timed} onClose={() => setTiming(null)} onChanged={reload} />}
+      {starters && (
+        <FlowStarters
+          existing={(flows ?? []).map((flow) => flow.name)}
+          onClose={() => setStarters(false)}
+          onAdded={(name) => {
+            setStarters(false);
+            setNotice({ tone: 'info', text: t('agents.flows.starter.added', { name }) });
+            reload();
+          }}
+        />
+      )}
 
       <Dialog open={editing !== null} onOpenChange={(open) => { if (!open) closeEditor(); }}>
         <DialogContent className="max-h-dvh overflow-y-auto" data-flows-editor>

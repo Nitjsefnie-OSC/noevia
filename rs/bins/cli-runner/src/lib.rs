@@ -98,6 +98,8 @@ struct Inner {
     /// Held while a turn or sign-in is registered, while a home is claimed for removal, and while a cancel checks its id and reaches the sidecar, so a cancel meant for
     /// a turn that just ended can never reach the account's next turn (T2 #3975 L2).
     turn_gate: tokio::sync::Mutex<()>,
+    /// `true` once the start-up version probes are done: until then they may hold a CLI's only process slot.
+    probed: tokio::sync::watch::Sender<bool>,
 }
 
 /// The turn an account runs now.
@@ -248,6 +250,7 @@ pub async fn start(mut cfg: Config) -> std::io::Result<Handle> {
         closing: Mutex::new(Vec::new()),
         removals: Mutex::new(HashMap::new()),
         turn_gate: tokio::sync::Mutex::new(()),
+        probed: tokio::sync::watch::Sender::new(false),
     });
     let socket = inner.cfg.socket.clone();
     let key_file = inner.cfg.key_file.clone();
@@ -273,6 +276,7 @@ pub async fn start(mut cfg: Config) -> std::io::Result<Handle> {
             for cli in [Cli::Claude, Cli::Freebuff, Cli::Codex] {
                 inner.probe_version(cli).await;
             }
+            inner.probed.send_replace(true);
         })
     };
     let upkeep = {
@@ -463,6 +467,10 @@ impl Inner {
         };
         let started = Instant::now();
         let hash = account_hash(&cap.user_id);
+        // What takes a process slot waits for the version probes, so that just after start it is not refused as busy.
+        if matches!(cap.op, Op::Login | Op::Turn | Op::Refresh) {
+            let _ = self.probed.subscribe().wait_for(|done| *done).await;
+        }
         if cap.op == Op::Events {
             self.events(&mut write, &hash, &cap, &req).await;
             log(&hash, cap.cli, "events", None, started, 0);
@@ -1286,19 +1294,26 @@ impl Inner {
         write_line(w, &cli_runner_proto::TurnLine::End).await;
     }
 
-    /// Stops the account's codex turn, if one runs, and waits until it is gone: its home is about to be removed, and
-    /// a codex still running could write its sign-in there again.
-    async fn end_codex_turn(&self, hash: &str) -> bool {
+    /// Stops the account's turn on `cli` (`None`: on any), if one runs, and waits until it is gone: its home is about
+    /// to be removed, and a CLI still running could write its sign-in there again. A claude turn is stopped by
+    /// stopping the account's sidecar, again on each round: a turn that registered just before may start one late.
+    async fn end_turn(&self, hash: &str, cli: Option<Cli>) -> bool {
         for _ in 0..500 {
             let running = self.turns.lock().ok().and_then(|t| {
                 t.get(hash)
-                    .filter(|a| a.cli == Cli::Codex)
-                    .map(|a| Arc::clone(&a.cancel))
+                    .filter(|a| cli.is_none_or(|c| c == a.cli))
+                    .map(|a| (a.cli, Arc::clone(&a.cancel)))
             });
-            let Some(cancel) = running else {
+            let Some((running, cancel)) = running else {
                 return true;
             };
-            cancel.notify_one();
+            if running == Cli::Claude {
+                if let Some(uid) = self.uid_of(hash) {
+                    self.sidecars.stop(uid);
+                }
+            } else {
+                cancel.notify_one();
+            }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         false
@@ -1313,8 +1328,8 @@ impl Inner {
     }
 
     /// Claims the account's `cli` home (`None`: all of them) for removal. The claim is made under the turn gate, so
-    /// it and the running turns are seen as one: from here no turn and no sign-in starts on the home, and a codex
-    /// turn already running is stopped and waited for. `None`: it did not stop, so nothing may be removed.
+    /// it and the running turns are seen as one: from here no turn and no sign-in starts on the home, and a turn
+    /// already running on it is stopped and waited for. `None`: it did not stop, so nothing may be removed.
     async fn claim_for_removal(self: &Arc<Self>, hash: &str, cli: Option<Cli>) -> Option<Removal> {
         let claim = {
             let _gate = self.turn_gate.lock().await;
@@ -1328,7 +1343,7 @@ impl Inner {
                 id,
             }
         };
-        if cli.is_none_or(|c| c == Cli::Codex) && !self.end_codex_turn(hash).await {
+        if !self.end_turn(hash, cli).await {
             return None;
         }
         Some(claim)
@@ -1445,15 +1460,15 @@ impl Inner {
         }
     }
 
-    /// The CLI's own logout, best effort (the home is deleted after it either way).
+    /// The CLI's own logout, best effort (the home is deleted after it either way). It is what revokes the sign-in at
+    /// the provider, so it never waits for, or is skipped for want of, a process slot: it counts in one if one is free.
+    /// The home is claimed, and a sign-out is one short run that a person asked for.
     async fn cli_logout(&self, uid: u32, cli: Cli) {
         let dir = home::cli_dir(&self.cfg.homes, uid, cli.as_str());
         if !dir.is_dir() || !is_executable(&self.cfg.bin(cli)) {
             return;
         }
-        let Ok(_permit) = self.gate.admit(cli) else {
-            return;
-        };
+        let _permit = self.gate.admit(cli).ok();
         match cli {
             Cli::Claude => {
                 let _ = self
@@ -1739,6 +1754,63 @@ mod tests {
         inner.refresh(uid, Cli::Codex).await.unwrap();
         assert!(!account.exists());
         assert!(inner.known(uid, Cli::Codex).is_none());
+        runner.shutdown();
+    }
+
+    /// #4072: sign-out and account deletion wait for the account's Claude turn, registered or running, to end.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_removal_waits_for_the_accounts_claude_turn() {
+        let t = tempfile::tempdir().unwrap();
+        let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bin");
+        let cfg = Config::defaults(t.path().join("homes"), t.path().join("run"), fixtures);
+        let runner = start(cfg).await.unwrap();
+        let inner = Arc::clone(&runner.inner);
+        let uid = inner.uid_for("a").unwrap();
+        for wipe in [false, true] {
+            let dir = home::ensure_cli_home(&inner.cfg.homes, uid, "claude", None).unwrap();
+            let turn = inner.begin_turn("a", Cli::Claude).await.unwrap();
+            let removal = tokio::spawn({
+                let inner = Arc::clone(&inner);
+                async move {
+                    if wipe {
+                        inner.wipe("a").await
+                    } else {
+                        inner.logout("a", Cli::Claude).await
+                    }
+                }
+            });
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert!(!removal.is_finished(), "it waits for the turn");
+            assert!(dir.exists(), "and removes nothing under it");
+            drop(turn);
+            assert!(removal.await.unwrap().ok);
+            assert!(!dir.exists());
+        }
+        runner.shutdown();
+    }
+
+    /// #4073: codex's own logout, which revokes the sign-in, runs even while codex's one process is taken.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_sign_out_runs_the_clis_own_logout_with_every_slot_taken() {
+        let t = tempfile::tempdir().unwrap();
+        let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bin");
+        let cfg = Config::defaults(t.path().join("homes"), t.path().join("run"), fixtures);
+        let runner = start(cfg).await.unwrap();
+        let inner = Arc::clone(&runner.inner);
+        let uid = inner.uid_for("a").unwrap();
+        home::ensure_cli_home(&inner.cfg.homes, uid, "codex", None).unwrap();
+        // Another account's turn (startup's version probe may hold the one process for a moment).
+        let _taken = loop {
+            match inner.gate.admit(Cli::Codex) {
+                Ok(permit) => break permit,
+                Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
+            }
+        };
+        assert!(inner.logout("a", Cli::Codex).await.ok);
+        // The fake's logout leaves its flags beside the home.
+        assert!(home::account_dir(&inner.cfg.homes, uid)
+            .join("codex.logout")
+            .exists());
         runner.shutdown();
     }
 
