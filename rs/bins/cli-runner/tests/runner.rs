@@ -1257,8 +1257,15 @@ fn sign_out_during_a_running_claude_turn_ends_it_and_then_removes_the_home() {
     }
     let pid = sidecar_pid(t.path(), 20001);
     let _cleanup = KillOnDrop(vec![pid]);
+    let asked = Instant::now();
     let (a, _, raw) = r.call(&r.req(A, Op::Logout, Some(Cli::Claude)));
     assert!(a.ok, "{raw}");
+    // The turn is stopped, not waited out: left alone, the fake's slow turn lasts 10 s.
+    assert!(
+        asked.elapsed() < Duration::from_secs(4),
+        "sign-out took {:?}",
+        asked.elapsed()
+    );
     let (_, evs, ended) = slow.join().unwrap();
     // The sidecar is stopped under it: the stream ends with no `done` (the front reports that as interrupted).
     assert!(ended, "the turn's stream ends");
@@ -1272,6 +1279,45 @@ fn sign_out_during_a_running_claude_turn_ends_it_and_then_removes_the_home() {
         !t.path().join("homes/20001/claude").exists(),
         "the home is deleted and stays deleted"
     );
+}
+
+/// Sign-out while the account's sidecar is still starting: the turn gives up on it at once, and sign-out is not "busy".
+#[test]
+fn sign_out_while_the_sidecar_is_still_starting_does_not_wait_for_it() {
+    let py = python3().expect("python3 is needed for the sidecar tests");
+    let t = tempfile::tempdir().unwrap();
+    let account = t.path().join("homes/20001");
+    std::fs::create_dir_all(&account).unwrap();
+    std::fs::set_permissions(
+        &account,
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    std::fs::write(account.join("slow-start"), b"").unwrap();
+    let side = fake_sidecar();
+    let env = [
+        ("CLI_RUNNER_NODE", py.as_str()),
+        ("CLI_RUNNER_SIDECAR", side.as_str()),
+        ("CLI_RUNNER_SIDECAR_ALLOW_NO_PROXY", "1"),
+    ];
+    let r = std::sync::Arc::new(Runner::start_with(t.path(), &env));
+    let r2 = std::sync::Arc::clone(&r);
+    let slow = std::thread::spawn(move || turn(&r2, A, Cli::Claude, prompt("hello")));
+    assert!(appears_within(
+        &account.join("starting"),
+        Duration::from_secs(10)
+    ));
+    let asked = Instant::now();
+    let (a, _, raw) = r.call(&r.req(A, Op::Logout, Some(Cli::Claude)));
+    assert!(a.ok, "{raw}");
+    assert!(
+        asked.elapsed() < Duration::from_secs(4),
+        "sign-out took {:?}",
+        asked.elapsed()
+    );
+    let (turned, _, _) = slow.join().unwrap();
+    assert!(!turned.ok, "no turn runs on a removed home");
+    assert!(!account.join("claude").exists(), "the home is deleted");
 }
 
 /// Starts a turn and returns its answer and the open stream (for a turn the test ends itself).
