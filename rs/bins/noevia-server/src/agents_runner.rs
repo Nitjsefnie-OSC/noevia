@@ -194,6 +194,8 @@ pub struct Service {
     lock: Option<PathBuf>,
     /// A task that was still waiting for a model when the last process ended: it is run again by `resume_waiting`.
     resume: Mutex<Option<(String, String)>>,
+    #[cfg(test)]
+    fail_take_steers: std::sync::atomic::AtomicBool,
 }
 
 /// 1:1 isolated backing-store context bound to a task launched inside a `#channel`.
@@ -344,6 +346,8 @@ impl Service {
             cancels: Mutex::new(HashMap::new()),
             lock,
             resume: Mutex::new(resume),
+            #[cfg(test)]
+            fail_take_steers: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -1179,18 +1183,33 @@ impl Service {
                         .map(|c| c.worker_lane.as_str())
                         .unwrap_or("lane_tasks");
                     // Atomically take pending steers AND record the attempt's steer-cutoff event in one IMMEDIATE tx.
-                    if let Ok(pending) = self.store.take_pending_channel_steers_and_close_window(
-                        user,
-                        steer_channel,
-                        steer_lane,
-                        run,
-                        &model,
-                        crate::identity::now_ms(),
-                    ) {
-                        for st in pending {
-                            self.step(user, run, "step.steered", "write", Some(&st.id));
-                            applied_steers.push(st.instruction);
+                    let taken = {
+                        #[cfg(test)]
+                        let injected_err = self.fail_take_steers.load(Ordering::SeqCst);
+                        #[cfg(not(test))]
+                        let injected_err = false;
+                        if injected_err {
+                            Err(server_agents::Error::Unavailable)
+                        } else {
+                            self.store.take_pending_channel_steers_and_close_window(
+                                user,
+                                steer_channel,
+                                steer_lane,
+                                run,
+                                &model,
+                                crate::identity::now_ms(),
+                            )
                         }
+                    };
+                    let pending = taken.map_err(|err| {
+                        eprintln!(
+                            "[agents] take_pending_channel_steers_and_close_window failed for run {run}: {err}"
+                        );
+                        Stop::Failed("store")
+                    })?;
+                    for st in pending {
+                        self.step(user, run, "step.steered", "write", Some(&st.id));
+                        applied_steers.push(st.instruction);
                     }
                     task_request_body(&model, spec, &atts, &applied_steers)
                 }
@@ -2288,5 +2307,261 @@ mod task_tests {
             1,
             "no new run created in recreated #ops"
         );
+    }
+
+    #[tokio::test]
+    async fn runner_fails_run_when_take_pending_steers_store_call_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        let _ = store.update_admin(|a| {
+            a.enabled = true;
+            a.allowed_users.push("alice".to_owned());
+        });
+        let ch_ops = store
+            .create_channel_with("alice", "ops", "Monitor storage.", 1_700_000_000_000)
+            .unwrap();
+        let eng = Arc::new(CapturingEngine {
+            ready: AtomicBool::new(false),
+            calls: StdMutex::new(Vec::new()),
+        });
+        let svc = Service::new(
+            Arc::clone(&store),
+            Some(eng.clone()),
+            Timing {
+                quiet: Duration::ZERO,
+                poll: Duration::from_millis(10),
+                poll_max: Duration::from_millis(20),
+                no_model_notice: Duration::from_secs(5),
+                no_model_max: Duration::from_secs(10),
+                max_wait: Duration::from_secs(10),
+            },
+            Arc::new(|| 0),
+            Some(dir.path().join("agents.lock")),
+        );
+        svc.fail_take_steers.store(true, Ordering::SeqCst);
+        let spec = TaskSpec {
+            prompt: "Check storage pool".to_owned(),
+            harness: "auto".to_owned(),
+            effort: "medium".to_owned(),
+            approval: "ask".to_owned(),
+            client_sent_at: None,
+            time_zone: None,
+            channel: Some("ops".to_owned()),
+            channel_context: Some(ChannelContext {
+                channel_id: ch_ops.id.clone(),
+                project_id: ch_ops.project_id.clone(),
+                memory_namespace: ch_ops.memory_namespace.clone(),
+                worker_lane: ch_ops.worker_lane.clone(),
+                persona_prompt: ch_ops.persona_prompt.clone(),
+            }),
+        };
+        let run_id = svc.create_task("alice", "Check storage pool", spec).unwrap().unwrap();
+        eng.ready.store(true, Ordering::SeqCst);
+        for _ in 0..100 {
+            if store.run("alice", &run_id).unwrap().is_some_and(|r| !r.active()) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let finished = store.run("alice", &run_id).unwrap().unwrap();
+        assert_eq!(finished.state, "failed", "store error on steer cutoff must fail the run");
+        assert_eq!(
+            finished.error_code.as_deref(),
+            Some("store"),
+            "run failure reason must be Stop::Failed(\"store\")"
+        );
+        assert!(
+            eng.calls.lock().unwrap().is_empty(),
+            "engine.complete must never run after take_pending_channel_steers_and_close_window errors"
+        );
+    }
+
+    struct YieldOnceEngine {
+        attempt: std::sync::atomic::AtomicUsize,
+        first_entered: Arc<Notify>,
+        calls: StdMutex<Vec<Value>>,
+    }
+
+    impl Engine for YieldOnceEngine {
+        fn models(&self) -> BoxFut<'_, Option<Vec<Value>>> {
+            Box::pin(async {
+                Some(vec![
+                    json!({"id": "synth-model", "status": {"value": "loaded"}}),
+                ])
+            })
+        }
+
+        fn complete(&self, body: Value, _timeout: Duration) -> BoxFut<'_, Result<Value, ()>> {
+            let n = self.attempt.fetch_add(1, Ordering::SeqCst);
+            self.calls.lock().unwrap().push(body);
+            let entered = Arc::clone(&self.first_entered);
+            Box::pin(async move {
+                if n == 0 {
+                    entered.notify_waiters();
+                    // Park until select! cancels this attempt via interactive_arrives()
+                    std::future::pending::<()>().await;
+                }
+                Ok(json!({
+                    "choices": [{"message": {"content": "Yielded and recovered cleanly."}}],
+                    "usage": {"total_tokens": 18}
+                }))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn runner_yield_and_retry_reopens_steering_without_losing_or_duplicating_steers() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        let _ = store.update_admin(|a| {
+            a.enabled = true;
+            a.allowed_users.push("alice".to_owned());
+        });
+        let ch_ops = store
+            .create_channel_with("alice", "ops", "Monitor storage.", 1_700_000_000_000)
+            .unwrap();
+        let held_count = Arc::new(std::sync::atomic::AtomicUsize::new(1));
+        let held_fn = {
+            let c = Arc::clone(&held_count);
+            Arc::new(move || c.load(Ordering::SeqCst))
+        };
+        let first_entered = Arc::new(Notify::new());
+        let eng = Arc::new(YieldOnceEngine {
+            attempt: std::sync::atomic::AtomicUsize::new(0),
+            first_entered: Arc::clone(&first_entered),
+            calls: StdMutex::new(Vec::new()),
+        });
+        let svc = Service::new(
+            Arc::clone(&store),
+            Some(eng.clone()),
+            Timing {
+                quiet: Duration::ZERO,
+                poll: Duration::from_millis(10),
+                poll_max: Duration::from_millis(20),
+                no_model_notice: Duration::from_secs(5),
+                no_model_max: Duration::from_secs(10),
+                max_wait: Duration::from_secs(10),
+            },
+            held_fn,
+            Some(dir.path().join("agents.lock")),
+        );
+        let spec = TaskSpec {
+            prompt: "Inspect storage array".to_owned(),
+            harness: "auto".to_owned(),
+            effort: "medium".to_owned(),
+            approval: "ask".to_owned(),
+            client_sent_at: None,
+            time_zone: None,
+            channel: Some("ops".to_owned()),
+            channel_context: Some(ChannelContext {
+                channel_id: ch_ops.id.clone(),
+                project_id: ch_ops.project_id.clone(),
+                memory_namespace: ch_ops.memory_namespace.clone(),
+                worker_lane: ch_ops.worker_lane.clone(),
+                persona_prompt: ch_ops.persona_prompt.clone(),
+            }),
+        };
+        let run_id = svc.create_task("alice", "Inspect storage array", spec).unwrap().unwrap();
+        // Queue Steer 1 while held_count == 1 (queued before Attempt 1).
+        assert!(matches!(
+            store
+                .queue_channel_steer_if_steerable(
+                    "alice",
+                    "ops",
+                    &ch_ops.worker_lane,
+                    &run_id,
+                    "STEER_ONE_SMART_CHECK",
+                    1_700_000_000_100,
+                )
+                .unwrap(),
+            server_agents::SteerQueueOutcome::Queued(_)
+        ));
+        // Release interactive hold so Attempt 1 runs and enters engine.complete().
+        let entered_fut = first_entered.notified();
+        held_count.store(0, Ordering::SeqCst);
+        tokio::time::timeout(Duration::from_secs(5), entered_fut)
+            .await
+            .expect("Attempt 1 should enter engine.complete");
+
+        // While Attempt 1 is in flight (past steer cutoff), steering must be rejected honestly.
+        let mid_attempt = store
+            .queue_channel_steer_if_steerable(
+                "alice",
+                "ops",
+                &ch_ops.worker_lane,
+                &run_id,
+                "MID_FLIGHT_REJECTED",
+                1_700_000_000_200,
+            )
+            .unwrap();
+        assert_eq!(
+            mid_attempt,
+            server_agents::SteerQueueOutcome::PastSteerablePoint,
+            "mid-flight steer after cutoff must return PastSteerablePoint"
+        );
+
+        // Trigger interactive yield: Attempt 1 yields and parks back in queued state while held_count == 1.
+        held_count.store(1, Ordering::SeqCst);
+        svc.note_interactive(crate::identity::now_ms());
+        for _ in 0..100 {
+            let evs = store.events("alice", &run_id).unwrap();
+            if evs.iter().any(|e| e.event == "step.yielded") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        assert!(
+            store.events("alice", &run_id).unwrap().iter().any(|e| e.event == "step.yielded"),
+            "Attempt 1 must record step.yielded"
+        );
+
+        // Steering must now be re-opened after yield: queue Steer 2.
+        assert!(matches!(
+            store
+                .queue_channel_steer_if_steerable(
+                    "alice",
+                    "ops",
+                    &ch_ops.worker_lane,
+                    &run_id,
+                    "STEER_TWO_AFTER_YIELD",
+                    1_700_000_000_300,
+                )
+                .unwrap(),
+            server_agents::SteerQueueOutcome::Queued(_)
+        ));
+
+        // Release hold so Attempt 2 executes and completes.
+        held_count.store(0, Ordering::SeqCst);
+        for _ in 0..100 {
+            if store.run("alice", &run_id).unwrap().is_some_and(|r| !r.active()) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let finished = store.run("alice", &run_id).unwrap().unwrap();
+        assert_eq!(finished.state, "done");
+
+        let calls = eng.calls.lock().unwrap();
+        assert_eq!(calls.len(), 2, "expected Attempt 1 (yielded) + Attempt 2 (completed)");
+        let attempt1_msg = calls[0].pointer("/messages/1/content").and_then(Value::as_str).unwrap();
+        assert_eq!(attempt1_msg.matches("STEER_ONE_SMART_CHECK").count(), 1);
+        assert!(!attempt1_msg.contains("STEER_TWO_AFTER_YIELD"));
+
+        let attempt2_msg = calls[1].pointer("/messages/1/content").and_then(Value::as_str).unwrap();
+        assert_eq!(
+            attempt2_msg.matches("STEER_ONE_SMART_CHECK").count(),
+            1,
+            "Steer 1 must be preserved exactly once on retry (never lost or duplicated): {attempt2_msg}"
+        );
+        assert_eq!(
+            attempt2_msg.matches("STEER_TWO_AFTER_YIELD").count(),
+            1,
+            "Steer 2 queued during yield must be applied exactly once on retry: {attempt2_msg}"
+        );
+        assert!(!attempt2_msg.contains("MID_FLIGHT_REJECTED"));
+
+        let all_steers = store.list_channel_steers("alice", "ops", Some(&run_id)).unwrap();
+        assert_eq!(all_steers.len(), 2);
+        assert!(all_steers.iter().all(|s| s.applied_at.is_some()), "both steers must be marked applied");
     }
 }

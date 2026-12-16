@@ -3,14 +3,15 @@
 # noevia-rs commit of this repo's history and staged into rs-pins/ by deploy/tools/stage-rs-pins.sh (sha256
 # checked before anything is built), plus the official CLIs staged into cli-pins/ by stage-cli-pins.sh from
 # pins.env (each file's sha256/sha512 checked again here). Nothing is downloaded at run time: no npx, no
-# installer, auto-update off (the runner also sets DISABLE_AUTOUPDATER and AGY_CLI_DISABLE_AUTO_UPDATE).
+# installer, auto-update off (the runner also sets DISABLE_AUTOUPDATER and AGY_CLI_DISABLE_AUTO_UPDATE, and gives codex
+# check_for_update_on_startup=false).
 # A CLI whose pin is empty is simply not in the image (its row reads "Not installed").
 FROM rust:1.99-slim-bookworm@sha256:2c3a22f0a5533ea2dd5a16627bc841228151faa2d4de2644ac9987e4a2f1f2fa AS build
-# The rs/ subtree of one commit of this repo (main with slice 3c, #3997), staged by stage-rs-pins.sh as
+# The rs/ subtree of one commit of this repo (main with Codex own-login, #4006), staged by stage-rs-pins.sh as
 # `git archive --prefix=noevia-rs-<ref>/ <ref>:rs` at that commit's time; NOEVIA_RS_SHA256 is that tar's sha256.
-ARG NOEVIA_RS_REF=faaba8a232ae2631853597dc04d28ca503c29efd
+ARG NOEVIA_RS_REF=94af49ebf2165ddfac3dde79638977c80cab9898
 ARG NOEVIA_RS_SUBTREE=rs
-ARG NOEVIA_RS_SHA256=176129ef7d3e90e9c1424a3802d139e784713d11215488088b13fc1b0350ba39
+ARG NOEVIA_RS_SHA256=6135ba0979bbde336e0ada0a2cbbd084f472bc471eb6a43d1802039213215f79
 ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never CARGO_BUILD_JOBS=2
 WORKDIR /src
 RUN --mount=type=bind,source=rs-pins,target=/pins \
@@ -32,6 +33,10 @@ RUN --mount=type=bind,source=cli-pins,target=/cli-pins \
       tar -xzf "/cli-pins/agy-${AGY_VERSION}.tar.gz" -C /opt/noevia-cli/agy; \
       ln -s "../agy/$(cd /opt/noevia-cli/agy && find . -type f -name antigravity -perm -u+x | head -n 1)" /opt/noevia-cli/bin/agy; \
       test -x /opt/noevia-cli/bin/agy; fi; \
+    if [ -n "${CODEX_VERSION}" ]; then \
+      echo "${CODEX_SHA256}  /cli-pins/codex-${CODEX_VERSION}.tar.gz" | sha256sum -c -; \
+      mkdir -p /tmp/codex && tar -xzf "/cli-pins/codex-${CODEX_VERSION}.tar.gz" -C /tmp/codex codex-x86_64-unknown-linux-musl; \
+      install -m 0755 /tmp/codex/codex-x86_64-unknown-linux-musl /opt/noevia-cli/bin/codex; rm -rf /tmp/codex; fi; \
     if [ -n "${FREEBUFF_VERSION}" ]; then \
       echo "${FREEBUFF_SHA256}  /cli-pins/freebuff-${FREEBUFF_VERSION}" | sha256sum -c -; \
       install -m 0755 "/cli-pins/freebuff-${FREEBUFF_VERSION}" /opt/noevia-cli/bin/freebuff; fi
@@ -46,7 +51,12 @@ WORKDIR /opt/noevia-cli/sidecar
 COPY sidecar/package.json sidecar/package-lock.json ./
 # --omit=optional: the SDK's optional per-platform packages are its own bundled copies of Claude Code (about 460 MB);
 # the sidecar runs only the pinned /opt/noevia-cli/bin/claude (pathToClaudeCodeExecutable), so none of them is installed.
-RUN npm ci --ignore-scripts --omit=dev --omit=optional --no-audit --no-fund
+# Then the build fails if any copy of Claude Code is in node_modules anyway (a future SDK moving one out of its optional
+# packages), and node_modules/.bin (package helper links, never on PATH) is removed.
+RUN npm ci --ignore-scripts --omit=dev --omit=optional --no-audit --no-fund \
+ && stray="$(find node_modules \( -path 'node_modules/@anthropic-ai/claude-agent-sdk-*' -o -type f -name claude -o -path 'node_modules/@anthropic-ai/*' -name cli.js \) -print)" \
+ && if [ -n "$stray" ]; then echo "stray Claude Code in the sidecar: $stray" >&2; exit 1; fi \
+ && rm -rf node_modules/.bin
 COPY sidecar/src ./src
 
 FROM debian:bookworm-slim@sha256:7c7b2c966bc9ee8cedfeef67e0e279108992c77681fa595db4a9d65c06ccc587 AS runtime

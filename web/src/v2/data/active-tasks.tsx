@@ -31,6 +31,10 @@ export function useActiveTasks(): ActiveTasksState {
   return ctx;
 }
 
+export function useOptionalActiveTasks(): ActiveTasksState | null {
+  return useContext(Ctx);
+}
+
 const POLL_MS = 20_000;
 
 export function ActiveTasksProvider({ children }: { children: ReactNode }) {

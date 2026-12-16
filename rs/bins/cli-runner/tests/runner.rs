@@ -383,7 +383,7 @@ fn unsigned_forged_expired_and_mismatched_capabilities_are_refused() {
     // And the real thing works.
     let (a, _, _) = r.call(&r.req(A, Op::Status, None));
     assert!(a.ok);
-    assert_eq!(a.providers.unwrap().len(), 3);
+    assert_eq!(a.providers.unwrap().len(), Cli::ALL.len());
 }
 
 #[test]
@@ -658,10 +658,41 @@ fn each_cli_goes_out_through_cli_egress_with_its_own_grant() {
     let r = Runner::start_with(t.path(), &env);
     let text = std::fs::read_to_string(&grants).unwrap();
     let parsed = egress_proxy::parse_grants(&text).expect("the proxy accepts the grants file");
-    assert_eq!(parsed.len(), 2, "claude and agy; freebuff has no egress");
+    assert_eq!(
+        parsed.len(),
+        3,
+        "claude, agy and codex; freebuff has no egress"
+    );
+    let codex = parsed
+        .iter()
+        .find(|x| x.task_id == "cli-codex")
+        .unwrap()
+        .clone();
+    assert_eq!(codex.domains, vec!["auth.openai.com".to_owned()]);
+    assert!(egress::host_allowed("auth.openai.com", &codex.domains));
+    for host in [
+        "api.openai.com",
+        "chatgpt.com",
+        "openai.com",
+        "auth.openai.com.evil.example",
+        "evil-auth.openai.com.example",
+        "api.anthropic.com",
+        "accounts.google.com",
+    ] {
+        assert!(
+            !egress::host_allowed(host, &codex.domains),
+            "codex reaches {host}"
+        );
+    }
     let grant = |task: &str| parsed.iter().find(|x| x.task_id == task).unwrap().clone();
     let (claude, agy) = (grant("cli-claude"), grant("cli-agy"));
     assert_ne!(claude.token, agy.token);
+    assert!(codex.token != claude.token && codex.token != agy.token);
+    assert!(
+        !egress::host_allowed("auth.openai.com", &claude.domains)
+            && !egress::host_allowed("auth.openai.com", &agy.domains),
+        "auth.openai.com is codex's only"
+    );
     for host in [
         "api.anthropic.com",
         "claude.ai",
@@ -719,10 +750,26 @@ fn each_cli_goes_out_through_cli_egress_with_its_own_grant() {
         "{out}"
     );
     assert!(!transcript.contains(&claude.token) && !transcript.contains(&agy.token));
+    // codex goes out under its own grant (the fake records the proxy it was given), never another CLI's.
+    let (a, _, raw) = r.call(&r.req(A, Op::Login, Some(Cli::Codex)));
+    assert!(a.ok, "{raw}");
+    let seen = t.path().join("homes/20001/codex/proxy.seen");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !seen.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        std::fs::read_to_string(&seen).unwrap(),
+        format!("http://cli:{}@cli-egress:8041", codex.token)
+    );
+    let mut c = r.req(A, Op::Cancel, Some(Cli::Codex));
+    c.login_id = a.login_id;
+    let _ = r.call(&c);
     let log = r.stop();
     assert!(
-        !log.contains(&claude.token),
-        "the token is in the runner log"
+        !log.contains(&claude.token) && !log.contains(&codex.token),
+        "a token is in the runner log"
     );
 
     // A restart keeps the grants the running proxy has.
@@ -1491,4 +1538,110 @@ fn an_orphaned_test_runner_stops_with_its_clis() {
     );
     assert!(gone_within(cli, Duration::from_secs(5)), "its CLI lives on");
     assert!(r.log_text().contains("is gone; stopping"));
+}
+
+/// Codex own-login: the official CLI's device-code sign-in under the account's own home. The page gets the
+/// auth.openai.com link and the one-time code; nothing typed reaches codex; the key-shaped canary codex prints is
+/// redacted; the runner's flags keep the sign-in a file and ChatGPT-only; status reads codex's stderr; logout runs
+/// codex's own logout (same flags) and deletes the home.
+#[test]
+fn codex_signs_in_with_a_device_code_and_reads_its_own_status() {
+    let t = tempfile::tempdir().unwrap();
+    let r = Runner::start(t.path());
+    let (a, _, raw) = r.call(&r.req(A, Op::Status, Some(Cli::Codex)));
+    assert_eq!(
+        a.providers.unwrap()[0].state,
+        "signed_out",
+        "no home yet: {raw}"
+    );
+    let (a, _, raw0) = r.call(&r.req(A, Op::Login, Some(Cli::Codex)));
+    assert!(a.ok, "login: {raw0}");
+    let id = a.login_id.unwrap();
+    let home = t.path().join("homes/20001/codex");
+    // Wait for the code before approving it.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let shown = loop {
+        let mut q = r.req(A, Op::Events, Some(Cli::Codex));
+        q.login_id = Some(id.clone());
+        let mut s = UnixStream::connect(r.sock()).unwrap();
+        let mut line = serde_json::to_vec(&q).unwrap();
+        line.push(b'\n');
+        s.write_all(&line).unwrap();
+        let got = read_for(&mut s, Duration::from_millis(500));
+        if got.contains("SYNT-H3TIC") {
+            break got;
+        }
+        assert!(Instant::now() < deadline, "no code: {got}");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(
+        shown.contains("https://auth.openai.com/codex/device"),
+        "{shown}"
+    );
+    // Typing into the terminal is refused: codex's device sign-in reads nothing.
+    let mut q = r.req(A, Op::Input, Some(Cli::Codex));
+    q.login_id = Some(id.clone());
+    q.d = Some("SYNT-H3TIC\n".into());
+    let (a, _, raw) = r.call(&q);
+    assert_eq!(a.refusal, Some(Refusal::BadRequest), "{raw}");
+    std::fs::write(home.join("approve"), b"").unwrap();
+    let mut ev = r.req(A, Op::Events, Some(Cli::Codex));
+    ev.login_id = Some(id);
+    let (_, events, raw) = r.call(&ev);
+    assert!(
+        events.iter().any(|e| matches!(e, Event::Url { href, .. } if href == "https://auth.openai.com/codex/device")),
+        "the device link is a sign-in link: {raw}"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::Exit { code: 0, .. })),
+        "{raw}"
+    );
+    let canary = std::fs::read_to_string(home.join("auth.canary")).unwrap();
+    assert_eq!(canary.len(), 24);
+    for text in [&raw, &shown, &raw0] {
+        assert!(
+            !text.contains(&canary),
+            "the sign-in never reaches the page"
+        );
+    }
+    // The runner's own log never holds the sign-in or the one-time code (that is for the owner's page only).
+    let log = r.log_text();
+    assert!(
+        !log.contains(&canary) && !log.contains("SYNT-H3TIC"),
+        "{log}"
+    );
+    assert!(raw.contains("[redacted]"), "{raw}");
+    assert_eq!(
+        std::fs::read_to_string(home.join("flags.seen")).unwrap(),
+        " cli_auth_credentials_store=\"file\" forced_login_method=\"chatgpt\" check_for_update_on_startup=false analytics.enabled=false feedback.enabled=false"
+    );
+    let (a, _, raw) = r.call(&r.req(A, Op::Status, Some(Cli::Codex)));
+    let f = &a.providers.unwrap()[0];
+    assert_eq!(f.state, "signed_in", "{raw}");
+    assert!(
+        !raw.contains(&canary),
+        "status output on stdout is never read"
+    );
+    // B never sees A's sign-in.
+    let (a, _, raw) = r.call(&r.req(B, Op::Status, Some(Cli::Codex)));
+    assert_eq!(a.providers.unwrap()[0].state, "signed_out", "{raw}");
+    // An API key in codex's home is not a subscription sign-in.
+    std::fs::remove_file(home.join("auth.canary")).unwrap();
+    std::fs::write(home.join("apikey"), b"").unwrap();
+    let (a, _, raw) = r.call(&r.req(A, Op::Refresh, Some(Cli::Codex)));
+    assert!(a.ok, "{raw}");
+    let (a, _, raw) = r.call(&r.req(A, Op::Status, Some(Cli::Codex)));
+    assert_eq!(a.providers.unwrap()[0].state, "needs_attention", "{raw}");
+    let (a, _, raw) = r.call(&r.req(A, Op::Logout, Some(Cli::Codex)));
+    assert!(a.ok, "{raw}");
+    assert_eq!(a.providers.unwrap()[0].state, "signed_out");
+    assert!(!home.exists());
+    assert!(
+        std::fs::read_to_string(t.path().join("homes/20001/codex.logout"))
+            .unwrap()
+            .contains("forced_login_method=\"chatgpt\""),
+        "codex's own logout ran with the runner's flags"
+    );
 }

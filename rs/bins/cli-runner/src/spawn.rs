@@ -74,6 +74,8 @@ pub fn child_env(cfg: &Config, cli: Cli, home: &Path, tty: bool) -> Vec<(String,
             }
         }
         Cli::Freebuff => {}
+        // Its config, its sign-in (auth.json, file store: see lib.rs CODEX_FLAGS) and its logs all live here.
+        Cli::Codex => env.push(("CODEX_HOME".to_owned(), home_s.clone())),
     }
     env
 }
@@ -365,6 +367,20 @@ mod egress_env_tests {
             format!("http://cli:{}@cli-egress:8041", "a".repeat(64))
         );
         assert_eq!(proxy_of(&child_env(&cfg, Cli::Freebuff, home, true)), None);
+        // codex has hosts but no token here: no proxy, never an unauthenticated one.
+        assert_eq!(proxy_of(&child_env(&cfg, Cli::Codex, home, true)), None);
+        cfg.egress_tokens.insert(Cli::Codex, "d".repeat(64));
+        let env = child_env(&cfg, Cli::Codex, home, true);
+        assert_eq!(
+            proxy_of(&env).unwrap(),
+            format!("http://cli:{}@cli-egress:8041", "d".repeat(64))
+        );
+        assert!(env
+            .iter()
+            .any(|(k, v)| k == "CODEX_HOME" && v == "/h/20001/x"));
+        assert!(!env
+            .iter()
+            .any(|(k, _)| k == "OPENAI_API_KEY" || k == "CODEX_API_KEY"));
         // Without a token (grants not loaded) a CLI gets no proxy rather than an unauthenticated one.
         cfg.egress_tokens.clear();
         assert_eq!(proxy_of(&child_env(&cfg, Cli::Claude, home, true)), None);
