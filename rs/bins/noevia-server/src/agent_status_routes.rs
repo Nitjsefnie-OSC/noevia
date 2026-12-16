@@ -8,10 +8,11 @@
 //! bounds, flags, one timestamp shape and identifier-shaped codes, every unknown field dropped, no
 //! free text. Nothing of the request reaches the gate.
 //!
-//! Answers: `403` for anyone who is not an administrator; `404` when there is nothing to read (no
-//! gate, no admin token for it, or a gate that has no such route), which the page shows as "not
-//! available here"; `503` when the gate has the route but no usable status (the loop is down or
-//! wrote something that is not a status); `200` with the body otherwise.
+//! Answers: `403` for anyone who is not an administrator; `200` `{"schemaVersion":1,"available":false}`
+//! when there is nothing to read (no gate, no admin token for it, or a gate that has no such route),
+//! which the page shows as "not available here" (not a 404: a browser logs one as an error on every
+//! visit); `503` when the gate has the route but no usable status (the loop is down or wrote
+//! something that is not a status); `200` with the body otherwise.
 
 use axum::http::StatusCode;
 use serde_json::{json, Value};
@@ -34,8 +35,8 @@ pub enum Read {
 pub fn answer(read: &Read) -> (StatusCode, Value) {
     match read {
         Read::Absent => (
-            StatusCode::NOT_FOUND,
-            json!({ "error": "The agent status is not available here" }),
+            StatusCode::OK,
+            json!({ "schemaVersion": 1, "available": false }),
         ),
         Read::Unavailable => unavailable(),
         Read::Body(doc) => match agent_status::sanitize(doc) {
@@ -120,7 +121,10 @@ mod tests {
 
     #[test]
     fn nothing_to_read_and_nothing_usable_answer_differently() {
-        assert_eq!(answer(&Read::Absent).0, StatusCode::NOT_FOUND);
+        assert_eq!(
+            answer(&Read::Absent),
+            (StatusCode::OK, json!({ "schemaVersion": 1, "available": false }))
+        );
         assert_eq!(
             answer(&Read::Unavailable).0,
             StatusCode::SERVICE_UNAVAILABLE

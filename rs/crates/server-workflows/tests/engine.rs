@@ -27,6 +27,7 @@ struct Fake {
     calls: Mutex<Vec<String>>,
     model_failures: AtomicUsize,
     model_hangs: bool,
+    page: Option<String>,
 }
 
 impl Ports for Fake {
@@ -62,7 +63,7 @@ impl Ports for Fake {
     ) -> BoxFut<'a, Result<String, StepError>> {
         Box::pin(async move {
             self.calls.lock().unwrap().push(format!("http {url}"));
-            Ok("<p>page</p>".to_string())
+            Ok(self.page.clone().unwrap_or("<p>page</p>".to_string()))
         })
     }
     fn system_check(&self) -> BoxFut<'_, Result<String, StepError>> {
@@ -459,4 +460,42 @@ fn a_file_from_a_newer_build_is_refused_and_left_as_it_was() {
     let before = std::fs::read(&file).unwrap_or_else(|e| panic!("{e}"));
     assert!(matches!(Store::open(dir.path()), Err(Error::SchemaTooNew)));
     assert_eq!(std::fs::read(&file).ok(), Some(before));
+}
+
+#[tokio::test]
+async fn page_text_reads_past_a_large_style_block() {
+    let definition = def(
+        r#"[{"id":"fetch","name":"Fetch","kind":"http","method":"GET","url":"https://example.com/"},
+            {"id":"text","name":"Text","kind":"transform","op":"page_text","input":"{{steps.fetch}}","maxChars":200}]"#,
+    );
+    let ports = Fake {
+        page: Some(format!(
+            "<html><head><title>Title</title><style>{}</style></head><body><p>The words that matter.</p></body></html>",
+            "a{}".repeat(50_000)
+        )),
+        ..Fake::default()
+    };
+    let (outcome, _) = run(&definition, &ports).await;
+    assert_eq!(outcome.state, State::Succeeded, "{:?}", outcome.error);
+    assert_eq!(
+        outcome.output.as_deref(),
+        Some("Title The words that matter.")
+    );
+}
+
+/// The ready-made workflows the page offers, as the web test saves them in English.
+#[test]
+fn the_ready_made_workflows_are_accepted() {
+    let file = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../web/contracts/flow-starters.json"
+    );
+    let starters: Vec<Definition> =
+        serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+    assert_eq!(starters.len(), 4);
+    for starter in starters {
+        if let Err(e) = starter.check() {
+            panic!("{}: {e:?}", starter.name);
+        }
+    }
 }

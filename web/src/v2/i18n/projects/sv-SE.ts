@@ -21,7 +21,7 @@ export const SV_SE_PROJECTS: Record<ProjectsKey, string> = {
   "projects.lib.restoreProject": "Återställ projekt",
   "projects.lib.archiveProject": "Arkivera projekt",
   "projects.lib.deleteProject": "Radera projekt",
-  "projects.lib.noDescription": "Ingen beskrivning än.",
+  "projects.lib.noDescription": "Inget mål än. En rad hjälper dig senare.",
   "projects.lib.restore": "Återställ",
   "projects.lib.chats.one": "1 chatt",
   "projects.lib.chats.other": "{count} chattar",

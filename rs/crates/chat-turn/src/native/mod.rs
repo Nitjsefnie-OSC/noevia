@@ -38,9 +38,12 @@ use js_json::JValue;
 use crate::cap::remaining_cap;
 use crate::effort::Rejected;
 use crate::egress::Egress;
-use crate::gate::{Call, RecentWrites, Tools};
+use crate::gate::{
+    Call, Outcome, ParallelPreflight, PreparedParallel, RecentWrites, RefusedParallel, Tools,
+};
 use crate::host::Host;
 use crate::js;
+use crate::parallel::{self, ParallelConfig, ParallelOutcome, Segment};
 use crate::prepared::Prepared;
 use crate::round::{Exchange, Round, Slot};
 use crate::skills::Skills;
@@ -62,6 +65,8 @@ pub struct Process {
     preparing: Mutex<HashSet<String>>,
     /// Title requests per chat (#1785).
     titles: Mutex<AttemptCounter>,
+    /// Bounded concurrency and per-call timeout configuration for read-only tool batches.
+    parallel: ParallelConfig,
 }
 
 impl Default for Process {
@@ -72,11 +77,24 @@ impl Default for Process {
             loads: Mutex::default(),
             preparing: Mutex::default(),
             titles: Mutex::new(AttemptCounter::new(title::MAX_ATTEMPTS, title::MAX_CHATS)),
+            parallel: ParallelConfig::default(),
         }
     }
 }
 
 impl Process {
+    /// Override the parallel tool-call execution settings for this process.
+    #[must_use]
+    pub fn with_parallel(mut self, parallel: ParallelConfig) -> Self {
+        self.parallel = parallel;
+        self
+    }
+
+    /// Current parallel tool-call execution settings.
+    #[must_use]
+    pub fn parallel_config(&self) -> ParallelConfig {
+        self.parallel
+    }
     /// chat-context.cjs `expectedLoadSeconds`: the median of the last five loads, at least 1 s.
     fn expected_load_seconds(&self, model: &str) -> Option<f64> {
         let loads = self.loads.lock().ok()?;
@@ -933,10 +951,14 @@ impl<H: Host> Turn<'_, H> {
                     continue;
                 }
                 if is_overflow && s.overflow_resumes >= MAX_OVERFLOW_RESUMES {
-                    host.emit(&event("error", vec![("text", js::s(OVERFLOW_EXHAUSTED_TEXT))]));
+                    host.emit(&event(
+                        "error",
+                        vec![("text", js::s(OVERFLOW_EXHAUSTED_TEXT))],
+                    ));
                 } else {
                     host.emit(
-                        &provider_failure(answer.status, &answer.headers, &detail, false).into_event(),
+                        &provider_failure(answer.status, &answer.headers, &detail, false)
+                            .into_event(),
                     );
                 }
                 break;
@@ -994,7 +1016,7 @@ impl<H: Host> Turn<'_, H> {
                     break;
                 }
             }
-            if !current.saw_anything {
+            if !current.saw_anything && !current.finish_reason_length {
                 // chat.cjs's retry body names the forced tool as the round's own request does (forceChoice(round),
                 // on the final pass too, as there).
                 let forced = self.forced(&s, round);
@@ -1314,7 +1336,6 @@ impl<H: Host> Turn<'_, H> {
 
     /// A round's calls: their arguments and ids settled, the narration kept, then each through the gate.
     async fn run_calls(&mut self, gate: &mut Tools<'_>, round: &mut Round, s: &mut Rounds) {
-        let p = self.p;
         let host = self.host;
         for (_, slot) in round.tool_calls.iter_mut() {
             slot.args = if slot.too_large {
@@ -1380,63 +1401,232 @@ impl<H: Host> Turn<'_, H> {
             ("tool_calls", JValue::Arr(calls)),
         ]));
         s.changed = true;
-        for (i, c) in &round.tool_calls {
-            if host.left() {
-                break;
-            }
-            // Roadmap E: the routed list's more_tools widens to the project's whole selection, once.
-            if c.name == "more_tools" && !c.too_large {
-                if let Some(widen) = &p.widen {
-                    let reply = self.more_tools(s, gate, widen);
-                    // chat.cjs `reply.slice(0, 300)`: the client sees the reply's first 300 units, not charged to
-                    // the reply's tool-result budget (#844 R5: recorded `egress_cloud_more_tools_widens`). The reply
-                    // is a static tool list with no user data: no cloud hold, as in Node (`continue` before it).
-                    host.emit(&event(
-                        "tool_result",
-                        vec![
-                            ("index", js::n(self.exchange.tool_offset + i)),
-                            ("name", js::s(c.name.clone())),
-                            ("text", js::s(crate::client_result::head_units(&reply, 300))),
-                        ],
-                    ));
-                    s.messages.push(js::obj([
-                        ("role", js::s("tool")),
-                        ("tool_call_id", c.id.clone()),
-                        ("content", js::s(reply)),
-                    ]));
-                    continue;
-                }
-            }
-            let call = Call {
+        let round_calls: Vec<Call> = round
+            .tool_calls
+            .iter()
+            .map(|(i, c)| Call {
                 index: *i,
                 id: c.id.clone(),
                 name: c.name.clone(),
                 args: c.args.clone(),
                 too_large: c.too_large,
-            };
-            let tool_started = host.now_ms();
-            let outcome = gate.call(host, &call, self.exchange.tool_offset).await;
-            self.stages
-                .add(&format!("tool.{}", c.name), host.now_ms() - tool_started);
-            s.round_wrote |= outcome.wrote;
-            host.emit(&outcome.event);
-            s.messages.push(outcome.message);
-            // #844 chat.cjs `holdForCloud(tc.name, result)` for every result of the round (the rest still run).
-            gate.hold(host, &call.name, &outcome.result);
-            if let Some(result) = &outcome.read {
-                self.skills.note_read(host, &call.args, result).await;
+            })
+            .collect();
+        if round_calls.len() <= 1 {
+            if let Some(call) = round_calls.first() {
+                self.run_single_call(gate, s, call, None).await;
             }
-            // A skills bridge without an answer: no later call is asked (skills.rs).
-            if self.skills.failed() {
+            return;
+        }
+        let effective_concurrency = if self.skills.has_pending_read_candidates() {
+            1
+        } else {
+            self.process.parallel.max_concurrency
+        };
+        let segments = parallel::plan_segments(round_calls.len(), effective_concurrency, |idx| {
+            let call = round_calls.get(idx)?;
+            if call.name == "more_tools" {
+                return None;
+            }
+            gate.parallel_key(host, call)
+        });
+        for segment in segments {
+            if host.left() || self.skills.failed() {
                 break;
             }
-            if let Some(a) = outcome.applied {
-                s.applied.push(a);
-            }
-            for link in outcome.links {
-                if !s.gathered.contains(&link) {
-                    s.gathered.push(link);
+            match segment {
+                Segment::Sequential(idx) => {
+                    if let Some(call) = round_calls.get(idx) {
+                        self.run_single_call(gate, s, call, None).await;
+                    }
                 }
+                Segment::Parallel(indices) => {
+                    self.run_parallel_segment(gate, s, &round_calls, &indices)
+                        .await;
+                }
+            }
+        }
+    }
+
+    async fn run_single_call(
+        &mut self,
+        gate: &mut Tools<'_>,
+        s: &mut Rounds,
+        call: &Call,
+        prechecked_policy: Option<String>,
+    ) {
+        let host = self.host;
+        if host.left() {
+            return;
+        }
+        // Roadmap E: the routed list's more_tools widens to the project's whole selection, once.
+        if call.name == "more_tools" && !call.too_large {
+            if let Some(widen) = &self.p.widen {
+                let reply = self.more_tools(s, gate, widen);
+                // chat.cjs `reply.slice(0, 300)`: the client sees the reply's first 300 units, not charged to
+                // the reply's tool-result budget (#844 R5: recorded `egress_cloud_more_tools_widens`). The reply
+                // is a static tool list with no user data: no cloud hold, as in Node (`continue` before it).
+                host.emit(&event(
+                    "tool_result",
+                    vec![
+                        ("index", js::n(self.exchange.tool_offset + call.index)),
+                        ("name", js::s(call.name.clone())),
+                        ("text", js::s(crate::client_result::head_units(&reply, 300))),
+                    ],
+                ));
+                s.messages.push(js::obj([
+                    ("role", js::s("tool")),
+                    ("tool_call_id", call.id.clone()),
+                    ("content", js::s(reply)),
+                ]));
+                return;
+            }
+        }
+        let tool_started = host.now_ms();
+        let outcome = gate
+            .call_with_policy(host, call, self.exchange.tool_offset, prechecked_policy)
+            .await;
+        self.stages
+            .add(&format!("tool.{}", call.name), host.now_ms() - tool_started);
+        self.apply_outcome(gate, s, &call.name, &call.args, outcome)
+            .await;
+    }
+
+    async fn run_parallel_segment(
+        &mut self,
+        gate: &mut Tools<'_>,
+        s: &mut Rounds,
+        round_calls: &[Call],
+        indices: &[usize],
+    ) {
+        enum Stopper {
+            Refused(Box<RefusedParallel>),
+            Fallback(usize, Option<String>),
+        }
+
+        let host = self.host;
+        let chunk_limit = self.process.parallel.max_concurrency.max(1);
+        let mut pos = 0;
+        while pos < indices.len() {
+            if host.left() || self.skills.failed() {
+                return;
+            }
+            let mut ready: Vec<PreparedParallel> = Vec::new();
+            let mut providers: Vec<String> = Vec::new();
+            let mut stopper: Option<Stopper> = None;
+            while ready.len() < chunk_limit {
+                let Some(&call_idx) = indices.get(pos) else {
+                    break;
+                };
+                let Some(call) = round_calls.get(call_idx) else {
+                    pos += 1;
+                    continue;
+                };
+                // Calls to one web provider run one at a time, so the chunk ends before the next
+                // one: its gates are read when it is about to run, not while it waits.
+                let provider = gate.provider_key(&call.name);
+                if provider.as_ref().is_some_and(|p| providers.contains(p)) {
+                    break;
+                }
+                pos += 1;
+                match gate.preflight_parallel(host, call).await {
+                    ParallelPreflight::Ready(prep) => {
+                        providers.extend(provider);
+                        ready.push(*prep);
+                    }
+                    ParallelPreflight::Refused(refusal) => {
+                        stopper = Some(Stopper::Refused(refusal));
+                        break;
+                    }
+                    ParallelPreflight::FallbackSequential(policy) => {
+                        stopper = Some(Stopper::Fallback(call_idx, policy));
+                        break;
+                    }
+                }
+            }
+
+            let ran_batch = !ready.is_empty();
+            if ran_batch {
+                let runs = ready.iter().map(|prep| prep.run.clone()).collect();
+                let mut batch = parallel::Batch::new(host, runs, self.process.parallel);
+                let mut waiting: Vec<Option<PreparedParallel>> =
+                    ready.into_iter().map(Some).collect();
+                // Each result is committed as soon as it and the calls before it are in; a Stop
+                // commits whatever had finished.
+                while let Some((slot, parallel_outcome)) = batch.next().await {
+                    let Some(prep) = waiting.get_mut(slot).and_then(Option::take) else {
+                        continue;
+                    };
+                    let elapsed_ms = match &parallel_outcome {
+                        ParallelOutcome::Completed { elapsed_ms, .. }
+                        | ParallelOutcome::TimedOut { elapsed_ms, .. } => *elapsed_ms,
+                        ParallelOutcome::Cancelled => 0.0,
+                    };
+                    let call_name = prep.call.name.clone();
+                    let call_args = prep.call.args.clone();
+                    self.stages.add(&format!("tool.{call_name}"), elapsed_ms);
+                    let outcome = gate.commit_parallel(
+                        host,
+                        prep,
+                        parallel_outcome,
+                        self.exchange.tool_offset,
+                    );
+                    self.apply_outcome(gate, s, &call_name, &call_args, outcome)
+                        .await;
+                }
+                if batch.cancelled() {
+                    return;
+                }
+            }
+            if host.left() {
+                return;
+            }
+
+            match stopper {
+                Some(Stopper::Refused(refusal)) => {
+                    let (name, args) = (refusal.call.name.clone(), refusal.call.args.clone());
+                    self.stages.add(&format!("tool.{name}"), 0.0);
+                    let outcome = gate.commit_refusal(host, *refusal, self.exchange.tool_offset);
+                    self.apply_outcome(gate, s, &name, &args, outcome).await;
+                }
+                Some(Stopper::Fallback(call_idx, policy)) if !self.skills.failed() => {
+                    if let Some(call) = round_calls.get(call_idx) {
+                        // A policy read before a batch ran may be old by now.
+                        let policy = policy.filter(|_| !ran_batch);
+                        self.run_single_call(gate, s, call, policy).await;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    async fn apply_outcome(
+        &mut self,
+        gate: &mut Tools<'_>,
+        s: &mut Rounds,
+        call_name: &str,
+        call_args: &str,
+        outcome: Outcome,
+    ) {
+        let host = self.host;
+        s.round_wrote |= outcome.wrote;
+        host.emit(&outcome.event);
+        s.messages.push(outcome.message);
+        // #844 chat.cjs `holdForCloud(tc.name, result)` for every result of the round (the rest still run).
+        gate.hold(host, call_name, &outcome.result);
+        if let Some(result) = &outcome.read {
+            self.skills.note_read(host, call_args, result).await;
+        }
+        if self.skills.failed() {
+            return;
+        }
+        if let Some(a) = outcome.applied {
+            s.applied.push(a);
+        }
+        for link in outcome.links {
+            if !s.gathered.contains(&link) {
+                s.gathered.push(link);
             }
         }
     }
@@ -1668,6 +1858,13 @@ impl<H: Host> Turn<'_, H> {
             ));
         } else if !s.paused && !s.last.has_content && js::has_text(&s.last.reasoning) {
             host.emit(&event("delta", vec![("text", js::s(REASONING_ONLY_NOTE))]));
+        } else if !s.paused && !s.last.has_content && s.last.finish_reason_length {
+            let note = if p.effort == "low" {
+                LENGTH_EMPTY_LOW_NOTE
+            } else {
+                LENGTH_EMPTY_NOTE
+            };
+            host.emit(&event("delta", vec![("text", js::s(note))]));
         }
         host.emit(&event(
             "telemetry",
@@ -1927,7 +2124,9 @@ pub(crate) fn append_time_note(body: &mut JValue, note: &str) {
     let Some((_, JValue::Arr(messages))) = fields.iter_mut().find(|(k, _)| k == "messages") else {
         return;
     };
-    let Some(JValue::Obj(last)) = messages.last_mut() else { return };
+    let Some(JValue::Obj(last)) = messages.last_mut() else {
+        return;
+    };
     let Some((_, content)) = last.iter_mut().find(|(k, _)| k == "content") else {
         return;
     };
@@ -1947,7 +2146,10 @@ mod time_note_tests {
     use super::*;
 
     fn body() -> JValue {
-        js_json::parse(r#"{"messages":[{"role":"user","content":"q"},{"role":"tool","content":"result"}]}"#).unwrap()
+        js_json::parse(
+            r#"{"messages":[{"role":"user","content":"q"},{"role":"tool","content":"result"}]}"#,
+        )
+        .unwrap()
     }
 
     #[test]
@@ -1962,8 +2164,14 @@ mod time_note_tests {
 
     #[test]
     fn note_in_a_parts_message_is_a_text_part() {
-        let mut b = js_json::parse(r#"{"messages":[{"role":"user","content":[{"type":"text","text":"q"}]}]}"#).unwrap();
+        let mut b = js_json::parse(
+            r#"{"messages":[{"role":"user","content":[{"type":"text","text":"q"}]}]}"#,
+        )
+        .unwrap();
         append_time_note(&mut b, "Time now: X.");
-        assert_eq!(js::stringify(&b), r#"{"messages":[{"role":"user","content":[{"type":"text","text":"q"},{"type":"text","text":"Time now: X."}]}]}"#);
+        assert_eq!(
+            js::stringify(&b),
+            r#"{"messages":[{"role":"user","content":[{"type":"text","text":"q"},{"type":"text","text":"Time now: X."}]}]}"#
+        );
     }
 }

@@ -10,7 +10,7 @@ import { ConfirmDelete } from './space-parts';
 import { AssistantMark } from './AssistantMark';
 import { fetchToolboxes } from '../../shared/api';
 import type { Toolbox } from '../../shared/types';
-import { toolboxCopy } from '../../shared/toolbox-copy';
+import { isInAppBox, toolboxCopy } from '../../shared/toolbox-copy';
 import { t as sharedT } from '../../shared/i18n';
 import { listSpaces, type Space } from '../../shared/spaces-api';
 import { createSpecialist, deleteSpecialist, patchSpecialist, readSpecialist, type Specialist } from '../../shared/specialists-api';
@@ -22,6 +22,10 @@ import { assistantDeleteFailed, assistantSaveFailed, formProblemText, saveFailur
 import { useT } from '../i18n';
 import '../i18n/spaces';
 import '../i18n/common';
+
+/** #4079: these built-in descriptions speak of "this project", which an assistant is not. */
+const OWN_WORDS = { core: 'spaces.asst.tool.coreDesc', 'project-docs': 'spaces.asst.tool.filesDesc' } as const;
+const ownWords = (b: Toolbox) => (isInAppBox(b) && Object.hasOwn(OWN_WORDS, b.id) ? OWN_WORDS[b.id as keyof typeof OWN_WORDS] : null);
 
 export type AssistantRecord = { revision: number; specialist: Specialist };
 type Mode = { kind: 'create' } | { kind: 'edit'; record: AssistantRecord };
@@ -36,7 +40,8 @@ export function AssistantForm({ mode, spaces: known, onSaved, onDeleted, onClose
 }) {
   const t = useT();
   const ids = { name: useId(), glyph: useId(), brief: useId() };
-  const start = mode.kind === 'edit' ? fieldsOf(mode.record.specialist) : blankFields();
+  // #4079: a new assistant picks its tools here too; it starts with none, as the server would give it.
+  const start = mode.kind === 'edit' ? fieldsOf(mode.record.specialist) : { ...blankFields(), toolboxes: [] as string[] };
   const [form, setForm] = useState<FormState>({ base: { revision: mode.kind === 'edit' ? mode.record.revision : 0, fields: start }, draft: start });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -79,9 +84,8 @@ export function AssistantForm({ mode, spaces: known, onSaved, onDeleted, onClose
     setBusy(true); setError('');
     try {
       if (mode.kind === 'create') {
-        const { toolboxes: _tools, ...createFields } = fields;
-        void _tools;
-        const made = await createSpecialist({ ...createFields, name: fields.name.trim(), glyph: fields.glyph.trim() });
+        const { toolboxes, ...createFields } = fields;
+        const made = await createSpecialist({ ...createFields, name: fields.name.trim(), glyph: fields.glyph.trim(), ...(toolboxes?.length ? { toolboxes } : {}) });
         onSaved(made); onClose(); return;
       }
       const changes = changesFrom(form.base.fields, fields);
@@ -173,10 +177,11 @@ export function AssistantForm({ mode, spaces: known, onSaved, onDeleted, onClose
                         {boxes.map((b) => {
                           const on = draft.toolboxes?.includes(b.id) ?? false;
                           const copy = toolboxCopy(sharedT, b);
+                          const own = ownWords(b);
                           return (
                             <li key={b.id} className="flex min-w-0 items-start gap-3">
                               <Switch checked={on} disabled={busy} aria-label={copy.label} onCheckedChange={() => edit({ toolboxes: on ? (draft.toolboxes ?? []).filter((x) => x !== b.id) : [...(draft.toolboxes ?? []), b.id] })} />
-                              <span className="flex min-w-0 flex-col"><span className="break-words text-sm text-fg">{copy.label}</span><span className="break-words text-xs text-fg-subtle">{copy.description}</span></span>
+                              <span className="flex min-w-0 flex-col"><span className="break-words text-sm text-fg">{copy.label}</span><span className="break-words text-xs text-fg-subtle">{own ? t(own) : copy.description}</span></span>
                             </li>
                           );
                         })}

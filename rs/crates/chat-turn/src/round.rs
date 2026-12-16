@@ -48,6 +48,7 @@ pub struct Round {
     pub tool_calls: Vec<(f64, Slot)>,
     pub saw_anything: bool,
     pub has_content: bool,
+    pub finish_reason_length: bool,
     pub content: String,
     pub reasoning: String,
     timings: Option<Vec<(String, JValue)>>,
@@ -348,6 +349,7 @@ impl Exchange {
             _ => &JValue::Undefined,
         };
         if choice.get("finish_reason").as_str() == Some("length") {
+            round.finish_reason_length = true;
             out.push(Effect::Event(js::obj([
                 ("type", js::s("warning")),
                 ("text", js::s(LENGTH_WARNING)),

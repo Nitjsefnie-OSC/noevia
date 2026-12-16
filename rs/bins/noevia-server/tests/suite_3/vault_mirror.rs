@@ -146,7 +146,7 @@ impl Harness {
             })
         })?;
         let facts = BootFacts {
-            env: [None; 25],
+            env: [None; 26],
             restart: [false, false],
             browser: BrowserFact::Available,
             code: false,

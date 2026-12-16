@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useRef, useState, type MouseEvent } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import {
   ArrowDown, CalendarDays, Check, Cloud, ChevronLeft, ChevronRight, Copy, Info, Lightbulb, Pencil, PenLine, Play, RotateCcw, Square, Wrench, type LucideIcon,
 } from 'lucide-react';
@@ -42,7 +42,8 @@ import { ScrollArea } from '../components/ui/scroll-area';
 import { Textarea } from '../components/ui/textarea';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../components/ui/collapsible';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
-import { go, useFreshChatNonce, useSubroute } from '../shell/routes';
+import { go, goPath, useFreshChatNonce, useSubroute } from '../shell/routes';
+import { ASSISTANT_CHAT_PREFIX } from '../../shared/specialists-api';
 import { ShellContext, useShell } from '../shell/shell-context';
 import { useSession } from '../data/session';
 import { fetchHealth, fetchInstalledModels } from '../../shared/api';
@@ -65,6 +66,14 @@ const SUGGESTION_ICON: Record<(typeof STARTERS)[number]['icon'], LucideIcon> = {
   explain: Lightbulb, write: PenLine, week: CalendarDays,
 };
 
+/** The mark wakes once per page load: not on every visit to a new chat, nor when the greeting is shown again after typing on a phone. */
+let markWoke = false;
+function Greet({ className, children }: { className: string; children: ReactNode }) {
+  const [wake, setWake] = useState(() => !markWoke);
+  useEffect(() => { markWoke = true; }, []);
+  return <div className={className} data-wake={wake ? '' : undefined} onAnimationEnd={() => setWake(false)}>{children}</div>;
+}
+
 /** What a person sees on the chat home: generic starters. */
 export const STARTERS = [
   { id: 's1', icon: 'explain', text: 'chat.starter.explain' },
@@ -73,11 +82,14 @@ export const STARTERS = [
 ] as const;
 
 function greeting(t: Translate, name: string) {
-  const h = new Date().getHours();
-  if (h < 5 || h >= 22) return t('chat.greeting.lateNight');
-  if (h < 12) return t('chat.greeting.morning', { name });
-  if (h < 18) return t('chat.greeting.afternoon', { name });
-  return t('chat.greeting.evening', { name });
+  const now = new Date();
+  const h = now.getHours();
+  // Two lines for each part of the day, swapping by date: it changes between days, never between two looks at the page.
+  const other = now.getDate() % 2 === 0;
+  if (h < 5 || h >= 22) return t(other ? 'chat.greeting.lateNightAlt' : 'chat.greeting.lateNight', { name });
+  if (h < 12) return t(other ? 'chat.greeting.morningAlt' : 'chat.greeting.morning', { name });
+  if (h < 18) return t(other ? 'chat.greeting.afternoonAlt' : 'chat.greeting.afternoon', { name });
+  return t(other ? 'chat.greeting.eveningAlt' : 'chat.greeting.evening', { name });
 }
 
 function CopyButton({ text, label }: { text: string; label?: string }) {
@@ -698,28 +710,38 @@ export function ChatSurface() {
       </span>
     </div>
   ) : null;
-  const missing = !!sub && loaded && !row && !chat.loading && messages.length === 0;
+  const assistantId = sub?.startsWith(ASSISTANT_CHAT_PREFIX) ? sub.slice(ASSISTANT_CHAT_PREFIX.length) : null;
+  // #4079: an assistant's conversation that could not be read is not an empty one: it says it could not be loaded, like any chat.
+  const missing = !!sub && loaded && !row && !chat.loading && messages.length === 0 && !(assistantId && chat.historyFailed);
   const transcript = () => messages.map((m) => `**${m.role === 'user' ? t('chat.transcriptYou') : `Noevia${m.senderLabel ? ` (${senderLabelText(t, m.senderLabel)})` : ''}`}**\n\n${m.content}`).join('\n\n');
   // Pin, rename, export and move live in the chat's rail menu; the header keeps only Copy chat.
   const chatActions = messages.length === 0 ? null : <>{framing && row && <ChatLinks chat={row} chats={chats} onOpen={(id) => go('chat', id)} />}<CopyButton text={transcript()} label={t('chat.copyChat')} /></>;
-  const title = row?.title || (empty ? t('chat.title.new') : messages.find((m) => m.role === 'user')?.content.slice(0, 60) || t('chat.title.fallback'));
+  const title = row?.title || (empty && !(missing && assistantId) ? t('chat.title.new') : messages.find((m) => m.role === 'user')?.content.slice(0, 60) || t('chat.title.fallback'));
 
   return (
     <SurfaceLayout title={title} actions={chatActions} compose={empty ? undefined : () => go('chat')} bare>
       <div className="relative flex min-h-0 flex-1 flex-col" data-drop={drop.over || undefined} {...(missing ? {} : drop.dropProps)}>
       {missing ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 text-sm text-fg-muted">
-          <p>{t('chat.missing')}</p>
-          <Button variant="secondary" onClick={() => go('chat')}>{t('chat.startNew')}</Button>
+          {/* #4079: an assistant's conversation is never in the chat lists; with nothing saved yet it is empty, not deleted. */}
+          {assistantId
+            ? <>
+                <p>{t('chat.assistantNoConversation')}</p>
+                <Button variant="secondary" onClick={() => goPath('assistants', assistantId)}>{t('chat.openAssistant')}</Button>
+              </>
+            : <>
+                <p>{t('chat.missing')}</p>
+                <Button variant="secondary" onClick={() => go('chat')}>{t('chat.startNew')}</Button>
+              </>}
         </div>
       ) : empty ? (
         <div className="min-h-0 flex-1 overflow-y-auto">
           <div className="chat-home group/home" onMouseDown={keepMessageFocus}>
             <div className="chat-home-body">
-              <div className="greet max-md:group-has-[textarea:focus]/home:hidden">
+              <Greet className="greet max-md:group-has-[textarea:focus]/home:hidden">
                 <NoeviaMark className="logo" />
                 <h1 className="display">{greeting(t, user.displayName || user.username)}</h1>
-              </div>
+              </Greet>
               {noModel && (
                 <p role="status" className="-mt-2 text-center text-sm text-fg-muted">
                   {t('chat.noModel')}{' '}

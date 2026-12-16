@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// Playwright verification + screenshots for UI PR4 (plan 2026-12-03-9slot-autorouter §2.3, §3.1, §3.3) at 1280x800 and 390x844 (touch):
-// the Agents run chooser on GET /api/code/harnesses (an unavailable harness in plain words, a disabled "Sign in in terminal"), the
-// Always / Ask / Never policy with Always off for writes, the "Answered by cloud" chip and the "Busy, using …" notice, live and (#291) on a
-// reloaded saved chat, in light and dark. Runs the stub with QA_HARNESSES=1.
+// Playwright verification + screenshots at 1280x800 and 390x844 (touch), light and dark, of what GET /api/code/harnesses feeds (the
+// coding agents in the Agents composer's "+" menu and in Settings > Accounts & AI > Agent providers, an unavailable one in plain words)
+// and of the chat's "Answered by cloud" chip and "Busy, using …" notice, live and (#291) on a reloaded saved chat. Runs the stub with
+// QA_HARNESSES=1. The Always / Ask / Never panel is on no page today; tests/client/v2-agent-harnesses.test.cjs covers the component.
 //   npm run build && QA_SHOTS=<dir> node qa/v2-agent-harnesses.cjs
 'use strict';
 const path = require('node:path');
@@ -61,56 +61,40 @@ async function newPage(browser, opts, username) {
   return { ctx, p };
 }
 
-/** Every control in `scope` that a thumb hits is at least 44 px tall (Radix radio dots grow through their label row). */
-async function smallControls(p, scope) {
-  return p.locator(`${scope} button:visible:not([data-slot="radio-group-item"]):not([role="switch"]), ${scope} label:visible`)
-    .evaluateAll((els) => els.filter((e) => e.getBoundingClientRect().height < 43.5).map((e) => e.outerHTML.slice(0, 90)));
-}
-
 async function runViewport(browser, opts) {
   const tag = `${opts.viewport.width}-${opts.colorScheme || 'light'}`;
   const touch = !!opts.hasTouch;
   const tap = (loc) => (touch ? loc.tap() : loc.click());
   const { ctx, p } = await newPage(browser, opts, 'qa-v2');
 
-  // ── Agents: the run chooser on the live registry ──
+  // ── Agents: the composer's "+" menu lists the server's coding agents ──
   await p.goto(`${BASE}/ui-v2.html#/agents`);
-  const box = p.locator('textarea[aria-label="Message"]').last();
-  await box.waitFor({ state: 'visible', timeout: 15000 });
-  await box.fill('QA: tidy the notes folder');
-  await box.press('Enter');
-  await p.locator('[data-harness-chooser="ready"]').waitFor({ state: 'visible', timeout: 15000 });
-  check(await p.locator('[data-harness]').count() === 4, `${tag}: four harnesses from the server`);
-  check((await p.locator('[data-harness="qa-harness-a"]').textContent()).includes('QA harness A'), `${tag}: labels come from the server`);
-  check(await p.locator('[data-harness="qa-harness-d"] [data-harness-reason]').isVisible(), `${tag}: the unavailable harness says why`);
-  const chooserText = await p.locator('[data-harness-chooser]').textContent();
-  check(!/cannot_pin/.test(chooserText), `${tag}: no raw reason code`);
-  check(await p.locator('[data-harness="qa-harness-b"] [data-harness-signin-action]').isDisabled(), `${tag}: "Sign in in terminal" is shown and off`);
-  check(await p.locator('[data-harness="qa-harness-a"] [role="radio"]').getAttribute('aria-checked') === 'true', `${tag}: the first available harness is chosen`);
-  await p.locator('[data-harness-chooser]').scrollIntoViewIfNeeded();
-  await shot(p, `chooser-${tag}`);
+  const plus = p.locator('[data-bare-plus]').first();
+  await plus.waitFor({ state: 'visible', timeout: 15000 });
+  if (touch) check((await plus.boundingBox()).height >= 43.5, `${tag}: the + button is 44 px tall on the phone`);
+  await tap(plus);
+  const menu = p.locator('[data-bare-menu]');
+  await menu.locator('[data-draft-harness]').nth(3).waitFor({ state: 'visible', timeout: 15000 });
+  check(await menu.locator('[data-draft-harness]').count() === 4, `${tag}: four coding agents from the server`);
+  check((await menu.locator('[data-draft-harness="qa-harness-a"]').textContent()).includes('QA harness A'), `${tag}: labels come from the server`);
+  check(await menu.locator('[data-draft-harness]:not([disabled])').count() === 0, `${tag}: tasks run on Auto only, so none can be picked`);
+  check(await menu.locator('button[aria-pressed="true"]', { hasText: /^Auto$/ }).count() === 1, `${tag}: Auto is chosen`);
+  check(!/cannot_pin/.test(await menu.textContent()), `${tag}: no raw reason code`);
+  await shot(p, `composer-menu-${tag}`);
+  await p.keyboard.press('Escape');
 
-  // ── Always / Ask / Never ──
-  await tap(p.locator('[data-harness-policy] > button'));
-  await p.locator('[data-policy-row]').nth(6).waitFor({ state: 'visible', timeout: 10000 });
-  for (const [c, why] of [['edit_workspace', 'Writes always ask'], ['shell', 'Commands always ask'], ['os_actions', 'Writes always ask']]) {
-    check(await p.locator(`[data-policy-row="${c}"] [data-policy-mode="always"]`).isDisabled(), `${tag}: ${c} Always is off`);
-    check((await p.locator(`[data-policy-row="${c}"] [data-policy-writes]`).textContent()) === why, `${tag}: ${c} says "${why}"`);
-  }
-  await tap(p.locator('[data-policy-row="read_workspace"] [data-policy-mode="always"]'));
-  await p.locator('[data-policy-note="saved"]').waitFor({ state: 'visible', timeout: 10000 });
-  const stored = await (await fetch(`${BASE}/api/code/policy`, { headers: { cookie: (await ctx.cookies()).map((c) => `${c.name}=${c.value}`).join('; ') } })).json();
-  check(stored.policy && stored.policy.read_workspace === 'always', `${tag}: the choice is saved on the server`);
-  await p.locator('[data-policy-row="edit_workspace"]').scrollIntoViewIfNeeded();
-  await shot(p, `policy-${tag}`);
-  await shot(p, `policy-full-${tag}`, true);
-  if (touch) {
-    const small = await smallControls(p, '[data-harness-chooser]');
-    check(small.length === 0, `${tag}: chooser and policy controls are 44 px tall on the phone (${small.join(' | ')})`);
-  }
-  // Put the profile back so the other viewport starts the same.
-  await tap(p.locator('[data-policy-row="read_workspace"] [data-policy-mode="ask"]'));
-  await p.waitForTimeout(300);
+  // ── Settings: Agent providers ──
+  await p.goto(`${BASE}/ui-v2.html#/settings/accounts-ai#agent-providers`);
+  const rows = p.locator('[data-agent-provider]');
+  await rows.nth(3).waitFor({ state: 'visible', timeout: 15000 });
+  check(await rows.count() === 4, `${tag}: four rows in Agent providers`);
+  const unavailable = p.locator('[data-agent-provider="qa-harness-d"]');
+  check(await unavailable.locator('[data-agent-provider-reason]').isVisible(), `${tag}: the unavailable agent says why`);
+  check(!/cannot_pin/.test(await p.locator('[data-agent-providers]').textContent()), `${tag}: no raw reason code in Settings`);
+  check(await p.locator('[data-agent-provider="qa-harness-b"]').getAttribute('data-state') === 'attention', `${tag}: a signed-out agent needs attention`);
+  check(await p.locator('[data-agent-provider="qa-harness-c"]').getAttribute('data-state') === 'ready', `${tag}: a signed-in agent is ready`);
+  await unavailable.scrollIntoViewIfNeeded();
+  await shot(p, `agent-providers-${tag}`);
 
   // ── Chat: "Answered by cloud" and "Busy, using …" ──
   await p.goto(`${BASE}/ui-v2.html#/chat`);
@@ -149,7 +133,7 @@ async function runViewport(browser, opts) {
     process.exit(1);
   }
   const server = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(PORT)], {
-    env: { ...process.env, QA_DIST: DIST, QA_HARNESSES: '1' },
+    env: { ...process.env, QA_DIST: DIST, QA_HARNESSES: '1', AGENTS_BACKEND: '1', QA_AGENT_STATES: '1' },
     stdio: 'ignore',
   });
   let browser;

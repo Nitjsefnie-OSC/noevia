@@ -1,6 +1,6 @@
 import { AiBusyPill } from '../components/AiBusyPill';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type UIEvent } from 'react';
-import { ChevronLeft, Menu, PanelRight, SquarePen } from 'lucide-react';
+import { ChevronLeft, PanelRight, SquarePen } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { ScrollArea } from '../components/ui/scroll-area';
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '../components/ui/resizable';
@@ -25,7 +25,7 @@ interface Props {
   preview?: ReactNode;
   /** Set when the surface manages its own scrolling panes (vault, chat). */
   bare?: boolean;
-  /** Phone: a page one level down shows "‹ label" in the bar instead of the chats menu (Settings → a page). */
+  /** Phone: a page one level down shows "‹ label" at the start of the bar (Settings → a page). */
   back?: { label: string; onClick: () => void; testId?: string };
   /** Phone: a New chat button at the right end of the bar (an open conversation). */
   compose?: () => void;
@@ -83,7 +83,7 @@ function usePhoneBar(enabled: boolean) {
  */
 export function SurfaceLayout({ title, actions, center, inspectorTitle, inspector, preview, bare, back, compose, children }: Props) {
   const t = useT();
-  const { isMobile, isTablet, inspectorOpen, setInspectorOpen, openHistory, historyLabel } = useShell();
+  const { isMobile, isTablet, inspectorOpen, setInspectorOpen } = useShell();
   const bar = usePhoneBar(isMobile);
   const desktopInspector = inspector && !isMobile && !isTablet && inspectorOpen;
   // The tab and history entry name the page; a page whose title is not plain text falls back to the base title.
@@ -99,14 +99,10 @@ export function SurfaceLayout({ title, actions, center, inspectorTitle, inspecto
       data-title-shown={isMobile && !bar.headingVisible ? '' : undefined}
       data-scrolled={isMobile && (bar.scrolled || !bar.headingVisible) ? '' : undefined}
     >
-      {back ? (
+      {back && (
         <button type="button" className="back-btn" data-settings-back={back.testId === 'settings' ? '' : undefined} aria-label={`${t('common.back')}: ${back.label}`} onClick={back.onClick}>
           <ChevronLeft className="i" strokeWidth={2} aria-hidden />
           <span>{back.label}</span>
-        </button>
-      ) : isMobile && (
-        <button type="button" className="icon-btn menu-btn" aria-label={historyLabel ?? t('shell.openHistory')} onClick={openHistory}>
-          <Menu className="i" strokeWidth={1.75} />
         </button>
       )}
       <div className="title">{title}</div>

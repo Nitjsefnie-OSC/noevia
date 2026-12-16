@@ -21,7 +21,7 @@ export const IT_IT_PROJECTS: Record<ProjectsKey, string> = {
   "projects.lib.restoreProject": "Ripristina progetto",
   "projects.lib.archiveProject": "Archivia progetto",
   "projects.lib.deleteProject": "Elimina progetto",
-  "projects.lib.noDescription": "Ancora nessuna descrizione.",
+  "projects.lib.noDescription": "Ancora nessun obiettivo. Una riga aiuterà il te di domani.",
   "projects.lib.restore": "Ripristina",
   "projects.lib.chats.one": "1 chat",
   "projects.lib.chats.other": "{count} chat",

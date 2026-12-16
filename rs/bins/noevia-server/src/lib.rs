@@ -89,6 +89,7 @@ pub mod embedding_admin_routes;
 pub mod embedding_background;
 pub mod engine_architectures;
 pub mod engine_devices_routes;
+pub mod missions_routes;
 pub mod export_routes;
 pub mod extraction;
 pub mod feature_context;
@@ -1508,6 +1509,14 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
         && whatwg.as_deref().unwrap_or(&path) == secrets_rotate_routes::ROUTE
     {
         return secrets_rotate_routes::serve(&app, req).await;
+    }
+    // Agent missions (missions_routes.rs, no routes-file row): Node has no such route.
+    if native.is_none() {
+        let asked = whatwg.as_deref().unwrap_or(&path);
+        if missions_routes::owns(asked) {
+            let asked = asked.to_owned();
+            return missions_routes::serve(&app, req, asked).await;
+        }
     }
     let served_bundle = match native {
         Some(routes::Native::Ready) => true,

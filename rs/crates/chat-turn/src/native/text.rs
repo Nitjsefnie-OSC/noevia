@@ -15,6 +15,10 @@ pub const TOOLS_RETRY_NOTICE: &str =
 pub const TOOLS_OFF_MODEL_NOTE: &str = "No tools can run in this reply: this model's chat template cannot use them. If the person asks for a web search, a file, a live lookup or any other tool, say so in one line at the start. Do not write results, sources, excerpts or simulated output for it.";
 pub const REASONING_ONLY_NOTE: &str =
     "\n\nThe model returned reasoning without a final answer. Try again or choose another model.";
+pub const LENGTH_EMPTY_NOTE: &str =
+    "The model reached its token limit before writing an answer. Try Low thinking, a shorter prompt, or another model.";
+pub const LENGTH_EMPTY_LOW_NOTE: &str =
+    "The model reached its token limit before writing an answer. Try a shorter prompt or another model.";
 pub const CONTEXT_FULL_TEXT: &str =
     "The model ran out of context space. Compact this chat or reduce its sources before retrying.";
 pub const STREAM_FAILED_TEXT: &str = "The model stream failed. Check the backend before retrying.";

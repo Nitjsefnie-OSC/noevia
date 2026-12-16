@@ -89,7 +89,7 @@ pub fn budget_field(provider: &Provider) -> &'static str {
 
 fn qwen3() -> Option<&'static Regex> {
     static RE: OnceLock<Option<Regex>> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?i)(?:^|[/_])qwen3(?:\.5)?[-_]").ok())
+    RE.get_or_init(|| Regex::new(r"(?i)(?:^|[/_])qwen[3-9](?:\.\d+)?[-_]").ok())
         .as_ref()
 }
 
@@ -355,7 +355,25 @@ mod tests {
         assert_eq!(mode_for(&local(), "qa-model", "low", &r), Mode::Hint);
         assert_eq!(mode_for(&local(), "org/Qwen3-8B", "low", &r), Mode::Real);
         assert_eq!(mode_for(&local(), "qwen3.5_9b", "high", &r), Mode::Real);
+        assert_eq!(
+            mode_for(
+                &local(),
+                "Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_XXS",
+                "low",
+                &r
+            ),
+            Mode::Real
+        );
+        assert_eq!(
+            mode_for(&local(), "Qwen4-35B-A3B-Q8_0", "low", &r),
+            Mode::Real
+        );
+        assert_eq!(mode_for(&local(), "org/Qwen5-32B", "high", &r), Mode::Real);
         assert_eq!(mode_for(&local(), "xqwen3-8b", "high", &r), Mode::Hint);
+        assert_eq!(mode_for(&local(), "xqwen4-35b", "low", &r), Mode::Hint);
+        assert_eq!(mode_for(&local(), "qwen2.5-7b", "low", &r), Mode::Hint);
+        assert_eq!(mode_for(&local(), "qwen25-7b", "low", &r), Mode::Hint);
+        assert_eq!(mode_for(&local(), "llama-3-8b", "low", &r), Mode::Hint);
         let documented = Provider {
             capabilities: js_json::parse(
                 r#"{"reasoningEffortParam":true,"reasoningEffortModels":["a"]}"#,

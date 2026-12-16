@@ -72,7 +72,7 @@ test('create: a name is needed, Spaces and a default can be chosen, and the new 
     await d.click(d.q('[role=dialog] button[aria-label="Use ◆"]'));
     await d.click(dialogButton(d, 'Green'));
     await d.setValue(d.q('[role=dialog] textarea'), 'Plan my week.');
-    assert.ok(!toggle(d, 'Web search'), 'tools are not offered on create (the server makes the record first)');
+    assert.equal(toggle(d, 'Web search').getAttribute('aria-checked'), 'false', '#4079: tools are offered on create, none chosen');
     await d.click(toggle(d, 'Notes'));
     await d.click(toggle(d, 'Recipes'));
     assert.match(d.q('[role=dialog]').textContent, /Default Space/, 'a default appears once a Space is allowed');
@@ -80,7 +80,7 @@ test('create: a name is needed, Spaces and a default can be chosen, and the new 
     await d.click(dialogButton(d, 'Create assistant'));
     await d.settle(250);
     const post = cwCalls(world).find((c) => c.method === 'POST');
-    assert.deepEqual(post.body, { name: 'Planner', glyph: '◆', tint: 'success', brief: 'Plan my week.', spaces: ['sp1', 'sp2'], defaultSpace: 'sp2' }, 'trimmed, and no tools on create');
+    assert.deepEqual(post.body, { name: 'Planner', glyph: '◆', tint: 'success', brief: 'Plan my week.', spaces: ['sp1', 'sp2'], defaultSpace: 'sp2' }, 'trimmed, and no tools key when none is chosen');
     assert.match(d.w.location.hash, /^#\/assistants\/cw10\d$/);
     assert.match(d.q('h1').textContent, /Planner/);
     assert.match(d.text(), /Can write to 2 Spaces · Default: Recipes/);
