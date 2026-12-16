@@ -226,7 +226,7 @@ impl<H: Host> Turn<'_, H> {
             if flow == Flow::EndTurn {
                 return FeedOutcome::EndTurn;
             }
-            if let Some((rep_content, rep_reasoning)) = guards.as_deref_mut() {
+            if let Some((rep_content, rep_reasoning)) = guards.as_mut() {
                 if let Some(delta) = round.content.get(prev_content..) {
                     if rep_content.push(delta) {
                         return FeedOutcome::RepetitionContent;
