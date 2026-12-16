@@ -500,6 +500,7 @@ fn steps(run: &Run, events: &[server_agents::Event]) -> Vec<Value> {
 const DIARY_PLACEHOLDER: &str = "Diary (hidden)";
 const REDACT_SCAN_MAX_BYTES: usize = 4096;
 const MAX_JSON_DEPTH: usize = 4;
+const MAX_PARSE_JSON_DEPTH: usize = 32;
 const MAX_DISPLAY_CHARS: usize = 320;
 const MAX_ARRAY_ITEMS: usize = 6;
 
@@ -528,6 +529,7 @@ fn is_safe_display_key(key_lower: &str) -> bool {
             | "from"
             | "hours"
             | "id"
+            | "k"
             | "kind"
             | "lang"
             | "language"
@@ -572,6 +574,13 @@ fn is_path_key(key_lower: &str) -> bool {
     matches!(key_lower, "path" | "file" | "filename" | "dir")
 }
 
+fn is_numeric_key(key_lower: &str) -> bool {
+    matches!(
+        key_lower,
+        "limit" | "offset" | "count" | "page" | "days" | "hours" | "max" | "min" | "k"
+    )
+}
+
 /// Bounded, zero-allocation ASCII case-insensitive byte substring search.
 fn contains_ascii_ci_bounded(haystack: &str, needle_lower: &[u8], max_bytes: usize) -> bool {
     if needle_lower.is_empty() {
@@ -592,6 +601,46 @@ fn contains_ascii_ci_bounded(haystack: &str, needle_lower: &[u8], max_bytes: usi
     })
 }
 
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Bounded lossy UTF-8 percent-decoding for Diary detection (scans at most `max_bytes`).
+fn percent_decode_bounded_lossy(raw: &str, max_bytes: usize) -> String {
+    let bytes = raw.as_bytes();
+    let end = bytes.len().min(max_bytes);
+    let mut out = Vec::with_capacity(end);
+    let mut i = 0usize;
+    while i < end {
+        if bytes.get(i) == Some(&b'%') && i + 2 < end {
+            if let (Some(h1), Some(h2)) = (
+                bytes.get(i + 1).copied().and_then(hex_val),
+                bytes.get(i + 2).copied().and_then(hex_val),
+            ) {
+                out.push((h1 << 4) | h2);
+                i += 3;
+                continue;
+            }
+        }
+        if let Some(&b) = bytes.get(i) {
+            out.push(b);
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn touches_diary_text_full(s: &str) -> bool {
+    DIARY_ARG_NEEDLES
+        .iter()
+        .any(|needle| contains_ascii_ci_bounded(s, needle, s.len()))
+}
+
 fn touches_diary_text(s: &str) -> bool {
     DIARY_ARG_NEEDLES
         .iter()
@@ -600,11 +649,23 @@ fn touches_diary_text(s: &str) -> bool {
 
 fn touches_diary(tool: Option<&str>, arg: Option<&str>) -> bool {
     if let Some(t) = tool {
-        if contains_ascii_ci_bounded(t, b"diary", 256) {
+        if contains_ascii_ci_bounded(t, b"diary", REDACT_SCAN_MAX_BYTES) {
             return true;
         }
     }
-    arg.is_some_and(touches_diary_text)
+    if let Some(a) = arg {
+        // Zero-allocation scan over full raw arg catches late Diary markers even when arg > 4 KiB.
+        if touches_diary_text_full(a) {
+            return true;
+        }
+        if a.as_bytes().iter().take(REDACT_SCAN_MAX_BYTES).any(|&b| b == b'%') {
+            let decoded = percent_decode_bounded_lossy(a, REDACT_SCAN_MAX_BYTES);
+            if touches_diary_text(&decoded) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn json_contains_diary(val: &Value) -> bool {
@@ -674,7 +735,7 @@ fn has_prefix_at_any_subpart(s: &str) -> bool {
         if i == 0
             || bytes
                 .get(i - 1)
-                .is_some_and(|&b| matches!(b, b'.' | b'_' | b'-'))
+                .is_some_and(|&b| matches!(b, b'.' | b'_' | b'-' | b',' | b'\'' | b'?' | b'!'))
         {
             if let Some(sub) = s.get(i..) {
                 if has_known_secret_prefix(sub) {
@@ -890,6 +951,9 @@ fn sanitize_url_display(raw: &str, diary_hit: &mut bool) -> String {
     if host.is_empty() {
         return "[hidden]".to_owned();
     }
+    if touches_diary_text(host) {
+        *diary_hit = true;
+    }
     let host_ok = if host.starts_with('[') && host.ends_with(']') {
         let inner = host.get(1..host.len() - 1).unwrap_or("");
         !inner.is_empty()
@@ -900,10 +964,6 @@ fn sanitize_url_display(raw: &str, diary_hit: &mut bool) -> String {
         !host.split('.').any(|lbl| !is_valid_host_label(lbl))
     };
     if !host_ok {
-        // Even if the host is hidden (e.g. >=20-char label), still hide the whole entry if it touched Diary.
-        if touches_diary_text(host) {
-            *diary_hit = true;
-        }
         return "[hidden]".to_owned();
     }
 
@@ -1014,8 +1074,9 @@ fn parse_hidden_fields_marker(k: &str, v: &Value) -> Option<usize> {
     (n > 0).then_some(n)
 }
 
-/// Strict JSON parser that rejects duplicate object keys at any depth (including Unicode-escaped duplicates).
-struct StrictJsonValue;
+/// Strict JSON parser that rejects duplicate object keys at any depth (including Unicode-escaped
+/// duplicates) and enforces a hard nesting depth cap (<= `MAX_PARSE_JSON_DEPTH`).
+struct StrictJsonValue(usize);
 
 impl<'de> serde::de::DeserializeSeed<'de> for StrictJsonValue {
     type Value = Value;
@@ -1024,7 +1085,7 @@ impl<'de> serde::de::DeserializeSeed<'de> for StrictJsonValue {
     where
         D: serde::Deserializer<'de>,
     {
-        struct StrictVisitor;
+        struct StrictVisitor(usize);
 
         impl<'de> serde::de::Visitor<'de> for StrictVisitor {
             type Value = Value;
@@ -1069,8 +1130,11 @@ impl<'de> serde::de::DeserializeSeed<'de> for StrictJsonValue {
             where
                 A: serde::de::SeqAccess<'de>,
             {
+                if self.0 >= MAX_PARSE_JSON_DEPTH {
+                    return Err(serde::de::Error::custom("json depth limit exceeded"));
+                }
                 let mut vec = Vec::new();
-                while let Some(elem) = seq.next_element_seed(StrictJsonValue)? {
+                while let Some(elem) = seq.next_element_seed(StrictJsonValue(self.0 + 1))? {
                     vec.push(elem);
                 }
                 Ok(Value::Array(vec))
@@ -1080,25 +1144,28 @@ impl<'de> serde::de::DeserializeSeed<'de> for StrictJsonValue {
             where
                 A: serde::de::MapAccess<'de>,
             {
+                if self.0 >= MAX_PARSE_JSON_DEPTH {
+                    return Err(serde::de::Error::custom("json depth limit exceeded"));
+                }
                 let mut obj = serde_json::Map::new();
                 while let Some(key) = map.next_key::<String>()? {
                     if obj.contains_key(&key) {
                         return Err(serde::de::Error::custom("duplicate json key"));
                     }
-                    let val = map.next_value_seed(StrictJsonValue)?;
+                    let val = map.next_value_seed(StrictJsonValue(self.0 + 1))?;
                     obj.insert(key, val);
                 }
                 Ok(Value::Object(obj))
             }
         }
 
-        deserializer.deserialize_any(StrictVisitor)
+        deserializer.deserialize_any(StrictVisitor(self.0))
     }
 }
 
 fn parse_json_no_duplicates(s: &str) -> Result<Value, ()> {
     let mut de = serde_json::Deserializer::from_str(s);
-    let val = serde::de::DeserializeSeed::deserialize(StrictJsonValue, &mut de).map_err(|_| ())?;
+    let val = serde::de::DeserializeSeed::deserialize(StrictJsonValue(0), &mut de).map_err(|_| ())?;
     de.end().map_err(|_| ())?;
     Ok(val)
 }
@@ -1127,12 +1194,12 @@ fn format_json_object(
             continue;
         }
         if let Some(prev_n) = parse_hidden_fields_marker(k, v) {
-            hidden_count = hidden_count.saturating_add(prev_n);
+            hidden_count = hidden_count.saturating_add(prev_n).min(9999);
             continue;
         }
         let k_low = k.to_ascii_lowercase();
         if !k.is_ascii() || !is_safe_display_key(&k_low) {
-            hidden_count = hidden_count.saturating_add(1);
+            hidden_count = hidden_count.saturating_add(1).min(9999);
             continue;
         }
         let val_json = match v {
@@ -1153,7 +1220,13 @@ fn format_json_object(
                 };
                 json_quote(&display)
             }
-            Value::Number(n) => n.to_string(),
+            Value::Number(n) => {
+                if is_numeric_key(&k_low) {
+                    n.to_string()
+                } else {
+                    "\"[hidden]\"".to_owned()
+                }
+            }
             Value::Bool(b) => b.to_string(),
             Value::Null => "null".to_owned(),
             Value::Array(arr) => {
@@ -1239,7 +1312,13 @@ fn format_json_array(
             Value::String(st) if st == "…" => "\"…\"".to_owned(),
             Value::Null => "null".to_owned(),
             Value::Bool(b) => b.to_string(),
-            Value::Number(n) => n.to_string(),
+            Value::Number(n) => {
+                if is_numeric_key(key_lower) {
+                    n.to_string()
+                } else {
+                    "\"[hidden]\"".to_owned()
+                }
+            }
             Value::String(st) => {
                 let display = if is_url_key(key_lower) {
                     sanitize_url_display(st, diary_hit)
@@ -1333,6 +1412,20 @@ fn allowlisted_tool_summary(tool: Option<&str>, raw: &str) -> Option<String> {
 /// Rejects duplicate keys and non-object top-level JSON, collapses non-allowlisted key names into
 /// `"[N hidden fields]"`, enforces ASCII-only free text and per-segment path/URL filtering, re-checks
 /// the final emitted string for Diary hits, and guarantees `f(f(x)) == f(x)`.
+fn sanitize_tool_name(tool: Option<&str>) -> Option<String> {
+    let t = tool?;
+    let ok_shape = !t.is_empty()
+        && t.len() <= 64
+        && t.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+        && !has_prefix_at_any_subpart(t);
+    if ok_shape {
+        Some(t.to_owned())
+    } else {
+        Some("tool".to_owned())
+    }
+}
+
 pub(crate) fn redact_tool_entry(
     tool: Option<&str>,
     arg: Option<&str>,
@@ -1344,7 +1437,13 @@ pub(crate) fn redact_tool_entry(
             true,
         );
     }
-    let display_tool = tool.map(str::to_owned);
+    if tool.is_some_and(|t| t.len() > REDACT_SCAN_MAX_BYTES) {
+        let hidden_arg = arg.and_then(|a| {
+            (!a.is_empty()).then(|| format!("argument hidden ({} chars)", a.chars().count()))
+        });
+        return (Some("tool".to_owned()), hidden_arg, false);
+    }
+    let display_tool = sanitize_tool_name(tool);
     let Some(raw) = arg else {
         return (display_tool, None, false);
     };
@@ -5253,7 +5352,16 @@ mod channels_authz_tests {
         assert!(vectors.len() >= 20, "expected >= 20 shared vectors");
         for v in vectors {
             let id = v["id"].as_str().unwrap();
-            let tool = v["tool"].as_str();
+            let tool_owned: Option<String> = if let Some(rep) = v.get("toolRepeat").and_then(Value::as_object) {
+                let prefix = rep["prefix"].as_str().unwrap();
+                let fill_char = rep["fillChar"].as_str().unwrap();
+                let fill_count = usize::try_from(rep["fillCount"].as_u64().unwrap()).unwrap();
+                let suffix = rep["suffix"].as_str().unwrap();
+                Some(format!("{prefix}{}{suffix}", fill_char.repeat(fill_count)))
+            } else {
+                v.get("tool").and_then(Value::as_str).map(str::to_owned)
+            };
+            let tool = tool_owned.as_deref();
             let arg_owned: Option<String> = if let Some(rep) = v.get("argRepeat").and_then(Value::as_object) {
                 let prefix = rep["prefix"].as_str().unwrap();
                 let fill_char = rep["fillChar"].as_str().unwrap();

@@ -294,6 +294,115 @@
       "expectedArg": "argument hidden (16 chars)",
       "expectedDiaryHidden": false,
       "mustNotContain": ["token=abc"]
+    },
+    {
+      "id": "tool_name_diary_after_256_bytes",
+      "toolRepeat": {
+        "prefix": "tool.",
+        "fillChar": "a",
+        "fillCount": 260,
+        "suffix": ".diary.read"
+      },
+      "arg": "{\"limit\":5}",
+      "expectedTool": "Diary (hidden)",
+      "expectedArg": "Diary (hidden)",
+      "expectedDiaryHidden": true,
+      "mustNotContain": ["diary.read", "limit"]
+    },
+    {
+      "id": "tool_name_curl_bearer_sanitized",
+      "tool": "curl -H 'Authorization: Bearer sk-proj-secret123'",
+      "arg": "{\"limit\":5}",
+      "expectedTool": "tool",
+      "expectedArg": "{\"limit\":5}",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["curl", "Bearer", "sk-proj-secret123"]
+    },
+    {
+      "id": "tool_name_secret_prefix_sanitized",
+      "tool": "sk-proj-secret123",
+      "arg": "{\"limit\":5}",
+      "expectedTool": "tool",
+      "expectedArg": "{\"limit\":5}",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["sk-proj-secret123"]
+    },
+    {
+      "id": "diary_url_host_truncated_out_unicode_percent",
+      "tool": "http.get",
+      "arg": "{\"action\":\"scan\",\"category\":\"storage\",\"channel\":\"ops\",\"dir\":\"notes\",\"file\":\"audit.md\",\"format\":\"markdown\",\"from\":\"2026-01-01\",\"kind\":\"task\",\"lang\":\"en\",\"limit\":50,\"method\":\"GET\",\"mode\":\"safe\",\"model\":\"synth-27b\",\"name\":\"nvme-health\",\"order\":\"desc\",\"page\":1,\"path\":\"docs/nvme.md\",\"query\":\"drive temperature summary\",\"scope\":\"local\",\"sort\":\"date\",\"status\":\"ok\",\"title\":\"NVMe Storage Check\",\"url\":\"https://noevia\\u00252ddiary.example.com/v1\"}",
+      "expectedTool": "Diary (hidden)",
+      "expectedArg": "Diary (hidden)",
+      "expectedDiaryHidden": true,
+      "mustNotContain": ["http.get", "noevia-diary", "action"]
+    },
+    {
+      "id": "diary_url_host_truncated_out_percent_encoded",
+      "tool": "http.get",
+      "arg": "{\"action\":\"scan\",\"category\":\"storage\",\"channel\":\"ops\",\"dir\":\"notes\",\"file\":\"audit.md\",\"format\":\"markdown\",\"from\":\"2026-01-01\",\"kind\":\"task\",\"lang\":\"en\",\"limit\":50,\"method\":\"GET\",\"mode\":\"safe\",\"model\":\"synth-27b\",\"name\":\"nvme-health\",\"order\":\"desc\",\"page\":1,\"path\":\"docs/nvme.md\",\"query\":\"drive temperature summary\",\"scope\":\"local\",\"sort\":\"date\",\"status\":\"ok\",\"title\":\"NVMe Storage Check\",\"url\":\"https://noevia%2ddiary.example.com/v1\"}",
+      "expectedTool": "Diary (hidden)",
+      "expectedArg": "Diary (hidden)",
+      "expectedDiaryHidden": true,
+      "mustNotContain": ["http.get", "noevia-diary", "action"]
+    },
+    {
+      "id": "diary_percent_encoded_path_segment_with_sibling_title",
+      "tool": "http.get",
+      "arg": "{\"title\":\"Weekly Report\",\"url\":\"https://api.example.com/v1/noevia%2ddiary/items\"}",
+      "expectedTool": "Diary (hidden)",
+      "expectedArg": "Diary (hidden)",
+      "expectedDiaryHidden": true,
+      "mustNotContain": ["http.get", "Weekly Report", "noevia", "example.com"]
+    },
+    {
+      "id": "hidden_count_capped_at_9999_fixed_point",
+      "tool": "http.get",
+      "arg": "{\"[9999 hidden fields]\":\"[hidden]\",\"extra_secret\":\"val\",\"limit\":5}",
+      "expectedTool": "http.get",
+      "expectedArg": "{\"[9999 hidden fields]\":\"[hidden]\",\"limit\":5}",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["extra_secret", "val"]
+    },
+    {
+      "id": "free_text_comma_quote_question_bang_prefix_delims_hidden",
+      "tool": "search.run",
+      "arg": "{\"query\":\"hello,sk-abc12\",\"title\":\"what's'ghp_12345\",\"name\":\"ok?AKIA12345\",\"q\":\"go!xoxb-123\"}",
+      "expectedTool": "search.run",
+      "expectedArg": "{\"name\":\"[hidden]\",\"q\":\"[hidden]\",\"query\":\"[hidden]\",\"title\":\"[hidden]\"}",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["sk-abc12", "ghp_12345", "AKIA12345", "xoxb-123"]
+    },
+    {
+      "id": "oversized_over_4kib_with_late_diary_marker_hides_tool_too",
+      "tool": "fs.read",
+      "argRepeat": {
+        "prefix": "{\"title\":\"",
+        "fillChar": "a",
+        "fillCount": 4200,
+        "suffix": "/var/lib/noevia-diary/entries/late.md\"}"
+      },
+      "expectedTool": "Diary (hidden)",
+      "expectedArg": "Diary (hidden)",
+      "expectedDiaryHidden": true,
+      "mustNotContain": ["fs.read", "noevia-diary", "late.md"]
+    },
+    {
+      "id": "deep_json_nesting_over_32_rejected",
+      "tool": "search.run",
+      "arg": "{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"scope\":{\"name\":\"deep\"}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}",
+      "expectedTool": "search.run",
+      "expectedArg": "argument hidden (355 chars)",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["deep"]
+    },
+    {
+      "id": "numbers_under_free_text_keys_hidden_numeric_keys_kept",
+      "tool": "search.run",
+      "arg": "{\"query\":123456,\"title\":999999,\"name\":42,\"q\":7,\"limit\":10,\"k\":5}",
+      "expectedTool": "search.run",
+      "expectedArg": "{\"k\":5,\"limit\":10,\"name\":\"[hidden]\",\"q\":\"[hidden]\",\"query\":\"[hidden]\",\"title\":\"[hidden]\"}",
+      "expectedDiaryHidden": false,
+      "mustNotContain": ["123456", "999999", "42", "7"]
     }
   ]
 }
