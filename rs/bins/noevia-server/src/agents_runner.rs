@@ -5,8 +5,11 @@
 //! - Only the chat model the engine already has loaded. The runner lists the router's models
 //!   (`GET /models`), takes the loaded chat model (the one the front last saw loaded, or the only
 //!   loaded non-embedding, non-reranking model), and sends exactly that id with `?autoload=false`, so
-//!   the router cannot load or wake anything even if the model went away in between. It never names
-//!   another model, never asks for a load and never uses the model decider. Nothing loaded: the run
+//!   the completion cannot load or wake anything even if the model went away in between. It never uses
+//!   the model decider. Nothing loaded: a run a person started (trigger `manual`) warms one up through
+//!   the Models page's Load path ([`Loader`]: the same refusals, memory budget and gate as the button;
+//!   the sleeping or last-loaded model first, then the account's default roles), and fails
+//!   `load-failed` when every one is refused (noevia#4085). A scheduled run never loads. Otherwise the run
 //!   waits (`queued`, reason `no-model`), looking again with a backoff (200 ms, doubling to 30 s),
 //!   posts one feed `update` after 3 minutes, and fails `no-model` after 10 minutes. A run that only
 //!   waits for a model does not hold the deployment's run slot: a new run ends it (`superseded`). It
@@ -67,7 +70,7 @@ pub const TASK_STEPS: &[(&str, &str)] = &[
 const MAX_TOKENS: i64 = 600;
 
 /// The engine, as the runner may use it: list models and send one completion. There is no load,
-/// unload or any other call.
+/// unload or any other call ([`Loader`] is the one way a run can ask for a model).
 pub trait Engine: Send + Sync {
     /// The router's model rows (`GET /models` `data`), `None` when it did not answer.
     fn models(&self) -> BoxFut<'_, Option<Vec<Value>>>;
@@ -77,6 +80,141 @@ pub trait Engine: Send + Sync {
     fn preferred(&self) -> Option<String> {
         None
     }
+}
+
+/// What asking to load a model came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoadResult {
+    Loaded,
+    /// The engine would not switch now (another request holds it, or it is still starting): ask again.
+    Busy,
+    /// This model is not one that can be loaded.
+    Refused,
+}
+
+/// How a run a person started gets a chat model when none is loaded.
+pub trait Loader: Send + Sync {
+    /// The chat models this account's turns use, best first.
+    fn defaults(&self, user: &str) -> Vec<String>;
+    /// Loads `model` as the Models page's Load button does.
+    fn load<'a>(&'a self, model: &'a str) -> BoxFut<'a, LoadResult>;
+}
+
+/// The front's loader: `POST /api/models/load`'s own path (load_model.rs).
+pub struct AppLoader(pub std::sync::Weak<crate::App>);
+
+impl Loader for AppLoader {
+    fn defaults(&self, user: &str) -> Vec<String> {
+        let Some(app) = self.0.upgrade() else {
+            return Vec::new();
+        };
+        let Some(dir) = app
+            .config
+            .data_dir
+            .as_deref()
+            .and_then(|d| server_projects::store::user_dir(d, user).ok())
+        else {
+            return Vec::new();
+        };
+        let roles = crate::auto_roles_routes::read_effective_roles(&dir);
+        ["smart", "fast", "code", "creative"]
+            .iter()
+            .filter_map(|role| roles.get(role).as_str().map(str::to_owned))
+            .collect()
+    }
+
+    fn load<'a>(&'a self, model: &'a str) -> BoxFut<'a, LoadResult> {
+        Box::pin(async move {
+            let Some(app) = self.0.upgrade() else {
+                return LoadResult::Refused;
+            };
+            let body = json!({ "name": model }).to_string();
+            let answer =
+                crate::load_model::run(&app, crate::load_model::Verb::Load, &body).await;
+            load_result(answer.status, &answer.body)
+        })
+    }
+}
+
+/// The load route's answer as the runner reads it: a retryable refusal, a maintenance job (503) and a
+/// load still starting (504) are worth another look.
+pub fn load_result(status: u16, body: &str) -> LoadResult {
+    if status == 200 {
+        return LoadResult::Loaded;
+    }
+    let retryable = serde_json::from_str::<Value>(body)
+        .is_ok_and(|v| v.get("retryable") == Some(&Value::Bool(true)));
+    if retryable || status == 503 || body.contains("load failed: 504") {
+        LoadResult::Busy
+    } else {
+        LoadResult::Refused
+    }
+}
+
+/// Which models to try loading, best first, when none is loaded: a sleeping one, the last loaded one,
+/// the account's defaults, else the only chat model there is. Empty while a chat model is loaded or
+/// loading (the run waits for it), and when there is no clear choice.
+pub fn warm_candidates(
+    rows: &[Value],
+    preferred: Option<&str>,
+    defaults: &[String],
+) -> Vec<String> {
+    let status = |r: &Value| {
+        r.pointer("/status/value")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned()
+    };
+    let chat: Vec<&Value> = rows.iter().filter(|r| is_chat_row(r)).collect();
+    if chat
+        .iter()
+        .any(|r| matches!(status(r).as_str(), "loaded" | "loading"))
+    {
+        return Vec::new();
+    }
+    let ids: Vec<&str> = chat
+        .iter()
+        .filter_map(|r| r.get("id").and_then(Value::as_str))
+        .collect();
+    let sleeping = chat
+        .iter()
+        .filter(|r| status(r) == "sleeping")
+        .filter_map(|r| r.get("id").and_then(Value::as_str));
+    let mut out: Vec<String> = Vec::new();
+    for id in sleeping
+        .chain(preferred)
+        .chain(defaults.iter().map(String::as_str))
+    {
+        if ids.contains(&id) && !out.iter().any(|o| o == id) {
+            out.push(id.to_owned());
+        }
+    }
+    if out.is_empty() {
+        if let [only] = ids.as_slice() {
+            out.push((*only).to_owned());
+        }
+    }
+    out
+}
+
+/// A router row that serves chat: not an embedding or reranking server.
+fn is_chat_row(row: &Value) -> bool {
+    let not_chat = row
+        .pointer("/status/args")
+        .and_then(Value::as_array)
+        .is_some_and(|a| {
+            a.iter().any(|x| {
+                matches!(
+                    x.as_str(),
+                    Some("--embedding" | "--embeddings" | "--rerank" | "--reranking")
+                )
+            })
+        });
+    !not_chat
+        && row
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| !id.is_empty() && id.len() <= 256)
 }
 
 /// The real engine: the maintenance router client (model_maint/router.rs).
@@ -130,20 +268,8 @@ pub fn pick_model(rows: &[Value], preferred: Option<&str>) -> Option<String> {
     let chat: Vec<String> = rows
         .iter()
         .filter(|r| r.pointer("/status/value").and_then(Value::as_str) == Some("loaded"))
-        .filter(|r| {
-            !r.pointer("/status/args")
-                .and_then(Value::as_array)
-                .is_some_and(|a| {
-                    a.iter().any(|x| {
-                        matches!(
-                            x.as_str(),
-                            Some("--embedding" | "--embeddings" | "--rerank" | "--reranking")
-                        )
-                    })
-                })
-        })
+        .filter(|r| is_chat_row(r))
         .filter_map(|r| r.get("id").and_then(Value::as_str))
-        .filter(|id| !id.is_empty() && id.len() <= 256)
         .map(str::to_owned)
         .collect();
     if let Some(p) = preferred {
@@ -189,6 +315,8 @@ impl Default for Timing {
 pub struct Service {
     pub store: Arc<Store>,
     engine: Option<Arc<dyn Engine>>,
+    /// Set once the App exists; without one a run only waits.
+    loader: std::sync::OnceLock<Arc<dyn Loader>>,
     timing: Timing,
     /// The last chat turn or Diary exchange this front saw arrive (epoch ms).
     last_interactive: AtomicI64,
@@ -648,6 +776,7 @@ impl Service {
             last_interactive: AtomicI64::new(0),
             interactive: Notify::new(),
             inflight: std::sync::atomic::AtomicUsize::new(0),
+            loader: std::sync::OnceLock::new(),
             held,
             cancels: Mutex::new(HashMap::new()),
             lock,
@@ -655,6 +784,11 @@ impl Service {
             #[cfg(test)]
             fail_take_steers: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    /// Gives the service the way to load a model for a run a person started.
+    pub fn set_loader(&self, loader: Arc<dyn Loader>) {
+        let _ = self.loader.set(loader);
     }
 
     /// Runs again the task that was queued, not started, when the last process ended (see
@@ -1450,6 +1584,20 @@ impl Service {
         self.store.run(user, run).ok().flatten().map(|r| r.state)
     }
 
+    /// A run ended because its channel was deleted (the store already recorded it): stop its worker
+    /// and audit it.
+    pub(crate) fn channel_run_ended(&self, user: &str, run: &str) {
+        self.signal(run);
+        self.audit(
+            user,
+            Some(run),
+            "user",
+            "run.cancel",
+            "ok",
+            Some("channel-deleted"),
+        );
+    }
+
     fn signal(&self, run: &str) {
         if let Ok(c) = self.cancels.lock() {
             if let Some(tx) = c.get(run) {
@@ -1632,7 +1780,16 @@ impl Service {
                             _ = cancel.changed() => return Err(Stop::Cancelled),
                             () = self.revoked(user, run) => return Err(Stop::Cancelled),
                         };
-                        rows.and_then(|rows| pick_model(&rows, e.preferred().as_deref()))
+                        let preferred = e.preferred();
+                        let mut picked = rows
+                            .as_deref()
+                            .and_then(|rows| pick_model(rows, preferred.as_deref()));
+                        if let (None, Some(rows)) = (&picked, rows.as_deref()) {
+                            picked = self
+                                .warm_up(user, run, rows, preferred.as_deref(), cancel)
+                                .await?;
+                        }
+                        picked
                     }
                 };
                 match found {
@@ -1662,13 +1819,13 @@ impl Service {
                     let (title, body_text, link_title) = if is_task {
                         (
                             "Task delayed: no model loaded",
-                            "The task waits until a chat model is loaded. Noevia does not load one for it.",
+                            "The task waits until a chat model is loaded.",
                             "Task run",
                         )
                     } else {
                         (
                             "Brief delayed: no model loaded",
-                            "The brief waits until a chat model is loaded. Noevia does not load one for it.",
+                            "The brief waits until a chat model is loaded.",
                             "Brief run",
                         )
                     };
@@ -1711,6 +1868,54 @@ impl Service {
                 _ = tokio::time::sleep(nap) => {}
             }
         }
+    }
+
+    /// Loads a chat model for the run when none is loaded: the model, or `None` when the run is to
+    /// wait and look again. Fails the run when every candidate is refused.
+    async fn warm_up(
+        &self,
+        user: &str,
+        run: &str,
+        rows: &[Value],
+        preferred: Option<&str>,
+        cancel: &mut watch::Receiver<bool>,
+    ) -> Result<Option<String>, Stop> {
+        let Some(loader) = self.loader.get() else {
+            return Ok(None);
+        };
+        // Only a run a person started may load a model.
+        let asked = self.store.run(user, run).ok().flatten();
+        if asked.is_none_or(|r| r.trigger != "manual") {
+            return Ok(None);
+        }
+        let candidates = warm_candidates(rows, preferred, &loader.defaults(user));
+        if candidates.is_empty() {
+            return Ok(None);
+        }
+        // A load takes a while: the run reads as waiting for a model meanwhile.
+        let now = crate::identity::now_ms();
+        let _ = self
+            .store
+            .set_state(user, run, "queued", Some("no-model"), now);
+        for model in candidates {
+            let result = tokio::select! {
+                r = loader.load(&model) => r,
+                _ = cancel.changed() => return Err(Stop::Cancelled),
+                () = self.revoked(user, run) => return Err(Stop::Cancelled),
+            };
+            let outcome = match result {
+                LoadResult::Loaded => "ok",
+                LoadResult::Busy => "busy",
+                LoadResult::Refused => "refused",
+            };
+            self.audit(user, Some(run), "system", "model.load", outcome, None);
+            match result {
+                LoadResult::Loaded => return Ok(Some(model)),
+                LoadResult::Busy => return Ok(None),
+                LoadResult::Refused => {}
+            }
+        }
+        Err(Stop::Failed("load-failed"))
     }
 
     /// Resolves when the run's account is no longer allowed (or is paused) or the run ended: read
@@ -2304,7 +2509,10 @@ fn failure_text(code: &str) -> &'static str {
         "cap" => "The brief stopped: the token budget is used up.",
         "time" => "The brief stopped: it ran out of time.",
         "no-model" => {
-            "The brief stopped: no chat model was loaded for 10 minutes. Noevia does not load one for it; load a chat model and run the brief again."
+            "The brief stopped: no chat model was loaded for 10 minutes. Load a chat model and run the brief again."
+        }
+        "load-failed" => {
+            "The brief stopped: a chat model could not be loaded. Load one on the Models page and run the brief again."
         }
         "busy" => "The brief stopped: the engine stayed busy with chats.",
         "model-changed" => "The brief stopped: the engine answered with another model.",
@@ -2318,7 +2526,10 @@ fn task_failure_text(code: &str) -> &'static str {
         "cap" => "The task stopped: the token budget is used up.",
         "time" => "The task stopped: it ran out of time.",
         "no-model" => {
-            "The task stopped: no chat model was loaded for 10 minutes. Noevia does not load one for it; load a chat model and try again."
+            "The task stopped: no chat model was loaded for 10 minutes. Load a chat model and try again."
+        }
+        "load-failed" => {
+            "The task stopped: a chat model could not be loaded. Load one on the Models page and try again."
         }
         "busy" => "The task stopped: the engine stayed busy with chats.",
         "model-changed" => "The task stopped: the engine answered with another model.",

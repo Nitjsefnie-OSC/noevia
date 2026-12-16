@@ -1464,13 +1464,22 @@ impl Store {
     }
 
     pub fn delete_channel(&self, user: &str, id: &str) -> Result<bool> {
-        Ok(self.delete_channel_returning_name(user, id)?.is_some())
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+        Ok(self.delete_channel_returning_name(user, id, now)?.is_some())
     }
 
-    /// Deletes a channel owned by `user` together with its feed messages, steers, and pending proposals
-    /// in one `IMMEDIATE` transaction, returning the deleted channel slug so callers can clean up
-    /// channel-bound schedules too.
-    pub fn delete_channel_returning_name(&self, user: &str, id: &str) -> Result<Option<String>> {
+    /// Deletes a channel owned by `user` together with its feed messages, steers, and pending proposals,
+    /// and ends its queued and running runs (`cancelled`/`channel-deleted`, archived), all in one
+    /// `IMMEDIATE` transaction. Returns the deleted channel slug, so callers can clean up channel-bound
+    /// schedules too, and the ids of the runs it ended, so their workers can be told.
+    pub fn delete_channel_returning_name(
+        &self,
+        user: &str,
+        id: &str,
+        now: i64,
+    ) -> Result<Option<(String, Vec<String>)>> {
         self.with(|conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let name: Option<String> = tx
@@ -1501,8 +1510,24 @@ impl Store {
                     rusqlite::params![user, ch_name],
                 )?;
             }
+            let mut ended: Vec<String> = Vec::new();
+            if n > 0 {
+                let mut stmt = tx.prepare(&format!(
+                    "SELECT id FROM runs WHERE user_id = ?1 AND lower(channel) = lower(?2) AND state IN {ACTIVE}"
+                ))?;
+                let rows = stmt.query_map(rusqlite::params![user, ch_name], |r| r.get(0))?;
+                ended = rows.collect::<rusqlite::Result<_>>()?;
+                drop(stmt);
+                for run in &ended {
+                    tx.execute(
+                        "UPDATE runs SET state='cancelled', error_code='channel-deleted', ended_at=?3, \
+                         reason=NULL, archived=1 WHERE user_id = ?1 AND id = ?2",
+                        rusqlite::params![user, run, now],
+                    )?;
+                }
+            }
             tx.commit()?;
-            Ok(if n > 0 { Some(ch_name) } else { None })
+            Ok(if n > 0 { Some((ch_name, ended)) } else { None })
         })
     }
 
@@ -2710,7 +2735,10 @@ mod channel_migration_tests {
             .expect("u2 steer");
 
         // Deleting u1's #ops wipes u1's rows and leaves u2's #ops channel, messages, steers, and proposals intact!
-        let deleted_name = store.delete_channel_returning_name("u1", &u1_ops.id).expect("delete u1 ops");
+        let deleted_name = store
+            .delete_channel_returning_name("u1", &u1_ops.id, 1_700_000_000_500)
+            .expect("delete u1 ops")
+            .map(|(name, _)| name);
         assert_eq!(deleted_name.as_deref(), Some("ops"));
         assert!(store.list_feed_messages("u1", Some("ops"), 10).expect("u1 msgs").is_empty());
         assert!(store.list_channel_steers("u1", "ops", None).expect("u1 steers").is_empty());

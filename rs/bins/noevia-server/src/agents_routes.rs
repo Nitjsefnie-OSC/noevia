@@ -3333,10 +3333,16 @@ async fn channels_delete(
 ) -> Answer {
     let u_del = user.clone();
     let id_del = id.clone();
-    let deleted_name = blocking(move || svc.store.delete_channel_returning_name(&u_del, &id_del)).await?;
-    let Some(ch_name) = deleted_name else {
+    let store = Arc::clone(&svc.store);
+    let now = identity::now_ms();
+    let deleted =
+        blocking(move || store.delete_channel_returning_name(&u_del, &id_del, now)).await?;
+    let Some((ch_name, ended)) = deleted else {
         return Err(Box::new(not_found()));
     };
+    for run in &ended {
+        svc.channel_run_ended(&user, run);
+    }
     if let Some(dir) = data_dir {
         let now = identity::now_ms();
         let u_sched = user;
@@ -4902,6 +4908,56 @@ mod channels_authz_tests {
         assert_eq!(st, 400, "reserved channel must return 400: {v}");
         assert_eq!(v["code"], "bad_channel");
         let _ = fin;
+    }
+
+    /// noevia#4085: deleting a channel ends its queued run and leaves every other run alone.
+    #[tokio::test]
+    async fn deleting_a_channel_cancels_and_archives_its_runs() {
+        let tmp = tempfile::tempdir().expect("dir");
+        let store = Arc::new(server_agents::Store::open(tmp.path()).expect("store"));
+        let svc = crate::agents_runner::Service::new(
+            Arc::clone(&store),
+            None,
+            crate::agents_runner::Timing::default(),
+            Arc::new(|| 0),
+            None,
+        );
+        let ops = store
+            .create_channel_with("user-a", "ops", "User A ops.", 1_700_000_000_000)
+            .expect("ops a");
+        let queue = |user: &str, channel: &str| {
+            store
+                .create_run(user, "task", "manual", channel, "QA run", 1_700_000_000_100)
+                .expect("store")
+                .expect("admitted")
+        };
+        let mine = queue("user-a", "ops");
+        // One run at a time per deployment: end each before the next is queued, then reopen it.
+        store
+            .finish("user-a", &mine, "done", None, 1_700_000_000_150)
+            .expect("finish");
+        let other_user = queue("user-b", "ops");
+        store
+            .finish("user-b", &other_user, "done", None, 1_700_000_000_160)
+            .expect("finish");
+        let queued = queue("user-a", "ops");
+
+        let (st, v) = decode(
+            channels_delete(Some(tmp.path().to_path_buf()), Arc::clone(&svc), "user-a".into(), ops.id.clone()).await,
+        )
+        .await;
+        assert_eq!(st, 200, "{v}");
+
+        let run = store.run("user-a", &queued).expect("run").expect("kept");
+        assert_eq!(
+            (run.state.as_str(), run.error_code.as_deref(), run.archived),
+            ("cancelled", Some("channel-deleted"), true)
+        );
+        assert!(store.active_runs(None).expect("active").is_empty());
+        for (user, id) in [("user-a", &mine), ("user-b", &other_user)] {
+            let ended = store.run(user, id).expect("run").expect("kept");
+            assert_eq!((ended.state.as_str(), ended.archived), ("done", false), "{user}");
+        }
     }
 
     #[tokio::test]
