@@ -25,6 +25,7 @@ import { Later, lazyNamed } from './lazy';
 import { ProvidersSection } from './ProvidersSection';
 import { SettingCard, SettingRow } from './settings-ui';
 import { StorageSection } from './StorageSection';
+import { isSignInRow } from '../../shared/slots-api';
 
 const AccountPane = lazyNamed(() => import('./SettingsPanes'), 'AccountPane');
 const EnginePane = lazyNamed(() => import('./SettingsPanes'), 'EnginePane');
@@ -39,9 +40,9 @@ const PRIMARY_SIGNIN_CLIS: readonly {
   { cli: 'codex', key: 'ai.accounts.short.codex' },
 ];
 
-/** User-added, connected API providers for the summary line: not the built-in default or managed rows, not chatgpt-oauth, not switched off. */
+/** User-added, connected API providers for the summary line: not the built-in default or managed rows, not a subscription sign-in, not switched off. */
 export const countUserApiProviders = (rows: readonly Provider[]): number =>
-  rows.filter((p) => p.kind !== 'chatgpt-oauth' && !p.isDefault && !p.managed && p.enabled !== false).length;
+  rows.filter((p) => !isSignInRow(p) && !p.isDefault && !p.managed && p.enabled !== false).length;
 
 function CollapsibleSection({
   id,
