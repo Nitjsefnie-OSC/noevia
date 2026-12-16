@@ -1,4 +1,5 @@
 # The keeper (auto-git + Missions API) and the self-test runner beside an autonomous sandbox.
+# The tester runs the keeper's program, so SANDBOX_IMAGE must be glibc based, like KEEPER_IMAGE.
 # KEEPER_IMAGE needs git 2.40 or newer. Both run as the sandbox's uid so they can read and restore
 # its tools; neither is on any network the sandbox is on.
 services:

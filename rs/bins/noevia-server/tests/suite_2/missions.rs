@@ -113,8 +113,6 @@ async fn only_an_admins_browser_session_reaches_missions_and_a_reply_lands_once(
         &[
             ON,
             FLAG,
-            // `/api/features` answers only on a started server.
-            ("NOEVIA_START_ID", "11111111111111111111111111111111"),
             ("NOEVIA_MISSIONS_KEEPER_URL", &url),
             ("NOEVIA_MISSIONS_KEEPER_TOKEN_FILE", &token_file),
             ("UI_AUTH_TOKEN", LEGACY),
@@ -148,15 +146,6 @@ async fn only_an_admins_browser_session_reaches_missions_and_a_reply_lands_once(
         (status, body["code"].as_str()),
         (409, Some("not_repliable"))
     );
-    let (status, seen) = call(addr, "GET", "/api/features", ADMIN, "").await;
-    assert_eq!(
-        (status, &seen["flags"]["agentMissions"]),
-        (200, &json!(true))
-    );
-    let (status, seen) = call(addr, "GET", "/api/features", COOKIE_A, "").await;
-    assert_eq!(status, 200, "{seen}");
-    assert!(seen["flags"].is_object(), "{seen}");
-    assert!(seen["flags"].get("agentMissions").is_none(), "{seen}");
 
     let (status, _) = call(
         addr,

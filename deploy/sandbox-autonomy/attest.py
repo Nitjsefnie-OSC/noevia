@@ -192,6 +192,9 @@ def check_runner(runner, jobs_dir, results_dir, digest, mounted_digest, image_en
     """Where agent-written self-tests run. `mounted_digest` is the sha256 of the file mounted as
     its program (None when unreadable)."""
     bad = check_hardening(runner, "runner: ")
+    state = runner.get("State") or {}
+    if state.get("Running") is not True or state.get("Restarting") is not False:
+        bad.append("runner: is not running")
     config = runner.get("Config") or {}
     if config.get("Entrypoint") != [KEEPER_BINARY, "test-runner"] or config.get("Cmd"):
         bad.append("runner: does not run exactly the test runner")

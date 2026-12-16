@@ -135,6 +135,7 @@ PROXY_WEAKENINGS = {
 
 
 RUNNER = {
+    "State": {"Running": True, "Restarting": False},
     "Config": {
         "User": "10000:10000", "Entrypoint": [attest.KEEPER_BINARY, "test-runner"], "Cmd": None,
         "Env": ["SK_JOBS=/jobs", "SK_RESULTS=/results", "SK_SCRATCH=/tmp", "PATH=/usr/bin:/bin"],
@@ -149,6 +150,9 @@ RUNNER = {
 }
 
 RUNNER_WEAKENINGS = {
+    "not running": lambda r: r["State"].__setitem__("Running", False),
+    "crash looping": lambda r: r["State"].__setitem__("Restarting", True),
+    "no state": lambda r: r.pop("State"),
     "root": config("User", "0"),
     "a shell": config("Entrypoint", ["/bin/sh"]),
     "extra arguments": config("Cmd", ["x"]),

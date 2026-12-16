@@ -10,7 +10,7 @@ set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 : "${SK_BINARY:?path of a built sandbox-keeper}"
-: "${SANDBOX_IMAGE:=python@sha256:f45f653bdb4fe612ace86462b88f185fbcd54d2a000bff80be87fc09e1605732}"
+: "${SANDBOX_IMAGE:=ubuntu@sha256:59ece4bf6b7ecc5850550e13c2703fd252715fa4b0108bddb402651f68274c4c}"
 
 project=noevia-runner-test-$$
 run=$here/.walls-run-r$$
@@ -52,6 +52,8 @@ verdict() { # id
 
 compose up -d --no-deps --quiet-pull tester >/dev/null
 tester=$(compose ps -q tester)
+# A program that cannot start would restart forever.
+sleep 3
 
 label="walls read from outside"
 must attest "$tester"
@@ -96,5 +98,6 @@ mutant "writable jobs" "services:
       - $run/jobs:/jobs" "runner: unexpected mount at /jobs"
 mutant "an init in front" $'services:\n  tester:\n    init: true' "runner: must be the first process"
 
+if [ "$fail" != 0 ]; then compose -f "$run/mutant.yaml" logs --no-color tester 2>&1 | tail -5; fi
 if [ "$fail" = 0 ]; then echo "RUNNER WALLS: PASS"; else echo "RUNNER WALLS: FAIL"; fi
 exit "$fail"
