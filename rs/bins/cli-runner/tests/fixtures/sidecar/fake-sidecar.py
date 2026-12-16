@@ -103,6 +103,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         ])
 
 
+# A sidecar still starting: <account>/slow-start holds the socket back.
+if os.path.exists(os.path.join(home, "..", "slow-start")):
+    open(os.path.join(home, "..", "starting"), "w").close()
+    time.sleep(30)
+
 old = os.umask(0o177)
 if os.path.exists(sock):
     os.remove(sock)

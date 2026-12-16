@@ -178,6 +178,7 @@ impl Sidecars {
     /// symlink or anything else the account put in its place).
     pub async fn ensure(&self, cfg: &Config, uid: u32, home: &Path) -> std::io::Result<Endpoint> {
         let socket = socket_path(home);
+        let started;
         {
             let mut procs = self
                 .procs
@@ -195,6 +196,7 @@ impl Sidecars {
             }
             let _ = std::fs::remove_file(&socket);
             let child = command(cfg, uid, home).spawn()?;
+            started = child.id();
             procs.insert(
                 uid,
                 Proc {
@@ -213,6 +215,14 @@ impl Sidecars {
                     std::io::ErrorKind::TimedOut,
                     "the sidecar did not start",
                 ));
+            }
+            // Stopped while it starts (sign-out, deletion): nothing to wait for any more.
+            let wanted = self
+                .procs
+                .lock()
+                .is_ok_and(|m| m.get(&uid).is_some_and(|p| p.child.id() == started));
+            if !wanted {
+                return Err(std::io::Error::other("the sidecar was stopped"));
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }

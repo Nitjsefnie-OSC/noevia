@@ -862,13 +862,15 @@ impl<'a> Tools<'a> {
             return ParallelPreflight::FallbackSequential(None);
         };
         let name_units = js::to_units(&cleaned.name);
-        if let Some(r) = self.skill_refusal(host, &cleaned.name).await {
-            self.cache.insert(key, (r.clone(), false));
-            return refused(cleaned, name_units, r);
-        }
         // First policy check (matches `gate()`).
         let policy = self.policy(host, &cleaned.name, false);
         if policy == "block" {
+            // A revoked skill outranks the block, as in `gate()`. An allowed call gets the skill
+            // check in `after_answer`.
+            if let Some(r) = self.skill_refusal(host, &cleaned.name).await {
+                self.cache.insert(key, (r.clone(), false));
+                return refused(cleaned, name_units, r);
+            }
             audit_denied(host, &cleaned.name, "blocked");
             let r = blocked_text(&cleaned.name);
             self.cache.insert(key, (r.clone(), false));
