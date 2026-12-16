@@ -1,6 +1,7 @@
 //! The three things a step's text may name: `{{input.x}}`, `{{steps.id}}` and `{{today}}`.
 //! Filling is one pass, so text that came from a web page or a model is never read as a template.
 
+use crate::runner::MAX_PASSED_CHARS;
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,21 +56,36 @@ pub struct Values<'a> {
 pub fn fill(text: &str, values: &Values<'_>, max_chars: usize) -> String {
     let (parts, tail) = split(text);
     let mut out = String::new();
+    let mut room = max_chars;
+    // Stops as it goes: a value can be a whole page, and a template can name it many times.
+    let mut push = |piece: &str| {
+        let piece = head(piece, room);
+        room -= piece.chars().count();
+        out.push_str(piece);
+    };
     for (before, inner) in parts {
-        out.push_str(before);
+        push(before);
         match parse(inner) {
-            Some(Reference::Today) => out.push_str(values.today),
+            Some(Reference::Today) => push(values.today),
             Some(Reference::Input(name)) => {
-                out.push_str(values.inputs.get(name).map_or("", String::as_str));
+                push(values.inputs.get(name).map_or("", String::as_str));
             }
             Some(Reference::Step(id)) => {
-                out.push_str(values.steps.get(id).map_or("", String::as_str));
+                push(values.steps.get(id).map_or("", String::as_str));
             }
             None => {}
         }
     }
-    out.push_str(tail);
-    cap(out, max_chars)
+    push(tail);
+    out
+}
+
+/// The first `max_chars` characters of `text`.
+fn head(text: &str, max_chars: usize) -> &str {
+    text.char_indices()
+        .nth(max_chars)
+        .and_then(|(at, _)| text.get(..at))
+        .unwrap_or(text)
 }
 
 /// Rebuilds a JSON template, giving `value` each reference and whether it sits inside a string.
@@ -111,6 +127,7 @@ pub fn fill_json(text: &str, values: &Values<'_>) -> String {
             Some(Reference::Step(id)) => values.steps.get(id).map_or("", String::as_str),
             None => "",
         };
+        let value = head(value, MAX_PASSED_CHARS);
         if !in_string && serde_json::from_str::<serde_json::Value>(value).is_ok() {
             return value.to_owned();
         }

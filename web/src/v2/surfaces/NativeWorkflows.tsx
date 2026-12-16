@@ -30,6 +30,8 @@ import {
   type FlowStepRun,
   type FlowStepState,
 } from '../data/flows-api';
+import { FlowStarters } from './NativeWorkflowStarters';
+import { message } from './native-workflow-error';
 
 const POLL_MS = 2000;
 const going = (state: FlowRunState) => state === 'queued' || state === 'running';
@@ -79,11 +81,6 @@ function StateIcon({ state }: { state: FlowRunState | FlowStepState }) {
 }
 
 // The server's sentences are shown as they come; the browser's own ("Failed to fetch", "HTTP 502") are not.
-const message = (err: unknown) =>
-  err instanceof Error && err.message && !(err instanceof TypeError) && !/^HTTP \d+$/.test(err.message)
-    ? err.message
-    : t('agents.workflows.error.generic');
-
 /** One opening of the editor. `token` ties a late answer to the editor that asked, `was` is what would be lost. */
 type Editing = { token: number; id: string | null; text: string; was: string; error: string; busy: boolean; discarding: boolean };
 
@@ -101,6 +98,7 @@ export function NativeWorkflowsSurface() {
   const [editing, setEditing] = useState<Editing | null>(null);
   const [deleting, setDeleting] = useState<Flow | null>(null);
   const [timing, setTiming] = useState<string | null>(null);
+  const [starters, setStarters] = useState(false);
   const [confirmStop, setConfirmStop] = useState<FlowRun | null>(null);
   const [stopping, setStopping] = useState<ReadonlySet<string>>(new Set());
   const stopAsked = useRef(new Set<string>());
@@ -303,6 +301,9 @@ export function NativeWorkflowsSurface() {
           <Button variant="ghost" onClick={reload} data-flows-refresh>
             <RefreshCw aria-hidden="true" /> {t('agents.workflows.refresh')}
           </Button>
+          <Button variant="ghost" disabled={!flows} onClick={() => setStarters(true)} data-flows-starters-open>
+            {t('agents.flows.starter.open')}
+          </Button>
           <Button variant="secondary" disabled={!flows} onClick={() => void edit(null)} data-flows-new>
             <Plus aria-hidden="true" /> {t('agents.flows.new')}
           </Button>
@@ -491,6 +492,17 @@ export function NativeWorkflowsSurface() {
       )}
 
       {timed && <FlowTriggers key={timed.id} flow={timed} onClose={() => setTiming(null)} onChanged={reload} />}
+      {starters && (
+        <FlowStarters
+          existing={(flows ?? []).map((flow) => flow.name)}
+          onClose={() => setStarters(false)}
+          onAdded={(name) => {
+            setStarters(false);
+            setNotice({ tone: 'info', text: t('agents.flows.starter.added', { name }) });
+            reload();
+          }}
+        />
+      )}
 
       <Dialog open={editing !== null} onOpenChange={(open) => { if (!open) closeEditor(); }}>
         <DialogContent className="max-h-dvh overflow-y-auto" data-flows-editor>

@@ -20,7 +20,7 @@ use chat_turn::host::{
     Answer, EditTarget, EngineRequest, GateRefusal, Host, Ran, Read, Scrub, Skill, Target, ToolRun,
 };
 use chat_turn::js;
-use chat_turn::native::text::LENGTH_EMPTY_NOTE;
+use chat_turn::native::text::{LENGTH_EMPTY_LOW_NOTE, LENGTH_EMPTY_NOTE};
 use chat_turn::native::{self, Ended, Helpers, Process};
 use chat_turn::prepared::Prepared;
 use chat_turn::round::LENGTH_WARNING;
@@ -42,10 +42,16 @@ fn block_on<F: Future>(f: F) -> F::Output {
 
 struct MockBody {
     chunks: VecDeque<Vec<u8>>,
+    full: Option<String>,
+}
+
+enum Reply {
+    Stream(Vec<String>),
+    Json(String),
 }
 
 struct ScriptHost {
-    replies: Mutex<VecDeque<Vec<String>>>,
+    replies: Mutex<VecDeque<Reply>>,
     events: Mutex<Vec<JValue>>,
     requests: Mutex<Vec<JValue>>,
     clock: Mutex<f64>,
@@ -53,7 +59,7 @@ struct ScriptHost {
 }
 
 impl ScriptHost {
-    fn new(replies: Vec<Vec<String>>) -> Self {
+    fn new(replies: Vec<Reply>) -> Self {
         Self {
             replies: Mutex::new(replies.into()),
             events: Mutex::new(Vec::new()),
@@ -110,19 +116,30 @@ impl Host for ScriptHost {
     async fn request(&self, request: &EngineRequest) -> Result<Answer<Self::Body>, String> {
         let parsed = wtf16::parse(&request.body).unwrap_or(JValue::Null);
         self.requests.lock().unwrap().push(parsed);
-        let lines = self
+        let reply = self
             .replies
             .lock()
             .unwrap()
             .pop_front()
             .expect("unexpected engine request");
-        Ok(Answer {
-            status: 200,
-            headers: vec![("content-type".into(), "text/event-stream".into())],
-            body: MockBody {
-                chunks: lines.into_iter().map(String::into_bytes).collect(),
-            },
-        })
+        match reply {
+            Reply::Stream(lines) => Ok(Answer {
+                status: 200,
+                headers: vec![("content-type".into(), "text/event-stream".into())],
+                body: MockBody {
+                    chunks: lines.into_iter().map(String::into_bytes).collect(),
+                    full: None,
+                },
+            }),
+            Reply::Json(body) => Ok(Answer {
+                status: 200,
+                headers: vec![("content-type".into(), "application/json".into())],
+                body: MockBody {
+                    chunks: VecDeque::new(),
+                    full: Some(body),
+                },
+            }),
+        }
     }
 
     async fn read(&self, body: &mut Self::Body, _idle_ms: Option<u64>) -> Read {
@@ -132,8 +149,8 @@ impl Host for ScriptHost {
         }
     }
 
-    async fn text(&self, _body: Self::Body, _cap: usize) -> (String, bool) {
-        (String::new(), false)
+    async fn text(&self, body: Self::Body, _cap: usize) -> (String, bool) {
+        (body.full.unwrap_or_default(), false)
     }
 
     fn read_state(&self, _id: &str) -> JValue {
@@ -320,7 +337,7 @@ fn qwen4_and_qwen3_8_low_effort_disables_thinking_and_empty_length_stop_explains
         "Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_XXS",
     ] {
         let stream = vec![sse_finish("length"), "data: [DONE]\n\n".to_owned()];
-        let host = ScriptHost::new(vec![stream]);
+        let host = ScriptHost::new(vec![Reply::Stream(stream)]);
         let p = prepared_for(model, "low");
         let ended = block_on(native::run(&host, &Process::default(), &helpers(), &p));
         assert_eq!(ended, Ended::Done);
@@ -348,9 +365,59 @@ fn qwen4_and_qwen3_8_low_effort_disables_thinking_and_empty_length_stop_explains
         assert!(
             events.iter().any(|e| {
                 e.get("type").as_str() == Some("delta")
-                    && e.get("text").as_str() == Some(LENGTH_EMPTY_NOTE)
+                    && e.get("text").as_str() == Some(LENGTH_EMPTY_LOW_NOTE)
             }),
-            "{model}: missing honest LENGTH_EMPTY_NOTE delta"
+            "{model}: low effort must emit LENGTH_EMPTY_LOW_NOTE without suggesting Low thinking"
+        );
+        assert!(
+            !events.iter().any(|e| {
+                e.get("type").as_str() == Some("delta")
+                    && e.get("text")
+                        .as_str()
+                        .is_some_and(|t| t.contains("Try Low thinking"))
+            }),
+            "{model}: low effort must not tell the user to try Low thinking"
         );
     }
+}
+
+#[test]
+fn default_effort_empty_length_stop_suggests_low_thinking() {
+    let stream = vec![sse_finish("length"), "data: [DONE]\n\n".to_owned()];
+    let host = ScriptHost::new(vec![Reply::Stream(stream)]);
+    let p = prepared_for("Qwen4-35B-A3B-Q8_0", "default");
+    let ended = block_on(native::run(&host, &Process::default(), &helpers(), &p));
+    assert_eq!(ended, Ended::Done);
+    let events = host.events();
+    assert!(
+        events.iter().any(|e| {
+            e.get("type").as_str() == Some("delta")
+                && e.get("text").as_str() == Some(LENGTH_EMPTY_NOTE)
+        }),
+        "default effort must emit LENGTH_EMPTY_NOTE"
+    );
+}
+
+#[test]
+fn non_streaming_fallback_empty_length_stop_emits_honest_note() {
+    let empty_stream = vec!["data: [DONE]\n\n".to_owned()];
+    let fallback_json =
+        r#"{"choices":[{"message":{"role":"assistant","content":""},"finish_reason":"length"}]}"#
+            .to_owned();
+    let host = ScriptHost::new(vec![
+        Reply::Stream(empty_stream),
+        Reply::Json(fallback_json),
+    ]);
+    let p = prepared_for("Qwen4-35B-A3B-Q8_0", "default");
+    let ended = block_on(native::run(&host, &Process::default(), &helpers(), &p));
+    assert_eq!(ended, Ended::Done);
+    assert_eq!(host.requests().len(), 2, "empty stream triggers fallback");
+    let events = host.events();
+    assert!(
+        events.iter().any(|e| {
+            e.get("type").as_str() == Some("delta")
+                && e.get("text").as_str() == Some(LENGTH_EMPTY_NOTE)
+        }),
+        "fallback empty length stop must emit LENGTH_EMPTY_NOTE: {events:?}"
+    );
 }
