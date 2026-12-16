@@ -9,10 +9,11 @@
 )]
 use crate::agents_feed::{call, seed_database, start, COOKIE_A, COOKIE_ADMIN, ON, QA_A, QA_ADMIN};
 use serde_json::{json, Value};
+use server_store::rusqlite::Connection;
 use std::{
     net::SocketAddr,
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{atomic::Ordering, Arc, Mutex},
     time::Duration,
 };
 use tokio::{
@@ -23,6 +24,9 @@ use tokio::{
 #[derive(Default)]
 struct Router {
     loads: Mutex<Vec<String>>,
+    /// A chat loads `qa-other` while the next load queues at the gate.
+    chat_arrives: std::sync::atomic::AtomicBool,
+    chat_loading: std::sync::atomic::AtomicBool,
 }
 
 async fn stub() -> (u16, Arc<Router>) {
@@ -83,6 +87,8 @@ fn answer(router: &Router, head: &str, body: &str) -> (u16, String) {
             .map(|m| {
                 let state = if loads.iter().any(|l| l == m) {
                     "loaded"
+                } else if *m == "qa-other" && router.chat_loading.load(Ordering::SeqCst) {
+                    "loading"
                 } else {
                     "unloaded"
                 };
@@ -91,6 +97,13 @@ fn answer(router: &Router, head: &str, body: &str) -> (u16, String) {
             })
             .collect();
         return (200, json!({"data": rows}).to_string());
+    }
+    // No gate here (404), but this is where a load would queue at one.
+    if first.starts_with("POST /gate/v1/leases") {
+        if router.chat_arrives.load(Ordering::SeqCst) {
+            router.chat_loading.store(true, Ordering::SeqCst);
+        }
+        return (404, "{}".to_owned());
     }
     if first.starts_with("POST /models/load ") {
         let model = serde_json::from_str::<Value>(body).unwrap()["model"]
@@ -174,10 +187,31 @@ async fn rig() -> Rig {
     }
 }
 
+/// One POST with a bearer token and no cookie; the raw reply.
+async fn bearer_post(addr: SocketAddr, token: &str, path: &str, body: &str) -> String {
+    let mut c = TcpStream::connect(addr).await.unwrap();
+    c.write_all(
+        format!(
+            "POST {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .as_bytes(),
+    )
+    .await
+    .unwrap();
+    let mut reply = String::new();
+    c.read_to_string(&mut reply).await.unwrap();
+    reply
+}
+
+fn runs(rig: &Rig, user: &str) -> Vec<server_agents::Run> {
+    let store = server_agents::Store::open(rig.dir.path()).unwrap();
+    store.runs(user, None, None, 10).unwrap()
+}
+
 /// `(trigger, state, reason)` of the only run of `user`.
 fn run_of(rig: &Rig, user: &str) -> (String, String, Option<String>) {
-    let store = server_agents::Store::open(rig.dir.path()).unwrap();
-    let run = store.runs(user, None, None, 10).unwrap().remove(0);
+    let run = runs(rig, user).remove(0);
     (run.trigger, run.state, run.reason)
 }
 
@@ -242,20 +276,11 @@ async fn a_service_tokens_run_never_loads_a_model() {
     .await;
     assert_eq!(s, 201, "{v}");
     let token = v["token"].as_str().unwrap();
-    let body = r#"{"kind":"brief"}"#;
-    let mut c = TcpStream::connect(rig.addr).await.unwrap();
-    c.write_all(
-        format!(
-            "POST /api/agents/runs HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-            rig.addr,
-            body.len()
-        )
-        .as_bytes(),
-    )
-    .await
-    .unwrap();
-    let mut reply = String::new();
-    c.read_to_string(&mut reply).await.unwrap();
+    // A reply in the feed is outside the token's scope, so it starts nothing.
+    let reply = bearer_post(rig.addr, token, "/api/agents/feed/reply", r#"{"text":"check the disks"}"#).await;
+    assert!(reply.starts_with("HTTP/1.1 403"), "{reply}");
+    assert!(runs(&rig, QA_ADMIN).is_empty());
+    let reply = bearer_post(rig.addr, token, "/api/agents/runs", r#"{"kind":"brief"}"#).await;
     assert!(reply.starts_with("HTTP/1.1 202"), "{reply}");
     until("waiting", || {
         run_of(&rig, QA_ADMIN).2.as_deref() == Some("no-model")
@@ -265,4 +290,73 @@ async fn a_service_tokens_run_never_loads_a_model() {
     assert!(rig.router.loads.lock().unwrap().is_empty());
     let (trigger, state, _) = run_of(&rig, QA_ADMIN);
     assert_eq!((trigger.as_str(), state.as_str()), ("service", "queued"));
+}
+
+/// An access token (`nva_…`) of the administrator's, as device-auth.cjs stores one.
+fn device_token(rig: &Rig) -> &'static str {
+    const TOKEN: &str = "nva_synthetic-warmup-device-0001";
+    let c = Connection::open(server_store::db_path(rig.dir.path())).unwrap();
+    let now = noevia_server::identity::now_ms();
+    c.execute(
+        "INSERT INTO device_grants VALUES('g-warm',?3,'Synthetic client',?1,?1,?2,'ip','ua')",
+        (now, now + 86_400_000, QA_ADMIN),
+    )
+    .unwrap();
+    c.execute(
+        "INSERT INTO device_tokens VALUES(?1,'g-warm','access',?2,?3,NULL,NULL)",
+        (server_auth::js::digest(TOKEN), now, now + 3_600_000),
+    )
+    .unwrap();
+    TOKEN
+}
+
+/// `/api/models/load` refuses an administrator's device token, so a run it starts loads nothing either.
+#[tokio::test]
+async fn an_administrators_device_token_never_loads_a_model() {
+    for (path, body) in [
+        ("/api/agents/runs", r#"{"kind":"brief"}"#),
+        ("/api/agents/feed/reply", r#"{"text":"check the disks"}"#),
+    ] {
+        let rig = rig().await;
+        let token = device_token(&rig);
+        let reply = bearer_post(rig.addr, token, path, body).await;
+        assert!(reply.starts_with("HTTP/1.1 20"), "{path}: {reply}");
+        until("waiting", || {
+            runs(&rig, QA_ADMIN)
+                .first()
+                .is_some_and(|r| r.reason.as_deref() == Some("no-model"))
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert!(rig.router.loads.lock().unwrap().is_empty(), "{path}");
+        let (trigger, state, _) = run_of(&rig, QA_ADMIN);
+        assert_eq!((trigger.as_str(), state.as_str()), ("device", "queued"));
+    }
+}
+
+/// The wait at the gate is where a chat gets there first: the router is then not asked to load over it.
+#[tokio::test]
+async fn a_model_a_chat_loads_while_the_warm_up_queues_is_left_alone() {
+    let rig = rig().await;
+    rig.router.chat_arrives.store(true, Ordering::SeqCst);
+    let (s, v) = call(
+        rig.addr,
+        "POST",
+        "/api/agents/runs",
+        COOKIE_ADMIN,
+        r#"{"kind":"brief"}"#,
+    )
+    .await;
+    assert_eq!(s, 202, "{v}");
+    until("queued at the gate", || {
+        rig.router.chat_loading.load(Ordering::SeqCst)
+    })
+    .await;
+    until("waiting", || {
+        run_of(&rig, QA_ADMIN).2.as_deref() == Some("no-model")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(rig.router.loads.lock().unwrap().is_empty());
+    assert_eq!(run_of(&rig, QA_ADMIN).1, "queued");
 }

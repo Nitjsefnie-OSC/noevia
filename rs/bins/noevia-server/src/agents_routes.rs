@@ -207,9 +207,12 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         return unavailable();
     };
     let user = authn.user.id.clone();
-    // A service token (n8n and the like) is no person at the keyboard: its runs never load a model.
+    // Only a person at the keyboard may have a model loaded for a run. A service token (n8n and the like) is not one,
+    // nor is a device token, which `/api/models/load` treats as a member's whatever the account is.
     let trigger = if authn.is_service() {
         "service"
+    } else if authn.is_device() || authn.user.role != authn.account_role {
+        "device"
     } else {
         "manual"
     };
@@ -260,7 +263,7 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         (Method::GET, ["feed"]) => feed(svc, user, q).await,
         (Method::GET, ["feed", "messages"]) => feed_messages(svc, user, q).await,
         (Method::POST, ["feed", "reply"]) => {
-            feed_reply(app.config.data_dir.clone(), svc, user, body).await
+            feed_reply_as(app.config.data_dir.clone(), svc, user, body, trigger).await
         }
         (Method::POST, ["feed", "proposals", id, "confirm"]) => {
             feed_proposal_confirm(app.config.data_dir.clone(), svc, user, (*id).to_owned(), body)
@@ -3595,11 +3598,24 @@ async fn feed_messages(svc: Arc<Service>, user: String, q: Vec<(String, String)>
     })))
 }
 
+/// [`feed_reply_as`] for a person at the keyboard.
+#[cfg(test)]
 async fn feed_reply(
     data_dir: Option<std::path::PathBuf>,
     svc: Arc<Service>,
     user: String,
     body: Body,
+) -> Answer {
+    feed_reply_as(data_dir, svc, user, body, "manual").await
+}
+
+/// A reply in the feed; a task it starts is recorded with `trigger` (noevia#4085: only `manual` may load a model).
+async fn feed_reply_as(
+    data_dir: Option<std::path::PathBuf>,
+    svc: Arc<Service>,
+    user: String,
+    body: Body,
+    trigger: &'static str,
 ) -> Answer {
     let o = object(body).await?;
     for k in o.keys() {
@@ -4054,7 +4070,7 @@ async fn feed_reply(
     };
     let s_run = Arc::clone(&svc);
     let u_run = user.clone();
-    let made = blocking(move || s_run.create_task(&u_run, &title, spec)).await?;
+    let made = blocking(move || s_run.create_task_triggered(&u_run, &title, spec, trigger)).await?;
     let run_id = match made {
         Ok(id) => id,
         Err(server_agents::Refusal::NotAllowed) => {
@@ -4610,6 +4626,35 @@ mod channels_authz_tests {
         assert!(extract_channel_mentions("No channel here").is_empty());
         assert!(is_explicit_steer("Hold off until the model finishes"));
         assert!(!is_explicit_steer("Summarise the latest logs"));
+    }
+
+    /// noevia#4085: a task a reply starts carries the caller's trigger, so only a person's may load a model.
+    #[tokio::test]
+    async fn a_task_started_by_a_reply_carries_the_callers_trigger() {
+        for trigger in ["manual", "service"] {
+            let tmp = tempfile::tempdir().expect("dir");
+            let store = Arc::new(server_agents::Store::open(tmp.path()).expect("store"));
+            store
+                .put_admin(&server_agents::Admin {
+                    enabled: true,
+                    global_token_cap: 300_000,
+                    allowed_users: vec!["user-a".to_owned()],
+                })
+                .expect("admin");
+            let svc = crate::agents_runner::Service::new(
+                Arc::clone(&store),
+                None,
+                crate::agents_runner::Timing::default(),
+                Arc::new(|| 0),
+                None,
+            );
+            let body = Body::from(json!({ "text": "check the disks" }).to_string());
+            let answered = feed_reply_as(Some(tmp.path().to_path_buf()), svc, "user-a".into(), body, trigger).await;
+            assert!(answered.is_ok_and(|r| r.status().is_success()), "{trigger}");
+            let runs = store.runs("user-a", None, None, 10).expect("runs");
+            assert_eq!(runs.len(), 1, "{trigger}");
+            assert_eq!(runs[0].trigger, trigger);
+        }
     }
 
     #[tokio::test]

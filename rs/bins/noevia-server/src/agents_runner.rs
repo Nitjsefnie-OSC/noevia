@@ -143,8 +143,7 @@ impl Loader for AppLoader {
                 return LoadResult::Refused;
             };
             let body = json!({ "name": model }).to_string();
-            let answer =
-                crate::load_model::run(&app, crate::load_model::Verb::Load, &body).await;
+            let answer = crate::load_model::load_if_free(&app, &body).await;
             load_result(answer.status, &answer.body)
         })
     }
@@ -162,12 +161,23 @@ pub fn load_result(status: u16, body: &str) -> LoadResult {
     if retryable
         || matches!(status, 500 | 503)
         || body.contains("load failed: 500")
+        || body.contains("load failed: 503")
         || body.contains("load failed: 504")
     {
         LoadResult::Busy
     } else {
         LoadResult::Refused
     }
+}
+
+/// Whether a chat model is loaded or loading: a warm-up then loads nothing.
+pub fn chat_model_up(rows: &[Value]) -> bool {
+    rows.iter().filter(|r| is_chat_row(r)).any(|r| {
+        matches!(
+            r.pointer("/status/value").and_then(Value::as_str),
+            Some("loaded" | "loading")
+        )
+    })
 }
 
 /// Which models to try loading, best first, when none is loaded: a sleeping one, the last loaded one,
@@ -185,10 +195,7 @@ pub fn warm_candidates(
             .to_owned()
     };
     let chat: Vec<&Value> = rows.iter().filter(|r| is_chat_row(r)).collect();
-    if chat
-        .iter()
-        .any(|r| matches!(status(r).as_str(), "loaded" | "loading"))
-    {
+    if chat_model_up(rows) {
         return Vec::new();
     }
     let ids: Vec<&str> = chat
@@ -720,7 +727,6 @@ impl Service {
             Some(dir.join(LOCK_FILE)),
         );
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            svc.resume_waiting();
             let svc_bg = Arc::clone(&svc);
             let dir_bg = dir.clone();
             handle.spawn(async move {
@@ -1935,15 +1941,38 @@ impl Service {
         }
         // Not `no-model`: a newer run must not end this one while its load is under way.
         let now = crate::identity::now_ms();
-        let _ = self
+        match self
             .store
-            .set_state(user, run, "queued", Some("loading"), now);
+            .set_state(user, run, "queued", Some("loading"), now)
+        {
+            Ok(true) => {}
+            // Ended meanwhile (stopped, its channel deleted): no load for it.
+            Ok(false) => return Err(Stop::Cancelled),
+            Err(_) => return Ok(None),
+        }
         let tries = async {
             for model in candidates {
+                if *cancel.borrow() {
+                    return Err(Stop::Cancelled);
+                }
+                let attempt = async {
+                    // A chat may have loaded its model since the first look: never load over it.
+                    let rows = self.engine.as_ref()?.models().await?;
+                    if chat_model_up(&rows) || self.busy(crate::identity::now_ms()) {
+                        return None;
+                    }
+                    Some(loader.load(&model).await)
+                };
+                // In this order: an ended run, then a person's chat, win over a load that is ready.
                 let result = tokio::select! {
-                    r = loader.load(&model) => r,
+                    biased;
                     _ = cancel.changed() => return Err(Stop::Cancelled),
                     () = self.revoked(user, run) => return Err(Stop::Cancelled),
+                    () = self.interactive_arrives() => return Ok(None),
+                    r = attempt => r,
+                };
+                let Some(result) = result else {
+                    return Ok(None);
                 };
                 let outcome = match result {
                     LoadResult::Loaded => "ok",

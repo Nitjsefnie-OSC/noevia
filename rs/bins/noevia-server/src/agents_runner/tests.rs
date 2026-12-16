@@ -1020,7 +1020,11 @@ fn the_store_failure_log_speaks_once_when_it_starts_and_once_when_it_ends() {
 /// Answers each load from a script (then `Loaded`); a load that succeeds marks the mock's row loaded.
 struct StubLoader {
     mock: Arc<Mock>,
-    defaults: Vec<String>,
+    defaults: Mutex<Vec<String>>,
+    /// A chat model that turns up `loading` when a load is refused.
+    chat_after_refusal: std::sync::atomic::AtomicBool,
+    /// Run once, while the runner asks whether the account may load.
+    on_may_load: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     script: Mutex<std::collections::VecDeque<LoadResult>>,
     calls: Mutex<Vec<String>>,
     /// Loads never answer.
@@ -1033,7 +1037,9 @@ impl StubLoader {
     fn new(mock: &Arc<Mock>, script: &[LoadResult], hang: bool) -> Arc<StubLoader> {
         Arc::new(StubLoader {
             mock: Arc::clone(mock),
-            defaults: vec!["qa-b".to_owned()],
+            defaults: Mutex::new(vec!["qa-b".to_owned()]),
+            chat_after_refusal: std::sync::atomic::AtomicBool::new(false),
+            on_may_load: Mutex::new(None),
             script: Mutex::new(script.iter().copied().collect()),
             calls: Mutex::new(Vec::new()),
             hang,
@@ -1047,9 +1053,12 @@ impl StubLoader {
 
 impl Loader for StubLoader {
     fn defaults(&self, _user: &str) -> Vec<String> {
-        self.defaults.clone()
+        self.defaults.lock().unwrap().clone()
     }
     fn may_load<'a>(&'a self, _user: &'a str) -> BoxFut<'a, bool> {
+        if let Some(f) = self.on_may_load.lock().unwrap().take() {
+            f();
+        }
         let admin = self.admin.load(Ordering::SeqCst);
         Box::pin(async move { admin })
     }
@@ -1065,6 +1074,13 @@ impl Loader for StubLoader {
                 .unwrap()
                 .pop_front()
                 .unwrap_or(LoadResult::Loaded);
+            if result == LoadResult::Refused && self.chat_after_refusal.load(Ordering::SeqCst) {
+                self.mock
+                    .rows
+                    .lock()
+                    .unwrap()
+                    .push(json!({"id": "qa-chat", "status": {"value": "loading"}}));
+            }
             if result == LoadResult::Loaded {
                 for row in self.mock.rows.lock().unwrap().iter_mut() {
                     if row["id"] == model {
@@ -1273,12 +1289,67 @@ async fn a_run_loading_its_model_is_not_replaced_by_a_newer_one() {
 async fn a_run_refused_a_load_for_now_can_be_replaced_again() {
     let (_d, svc, _mock, loader) = cold_service(&[LoadResult::Busy; 500], false);
     let id = warm_task(&svc, "manual");
-    until("asked", || !loader.calls().is_empty()).await;
+    // The second refusal is the one that matters: the runner already held `no-model` while the row read `loading`.
+    until("asked twice", || loader.calls().len() >= 2).await;
+    let mut next = None;
+    until("replaced", || match svc.create(A, "Daily brief").unwrap() {
+        Ok(new) => {
+            next = Some(new);
+            true
+        }
+        Err(_) => false,
+    })
+    .await;
+    assert_eq!(state(&svc, &id), "cancelled");
+    svc.cancel(A, &next.unwrap(), "user");
+}
+
+#[tokio::test]
+async fn a_chat_turn_stops_a_warm_up() {
+    let (_d, svc, _mock, loader) = cold_service(&[], true);
+    let id = warm_task(&svc, "manual");
+    until("loading", || !loader.calls().is_empty()).await;
+    let guard = svc.interactive_guard();
+    until("stepped aside", || {
+        reason(&svc, &id).as_deref() == Some("busy")
+    })
+    .await;
+    assert_eq!(loader.calls(), ["qa-b"]);
+    svc.cancel(A, &id, "user");
+    drop(guard);
+}
+
+#[tokio::test]
+async fn a_chat_model_that_shows_up_is_never_loaded_over() {
+    let (_d, svc, _mock, loader) = cold_service(&[LoadResult::Refused], false);
+    *loader.defaults.lock().unwrap() = vec!["qa-b".to_owned(), "qa-a".to_owned()];
+    loader.chat_after_refusal.store(true, Ordering::SeqCst);
+    let id = warm_task(&svc, "manual");
     until("waiting", || {
         reason(&svc, &id).as_deref() == Some("no-model")
     })
     .await;
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert_eq!(loader.calls(), ["qa-b"]);
+    assert_eq!(state(&svc, &id), "queued");
     svc.cancel(A, &id, "user");
+}
+
+/// Ended through the store alone, as another front does: no cancel signal reaches the worker.
+#[tokio::test]
+async fn a_run_ended_before_its_load_starts_none() {
+    let (_d, svc, _mock, loader) = cold_service(&[], false);
+    let store = Arc::clone(&svc.store);
+    *loader.on_may_load.lock().unwrap() = Some(Box::new(move || {
+        let run = store.runs(A, None, None, 10).unwrap().remove(0);
+        assert!(store
+            .finish(A, &run.id, "cancelled", None, crate::identity::now_ms())
+            .unwrap());
+    }));
+    let id = warm_task(&svc, "manual");
+    until("cancelled", || state(&svc, &id) == "cancelled").await;
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert!(loader.calls().is_empty());
 }
 
 #[tokio::test]
@@ -1381,6 +1452,7 @@ fn the_load_routes_answer_is_read_as_loaded_busy_or_refused() {
     );
     assert_eq!(load_result(503, r#"{"error":"Internal error"}"#), LoadResult::Busy);
     assert_eq!(load_result(502, r#"{"error":"load failed: 504"}"#), LoadResult::Busy);
+    assert_eq!(load_result(502, r#"{"error":"load failed: 503"}"#), LoadResult::Busy);
     assert_eq!(load_result(502, r#"{"error":"load failed: 409"}"#), LoadResult::Refused);
     assert_eq!(load_result(409, r#"{"error":"x","retryable":false}"#), LoadResult::Refused);
 }

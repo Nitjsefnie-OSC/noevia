@@ -1145,6 +1145,10 @@ impl App {
         });
         if let Some(agents) = app.agents.as_ref() {
             agents.set_loader(Arc::new(agents_runner::AppLoader(Arc::downgrade(&app))));
+            // After the loader: a run kept over the restart may need one.
+            if tokio::runtime::Handle::try_current().is_ok() {
+                agents.resume_waiting();
+            }
         }
         app
     }
