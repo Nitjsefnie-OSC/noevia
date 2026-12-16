@@ -179,6 +179,9 @@ jobs:
       # tools/archive-integrity: manifest-vs-disk checker for the model archive (ssh paths need GNU find, present on the runner).
       - run: python3 tools/archive-integrity/test_archive_integrity.py
         if: env.RUN_JOB == 'true' && matrix.group == 'rest'
+      # tools/rs-test-sweep: the nightly rs/ test sweep on the build host (#4015). A fake cargo; nothing is built here.
+      - run: python3 tools/rs-test-sweep/test_sweep.py
+        if: env.RUN_JOB == 'true' && matrix.group == 'rest'
       # Guard on this very workflow: its if must stay identical to the checkout's, so it runs in every group (0 s).
       - run: bash deploy/tools/test-code-actions-qualification.sh
         if: env.RUN_JOB == 'true'
