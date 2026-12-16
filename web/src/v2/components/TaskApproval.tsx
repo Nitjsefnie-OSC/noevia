@@ -75,7 +75,7 @@ export function TaskApproval({ approval, busy, onDecide }: { approval: CodeAppro
   const paths = Array.isArray(approval.paths) ? approval.paths.filter((p) => typeof p === 'string' && p !== '') : [];
   return (
     <div role="group" aria-label={review ? t('projects.action.review_change') : plan ? t('projects.action.approve_plan') : t('projects.approval.asking')} className="flex min-w-0 flex-col gap-2 rounded-md bg-surface p-3 text-sm">
-      <p className="flex min-w-0 items-center gap-2 font-medium"><ShieldQuestion className="size-4 shrink-0" strokeWidth={1.75} aria-hidden /><span className="min-w-0 break-words">{label}{approval.title && approval.title !== label && !review && !plan ? ` — ${approval.title}` : ''}</span></p>
+      <p className="flex min-w-0 items-center gap-2 font-medium"><ShieldQuestion className="size-4 shrink-0" strokeWidth={1.75} aria-hidden /><span className="min-w-0 break-words">{label}{approval.title && approval.title !== label && (!approval.command || approval.title.trim() !== approval.command.trim()) && !review && !plan ? ` — ${approval.title}` : ''}</span></p>
       {review && !noChange && approval.review && <ReviewVerdict review={approval.review} />}
       {review && !noChange && !approval.review && !pipeline && <p className="text-fg-muted">{t('projects.pipe.notReviewed')}</p>}
       {review && !noChange && <AcceptWhat approval={approval} />}
@@ -85,7 +85,7 @@ export function TaskApproval({ approval, busy, onDecide }: { approval: CodeAppro
       {approval.command && <pre aria-label={t('projects.approval.command')} className={PRE}>{approval.command}</pre>}
       {permission && paths.length > 0 && <TargetFiles paths={paths} />}
       {approval.diff && <pre aria-label={t('projects.approval.changesTo', { path: approval.diff.path })} className={PRE}>{approval.diff.newText ?? ''}</pre>}
-      {hasDetails(approval.arguments) && !noChange && (pipeline || plan
+      {hasDetails(approval.arguments) && !noChange && (pipeline || plan || Boolean(approval.command)
         ? <details className="text-xs"><summary className="cursor-pointer text-fg-muted">{t('projects.approval.details')}</summary><pre tabIndex={0} aria-label={t('projects.approval.details')} className={PRE}>{JSON.stringify(approval.arguments, null, 2)}</pre></details>
         : <pre aria-label={t('projects.approval.details')} className={PRE}>{JSON.stringify(approval.arguments, null, 2)}</pre>)}
       {noChange ? (
