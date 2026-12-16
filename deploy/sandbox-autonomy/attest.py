@@ -83,6 +83,12 @@ def check_image(container, wanted, repo_digests):
     return any(str(d).endswith("@" + pinned.group(1)) for d in repo_digests or [])
 
 
+def is_address(value):
+    """`host:port` with a plain host name or IPv4 address."""
+    found = re.fullmatch(r"[A-Za-z0-9.-]+:([0-9]{1,5})", value)
+    return bool(found) and 0 < int(found.group(1)) <= 65535
+
+
 def host_of(address):
     """The host of `host:port`, as name lookup sees it."""
     return str(address).rsplit(":", 1)[0].strip("[]").rstrip(".").lower()
@@ -403,6 +409,10 @@ def main(argv=None):
     parser.add_argument("--outer-peer", action="append", default=[])
     parser.add_argument("--allow-env", action="append", default=[])
     args = parser.parse_args(argv)
+    for name in ("gateway", "gate"):
+        value = getattr(args, name)
+        if value and not is_address(value):
+            parser.error(f"--{name} is HOST:PORT")
     if (args.allow_env or args.outer_peer) and not args.container:
         parser.error("--allow-env and --outer-peer need --container")
     if bool(args.sandbox_image) != bool(args.container or args.runner):

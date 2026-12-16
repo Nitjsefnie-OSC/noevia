@@ -322,7 +322,13 @@ class AttestTest(unittest.TestCase):
         ]
         runner_args = ["--runner", "r", "--jobs-dir", "/j", "--results-dir", "/r", "--keeper-sha256", DIGEST]
         without = [sandbox_args[:at] + sandbox_args[at + 2:] + image for at in range(0, len(sandbox_args), 2)]
+        bad_addresses = [
+            sandbox_args + image + [option, value]
+            for option in ("--gateway", "--gate")
+            for value in ("g", "g:", ":1", "g:0", "g:65536", "g:1 ", "http://g:1", "a b:1", "[::1]:1", "g:1\nx")
+        ]
         for argv in (
+            *bad_addresses,
             *without,
             sandbox_args,
             runner_args,
