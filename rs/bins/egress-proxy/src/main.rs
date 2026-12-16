@@ -53,6 +53,7 @@ struct Args {
     allow_public_any: bool,
     ingress: Option<IngressForward>,
     dns_listen: Option<SocketAddr>,
+    dns_allow_ipv6: bool,
     key: Option<KeySource>,
     listen: SocketAddr,
     max_connections: usize,
@@ -97,6 +98,7 @@ fn parse_options(args: Vec<String>, env: &impl Fn(&str) -> Option<String>) -> Re
         env("CODE_EGRESS_INGRESS_UPSTREAM_TOKEN").filter(|v| !v.is_empty());
     let dns_bind = env("CODE_EGRESS_DNS_BIND").filter(|v| !v.trim().is_empty());
     let dns_port = env("CODE_EGRESS_DNS_PORT").filter(|v| !v.trim().is_empty());
+    let raw_dns_allow_ipv6 = env("CODE_EGRESS_DNS_ALLOW_IPV6").filter(|v| !v.trim().is_empty());
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -144,6 +146,7 @@ fn parse_options(args: Vec<String>, env: &impl Fn(&str) -> Option<String>) -> Re
             || ingress_upstream_token.is_some()
             || dns_bind.is_some()
             || dns_port.is_some()
+            || raw_dns_allow_ipv6.is_some()
         {
             return Err("native control refuses legacy grants and keys".into());
         }
@@ -246,8 +249,21 @@ fn parse_options(args: Vec<String>, env: &impl Fn(&str) -> Option<String>) -> Re
             )
         }
     };
+    let dns_allow_ipv6 = match raw_dns_allow_ipv6.as_deref().map(str::trim) {
+        None | Some("0") | Some("false") => false,
+        Some("1") | Some("true") => true,
+        Some(_) => return Err("CODE_EGRESS_DNS_ALLOW_IPV6 must be 0/1/true/false".into()),
+    };
     let dns_listen = match (dns_bind, dns_port) {
-        (None, None) => None,
+        (None, None) => {
+            if raw_dns_allow_ipv6.is_some() {
+                return Err(
+                    "CODE_EGRESS_DNS_ALLOW_IPV6 requires CODE_EGRESS_DNS_BIND and CODE_EGRESS_DNS_PORT"
+                        .into(),
+                );
+            }
+            None
+        }
         (Some(dbind), Some(dport)) => {
             if !allow_public_any {
                 return Err("CODE_EGRESS_DNS_BIND requires CODE_EGRESS_ALLOW_PUBLIC_ANY=1".into());
@@ -327,6 +343,7 @@ fn parse_options(args: Vec<String>, env: &impl Fn(&str) -> Option<String>) -> Re
         allow_public_any,
         ingress,
         dns_listen,
+        dns_allow_ipv6,
         key,
         listen,
         max_connections,
@@ -536,8 +553,7 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            let ipv4_only = std::env::var("CODE_EGRESS_DNS_ALLOW_IPV6").as_deref() != Ok("1");
-            tokio::spawn(serve_dns(dns_sock, Arc::new(SystemLookup), ipv4_only));
+            tokio::spawn(serve_dns(dns_sock, Arc::new(SystemLookup), !args.dns_allow_ipv6));
         }
         proxy.serve(listener).await;
         ExitCode::SUCCESS
@@ -864,6 +880,7 @@ mod tests {
             ),
             ("CODE_EGRESS_DNS_BIND", "127.0.0.1"),
             ("CODE_EGRESS_DNS_PORT", "5353"),
+            ("CODE_EGRESS_DNS_ALLOW_IPV6", "1"),
         ];
         assert!(
             options(&[], &base_no_public).is_err(),
@@ -899,6 +916,25 @@ mod tests {
             ("CODE_EGRESS_DNS_BIND", "127.0.0.1"),
             ("CODE_EGRESS_DNS_PORT", "5353"),
         ];
-        assert!(options(&[], &ok_env).is_ok_and(|a| a.dns_listen.is_some()));
+        assert!(options(&[], &ok_env).is_ok_and(|a| a.dns_listen.is_some() && !a.dns_allow_ipv6));
+        let mut ok_v6 = ok_env.to_vec();
+        ok_v6.push(("CODE_EGRESS_DNS_ALLOW_IPV6", "1"));
+        assert!(options(&[], &ok_v6).is_ok_and(|a| a.dns_listen.is_some() && a.dns_allow_ipv6));
+        let mut bad_v6 = ok_env.to_vec();
+        bad_v6.push(("CODE_EGRESS_DNS_ALLOW_IPV6", "maybe"));
+        assert!(options(&[], &bad_v6).is_err());
+        let orphan_v6 = [
+            ("CODE_EGRESS_BIND", "127.0.0.1"),
+            ("CODE_EGRESS_PORT", "8043"),
+            ("CODE_EGRESS_ALLOW_PUBLIC_ANY", "1"),
+            ("CODE_EGRESS_STATIC_PUBLIC_ANY", "1"),
+            ("CODE_EGRESS_STATIC_TASK", "crawl4ai"),
+            (
+                "CODE_EGRESS_STATIC_TOKEN",
+                "0123456789abcdef0123456789abcdef",
+            ),
+            ("CODE_EGRESS_DNS_ALLOW_IPV6", "1"),
+        ];
+        assert!(options(&[], &orphan_v6).is_err());
     }
 }
