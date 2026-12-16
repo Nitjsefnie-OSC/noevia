@@ -34,6 +34,7 @@ import { TasksPanel } from './TasksPanel';
 import { EverythingFeed } from './EverythingFeed';
 
 import { WorkflowsSurface } from './Workflows';
+import { NativeWorkflowsSurface } from './NativeWorkflows';
 import { go, goPath, useHashParts, useSubroute } from '../shell/routes';
 
 import { useAreas } from '../data/areas';
@@ -769,9 +770,10 @@ export function AgentsSurface() {
   const channelState = useAgentChannels();
   // The Remote browser is offered only while the server reports it switched on.
   const remoteBrowser = useRemoteBrowserEnabled(useAgentsAvailable()) === true;
-  const { flags } = useFeatureFlagState();
+  const { flags, settled: flagsSettled } = useFeatureFlagState();
   const personasAvailable = useAreas().assistants;
-  const workflowsAvailable = flags.workspaceN8n === true;
+  const nativeWorkflows = flags.nativeWorkflows === true;
+  const workflowsAvailable = nativeWorkflows || flags.workspaceN8n === true;
   const liveRuns = useMemo(() => backend.runs.map((r) => ({ ...apiRunToUiTask(r), reason: backend.queuedReasons[r.id] ?? r.reason })), [backend.runs, backend.queuedReasons]);
   const liveFeedItems = useMemo(() => backend.feed.map(apiFeedToUiFeed), [backend.feed]);
 
@@ -782,7 +784,7 @@ export function AgentsSurface() {
   if (sub === 'workflows') {
     return (
       <SurfaceLayout title={t('agents.workflows.title')}>
-        <WorkflowsSurface />
+        {nativeWorkflows ? (flagsSettled ? <NativeWorkflowsSurface /> : null) : <WorkflowsSurface />}
       </SurfaceLayout>
     );
   }
