@@ -634,8 +634,13 @@
 [data-theme="dark"] [data-settings-modal] { --bg: var(--elevated); --surface: color-mix(in oklab, var(--elevated) 95%, var(--text)); }
 /* Under the dialog's own header the page needs less room above its search. */
 [data-settings-modal] .settings { padding-top: var(--sp-5); }
-/* The page list stays a step under the dialog's header once the page scrolls, not flush against it. */
-[data-settings-modal] .snav { top: var(--sp-4); }
+/* The sidebar (search, then one entry per page) stays put while the page scrolls, and a long list scrolls on its own. */
+.snav-col { position: sticky; top: var(--sp-4); align-self: start; display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; max-height: calc(100dvh - 8rem); }
+[data-settings-modal] .snav-col { max-height: calc(min(64rem, 100dvh - 3rem) - 3.5rem - var(--sp-4) * 2); }
+.snav-col .snav { position: static; align-self: stretch; overflow-y: auto; overscroll-behavior: contain; min-height: 0; gap: var(--sp-3); grid-auto-rows: max-content; margin: -3px; padding: 3px; }
+.snav-col .snav button { align-items: center; min-height: 2rem; padding-block: var(--sp-1); }
+.snav-col .snav .grp { padding: 0 var(--sp-3) var(--sp-1); }
+@media (pointer: coarse) { .snav-col .snav button { min-height: var(--tap); } }
 
 /* #4069: a file preview fits a short screen (a phone held sideways) without a second scroll of the dialog. */
 @utility max-h-preview-text { max-height: min(24rem, calc(100dvh - 10rem)); }

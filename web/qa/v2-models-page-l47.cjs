@@ -44,7 +44,8 @@ const check = (ok, label) => { console.log(`${ok ? "PASS" : "FAIL"}: ${label}`);
       if (SHOTS) { await p.setViewportSize({ width: opts.viewport.width, height: 2400 }); await p.waitForTimeout(500); await p.screenshot({ path: path.join(SHOTS, `models-tall-${tag}.png`) }); await p.setViewportSize(opts.viewport); }
       await p.locator("[data-subscription-open]").first().click();
       await p.waitForTimeout(600);
-      check(p.url().includes("#/settings/accounts-ai"), `${tag}: a subscription opens Accounts & AI (${p.url().split("#")[1]})`);
+      const signIns = opts.viewport.width < 768 ? "#/settings/accounts-ai" : "#/settings/providers";
+      check(p.url().includes(signIns), `${tag}: a subscription opens the sign-ins (${p.url().split("#")[1]})`);
       check(errors.length === 0, `${tag}: no page errors ${errors.join(" | ")}`);
       await ctx.close();
     }

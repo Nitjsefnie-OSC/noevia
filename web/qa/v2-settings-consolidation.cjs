@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 // Playwright check for Settings consolidation & redesign (PR 1):
 // Tests 1440x900 desktop and 390x844 phone against the stub server with QA_AI_PANE=1 QA_CLI_RUNNER=1:
-// - Accounts & AI landing page with big obvious Claude/Gemini/ChatGPT sign-in cards + first-run banner
-// - Collapsible sub-sections with live one-line status summaries
+// - Desktop: one sidebar entry per page, Providers first, with the Claude/Gemini/ChatGPT sign-in cards
+// - Phone: Accounts & AI with collapsible sub-sections and live one-line status summaries
 // - Top search ("claude", "sign in", "backups")
-// - Legacy hash redirect (#/settings/providers -> #/settings/accounts-ai, #/settings/account -> expands Account)
+// - Every older address opens the page that holds what it named
 // - Non-admin member cannot see admin-only sections even via legacy hashes
 // - Ai.tsx shows live sign-in status summary card linking to #/settings/accounts-ai (no duplicate sign-in rows)
 // - Phone 390px: 6-group home list with >= 44px touch targets -> detail view with Back button, zero overflow
@@ -108,15 +108,16 @@ async function openAt(browser, base, size, hash, user = 'qa-v2') {
   const executablePath = process.env.QA_CHROME_PATH || undefined;
   const browser = await chromium.launch({ executablePath });
   try {
-    // 1. Desktop 1440x900: Settings landing page -> Accounts & AI
+    // 1. Desktop 1440x900: Settings opens on Providers, with every page in the sidebar
     {
       const { ctx, p, errors } = await openAt(browser, base, 'desktop', '#/settings');
       await p.locator('[data-settings-page]').waitFor({ state: 'visible', timeout: 15000 });
       await p.locator('[data-accounts-ai-pane]').waitFor({ state: 'visible', timeout: 15000 });
-      const groupCount = await p.locator('[data-settings-group-btn]').count();
-      check(groupCount === 6, `desktop 1440: 6 consolidated groups shown (${groupCount})`);
+      const pageCount = await p.locator('[data-settings-page-btn]').count();
+      const headings = await p.locator('[data-settings-group] .grp').count();
+      check(pageCount >= 20 && headings >= 5, `desktop 1440: every page is listed under its group heading (${pageCount} pages, ${headings} groups)`);
       const h1 = (await p.locator('[data-settings-page] h1').innerText()).trim();
-      check(h1 === 'Accounts & AI', `desktop 1440: default landing page is Accounts & AI (${h1})`);
+      check(h1 === 'Providers', `desktop 1440: default landing page is Providers (${h1})`);
       const cardIds = await p.locator('[data-cli-card]').evaluateAll((els) => els.map((e) => e.getAttribute('data-cli-card')));
       check(JSON.stringify(cardIds) === JSON.stringify(['claude', 'agy', 'codex']), `desktop 1440: all 3 subscription cards (Claude, Gemini, ChatGPT) at top (${cardIds.join(',')})`);
       const marks = await p.locator('[data-cli-mark]').evaluateAll((els) => els.map((e) => e.textContent.trim()));
@@ -128,33 +129,27 @@ async function openAt(browser, base, size, hash, user = 'qa-v2') {
       const searchVisible = await p.locator('[data-settings-search]').isVisible();
       check(searchVisible, 'desktop 1440: top search bar is visible');
       check((await overflow(p)) <= 1, `desktop 1440: zero horizontal overflow (${await overflow(p)})`);
-      await shot(p, 'settings-desktop-1440-accounts-ai');
+      await shot(p, 'settings-desktop-1440-providers');
 
-      // Search "claude" keeps Accounts & AI visible
+      // Search "claude" keeps Providers in the list
       await p.locator('[data-settings-search]').fill('claude');
       await p.waitForTimeout(250);
-      check(await p.locator('[data-settings-group-btn="accounts-ai"]').isVisible(), 'desktop 1440: search "claude" finds Accounts & AI');
+      check(await p.locator('[data-settings-page-btn="providers"]').isVisible(), 'desktop 1440: search "claude" finds Providers');
       await p.locator('[data-settings-search]').fill('');
 
-      // Expand Local engine & models collapsible section
-      await p.locator('[data-section-toggle="engine"]').click();
-      await p.waitForTimeout(300);
-      check(await p.locator('[data-section-body="engine"]').isVisible(), 'desktop 1440: clicking Local engine & models opens section');
-      await shot(p, 'settings-desktop-1440-engine-expanded');
+      // The local engine has a page of its own
+      await p.locator('[data-settings-page-btn="engine"]').click();
+      await p.waitForTimeout(600);
+      check(await p.locator('[data-settings-section="engine"]').first().isVisible(), 'desktop 1440: Engine is one click in the sidebar');
+      await shot(p, 'settings-desktop-1440-engine');
 
-      // Legacy redirect: #/settings/account -> #/settings/accounts-ai with account expanded
       await p.goto(`${base}/#/settings/account`);
       await p.waitForTimeout(600);
       const hashAfter = await p.evaluate(() => window.location.hash);
-      check(hashAfter === '#/settings/accounts-ai#account', `desktop 1440: #/settings/account redirects to #/settings/accounts-ai#account (${hashAfter})`);
-      check(await p.locator('[data-section-body="account"]').isVisible(), 'desktop 1440: #/settings/account auto-expands Your Noevia account');
+      check(hashAfter === '#/settings/account', `desktop 1440: #/settings/account keeps its address (${hashAfter})`);
+      check(await p.locator('[data-settings-section="account"]').first().isVisible(), 'desktop 1440: #/settings/account opens the Account page');
 
-      // `#section` deep links: the section ends up open and on screen, after the lazy panes above it have loaded
-      const onScreen = (sel) => p.evaluate((s) => {
-        const r = document.querySelector(s)?.getBoundingClientRect();
-        return r ? Math.round(r.top) : null;
-      }, sel);
-      // A jump must scroll the settings pane only: any offset on a box that is not a scroller means the app shell moved
+      // Older group#section addresses are rewritten to the page, and the app shell behind the dialog does not move
       const shellShift = (sel) => p.evaluate((s) => {
         let sum = window.scrollY;
         for (let n = document.querySelector(s)?.parentElement; n; n = n.parentElement) {
@@ -162,23 +157,16 @@ async function openAt(browser, base, size, hash, user = 'qa-v2') {
         }
         return Math.round(sum);
       }, sel);
-      await p.goto(`${base}/#/settings/system`);
-      await p.waitForTimeout(400);
-      await p.goto(`${base}/#/settings/accounts-ai#engine`);
-      await p.waitForTimeout(1500);
-      check(await p.locator('[data-section-body="engine"]').isVisible(), 'desktop 1440: accounts-ai#engine expands Local engine & models');
-      const engineTop = await onScreen('[data-settings-section="engine"]');
-      check(engineTop !== null && engineTop >= 0 && engineTop < 700, `desktop 1440: accounts-ai#engine is scrolled into view (top=${engineTop})`);
-      check((await shellShift('[data-settings-section="engine"]')) === 0, `desktop 1440: accounts-ai#engine leaves the app shell in place (shift=${await shellShift('[data-settings-section="engine"]')})`);
-      await shot(p, 'settings-desktop-1440-deeplink-engine');
-      await p.goto(`${base}/#/settings/system`);
-      await p.waitForTimeout(400);
-      await p.goto(`${base}/#/settings/appearance#layout`);
-      await p.waitForTimeout(1500);
-      const layoutTop = await onScreen('[data-settings-section="layout"]');
-      check(layoutTop !== null && layoutTop >= 48 && layoutTop < 450, `desktop 1440: appearance#layout is scrolled into view (top=${layoutTop})`);
-      check((await shellShift('[data-settings-section="layout"]')) === 0, `desktop 1440: appearance#layout leaves the app shell in place (shift=${await shellShift('[data-settings-section="layout"]')})`);
-      await shot(p, 'settings-desktop-1440-deeplink-layout');
+      for (const [from, page] of [['accounts-ai#engine', 'engine'], ['appearance#layout', 'layout']]) {
+        await p.goto(`${base}/#/settings/system`);
+        await p.waitForTimeout(400);
+        await p.goto(`${base}/#/settings/${from}`);
+        await p.waitForTimeout(1500);
+        const at = await p.evaluate(() => window.location.hash);
+        check(at === `#/settings/${page}`, `desktop 1440: ${from} opens the ${page} page (${at})`);
+        check((await shellShift(`[data-settings-section="${page}"]`)) === 0, `desktop 1440: ${from} leaves the app shell in place`);
+        await shot(p, `settings-desktop-1440-deeplink-${page}`);
+      }
 
       // Every old address, loaded cold, ends up with its own section at the top of the pane (or as high as the pane can go)
       const legacy = ['providers', 'engine', 'integrations', 'service-tokens', 'account', 'general', 'chat', 'assistant', 'memory', 'keybindings',
@@ -211,10 +199,11 @@ async function openAt(browser, base, size, hash, user = 'qa-v2') {
             shift: Math.round(shift),
           };
         }, slug);
-        const landed = at && at.shift === 0 && (Math.abs(at.off) <= 4 || (at.atEnd && at.off >= 0 && at.off < at.height));
+        // A page of its own: it starts right under its heading, with nothing scrolled away.
+        const landed = at && at.shift === 0 && at.off >= 0 && at.off < 240;
         if (!landed) missed.push(`${slug}:${JSON.stringify(at)}`);
       }
-      check(missed.length === 0, `desktop 1440: all ${legacy.length} old addresses land on their section (${missed.join(' ') || 'none missed'})`);
+      check(missed.length === 0, `desktop 1440: all ${legacy.length} page addresses open their page (${missed.join(' ') || 'none missed'})`);
       check(pageAsChat().length === 0, `desktop 1440: no old address is read as a chat id (${pageAsChat().join(', ') || 'none'})`);
       const chatId = await p.evaluate(async () => {
         const ws = await (await fetch('/api/workspace')).json();
@@ -333,7 +322,7 @@ async function openAt(browser, base, size, hash, user = 'qa-v2') {
       check((await p.locator('[data-notices] li').count()) >= 5 && /T3 Tools Inc\./.test(licence), `${at}: About lists the notices and keeps the T3 Code MIT notice`);
 
       await go('#/settings/privacy-data#archive', '[data-settings-section="archive"]');
-      const archive = p.locator('[data-settings-section="archive"]');
+      const archive = p.locator('[data-settings-section="archive"]').first();
       const archived = archive.locator('li');
       await p.waitForTimeout(1500);
       const before = await archived.count();

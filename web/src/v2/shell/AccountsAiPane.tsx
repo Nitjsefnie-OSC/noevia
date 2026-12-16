@@ -95,7 +95,205 @@ function CollapsibleSection({
   );
 }
 
-/** Consolidated "Accounts & AI" settings landing page:
+/** Null while nothing is known: say "running" only when machine health reports up or idle. */
+function engineUp(view: MachinesView | null): boolean | null {
+  const states = engineMachines(view).map((m) => view?.health?.machines[m.id]);
+  return !view || states.length === 0 ? null : states.some((s) => s === 'up' || s === 'idle');
+}
+
+function LocalEngineCard({ view, failed }: { view: MachinesView | null; failed: boolean }) {
+  const t = useT();
+  const isAdmin = useSession().user.role === 'admin';
+  const engines = engineMachines(view);
+  const localUp = engineUp(view);
+  return (
+    <div className="flex flex-col gap-3">
+      <SettingCard>
+        <SettingRow label={t('settings.prov.status')}>
+          <span className="inline-flex items-center gap-2 text-sm text-fg-muted">
+            <Server aria-hidden strokeWidth={1.75} className="size-4 text-fg-subtle" />
+            {localUp === null ? t('settings.prov.localVia') : localUp ? t('settings.prov.localUp') : t('settings.prov.localDown')}
+          </span>
+        </SettingRow>
+        <SettingRow label={t('settings.prov.environment')} hint={t('settings.prov.environmentHint')}>
+          <span className="text-right text-sm text-fg-muted">
+            {isAdmin ? (engines.length ? engines.map(machineName).join(', ') : t('settings.env.thisServer')) : t('settings.env.thisServer')}
+          </span>
+        </SettingRow>
+      </SettingCard>
+      {!isAdmin && <p data-provider-readonly="" className="text-xs text-fg-subtle">{t('settings.prov.adminNote')}</p>}
+      {failed && <p role="status" className="text-xs text-warning">{t('settings.env.loadFailed')}</p>}
+      <Button size="sm" variant="outline" className="self-start" onClick={() => { window.location.hash = '#/ai'; }}>
+        {t('settings.prov.manage')}
+      </Button>
+    </div>
+  );
+}
+
+/** Claude, Gemini and ChatGPT sign-ins: always open, one primary action per card. */
+function SignInsSection({ checkedAt, onRecheck }: { checkedAt: number; onRecheck: () => Promise<unknown> }) {
+  const t = useT();
+  const cli = useCliProviders(true);
+  const [triggerSignIn, setTriggerSignIn] = useState<CliName | null>(null);
+  const [quickNote, setQuickNote] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const recheck = async () => {
+    setBusy(true);
+    setQuickNote(null);
+    await Promise.all([cli.reload(), onRecheck()]);
+    setBusy(false);
+  };
+
+  const settled = !cli.loading;
+  const anySignedIn = cli.providers.some((p) => p.state === 'signed_in');
+  const showFirstRun = settled && cli.visible && !cli.error && !anySignedIn;
+
+  const handleQuickSignIn = (name: CliName, label: string) => {
+    const match: CliProvider | undefined = cli.providers.find((p) => p.cli === name);
+    if (match && match.installed && (match.loginId || canStartSignIn(match))) {
+      setQuickNote(null);
+      setTriggerSignIn(name);
+      return;
+    }
+    if (match?.state === 'checking') {
+      setQuickNote(t('settings.accountsAi.quickChecking', { provider: label }));
+    } else if (!match || !match.installed || match.state === 'not_installed') {
+      setQuickNote(t('settings.accountsAi.quickNotInstalled', { provider: label }));
+    } else {
+      setQuickNote(t('settings.accountsAi.quickUnavailable', { provider: label }));
+    }
+    const card = document.querySelector(`[data-cli-card="${name}"]`);
+    if (card && typeof card.scrollIntoView === 'function') card.scrollIntoView({ block: 'nearest' });
+  };
+
+  const seconds = Math.max(0, Math.round((Date.now() - checkedAt) / 1000));
+  const when = seconds < 10 ? t('settings.prov.checkedNow') : t('settings.prov.checkedAt', { time: formatClock(checkedAt, t.locale) });
+
+  return (
+    <section data-settings-section="providers" className="flex flex-col gap-3.5">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="flex flex-col gap-0.5">
+          <h2 className="text-base font-medium text-fg">{t('settings.accountsAi.signInsTitle')}</h2>
+          <p className="text-sm text-fg-muted">{t('settings.prov.hint')}</p>
+        </div>
+        <div className="flex items-center gap-2 text-xs text-fg-subtle">
+          <span data-checked="">{when}</span>
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => void recheck()} aria-label={t('settings.prov.recheck')}>
+            <RefreshCw strokeWidth={1.75} className={cn(busy && 'animate-spin')} /> {t('settings.prov.recheck')}
+          </Button>
+        </div>
+      </div>
+
+      {!settled && (
+        <p role="status" data-accounts-signin-loading="" className="rounded-xl bg-surface px-4 py-3 text-sm text-fg-muted">
+          {t('common.loading')}
+        </p>
+      )}
+
+      {showFirstRun && (
+        <div
+          data-accounts-empty-banner=""
+          className="flex flex-col gap-2 rounded-xl bg-surface px-4 py-2.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-sm text-fg-muted">{t('settings.accountsAi.firstRun')}</p>
+            <div className="flex flex-wrap items-center gap-1">
+              {PRIMARY_SIGNIN_CLIS.map(({ cli: name, key }) => {
+                const label = t(key);
+                return (
+                  <Button
+                    key={name}
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    data-quick-signin={name}
+                    aria-label={t('settings.accountsAi.firstRunBtn', { provider: label })}
+                    className="max-md:min-h-touch"
+                    onClick={() => handleQuickSignIn(name, label)}
+                  >
+                    {label}
+                  </Button>
+                );
+              })}
+            </div>
+          </div>
+          {quickNote && (
+            <p role="status" data-quick-signin-note="" className="text-xs text-fg-muted">
+              {quickNote}
+            </p>
+          )}
+        </div>
+      )}
+
+      {settled && cli.error && (
+        <p role="status" className="text-sm text-warning">{t('settings.prov.loadFailed')}</p>
+      )}
+
+      {settled && cli.visible && (!cli.error || cli.providers.length > 0) ? (
+        <CliProviderCards
+          providers={cli.providers}
+          onProvider={cli.update}
+          reload={cli.reload}
+          onGone={() => cli.hide()}
+          triggerSignIn={triggerSignIn}
+          onTriggerHandled={() => setTriggerSignIn(null)}
+        />
+      ) : settled && !cli.visible ? (
+        <p data-accounts-signin-disabled="" className="rounded-xl bg-surface px-4 py-3 text-sm text-fg-muted">
+          {t('settings.accountsAi.noSignIns')}
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
+/** The sidebar's Providers page: sign-ins, API providers and agent providers, all open. */
+export function ProvidersPagePane() {
+  const [checkedAt, setCheckedAt] = useState<number>(() => Date.now());
+  return (
+    <div data-accounts-ai-pane="" className="flex flex-col gap-8">
+      <SignInsSection checkedAt={checkedAt} onRecheck={async () => setCheckedAt(Date.now())} />
+      <div data-settings-section="api-providers" className="flex flex-col gap-5 border-t border-border pt-6">
+        <ProvidersSection />
+      </div>
+      <div data-settings-section="agent-providers" className="flex flex-col gap-5 border-t border-border pt-6">
+        <AgentProvidersCard refresh={checkedAt} />
+      </div>
+    </div>
+  );
+}
+
+/** The sidebar's Engine page. */
+export function EnginePagePane() {
+  const isAdmin = useSession().user.role === 'admin';
+  const [view, setView] = useState<MachinesView | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (!isAdmin) return;
+    fetchMachines({ health: true })
+      .then((v) => { setView(v); setFailed(false); })
+      .catch(() => setFailed(true));
+  }, [isAdmin]);
+  return (
+    <>
+      <LocalEngineCard view={view} failed={failed} />
+      <Later><EnginePane /></Later>
+    </>
+  );
+}
+
+/** The sidebar's Integrations page. */
+export function IntegrationsPagePane() {
+  return (
+    <>
+      <StorageSection />
+      <ConnectorsSection />
+    </>
+  );
+}
+
+/** A phone's "Accounts & AI" page:
  *  - Always-expanded Claude / Gemini / ChatGPT sign-in cards at the top with distinct marks, one primary action per state, and a compact
  *    first-run bar (shown only once flags + providers have settled and no account is signed in).
  *  - Collapsible sub-sections with live one-line status summaries below: Local engine & models, API providers, Connectors & storage,
@@ -110,14 +308,10 @@ export function AccountsAiPane({
   const t = useT();
   const { user } = useSession();
   const isAdmin = user.role === 'admin';
-  const cli = useCliProviders(true);
   // Counted by the card once it has been opened: a closed section asks the server nothing.
   const [readyHarnesses, setReadyHarnesses] = useState<number | null>(null);
 
-  const [triggerSignIn, setTriggerSignIn] = useState<CliName | null>(null);
-  const [quickNote, setQuickNote] = useState<string | null>(null);
   const [checkedAt, setCheckedAt] = useState<number>(() => Date.now());
-  const [busy, setBusy] = useState(false);
 
   // Lightweight live summaries for collapsible sub-sections.
   const [machinesView, setMachinesView] = useState<MachinesView | null>(null);
@@ -171,42 +365,12 @@ export function AccountsAiPane({
   const refreshSummaries = () => void loadSummaries();
 
   const recheck = async () => {
-    setBusy(true);
-    setQuickNote(null);
-    await Promise.all([cli.reload(), loadSummaries()]);
+    await loadSummaries();
     setCheckedAt(Date.now());
-    setBusy(false);
   };
-
-  const settled = !cli.loading;
-  const anySignedIn = cli.providers.some((p) => p.state === 'signed_in');
-  const showFirstRun = settled && cli.visible && !cli.error && !anySignedIn;
-
-  const handleQuickSignIn = (name: CliName, label: string) => {
-    const match: CliProvider | undefined = cli.providers.find((p) => p.cli === name);
-    if (match && match.installed && (match.loginId || canStartSignIn(match))) {
-      setQuickNote(null);
-      setTriggerSignIn(name);
-      return;
-    }
-    if (match?.state === 'checking') {
-      setQuickNote(t('settings.accountsAi.quickChecking', { provider: label }));
-    } else if (!match || !match.installed || match.state === 'not_installed') {
-      setQuickNote(t('settings.accountsAi.quickNotInstalled', { provider: label }));
-    } else {
-      setQuickNote(t('settings.accountsAi.quickUnavailable', { provider: label }));
-    }
-    const card = document.querySelector(`[data-cli-card="${name}"]`);
-    if (card && typeof card.scrollIntoView === 'function') card.scrollIntoView({ block: 'nearest' });
-  };
-
-  const seconds = Math.max(0, Math.round((Date.now() - checkedAt) / 1000));
-  const when = seconds < 10 ? t('settings.prov.checkedNow') : t('settings.prov.checkedAt', { time: formatClock(checkedAt, t.locale) });
 
   // Local engine summary: say "running" ONLY when machine health reports up/idle, and never say "running · 0 models".
-  const engines = engineMachines(machinesView);
-  const engineStates = engines.map((m) => machinesView?.health?.machines[m.id]);
-  const localUp = !machinesView || engineStates.length === 0 ? null : engineStates.some((s) => s === 'up' || s === 'idle');
+  const localUp = engineUp(machinesView);
 
   const modelsText = modelCount !== null && modelCount > 0 ? t.plural('settings.accountsAi.models', modelCount) : null;
   const localSummary =
@@ -243,81 +407,7 @@ export function AccountsAiPane({
 
   return (
     <div data-accounts-ai-pane="" className="flex flex-col gap-6">
-      {/* Top: AI Subscription Sign-ins — ALWAYS expanded, prominent cards with direct Sign in buttons */}
-      <section data-settings-section="providers" className="flex flex-col gap-3.5">
-        <div className="flex flex-wrap items-start justify-between gap-2">
-          <div className="flex flex-col gap-0.5">
-            <h2 className="text-base font-medium text-fg">{t('settings.accountsAi.signInsTitle')}</h2>
-            <p className="text-sm text-fg-muted">{t('settings.prov.hint')}</p>
-          </div>
-          <div className="flex items-center gap-2 text-xs text-fg-subtle">
-            <span data-checked="">{when}</span>
-            <Button size="sm" variant="ghost" disabled={busy} onClick={() => void recheck()} aria-label={t('settings.prov.recheck')}>
-              <RefreshCw strokeWidth={1.75} className={cn(busy && 'animate-spin')} /> {t('settings.prov.recheck')}
-            </Button>
-          </div>
-        </div>
-
-        {!settled && (
-          <p role="status" data-accounts-signin-loading="" className="rounded-xl bg-surface px-4 py-3 text-sm text-fg-muted">
-            {t('common.loading')}
-          </p>
-        )}
-
-        {showFirstRun && (
-          <div
-            data-accounts-empty-banner=""
-            className="flex flex-col gap-2 rounded-xl bg-surface px-4 py-2.5"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-sm text-fg-muted">{t('settings.accountsAi.firstRun')}</p>
-              <div className="flex flex-wrap items-center gap-1">
-                {PRIMARY_SIGNIN_CLIS.map(({ cli: name, key }) => {
-                  const label = t(key);
-                  return (
-                    <Button
-                      key={name}
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      data-quick-signin={name}
-                      aria-label={t('settings.accountsAi.firstRunBtn', { provider: label })}
-                      className="max-md:min-h-touch"
-                      onClick={() => handleQuickSignIn(name, label)}
-                    >
-                      {label}
-                    </Button>
-                  );
-                })}
-              </div>
-            </div>
-            {quickNote && (
-              <p role="status" data-quick-signin-note="" className="text-xs text-fg-muted">
-                {quickNote}
-              </p>
-            )}
-          </div>
-        )}
-
-        {settled && cli.error && (
-          <p role="status" className="text-sm text-warning">{t('settings.prov.loadFailed')}</p>
-        )}
-
-        {settled && cli.visible && (!cli.error || cli.providers.length > 0) ? (
-          <CliProviderCards
-            providers={cli.providers}
-            onProvider={cli.update}
-            reload={cli.reload}
-            onGone={() => cli.hide()}
-            triggerSignIn={triggerSignIn}
-            onTriggerHandled={() => setTriggerSignIn(null)}
-          />
-        ) : settled && !cli.visible ? (
-          <p data-accounts-signin-disabled="" className="rounded-xl bg-surface px-4 py-3 text-sm text-fg-muted">
-            {t('settings.accountsAi.noSignIns')}
-          </p>
-        ) : null}
-      </section>
+      <SignInsSection checkedAt={checkedAt} onRecheck={recheck} />
 
       {/* Collapsible sub-sections with live one-line status summaries */}
       <div className="flex flex-col gap-2.5">
@@ -328,26 +418,7 @@ export function AccountsAiPane({
           open={Boolean(openSections.engine)}
           onToggle={() => toggleSection('engine')}
         >
-          <div className="flex flex-col gap-3">
-            <SettingCard>
-              <SettingRow label={t('settings.prov.status')}>
-                <span className="inline-flex items-center gap-2 text-sm text-fg-muted">
-                  <Server aria-hidden strokeWidth={1.75} className="size-4 text-fg-subtle" />
-                  {localUp === null ? t('settings.prov.localVia') : localUp ? t('settings.prov.localUp') : t('settings.prov.localDown')}
-                </span>
-              </SettingRow>
-              <SettingRow label={t('settings.prov.environment')} hint={t('settings.prov.environmentHint')}>
-                <span className="text-right text-sm text-fg-muted">
-                  {isAdmin ? (engines.length ? engines.map(machineName).join(', ') : t('settings.env.thisServer')) : t('settings.env.thisServer')}
-                </span>
-              </SettingRow>
-            </SettingCard>
-            {!isAdmin && <p data-provider-readonly="" className="text-xs text-fg-subtle">{t('settings.prov.adminNote')}</p>}
-            {machinesFailed && <p role="status" className="text-xs text-warning">{t('settings.env.loadFailed')}</p>}
-            <Button size="sm" variant="outline" className="self-start" onClick={() => { window.location.hash = '#/ai'; }}>
-              {t('settings.prov.manage')}
-            </Button>
-          </div>
+          <LocalEngineCard view={machinesView} failed={machinesFailed} />
           <Later><EnginePane /></Later>
         </CollapsibleSection>
 
