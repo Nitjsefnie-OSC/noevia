@@ -289,7 +289,11 @@ fn refused(address: &str, description: &str) -> Option<Why> {
     if !public_https(address) {
         return Some(Why::Private);
     }
-    let host = request::host_of(address).to_lowercase();
+    // The host as it would be fetched, not as this module would split it.
+    let Ok(accepted) = ssrf_policy::check_url(address, ssrf_policy::Mode::Fetch, false) else {
+        return Some(Why::Private);
+    };
+    let host = accepted.host;
     if placeholder(&host) {
         Some(Why::Placeholder)
     } else if !names(description, &host) {

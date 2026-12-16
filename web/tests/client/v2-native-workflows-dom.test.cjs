@@ -430,6 +430,7 @@ test('an address taken out of a draft must be typed before it can be tried or sa
     assert.ok(d.q('[data-flows-review-waiting]'));
     await d.setValue(d.q('[data-flows-blocked-add="step:fetch"]'), 'http://news.ycombinator.com/');
     assert.ok(d.q('[data-flows-review-save]').disabled, 'only https will do');
+    assert.ok(d.q('[data-flows-blocked-hint]'));
     await d.setValue(d.q('[data-flows-blocked-add="step:fetch"]'), 'https://news.ycombinator.com/');
     assert.match(d.q('[data-flows-out-step="fetch"]').textContent, /news\.ycombinator\.com/);
     assert.ok(!d.q('[data-flows-try]').disabled);
@@ -444,6 +445,8 @@ test('what a workflow cannot do is said plainly, apart from a failure', async ()
   state.refuse = 'Noevia cannot do that yet: workflows have no email connector.';
   state.reason = 'email';
   await withDom(server, { handler }, async (d) => {
+    // Chrome returns a promise from scrolling; an effect that passed it on would break on cleanup.
+    d.w.HTMLElement.prototype.scrollIntoView = () => Promise.resolve();
     await open(d);
     await d.click(d.q('[data-flows-new]'));
     await d.setValue(d.q('[data-flows-draft-ask]'), 'Read my email');

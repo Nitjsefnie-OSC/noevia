@@ -52,7 +52,9 @@ function toWords(method: string | undefined, out: FlowOutbound | undefined, url:
   const to = out?.destination;
   const post = method === 'POST';
   if (to?.kind === 'host' && to.host) return t(post ? 'agents.flows.review.send' : 'agents.flows.review.read', { host: to.host });
-  const label = to?.kind === 'input' ? to.label : to ? t('agents.flows.blocked.yours') : url;
+  // A removed address has no name to give yet.
+  if (to?.kind === 'host') return t(post ? 'agents.flows.blocked.send' : 'agents.flows.blocked.read');
+  const label = to?.kind === 'input' ? to.label : url;
   return t(post ? 'agents.flows.review.sendAsked' : 'agents.flows.review.readAsked', { label });
 }
 
@@ -101,7 +103,8 @@ const REPHRASE = {
 function Refused({ reason, said }: { reason: string; said: string }) {
   const box = useRef<HTMLElement>(null);
   // The dialog may be scrolled, and its footer covers the bottom of it.
-  useEffect(() => box.current?.scrollIntoView?.({ block: 'nearest' }), [reason, said]);
+  // Braces matter: scrollIntoView may return a promise, which React would call as the cleanup.
+  useEffect(() => { box.current?.scrollIntoView?.({ block: 'nearest' }); }, [reason, said]);
   const rephrase = REPHRASE[reason as keyof typeof REPHRASE];
   const cannot = CANNOT[reason as keyof typeof CANNOT];
   return (
@@ -171,20 +174,22 @@ function Leaves({ outbound, readable, added, onAdd }: {
               <p className="break-words text-fg-subtle">{out.name}</p>
               {out.blocked && (
                 <div className="flex flex-col gap-1" data-flows-blocked={out.blocked.why}>
-                  <p className="flex items-start gap-1.5 text-warning">
-                    <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-                    <span className="min-w-0 break-all">{t(BLOCKED[out.blocked.why], { address: readable(out.blocked.address) })}</span>
+                  {/* Once an address is added this is a record, not a warning. */}
+                  <p className={typed(added[slot(out)]) ? 'flex text-fg-subtle' : 'flex items-start gap-1.5 text-warning'}>
+                    {!typed(added[slot(out)]) && <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />}
+                    <span className="min-w-0 break-words">{t(BLOCKED[out.blocked.why], { address: readable(out.blocked.address) })}</span>
                   </p>
                   {outbound.findIndex((o) => o.blocked && slot(o) === slot(out)) === at && (
                     <label className="flex flex-col gap-1">
                       <span className="text-fg-muted">{t('agents.flows.blocked.add')}</span>
                       <Input type="url" inputMode="url" placeholder="https://" value={added[slot(out)] ?? ''} onChange={(e) => onAdd(slot(out), e.target.value)} data-flows-blocked-add={slot(out)} />
+                      {added[slot(out)]?.trim() && !typed(added[slot(out)]) && <span className="text-xs text-fg-muted" data-flows-blocked-hint>{t('agents.flows.blocked.https')}</span>}
                     </label>
                   )}
                 </div>
               )}
               {out.destination.kind !== 'input' ? (
-                out.url && <code className="block break-all rounded-md bg-field p-2 text-xs" data-flows-out-url>{readable(out.url)}</code>
+                out.url && !out.blocked && <code className="block break-all rounded-md bg-field p-2 text-xs" data-flows-out-url>{readable(out.url)}</code>
               ) : out.destination.default && (
                 <p className="break-all text-fg-muted">{t('agents.flows.out.askedDefault', { url: out.destination.default })}</p>
               )}
