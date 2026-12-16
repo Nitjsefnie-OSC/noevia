@@ -1,6 +1,6 @@
 'use strict';
 // L38 PR 4, "Phone bar fixed" (audit §F row 4). On a phone: one mode control, the bottom bar, the same in every mode: Agents · Chat · Diary · More, in the order of
-// the desktop switch and under its names; no second switch at the top; the workspace row (Noevia | Hermes | n8n) moves into More; "Stop all" is not in More;
+// the desktop switch and under its names; no second switch at the top; no sidebar (L47): More holds the workspace row and the mode's own list (Stop all first in Agents);
 // opening Settings never changes the mode. Rendered in jsdom through Vite SSR with a phone-sized matchMedia (not a real browser; the simulator and the Playwright
 // mobile-UA check are the real-device proof); synthetic data only.
 if (!globalThis.DOMRect) { globalThis.DOMRect = class { constructor(x = 0, y = 0, w = 0, h = 0) { this.x = x; this.y = y; this.width = w; this.height = h; this.top = y; this.left = x; this.right = x + w; this.bottom = y + h; } }; }
@@ -113,8 +113,7 @@ test('More holds the workspace row (Noevia | Hermes | n8n) when apps answer, ope
     assert.deepEqual(rows, ['noevia', 'hermes', 'n8n'], 'the workspace row is in More');
     assert.equal(d.q('[data-more-workspace="noevia"]').getAttribute('aria-current'), 'page', 'Noevia is the open workspace');
     const sheet = d.q('[data-more-sheet]');
-    assert.equal(d.q('[data-more-agent-stop]'), null, 'no Stop all in More');
-    assert.doesNotMatch(sheet.textContent, /stop|pause|delete|remove|sign out/i, 'no destructive item in More');
+    assert.doesNotMatch(sheet.querySelector('[data-more-workspaces]').textContent, /stop|pause|delete|remove|sign out/i, 'no destructive item among the apps');
     await d.click(d.q('[data-more-workspace="hermes"]'));
     await d.settle(300);
     assert.equal(d.w.location.hash, '#/workspace/hermes', 'Hermes opens from More');
@@ -131,7 +130,7 @@ test('More is Workspaces (when apps answer), Projects, Assistants, Models and th
     assert.equal(d.q('[data-more-page="chat"]'), null, 'the bar has Chat, so More does not repeat it');
     assert.equal(d.q('[data-more-page="diary"]'), null);
     assert.ok(d.q('[data-more-engine]'), 'Models (Engine) is a row');
-    assert.equal(sheet.querySelectorAll('button.more-row').length > 0, true);
+    assert.equal(sheet.querySelectorAll('button.more-tile').length > 0, true);
     assert.equal([...sheet.querySelectorAll('button')].filter((b) => /^Settings$/.test((b.getAttribute('aria-label') || b.textContent).trim())).length, 0, 'no Settings row beside the profile button');
     assert.equal(sheet.querySelectorAll('[data-profile-button]').length, 1, 'one profile button');
   });
@@ -156,23 +155,26 @@ test('opening Settings from More never changes the mode: from Agents the Agents 
   });
 });
 
-test('Stop all agents is one tap away on a phone, not in More: the Agents page menu opens the list that holds it, and it asks before stopping', async () => {
+test('Stop all agents is one tap away on a phone: More holds it in Agents mode, first in the list, and it asks before stopping', async () => {
   await withDom(server, { role: 'admin', hash: '#/agents', handler }, async (d) => {
     await phoneShell(d, { settled: 600 });
     assert.equal(d.q('[data-more-sheet]'), null);
-    // One tap on the menu button of the Agents page: the drawer shows the Agents list with its Stop control, ready to press.
-    await d.click(d.q('button.menu-btn'));
-    const stop = await d.waitFor(() => d.byText('[data-agent-stop] button', 'Stop all agents'), { what: 'Stop all agents in the drawer' });
-    assert.ok(stop, 'Stop all agents is in the drawer one tap from the Agents page');
-    await d.click(stop);
+    await openMore(d);
+    const list = await d.waitFor(() => d.q('[data-more-sheet] [data-rail-list="agents"]'), { what: 'the Agents list' });
+    await d.waitFor(() => list.querySelector('[data-agent-stop]'), { what: 'the Stop control' });
+    const first = list.firstElementChild;
+    assert.equal(first.getAttribute('data-agent-stop') !== null, true, 'the Stop section comes first in the list');
+    assert.equal(d.qa('[data-more-sheet] [data-agent-stop]').length, 1, 'once');
+    assert.match(d.q('[role="dialog"]').textContent, /Stop all agents/, 'the sheet says it holds Stop all agents');
+    await d.click(d.byText('[data-agent-stop] button', 'Stop all agents'));
     await d.waitFor(() => d.q('[role="alertdialog"]'), { what: 'the confirmation' });
     assert.match(d.q('[role="alertdialog"]').textContent, /Stop all agents/i, 'it asks before stopping');
   });
-  // The same from Chat: the drawer's list is the Chat list, so Stop is a Agents-mode control; More never holds it.
+  // In Chat the list is the chat list, so there is no agent control at all.
   await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
     await phoneShell(d, { settled: 600 });
     await openMore(d);
-    assert.equal(d.byText('[data-more-sheet] button', 'Stop all agents'), undefined, 'no Stop all in More');
+    assert.equal(d.q('[data-more-sheet] [data-agent-stop]'), null, 'no agent control outside Agents');
   });
 });
 
@@ -195,54 +197,57 @@ test('while an agent is running, the Agents page carries Stop all agents (phone 
   assert.match(homeSrc, /\{isMobile && <RunningStop \/>\}/, 'drawn only on a phone in AgentHome');
 });
 
-test('T2 M1: the phone drawer button and title say what the drawer holds in this mode (Agents, Chats, Diary), not "Chats and projects" everywhere', async () => {
-  for (const [hash, name] of [['#/agents', 'Agents'], ['#/chat', 'Chats'], ['#/diary', 'Diary']]) {
+test('a phone has no sidebar: no menu button and no side drawer, in any mode', async () => {
+  for (const hash of ['#/agents', '#/chat', '#/diary', '#/settings']) {
     await withDom(server, { role: 'admin', hash, handler }, async (d) => {
       await phoneShell(d, { settled: 500 });
-      const btn = d.q('button.menu-btn');
-      assert.ok(btn, `${hash}: the drawer button`);
-      assert.equal(btn.getAttribute('aria-label'), name, `${hash}: the drawer button's name`);
-      await d.click(btn);
-      const dlg = await d.waitFor(() => d.q('[role="dialog"]'), { what: 'the drawer' });
-      assert.equal(dlg.querySelector('h2').textContent.trim(), name, `${hash}: the drawer title`);
-      assert.doesNotMatch(dlg.textContent, /Chats and projects/);
+      assert.equal(d.q('button.menu-btn'), null, `${hash}: no menu button`);
+      assert.equal(d.q('nav[data-rail-mode]'), null, `${hash}: no rail`);
+      assert.equal(d.q('[role="dialog"]'), null, `${hash}: nothing open`);
     });
   }
 });
 
-test('T2 M1: in Agents mode "Stop all agents" is the first thing in the drawer list, under a clear label, above Tasks', async () => {
-  await withDom(server, { role: 'admin', hash: '#/agents', handler }, async (d) => {
-    await phoneShell(d, { settled: 600 });
-    await d.click(d.q('button.menu-btn'));
-    const list = await d.waitFor(() => d.q('[data-rail-list="agents"]'), { what: 'the Agents list' });
-    await d.waitFor(() => list.querySelector('[data-agent-stop]'), { what: 'the Stop control' });
-    const first = list.firstElementChild;
-    assert.equal(first.getAttribute('data-agent-stop') !== null, true, 'the Stop section comes first');
-    assert.match(first.textContent, /Stop all agents/);
-    const dlg = d.q('[role="dialog"]');
-    assert.match(dlg.querySelector('[id^="radix-"][id*="description"], p')?.textContent || dlg.textContent, /Stop all agents/, 'the drawer says it holds Stop all agents');
-    assert.equal(dlg.querySelectorAll('[data-agent-stop]').length, 1, 'once');
-  });
-  // The desktop rail keeps it last (the rail is a column of navigation; the phone drawer is the only way to it).
-  const src = fs.readFileSync(path.join(V2, 'shell', 'AppShell.tsx'), 'utf8');
-  assert.match(src, /onNavigate=\{\(\) => setHistoryOpen\(false\)\} stopFirst \/>/, 'only the phone drawer asks for Stop first');
+test('More holds what the sidebar held, for the mode you are in: Chats (new chat, projects, chats), Agents (tasks, Make), Diary (journal, files), with search and the account', async () => {
+  const want = { '#/chat': ['chat', /New chat/, /Projects/], '#/agents': ['agents', /Everything/, /Tasks/], '#/diary': ['diary', /Journal/, /Files/] };
+  for (const [hash, [mode, a, b]] of Object.entries(want)) {
+    await withDom(server, { role: 'admin', hash, handler }, async (d) => {
+      await phoneShell(d, { settled: 600 });
+      await openMore(d);
+      const section = d.q(`[data-more-sheet] [data-more-mode="${mode}"]`);
+      assert.ok(section, `${hash}: the ${mode} list is in More`);
+      assert.match(section.textContent, a);
+      assert.match(section.textContent, b);
+      assert.ok(d.q('[role="dialog"] [data-rail-search]'), `${hash}: search is in the sheet`);
+      assert.ok(d.q('[data-more-sheet] .more-foot [data-profile-button]'), `${hash}: the account is pinned at the bottom`);
+    });
+  }
 });
 
-test('T2 M2/L1: on a phone the drawer rows (New task, Tasks, Workflows, recent runs, Stop all agents) and both profile buttons are 44 px tall', () => {
+test('choosing a row in More closes the sheet and goes there', async () => {
+  await withDom(server, { role: 'admin', hash: '#/diary', handler }, async (d) => {
+    await phoneShell(d, { settled: 500 });
+    await openMore(d);
+    await d.click(d.byText('[data-more-mode="diary"] button', 'Files'));
+    await d.settle(400);
+    assert.equal(d.w.location.hash, '#/diary/files');
+    assert.equal(d.q('[data-more-sheet]'), null, 'the sheet closed');
+  });
+});
+
+test('on a phone the rows of More and the profile button are 44 px tall', () => {
   const css = fs.readFileSync(path.join(V2, 'tokens.css'), 'utf8');
-  assert.match(css, /\[data-history-rows\] \.nav-i, \[data-history-rows\] \.recent \{ min-height: 44px \}/, 'drawer rows');
-  assert.match(css, /\.more-account \.profile, \.history-foot \.profile \{ min-height: 44px/, 'profile buttons in More and in the drawer');
-  const src = fs.readFileSync(path.join(V2, 'shell', 'AppShell.tsx'), 'utf8');
-  assert.match(src, /<ScrollArea className="flex-1 px-2" data-history-rows="">/, 'the drawer list carries the marker');
-  assert.match(src, /className="history-foot border-t border-border p-3"/);
+  assert.match(css, /\.more-mode \.nav-i, \.more-mode \.recent \{ min-height: 44px/, 'list rows');
+  assert.match(css, /\.more-foot \.profile \{ min-height: 44px/, 'profile button');
+  assert.match(css, /\.more-tile \{[^}]*min-height: 56px/, 'tiles');
 });
 
 test('T2 L2/L3: More names its apps group "Apps" (not "Workspaces", one letter from "Workspace"), and an open app keeps "Open in a new tab" there', async () => {
   await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
     await phoneShell(d, { settled: 700 });
     await openMore(d);
-    const labels = [...d.q('[data-more-sheet]').querySelectorAll('.more-label')].map((n) => n.textContent.trim());
-    assert.deepEqual(labels.slice(0, 2), ['Apps', 'Workspace'], 'the apps group is "Apps", then the "Workspace" group');
+    const groups = [...d.qa('[data-more-sheet] .more-tiles [role="group"]')].map((n) => n.getAttribute('aria-label'));
+    assert.deepEqual(groups, ['Apps', 'Workspace'], 'one tile grid: the apps group, then the pages');
     assert.equal(d.q('[data-more-new-tab]'), null, 'no new-tab row while Noevia itself is open');
   });
   await withDom(server, { role: 'admin', hash: '#/workspace/hermes', handler }, async (d) => {
@@ -296,10 +301,11 @@ test('the Simple preset has the same bar (no Chat / Tasks / Make bar) and keeps 
   });
 });
 
-test('source: the bottom bar has one definition, with no per-mode or per-preset branch, and More has no Stop all, no agent-only group and no Settings row', () => {
+test('source: the bottom bar has one definition, with no per-mode or per-preset branch, and a phone draws no header row and no drawer', () => {
   const src = fs.readFileSync(path.join(V2, 'shell', 'AppShell.tsx'), 'utf8');
   assert.match(src, /const PHONE_TABS = \[/);
-  assert.doesNotMatch(src, /data-agent-tab|data-simple-tab="tasks"|MoreAgentStop|data-more-agent-stop/, 'no agent-mode tab branch, no simple-preset tab branch, no Stop all in More');
+  assert.doesNotMatch(src, /data-agent-tab|data-simple-tab="tasks"|MoreAgentStop|data-more-agent-stop/, 'no agent-mode tab branch, no simple-preset tab branch');
+  assert.doesNotMatch(src, /historyOpen|data-history-rows/, 'no side drawer');
   assert.match(src, /\{!isMobile && <div className="mode-container print:hidden">/, 'the header row (switch and workspace row) is drawn only above the phone breakpoint');
   assert.doesNotMatch(fs.readFileSync(path.join(V2, 'shell', 'AgentStop.tsx'), 'utf8'), /MoreAgentStop/);
 });

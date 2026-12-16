@@ -53,34 +53,29 @@ test('phone: on #/projects the mode you came from stays lit and More is not a pl
   });
 });
 
-test('phone: More lists Projects under Workspace and Models under System, with the profile button as the one way to Settings', async () => {
+test('phone: More lists Projects and Models under Workspace, with the profile button as the one way to Settings', async () => {
   await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
     await phone(d);
     await d.click(barButton(d, 'More'));
     const dlg = d.q('[role="dialog"]');
     assert.ok(dlg, 'More opens a drawer');
-    const items = [...dlg.querySelectorAll('div, button')].filter((n) => n.children.length === 0 || n.tagName === 'BUTTON').map((n) => n.textContent.trim());
-    const at = (s) => items.indexOf(s);
-    assert.ok(at('Workspace') >= 0 && at('System') > at('Workspace'), `group headings in order: ${items.join('|')}`);
-    const workspace = items.slice(at('Workspace') + 1, at('System'));
-    const system = items.slice(at('System') + 1);
+    const tiles = [...dlg.querySelectorAll('.more-tile[data-more-page], .more-tile[data-more-engine]')].map((n) => n.textContent.trim());
     // The Engine page is called Models (Models & connections) in the navigation since 2026-12-01.
-    assert.ok(workspace.includes('Projects'), `Workspace holds Projects: ${workspace.join('|')}`);
-    assert.ok(system.includes('Models') && !system.includes('Settings'), `System holds Models and no Settings row: ${system.join('|')}`);
+    assert.ok(tiles.includes('Projects') && tiles.includes('Models'), `the pages: ${tiles.join('|')}`);
+    assert.equal(tiles.includes('Settings'), false, 'no Settings tile beside the profile button');
     assert.equal(dlg.querySelectorAll('[data-profile-button]').length, 1, 'one profile button');
-    assert.ok(!workspace.includes('Models') && !system.includes('Projects'));
   });
 });
 
-test('phone: the sidebar (hamburger) has no Chat, Agents, Diary or Engine entries', async () => {
+test('phone: there is no sidebar; More lists the chats and repeats no bottom-bar entry as a page', async () => {
   await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
     await phone(d);
-    await d.click(d.q('button[aria-label="Chats"]'));
+    assert.equal(d.q('button[aria-label="Chats"]'), null, 'no hamburger');
+    await d.click(barButton(d, 'More'));
     const dlg = d.q('[role="dialog"]');
-    assert.ok(dlg, 'the sidebar sheet is open');
-    assert.match(dlg.textContent, /Live chat/, 'it still lists chats');
-    const labels = [...dlg.querySelectorAll('button, a')].map((n) => n.textContent.trim());
-    for (const gone of ['Chat', 'Agents', 'Diary', 'Models']) assert.equal(labels.includes(gone), false, `${gone} is not in the sidebar: ${labels.join('|')}`);
+    await d.waitFor(() => /Live chat/.test(dlg.textContent), { what: 'the chats' });
+    const labels = [...dlg.querySelectorAll('.more-tile')].map((n) => n.textContent.trim());
+    for (const gone of ['Chat', 'Agents', 'Diary']) assert.equal(labels.includes(gone), false, `${gone} is not a tile: ${labels.join('|')}`);
   });
 });
 

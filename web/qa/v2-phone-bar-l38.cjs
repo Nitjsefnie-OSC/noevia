@@ -73,26 +73,28 @@ async function phone(browser, base) {
   await p.waitForTimeout(500);
   check(JSON.stringify(await lit(p)) === '["classic"]' && (await hashOf(p)).startsWith('#/chat'), `390: Chat tab opens Chat and is lit (${await hashOf(p)})`);
 
-  // T2 M1/M2: the drawer is named for the mode, holds Stop all agents first, and every row in it (and the profile button) is a 44 px target.
+  // L47: no sidebar on a phone. More holds the mode's list, Stop all first in Agents, and every row in it is a 44 px target.
   await goTo(p, base, '#/agents');
-  const menu = p.locator('button.menu-btn');
-  check((await menu.getAttribute('aria-label')) === 'Agents', `390 Agents: the drawer button is named "Agents" (${await menu.getAttribute('aria-label')})`);
-  await menu.tap();
-  const dlg = p.locator('[role="dialog"]:visible').first();
-  await dlg.waitFor({ state: 'visible', timeout: 5000 });
-  await p.waitForTimeout(500);
-  check((await dlg.locator('h2').first().innerText()).trim() === 'Agents', '390 Agents: the drawer title is "Agents"');
-  const firstOfList = await dlg.locator('[data-rail-list="agents"] > *').first().evaluate((el) => ({ stop: el.hasAttribute('data-agent-stop'), text: (el.textContent || '').trim() }));
-  check(firstOfList.stop && /Stop all agents/.test(firstOfList.text), `390 Agents: Stop all agents is the first thing in the drawer list (${firstOfList.text.slice(0, 40)})`);
-  const sizes = await dlg.locator('[data-history-rows] .nav-i, [data-history-rows] .recent, .history-foot .profile').evaluateAll((els) => els.map((e) => ({ t: (e.textContent || '').trim().slice(0, 24), h: Math.round(e.getBoundingClientRect().height * 10) / 10 })));
-  check(sizes.length >= 3 && sizes.every((r) => r.h >= 44), `390 Agents: every drawer row and the profile button is 44 px or more (${sizes.map((r) => `${r.t}=${r.h}`).join(', ')})`);
-  await shot(p, 'drawer-agents-390');
-  await p.keyboard.press('Escape');
-  await p.waitForTimeout(400);
-  await goTo(p, base, '#/chat');
-  check((await menu.getAttribute('aria-label')) === 'Chats', `390 Chat: the drawer button is named "Chats" (${await menu.getAttribute('aria-label')})`);
-  await goTo(p, base, '#/diary');
-  check((await menu.getAttribute('aria-label')) === 'Diary', `390 Diary: the drawer button is named "Diary" (${await menu.getAttribute('aria-label')})`);
+  check(await p.locator('button.menu-btn').count() === 0, '390: no menu button (no sidebar)');
+  for (const [hash, mode] of [['#/agents', 'agents'], ['#/chat', 'chat'], ['#/diary', 'diary']]) {
+    await goTo(p, base, hash);
+    await bar(p).locator('button[data-phone-tab="more"]').tap();
+    const sheetEl = p.locator('[data-more-sheet]');
+    await sheetEl.waitFor({ state: 'visible', timeout: 5000 });
+    await p.waitForTimeout(700);
+    check(await sheetEl.locator(`[data-more-mode="${mode}"] [data-rail-list="${mode}"]`).count() === 1, `390 ${mode}: More holds the ${mode} list`);
+    if (mode === 'agents') {
+      const first = await sheetEl.locator('[data-rail-list="agents"] > *').first().evaluate((el) => ({ stop: el.hasAttribute('data-agent-stop'), text: (el.textContent || '').trim() }));
+      check(first.stop && /Stop all agents/.test(first.text), `390 Agents: Stop all agents is first in the list (${first.text.slice(0, 40)})`);
+    }
+    const sizes = await sheetEl.locator('.more-mode .nav-i, .more-mode .recent, .more-foot .profile, .more-tile').evaluateAll((els) => els.map((e) => ({ t: (e.textContent || '').trim().slice(0, 24), h: Math.round(e.getBoundingClientRect().height * 10) / 10 })));
+    check(sizes.length >= 3 && sizes.every((r) => r.h >= 44), `390 ${mode}: every row, tile and the profile button is 44 px or more (${sizes.map((r) => `${r.t}=${r.h}`).join(', ')})`);
+    const foot = await sheetEl.locator('.more-foot').boundingBox();
+    check(!!foot && foot.y + foot.height <= 844 + 1, `390 ${mode}: the account row is on screen without scrolling (${foot ? Math.round(foot.y + foot.height) : 'none'})`);
+    await shot(p, `more-${mode}-390`);
+    await p.keyboard.press('Escape');
+    await p.waitForTimeout(400);
+  }
 
   // While something runs, the Agents page carries Stop all agents (phone only) alongside the mobile Tasks pill.
   await goTo(p, base, '#/agents');
@@ -113,14 +115,13 @@ async function phone(browser, base) {
   check(JSON.stringify(rows) === JSON.stringify(['noevia', 'hermes', 'n8n']), `390: More holds the workspace row (${rows.join(', ')})`);
   const home = sheet.locator('a[data-more-workspace="noevia"][data-brand-home]');
   check(await home.count() === 1 && (await home.getAttribute('href')) === '#/agents' && (await home.getAttribute('aria-label')) === 'Noevia home', '390: the Noevia row in More is the logo-as-home link (#3984)');
-  const moreLabels = await sheet.locator('.more-label').allInnerTexts();
-  check(moreLabels[0] === 'Apps' && moreLabels[1] === 'Workspace', `390: the apps group is "Apps", then "Workspace" (${moreLabels.join(' | ')})`);
+  const groups = await sheet.locator('.more-tiles [role="group"]').evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')));
+  check(groups[0] === 'Apps' && groups[1] === 'Workspace', `390: one tile grid, the apps then the pages (${groups.join(' | ')})`);
   const profileH = await sheet.locator('[data-profile-button]').evaluate((e) => Math.round(e.getBoundingClientRect().height));
   check(profileH >= 44, `390: the profile button in More is 44 px or more (${profileH})`);
   check(await sheet.locator('[data-more-new-tab]').count() === 0, '390: no new-tab row while Noevia itself is open');
-  const text = (await sheet.innerText()).toLowerCase();
-  check(!/stop all|stop|pause|delete|remove|sign out/.test(text), `390: More has no destructive row (${text.replace(/\s+/g, ' ').slice(0, 120)})`);
-  check(await sheet.locator('[data-more-agent-stop]').count() === 0, '390: no Stop all in More');
+  const text = (await sheet.locator('.more-tiles').allInnerTexts()).join(' ').toLowerCase();
+  check(!/stop|pause|delete|remove|sign out/.test(text), `390: no destructive item among the tiles (${text.replace(/\s+/g, ' ').slice(0, 120)})`);
   check(await sheet.locator('[data-profile-button]').count() === 1, '390: one profile button in More');
   await shot(p, 'more-390');
   await sheet.locator('[data-profile-button]').tap();

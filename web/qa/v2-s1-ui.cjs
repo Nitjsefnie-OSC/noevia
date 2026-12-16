@@ -110,25 +110,15 @@ async function measureToolbar(p) {
     for (const w of [360, 480, 640, 768, 1024]) {
       await p.setViewportSize({ width: w, height: 800 });
       await p.waitForTimeout(250);
-      for (const sidebar of ['closed', 'open']) {
+      // A phone has no sidebar (L47), so there is only the one state below the breakpoint.
+      for (const sidebar of w >= 768 ? ['closed', 'open'] : ['closed']) {
         if (w >= 768) {
           await setDesktopSidebar(p, sidebar === 'open');
-        } else {
-          const closeSheet = p.locator('[data-slot="sheet-close"]');
-          if (await closeSheet.count() && await closeSheet.isVisible()) { await closeSheet.click(); await p.waitForTimeout(200); }
-          if (sidebar === 'open') {
-            const hist = p.locator('button[aria-label*="Chats"], button[aria-label*="History"], button[aria-label*="sidebar" i], button[aria-label*="menu" i]').first();
-            if (await hist.count() && await hist.isVisible()) { await hist.click(); await p.waitForTimeout(250); }
-          }
         }
         const m = await measureToolbar(p);
         measurements.push({ width: w, sidebar, ...m });
         check(m.ok && m.topDiff <= 2 && m.sendInsideComposer, `1.1 composer w=${w} sidebar=${sidebar} (${m.toggleKind}, composerW=${m.composerW}, paperclipTop=${m.paperclipTop}, toggleTop=${m.toggleTop}, diff=${m.topDiff}, sendIn=${m.sendInsideComposer})`);
         await shot(p, `after-composer-${w}-${sidebar}`);
-        if (w < 768 && sidebar === 'open') {
-          await p.keyboard.press('Escape');
-          await p.waitForTimeout(200);
-        }
       }
     }
     if (SHOTS) fs.writeFileSync(path.join(SHOTS, 'after-composer-measurements.json'), JSON.stringify(measurements, null, 2));
