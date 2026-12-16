@@ -100,6 +100,75 @@ const MEMORY_SETTINGS = process.env.QA_MEMORY_SETTINGS === '1';
 const STEER_QUEUE = process.env.QA_STEER_QUEUE === '1';
 // Opt-in synthetic states, fixed at startup. No request can enable them; no inference or external action.
 const AGENT_STATES = process.env.QA_AGENT_STATES === '1' && process.env.AGENTS_BACKEND === '1';
+// QA_MISSIONS=1 turns the `agentMissions` switch on and serves the Missions and tools contract (src/v2/data/missions-api.ts) with synthetic
+// sandbox tools: letters, commit timelines, diffs and replies, undo (a new commit; 409 head_moved / revert_conflict / already_reverted). Unset: the routes 404.
+const MISSIONS = process.env.QA_MISSIONS === '1';
+const missions = (() => {
+  const sha = (label) => require('node:crypto').createHash('sha1').update(label).digest('hex');
+  const t0 = Date.parse('2026-12-16T05:00:00Z');
+  const commit = (label, mins, message, extra = {}) => ({ sha: sha(label), at: t0 + mins * 60000, author: 'Hermes', message, test: 'pass', files: 1, reverts: null, revertable: true, revertedBy: null, ...extra });
+  const tools = {
+    'disk-report': { agent: 'Hermes', lastGood: sha('dr3'), commits: [
+      commit('dr3', 30, 'Skip drives that are asleep instead of waking them'),
+      commit('dr2', 20, 'Show free space in GB'),
+      commit('dr1', 10, 'First version of the disk report', { revertable: false }),
+    ] },
+    'backup-check': { agent: 'Hermes', lastGood: sha('bc3'), commits: [
+      commit('bc3', 40, 'Undo: check every archive on each run', { reverts: sha('bc2') }),
+      commit('bc2', 35, 'Check every archive on each run', { test: 'fail', revertedBy: sha('bc3') }),
+      commit('bc1', 5, 'First version of the backup check', { revertable: false }),
+    ] },
+  };
+  const files = {
+    [sha('dr3')]: [{ path: 'report.py', status: 'modified', additions: 2, deletions: 1, truncated: false, patch: '@@ -12,3 +12,4 @@\n for drive in drives:\n-    read(drive)\n+    if not drive.asleep:\n+        read(drive)' }],
+    [sha('dr2')]: [{ path: 'report.py', status: 'modified', additions: 1, deletions: 1, truncated: false, patch: '@@ -20 +20 @@\n-print(free)\n+print(f"{free / 1e9:.1f} GB")' }],
+    [sha('dr1')]: [{ path: 'report.py', status: 'added', additions: 2, deletions: 0, truncated: false, patch: '@@ -0,0 +1,2 @@\n+import shutil\n+print("<b>not markup</b>")' }],
+    [sha('bc3')]: [{ path: 'check.sh', status: 'modified', additions: 1, deletions: 1, truncated: false, patch: '@@ -3 +3 @@\n-check_all\n+check_latest' }],
+    [sha('bc2')]: [{ path: 'check.sh', status: 'modified', additions: 1, deletions: 1, truncated: false, patch: '@@ -3 +3 @@\n-check_latest\n+check_all' }],
+    [sha('bc1')]: [{ path: 'check.sh', status: 'added', additions: 3, deletions: 0, truncated: false, patch: '@@ -0,0 +1,3 @@\n+#!/bin/sh\n+set -e\n+check_latest' }],
+  };
+  const letter = (id, mins, tool, verb, summary, label, canReply) => ({ id, at: t0 + mins * 60000, agent: 'Hermes', tool, verb, summary, sha: label ? sha(label) : null, canReply });
+  const letters = [
+    letter('l4', 41, 'backup-check', 'reverted', 'Checking every archive timed out, so I went back to the last version that passed.', 'bc3', true),
+    letter('l3', 30, 'disk-report', 'repaired', 'It no longer wakes sleeping drives.', 'dr3', true),
+    letter('l2', 12, 'disk-report', 'failed', 'I could not read one enclosure, so nothing was saved.', null, false),
+    letter('l1', 10, 'disk-report', 'built', 'A short report of free space per drive.', 'dr1', false),
+  ];
+  let undos = 0;
+  const done = new Map(); // key -> the answer that already succeeded
+  const fail = (status, code) => ({ status, body: { error: `stub: ${code}`, code } });
+  const once = (key, run) => {
+    if (!/^[A-Za-z0-9-]{8,64}$/.test(key || '')) return fail(400, 'bad_request');
+    if (done.has(key)) return done.get(key);
+    const out = run();
+    if (out.status < 300) done.set(key, out);
+    return out;
+  };
+  return { tools, files, letters, sha, reply(id, text, key) { return once(key, () => {
+    const l = letters.find((x) => x.id === id);
+    if (!l) return fail(404, 'not_found');
+    if (!l.canReply) return fail(409, 'not_repliable');
+    if (!String(text || '').trim()) return fail(400, 'bad_request');
+    return { status: 202, body: { delivered: 'task', runId: `r_mission_${done.size + 1}` } };
+  }); }, revert(name, target, expectHead, key) { return once(key, () => {
+    const tool = tools[name];
+    const at = tool.commits.findIndex((c) => c.sha === target);
+    if (at < 0) return fail(404, 'not_found');
+    if (!tool.commits[at].revertable) return fail(409, 'not_revertable');
+    if (tool.commits[at].revertedBy) return fail(409, 'already_reverted');
+    if (tool.commits[0].sha !== expectHead) return fail(409, 'head_moved');
+    const touched = new Set(files[target].map((f) => f.path));
+    const undone = new Set(tool.commits.map((c) => c.reverts).filter(Boolean));
+    if (tool.commits.slice(0, at).some((c) => !c.reverts && !undone.has(c.sha) && files[c.sha].some((f) => touched.has(f.path)))) return fail(409, 'revert_conflict');
+    const made = sha(`undo-${++undos}-${target}`);
+    const message = `Undo: ${tool.commits[at].message}`;
+    tool.commits[at].revertedBy = made;
+    tool.commits.unshift({ sha: made, at: Date.now(), author: 'You', message, test: 'none', files: files[target].length, reverts: target, revertable: true, revertedBy: null });
+    files[made] = files[target].map((f) => ({ ...f, additions: f.deletions, deletions: f.additions, patch: f.patch.replace(/^([+-])/gm, (c) => (c === '+' ? '-' : '+')) }));
+    letters.unshift({ id: `l-undo-${undos}`, at: Date.now(), agent: 'Hermes', tool: name, verb: 'reverted', summary: message, sha: made, canReply: false });
+    return { status: 200, body: { head: made, revertSha: made } };
+  }); } };
+})();
 const steerQueueState = { queues: new Map(), ownedSessions: new Set(), activeRuns: new Map(), seq: 0, log: [], heldStreams: new Map() };
 /** What a saved chat keeps of a model choice (noevia-rs B2): `routing` only auto or manual, `model` only a string (at most 400 characters) beside manual; a key sent as null clears it. Without the feature neither field is kept. */
 const keepModelChoice = (incoming, stored) => {
@@ -1184,7 +1253,7 @@ http.createServer(async (req, res) => {
   } }
   if (p === '/api/profile') { USER.displayName = b.displayName || USER.displayName; return json({ user: USER }); }
   if (p === '/api/profile/onboarding' && req.method === 'POST') { USER.onboarded = true; return json({ onboarded: true }); }
-  if (p === '/api/features' && req.method === 'GET') return json({ flags: { ...(AGENT_STATES ? { agents: true } : {}), nativeClientAuth: process.env.QA_NATIVE === '1', chatFraming: process.env.QA_FRAMING === '1', codeHarness: CODE_ON || HARNESSES_ON, deepResearch: ['1', 'fail', 'unavailable'].includes(RESEARCH), browserExecutor: ['1', 'noproxy', 'down'].includes(BROWSER), chatgptOAuth: process.env.QA_CHATGPT === '1', engineView: ENGINE_VIEW, perChatModel: PER_CHAT_MODEL, memorySettings: MEMORY_SETTINGS, generativeUi: GENUI, steerQueue: STEER_QUEUE, ...(configuredWorkspaces.has('hermes') ? { workspaceHermes: true } : {}), ...(configuredWorkspaces.has('n8n') ? { workspaceN8n: true } : {}), ...(AI_PANE ? { aiPane: true, aiProviders: true } : {}), ...(CATALOG ? { modelCatalog: true } : {}), ...(CLI_RUNNER ? { cliSignIn: true } : {}), ...(SLOTS ? { aiPane: true, aiProviders: true, aiSlots: SLOTS === 'routing' } : {}) } });
+  if (p === '/api/features' && req.method === 'GET') return json({ flags: { ...(AGENT_STATES ? { agents: true } : {}), nativeClientAuth: process.env.QA_NATIVE === '1', chatFraming: process.env.QA_FRAMING === '1', codeHarness: CODE_ON || HARNESSES_ON, deepResearch: ['1', 'fail', 'unavailable'].includes(RESEARCH), browserExecutor: ['1', 'noproxy', 'down'].includes(BROWSER), chatgptOAuth: process.env.QA_CHATGPT === '1', engineView: ENGINE_VIEW, perChatModel: PER_CHAT_MODEL, memorySettings: MEMORY_SETTINGS, generativeUi: GENUI, steerQueue: STEER_QUEUE, ...(MISSIONS ? { agentMissions: true } : {}), ...(configuredWorkspaces.has('hermes') ? { workspaceHermes: true } : {}), ...(configuredWorkspaces.has('n8n') ? { workspaceN8n: true } : {}), ...(AI_PANE ? { aiPane: true, aiProviders: true } : {}), ...(CATALOG ? { modelCatalog: true } : {}), ...(CLI_RUNNER ? { cliSignIn: true } : {}), ...(SLOTS ? { aiPane: true, aiProviders: true, aiSlots: SLOTS === 'routing' } : {}) } });
   if (p === '/api/profile/sharing') {
     const available = process.env.QA_SHARING !== 'unavailable';
     if (req.method === 'PUT') { state.sharing.scope = b.scope === 'lan' ? 'lan' : 'off'; }
@@ -1512,6 +1581,24 @@ http.createServer(async (req, res) => {
     if (typeof b.activeRunId === 'string' && b.activeRunId) steerQueueState.activeRuns.set(sid, b.activeRunId);
     else if (b.activeRunId === null) steerQueueState.activeRuns.delete(sid);
     return json({ session_id: sid, active_run_id: steerQueueState.activeRuns.get(sid) || null });
+  }
+  if (MISSIONS && p.startsWith('/api/missions/')) {
+    if (!state.signedIn) return json({ error: 'unauthorized' }, 401);
+    const replying = /^\/api\/missions\/letters\/([^/]+)\/reply$/.exec(p);
+    if (replying && req.method === 'POST') { const out = missions.reply(replying[1], b.text, b.key); return json(out.body, out.status); }
+    const head = (name) => missions.tools[name].commits[0];
+    if (p === '/api/missions/letters') return json({ letters: missions.letters, next: null });
+    if (p === '/api/missions/tools') return json({ tools: Object.keys(missions.tools).map((name) => ({ name, agent: missions.tools[name].agent, head: head(name).sha, lastGood: missions.tools[name].lastGood, updatedAt: head(name).at })) });
+    const m = /^\/api\/missions\/tools\/([^/]+)\/(commits(?:\/([0-9a-f]{40}))?|revert)$/.exec(p);
+    const tool = m && Object.prototype.hasOwnProperty.call(missions.tools, m[1]) ? missions.tools[m[1]] : null;
+    if (!tool) return json({ error: 'not_found' }, 404);
+    if (m[2] === 'revert') {
+      if (req.method !== 'POST') return json({ error: 'method_not_allowed' }, 405);
+      const out = missions.revert(m[1], b.sha, b.expectHead, b.key);
+      return json(out.body, out.status);
+    }
+    if (m[3]) return tool.commits.some((c) => c.sha === m[3]) ? json({ sha: m[3], files: missions.files[m[3]] }) : json({ error: 'not_found' }, 404);
+    return json({ tool: m[1], head: tool.commits[0].sha, lastGood: tool.lastGood, commits: tool.commits, next: null });
   }
   if (p.startsWith('/hermes/api/sessions/')) {
     if (!STEER_QUEUE) return json({ error: 'not_found', code: 'not_found' }, 404);
@@ -1880,7 +1967,8 @@ http.createServer(async (req, res) => {
     if (USER.role !== 'admin') return json({ error: 'Administrator access is required.' }, 403);
     if (process.env.QA_ENGINE_MACHINES_FAIL === '1') return json({ error: 'boom' }, 500);
     if (AI_PANE) return json({ machines: [{ id: 'web', builtIn: true, kind: 'server', name: 'Apphost', address: '127.0.0.1', services: ['reranker'] }, { id: 'modelhost', engineHost: true, roles: ['engine'], name: 'MODELHOST', address: 'http://10.250.0.133:18000', services: ['chatFast', 'chatSmart', 'embedding'] }],
-      services: [], health: { services: {}, machines: { web: 'up', modelhost: 'up' } } });
+      // QA_ROLES=1 (L47): jobs with models on them, so the Models page's "Who answers what" table has rows.
+      services: process.env.QA_ROLES === '1' ? [{ id: 'chatFast', mode: 'chat', machine: 'modelhost', model: 'Synthetic-Flash' }, { id: 'chatSmart', mode: 'chat', machine: 'modelhost', model: 'Synthetic-27B' }, { id: 'vision', mode: 'chat', machine: 'modelhost' }, { id: 'embedding', mode: 'reindex', machine: 'modelhost', model: 'Synthetic-Embed' }, { id: 'reranker', mode: 'runtime', machine: 'web' }] : [], health: { services: {}, machines: { web: 'up', modelhost: 'up' } } });
     return json({ machines: [{ id: 'local', builtIn: true, name: null, address: null, services: [] }, { id: 'qa-m1', name: 'Garage box', address: '10.0.0.42', services: ['embedding'] }],
       services: [{ id: 'chatFast', mode: 'chat', machine: 'local' }, { id: 'chatSmart', mode: 'chat', machine: 'local' }, { id: 'vision', mode: 'chat', machine: 'local' }, { id: 'embedding', mode: 'reindex', machine: 'qa-m1', model: 'Synthetic-Embed' }, { id: 'reranker', mode: 'runtime', machine: 'local' }],
       health: { services: {}, machines: { local: 'up', 'qa-m1': 'up' } } });

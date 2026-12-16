@@ -6,9 +6,6 @@ export interface ShellState {
   isTablet: boolean;
   inspectorOpen: boolean;
   setInspectorOpen: (open: boolean) => void;
-  openHistory: () => void;
-  /** The phone's drawer button and title: what the drawer holds in this mode (Agents, Chats, Diary). */
-  historyLabel?: string;
   /** Opens Settings, on a category when one is named (e.g. 'Integrations'). */
   openSettings: (category?: string) => void;
   /** Closes Settings, for a link that leaves it for another place. */

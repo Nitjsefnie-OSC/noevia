@@ -1997,7 +1997,24 @@ async fn hermes_html_strips_google_fonts_without_loosening_csp() {
                             .get("accept-encoding")
                             .and_then(|v| v.to_str().ok())
                             .map(str::to_string);
+                        let req_path = r.uri().path().to_string();
                         let _ = r.into_body().collect().await;
+                        if req_path.ends_with(".js") {
+                            let js = concat!(
+                                "const themes=[",
+                                "{id:\"a\",fontUrl:\"https://fonts.googleapis.com/css2?family=Inter&display=swap\"},",
+                                "{id:\"b\",url:\"https://nousresearch.github.io/hermes/plugins.json\"}",
+                                "];"
+                            );
+                            return Ok::<_, std::convert::Infallible>(
+                                Response::builder()
+                                    .status(200)
+                                    .header("content-type", "application/javascript; charset=utf-8")
+                                    .header("content-length", js.len().to_string())
+                                    .body(Full::new(Bytes::from_static(js.as_bytes())))
+                                    .unwrap(),
+                            );
+                        }
                         let html = concat!(
                             "<!doctype html><html><head>",
                             "<link rel=\"preconnect\" href=\"https://fonts.googleapis.com\">",
@@ -2059,5 +2076,36 @@ async fn hermes_html_strips_google_fonts_without_loosening_csp() {
     assert!(
         saw_accept_encoding.lock().unwrap().is_none(),
         "upstream HTML request should avoid compressed transfer so Google Fonts links can be stripped"
+    );
+
+    // #4041 part 2: lazy JS chunks (e.g. backend-sync-*.js) also have runtime Google Fonts URLs emptied.
+    let js_res = call(
+        front,
+        "GET",
+        "/app/hermes/assets/backend-sync-abc123.js",
+        &[("cookie", ADMIN), ("accept-encoding", "gzip, br")],
+    )
+    .await;
+    assert_eq!(js_res.0, 200);
+    assert_eq!(
+        first(&js_res, "content-security-policy"),
+        HERMES_CSP_EXPECTED
+    );
+    assert!(
+        !js_res.2.contains("fonts.googleapis.com"),
+        "proxied JS chunk must not carry remote Google Fonts URLs: {}",
+        js_res.2
+    );
+    assert!(
+        js_res.2.contains("fontUrl:\"\""),
+        "fontUrl literal should be emptied to valid JS: {}",
+        js_res.2
+    );
+    assert!(
+        js_res
+            .2
+            .contains("https://nousresearch.github.io/hermes/plugins.json"),
+        "other URLs in proxied JS must stay intact: {}",
+        js_res.2
     );
 }
