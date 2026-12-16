@@ -23,13 +23,14 @@ export type EverythingEntry =
   | { kind: 'user'; id: string; createdAt: number; when: string; showTimestamp: boolean; prompt: string; runId?: string; targetChannel?: string }
   | { kind: 'agent-route'; id: string; createdAt: number; when: string; showTimestamp: boolean; runId: string; prompt: string; targetChannel?: string }
   | { kind: 'agent-steer'; id: string; createdAt: number; when: string; showTimestamp: boolean; runId?: string; body: string; steerable: boolean; targetChannel?: string }
+  | { kind: 'agent-result'; id: string; createdAt: number; when: string; showTimestamp: boolean; runId: string; body: string; failed: boolean; targetChannel?: string }
   | { kind: 'schedule-proposal'; id: string; createdAt: number; when: string; showTimestamp: boolean; body: string; proposal: FeedScheduleProposal; targetChannel?: string };
 
 /** Gap after which a centred timestamp divider is shown between entries (20 minutes). */
 const TIMESTAMP_GAP_MS = 20 * 60 * 1000;
 
 function isAgentReplyKind(kind: EverythingEntry['kind']): boolean {
-  return kind === 'agent-route' || kind === 'agent-steer' || kind === 'schedule-proposal';
+  return kind === 'agent-route' || kind === 'agent-steer' || kind === 'agent-result' || kind === 'schedule-proposal';
 }
 
 /**
@@ -53,6 +54,7 @@ export function buildEverythingTimeline(
     | { kind: 'user'; id: string; createdAt: number; order: number; when: string; prompt: string; runId?: string; targetChannel?: string }
     | { kind: 'agent-route'; id: string; createdAt: number; order: number; when: string; runId: string; prompt: string; targetChannel?: string }
     | { kind: 'agent-steer'; id: string; createdAt: number; order: number; when: string; runId?: string; body: string; steerable: boolean; targetChannel?: string }
+    | { kind: 'agent-result'; id: string; createdAt: number; order: number; when: string; runId: string; body: string; failed: boolean; targetChannel?: string }
     | { kind: 'schedule-proposal'; id: string; createdAt: number; order: number; when: string; body: string; proposal: FeedScheduleProposal; targetChannel?: string };
 
   const raw: RawEntry[] = [];
@@ -108,6 +110,21 @@ export function buildEverythingTimeline(
         runId: msg.runId,
         body: msg.body,
         steerable: msg.action === 'steer',
+        targetChannel: msg.targetChannel,
+      });
+    } else if ((msg.action === 'task_done' || msg.action === 'task_failed') && msg.runId) {
+      // The run's result card is written with the same time as this reply. While that card is on
+      // screen it already says it all; without it (another channel, dismissed) the reply does.
+      if (activeFeed.some((f) => f.runId === msg.runId && f.createdAt === msg.createdAt)) continue;
+      raw.push({
+        kind: 'agent-result',
+        id: msg.id,
+        createdAt: ts,
+        order: orderCursor++,
+        when,
+        runId: msg.runId,
+        body: msg.body,
+        failed: msg.action === 'task_failed',
         targetChannel: msg.targetChannel,
       });
     } else if (msg.runId) {
@@ -166,6 +183,8 @@ export function buildEverythingTimeline(
       out.push({ kind: 'user', id: entry.id, createdAt: entry.createdAt, when: entry.when, showTimestamp, prompt: entry.prompt, runId: entry.runId, targetChannel: entry.targetChannel });
     } else if (entry.kind === 'agent-steer') {
       out.push({ kind: 'agent-steer', id: entry.id, createdAt: entry.createdAt, when: entry.when, showTimestamp: false, runId: entry.runId, body: entry.body, steerable: entry.steerable, targetChannel: entry.targetChannel });
+    } else if (entry.kind === 'agent-result') {
+      out.push({ kind: 'agent-result', id: entry.id, createdAt: entry.createdAt, when: entry.when, showTimestamp: false, runId: entry.runId, body: entry.body, failed: entry.failed, targetChannel: entry.targetChannel });
     } else if (entry.kind === 'schedule-proposal') {
       out.push({ kind: 'schedule-proposal', id: entry.id, createdAt: entry.createdAt, when: entry.when, showTimestamp: false, body: entry.body, proposal: entry.proposal, targetChannel: entry.targetChannel });
     } else {

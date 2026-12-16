@@ -42,7 +42,7 @@ import { ScrollArea } from '../components/ui/scroll-area';
 import { Textarea } from '../components/ui/textarea';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../components/ui/collapsible';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
-import { go, useSubroute } from '../shell/routes';
+import { go, useFreshChatNonce, useSubroute } from '../shell/routes';
 import { ShellContext, useShell } from '../shell/shell-context';
 import { useSession } from '../data/session';
 import { fetchHealth, fetchInstalledModels } from '../../shared/api';
@@ -315,7 +315,7 @@ function AssistantMessage({ m, prev, last, chat, project, resetModel, contextLim
           {last && <Button size="sm" variant="secondary" onClick={() => chat.retry(m.id)}><RotateCcw /> {t('chat.retry')}</Button>}
         </div>
       )}
-      {live && !m.content && !m.reasoning && <p role="status" data-kept-running={m.keptRunning ? 'true' : undefined} data-queue={m.queue ? m.queue.state : undefined} className="text-sm text-fg-subtle animate-pulse motion-reduce:animate-none">{replyWaitLine(t, m) || t('chat.waitingModel')}</p>}
+      {live && !m.content && !m.reasoning && !m.routePending && <p role="status" data-kept-running={m.keptRunning ? 'true' : undefined} data-queue={m.queue ? m.queue.state : undefined} className="text-sm text-fg-subtle animate-pulse motion-reduce:animate-none">{replyWaitLine(t, m) || t('chat.waitingModel')}</p>}
       {m.content && (m.error ? <div className="whitespace-pre-wrap break-words text-prose text-fg">{m.content}</div> : <div dir="auto" className="break-words text-prose text-fg"><MarkdownPreview text={m.content} autolink /></div>)}
       {/* web#301: the reply so far of a turn the server is still writing; the saved reply replaces it when it lands. */}
       {live && m.keptRunning && m.content && <p data-kept-running="true" className="text-sm text-fg-subtle animate-pulse">{t('chat.keptRunning')}</p>}
@@ -471,11 +471,12 @@ export function ChatSurface() {
   const { user } = useSession();
   const { chats, projects, loaded, refresh } = useWorkspace();
   const sub = useSubroute();
+  const freshChatNonce = useFreshChatNonce();
   const [freshId, setFreshId] = useState(uid);
   // A new session started from a chat that is too long to save more of keeps its project.
   const [fresh, setFresh] = useState<{ chatId: string; projectId: string | null } | null>(null);
   const keepFresh = useRef(false);
-  useEffect(() => { if (!sub) { if (keepFresh.current) keepFresh.current = false; else setFreshId(uid()); } }, [sub]);
+  useEffect(() => { if (!sub) { if (keepFresh.current) keepFresh.current = false; else setFreshId(uid()); } }, [sub, freshChatNonce]);
   const chatId = sub || freshId;
   const freshHere = fresh && fresh.chatId === chatId ? fresh : null;
   // C23: a new chat that has no address yet keeps its half-typed message under one shared key.

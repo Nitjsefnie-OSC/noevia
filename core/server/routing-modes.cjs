@@ -194,7 +194,7 @@ function healthShaped(s) {
 // the scan; only the path segment form is blanked (the chat id grammar, then "/"), so prose is untouched.
 // The chat id is exactly what core and web mint: c-<Date.now()>-<Math.random().toString(36).slice(2, 8)> (the suffix
 // is at most six characters and can be shorter). Anything else after the prefix is scanned like any text.
-const CHAT_CONTEXT_SEGMENT_RE = /\bcowork-chat-context-c-\d{10,16}-[a-z0-9]{1,8}\//g;
+const CHAT_CONTEXT_SEGMENT_RE = /\bcowork-chat-context-(?:c-)?\d{10,16}-[a-z0-9]{1,8}\//g;
 // Only the image types noevia stores; a data URI of any other type (application/json, text/plain) is scanned.
 const DATA_URI_RE = /\bdata:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}/gi;
 function withoutNoeviaData(s) {
