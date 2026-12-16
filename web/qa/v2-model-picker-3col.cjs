@@ -1,0 +1,375 @@
+#!/usr/bin/env node
+// Playwright viewport, rect-overlap, and 7-state RSI screenshot verification for the compact 3-column model picker.
+// Default mode: verifies desktop (1280x720, 1440x900), mobile portrait (390x844, 320x568), landscape (568x320),
+// and short desktop (800x320) against v2-stub-server.cjs.
+// Set QA_RSI=1 with QA_SHOTS=<dir> to also capture all 7 required RSI states (closed, open, searching-qwen,
+// rail-provider, no-effort, unavailable-cloud, keyboard-focus) and print computed layout & contrast metrics.
+'use strict';
+const path = require('node:path');
+const fs = require('node:fs');
+const net = require('node:net');
+const { spawn } = require('node:child_process');
+
+const ROOT = path.join(__dirname, '..');
+const DIST = path.resolve(process.env.QA_DIST || path.join(ROOT, 'dist'));
+const SHOTS = process.env.QA_SHOTS || process.env.QA_SCREENSHOTS || '';
+const RSI = process.env.QA_RSI === '1';
+const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
+
+let failed = 0;
+const check = (ok, m) => { if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL'}: ${m}`); };
+const freePort = () => new Promise((res, rej) => { const s = net.createServer(); s.once('error', rej); s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => res(port)); }); });
+
+const shot = async (p, name) => {
+  if (!SHOTS) return;
+  fs.mkdirSync(SHOTS, { recursive: true });
+  await p.screenshot({ path: path.join(SHOTS, `${name}.png`), fullPage: false });
+};
+
+async function startStub() {
+  const port = await freePort();
+  const base = `http://127.0.0.1:${port}`;
+  const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], {
+    env: { ...process.env, QA_DIST: DIST, QA_PER_CHAT_MODEL: '1', QA_AI_PANE: '1' },
+    stdio: 'ignore',
+  });
+  for (let i = 0; i < 100; i++) {
+    try { if ((await fetch(`${base}/api/ready`)).status < 500) return { child, base }; } catch { /* wait */ }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  child.kill();
+  throw new Error('stub server did not start');
+}
+
+async function signIn(p) {
+  await p.locator('textarea, input[autocomplete^="username"], button:has-text("Use a password instead")').first().waitFor({ state: 'visible', timeout: 30000 });
+  if (await p.locator('textarea').count()) return;
+  const use = p.getByRole('button', { name: 'Use a password instead' });
+  if (await use.count()) await use.click();
+  await p.locator('input[autocomplete^="username"]').fill('qa-v2');
+  await p.locator('input[autocomplete="current-password"]').fill('qa-v2-password');
+  await p.locator('button[type=submit]').click();
+  await p.waitForTimeout(1200);
+  const later = p.getByRole('button', { name: 'Set up later' });
+  if (await later.count()) { await later.click(); await p.waitForTimeout(800); }
+}
+
+const RSI_LOCAL_MODELS = [
+  { name: 'Synth-Qwen-35B-A3B-Think', sizeGB: 17.6, loaded: true, labels: ['vision'], maxContext: 131072, suggested: true, capabilities: ['vision', 'tools', 'reasoning'] },
+  { name: 'Synth-Qwen-4B-Fast', sizeGB: 3.5, loaded: false, labels: [], maxContext: 65536, suggested: false, capabilities: ['tools'] },
+  { name: 'Synth-Studio-26B-Vision', sizeGB: 16.8, loaded: false, labels: ['vision'], maxContext: 131072, suggested: false, capabilities: ['vision', 'tools', 'reasoning'] },
+  { name: 'Synth-Quick-8B-Lite', sizeGB: 4.9, loaded: false, labels: [], maxContext: 32768, suggested: false, capabilities: ['tools'] },
+  { name: 'Synth-Long-Name-Very-Verbose-Model-Identifier-Q4_K_XL', sizeGB: 12.4, loaded: false, labels: [], maxContext: 65536, suggested: false, capabilities: ['tools', 'reasoning'] },
+];
+
+const RSI_PROVIDERS = [
+  { id: 'default', label: 'Local engine', driver: 'noevia-engine', enabled: true, isDefault: true, managed: true },
+  { id: 'cloud-alpha', label: 'Alpha API', driver: 'cloud', enabled: true, capabilities: { reasoningEffortParam: true, reasoningEffortModels: ['alpha-pro-think'] } },
+  { id: 'cloud-beta', label: 'Beta Cloud', driver: 'cloud', enabled: true },
+  { id: 'claude-cli', label: 'Claude', kind: 'claude-cli', enabled: true },
+];
+
+const RSI_PROVIDER_STATUS = [
+  { id: 'default', status: 'ready', checkedAt: 1, models: [] },
+  {
+    id: 'cloud-alpha',
+    status: 'ready',
+    checkedAt: 1,
+    models: [
+      { id: 'alpha-pro-think', kind: 'chat' },
+      { id: 'alpha-lite-fast', kind: 'chat' },
+      { id: 'alpha-offline-v2', kind: 'chat', failed: true, failedReason: 'Rate limit reached' },
+    ],
+  },
+  { id: 'cloud-beta', status: 'error', checkedAt: 1, error: 'API key expired', models: [] },
+];
+
+const RSI_CLI_PROVIDERS = [
+  { cli: 'claude', title: 'Claude', via: 'cli', installed: true, version: '2.1', state: 'signed_in', plan: 'Max', email: null, checkedAt: 1, canSignIn: false, loginId: null },
+  { cli: 'codex', title: 'ChatGPT', via: 'cli', installed: true, version: '0.177', state: 'signed_in', plan: 'Plus', email: null, checkedAt: 1, canSignIn: false, loginId: null },
+  { cli: 'agy', title: 'Gemini', via: 'cli', installed: true, version: '1.0', state: 'signed_in', plan: 'Ultra', email: null, checkedAt: 1, canSignIn: false, loginId: null },
+];
+
+async function installRsiRoutes(p) {
+  await p.route('**/api/models/installed', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(RSI_LOCAL_MODELS) }));
+  await p.route('**/api/providers', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ providers: RSI_PROVIDERS }) }));
+  await p.route('**/api/providers/status', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ providers: RSI_PROVIDER_STATUS }) }));
+  await p.route('**/api/cli-providers', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ providers: RSI_CLI_PROVIDERS }) }));
+  await p.route('**/api/auto-roles', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ configured: true, roles: { fast: 'Synth-Qwen-4B-Fast', smart: 'Synth-Qwen-35B-A3B-Think' }, machineModels: [] }) }));
+}
+
+async function openChat(browser, base, opts, useRsiRoutes = false) {
+  const ctx = await browser.newContext(opts);
+  const p = await ctx.newPage();
+  const errors = [];
+  p.on('pageerror', (e) => errors.push(e.message));
+  if (opts.colorScheme === 'light') {
+    await p.addInitScript(() => {
+      try { localStorage.setItem('noevia.v2.theme', JSON.stringify('light')); } catch {}
+    });
+  }
+  if (useRsiRoutes) await installRsiRoutes(p);
+  await p.goto(`${base}/#/chat`);
+  if (opts.colorScheme === 'light') {
+    await p.evaluate(() => { document.documentElement.dataset.theme = 'light'; });
+  }
+  await p.waitForTimeout(500);
+  await signIn(p);
+  await p.locator('button[aria-label^="Model "]').first().waitFor({ state: 'visible', timeout: 15000 });
+  await p.waitForTimeout(300);
+  return { ctx, p, errors };
+}
+
+const overflow = (p) => p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+const visibleInputMinFontPx = (p) => p.evaluate(() => {
+  const list = [...document.querySelectorAll('input, select, textarea')]
+    .filter((e) => !['checkbox', 'radio', 'range', 'hidden', 'file', 'color'].includes(e.type) && e.getClientRects().length > 0)
+    .map((e) => parseFloat(getComputedStyle(e).fontSize));
+  return list.length ? Math.min(...list) : 16;
+});
+
+async function measureDesktopRects(p) {
+  return p.evaluate(() => {
+    const popEl = document.querySelector('[data-slot="popover-content"]');
+    const navEl = document.querySelector('.mode-header, .top, header, [data-top-nav]');
+    const compEl = document.querySelector('textarea[aria-label="Message"]')?.closest('[data-composer], form, .composer') || document.querySelector('textarea[aria-label="Message"]');
+    const r = (el) => { if (!el) return null; const b = el.getBoundingClientRect(); return { top: Math.round(b.top), bottom: Math.round(b.bottom), left: Math.round(b.left), right: Math.round(b.right), width: Math.round(b.width), height: Math.round(b.height) }; };
+    const rows = [...(popEl?.querySelectorAll('[role="menuitemradio"]') ?? [])].map((el) => Math.round(el.getBoundingClientRect().height));
+    const rail = popEl?.querySelector('[data-provider-rail]');
+    return { pop: r(popEl), nav: r(navEl), composer: r(compEl), rail: r(rail), rowHeights: rows };
+  });
+}
+
+async function runDesktop(browser, base, viewport, scheme) {
+  const tag = `desktop-${viewport.width}x${viewport.height}-${scheme}`;
+  const { ctx, p, errors } = await openChat(browser, base, { viewport, colorScheme: scheme }, false);
+  const chip = p.locator('button[aria-label^="Model "]').first();
+  await chip.click();
+  const pop = p.locator('[data-slot="popover-content"]').first();
+  await pop.waitFor({ state: 'visible', timeout: 10000 });
+  await p.waitForTimeout(350);
+  if (!RSI) await shot(p, `after-${tag}`);
+
+  const rects = await measureDesktopRects(p);
+  check(!!rects.pop && rects.pop.height <= viewport.height && rects.pop.height <= 420, `${tag}: popover height ${rects.pop?.height}px <= 420px and <= viewport ${viewport.height}px`);
+  check(!!rects.pop && rects.pop.width <= 540 && rects.pop.width >= 340, `${tag}: popover width ${rects.pop?.width}px compact`);
+  check(!rects.nav || !rects.pop || rects.pop.top >= rects.nav.bottom - 1, `${tag}: no overlap with top nav (pop.top=${rects.pop?.top}, nav.bottom=${rects.nav?.bottom})`);
+  const noCompOverlap = !rects.composer || !rects.pop || rects.pop.bottom <= rects.composer.top + 1 || rects.pop.top >= rects.composer.bottom - 1;
+  check(noCompOverlap, `${tag}: zero overlap with composer (pop=${rects.pop?.top}..${rects.pop?.bottom}, composer=${rects.composer?.top}..${rects.composer?.bottom})`);
+  check((await overflow(p)) <= 0, `${tag}: no sideways scroll`);
+  check((await p.locator('[data-provider-rail]').count()) === 1, `${tag}: left icon rail present`);
+  check((await p.locator('[data-slot="popover-content"] input[type="search"]').count()) === 1, `${tag}: search field present`);
+  check((await p.locator('[data-effort-column]').count()) === 1, `${tag}: contextual effort column present`);
+  const addVisible = await p.evaluate(() => {
+    const pop = document.querySelector('[data-slot="popover-content"]');
+    const add = pop?.querySelector('[data-rail-add]');
+    if (!pop || !add) return false;
+    const pb = pop.getBoundingClientRect();
+    const ab = add.getBoundingClientRect();
+    return ab.height >= 28 && ab.top >= pb.top && ab.bottom <= pb.bottom + 1;
+  });
+  check(addVisible, `${tag}: '+' rail button is always visible inside popover bounds`);
+  const contrast = await p.evaluate(() => {
+    const toRgb = (cssColor) => {
+      const c = document.createElement('canvas');
+      c.width = 1; c.height = 1;
+      const ctx = c.getContext('2d');
+      if (!ctx) return null;
+      ctx.fillStyle = cssColor;
+      ctx.fillRect(0, 0, 1, 1);
+      const d = ctx.getImageData(0, 0, 1, 1).data;
+      return [d[0], d[1], d[2]];
+    };
+    const lum = ([r, g, b]) => { const c = [r, g, b].map((v) => { const s = v / 255; return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4; }); return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; };
+    const pop = document.querySelector('[data-slot="popover-content"]');
+    const row = pop?.querySelector('[role="menuitemradio"] span span');
+    if (!pop || !row) return null;
+    const bg = toRgb(getComputedStyle(pop).backgroundColor);
+    const fg = toRgb(getComputedStyle(row).color);
+    if (!bg || !fg) return null;
+    const l1 = Math.max(lum(bg), lum(fg));
+    const l2 = Math.min(lum(bg), lum(fg));
+    return Number(((l1 + 0.05) / (l2 + 0.05)).toFixed(2));
+  });
+  check(contrast !== null && contrast >= 4.5, `${tag}: WCAG AA contrast on row text vs popover (${contrast}:1 >= 4.5:1)`);
+  check(errors.length === 0, `${tag}: no pageerrors (${errors.join('; ')})`);
+  await ctx.close();
+}
+
+async function runMobile(browser, base, name, viewport, scheme) {
+  const { ctx, p, errors } = await openChat(browser, base, { viewport, isMobile: true, hasTouch: true, colorScheme: scheme }, false);
+  const chip = p.locator('button[aria-label^="Model "]').first();
+  await chip.tap();
+  const sheet = p.locator('[data-slot="drawer-content"], [role="dialog"]').first();
+  await sheet.waitFor({ state: 'visible', timeout: 10000 });
+  await p.waitForTimeout(350);
+  if (!RSI) await shot(p, `after-${name}-${scheme}`);
+
+  const box = await sheet.boundingBox();
+  check(!!box && box.height <= viewport.height, `${name} ${scheme}: sheet height ${box && Math.round(box.height)}px <= viewport ${viewport.height}px`);
+  check((await overflow(p)) <= 0, `${name} ${scheme}: no sideways scroll`);
+  const minPx = await visibleInputMinFontPx(p);
+  check(minPx >= 16, `${name} ${scheme}: all visible inputs >= 16px (min=${minPx}px)`);
+  const minRowH = await p.evaluate(() => {
+    const hs = [...document.querySelectorAll('[data-slot="drawer-content"] [role="menuitemradio"]')].map((e) => Math.round(e.getBoundingClientRect().height));
+    return hs.length ? Math.min(...hs) : 44;
+  });
+  check(minRowH >= 44, `${name} ${scheme}: mobile row tap target >= 44px (min=${minRowH}px)`);
+  const visibleRows = await p.evaluate(() => {
+    const s = document.querySelector('[data-slot="drawer-content"]');
+    if (!s) return 0;
+    const sb = s.getBoundingClientRect();
+    return [...s.querySelectorAll('[role="menuitemradio"]')].filter((r) => {
+      const rb = r.getBoundingClientRect();
+      return rb.height > 0 && rb.top < sb.bottom && rb.bottom > sb.top;
+    }).length;
+  });
+  check(visibleRows >= 2, `${name} ${scheme}: at least 2 model rows immediately visible inside sheet (visible=${visibleRows})`);
+  check((await p.locator('[data-provider-rail]').count()) === 1, `${name} ${scheme}: provider chips present`);
+  check(errors.length === 0, `${name} ${scheme}: no pageerrors (${errors.join('; ')})`);
+  await ctx.close();
+}
+
+async function runShortPopover(browser, base) {
+  const { ctx, p, errors } = await openChat(browser, base, { viewport: { width: 800, height: 320 }, colorScheme: 'dark' }, false);
+  await p.locator('button[aria-label^="Model "]').first().click();
+  const pop = p.locator('[data-slot="popover-content"]').first();
+  await pop.waitFor({ state: 'visible', timeout: 10000 });
+  await p.waitForTimeout(300);
+  const box = await pop.boundingBox();
+  check(!!box && box.height <= 320, `short desktop 800x320: popover height ${box && Math.round(box.height)}px <= viewport 320px`);
+  check((await overflow(p)) <= 0, `short desktop 800x320: no sideways scroll`);
+  check(errors.length === 0, `short desktop 800x320: no pageerrors (${errors.join('; ')})`);
+  await ctx.close();
+}
+
+async function runRsiMatrix(browser, base) {
+  // 1. Desktop 1280x720 dark: all 7 states!
+  const { ctx, p } = await openChat(browser, base, { viewport: { width: 1280, height: 720 }, colorScheme: 'dark' }, true);
+  await shot(p, '1280x720-01-closed');
+
+  const chip = p.locator('button[aria-label^="Model "]').first();
+  await chip.click();
+  await p.locator('[data-slot="popover-content"]').waitFor({ state: 'visible', timeout: 10000 });
+  await p.waitForTimeout(300);
+  const m1280 = await measureDesktopRects(p);
+  console.log('RSI_METRICS_1280x720:', JSON.stringify(m1280));
+  await shot(p, '1280x720-02-open');
+
+  // Searching "qwen"
+  const search = p.locator('[data-slot="popover-content"] input[type="search"]');
+  await search.fill('qwen');
+  await p.waitForTimeout(200);
+  await shot(p, '1280x720-03-searching-qwen');
+  await search.fill('');
+  await p.waitForTimeout(150);
+
+  // Provider selected in rail (Alpha API)
+  await p.locator('[data-rail-item="cloud-alpha"]').click();
+  await p.waitForTimeout(200);
+  await shot(p, '1280x720-04-rail-provider');
+
+  // Unavailable cloud model (Beta Cloud down + Alpha failed)
+  await p.locator('[data-rail-item="cloud-beta"]').click();
+  await p.waitForTimeout(200);
+  await shot(p, '1280x720-05-unavailable-cloud');
+
+  // Reset rail to all and keyboard focus moving through list
+  await p.locator('[data-rail-item="cloud-beta"]').click();
+  await p.waitForTimeout(150);
+  await search.focus();
+  await p.keyboard.press('ArrowDown');
+  await p.keyboard.press('ArrowDown');
+  await p.keyboard.press('ArrowDown');
+  await p.waitForTimeout(150);
+  await shot(p, '1280x720-06-keyboard-focus');
+
+  // Select a model without effort (Synth-Qwen-4B-Fast) and reopen to show effort column hidden!
+  await p.locator('[role="menuitemradio"]:not([data-model-role])').filter({ hasText: 'Synth-Qwen-4B-Fast' }).first().click();
+  await p.locator('[data-slot="popover-content"]').waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
+  await p.waitForTimeout(200);
+  await chip.click();
+  await p.locator('[data-slot="popover-content"]').waitFor({ state: 'visible', timeout: 10000 });
+  await p.waitForTimeout(250);
+  const noEffortCount = await p.locator('[data-effort-column]').count();
+  check(noEffortCount === 0, `RSI 1280x720: model without effort hides effort column (count=${noEffortCount})`);
+  await shot(p, '1280x720-07-no-effort');
+  await ctx.close();
+
+  // 1b. Desktop 1280x720 dark on active chat (composer at bottom -> popover anchored above composer!)
+  {
+    const r = await openChat(browser, base, { viewport: { width: 1280, height: 720 }, colorScheme: 'dark' }, true);
+    await r.p.goto(`${base}/#/chat/qa-c1`);
+    await r.p.waitForTimeout(600);
+    await r.p.locator('button[aria-label^="Model "]').first().click();
+    await r.p.locator('[data-slot="popover-content"]').waitFor({ state: 'visible', timeout: 10000 });
+    await r.p.waitForTimeout(300);
+    const mActive = await measureDesktopRects(r.p);
+    console.log('RSI_METRICS_ACTIVE_1280x720:', JSON.stringify(mActive));
+    check(!!mActive.pop && !!mActive.composer && mActive.pop.bottom <= mActive.composer.top + 1, `active chat 1280x720: anchored above bottom composer (pop.bottom=${mActive.pop?.bottom}, composer.top=${mActive.composer?.top})`);
+    check(!!mActive.pop && !!mActive.nav && mActive.pop.top >= mActive.nav.bottom - 1, `active chat 1280x720: clears top nav (pop.top=${mActive.pop?.top}, nav.bottom=${mActive.nav?.bottom})`);
+    await shot(r.p, '1280x720-active-chat-open');
+    await r.ctx.close();
+  }
+
+  // 2. Desktop 1440x900 dark + light (open)
+  for (const scheme of ['dark', 'light']) {
+    const r = await openChat(browser, base, { viewport: { width: 1440, height: 900 }, colorScheme: scheme }, true);
+    await r.p.locator('button[aria-label^="Model "]').first().click();
+    await r.p.locator('[data-slot="popover-content"]').waitFor({ state: 'visible', timeout: 10000 });
+    await r.p.waitForTimeout(300);
+    const m1440 = await measureDesktopRects(r.p);
+    console.log(`RSI_METRICS_1440x900_${scheme}:`, JSON.stringify(m1440));
+    await shot(r.p, `1440x900-open-${scheme}`);
+    await r.ctx.close();
+  }
+
+  // 3. Mobile 390x844 portrait (dark + light)
+  for (const scheme of ['dark', 'light']) {
+    const r = await openChat(browser, base, { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: scheme }, true);
+    await r.p.locator('button[aria-label^="Model "]').first().tap();
+    await r.p.locator('[data-slot="drawer-content"]').waitFor({ state: 'visible', timeout: 10000 });
+    await r.p.waitForTimeout(300);
+    await shot(r.p, `390x844-open-${scheme}`);
+    await r.ctx.close();
+  }
+
+  // 4. Mobile 568x320 landscape (dark)
+  {
+    const r = await openChat(browser, base, { viewport: { width: 568, height: 320 }, isMobile: true, hasTouch: true, colorScheme: 'dark' }, true);
+    await r.p.locator('button[aria-label^="Model "]').first().tap();
+    await r.p.locator('[data-slot="drawer-content"]').waitFor({ state: 'visible', timeout: 10000 });
+    await r.p.waitForTimeout(300);
+    await shot(r.p, '568x320-open-dark');
+    await r.ctx.close();
+  }
+}
+
+(async () => {
+  if (!fs.existsSync(path.join(DIST, 'index.html'))) {
+    console.log(`FAIL: ${DIST} has no index.html: run npm run build first`);
+    process.exit(1);
+  }
+  const { child, base } = await startStub();
+  let browser;
+  try {
+    browser = await chromium.launch(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {});
+    await runDesktop(browser, base, { width: 1280, height: 720 }, 'dark');
+    await runDesktop(browser, base, { width: 1280, height: 720 }, 'light');
+    await runDesktop(browser, base, { width: 1440, height: 900 }, 'dark');
+    await runMobile(browser, base, 'mobile-390x844', { width: 390, height: 844 }, 'dark');
+    await runMobile(browser, base, 'mobile-390x844', { width: 390, height: 844 }, 'light');
+    await runMobile(browser, base, 'mobile-320x568', { width: 320, height: 568 }, 'dark');
+    await runMobile(browser, base, 'landscape-568x320', { width: 568, height: 320 }, 'dark');
+    await runShortPopover(browser, base);
+    if (RSI) await runRsiMatrix(browser, base);
+  } catch (e) {
+    failed++;
+    console.log(`FAIL: ${e && e.message}`);
+  } finally {
+    if (browser) await browser.close();
+    child.kill();
+  }
+  console.log(failed ? `${failed} check(s) failed` : 'v2-model-picker-3col: all checks passed');
+  process.exit(failed ? 1 : 0);
+})();
