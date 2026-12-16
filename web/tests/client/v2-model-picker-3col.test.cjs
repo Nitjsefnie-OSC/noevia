@@ -1067,11 +1067,14 @@ test('#4137: unsigned subscriptions show compact sign-in row under Auto, open Pr
   const rolesWithRemote = {
     configured: false,
     roles: {},
-    machineModels: [{ model: 'Synthetic-70B-Remote', machine: { id: 'm2', name: 'Studio Box' } }],
+    machineModels: [
+      { model: 'Synthetic-70B-Remote', machine: { id: 'm2', name: 'Studio Box' } },
+      { model: 'Synthetic-8B-Lab', machine: { id: 'm3', name: 'Lab Mini' } },
+    ],
   };
   await withDom(server, { hash: '#/projects/p1', handler: world({ project: proj, providers: freshProviders, status: [], roles: rolesWithRemote }).handler }, async (d) => {
     await openPicker(d, { project: proj, onChoose: null });
-    assert.ok(d.q('[data-machine-model]'), 'remote machine model shown initially');
+    assert.equal(d.qa('[data-machine-model]').length, 2, 'both remote machine models shown initially');
     const search = d.q('[data-slot="popover-content"] input[type="search"]');
     await d.setValue(search, 'claude');
     await d.settle(50);
@@ -1079,7 +1082,9 @@ test('#4137: unsigned subscriptions show compact sign-in row under Auto, open Pr
     assert.ok(d.q('[data-subscription-signin]'), 'sign-in row stays matched when searching "claude"');
     await d.setValue(search, 'Studio Box');
     await d.settle(50);
-    assert.ok(d.q('[data-machine-model]'), 'searching remote machine name matches "On another machine"');
+    const matched = d.qa('[data-machine-model]');
+    assert.equal(matched.length, 1, 'searching remote machine name filters to only the matching machine row');
+    assert.match(matched[0].textContent || '', /Synthetic-70B-Remote/, 'matching remote model stays visible');
   });
 
   // 4. All 9 engine locales carry both ai.cli.useInProject (project route) and ai.cli.useInAnyChat (#4133 route)
