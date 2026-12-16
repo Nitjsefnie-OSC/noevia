@@ -1,6 +1,8 @@
 """attest.py must pass the walls of compose.yaml and refuse every single weakening."""
+import contextlib
 import copy
 import importlib.util
+import io
 import pathlib
 import unittest
 
@@ -131,6 +133,9 @@ PROXY_WEAKENINGS = {
     "a third network": lambda p: p["NetworkSettings"]["Networks"].__setitem__("bridge", {}),
     "privileged": lambda p: p["HostConfig"].__setitem__("Privileged", True),
     "writable root": lambda p: p["HostConfig"].__setitem__("ReadonlyRootfs", False),
+    "another gateway": lambda p: p["Config"]["Env"].__setitem__(1, "SMP_GATEWAY=stub:8000"),
+    "a second gateway": lambda p: p["Config"]["Env"].append("SMP_GATEWAY=stub:8000"),
+    "no gateway": lambda p: p["Config"]["Env"].pop(1),
 }
 
 
@@ -177,8 +182,8 @@ def sandbox(container, network):
     return attest.check(container, {"p_inner": network}, TOOLS, IMAGE_ENV)
 
 
-def peer(proxy, image=IMAGE, digest=DIGEST, mounted=DIGEST):
-    return attest.check_proxy(proxy, "p_inner", image, digest, mounted, IMAGE_ENV)
+def peer(proxy, image=IMAGE, digest=DIGEST, mounted=DIGEST, gateway="gateway:8000"):
+    return attest.check_proxy(proxy, "p_inner", image, digest, mounted, gateway, IMAGE_ENV)
 
 
 class AttestTest(unittest.TestCase):
@@ -212,6 +217,27 @@ class AttestTest(unittest.TestCase):
                 self.assertTrue(runner(value), name)
         self.assertTrue(runner(copy.deepcopy(RUNNER), mounted="d" * 64), "another binary")
 
+    def test_a_pinned_sandbox_image(self):
+        def seen(configured, wanted):
+            container = copy.deepcopy(GOOD)
+            container["Config"]["Image"] = configured
+            return attest.check(container, {"p_inner": NETWORK}, TOOLS, IMAGE_ENV, image=wanted)
+
+        other = "registry.example/base@sha256:" + "c" * 64
+        self.assertEqual(seen(IMAGE, IMAGE), [])
+        self.assertTrue(seen(other, IMAGE), "another image")
+        self.assertTrue(seen("base:latest", "base:latest"), "unpinned")
+
+    def test_the_options_that_must_come_together(self):
+        sandbox_args = [
+            "--container", "c", "--tools-dir", TOOLS, "--proxy-image", IMAGE, "--proxy-sha256", DIGEST,
+        ]
+        for argv in (sandbox_args, ["--sandbox-image", IMAGE], []):
+            with self.subTest(argv=argv), self.assertRaises(SystemExit) as stopped:
+                with contextlib.redirect_stderr(io.StringIO()):
+                    attest.main(argv)
+            self.assertEqual(stopped.exception.code, 2)
+
     def test_a_refusal_never_prints_a_value(self):
         container = copy.deepcopy(GOOD)
         container["Config"]["Env"].append("DATABASE_URL=postgres://u:synthetic@db/x")
@@ -219,7 +245,7 @@ class AttestTest(unittest.TestCase):
 
     def test_nothing_readable_is_refused(self):
         self.assertTrue(attest.check({}, {}, TOOLS))
-        self.assertTrue(attest.check_proxy({}, "p_inner", IMAGE, DIGEST, None))
+        self.assertTrue(attest.check_proxy({}, "p_inner", IMAGE, DIGEST, None, "gateway:8000"))
 
 
 if __name__ == "__main__":

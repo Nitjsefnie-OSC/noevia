@@ -25,10 +25,11 @@ It starts a disposable project with a synthetic gateway and gate, so it uses no 
 ## Before automatic approval is switched on
 
 1. `test-walls.sh` prints `WALLS: PASS` on the machine that will run the sandbox.
-2. `attest.py --container <sandbox> --tools-dir <dir> --proxy-image <image@sha256> --proxy-sha256
-   <digest of the built binary>` prints `walls: ok` for the running sandbox. It inspects the sandbox
-   and the proxy: environment (an allowlist), mounts, networks, limits, the proxy's program and,
-   through the proxy, its token's scopes.
+2. `attest.py --container <sandbox> --tools-dir <dir> --gateway <host:port> --sandbox-image
+   <image@sha256> --proxy-image <image@sha256> --proxy-sha256 <digest of the built binary>` prints
+   `walls: ok` for the running sandbox. It inspects the sandbox and the proxy: images, environment
+   (an allowlist), mounts, networks, limits, the proxy's program, the gateway it is set to and,
+   through the proxy, its token's scopes. It checks the gateway's address, not who answers there.
 3. A security review has read both outputs.
 
 Automatic approval stays **off** until then; nothing in this folder switches it on.

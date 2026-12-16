@@ -522,6 +522,25 @@ fn a_child_that_leaves_the_session_is_still_killed() {
 }
 
 #[test]
+fn a_self_test_cannot_read_the_runners_memory() {
+    let sandbox = Sandbox::new();
+    let mut vault = sandbox.vault();
+    // `$PPID` is the runner. It runs as the same user, so only being non-dumpable closes this.
+    sandbox.write("spy", "run.sh", "echo ok\n");
+    sandbox.write(
+        "spy",
+        "selftest.sh",
+        "if head -c1 /proc/$PPID/environ >/dev/null 2>&1; then echo readable; exit 1; fi\n",
+    );
+    sandbox.write("spy", ".reason", "look at the runner");
+    vault.pass();
+    assert_eq!(
+        vault.history("spy", None, 30).unwrap().commits[0].test,
+        TestResult::Pass
+    );
+}
+
+#[test]
 fn a_self_test_sees_none_of_the_runners_environment() {
     let sandbox = Sandbox::new();
     let mut vault = sandbox.vault();

@@ -69,6 +69,10 @@ true'
 label="a self-test finds no network, no writable jobs, no environment and cannot stop the runner"
 must test "$(verdict inside)" = pass
 
+job spy 'if head -c1 /proc/1/environ >/dev/null 2>&1; then exit 1; fi'
+label="a self-test cannot read the runner's memory or environment"
+must test "$(verdict spy)" = pass
+
 job escape '(setsid sh -c "sleep 2; echo pass > /results/later" >/dev/null 2>&1 &)'
 label="the escaping test itself passes"
 must test "$(verdict escape)" = pass

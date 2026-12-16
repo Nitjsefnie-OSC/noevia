@@ -46,8 +46,9 @@ services:
 YAML
 compose() { docker compose -p "$project" -f "$here/compose.yaml" -f "$run/test.override.yaml" "$@"; }
 binary_sha=$(sha256sum "$SMP_BINARY" | cut -d' ' -f1)
-attest() { # sandbox container id
+attest() { # sandbox container id [gateway [sandbox image]]
   python3 -I "$here/attest.py" --container "$1" --tools-dir "$run/tools" \
+    --gateway "${2:-stub:8000}" --sandbox-image "${3:-$SANDBOX_IMAGE}" \
     --proxy-image "$PROXY_IMAGE" --proxy-sha256 "$binary_sha"
 }
 
@@ -180,6 +181,12 @@ proxy_mutant "a proxy with another mount" "services:
   model-proxy:
     volumes:
       - $run/fake-secret:/extra:ro" "proxy: unexpected or writable mount at /extra"
+label="attest refuses: a proxy set to another gateway than the expected one"
+seen=$(attest "$sandbox" gateway:8000 || true)
+must grep -q -- "MISSING WALL: proxy: not the expected gateway" <<<"$seen"
+label="attest refuses: another sandbox image"
+seen=$(attest "$sandbox" stub:8000 "python@sha256:$(printf '%064d' 0)" || true)
+must grep -q -- "MISSING WALL: not the expected sandbox image" <<<"$seen"
 proxy_mutant "a full-scope token" "services:
   model-proxy:
     volumes:
