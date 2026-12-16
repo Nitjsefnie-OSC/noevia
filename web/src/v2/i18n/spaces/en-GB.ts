@@ -177,5 +177,8 @@ export const EN_GB_SPACES = {
   "spaces.asst.run.approvalDeclined": "Declined.",
   "spaces.asst.run.approvalConflict": "This approval was already handled.",
   "spaces.asst.run.approvalError": "Could not send your response. Try again.",
+  "spaces.asst.noConversation": "There is no saved conversation yet.",
+  "spaces.asst.tool.coreDesc": "Always-safe built-ins: the server clock, and full reads of this assistant's own files.",
+  "spaces.asst.tool.filesDesc": "List, read, search and edit this assistant's own files.",
 };
 export type SpacesKey = keyof typeof EN_GB_SPACES;

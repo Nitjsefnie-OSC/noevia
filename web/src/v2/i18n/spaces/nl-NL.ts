@@ -178,4 +178,7 @@ export const NL_NL_SPACES: Record<SpacesKey, string> = {
   "spaces.asst.run.approvalDeclined": "Geweigerd.",
   "spaces.asst.run.approvalConflict": "Deze goedkeuring is al verwerkt.",
   "spaces.asst.run.approvalError": "Kon je antwoord niet verzenden. Probeer het opnieuw.",
+  "spaces.asst.noConversation": "Er is nog geen opgeslagen gesprek.",
+  "spaces.asst.tool.coreDesc": "Altijd veilige ingebouwde functies: de serverklok en het volledig lezen van de eigen bestanden van deze assistent.",
+  "spaces.asst.tool.filesDesc": "De eigen bestanden van deze assistent weergeven, lezen, doorzoeken en bewerken.",
 };

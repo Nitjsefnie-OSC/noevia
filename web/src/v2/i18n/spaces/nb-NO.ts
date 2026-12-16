@@ -178,4 +178,7 @@ export const NB_NO_SPACES: Record<SpacesKey, string> = {
   "spaces.asst.run.approvalDeclined": "Avslått.",
   "spaces.asst.run.approvalConflict": "Denne godkjenningen er allerede håndtert.",
   "spaces.asst.run.approvalError": "Kunne ikke sende svaret ditt. Prøv igjen.",
+  "spaces.asst.noConversation": "Det finnes ingen lagret samtale ennå.",
+  "spaces.asst.tool.coreDesc": "Alltid trygge innebygde funksjoner: serverklokken og full lesing av assistentens egne filer.",
+  "spaces.asst.tool.filesDesc": "List opp, les, søk i og rediger assistentens egne filer.",
 };

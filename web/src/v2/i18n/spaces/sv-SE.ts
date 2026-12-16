@@ -178,4 +178,7 @@ export const SV_SE_SPACES: Record<SpacesKey, string> = {
   "spaces.asst.run.approvalDeclined": "Avböjd.",
   "spaces.asst.run.approvalConflict": "Det här godkännandet har redan hanterats.",
   "spaces.asst.run.approvalError": "Kunde inte skicka ditt svar. Försök igen.",
+  "spaces.asst.noConversation": "Det finns ingen sparad konversation än.",
+  "spaces.asst.tool.coreDesc": "Alltid säkra inbyggda funktioner: serverklockan och full läsning av assistentens egna filer.",
+  "spaces.asst.tool.filesDesc": "Lista, läs, sök i och redigera assistentens egna filer.",
 };

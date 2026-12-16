@@ -463,4 +463,6 @@ export const DE_DE_CHAT: Record<ChatKey, string> = {
   "chat.modelUnreachable": "Der lokale Modellserver antwortet nicht.",
   "chat.openEngineToCheck": "Modelle öffnen",
   "chat.retryHealth": "Erneut prüfen",
+  "chat.assistantNoConversation": "Dieser Assistent hat noch keine gespeicherte Unterhaltung.",
+  "chat.openAssistant": "Assistenten öffnen",
 };

@@ -178,4 +178,7 @@ export const DE_DE_SPACES: Record<SpacesKey, string> = {
   "spaces.asst.run.approvalDeclined": "Abgelehnt.",
   "spaces.asst.run.approvalConflict": "Diese Freigabe wurde bereits bearbeitet.",
   "spaces.asst.run.approvalError": "Deine Antwort konnte nicht gesendet werden. Versuch es noch einmal.",
+  "spaces.asst.noConversation": "Es gibt noch keine gespeicherte Unterhaltung.",
+  "spaces.asst.tool.coreDesc": "Immer sichere Grundfunktionen: die Serveruhr und das vollständige Lesen der eigenen Dateien dieses Assistenten.",
+  "spaces.asst.tool.filesDesc": "Die eigenen Dateien dieses Assistenten auflisten, lesen, durchsuchen und bearbeiten.",
 };

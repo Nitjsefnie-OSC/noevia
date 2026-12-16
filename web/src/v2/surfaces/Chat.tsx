@@ -42,7 +42,8 @@ import { ScrollArea } from '../components/ui/scroll-area';
 import { Textarea } from '../components/ui/textarea';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../components/ui/collapsible';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
-import { go, useFreshChatNonce, useSubroute } from '../shell/routes';
+import { go, goPath, useFreshChatNonce, useSubroute } from '../shell/routes';
+import { ASSISTANT_CHAT_PREFIX } from '../../shared/specialists-api';
 import { ShellContext, useShell } from '../shell/shell-context';
 import { useSession } from '../data/session';
 import { fetchHealth, fetchInstalledModels } from '../../shared/api';
@@ -710,6 +711,7 @@ export function ChatSurface() {
     </div>
   ) : null;
   const missing = !!sub && loaded && !row && !chat.loading && messages.length === 0;
+  const assistantId = sub?.startsWith(ASSISTANT_CHAT_PREFIX) ? sub.slice(ASSISTANT_CHAT_PREFIX.length) : null;
   const transcript = () => messages.map((m) => `**${m.role === 'user' ? t('chat.transcriptYou') : `Noevia${m.senderLabel ? ` (${senderLabelText(t, m.senderLabel)})` : ''}`}**\n\n${m.content}`).join('\n\n');
   // Pin, rename, export and move live in the chat's rail menu; the header keeps only Copy chat.
   const chatActions = messages.length === 0 ? null : <>{framing && row && <ChatLinks chat={row} chats={chats} onOpen={(id) => go('chat', id)} />}<CopyButton text={transcript()} label={t('chat.copyChat')} /></>;
@@ -720,8 +722,16 @@ export function ChatSurface() {
       <div className="relative flex min-h-0 flex-1 flex-col" data-drop={drop.over || undefined} {...(missing ? {} : drop.dropProps)}>
       {missing ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 text-sm text-fg-muted">
-          <p>{t('chat.missing')}</p>
-          <Button variant="secondary" onClick={() => go('chat')}>{t('chat.startNew')}</Button>
+          {/* #4079: an assistant's conversation is never in the chat lists; with nothing saved yet it is empty, not deleted. */}
+          {assistantId
+            ? <>
+                <p>{t('chat.assistantNoConversation')}</p>
+                <Button variant="secondary" onClick={() => goPath('assistants', assistantId)}>{t('chat.openAssistant')}</Button>
+              </>
+            : <>
+                <p>{t('chat.missing')}</p>
+                <Button variant="secondary" onClick={() => go('chat')}>{t('chat.startNew')}</Button>
+              </>}
         </div>
       ) : empty ? (
         <div className="min-h-0 flex-1 overflow-y-auto">

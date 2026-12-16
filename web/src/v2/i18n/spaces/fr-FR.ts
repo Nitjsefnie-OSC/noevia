@@ -178,4 +178,7 @@ export const FR_FR_SPACES: Record<SpacesKey, string> = {
   "spaces.asst.run.approvalDeclined": "Refusé.",
   "spaces.asst.run.approvalConflict": "Cette approbation a déjà été traitée.",
   "spaces.asst.run.approvalError": "Impossible d’envoyer votre réponse. Réessayez.",
+  "spaces.asst.noConversation": "Aucune conversation enregistrée pour l’instant.",
+  "spaces.asst.tool.coreDesc": "Fonctions intégrées toujours sûres : l’horloge du serveur et la lecture complète des fichiers propres à cet assistant.",
+  "spaces.asst.tool.filesDesc": "Lister, lire, rechercher et modifier les fichiers propres à cet assistant.",
 };
