@@ -6,6 +6,23 @@ fn refuse(status: u16, message: &str) -> Plan {
     Plan::Refused(status, message.to_owned())
 }
 
+fn is_external_model_path(items: &ini::Items) -> bool {
+    items
+        .iter()
+        .find(|(key, value)| key == "model" && !value.trim().is_empty())
+        .is_some_and(|(_, value)| {
+            let model = value.trim();
+            model.starts_with('/') && !model.starts_with("/models/")
+        })
+}
+
+fn normalize_models_rel(path: &str) -> String {
+    path.split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 pub(crate) fn plan(models: &Path, ini_path: &Path, name: &str) -> Result<Plan, Error> {
     // Existing settings win before model discovery, as the original helper checks them first.
     if let Some((_, parsed)) =
@@ -102,12 +119,21 @@ impl Files {
         let Some(relative) = relative.filter(|_| chosen.is_some()) else {
             return Ok(refuse(404, "no downloaded GGUF matches this name"));
         };
+        let canonical_relative = normalize_models_rel(&relative);
         for section in parsed.names() {
             let items = parsed.items(section, &mut budget)?.unwrap_or_default();
+            // noevia#4021: an unrelated section pointing outside /models/ (for
+            // example /library/...) cannot alias a /models/ file and must not
+            // abort the duplicate-file scan before later sections are checked.
+            if is_external_model_path(&items) {
+                continue;
+            }
             if self
                 .resolve(section, &items, &stems, &mut budget)?
                 .as_deref()
-                == Some(&relative)
+                .map(normalize_models_rel)
+                .as_deref()
+                == Some(canonical_relative.as_str())
             {
                 return Ok(refuse(
                     409,
@@ -120,6 +146,12 @@ impl Files {
         let mut values = Dict::default();
         for (key, value) in defaults.as_object().ok_or(Error::Refused)? {
             values.set(key, value.as_str().ok_or(Error::Refused)?);
+        }
+        // noevia#4021: stop pinning ngl = 999 in auto-generated safe-defaults
+        // presets so llama-server's --fit can size GPU layers dynamically
+        // instead of aborting when VRAM is busy or split across GPUs.
+        if values.get("ngl") == Some("999") {
+            values.set("ngl", "auto");
         }
         if values.get("model").is_none_or(|v| v.is_empty()) {
             values.set("model", &format!("/models/{relative}"));

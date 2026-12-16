@@ -110,6 +110,23 @@ fn listing(root: &Path, prefix: &str, out: &mut Vec<String>) {
         }
     }
 }
+/// Project the intentional noevia#4021 divergence (`ngl = 999` -> `ngl = auto`)
+/// onto the historical Python oracle fixture without mutating the fixture bytes.
+fn project_4021_json(mut value: V) -> V {
+    for key in ["values", "section"] {
+        if let Some(obj) = value.get_mut(key).and_then(V::as_object_mut) {
+            if obj.get("ngl").and_then(V::as_str) == Some("999") {
+                obj.insert("ngl".to_owned(), V::String("auto".to_owned()));
+            }
+        }
+    }
+    value
+}
+
+fn project_4021_ini(ini: &str) -> String {
+    ini.replace("\nngl = 999\n", "\nngl = auto\n")
+}
+
 #[tokio::test]
 async fn actual_python_plans_responses_and_final_files() {
     let fx = fixture();
@@ -159,7 +176,9 @@ async fn actual_python_plans_responses_and_final_files() {
             let native = plan(&models, &ini, &name).unwrap();
             assert_eq!(
                 shown(&native),
-                serde_json::from_str::<V>(want["plan"]["body"].as_str().unwrap()).unwrap(),
+                project_4021_json(
+                    serde_json::from_str::<V>(want["plan"]["body"].as_str().unwrap()).unwrap()
+                ),
                 "{} plan {name}",
                 case["id"]
             );
@@ -174,12 +193,23 @@ async fn actual_python_plans_responses_and_final_files() {
                         "{}",
                         case["id"]
                     );
-                    assert_eq!(
-                        String::from_utf8(body).unwrap(),
-                        want["body"].as_str().unwrap(),
-                        "{}",
-                        case["id"]
+                    let mut got_json = serde_json::from_slice::<V>(&body).unwrap();
+                    let mut want_json = project_4021_json(
+                        serde_json::from_str::<V>(want["body"].as_str().unwrap()).unwrap(),
                     );
+                    if got_json.get("section").is_some() {
+                        let actual_rev =
+                            format!("{:x}", Sha256::digest(std::fs::read(&ini).unwrap()));
+                        assert_eq!(
+                            got_json["revision"].as_str(),
+                            Some(actual_rev.as_str()),
+                            "{} revision matches written ini",
+                            case["id"]
+                        );
+                        got_json.as_object_mut().unwrap().remove("revision");
+                        want_json.as_object_mut().unwrap().remove("revision");
+                    }
+                    assert_eq!(got_json, want_json, "{}", case["id"]);
                 }
                 Outcome::Failed => panic!("{} failed", case["id"]),
             }
@@ -194,7 +224,10 @@ async fn actual_python_plans_responses_and_final_files() {
         }
         assert_eq!(
             std::fs::read_to_string(&ini).ok().as_deref(),
-            case["final"]["ini"].as_str(),
+            case["final"]["ini"]
+                .as_str()
+                .map(project_4021_ini)
+                .as_deref(),
             "{}",
             case["id"]
         );
@@ -243,4 +276,122 @@ async fn a_link_leaving_the_models_root_never_creates_a_section() {
         b"synthetic outside sentinel"
     );
     drop(guard);
+}
+
+#[tokio::test]
+async fn safe_defaults_uses_ngl_auto_instead_of_999() {
+    let dir = tempfile::tempdir().unwrap();
+    let models = dir.path().join("models");
+    std::fs::create_dir(&models).unwrap();
+    std::fs::write(
+        models.join("syn-fit.gguf"),
+        b"GGUF\x03\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00",
+    )
+    .unwrap();
+    let ini = models.join("models.ini");
+    let writes = SectionWrites::new(&ini, (1024, 2048));
+    writes.set_safe_models(&models);
+    let guard = writes.lock().await;
+    let Outcome::Json(status, body) = writes.native_defaults("syn-fit") else {
+        panic!("expected json response");
+    };
+    drop(guard);
+    assert_eq!(status, 200);
+    let parsed: V = serde_json::from_slice(&body).unwrap();
+    assert_eq!(parsed["section"]["ngl"], "auto");
+    let text = std::fs::read_to_string(&ini).unwrap();
+    assert!(text.contains("\nngl = auto\n"), "{text}");
+    assert!(!text.contains("ngl = 999"), "{text}");
+}
+
+#[tokio::test]
+async fn safe_defaults_refuses_duplicate_file_even_when_library_section_precedes_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let models = dir.path().join("models");
+    let subdir = models
+        .join("uncensored")
+        .join("Inkling-2-Mini-abliterated-IQ4_NL");
+    std::fs::create_dir_all(&subdir).unwrap();
+    std::fs::write(
+        subdir.join("Huihui-Inkling-2-Mini-abliterated-IQ4_NL.gguf"),
+        b"synthetic inkling weights",
+    )
+    .unwrap();
+    let ini = models.join("models.ini");
+    std::fs::write(
+        &ini,
+        concat!(
+            "[Flash-Library]\n",
+            "model = /library/candidates/flash.gguf\n\n",
+            "[Inkling-2-Mini-abliterated-IQ4_NL]\n",
+            "model = /models/uncensored/Inkling-2-Mini-abliterated-IQ4_NL/Huihui-Inkling-2-Mini-abliterated-IQ4_NL.gguf\n",
+            "tensor-split = 13,87\n",
+        ),
+    )
+    .unwrap();
+    let writes = SectionWrites::new(&ini, (1024, 2048));
+    writes.set_safe_models(&models);
+    let guard = writes.lock().await;
+    let Outcome::Json(status, body) =
+        writes.native_defaults("Huihui-Inkling-2-Mini-abliterated-IQ4_NL")
+    else {
+        panic!("expected json refusal");
+    };
+    drop(guard);
+    assert_eq!(status, 409);
+    let parsed: V = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        parsed["detail"],
+        "another settings section already uses this file"
+    );
+}
+
+#[tokio::test]
+async fn safe_defaults_refuses_duplicate_file_with_noncanonical_models_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let models = dir.path().join("models");
+    let subdir = models.join("uncensored").join("inkling");
+    std::fs::create_dir_all(&subdir).unwrap();
+    std::fs::write(subdir.join("syn-dup.gguf"), b"synthetic weights").unwrap();
+    let ini = models.join("models.ini");
+    std::fs::write(
+        &ini,
+        "[tuned-syn]\nmodel = /models//uncensored/./inkling/syn-dup.gguf\n",
+    )
+    .unwrap();
+    let writes = SectionWrites::new(&ini, (1024, 2048));
+    writes.set_safe_models(&models);
+    let guard = writes.lock().await;
+    let Outcome::Json(status, body) = writes.native_defaults("syn-dup") else {
+        panic!("expected json refusal");
+    };
+    drop(guard);
+    assert_eq!(status, 409);
+    let parsed: V = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        parsed["detail"],
+        "another settings section already uses this file"
+    );
+}
+
+#[tokio::test]
+async fn safe_defaults_still_refuses_503_when_existing_models_entry_symlinks_outside() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let models = dir.path().join("models");
+    std::fs::create_dir(&models).unwrap();
+    let outside = dir.path().join("outside.gguf");
+    std::fs::write(&outside, b"synthetic outside sentinel").unwrap();
+    symlink(&outside, models.join("escape.gguf")).unwrap();
+    std::fs::write(models.join("local.gguf"), b"synthetic local weights").unwrap();
+    let ini = models.join("models.ini");
+    std::fs::write(&ini, "[escaped]\nmodel = /models/escape.gguf\n").unwrap();
+    let writes = SectionWrites::new(&ini, (1024, 2048));
+    writes.set_safe_models(&models);
+    let guard = writes.lock().await;
+    let Outcome::Json(status, _) = writes.native_defaults("local") else {
+        panic!("expected json refusal");
+    };
+    drop(guard);
+    assert_eq!(status, 503);
 }
