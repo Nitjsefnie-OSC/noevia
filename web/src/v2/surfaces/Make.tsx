@@ -96,6 +96,7 @@ export function MakeSurface() {
   const [previewKey, setPreviewKey] = useState<{ spaceId: string; pageId: string } | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
+  const userEpochRef = useRef(0);
   const previewSeqRef = useRef(0);
   const previewAbortRef = useRef<AbortController | null>(null);
 
@@ -121,17 +122,31 @@ export function MakeSurface() {
   }, [spacesState.spaces, selectedSpaceId]);
 
   useEffect(() => {
+    userEpochRef.current += 1;
     previewSeqRef.current += 1;
     previewAbortRef.current?.abort();
+    setQuery('');
+    setNewSpaceName('');
+    setCreatingSpace(false);
+    setPageTitle('');
+    setPageBody('');
+    setPageBusy(false);
+    setPageError(null);
     setPreviewKey(null);
     setPreviewError(null);
     setPreviewLoading(false);
     setSelectedSpaceId('');
+    setSavingOutputId(null);
     setSavedOutputIds({});
     setOutputActionError(null);
+    setNewChannel('');
+    setChBusy(false);
+    setChError(null);
+    setConfirmDel(null);
   }, [userId]);
 
   useEffect(() => () => {
+    userEpochRef.current += 1;
     previewSeqRef.current += 1;
     previewAbortRef.current?.abort();
   }, []);
@@ -173,16 +188,18 @@ export function MakeSurface() {
     e.preventDefault();
     const clean = newSpaceName.trim();
     if (!clean || creatingSpace) return;
+    const epoch = userEpochRef.current;
     setCreatingSpace(true);
     setPageError(null);
     try {
       const created = await spacesState.createNewSpace(clean);
+      if (epoch !== userEpochRef.current) return;
       setSelectedSpaceId(created.id);
       setNewSpaceName('');
     } catch {
-      setPageError(t('shell.make.spaceCreateError'));
+      if (epoch === userEpochRef.current) setPageError(t('shell.make.spaceCreateError'));
     } finally {
-      setCreatingSpace(false);
+      if (epoch === userEpochRef.current) setCreatingSpace(false);
     }
   };
 
@@ -190,10 +207,12 @@ export function MakeSurface() {
     e.preventDefault();
     const title = pageTitle.trim();
     if (!selectedSpaceId || !title || pageBusy) return;
+    const epoch = userEpochRef.current;
     setPageBusy(true);
     setPageError(null);
     try {
       const created = await spacesState.createNewPage(selectedSpaceId, title, pageBody.trim());
+      if (epoch !== userEpochRef.current) return;
       setPageTitle('');
       setPageBody('');
       previewSeqRef.current += 1;
@@ -202,18 +221,20 @@ export function MakeSurface() {
       setPreviewLoading(false);
       setPreviewKey({ spaceId: created.spaceId, pageId: created.id });
     } catch {
-      setPageError(t('shell.make.pageCreateError'));
+      if (epoch === userEpochRef.current) setPageError(t('shell.make.pageCreateError'));
     } finally {
-      setPageBusy(false);
+      if (epoch === userEpochRef.current) setPageBusy(false);
     }
   };
 
   const handleSaveOutputToSpace = async (output: MakeOutputItem) => {
     if (!selectedSpaceId || savingOutputId) return;
+    const epoch = userEpochRef.current;
     setSavingOutputId(output.id);
     setOutputActionError(null);
     try {
       const created = await spacesState.createNewPage(selectedSpaceId, output.title, formatOutputMarkdown(output));
+      if (epoch !== userEpochRef.current) return;
       setSavedOutputIds((prev) => ({ ...prev, [output.id]: { spaceId: created.spaceId, pageId: created.id } }));
       previewSeqRef.current += 1;
       previewAbortRef.current?.abort();
@@ -221,37 +242,41 @@ export function MakeSurface() {
       setPreviewLoading(false);
       setPreviewKey({ spaceId: created.spaceId, pageId: created.id });
     } catch {
-      setOutputActionError(t('shell.make.pageCreateError'));
+      if (epoch === userEpochRef.current) setOutputActionError(t('shell.make.pageCreateError'));
     } finally {
-      setSavingOutputId(null);
+      if (epoch === userEpochRef.current) setSavingOutputId(null);
     }
   };
 
   const createChannel = async () => {
     const name = newChannel.trim();
     if (!isValidChannelName(name)) return;
+    const epoch = userEpochRef.current;
     setChBusy(true);
     setChError(null);
     try {
       await createAgentChannel(name);
+      if (epoch !== userEpochRef.current) return;
       setNewChannel('');
     } catch {
-      setChError(t('shell.make.channelsCreateError'));
+      if (epoch === userEpochRef.current) setChError(t('shell.make.channelsCreateError'));
     } finally {
-      setChBusy(false);
+      if (epoch === userEpochRef.current) setChBusy(false);
     }
   };
 
   const removeChannel = async (id: string) => {
+    const epoch = userEpochRef.current;
     setChBusy(true);
     setChError(null);
     try {
       await deleteAgentChannel(id);
+      if (epoch !== userEpochRef.current) return;
       setConfirmDel(null);
     } catch {
-      setChError(t('shell.make.channelsDeleteError'));
+      if (epoch === userEpochRef.current) setChError(t('shell.make.channelsDeleteError'));
     } finally {
-      setChBusy(false);
+      if (epoch === userEpochRef.current) setChBusy(false);
     }
   };
   const visibleChError = chError ?? (chLoadError ? t('shell.make.channelsLoadError') : null);
