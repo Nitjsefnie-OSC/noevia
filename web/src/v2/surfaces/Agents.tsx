@@ -1,5 +1,5 @@
 import { apiFetch } from '../../shared/api';
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   Archive,
   ArrowLeft,
@@ -34,6 +34,8 @@ import { TasksPanel } from './TasksPanel';
 import { EverythingFeed } from './EverythingFeed';
 
 import { WorkflowsSurface } from './Workflows';
+import { MissionsPage } from './Missions';
+import { NativeWorkflowsSurface } from './NativeWorkflows';
 import { go, goPath, useHashParts, useSubroute } from '../shell/routes';
 
 import { useAreas } from '../data/areas';
@@ -41,6 +43,7 @@ import { useActiveTasks } from '../data/active-tasks';
 import { useAgentsAvailable } from '../data/agents-availability';
 import { useAgentChannels } from '../data/agents-channels';
 import { useFeatureFlagState } from '../../shared/features/useFeatureFlags';
+import { SessionContext } from '../data/session';
 import { t, useT } from '../i18n';
 import { formatClock, formatMonthDay } from '../i18n/format';
 import '../i18n/agents';
@@ -769,9 +772,14 @@ export function AgentsSurface() {
   const channelState = useAgentChannels();
   // The Remote browser is offered only while the server reports it switched on.
   const remoteBrowser = useRemoteBrowserEnabled(useAgentsAvailable()) === true;
-  const { flags } = useFeatureFlagState();
+  const { flags, settled: flagsSettled } = useFeatureFlagState();
+  // Missions and tools: dark until the server lists the switch (data/missions-api.ts holds the contract).
+  // Administrators only, as the routes are.
+  const isAdmin = useContext(SessionContext)?.user.role === 'admin';
+  const missionsAvailable = isAdmin && flagsSettled && flags.agentMissions === true;
   const personasAvailable = useAreas().assistants;
-  const workflowsAvailable = flags.workspaceN8n === true;
+  const nativeWorkflows = flags.nativeWorkflows === true;
+  const workflowsAvailable = nativeWorkflows || flags.workspaceN8n === true;
   const liveRuns = useMemo(() => backend.runs.map((r) => ({ ...apiRunToUiTask(r), reason: backend.queuedReasons[r.id] ?? r.reason })), [backend.runs, backend.queuedReasons]);
   const liveFeedItems = useMemo(() => backend.feed.map(apiFeedToUiFeed), [backend.feed]);
 
@@ -782,10 +790,12 @@ export function AgentsSurface() {
   if (sub === 'workflows') {
     return (
       <SurfaceLayout title={t('agents.workflows.title')}>
-        <WorkflowsSurface />
+        {nativeWorkflows ? (flagsSettled ? <NativeWorkflowsSurface /> : null) : <WorkflowsSurface />}
       </SurfaceLayout>
     );
   }
+
+  if (sub === 'missions' && missionsAvailable) return <MissionsPage tool={hashParts[1]} sha={hashParts[2]} />;
 
   // #/agents/tasks/<run>: that run in full (every point of a brief, the whole result, its links, its timeline).
   const openRunId = sub === 'tasks' ? hashParts[1] : undefined;
@@ -902,6 +912,7 @@ export function AgentsSurface() {
           renderDiff={(diff) => <DiffBlock diff={diff} />}
           personasAvailable={personasAvailable}
           workflowsAvailable={workflowsAvailable}
+          missionsAvailable={missionsAvailable}
           activeChannel={activeChannel}
           channels={channelState.channels}
         />

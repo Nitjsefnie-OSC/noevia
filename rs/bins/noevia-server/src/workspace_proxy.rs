@@ -1036,6 +1036,9 @@ fn upstream_headers(
         HeaderValue::from_static(if https { "https" } else { "http" }),
     );
     if prefix == HERMES_PREFIX {
+        // #4041: request uncompressed upstream HTML so remote Google Fonts `<link>` tags can be
+        // stripped before reaching the browser (keeping `HERMES_CSP` strict).
+        out.remove(header::ACCEPT_ENCODING);
         out.insert(
             "x-forwarded-prefix",
             HeaderValue::from_static(HERMES_PREFIX),
@@ -1305,8 +1308,259 @@ pub async fn serve(
         workflow_page,
         manage_n8n_auth,
     );
+    if prefix == HERMES_PREFIX && rparts.status.is_success() && is_unencoded_html(&rparts.headers) {
+        let Ok(collected) = Limited::new(UpstreamBody::new(incoming, guard), HERMES_HTML_CAP)
+            .collect()
+            .await
+        else {
+            return deny(
+                StatusCode::BAD_GATEWAY,
+                "the workspace returned an unreadable page",
+            );
+        };
+        let bytes = collected.to_bytes();
+        if let Ok(html) = std::str::from_utf8(&bytes) {
+            let cleaned = strip_hermes_google_fonts(html);
+            if cleaned.len() != html.len() {
+                rparts
+                    .headers
+                    .insert(header::CONTENT_LENGTH, HeaderValue::from(cleaned.len()));
+                rparts.headers.remove(header::ETAG);
+            }
+            return Response::from_parts(rparts, Body::from(cleaned));
+        }
+        return Response::from_parts(rparts, Body::from(bytes));
+    }
+    if prefix == HERMES_PREFIX
+        && rparts.status.is_success()
+        && is_unencoded_js(&rparts.headers)
+        && within_cap(&rparts.headers, HERMES_JS_CAP)
+    {
+        let Ok(collected) = Limited::new(UpstreamBody::new(incoming, guard), HERMES_JS_CAP)
+            .collect()
+            .await
+        else {
+            return deny(
+                StatusCode::BAD_GATEWAY,
+                "the workspace returned an unreadable script",
+            );
+        };
+        let bytes = collected.to_bytes();
+        if let Ok(js) = std::str::from_utf8(&bytes) {
+            let cleaned = strip_hermes_js_google_fonts(js);
+            if cleaned.len() != js.len() {
+                rparts
+                    .headers
+                    .insert(header::CONTENT_LENGTH, HeaderValue::from(cleaned.len()));
+                rparts.headers.remove(header::ETAG);
+            }
+            return Response::from_parts(rparts, Body::from(cleaned));
+        }
+        return Response::from_parts(rparts, Body::from(bytes));
+    }
     let body = UpstreamBody::new(incoming, guard);
     Response::from_parts(rparts, Body::new(body))
+}
+
+/// Upper bound for buffering a proxied Hermes HTML shell to strip remote Google Fonts links (#4041).
+const HERMES_HTML_CAP: usize = 512 * 1024;
+/// Upper bound for buffering a proxied Hermes JS bundle to strip runtime Google Fonts URLs (#4041).
+const HERMES_JS_CAP: usize = 4 * 1024 * 1024;
+/// Maximum length of a single quoted Google Fonts URL literal rewritten in proxied Hermes JS.
+const HERMES_FONT_URL_MAX: usize = 1024;
+
+/// True when `Content-Length` is absent or does not exceed `cap`.
+fn within_cap(h: &HeaderMap, cap: usize) -> bool {
+    h.get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .is_none_or(|len| len <= cap)
+}
+
+/// True when the response is plain JavaScript without transport compression.
+fn is_unencoded_js(h: &HeaderMap) -> bool {
+    let js = h
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| {
+            ct.split(';').next().is_some_and(|mime| {
+                let mime = mime.trim();
+                mime.eq_ignore_ascii_case("application/javascript")
+                    || mime.eq_ignore_ascii_case("text/javascript")
+                    || mime.eq_ignore_ascii_case("application/x-javascript")
+            })
+        });
+    let encoded = h
+        .get(header::CONTENT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|e| {
+            let e = e.trim();
+            !e.is_empty() && !e.eq_ignore_ascii_case("identity")
+        });
+    js && !encoded
+}
+
+/// #4041 part 2: empties quoted `https://fonts.googleapis.com/...` and `https://fonts.gstatic.com/...`
+/// string literals in proxied Hermes JS chunks (e.g. `fontUrl:"https://fonts.googleapis.com/..."`
+/// in `backend-sync-*.js`) so runtime theme font loaders become no-ops and log zero CSP violations
+/// while `HERMES_CSP` stays unchanged.
+fn strip_hermes_js_google_fonts(js: &str) -> String {
+    const PREFIXES: &[&[u8]] = &[
+        b"https://fonts.googleapis.com",
+        b"http://fonts.googleapis.com",
+        b"https://fonts.gstatic.com",
+        b"http://fonts.gstatic.com",
+    ];
+    let bytes = js.as_bytes();
+    let has_any = bytes
+        .windows(20)
+        .any(|w| w.eq_ignore_ascii_case(b"fonts.googleapis.com"))
+        || bytes
+            .windows(17)
+            .any(|w| w.eq_ignore_ascii_case(b"fonts.gstatic.com"));
+    if !has_any {
+        return js.to_owned();
+    }
+    let mut out = String::with_capacity(js.len());
+    let mut last = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let Some(&quote) = bytes.get(i) else {
+            break;
+        };
+        if quote != b'"' && quote != b'\'' && quote != b'`' {
+            i += 1;
+            continue;
+        }
+        let url_start = i + 1;
+        let matched = PREFIXES.iter().find_map(|p| {
+            let end = url_start.checked_add(p.len())?;
+            let slice = bytes.get(url_start..end)?;
+            if !slice.eq_ignore_ascii_case(p) {
+                return None;
+            }
+            let next = bytes.get(end).copied();
+            if matches!(next, Some(b'/' | b'?') | None) || next == Some(quote) {
+                Some(end)
+            } else {
+                None
+            }
+        });
+        let Some(mut j) = matched else {
+            i += 1;
+            continue;
+        };
+        let limit = url_start
+            .saturating_add(HERMES_FONT_URL_MAX)
+            .min(bytes.len());
+        let mut valid = false;
+        while j < limit {
+            let Some(&b) = bytes.get(j) else {
+                break;
+            };
+            if b == quote {
+                valid = true;
+                break;
+            }
+            if b == b'\n' || b == b'\r' {
+                break;
+            }
+            if quote == b'`' && b == b'$' && bytes.get(j + 1) == Some(&b'{') {
+                break;
+            }
+            if b == b'\\' {
+                j = j.saturating_add(2);
+                continue;
+            }
+            j += 1;
+        }
+        if valid {
+            if let Some(before) = js.get(last..=i) {
+                out.push_str(before);
+            }
+            last = j;
+            i = j + 1;
+            continue;
+        }
+        i += 1;
+    }
+    if let Some(tail) = js.get(last..) {
+        out.push_str(tail);
+    }
+    out
+}
+
+/// True when the response is plain `text/html` without transport compression.
+fn is_unencoded_html(h: &HeaderMap) -> bool {
+    let html = h
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| {
+            ct.split(';')
+                .next()
+                .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/html"))
+        });
+    let encoded = h
+        .get(header::CONTENT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|e| {
+            let e = e.trim();
+            !e.is_empty() && !e.eq_ignore_ascii_case("identity")
+        });
+    html && !encoded
+}
+
+/// #4041: removes remote Google Fonts `<link ...>` tags (`fonts.googleapis.com` /
+/// `fonts.gstatic.com`) from proxied Hermes HTML so the dashboard makes zero third-party font
+/// requests and logs zero CSP violations against `style-src 'self' 'unsafe-inline'`.
+fn strip_hermes_google_fonts(html: &str) -> String {
+    let bytes = html.as_bytes();
+    let mut out = String::with_capacity(html.len());
+    let mut i = 0;
+    let mut last = 0;
+    while i < bytes.len() {
+        let is_link = bytes.get(i) == Some(&b'<')
+            && bytes
+                .get(i + 1..i + 5)
+                .is_some_and(|w| w.eq_ignore_ascii_case(b"link"))
+            && bytes.get(i + 5).is_some_and(u8::is_ascii_whitespace);
+        if is_link {
+            let mut j = i + 5;
+            let mut quote: Option<u8> = None;
+            while let Some(&b) = bytes.get(j) {
+                if let Some(q) = quote {
+                    if b == q {
+                        quote = None;
+                    }
+                } else if b == b'"' || b == b'\'' {
+                    quote = Some(b);
+                } else if b == b'>' {
+                    break;
+                }
+                j += 1;
+            }
+            if bytes.get(j) == Some(&b'>') {
+                let end = j + 1;
+                if let Some(tag) = html.get(i..end) {
+                    let lower = tag.to_ascii_lowercase();
+                    if lower.contains("fonts.googleapis.com") || lower.contains("fonts.gstatic.com")
+                    {
+                        if let Some(prefix) = html.get(last..i) {
+                            out.push_str(prefix);
+                        }
+                        last = end;
+                    }
+                }
+                i = end;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    if let Some(tail) = html.get(last..) {
+        out.push_str(tail);
+    }
+    out
 }
 
 async fn send_upstream(
@@ -1849,5 +2103,46 @@ mod tests {
             .observe_response(&clear_hdrs, Some("fresh-tok"))
             .await;
         assert!(bridge.state.lock().await.cookie.is_none());
+    }
+
+    #[test]
+    fn strip_hermes_google_fonts_removes_remote_font_links_only() {
+        let html = concat!(
+            "<!doctype html><head>",
+            "<link rel=\"preconnect\" href=\"https://fonts.googleapis.com\">",
+            "<LINK rel='preconnect' href='https://fonts.gstatic.com' crossorigin>",
+            "<link href=\"https://fonts.googleapis.com/css2?family=Courier+Prime:wght@400;700&display=swap\" rel=\"stylesheet\">",
+            "<link rel=\"stylesheet\" href=\"/app/hermes/assets/index.css\">",
+            "</head><body>ok</body>"
+        );
+        let cleaned = strip_hermes_google_fonts(html);
+        assert_eq!(
+            cleaned,
+            "<!doctype html><head><link rel=\"stylesheet\" href=\"/app/hermes/assets/index.css\"></head><body>ok</body>"
+        );
+        assert!(!HERMES_CSP.contains("fonts.googleapis.com"));
+        assert!(!HERMES_CSP.contains("fonts.gstatic.com"));
+    }
+
+    #[test]
+    fn strip_hermes_js_google_fonts_empties_font_urls_and_keeps_other_urls() {
+        let js = concat!(
+            "const rx=/['\"]/g;const themes=[",
+            "{id:\"classic\",fontUrl:\"https://fonts.googleapis.com/css2?family=Courier+Prime:wght@400;700&display=swap\"},",
+            "{id:\"mono\",fontUrl:'https://fonts.googleapis.com/css2?family=JetBrains+Mono&display=swap'},",
+            "{id:\"serif\",fontUrl:`https://fonts.googleapis.com/css2?family=Newsreader`},",
+            "{id:\"static\",fontUrl:\"https://fonts.gstatic.com/s/inter/v18/a.woff2\"},",
+            "{id:\"market\",url:\"https://nousresearch.github.io/hermes/plugins.json\",note:\"https://example.com/?ref=fonts.googleapis.com\"}",
+            "];"
+        );
+        let cleaned = strip_hermes_js_google_fonts(js);
+        assert!(!cleaned.contains("https://fonts.googleapis.com"));
+        assert!(!cleaned.contains("https://fonts.gstatic.com"));
+        assert!(cleaned.contains("fontUrl:\"\""));
+        assert!(cleaned.contains("fontUrl:''"));
+        assert!(cleaned.contains("fontUrl:``"));
+        assert!(cleaned.contains("https://nousresearch.github.io/hermes/plugins.json"));
+        assert!(cleaned.contains("https://example.com/?ref=fonts.googleapis.com"));
+        assert!(!HERMES_CSP.contains("fonts.googleapis.com"));
     }
 }

@@ -369,6 +369,10 @@ const RUN_COLS: &str =
     "id,user_id,trig,kind,state,channel,title,created_at,started_at,ended_at,model,\
 tokens_in,tokens_out,tool_calls,error_code,reason,archived";
 
+/// An archived run's feed items leave the feed and the unread count with it; unarchiving brings them back.
+const FEED_NOT_ARCHIVED: &str = "NOT EXISTS (SELECT 1 FROM runs WHERE runs.id=feed_items.run_id \
+AND runs.user_id=feed_items.user_id AND runs.archived=1)";
+
 fn run_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<Run> {
     Ok(Run {
         id: r.get(0)?,
@@ -1054,7 +1058,7 @@ impl Store {
         self.with(|c| {
             let mut stmt = c.prepare(&format!(
                 "SELECT {FEED_COLS} FROM feed_items WHERE user_id=?1 AND dismissed_at IS NULL \
-                 AND (?2 IS NULL OR channel=?2) AND (?3 IS NULL OR created_at<?3) \
+                 AND (?2 IS NULL OR channel=?2) AND (?3 IS NULL OR created_at<?3) AND {FEED_NOT_ARCHIVED} \
                  ORDER BY created_at DESC, id DESC LIMIT ?4"
             ))?;
             let rows = stmt.query_map(params![user, channel, before, limit], feed_of)?;
@@ -1078,7 +1082,7 @@ impl Store {
     pub fn counts(&self, user: &str) -> Result<(i64, i64, i64)> {
         self.with(|c| {
             let unread = c.query_row(
-                "SELECT COUNT(*) FROM feed_items WHERE user_id=?1 AND read_at IS NULL AND dismissed_at IS NULL",
+                &format!("SELECT COUNT(*) FROM feed_items WHERE user_id=?1 AND read_at IS NULL AND dismissed_at IS NULL AND {FEED_NOT_ARCHIVED}"),
                 [user],
                 |r| r.get(0),
             )?;
@@ -1100,7 +1104,7 @@ impl Store {
     pub fn feed_since(&self, user: &str, since: i64) -> Result<Vec<FeedItem>> {
         self.with(|c| {
             let mut stmt = c.prepare(&format!(
-                "SELECT {FEED_COLS} FROM feed_items WHERE user_id=?1 AND created_at>=?2 AND dismissed_at IS NULL \
+                "SELECT {FEED_COLS} FROM feed_items WHERE user_id=?1 AND created_at>=?2 AND dismissed_at IS NULL AND {FEED_NOT_ARCHIVED} \
                  ORDER BY created_at DESC LIMIT 50"
             ))?;
             let rows = stmt.query_map(params![user, since], feed_of)?;
@@ -1539,6 +1543,33 @@ impl Store {
                 meta: msg.meta.clone(),
                 created_at: now,
             })
+        })
+    }
+
+    /// A run's later reply in a conversation. A channel deleted since the request gets nothing, so a
+    /// new channel of the same name does not start with it. True when the message was stored.
+    pub fn add_feed_reply(&self, user: &str, msg: NewFeedMessage<'_>, now: i64) -> Result<bool> {
+        let id = format!("fm_{}", new_id());
+        let meta_json = msg.meta.to_string();
+        self.with(|conn| {
+            let n = conn.execute(
+                "INSERT INTO agent_feed_messages(id, user_id, channel, role, body, action, run_id, target_channel, meta_json, created_at) \
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10 \
+                 WHERE ?3 = '' OR EXISTS(SELECT 1 FROM agent_channels WHERE user_id = ?2 AND name = ?3)",
+                rusqlite::params![
+                    id,
+                    user,
+                    msg.channel,
+                    msg.role,
+                    msg.body,
+                    msg.action,
+                    msg.run_id,
+                    msg.target_channel,
+                    meta_json,
+                    now,
+                ],
+            )?;
+            Ok(n > 0)
         })
     }
 

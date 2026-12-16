@@ -1,15 +1,13 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useActiveTasks } from '../data/active-tasks';
-import { Bot, Cpu, ExternalLink, FolderKanban, LayoutGrid, ListChecks, MoreHorizontal, Search, Users, Workflow, X } from 'lucide-react';
+import { Bot, Cpu, ExternalLink, FolderKanban, LayoutGrid, ListChecks, MoreHorizontal, Search, Settings, Users, Workflow, X } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Button } from '../components/ui/button';
 import { useIsMobile, useIsTablet } from '../lib/use-mobile';
 import { useKeyboardOpen } from '../lib/use-keyboard-open';
 import { usePref } from '../lib/persist';
 import { TooltipProvider } from '../components/ui/tooltip';
-import { Sheet, SheetClose, SheetContent, SheetDescription, SheetTitle } from '../components/ui/sheet';
-import { Drawer, DrawerContent, DrawerDescription, DrawerTitle } from '../components/ui/drawer';
-import { ScrollArea } from '../components/ui/scroll-area';
+import { Drawer, DrawerClose, DrawerContent, DrawerDescription, DrawerTitle } from '../components/ui/drawer';
 import { ProfileButton, Rail, RailList, RailPrimary, SURFACE_META } from './Rail';
 import { CommandPalette, openPalette } from './CommandPalette';
 import { railModeOf } from './rail-mode';
@@ -46,6 +44,7 @@ const EngineSurface = lazyNamed(() => import('../surfaces/Engine'), 'EngineSurfa
 const SpacesSurface = lazyNamed(() => import('../surfaces/Spaces'), 'SpacesSurface');
 const AssistantsSurface = lazyNamed(() => import('../surfaces/Assistants'), 'AssistantsSurface');
 const MakeSurface = lazyNamed(() => import('../surfaces/Make'), 'MakeSurface');
+const NativeWorkflowsPage = lazyNamed(() => import('../surfaces/NativeWorkflows'), 'NativeWorkflowsPage');
 const SettingsPage = lazyNamed(() => import('./SettingsPage'), 'SettingsPage');
 import { useRadioGroupKeys } from '../lib/radio-keys';
 const ActiveTasksBanner = lazyNamed(() => import('../components/ActiveTasksBanner'), 'ActiveTasksBanner');
@@ -78,6 +77,14 @@ function AgentsRoute() {
   return settled ? <AgentsOff /> : null;
 }
 
+/** #/workflows: Noevia's own workflows where the server offers them (it says so only to administrators), else why not. */
+export function WorkflowsRoute() {
+  const { flags, settled } = useFeatureFlagState();
+  // Not from the cached paint: the page asks for the workflows as soon as it mounts.
+  if (!settled) return null;
+  return flags.nativeWorkflows === true ? <NativeWorkflowsPage /> : <WorkflowsRouteOff />;
+}
+
 function SurfaceView({ surface }: { surface: Surface }) {
   switch (surface) {
     case 'agents': return <AgentsRoute />;
@@ -89,7 +96,7 @@ function SurfaceView({ surface }: { surface: Surface }) {
     case 'assistants': return <AssistantsSurface />;
     case 'make': return <MakeSurface />;
     case 'code': return <CodeRouteOff />;
-    case 'workflows': return <WorkflowsRouteOff />;
+    case 'workflows': return <WorkflowsRoute />;
     default: return <ChatSurface />;
   }
 }
@@ -128,9 +135,8 @@ export function AppShell() {
   // One rule for the switch, the rail and the phone bar: the mode above. A page that belongs to no mode (Settings, Engine) keeps the mode you were in, so opening
   // Settings from Agents keeps the Agents rail (L38-008).
   const railMode = railModeOf(switchMode);
-  // M1 (T2): the phone's drawer button and title name what the drawer holds in this mode (Agents: tasks, runs and Stop all; Chat: chats and projects; Diary: journal and files).
-  const historyLabel = railMode === 'agents' ? t(MODE_LABEL.agent) : railMode === 'diary' ? surfaceLabel(t, 'diary') : t('shell.openHistory');
-  const historyHint = t(railMode === 'agents' ? 'shell.sheetDescriptionAgents' : railMode === 'diary' ? 'shell.sheetDescriptionDiary' : 'shell.sheetDescription');
+  // On a phone there is no sidebar: More holds the mode's list, and says so to a screen reader.
+  const modeListHint = t(railMode === 'agents' ? 'shell.sheetDescriptionAgents' : railMode === 'diary' ? 'shell.sheetDescriptionDiary' : 'shell.sheetDescription');
   const onAgentsHome = surface === 'agents' && !activeApp;
   const homeHref = !agentsProbed || canOpenAgent ? '#/agents' : '#/chat';
   const aiProbed = useAiProbeSettled();
@@ -180,7 +186,6 @@ export function AppShell() {
     setEngineDrawerOpenState((v) => !v);
   }, []);
   const activeTasks = useActiveTasks();
-  const [historyOpen, setHistoryOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const layoutState = useLayout();
   const { layout } = layoutState;
@@ -198,7 +203,7 @@ export function AppShell() {
       const cmd = hashCommand(window.location.hash);
       if (!cmd) return;
       window.location.replace('#/chat');
-      setRailCollapsed(false); requestArchivedList(); if (isMobile) setHistoryOpen(true);
+      setRailCollapsed(false); requestArchivedList(); if (isMobile) setMoreOpen(true);
     };
     run();
     window.addEventListener('hashchange', run);
@@ -290,8 +295,6 @@ export function AppShell() {
     isTablet,
     inspectorOpen: small ? smallInspector : inspectorOpen,
     setInspectorOpen: (open) => (small ? setSmallInspector(open) : setInspectorOpen(open)),
-    openHistory: () => setHistoryOpen(true),
-    historyLabel,
     openSettings: (category) => openSettingsPage(category),
     closeSettings: () => closeSettingsPage(),
     layout,
@@ -299,7 +302,7 @@ export function AppShell() {
     engineDrawerOpen,
     setEngineDrawerOpen,
     toggleEngineDrawer,
-  }), [isMobile, isTablet, small, smallInspector, inspectorOpen, setInspectorOpen, layout, layoutState.setLayout, historyLabel, engineDrawerOpen, setEngineDrawerOpen, toggleEngineDrawer]);
+  }), [isMobile, isTablet, small, smallInspector, inspectorOpen, setInspectorOpen, layout, layoutState.setLayout, engineDrawerOpen, setEngineDrawerOpen, toggleEngineDrawer]);
 
   return (
     <TooltipProvider delayDuration={300} disableHoverableContent>
@@ -416,86 +419,78 @@ export function AppShell() {
         <CommandPalette />
 
         {isMobile && (
-          <>
-            <Sheet open={historyOpen} onOpenChange={setHistoryOpen}>
-              <SheetContent side="left" close={false}>
-                {/* #357: the rail header's Search button does not exist on a phone, so the drawer carries its own. It asks the chat list below
-                    (the same filter field Ctrl/Cmd+K opens) to show and focus its field. L31: title, Search and Close share one bar row, centred on one line. */}
-                <div className="history-head">
-                  <SheetTitle className="min-w-0 flex-1 truncate p-0 text-base font-semibold">{historyLabel}</SheetTitle>
-                  <button type="button" className="icon-btn min-h-touch min-w-touch" aria-label={t('rail.searchChats')} data-rail-search onClick={() => { setHistoryOpen(false); openPalette(); }}><Search className="i" strokeWidth={1.75} /></button>
-                  <SheetClose className="icon-btn" aria-label={t('common.close')}><X className="i" strokeWidth={1.75} /></SheetClose>
-                </div>
-                <SheetDescription>{historyHint}</SheetDescription>
-                <ScrollArea className="flex-1 px-2" data-history-rows="">
-                  {/* The same rail as on a desktop: the mode's primary action and list. The modes themselves are in the bottom bar. */}
-                  <RailPrimary mode={railMode} collapsed={false} onNavigate={() => setHistoryOpen(false)} />
-                  <RailList mode={railMode} surface={navSurface} collapsed={false} rail={layout.rail} agentNav={{ recent: layout.agentRecent }} onNavigate={() => setHistoryOpen(false)} stopFirst />
-                </ScrollArea>
-                <div className="history-foot border-t border-border p-3"><ProfileButton collapsed={false} onSettings={() => { setHistoryOpen(false); openSettingsPage(); }} /></div>
-              </SheetContent>
-            </Sheet>
-            <Drawer open={moreOpen} onOpenChange={setMoreOpen}>
-              <DrawerContent>
+          <Drawer open={moreOpen} onOpenChange={setMoreOpen}>
+            <DrawerContent>
+              {/* The phone's one menu (there is no sidebar): pages and apps as tiles, then this mode's list, with the account pinned below. */}
+              <div className="more-head">
                 <DrawerTitle className="more-title">{t('shell.nav.more')}</DrawerTitle>
-                <DrawerDescription>{t('shell.moreDescription')}</DrawerDescription>
-                {/* L31: an inset grouped list (iOS settings style): one 16 px left edge for the title, the group labels and every row. */}
-                <div className="more-sheet" data-more-sheet="">
+                <button type="button" className="icon-btn min-h-touch min-w-touch" aria-label={t('rail.searchChats')} data-rail-search onClick={() => { setMoreOpen(false); openPalette(); }}><Search className="i" strokeWidth={1.75} /></button>
+                <DrawerClose className="icon-btn min-h-touch min-w-touch" aria-label={t('common.close')}><X className="i" strokeWidth={1.75} /></DrawerClose>
+              </div>
+              <DrawerDescription>{t('shell.moreDescription')}. {modeListHint}</DrawerDescription>
+              <div className="more-sheet" data-more-sheet="">
+                <div className="more-scroll">
+                  <div className="more-tiles">
                   {/* The workspace row (Noevia | Hermes | n8n) lives here on a phone, where the top of the screen has no room for it (E-9). */}
                   {visibleWorkspaces(health).length > 0 && (
                     <>
-                      <div className="more-label">{t('shell.more.apps')}</div>
-                      <div className="more-group" data-more-workspaces="">
+                      <div className="contents" data-more-workspaces="">
                         {visibleWorkspaces(health).map((w) => (w.id === 'noevia' ? (
                           // The logo is a real link home (#3984): on a phone it lives here, with the apps. A plain tap from an open app comes back to Noevia; modified clicks open home natively.
-                          <a key={w.id} href={homeHref} data-more-workspace={w.id} data-workspace={w.id} data-brand-home="" aria-label={t('shell.nav.homeLink')} aria-current={activeApp ? undefined : 'page'} className="more-row"
+                          <a key={w.id} href={homeHref} data-more-workspace={w.id} data-workspace={w.id} data-brand-home="" aria-label={t('shell.nav.homeLink')} aria-current={activeApp ? undefined : 'page'} className="more-row more-tile"
                             onClick={(e) => {
                               if (!(e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0)) { if (activeApp) { e.preventDefault(); pickWorkspace('noevia'); } setMoreOpen(false); }
                             }}>
-                            <NoeviaMark className="i workspace-mark" /> {w.name}
+                            <NoeviaMark className="i workspace-mark" /> <span>{w.name}</span>
                           </a>
                         ) : (
-                          <button key={w.id} type="button" data-more-workspace={w.id} aria-current={(activeApp ?? 'noevia') === w.id ? 'page' : undefined} className="more-row"
+                          <button key={w.id} type="button" data-more-workspace={w.id} aria-current={(activeApp ?? 'noevia') === w.id ? 'page' : undefined} className="more-row more-tile"
                             onClick={() => { pickWorkspace(w.id); setMoreOpen(false); }}>
-                            {w.id === 'hermes' ? <Bot className="i" strokeWidth={1.75} /> : <Workflow className="i" strokeWidth={1.75} />} {w.name}
+                            {w.id === 'hermes' ? <Bot className="i" strokeWidth={1.75} /> : <Workflow className="i" strokeWidth={1.75} />} <span>{w.name}</span>
                           </button>
                         )))}
-                        {/* The header's "Open in a new tab" link is not drawn on a phone, so an open app keeps it here, where the app list is. */}
-                        {activeApp && (
-                          <a data-more-new-tab="" href={WORKSPACES.find((w) => w.id === activeApp)?.path} target="_blank" rel="noopener" className="more-row" onClick={() => setMoreOpen(false)}>
-                            <ExternalLink className="i" strokeWidth={1.75} /> {t('shell.workspaces.newTab')}
-                          </a>
-                        )}
                       </div>
                     </>
                   )}
-                  <div className="more-label">{t('shell.more.workspace')}</div>
-                  <div className="more-group">
-                    {surfaceVisible('projects', facts) && (
-                      <button type="button" className="more-row" onClick={() => { go('projects'); setMoreOpen(false); }}>
-                        <FolderKanban className="i" strokeWidth={1.75} /> {surfaceLabel(t, 'projects')}
-                      </button>
-                    )}
-                    {surfaceVisible('assistants', facts) && (
-                      <button type="button" className="more-row" onClick={() => { go('assistants'); setMoreOpen(false); }}>
-                        <Users className="i" strokeWidth={1.75} /> {surfaceLabel(t, 'assistants')}
-                      </button>
-                    )}
-                    <button type="button" className="more-row" data-more-page="make" onClick={() => { go('make'); setMoreOpen(false); }}>
-                      <LayoutGrid className="i" strokeWidth={1.75} /> {t('shell.make.title')}
+                  {surfaceVisible('projects', facts) && (
+                    <button type="button" className="more-row more-tile" data-more-page="projects" aria-current={navSurface === 'projects' ? 'page' : undefined} onClick={() => { go('projects'); setMoreOpen(false); }}>
+                      <FolderKanban className="i" strokeWidth={1.75} /> <span>{surfaceLabel(t, 'projects')}</span>
                     </button>
-                  </div>
-                  <div className="more-label">{t('shell.more.app')}</div>
-                  <div className="more-group">
-                    <button type="button" className="more-row" data-more-engine onClick={() => { setMoreOpen(false); setEngineDrawerOpen(true); }}>
-                      <Cpu className="i" strokeWidth={1.75} /> {surfaceLabel(t, 'engine')}
+                  )}
+                  {surfaceVisible('assistants', facts) && (
+                    <button type="button" className="more-row more-tile" data-more-page="assistants" aria-current={navSurface === 'assistants' ? 'page' : undefined} onClick={() => { go('assistants'); setMoreOpen(false); }}>
+                      <Users className="i" strokeWidth={1.75} /> <span>{surfaceLabel(t, 'assistants')}</span>
                     </button>
+                  )}
+                  <button type="button" className="more-row more-tile" data-more-page="make" aria-current={navSurface === 'make' ? 'page' : undefined} onClick={() => { go('make'); setMoreOpen(false); }}>
+                    <LayoutGrid className="i" strokeWidth={1.75} /> <span>{t('shell.make.title')}</span>
+                  </button>
+                  <button type="button" className="more-row more-tile" data-more-engine aria-current={navSurface === 'engine' ? 'page' : undefined} onClick={() => { setMoreOpen(false); setEngineDrawerOpen(true); }}>
+                    <Cpu className="i" strokeWidth={1.75} /> <span>{surfaceLabel(t, 'engine')}</span>
+                  </button>
+                  {/* The sheet's description promises settings, so it has a tile of its own, not only the profile menu below. */}
+                  <button type="button" className="more-row more-tile" data-more-page="settings" aria-current={navSurface === 'settings' ? 'page' : undefined} onClick={() => { setMoreOpen(false); openSettingsPage(); }}>
+                    <Settings className="i" strokeWidth={1.75} /> <span>{t('common.settings')}</span>
+                  </button>
                   </div>
-                  <div className="more-group more-account"><ProfileButton collapsed={false} onSettings={() => { setMoreOpen(false); openSettingsPage(); }} /></div>
+                  {/* The header's "Open in a new tab" link is not drawn on a phone, so an open app keeps it here, under the app tiles. */}
+                  {activeApp && (
+                    <div className="more-group more-newtab">
+                      <a data-more-new-tab="" href={WORKSPACES.find((w) => w.id === activeApp)?.path} target="_blank" rel="noopener" className="more-row" onClick={() => setMoreOpen(false)}>
+                        <ExternalLink className="i" strokeWidth={1.75} /> {t('shell.workspaces.newTab')}
+                      </a>
+                    </div>
+                  )}
+                  {/* The same list as the desktop sidebar: the mode's primary action and its list. Make is already a tile, and Stop all agents comes first, where it is seen without scrolling. */}
+                  <div className="more-mode" data-more-mode={railMode}>
+                    <RailPrimary mode={railMode} collapsed={false} onNavigate={() => setMoreOpen(false)} />
+                    <RailList mode={railMode} surface={navSurface} collapsed={false} rail={layout.rail} agentNav={{ recent: layout.agentRecent }} onNavigate={() => setMoreOpen(false)} sheet />
+                  </div>
                 </div>
-              </DrawerContent>
-            </Drawer>
-          </>
+                <div className="more-foot"><ProfileButton collapsed={false} onSettings={() => { setMoreOpen(false); openSettingsPage(); }} /></div>
+              </div>
+            </DrawerContent>
+          </Drawer>
         )}
 
       </ShellContext.Provider>

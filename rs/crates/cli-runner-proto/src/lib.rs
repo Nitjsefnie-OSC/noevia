@@ -242,6 +242,10 @@ pub struct Facts {
     pub email: Option<String>,
     pub checked_at: Option<i64>,
     pub login_id: Option<String>,
+    /// Whether this runner can run owner-started turns for this CLI. A runner from before the field says no, so a web
+    /// front newer than the runner image never offers a turn the runner would refuse.
+    #[serde(default)]
+    pub turns: bool,
 }
 
 /// The runner's refusals (web maps each to the contract's status and code).

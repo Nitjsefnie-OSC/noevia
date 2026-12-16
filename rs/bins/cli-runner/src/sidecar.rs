@@ -346,12 +346,20 @@ pub async fn request(
 
 /// Reads the next body line (at most [`MAX_EVENT_LINE`] bytes; a longer one is skipped whole). `None` at the end.
 pub async fn next_line(r: &mut BufReader<UnixStream>) -> std::io::Result<Option<Vec<u8>>> {
+    next_line_max(r, MAX_EVENT_LINE).await
+}
+
+/// [`next_line`] for any reader, with the longest line kept.
+pub async fn next_line_max(
+    r: &mut (impl tokio::io::AsyncBufRead + Unpin),
+    max: usize,
+) -> std::io::Result<Option<Vec<u8>>> {
     let mut buf = Vec::new();
     let mut too_long = false;
     loop {
         let mut chunk = Vec::new();
         let n = (&mut *r)
-            .take(u64::try_from(MAX_EVENT_LINE + 1).unwrap_or(u64::MAX))
+            .take(u64::try_from(max + 1).unwrap_or(u64::MAX))
             .read_until(b'\n', &mut chunk)
             .await?;
         if n == 0 {
@@ -364,7 +372,7 @@ pub async fn next_line(r: &mut BufReader<UnixStream>) -> std::io::Result<Option<
         let ended = chunk.last() == Some(&b'\n');
         if !too_long {
             buf.extend_from_slice(&chunk);
-            if buf.len() > MAX_EVENT_LINE + 1 {
+            if buf.len() > max + 1 {
                 too_long = true;
                 buf.clear();
             }

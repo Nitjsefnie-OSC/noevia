@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useRef, useState, type MouseEvent } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import {
   ArrowDown, CalendarDays, Check, Cloud, ChevronLeft, ChevronRight, Copy, Info, Lightbulb, Pencil, PenLine, Play, RotateCcw, Square, Wrench, type LucideIcon,
 } from 'lucide-react';
@@ -42,7 +42,7 @@ import { ScrollArea } from '../components/ui/scroll-area';
 import { Textarea } from '../components/ui/textarea';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../components/ui/collapsible';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
-import { go, useSubroute } from '../shell/routes';
+import { go, useFreshChatNonce, useSubroute } from '../shell/routes';
 import { ShellContext, useShell } from '../shell/shell-context';
 import { useSession } from '../data/session';
 import { fetchHealth, fetchInstalledModels } from '../../shared/api';
@@ -65,6 +65,14 @@ const SUGGESTION_ICON: Record<(typeof STARTERS)[number]['icon'], LucideIcon> = {
   explain: Lightbulb, write: PenLine, week: CalendarDays,
 };
 
+/** The mark wakes once per page load: not on every visit to a new chat, nor when the greeting is shown again after typing on a phone. */
+let markWoke = false;
+function Greet({ className, children }: { className: string; children: ReactNode }) {
+  const [wake, setWake] = useState(() => !markWoke);
+  useEffect(() => { markWoke = true; }, []);
+  return <div className={className} data-wake={wake ? '' : undefined} onAnimationEnd={() => setWake(false)}>{children}</div>;
+}
+
 /** What a person sees on the chat home: generic starters. */
 export const STARTERS = [
   { id: 's1', icon: 'explain', text: 'chat.starter.explain' },
@@ -73,11 +81,14 @@ export const STARTERS = [
 ] as const;
 
 function greeting(t: Translate, name: string) {
-  const h = new Date().getHours();
-  if (h < 5 || h >= 22) return t('chat.greeting.lateNight');
-  if (h < 12) return t('chat.greeting.morning', { name });
-  if (h < 18) return t('chat.greeting.afternoon', { name });
-  return t('chat.greeting.evening', { name });
+  const now = new Date();
+  const h = now.getHours();
+  // Two lines for each part of the day, swapping by date: it changes between days, never between two looks at the page.
+  const other = now.getDate() % 2 === 0;
+  if (h < 5 || h >= 22) return t(other ? 'chat.greeting.lateNightAlt' : 'chat.greeting.lateNight', { name });
+  if (h < 12) return t(other ? 'chat.greeting.morningAlt' : 'chat.greeting.morning', { name });
+  if (h < 18) return t(other ? 'chat.greeting.afternoonAlt' : 'chat.greeting.afternoon', { name });
+  return t(other ? 'chat.greeting.eveningAlt' : 'chat.greeting.evening', { name });
 }
 
 function CopyButton({ text, label }: { text: string; label?: string }) {
@@ -315,7 +326,7 @@ function AssistantMessage({ m, prev, last, chat, project, resetModel, contextLim
           {last && <Button size="sm" variant="secondary" onClick={() => chat.retry(m.id)}><RotateCcw /> {t('chat.retry')}</Button>}
         </div>
       )}
-      {live && !m.content && !m.reasoning && <p role="status" data-kept-running={m.keptRunning ? 'true' : undefined} data-queue={m.queue ? m.queue.state : undefined} className="text-sm text-fg-subtle animate-pulse motion-reduce:animate-none">{replyWaitLine(t, m) || t('chat.waitingModel')}</p>}
+      {live && !m.content && !m.reasoning && !m.routePending && <p role="status" data-kept-running={m.keptRunning ? 'true' : undefined} data-queue={m.queue ? m.queue.state : undefined} className="text-sm text-fg-subtle animate-pulse motion-reduce:animate-none">{replyWaitLine(t, m) || t('chat.waitingModel')}</p>}
       {m.content && (m.error ? <div className="whitespace-pre-wrap break-words text-prose text-fg">{m.content}</div> : <div dir="auto" className="break-words text-prose text-fg"><MarkdownPreview text={m.content} autolink /></div>)}
       {/* web#301: the reply so far of a turn the server is still writing; the saved reply replaces it when it lands. */}
       {live && m.keptRunning && m.content && <p data-kept-running="true" className="text-sm text-fg-subtle animate-pulse">{t('chat.keptRunning')}</p>}
@@ -471,11 +482,12 @@ export function ChatSurface() {
   const { user } = useSession();
   const { chats, projects, loaded, refresh } = useWorkspace();
   const sub = useSubroute();
+  const freshChatNonce = useFreshChatNonce();
   const [freshId, setFreshId] = useState(uid);
   // A new session started from a chat that is too long to save more of keeps its project.
   const [fresh, setFresh] = useState<{ chatId: string; projectId: string | null } | null>(null);
   const keepFresh = useRef(false);
-  useEffect(() => { if (!sub) { if (keepFresh.current) keepFresh.current = false; else setFreshId(uid()); } }, [sub]);
+  useEffect(() => { if (!sub) { if (keepFresh.current) keepFresh.current = false; else setFreshId(uid()); } }, [sub, freshChatNonce]);
   const chatId = sub || freshId;
   const freshHere = fresh && fresh.chatId === chatId ? fresh : null;
   // C23: a new chat that has no address yet keeps its half-typed message under one shared key.
@@ -715,10 +727,10 @@ export function ChatSurface() {
         <div className="min-h-0 flex-1 overflow-y-auto">
           <div className="chat-home group/home" onMouseDown={keepMessageFocus}>
             <div className="chat-home-body">
-              <div className="greet max-md:group-has-[textarea:focus]/home:hidden">
+              <Greet className="greet max-md:group-has-[textarea:focus]/home:hidden">
                 <NoeviaMark className="logo" />
                 <h1 className="display">{greeting(t, user.displayName || user.username)}</h1>
-              </div>
+              </Greet>
               {noModel && (
                 <p role="status" className="-mt-2 text-center text-sm text-fg-muted">
                   {t('chat.noModel')}{' '}

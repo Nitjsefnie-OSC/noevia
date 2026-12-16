@@ -376,9 +376,11 @@ export function PrivacyPane({ onOpenData }: { onOpenData?: () => void } = {}) {
           </Row>
         )}
       </Section>
-      <Section title={t('settingsPage.yourData')} hint={t('settings.privacy.dataHint')}>
+      {/* No heading of its own: "Your data" is the section below. */}
+      <div className="flex flex-col gap-2">
+        <p className="text-xs text-fg-subtle">{t('settings.privacy.dataHint')}</p>
         {onOpenData && <Button variant="secondary" className="self-start" onClick={onOpenData}>{t('settings.privacy.openData')}</Button>}
-      </Section>
+      </div>
       {status && <p role="status" className="text-xs text-fg-muted">{status}</p>}
     </>
   );

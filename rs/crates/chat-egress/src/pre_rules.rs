@@ -119,7 +119,7 @@ fn rules() -> Option<&'static Rules> {
             record: re(
                 r"(?i)\b(?:my|his|her|their)\s{1,3}(?:medical\s{1,3}(?:records?|history)|diagnosis)\b",
             )?,
-            chat_context: re(r"\bcowork-chat-context-c-\d{10,16}-[a-z0-9]{1,8}/")?,
+            chat_context: re(r"\bcowork-chat-context-(?:c-)?\d{10,16}-[a-z0-9]{1,8}/")?,
             data_uri: re(r"(?i)\bdata:image/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}")?,
         })
     })

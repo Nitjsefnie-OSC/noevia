@@ -48,6 +48,7 @@ const provider = (cli, over = {}) => ({
  *  login's `exit` and `status`. `status` is `{ t, provider }`. `rawStatus` replaces the status event for one test. */
 function runner({ flag = true, list404 = false, rows = {}, busy = 0, retryAfter = '1', timeoutMs = 0, existing = null } = {}) {
   const st = {
+    listed: [],
     rows: { claude: provider('claude', rows.claude), agy: provider('agy', rows.agy), freebuff: provider('freebuff', rows.freebuff) },
     busy, login: null, streams: [], inputs: [], loginPosts: [], eventUrls: [], attaches: [], resizes: [], line: '',
   };
@@ -89,7 +90,7 @@ function runner({ flag = true, list404 = false, rows = {}, busy = 0, retryAfter 
   }
   const handler = (rel, method, body) => {
     if (rel === '/api/features') return { flags: { aiPane: true, aiProviders: true, cliSignIn: flag } };
-    if (rel === '/api/providers') return { providers: [] };
+    if (rel === '/api/providers') return { providers: st.listed };
     if (rel.startsWith('/api/providers/status')) return { providers: [] };
     if (rel === '/api/providers/drivers') return { drivers: [] };
     if (rel === '/api/cli-providers' && method === 'GET') return list404 ? json({ error: 'not found' }, 404) : { providers: Object.values(st.rows) };
@@ -261,6 +262,19 @@ test('member: Sign in starts the login, links only the claude.ai address, sends 
     assert.equal(d.q('[data-cli-use-next]')?.textContent,
       "You're signed in. Chatting with your Claude account here is coming in the next update.");
     assert.equal(d.qa('button').some((b) => /^Use\b/.test(b.textContent.trim())), false, 'no dead Use button');
+  });
+});
+
+test('signed in and listed in the model picker: the line says where to pick the account, not that it is coming', async () => {
+  const r = runner({ rows: { claude: { state: 'signed_in' }, agy: { state: 'signed_in' } } });
+  r.st.listed = [{ id: 'claude-cli', kind: 'claude-cli', label: 'Claude (your subscription)' }];
+  await withDom(server, { role: 'member', hash: '#/ai', handler: r.handler }, async (d) => {
+    await openPane(d);
+    const line = (cli) => d.q(`[data-cli-row="${cli}"] [data-cli-use-next]`)?.textContent;
+    await soon(d, () => /choose it under/.test(line('claude') ?? ''), 'the Claude line points at the picker');
+    assert.equal(line('claude'),
+      "You're signed in. To chat with your Claude account, open a project, tap the model button and choose it under “Where the model runs”.");
+    assert.match(line('agy'), /coming in the next update\.$/, 'an account the picker does not offer keeps the old line');
   });
 });
 

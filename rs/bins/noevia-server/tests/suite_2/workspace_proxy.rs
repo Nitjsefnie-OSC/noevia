@@ -1973,3 +1973,139 @@ async fn n8n_auto_login_skips_trailing_slash_login_and_percent_encoded_exclusion
         );
     }
 }
+
+#[tokio::test]
+async fn hermes_html_strips_google_fonts_without_loosening_csp() {
+    let data = tempfile::tempdir().unwrap();
+    seed(data.path());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let hermes_addr = listener.local_addr().unwrap();
+    let saw_accept_encoding: Arc<Mutex<Option<String>>> = Arc::default();
+    let saw_ae = Arc::clone(&saw_accept_encoding);
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            let saw_ae = Arc::clone(&saw_ae);
+            tokio::spawn(async move {
+                let svc = hyper::service::service_fn(move |r: Request<Incoming>| {
+                    let saw_ae = Arc::clone(&saw_ae);
+                    async move {
+                        *saw_ae.lock().unwrap() = r
+                            .headers()
+                            .get("accept-encoding")
+                            .and_then(|v| v.to_str().ok())
+                            .map(str::to_string);
+                        let req_path = r.uri().path().to_string();
+                        let _ = r.into_body().collect().await;
+                        if req_path.ends_with(".js") {
+                            let js = concat!(
+                                "const themes=[",
+                                "{id:\"a\",fontUrl:\"https://fonts.googleapis.com/css2?family=Inter&display=swap\"},",
+                                "{id:\"b\",url:\"https://nousresearch.github.io/hermes/plugins.json\"}",
+                                "];"
+                            );
+                            return Ok::<_, std::convert::Infallible>(
+                                Response::builder()
+                                    .status(200)
+                                    .header("content-type", "application/javascript; charset=utf-8")
+                                    .header("content-length", js.len().to_string())
+                                    .body(Full::new(Bytes::from_static(js.as_bytes())))
+                                    .unwrap(),
+                            );
+                        }
+                        let html = concat!(
+                            "<!doctype html><html><head>",
+                            "<link rel=\"preconnect\" href=\"https://fonts.googleapis.com\">",
+                            "<link rel=\"preconnect\" href=\"https://fonts.gstatic.com\" crossorigin>",
+                            "<link href=\"https://fonts.googleapis.com/css2?family=Courier+Prime:wght@400;700&display=swap\" rel=\"stylesheet\">",
+                            "<link rel=\"stylesheet\" href=\"/app/hermes/assets/index.css\">",
+                            "</head><body><div id=\"root\">Hermes</div></body></html>"
+                        );
+                        Ok::<_, std::convert::Infallible>(
+                            Response::builder()
+                                .status(200)
+                                .header("content-type", "text/html; charset=utf-8")
+                                .header("content-length", html.len().to_string())
+                                .body(Full::new(Bytes::from_static(html.as_bytes())))
+                                .unwrap(),
+                        )
+                    }
+                });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(hyper_util::rt::TokioIo::new(stream), svc)
+                    .await;
+            });
+        }
+    });
+
+    let front = front_with(data.path(), None, Some(hermes_addr)).await;
+    let r = call(
+        front,
+        "GET",
+        "/app/hermes/",
+        &[("cookie", ADMIN), ("accept-encoding", "gzip, br")],
+    )
+    .await;
+    assert_eq!(r.0, 200);
+    assert_eq!(
+        first(&r, "content-security-policy"),
+        HERMES_CSP_EXPECTED,
+        "CSP must never be loosened"
+    );
+    assert!(
+        !r.2.contains("fonts.googleapis.com"),
+        "remote Google Fonts stylesheet must be stripped: {}",
+        r.2
+    );
+    assert!(
+        !r.2.contains("fonts.gstatic.com"),
+        "remote Google Fonts preconnect must be stripped: {}",
+        r.2
+    );
+    assert!(
+        r.2.contains("/app/hermes/assets/index.css"),
+        "local stylesheet link must stay intact: {}",
+        r.2
+    );
+    assert!(
+        r.2.contains("<div id=\"root\">Hermes</div>"),
+        "page body must stay intact"
+    );
+    assert!(
+        saw_accept_encoding.lock().unwrap().is_none(),
+        "upstream HTML request should avoid compressed transfer so Google Fonts links can be stripped"
+    );
+
+    // #4041 part 2: lazy JS chunks (e.g. backend-sync-*.js) also have runtime Google Fonts URLs emptied.
+    let js_res = call(
+        front,
+        "GET",
+        "/app/hermes/assets/backend-sync-abc123.js",
+        &[("cookie", ADMIN), ("accept-encoding", "gzip, br")],
+    )
+    .await;
+    assert_eq!(js_res.0, 200);
+    assert_eq!(
+        first(&js_res, "content-security-policy"),
+        HERMES_CSP_EXPECTED
+    );
+    assert!(
+        !js_res.2.contains("fonts.googleapis.com"),
+        "proxied JS chunk must not carry remote Google Fonts URLs: {}",
+        js_res.2
+    );
+    assert!(
+        js_res.2.contains("fontUrl:\"\""),
+        "fontUrl literal should be emptied to valid JS: {}",
+        js_res.2
+    );
+    assert!(
+        js_res
+            .2
+            .contains("https://nousresearch.github.io/hermes/plugins.json"),
+        "other URLs in proxied JS must stay intact: {}",
+        js_res.2
+    );
+}

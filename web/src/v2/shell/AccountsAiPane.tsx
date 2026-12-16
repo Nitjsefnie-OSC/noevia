@@ -17,14 +17,14 @@ import { formatClock } from '../i18n/format';
 import { canStartSignIn } from '../lib/cli-provider-status';
 import { engineMachines, machineName } from '../lib/engine-machines';
 import { cn } from '../lib/utils';
-import { useHarnesses } from '../surfaces/AgentHarnesses';
 import { CliProviderCards, useCliProviders } from '../surfaces/CliProviders';
-import { AgentProvidersCard, harnessStatus } from './AgentProvidersCard';
+import { AgentProvidersCard } from './AgentProvidersCard';
 import { ConnectorsSection } from './ConnectorsSection';
 import { Later, lazyNamed } from './lazy';
 import { ProvidersSection } from './ProvidersSection';
 import { SettingCard, SettingRow } from './settings-ui';
 import { StorageSection } from './StorageSection';
+import { isSignInRow } from '../../shared/slots-api';
 
 const AccountPane = lazyNamed(() => import('./SettingsPanes'), 'AccountPane');
 const EnginePane = lazyNamed(() => import('./SettingsPanes'), 'EnginePane');
@@ -39,9 +39,9 @@ const PRIMARY_SIGNIN_CLIS: readonly {
   { cli: 'codex', key: 'ai.accounts.short.codex' },
 ];
 
-/** User-added, connected API providers for the summary line: not the built-in default or managed rows, not chatgpt-oauth, not switched off. */
+/** User-added, connected API providers for the summary line: not the built-in default or managed rows, not a subscription sign-in, not switched off. */
 export const countUserApiProviders = (rows: readonly Provider[]): number =>
-  rows.filter((p) => p.kind !== 'chatgpt-oauth' && !p.isDefault && !p.managed && p.enabled !== false).length;
+  rows.filter((p) => !isSignInRow(p) && !p.isDefault && !p.managed && p.enabled !== false).length;
 
 function CollapsibleSection({
   id,
@@ -111,7 +111,8 @@ export function AccountsAiPane({
   const { user } = useSession();
   const isAdmin = user.role === 'admin';
   const cli = useCliProviders(true);
-  const [harnessesState, retryHarnesses] = useHarnesses();
+  // Counted by the card once it has been opened: a closed section asks the server nothing.
+  const [readyHarnesses, setReadyHarnesses] = useState<number | null>(null);
 
   const [triggerSignIn, setTriggerSignIn] = useState<CliName | null>(null);
   const [quickNote, setQuickNote] = useState<string | null>(null);
@@ -172,7 +173,6 @@ export function AccountsAiPane({
   const recheck = async () => {
     setBusy(true);
     setQuickNote(null);
-    retryHarnesses();
     await Promise.all([cli.reload(), loadSummaries()]);
     setCheckedAt(Date.now());
     setBusy(false);
@@ -227,9 +227,6 @@ export function AccountsAiPane({
     ? t('settings.accountsAi.connectorsConnected')
     : t('settings.accountsAi.connectorsDefault');
 
-  const readyHarnesses = harnessesState.kind === 'ready'
-    ? harnessesState.harnesses.filter((h) => harnessStatus(h).tone === 'ready').length
-    : null;
   const agentProvidersSummary =
     readyHarnesses === null
       ? t('settings.accountsAi.agentsDefault')
@@ -382,7 +379,7 @@ export function AccountsAiPane({
           open={Boolean(openSections['agent-providers'])}
           onToggle={() => toggleSection('agent-providers')}
         >
-          <AgentProvidersCard refresh={checkedAt} />
+          <AgentProvidersCard refresh={checkedAt} onReady={setReadyHarnesses} />
         </CollapsibleSection>
 
         {isAdmin && (

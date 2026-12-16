@@ -8,6 +8,7 @@ import {
   CornerDownRight,
   FileText,
   Hash,
+  History,
   ListChecks,
   MicOff,
   Paperclip,
@@ -95,6 +96,7 @@ export interface EverythingFeedProps {
   renderDiff: (diff: AgentHomeDiff) => ReactNode;
   personasAvailable?: boolean;
   workflowsAvailable?: boolean;
+  missionsAvailable?: boolean;
   /** When set, strictly scopes this feed, session turns, and composer to the isolated `#channel`. */
   activeChannel?: AgentChannel | null;
   /** Known user channels so `Everything` can render clickable inline `#channel` links. */
@@ -494,6 +496,7 @@ export function EverythingFeed({
   renderDiff,
   personasAvailable = false,
   workflowsAvailable = false,
+  missionsAvailable = false,
   activeChannel = null,
   channels = [],
 }: EverythingFeedProps) {
@@ -561,6 +564,15 @@ export function EverythingFeed({
     };
   }, [activeChannel?.id, activeChannel?.name, loadMessages]);
 
+  // A finished run arrives as a new feed card on a poll; its reply is read with it.
+  const feedKey = feedItems.map((f) => f.id).join('|');
+  const feedKeyRef = useRef(feedKey);
+  useEffect(() => {
+    if (feedKeyRef.current === feedKey) return;
+    feedKeyRef.current = feedKey;
+    void loadMessages(activeChannel);
+  }, [feedKey, loadMessages]);
+
   // Reset cached scope state when a channel is deleted so recreating a channel with the same slug starts clean.
   useEffect(() => {
     const validScopes = new Set(['__everything__', ...channels.map((c) => `channel:${c.id}`)]);
@@ -619,7 +631,7 @@ export function EverythingFeed({
   const [confirmPause, setConfirmPause] = useState(false);
   const [dismissError, setDismissError] = useState<string | null>(null);
 
-  const [registry, retryHarnesses] = useHarnesses();
+  const [registry, retryHarnesses] = useHarnesses(plusOpen);
   const choices = registry.kind === 'ready' ? registry.harnesses : [];
   const taskHarnessOk = (id: string) => id === 'auto';
   const selectedHarness = choices.find((h) => h.id === provider && taskHarnessOk(h.id) && h.available && (h.signedIn || h.localEndpoint));
@@ -928,6 +940,11 @@ export function EverythingFeed({
                   <NoeviaMark data-agent-mark="" className="size-6 text-fg" />
                   <h1 className="sr-only">{t('agents.title')}</h1>
                   <BriefingScheduleLine />
+                  {missionsAvailable && (
+                    <Button type="button" size="sm" variant="ghost" data-missions-link="" onClick={() => go('agents', 'missions')}>
+                      <History className="size-3.5" aria-hidden /> {t('agents.missions.title')}
+                    </Button>
+                  )}
                 </header>
               )}
 
@@ -1003,6 +1020,27 @@ export function EverythingFeed({
                             {t('agents.feed.inspectRun')}
                           </a>
                         )}
+                      </div>
+                    )}
+
+                    {entry.kind === 'agent-result' && (
+                      <div
+                        data-feed-card={entry.failed ? 'agent-failed' : 'agent-done'}
+                        role="status"
+                        className="flex w-full flex-col items-start gap-1 rounded-2xl bg-surface px-5 py-3.5 text-sm text-fg-muted"
+                      >
+                        <span className="font-medium text-fg">
+                          {entry.failed ? t('agents.feed.taskFailed') : t('agents.feed.taskDone')}
+                        </span>
+                        {entry.body && <bdi className="max-w-full break-words">{entry.body}</bdi>}
+                        <a
+                          href={`#/agents/tasks/${encodeURIComponent(entry.runId)}`}
+                          data-draft-open-task=""
+                          onClick={(ev) => { ev.preventDefault(); onTask(entry.runId); }}
+                          className="inline-flex items-center font-medium text-brand underline underline-offset-2 hover:text-fg phone:min-h-touch"
+                        >
+                          {t('agents.draft.openTask')}
+                        </a>
                       </div>
                     )}
 
@@ -1232,6 +1270,17 @@ export function EverythingFeed({
                     >
                       <Users className="size-4 text-fg-muted" aria-hidden />
                       <span>{surfaceLabel(t, 'assistants')}</span>
+                    </button>
+                  )}
+                  {missionsAvailable && (
+                    <button
+                      type="button"
+                      data-agent-card="missions"
+                      onClick={() => { setPlusOpen(false); go('agents', 'missions'); }}
+                      className="flex min-h-8 phone:min-h-touch items-center gap-2 rounded-md px-2 py-1 text-left text-sm text-fg hover:bg-hover"
+                    >
+                      <History className="size-4 text-fg-muted" aria-hidden />
+                      <span>{t('agents.missions.title')}</span>
                     </button>
                   )}
                   {workflowsAvailable && (

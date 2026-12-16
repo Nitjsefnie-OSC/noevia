@@ -40,13 +40,16 @@ type ListState =
   | { kind: 'error' }
   | { kind: 'ready'; harnesses: Harness[] };
 
-/** Reads the harness registry once the `codeHarness` switch is known. Off, a 404 or a 405 all mean "not on this server": no fake list. */
-export function useHarnesses(): [ListState, () => void] {
+/** Reads the harness registry the first time `wanted` is true (a list is about to be shown) and the `codeHarness` switch is known, so a
+ *  page that only offers a picker asks nothing. Off, a 404 or a 405 all mean "not on this server": no fake list. */
+export function useHarnesses(wanted = true): [ListState, () => void] {
   const flag = useFeature('codeHarness');
   const [state, setState] = useState<ListState>({ kind: 'loading' });
   const [attempt, setAttempt] = useState(0);
+  const [asked, setAsked] = useState(wanted);
+  if (wanted && !asked) setAsked(true);
   useEffect(() => {
-    if (!flag.known) return;
+    if (!asked || !flag.known) return;
     if (!flag.on) { setState({ kind: 'missing' }); return; }
     let live = true;
     setState({ kind: 'loading' });
@@ -54,7 +57,7 @@ export function useHarnesses(): [ListState, () => void] {
       .then((harnesses) => { if (live) setState({ kind: 'ready', harnesses }); })
       .catch((err) => { if (live) setState(isHarnessesMissing(err) ? { kind: 'missing' } : { kind: 'error' }); });
     return () => { live = false; };
-  }, [flag.known, flag.on, attempt]);
+  }, [asked, flag.known, flag.on, attempt]);
   return [state, () => setAttempt((n) => n + 1)];
 }
 

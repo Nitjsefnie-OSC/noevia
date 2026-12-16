@@ -252,3 +252,22 @@ test('Chat and Diary remain talk-only and never import Agents background task di
     assert.doesNotMatch(src, /EverythingFeed|TasksPanel|startTaskRun/, `${name} must remain talk-only`);
   }
 });
+
+test('noevia#4039: a task reply stays out of the way of its result card and speaks when the card is gone', async () => {
+  await withDom(server, { role: 'admin', hash: '#/agents' }, async (d) => {
+    const { buildEverythingTimeline } = await d.ssr('/src/v2/surfaces/everything-feed-model.ts');
+    const done = { id: 'fm_done', channel: '', role: 'agent', body: 'Three things to do.', action: 'task_done', runId: 'r9', createdAt: now };
+    const card = { id: 'f9', kind: 'update', runId: 'r9', channel: 'tasks', createdAt: now, title: 'Weekly', body: 'Three things to do.', links: [], readAt: null, dismissedAt: null, when: '' };
+    const notice = { ...card, id: 'f8', createdAt: now - 60_000, title: 'Task delayed: no model loaded' };
+    const kinds = (feed, messages) => buildEverythingTimeline(feed, [], () => '', messages).map((e) => e.kind);
+
+    assert.deepEqual(kinds([card], [done]), ['feed']);
+    // An earlier notice of the same run is not the result, and neither is a dismissed card.
+    assert.deepEqual(kinds([notice], [done]), ['feed', 'agent-result']);
+    assert.deepEqual(kinds([{ ...card, dismissedAt: now }], [done]), ['agent-result']);
+    const failed = buildEverythingTimeline([], [], () => '', [{ ...done, action: 'task_failed' }])[0];
+    assert.equal(failed.kind, 'agent-result');
+    assert.equal(failed.failed, true);
+    assert.equal(failed.runId, 'r9');
+  });
+});

@@ -332,11 +332,11 @@ test('the shell and the chat home are written in the account language, the langu
       assert.ok(d.byText('*', 'Noch keine Chats'), 'the empty list says so in German');
       // Chat home: the composer.
       const box = d.q('textarea');
-      assert.equal(box.getAttribute('placeholder'), 'Wie kann ich dir heute helfen?');
+      assert.equal(box.getAttribute('placeholder'), 'Woran arbeiten wir?');
       assert.equal(box.getAttribute('aria-label'), 'Nachricht');
       assert.ok(d.q('[aria-label="Senden"]'), 'the send button');
       assert.ok(d.q('[aria-label="Anhängen"]') || d.q('[aria-label="Dateien oder Bilder anhängen"]'), 'attach');
-      assert.ok(d.byText('li', 'Erkläre mir etwas einfach'), 'a starter, in German');
+      assert.ok(d.byText('li', 'Entwirr etwas mit mir'), 'a starter, in German');
       assert.deepEqual(rawKeys(d), [], 'no raw key in German');
 
       // Settings is a page that replaces the chat, so the rail (which stays) is what shows the language change in place.
@@ -375,7 +375,7 @@ test('the shell and the chat home are written in the account language, the langu
       // Back in the chat (Esc leaves the page), the composer is in the chosen language too.
       await d.act(async () => { d.w.document.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
       await d.waitFor(() => !d.q('[data-settings-page]') && d.q('textarea'), { what: 'the chat home after leaving Settings' });
-      assert.equal(d.q('textarea').getAttribute('placeholder'), 'How can I help you today?');
+      assert.equal(d.q('textarea').getAttribute('placeholder'), 'What are we working on?');
     });
   } finally { await lang.restore(); }
 });
@@ -401,7 +401,7 @@ test('a language that cannot be saved goes back to the previous one', async () =
       assert.equal(d.q('select[aria-label="Interface language"]').value, 'en-GB');
       await d.act(async () => { d.w.document.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
       await d.waitFor(() => !d.q('[data-settings-page]') && d.q('textarea'), { what: 'the chat home after leaving Settings' });
-      assert.equal(d.q('textarea').getAttribute('placeholder'), 'How can I help you today?', 'back in English');
+      assert.equal(d.q('textarea').getAttribute('placeholder'), 'What are we working on?', 'back in English');
     });
   } finally { await lang.restore(); }
 });
@@ -417,13 +417,13 @@ test('the chat composer changes language in place, on the same textarea, when th
       await d.settle(300);
       // Settings is a page that replaces the chat, so the language is changed here the way the chooser does (the local preference), with chat still mounted.
       const box = d.q('textarea');
-      assert.equal(box.getAttribute('placeholder'), 'Wie kann ich dir heute helfen?');
+      assert.equal(box.getAttribute('placeholder'), 'Woran arbeiten wir?');
       assert.equal(await lang.reg.whenReady('nb-NO', 8000), true);
       await d.act(async () => { lang.prefs.applyPreferencesLocally({ locale: 'nb-NO' }); });
       await d.settle(300);
       assert.equal(d.q('textarea'), box, 'the same textarea node, no remount');
       assert.equal(box.isConnected, true);
-      assert.equal(box.getAttribute('placeholder'), 'Hvordan kan jeg hjelpe deg i dag?');
+      assert.equal(box.getAttribute('placeholder'), 'Hva jobber vi med?');
     });
   } finally { await lang.restore(); }
 });
@@ -486,7 +486,7 @@ const PHASE_B_SCREENS = [
   // Projects: the list, a project page (instructions, memory, skills, files) and the three tabs.
   { name: 'ProjectsSurface', module: '/src/v2/surfaces/Projects.tsx', workspace: true, handler: workspaceStub, keys: ['projects.lib.yours', 'projects.lib.archived', 'projects.lib.search', 'projects.lib.chats.other'] },
   { name: 'ProjectsSurface', module: '/src/v2/surfaces/Projects.tsx', workspace: true, hash: '#/projects/p1', handler: workspaceStub, keys: ['projects.cards.instructions', 'projects.cards.instrHint', 'projects.cards.onlyYou', 'projects.cards.memHint', 'projects.files.title', 'projects.files.none', 'projects.skill.title', 'projects.skill.intro', 'projects.home.chats', 'projects.home.noChats'] },
-  { name: 'CodeTab', module: '/src/v2/surfaces/ProjectCode.tsx', workspace: true, props: { project: KITCHEN, initial: CODE_STATE, canAct: true }, handler: EMPTY, role: 'admin', keys: ['projects.code.title', 'projects.code.intro', 'projects.code.repository', 'projects.code.sandboxNet', 'projects.code.mayDo', 'projects.action.edit_file', 'projects.code.startTask', 'projects.code.noTasks'] },
+  { name: 'CodeTab', module: '/src/v2/surfaces/ProjectCode.tsx', workspace: true, props: { project: KITCHEN, initial: CODE_STATE, canAct: true }, handler: EMPTY, role: 'admin', keys: ['projects.code.title', 'projects.code.intro', 'projects.code.repository', 'projects.code.sandboxNone', 'projects.code.mayDo', 'projects.action.edit_file', 'projects.code.startTask', 'projects.code.noTasks'] },
   { name: 'CodeTab', label: 'CodeTab (member, read-only)', module: '/src/v2/surfaces/ProjectCode.tsx', workspace: true, props: { project: KITCHEN, initial: CODE_STATE, canAct: false }, handler: EMPTY, role: 'member', keys: ['projects.code.title', 'projects.code.repository', 'projects.code.onlyAdminActs', 'projects.code.noTasksMember'] },
   { name: 'ResearchTab', module: '/src/v2/surfaces/ProjectResearch.tsx', workspace: true, props: { project: KITCHEN, initial: { available: true, reason: null, budget: { maxWebCalls: 20, maxMs: 600000, resultsPerQuery: 5 }, jobs: [] } }, handler: EMPTY, role: 'admin', keys: ['projects.research.title', 'projects.research.intro', 'projects.research.whatFind', 'projects.research.draftFirst', 'projects.research.noJobs', 'projects.research.limits'] },
   { name: 'BrowserTab', module: '/src/v2/surfaces/ProjectBrowser.tsx', workspace: true, props: { project: KITCHEN, initial: { available: true, network: true, networkState: 'ready', tasks: [] } }, handler: EMPTY, role: 'admin', keys: ['projects.browser.title', 'projects.browser.intro', 'projects.code.sites', 'projects.browser.sitesHint', 'projects.browser.open', 'projects.browser.noTasks'] },
@@ -591,8 +591,10 @@ const CONVERTED = [
   { file: 'surfaces/Spaces.tsx' }, { file: 'surfaces/SpacePageEditor.tsx' }, { file: 'surfaces/space-parts.tsx' }, { file: 'lib/spaces-model.ts' },
   { file: 'surfaces/Assistants.tsx' }, { file: 'surfaces/AssistantForm.tsx' }, { file: 'lib/assistants-model.ts' },
   { file: 'data/open-approvals.ts' }, { file: 'genui/Renderer.tsx' },
-  { file: 'surfaces/Ai.tsx' }, { file: 'surfaces/SlotEditor.tsx' }, { file: 'surfaces/AddProviderDialog.tsx' }, { file: 'surfaces/ProviderDetail.tsx' }, { file: 'surfaces/EngineHealth.tsx' }, { file: 'surfaces/AiModels.tsx' }, { file: 'surfaces/ModelLibrary.tsx' }, { file: 'components/AiBusyPill.tsx' }, { file: 'lib/queue-words.ts' }, { file: 'components/DownloadsTray.tsx' }, { file: 'lib/provider-status.ts', registeredBy: 'surfaces/Ai.tsx' }, { file: 'surfaces/CliProviders.tsx' },
+  { file: 'surfaces/Ai.tsx' }, { file: 'surfaces/SlotEditor.tsx' }, { file: 'surfaces/AddProviderDialog.tsx' }, { file: 'surfaces/ProviderDetail.tsx' }, { file: 'surfaces/EngineHealth.tsx' }, { file: 'surfaces/AiModels.tsx' }, { file: 'surfaces/ModelLibrary.tsx' }, { file: 'components/AiBusyPill.tsx' }, { file: 'lib/queue-words.ts' }, { file: 'components/DownloadsTray.tsx' }, { file: 'lib/provider-status.ts', registeredBy: 'surfaces/Ai.tsx' }, { file: 'surfaces/CliProviders.tsx' }, { file: 'surfaces/EngineSubscriptions.tsx' },
   { file: 'surfaces/Workflows.tsx' },
+  { file: 'surfaces/Missions.tsx' }, { file: 'surfaces/MissionsDrawer.tsx' },
+  { file: 'surfaces/NativeWorkflows.tsx' }, { file: 'surfaces/NativeWorkflowTriggers.tsx' },
 ];
 
 test('converted files hold no English sentence in JSX text, text attributes, status setters or plainError fallbacks (the rule behind phases B and C)', () => {
