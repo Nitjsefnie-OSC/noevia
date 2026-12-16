@@ -530,7 +530,12 @@ fn a_self_test_cannot_read_the_runners_memory() {
     sandbox.write(
         "spy",
         "selftest.sh",
-        "if head -c1 /proc/$PPID/environ >/dev/null 2>&1; then echo readable; exit 1; fi\n",
+        // Each read works on the test itself first, or a missing tool would look like a wall.
+        "head -c1 /proc/self/environ >/dev/null && ls /proc/self/fd >/dev/null && (exec 3</proc/self/mem) || exit 1\n\
+         [ -e /proc/$PPID/environ ] || exit 1\n\
+         if head -c1 /proc/$PPID/environ >/dev/null 2>&1; then echo environ; exit 1; fi\n\
+         if ls /proc/$PPID/fd >/dev/null 2>&1; then echo fd; exit 1; fi\n\
+         if (exec 3</proc/$PPID/mem) 2>/dev/null; then echo mem; exit 1; fi\n",
     );
     sandbox.write("spy", ".reason", "look at the runner");
     vault.pass();

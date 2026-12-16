@@ -112,9 +112,13 @@ pub fn run_ready_jobs(
 }
 
 /// A test runs as the runner's user. Non-dumpable, the runner's memory, environment and open
-/// files are closed to it, so it cannot plant code that would outlive its own job.
+/// files are closed to it, so it cannot plant code that would outlive its own job. The runner
+/// calls this before it reads anything, and [`run_ready_jobs`] again before it runs anything.
+///
+/// # Errors
+/// When the process cannot be made non-dumpable; always outside Linux.
 #[cfg(target_os = "linux")]
-fn shield() -> io::Result<()> {
+pub fn shield() -> io::Result<()> {
     use rustix::process::{set_dumpable_behavior, DumpableBehavior};
     Ok(set_dumpable_behavior(DumpableBehavior::NotDumpable)?)
 }
@@ -202,8 +206,12 @@ fn adopt_orphans() -> io::Result<()> {
     ))
 }
 
+/// Without a way to shield the runner no agent code is run at all.
+///
+/// # Errors
+/// Always.
 #[cfg(not(target_os = "linux"))]
-fn shield() -> io::Result<()> {
+pub fn shield() -> io::Result<()> {
     adopt_orphans()
 }
 

@@ -25,13 +25,19 @@ It starts a disposable project with a synthetic gateway and gate, so it uses no 
 ## Before automatic approval is switched on
 
 1. `test-walls.sh` prints `WALLS: PASS` on the machine that will run the sandbox.
-2. `attest.py --container <sandbox> --tools-dir <dir> --gateway <host:port> --gate <host:port>
-   --sandbox-image <image@sha256> --proxy-image <image@sha256> --proxy-sha256 <digest of the built binary>` prints
+2. `attest.py --container <sandbox> --tools-dir <dir> --sandbox-image <image@sha256>
+   --gateway <host:port> --gate <host:port> --outer-network <name> [--outer-peer <container> ...]
+   --proxy-image <image@sha256> --proxy-sha256 <digest of the built binary>` prints
    `walls: ok` for the running sandbox. It inspects the sandbox and the proxy: images, environment
    (an allowlist), mounts, networks, limits, the proxy's program, the gateway and gate it is set to
    and, through the proxy, its token's scopes and whether the gate behaves as the inference gate
-   (its health, the owner flag for this token, refusals without it). It checks the gateway's
-   address, not who answers there; the gate check catches a stand-in, not a deliberate imitation.
+   (its health, the owner flag for this token, refusals without it). So that a name cannot be
+   pointed elsewhere, no container may set extra hosts, DNS options or links, the proxy's way out
+   must be `--outer-network` holding exactly the `--outer-peer` containers (none when the gateway
+   and gate run outside Docker), and the sandbox may not answer to their names. Images are checked
+   by the digest the running image carries, so pull them by digest; a local build has none.
+   It does not prove who answers at the gateway's address; the gate check catches a stand-in, not a
+   deliberate imitation.
 3. A security review has read both outputs.
 
 Automatic approval stays **off** until then; nothing in this folder switches it on.
@@ -40,8 +46,8 @@ Automatic approval stays **off** until then; nothing in this folder switches it 
 
 Agent-written self-tests run in the `tester` container of `compose.keeper.yaml`, never in the
 keeper. `test-runner-walls.sh` (with `SK_BINARY`) proves its walls with synthetic jobs, and
-`attest.py --runner <tester> --jobs-dir <dir> --results-dir <dir> --keeper-sha256 <digest>` checks
-the running one. Both are needed, like the two checks above, before automatic approval.
+`attest.py --runner <tester> --jobs-dir <dir> --results-dir <dir> --keeper-sha256 <digest>
+--sandbox-image <image@sha256>` checks the running one. Both are needed, like the two checks above, before automatic approval.
 
 ## What these walls do not allow yet
 

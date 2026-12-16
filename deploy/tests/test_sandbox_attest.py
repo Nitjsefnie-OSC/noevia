@@ -16,6 +16,7 @@ SPEC.loader.exec_module(attest)
 TOOLS = "/srv/sandbox/tools"
 IMAGE = "registry.example/base@sha256:" + "a" * 64
 DIGEST = "b" * 64
+REPO_DIGESTS = ["registry.example/base@sha256:" + "a" * 64]
 IMAGE_ENV = ["PATH=/usr/bin:/bin", "PYTHON_VERSION=3.13.0", "NODE_OPTIONS=--x"]
 URL = "http://model-proxy-inner:8790"
 HARDENED = {
@@ -27,8 +28,9 @@ HARDENED = {
 }
 GOOD = {
     "Id": "me",
+    "Name": "/p-sandbox-1",
     "Image": "sha256:synthetic",
-    "Config": {"User": "10000:10000", "Env": [
+    "Config": {"User": "10000:10000", "Image": IMAGE, "Env": [
         "HOME=/tmp", f"OPENAI_BASE_URL={URL}/v1", "OPENAI_API_KEY=none", f"HTTP_PROXY={URL}",
         f"HTTPS_PROXY={URL}", "NO_PROXY=model-proxy-inner", "PATH=/usr/bin:/bin", "PYTHON_VERSION=3.13.0",
     ]},
@@ -41,6 +43,7 @@ NETWORK = {
     "Options": {"com.docker.network.bridge.inhibit_ipv4": "true"},
     "Containers": {"me": {"Name": "p-sandbox-1"}, "peer": {"Name": "p-model-proxy-1"}},
 }
+OUTER = {"Containers": {"peer": {"Name": "p-model-proxy-1"}}}
 PROXY = {
     "Id": "peer",
     "Config": {
@@ -60,6 +63,12 @@ PROXY = {
 }
 
 
+def with_image(value, image):
+    value = copy.deepcopy(value)
+    value["Config"]["Image"] = image
+    return value
+
+
 def mount(source, target):
     return lambda c, n: c["Mounts"].append({"Type": "bind", "Source": source, "Destination": target})
 
@@ -70,6 +79,10 @@ def host(key, value):
 
 def env(entry):
     return lambda c, n: c["Config"]["Env"].append(entry)
+
+
+def alias(name):
+    return lambda c, n: c["NetworkSettings"]["Networks"]["p_inner"].__setitem__("Aliases", [name])
 
 
 WEAKENINGS = {
@@ -95,6 +108,15 @@ WEAKENINGS = {
     "a device": host("Devices", [{"PathOnHost": "/dev/dri"}]),
     "a published port": host("PortBindings", {"80/tcp": [{}]}),
     "host network": host("NetworkMode", "host"),
+    "an extra host": host("ExtraHosts", ["gateway:203.0.113.9"]),
+    "another resolver": host("Dns", ["203.0.113.9"]),
+    "a search domain": host("DnsSearch", ["example"]),
+    "resolver options": host("DnsOptions", ["ndots:9"]),
+    "a link": host("Links", ["/x:/p-sandbox-1/gateway"]),
+    "a network link": lambda c, n: c["NetworkSettings"]["Networks"]["p_inner"].__setitem__("Links", ["x:gate"]),
+    "the gateway's name": alias("Gateway."),
+    "the gate's name": alias("gate"),
+    "named as the gate": lambda c, n: c.__setitem__("Name", "/gate"),
     "docker socket": mount("/var/run/docker.sock", "/var/run/docker.sock"),
     "diary mount": mount("/var/lib/noevia-diary", "/diary"),
     "secrets mount": mount("/srv/secrets", "/run/secrets"),
@@ -136,6 +158,12 @@ PROXY_WEAKENINGS = {
     "a third network": lambda p: p["NetworkSettings"]["Networks"].__setitem__("bridge", {}),
     "privileged": lambda p: p["HostConfig"].__setitem__("Privileged", True),
     "writable root": lambda p: p["HostConfig"].__setitem__("ReadonlyRootfs", False),
+    "an extra host": lambda p: p["HostConfig"].__setitem__("ExtraHosts", ["gateway:203.0.113.9"]),
+    "another resolver": lambda p: p["HostConfig"].__setitem__("Dns", ["203.0.113.9"]),
+    "a search domain": lambda p: p["HostConfig"].__setitem__("DnsSearch", ["example"]),
+    "resolver options": lambda p: p["HostConfig"].__setitem__("DnsOptions", ["ndots:9"]),
+    "a link": lambda p: p["HostConfig"].__setitem__("Links", ["/x:/p-model-proxy-1/gateway"]),
+    "another way out": lambda p: p["NetworkSettings"].__setitem__("Networks", {"p_inner": {}, "bridge": {}}),
     "another gateway": lambda p: p["Config"]["Env"].__setitem__(1, "SMP_GATEWAY=stub:8000"),
     "a second gateway": lambda p: p["Config"]["Env"].append("SMP_GATEWAY=stub:8000"),
     "no gateway": lambda p: p["Config"]["Env"].pop(1),
@@ -148,6 +176,7 @@ PROXY_WEAKENINGS = {
 RUNNER = {
     "State": {"Running": True, "Restarting": False},
     "Config": {
+        "Image": IMAGE,
         "User": "10000:10000", "Entrypoint": [attest.KEEPER_BINARY, "test-runner"], "Cmd": None,
         "Env": ["SK_JOBS=/jobs", "SK_RESULTS=/results", "SK_SCRATCH=/tmp", "PATH=/usr/bin:/bin"],
     },
@@ -180,16 +209,21 @@ RUNNER_WEAKENINGS = {
 }
 
 
-def runner(value, mounted=DIGEST):
-    return attest.check_runner(value, "/srv/jobs", "/srv/results", DIGEST, mounted, IMAGE_ENV)
+def runner(value, mounted=DIGEST, image=IMAGE, digests=REPO_DIGESTS):
+    return attest.check_runner(value, "/srv/jobs", "/srv/results", DIGEST, mounted, image, digests, IMAGE_ENV)
 
 
-def sandbox(container, network):
-    return attest.check(container, {"p_inner": network}, TOOLS, IMAGE_ENV)
+def sandbox(container, network, image=IMAGE, digests=REPO_DIGESTS):
+    return attest.check(
+        container, {"p_inner": network}, TOOLS, image, digests, IMAGE_ENV,
+        upstream=("gateway:8000", "gate:11445"),
+    )
 
 
-def peer(proxy, image=IMAGE, digest=DIGEST, mounted=DIGEST, gateway="gateway:8000", gate="gate:11445"):
-    return attest.check_proxy(proxy, "p_inner", image, digest, mounted, gateway, gate, IMAGE_ENV)
+def peer(proxy, image=IMAGE, digest=DIGEST, mounted=DIGEST, digests=REPO_DIGESTS):
+    return attest.check_proxy(
+        proxy, "p_inner", "p_outer", image, digest, mounted, "gateway:8000", "gate:11445", digests, IMAGE_ENV
+    )
 
 
 class AttestTest(unittest.TestCase):
@@ -223,46 +257,80 @@ class AttestTest(unittest.TestCase):
                 self.assertTrue(runner(value), name)
         self.assertTrue(runner(copy.deepcopy(RUNNER), mounted="d" * 64), "another binary")
 
-    def test_a_pinned_sandbox_image(self):
-        def seen(configured, wanted):
-            container = copy.deepcopy(GOOD)
-            container["Config"]["Image"] = configured
-            return attest.check(container, {"p_inner": NETWORK}, TOOLS, IMAGE_ENV, image=wanted)
-
+    def test_the_images_are_pinned_by_a_digest_they_carry(self):
         other = "registry.example/base@sha256:" + "c" * 64
-        self.assertEqual(seen(IMAGE, IMAGE), [])
-        self.assertTrue(seen(other, IMAGE), "another image")
-        self.assertTrue(seen("base:latest", "base:latest"), "unpinned")
+        short = "registry.example/base@sha256:abc"
+        for name, check in (
+            ("sandbox", lambda image, started, digests: sandbox(
+                with_image(GOOD, started), copy.deepcopy(NETWORK), image, digests)),
+            ("proxy", lambda image, started, digests: peer(with_image(PROXY, started), image, digests=digests)),
+            ("runner", lambda image, started, digests: runner(
+                with_image(RUNNER, started), image=image, digests=digests)),
+        ):
+            with self.subTest(name):
+                self.assertEqual(check(IMAGE, IMAGE, REPO_DIGESTS), [])
+                self.assertTrue(check(IMAGE, other, REPO_DIGESTS), "another reference")
+                self.assertTrue(check(IMAGE, IMAGE, [other]), "the running image is another")
+                self.assertTrue(check(IMAGE, IMAGE, []), "a local image has no digest")
+                self.assertTrue(check("base:latest", "base:latest", REPO_DIGESTS), "a tag")
+                self.assertTrue(check(short, short, [short]), "a short digest")
+
+    def test_the_way_out_holds_only_the_named_containers(self):
+        stand_in = {"Containers": dict(OUTER["Containers"], x={"Name": "stand-in"})}
+        self.assertEqual(attest.check_outer(PROXY, OUTER, []), [])
+        self.assertEqual(attest.check_outer(PROXY, stand_in, ["stand-in"]), [])
+        self.assertTrue(attest.check_outer(PROXY, stand_in, []), "an unnamed container")
+        self.assertTrue(attest.check_outer(PROXY, OUTER, ["gateway"]), "a named one is gone")
+        self.assertTrue(attest.check_outer(PROXY, {}, []), "unreadable")
 
     def test_the_proxy_is_asked_about_its_token_and_its_gate(self):
         args = argparse.Namespace(
             container="c", tools_dir=TOOLS, gateway="gateway:8000", gate="gate:11445",
-            proxy_image=IMAGE, proxy_sha256=DIGEST, sandbox_image=None, allow_env=[],
+            proxy_image=IMAGE, proxy_sha256=DIGEST, sandbox_image=IMAGE, allow_env=[],
+            outer_network="p_outer", outer_peer=[],
         )
-        found = {"c": GOOD, "peer": PROXY, "p_inner": NETWORK}
-        for failing, finding in (
-            (None, None),
-            ("check", "proxy: the gateway does not confirm an inference:local-only token"),
-            ("check-gate", "proxy: the gate does not answer as the inference gate"),
+        stand_in = {"Containers": dict(OUTER["Containers"], x={"Name": "stand-in"})}
+        for failing, outer, findings in (
+            (None, OUTER, []),
+            ("check", OUTER, ["proxy: the gateway does not confirm an inference:local-only token"]),
+            ("check-gate", OUTER, ["proxy: the gate does not answer as the inference gate"]),
+            # A refused peer is not asked anything.
+            ("unasked", stand_in, ["proxy: the containers on the outer network are not exactly the --outer-peer ones"]),
         ):
-            def docker(*command, check_output=True, failing=failing):
+            found = {"c": GOOD, "peer": PROXY, "p_inner": NETWORK, "p_outer": outer}
+            asked = []
+
+            def docker(*command, check_output=True, failing=failing, asked=asked):
+                asked.append(command[-1])
                 return argparse.Namespace(returncode=int(command[-1] == failing))
 
             with self.subTest(failing), mock.patch.multiple(
                 attest,
                 docker=docker,
-                inspect=lambda *command: copy.deepcopy(found[command[-1]]),
-                image_env=lambda container: IMAGE_ENV,
+                inspect=lambda *command, found=found: copy.deepcopy(found[command[-1]]),
+                image_facts=lambda container: (IMAGE_ENV, REPO_DIGESTS),
                 sha256_of_mount=lambda container: DIGEST,
             ):
-                self.assertEqual(attest.attest_sandbox(args), [finding] if finding else [])
+                self.assertEqual(attest.attest_sandbox(args), findings)
+                self.assertEqual(asked, [] if failing == "unasked" else ["check", "check-gate"])
 
     def test_the_options_that_must_come_together(self):
+        image = ["--sandbox-image", IMAGE]
         sandbox_args = [
             "--container", "c", "--tools-dir", TOOLS, "--proxy-image", IMAGE, "--proxy-sha256", DIGEST,
+            "--gateway", "g:1", "--gate", "g:2", "--outer-network", "o",
         ]
-        one_missing = (sandbox_args + ["--gate", "g:1"], sandbox_args + ["--gateway", "g:1"])
-        for argv in (*one_missing, ["--sandbox-image", IMAGE], []):
+        runner_args = ["--runner", "r", "--jobs-dir", "/j", "--results-dir", "/r", "--keeper-sha256", DIGEST]
+        without = [sandbox_args[:at] + sandbox_args[at + 2:] + image for at in range(0, len(sandbox_args), 2)]
+        for argv in (
+            *without,
+            sandbox_args,
+            runner_args,
+            image,
+            runner_args + image + ["--allow-env", "X"],
+            runner_args + image + ["--outer-peer", "x"],
+            [],
+        ):
             with self.subTest(argv=argv), self.assertRaises(SystemExit) as stopped:
                 with contextlib.redirect_stderr(io.StringIO()):
                     attest.main(argv)
@@ -274,8 +342,8 @@ class AttestTest(unittest.TestCase):
         self.assertNotIn("synthetic", " ".join(sandbox(container, copy.deepcopy(NETWORK))))
 
     def test_nothing_readable_is_refused(self):
-        self.assertTrue(attest.check({}, {}, TOOLS))
-        self.assertTrue(attest.check_proxy({}, "p_inner", IMAGE, DIGEST, None, "gateway:8000", "gate:1"))
+        self.assertTrue(attest.check({}, {}, TOOLS, IMAGE))
+        self.assertTrue(attest.check_proxy({}, "p_inner", "p_outer", IMAGE, DIGEST, None, "gateway:8000", "gate:1"))
 
 
 if __name__ == "__main__":

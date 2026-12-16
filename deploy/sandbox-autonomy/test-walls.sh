@@ -49,6 +49,7 @@ binary_sha=$(sha256sum "$SMP_BINARY" | cut -d' ' -f1)
 attest() { # sandbox container id [gateway [sandbox image [gate]]]
   python3 -I "$here/attest.py" --container "$1" --tools-dir "$run/tools" \
     --gateway "${2:-stub:8000}" --sandbox-image "${3:-$SANDBOX_IMAGE}" --gate "${4:-stub:8000}" \
+    --outer-network "${project}_outer" --outer-peer "${project}-stub-1" \
     --proxy-image "$PROXY_IMAGE" --proxy-sha256 "$binary_sha"
 }
 
@@ -164,6 +165,9 @@ mutant "a database address in the environment" \
   "environment variable DATABASE_URL is not allowed" ""
 mutant "the host cgroup namespace" $'services:\n  sandbox:\n    cgroup: host' \
   "shares the host cgroup namespace" ""
+mutant "a sandbox answering to the gateway's name" \
+  $'services:\n  sandbox:\n    networks:\n      inner:\n        aliases: [stub]' \
+  "answers to the gateway's or the gate's name" ""
 
 # The sandbox as compose.yaml has it, again; now weaken the proxy.
 compose up -d --no-deps --force-recreate sandbox >/dev/null 2>&1
@@ -190,11 +194,33 @@ must grep -q -- "MISSING WALL: not the expected sandbox image" <<<"$seen"
 label="attest refuses: a proxy set to another gate than the expected one"
 seen=$(attest "$sandbox" stub:8000 "$SANDBOX_IMAGE" gate:11445 || true)
 must grep -q -- "MISSING WALL: proxy: not the expected gate\$" <<<"$seen"
+# The gate is only asked through a proxy that is otherwise accepted.
+compose up -d --no-deps --force-recreate model-proxy >/dev/null 2>&1
+sleep 2
 label="attest refuses: a gate that answers callers without the agent token"
 touch "$run/stub/open-gate"
 seen=$(attest "$sandbox" || true)
 rm -f "$run/stub/open-gate"
 must grep -q -- "MISSING WALL: proxy: the gate does not answer as the inference gate" <<<"$seen"
+proxy_mutant "a proxy told where the gateway is" \
+  $'services:\n  model-proxy:\n    extra_hosts: ["stub:host-gateway"]' "proxy: ExtraHosts is not empty"
+# A second container on the way out that also answers to the gateway's name.
+printf '%s\n' "services:
+  standin:
+    image: $STUB_IMAGE
+    command: [\"sleep\", \"600\"]
+    networks:
+      outer:
+        aliases: [stub]" >"$run/standin.yaml"
+compose up -d --no-deps --force-recreate model-proxy >/dev/null 2>&1
+compose -f "$run/standin.yaml" up -d --no-deps standin >/dev/null 2>&1
+sleep 2
+label="attest refuses: a stand-in gateway on the outer network"
+seen=$(attest "$sandbox" || true)
+must grep -q -- "MISSING WALL: proxy: the containers on the outer network" <<<"$seen"
+compose -f "$run/standin.yaml" rm -sf standin >/dev/null 2>&1
+label="attest accepts the walls again"
+must attest "$sandbox"
 proxy_mutant "a full-scope token" "services:
   model-proxy:
     volumes:
