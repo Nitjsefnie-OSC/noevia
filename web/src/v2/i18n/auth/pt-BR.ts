@@ -28,7 +28,7 @@ export const PT_BR_AUTH: Record<AuthKey, string> = {
   "auth.invite.chooseUsername": "Escolha um nome de usuário. Você vai digitá-lo toda vez que entrar.",
   "auth.invite.submit": "Criar conta",
   "auth.invite.submitting": "Criando sua conta…",
-  "auth.invite.afterNote": "Depois você poderá adicionar uma chave de acesso em Configurações > Contas e IA > Sua conta Noevia.",
+  "auth.invite.afterNote": "Depois você poderá adicionar uma chave de acesso em Configurações › Contas e IA › Sua conta Noevia.",
   "auth.invite.haveAccount": "Já tenho uma conta",
   "auth.reset.title": "Escolha uma nova senha",
   "auth.reset.intro": "Escolha uma nova senha para sua conta. Você será desconectado de todos os dispositivos em que estava conectado. As chaves de acesso e senhas de app que você configurou antes precisarão ser configuradas de novo.",
