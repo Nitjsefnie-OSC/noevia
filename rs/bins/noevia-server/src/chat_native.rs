@@ -304,6 +304,16 @@ fn question(user: &str, request: &JValue) -> Option<crate::approval_registry::Qu
 /// Tests only: a process-wide registry stand-in that [`approvals`] returns instead of the front's own.
 static INSTALLED: std::sync::RwLock<Option<Arc<dyn Approvals>>> = std::sync::RwLock::new(None);
 
+/// Set by [`omit_turn_times`].
+static OMIT_TURN_TIMES: AtomicBool = AtomicBool::new(false);
+
+/// Test-only seam: leaves the #3867 turn-times line and the per-round "now" note out of this process's native turns,
+/// for the replay of recorded Node turns, which predate them (noevia#4012). Nothing in the binary calls this.
+#[doc(hidden)]
+pub fn omit_turn_times() {
+    OMIT_TURN_TIMES.store(true, Ordering::SeqCst);
+}
+
 /// Test-only seam: stores (or with `None` removes) a process-wide [`Approvals`], which [`approvals`] then
 /// returns instead of the front's registry, so an end-to-end test can answer recorded cards (a timeout
 /// included) at once. Nothing in the binary calls this.
@@ -1033,7 +1043,7 @@ async fn drive_prepared(
     }
     // #3867: the turn's sent / received / processing-started times, in front of the latest user message with the
     // brain block (no compaction: it answers no question). Nothing before that message changes.
-    if !p.compact_only {
+    if !p.compact_only && !OMIT_TURN_TIMES.load(Ordering::SeqCst) {
         chat_graph::add_turn_times(
             &mut p.messages,
             p.client_sent_at,
@@ -2493,6 +2503,9 @@ impl Host for FrontHost {
     }
 
     fn round_time_note(&self, zone: Option<&str>) -> Option<String> {
+        if OMIT_TURN_TIMES.load(Ordering::SeqCst) {
+            return None;
+        }
         let zone = zone.map_or_else(crate::chat_prepare_shadow::server_time_zone, str::to_owned);
         chat_prepare::turn_times::now_note(crate::identity::now_ms(), &zone)
     }
