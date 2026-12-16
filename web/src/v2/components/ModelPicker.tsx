@@ -894,7 +894,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
             >
               <Sparkles aria-hidden strokeWidth={1.75} className="size-4 shrink-0 text-brand" />
               <span className="min-w-0 flex-1 line-clamp-2 text-xs leading-snug font-medium text-fg">{signInTitle}</span>
-              <span className="model-picker-signin-cta inline-flex shrink-0 items-center gap-1 rounded-sm border border-border bg-popover px-1.5 py-0.5 text-xs font-semibold text-fg">
+              <span className="model-picker-signin-cta inline-flex shrink-0 items-center gap-1 rounded-sm px-1.5 py-0.5 text-xs font-semibold text-fg">
                 <span>{t('chat.model.signInAction')}</span>
                 <ArrowRight aria-hidden className="size-3 shrink-0 text-brand" />
               </span>

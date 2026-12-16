@@ -1183,6 +1183,11 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   border-color: var(--accent);
   background: color-mix(in srgb, var(--selected) 75%, transparent);
 }
+.model-picker-signin-cta {
+  border: 1px solid var(--border);
+  background: var(--popover);
+  transition: border-color var(--dur-fast) var(--ease-out);
+}
 .model-picker-signin-row:hover .model-picker-signin-cta,
 .model-picker-signin-row:focus-visible .model-picker-signin-cta {
   border-color: var(--accent);
