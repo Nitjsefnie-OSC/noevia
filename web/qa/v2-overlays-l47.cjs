@@ -25,7 +25,7 @@ const more = (tile) => async (p) => { await p.locator('nav[data-phone-tabs] butt
 // Noevia's own workflows are off on the test server: the page is told they are on, with none saved yet.
 const withWorkflows = async (p) => {
   await p.route('**/api/features', async (r) => { const res = await r.fetch(); const j = await res.json(); await r.fulfill({ response: res, json: { ...j, flags: { ...j.flags, nativeWorkflows: true } } }); });
-  await p.route('**/api/flows**', (r) => r.fulfill({ json: r.request().url().includes('/runs') ? { runs: [] } : { flows: [] } }));
+  await p.route(/\/api\/flows([/?]|$)/, (r) => r.fulfill({ json: r.request().url().includes('/runs') ? { runs: [] } : { flows: [] } }));
 };
 
 const PHONES = [[568, 320], [390, 844]];
