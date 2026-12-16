@@ -528,4 +528,10 @@ export const SV_SE_SETTINGS: Record<SettingsKey, string> = {
   "settings.automation.workspacesHint": "Öppna anslutna automatiseringsverktyg i Noevia.",
   "settings.automation.openHermes": "Öppna Hermes",
   "settings.automation.openN8n": "Öppna n8n",
+  "settings.accountsAi.localRunningOnly": "Lokal motor: körs",
+  "settings.accountsAi.localNotRunning": "Lokal motor: körs inte",
+  "settings.accountsAi.localUnknown": "Lokal motor: okänd status",
+  "settings.accountsAi.quickNotInstalled": "{provider} är inte installerat på den här servern.",
+  "settings.accountsAi.quickChecking": "Kontrollerar {provider}…",
+  "settings.accountsAi.quickUnavailable": "Inloggning till {provider} är inte tillgänglig just nu.",
 };

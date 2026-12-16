@@ -276,7 +276,7 @@ test('Phase 2: v2 runs on the live API (session, chat lists, transcript, stream)
   assert.match(fs.readFileSync(path.join(V2, 'lib', 'settings-search.ts'), 'utf8'), /'Account', 'Devices', 'Assistant', 'Memory', 'Integrations', 'Privacy', 'Your data', 'Providers', 'Engine'/);
   const accountsAi = fs.readFileSync(path.join(V2, 'shell', 'AccountsAiPane.tsx'), 'utf8');
   assert.match(settings, /<PrivacyPane[\s\S]*<DataPane \/>[\s\S]*<AccountsAiPane/);
-  assert.match(accountsAi, /<EnginePane \/>[\s\S]*<StorageSection \/>[\s\S]*<ConnectorsSection \/>[\s\S]*<AccountPane \/>/);
+  assert.match(accountsAi, /<EnginePane \/>[\s\S]*<StorageSection[^>]*\/>[\s\S]*<ConnectorsSection \/>[\s\S]*<AccountPane \/>/);
 });
 
 test('Phase 2: the rail lists Projects once (the surface row hides while the Projects section shows)', () => {

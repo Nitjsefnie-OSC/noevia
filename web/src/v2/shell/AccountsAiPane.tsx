@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { ChevronDown, ChevronRight, RefreshCw, Server } from 'lucide-react';
 import { fetchInstalledModels, fetchProviders, fetchStorage } from '../../shared/api';
-import type { CliName } from '../../shared/cli-providers-api';
+import type { CliName, CliProvider } from '../../shared/cli-providers-api';
 import { fetchMachines, type MachinesView } from '../../shared/machines-api';
+import type { Provider } from '../../shared/types';
 import { Button } from '../components/ui/button';
 import { listServiceTokens } from '../data/service-tokens-api';
 import { useSession } from '../data/session';
@@ -13,13 +14,14 @@ import '../i18n/common';
 import '../i18n/engine';
 import '../i18n/settings';
 import { formatClock } from '../i18n/format';
+import { canStartSignIn } from '../lib/cli-provider-status';
+import { engineMachines, machineName } from '../lib/engine-machines';
 import { cn } from '../lib/utils';
 import { useHarnesses } from '../surfaces/AgentHarnesses';
 import { CliProviderCards, useCliProviders } from '../surfaces/CliProviders';
 import { AgentProvidersCard, harnessStatus } from './AgentProvidersCard';
 import { ConnectorsSection } from './ConnectorsSection';
 import { Later, lazyNamed } from './lazy';
-import { engineMachines, machineName } from './ProvidersPane';
 import { ProvidersSection } from './ProvidersSection';
 import { SettingCard, SettingRow } from './settings-ui';
 import { StorageSection } from './StorageSection';
@@ -36,6 +38,10 @@ const PRIMARY_SIGNIN_CLIS: readonly {
   { cli: 'agy', key: 'ai.accounts.short.agy' },
   { cli: 'codex', key: 'ai.accounts.short.codex' },
 ];
+
+/** User-added, connected API providers for the summary line: not the built-in default or managed rows, not chatgpt-oauth, not switched off. */
+export const countUserApiProviders = (rows: readonly Provider[]): number =>
+  rows.filter((p) => p.kind !== 'chatgpt-oauth' && !p.isDefault && !p.managed && p.enabled !== false).length;
 
 function CollapsibleSection({
   id,
@@ -90,17 +96,25 @@ function CollapsibleSection({
 }
 
 /** Consolidated "Accounts & AI" settings landing page:
- *  - Always-expanded Claude / Gemini / ChatGPT sign-in cards at the top (logo, status, direct Sign in button) + first-run banner when none are signed in.
+ *  - Always-expanded Claude / Gemini / ChatGPT sign-in cards at the top with distinct marks, one primary action per state, and a compact
+ *    first-run bar (shown only once flags + providers have settled and no account is signed in).
  *  - Collapsible sub-sections with live one-line status summaries below: Local engine & models, API providers, Connectors & storage,
  *    Agent providers, Service tokens (admin-only), and Your Noevia account (last). */
-export function AccountsAiPane({ targetSection }: { targetSection?: string | null }) {
+export function AccountsAiPane({
+  targetSection,
+  targetNonce = 0,
+}: {
+  targetSection?: string | null;
+  targetNonce?: number;
+}) {
   const t = useT();
   const { user } = useSession();
   const isAdmin = user.role === 'admin';
   const cli = useCliProviders(true);
-  const [harnessesState] = useHarnesses();
+  const [harnessesState, retryHarnesses] = useHarnesses();
 
   const [triggerSignIn, setTriggerSignIn] = useState<CliName | null>(null);
+  const [quickNote, setQuickNote] = useState<string | null>(null);
   const [checkedAt, setCheckedAt] = useState<number>(() => Date.now());
   const [busy, setBusy] = useState(false);
 
@@ -112,7 +126,7 @@ export function AccountsAiPane({ targetSection }: { targetSection?: string | nul
   const [storageConnected, setStorageConnected] = useState<boolean | null>(null);
   const [tokenCount, setTokenCount] = useState<number | null>(null);
 
-  // Collapsible sub-sections open on click or automatically on a deep link / search jump.
+  // Collapsible sub-sections open on click or explicit navigation / deep-link (never left open by search typing).
   const [openSections, setOpenSections] = useState<Record<string, boolean>>(() =>
     targetSection ? { [targetSection]: true } : {},
   );
@@ -120,7 +134,7 @@ export function AccountsAiPane({ targetSection }: { targetSection?: string | nul
   useEffect(() => {
     if (!targetSection) return;
     setOpenSections((prev) => (prev[targetSection] ? prev : { ...prev, [targetSection]: true }));
-  }, [targetSection]);
+  }, [targetSection, targetNonce]);
 
   const toggleSection = (id: string) => {
     setOpenSections((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -132,7 +146,7 @@ export function AccountsAiPane({ targetSection }: { targetSection?: string | nul
         .then((list) => setModelCount(Array.isArray(list) ? list.length : 0))
         .catch(() => setModelCount(null)),
       fetchProviders()
-        .then((res) => setApiProviderCount(Array.isArray(res?.providers) ? res.providers.length : 0))
+        .then((res) => setApiProviderCount(Array.isArray(res?.providers) ? countUserApiProviders(res.providers) : 0))
         .catch(() => setApiProviderCount(null)),
       fetchStorage()
         .then((s) => setStorageConnected(Boolean(s && s.kind !== 'local' && s.baseUrl)))
@@ -153,35 +167,56 @@ export function AccountsAiPane({ targetSection }: { targetSection?: string | nul
 
   useEffect(() => { void loadSummaries(); }, [loadSummaries]);
 
+  const refreshSummaries = () => void loadSummaries();
+
   const recheck = async () => {
     setBusy(true);
+    setQuickNote(null);
+    retryHarnesses();
     await Promise.all([cli.reload(), loadSummaries()]);
     setCheckedAt(Date.now());
     setBusy(false);
   };
 
+  const settled = !cli.loading;
   const anySignedIn = cli.providers.some((p) => p.state === 'signed_in');
-  const showFirstRun = cli.visible && !cli.error && !anySignedIn;
+  const showFirstRun = settled && cli.visible && !cli.error && !anySignedIn;
+
+  const handleQuickSignIn = (name: CliName, label: string) => {
+    const match: CliProvider | undefined = cli.providers.find((p) => p.cli === name);
+    if (match && match.installed && (match.loginId || canStartSignIn(match))) {
+      setQuickNote(null);
+      setTriggerSignIn(name);
+      return;
+    }
+    if (match?.state === 'checking') {
+      setQuickNote(t('settings.accountsAi.quickChecking', { provider: label }));
+    } else if (!match || !match.installed || match.state === 'not_installed') {
+      setQuickNote(t('settings.accountsAi.quickNotInstalled', { provider: label }));
+    } else {
+      setQuickNote(t('settings.accountsAi.quickUnavailable', { provider: label }));
+    }
+    const card = document.querySelector(`[data-cli-card="${name}"]`);
+    if (card && typeof card.scrollIntoView === 'function') card.scrollIntoView({ block: 'nearest' });
+  };
 
   const seconds = Math.max(0, Math.round((Date.now() - checkedAt) / 1000));
   const when = seconds < 10 ? t('settings.prov.checkedNow') : t('settings.prov.checkedAt', { time: formatClock(checkedAt, t.locale) });
 
-  // Build one-line live summaries for each collapsible header.
+  // Local engine summary: say "running" ONLY when machine health reports up/idle, and never say "running · 0 models".
   const engines = engineMachines(machinesView);
   const engineStates = engines.map((m) => machinesView?.health?.machines[m.id]);
   const localUp = !machinesView || engineStates.length === 0 ? null : engineStates.some((s) => s === 'up' || s === 'idle');
 
-  const modelsText = modelCount !== null ? t.plural('settings.accountsAi.models', modelCount) : null;
+  const modelsText = modelCount !== null && modelCount > 0 ? t.plural('settings.accountsAi.models', modelCount) : null;
   const localSummary =
     localUp === true && modelsText
       ? t('settings.accountsAi.localRunning', { models: modelsText })
       : localUp === true
-        ? t('settings.prov.localUp')
+        ? t('settings.accountsAi.localRunningOnly')
         : localUp === false
-          ? t('settings.accountsAi.localDown')
-          : modelsText
-            ? t('settings.accountsAi.localRunning', { models: modelsText })
-            : t('settings.accountsAi.localDefault');
+          ? t('settings.accountsAi.localNotRunning')
+          : t('settings.accountsAi.localUnknown');
 
   const apiSummary =
     apiProviderCount === null || apiProviderCount === 0
@@ -212,7 +247,7 @@ export function AccountsAiPane({ targetSection }: { targetSection?: string | nul
   return (
     <div data-accounts-ai-pane="" className="flex flex-col gap-6">
       {/* Top: AI Subscription Sign-ins — ALWAYS expanded, prominent cards with direct Sign in buttons */}
-      <section data-settings-section="providers" className="flex flex-col gap-4">
+      <section data-settings-section="providers" className="flex flex-col gap-3.5">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="flex flex-col gap-0.5">
             <h2 className="text-base font-medium text-fg">{t('settings.accountsAi.signInsTitle')}</h2>
@@ -226,46 +261,52 @@ export function AccountsAiPane({ targetSection }: { targetSection?: string | nul
           </div>
         </div>
 
+        {!settled && (
+          <p role="status" data-accounts-signin-loading="" className="rounded-xl bg-surface px-4 py-3 text-sm text-fg-muted">
+            {t('common.loading')}
+          </p>
+        )}
+
         {showFirstRun && (
           <div
             data-accounts-empty-banner=""
-            className="flex flex-col gap-3 rounded-xl bg-surface p-4"
+            className="flex flex-col gap-2 rounded-xl bg-surface px-4 py-2.5"
           >
-            <p className="text-sm font-medium text-fg">{t('settings.accountsAi.firstRun')}</p>
-            <div className="flex flex-wrap gap-2">
-              {PRIMARY_SIGNIN_CLIS.map(({ cli: name, key }) => {
-                const label = t(key);
-                const available = cli.providers.find((p) => p.cli === name);
-                return (
-                  <Button
-                    key={name}
-                    type="button"
-                    size="sm"
-                    variant="secondary"
-                    data-quick-signin={name}
-                    className="max-md:min-h-touch"
-                    onClick={() => {
-                      if (available) {
-                        setTriggerSignIn(name);
-                      } else {
-                        const card = document.querySelector(`[data-cli-card="${name}"]`);
-                        if (card && typeof card.scrollIntoView === 'function') card.scrollIntoView({ block: 'nearest' });
-                      }
-                    }}
-                  >
-                    {t('settings.accountsAi.firstRunBtn', { provider: label })}
-                  </Button>
-                );
-              })}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-sm text-fg-muted">{t('settings.accountsAi.firstRun')}</p>
+              <div className="flex flex-wrap items-center gap-1">
+                {PRIMARY_SIGNIN_CLIS.map(({ cli: name, key }) => {
+                  const label = t(key);
+                  return (
+                    <Button
+                      key={name}
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      data-quick-signin={name}
+                      aria-label={t('settings.accountsAi.firstRunBtn', { provider: label })}
+                      className="max-md:min-h-touch"
+                      onClick={() => handleQuickSignIn(name, label)}
+                    >
+                      {label}
+                    </Button>
+                  );
+                })}
+              </div>
             </div>
+            {quickNote && (
+              <p role="status" data-quick-signin-note="" className="text-xs text-fg-muted">
+                {quickNote}
+              </p>
+            )}
           </div>
         )}
 
-        {cli.error && (
+        {settled && cli.error && (
           <p role="status" className="text-sm text-warning">{t('settings.prov.loadFailed')}</p>
         )}
 
-        {cli.visible && cli.providers.length > 0 ? (
+        {settled && cli.visible && (!cli.error || cli.providers.length > 0) ? (
           <CliProviderCards
             providers={cli.providers}
             onProvider={cli.update}
@@ -274,7 +315,7 @@ export function AccountsAiPane({ targetSection }: { targetSection?: string | nul
             triggerSignIn={triggerSignIn}
             onTriggerHandled={() => setTriggerSignIn(null)}
           />
-        ) : !cli.visible ? (
+        ) : settled && !cli.visible ? (
           <p data-accounts-signin-disabled="" className="rounded-xl bg-surface px-4 py-3 text-sm text-fg-muted">
             {t('settings.accountsAi.noSignIns')}
           </p>
@@ -320,7 +361,7 @@ export function AccountsAiPane({ targetSection }: { targetSection?: string | nul
           open={Boolean(openSections['api-providers'])}
           onToggle={() => toggleSection('api-providers')}
         >
-          <ProvidersSection />
+          <ProvidersSection onChanged={refreshSummaries} />
         </CollapsibleSection>
 
         <CollapsibleSection
@@ -330,7 +371,7 @@ export function AccountsAiPane({ targetSection }: { targetSection?: string | nul
           open={Boolean(openSections.integrations)}
           onToggle={() => toggleSection('integrations')}
         >
-          <StorageSection />
+          <StorageSection onChanged={refreshSummaries} />
           <ConnectorsSection />
         </CollapsibleSection>
 
@@ -352,7 +393,7 @@ export function AccountsAiPane({ targetSection }: { targetSection?: string | nul
             open={Boolean(openSections['service-tokens'])}
             onToggle={() => toggleSection('service-tokens')}
           >
-            <Later><ServiceTokensPane /></Later>
+            <Later><ServiceTokensPane onChanged={refreshSummaries} /></Later>
           </CollapsibleSection>
         )}
 

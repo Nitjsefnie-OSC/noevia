@@ -527,5 +527,11 @@ export const EN_GB_SETTINGS = {
   "settings.automation.workspacesHint": "Open connected automation tools inside Noevia.",
   "settings.automation.openHermes": "Open Hermes",
   "settings.automation.openN8n": "Open n8n",
+  "settings.accountsAi.localRunningOnly": "Local engine: running",
+  "settings.accountsAi.localNotRunning": "Local engine: not running",
+  "settings.accountsAi.localUnknown": "Local engine: status unknown",
+  "settings.accountsAi.quickNotInstalled": "{provider} is not installed on this server.",
+  "settings.accountsAi.quickChecking": "Checking {provider}…",
+  "settings.accountsAi.quickUnavailable": "{provider} sign-in is unavailable right now.",
 };
 export type SettingsKey = keyof typeof EN_GB_SETTINGS;

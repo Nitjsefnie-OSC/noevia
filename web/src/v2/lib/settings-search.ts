@@ -140,14 +140,32 @@ export interface ResolvedSettingsRoute {
   redirected: boolean;
 }
 
-/** Resolve a `#/settings/<slug>` sub-route into a consolidated group + optional section anchor. */
-export function resolveSettingsRoute(slug: string, isAdmin: boolean): ResolvedSettingsRoute {
-  const raw = slug.trim().toLowerCase();
+function sectionForGroup(groupId: SettingsGroupId, rawSection: string, isAdmin: boolean): string | null {
+  const secSlug = rawSection.trim().toLowerCase();
+  if (!secSlug) return null;
+  const entry = SETTINGS_LEGACY_REDIRECTS[secSlug];
+  if (entry && entry.group === groupId) {
+    return entry.adminOnly && !isAdmin ? null : entry.section;
+  }
+  if (groupId === 'agents-automation' && secSlug === 'workspaces') return 'workspaces';
+  return null;
+}
+
+/** Resolve a `#/settings/<slug>` or `#/settings/<group>#<section>` sub-route into a consolidated group + optional section anchor. */
+export function resolveSettingsRoute(slug: string, isAdmin: boolean, fragment = ''): ResolvedSettingsRoute {
+  const trimmed = slug.trim();
+  const hashIdx = trimmed.indexOf('#');
+  const raw = (hashIdx >= 0 ? trimmed.slice(0, hashIdx) : trimmed).trim().toLowerCase();
+  const inlineFrag = hashIdx >= 0 ? trimmed.slice(hashIdx + 1).trim().toLowerCase() : '';
+  const frag = (fragment || inlineFrag).trim().toLowerCase();
+
   if (!raw) return { groupId: null, sectionId: null, redirected: false };
   if (GROUP_IDS.has(raw)) {
+    const groupId = raw as SettingsGroupId;
+    const explicit = frag ? sectionForGroup(groupId, frag, isAdmin) : null;
     return {
-      groupId: raw as SettingsGroupId,
-      sectionId: raw === 'appearance' ? 'appearance' : null,
+      groupId,
+      sectionId: explicit ?? (groupId === 'appearance' && !frag ? 'appearance' : null),
       redirected: false,
     };
   }

@@ -230,7 +230,8 @@ function ArchivedSection() {
   };
 
   return (
-    <Section title={t('account.data.archivedTitle')} hint={t('account.data.archivedHint')}>
+    <div data-settings-section="archive">
+      <Section title={t('account.data.archivedTitle')} hint={t('account.data.archivedHint')}>
       {!loaded && <p role="status" className="text-xs text-fg-subtle">{t('common.loading')}</p>}
       {loaded && error && <p role="alert" className="text-xs text-danger">{t('account.data.archivedFailed')}</p>}
       {loaded && !error && archived.length === 0 && <p className="text-xs text-fg-subtle">{t('account.data.archivedNone')}</p>}
@@ -246,6 +247,7 @@ function ArchivedSection() {
       </ul>
       {archived.length > shown && <Button size="sm" variant="ghost" className="self-start" onClick={() => setShown((n) => n + ARCHIVE_SHOWN)}>{t('account.data.showMore', { count: Math.min(ARCHIVE_SHOWN, archived.length - shown) })}</Button>}
       {message && <p role={message.ok ? 'status' : 'alert'} className={message.ok ? 'text-xs text-fg-muted' : 'text-xs text-danger'}>{message.text}</p>}
-    </Section>
+      </Section>
+    </div>
   );
 }

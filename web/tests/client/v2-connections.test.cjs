@@ -630,8 +630,9 @@ test('Integrations as a whole page: a member sends zero /api/admin/*, sees no Ch
   for (const role of ['admin', 'member']) {
     await withDom(server, { role, handler }, async (d) => {
       await fresh(d);
-      const { IntegrationsPane } = await d.ssr('/src/v2/shell/SettingsPanes.tsx');
-      await d.mount(d.React.createElement(IntegrationsPane));
+      const { StorageSection } = await d.ssr('/src/v2/shell/StorageSection.tsx');
+      const { ConnectorsSection } = await d.ssr('/src/v2/shell/ConnectorsSection.tsx');
+      await d.mount(d.React.createElement(d.React.Fragment, null, d.React.createElement(StorageSection), d.React.createElement(ConnectorsSection)));
       await d.settle(150);
       for (const re of [/Storage/, /Google Drive/]) assert.match(d.text(), re);
       // Storage and Google Drive connectors live cleanly here with no duplicate ChatGPT card.

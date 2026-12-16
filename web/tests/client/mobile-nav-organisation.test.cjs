@@ -49,5 +49,5 @@ test('the Settings page has a search field, and on a phone the list of pages is 
 
 test('searching settings jumps the content to the first match when the open page is filtered out', () => {
   assert.match(settings, /onChange=\{\(e\) => searchFor\(e\.target\.value\)\}/);
-  assert.match(settings, /openGroup\(found\[0\]\.groupId, found\[0\]\.sectionId\)/);
+  assert.match(settings, /openGroup\(found\[0\]\.groupId, found\[0\]\.groupId === 'accounts-ai' \? null : found\[0\]\.sectionId\)/);
 });

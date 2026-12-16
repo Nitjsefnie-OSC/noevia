@@ -302,7 +302,7 @@ export const IT_IT_ACCOUNT: Record<AccountKey, string> = {
   "account.admin.experiments": "Esperimenti",
   "account.admin.experimentsHint": "Prova un comportamento diverso per tutti su questo server. Ognuno indica cosa cambia. Disattivalo per tornare al normale funzionamento di Noevia.",
   "account.admin.featuresFooter": "Questi interruttori valgono per l’intero server. L’interruttore separato «Show unfinished features» in Avanzate cambia solo questo browser.",
-  "account.backups.reasonOff": "I backup esterni sono disattivati. Attivali in Impostazioni > Funzionalità.",
+  "account.backups.reasonOff": "I backup esterni sono disattivati. Attivali in Impostazioni > Sistema > Funzioni.",
   "account.backups.reasonNotConfigured": "I backup non sono ancora configurati su questo server. Chi lo ha installato deve scegliere dove vanno e dare loro una chiave.",
   "account.backups.reasonKey": "I backup sono in pausa perché la chiave di backup non è utilizzabile. Controlla che il file della chiave sul server esista e sia valido.",
   "account.backups.reasonNotReady": "I backup non sono ancora pronti.",

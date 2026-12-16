@@ -18,7 +18,7 @@ import {
 } from './theme';
 import { Later, lazyNamed } from './lazy';
 import { SurfaceLayout } from './SurfaceLayout';
-import { useSubroute } from './routes';
+import { useHashFragment, useSubroute } from './routes';
 import { closeSettingsPage, selectSettingsPage, settingsSlug } from './settings-nav';
 import { useIsMobile } from '../lib/use-mobile';
 
@@ -38,7 +38,6 @@ const GeneralPane = lazyNamed(() => import('./MorePanes'), 'GeneralPane');
 const ChatPane = lazyNamed(() => import('./MorePanes'), 'ChatPane');
 const KeybindingsPane = lazyNamed(() => import('./MorePanes'), 'KeybindingsPane');
 const AboutPane = lazyNamed(() => import('./MorePanes'), 'AboutPane');
-const ArchivePane = lazyNamed(() => import('./MorePanes'), 'ArchivePane');
 const EnvironmentsPane = lazyNamed(() => import('./EnvironmentsPane'), 'EnvironmentsPane');
 const AgentPane = lazyNamed(() => import('./AgentPane'), 'AgentPane');
 import { useSession } from '../data/session';
@@ -483,28 +482,47 @@ function WorkspacesJumpSection() {
   );
 }
 
+/** Scrolls the section to the top of the pane that scrolls it, and nothing else. `scrollIntoView` also moves every clipping
+ *  box above that pane, which pushed the app's header and rail off screen on `#/settings/appearance#layout`. */
+function scrollPaneTo(el: Element) {
+  let pane = el.parentElement;
+  while (pane && !/(auto|scroll)/.test(getComputedStyle(pane).overflowY)) pane = pane.parentElement;
+  if (pane) pane.scrollTop += el.getBoundingClientRect().top - pane.getBoundingClientRect().top;
+  else el.scrollIntoView?.({ block: 'start' });
+}
+
 function SettingsPageBody({ themeState, layoutState, modsState, onResetUi }: PageProps) {
   const t = useT();
   const isMobile = useIsMobile();
   const fallbackMods = useMods();
   const activeMods = modsState ?? fallbackMods;
   const slug = useSubroute();
+  const fragment = useHashFragment();
   // Members, Service tokens, Features, Backups, Web address, Advanced and Agent are for administrators only.
   const isAdmin = useSession().user.role === 'admin';
   const canSeePage = (c: string) => isAdmin || !(ADMIN_ONLY as readonly string[]).includes(c);
 
-  const resolved = resolveSettingsRoute(slug, isAdmin);
+  const resolved = resolveSettingsRoute(slug, isAdmin, fragment);
   const [targetSection, setTargetSection] = useState<string | null>(() => resolved.sectionId);
+  const [targetNonce, setTargetNonce] = useState(0);
+  const [pendingScroll, setPendingScroll] = useState<string | null>(() => resolved.sectionId);
 
-  // Redirect legacy `#/settings/<old-slug>` hashes in place to their consolidated group while preserving the target section.
+  const triggerSection = (section: string | null) => {
+    setTargetSection(section);
+    setPendingScroll(section);
+    if (section) setTargetNonce((n) => n + 1);
+  };
+
+  // Redirect legacy `#/settings/<old-slug>` hashes in place to their consolidated group while preserving the target section,
+  // and react to `#/settings/<group>#<section>` fragment changes.
   useEffect(() => {
     if (resolved.redirected && resolved.groupId) {
-      setTargetSection(resolved.sectionId);
+      triggerSection(resolved.sectionId);
       window.location.replace(`#/settings/${resolved.groupId}`);
     } else if (resolved.sectionId) {
-      setTargetSection(resolved.sectionId);
+      triggerSection(resolved.sectionId);
     }
-  }, [slug, resolved.redirected, resolved.groupId, resolved.sectionId]);
+  }, [slug, fragment, resolved.redirected, resolved.groupId, resolved.sectionId]);
 
   // On a phone `#/settings` alone shows the clean 6-group home list; desktop opens Accounts & AI first.
   const onList = isMobile && !resolved.groupId;
@@ -512,7 +530,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi }: Pag
 
   const groupLabel = (id: SettingsGroupId) => t(GROUP_META[id].title);
   const openGroup = (id: SettingsGroupId, section: string | null = null) => {
-    setTargetSection(section);
+    triggerSection(section);
     selectSettingsPage(id);
   };
   const openTargetPage = (pageName: string) => {
@@ -521,32 +539,51 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi }: Pag
     else openGroup(DEFAULT_SETTINGS_GROUP, null);
   };
 
-  // Scroll to a targeted sub-section after redirect or search jump.
+  // Bounded scroll retry (up to 2 s) so lazy panes mount before the jump runs, then clear pendingScroll so repeat jumps work.
   useEffect(() => {
-    if (!targetSection || onList) return;
-    const frame = requestAnimationFrame(() => {
-      const el = document.querySelector(`[data-settings-section="${targetSection}"]`);
-      if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'start' });
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [activeGroup, targetSection, onList]);
+    if (!pendingScroll || onList) return;
+    let cancelled = false;
+    const deadline = Date.now() + 2000;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    // The jump is used up: forget the target so coming back to this group later does not reopen or re-scroll it.
+    const landed = () => {
+      setPendingScroll(null);
+      setTargetSection(null);
+    };
+    const attempt = () => {
+      if (cancelled) return;
+      const el = document.querySelector(`[data-settings-section="${pendingScroll}"]`);
+      if (el) {
+        scrollPaneTo(el);
+        landed();
+        return;
+      }
+      if (Date.now() < deadline) {
+        timer = setTimeout(attempt, 50);
+      } else {
+        landed();
+      }
+    };
+    const frame = requestAnimationFrame(attempt);
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(frame);
+      if (timer !== null) clearTimeout(timer);
+    };
+  }, [activeGroup, pendingScroll, targetNonce, onList]);
 
   // Always-visible top search: finds any setting by group, sub-section, or keyword ("sign in", "login", "claude", "gemini", "chatgpt", "codex", "account", etc.).
   const [query, setQuery] = useState('');
   const matches = searchConsolidatedSettings(isAdmin, query, groupLabel, (p) => settingsPageLabel(t, p));
   const noMatch = Boolean(query.trim()) && matches.length === 0;
 
+  // Typing switches groups on desktop when the current group is filtered out, without leaving collapsible sub-sections expanded mid-typing.
   const searchFor = (next: string) => {
     setQuery(next);
     if (!next.trim()) return;
     const found = searchConsolidatedSettings(isAdmin, next, groupLabel, (p) => settingsPageLabel(t, p));
-    if (!isMobile && found.length) {
-      const currentHit = found.find((m) => m.groupId === activeGroup);
-      if (currentHit) {
-        if (currentHit.sectionId) setTargetSection(currentHit.sectionId);
-      } else {
-        openGroup(found[0].groupId, found[0].sectionId);
-      }
+    if (!isMobile && found.length && !found.some((m) => m.groupId === activeGroup)) {
+      openGroup(found[0].groupId, found[0].groupId === 'accounts-ai' ? null : found[0].sectionId);
     }
   };
 
@@ -592,8 +629,15 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi }: Pag
     }
   }, [activeGroup, onList]);
 
+  const noMatchNote = (
+    <div role="status" data-testid="settings-no-match" className="flex flex-col items-start gap-3 text-sm text-fg-muted">
+      <p>{t('settings.noMatch')}</p>
+      <Button size="sm" variant="outline" onClick={() => setQuery('')}>{t('settings.clearSearch')}</Button>
+    </div>
+  );
+
   const searchBar = (
-    <div className="settings-top">
+    <div className="settings-top flex flex-col gap-2">
       <div className="relative">
         <Search aria-hidden className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-fg-subtle" strokeWidth={1.75} />
         <Input
@@ -608,10 +652,39 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi }: Pag
             if (e.key === 'Enter' && matches[0]) {
               e.preventDefault();
               openGroup(matches[0].groupId, matches[0].sectionId);
+              if (isMobile) setQuery('');
             }
           }}
         />
       </div>
+      {isMobile && !onList && query.trim() && (
+        <div data-settings-search-results="" role="region" aria-label={t('settings.pagesNav')} className="overflow-hidden rounded-xl bg-surface divide-y divide-border">
+          {matches.length === 0 ? (
+            <div className="px-4 py-3">{noMatchNote}</div>
+          ) : (
+            matches.map((m) => {
+              const { Icon, subtitle } = GROUP_META[m.groupId];
+              return (
+                <button
+                  key={m.groupId}
+                  type="button"
+                  data-settings-search-hit={m.groupId}
+                  onClick={() => { openGroup(m.groupId, m.sectionId); setQuery(''); }}
+                  className="flex min-h-touch w-full items-center gap-3 px-4 py-2.5 text-left text-sm transition-colors duration-instant hover:bg-hover"
+                >
+                  <Icon aria-hidden strokeWidth={1.75} className="size-4 shrink-0 text-fg-subtle" />
+                  <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <span className="truncate font-medium text-fg">{groupLabel(m.groupId)}</span>
+                    <span className="truncate text-xs text-fg-muted">
+                      {m.via ? t('rail.matchesWord', { word: m.via }) : t(subtitle)}
+                    </span>
+                  </span>
+                </button>
+              );
+            })
+          )}
+        </div>
+      )}
     </div>
   );
 
@@ -629,7 +702,6 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi }: Pag
           : cat === 'Chat' ? <ChatPane appearance={themeState.appearance} setAppearance={themeState.setAppearance} onOpenPage={openTargetPage} />
           : cat === 'Keybindings' ? <KeybindingsPane />
           : cat === 'About' ? <AboutPane />
-          : cat === 'Archive' ? <ArchivePane />
           : cat === 'Environments' ? <EnvironmentsPane />
           : cat === 'Agent' ? <AgentPane />
           : cat === 'Privacy' ? <PrivacyPane onOpenData={() => openTargetPage('Your data')} />
@@ -645,15 +717,14 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi }: Pag
   };
 
   const groupDef = SETTINGS_CONSOLIDATED_GROUPS.find((g) => g.id === activeGroup) ?? SETTINGS_CONSOLIDATED_GROUPS[0];
-  const visibleSections = groupDef.sections.filter((s) => canSeePage(s.page));
+  // Archive lives inside DataPane's ArchivedSection (data-settings-section="archive") so Privacy & Data has one archive list, not two.
+  const visibleSections = groupDef.sections.filter((s) => canSeePage(s.page) && s.page !== 'Archive');
 
-  const pane = noMatch ? (
-    <div role="status" data-testid="settings-no-match" className="flex flex-col items-start gap-3 text-sm text-fg-muted">
-      <p>{t('settings.noMatch')}</p>
-      <Button size="sm" variant="outline" onClick={() => setQuery('')}>{t('settings.clearSearch')}</Button>
-    </div>
-  ) : activeGroup === 'accounts-ai' ? (
-    <Later><AccountsAiPane targetSection={targetSection} /></Later>
+  // On a phone inside a group page the search results (above the page) carry the no-match note instead of the page body.
+  const phoneDetail = isMobile && !onList;
+  const headSrOnly = noMatch && !phoneDetail;
+  const pane = noMatch && !phoneDetail ? noMatchNote : activeGroup === 'accounts-ai' ? (
+    <Later><AccountsAiPane targetSection={targetSection} targetNonce={targetNonce} /></Later>
   ) : (
     <div className="flex flex-col gap-8">
       {visibleSections.map((s) => (
@@ -713,7 +784,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi }: Pag
         )}
         {!onList && (
           <div className={cn('sbody', isMobile && 'sbody-only')}>
-            <div className={cn('row sbody-head', noMatch && 'sr-only')}>
+            <div className={cn('row sbody-head', headSrOnly && 'sr-only')}>
               <div className="flex flex-col gap-1">
                 <h1 ref={heading} tabIndex={-1} className="outline-none">{groupLabel(activeGroup)}</h1>
                 <p className="text-sm text-fg-muted">{t(GROUP_META[activeGroup].subtitle)}</p>

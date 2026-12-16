@@ -471,7 +471,7 @@ const CODE_STATE = { available: true, repositories: [{ id: 'noevia-web' }], harn
 const PHASE_B_SCREENS = [
   { name: 'PrivacyPane', module: '/src/v2/shell/SettingsPanes.tsx', handler: PANE_SETTINGS, keys: ['settings.privacy.organising', 'settings.privacy.acceptTags', 'settings.privacy.mirror', 'settings.privacy.dataHint'] },
   { name: 'EnginePane', module: '/src/v2/shell/SettingsPanes.tsx', handler: PANE_SETTINGS, keys: ['settings.engine.routingTitle', 'settings.engine.thinking', 'settings.engine.sampling', 'settings.engine.mtpTitle', 'settings.engine.mtpNone'] },
-  { name: 'IntegrationsPane', module: '/src/v2/shell/SettingsPanes.tsx', handler: EMPTY, keys: ['account.storage.title', 'account.conn.title'] },
+  { name: 'AccountsAiPane', module: '/src/v2/shell/AccountsAiPane.tsx', props: { targetSection: 'integrations' }, handler: EMPTY, keys: ['settings.accountsAi.signInsTitle', 'account.storage.title', 'account.conn.title'] },
   { name: 'DevicesPane', module: '/src/v2/shell/DevicesPane.tsx', keys: ['account.devices.connectTitle', 'account.devices.connectHint', 'account.devices.giveName', 'account.devices.appPasswordsTitle', 'account.devices.makeTitle', 'account.devices.whereUsed'],
     handler: (rel) => (rel === '/api/profile/sharing' ? { available: true, scope: 'off', endpointScope: 'lan', cleartext: true, url: 'http://x.local/dav/sam', eligible: true } : rel === '/api/profile/app-passwords' ? { appPasswords: [] } : rel === '/api/features' ? { flags: { nativeClientAuth: false } } : undefined) },
   { name: 'AssistantPane', module: '/src/v2/shell/AssistantPane.tsx', handler: (rel) => (rel === '/api/account/instructions' ? { text: '', style: 'default', advanced: {}, language: '', maxChars: 4000 } : undefined),
@@ -550,7 +550,7 @@ test('the connection, device and data helper sentences, and the import summary, 
  *  `only` limits the check to named top-level functions of a file converted one pane at a time. `allow` are sentences that are meant to stay English, with why. */
 const CONVERTED = [
   { file: 'shell/MfaSection.tsx' }, { file: 'shell/MfaChallenge.tsx' },
-  { file: 'shell/SignIn.tsx' }, { file: 'shell/AgentPane.tsx' }, { file: 'shell/ProvidersPane.tsx' }, { file: 'shell/AgentProvidersCard.tsx' }, { file: 'shell/MorePanes.tsx' }, { file: 'shell/settings-ui.tsx' }, { file: 'shell/EnvironmentsPane.tsx' }, { file: 'shell/GetIn.tsx' }, { file: 'lib/get-in-model.ts' }, { file: 'data/session.tsx' },
+  { file: 'shell/SignIn.tsx' }, { file: 'shell/AgentPane.tsx' }, { file: 'shell/AgentProvidersCard.tsx' }, { file: 'shell/MorePanes.tsx' }, { file: 'shell/settings-ui.tsx' }, { file: 'shell/EnvironmentsPane.tsx' }, { file: 'shell/GetIn.tsx' }, { file: 'lib/get-in-model.ts' }, { file: 'data/session.tsx' },
   { file: 'shell/AppShell.tsx' }, { file: 'shell/Rail.tsx' }, { file: 'shell/CommandPalette.tsx' }, { file: 'shell/WorkspaceBar.tsx' }, { file: 'shell/ModeSwitch.tsx' }, { file: 'shell/SettingsPage.tsx' }, { file: 'shell/SurfaceLayout.tsx' }, { file: 'shell/SignedIn.tsx' }, { file: 'data/workspace.tsx' },
   { file: 'surfaces/Chat.tsx' }, { file: 'surfaces/AgentsOff.tsx' }, { file: 'components/QueueStrip.tsx' }, { file: 'data/use-steer-queue.ts' }, { file: 'data/use-chat.ts' }, { file: 'data/chat-streams.ts' }, { file: 'data/context-meter.ts' }, { file: 'data/chat-attachments.ts' },
   { file: 'components/Composer.tsx' }, { file: 'components/ToolsSheet.tsx' },
@@ -561,7 +561,7 @@ const CONVERTED = [
   // The Unfinished-features switch is an administrator's developer tool (sample data), not translated: its two sentences stay English.
   { file: 'shell/LayoutEditor.tsx' },
   { file: 'shell/ModsPane.tsx' }, { file: 'shell/ModsPreview.tsx' },
-  { file: 'shell/SettingsPanes.tsx', only: ['PreferencesSection', 'PasskeysSection', 'LanguageSection', 'AccountPane', 'PrivacyPane', 'EnginePane', 'IntegrationsPane'] },
+  { file: 'shell/SettingsPanes.tsx', only: ['PreferencesSection', 'PasskeysSection', 'LanguageSection', 'AccountPane', 'PrivacyPane', 'EnginePane'] },
   // Phase B: Settings (Devices, Assistant, Memory, Your data, Members, Features, Backups, Web address, Integrations), setup and device approval.
   { file: 'shell/lazy.tsx' }, { file: 'shell/AutoRolesEditor.tsx' }, { file: 'shell/DevicesPane.tsx' }, { file: 'shell/AssistantPane.tsx' }, { file: 'shell/MemoryPane.tsx' }, { file: 'shell/BrainMemorySection.tsx' }, { file: 'data/memory-settings.ts' }, { file: 'shell/DataPane.tsx' }, { file: 'shell/AdminPanes.tsx' }, { file: 'shell/ServiceTokensPane.tsx' }, { file: 'shell/AccountsAiPane.tsx' },
   { file: 'shell/BackupsPane.tsx' }, { file: 'shell/WebAddressPane.tsx' }, { file: 'shell/StorageSection.tsx' }, { file: 'shell/ProvidersSection.tsx' }, { file: 'shell/ChatGptSection.tsx' },

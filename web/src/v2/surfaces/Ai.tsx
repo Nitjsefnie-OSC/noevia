@@ -32,6 +32,7 @@ import { ScrollArea } from '../components/ui/scroll-area';
 import { useFeature } from '../data/features';
 import { SessionContext } from '../data/session';
 import { useT } from '../i18n';
+import '../i18n/common';
 import '../i18n/engine';
 import { plainError } from '../lib/errors';
 import { machineDisplayName, mergeDuplicateMachines } from '../lib/machines-view';
@@ -344,15 +345,18 @@ export function AiSurface({ embedded = false }: { embedded?: boolean } = {}) {
     codex: 'ai.accounts.short.codex',
     freebuff: 'ai.accounts.short.freebuff',
   };
-  const cliSummaryText = cli.providers.length
-    ? cli.providers
-        .filter((p) => p.cli !== 'freebuff')
-        .map((p) => {
-          const line = cliStatusLine(p);
-          return t('ai.accounts.item', { provider: t(cliShortKey[p.cli]), status: t(line.key, line.params) });
-        })
-        .join(' · ')
-    : t('ai.accounts.noneSignedIn');
+  const subCliRows = cli.providers.filter((p) => p.cli !== 'freebuff');
+  const cliSummaryText = cli.loading
+    ? t('common.loading')
+    : subCliRows.length > 0
+      ? subCliRows
+          .map((p) => {
+            const line = cliStatusLine(p);
+            const statusWord = p.state === 'unknown' ? t('ai.cli.status.notChecked') : t(line.key, line.params);
+            return t('ai.accounts.item', { provider: t(cliShortKey[p.cli]), status: statusWord });
+          })
+          .join(' · ')
+      : t('ai.accounts.noneSignedIn');
   const selectedMachineName =
     machines && selectedProvider && selectedDriver
       ? resolveProviderMachineName(selectedProvider, selectedDriver.id, machines)

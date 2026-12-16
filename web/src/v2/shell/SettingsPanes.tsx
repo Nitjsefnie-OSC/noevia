@@ -6,9 +6,8 @@ import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Switch } from '../components/ui/switch';
 import { Row, Section, Choice } from './settings-ui';
-import { ConnectorsSection } from './ConnectorsSection';
 import { MfaSection } from './MfaSection';
-import { StorageSection } from './StorageSection';
+export { StorageSection } from './StorageSection';
 import { AutoRolesEditor } from './AutoRolesEditor';
 import '../i18n/engine';
 import {
@@ -298,17 +297,6 @@ export function AccountPane() {
 }
 
 export { ConnectorsSection } from './ConnectorsSection';
-
-/** Integrations: storage and Google Drive, each with its own connect, repair and disconnect (G9, G10). AI services, cloud
- *  accounts (ChatGPT included) and engine addresses moved to Models & connections, so there is one place for everything that runs AI. */
-export function IntegrationsPane() {
-  return (
-    <>
-      <StorageSection />
-      <ConnectorsSection />
-    </>
-  );
-}
 
 export function PrivacyPane({ onOpenData }: { onOpenData?: () => void } = {}) {
   const t = useT();

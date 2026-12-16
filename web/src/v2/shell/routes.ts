@@ -10,8 +10,17 @@ export type Surface = (typeof SURFACES)[number];
 /** One reading of a hash, shared by the surface, the sub-route and the deeper parts so they always agree. When the first segment is not a surface (an old
  *  bookmark such as `#/vault/x`, or a command such as `#/archived`; `#/settings/<page>` is the Settings surface with the page as its sub-route), the address reads as chat home with nothing after it: the
  *  rest names no chat, so it must never be read as one (#332: `#/settings/members` once loaded `/api/chats/members/history`, before Settings was a surface of its own). */
+/** Optional in-page section fragment after a second `#` (`#/settings/accounts-ai#engine` → `engine`). */
+export function parseHashFragment(hash: string): string {
+  const body = hash.replace(/^#\/?/, '');
+  const idx = body.indexOf('#');
+  return idx < 0 ? '' : body.slice(idx + 1).trim();
+}
+
 export function parseHash(hash: string): { head: string; known: boolean; surface: Surface; rest: string[] } {
-  const [head = '', ...rest] = hash.replace(/^#\/?/, '').split('/');
+  const body = hash.replace(/^#\/?/, '');
+  const pathPart = body.includes('#') ? body.slice(0, body.indexOf('#')) : body;
+  const [head = '', ...rest] = pathPart.split('/');
   return (SURFACES as readonly string[]).includes(head) ? { head, known: true, surface: head as Surface, rest } : { head, known: false, surface: 'chat', rest: [] };
 }
 
@@ -49,6 +58,19 @@ export function useSubroute(): string {
       return () => window.removeEventListener('hashchange', onChange);
     },
     readSub,
+    () => '',
+  );
+}
+
+const readFragment = (): string => parseHashFragment(window.location.hash);
+
+export function useHashFragment(): string {
+  return useSyncExternalStore(
+    (onChange) => {
+      window.addEventListener('hashchange', onChange);
+      return () => window.removeEventListener('hashchange', onChange);
+    },
+    readFragment,
     () => '',
   );
 }

@@ -148,7 +148,7 @@ test('composer: no + menu and no placeholder items, with the switch on or off; t
   assert.match(read('components', 'ToolsSheet.tsx'), /openSettings\('Integrations'\)[\s\S]*chat\.tools\.manage/);
   const dialog = read('shell', 'SettingsPage.tsx');
   // A named page that exists is the one shown (the address names it); anything else falls back to the first page.
-  assert.match(dialog, /const resolved = resolveSettingsRoute\(slug, isAdmin\);/);
+  assert.match(dialog, /const resolved = resolveSettingsRoute\(slug, isAdmin, fragment\);/);
 });
 
 test('Settings: Reduce motion is a working switch (stored with the appearance, applied as data-motion), and Layout hides the agent pieces when OFF', () => {
@@ -297,7 +297,7 @@ test('usage heat map: real days in, calendar-aligned levels out, no invented act
 test('Settings > Integrations lists Google Drive from GET /api/connectors', async () => {
   assert.match(read('data', 'connections-api.ts'), /call<\{ connectors\?: unknown \}>\('\/api\/connectors'\)/);
   // AI services (ChatGPT included) moved to Models & connections on 2026-12-01; Integrations points there.
-  assert.match(read('shell', 'SettingsPanes.tsx'), /<StorageSection \/>\s*<ConnectorsSection \/>/);
+  assert.match(read('shell', 'AccountsAiPane.tsx'), /<StorageSection[^>]*\/>\s*<ConnectorsSection \/>/);
   await withV2(async ({ React, load, render }) => {
     const { ConnectorsSection } = await load('/src/v2/shell/SettingsPanes.tsx');
     const html = render(React.createElement(ConnectorsSection), false);

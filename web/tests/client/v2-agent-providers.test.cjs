@@ -35,8 +35,8 @@ function handlerFor({ harnesses = HARNESSES, flag = true, harnessStatus = 200, c
 async function mountPane(d) {
   // Feature switches and the harness list are cached per module; each case starts from a fresh read.
   (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
-  const { ProvidersPane } = await d.ssr('/src/v2/shell/ProvidersPane.tsx');
-  await d.mount(d.React.createElement(ProvidersPane));
+  const { AccountsAiPane } = await d.ssr('/src/v2/shell/AccountsAiPane.tsx');
+  await d.mount(d.React.createElement(AccountsAiPane, { targetSection: 'agent-providers' }));
   return d.waitFor(() => d.q('[data-agent-providers]'), { what: 'coding agents section' });
 }
 
@@ -72,7 +72,7 @@ test('coding agents: each inventory state reads in plain words, with no invented
 
     assert.match(row('h-odd').textContent, /cannot be used on this server right now/, 'an unknown reason gets a generic sentence');
     assert.doesNotMatch(d.text(), /some_new_code|cannot_pin|weird_mode|cli_login|api_key/, 'no raw codes');
-    assert.doesNotMatch(d.text(), /quota|plan|subscription|token file|\.json/i, 'nothing the inventory does not report');
+    assert.doesNotMatch(d.q('[data-agent-providers]').textContent, /quota|plan|subscription|token file|\.json/i, 'nothing the inventory does not report');
 
     assert.equal(d.requests.filter((r) => r.method && r.method !== 'GET').length, 0, 'read only: nothing is sent');
 

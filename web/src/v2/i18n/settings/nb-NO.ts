@@ -528,4 +528,10 @@ export const NB_NO_SETTINGS: Record<SettingsKey, string> = {
   "settings.automation.workspacesHint": "Åpne tilkoblede automatiseringsverktøy i Noevia.",
   "settings.automation.openHermes": "Åpne Hermes",
   "settings.automation.openN8n": "Åpne n8n",
+  "settings.accountsAi.localRunningOnly": "Lokal motor: kjører",
+  "settings.accountsAi.localNotRunning": "Lokal motor: kjører ikke",
+  "settings.accountsAi.localUnknown": "Lokal motor: ukjent status",
+  "settings.accountsAi.quickNotInstalled": "{provider} er ikke installert på denne serveren.",
+  "settings.accountsAi.quickChecking": "Sjekker {provider}…",
+  "settings.accountsAi.quickUnavailable": "Pålogging for {provider} er utilgjengelig akkurat nå.",
 };

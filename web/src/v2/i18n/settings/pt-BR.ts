@@ -528,4 +528,10 @@ export const PT_BR_SETTINGS: Record<SettingsKey, string> = {
   "settings.automation.workspacesHint": "Abra ferramentas de automação conectadas dentro do Noevia.",
   "settings.automation.openHermes": "Abrir Hermes",
   "settings.automation.openN8n": "Abrir n8n",
+  "settings.accountsAi.localRunningOnly": "Motor local: em execução",
+  "settings.accountsAi.localNotRunning": "Motor local: parado",
+  "settings.accountsAi.localUnknown": "Motor local: estado desconhecido",
+  "settings.accountsAi.quickNotInstalled": "{provider} não está instalado neste servidor.",
+  "settings.accountsAi.quickChecking": "Verificando {provider}…",
+  "settings.accountsAi.quickUnavailable": "O acesso ao {provider} está indisponível no momento.",
 };

@@ -302,7 +302,7 @@ export const PT_BR_ACCOUNT: Record<AccountKey, string> = {
   "account.admin.experiments": "Experimentos",
   "account.admin.experimentsHint": "Experimente um comportamento diferente para todos neste servidor. Cada um diz o que muda. Desative para voltar ao funcionamento normal do Noevia.",
   "account.admin.featuresFooter": "Essas chaves valem para o servidor inteiro. A chave separada “Show unfinished features” em Avançado só muda este navegador.",
-  "account.backups.reasonOff": "Os backups externos estão desativados. Ative-os em Configurações > Recursos.",
+  "account.backups.reasonOff": "Backups externos estão desativados. Ative-os em Configurações > Sistema > Recursos.",
   "account.backups.reasonNotConfigured": "Os backups ainda não estão configurados neste servidor. Quem o instalou precisa escolher para onde eles vão e dar a eles uma chave.",
   "account.backups.reasonKey": "Os backups estão pausados porque a chave de backup não pode ser usada. Verifique se o arquivo da chave no servidor existe e é válido.",
   "account.backups.reasonNotReady": "Os backups ainda não estão prontos.",

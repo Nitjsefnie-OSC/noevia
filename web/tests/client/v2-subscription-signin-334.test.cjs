@@ -191,15 +191,16 @@ test('rows: titles and subtitles from the page catalogue, the version in <code>,
   const r = runner({ rows: { claude: { state: 'signed_in', plan: 'Max', email: 's…@gmail.com' } } });
   await withDom(server, { hash: '#/ai', handler: r.handler }, async (d) => {
     await openPane(d);
-    await soon(d, () => d.qa('[data-cli-row]').length === 3, 'three sign-in rows');
+    await soon(d, () => d.qa('[data-cli-row]').length === 4, 'three subscription cards plus other tools row');
     const row = (cli) => d.q(`[data-cli-row="${cli}"]`);
     const part = (cli, sel) => row(cli)?.querySelector(sel)?.textContent;
-    assert.deepEqual(['claude', 'agy', 'freebuff'].map((c) => part(c, '[data-cli-title]')), ['Claude (your subscription)', 'Gemini (your Google account)', 'Freebuff']);
-    assert.deepEqual(['claude', 'agy', 'freebuff'].map((c) => part(c, '[data-cli-via]')), ['via Claude Code', 'via Google Antigravity', 'Terminal only']);
+    assert.deepEqual(['claude', 'agy', 'codex', 'freebuff'].map((c) => part(c, '[data-cli-title]')), ['Claude (your subscription)', 'Gemini (your Google account)', 'ChatGPT (your subscription)', 'Freebuff']);
+    assert.deepEqual(['claude', 'agy', 'codex', 'freebuff'].map((c) => part(c, '[data-cli-via]')), ['via Claude Code', 'via Google Antigravity', 'via OpenAI Codex', 'Terminal only']);
     assert.equal(part('claude', 'code'), '2.1.40');
     assert.equal(part('agy', 'code'), '1.4.2');
-    assert.equal(part('claude', '[data-cli-status]'), 'Signed in · Max');
-    assert.equal(part('agy', '[data-cli-status]'), 'Sign-in checked at last use');
+    assert.equal(part('claude', '[data-cli-status]'), 'Signed in as s…@gmail.com');
+    assert.equal(part('agy', '[data-cli-status]'), 'Not checked yet');
+    assert.equal(part('codex', '[data-cli-status]'), 'Not installed');
     assert.equal(part('freebuff', '[data-cli-status]'), 'Not installed');
     assert.doesNotMatch(d.text(), /Server title/, 'the server title is only a fallback');
 
@@ -210,8 +211,8 @@ test('rows: titles and subtitles from the page catalogue, the version in <code>,
       [{ state: 'checking' }, 'Checking…'],
       [{ state: 'not_installed', installed: false }, 'Not installed'],
       [{ state: 'signed_out' }, 'Not signed in'],
-      [{ state: 'signed_in', plan: null }, 'Signed in'],
-      [{ state: 'signed_in', plan: 'Pro' }, 'Signed in · Pro'],
+      [{ state: 'signed_in', plan: null, email: null }, 'Signed in'],
+      [{ state: 'signed_in', plan: 'Pro', email: null }, 'Signed in · Pro'],
       [{ state: 'needs_attention' }, 'Needs attention'],
       [{ state: 'unavailable' }, 'Unavailable'],
     ];
@@ -251,7 +252,7 @@ test('member: Sign in starts the login, links only the claude.ai address, sends 
     await soon(d, () => r.st.inputs.map((i) => i.d).join('') === 'CODE123\r', `typed text reaches …/input in order (${JSON.stringify(r.st.inputs)})`);
     await soon(d, () => d.q('[data-cli-exit]')?.getAttribute('data-cli-exit') === 'done', 'exit shown');
     assert.equal(d.q('[data-cli-exit]').textContent, 'Signed in.');
-    await soon(d, () => d.q('[data-cli-row="claude"] [data-cli-status]')?.textContent === 'Signed in · Max', 'the status event updates the row');
+    await soon(d, () => d.q('[data-cli-row="claude"] [data-cli-status]')?.textContent === 'Signed in as s…@gmail.com', 'the status event updates the row');
     assert.equal(has(d, '[data-cli-open-page]'), false, 'the link goes once the sign-in has ended');
     await d.click(d.q('[data-cli-close]'));
     await soon(d, () => !has(d, '[data-cli-sheet]'), 'sheet closes');
@@ -426,9 +427,9 @@ test('a status event in the flat shape is ignored: only {t:"status", provider} u
     const lists = d.requests.filter((q) => q.url === '/api/cli-providers').length;
     await type(d, 'CODE123\r');
     await soon(d, () => d.q('[data-cli-exit]')?.getAttribute('data-cli-exit') === 'done', 'exit shown');
-    // With no status it can read, the page reads the rows itself, and the list (plan Max) is what the row shows.
+    // With no status it can read, the page reads the rows itself, and the list (masked email, plan Max) is what the row shows.
     await soon(d, () => d.requests.filter((q) => q.url === '/api/cli-providers').length > lists, 'the rows are read again after the exit');
-    await soon(d, () => d.q('[data-cli-row="claude"] [data-cli-status]')?.textContent === 'Signed in · Max', `the row reads the list, not the flat status (got "${d.q('[data-cli-row="claude"] [data-cli-status]')?.textContent}")`);
+    await soon(d, () => d.q('[data-cli-row="claude"] [data-cli-status]')?.textContent === 'Signed in as s…@gmail.com' && d.q('[data-cli-row="claude"] [data-cli-plan]')?.textContent === 'Max', `the row reads the list, not the flat status (got "${d.q('[data-cli-row="claude"]')?.textContent}")`);
     await d.settle(100);
     assert.equal(d.text().includes('Flat'), false, 'nothing from the flat status is shown');
   });
@@ -455,7 +456,7 @@ test('first attach to a finished login: the latest url (fresh id), then the repl
     assert.equal(r.st.attaches[0][0].ev.href, CLAUDE_URL, 'only the latest url is re-sent');
     assert.equal(r.st.attaches[0][1].ev.replay, true, 'the out is the replay');
     assert.equal(termText(), `Not this one: ${EVIL_URL}\r\n${CLAUDE_URL}\r\nLogin successful.\r\n`, 'the replay is written once');
-    await soon(d, () => d.q('[data-cli-row="claude"] [data-cli-status]')?.textContent === 'Signed in · Max', 'the status event updates the row');
+    await soon(d, () => d.q('[data-cli-row="claude"] [data-cli-status]')?.textContent === 'Signed in as s…@gmail.com', 'the status event updates the row');
     assert.equal(d.q('[data-cli-exit]').textContent, 'Signed in.');
     assert.equal(has(d, '[data-cli-open-page]'), false, 'no Open sign-in page once the login has ended');
   });
