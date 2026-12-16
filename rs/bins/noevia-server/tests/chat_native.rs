@@ -2230,8 +2230,47 @@ fn texts(list: &[JValue], user: &str, window: (f64, f64)) -> Vec<String> {
         .collect()
 }
 
+/// Every difference costs its turn's 30 s waits, so a change that touches all of them would run for an hour
+/// (noevia#4012): the replay stops at this many.
+const MAX_DIFFERENCES: usize = 3;
+
+fn note_difference(failures: &mut Vec<String>, what: String) {
+    eprintln!("DIFFERS {what}");
+    failures.push(what);
+    assert!(
+        failures.len() < MAX_DIFFERENCES,
+        "{MAX_DIFFERENCES} replayed turns differ, stopping:\n{}",
+        failures.join("\n\n")
+    );
+}
+
+/// A test that is not done after `secs` ends the process, so a hang cannot hold a build slot (noevia#4012). Held
+/// until the test returns; the message goes straight to stderr, which the test harness does not capture.
+fn deadline(test: &'static str, secs: u64) -> std::sync::mpsc::Sender<()> {
+    let (held, done) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        if done.recv_timeout(Duration::from_secs(secs))
+            == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        {
+            use std::io::Write as _;
+            let _ = writeln!(
+                std::io::stderr(),
+                "{test}: not done after {secs} s, giving up"
+            );
+            std::process::exit(101);
+        }
+    });
+    held
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_native_executor_answers_as_the_recorded_node_turns() {
+    let _deadline = deadline(
+        "the_native_executor_answers_as_the_recorded_node_turns",
+        420,
+    );
+    // The recordings predate the #3867 turn-times line; the chat-graph test below checks that it is added.
+    noevia_server::chat_native::omit_turn_times();
     let fixture = wtf16::parse(FIXTURE).unwrap();
     let cases: Vec<JValue> = arr(fixture.get("cases"))
         .into_iter()
@@ -2266,10 +2305,7 @@ async fn the_native_executor_answers_as_the_recorded_node_turns() {
         }
         match run_case(&fixture, case, &current, None, false, false).await {
             Ok(()) => ran.push(name),
-            Err(e) => {
-                eprintln!("DIFFERS {name}: {e}");
-                failures.push(format!("{name}: {e}"));
-            }
+            Err(e) => note_difference(&mut failures, format!("{name}: {e}")),
         }
     }
     // The front's own approval registry (S9) instead of the scripted answers: the client answers each card
@@ -2285,10 +2321,7 @@ async fn the_native_executor_answers_as_the_recorded_node_turns() {
             .unwrap();
         match run_case(&fixture, case, &current, Some(decision), false, false).await {
             Ok(()) => ran.push(format!("{name} (front registry)")),
-            Err(e) => {
-                eprintln!("DIFFERS {name} (front registry): {e}");
-                failures.push(format!("{name} (front registry): {e}"));
-            }
+            Err(e) => note_difference(&mut failures, format!("{name} (front registry): {e}")),
         }
     }
     scripted();
@@ -2303,10 +2336,7 @@ async fn the_native_executor_answers_as_the_recorded_node_turns() {
             .unwrap();
         match run_case(&fixture, case, &current, None, true, false).await {
             Ok(()) => ran.push(format!("{name} (revoke bridge fails)")),
-            Err(e) => {
-                eprintln!("DIFFERS {name} (revoke bridge fails): {e}");
-                failures.push(format!("{name} (revoke bridge fails): {e}"));
-            }
+            Err(e) => note_difference(&mut failures, format!("{name} (revoke bridge fails): {e}")),
         }
     }
     // Core's condense op failing (#740): the front hands on the raw result, as the recorded skip.
@@ -2320,10 +2350,7 @@ async fn the_native_executor_answers_as_the_recorded_node_turns() {
             .unwrap();
         match run_case(&fixture, case, &current, None, false, true).await {
             Ok(()) => ran.push(format!("{name} (condense fails)")),
-            Err(e) => {
-                eprintln!("DIFFERS {name} (condense fails): {e}");
-                failures.push(format!("{name} (condense fails): {e}"));
-            }
+            Err(e) => note_difference(&mut failures, format!("{name} (condense fails): {e}")),
         }
     }
     // council p31-1: the same recorded turns with the front answering its own title and usage ops
@@ -2344,10 +2371,7 @@ async fn the_native_executor_answers_as_the_recorded_node_turns() {
         with_saves += 1;
         match run_case(&fixture, case, &current, None, false, false).await {
             Ok(()) => ran.push(format!("{name} (front saves)")),
-            Err(e) => {
-                eprintln!("DIFFERS {name} (front saves): {e}");
-                failures.push(format!("{name} (front saves): {e}"));
-            }
+            Err(e) => note_difference(&mut failures, format!("{name} (front saves): {e}")),
         }
     }
     FRONT_SAVES.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -2376,10 +2400,7 @@ async fn the_native_executor_answers_as_the_recorded_node_turns() {
         with_bridges += 1;
         match run_case(&fixture, case, &current, None, false, false).await {
             Ok(()) => ran.push(format!("{name} (front bridges)")),
-            Err(e) => {
-                eprintln!("DIFFERS {name} (front bridges): {e}");
-                failures.push(format!("{name} (front bridges): {e}"));
-            }
+            Err(e) => note_difference(&mut failures, format!("{name} (front bridges): {e}")),
         }
     }
     FRONT_BRIDGES.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -2402,10 +2423,7 @@ async fn the_native_executor_answers_as_the_recorded_node_turns() {
         with_tools += 1;
         match run_case(&fixture, case, &current, None, false, false).await {
             Ok(()) => ran.push(format!("{name} (front tools)")),
-            Err(e) => {
-                eprintln!("DIFFERS {name} (front tools): {e}");
-                failures.push(format!("{name} (front tools): {e}"));
-            }
+            Err(e) => note_difference(&mut failures, format!("{name} (front tools): {e}")),
         }
     }
     FRONT_TOOLS.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -3747,6 +3765,7 @@ const GRAPH_CANARY: &str = "QA-GRAPH-CANARY-4417";
 
 #[test]
 fn the_chat_graph_switch_drives_a_whole_turn() {
+    let _deadline = deadline("the_chat_graph_switch_drives_a_whole_turn", 330);
     // (graph switch, Brain v2 switch): off; on with the flat v1 graph; on with per-project folders.
     for (on, v2) in [(false, false), (true, false), (true, true)] {
         let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
@@ -3886,10 +3905,23 @@ async fn graph_turn(
         case.get("handoff").get("prepared").get("messages"),
     ))
     .unwrap_or_default();
+    // #3867: the latest user message of the request starts with the turn-times line. It is checked here and taken
+    // off, so the rest compares with core's preparation byte for byte.
+    let mut sent = pairs(&sent["messages"]);
+    if let Some((_, content)) = sent.iter_mut().rev().find(|(role, _)| role == "user") {
+        let (times, rest) = content
+            .split_once("\n\n")
+            .unwrap_or_else(|| panic!("no turn-times line: {content}"));
+        assert!(
+            times.starts_with("Turn times ("),
+            "no turn-times line: {content}"
+        );
+        *content = rest.to_string();
+    }
     (
         status,
         sse.contains("\"type\":\"done\""),
-        pairs(&sent["messages"]),
+        sent,
         pairs(&prepared),
     )
 }
@@ -3914,6 +3946,8 @@ async fn graph_page_with(root: &Path, needle: &str, secs: u64) -> Option<PathBuf
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "run by the_chat_graph_switch_drives_a_whole_turn, once per switch state"]
 async fn chat_graph_whole_turn_inner() {
+    // Its own limit: a child process outlives its parent's exit and would keep the build slot.
+    let _deadline = deadline("chat_graph_whole_turn_inner", 100);
     let on = std::env::var("NOEVIA_FEATURE_BRAIN_CONTEXT")
         .ok()
         .as_deref()
