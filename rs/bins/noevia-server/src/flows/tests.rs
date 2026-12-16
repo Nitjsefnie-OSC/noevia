@@ -1,0 +1,499 @@
+//! The service with a fake engine: what a model step sends and how a run is kept.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use super::*;
+use crate::agents_runner::{Service as Agents, Timing};
+use crate::flows_routes::{handle, Target};
+use axum::http::Method as Verb;
+use server_workflows::definition::Definition;
+use server_workflows::store::Run;
+
+struct Fake {
+    loaded: bool,
+    reply: Value,
+    seen: Arc<Mutex<Vec<Value>>>,
+}
+
+/// A reply of this text never arrives.
+const HANG: &str = "hang";
+
+impl Engine for Fake {
+    fn models(&self) -> crate::agents_runner::BoxFut<'_, Option<Vec<Value>>> {
+        let status = if self.loaded { "loaded" } else { "unloaded" };
+        Box::pin(async move {
+            Some(vec![
+                json!({"id": "local-model", "status": {"value": status}}),
+            ])
+        })
+    }
+    fn complete(
+        &self,
+        body: Value,
+        _timeout: Duration,
+    ) -> crate::agents_runner::BoxFut<'_, Result<Value, ()>> {
+        self.seen.lock().unwrap().push(body);
+        let reply = self.reply.clone();
+        Box::pin(async move {
+            if reply == HANG {
+                std::future::pending::<()>().await;
+            }
+            Ok(reply)
+        })
+    }
+}
+
+/// The agents service with no quiet window, so only a request in flight counts as busy.
+fn agents(dir: &std::path::Path) -> Arc<Agents> {
+    Agents::new(
+        Arc::new(server_agents::Store::open(dir).unwrap()),
+        None,
+        Timing {
+            quiet: Duration::ZERO,
+            poll: Duration::from_millis(10),
+            poll_max: Duration::from_millis(20),
+            no_model_notice: Duration::from_secs(5),
+            no_model_max: Duration::from_secs(10),
+            max_wait: Duration::from_secs(10),
+        },
+        Arc::new(|| 0),
+        None,
+    )
+}
+
+fn service_with(
+    dir: &std::path::Path,
+    loaded: bool,
+    reply: Value,
+    agents: Option<Arc<Agents>>,
+) -> (Arc<Service>, Arc<Mutex<Vec<Value>>>) {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let engine = Fake {
+        loaded,
+        reply,
+        seen: Arc::clone(&seen),
+    };
+    let svc = Service::new(
+        Arc::new(Store::open(dir).unwrap()),
+        dir,
+        Some(Arc::new(engine)),
+        Egress::new(false).unwrap(),
+        agents,
+        // Only u1 is an active administrator.
+        Arc::new(|user: &str| user == "u1"),
+    );
+    (svc, seen)
+}
+
+fn service(
+    dir: &std::path::Path,
+    loaded: bool,
+    reply: Value,
+) -> (Arc<Service>, Arc<Mutex<Vec<Value>>>) {
+    service_with(dir, loaded, reply, Some(agents(dir)))
+}
+
+async fn sent(seen: &Mutex<Vec<Value>>, count: usize) {
+    for _ in 0..500 {
+        if seen.lock().unwrap().len() >= count {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the model was not asked {count} times");
+}
+
+fn begin(svc: &Arc<Service>, workflow: Workflow) -> String {
+    svc.start("u1", workflow, "manual", &HashMap::new(), None)
+        .unwrap()
+}
+
+fn add(svc: &Service, steps: &str) -> Workflow {
+    let definition: Definition = serde_json::from_str(&format!(
+        r#"{{"name":"T","inputs":[{{"name":"q","default":"hi"}}],"steps":{steps}}}"#
+    ))
+    .unwrap();
+    let id = svc.store.create("u1", &definition, None, 1).unwrap();
+    svc.store.get("u1", &id).unwrap().unwrap()
+}
+
+async fn finished(svc: &Service, id: &str) -> Run {
+    for _ in 0..500 {
+        let (run, _) = svc.store.run("u1", id).unwrap().unwrap();
+        if run.state != "queued" && run.state != "running" {
+            return run;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("run did not finish");
+}
+
+const ASK: &str = r#"[{"id":"ask","name":"Ask","kind":"model","system":"Be brief.","prompt":"{{input.q}}","maxTokens":50}]"#;
+
+#[tokio::test]
+async fn a_model_step_uses_the_loaded_model_with_thinking_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let reply = json!({"choices":[{"message":{"content":" Hello. "}}]});
+    let (svc, seen) = service(dir.path(), true, reply);
+    let workflow = add(&svc, ASK);
+    let id = svc
+        .start("u1", workflow, "manual", &HashMap::new(), None)
+        .unwrap();
+    let run = finished(&svc, &id).await;
+    assert_eq!(
+        (run.state.as_str(), run.output.as_deref()),
+        ("succeeded", Some("Hello."))
+    );
+    let body = seen.lock().unwrap()[0].clone();
+    assert_eq!(body["model"], "local-model");
+    assert_eq!(body["max_tokens"], 50);
+    assert_eq!(body["chat_template_kwargs"]["enable_thinking"], false);
+    assert_eq!(
+        body["messages"],
+        json!([{"role":"system","content":"Be brief."},{"role":"user","content":"hi"}])
+    );
+    assert!(!svc.cancel("u1", &id), "a finished run cannot be cancelled");
+}
+
+#[tokio::test]
+async fn without_a_loaded_model_nothing_is_sent_and_the_run_says_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, seen) = service(dir.path(), false, json!({}));
+    let workflow = add(&svc, ASK);
+    let id = svc
+        .start("u1", workflow, "manual", &HashMap::new(), None)
+        .unwrap();
+    let run = finished(&svc, &id).await;
+    assert_eq!(run.state, "failed");
+    assert!(run.error.unwrap().starts_with("Ask: No model is loaded"));
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_status_check_runs_without_any_model_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, seen) = service(dir.path(), true, json!({}));
+    let workflow = add(
+        &svc,
+        r#"[{"id":"s","name":"Status","kind":"system_check"}]"#,
+    );
+    let id = svc
+        .start("u1", workflow, "manual", &HashMap::new(), None)
+        .unwrap();
+    let run = finished(&svc, &id).await;
+    assert_eq!(
+        run.output.as_deref(),
+        Some("All good\nOK    Noevia web app\nOK    Local model engine (1 models, loaded: local-model)")
+    );
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn cancelling_a_workflow_stops_the_run_it_has_going() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, seen) = service(dir.path(), true, json!(HANG));
+    let workflow = add(&svc, ASK);
+    let workflow_id = workflow.id.clone();
+    let id = svc
+        .start("u1", workflow, "manual", &HashMap::new(), None)
+        .unwrap();
+    for _ in 0..500 {
+        if !seen.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    svc.cancel_workflow("u2", &workflow_id);
+    assert_eq!(
+        svc.store.run("u1", &id).unwrap().unwrap().0.state,
+        "running"
+    );
+    svc.cancel_workflow("u1", &workflow_id);
+    assert_eq!(finished(&svc, &id).await.state, "cancelled");
+}
+
+#[tokio::test]
+async fn a_second_front_leaves_the_first_ones_run_alone_until_it_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (old, seen) = service(dir.path(), true, json!(HANG));
+    assert!(old.leads());
+    let workflow = add(&old, ASK);
+    let id = begin(&old, workflow.clone());
+    sent(&seen, 1).await;
+
+    let (new, _) = service(dir.path(), true, json!({}));
+    assert!(!new.leads());
+    assert_eq!(
+        new.start("u1", workflow.clone(), "manual", &HashMap::new(), None),
+        Err(Refusal::Starting)
+    );
+    assert!(new.runs_elsewhere("u1", &workflow.id));
+    let delete = handle(
+        &new,
+        "u1",
+        &Verb::DELETE,
+        Target::One(&workflow.id),
+        &HashMap::new(),
+        b"",
+    );
+    assert_eq!(delete.status(), 503);
+    assert_eq!(
+        new.store.run("u1", &id).unwrap().unwrap().0.state,
+        "running"
+    );
+
+    // The old front stops, leaving a run it never finished.
+    old.cancel("u1", &id);
+    finished(&old, &id).await;
+    let left = old
+        .store
+        .create_run("u1", &workflow.id, "manual", "{}", 2)
+        .unwrap()
+        .unwrap();
+    for _ in 0..500 {
+        if Arc::strong_count(&old) == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    drop(old);
+    assert!(new.leads());
+    assert_eq!(
+        new.store.run("u1", &left).unwrap().unwrap().0.state,
+        "interrupted"
+    );
+}
+
+#[tokio::test]
+async fn deleting_a_workflow_in_mid_run_stops_the_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, seen) = service(dir.path(), true, json!(HANG));
+    let workflow = add(&svc, ASK);
+    begin(&svc, workflow.clone());
+    sent(&seen, 1).await;
+    let delete = handle(
+        &svc,
+        "u1",
+        &Verb::DELETE,
+        Target::One(&workflow.id),
+        &HashMap::new(),
+        b"",
+    );
+    assert_eq!(delete.status(), 200);
+    for _ in 0..500 {
+        if svc.cancels().is_empty() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the run went on");
+}
+
+#[tokio::test]
+async fn model_calls_go_one_at_a_time_and_give_way_to_a_chat() {
+    let dir = tempfile::tempdir().unwrap();
+    let agents = agents(dir.path());
+    let (svc, seen) = service_with(dir.path(), true, json!(HANG), Some(Arc::clone(&agents)));
+
+    let chat = agents.interactive_guard();
+    let first = begin(&svc, add(&svc, ASK));
+    let second = begin(&svc, add(&svc, ASK));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "asked while a chat was going"
+    );
+
+    drop(chat);
+    sent(&seen, 1).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(seen.lock().unwrap().len(), 1, "two calls at once");
+
+    // A chat arrives mid-answer: the call is dropped, then asked again.
+    let chat = agents.interactive_guard();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    drop(chat);
+    sent(&seen, 2).await;
+    svc.cancel("u1", &first);
+    svc.cancel("u1", &second);
+}
+
+#[tokio::test]
+async fn an_over_long_prompt_is_never_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, seen) = service(dir.path(), true, json!({}));
+    let workflow = add(
+        &svc,
+        r#"[{"id":"ask","name":"Ask","kind":"model","system":"{{input.q}}","prompt":"{{input.q}}{{input.q}}"}]"#,
+    );
+    let given = HashMap::from([("q".to_string(), "a".repeat(6000))]);
+    let id = svc.start("u1", workflow, "manual", &given, None).unwrap();
+    let run = finished(&svc, &id).await;
+    assert!(run.error.unwrap().contains("over 16000 characters"));
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn without_agents_a_model_step_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, seen) = service_with(dir.path(), true, json!({}), None);
+    let id = begin(&svc, add(&svc, ASK));
+    let run = finished(&svc, &id).await;
+    assert!(run.error.unwrap().contains("need agents"));
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+#[test]
+fn empty_and_cut_off_answers_are_explained() {
+    let cut = json!({"choices":[{"message":{"content":""},"finish_reason":"length"}]});
+    assert!(answer_text(&cut)
+        .unwrap_err()
+        .message
+        .contains("more tokens"));
+    assert!(answer_text(&json!({})).unwrap_err().retryable);
+}
+
+#[test]
+fn today_follows_the_persons_zone() {
+    let just_after_midnight_utc = 1_797_383_100_000; // 2026-12-16T01:05Z
+    assert_eq!(
+        today(just_after_midnight_utc, None),
+        "Wednesday, December 16, 2026"
+    );
+    assert_eq!(
+        today(just_after_midnight_utc, Some("America/New_York")),
+        "Tuesday, December 15, 2026"
+    );
+}
+
+const NOTE: &str = r#"[{"id":"s","name":"Status","kind":"system_check"}]"#;
+
+/// 2026-12-16T01:05Z
+const NOW: i64 = 1_797_383_100_000;
+
+fn scheduled(svc: &Service, user: &str, next: i64) -> Workflow {
+    let definition: Definition =
+        serde_json::from_str(&format!(r#"{{"name":"T","steps":{NOTE}}}"#)).unwrap();
+    let id = svc.store.create(user, &definition, None, 1).unwrap();
+    assert!(svc
+        .store
+        .set_schedule(user, &id, Some(("0 * * * *", "UTC", next)), 1)
+        .unwrap());
+    svc.store.get(user, &id).unwrap().unwrap()
+}
+
+fn runs_of(svc: &Service, user: &str, id: &str) -> Vec<Run> {
+    svc.store.runs(user, Some(id), 10).unwrap()
+}
+
+fn next_of(svc: &Service, user: &str, id: &str) -> i64 {
+    let workflow = svc.store.get(user, id).unwrap().unwrap();
+    workflow.schedule.unwrap().next_run_at.unwrap()
+}
+
+#[tokio::test]
+async fn a_due_schedule_runs_once_and_moves_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, _) = service(dir.path(), true, json!({}));
+    let workflow = scheduled(&svc, "u1", NOW - 1000);
+    svc.tick(NOW);
+    svc.tick(NOW);
+    let runs = runs_of(&svc, "u1", &workflow.id);
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].trigger, "schedule");
+    assert_eq!(finished(&svc, &runs[0].id).await.state, "succeeded");
+    // 02:00Z, the next full hour.
+    assert_eq!(next_of(&svc, "u1", &workflow.id), 1_797_386_400_000);
+}
+
+#[tokio::test]
+async fn missed_switched_off_and_not_allowed_schedules_do_not_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, _) = service(dir.path(), true, json!({}));
+    let missed = scheduled(&svc, "u1", NOW - LATE_MS - 1000);
+    let off = scheduled(&svc, "u1", NOW - 1000);
+    assert!(svc.store.set_enabled("u1", &off.id, false, 1).unwrap());
+    let demoted = scheduled(&svc, "u2", NOW - 1000);
+    let later = scheduled(&svc, "u1", NOW + 60_000);
+    svc.tick(NOW);
+    for (user, w) in [
+        ("u1", &missed),
+        ("u1", &off),
+        ("u2", &demoted),
+        ("u1", &later),
+    ] {
+        assert!(runs_of(&svc, user, &w.id).is_empty());
+    }
+    assert!(next_of(&svc, "u1", &missed.id) > NOW);
+    assert!(next_of(&svc, "u2", &demoted.id) > NOW);
+    assert_eq!(next_of(&svc, "u1", &later.id), NOW + 60_000);
+}
+
+#[tokio::test]
+async fn a_second_front_starts_nothing_on_a_schedule() {
+    let dir = tempfile::tempdir().unwrap();
+    let (old, _) = service(dir.path(), true, json!({}));
+    assert!(old.leads());
+    let (new, _) = service(dir.path(), true, json!({}));
+    let workflow = scheduled(&new, "u1", NOW - 1000);
+    new.tick(NOW);
+    assert!(runs_of(&new, "u1", &workflow.id).is_empty());
+    assert_eq!(next_of(&new, "u1", &workflow.id), NOW - 1000);
+}
+
+#[tokio::test]
+async fn a_webhook_needs_its_secret_and_is_rate_limited() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, _) = service(dir.path(), true, json!({}));
+    let mine = add(&svc, NOTE);
+    let secret = server_workflows::store::new_secret();
+    assert!(secret.starts_with("nwh_") && secret.len() == 68);
+    let digest = server_auth::js::digest(&secret);
+    assert!(svc
+        .store
+        .set_hook("u1", &mine.id, Some(&digest), 1)
+        .unwrap());
+
+    assert_eq!(svc.check_hook(&mine.id, &secret, NOW), Ok("u1".to_string()));
+    for (id, given) in [
+        (mine.id.as_str(), "nwh_wrong"),
+        (mine.id.as_str(), ""),
+        ("0".repeat(32).as_str(), secret.as_str()),
+    ] {
+        assert_eq!(svc.check_hook(id, given, NOW), Err(HookRefusal::Unknown));
+    }
+    for _ in 1..HOOK_PER_MINUTE {
+        assert!(svc.check_hook(&mine.id, &secret, NOW).is_ok());
+    }
+    assert_eq!(
+        svc.check_hook(&mine.id, &secret, NOW),
+        Err(HookRefusal::TooMany)
+    );
+    assert!(svc.check_hook(&mine.id, &secret, NOW + 61_000).is_ok());
+
+    for _ in 0..HOOK_FAILURES_PER_MINUTE {
+        let _ = svc.check_hook(&mine.id, "nwh_wrong", NOW + 200_000);
+    }
+    assert_eq!(
+        svc.check_hook(&mine.id, "nwh_wrong", NOW + 200_000),
+        Err(HookRefusal::TooMany)
+    );
+    // Refused calls never use up the owner's own allowance.
+    assert!(svc.check_hook(&mine.id, &secret, NOW + 200_000).is_ok());
+
+    // Another account's secret is worth nothing once it is no longer an administrator.
+    let theirs = scheduled(&svc, "u2", NOW);
+    assert!(svc
+        .store
+        .set_hook("u2", &theirs.id, Some(&digest), 1)
+        .unwrap());
+    assert_eq!(
+        svc.check_hook(&theirs.id, &secret, NOW + 400_000),
+        Err(HookRefusal::Unknown)
+    );
+}

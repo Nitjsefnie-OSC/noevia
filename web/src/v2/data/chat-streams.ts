@@ -730,7 +730,9 @@ function stopChatStreamInternal(chatId: string): Promise<boolean> {
     return Promise.resolve(true);
   }
   const replyId = entry.streamingReplyId;
-  const declined = replyId ? declineOnStop(entry.messages.find((m) => m.id === replyId), (id) => decideToolApproval(id, 'deny')) : [];
+  const replyMsg = replyId ? entry.messages.find((m) => m.id === replyId) : undefined;
+  const wasRoutePending = Boolean(replyMsg?.routePending);
+  const declined = replyId ? declineOnStop(replyMsg, (id) => decideToolApproval(id, 'deny')) : [];
   if (replyId && declined.length) {
     patchEntryReply(entry, replyId, (m) => ({ ...m, toolCalls: m.toolCalls?.map((c) => (c.approvalId && declined.includes(c.approvalId) ? { ...c, status: 'denied' as const } : c)) }));
   }
@@ -756,15 +758,18 @@ function stopChatStreamInternal(chatId: string): Promise<boolean> {
     // web#301: aborting no longer ends a kept turn. Stop is asked for first, and the server saves the reply so far.
     // Once the server has answered the Stop, the turn has ended: the short wait applies (it may have saved nothing). A Stop that
     // failed (network, an expired CSRF token, a 5xx) has not ended it: the long wait stays, so nothing is sent over a turn still running.
+    // #4044: when stopped during the sensitive-routing prompt, no model reply was started or saved on the server, so clear the kept wait immediately.
     const since = run.keptSince;
+    if (wasRoutePending) clearKeptTurn(chatId);
     const settled = stopChatTurn(chatId, run.turnId)
-      .then(() => { if (since !== null) markKeptEnded(chatId, since); return true; }, () => false)
+      .then(() => { if (!wasRoutePending && since !== null) markKeptEnded(chatId, since); return true; }, () => false)
       .finally(() => { ctrl?.abort(); });
     run.stopping = settled.then(() => undefined);
     return settled;
   }
-  if (run && !run.answered) {
-    // noevia-rs#1034: before any answer the server cannot tell an abort from a reload, so Stop is asked for first.
+  if (run && (!run.answered || wasRoutePending)) {
+    // noevia-rs#1034 / #4044: before any answer — or during an early `route_pending` before the server settles `detach` —
+    // an aborted fetch alone does not end a named turn on the front (`chat_detach.rs`), so Stop is asked for explicitly first.
     dropUnanswered(chatId, run.turnId);
     persistEntry(entry, entry.messages);
     const settled = stopChatTurn(chatId, run.turnId)

@@ -867,6 +867,22 @@ async fn free_text_task_dispatch_validates_scopes_audits_and_runs() {
     );
     assert_eq!(detail["task"]["effort"], "low");
     assert_eq!(detail["task"]["approval"], "ask");
+    // noevia#4039: a task lists its own steps, with no brief wording and no fact gathering.
+    let labels: Vec<(&str, &str)> = detail["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| (s["id"].as_str().unwrap(), s["label"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            ("budgets", "Check budgets"),
+            ("wait", "Wait for a free engine"),
+            ("write", "Do the task"),
+            ("post", "Post the result"),
+        ]
+    );
 
     let (s, _) = call(
         addr,

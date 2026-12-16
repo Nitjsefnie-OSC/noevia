@@ -57,9 +57,9 @@ export type SlotSource = 'stored' | 'seeded' | 'unset';
 export type SlotProblem = 'provider_missing' | 'provider_disabled' | 'model_missing' | 'device_unavailable' | 'device_conflict' | 'cloud_hold' | 'overflow_unavailable';
 /** The problem codes this screen has words for; a newer server may send others (shown as a general line, never as a raw code). */
 export const SLOT_PROBLEMS: readonly SlotProblem[] = ['provider_missing', 'provider_disabled', 'model_missing', 'device_unavailable', 'device_conflict', 'cloud_hold', 'overflow_unavailable'];
-/** A personal sign-in row (an account's own subscription: the ChatGPT sign-in, or the Claude subscription row): it serves
+/** A personal sign-in row (an account's own subscription: the ChatGPT sign-in, or the Claude or Codex subscription row): it serves
  *  only the turns its owner starts, so it is never offered for a slot or an overflow (#3977; the server refuses it). */
-export const isSignInRow = (p: { kind?: string | null }): boolean => p.kind === 'chatgpt-oauth' || p.kind === 'claude-cli';
+export const isSignInRow = (p: { kind?: string | null }): boolean => p.kind === 'chatgpt-oauth' || p.kind === 'claude-cli' || p.kind === 'codex-cli';
 export const isKnownSlotProblem = (p: string): p is SlotProblem => (SLOT_PROBLEMS as readonly string[]).includes(p);
 /** A row's problem list as the server sent it, kept to non-empty strings (the body is untrusted: a missing or odd list reads as none). */
 export function slotProblemsOf(row: { problems?: unknown }): string[] {

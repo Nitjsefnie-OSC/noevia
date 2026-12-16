@@ -278,3 +278,47 @@ fn chunk_chars_for_is_node_s() {
         );
     }
 }
+
+#[test]
+fn pre_rule_accepts_v2_chat_context_attachment_paths_4045() {
+    // #4045: v2 chat uploads use `cowork-chat-context-<timestamp>-<2..6 alnum>/...` (without `-c-`).
+    // Only that exact attachment directory prefix is masked before secret scanning; longer suffixes,
+    // bare tokens without a trailing slash, and real secrets alongside the path stay flagged.
+    assert_eq!(
+        pre_rule("cowork-chat-context-1794571200000-qa1x9z/latency.csv", true),
+        None
+    );
+    assert_eq!(
+        pre_rule("cowork-chat-context-c-1794571200000-qa1x9z/notes.md", true),
+        None
+    );
+    assert_eq!(
+        pre_rule(
+            "cowork-chat-context-1794571200000-qa1x9zzzz/latency.csv",
+            true
+        ),
+        Some("secret")
+    );
+    assert_eq!(
+        pre_rule("cowork-chat-context-1794571200000-qa1x9z", true),
+        Some("secret")
+    );
+    assert_eq!(
+        pre_rule(
+            "xcowork-chat-context-1794571200000-qa1x9z/latency.csv",
+            true
+        ),
+        Some("secret")
+    );
+    assert_eq!(
+        pre_rule("files/cowork-chat-context-123456789-qa/x", true),
+        Some("secret")
+    );
+    assert_eq!(
+        pre_rule(
+            "cowork-chat-context-1794571200000-qa1x9z/latency.csv sk-Qa7x9Kp2Lm4Nz8Rt5Vw1Yb3D",
+            true
+        ),
+        Some("secret")
+    );
+}
