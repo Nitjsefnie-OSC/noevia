@@ -10,7 +10,6 @@ const read = (p) => fs.readFileSync(path.join(__dirname, '../../src', p), 'utf8'
 const appShell = read('v2/shell/AppShell.tsx');
 const settings = read('v2/shell/SettingsPage.tsx');
 const agents = read('v2/surfaces/Agents.tsx');
-const shellEn = read('v2/i18n/shell/en-GB.ts');
 
 test('the mobile bottom bar is Agents, Chat, Diary and More, one definition for every mode (L38 PR 4)', () => {
   const tabs = appShell.slice(appShell.indexOf('const PHONE_TABS = ['), appShell.indexOf('] as const;', appShell.indexOf('const PHONE_TABS = [')));
