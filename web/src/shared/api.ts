@@ -837,6 +837,10 @@ export async function* streamChat(
     skill?: SkillPin;
     /** #223: the model choice made for this chat (`routing` 'manual' with its `model`, or 'auto'). Sent only when the chat holds one, so a server that predates it sees the body it always did. */
     routing?: 'auto' | 'manual'; model?: string;
+    /** #4074: per-chat source ('local' | 'cli:<rowId>' | 'provider:<rowId>'), omitted or 'local' for the built-in engine. */
+    source?: string;
+    /** #4074: per-chat thinking effort override. */
+    effort?: 'default' | 'low' | 'high';
     /** The role row (Fast, Smart…) the model was picked through; sent only for such a pick, never for Auto or a plain model. The server turns thinking off only for a role it lists, and only when `model` is the one that role holds. */
     role?: string;
     /** #682: this turn re-runs the last one (text-free outcome record). */
