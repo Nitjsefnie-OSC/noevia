@@ -56,7 +56,8 @@
           "chatgptOAuth": false,
           "nativeClientAuth": false,
           "steerQueue": false,
-          "engineView": false
+          "engineView": false,
+          "agentMissions": false
         }
       }
     }

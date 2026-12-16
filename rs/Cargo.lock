@@ -3928,6 +3928,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "sandbox-keeper"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "sandbox-vault",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "sandbox-model-proxy"
 version = "0.1.0"
 dependencies = [
