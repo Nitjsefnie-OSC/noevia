@@ -123,6 +123,37 @@ pub fn sweep_codex_home(dir: &Path) -> io::Result<()> {
     empty(home.as_fd(), &CODEX_KEPT, 0)
 }
 
+/// Where agy keeps its sign-in (`--app-data-dir`), and what of it a turn may find there: the sign-in and the two
+/// state files the pinned build writes beside it while signing in (names as listed in a signed-in home). History,
+/// logs, settings, hooks, MCP servers and plugins never carry over into a turn, or out of it.
+const AGY_STORE: &str = "antigravity-acp";
+const AGY_STORE_KEPT: [&str; 2] = ["antigravity-oauth-token", "cache"];
+const AGY_CACHE_KEPT: [&str; 2] = ["acp-auth-state.json", "onboarding.json"];
+
+/// Empties an agy home of everything but the sign-in, by name: nothing in it is opened. A link is removed, never
+/// followed; a link where a kept directory belongs fails the sweep. `dir` is `<homes>/<uid>/agy`.
+pub fn sweep_agy_home(dir: &Path) -> io::Result<()> {
+    let home = open_dir(CWD, dir)?;
+    empty(home.as_fd(), &[AGY_STORE], 0)?;
+    let Some(store) = kept_dir(home.as_fd(), AGY_STORE)? else {
+        return Ok(());
+    };
+    empty(store.as_fd(), &AGY_STORE_KEPT, 1)?;
+    if let Some(cache) = kept_dir(store.as_fd(), "cache")? {
+        empty(cache.as_fd(), &AGY_CACHE_KEPT, 2)?;
+    }
+    Ok(())
+}
+
+/// A handle on a directory a sweep keeps, if it is there.
+fn kept_dir(parent: BorrowedFd<'_>, name: &str) -> io::Result<Option<OwnedFd>> {
+    match open_dir(parent, name) {
+        Ok(dir) => Ok(Some(dir)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 /// How deep a home may nest before a sweep gives up (codex's own layout is a few levels).
 const MAX_DEPTH: usize = 64;
 
@@ -157,9 +188,9 @@ fn remove_at(dir: BorrowedFd<'_>, name: &CStr, depth: usize) -> io::Result<()> {
     Ok(())
 }
 
-/// A Codex home made ready for one turn.
+/// A Codex or agy home made ready for one turn.
 pub struct TurnDirs {
-    pub codex_home: PathBuf,
+    pub home: PathBuf,
     /// The turn's working directory: empty.
     pub work: PathBuf,
     /// Its database and logs.
@@ -170,14 +201,32 @@ pub struct TurnDirs {
 pub fn fresh_codex_home(homes: &Path, uid: u32, owner: Option<u32>) -> io::Result<TurnDirs> {
     let home = ensure_cli_home(homes, uid, "codex", owner)?;
     sweep_codex_home(&home)?;
-    let tmp = open_cli_home(homes, uid, "codex", owner)?;
+    turn_dirs(homes, uid, "codex", owner, home)
+}
+
+/// The scratch and working directory of a turn, made new in a swept home.
+fn turn_dirs(
+    homes: &Path,
+    uid: u32,
+    cli: &str,
+    owner: Option<u32>,
+    home: PathBuf,
+) -> io::Result<TurnDirs> {
+    let tmp = open_cli_home(homes, uid, cli, owner)?;
     ensure_at(tmp.as_fd(), "work", 0o700, owner)?;
     let scratch = home.join(".tmp");
     Ok(TurnDirs {
         work: scratch.join("work"),
-        codex_home: home,
+        home,
         scratch,
     })
+}
+
+/// The account's agy home, swept, with an empty scratch and working directory.
+pub fn fresh_agy_home(homes: &Path, uid: u32, owner: Option<u32>) -> io::Result<TurnDirs> {
+    let home = ensure_cli_home(homes, uid, "agy", owner)?;
+    sweep_agy_home(&home)?;
+    turn_dirs(homes, uid, "agy", owner, home)
 }
 
 /// Delete one cli's directory of an account, without reading it. Missing is done.
@@ -251,17 +300,67 @@ mod tests {
         let dirs = fresh_codex_home(&homes, 20001, None).unwrap();
         assert!(dirs.work.is_dir() && dirs.scratch.is_dir());
         for name in CODEX_KEPT {
-            assert!(dirs.codex_home.join(name).exists(), "{name}");
+            assert!(dirs.home.join(name).exists(), "{name}");
         }
         for name in ["config.toml", ".env", "rules", "skills"] {
-            assert!(!dirs.codex_home.join(name).exists(), "{name}");
+            assert!(!dirs.home.join(name).exists(), "{name}");
         }
         assert!(
             other.join("keep").exists(),
             "the link's target is untouched"
         );
-        sweep_codex_home(&dirs.codex_home).unwrap();
+        sweep_codex_home(&dirs.home).unwrap();
         assert!(!dirs.scratch.exists(), "nothing of a turn stays");
+    }
+
+    #[test]
+    fn an_agy_home_keeps_only_the_sign_in() {
+        let t = tempfile::tempdir().unwrap();
+        let homes = t.path().join("homes");
+        ensure_root(&homes, &homes.join(".runner")).unwrap();
+        let dir = ensure_cli_home(&homes, 20001, "agy", None).unwrap();
+        let store = dir.join(AGY_STORE);
+        let kept = [
+            "antigravity-oauth-token",
+            "cache/acp-auth-state.json",
+            "cache/onboarding.json",
+        ];
+        let dropped = [
+            "config/hooks.json",
+            "config/mcp_config.json",
+            "antigravity-acp/log/acp-login.log",
+            "antigravity-acp/conversation_summaries.db",
+            "antigravity-acp/settings.json",
+            "antigravity-acp/cache/other.json",
+        ];
+        for path in kept
+            .iter()
+            .map(|k| store.join(k))
+            .chain(dropped.iter().map(|d| dir.join(d)))
+        {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"x").unwrap();
+        }
+        let dirs = fresh_agy_home(&homes, 20001, None).unwrap();
+        assert!(dirs.work.is_dir() && dirs.scratch.is_dir());
+        for name in kept {
+            assert!(store.join(name).exists(), "{name}");
+        }
+        for name in dropped {
+            assert!(!dir.join(name).exists(), "{name}");
+        }
+        // A home that never signed in sweeps too.
+        std::fs::remove_dir_all(&store).unwrap();
+        sweep_agy_home(&dir).unwrap();
+        // A link where the store belongs is not gone through.
+        let other = ensure_cli_home(&homes, 20002, "agy", None).unwrap();
+        std::fs::write(other.join("keep"), b"other account").unwrap();
+        std::os::unix::fs::symlink(&other, &store).unwrap();
+        assert!(sweep_agy_home(&dir).is_err());
+        assert!(
+            other.join("keep").exists(),
+            "the link's target is untouched"
+        );
     }
 
     #[test]
