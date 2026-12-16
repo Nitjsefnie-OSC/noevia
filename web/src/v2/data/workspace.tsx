@@ -37,6 +37,10 @@ interface WorkspaceState {
 
 const WorkspaceContext = createContext<WorkspaceState | null>(null);
 
+export function useOptionalWorkspace(): WorkspaceState | null {
+  return useContext(WorkspaceContext);
+}
+
 export function useWorkspace(): WorkspaceState {
   const ctx = useContext(WorkspaceContext);
   if (!ctx) throw new Error('useWorkspace must be used inside <WorkspaceProvider>');

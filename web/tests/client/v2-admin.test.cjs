@@ -82,9 +82,8 @@ test('the Settings dialog lists Members and Features for an administrator only, 
       };
       await d.mount(d.React.createElement(Host));
       await d.settle();
-      const nav = [...d.w.document.querySelectorAll('button')].map((b) => b.textContent.trim());
-      assert.equal(nav.includes('Members'), shows, nav.join('|'));
-      assert.equal(nav.includes('Features'), shows);
+      assert.equal(Boolean(d.q('[data-settings-section="members"]')), shows);
+      assert.equal(Boolean(d.q('[data-settings-section="features"]')), shows);
       if (shows) assert.match(d.text(), /People with access/);
       else assert.doesNotMatch(d.text(), /People with access/);
       assert.equal(adminRequests(d.requests).length > 0, shows);
