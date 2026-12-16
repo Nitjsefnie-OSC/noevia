@@ -802,6 +802,10 @@ mod tests {
                 now + 60_000,
             ),
         )?;
+        db.execute(
+            "INSERT INTO settings(key,value) VALUES('feature:agentMissions','true')",
+            [],
+        )?;
         // n8n configured, hermes NOT configured (mirrors production).
         let config = crate::config::Config::from_lookup(|key| match key {
             "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
@@ -811,7 +815,6 @@ mod tests {
             "TRUST_PROXY" => Some("true".into()),
             "NOEVIA_WORKSPACE_N8N_UPSTREAM" => Some("http://127.0.0.1:5678".into()),
             "NOEVIA_FEATURE_NATIVE_WORKFLOWS" => Some("1".into()),
-            "NOEVIA_FEATURE_AGENT_MISSIONS" => Some("1".into()),
             _ => None,
         })?;
         let app = App::new(config);
