@@ -1,0 +1,53 @@
+import { useEffect, type ReactNode } from 'react';
+import { Dialog, DialogContent, DialogTitle } from '../components/ui/dialog';
+import { ScrollArea } from '../components/ui/scroll-area';
+import '../i18n/common';
+import { useT } from '../i18n';
+
+const TYPING = 'input,textarea,select,[contenteditable="true"]';
+
+/** Settings on desktop and tablet: one large dialog over the page you came from. x, Escape, Back and a click on the dimmed page leave it. */
+export function SettingsDialog({ onClose, onEscape, children }: {
+  onClose: () => void;
+  /** Called first; preventDefault keeps the dialog open. */
+  onEscape: (e: KeyboardEvent) => void;
+  children: ReactNode;
+}) {
+  const t = useT();
+  const title = t('common.settings');
+  useEffect(() => {
+    const before = document.title;
+    document.title = `${title} · noevia · v2 preview`;
+    return () => { document.title = before; };
+  }, [title]);
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+      <DialogContent
+        aria-describedby={undefined}
+        data-settings-modal=""
+        className="w-settings h-settings max-w-none gap-0 overflow-hidden bg-bg p-0"
+        // The page's own heading takes focus, not the close button.
+        onOpenAutoFocus={(e) => {
+          e.preventDefault();
+          if (!(e.target instanceof HTMLElement)) return;
+          (e.target.querySelector<HTMLElement>('h1[tabindex]') ?? e.target).focus({ preventScroll: true });
+        }}
+        onEscapeKeyDown={(e) => {
+          onEscape(e);
+          // Escape in a field would otherwise close the dialog and drop what was typed. The empty search box holds nothing.
+          if (!e.defaultPrevented && e.target instanceof HTMLElement && e.target.matches(TYPING) && !e.target.hasAttribute('data-settings-search')) e.preventDefault();
+        }}
+        // Only the dimmed page closes it: a notice or a menu drawn outside the dialog does not.
+        onInteractOutside={(e) => {
+          const target = e.detail.originalEvent.target;
+          if (e.type.includes('focus') || !(target instanceof Element) || !target.closest('[data-slot="dialog-overlay"]')) e.preventDefault();
+        }}
+      >
+        <div className="flex h-14 shrink-0 items-center border-b border-border px-6">
+          <DialogTitle className="text-base">{title}</DialogTitle>
+        </div>
+        <ScrollArea className="min-h-0 flex-1">{children}</ScrollArea>
+      </DialogContent>
+    </Dialog>
+  );
+}
