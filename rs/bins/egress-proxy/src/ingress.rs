@@ -1,9 +1,14 @@
 //! Hardened single-upstream HTTP/1.1 ingress forwarder for the isolated Crawl4AI bridge.
 //!
 //! Security properties:
-//! - Wildcard bind addresses (`0.0.0.0`, `::`, unspecified) are refused before binding.
+//! - Wildcard bind addresses (`0.0.0.0`, `::`, `[::]`, `*`, unspecified) are refused before bind.
 //! - Concurrency is bounded by a `tokio::sync::Semaphore`; connections past the cap get `503`.
 //! - Transient `accept()` errors back off instead of spinning CPU.
+//! - Overall per-connection timeout (`sum_of_timeouts + 10s`) wraps `serve_connection` so a
+//!   non-reading client can never pin a permit indefinitely.
+//! - Raw wire head is bounded to 16 KiB (`max_buf_size(16 * 1024)`) and inspected before Hyper
+//!   so duplicate `Content-Length` (conflicting or identical), `CL+TE`, and `obs-fold` are
+//!   rejected even where HTTP/1.1 parsers normalize them.
 //! - Explicit header, request-body, upstream-connect, and upstream-response timeouts.
 //! - Shared-secret header (`x-noevia-crawl-ingress-token`) checked in constant time; missing or
 //!   wrong token returns `401`. Caller auth headers are stripped before reaching upstream.
@@ -19,11 +24,14 @@ use hyper::server::conn::http1 as server_http1;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
+use std::io;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
-use tokio::io::AsyncWriteExt;
-use tokio::net::TcpListener;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 
 /// Shared-secret header between `web` and the `crawl-egress` ingress forwarder.
@@ -35,6 +43,8 @@ pub const DEFAULT_INGRESS_BODY_TIMEOUT: Duration = Duration::from_secs(10);
 pub const DEFAULT_INGRESS_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 pub const DEFAULT_INGRESS_RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
 pub const DEFAULT_ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(50);
+pub const DEFAULT_INGRESS_CONN_SLACK: Duration = Duration::from_secs(10);
+pub const DEFAULT_INGRESS_MAX_BUF_SIZE: usize = 16 * 1024;
 
 /// Configuration for the hardened single-upstream ingress forwarder.
 #[derive(Debug, Clone)]
@@ -49,6 +59,7 @@ pub struct IngressConfig {
     pub connect_timeout: Duration,
     pub response_timeout: Duration,
     pub accept_error_backoff: Duration,
+    pub conn_timeout_slack: Duration,
 }
 
 impl IngressConfig {
@@ -75,7 +86,18 @@ impl IngressConfig {
             connect_timeout: DEFAULT_INGRESS_CONNECT_TIMEOUT,
             response_timeout: DEFAULT_INGRESS_RESPONSE_TIMEOUT,
             accept_error_backoff: DEFAULT_ACCEPT_ERROR_BACKOFF,
+            conn_timeout_slack: DEFAULT_INGRESS_CONN_SLACK,
         })
+    }
+
+    /// Overall per-connection deadline (sum of phase timeouts + slack) so a client that stalls
+    /// reading the response can never pin a concurrency permit indefinitely.
+    pub fn conn_timeout(&self) -> Duration {
+        self.header_timeout
+            .saturating_add(self.body_timeout)
+            .saturating_add(self.connect_timeout)
+            .saturating_add(self.response_timeout)
+            .saturating_add(self.conn_timeout_slack)
     }
 }
 
@@ -122,6 +144,133 @@ fn plain_response(status: StatusCode, body: &'static [u8]) -> Response<Full<Byte
     r
 }
 
+enum RawHeadError {
+    TooLarge,
+    BadFraming,
+    IoOrTimeout,
+}
+
+async fn read_raw_head(stream: &mut TcpStream) -> Result<Vec<u8>, RawHeadError> {
+    let mut head = Vec::with_capacity(1024);
+    while head.len() < DEFAULT_INGRESS_MAX_BUF_SIZE {
+        let b = stream
+            .read_u8()
+            .await
+            .map_err(|_| RawHeadError::IoOrTimeout)?;
+        head.push(b);
+        if head.ends_with(b"\r\n\r\n") {
+            validate_raw_framing(&head)?;
+            return Ok(head);
+        }
+    }
+    Err(RawHeadError::TooLarge)
+}
+
+/// Inspect raw wire headers BEFORE handing the stream to Hyper so duplicate `Content-Length`
+/// (even identical values), comma-separated `Content-Length`, `CL+TE` smuggling, and `obs-fold`
+/// are strictly rejected regardless of HTTP/1.1 parser normalization.
+fn validate_raw_framing(head: &[u8]) -> Result<(), RawHeadError> {
+    let text = std::str::from_utf8(head).map_err(|_| RawHeadError::BadFraming)?;
+    let header_block = text
+        .strip_suffix("\r\n\r\n")
+        .ok_or(RawHeadError::BadFraming)?;
+    let mut lines = header_block.split("\r\n");
+    // Skip request line (validated by Hyper + handle_request).
+    let _req_line = lines.next().ok_or(RawHeadError::BadFraming)?;
+    let mut cl_count = 0usize;
+    let mut has_te = false;
+    for line in lines {
+        if line.starts_with(' ') || line.starts_with('\t') {
+            return Err(RawHeadError::BadFraming);
+        }
+        let Some((name, val)) = line.split_once(':') else {
+            return Err(RawHeadError::BadFraming);
+        };
+        let trimmed_name = name.trim();
+        if trimmed_name.eq_ignore_ascii_case("content-length") {
+            cl_count += 1;
+            if cl_count > 1 || val.contains(',') {
+                return Err(RawHeadError::BadFraming);
+            }
+        } else if trimmed_name.eq_ignore_ascii_case("transfer-encoding") {
+            has_te = true;
+        }
+    }
+    if cl_count > 0 && has_te {
+        return Err(RawHeadError::BadFraming);
+    }
+    Ok(())
+}
+
+async fn write_raw_error(stream: &mut TcpStream, status_line: &[u8], body: &[u8]) {
+    let msg = [
+        b"HTTP/1.1 ".as_slice(),
+        status_line,
+        b"\r\nContent-Length: ",
+        body.len().to_string().as_bytes(),
+        b"\r\nConnection: close\r\n\r\n",
+        body,
+    ]
+    .concat();
+    let _ = tokio::time::timeout(Duration::from_secs(1), stream.write_all(&msg)).await;
+    let _ = stream.shutdown().await;
+}
+
+/// Replays the already-read HTTP head bytes before streaming the rest of the TCP socket into Hyper.
+struct PrefixIo {
+    head: Vec<u8>,
+    pos: usize,
+    stream: TcpStream,
+}
+
+impl PrefixIo {
+    fn new(head: Vec<u8>, stream: TcpStream) -> Self {
+        Self {
+            head,
+            pos: 0,
+            stream,
+        }
+    }
+}
+
+impl AsyncRead for PrefixIo {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        if let Some(rem) = self.head.get(self.pos..) {
+            if !rem.is_empty() {
+                let n = rem.len().min(buf.remaining());
+                if let Some(chunk) = rem.get(..n) {
+                    buf.put_slice(chunk);
+                    self.pos += n;
+                    return Poll::Ready(Ok(()));
+                }
+            }
+        }
+        Pin::new(&mut self.stream).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for PrefixIo {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.stream).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_shutdown(cx)
+    }
+}
+
 /// Run the single-upstream HTTP/1.1 ingress forwarder loop on an already-bound listener.
 pub async fn serve_ingress(listener: TcpListener, config: IngressConfig) {
     let cfg = Arc::new(config);
@@ -137,32 +286,62 @@ pub async fn serve_ingress(listener: TcpListener, config: IngressConfig) {
         };
         let Ok(permit) = Arc::clone(&sem).try_acquire_owned() else {
             tokio::spawn(async move {
-                let _ = tokio::time::timeout(
-                    Duration::from_secs(1),
-                    stream.write_all(
-                        b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 18\r\nConnection: close\r\n\r\nconnection cap hit",
-                    ),
+                write_raw_error(
+                    &mut stream,
+                    b"503 Service Unavailable",
+                    b"connection cap hit",
                 )
                 .await;
-                let _ = stream.shutdown().await;
             });
             continue;
         };
         let cfg = Arc::clone(&cfg);
         let header_timeout = cfg.header_timeout;
+        let conn_timeout = cfg.conn_timeout();
         tokio::spawn(async move {
             let _permit = permit;
-            let io = TokioIo::new(stream);
-            let svc = service_fn(move |req: Request<Incoming>| {
-                let cfg = Arc::clone(&cfg);
-                async move { Ok::<_, std::convert::Infallible>(handle_request(req, &cfg).await) }
-            });
-            let _ = server_http1::Builder::new()
-                .keep_alive(false)
-                .timer(TokioTimer::new())
-                .header_read_timeout(header_timeout)
-                .serve_connection(io, svc)
-                .await;
+            let _ = tokio::time::timeout(conn_timeout, async move {
+                let head = match tokio::time::timeout(header_timeout, read_raw_head(&mut stream))
+                    .await
+                {
+                    Ok(Ok(h)) => h,
+                    Ok(Err(RawHeadError::TooLarge)) => {
+                        write_raw_error(
+                            &mut stream,
+                            b"431 Request Header Fields Too Large",
+                            b"headers too large",
+                        )
+                        .await;
+                        return;
+                    }
+                    Ok(Err(RawHeadError::BadFraming)) => {
+                        write_raw_error(
+                            &mut stream,
+                            b"400 Bad Request",
+                            b"ambiguous framing headers",
+                        )
+                        .await;
+                        return;
+                    }
+                    Ok(Err(RawHeadError::IoOrTimeout)) | Err(_) => {
+                        let _ = stream.shutdown().await;
+                        return;
+                    }
+                };
+                let io = TokioIo::new(PrefixIo::new(head, stream));
+                let svc = service_fn(move |req: Request<Incoming>| {
+                    let cfg = Arc::clone(&cfg);
+                    async move { Ok::<_, std::convert::Infallible>(handle_request(req, &cfg).await) }
+                });
+                let _ = server_http1::Builder::new()
+                    .keep_alive(false)
+                    .max_buf_size(DEFAULT_INGRESS_MAX_BUF_SIZE)
+                    .timer(TokioTimer::new())
+                    .header_read_timeout(header_timeout)
+                    .serve_connection(io, svc)
+                    .await;
+            })
+            .await;
         });
     }
 }
@@ -193,6 +372,14 @@ async fn handle_request(req: Request<Incoming>, cfg: &IngressConfig) -> Response
         (Method::GET, "/health") => true,
         _ => return plain_response(StatusCode::FORBIDDEN, b"ingress route refused"),
     };
+
+    // 2b. Defense-in-depth framing check in case handle_request is ever invoked directly.
+    if req.headers().get_all(CONTENT_LENGTH).iter().count() > 1
+        || (req.headers().contains_key(CONTENT_LENGTH)
+            && req.headers().contains_key(TRANSFER_ENCODING))
+    {
+        return plain_response(StatusCode::BAD_REQUEST, b"ambiguous framing headers");
+    }
 
     // 3. Enforce no body on GET /health (reject Transfer-Encoding or non-zero Content-Length).
     if is_health {

@@ -20,7 +20,7 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 
 const TEST_INGRESS_TOKEN: &str = "ingress-shared-secret-0123456789";
 const TEST_UPSTREAM_TOKEN: &str = "crawl4ai-api-secret-abcdef012345";
@@ -337,4 +337,161 @@ fn validate_ingress_bind_refuses_wildcards() {
     assert!(validate_ingress_bind("*", v4_lo).is_err());
     assert!(validate_ingress_bind("alias-resolving-to-any", v4_any).is_err());
     assert!(validate_ingress_bind("127.0.0.1", v4_lo).is_ok());
+}
+
+#[tokio::test]
+async fn ingress_non_reading_client_frees_permit_after_conn_timeout() {
+    // Upstream serves a 12 MiB body while the stalled client sets a tiny receive buffer (4 KiB)
+    // and never reads, guaranteeing serve_connection blocks writing the response even on Linux
+    // loopback. The overall conn_timeout must cancel it and free the Semaphore permit.
+    let large_body = Bytes::from(vec![b'x'; 12 * 1024 * 1024]);
+    let up_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind up");
+    let up_addr = up_listener.local_addr().expect("up addr");
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = up_listener.accept().await else {
+                break;
+            };
+            let body = large_body.clone();
+            tokio::spawn(async move {
+                let svc = service_fn(move |_req: Request<Incoming>| {
+                    let body = body.clone();
+                    async move {
+                        let mut r = Response::new(Full::new(body));
+                        *r.status_mut() = StatusCode::OK;
+                        Ok::<_, std::convert::Infallible>(r)
+                    }
+                });
+                let _ = server_http1::Builder::new()
+                    .keep_alive(false)
+                    .serve_connection(TokioIo::new(stream), svc)
+                    .await;
+            });
+        }
+    });
+
+    let mut cfg =
+        IngressConfig::new(up_addr.to_string(), TEST_INGRESS_TOKEN.into(), None).expect("cfg");
+    cfg.max_connections = 1;
+    cfg.body_cap = 16 * 1024 * 1024;
+    cfg.header_timeout = Duration::from_millis(80);
+    cfg.body_timeout = Duration::from_millis(80);
+    cfg.connect_timeout = Duration::from_millis(80);
+    cfg.response_timeout = Duration::from_millis(200);
+    cfg.conn_timeout_slack = Duration::from_millis(60);
+    // Total conn_timeout = 500ms.
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(serve_ingress(listener, cfg));
+
+    let req = format!(
+        "GET /health HTTP/1.1\r\nHost: x\r\n{INGRESS_TOKEN_HEADER}: {TEST_INGRESS_TOKEN}\r\n\r\n"
+    );
+
+    let sock = TcpSocket::new_v4().expect("socket");
+    let _ = sock.set_recv_buffer_size(4096);
+    let mut stalled_client = sock.connect(addr).await.expect("connect stalled");
+    stalled_client
+        .write_all(req.as_bytes())
+        .await
+        .expect("write");
+    stalled_client.flush().await.expect("flush");
+
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    // While stalled_client pins the sole permit, another client gets 503.
+    let during = send_raw(addr, req.as_bytes()).await;
+    let during_preview: String = during.chars().take(120).collect();
+    assert_eq!(
+        status_code(&during),
+        503,
+        "expected 503 while permit pinned: {during_preview}"
+    );
+
+    // Wait past conn_timeout (500ms) while stalled_client STILL holds its socket open without reading.
+    tokio::time::sleep(Duration::from_millis(550)).await;
+
+    // The permit must now be freed and a normal client must succeed with 200 OK.
+    let mut good = TcpStream::connect(addr).await.expect("connect good");
+    good.write_all(req.as_bytes()).await.expect("write good");
+    good.flush().await.expect("flush good");
+    let mut head = vec![0u8; 64];
+    let n = tokio::time::timeout(Duration::from_secs(2), good.read(&mut head))
+        .await
+        .expect("timed out waiting for freed permit")
+        .expect("read good");
+    let head_str = String::from_utf8_lossy(&head[..n]);
+    assert_eq!(
+        status_code(&head_str),
+        200,
+        "permit should be freed after conn_timeout, got: {head_str}"
+    );
+    drop(stalled_client);
+}
+
+#[tokio::test]
+async fn ingress_rejects_duplicate_cl_cl_plus_te_and_oversized_header() {
+    let (up_addr, captured) = start_mock_upstream(Duration::ZERO).await;
+    let cfg =
+        IngressConfig::new(up_addr.to_string(), TEST_INGRESS_TOKEN.into(), None).expect("cfg");
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(serve_ingress(listener, cfg));
+
+    // 1. Conflicting duplicate Content-Length
+    let dup_cl_diff = format!(
+        "POST /crawl HTTP/1.1\r\nHost: x\r\n{INGRESS_TOKEN_HEADER}: {TEST_INGRESS_TOKEN}\r\nContent-Length: 2\r\nContent-Length: 4\r\n\r\n{{}}"
+    );
+    let r = send_raw(addr, dup_cl_diff.as_bytes()).await;
+    let code = status_code(&r);
+    assert!(
+        code == 400 || code == 0,
+        "conflicting duplicate Content-Length must be rejected: {r}"
+    );
+
+    // 1b. Identical duplicate Content-Length (rejected before Hyper normalization)
+    let dup_cl_same = format!(
+        "POST /crawl HTTP/1.1\r\nHost: x\r\n{INGRESS_TOKEN_HEADER}: {TEST_INGRESS_TOKEN}\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\n{{}}"
+    );
+    let r = send_raw(addr, dup_cl_same.as_bytes()).await;
+    assert_eq!(
+        status_code(&r),
+        400,
+        "identical duplicate Content-Length must return 400: {r}"
+    );
+
+    // 2. Comma-separated duplicate Content-Length
+    let dup_cl_comma = format!(
+        "POST /crawl HTTP/1.1\r\nHost: x\r\n{INGRESS_TOKEN_HEADER}: {TEST_INGRESS_TOKEN}\r\nContent-Length: 2, 4\r\n\r\n{{}}"
+    );
+    let r = send_raw(addr, dup_cl_comma.as_bytes()).await;
+    let code = status_code(&r);
+    assert!(
+        code == 400 || code == 0,
+        "comma-separated duplicate Content-Length must be rejected: {r}"
+    );
+
+    // 3. Content-Length + Transfer-Encoding (CL+TE request smuggling)
+    let cl_te = format!(
+        "POST /crawl HTTP/1.1\r\nHost: x\r\n{INGRESS_TOKEN_HEADER}: {TEST_INGRESS_TOKEN}\r\nContent-Length: 2\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{{}}\r\n0\r\n\r\n"
+    );
+    let r = send_raw(addr, cl_te.as_bytes()).await;
+    let code = status_code(&r);
+    assert!(code == 400 || code == 0, "CL+TE must be rejected: {r}");
+
+    // 4. Oversized header exceeding max_buf_size (16 KiB)
+    let big_val = "a".repeat(20 * 1024);
+    let oversized_hdr = format!(
+        "GET /health HTTP/1.1\r\nHost: x\r\n{INGRESS_TOKEN_HEADER}: {TEST_INGRESS_TOKEN}\r\nX-Pad: {big_val}\r\n\r\n"
+    );
+    let r = send_raw(addr, oversized_hdr.as_bytes()).await;
+    let code = status_code(&r);
+    assert!(
+        code == 431 || code == 400 || code == 0,
+        "oversized header (>16 KiB) must be rejected: {r}"
+    );
+
+    assert!(
+        captured.lock().expect("lock").is_empty(),
+        "smuggled/oversized requests must never reach upstream"
+    );
 }

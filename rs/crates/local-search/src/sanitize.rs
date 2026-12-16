@@ -564,6 +564,9 @@ impl TreeSink for TextDomSink {
     fn add_attrs_if_missing(&self, _target: &Self::Handle, _attrs: Vec<Attribute>) {}
 
     fn remove_from_parent(&self, target: &Self::Handle) {
+        if self.capped.get() {
+            return;
+        }
         let mut nodes = self.nodes.borrow_mut();
         Self::detach_node(&mut nodes, *target);
     }
@@ -640,9 +643,6 @@ fn extract_text_html5(input: &str) -> String {
         offset = end;
     }
 
-    if !capped.get() && start.elapsed() < MAX_PARSE_BUDGET {
-        parser.process(StrTendril::from_slice("</body></html>"));
-    }
     parser.finish()
 }
 
@@ -909,7 +909,7 @@ mod tests {
     #[test]
     fn dos_node_cap_stops_arena_growth_and_returns_text_so_far() {
         // 60k <a>x</a> elements = 480 KiB (under the 512 KiB input cap) -> ~120k DOM nodes,
-        // which exceeds MAX_DOM_NODES (65_536) and must stop cleanly while preserving text so far.
+        // which exceeds MAX_DOM_NODES (8_192) and must stop cleanly while preserving text so far.
         let html = "<a>x</a>".repeat(60_000);
         let start = Instant::now();
         let clean = strip_html(&html);
@@ -949,5 +949,24 @@ mod tests {
         assert!(framed.ends_with("</untrusted>"));
         let inner = framed.strip_suffix("</untrusted>").unwrap_or(&framed);
         assert!(!inner.contains("</untrusted>"));
+    }
+    #[test]
+    fn unclosed_rawtext_textarea_xmp_and_plaintext_do_not_leak_synthetic_closing_tags() {
+        for (tag, input) in [
+            ("textarea", "<p>Lead</p><textarea>unclosed note"),
+            ("xmp", "<p>Lead</p><xmp>unclosed xmp"),
+            ("plaintext", "<p>Lead</p><plaintext>unclosed plain"),
+        ] {
+            let clean = strip_html(input);
+            assert!(
+                !clean.contains("</body>") && !clean.contains("</html>"),
+                "unclosed <{tag}> leaked synthetic closing tags: {clean}"
+            );
+            assert!(clean.contains("Lead"), "missing Lead for <{tag}>: {clean}");
+            assert!(
+                clean.contains("unclosed"),
+                "missing inner text for <{tag}>: {clean}"
+            );
+        }
     }
 }
