@@ -398,6 +398,8 @@ export const FR_FR_AGENTS: Record<AgentsKey, string> = {
   "agents.feed.emptyTitle": "Sur quoi Noevia doit-il travailler ?",
   "agents.feed.emptyBody": "Demande une tâche, un point ou une routine. Chaque exécution reste consultable dans le panneau Tâches.",
   "agents.feed.routedStarted": "Lancée — suis l'avancement ou inspecte l'exécution dans",
+  "agents.feed.taskDone": "Tâche terminée",
+  "agents.feed.taskFailed": "La tâche n’a pas abouti",
   "agents.feed.openTasks": "Tâches",
   "agents.feed.inspectRun": "Inspecter l'exécution",
   "agents.feed.aria": "Fil des agents",

@@ -1542,6 +1542,33 @@ impl Store {
         })
     }
 
+    /// A run's later reply in a conversation. A channel deleted since the request gets nothing, so a
+    /// new channel of the same name does not start with it. True when the message was stored.
+    pub fn add_feed_reply(&self, user: &str, msg: NewFeedMessage<'_>, now: i64) -> Result<bool> {
+        let id = format!("fm_{}", new_id());
+        let meta_json = msg.meta.to_string();
+        self.with(|conn| {
+            let n = conn.execute(
+                "INSERT INTO agent_feed_messages(id, user_id, channel, role, body, action, run_id, target_channel, meta_json, created_at) \
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10 \
+                 WHERE ?3 = '' OR EXISTS(SELECT 1 FROM agent_channels WHERE user_id = ?2 AND name = ?3)",
+                rusqlite::params![
+                    id,
+                    user,
+                    msg.channel,
+                    msg.role,
+                    msg.body,
+                    msg.action,
+                    msg.run_id,
+                    msg.target_channel,
+                    meta_json,
+                    now,
+                ],
+            )?;
+            Ok(n > 0)
+        })
+    }
+
     /// Lists conversational feed messages strictly scoped to `(user, channel)` (empty string = `Everything`), oldest first.
     pub fn list_feed_messages(
         &self,
