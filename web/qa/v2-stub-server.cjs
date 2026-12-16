@@ -2524,6 +2524,14 @@ http.createServer(async (req, res) => {
       const items = all.slice(0, limit);
       return json(items.length === limit && all.length > limit ? { items, next: items[items.length - 1].createdAt } : { items });
     }
+    if (p === '/api/agents/outputs' && req.method === 'GET') {
+      const limit = Number(url.searchParams.get('limit') || 24);
+      const outputs = state.agentsFeed
+        .filter((f) => !f.dismissedAt && (f.kind === 'briefing' || f.kind === 'output'))
+        .sort((x, y) => y.createdAt - x.createdAt)
+        .slice(0, limit);
+      return json({ outputs });
+    }
     if ((m = /^\/api\/agents\/feed\/([^/]+)\/(read|dismiss)$/.exec(p)) && req.method === 'POST') {
       const item = state.agentsFeed.find((f) => f.id === m[1]);
       if (!item) return json({ error: 'not found' }, 404);
