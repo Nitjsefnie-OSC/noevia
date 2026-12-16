@@ -421,7 +421,7 @@ pub async fn status_for_caller(
     JValue::obj([("providers", JValue::Arr(out))])
 }
 
-fn is_user_admin(app: &App, user_id: &str) -> bool {
+pub(crate) fn is_user_admin(app: &App, user_id: &str) -> bool {
     let Ok(store) = app.identity.store_blocking() else {
         return false;
     };

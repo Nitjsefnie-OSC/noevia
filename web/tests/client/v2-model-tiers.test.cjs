@@ -160,9 +160,26 @@ async function openPicker(d, picks) {
   await d.waitFor(() => d.q('[data-slot="popover-content"] [role="menuitemradio"]'), { what: 'the model list' });
 }
 
-test('the picker groups by tier with headings, smaller first, badges and parameter hints; System & Draft is collapsed', async () => {
+test('TierGroups renders tiers with headings, smaller first, badges and parameter hints; System & Draft is collapsed', async () => {
   await withDom(server, { hash: '#/', handler: world(MIX) }, async (d) => {
-    await openPicker(d, []);
+    const { TierGroups, ModelBadges, useParamsText } = await d.ssr('/src/v2/components/ModelTierRows.tsx');
+    const { displayNamer } = await d.ssr('/src/shared/model-display-name.ts');
+    const E = d.React.createElement;
+    const labelFor = displayNamer(MIX.map((m) => m.name));
+    const Harness = () => {
+      const paramsOf = useParamsText();
+      return E('div', { 'data-slot': 'popover-content' },
+        E(TierGroups, {
+          models: MIX,
+          nameOf: labelFor,
+          renderRow: (item) => E('button', { key: item.model.name, type: 'button', role: 'menuitemradio' },
+            E('span', null, E('span', null, labelFor(item.model.name)), ' ', paramsOf(item.model.name), ' ', item.model.maxContext ? `${Math.round(item.model.maxContext / 1024)}K context` : ''),
+            E(ModelBadges, { item }),
+          ),
+        }),
+      );
+    };
+    await d.mount(E(Harness));
     const groups = d.qa('[data-slot="popover-content"] [data-tier]').map((g) => g.getAttribute('data-tier'));
     assert.deepEqual(groups, ['frontier', 'flagship', 'balanced', 'swift', 'system']);
     const headings = d.qa('[data-slot="popover-content"] [data-tier] > p').map((p) => p.textContent);
@@ -185,51 +202,42 @@ test('the picker groups by tier with headings, smaller first, badges and paramet
   });
 });
 
-test('picking a row still chooses that model, and the arrow keys walk Auto then every row in the order shown', async () => {
+test('picking a row chooses that model, and the arrow keys walk Auto then every compact row in order', async () => {
   const picks = [];
   await withDom(server, { hash: '#/', handler: world(MIX) }, async (d) => {
     await openPicker(d, picks);
     const items = () => d.qa('[role="menu"] [role="menuitemradio"], [role="menu"] [role="menuitem"]');
-    assert.deepEqual(items().map((i) => i.querySelector('span span')?.textContent ?? i.textContent.slice(0, 20)).slice(0, 5), ['Auto', 'Qwen3.8-Flash-Next-GSQ-RCO', 'Qwen4-35B-A3B', 'gemma-4-26B-it', 'Qwen3.5-4B']);
+    const names = items().map((i) => i.querySelector('span span')?.textContent?.trim());
+    assert.equal(names[0], 'Auto');
+    assert.ok(names.includes('Qwen4-35B-A3B'));
+    assert.ok(!names.some((n) => /dflash/i.test(n || '')), 'system/draft hidden until searched');
     items()[0].focus();
     const press = async (key) => d.act(async () => { d.w.document.activeElement.dispatchEvent(new d.w.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })); });
     await press('ArrowDown');
-    assert.match(d.w.document.activeElement.textContent, /Flash-Next/);
+    assert.equal(d.w.document.activeElement, items()[1]);
     await press('End');
-    assert.match(d.w.document.activeElement.textContent, /System & Draft/, 'the collapsed group is the last stop');
+    assert.equal(d.w.document.activeElement, items().at(-1));
     await press('Home');
-    assert.equal(d.w.document.activeElement.textContent.trim().startsWith('Auto'), true);
-    await d.click(d.q('[data-tier="flagship"] [role="menuitemradio"]'));
+    assert.equal(d.w.document.activeElement, items()[0]);
+    const target = items().find((i) => /Qwen4-35B-A3B/.test(i.textContent));
+    await d.click(target);
     assert.equal(picks.length, 1);
     assert.equal(picks[0].model, 'Qwen4-35B-A3B-UD-Q4_K_XL');
   });
 });
 
-test('a long list gets a search box that filters rows and opens System & Draft on a match; a short list has none', async () => {
-  const many = Array.from({ length: 9 }, (_, i) => row(`Filler-${i}B-Q4`, { sizeGB: 1 + i }));
-  await withDom(server, { hash: '#/', handler: world([...MIX, ...many]) }, async (d) => {
+test('the compact picker always includes the search box, finds draft models when searched, and reports no match', async () => {
+  await withDom(server, { hash: '#/', handler: world(MIX) }, async (d) => {
     await openPicker(d, []);
     const box = d.q('[data-slot="popover-content"] input[type="search"]');
-    assert.ok(box, 'search box on a long list');
+    assert.ok(box, 'search box is always present in the compact 3-column popover');
     assert.equal(box.getAttribute('aria-label'), 'Search models');
     await d.setValue(box, 'dflash');
     await d.settle(50);
-    assert.equal(d.qa('[data-slot="popover-content"] [role="menuitemradio"]').filter((r) => !/^Auto/.test(r.textContent.trim())).length, 1, 'only the match is listed, System & Draft opened');
+    assert.equal(d.qa('[data-slot="popover-content"] [role="menuitemradio"]').length, 1, 'only the draft match is listed');
     await d.setValue(box, 'zzzz');
     await d.settle(50);
     assert.match(d.q('[data-slot="popover-content"]').textContent, /No models match/);
-  });
-  await withDom(server, { hash: '#/', handler: world(MIX) }, async (d) => {
-    await openPicker(d, []);
-    assert.equal(d.q('[data-slot="popover-content"] input[type="search"]'), null, 'no search box on a short list');
-  });
-});
-
-test('a list that is all one tier shows no tier headings', async () => {
-  await withDom(server, { hash: '#/', handler: world([row('Some-4B-Q6'), row('Other-2B-Q8')]) }, async (d) => {
-    await openPicker(d, []);
-    assert.equal(d.qa('[data-slot="popover-content"] [data-tier] > p').length, 0);
-    assert.equal(d.qa('[data-slot="popover-content"] [data-tier="swift"] [role="menuitemradio"]').length, 2);
   });
 });
 

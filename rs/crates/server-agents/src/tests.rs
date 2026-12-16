@@ -909,3 +909,93 @@ fn an_archived_run_takes_its_feed_items_with_it() {
     assert_eq!(ids(s.feed(A, None, None, 50).unwrap()), [free, linked]);
     assert_eq!(s.counts(A).unwrap().0, 2);
 }
+
+/// An active (or ended) run row, written straight in: several at once, which admission never allows.
+fn row(s: &Store, user: &str, id: &str, channel: &str, state: &str) {
+    s.with(|c| {
+        c.execute(
+            "INSERT INTO runs(id,user_id,agent_id,trig,kind,state,channel,title,created_at) \
+             VALUES(?1,?2,?3,'manual','task',?4,?5,'QA',1)",
+            params![id, user, AGENT_ID, state, channel],
+        )
+    })
+    .unwrap();
+}
+
+fn run_state(s: &Store, user: &str, id: &str) -> (String, Option<String>) {
+    let run = s.run(user, id).unwrap().unwrap();
+    (run.state, run.error_code)
+}
+
+#[test]
+fn deleting_a_channel_ends_only_its_own_runs() {
+    let (_d, s) = store();
+    let ops = s.create_channel_with(A, "ops", "Ops", 1).unwrap();
+    s.create_channel_with(A, "finance", "Money", 2).unwrap();
+    s.create_channel_with(B, "ops", "Ops", 3).unwrap();
+    row(&s, A, "a-ops-queued", "ops", "queued");
+    row(&s, A, "a-ops-running", "OPS", "running");
+    row(&s, A, "a-ops-done", "ops", "done");
+    row(&s, A, "a-finance", "finance", "running");
+    row(&s, A, "a-tasks", "tasks", "queued");
+    row(&s, B, "b-ops", "ops", "running");
+    let (name, mut ended) = s
+        .delete_channel_returning_name(A, &ops.id, 10)
+        .unwrap()
+        .unwrap();
+    ended.sort();
+    assert_eq!(name, "ops");
+    assert_eq!(ended, ["a-ops-queued", "a-ops-running"]);
+    for id in ["a-ops-queued", "a-ops-running"] {
+        assert_eq!(
+            run_state(&s, A, id),
+            ("cancelled".into(), Some("channel-deleted".into()))
+        );
+    }
+    assert_eq!(run_state(&s, A, "a-ops-done").0, "done");
+    assert_eq!(run_state(&s, A, "a-finance").0, "running");
+    assert_eq!(run_state(&s, A, "a-tasks").0, "queued");
+    assert_eq!(run_state(&s, B, "b-ops").0, "running");
+}
+
+#[test]
+fn a_run_is_admitted_only_into_a_channel_that_exists() {
+    let (_d, s) = store();
+    s.create_channel_with(B, "ops", "Ops", 1).unwrap();
+    let waiting = s
+        .create_run(A, "brief", "manual", "brief", "t", 2)
+        .unwrap()
+        .unwrap();
+    s.set_state(A, &waiting, "queued", Some("no-model"), 3)
+        .unwrap();
+    // Another account's channel of the same name does not count, and the refused ask ends nobody's run.
+    let refused = s
+        .create_run_with(A, "task", "manual", "ops", "t", 4, true, false)
+        .unwrap();
+    assert_eq!(refused, Err(Refusal::ChannelGone));
+    assert_eq!(run_state(&s, A, &waiting).0, "queued");
+    s.create_channel_with(A, "ops", "Ops", 5).unwrap();
+    assert!(s
+        .create_run_with(A, "task", "manual", "ops", "t", 6, true, false)
+        .unwrap()
+        .is_ok());
+}
+
+#[test]
+fn recovery_cancels_the_runs_of_a_channel_that_is_gone() {
+    let (_d, s) = store();
+    s.create_channel_with(A, "finance", "Money", 1).unwrap();
+    s.create_channel_with(B, "ops", "Ops", 2).unwrap();
+    row(&s, A, "a-gone", "ops", "queued");
+    row(&s, A, "a-gone-done", "ops", "done");
+    row(&s, B, "b-kept", "ops", "queued");
+    let (ended, kept) = s.recover_resuming(10).unwrap();
+    assert_eq!(ended, 1);
+    assert_eq!(kept, Some((B.to_owned(), "b-kept".to_owned())));
+    assert_eq!(
+        run_state(&s, A, "a-gone"),
+        ("cancelled".into(), Some("channel-deleted".into()))
+    );
+    assert_eq!(run_state(&s, A, "a-gone-done").0, "done");
+    assert_eq!(run_state(&s, B, "b-kept").0, "queued");
+}

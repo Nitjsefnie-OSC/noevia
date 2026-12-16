@@ -100,7 +100,7 @@ for (const flag of [false, 'absent']) {
       await openList(d);
       assert.match(pop(d).textContent, /Free chats use your routing default\. Choose a model inside a project\./);
       assert.equal(rows(d).length, 0, 'no live rows');
-      const modelButtons = d.qa('[data-slot="popover-content"] button').filter((b) => /Synthetic-Chat/.test(b.textContent) || b.textContent.startsWith('AutoFast or Smart'));
+      const modelButtons = d.qa('[data-slot="popover-content"] button').filter((b) => /Synthetic-Chat/.test(b.textContent) || b.textContent.startsWith('AutoPicks a model'));
       assert.ok(modelButtons.length >= 3, 'Auto and both models are listed');
       assert.ok(modelButtons.every((b) => b.disabled), 'every one of them is disabled');
       await d.act(async () => { d.w.document.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });

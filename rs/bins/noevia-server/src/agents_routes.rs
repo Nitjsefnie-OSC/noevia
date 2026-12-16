@@ -207,6 +207,15 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         return unavailable();
     };
     let user = authn.user.id.clone();
+    // Only a person at the keyboard may have a model loaded for a run. A service token (n8n and the like) is not one,
+    // nor is a device token, which `/api/models/load` treats as a member's whatever the account is.
+    let trigger = if authn.is_service() {
+        "service"
+    } else if authn.is_device() || authn.user.role != authn.account_role {
+        "device"
+    } else {
+        "manual"
+    };
     let segs: Vec<&str> = path.trim_start_matches('/').split('/').collect();
     let q = query(&parts.uri);
     let m = parts.method.clone();
@@ -254,7 +263,7 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         (Method::GET, ["feed"]) => feed(svc, user, q).await,
         (Method::GET, ["feed", "messages"]) => feed_messages(svc, user, q).await,
         (Method::POST, ["feed", "reply"]) => {
-            feed_reply(app.config.data_dir.clone(), svc, user, body).await
+            feed_reply_as(app.config.data_dir.clone(), svc, user, body, trigger).await
         }
         (Method::POST, ["feed", "proposals", id, "confirm"]) => {
             feed_proposal_confirm(app.config.data_dir.clone(), svc, user, (*id).to_owned(), body)
@@ -287,7 +296,7 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         }
         (Method::GET, ["summary"]) => summary(svc, user, q).await,
         (Method::GET, ["runs"]) => runs(svc, user, q).await,
-        (Method::POST, ["runs"]) => create(svc, user, body).await,
+        (Method::POST, ["runs"]) => create(svc, user, body, trigger).await,
         (Method::GET, ["runs", id]) => run(svc, user, (*id).to_owned()).await,
         (Method::POST, ["runs", id, "cancel"]) => cancel(svc, user, (*id).to_owned(), body).await,
         (Method::POST, ["runs", id, "archive"]) => archive(svc, user, (*id).to_owned(), body).await,
@@ -1859,7 +1868,7 @@ pub(crate) async fn run_steer(svc: Arc<Service>, user: String, id: String, body:
     }
 }
 
-async fn create(svc: Arc<Service>, user: String, body: Body) -> Answer {
+async fn create(svc: Arc<Service>, user: String, body: Body, trigger: &'static str) -> Answer {
     let o = object(body).await?;
     if o.contains_key("routineId") {
         return Err(Box::new(bad(
@@ -1878,7 +1887,7 @@ async fn create(svc: Arc<Service>, user: String, body: Body) -> Answer {
             }
             let s = Arc::clone(&svc);
             let u = user.clone();
-            blocking(move || s.create(&u, "Daily brief")).await?
+            blocking(move || s.create_triggered(&u, "Daily brief", trigger)).await?
         }
         Some("task") => {
             for k in o.keys() {
@@ -2013,7 +2022,7 @@ async fn create(svc: Arc<Service>, user: String, body: Body) -> Answer {
             };
             let s = Arc::clone(&svc);
             let u = user.clone();
-            blocking(move || s.create_task(&u, &title, spec)).await?
+            blocking(move || s.create_task_triggered(&u, &title, spec, trigger)).await?
         }
         _ => {
             return Err(Box::new(bad(
@@ -2043,6 +2052,7 @@ pub(crate) fn refusal_text(r: server_agents::Refusal) -> &'static str {
         server_agents::Refusal::Busy => "Another agent run is in progress.",
         server_agents::Refusal::Cap => "The agents' token budget for today is used up.",
         server_agents::Refusal::NotAllowed => "not found",
+        server_agents::Refusal::ChannelGone => "That channel no longer exists.",
     }
 }
 
@@ -3325,7 +3335,7 @@ async fn channels_update(svc: Arc<Service>, user: String, id: String, body: Body
     Ok(ok(json!({ "channel": channel_json(&ch) })))
 }
 
-async fn channels_delete(
+pub(crate) async fn channels_delete(
     data_dir: Option<std::path::PathBuf>,
     svc: Arc<Service>,
     user: String,
@@ -3333,10 +3343,16 @@ async fn channels_delete(
 ) -> Answer {
     let u_del = user.clone();
     let id_del = id.clone();
-    let deleted_name = blocking(move || svc.store.delete_channel_returning_name(&u_del, &id_del)).await?;
-    let Some(ch_name) = deleted_name else {
+    let store = Arc::clone(&svc.store);
+    let now = identity::now_ms();
+    let deleted =
+        blocking(move || store.delete_channel_returning_name(&u_del, &id_del, now)).await?;
+    let Some((ch_name, ended)) = deleted else {
         return Err(Box::new(not_found()));
     };
+    for run in &ended {
+        svc.channel_run_ended(&user, run);
+    }
     if let Some(dir) = data_dir {
         let now = identity::now_ms();
         let u_sched = user;
@@ -3582,11 +3598,24 @@ async fn feed_messages(svc: Arc<Service>, user: String, q: Vec<(String, String)>
     })))
 }
 
+/// [`feed_reply_as`] for a person at the keyboard.
+#[cfg(test)]
 async fn feed_reply(
     data_dir: Option<std::path::PathBuf>,
     svc: Arc<Service>,
     user: String,
     body: Body,
+) -> Answer {
+    feed_reply_as(data_dir, svc, user, body, "manual").await
+}
+
+/// A reply in the feed; a task it starts is recorded with `trigger` (noevia#4085: only `manual` may load a model).
+async fn feed_reply_as(
+    data_dir: Option<std::path::PathBuf>,
+    svc: Arc<Service>,
+    user: String,
+    body: Body,
+    trigger: &'static str,
 ) -> Answer {
     let o = object(body).await?;
     for k in o.keys() {
@@ -4041,7 +4070,7 @@ async fn feed_reply(
     };
     let s_run = Arc::clone(&svc);
     let u_run = user.clone();
-    let made = blocking(move || s_run.create_task(&u_run, &title, spec)).await?;
+    let made = blocking(move || s_run.create_task_triggered(&u_run, &title, spec, trigger)).await?;
     let run_id = match made {
         Ok(id) => id,
         Err(server_agents::Refusal::NotAllowed) => {
@@ -4474,6 +4503,7 @@ mod channels_authz_tests {
                 Arc::clone(&svc),
                 "user-b".into(),
                 Body::from(json!({"kind": "task", "prompt": "Sneak", "channel": "ops"}).to_string()),
+                "manual",
             ).await,
         ).await;
         assert_eq!(st, 404, "another user's channel must return 404: {v}");
@@ -4484,6 +4514,7 @@ mod channels_authz_tests {
                 Arc::clone(&svc),
                 "user-a".into(),
                 Body::from(json!({"kind": "task", "prompt": "Missing", "channel": "does-not-exist"}).to_string()),
+                "manual",
             ).await,
         ).await;
         assert_eq!(st, 404, "missing channel must return 404: {v}");
@@ -4494,6 +4525,7 @@ mod channels_authz_tests {
                 Arc::clone(&svc),
                 "user-a".into(),
                 Body::from(json!({"kind": "task", "prompt": "Bad", "channel": "bad slug!"}).to_string()),
+                "manual",
             ).await,
         ).await;
         assert_eq!(st, 400, "invalid channel name must return 400: {v}");
@@ -4504,6 +4536,7 @@ mod channels_authz_tests {
                 Arc::clone(&svc),
                 "user-a".into(),
                 Body::from(json!({"kind": "task", "prompt": "Reserved", "channel": "brief"}).to_string()),
+                "manual",
             ).await,
         ).await;
         assert_eq!(st, 400, "reserved channel slug must return 400: {v}");
@@ -4515,6 +4548,7 @@ mod channels_authz_tests {
                 Arc::clone(&svc),
                 "user-a".into(),
                 Body::from(json!({"kind": "task", "prompt": "Check ops disks", "channel": "OPS"}).to_string()),
+                "manual",
             ).await,
         ).await;
         assert_eq!(st, 202, "own channel task must be accepted: {v}");
@@ -4528,6 +4562,9 @@ mod channels_authz_tests {
         let _ = store.finish("user-a", &run_id, "done", None, 1_700_000_005_000);
 
         // Seed runs for user-a (#finance) and user-b (#ops) to verify GET /runs?channel= filters both user and channel
+        store
+            .create_channel_with("user-b", "ops", "User B ops.", 1_700_000_005_600)
+            .unwrap();
         let (fin_id, _) = store
             .create_run_with("user-a", "task", "manual", "finance", "Finance run", 1_700_000_006_000, true, false)
             .unwrap()
@@ -4589,6 +4626,35 @@ mod channels_authz_tests {
         assert!(extract_channel_mentions("No channel here").is_empty());
         assert!(is_explicit_steer("Hold off until the model finishes"));
         assert!(!is_explicit_steer("Summarise the latest logs"));
+    }
+
+    /// noevia#4085: a task a reply starts carries the caller's trigger, so only a person's may load a model.
+    #[tokio::test]
+    async fn a_task_started_by_a_reply_carries_the_callers_trigger() {
+        for trigger in ["manual", "service"] {
+            let tmp = tempfile::tempdir().expect("dir");
+            let store = Arc::new(server_agents::Store::open(tmp.path()).expect("store"));
+            store
+                .put_admin(&server_agents::Admin {
+                    enabled: true,
+                    global_token_cap: 300_000,
+                    allowed_users: vec!["user-a".to_owned()],
+                })
+                .expect("admin");
+            let svc = crate::agents_runner::Service::new(
+                Arc::clone(&store),
+                None,
+                crate::agents_runner::Timing::default(),
+                Arc::new(|| 0),
+                None,
+            );
+            let body = Body::from(json!({ "text": "check the disks" }).to_string());
+            let answered = feed_reply_as(Some(tmp.path().to_path_buf()), svc, "user-a".into(), body, trigger).await;
+            assert!(answered.is_ok_and(|r| r.status().is_success()), "{trigger}");
+            let runs = store.runs("user-a", None, None, 10).expect("runs");
+            assert_eq!(runs.len(), 1, "{trigger}");
+            assert_eq!(runs[0].trigger, trigger);
+        }
     }
 
     #[tokio::test]
@@ -4904,6 +4970,59 @@ mod channels_authz_tests {
         let _ = fin;
     }
 
+    /// noevia#4085: deleting a channel ends its queued run and leaves every other run alone.
+    #[tokio::test]
+    async fn deleting_a_channel_cancels_and_archives_its_runs() {
+        let tmp = tempfile::tempdir().expect("dir");
+        let store = Arc::new(server_agents::Store::open(tmp.path()).expect("store"));
+        let svc = crate::agents_runner::Service::new(
+            Arc::clone(&store),
+            None,
+            crate::agents_runner::Timing::default(),
+            Arc::new(|| 0),
+            None,
+        );
+        let ops = store
+            .create_channel_with("user-a", "ops", "User A ops.", 1_700_000_000_000)
+            .expect("ops a");
+        store
+            .create_channel_with("user-b", "ops", "User B ops.", 1_700_000_000_001)
+            .unwrap();
+        let queue = |user: &str, channel: &str| {
+            store
+                .create_run(user, "task", "manual", channel, "QA run", 1_700_000_000_100)
+                .expect("store")
+                .expect("admitted")
+        };
+        let mine = queue("user-a", "ops");
+        // One run at a time per deployment: end each before the next is queued, then reopen it.
+        store
+            .finish("user-a", &mine, "done", None, 1_700_000_000_150)
+            .expect("finish");
+        let other_user = queue("user-b", "ops");
+        store
+            .finish("user-b", &other_user, "done", None, 1_700_000_000_160)
+            .expect("finish");
+        let queued = queue("user-a", "ops");
+
+        let (st, v) = decode(
+            channels_delete(Some(tmp.path().to_path_buf()), Arc::clone(&svc), "user-a".into(), ops.id.clone()).await,
+        )
+        .await;
+        assert_eq!(st, 200, "{v}");
+
+        let run = store.run("user-a", &queued).expect("run").expect("kept");
+        assert_eq!(
+            (run.state.as_str(), run.error_code.as_deref(), run.archived),
+            ("cancelled", Some("channel-deleted"), true)
+        );
+        assert!(store.active_runs(None).expect("active").is_empty());
+        for (user, id) in [("user-a", &mine), ("user-b", &other_user)] {
+            let ended = store.run(user, id).expect("run").expect("kept");
+            assert_eq!((ended.state.as_str(), ended.archived), ("done", false), "{user}");
+        }
+    }
+
     #[tokio::test]
     async fn channel_delete_cleans_schedules_confirm_ignores_tampered_body_and_dst_fires_at_local_time() {
         let tmp = tempfile::tempdir().expect("dir");
@@ -4921,7 +5040,7 @@ mod channels_authz_tests {
             .expect("ops a");
         let ops_b = store
             .create_channel_with("user-b", "ops", "User B ops.", 1_700_000_000_001)
-            .expect("ops b");
+            .unwrap();
         let svc = crate::agents_runner::Service::new(
             Arc::clone(&store),
             None,

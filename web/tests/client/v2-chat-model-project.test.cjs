@@ -132,8 +132,8 @@ test('feature on, a project chat with no choice: "This chat" on top (nothing tic
     const project = [...group(d).querySelectorAll('button')].map((b) => b.textContent);
     assert.ok(project.some((t) => t.startsWith('Auto')), 'the project Auto');
     assert.ok(project.some((t) => t.includes('Synthetic-Chat-A')) && project.some((t) => t.includes('Synthetic-Chat-B')));
-    assert.ok(projectButton(d, 'Synthetic-Chat-A').querySelector('svg'), "the project's model is ticked");
-    assert.equal(projectButton(d, 'Synthetic-Chat-B').querySelector('svg'), null);
+    assert.ok(projectButton(d, 'Synthetic-Chat-A').querySelector('[data-model-check]'), "the project's model is ticked");
+    assert.equal(projectButton(d, 'Synthetic-Chat-B').querySelector('[data-model-check]'), null);
     assert.equal(group(d).querySelector('[role="menuitemradio"]'), null, 'the project rows are not the per-chat menu');
     await send(d, 'Plan Friday');
     noModelFields(chatBodies(d)[0]);
@@ -250,7 +250,7 @@ test('a saved choice on a project chat comes back after a reload; "Use the proje
     assert.equal(chip(d).getAttribute('aria-label'), 'Model Synthetic-Chat-B, this chat only', 'restored from the saved chat');
     await openList(d);
     assert.deepEqual(chatRows(d).map((r) => r.getAttribute('aria-checked')), ['false', 'false', 'true']);
-    assert.ok(projectButton(d, 'Synthetic-Chat-A').querySelector('svg'), "the project's own tick is still on the project's model");
+    assert.ok(projectButton(d, 'Synthetic-Chat-A').querySelector('[data-model-check]'), "the project's own tick is still on the project's model");
     await d.click(pop(d).querySelector('[role="menuitem"]'));
     await d.settle(300);
     assert.equal(chip(d).getAttribute('aria-label'), 'Model Synthetic-Chat-A', 'back to what the project says, no marker');
@@ -303,7 +303,7 @@ test('a free chat still works as in PR A: no project section, Auto ticked, a pic
     await screen(d);
     assert.equal(chip(d).getAttribute('aria-label'), 'Model Auto');
     await openList(d);
-    assert.deepEqual(headings(d), []);
+    assert.deepEqual(headings(d), ['This chat', 'Every chat'], '#4069: the two scopes are named; no project section');
     assert.equal(group(d), null);
     assert.deepEqual(chatRows(d).map((r) => r.getAttribute('aria-checked')), ['true', 'false', 'false', 'false', 'false'], 'Auto, the Fast and Smart role rows, then the models');
     await d.click(chatRow(d, 'Synthetic-Chat-B'));

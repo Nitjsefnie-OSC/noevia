@@ -89,7 +89,7 @@ pub fn budget_field(provider: &Provider) -> &'static str {
 
 fn qwen3() -> Option<&'static Regex> {
     static RE: OnceLock<Option<Regex>> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?i)(?:^|[/_])qwen(?:3|[4-9]|\d{2,})(?:\.\d+)?[-_]").ok())
+    RE.get_or_init(|| Regex::new(r"(?i)(?:^|[/_])qwen[3-9](?:\.\d+)?[-_]").ok())
         .as_ref()
 }
 
@@ -372,6 +372,7 @@ mod tests {
         assert_eq!(mode_for(&local(), "xqwen3-8b", "high", &r), Mode::Hint);
         assert_eq!(mode_for(&local(), "xqwen4-35b", "low", &r), Mode::Hint);
         assert_eq!(mode_for(&local(), "qwen2.5-7b", "low", &r), Mode::Hint);
+        assert_eq!(mode_for(&local(), "qwen25-7b", "low", &r), Mode::Hint);
         assert_eq!(mode_for(&local(), "llama-3-8b", "low", &r), Mode::Hint);
         let documented = Provider {
             capabilities: js_json::parse(

@@ -83,6 +83,23 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tokio::sync::{oneshot, Notify, Semaphore};
 
+/// Every fixed route of the gate, printed at startup so that the binary keeps each one as text.
+/// The release check (`deploy/tools/check-service-binaries.sh`) looks for them in the built image,
+/// and a path used only as a match pattern can be compiled away.
+pub const ROUTES: [&str; 11] = [
+    "/gate/v1",
+    "/gate/v1/agent-status",
+    "/gate/v1/health",
+    "/gate/v1/leases",
+    "/gate/v1/maintenance",
+    "/gate/v1/metrics",
+    "/gate/v1/queue",
+    "/gate/v1/status",
+    "/gate/v1/user-active",
+    "/gate/v1/user-waiting",
+    "/internal/queue",
+];
+
 /// How long after an accepted stop a router that has no row for the session is believed to have
 /// stopped it.
 const STOP_GRACE: Duration = Duration::from_secs(1);
@@ -1554,5 +1571,30 @@ mod tests {
         assert_eq!(client_label(&h), "web");
         h.insert("x-noevia-client", "Web\"x".parse().unwrap());
         assert_eq!(client_label(&h), "relay");
+    }
+}
+
+#[cfg(test)]
+mod route_list {
+    use super::ROUTES;
+
+    #[test]
+    fn every_route_in_the_source_is_listed() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut seen = 0;
+        let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || "/-_".contains(c);
+        for entry in std::fs::read_dir(src).into_iter().flatten().flatten() {
+            let text = std::fs::read_to_string(entry.path()).unwrap_or_default();
+            for part in text.split('"') {
+                let route = (part.starts_with("/gate/v1") || part.starts_with("/internal/"))
+                    && !part.ends_with('/')
+                    && part.chars().all(plain);
+                if route {
+                    assert!(ROUTES.contains(&part), "add {part} to ROUTES");
+                    seen += 1;
+                }
+            }
+        }
+        assert!(seen > ROUTES.len(), "the sources were not read: {seen}");
     }
 }
