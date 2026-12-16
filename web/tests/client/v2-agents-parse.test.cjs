@@ -114,9 +114,11 @@ test('hasLiveRun: queued/running count, archived and finished do not', () => {
 test('queued reason: only busy / no-model are accepted and each has readable text', () => {
   assert.equal(m.parseRunReason({ reason: 'busy' }), 'busy');
   assert.equal(m.parseRunReason({ reason: 'no-model' }), 'no-model');
+  assert.equal(m.parseRunReason({ reason: 'loading' }), 'loading');
   assert.equal(m.parseRunReason({ reason: null }), null);
   assert.equal(m.parseRunReason({ reason: 'weird' }), null);
   assert.equal(m.parseRunReason(null), null);
   assert.equal(m.describeQueuedReason('busy'), 'waiting for a free engine');
   assert.equal(m.describeQueuedReason('no-model'), 'waiting for a chat model to be loaded');
+  assert.equal(m.describeQueuedReason('loading'), 'loading a chat model');
 });

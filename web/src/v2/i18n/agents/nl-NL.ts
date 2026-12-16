@@ -68,6 +68,7 @@ export const NL_NL_AGENTS: Record<AgentsKey, string> = {
   "agents.tasks.actionFailed": "De actie is mislukt.",
   "agents.tasks.queuedElapsed": "in wachtrij",
   "agents.reason.noModel": "wacht tot een chatmodel is geladen",
+  "agents.reason.loading": "een chatmodel wordt geladen",
   "agents.reason.busy": "wacht op een vrije engine",
   "agents.reason.needsReconcile": "controleer voor opnieuw proberen",
   "agents.tools.title": "Hulpmiddelen die dit account kan gebruiken",

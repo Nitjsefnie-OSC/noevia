@@ -2,6 +2,7 @@
 
 mod agents_feed;
 mod agents_schedules;
+mod agents_warmup;
 mod budget_watch;
 mod chat_fence_inprocess;
 mod chat_move;

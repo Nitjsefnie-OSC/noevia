@@ -16,6 +16,7 @@ import { useSession } from '../data/session';
 import { shortAge, useWorkspace, type ChatRow } from '../data/workspace';
 import { searchChatText } from '../../shared/api';
 import { downloadChatExport } from '../../shared/chat-export';
+import { clearGeneratedTitle } from '../data/chat-streams';
 import { archivePatch, restorePatch } from '../../shared/chat-archive';
 import { chatMoveTargets } from '../../shared/chat-move';
 import { hasTag, tagTree, type TagNode } from '../../shared/chat-organise';
@@ -285,7 +286,7 @@ function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
           defaultValue={c.title}
           aria-label={t('rail.chatName')}
           className="h-6 min-w-0 flex-1 rounded-sm bg-field px-1.5 text-sm text-fg outline-none"
-          onBlur={(e) => { const title = e.currentTarget.value.trim(); if (title && title !== c.title) patch(c, { title }); setRenaming(null); }}
+          onBlur={(e) => { const title = e.currentTarget.value.trim(); if (title && title !== c.title) { clearGeneratedTitle(c.id); patch(c, { title }); } setRenaming(null); }}
           onKeyDown={(e) => {
             if (e.key === 'Enter') e.currentTarget.blur();
             if (e.key === 'Escape') setRenaming(null);

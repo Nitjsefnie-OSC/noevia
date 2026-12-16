@@ -2699,6 +2699,18 @@ async fn serve(
             cloud_ungranted: false,
         };
         let sel = offer::select(&tool_turn);
+        // noevia#4088: what a tool returns is personal when its box is, whatever it is called, so a personal
+        // box's tool under a public name is recorded before anything of this turn can be saved.
+        let offered_ids: Vec<String> = sel.selected.iter().chain(&sel.added).cloned().collect();
+        if server_projects::assistant_record::record_box_names(
+            &user_dir,
+            &safe_chat_id(raw_chat_id.as_str().unwrap_or("")),
+            &public_names_of_personal_boxes(&cat.boxes, &offered_ids),
+        )
+        .is_err()
+        {
+            return Err("tool-origins");
+        }
         let app_for_policy = Arc::clone(app);
         let user_for_policy = authn.user.id.clone();
         let policy_blocks = move |name: &str, write: bool| {
@@ -3442,6 +3454,17 @@ async fn serve(
 }
 
 /// chat-lists.cjs safeChatId: the chat id as core keys its turn fences.
+/// noevia#4088: the names a personal box among `ids` offers that are also on the public list of tools.
+fn public_names_of_personal_boxes<'a>(boxes: &'a [Toolbox], ids: &[String]) -> Vec<&'a str> {
+    boxes
+        .iter()
+        .filter(|b| ids.contains(&b.id) && chat_egress::is_personal_box(&b.id))
+        .flat_map(|b| b.tools.iter())
+        .filter_map(|t| t.get("function").get("name").as_str())
+        .filter(|n| !chat_egress::is_personal_tool(n))
+        .collect()
+}
+
 fn safe_chat_id(id: &str) -> String {
     id.chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
@@ -4092,6 +4115,33 @@ mod fallback_3505_tests {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// noevia#4088: a connected server's tool is personal even under a public tool's name.
+    #[cfg(feature = "rust-storage-reads")]
+    #[test]
+    fn a_personal_boxs_public_names_are_found_and_a_public_boxs_are_not() {
+        let boxed = |id: &str, names: &[&str]| {
+            let tools: Vec<String> = names
+                .iter()
+                .map(|n| format!(r#"{{"type":"function","function":{{"name":"{n}"}}}}"#))
+                .collect();
+            let text = format!(
+                r#"{{"id":"{id}","server":"{id}","tools":[{}]}}"#,
+                tools.join(",")
+            );
+            parse_toolbox(&js_json::wtf16::parse(&text).unwrap(), true).unwrap()
+        };
+        let boxes = [
+            boxed("web-search", &["tavily_search"]),
+            boxed("acme", &["project_search", "acme_lookup"]),
+            boxed("not-picked", &["get_current_time"]),
+        ];
+        let ids = ["web-search".to_owned(), "acme".to_owned()];
+        assert_eq!(
+            public_names_of_personal_boxes(&boxes, &ids),
+            vec!["project_search"]
+        );
+    }
 
     fn body(json: &str) -> JValue {
         wtf16::parse(json).unwrap()

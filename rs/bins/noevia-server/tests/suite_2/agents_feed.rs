@@ -27,10 +27,10 @@ use tokio::{
 
 pub(crate) const QA_A: &str = "aaaaaaaa-1111-4aaa-8aaa-aaaaaaaaaaaa";
 pub(crate) const QA_B: &str = "bbbbbbbb-2222-4bbb-8bbb-bbbbbbbbbbbb";
-const QA_ADMIN: &str = "cccccccc-3333-4ccc-8ccc-cccccccccccc";
+pub(crate) const QA_ADMIN: &str = "cccccccc-3333-4ccc-8ccc-cccccccccccc";
 pub(crate) const COOKIE_A: &str = "cowork_session=qa-token-a; cowork_csrf=csrf";
 pub(crate) const COOKIE_B: &str = "cowork_session=qa-token-b; cowork_csrf=csrf";
-const COOKIE_ADMIN: &str = "cowork_session=qa-token-admin; cowork_csrf=csrf";
+pub(crate) const COOKIE_ADMIN: &str = "cowork_session=qa-token-admin; cowork_csrf=csrf";
 pub(crate) const ON: (&str, &str) = ("NOEVIA_AGENTS_FEED", "1");
 
 fn hex(s: &str) -> String {
