@@ -597,6 +597,8 @@ export const IT_IT_PROJECTS: Record<ProjectsKey, string> = {
   "projects.home.showAllChats": "Mostra tutte le {count} chat",
   "projects.home.showFewerChats": "Mostra meno chat",
   "projects.files.preview": "Anteprima di {label}",
+  "projects.files.previewPrefix": "Anteprima di",
+  "projects.files.previewSource": "Mostra sorgente",
   "projects.files.previewFailed": "Impossibile aprire questo file.",
   "projects.files.previewEmpty": "Questo file non ha testo da mostrare.",
   "projects.files.previewCut": "Viene mostrato solo l’inizio di questo file lungo.",

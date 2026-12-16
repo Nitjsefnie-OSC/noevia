@@ -23,6 +23,8 @@ function TextBody({ projectId, row }: { projectId: string; row: FileRow }) {
   const t = useT();
   const [state, setState] = useState<State>(null);
   const [attempt, setAttempt] = useState(0);
+  // Markdown hides HTML comments, so a file can look empty when drawn; the source can be asked for.
+  const [source, setSource] = useState(false);
   useEffect(() => {
     let live = true;
     setState(null);
@@ -44,10 +46,12 @@ function TextBody({ projectId, row }: { projectId: string; row: FileRow }) {
   if (!state.text.trim()) return <p className="text-sm text-fg-muted">{t('projects.files.previewEmpty')}</p>;
   const cut = state.text.length > PREVIEW_CHARS;
   const shown = cut ? state.text.slice(0, PREVIEW_CHARS) : state.text;
+  const markdown = /\.(md|markdown)$/i.test(row.path);
   return (
     <>
+      {markdown && <Button size="sm" variant="ghost" className="self-start phone:min-h-touch" aria-pressed={source} onClick={() => setSource((v) => !v)}>{t('projects.files.previewSource')}</Button>}
       <div tabIndex={0} role="region" aria-label={t('projects.files.preview', { label: row.label })} data-preview-text="" className="max-h-96 min-w-0 overflow-auto rounded-md bg-field px-3 py-2 text-sm">
-        {/\.(md|markdown)$/i.test(row.path)
+        {markdown && !source
           ? <MarkdownPreview text={shown} />
           : <pre className="whitespace-pre-wrap break-words font-mono text-xs">{shown}</pre>}
       </div>
@@ -61,7 +65,7 @@ export function FilePreview({ projectId, row, onClose }: { projectId: string; ro
   const t = useT();
   return (
     <Dialog open={!!row} onOpenChange={(o) => { if (!o) onClose(); }}>
-      <DialogContent aria-describedby={undefined} className="sm:max-w-2xl">
+      <DialogContent aria-describedby={undefined} className="max-h-dvh overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle className="break-words pr-8">{row?.label}</DialogTitle>
         </DialogHeader>

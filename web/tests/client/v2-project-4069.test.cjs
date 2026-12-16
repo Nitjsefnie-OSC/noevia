@@ -3,7 +3,7 @@
 // jsdom through Vite SSR with a fetch stub; layout is not covered.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { startServer } = require('./v2-dom-harness.cjs');
+const { startServer, withDom } = require('./v2-dom-harness.cjs');
 const { openProject, count, json } = require('./v2-project-world.cjs');
 
 let server;
@@ -29,7 +29,7 @@ const routes = (rel) => {
   return undefined;
 };
 
-const previewButton = (d, name) => d.q(`button[aria-label="Preview ${name}"]`);
+const previewButton = (d, name) => d.qa('button[data-file-preview]').find((b) => b.textContent.startsWith(`Preview ${name}`));
 const dialog = (d) => d.q('[role="dialog"]');
 const close = async (d) => { await d.click(d.q('[role="dialog"] [data-slot="dialog-close"]')); await d.settle(150); };
 const open = async (d, name) => { await d.click(previewButton(d, name)); await d.settle(200); };
@@ -118,3 +118,112 @@ test('a delete the server refuses leaves the project on screen with plain words'
     assert.ok(d.qa('[role="alert"]').some((a) => /delete/i.test(a.textContent) && !/boom|\/api\//.test(a.textContent)));
   });
 });
+
+test('the preview button keeps the file status in its name, and the dialog fits a short screen by scrolling', async () => {
+  await openProject(server, { project: { files: FILES }, routes }, async (d) => {
+    const button = previewButton(d, 'notes.md');
+    assert.equal(button.getAttribute('aria-label'), null, 'an aria-label would hide the status');
+    assert.ok(button.textContent.length > 'Preview notes.md'.length, button.textContent);
+    await open(d, 'notes.md');
+    assert.match(dialog(d).className, /\bmax-h-dvh\b/);
+    assert.match(dialog(d).className, /\boverflow-y-auto\b/);
+  });
+});
+
+test('.markdown is drawn like .md, and the source of either can be shown', async () => {
+  const source = '<!-- only a comment -->\n# Title';
+  const own = (rel) => (rel.startsWith('/api/projects/p1/sources/text') ? { content: source } : undefined);
+  await openProject(server, { project: { files: [{ name: 'guide.markdown', chars: 30 }] }, routes: own }, async (d) => {
+    await open(d, 'guide.markdown');
+    assert.ok(dialog(d).querySelector('.markdown-preview'));
+    const toggle = [...dialog(d).querySelectorAll('button')].find((b) => b.textContent.trim() === 'Show source');
+    assert.equal(toggle.getAttribute('aria-pressed'), 'false');
+    await d.click(toggle);
+    assert.equal(toggle.getAttribute('aria-pressed'), 'true');
+    assert.equal(dialog(d).querySelector('pre').textContent, source);
+    assert.ok(!dialog(d).querySelector('.markdown-preview'));
+    await d.click(toggle);
+    assert.ok(dialog(d).querySelector('.markdown-preview'));
+  });
+});
+
+test('a file name with & and # is read by its whole name', async () => {
+  const name = 'fish & chips #2.txt';
+  const own = (rel) => {
+    const [path, query] = rel.split('?');
+    if (path !== '/api/projects/p1/sources/text') return undefined;
+    const asked = new URLSearchParams(query).get('name');
+    return asked === name ? { content: 'salt and vinegar' } : json({ error: `no ${asked}` }, 404);
+  };
+  await openProject(server, { project: { files: [{ name, chars: 16 }] }, routes: own }, async (d) => {
+    await open(d, name);
+    assert.equal(dialog(d).querySelector('pre').textContent, 'salt and vinegar');
+  });
+});
+
+test('a picture opens as a picture, without reading any text', async () => {
+  await openProject(server, { project: { assets: [{ id: 'a1', name: 'photo.png', bytes: 10 }] }, routes }, async (d) => {
+    await open(d, 'photo.png');
+    const img = dialog(d).querySelector('img');
+    assert.match(img.getAttribute('src'), /\/api\/projects\/p1\/.*a1/);
+    assert.equal(img.getAttribute('alt'), 'Preview photo.png');
+    assert.equal(textReads(d), 0);
+  });
+});
+
+test('an answer that arrives after the dialog has moved on is ignored', async () => {
+  let answerFirst;
+  const handler = (rel) => {
+    if (rel.startsWith('/api/projects/p1/sources/text')) return new Promise((resolve) => { answerFirst = resolve; });
+    if (rel.startsWith('/api/projects/p2/sources/text')) return { content: 'second' };
+    return undefined;
+  };
+  await withDom(server, { handler }, async (d) => {
+    const { FilePreview } = await d.ssr('/src/v2/components/FilePreview.tsx');
+    const row = { key: 'one.txt', name: 'one.txt', label: 'one.txt', path: 'one.txt', kind: 'file', unreadable: false };
+    const show = (projectId) => d.mount(d.React.createElement(FilePreview, { projectId, row, onClose() {} }));
+    await show('p1');
+    await d.settle(100);
+    await show('p2');
+    await d.settle(100);
+    await d.act(async () => { answerFirst({ content: 'first' }); await new Promise((r) => setTimeout(r, 50)); });
+    assert.equal(d.q('[role="dialog"] pre').textContent, 'second');
+  });
+});
+
+/** The workspace reads made after the DELETE went out. */
+const readsAfterDelete = (d) => {
+  const at = d.requests.findIndex((r) => r.method === 'DELETE');
+  return at < 0 ? 0 : count(d.requests.slice(at + 1), /\/api\/workspace/);
+};
+const confirmDelete = async (d) => {
+  await d.click([...d.q('[role="alertdialog"]').querySelectorAll('button')].find((b) => b.textContent.trim() !== 'Cancel'));
+  await d.settle(300);
+};
+const okDelete = (rel, method) => (rel === '/api/projects/p1' && method === 'DELETE' ? { ok: true } : undefined);
+
+test('after a delete from Project actions the projects are read again', async () => {
+  await openProject(server, { routes: okDelete }, async (d) => {
+    await openActions(d);
+    assert.ok(menuItem(d, 'Delete project…').querySelector('svg'), 'it carries the trash icon');
+    await d.click(menuItem(d, 'Delete project…'));
+    await confirmDelete(d);
+    assert.ok(readsAfterDelete(d) > 0);
+  });
+});
+
+test('Delete project… in the projects list asks, deletes and reads the list again', async () => {
+  await openProject(server, { routes: okDelete }, async (d) => {
+    await d.act(async () => { d.w.location.hash = '#/projects'; d.w.dispatchEvent(new d.w.HashChangeEvent('hashchange')); });
+    await d.settle(250);
+    const trigger = d.q('button[aria-label="Kitchen actions"]');
+    await d.act(async () => { trigger.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); });
+    await d.settle(150);
+    await d.click(menuItem(d, 'Delete project…'));
+    assert.match(d.q('[role="alertdialog"]').textContent, /Kitchen/);
+    await confirmDelete(d);
+    assert.equal(deletes(d), 1);
+    assert.ok(readsAfterDelete(d) > 0);
+  });
+});
+

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { plainError } from '../lib/errors';
-import { Archive, ArchiveRestore, ArrowLeft, BarChart3, BookOpen, Briefcase, Code2, Coffee, FlaskConical, Folder, Globe, GraduationCap, Heart, Home, Lightbulb, MoreHorizontal, Music, Pencil, Pin, PinOff, Plane, Plus, Search, Server, Sparkles, Sprout, Star, Terminal, UtensilsCrossed, type LucideIcon } from 'lucide-react';
+import { Archive, ArchiveRestore, ArrowLeft, BarChart3, BookOpen, Briefcase, Code2, Coffee, FlaskConical, Folder, Globe, GraduationCap, Heart, Home, Lightbulb, MoreHorizontal, Music, Pencil, Pin, PinOff, Plane, Plus, Search, Server, Sparkles, Sprout, Star, Terminal, UtensilsCrossed, type LucideIcon, Trash2 } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Button } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
@@ -271,7 +271,7 @@ export function Library({ onOpen, onNew }: { onOpen: (p: Project) => void; onNew
                     {p.archived
                       ? <DropdownMenuItem onSelect={() => void flip(p, false)}><ArchiveRestore /> {t('projects.lib.restoreProject')}</DropdownMenuItem>
                       : <DropdownMenuItem onSelect={() => setArchiving(p)}><Archive /> {t('projects.lib.archiveProject')}</DropdownMenuItem>}
-                    <DropdownMenuItem onSelect={() => setDoomed(p)}>{t('projects.lib.deleteProject')}</DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => setDoomed(p)}><Trash2 /> {t('projects.lib.deleteProject')}</DropdownMenuItem>
                   </DropdownMenuContent>
                 </DropdownMenu>
               </div>
@@ -364,7 +364,7 @@ export function ProjectHome({ project }: { project: Project }) {
                 <DropdownMenuItem disabled={pinning} onSelect={() => void togglePin()}>{project.pinned ? <PinOff /> : <Pin />} {project.pinned ? t('projects.lib.unpin') : t('projects.lib.pin')}</DropdownMenuItem>
                 <DropdownMenuItem onSelect={() => setEditing(project)}><Pencil /> {t('projects.lib.editDetails')}</DropdownMenuItem>
                 <DropdownMenuItem onSelect={() => setConfirming(project)}><Archive /> {t('projects.lib.archiveProject')}</DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => setDoomed(project)}>{t('projects.lib.deleteProject')}</DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => setDoomed(project)}><Trash2 /> {t('projects.lib.deleteProject')}</DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
           )}
