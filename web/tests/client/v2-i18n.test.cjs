@@ -344,11 +344,11 @@ test('the shell and the chat home are written in the account language, the langu
       // Settings opens in German on Accounts & AI; Appearance is Darstellung, and the language chooser is under Chat & Assistent.
       await openSettings(d);
       await until(d, () => d.q('nav[aria-label="Einstellungsseiten"]'), 'Settings in German');
-      const appearanceBtn = d.q('[data-settings-group-btn="appearance"]');
+      const appearanceBtn = d.q('[data-settings-page-btn="appearance"]');
       assert.ok(appearanceBtn && appearanceBtn.textContent.includes('Darstellung'), 'Appearance is Darstellung');
       await d.click(appearanceBtn);
       await until(d, () => d.byText('button', 'Hell'), 'the Light button');
-      await d.click(d.q('[data-settings-group-btn="chat-assistant"]'));
+      await d.click(d.q('[data-settings-page-btn="general"]'));
       await until(d, () => d.q('select[aria-label="Sprache der Oberfläche"]'), 'the language chooser');
       const select = d.q('select[aria-label="Sprache der Oberfläche"]');
       assert.ok(select, 'the language chooser');
@@ -392,7 +392,7 @@ test('a language that cannot be saved goes back to the previous one', async () =
       await d.settle(300);
       await openSettings(d);
       await until(d, () => d.q('nav[aria-label="Settings pages"]'), 'Settings');
-      await d.click(d.q('[data-settings-group-btn="chat-assistant"]'));
+      await d.click(d.q('[data-settings-page-btn="general"]'));
       await until(d, () => d.q('select[aria-label="Interface language"]'), 'the language chooser');
       const select = d.q('select[aria-label="Interface language"]');
       await lang.reg.whenReady('fr-FR', 8000);
@@ -551,7 +551,7 @@ test('the connection, device and data helper sentences, and the import summary, 
 const CONVERTED = [
   { file: 'shell/MfaSection.tsx' }, { file: 'shell/MfaChallenge.tsx' },
   { file: 'shell/SignIn.tsx' }, { file: 'shell/AgentPane.tsx' }, { file: 'shell/AgentProvidersCard.tsx' }, { file: 'shell/MorePanes.tsx' }, { file: 'shell/settings-ui.tsx' }, { file: 'shell/EnvironmentsPane.tsx' }, { file: 'shell/GetIn.tsx' }, { file: 'lib/get-in-model.ts' }, { file: 'data/session.tsx' },
-  { file: 'shell/AppShell.tsx' }, { file: 'shell/Rail.tsx' }, { file: 'shell/CommandPalette.tsx' }, { file: 'shell/WorkspaceBar.tsx' }, { file: 'shell/ModeSwitch.tsx' }, { file: 'shell/SettingsPage.tsx' }, { file: 'shell/SurfaceLayout.tsx' }, { file: 'shell/SignedIn.tsx' }, { file: 'data/workspace.tsx' },
+  { file: 'shell/AppShell.tsx' }, { file: 'shell/Rail.tsx' }, { file: 'shell/CommandPalette.tsx' }, { file: 'shell/WorkspaceBar.tsx' }, { file: 'shell/ModeSwitch.tsx' }, { file: 'shell/SettingsPage.tsx' }, { file: 'shell/SettingsDialog.tsx' }, { file: 'shell/SurfaceLayout.tsx' }, { file: 'shell/SignedIn.tsx' }, { file: 'data/workspace.tsx' },
   { file: 'surfaces/Chat.tsx' }, { file: 'surfaces/AgentsOff.tsx' }, { file: 'components/QueueStrip.tsx' }, { file: 'data/use-steer-queue.ts' }, { file: 'data/use-chat.ts' }, { file: 'data/chat-streams.ts' }, { file: 'data/context-meter.ts' }, { file: 'data/chat-attachments.ts' },
   { file: 'components/Composer.tsx' }, { file: 'components/ToolsSheet.tsx' },
   { file: 'components/ContextMeter.tsx' }, { file: 'components/ModelPicker.tsx' }, { file: 'components/ModelTierRows.tsx' }, { file: 'components/LoopDepthSwitch.tsx' }, { file: 'components/ModelSources.tsx' },
@@ -573,7 +573,7 @@ const CONVERTED = [
   { file: 'surfaces/Projects.tsx' },
   { file: 'surfaces/ProjectCards.tsx' }, { file: 'surfaces/ProjectFiles.tsx' }, { file: 'surfaces/ProjectSkills.tsx' }, { file: 'surfaces/ProjectCode.tsx' }, { file: 'surfaces/ProjectResearch.tsx' },
   { file: 'surfaces/ProjectBrowser.tsx' }, { file: 'surfaces/Make.tsx' }, { file: 'surfaces/ProjectTabs.tsx' }, { file: 'components/PipelineCards.tsx' }, { file: 'components/TaskCard.tsx' }, { file: 'components/TaskApproval.tsx' }, { file: 'surfaces/RunTimeline.tsx' }, { file: 'shell/AgentStop.tsx' },
-  { file: 'components/UploadList.tsx' }, { file: 'lib/upload-words.ts' }, { file: 'lib/task-start-failure.ts' }, { file: 'components/ActiveTasksBanner.tsx' }, { file: 'lib/projects-model.ts' }, { file: 'lib/code-tab-model.ts' }, { file: 'lib/research-model.ts' }, { file: 'lib/browser-model.ts' },
+  { file: 'components/UploadList.tsx' }, { file: 'components/FilePreview.tsx' }, { file: 'surfaces/AssistantConversation.tsx' }, { file: 'lib/upload-words.ts' }, { file: 'lib/task-start-failure.ts' }, { file: 'components/ActiveTasksBanner.tsx' }, { file: 'lib/projects-model.ts' }, { file: 'lib/code-tab-model.ts' }, { file: 'lib/research-model.ts' }, { file: 'lib/browser-model.ts' },
   { file: 'lib/skills-model.ts' }, { file: 'lib/pipeline-model.ts' }, { file: 'lib/task-model.ts' }, { file: 'data/project-uploads.ts' }, { file: 'data/active-tasks.tsx' },
   // Phase C: the Diary (all tabs), Agents, Engine (and its administrator controls), Spaces and Assistants, with their model, API and rule files.
   { file: 'surfaces/Diary.tsx' }, { file: 'surfaces/DiaryCalendar.tsx' }, { file: 'surfaces/DiaryEditor.tsx' }, { file: 'surfaces/DiaryOnThisDay.tsx' }, { file: 'surfaces/DiaryExtras.tsx' }, { file: 'surfaces/DiaryFileEditor.tsx' }, { file: 'surfaces/DiaryFiles.tsx' },

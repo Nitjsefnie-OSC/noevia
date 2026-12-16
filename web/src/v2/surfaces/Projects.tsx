@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { plainError } from '../lib/errors';
-import { Archive, ArchiveRestore, ArrowLeft, BarChart3, BookOpen, Briefcase, Code2, Coffee, FlaskConical, Folder, Globe, GraduationCap, Heart, Home, Lightbulb, MoreHorizontal, Music, Pencil, Pin, PinOff, Plane, Plus, Search, Server, Sparkles, Sprout, Star, Terminal, UtensilsCrossed, type LucideIcon } from 'lucide-react';
+import { Archive, ArchiveRestore, ArrowLeft, BarChart3, BookOpen, Briefcase, Code2, Coffee, FlaskConical, Folder, Globe, GraduationCap, Heart, Home, Lightbulb, MoreHorizontal, Music, Pencil, Pin, PinOff, Plane, Plus, Search, Server, Sparkles, Sprout, Star, Terminal, UtensilsCrossed, type LucideIcon, Trash2 } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Button } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
@@ -172,6 +172,25 @@ function NewProjectDialog({ open, onOpenChange, onCreated }: { open: boolean; on
   );
 }
 
+/** The one confirm before a project goes, from the library and from the project's own actions. */
+function DeleteProjectDialog({ project, onClose, onDelete }: { project: Project | null; onClose: () => void; onDelete: (p: Project) => void }) {
+  const t = useT();
+  return (
+    <AlertDialog open={!!project} onOpenChange={(o) => { if (!o) onClose(); }}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>{t('projects.lib.deleteTitle', { name: project?.name ?? '' })}</AlertDialogTitle>
+          <AlertDialogDescription>{t('projects.lib.deleteBody')}</AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>
+          <AlertDialogAction onClick={() => { if (project) onDelete(project); }}>{t('projects.lib.deleteAction')}</AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+}
+
 export function Library({ onOpen, onNew }: { onOpen: (p: Project) => void; onNew: () => void }) {
   const t = useT();
   const { projects, loaded, error, refresh } = useWorkspace();
@@ -252,7 +271,7 @@ export function Library({ onOpen, onNew }: { onOpen: (p: Project) => void; onNew
                     {p.archived
                       ? <DropdownMenuItem onSelect={() => void flip(p, false)}><ArchiveRestore /> {t('projects.lib.restoreProject')}</DropdownMenuItem>
                       : <DropdownMenuItem onSelect={() => setArchiving(p)}><Archive /> {t('projects.lib.archiveProject')}</DropdownMenuItem>}
-                    <DropdownMenuItem onSelect={() => setDoomed(p)}>{t('projects.lib.deleteProject')}</DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => setDoomed(p)}><Trash2 /> {t('projects.lib.deleteProject')}</DropdownMenuItem>
                   </DropdownMenuContent>
                 </DropdownMenu>
               </div>
@@ -279,18 +298,7 @@ export function Library({ onOpen, onNew }: { onOpen: (p: Project) => void; onNew
       </div>
       <EditProjectDialog project={editing} onClose={() => setEditing(null)} />
       <ArchiveDialog project={archiving} onClose={() => setArchiving(null)} onArchive={(p) => void flip(p, true)} />
-      <AlertDialog open={!!doomed} onOpenChange={(o) => { if (!o) setDoomed(null); }}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('projects.lib.deleteTitle', { name: doomed?.name ?? '' })}</AlertDialogTitle>
-            <AlertDialogDescription>{t('projects.lib.deleteBody')}</AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>
-            <AlertDialogAction onClick={() => void remove()}>{t('projects.lib.deleteAction')}</AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <DeleteProjectDialog project={doomed} onClose={() => setDoomed(null)} onDelete={() => void remove()} />
     </Column>
   );
 }
@@ -326,6 +334,13 @@ export function ProjectHome({ project }: { project: Project }) {
   const [editing, setEditing] = useState<Project | null>(null);
   const [pinError, setPinError] = useState<string | null>(null);
   const [pinning, setPinning] = useState(false);
+  const [doomed, setDoomed] = useState<Project | null>(null);
+  const remove = async (p: Project) => {
+    setDoomed(null);
+    setPinError(null);
+    try { await deleteProject(p.id); go('projects'); await refresh(); }
+    catch (e) { setPinError(plainError(e, t('projects.lib.deleteFailed'))); }
+  };
   const togglePin = async () => {
     if (pinning) return;
     setPinning(true);
@@ -349,6 +364,7 @@ export function ProjectHome({ project }: { project: Project }) {
                 <DropdownMenuItem disabled={pinning} onSelect={() => void togglePin()}>{project.pinned ? <PinOff /> : <Pin />} {project.pinned ? t('projects.lib.unpin') : t('projects.lib.pin')}</DropdownMenuItem>
                 <DropdownMenuItem onSelect={() => setEditing(project)}><Pencil /> {t('projects.lib.editDetails')}</DropdownMenuItem>
                 <DropdownMenuItem onSelect={() => setConfirming(project)}><Archive /> {t('projects.lib.archiveProject')}</DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => setDoomed(project)}><Trash2 /> {t('projects.lib.deleteProject')}</DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
           )}
@@ -371,6 +387,7 @@ export function ProjectHome({ project }: { project: Project }) {
           </div>
         )}
         <EditProjectDialog project={editing} onClose={() => setEditing(null)} />
+        <DeleteProjectDialog project={doomed} onClose={() => setDoomed(null)} onDelete={(p) => void remove(p)} />
         <ArchiveDialog project={confirming} onClose={() => setConfirming(null)} onArchive={(p) => { setConfirming(null); void archive.set(p, true).then((ok) => { if (ok) go('projects'); }); }} />
         <Composer placeholder={t('projects.home.ask', { name: project.name })} project={project} toolsChat={nextChatId ? { chatId: nextChatId, home: project.id } : undefined} onSend={(text) => { const id = nextChatId ?? uid(); setNext({ projectId: project.id, chatId: uid() }); queueProjectChat({ chatId: id, projectId: project.id, text }); go('chat', id); }} />
         <div className="flex flex-col">

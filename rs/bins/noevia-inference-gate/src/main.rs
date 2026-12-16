@@ -20,6 +20,9 @@ async fn main() {
             std::process::exit(1);
         }
     };
+    // Opaque to the compiler, so each path stays in the binary: see `ROUTES`.
+    let routes = std::hint::black_box(&noevia_inference_gate::ROUTES);
+    eprintln!("noevia-inference-gate: routes {}", routes.join(" "));
     let shutdown = async {
         let ctrl_c = tokio::signal::ctrl_c();
         #[cfg(unix)]

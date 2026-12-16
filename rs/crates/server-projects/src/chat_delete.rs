@@ -391,6 +391,7 @@ fn remove_files(
     // The entries the chat cap archived (#763) go with the chat.
     if !safe.is_empty() {
         gone(archive_file(dir, &safe));
+        gone(crate::assistant_record::origins_file(dir, &safe));
     }
     fault(Step::TranscriptRemoved)?;
     for id in &ids {
@@ -1502,6 +1503,9 @@ mod tests {
         let out = delete(root.path(), USER, "c-cp", Kind::Free, Origin::Remove, on()).unwrap();
         assert!(out.deleted);
         assert_eq!(out.leftovers, 0);
-        assert!(!cp.exists(), "deleting a chat must delete its compaction checkpoint");
+        assert!(
+            !cp.exists(),
+            "deleting a chat must delete its compaction checkpoint"
+        );
     }
 }

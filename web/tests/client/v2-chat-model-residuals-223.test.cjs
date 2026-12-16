@@ -93,7 +93,7 @@ test('R1: a project on this server\'s own provider (named, or by its legacy name
     await withDom(server, { hash: '#/chat/pc1', handler: w.handler }, async (d) => {
       await screen(d);
       await openList(d);
-      assert.ok(headings(d).includes('This chat'), `This chat is offered (${provider})`);
+      assert.ok(d.q('[data-picker-scope] [data-scope="chat"]'), `This chat scope toggle is offered (${provider})`);
       assert.ok(rows(d).length >= 3, 'Auto and the models');
     });
   }

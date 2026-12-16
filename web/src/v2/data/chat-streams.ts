@@ -41,6 +41,69 @@ import type { ChatRow } from './workspace';
 export const uid = () => `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 const TOOL_RESULT_LIMIT = 4000;
 
+
+// Per-browser-session memory only: on another device a turn-1 edit keeps the old generated title (server replaceable_title is the long-term fix).
+const AUTO_TITLES_KEY = 'noevia:auto-titles';
+const AUTO_TITLES_CAP = 200;
+const autoTitles = new Map<string, string>();
+
+function readStoredAutoTitles(): Record<string, string> {
+  try {
+    const raw = safeSession.get(AUTO_TITLES_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, string> : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeStoredAutoTitles(map: Record<string, string>): void {
+  try {
+    const keys = Object.keys(map);
+    if (keys.length > AUTO_TITLES_CAP) {
+      for (const k of keys.slice(0, keys.length - AUTO_TITLES_CAP)) delete map[k];
+    }
+    safeSession.set(AUTO_TITLES_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+/** #4105: records a server-generated title for `chatId` so editing turn 1 knows the title was automatic, not manual. */
+export function rememberGeneratedTitle(chatId: string, title: string): void {
+  if (!chatId || !title) return;
+  autoTitles.set(chatId, title);
+  const stored = readStoredAutoTitles();
+  stored[chatId] = title;
+  writeStoredAutoTitles(stored);
+}
+
+/** #4105: returns the last server-generated title recorded for `chatId`, if any. */
+export function getGeneratedTitle(chatId: string): string | null {
+  if (!chatId) return null;
+  const cached = autoTitles.get(chatId);
+  if (cached) return cached;
+  const stored = readStoredAutoTitles();
+  const val = stored[chatId];
+  if (typeof val === 'string' && val) {
+    autoTitles.set(chatId, val);
+    return val;
+  }
+  return null;
+}
+
+/** #4105: forgets any recorded automatic title (e.g. after a manual rename or turn-1 title reset). */
+export function clearGeneratedTitle(chatId: string): void {
+  if (!chatId) return;
+  autoTitles.delete(chatId);
+  const stored = readStoredAutoTitles();
+  if (chatId in stored) {
+    delete stored[chatId];
+    writeStoredAutoTitles(stored);
+  }
+}
+
 /** `files` and `turnImageIds` are the message's attachments (shown on it, and the pictures the model looks at). */
 export interface Turn { resend?: ResendOutcome; variantOf?: VariantSource; files?: string[]; turnImageIds?: string[]; /** C27: a one-line note shown with the reply (a Task that fell back to Chat). */ notice?: string | null; /** C28: one reviewed skill version for this message (`skill_<id>@<sha256>`); Retry, Regenerate and Edit send the same one again. */ skill?: SkillPin; /** This turn answers a card (plan §5); its text is the readable line. */ uiAnswer?: UiAnswer }
 
@@ -462,7 +525,8 @@ export async function startChatStream(opts: {
   // #311: a chat the server will not save more of takes no more messages.
   if (isChatStreaming(chatId) || tooLong.has(chatId)) return { started: false };
   const existingEntry = entries.get(chatId);
-  const before = opts.base ?? existingEntry?.messages ?? opts.fallbackMessages;
+  const prior = existingEntry?.messages ?? opts.fallbackMessages;
+  const before = opts.base ?? prior;
   const variantFields = turn.variantOf?.kind === 'answer' ? answersBeforeRegenerate(turn.variantOf.user, turn.variantOf.reply)
     : turn.variantOf?.kind === 'branch' ? branchesBeforeEdit(turn.variantOf.user, turn.variantOf.tail) : {};
   const sentImages = turnImageIdsToSend(turn.turnImageIds);
@@ -496,7 +560,6 @@ export async function startChatStream(opts: {
   let refused: StreamOutcome['refused'];
   const isCurrentRun = (): boolean => entries.get(chatId) === entry && entry.runToken === runToken;
   const sentAt = Date.now();
-  const prior = entry.messages;
   // #223: the chat's own model choice, read now so a pick made while an earlier turn streams applies from this turn.
   const modelPick = opts.modelChoice;
   const startedAt = Date.now();
@@ -526,7 +589,11 @@ export async function startChatStream(opts: {
   };
   try {
     await opts.upsertChat(home, chatId, (meta) => meta
-      ? { ...meta, ...(modelPick ? metaFields(modelPick, meta) : {}), title: titleAfterSend(meta.title, prior, opts.base, text), preview: text.slice(0, 200), updatedAt: sentAt }
+      ? (() => {
+        const nextTitle = titleAfterSend(meta.title, prior, opts.base, text, getGeneratedTitle(chatId));
+        if (nextTitle !== meta.title) clearGeneratedTitle(chatId);
+        return { ...meta, ...(modelPick ? metaFields(modelPick, meta) : {}), title: nextTitle, preview: text.slice(0, 200), updatedAt: sentAt };
+      })()
       : { id: chatId, title: deriveChatTitle(text), preview: text.slice(0, 200), updatedAt: sentAt, createdAt: sentAt, ...(modelPick ? metaFields(modelPick, undefined) : {}) }).catch(() => undefined);
     if (!isCurrentRun()) return { started: true };
     if (controller.signal.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
@@ -640,10 +707,14 @@ export async function startChatStream(opts: {
         const row = opts.getChat();
         if (row) {
           const title = adoptGeneratedTitle(row.title, first, generated);
-          if (title) void opts.patchChat(row, { title }).catch(() => undefined);
+          if (title) {
+            rememberGeneratedTitle(chatId, title);
+            void opts.patchChat(row, { title }).catch(() => undefined);
+          }
         } else {
           void opts.upsertChat(home, chatId, (meta) => {
             const title = meta ? adoptGeneratedTitle(meta.title, first, generated) : null;
+            if (title) rememberGeneratedTitle(chatId, title);
             return { ...(meta ?? { id: chatId, title: deriveChatTitle(text), updatedAt: sentAt }), ...(title ? { title } : {}) };
           }).catch(() => undefined);
         }
@@ -910,6 +981,8 @@ export function clearChatStreams(): void {
   entries.clear();
   snapshots.clear();
   tooLong.clear();
+  autoTitles.clear();
+  safeSession.remove(AUTO_TITLES_KEY);
   clearAllKeptTurns();
   for (const [chatId, entry] of active) {
     entry.runToken = null;

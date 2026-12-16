@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertCircle, CheckCircle2, CalendarClock, CircleSlash, Clock, MinusCircle, Pencil, Play, Plus, RefreshCw, Trash2, XCircle } from 'lucide-react';
+import { HeldHash, parseHash } from '../shell/routes';
+import { useIsMobile } from '../lib/use-mobile';
+import { useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { AlertCircle, CheckCircle2, CalendarClock, CircleSlash, Clock, LayoutTemplate, MinusCircle, Pencil, Play, Plus, RefreshCw, Trash2, XCircle } from 'lucide-react';
 import { Column, SurfaceLayout } from '../shell/SurfaceLayout';
 import { cn } from '../lib/utils';
 import { t, tPlural } from '../i18n';
@@ -128,8 +130,8 @@ export function NativeWorkflowsSurface() {
         setRuns(nextRuns);
         setLoadError(null);
         if (stopRefused.current.size) {
-          for (const run of nextRuns) if (stopRefused.current.has(run.id) && going(run.state)) stopAsked.current.delete(run.id);
-          stopRefused.current.clear();
+          // A run this list does not hold (another workflow is picked) is decided by a later read.
+          for (const run of nextRuns) if (stopRefused.current.delete(run.id) && going(run.state)) stopAsked.current.delete(run.id);
           setStopping(new Set(stopAsked.current));
         }
         if (detail?.steps) setSteps(detail.steps);
@@ -155,11 +157,20 @@ export function NativeWorkflowsSurface() {
   // Back (or any other way off this screen) would drop typed text: stay here and ask. Capture runs
   // before the router's own listeners, so they never see the change.
   const dirty = editing !== null && editing.text !== editing.was;
+  const isMobile = useIsMobile();
+  // True while this page sits under the Settings dialog.
+  const held = useContext(HeldHash) !== null;
   useEffect(() => {
     if (!dirty) return;
     const stay = (event: HashChangeEvent) => {
+      // Wider screens keep this page mounted under the Settings dialog, so going there and back loses nothing.
+      const to = parseHash(new URL(event.newURL).hash).surface;
+      const from = parseHash(new URL(event.oldURL).hash).surface;
+      if ((!isMobile || held) && (to === 'settings' || to === 'workflows')) return;
       event.stopImmediatePropagation();
-      window.history.pushState(null, '', event.oldURL);
+      // From the dialog to another page: close the dialog, so the question is asked where it can be seen.
+      if (held && from === 'settings') window.location.replace('#/workflows');
+      else window.history.pushState(null, '', event.oldURL);
       setEditing((open) => (open && !open.busy ? { ...open, discarding: true } : open));
     };
     const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ''; };
@@ -169,7 +180,7 @@ export function NativeWorkflowsSurface() {
       window.removeEventListener('hashchange', stay, true);
       window.removeEventListener('beforeunload', warn);
     };
-  }, [dirty]);
+  }, [dirty, isMobile, held]);
 
   const showRun = (id: string | null) => {
     setSteps([]);
@@ -218,7 +229,7 @@ export function NativeWorkflowsSurface() {
   const allow = async (flow: Flow, enabled: boolean) => {
     setNotice(null);
     try {
-      await setFlowEnabled(flow.id, enabled);
+      if (await setFlowEnabled(flow.id, enabled)) setNotice({ tone: 'error', text: t('agents.flows.auto.removed', { name: flow.name }) });
     } catch (err) {
       setNotice({ tone: 'error', text: message(err) });
     }
@@ -299,10 +310,10 @@ export function NativeWorkflowsSurface() {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="ghost" onClick={reload} data-flows-refresh>
-            <RefreshCw aria-hidden="true" /> {t('agents.workflows.refresh')}
+            <RefreshCw aria-hidden="true" /> <span className="max-sm:sr-only">{t('agents.workflows.refresh')}</span>
           </Button>
           <Button variant="ghost" disabled={!flows} onClick={() => setStarters(true)} data-flows-starters-open>
-            {t('agents.flows.starter.open')}
+            <LayoutTemplate aria-hidden="true" /> {t('agents.flows.starter.open')}
           </Button>
           <Button variant="secondary" disabled={!flows} onClick={() => void edit(null)} data-flows-new>
             <Plus aria-hidden="true" /> {t('agents.flows.new')}
@@ -344,7 +355,14 @@ export function NativeWorkflowsSurface() {
               <h2 id="flows-list-heading"><b>{t('agents.workflows.list.heading')}</b></h2>
             </div>
             {flows.length === 0 ? (
-              <p className="feed-card text-sm text-fg-subtle" data-flows-empty>{t('agents.flows.empty')}</p>
+              <div className="feed-card" data-flows-empty>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <p className="text-sm text-fg-subtle">{t('agents.flows.empty')}</p>
+                  <Button size="sm" variant="secondary" onClick={() => setStarters(true)} data-flows-empty-starters>
+                    <LayoutTemplate aria-hidden="true" /> {t('agents.flows.starter.title')}
+                  </Button>
+                </div>
+              </div>
             ) : (
               <ul className="list" data-flows-list>
                 {flows.map((flow) => {

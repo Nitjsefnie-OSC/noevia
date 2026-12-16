@@ -43,8 +43,20 @@ async function mountSettings(d) {
   await d.settle(250);
 }
 
-test('Accounts & AI asks for the coding agents only when their section is opened', async () => {
+const phone = (d) => { d.w.matchMedia = (q) => ({ matches: /max-width:\s*767px/.test(q), media: q, addEventListener() {}, removeEventListener() {} }); };
+
+test('a wide screen asks for the coding agents on the Providers page, where the list is shown, and on no other page', async () => {
+  await withDom(server, { hash: '#/settings/general', handler }, async (d) => {
+    await mountSettings(d);
+    assert.equal(asked(d), 0);
+    await d.click(d.q('[data-settings-page-btn="providers"]'));
+    await d.waitFor(() => asked(d) === 1, { what: 'the list asked for once' });
+  });
+});
+
+test('on a phone, Accounts & AI asks for the coding agents only when their section is opened', async () => {
   await withDom(server, { hash: '#/settings/accounts-ai', handler }, async (d) => {
+    phone(d);
     await mountSettings(d);
     assert.equal(asked(d), 0);
     await d.click(d.q('[data-section-toggle="agent-providers"]'));
@@ -89,6 +101,12 @@ test('the Agents home asks for the coding agents only when a picker is opened', 
 test('#/settings/tokens lands on Service tokens', async () => {
   await withDom(server, { hash: '#/settings/tokens', handler }, async (d) => {
     await mountSettings(d);
+    assert.equal(d.w.location.hash, '#/settings/service-tokens');
+    assert.equal(d.q('[data-settings-page-btn="service-tokens"]').getAttribute('aria-current'), 'page');
+  });
+  await withDom(server, { hash: '#/settings/tokens', handler }, async (d) => {
+    phone(d);
+    await mountSettings(d);
     assert.equal(d.w.location.hash, '#/settings/accounts-ai#service-tokens');
     assert.equal(d.q('[data-section-toggle="service-tokens"]').getAttribute('aria-expanded'), 'true');
   });
@@ -97,6 +115,7 @@ test('#/settings/tokens lands on Service tokens', async () => {
 test('no Settings page shows the same heading twice', async () => {
   for (const group of ['chat-assistant', 'agents-automation', 'appearance', 'privacy-data', 'system']) {
     await withDom(server, { hash: `#/settings/${group}`, handler }, async (d) => {
+      phone(d);
       await mountSettings(d);
       // The shortcut list under Keybindings is grouped by the area it works in ("Chat"), which may name a page too.
       const headings = d.qa('[data-settings-page] .sbody h1, [data-settings-page] .sbody h2, [data-settings-page] .sbody h3')

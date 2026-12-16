@@ -596,4 +596,10 @@ export const PT_BR_PROJECTS: Record<ProjectsKey, string> = {
   "projects.edit.failed": "Não foi possível salvar os detalhes do projeto.",
   "projects.home.showAllChats": "Mostrar todas as {count} conversas",
   "projects.home.showFewerChats": "Mostrar menos conversas",
+  "projects.files.preview": "Pré-visualizar {label}",
+  "projects.files.previewPrefix": "Pré-visualizar",
+  "projects.files.previewSource": "Mostrar código-fonte",
+  "projects.files.previewFailed": "Não foi possível abrir este arquivo.",
+  "projects.files.previewEmpty": "Este arquivo não tem texto para mostrar.",
+  "projects.files.previewCut": "Somente o início deste arquivo longo é mostrado.",
 };

@@ -418,6 +418,11 @@ impl TurnRecord {
         }
     }
 
+    /// The names of the tools this reply has called so far.
+    pub fn tool_names(&self) -> impl Iterator<Item = &str> {
+        self.tools.values().map(|c| c.name.as_str())
+    }
+
     /// The tool calls with nothing left running or waiting (settleToolCalls in the client).
     fn settled(&self) -> Vec<Slot> {
         self.tools

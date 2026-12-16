@@ -87,7 +87,7 @@ test('a member opens Settings > Devices and it asks for no administrator page', 
     const Host = () => { const themeState = useTheme(); const layoutState = useLayout(); return d.React.createElement(SettingsPage, { themeState, layoutState, onResetUi() {} }); };
     await d.mount(d.React.createElement(Host));
     await d.settle();
-    assert.ok(d.q('[data-settings-group-btn="system"]'), 'System group visible');
+    assert.equal(d.q('[data-settings-page-btn="devices"]')?.getAttribute('aria-current'), 'page', 'Devices is the open page');
     assert.ok(d.q('[data-settings-section="devices"]'), 'Devices section rendered');
     assert.match(d.text(), /Connect a device/);
     assert.match(d.text(), /App passwords/);

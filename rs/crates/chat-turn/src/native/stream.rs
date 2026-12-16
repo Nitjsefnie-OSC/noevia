@@ -254,6 +254,8 @@ impl<H: Host> Turn<'_, H> {
         body: H::Body,
         built: &Built,
         round: &mut Round,
+        markers: &mut Option<Vec<String>>,
+        markup_retried: bool,
     ) -> StreamEnd {
         let idle = (self.p.stream_idle_ms > 0.0).then_some(self.p.stream_idle_ms);
         let mut cap = built
@@ -380,14 +382,21 @@ impl<H: Host> Turn<'_, H> {
             rep_content.reset();
             started = false;
             let forced = effort::forced_answer_body(&built.request, &self.p.provider);
-            // #4102 MED 2: forced_answer_body strips tools; arm markup guard so raw tool-call XML cannot leak.
+            // #4108: forced_answer_body strips `tools` from the request (disabling the engine's
+            // tool-call parser). Arm the markup guard if it was not already active on this round
+            // so any raw `<tool_call>` emitted in the forced answer is cut instead of leaked.
             if self.markup.is_none()
                 && !super::offers_any(&forced)
                 && (!self.p.tools.is_empty()
+                    || markup_retried
                     || matches!(forced.get("messages"), JValue::Arr(m) if super::holds_calls(m)))
             {
-                let markers = self.host.tool_call_markers(&self.p.model).await;
-                self.markup = Some(chat_template_caps::markup::Guard::new(markers));
+                if markers.is_none() {
+                    *markers = Some(self.host.tool_call_markers(&self.p.model).await);
+                }
+                self.markup = Some(chat_template_caps::markup::Guard::new(
+                    markers.clone().unwrap_or_default(),
+                ));
             }
             match self.send(&forced, true, None, self.first_byte_ms()).await {
                 Ok(a) if (200..300).contains(&a.status) => current = Some(a.body),

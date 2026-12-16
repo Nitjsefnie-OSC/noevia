@@ -47,6 +47,59 @@ pub fn guard_enabled(local_engine: bool) -> bool {
 /// True when the user's prompt explicitly asks the model to repeat text many times
 /// (e.g. "repeat X 20 times", "say hello 50 times", "print 'ok' 100 times"), so the content
 /// repetition guard steps aside instead of cutting requested output.
+/// True when `lower` contains a standalone count `>= 5` immediately followed (with optional spaces)
+/// by `times`, `x`, or `×` (e.g. `"100 times"`, `"50x"`, `"20 ×"`), with word boundaries around the
+/// number and multiplier so unrelated words like `"fix the 10 tests"` never match.
+fn has_count_multiplier(lower: &str) -> bool {
+    let chars: Vec<char> = lower.chars().collect();
+    let len = chars.len();
+    let mut i = 0;
+    while i < len {
+        let Some(&c) = chars.get(i) else {
+            break;
+        };
+        if !c.is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        // Require non-alphanumeric boundary before the number.
+        if i > 0 && chars.get(i - 1).is_some_and(|p| p.is_ascii_alphanumeric()) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while chars.get(i).is_some_and(char::is_ascii_digit) {
+            i += 1;
+        }
+        let num: u32 = chars
+            .get(start..i)
+            .unwrap_or_default()
+            .iter()
+            .collect::<String>()
+            .parse()
+            .unwrap_or(0);
+        if num < 5 {
+            continue;
+        }
+        let mut j = i;
+        while chars.get(j).is_some_and(|ch| *ch == ' ' || *ch == '\t') {
+            j += 1;
+        }
+        let matched_end = match chars.get(j) {
+            Some('x' | '×') => Some(j + 1),
+            Some('t') if chars.get(j..j + 5) == Some(&['t', 'i', 'm', 'e', 's']) => Some(j + 5),
+            _ => None,
+        };
+        if let Some(end) = matched_end {
+            let boundary_after = chars.get(end).is_none_or(|ch| !ch.is_ascii_alphanumeric());
+            if boundary_after {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 pub fn user_requests_repetition(prompt: &str) -> bool {
     let lower = prompt.to_ascii_lowercase();
     let has_repeat_verb = lower.contains("repeat ")
@@ -58,24 +111,13 @@ pub fn user_requests_repetition(prompt: &str) -> bool {
     if has_repeat_verb {
         return true;
     }
-    if lower.contains(" times") || lower.contains("x ") || lower.contains('×') {
-        let has_emit_verb = lower.contains("say ")
-            || lower.contains("write ")
-            || lower.contains("print ")
-            || lower.contains("output ")
-            || lower.contains("list ")
-            || lower.contains("generate ");
-        if has_emit_verb {
-            for token in lower.split(|c: char| !c.is_ascii_alphanumeric()) {
-                if let Ok(n) = token.parse::<u32>() {
-                    if n >= 5 {
-                        return true;
-                    }
-                }
-            }
-        }
-    }
-    false
+    let has_emit_verb = lower.contains("say ")
+        || lower.contains("write ")
+        || lower.contains("print ")
+        || lower.contains("output ")
+        || lower.contains("list ")
+        || lower.contains("generate ");
+    has_emit_verb && has_count_multiplier(&lower)
 }
 
 #[derive(Debug, Default, Clone)]
@@ -177,7 +219,31 @@ fn is_primitive_period(unit: &[char]) -> bool {
     true
 }
 
+/// True when every alphanumeric char in `unit` is part of a zero/hex-zero placeholder literal
+/// (e.g. `"0x00, "`, `"0x0000, "`, `"0, "`, `"0.0, "`), so legitimate zero-filled arrays/tables
+/// never trip the runaway-loop guard.
+fn is_zero_literal_unit(unit: &[char]) -> bool {
+    let mut saw_zero = false;
+    for (idx, &c) in unit.iter().enumerate() {
+        if !c.is_alphanumeric() {
+            continue;
+        }
+        if c == '0' {
+            saw_zero = true;
+            continue;
+        }
+        if (c == 'x' || c == 'X') && idx > 0 && unit.get(idx - 1) == Some(&'0') {
+            continue;
+        }
+        return false;
+    }
+    saw_zero
+}
+
 fn unit_has_real_content(unit: &[char]) -> bool {
+    if is_zero_literal_unit(unit) {
+        return false;
+    }
     let p = unit.len();
     let min_alnum = if p < 4 {
         1
@@ -417,6 +483,22 @@ mod tests {
         assert!(user_requests_repetition(
             "write 'I will not talk in class.' 100 times"
         ));
+        assert!(user_requests_repetition("print 'ok' 50x"));
+        assert!(user_requests_repetition("output hi 20 ×"));
+        // Negative cases: words ending in 'x' or counts without a multiplier must NOT exempt.
+        assert!(!user_requests_repetition("fix the 10 tests"));
+        assert!(!user_requests_repetition("write a fix for the 10 tests"));
+        assert!(!user_requests_repetition("fix the 10x slower query"));
+        // Zero-filled byte arrays ("0x00, " x 256) must never trip the guard.
+        let zero_arr = format!("const ZEROS: [u8; 256] = [{}];", "0x00, ".repeat(256));
+        let mut gz = RepetitionGuard::new();
+        for chunk in zero_arr.as_bytes().chunks(8) {
+            let s = std::str::from_utf8(chunk).unwrap();
+            assert!(
+                !gz.push(s),
+                "zero-filled 256-entry array must not trip guard"
+            );
+        }
         // A 256-entry varying hex lookup table must never trip the guard.
         let mut table = String::from("const LUT: [u8; 256] = [\n");
         for row in 0..16u16 {

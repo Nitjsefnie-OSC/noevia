@@ -451,6 +451,8 @@ test('B1: clearChatStreams / sign-out / 401 / account-switch aborts streams, cle
     await d.act(async () => { streamA.push({ type: 'delta', text: 'Private answer ' }); });
     await d.waitFor(() => d.q('[data-testid="probe-b1"]')?.textContent === 'Private answer ');
 
+    streamsMod.rememberGeneratedTitle('chat-a', 'Private generated title');
+    assert.equal(streamsMod.getGeneratedTitle('chat-a'), 'Private generated title');
     const savesBeforeClear = world.saves.length;
     const freePostsBeforeClear = world.freeChatPosts.length;
 
@@ -800,6 +802,8 @@ async function runB1SessionEventTest(eventName, waitForClearedScreen) {
     assert.equal(streamsMod.hasChatStream('chat-a'), false, `entry removed on ${eventName}`);
     assert.equal(streamsMod.getChatStreamSnapshot('chat-a'), null, `snapshot removed on ${eventName}`);
     assert.equal(streamingState.anyChatStreaming(), false, `streaming-state cleared on ${eventName}`);
+    assert.equal(streamsMod.getGeneratedTitle('chat-a'), null, `auto-title map cleared on ${eventName}`);
+    assert.equal((await d.ssr('/src/shared/safe-storage.ts')).safeSession.get('noevia:auto-titles'), null, `sessionStorage auto-titles cleared on ${eventName}`);
 
     await d.act(async () => {
       streamA.push({ type: 'delta', text: 'Late secret' });
@@ -825,4 +829,64 @@ test('B1: dispatching ACCOUNT_CHANGED_EVENT clears running streams and blocks po
     accountChangedEvent = (await d.ssr('/src/shared/account-session.ts')).ACCOUNT_CHANGED_EVENT;
   });
   await runB1SessionEventTest(accountChangedEvent, (d) => d.waitFor(() => !d.q('[data-testid="probe-b1-event"]'), { what: 'signed-in tree unmounted on account change' }));
+});
+
+test('#4105: edit-and-re-run on turn 1 resets and regenerates the chat title (including after a server-generated title)', async () => {
+  const promptA = 'What is the exact total cost across all rows in sample.csv?';
+  const promptB = 'Which item in sample.csv has the highest quantity?';
+  const world = createWorld(
+    { 'chat-4105': { history: [], revision: null } },
+    { freeChats: [] },
+  );
+  await withDom(server, { hash: '#/chat/chat-4105', handler: world.handler }, async (d) => {
+    const streamsMod = await d.ssr('/src/v2/data/chat-streams.ts');
+    streamsMod.resetChatStreams();
+    (await d.ssr('/src/v2/data/streaming-state.ts')).resetStreamingState();
+    (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+    streamsMod.clearGeneratedTitle('chat-4105');
+    world.installStreamFetch(d);
+    const { WorkspaceProvider, useWorkspace } = await d.ssr('/src/v2/data/workspace.tsx');
+    const { useChat } = await d.ssr('/src/v2/data/use-chat.ts');
+
+    let chatRef;
+    let wsRef;
+    function Probe() {
+      wsRef = useWorkspace();
+      const row = wsRef.chats.find((c) => c.id === 'chat-4105') ?? null;
+      chatRef = useChat('chat-4105', row, Boolean(row), row?.projectId ?? null);
+      const title = row?.title ?? '';
+      return d.React.createElement('div', { 'data-testid': 'probe-4105' }, title);
+    }
+    await d.mount(d.React.createElement(WorkspaceProvider, null, d.React.createElement(Probe)));
+    await d.waitFor(() => chatRef && !chatRef.loading && wsRef.loaded, { what: 'chat loaded' });
+
+    // Turn 1: send prompt A, receive answer + server-generated title.
+    await d.act(async () => { void chatRef.send(promptA); });
+    await d.waitFor(() => world.streamList.length === 1, { what: 'first stream started' });
+    const s1 = world.streamList[0];
+    await d.act(async () => {
+      s1.push({ type: 'delta', text: 'The total cost is $12.50.' });
+      s1.push({ type: 'done', model: 'm' });
+      s1.push({ type: 'title', title: 'Sample CSV Total Cost' });
+      s1.finish();
+    });
+    await d.waitFor(() => d.q('[data-testid="probe-4105"]')?.textContent === 'Sample CSV Total Cost', { what: 'generated title A adopted' });
+
+    // Edit-and-re-run turn 1 with prompt B: title must immediately update from prompt A's title to prompt B,
+    // and then adopt the regenerated server title for prompt B.
+    const turn1Id = chatRef.messages.find((m) => m.role === 'user')?.id;
+    assert.ok(turn1Id, 'turn 1 user message id present');
+    await d.act(async () => { chatRef.editAndRerun(turn1Id, promptB); });
+    await d.waitFor(() => world.streamList.length === 2, { what: 'edit-and-rerun stream started' });
+    await d.waitFor(() => d.q('[data-testid="probe-4105"]')?.textContent === promptB, { what: 'title reset to prompt B' });
+
+    const s2 = world.streamList[1];
+    await d.act(async () => {
+      s2.push({ type: 'delta', text: 'Apples have the highest quantity.' });
+      s2.push({ type: 'done', model: 'm' });
+      s2.push({ type: 'title', title: 'Highest Quantity Item' });
+      s2.finish();
+    });
+    await d.waitFor(() => d.q('[data-testid="probe-4105"]')?.textContent === 'Highest Quantity Item', { what: 'regenerated title B adopted' });
+  });
 });
