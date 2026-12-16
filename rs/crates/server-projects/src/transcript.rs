@@ -529,7 +529,7 @@ pub(crate) fn write_as_held(
 ) -> Result<Saved, TranscriptError> {
     let (dir, safe) = locate(data_dir, user, chat)?;
     let mut next = sanitized(history)?;
-    assistant_record::keep_references(&safe, &mut next);
+    assistant_record::keep_references(&dir, &safe, &mut next);
     let file = history_file(&dir, &safe);
     if tombstoned(&dir, &safe)? {
         return Ok(Saved::Deleted);
@@ -647,7 +647,7 @@ pub fn append_if_last_as(
     let mut all = history.clone();
     all.push(entry.clone());
     let mut next = sanitized(&all)?;
-    assistant_record::keep_references(&safe, &mut next);
+    assistant_record::keep_references(&dir, &safe, &mut next);
     let report = bound_against(&mut next, Some(history.as_slice()));
     // A reply has no one waiting to be told "too long": it is never refused and never lost. The
     // oldest entries the chat cap names go to the archive; when the archive cannot be written,

@@ -1986,6 +1986,18 @@ impl FrontHost {
         ))
     }
 
+    /// noevia#4088: whether this turn of an assistant's conversation has called a personal tool.
+    fn used_personal_tool(&self, chat: &str) -> bool {
+        use server_projects::assistant_record::{is_assistant_chat, Personal};
+        if !is_assistant_chat(chat) {
+            return false;
+        }
+        let personal = Personal::of(&self.user_dir, chat);
+        self.saving
+            .lock()
+            .map_or(true, |s| s.record.tool_names().any(|n| personal.has(n)))
+    }
+
     /// The 4 s partial save: nothing once the turn's end has kept or cleared the partial.
     fn tick_partial(&self, safe: &str, file: &JValue) {
         self.partial.tick(|| self.write_partial(safe, file));
@@ -1996,7 +2008,7 @@ impl FrontHost {
         if !partial_folder(&self.user_dir, &path) {
             return;
         }
-        let file = server_projects::assistant_record::keep_reference(safe, file);
+        let file = server_projects::assistant_record::keep_reference(&self.user_dir, safe, file);
         if let Err(e) = crate::gdrive::write_atomic(&path, &js::stringify(&file)) {
             eprintln!("chat native: could not save the partial reply: {e}");
         }
@@ -2640,6 +2652,20 @@ impl Host for FrontHost {
         if self.app.config.data_dir.is_none() || !self.user_dir.is_dir() {
             return Err("the account's workspace is gone".into());
         }
+        // noevia#4088: a summary made while a reply runs quotes its tool results, so for an assistant's turn that
+        // used a personal tool only the meter is taken; the summary already saved stays.
+        let meter_only;
+        let state = if self.used_personal_tool(id) {
+            let mut kept = Host::read_state(self, id);
+            if !kept.is_object() {
+                kept = JValue::Obj(Vec::new());
+            }
+            js::set(&mut kept, "meter", state.get("meter").clone());
+            meter_only = kept;
+            &meter_only
+        } else {
+            state
+        };
         crate::gdrive::write_atomic(&self.state_file(id), &js::stringify(state))
             .map_err(|e| e.to_string())
     }
@@ -2654,12 +2680,7 @@ impl Host for FrontHost {
         }
         // noevia#4088: a checkpoint keeps tool results word for word, so an assistant's turn that used a personal
         // tool writes none (its saved conversation holds references only).
-        if server_projects::assistant_record::is_assistant_chat(id)
-            && self
-                .saving
-                .lock()
-                .is_ok_and(|s| s.record.tool_names().any(chat_egress::is_personal_tool))
-        {
+        if self.used_personal_tool(id) {
             return Ok(());
         }
         let path = self.checkpoint_file(id);
@@ -3700,7 +3721,8 @@ impl Keep for FrontHost {
         // chat-partial.cjs finish({ keep }): written without the running marker; if that fails, endPartial.
         self.partial.end(|| {
             let path = server_projects::partial::file_for(&self.user_dir, chat);
-            let file = server_projects::assistant_record::keep_reference(chat, file);
+            let file =
+                server_projects::assistant_record::keep_reference(&self.user_dir, chat, file);
             if !write_unmarked(&self.user_dir, &path, &js::stringify(&file)) {
                 end_partial_file(&self.user_dir, chat);
             }
@@ -4805,6 +4827,74 @@ mod tests {
             ] {
                 assert!(saved.contains(there), "{there}: {saved}");
             }
+        }
+    }
+
+    /// noevia#4088: a summary made while a reply runs is not saved once a personal tool was used, nor is what
+    /// is left when the reply cannot be appended.
+    #[tokio::test]
+    async fn an_assistants_mid_reply_summary_never_keeps_a_personal_result() {
+        const CANARY: &str = "CANARY-summary-9d2";
+        let chat = "specialist-chat-qa";
+        let event = |text: &str| wtf16::parse(text).unwrap();
+        // What the engine's overflow leaves when the summary model fails: the start of each message.
+        let summary = context_fit::compaction::extractive_summary(
+            &[js::obj([
+                ("role", js::s("tool")),
+                ("content", js::s(CANARY)),
+            ])],
+            500,
+        );
+        assert!(summary.contains(CANARY), "{summary}");
+        let snapshot = js::obj([
+            ("summary", js::s(summary.clone())),
+            ("covered", js::count(3)),
+            ("prefix", js::s(CANARY)),
+            ("meter", js::obj([("used", js::count(41))])),
+        ]);
+        for (chat, tool, recorded, kept) in [
+            (chat, "diary_read_month", false, false),
+            (chat, "project_search", true, false),
+            (chat, "tavily_search", false, true),
+            ("chat-qa", "diary_read_month", false, true),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let (core, _paths) = core_bridge().await;
+            let (host, _rx) = tool_host(d.path(), &core, None, false);
+            if recorded {
+                server_projects::assistant_record::record_box_names(&host.user_dir, chat, &[tool])
+                    .unwrap();
+            }
+            std::fs::write(
+                host.state_file(chat),
+                r#"{"summary":"earlier summary","covered":1}"#,
+            )
+            .unwrap();
+            for e in [
+                format!(r#"{{"type":"tool","index":0,"name":"{tool}","args":"{{}}"}}"#),
+                format!(r#"{{"type":"tool_result","index":0,"name":"{tool}","text":"{CANARY}"}}"#),
+            ] {
+                host.observe(&event(&e), false);
+            }
+            Host::save_state(&host, chat, &snapshot).unwrap();
+            let saved = std::fs::read_to_string(host.state_file(chat)).unwrap();
+            assert_eq!(saved.contains(CANARY), kept, "{chat} {tool}: {saved}");
+            assert!(saved.contains("41"), "the meter: {saved}");
+            assert_eq!(
+                saved.contains("earlier summary"),
+                !kept,
+                "{chat} {tool}: {saved}"
+            );
+            // The partial left when the reply cannot be appended.
+            let entry = host.saving.lock().unwrap().record.partial_entry().unwrap();
+            host.keep_partial(chat, &chat_turn::record::partial_file(&entry, 1));
+            let partial = server_projects::partial::file_for(&host.user_dir, chat);
+            let saved = std::fs::read_to_string(&partial).unwrap();
+            assert_eq!(
+                saved.contains(CANARY),
+                kept,
+                "partial {chat} {tool}: {saved}"
+            );
         }
     }
 

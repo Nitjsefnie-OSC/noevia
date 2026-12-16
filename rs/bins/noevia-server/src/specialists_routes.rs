@@ -1056,10 +1056,7 @@ async fn start_run(
                     ok(StatusCode::CREATED, &json!({ "run": summary }))
                 }
                 crate::specialist_runs::CommitOutcome::CancelledBeforeStart(_) => {
-                    // noevia#4088: nothing was answered, so what was asked is taken back, as for a refused turn;
-                    // then the turn is stopped, which dropping its answer would not do for a held one.
-                    take_back(asked).await;
-                    keeper.stop();
+                    never_started(asked, &keeper).await;
                     drop(res);
                     failure(
                         StatusCode::CONFLICT,
@@ -1149,6 +1146,13 @@ async fn save_asked(app: &Arc<App>, user: &str, chat: &str, message: &str) -> Op
     .await
     .ok()
     .flatten()
+}
+
+/// noevia#4088: a run cancelled before it started answered nothing: what was asked is taken back, as for a
+/// refused turn, and the turn is stopped, which dropping its answer would not do for a held one.
+async fn never_started(asked: Option<Asked>, keeper: &crate::chat_detach::Detach) {
+    take_back(asked).await;
+    keeper.stop();
 }
 
 /// Takes a refused run's message out again. All or nothing: the save holds only while the conversation is still
@@ -1673,6 +1677,15 @@ mod tests {
         ] {
             assert_eq!(target(bad), None, "{bad}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_run_that_never_started_has_its_turn_stopped() {
+        let keeper =
+            crate::chat_detach::Detach::held_by_front("qa-user-4088", "specialist-chat-qa-4088");
+        assert!(!keeper.stopped());
+        never_started(None, &keeper).await;
+        assert!(keeper.stopped());
     }
 
     /// noevia#4088: the take-back holds only while the conversation is exactly as the save left it.
