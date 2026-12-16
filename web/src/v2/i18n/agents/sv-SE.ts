@@ -501,4 +501,6 @@ export const SV_SE_AGENTS: Record<AgentsKey, string> = {
   "agents.flows.hook.address": "Skicka en POST-begäran till",
   "agents.flows.hook.header": "med denna rubrik",
   "agents.flows.hook.once": "Kopiera hemligheten nu. Den visas inte igen.",
+  "agents.flows.hook.inputs": "Den som har hemligheten kan välja flödets indata, även en sida som det läser.",
+  "agents.flows.auto.removed": "Schemat för {name} kunde inte längre användas och togs bort. Ställ in det igen.",
 };

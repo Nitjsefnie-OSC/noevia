@@ -501,4 +501,6 @@ export const NB_NO_AGENTS: Record<AgentsKey, string> = {
   "agents.flows.hook.address": "Send en POST-forespørsel til",
   "agents.flows.hook.header": "med denne overskriften",
   "agents.flows.hook.once": "Kopier hemmeligheten nå. Den vises ikke igjen.",
+  "agents.flows.hook.inputs": "Alle med hemmeligheten kan velge inndataene til denne arbeidsflyten, også en side den leser.",
+  "agents.flows.auto.removed": "Tidsplanen for {name} kunne ikke lenger brukes og ble fjernet. Sett den opp på nytt.",
 };

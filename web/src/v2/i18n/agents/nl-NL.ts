@@ -501,4 +501,6 @@ export const NL_NL_AGENTS: Record<AgentsKey, string> = {
   "agents.flows.hook.address": "Stuur een POST-verzoek naar",
   "agents.flows.hook.header": "met deze header",
   "agents.flows.hook.once": "Kopieer het geheim nu. Het wordt niet opnieuw getoond.",
+  "agents.flows.hook.inputs": "Iedereen met het geheim kan de invoer van deze workflow kiezen, ook een pagina die wordt gelezen.",
+  "agents.flows.auto.removed": "Het schema van {name} was niet meer bruikbaar en is verwijderd. Stel het opnieuw in.",
 };

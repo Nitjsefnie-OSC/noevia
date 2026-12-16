@@ -500,5 +500,7 @@ export const EN_GB_AGENTS = {
   "agents.flows.hook.address": "Send a POST request to",
   "agents.flows.hook.header": "with this header",
   "agents.flows.hook.once": "Copy the secret now. It is not shown again.",
+  "agents.flows.hook.inputs": "Anyone with the secret can choose this workflow’s inputs, including a page it reads.",
+  "agents.flows.auto.removed": "The timetable of {name} could no longer be used and was removed. Set it again.",
 };
 export type AgentsKey = keyof typeof EN_GB_AGENTS;

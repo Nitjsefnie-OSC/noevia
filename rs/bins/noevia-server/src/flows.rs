@@ -26,7 +26,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
-use tokio::sync::{watch, Semaphore};
+use tokio::sync::{watch, OwnedSemaphorePermit, Semaphore};
 
 /// The lock file the one front that runs workflows holds.
 pub const LOCK_FILE: &str = "workflows.lock";
@@ -40,6 +40,8 @@ const LATE_MS: i64 = 60 * 60 * 1000;
 const HOOK_PER_MINUTE: u64 = 10;
 /// Across every webhook: how many refused calls a minute get a plain 404 before 429.
 const HOOK_FAILURES_PER_MINUTE: u64 = 30;
+/// Webhook calls whose secret is being checked at once: what bad calls can load the server with.
+const HOOK_CHECKS: usize = 4;
 /// The runner's step limit is what ends a slow answer; this is only the client's ceiling.
 const MODEL_TIMEOUT: Duration = Duration::from_secs(600);
 
@@ -86,6 +88,7 @@ pub struct Service {
     lock_path: PathBuf,
     lock: Mutex<Option<File>>,
     may_run: MayRun,
+    hook_checks: Arc<Semaphore>,
     hook_rate: Mutex<server_account::rate::RateLimiter>,
 }
 
@@ -168,6 +171,7 @@ impl Service {
             lock_path: dir.join(LOCK_FILE),
             lock: Mutex::new(None),
             may_run,
+            hook_checks: Arc::new(Semaphore::new(HOOK_CHECKS)),
             hook_rate: Mutex::new(server_account::rate::RateLimiter::new(now_ms())),
         })
     }
@@ -217,6 +221,11 @@ impl Service {
                 None => eprintln!("[audit] flows.scheduled user_id={} id={}", d.user, d.id),
             }
         }
+    }
+
+    /// A place to check one call's secret; `None` when too many are being checked already.
+    pub fn hook_slot(&self) -> Option<OwnedSemaphorePermit> {
+        Arc::clone(&self.hook_checks).try_acquire_owned().ok()
     }
 
     /// Whose workflow this webhook call may run: the secret is compared in constant time, and

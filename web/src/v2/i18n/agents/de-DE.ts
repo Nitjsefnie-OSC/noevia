@@ -501,4 +501,6 @@ export const DE_DE_AGENTS: Record<AgentsKey, string> = {
   "agents.flows.hook.address": "POST-Anfrage senden an",
   "agents.flows.hook.header": "mit dieser Kopfzeile",
   "agents.flows.hook.once": "Kopiere das Geheimnis jetzt. Es wird nicht noch einmal angezeigt.",
+  "agents.flows.hook.inputs": "Wer das Geheimnis kennt, kann die Eingaben dieses Ablaufs wählen, auch eine Seite, die er liest.",
+  "agents.flows.auto.removed": "Der Zeitplan von {name} war nicht mehr verwendbar und wurde entfernt. Lege ihn neu fest.",
 };

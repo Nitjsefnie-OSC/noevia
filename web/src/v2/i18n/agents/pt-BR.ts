@@ -501,4 +501,6 @@ export const PT_BR_AGENTS: Record<AgentsKey, string> = {
   "agents.flows.hook.address": "Envie uma requisição POST para",
   "agents.flows.hook.header": "com este cabeçalho",
   "agents.flows.hook.once": "Copie o segredo agora. Ele não será mostrado de novo.",
+  "agents.flows.hook.inputs": "Quem tiver o segredo pode escolher as entradas deste fluxo, inclusive uma página que ele lê.",
+  "agents.flows.auto.removed": "O agendamento de {name} não podia mais ser usado e foi removido. Configure-o novamente.",
 };

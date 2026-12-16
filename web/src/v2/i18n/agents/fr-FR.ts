@@ -501,4 +501,6 @@ export const FR_FR_AGENTS: Record<AgentsKey, string> = {
   "agents.flows.hook.address": "Envoyez une requête POST à",
   "agents.flows.hook.header": "avec cet en-tête",
   "agents.flows.hook.once": "Copiez le secret maintenant. Il ne sera plus affiché.",
+  "agents.flows.hook.inputs": "Toute personne ayant le secret peut choisir les entrées de ce flux, y compris une page qu’il lit.",
+  "agents.flows.auto.removed": "Le planning de {name} n’était plus utilisable et a été retiré. Définissez-le à nouveau.",
 };

@@ -501,4 +501,6 @@ export const ES_ES_AGENTS: Record<AgentsKey, string> = {
   "agents.flows.hook.address": "Envía una petición POST a",
   "agents.flows.hook.header": "con esta cabecera",
   "agents.flows.hook.once": "Copia la clave ahora. No se volverá a mostrar.",
+  "agents.flows.hook.inputs": "Quien tenga la clave puede elegir las entradas de este flujo, incluida una página que lea.",
+  "agents.flows.auto.removed": "El horario de {name} ya no se podía usar y se ha quitado. Vuelve a configurarlo.",
 };

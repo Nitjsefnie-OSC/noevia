@@ -130,8 +130,8 @@ export function NativeWorkflowsSurface() {
         setRuns(nextRuns);
         setLoadError(null);
         if (stopRefused.current.size) {
-          for (const run of nextRuns) if (stopRefused.current.has(run.id) && going(run.state)) stopAsked.current.delete(run.id);
-          stopRefused.current.clear();
+          // A run this list does not hold (another workflow is picked) is decided by a later read.
+          for (const run of nextRuns) if (stopRefused.current.delete(run.id) && going(run.state)) stopAsked.current.delete(run.id);
           setStopping(new Set(stopAsked.current));
         }
         if (detail?.steps) setSteps(detail.steps);
@@ -220,7 +220,7 @@ export function NativeWorkflowsSurface() {
   const allow = async (flow: Flow, enabled: boolean) => {
     setNotice(null);
     try {
-      await setFlowEnabled(flow.id, enabled);
+      if (await setFlowEnabled(flow.id, enabled)) setNotice({ tone: 'error', text: t('agents.flows.auto.removed', { name: flow.name }) });
     } catch (err) {
       setNotice({ tone: 'error', text: message(err) });
     }

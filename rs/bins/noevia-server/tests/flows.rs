@@ -379,3 +379,78 @@ async fn a_schedule_is_checked_and_a_webhook_runs_only_with_its_secret() {
     );
     assert_eq!(call(addr, &id, Some(&secret), "").await.0, 404);
 }
+
+#[tokio::test]
+async fn timetables_need_defaults_secrets_are_digests_and_only_the_leader_answers_webhooks() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path());
+    let addr = front(dir.path(), Some("1")).await;
+    let daily = json!({"cron": "0 8 * * *", "timezone": "UTC"});
+
+    let mut needy = definition();
+    needy["definition"]["inputs"][0]["default"] = json!("");
+    let (st, body) = send(addr, "POST", "/api/flows", Some(ADMIN), Some(&needy), true).await;
+    assert_eq!(st, 201, "{body}");
+    let item = format!("/api/flows/{}/schedule", body["id"].as_str().unwrap());
+    let (st, body) = send(addr, "PUT", &item, Some(ADMIN), Some(&daily), true).await;
+    assert_eq!(st, 400, "{body}");
+
+    let new = definition();
+    let (_, body) = send(addr, "POST", "/api/flows", Some(ADMIN), Some(&new), true).await;
+    let id = body["id"].as_str().unwrap().to_string();
+    let item = format!("/api/flows/{id}");
+    let schedule = format!("{item}/schedule");
+    let (st, body) = send(addr, "PUT", &schedule, Some(ADMIN), Some(&daily), true).await;
+    assert_eq!(st, 200, "{body}");
+    // Nor can an edit take the default away from a workflow that has a timetable.
+    assert_eq!(
+        send(addr, "PUT", &item, Some(ADMIN), Some(&needy), true)
+            .await
+            .0,
+        400
+    );
+
+    // Times that passed while it was off are not made up.
+    let enabled = format!("{item}/enabled");
+    let off = json!({"enabled": false});
+    assert_eq!(
+        send(addr, "POST", &enabled, Some(ADMIN), Some(&off), true)
+            .await
+            .0,
+        200
+    );
+    let db = Connection::open(dir.path().join("workflows.db")).unwrap();
+    db.execute("UPDATE workflows SET next_run_at=1 WHERE id=?1", [&id])
+        .unwrap();
+    let on = json!({"enabled": true});
+    let (st, body) = send(addr, "POST", &enabled, Some(ADMIN), Some(&on), true).await;
+    assert_eq!(
+        (st, &body["scheduleRemoved"]),
+        (200, &json!(false)),
+        "{body}"
+    );
+    let (_, view) = send(addr, "GET", &item, Some(ADMIN), None, true).await;
+    assert!(view["schedule"]["nextRunAt"].as_i64().unwrap() > noevia_server::identity::now_ms());
+
+    let hook = format!("{item}/hook");
+    let (_, body) = send(addr, "POST", &hook, Some(ADMIN), Some(&json!({})), true).await;
+    let secret = body["secret"].as_str().unwrap().to_string();
+    let stored: String = db
+        .query_row("SELECT hook_hash FROM workflows WHERE id=?1", [&id], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(stored, hex(&secret));
+    for file in ["workflows.db", "workflows.db-wal"] {
+        let bytes = std::fs::read(dir.path().join(file)).unwrap_or_default();
+        assert!(
+            !bytes.windows(secret.len()).any(|w| w == secret.as_bytes()),
+            "{file} holds the secret"
+        );
+    }
+
+    // A second front, as in a release swap: it answers the webhook, and starts nothing.
+    let second = front(dir.path(), Some("1")).await;
+    let (st, body) = call(second, &id, Some(&secret), "").await;
+    assert_eq!(st, 503, "{body}");
+}

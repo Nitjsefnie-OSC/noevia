@@ -501,4 +501,6 @@ export const IT_IT_AGENTS: Record<AgentsKey, string> = {
   "agents.flows.hook.address": "Invia una richiesta POST a",
   "agents.flows.hook.header": "con questa intestazione",
   "agents.flows.hook.once": "Copia ora il segreto. Non verrà mostrato di nuovo.",
+  "agents.flows.hook.inputs": "Chiunque abbia il segreto può scegliere i dati in ingresso di questo flusso, compresa una pagina da leggere.",
+  "agents.flows.auto.removed": "Il programma di {name} non era più utilizzabile ed è stato rimosso. Impostalo di nuovo.",
 };
