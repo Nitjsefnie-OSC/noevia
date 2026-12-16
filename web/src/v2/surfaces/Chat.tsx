@@ -42,7 +42,7 @@ import { ScrollArea } from '../components/ui/scroll-area';
 import { Textarea } from '../components/ui/textarea';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../components/ui/collapsible';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
-import { go, useSubroute } from '../shell/routes';
+import { go, useFreshChatNonce, useSubroute } from '../shell/routes';
 import { ShellContext, useShell } from '../shell/shell-context';
 import { useSession } from '../data/session';
 import { fetchHealth, fetchInstalledModels } from '../../shared/api';
@@ -474,11 +474,12 @@ export function ChatSurface() {
   const { user } = useSession();
   const { chats, projects, loaded, refresh } = useWorkspace();
   const sub = useSubroute();
+  const freshChatNonce = useFreshChatNonce();
   const [freshId, setFreshId] = useState(uid);
   // A new session started from a chat that is too long to save more of keeps its project.
   const [fresh, setFresh] = useState<{ chatId: string; projectId: string | null } | null>(null);
   const keepFresh = useRef(false);
-  useEffect(() => { if (!sub) { if (keepFresh.current) keepFresh.current = false; else setFreshId(uid()); } }, [sub]);
+  useEffect(() => { if (!sub) { if (keepFresh.current) keepFresh.current = false; else setFreshId(uid()); } }, [sub, freshChatNonce]);
   const chatId = sub || freshId;
   const freshHere = fresh && fresh.chatId === chatId ? fresh : null;
   // C23: a new chat that has no address yet keeps its half-typed message under one shared key.

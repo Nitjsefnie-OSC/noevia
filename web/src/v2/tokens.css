@@ -452,8 +452,12 @@
 
 @media (pointer: coarse) {
   :root { --control-h: 44px; }
-  /* iOS Safari zooms the page on focus when a text field's font is under 16px (the v2 inputs use text-sm). */
-  input, textarea, select { font-size: max(16px, 1em); }
+  /* iOS Safari zooms the page on focus when a text field's font is under 16px. !important because class rules (the composer, the command palette)
+     set 15px on their own fields and would win otherwise. A field that is already bigger says data-field-size="large" and keeps its own size.
+     Pinch-zoom stays on: the viewport meta never sets maximum-scale or user-scalable. */
+  :where(input, textarea, select):not([data-field-size="large"]) { font-size: max(16px, 1em) !important; }
+  /* A long press on a control must not select its label like page text. */
+  :where(button, [role="button"], [role="tab"], summary) { -webkit-user-select: none; user-select: none; }
   /* The small type sizes carry a 16px line, so a multi-line field needs its own line height once its type is 16px. */
   textarea { line-height: 1.5; }
 }
@@ -633,10 +637,15 @@
 @layer base {
   * { border-color: var(--border); }
   html, body { height: 100%; }
+  /* No double-tap zoom (so taps are not delayed or misread), pinch-zoom and panning unchanged. No pull-to-refresh or page bounce: panes scroll, the page does not. */
+  html { touch-action: manipulation; overscroll-behavior: none; }
+  /* A phone on its side: keep the app out from under the notch and the rounded corners (viewport-fit=cover). */
+  #root { padding-left: env(safe-area-inset-left, 0px); padding-right: env(safe-area-inset-right, 0px); }
   /* The body never scrolls (§6 rule 7); panels own their ScrollArea. */
   body {
     margin: 0;
     overflow: hidden;
+    overscroll-behavior: none;
     background: var(--bg);
     color: var(--text);
     font-family: var(--ui-font);

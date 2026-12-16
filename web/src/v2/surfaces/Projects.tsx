@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { plainError } from '../lib/errors';
 import { Archive, ArchiveRestore, ArrowLeft, BarChart3, BookOpen, Briefcase, Code2, Coffee, FlaskConical, Folder, Globe, GraduationCap, Heart, Home, Lightbulb, MoreHorizontal, Music, Pencil, Pin, PinOff, Plane, Plus, Search, Server, Sparkles, Sprout, Star, Terminal, UtensilsCrossed, type LucideIcon } from 'lucide-react';
 import { cn } from '../lib/utils';
@@ -398,8 +398,16 @@ export function ProjectHome({ project }: { project: Project }) {
 export function ProjectsSurface() {
   const t = useT();
   const sub = useSubroute();
-  const { projects } = useWorkspace();
+  const { projects, loaded, refresh } = useWorkspace();
   const project = sub && sub !== 'new' ? projects.find((p) => p.id === sub) ?? null : null;
+  const refreshedFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!sub || sub === 'new' || project) { refreshedFor.current = null; return; }
+    if (loaded && refreshedFor.current !== sub) {
+      refreshedFor.current = sub;
+      void refresh();
+    }
+  }, [sub, project, loaded, refresh]);
   const dialog = <NewProjectDialog open={sub === 'new'} onOpenChange={(o) => { if (!o) go('projects'); }} onCreated={(p) => go('projects', p.id)} />;
 
   if (!project) {
