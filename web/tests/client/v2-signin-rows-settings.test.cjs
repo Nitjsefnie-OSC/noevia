@@ -1,5 +1,5 @@
 'use strict';
-// A subscription sign-in row (ChatGPT, Claude) is never a saved provider in Settings: the server adds it to the list for
+// A subscription sign-in row (ChatGPT, Claude, Codex) is never a saved provider in Settings: the server adds it to the list for
 // a signed-in account, but there is nothing to change or remove and it is not an API provider of theirs.
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -12,6 +12,7 @@ test.after(async () => { await server.close(); });
 const ROWS = [
   { id: 'default', label: 'This server', isDefault: true, managed: true },
   { id: 'claude-cli', kind: 'claude-cli', label: 'Claude (your subscription)', interactiveOnly: true, shared: false },
+  { id: 'codex-cli', kind: 'codex-cli', label: 'ChatGPT via Codex (your subscription)', interactiveOnly: true, shared: false },
   { id: 'chatgpt-oauth', kind: 'chatgpt-oauth', label: 'ChatGPT sign-in', shared: false },
   { id: 'mine', label: 'Synthetic service', baseUrl: 'https://service.example/v1', shared: false },
 ];

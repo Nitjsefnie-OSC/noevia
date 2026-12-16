@@ -930,6 +930,7 @@ export const DE_DE_ENGINE: Record<EngineKey, string> = {
   "ai.cli.refresh": "Erneut prüfen",
   "ai.cli.refreshFailed": "Die Anmeldung konnte nicht geprüft werden.",
   "ai.cli.signIn": "Anmelden",
+  "ai.cli.useInProject": "Du bist angemeldet. Um mit deinem {account}-Konto zu chatten, öffne ein Projekt, tippe auf die Modell-Schaltfläche und wähle es unter „{where}“ aus.",
   "ai.cli.useNext": "Du bist angemeldet. Chats mit deinem {account}-Konto kommen hier mit dem nächsten Update.",
   "ai.cli.resume": "Anmeldung anzeigen",
   "ai.cli.signOut": "Abmelden",

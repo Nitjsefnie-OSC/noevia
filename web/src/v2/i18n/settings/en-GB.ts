@@ -176,7 +176,7 @@ export const EN_GB_SETTINGS = {
   "settings.privacy.sensitive": "When a message looks sensitive",
   "settings.privacy.sensitiveAsk": "Ask me",
   "settings.privacy.sensitiveLocal": "Keep it local",
-  "settings.privacy.needCloud": "Add a cloud AI service under Integrations first.",
+  "settings.privacy.needCloud": "Add a cloud AI service under Accounts & AI first.",
   "settings.privacy.organising": "Chat organising",
   "settings.privacy.acceptTags": "Accept suggested projects and tags",
   "settings.privacy.acceptTagsHint": "New chats are filed without asking.",

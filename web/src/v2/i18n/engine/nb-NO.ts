@@ -930,6 +930,7 @@ export const NB_NO_ENGINE: Record<EngineKey, string> = {
   "ai.cli.refresh": "Sjekk igjen",
   "ai.cli.refreshFailed": "Kunne ikke sjekke påloggingen.",
   "ai.cli.signIn": "Logg inn",
+  "ai.cli.useInProject": "Du er logget inn. Hvis du vil chatte med {account}-kontoen din, åpner du et prosjekt, trykker på modellknappen og velger den under «{where}».",
   "ai.cli.useNext": "Du er logget inn. Chat med {account}-kontoen din her kommer i neste oppdatering.",
   "ai.cli.resume": "Vis påloggingen",
   "ai.cli.signOut": "Logg ut",

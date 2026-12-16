@@ -31,6 +31,7 @@ jobs:
       assembly: ${{ steps.filter.outputs.assembly == 'true' || steps.filter.outputs.ci == 'true' }}
       split: ${{ steps.filter.outputs.split == 'true' || steps.filter.outputs.ci == 'true' }}
       sandbox: ${{ steps.filter.outputs.sandbox == 'true' || steps.filter.outputs.ci == 'true' }}
+      codex: ${{ steps.filter.outputs.codex == 'true' || steps.filter.outputs.ci == 'true' }}
     steps:
       - uses: actions/checkout@v4
       # The macOS client moved to its own repo (#900). Stop it creeping back in here.
@@ -110,6 +111,15 @@ jobs:
               - 'tools/repo-split/**'
             sandbox:
               - 'core/code-sandbox/**'
+            # The codex pin and what runs it (deploy/cli-runner/check-codex-pin.sh).
+            codex:
+              - 'deploy/cli-runner/pins.env'
+              - 'deploy/cli-runner/check-codex-pin.sh'
+              - 'deploy/cli-runner/Dockerfile'
+              - 'rs/bins/cli-runner/**'
+              - 'rs/crates/cli-runner-proto/**'
+              - 'rs/Cargo.lock'
+              - 'rs/rust-toolchain.toml'
             # A change to CI itself runs every job.
             ci:
               - '.github/workflows/**'
@@ -892,10 +902,33 @@ jobs:
 
   # Single aggregate result. Passes when every job succeeded or was skipped;
   # fails on any failure or cancellation.
+  # The pinned codex binary against the runner's tests for it: required for a pin bump or a runner change.
+  codex-pin:
+    name: Codex pin
+    needs: changes
+    runs-on: ubuntu-latest
+    env:
+      RUN_JOB: ${{ needs.changes.outputs.codex }}
+    steps:
+      - name: Skip (no relevant changes)
+        if: env.RUN_JOB != 'true'
+        run: echo "Codex pin and runner unchanged; skipping."
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: env.RUN_JOB == 'true'
+      - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
+        if: env.RUN_JOB == 'true'
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        if: env.RUN_JOB == 'true'
+        with:
+          workspaces: rs
+      - name: Tests against the pinned codex
+        if: env.RUN_JOB == 'true'
+        run: bash deploy/cli-runner/check-codex-pin.sh
+
   ci-required:
     name: CI required
     if: always()
-    needs: [changes, deploy-tests, assembled-release, web-qualification, repo-split, code-sandbox-tests]
+    needs: [changes, deploy-tests, assembled-release, web-qualification, repo-split, code-sandbox-tests, codex-pin]
     runs-on: ubuntu-latest
     steps:
       - name: Check job results

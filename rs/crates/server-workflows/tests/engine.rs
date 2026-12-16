@@ -418,3 +418,31 @@ fn the_store_caps_history_and_count_and_refuses_a_newer_file() {
         .unwrap();
     assert!(matches!(Store::open(dir.path()), Err(Error::SchemaTooNew)));
 }
+
+#[test]
+fn a_file_from_the_first_version_gains_schedules_and_keeps_its_workflows() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    {
+        let db = rusqlite::Connection::open(dir.path().join("workflows.db"))
+            .unwrap_or_else(|e| panic!("{e}"));
+        db.execute_batch(
+            "CREATE TABLE workflows(id TEXT PRIMARY KEY, user_id TEXT NOT NULL, definition TEXT NOT NULL,
+               enabled INTEGER NOT NULL DEFAULT 1, template_id TEXT,
+               created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+             INSERT INTO workflows VALUES('a','u1','{\"name\":\"Old\",\"steps\":[{\"id\":\"s\",\"name\":\"S\",\"kind\":\"system_check\"}]}',1,NULL,1,1);
+             PRAGMA user_version=1;",
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+    }
+    let store = Store::open(dir.path()).unwrap_or_else(|e| panic!("{e}"));
+    let old = store.get("u1", "a").ok().flatten();
+    assert_eq!(
+        old.map(|w| (w.definition.name, w.schedule, w.has_hook)),
+        Some(("Old".to_string(), None, false))
+    );
+    assert_eq!(store.set_hook("u1", "a", Some("digest"), 2), Ok(true));
+    assert_eq!(
+        store.hook("a").ok().flatten().map(|h| h.user),
+        Some("u1".to_string())
+    );
+}

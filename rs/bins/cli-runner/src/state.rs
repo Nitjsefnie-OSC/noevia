@@ -90,6 +90,11 @@ impl State {
         self.doc.users.get(hash).copied()
     }
 
+    /// Whether an account holds `uid` now (a deleted account's never comes back).
+    pub fn is_live(&self, uid: u32) -> bool {
+        self.doc.users.values().any(|u| *u == uid)
+    }
+
     /// The account's uid, given out now if it has none.
     pub fn uid_for(&mut self, hash: &str) -> std::io::Result<u32> {
         if let Some(uid) = self.uid_of(hash) {

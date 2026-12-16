@@ -6,6 +6,10 @@
 //! loads or swaps one. Model calls run one at a time and, like agent runs, only while no chat or
 //! Diary turn is being answered. Nothing here reads the Diary, the brain, mail or files.
 //!
+//! A switched-on workflow also runs by itself: on its schedule (looked at every 20 s; a time
+//! missed by more than an hour is not made up) and through its webhook, both only while its
+//! owner is still an active administrator.
+//!
 //! One front runs workflows: the one holding the `UI_DATA_DIR/workflows.lock` flock, taken for as
 //! long as the process lives. Only it marks unfinished runs `interrupted` and starts new ones, so
 //! a front starting during a cutover never touches the old front's live run.
@@ -30,6 +34,12 @@ pub const LOCK_FILE: &str = "workflows.lock";
 const RUN_SLOTS: usize = 2;
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 const HTTP_CAP: usize = 2 * 1024 * 1024;
+const TICK: Duration = Duration::from_secs(20);
+/// A scheduled time later than this (Noevia was down) is skipped, not made up.
+const LATE_MS: i64 = 60 * 60 * 1000;
+const HOOK_PER_MINUTE: u64 = 10;
+/// Across every webhook: how many refused calls a minute get a plain 404 before 429.
+const HOOK_FAILURES_PER_MINUTE: u64 = 30;
 /// The runner's step limit is what ends a slow answer; this is only the client's ceiling.
 const MODEL_TIMEOUT: Duration = Duration::from_secs(600);
 
@@ -45,6 +55,24 @@ pub enum Refusal {
     Store,
 }
 
+/// Whether a person may still have workflows run for them.
+pub type MayRun = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
+/// Why a webhook call got nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HookRefusal {
+    /// No such webhook or the wrong secret; the caller is told no more than that.
+    Unknown,
+    TooMany,
+    Unavailable,
+}
+
+/// The first time after `now` that a schedule fires.
+pub fn next_after(cron: &str, zone: &str, now: i64) -> Option<i64> {
+    let rule = agent_schedule::Cron::parse(cron).ok()?;
+    agent_schedule::next_run(&rule, agent_schedule::parse_zone(zone)?, now)
+}
+
 pub struct Service {
     pub store: Arc<Store>,
     engine: Option<Arc<dyn Engine>>,
@@ -57,6 +85,8 @@ pub struct Service {
     model_turn: Semaphore,
     lock_path: PathBuf,
     lock: Mutex<Option<File>>,
+    may_run: MayRun,
+    hook_rate: Mutex<server_account::rate::RateLimiter>,
 }
 
 impl Service {
@@ -64,6 +94,7 @@ impl Service {
     pub fn from_config(
         config: &crate::config::Config,
         agents: Option<Arc<crate::agents_runner::Service>>,
+        identity: Arc<crate::identity::IdentityLayer>,
     ) -> Option<Arc<Service>> {
         if !config.native_workflows {
             return None;
@@ -82,9 +113,38 @@ impl Service {
                 maint: Arc::clone(&config.maint),
             }) as Arc<dyn Engine>
         });
-        let svc = Self::new(store, dir, engine, Egress::new(false)?, agents);
+        let may_run: MayRun = Arc::new(move |user: &str| {
+            identity
+                .store_blocking()
+                .ok()
+                .and_then(|store| {
+                    store
+                        .read(|r| {
+                            r.row(
+                                "SELECT 1 FROM users WHERE id=?1 AND role='admin' AND disabled_at IS NULL",
+                                [user],
+                                |_| Ok(()),
+                            )
+                        })
+                        .ok()
+                })
+                .flatten()
+                .is_some()
+        });
+        let svc = Self::new(store, dir, engine, Egress::new(false)?, agents, may_run);
         if !svc.leads() {
             eprintln!("[flows] another front runs workflows; waiting for it to stop");
+        }
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let weak = Arc::downgrade(&svc);
+            handle.spawn(async move {
+                let mut every = tokio::time::interval(TICK);
+                loop {
+                    every.tick().await;
+                    let Some(svc) = weak.upgrade() else { break };
+                    let _ = tokio::task::spawn_blocking(move || svc.tick(now_ms())).await;
+                }
+            });
         }
         Some(svc)
     }
@@ -95,6 +155,7 @@ impl Service {
         engine: Option<Arc<dyn Engine>>,
         egress: Arc<Egress>,
         agents: Option<Arc<crate::agents_runner::Service>>,
+        may_run: MayRun,
     ) -> Arc<Service> {
         Arc::new(Service {
             store,
@@ -106,7 +167,81 @@ impl Service {
             model_turn: Semaphore::new(1),
             lock_path: dir.join(LOCK_FILE),
             lock: Mutex::new(None),
+            may_run,
+            hook_rate: Mutex::new(server_account::rate::RateLimiter::new(now_ms())),
         })
+    }
+
+    /// Starts every schedule that has come due. Blocking (SQLite); call inside the runtime.
+    pub fn tick(self: &Arc<Self>, now: i64) {
+        if !self.leads() {
+            return;
+        }
+        let due = match self.store.due(now) {
+            Ok(due) => due,
+            Err(e) => {
+                eprintln!("[flows] schedules: {e}");
+                return;
+            }
+        };
+        for d in due {
+            // Moved on first: whatever happens next, this time does not fire again.
+            let next = next_after(&d.cron, &d.zone, now);
+            if !matches!(self.store.claim(&d.id, d.at, next), Ok(true)) {
+                continue;
+            }
+            let skipped = if now.saturating_sub(d.at) > LATE_MS {
+                Some("missed")
+            } else if !(self.may_run)(&d.user) {
+                Some("not_allowed")
+            } else {
+                match self.store.get(&d.user, &d.id) {
+                    Ok(Some(workflow)) => self
+                        .start(
+                            &d.user,
+                            workflow,
+                            "schedule",
+                            &HashMap::new(),
+                            Some(&d.zone),
+                        )
+                        .err()
+                        .map(|why| match why {
+                            Refusal::Busy => "still_running",
+                            _ => "refused",
+                        }),
+                    _ => Some("unreadable"),
+                }
+            };
+            match skipped {
+                Some(why) => eprintln!("[flows] schedule of {} skipped: {why}", d.id),
+                None => eprintln!("[audit] flows.scheduled user_id={} id={}", d.user, d.id),
+            }
+        }
+    }
+
+    /// Whose workflow this webhook call may run: the secret is compared in constant time, and
+    /// both refusals and runs are rate limited. Blocking (SQLite).
+    pub fn check_hook(&self, id: &str, secret: &str, now: i64) -> Result<String, HookRefusal> {
+        let hook = self.store.hook(id).map_err(|_| HookRefusal::Unavailable)?;
+        let digest = server_auth::js::digest(secret);
+        // An unknown id costs the same comparison as a known one.
+        let expected = hook.as_ref().map_or("", |h| h.hash.as_str());
+        let matches = server_auth::js::ct_eq(&digest, expected);
+        let user = hook
+            .filter(|h| matches && (self.may_run)(&h.user))
+            .map(|h| h.user);
+        let mut rate = self
+            .hook_rate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match user {
+            None if rate.limited("refused", HOOK_FAILURES_PER_MINUTE, 60_000, now) => {
+                Err(HookRefusal::TooMany)
+            }
+            None => Err(HookRefusal::Unknown),
+            Some(_) if rate.limited(id, HOOK_PER_MINUTE, 60_000, now) => Err(HookRefusal::TooMany),
+            Some(user) => Ok(user),
+        }
     }
 
     /// Whether this front runs workflows. It takes the lock when it is free and only then marks
