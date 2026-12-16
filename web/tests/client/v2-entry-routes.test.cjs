@@ -175,8 +175,7 @@ test('through the shell: #/settings/<page> opens that Settings page and keeps th
   await withDom(server, { role: 'admin', hash: '#/settings/backups', handler }, async (d) => { if (!d.w.ResizeObserver) d.w.ResizeObserver = globalThis.ResizeObserver;
     await shell(d);
     await d.waitFor(() => d.q(PAGE), { what: 'the open Settings page' }); // the Settings page is a lazy chunk (#160)
-    assert.ok(d.q('[data-settings-page]'), 'Settings is open as a page, in the main pane');
-    assert.equal(d.q('[role="dialog"]'), null, 'and not as a dialog');
+    assert.ok(d.q('[data-settings-modal] [data-settings-page]'), 'on a desktop Settings is open in its dialog');
     assert.equal(d.q(PAGE).getAttribute('data-settings-group-btn'), 'privacy-data');
     assert.equal(d.w.location.hash, '#/settings/privacy-data#backups', 'legacy #/settings/backups redirects to Privacy & Data');
     assert.ok(d.q('[data-settings-section="backups"]'), 'Backups section rendered for admin');
