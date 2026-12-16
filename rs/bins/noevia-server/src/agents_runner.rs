@@ -231,6 +231,93 @@ pub struct TaskSpec {
     pub channel_context: Option<ChannelContext>,
 }
 
+/// Strict allowlist of server-generated per-run output artifact filenames (never client-chosen,
+/// never HTML or SVG).
+pub const ALLOWED_OUTPUT_NAMES: &[&str] = &["report.md", "brief.md", "summary.txt", "data.json"];
+/// Hard cap on the number of output files persisted per run.
+pub const MAX_OUTPUTS_PER_RUN: usize = 8;
+/// Hard cap on the byte size of any single persisted output artifact (256 KiB).
+pub const OUTPUT_MAX_BYTES: usize = 256 * 1024;
+/// Hard cap on total persisted output bytes across all files of a single run (512 KiB).
+pub const OUTPUT_TOTAL_MAX_BYTES: u64 = 512 * 1024;
+
+pub fn is_allowed_output_name(name: &str) -> bool {
+    ALLOWED_OUTPUT_NAMES.contains(&name)
+}
+
+pub fn output_mime_type(name: &str) -> Option<&'static str> {
+    match name {
+        "report.md" | "brief.md" => Some("text/markdown"),
+        "summary.txt" => Some("text/plain"),
+        "data.json" => Some("application/json"),
+        _ => None,
+    }
+}
+
+/// Metadata for one persisted artifact stored under `agents-runs/<run_id>/outputs/`.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RunOutputMeta {
+    pub id: String,
+    pub name: String,
+    pub title: String,
+    pub mime_type: String,
+    pub bytes: u64,
+    pub excerpt: String,
+    pub created_at: i64,
+}
+
+fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+fn output_excerpt(content: &str) -> String {
+    let mut out = String::new();
+    let mut prev_space = false;
+    for ch in content.chars() {
+        if ch.is_control() {
+            if !prev_space && !out.is_empty() {
+                out.push(' ');
+                prev_space = true;
+            }
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !prev_space && !out.is_empty() {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(ch);
+            prev_space = false;
+        }
+        if out.chars().count() >= 220 {
+            break;
+        }
+    }
+    out.trim().to_owned()
+}
+
+fn format_brief_markdown(b: &brief::Brief) -> String {
+    let mut md = format!("# {}\n\n", b.title.trim());
+    for pt in &b.points {
+        let line = pt.trim();
+        if !line.is_empty() {
+            md.push_str("- ");
+            md.push_str(line);
+            md.push('\n');
+        }
+    }
+    md
+}
+
 /// How a run stopped before it was done.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stop {
@@ -648,6 +735,182 @@ impl Service {
     /// Directory where a run's uploaded attachments are stored.
     pub fn attachments_dir(&self, run_id: &str) -> PathBuf {
         self.run_dir(run_id).join("attachments")
+    }
+
+    /// Directory where a run's persisted output artifacts live.
+    pub fn outputs_dir(&self, run_id: &str) -> PathBuf {
+        self.run_dir(run_id).join("outputs")
+    }
+
+    fn verify_outputs_dir_safe(&self, run_id: &str) -> Option<PathBuf> {
+        if !server_agents::id_shaped(run_id) {
+            return None;
+        }
+        let dir = self.outputs_dir(run_id);
+        let meta = std::fs::symlink_metadata(&dir).ok()?;
+        if !meta.file_type().is_dir() {
+            return None;
+        }
+        std::fs::canonicalize(&dir).ok()
+    }
+
+    /// Atomically persist one allowlisted output artifact for `run_id`, enforcing both per-file
+    /// and total-run byte/count caps and canonical-prefix no-symlink checks.
+    pub fn save_run_output(
+        &self,
+        run_id: &str,
+        name: &str,
+        title: &str,
+        content: &str,
+        now: i64,
+    ) -> Option<RunOutputMeta> {
+        if !server_agents::id_shaped(run_id) || !is_allowed_output_name(name) {
+            return None;
+        }
+        let mime_type = output_mime_type(name)?;
+        let bounded = truncate_utf8_bytes(content, OUTPUT_MAX_BYTES);
+        let new_bytes = u64::try_from(bounded.len()).unwrap_or(u64::MAX);
+
+        let dir = self.outputs_dir(run_id);
+        if let Ok(meta) = std::fs::symlink_metadata(&dir) {
+            if !meta.file_type().is_dir() {
+                return None;
+            }
+        } else if let Err(e) = std::fs::create_dir_all(&dir) {
+            eprintln!("[agents] save_run_output mkdir failed for {run_id}: {e}");
+            return None;
+        }
+        let canonical_dir = std::fs::canonicalize(&dir).ok()?;
+
+        let mut existing = self.list_run_outputs(run_id);
+        let other_count = existing.iter().filter(|m| m.name != name).count();
+        if other_count >= MAX_OUTPUTS_PER_RUN {
+            eprintln!("[agents] save_run_output file count cap reached for {run_id}");
+            return None;
+        }
+        let other_bytes: u64 = existing
+            .iter()
+            .filter(|m| m.name != name)
+            .map(|m| m.bytes)
+            .fold(0u64, u64::saturating_add);
+        if other_bytes.saturating_add(new_bytes) > OUTPUT_TOTAL_MAX_BYTES {
+            eprintln!("[agents] save_run_output total byte cap exceeded for {run_id}");
+            return None;
+        }
+
+        let target = dir.join(name);
+        if let Ok(m) = std::fs::symlink_metadata(&target) {
+            if m.file_type().is_symlink() {
+                return None;
+            }
+        }
+        let tmp = dir.join(format!("{name}.tmp"));
+        if let Err(e) = std::fs::write(&tmp, bounded.as_bytes()) {
+            eprintln!("[agents] save_run_output write failed for {run_id}/{name}: {e}");
+            return None;
+        }
+        let canonical_tmp = std::fs::canonicalize(&tmp).ok()?;
+        if !canonical_tmp.starts_with(&canonical_dir) {
+            let _ = std::fs::remove_file(&tmp);
+            return None;
+        }
+        if let Err(e) = std::fs::rename(&tmp, &target) {
+            let _ = std::fs::remove_file(&tmp);
+            eprintln!("[agents] save_run_output rename failed for {run_id}/{name}: {e}");
+            return None;
+        }
+
+        let clean_title = title.trim();
+        let entry = RunOutputMeta {
+            id: format!("{run_id}:{name}"),
+            name: name.to_owned(),
+            title: if clean_title.is_empty() {
+                name.to_owned()
+            } else {
+                clean_title.chars().take(160).collect()
+            },
+            mime_type: mime_type.to_owned(),
+            bytes: new_bytes,
+            excerpt: output_excerpt(bounded),
+            created_at: now,
+        };
+        existing.retain(|m| m.name != name);
+        existing.push(entry.clone());
+
+        let manifest_path = dir.join("manifest.json");
+        let manifest_tmp = dir.join("manifest.json.tmp");
+        if let Ok(bytes) = serde_json::to_vec(&existing) {
+            if std::fs::write(&manifest_tmp, bytes).is_ok() {
+                let _ = std::fs::rename(&manifest_tmp, &manifest_path);
+            }
+        }
+        Some(entry)
+    }
+
+    /// Lists verified persisted output artifacts for `run_id`.
+    pub fn list_run_outputs(&self, run_id: &str) -> Vec<RunOutputMeta> {
+        let Some(canonical_dir) = self.verify_outputs_dir_safe(run_id) else {
+            return Vec::new();
+        };
+        let manifest_path = canonical_dir.join("manifest.json");
+        let Ok(raw) = std::fs::read(&manifest_path) else {
+            return Vec::new();
+        };
+        let Ok(items) = serde_json::from_slice::<Vec<RunOutputMeta>>(&raw) else {
+            return Vec::new();
+        };
+        items
+            .into_iter()
+            .filter(|m| {
+                if !is_allowed_output_name(&m.name) {
+                    return false;
+                }
+                let p = canonical_dir.join(&m.name);
+                let Ok(meta) = std::fs::symlink_metadata(&p) else {
+                    return false;
+                };
+                if !meta.file_type().is_file() {
+                    return false;
+                }
+                std::fs::canonicalize(&p)
+                    .ok()
+                    .is_some_and(|cp| cp.starts_with(&canonical_dir))
+            })
+            .take(MAX_OUTPUTS_PER_RUN)
+            .collect()
+    }
+
+    /// Reads one allowlisted output artifact with strict lstat + canonical-prefix guard.
+    pub fn read_run_output(&self, run_id: &str, name: &str) -> Option<(RunOutputMeta, Vec<u8>)> {
+        if !server_agents::id_shaped(run_id) || !is_allowed_output_name(name) {
+            return None;
+        }
+        let mime_type = output_mime_type(name)?;
+        let canonical_dir = self.verify_outputs_dir_safe(run_id)?;
+        let path = canonical_dir.join(name);
+        let meta = std::fs::symlink_metadata(&path).ok()?;
+        if !meta.file_type().is_file() || meta.len() > OUTPUT_MAX_BYTES as u64 {
+            return None;
+        }
+        let canonical_path = std::fs::canonicalize(&path).ok()?;
+        if !canonical_path.starts_with(&canonical_dir) {
+            return None;
+        }
+        let bytes = std::fs::read(&canonical_path).ok()?;
+        let found_meta = self
+            .list_run_outputs(run_id)
+            .into_iter()
+            .find(|m| m.name == name)
+            .unwrap_or_else(|| RunOutputMeta {
+                id: format!("{run_id}:{name}"),
+                name: name.to_owned(),
+                title: name.to_owned(),
+                mime_type: mime_type.to_owned(),
+                bytes: u64::try_from(bytes.len()).unwrap_or(0),
+                excerpt: output_excerpt(&String::from_utf8_lossy(&bytes)),
+                created_at: 0,
+            });
+        Some((found_meta, bytes))
     }
 
     /// Persist a task's validated parameters alongside the run.
@@ -1353,6 +1616,8 @@ impl Service {
                     )
                     .map_err(|_| Stop::Failed("store"))?;
                 if posted {
+                    let md = format!("# {run_title}\n\n{output}\n");
+                    let _ = self.save_run_output(run, "report.md", &run_title, &md, now);
                     self.step(user, run, "step.completed", "post", None);
                     return Ok(());
                 }
@@ -1388,6 +1653,8 @@ impl Service {
                 )
                 .map_err(|_| Stop::Failed("store"))?;
             if posted {
+                let md = format_brief_markdown(&b);
+                let _ = self.save_run_output(run, "brief.md", &b.title, &md, now);
                 self.step(user, run, "step.completed", "post", None);
                 return Ok(());
             }
@@ -2563,5 +2830,92 @@ mod task_tests {
         let all_steers = store.list_channel_steers("alice", "ops", Some(&run_id)).unwrap();
         assert_eq!(all_steers.len(), 2);
         assert!(all_steers.iter().all(|s| s.applied_at.is_some()), "both steers must be marked applied");
+    }
+
+    #[tokio::test]
+    async fn run_outputs_store_enforces_allowlist_caps_and_no_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        let _ = store.update_admin(|a| {
+            a.enabled = true;
+            a.allowed_users.push("alice".to_owned());
+        });
+        let eng = Arc::new(CapturingEngine {
+            ready: AtomicBool::new(true),
+            calls: StdMutex::new(Vec::new()),
+        });
+        let svc = Service::new(
+            Arc::clone(&store),
+            Some(eng.clone()),
+            Timing {
+                quiet: Duration::ZERO,
+                poll: Duration::from_millis(10),
+                poll_max: Duration::from_millis(20),
+                no_model_notice: Duration::from_secs(5),
+                no_model_max: Duration::from_secs(10),
+                max_wait: Duration::from_secs(10),
+            },
+            Arc::new(|| 0),
+            Some(dir.path().join("agents.lock")),
+        );
+        let spec = TaskSpec {
+            prompt: "Verify drives".to_owned(),
+            harness: "auto".to_owned(),
+            effort: "medium".to_owned(),
+            approval: "ask".to_owned(),
+            client_sent_at: None,
+            time_zone: None,
+            channel: Some("tasks".to_owned()),
+            channel_context: None,
+        };
+        let run_id = svc.create_task("alice", "Verify drives", spec).unwrap().unwrap();
+        for _ in 0..100 {
+            if store.run("alice", &run_id).unwrap().is_some_and(|r| !r.active()) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(store.run("alice", &run_id).unwrap().unwrap().state, "done");
+
+        // Task completion automatically persisted report.md
+        let list = svc.list_run_outputs(&run_id);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].name, "report.md");
+        let (meta, bytes) = svc.read_run_output(&run_id, "report.md").expect("report.md readable");
+        assert_eq!(meta.mime_type, "text/markdown");
+        assert!(String::from_utf8_lossy(&bytes).contains("All drives healthy"));
+
+        // Non-allowlisted and HTML/SVG/traversal names are strictly refused on write and read
+        for bad in ["index.html", "payload.svg", "../task.json", "custom.md", ".hidden"] {
+            assert!(
+                svc.save_run_output(&run_id, bad, "Bad", "body", 1_700_000_000_000).is_none(),
+                "non-allowlisted output name {bad} must be refused"
+            );
+            assert!(svc.read_run_output(&run_id, bad).is_none());
+        }
+
+        // Total run byte cap (512 KiB): 256 KiB report.md + 256 KiB brief.md = 512 KiB OK,
+        // third file summary.txt (1 KiB) exceeds total cap and is refused.
+        let big = "a".repeat(OUTPUT_MAX_BYTES + 1024);
+        let m1 = svc.save_run_output(&run_id, "report.md", "Big1", &big, 1_700_000_000_001).expect("report capped to 256KiB");
+        assert_eq!(m1.bytes, OUTPUT_MAX_BYTES as u64);
+        let m2 = svc.save_run_output(&run_id, "brief.md", "Big2", &big, 1_700_000_000_002).expect("brief capped to 256KiB");
+        assert_eq!(m2.bytes, OUTPUT_MAX_BYTES as u64);
+        assert!(
+            svc.save_run_output(&run_id, "summary.txt", "Over", "extra", 1_700_000_000_003).is_none(),
+            "third file exceeding OUTPUT_TOTAL_MAX_BYTES must be refused"
+        );
+
+        // Symlink placed inside outputs/ is strictly refused by lstat/canonical guard
+        #[cfg(unix)]
+        {
+            let link_path = svc.outputs_dir(&run_id).join("summary.txt");
+            let task_path = svc.run_dir(&run_id).join("task.json");
+            std::os::unix::fs::symlink(&task_path, &link_path).unwrap();
+            assert!(
+                svc.read_run_output(&run_id, "summary.txt").is_none(),
+                "symlink inside outputs/ must NEVER be read"
+            );
+        }
     }
 }

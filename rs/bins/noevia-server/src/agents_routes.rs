@@ -297,6 +297,15 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         (Method::POST, ["runs", id, "attachments"]) => {
             attachments_upload(svc, user, (*id).to_owned(), body).await
         }
+        (Method::GET, ["runs", id, "outputs"]) => {
+            run_outputs_list(svc, user, (*id).to_owned()).await
+        }
+        (Method::GET, ["runs", id, "outputs", name]) => {
+            run_output_download(svc, user, (*id).to_owned(), (*name).to_owned()).await
+        }
+        (Method::POST, ["runs", id, "steer"]) => {
+            run_steer(svc, user, (*id).to_owned(), body).await
+        }
         (Method::GET, ["settings"]) => settings_get(svc, user).await,
         (Method::PUT, ["settings"]) => settings_put(svc, user, body).await,
         (Method::POST, ["stop"]) => stop(svc, user, body).await,
@@ -488,23 +497,195 @@ fn steps(run: &Run, events: &[server_agents::Event]) -> Vec<Value> {
         .collect()
 }
 
-/// v2 TOOL_LOG: one entry per call, `ok` null while it runs.
+const DIARY_PLACEHOLDER: &str = "Diary (hidden)";
+
+fn touches_diary(tool: Option<&str>, arg: Option<&str>) -> bool {
+    let t = tool.unwrap_or("").to_ascii_lowercase();
+    if t.contains("diary") {
+        return true;
+    }
+    if let Some(a) = arg {
+        let low = a.to_ascii_lowercase();
+        if low.contains("/var/lib/noevia-diary")
+            || low.contains("noevia-diary")
+            || low.contains("diaryro")
+            || low.contains("diary_entry")
+            || low.contains("diary-entry")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn looks_like_secret_token(word: &str) -> bool {
+    let trimmed = word.trim_matches(|c: char| matches!(c, '"' | '\'' | ',' | ';' | ')' | '(' | ']' | '[' | '}' | '{'));
+    if trimmed.starts_with("sk-") && trimmed.len() >= 10 {
+        return true;
+    }
+    if (trimmed.starts_with("ghp_")
+        || trimmed.starts_with("gho_")
+        || trimmed.starts_with("ghu_")
+        || trimmed.starts_with("ghs_")
+        || trimmed.starts_with("github_pat_")
+        || trimmed.starts_with("xoxb-")
+        || trimmed.starts_with("xoxp-")
+        || trimmed.starts_with("xoxa-")
+        || trimmed.starts_with("xoxs-")
+        || trimmed.starts_with("ngr1."))
+        && trimmed.len() >= 10
+    {
+        return true;
+    }
+    if trimmed.starts_with("AKIA")
+        && trimmed.len() == 20
+        && trimmed.bytes().all(|b| b.is_ascii_alphanumeric())
+    {
+        return true;
+    }
+    false
+}
+
+fn is_sensitive_key(key: &str) -> bool {
+    let k = key
+        .trim_matches(|c: char| matches!(c, '"' | '\'' | '{' | '[' | ',' | ';'))
+        .to_ascii_lowercase();
+    matches!(
+        k.as_str(),
+        "api_key"
+            | "apikey"
+            | "api-key"
+            | "x-api-key"
+            | "access_token"
+            | "refresh_token"
+            | "auth_token"
+            | "id_token"
+            | "token"
+            | "password"
+            | "passwd"
+            | "secret"
+            | "client_secret"
+            | "private_key"
+            | "authorization"
+            | "cookie"
+            | "set-cookie"
+    )
+}
+
+/// Redacts secrets, bearer tokens, keys, and PEM blocks from tool-call arguments/results before
+/// returning them in `GET /api/agents/runs/{id}`.
+pub(crate) fn redact_tool_arg(tool: Option<&str>, arg: Option<&str>) -> Option<String> {
+    if touches_diary(tool, arg) {
+        return Some(DIARY_PLACEHOLDER.to_owned());
+    }
+    let raw = arg?;
+    if raw.contains("-----BEGIN ") && raw.contains("PRIVATE KEY-----") {
+        return Some("[redacted]".to_owned());
+    }
+    let cleaned: String = raw
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let mut parts: Vec<String> = Vec::new();
+    let mut redact_next = false;
+    for tok in cleaned.split_whitespace() {
+        let low = tok.trim_matches(|c: char| matches!(c, '"' | '\'' | '{' | '}' | ',')).to_ascii_lowercase();
+        if low == "bearer" || low == "basic" {
+            parts.push(tok.to_owned());
+            redact_next = true;
+            continue;
+        }
+        if redact_next {
+            parts.push("[redacted]".to_owned());
+            redact_next = false;
+            continue;
+        }
+        let mut sub_parts: Vec<String> = Vec::new();
+        for seg in tok.split(',') {
+            if let Some((k, v)) = seg.split_once('=') {
+                if is_sensitive_key(k) || looks_like_secret_token(v) {
+                    sub_parts.push(format!("{k}=[redacted]"));
+                    continue;
+                }
+            }
+            if let Some((k, v)) = seg.split_once(':') {
+                if is_sensitive_key(k) {
+                    if v.is_empty() {
+                        sub_parts.push(format!("{k}:"));
+                        redact_next = true;
+                    } else {
+                        sub_parts.push(format!("{k}:[redacted]"));
+                    }
+                    continue;
+                }
+                if looks_like_secret_token(v) {
+                    sub_parts.push(format!("{k}:[redacted]"));
+                    continue;
+                }
+            }
+            if looks_like_secret_token(seg) {
+                sub_parts.push("[redacted]".to_owned());
+                continue;
+            }
+            sub_parts.push(seg.to_owned());
+        }
+        parts.push(sub_parts.join(","));
+    }
+    let joined = parts.join(" ");
+    let truncated: String = joined.chars().take(320).collect();
+    Some(truncated)
+}
+
+fn events_allow_steering(events: &[server_agents::Event]) -> bool {
+    let last_model = events
+        .iter()
+        .rev()
+        .find(|e| e.tool.as_deref() == Some("model.complete"));
+    match last_model {
+        None => true,
+        Some(e) => e.event == "tool.completed" && e.arg.as_deref() == Some("yielded"),
+    }
+}
+
+/// v2 TOOL_LOG: one entry per call, `ok` null while it runs. Tool args/results are redacted and any
+/// Diary touch is replaced strictly with `Diary (hidden)`.
 fn tools(events: &[server_agents::Event]) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
     for e in events {
+        let is_diary = touches_diary(e.tool.as_deref(), e.arg.as_deref());
+        let display_tool: Option<&str> = if is_diary {
+            Some(DIARY_PLACEHOLDER)
+        } else {
+            e.tool.as_deref()
+        };
+        let safe_arg = redact_tool_arg(e.tool.as_deref(), e.arg.as_deref());
         match e.event.as_str() {
             "tool.started" => {
-                out.push(json!({"at": e.at, "tool": e.tool, "arg": e.arg, "ok": null}))
+                let mut obj = json!({
+                    "at": e.at,
+                    "tool": display_tool,
+                    "arg": safe_arg,
+                    "ok": null,
+                });
+                if is_diary {
+                    if let Some(m) = obj.as_object_mut() {
+                        m.insert("diaryHidden".into(), json!(true));
+                    }
+                }
+                out.push(obj);
             }
             "tool.completed" => {
                 let open = out.iter_mut().rev().find(|t| {
                     t.get("ok").is_some_and(Value::is_null)
-                        && t.get("tool").and_then(Value::as_str) == e.tool.as_deref()
+                        && t.get("tool").and_then(Value::as_str) == display_tool
                 });
                 if let Some(t) = open.and_then(Value::as_object_mut) {
                     t.insert("ok".into(), json!(e.ok));
-                    if e.arg.is_some() {
-                        t.insert("arg".into(), json!(e.arg));
+                    if let Some(arg) = safe_arg {
+                        t.insert("arg".into(), json!(arg));
+                    }
+                    if is_diary {
+                        t.insert("diaryHidden".into(), json!(true));
                     }
                 }
             }
@@ -512,6 +693,34 @@ fn tools(events: &[server_agents::Event]) -> Vec<Value> {
         }
     }
     out
+}
+
+fn list_attachments_meta(svc: &Service, run_id: &str) -> Vec<Value> {
+    let dir = svc.attachments_dir(run_id);
+    let mut items: Vec<Value> = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for entry in rd.flatten() {
+            if let Ok(meta) = entry.metadata() {
+                if meta.is_file() {
+                    if let Some(name) = entry.file_name().to_str() {
+                        items.push(json!({"name": name, "bytes": meta.len()}));
+                    }
+                }
+            }
+        }
+    }
+    items
+}
+
+fn steer_json(s: &server_agents::ChannelSteer) -> Value {
+    json!({
+        "id": s.id,
+        "channel": s.channel,
+        "runId": s.run_id,
+        "instruction": s.instruction,
+        "createdAt": s.created_at,
+        "appliedAt": s.applied_at,
+    })
 }
 
 async fn run(svc: Arc<Service>, user: String, id: String) -> Answer {
@@ -526,17 +735,40 @@ async fn run(svc: Arc<Service>, user: String, id: String) -> Answer {
             return Ok(None);
         };
         let events = s.store.events(&user, &rid)?;
-        Ok(Some((run, events)))
+        let steers = s
+            .store
+            .list_channel_steers(&user, &run.channel, Some(&rid))?;
+        Ok(Some((run, events, steers)))
     })
     .await?;
-    let Some((run, events)) = found else {
+    let Some((run, events, steers)) = found else {
         return Err(Box::new(not_found()));
     };
+    let s_io = Arc::clone(&svc);
+    let rid_io = id.clone();
+    let (spec, run_outputs, attachments) = tokio::task::spawn_blocking(move || {
+        let spec = s_io.load_task_spec(&rid_io);
+        let run_outputs = s_io.list_run_outputs(&rid_io);
+        let attachments = list_attachments_meta(&s_io, &rid_io);
+        (spec, run_outputs, attachments)
+    })
+    .await
+    .map_err(|_| Box::new(unavailable()))?;
+
+    let steerable = run.kind == "task"
+        && (run.state == "queued" || (run.state == "running" && events_allow_steering(&events)));
     let mut v = run.detail_json(now);
     if let Some(o) = v.as_object_mut() {
         o.insert("steps".into(), json!(steps(&run, &events)));
         o.insert("tools".into(), json!(tools(&events)));
-        if let Some(spec) = svc.load_task_spec(&id) {
+        o.insert("steerable".into(), json!(steerable));
+        o.insert(
+            "steers".into(),
+            json!(steers.iter().map(steer_json).collect::<Vec<_>>()),
+        );
+        o.insert("outputs".into(), json!(run_outputs));
+        o.insert("attachments".into(), json!(attachments));
+        if let Some(spec) = spec {
             o.insert(
                 "task".into(),
                 serde_json::to_value(&spec).unwrap_or(Value::Null),
@@ -544,6 +776,179 @@ async fn run(svc: Arc<Service>, user: String, id: String) -> Answer {
         }
     }
     Ok(ok(v))
+}
+
+async fn run_outputs_list(svc: Arc<Service>, user: String, id: String) -> Answer {
+    if !server_agents::id_shaped(&id) {
+        return Err(Box::new(not_found()));
+    }
+    let s = Arc::clone(&svc);
+    let rid = id.clone();
+    let owned = blocking(move || s.store.run(&user, &rid)).await?;
+    if owned.is_none() {
+        return Err(Box::new(not_found()));
+    }
+    let s_io = Arc::clone(&svc);
+    let rid_io = id;
+    let items = tokio::task::spawn_blocking(move || s_io.list_run_outputs(&rid_io))
+        .await
+        .map_err(|_| Box::new(unavailable()))?;
+    Ok(ok(json!({ "outputs": items })))
+}
+
+async fn run_output_download(
+    svc: Arc<Service>,
+    user: String,
+    id: String,
+    name: String,
+) -> Answer {
+    if !server_agents::id_shaped(&id) {
+        return Err(Box::new(not_found()));
+    }
+    // Check run ownership FIRST so cross-user probes always get 404 regardless of filename.
+    let s = Arc::clone(&svc);
+    let rid = id.clone();
+    let owned = blocking(move || s.store.run(&user, &rid)).await?;
+    if owned.is_none() {
+        return Err(Box::new(not_found()));
+    }
+    if !crate::agents_runner::is_allowed_output_name(&name) {
+        return Err(Box::new(bad(
+            "Output filename is not allowed.",
+            "bad_output_name",
+        )));
+    }
+    let s_io = Arc::clone(&svc);
+    let rid_io = id;
+    let name_io = name;
+    let loaded = tokio::task::spawn_blocking(move || s_io.read_run_output(&rid_io, &name_io))
+        .await
+        .map_err(|_| Box::new(unavailable()))?;
+    let Some((meta, bytes)) = loaded else {
+        return Err(Box::new(not_found()));
+    };
+    let content_type = format!("{}; charset=utf-8", meta.mime_type);
+    let disposition = format!("attachment; filename=\"{}\"", meta.name);
+    let resp = Response::builder()
+        .status(StatusCode::OK)
+        .header(axum::http::header::CONTENT_TYPE, content_type)
+        .header(axum::http::header::CONTENT_DISPOSITION, disposition)
+        .header(axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(
+            axum::http::header::CONTENT_SECURITY_POLICY,
+            "default-src 'none'; sandbox",
+        )
+        .header(axum::http::header::CACHE_CONTROL, "no-store")
+        .body(Body::from(bytes))
+        .map_err(|_| Box::new(unavailable()))?;
+    Ok(resp)
+}
+
+async fn run_steer(svc: Arc<Service>, user: String, id: String, body: Body) -> Answer {
+    if !server_agents::id_shaped(&id) {
+        return Err(Box::new(not_found()));
+    }
+    let o = object(body).await?;
+    let text = o
+        .get("text")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if text.is_empty() || text.chars().count() > 4000 {
+        return Err(Box::new(bad(
+            "Steer text must be between 1 and 4000 characters.",
+            "bad_text",
+        )));
+    }
+    let text_owned = text.to_owned();
+    let now = identity::now_ms();
+    let s = Arc::clone(&svc);
+    let rid = id.clone();
+    let spec = tokio::task::spawn_blocking({
+        let s_io = Arc::clone(&svc);
+        let rid_io = id.clone();
+        move || s_io.load_task_spec(&rid_io)
+    })
+    .await
+    .map_err(|_| Box::new(unavailable()))?;
+
+    enum SteerRouteResult {
+        RunNotFound,
+        ChannelNotFound,
+        NotSteerable(&'static str),
+        Queued(server_agents::ChannelSteer),
+    }
+
+    let outcome = blocking(move || {
+        let Some(run_row) = s.store.run(&user, &rid)? else {
+            return Ok(SteerRouteResult::RunNotFound);
+        };
+        if run_row.kind != "task" {
+            return Ok(SteerRouteResult::NotSteerable("not_steerable"));
+        }
+        // Resolve the real channel and real worker_lane strictly on the server side.
+        let channel = spec
+            .as_ref()
+            .and_then(|sp| sp.channel.as_deref())
+            .filter(|c| !c.is_empty())
+            .unwrap_or(if run_row.channel.is_empty() {
+                "tasks"
+            } else {
+                run_row.channel.as_str()
+            })
+            .to_owned();
+        let worker_lane = if channel == "tasks" {
+            "lane_tasks".to_owned()
+        } else {
+            let Some(ch) = s.store.channel_by_name(&user, &channel)? else {
+                return Ok(SteerRouteResult::ChannelNotFound);
+            };
+            if let Some(expected_id) = spec
+                .as_ref()
+                .and_then(|sp| sp.channel_context.as_ref())
+                .map(|ctx| ctx.channel_id.as_str())
+            {
+                if ch.id != expected_id {
+                    return Ok(SteerRouteResult::ChannelNotFound);
+                }
+            }
+            ch.worker_lane
+        };
+        match s.store.queue_channel_steer_if_steerable(
+            &user,
+            &channel,
+            &worker_lane,
+            &rid,
+            &text_owned,
+            now,
+        )? {
+            server_agents::SteerQueueOutcome::Queued(st) => Ok(SteerRouteResult::Queued(st)),
+            server_agents::SteerQueueOutcome::PastSteerablePoint => {
+                Ok(SteerRouteResult::NotSteerable("past_steerable_point"))
+            }
+            server_agents::SteerQueueOutcome::NotActive => {
+                Ok(SteerRouteResult::NotSteerable("not_active"))
+            }
+        }
+    })
+    .await?;
+
+    match outcome {
+        SteerRouteResult::RunNotFound => Err(Box::new(not_found())),
+        SteerRouteResult::ChannelNotFound => Err(Box::new(reply::json(
+            StatusCode::NOT_FOUND,
+            &json!({"error": "That channel no longer exists.", "code": "channel_not_found"}),
+            true,
+        ))),
+        SteerRouteResult::NotSteerable(reason) => Ok(ok(json!({
+            "steerable": false,
+            "reason": reason,
+        }))),
+        SteerRouteResult::Queued(st) => Ok(ok(json!({
+            "steerable": true,
+            "steer": steer_json(&st),
+        }))),
+    }
 }
 
 async fn create(svc: Arc<Service>, user: String, body: Body) -> Answer {
@@ -1197,10 +1602,13 @@ async fn attachments_upload(svc: Arc<Service>, user: String, id: String, body: B
 
 
 async fn outputs(svc: Arc<Service>, user: String, q: Vec<(String, String)>) -> Answer {
+    let channel = param(&q, "channel")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
     let before = int(&q, "before")?;
     let n = limit(&q)?;
     let (items, states) = blocking(move || {
-        let items = svc.store.feed(&user, None, before, n)?;
+        let items = svc.store.feed(&user, channel.as_deref(), before, n)?;
         let states = svc.store.states_of(&user, &link_ids(&items))?;
         Ok((items, states))
     })
@@ -3786,6 +4194,204 @@ mod channels_authz_tests {
         let b_scheds = schedules::list(tmp.path(), "user-b", 1_700_000_000_100).unwrap();
         assert_eq!(b_scheds.len(), 1, "user-b's #ops schedule must remain untouched");
         assert_eq!(b_scheds[0].channel.as_deref(), Some("ops"));
+    }
+
+    #[tokio::test]
+    async fn d6_outputs_steer_and_redaction_enforce_ownership_traversal_no_inline_html_cutoff_and_diary() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(server_agents::Store::open(tmp.path()).unwrap());
+        let _ = store.update_admin(|a| {
+            a.enabled = true;
+            a.allowed_users.push("user-a".to_owned());
+            a.allowed_users.push("user-b".to_owned());
+        });
+        let ops_a = store
+            .create_channel_with("user-a", "ops", "Ops only", 1_700_000_000_000)
+            .unwrap();
+        let svc = Service::new(
+            Arc::clone(&store),
+            None,
+            crate::agents_runner::Timing::default(),
+            Arc::new(|| 0),
+            Some(tmp.path().join("agents.lock")),
+        );
+
+        let (run_id, _) = store
+            .create_run_with(
+                "user-a",
+                "task",
+                "manual",
+                "ops",
+                "Inspect NVMe pool",
+                1_700_000_000_010,
+                false,
+                false,
+            )
+            .unwrap()
+            .unwrap();
+        svc.save_task_spec(
+            &run_id,
+            &crate::agents_runner::TaskSpec {
+                prompt: "Inspect NVMe pool".to_owned(),
+                harness: "auto".to_owned(),
+                effort: "medium".to_owned(),
+                approval: "ask".to_owned(),
+                client_sent_at: None,
+                time_zone: None,
+                channel: Some("ops".to_owned()),
+                channel_context: Some(crate::agents_runner::ChannelContext {
+                    channel_id: ops_a.id.clone(),
+                    project_id: ops_a.project_id.clone(),
+                    memory_namespace: ops_a.memory_namespace.clone(),
+                    worker_lane: ops_a.worker_lane.clone(),
+                    persona_prompt: ops_a.persona_prompt.clone(),
+                }),
+            },
+        );
+        store.set_state("user-a", &run_id, "running", None, 1_700_000_000_020).unwrap();
+        svc.save_run_output(
+            &run_id,
+            "report.md",
+            "NVMe Report",
+            "# NVMe Report\n\nAll drives healthy.\n",
+            1_700_000_000_030,
+        )
+        .expect("persist report.md");
+
+        // Record a secret-bearing tool call AND a Diary-touching tool call
+        store
+            .append_event(
+                "user-a",
+                &run_id,
+                1_700_000_000_040,
+                server_agents::NewEvent {
+                    event: "tool.started",
+                    step: None,
+                    tool: Some("http.get"),
+                    arg: Some("Authorization: Bearer raw_bearer_secret_42 {\"url\":\"https://ok\",\"api_key\":\"sk-proj-secret123456\",\"token\":\"ghp_abc1234567890\"}"),
+                    ok: None,
+                },
+            )
+            .unwrap();
+        store
+            .append_event(
+                "user-a",
+                &run_id,
+                1_700_000_000_045,
+                server_agents::NewEvent {
+                    event: "tool.completed",
+                    step: None,
+                    tool: Some("http.get"),
+                    arg: None,
+                    ok: Some(true),
+                },
+            )
+            .unwrap();
+        store
+            .append_event(
+                "user-a",
+                &run_id,
+                1_700_000_000_050,
+                server_agents::NewEvent {
+                    event: "tool.started",
+                    step: None,
+                    tool: Some("diary.read"),
+                    arg: Some("/var/lib/noevia-diary/entries/2026-12-15.md private thought"),
+                    ok: None,
+                },
+            )
+            .unwrap();
+        store
+            .append_event(
+                "user-a",
+                &run_id,
+                1_700_000_000_055,
+                server_agents::NewEvent {
+                    event: "tool.completed",
+                    step: None,
+                    tool: Some("diary.read"),
+                    arg: Some("private reflection text"),
+                    ok: Some(true),
+                },
+            )
+            .unwrap();
+
+        // 1. Cross-user 404 on ALL new routes + detail
+        let (st, _) = decode(run(Arc::clone(&svc), "user-b".into(), run_id.clone()).await).await;
+        assert_eq!(st, 404, "cross-user GET /runs/{{id}} must return 404");
+        let (st, _) = decode(run_outputs_list(Arc::clone(&svc), "user-b".into(), run_id.clone()).await).await;
+        assert_eq!(st, 404, "cross-user GET /runs/{{id}}/outputs must return 404");
+        let (st, _) = decode(run_output_download(Arc::clone(&svc), "user-b".into(), run_id.clone(), "report.md".into()).await).await;
+        assert_eq!(st, 404, "cross-user GET /runs/{{id}}/outputs/report.md must return 404");
+        let (st, _) = decode(run_output_download(Arc::clone(&svc), "user-b".into(), run_id.clone(), "../task.json".into()).await).await;
+        assert_eq!(st, 404, "cross-user traversal probe must STILL return 404");
+        let (st, _) = decode(run_steer(Arc::clone(&svc), "user-b".into(), run_id.clone(), Body::from(r#"{"text":"hijack"}"#)).await).await;
+        assert_eq!(st, 404, "cross-user POST /runs/{{id}}/steer must return 404");
+
+        // 2. Owner path traversal & non-allowlisted / HTML / SVG names -> 400 bad_output_name
+        for bad_name in ["../task.json", "..%2Ftask.json", "index.html", "xss.svg", "notes.md"] {
+            let (st, v) = decode(run_output_download(Arc::clone(&svc), "user-a".into(), run_id.clone(), bad_name.into()).await).await;
+            assert_eq!(st, 400, "owner bad output name {bad_name} must be rejected: {v}");
+            assert_eq!(v["code"], "bad_output_name");
+        }
+
+        // 3. Owner download headers: attachment, nosniff, sandbox CSP, never inline HTML/SVG
+        let dl_resp = run_output_download(Arc::clone(&svc), "user-a".into(), run_id.clone(), "report.md".into())
+            .await
+            .unwrap();
+        assert_eq!(dl_resp.status(), StatusCode::OK);
+        let ct = dl_resp.headers().get(axum::http::header::CONTENT_TYPE).unwrap().to_str().unwrap();
+        assert_eq!(ct, "text/markdown; charset=utf-8");
+        assert!(!ct.contains("html") && !ct.contains("svg"));
+        let disp = dl_resp.headers().get(axum::http::header::CONTENT_DISPOSITION).unwrap().to_str().unwrap();
+        assert_eq!(disp, "attachment; filename=\"report.md\"");
+        let nosniff = dl_resp.headers().get(axum::http::header::X_CONTENT_TYPE_OPTIONS).unwrap().to_str().unwrap();
+        assert_eq!(nosniff, "nosniff");
+        let csp = dl_resp.headers().get(axum::http::header::CONTENT_SECURITY_POLICY).unwrap().to_str().unwrap();
+        assert!(csp.contains("sandbox"));
+
+        // 4. Owner GET /runs/{{id}}: redaction + Diary (hidden) + outputs + steerable=true
+        let (st, detail) = decode(run(Arc::clone(&svc), "user-a".into(), run_id.clone()).await).await;
+        assert_eq!(st, 200, "{detail}");
+        let raw_detail = detail.to_string();
+        for forbidden in ["raw_bearer_secret_42", "sk-proj-secret123456", "ghp_abc1234567890", "/var/lib/noevia-diary", "private thought", "private reflection"] {
+            assert!(!raw_detail.contains(forbidden), "detail leaked sensitive text {forbidden}: {raw_detail}");
+        }
+        assert!(raw_detail.contains("[redacted]"), "secrets must be masked as [redacted]: {raw_detail}");
+        assert!(raw_detail.contains("Diary (hidden)"), "Diary touch must render Diary (hidden): {raw_detail}");
+        assert_eq!(detail["steerable"], true);
+        assert_eq!(detail["outputs"].as_array().unwrap().len(), 1);
+        assert_eq!(detail["outputs"][0]["name"], "report.md");
+
+        // 5. Steer route: succeeds while steerable using real worker_lane, refuses honestly past cutoff
+        let (st, vs1) = decode(
+            run_steer(Arc::clone(&svc), "user-a".into(), run_id.clone(), Body::from(r#"{"text":"Check drive 0 first"}"#)).await,
+        )
+        .await;
+        assert_eq!(st, 200, "{vs1}");
+        assert_eq!(vs1["steerable"], true);
+        let stored = store.list_channel_steers("user-a", "ops", Some(&run_id)).unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].worker_lane, ops_a.worker_lane);
+
+        // Close steer window atomically (simulate runner starting model.complete)
+        let taken = store
+            .take_pending_channel_steers_and_close_window("user-a", "ops", &ops_a.worker_lane, &run_id, "synth-model", 1_700_000_000_060)
+            .unwrap();
+        assert_eq!(taken.len(), 1);
+
+        let (st, vs2) = decode(
+            run_steer(Arc::clone(&svc), "user-a".into(), run_id.clone(), Body::from(r#"{"text":"Too late"}"#)).await,
+        )
+        .await;
+        assert_eq!(st, 200, "{vs2}");
+        assert_eq!(vs2["steerable"], false);
+        assert_eq!(vs2["reason"], "past_steerable_point");
+        assert_eq!(store.list_channel_steers("user-a", "ops", Some(&run_id)).unwrap().len(), 1, "refused steer must not be queued");
+
+        let (st, detail_after) = decode(run(Arc::clone(&svc), "user-a".into(), run_id.clone()).await).await;
+        assert_eq!(st, 200);
+        assert_eq!(detail_after["steerable"], false);
     }
 }
 

@@ -2894,14 +2894,78 @@ http.createServer(async (req, res) => {
       run.archived = b.archived === false ? false : true;
       return json({ ok: true, archived: run.archived });
     }
+    if ((m = /^\/api\/agents\/runs\/([^/]+)\/outputs$/.exec(p)) && req.method === 'GET') {
+      const run = state.agentsRuns.find((r) => r.id === m[1]);
+      if (!run) return json({ error: 'not found' }, 404);
+      const outputs = state.qaRunOutputs?.get(run.id) || (run.bucket === 'finished' || run.state === 'done' ? [{
+        id: `${run.id}:report.md`,
+        name: 'report.md',
+        title: run.title || 'Synthetic run report',
+        mimeType: 'text/markdown',
+        bytes: 84,
+        excerpt: 'Synthetic run summary: all checks green and zero pending errors.',
+        createdAt: run.createdAt || Date.now(),
+      }] : []);
+      return json({ outputs });
+    }
+    if ((m = /^\/api\/agents\/runs\/([^/]+)\/outputs\/([^/]+)$/.exec(p)) && req.method === 'GET') {
+      const run = state.agentsRuns.find((r) => r.id === m[1]);
+      if (!run) return json({ error: 'not found' }, 404);
+      const name = decodeURIComponent(m[2]);
+      if (!['report.md', 'brief.md', 'summary.txt', 'data.json'].includes(name)) {
+        return json({ error: 'Output filename is not allowed.', code: 'bad_output_name' }, 400);
+      }
+      const text = `# ${run.title || 'Synthetic run report'}\n\nSynthetic run summary: all checks green and zero pending errors.\n`;
+      res.writeHead(200, {
+        'Content-Type': 'text/markdown; charset=utf-8',
+        'Content-Disposition': `attachment; filename="${name}"`,
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': "default-src 'none'; sandbox",
+        'Cache-Control': 'no-store',
+      });
+      return res.end(text);
+    }
+    if ((m = /^\/api\/agents\/runs\/([^/]+)\/steer$/.exec(p)) && req.method === 'POST') {
+      const run = state.agentsRuns.find((r) => r.id === m[1]);
+      if (!run) return json({ error: 'not found' }, 404);
+      const text = typeof b.text === 'string' ? b.text.trim() : '';
+      if (!text || text.length > 4000) return json({ error: 'bad text', code: 'bad_text' }, 400);
+      if (run.kind === 'brief') return json({ steerable: false, reason: 'not_steerable' });
+      if (!['queued', 'running'].includes(run.state)) return json({ steerable: false, reason: 'not_active' });
+      if (run.pastCutoff) return json({ steerable: false, reason: 'past_steerable_point' });
+      if (!state.qaRunSteers) state.qaRunSteers = new Map();
+      const list = state.qaRunSteers.get(run.id) || [];
+      const steer = { id: `st_${hex().slice(0, 8)}`, channel: run.channel || 'tasks', runId: run.id, instruction: text, createdAt: Date.now(), appliedAt: null };
+      list.push(steer);
+      state.qaRunSteers.set(run.id, list);
+      return json({ steerable: true, steer });
+    }
     if ((m = /^\/api\/agents\/runs\/([^/]+)$/.exec(p)) && req.method === 'GET') {
       const run = state.agentsRuns.find((r) => r.id === m[1]);
       if (!run) return json({ error: 'not found' }, 404);
       state.agentsLog.detail.push({ id: run.id, at: Date.now() });
+      const steers = state.qaRunSteers?.get(run.id) || [];
+      const attachments = state.qaTaskAttachments?.get(run.id) || [];
+      const outputs = state.qaRunOutputs?.get(run.id) || (run.bucket === 'finished' || run.state === 'done' ? [{
+        id: `${run.id}:report.md`,
+        name: 'report.md',
+        title: run.title || 'Synthetic run report',
+        mimeType: 'text/markdown',
+        bytes: 84,
+        excerpt: 'Synthetic run summary: all checks green and zero pending errors.',
+        createdAt: run.createdAt || Date.now(),
+      }] : []);
+      const steerable = run.kind !== 'brief' && ['queued', 'running'].includes(run.state) && !run.pastCutoff;
       if (run.qaFixture) {
         const closed = run.bucket === 'finished';
+        const d6Tools = process.env.QA_D6_FIXTURES === '1' ? [
+          { at: run.createdAt, tool: 'runs.finished', arg: 'token=[redacted] 1 runs', ok: true },
+          { at: run.createdAt + 1000, tool: 'Diary (hidden)', arg: 'Diary (hidden)', ok: true, diaryHidden: true },
+        ] : [];
         return json({ ...run, endedAt: closed ? run.createdAt + run.elapsedMs : null, model: 'Synthetic model',
-          tokensIn: 0, tokensOut: 0, toolCalls: 0, tools: [], errorCode: null, reason: null,
+          tokensIn: 0, tokensOut: 0, toolCalls: d6Tools.length, errorCode: null, reason: null,
+          steerable, steers, outputs, attachments,
+          tools: d6Tools,
           steps: [
             { id: 'facts', label: 'Gather synthetic facts', state: 'done' },
             { id: 'approval', label: 'Review proposed note', state: run.state === 'needs-input' ? 'pending' : closed ? 'failed' : 'done' },
@@ -2910,7 +2974,7 @@ http.createServer(async (req, res) => {
       }
       const failed = run.state === 'failed';
       const steps = [['budgets', 'Check budgets'], ['wait', 'Wait for a free engine'], ['facts', 'Gather facts'], ['write', 'Write the brief'], ['post', 'Post to the feed']].map(([id, label], i) => ({ id, label, state: run.state === 'done' ? 'done' : failed ? (i < 1 ? 'done' : i === 1 ? 'failed' : 'pending') : i === 0 ? 'done' : i === 1 ? 'running' : 'pending' }));
-      return json({ ...run, startedAt: run.startedAt || null, endedAt: null, model: 'chat-27b', tokensIn: 412, tokensOut: 96, toolCalls: 3, errorCode: failed ? 'no-model' : null, reason: run.state === 'queued' ? run.reason || null : null, steps, tools: [{ at: run.createdAt, tool: 'runs.finished', arg: '1 runs', ok: true }] });
+      return json({ ...run, startedAt: run.startedAt || null, endedAt: null, model: 'chat-27b', tokensIn: 412, tokensOut: 96, toolCalls: 3, errorCode: failed ? 'no-model' : null, reason: run.state === 'queued' ? run.reason || null : null, steerable, steers, outputs, attachments, steps, tools: [{ at: run.createdAt, tool: 'runs.finished', arg: '1 runs', ok: true }] });
     }
     if (p === '/api/agents/settings' && (req.method === 'GET' || req.method === 'PUT')) {
       if (req.method === 'PUT') {

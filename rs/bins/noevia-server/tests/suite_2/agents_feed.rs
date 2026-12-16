@@ -1213,3 +1213,90 @@ async fn feed_reply_and_proposals_enforce_auth_csrf_allowlist_and_lifecycle() {
 
     let _ = stop.send(());
 }
+
+
+#[tokio::test]
+async fn d6_run_outputs_and_steer_enforce_auth_csrf_ownership_and_traversal_through_serve() {
+    let tmp = tempfile::tempdir().unwrap();
+    seed_database(tmp.path());
+    let (addr, stop) = start(tmp.path(), &[ON]).await;
+
+    let (s, _) = call(
+        addr,
+        "PUT",
+        "/api/admin/agents",
+        COOKIE_ADMIN,
+        &json!({"enabled": true, "allowedUsers": [QA_A]}).to_string(),
+    )
+    .await;
+    assert_eq!(s, 200);
+
+    // Create a real task run owned by QA_A
+    let (s, v) = call(
+        addr,
+        "POST",
+        "/api/agents/runs",
+        COOKIE_A,
+        r#"{"kind":"task","prompt":"Run synthetic check"}"#,
+    )
+    .await;
+    assert_eq!(s, 202, "{v}");
+    let run_id = v["runId"].as_str().unwrap().to_owned();
+
+    // 1. Signed-out -> 401 on all new routes
+    for (method, path) in [
+        ("GET", format!("/api/agents/runs/{run_id}/outputs")),
+        ("GET", format!("/api/agents/runs/{run_id}/outputs/report.md")),
+        ("POST", format!("/api/agents/runs/{run_id}/steer")),
+    ] {
+        let (st, _) = send(addr, method, &path, "", "{}", true).await;
+        assert_eq!(st, 401, "signed-out {method} {path} must return 401");
+    }
+
+    // 2. Missing CSRF token on POST /steer -> 403
+    let (st, _) = send(addr, "POST", &format!("/api/agents/runs/{run_id}/steer"), COOKIE_A, r#"{"text":"hi"}"#, false).await;
+    assert_eq!(st, 403, "POST /steer without CSRF must return 403");
+
+    // 3. Non-allowed user B -> 404
+    for (method, path) in [
+        ("GET", format!("/api/agents/runs/{run_id}/outputs")),
+        ("GET", format!("/api/agents/runs/{run_id}/outputs/report.md")),
+        ("POST", format!("/api/agents/runs/{run_id}/steer")),
+    ] {
+        let (st, _) = send(addr, method, &path, COOKIE_B, r#"{"text":"hi"}"#, true).await;
+        assert_eq!(st, 404, "non-allowed user {method} {path} must return 404");
+    }
+
+    // 4. Allow B too and verify cross-user 404 (owner check, not allowlist)
+    let (s, _) = call(
+        addr,
+        "PUT",
+        "/api/admin/agents",
+        COOKIE_ADMIN,
+        &json!({"enabled": true, "allowedUsers": [QA_A, QA_B]}).to_string(),
+    )
+    .await;
+    assert_eq!(s, 200);
+
+    for (method, path) in [
+        ("GET", format!("/api/agents/runs/{run_id}/outputs")),
+        ("GET", format!("/api/agents/runs/{run_id}/outputs/report.md")),
+        ("POST", format!("/api/agents/runs/{run_id}/steer")),
+    ] {
+        let (st, _) = call(addr, method, &path, COOKIE_B, r#"{"text":"hijack"}"#).await;
+        assert_eq!(st, 404, "allowed user B {method} {path} must return 404");
+    }
+
+    // 5. Traversal & HTML probes by owner are refused (400/404)
+    for bad in ["..%2Ftask.json", "index.html", "evil.svg"] {
+        let (st, _) = call(addr, "GET", &format!("/api/agents/runs/{run_id}/outputs/{bad}"), COOKIE_A, "").await;
+        assert!(st == 400 || st == 404, "owner probe {bad} must be refused, got {st}");
+    }
+
+    // 6. Owner steer while queued succeeds (200, steerable=true)
+    let (st, vs) = call(addr, "POST", &format!("/api/agents/runs/{run_id}/steer"), COOKIE_A, r#"{"text":"Focus on logs"}"#).await;
+    assert_eq!(st, 200, "{vs}");
+    assert_eq!(vs["steerable"], true);
+
+    let _ = stop.send(());
+}
