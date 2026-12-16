@@ -302,7 +302,7 @@ export const FR_FR_ACCOUNT: Record<AccountKey, string> = {
   "account.admin.experiments": "Expériences",
   "account.admin.experimentsHint": "Essayez un comportement différent pour tous les utilisateurs de ce serveur. Chacun indique ce qu’il change. Désactivez-le pour revenir au fonctionnement habituel de Noevia.",
   "account.admin.featuresFooter": "Ces commutateurs valent pour tout le serveur. Le commutateur distinct « Show unfinished features » sous Avancé ne change que ce navigateur.",
-  "account.backups.reasonOff": "Les sauvegardes externes sont désactivées. Activez-les dans Réglages > Fonctionnalités.",
+  "account.backups.reasonOff": "Les sauvegardes hors site sont désactivées. Activez-les dans Réglages > Système > Fonctionnalités.",
   "account.backups.reasonNotConfigured": "Les sauvegardes ne sont pas encore configurées sur ce serveur. La personne qui l’a installé doit choisir où elles vont et leur donner une clé.",
   "account.backups.reasonKey": "Les sauvegardes sont suspendues car la clé de sauvegarde est inutilisable. Vérifiez que le fichier de clé du serveur existe et qu’il est valide.",
   "account.backups.reasonNotReady": "Les sauvegardes ne sont pas encore prêtes.",

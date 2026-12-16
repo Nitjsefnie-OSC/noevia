@@ -302,7 +302,7 @@ export const NB_NO_ACCOUNT: Record<AccountKey, string> = {
   "account.admin.experiments": "Eksperimenter",
   "account.admin.experimentsHint": "Prøv en annen oppførsel for alle på denne serveren. Hvert eksperiment sier hva det endrer. Slå det av for å gå tilbake til slik Noevia vanligvis fungerer.",
   "account.admin.featuresFooter": "Disse bryterne gjelder hele serveren. Den separate bryteren «Show unfinished features» under Avansert endrer bare denne nettleseren.",
-  "account.backups.reasonOff": "Eksterne sikkerhetskopier er slått av. Slå dem på under Innstillinger > Funksjoner.",
+  "account.backups.reasonOff": "Eksterne sikkerhetskopier er slått av. Slå dem på under Innstillinger > System > Funksjoner.",
   "account.backups.reasonNotConfigured": "Sikkerhetskopier er ikke satt opp på denne serveren ennå. Den som installerte den, må velge hvor sikkerhetskopiene går, og gi dem en nøkkel.",
   "account.backups.reasonKey": "Sikkerhetskopiene er satt på pause fordi sikkerhetsnøkkelen ikke kan brukes. Sjekk at nøkkelfilen på serveren finnes og er gyldig.",
   "account.backups.reasonNotReady": "Sikkerhetskopier er ikke klare ennå.",

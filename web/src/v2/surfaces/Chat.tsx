@@ -20,7 +20,7 @@ import { replyWaitLine } from '../lib/queue-words';
 import { toolLabel } from '../../shared/tool-copy';
 import { keyLeavesEnd, wheelLeavesEnd, touchLeavesEnd, TOUCH_SLOP, reconcileScroll } from '../../shared/scroll-away';
 import { t as sharedT } from '../../shared/i18n';
-import { engineMetricsLine, statsLine } from '../lib/reply-stats';
+import { replyFooterLine } from '../lib/reply-stats';
 import { Later, lazyNamed } from '../shell/lazy';
 const TaskCard = lazyNamed(() => import('../components/TaskCard'), 'TaskCard');
 const PageSaveCard = lazyNamed(() => import('../components/PageSaveCard'), 'PageSaveCard');
@@ -42,7 +42,7 @@ import { ScrollArea } from '../components/ui/scroll-area';
 import { Textarea } from '../components/ui/textarea';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../components/ui/collapsible';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
-import { go, useSubroute } from '../shell/routes';
+import { go, useFreshChatNonce, useSubroute } from '../shell/routes';
 import { ShellContext, useShell } from '../shell/shell-context';
 import { useSession } from '../data/session';
 import { fetchHealth, fetchInstalledModels } from '../../shared/api';
@@ -285,7 +285,7 @@ function cardAnnouncement(t: Translate, spec: unknown): string {
   if (types.includes('table')) return t('chat.genui.announce.table');
   return t('chat.genui.announce.card');
 }
-function AssistantMessage({ m, prev, last, chat, project, resetModel }: { m: Message; prev?: Message; last: boolean; chat: ChatApi; project?: Project | null; /** #223: takes this chat's own model choice away (shown when the server refused it). */ resetModel?: () => void }) {
+function AssistantMessage({ m, prev, last, chat, project, resetModel, contextLimit }: { m: Message; prev?: Message; last: boolean; chat: ChatApi; project?: Project | null; /** #223: takes this chat's own model choice away (shown when the server refused it). */ resetModel?: () => void; contextLimit?: number | null }) {
   const t = useT();
   const openSettings = useContext(ShellContext)?.openSettings;
   const live = last && chat.streaming;
@@ -315,7 +315,7 @@ function AssistantMessage({ m, prev, last, chat, project, resetModel }: { m: Mes
           {last && <Button size="sm" variant="secondary" onClick={() => chat.retry(m.id)}><RotateCcw /> {t('chat.retry')}</Button>}
         </div>
       )}
-      {live && !m.content && !m.reasoning && <p role="status" data-kept-running={m.keptRunning ? 'true' : undefined} data-queue={m.queue ? m.queue.state : undefined} className="text-sm text-fg-subtle animate-pulse motion-reduce:animate-none">{replyWaitLine(t, m) || t('chat.waitingModel')}</p>}
+      {live && !m.content && !m.reasoning && !m.routePending && <p role="status" data-kept-running={m.keptRunning ? 'true' : undefined} data-queue={m.queue ? m.queue.state : undefined} className="text-sm text-fg-subtle animate-pulse motion-reduce:animate-none">{replyWaitLine(t, m) || t('chat.waitingModel')}</p>}
       {m.content && (m.error ? <div className="whitespace-pre-wrap break-words text-prose text-fg">{m.content}</div> : <div dir="auto" className="break-words text-prose text-fg"><MarkdownPreview text={m.content} autolink /></div>)}
       {/* web#301: the reply so far of a turn the server is still writing; the saved reply replaces it when it lands. */}
       {live && m.keptRunning && m.content && <p data-kept-running="true" className="text-sm text-fg-subtle animate-pulse">{t('chat.keptRunning')}</p>}
@@ -380,17 +380,21 @@ function AssistantMessage({ m, prev, last, chat, project, resetModel }: { m: Mes
       {m.overflow && !m.error && (
         <small data-testid="overflow-notice" className="text-xs text-fg-muted">{t('chat.overflow.busyUsing', { label: m.overflow.label })}</small>
       )}
-      {(m.toolScope || m.skillScope) && !m.error && (
-        <small data-testid="tool-scope" title={t('chat.scope.title')} className="text-xs text-fg-subtle">
-          {m.toolScope && t('chat.scope.using', { tools: m.toolScope === 'all tools' ? t('chat.scope.allTools') : m.toolScopeBoxes?.length ? toolScopeText(sharedT, m.toolScopeBoxes) : m.toolScope })}
-          {m.toolScope && m.skillScope && ' · '}
-          {m.skillScope && t('chat.scope.skill', { name: m.skillScope })}
-        </small>
-      )}
+      {(m.toolScope || m.skillScope) && !m.error && (() => {
+        const ranTools = !!m.toolCalls?.some((c) => c.status !== 'denied' && c.status !== 'stopped');
+        return (
+          <small data-testid="tool-scope" title={t('chat.scope.title')} className="text-xs text-fg-subtle">
+            {m.toolScope && t(ranTools ? 'chat.scope.using' : 'chat.scope.available', { tools: m.toolScope === 'all tools' ? t('chat.scope.allTools') : m.toolScopeBoxes?.length ? toolScopeText(sharedT, m.toolScopeBoxes) : m.toolScope })}
+            {m.toolScope && m.skillScope && ' · '}
+            {m.skillScope && t('chat.scope.skill', { name: m.skillScope })}
+          </small>
+        );
+      })()}
       {!live && (() => {
-        const metricsInfo = engineMetricsLine(m);
-        const replyInfo = [m.senderLabel ? senderLabelText(t, m.senderLabel) : '', statsLine(m)].filter(Boolean).join(' · ');
-        const fullInfo = [replyInfo, metricsInfo].filter(Boolean).join(' · ');
+        const fullInfo = replyFooterLine(m, {
+          senderLabel: m.senderLabel ? senderLabelText(t, m.senderLabel) : '',
+          contextLimit,
+        });
         return (
           <div className="flex min-w-0 items-center gap-1 opacity-0 transition-opacity duration-fast group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100 max-md:opacity-100">
             {m.content && <CopyButton text={m.content} />}
@@ -467,11 +471,12 @@ export function ChatSurface() {
   const { user } = useSession();
   const { chats, projects, loaded, refresh } = useWorkspace();
   const sub = useSubroute();
+  const freshChatNonce = useFreshChatNonce();
   const [freshId, setFreshId] = useState(uid);
   // A new session started from a chat that is too long to save more of keeps its project.
   const [fresh, setFresh] = useState<{ chatId: string; projectId: string | null } | null>(null);
   const keepFresh = useRef(false);
-  useEffect(() => { if (!sub) { if (keepFresh.current) keepFresh.current = false; else setFreshId(uid()); } }, [sub]);
+  useEffect(() => { if (!sub) { if (keepFresh.current) keepFresh.current = false; else setFreshId(uid()); } }, [sub, freshChatNonce]);
   const chatId = sub || freshId;
   const freshHere = fresh && fresh.chatId === chatId ? fresh : null;
   // C23: a new chat that has no address yet keeps its half-typed message under one shared key.
@@ -768,7 +773,7 @@ export function ChatSurface() {
                       )}
                     </div>
                   ) : (
-                    <AssistantMessage key={m.id} m={m} prev={messages[i - 1]?.role === 'user' ? messages[i - 1] : undefined} last={i === messages.length - 1} chat={chat} project={project} resetModel={modelChoice.enabled && modelChoice.choice ? modelChoice.clear : undefined} />
+                    <AssistantMessage key={m.id} m={m} prev={messages[i - 1]?.role === 'user' ? messages[i - 1] : undefined} last={i === messages.length - 1} chat={chat} project={project} resetModel={modelChoice.enabled && modelChoice.choice ? modelChoice.clear : undefined} contextLimit={context.view?.meter.limit ?? null} />
                   ));
                 })()}
                 <WaitingApproval chat={chat} />

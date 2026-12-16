@@ -200,7 +200,7 @@ test('R5: "Use it for" with a gone Fast or Smart elsewhere sends nothing, says w
     await page(d);
     await useItFor(d, 'flash-9b', 'code');
     assert.equal(d.requests.filter((r) => r.url === '/api/auto-roles' && r.method === 'PUT').length, 0, 'nothing that the server would refuse is sent');
-    assert.equal(d.q('[role="alert"]').textContent, 'Another role needs fixing first: Smart. Its model is gone or runs on another machine, and Fast and Smart cannot be empty. Choose a model for it in Settings > Engine > Automatic roles, then try again.');
+    assert.equal(d.q('[role="alert"]').textContent, 'Another role needs fixing first: Smart. Its model is gone or runs on another machine, and Fast and Smart cannot be empty. Choose a model for it in Settings > Accounts & AI > Local engine & models, then try again.');
     assert.ok(button(d, 'Open Engine settings'), 'a way to the page that fixes it');
   });
 });
@@ -235,7 +235,7 @@ test('item 2: an untouched Vision that another machine serves is NOT silently re
     await openRole(d, 'flash-9b', 'code');
     // Before anything is pressed:
     assert.equal(puts(d).length, 0);
-    assert.equal(d.q('[role="alert"]').textContent, 'Another machine serves a role that this save would clear: Vision. Only models installed here can be saved, so choose a model for it in Settings > Engine > Automatic roles first, then try again.');
+    assert.equal(d.q('[role="alert"]').textContent, 'Another machine serves a role that this save would clear: Vision. Only models installed here can be saved, so choose a model for it in Settings > Accounts & AI > Local engine & models first, then try again.');
     assert.ok(!/is gone|were reset/.test(d.q('[data-model="flash-9b"]').textContent), 'it is not called gone, and nothing was reset');
     assert.ok(off(button(d, 'Set role')), 'blocked until the person fixes it');
     assert.ok(button(d, 'Open Engine settings'), 'a plain way to the page that fixes it');

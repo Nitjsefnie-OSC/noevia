@@ -270,3 +270,32 @@ test('modelCatalog off: the installed list stays, Available and the tray are hid
     assert.equal(d.q('[data-downloads-tray]') !== null, false);
   });
 });
+
+test("#4035: member view never fetches /api/models/machines, and Ready count excludes failed/unservable models", async () => {
+  const models = [
+    { name: "synth-failed-chat", sizeGB: 4.1, loaded: false, failed: true, servable: false, chatCapable: true, kind: "chat", labels: [], maxContext: 32768, suggested: false },
+    { name: "synth-ready-1", sizeGB: 5.0, loaded: false, failed: false, servable: true, chatCapable: true, kind: "chat", labels: [], maxContext: 32768, suggested: false },
+    { name: "synth-ready-2", sizeGB: 6.0, loaded: false, failed: false, servable: true, chatCapable: true, kind: "chat", labels: [], maxContext: 32768, suggested: false },
+  ];
+  const base = fixture({ role: "member" });
+  const handler = (rel, method) => (rel.split("?")[0] === "/api/models/installed" ? models : base(rel, method));
+  await withDom(server, { role: "member", hash: "#/ai/models", handler }, async (d) => {
+    await openAi(d);
+    assert.equal(await modelsTab(d), true);
+    await d.waitFor(() => d.q("[data-model=\"synth-ready-1\"]"), { what: "installed model rows" });
+    await d.settle(150);
+
+    const machinesReqs = d.requests.filter((r) => r.url === "/api/models/machines" || r.url.startsWith("/api/models/machines?"));
+    assert.equal(machinesReqs.length, 0, "non-admin member must never fetch /api/models/machines");
+
+    const chatHeading = d.q("#v2-models-chat");
+    const loadedHeading = d.q("#v2-models-loaded");
+    const readyHeading = d.q("#v2-models-ready");
+    const failedHeading = d.q("#v2-models-failed");
+    assert.match(chatHeading.textContent, /3/, "Chat models counts all 3 chat rows");
+    assert.match(loadedHeading.textContent, /0/, "Loaded now is 0");
+    assert.match(readyHeading.textContent, /2/, "Ready excludes failed/unservable model (2, not 3)");
+    assert.ok(failedHeading, "Failed to load group is surfaced when > 0 failed models exist");
+    assert.match(failedHeading.textContent, /1/, "Failed count is 1");
+  });
+});
