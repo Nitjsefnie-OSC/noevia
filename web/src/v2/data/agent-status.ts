@@ -1,6 +1,6 @@
 // The always-online agent's status as the server hands it over (GET /api/agent/status, signed-in administrators, read-only, counts only, schemaVersion 1).
 // Everything is read defensively and nothing is made up: a field that is not the expected kind is left out, a version this page does not know is "unsupported",
-// and a server without the route (404, 401, 403) is "missing". Only counts, flags, timestamps and fixed reason codes are kept; no free text is ever read from it.
+// and a server with no status to give (`available: false`, or 404, 401, 403) is "missing". Only counts, flags, timestamps and fixed reason codes are kept; no free text is ever read from it.
 import { apiFetch } from '../../shared/api';
 
 export const AGENT_STATUS_PATH = '/api/agent/status';
@@ -80,6 +80,7 @@ export async function fetchAgentStatus(signal?: AbortSignal): Promise<AgentRead>
   if (!r.ok) { await r.body?.cancel?.().catch(() => undefined); return { kind: 'failed' }; }
   let body: unknown;
   try { body = await r.json(); } catch { return { kind: 'failed' }; }
+  if ((body as { available?: unknown } | null)?.available === false) return { kind: 'missing' };
   const s = parseAgentStatus(body);
   return s === 'unsupported' ? { kind: 'unsupported' } : s ? { kind: 'status', status: s } : { kind: 'failed' };
 }
