@@ -144,8 +144,17 @@ async fn only_an_admins_browser_session_reaches_missions_and_a_reply_lands_once(
     let (status, body) = call(addr, "POST", reply, ADMIN, &first).await;
     assert_eq!(
         (status, body["code"].as_str()),
-        (503, Some("reply_unavailable"))
+        (409, Some("not_repliable"))
     );
+    let (status, seen) = call(addr, "GET", "/api/features", ADMIN, "").await;
+    assert_eq!(
+        (status, &seen["flags"]["agentMissions"]),
+        (200, &json!(true))
+    );
+    let (status, seen) = call(addr, "GET", "/api/features", COOKIE_A, "").await;
+    assert_eq!(status, 200, "{seen}");
+    assert!(seen["flags"].is_object(), "{seen}");
+    assert!(seen["flags"].get("agentMissions").is_none(), "{seen}");
 
     let (status, _) = call(
         addr,

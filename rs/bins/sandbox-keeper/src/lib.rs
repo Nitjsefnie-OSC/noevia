@@ -86,9 +86,7 @@ fn fail(status: StatusCode, code: &str) -> Response<Full<Bytes>> {
     let sentence = match code {
         "not_found" => "Not found.",
         "unauthorized" => "Not allowed.",
-        "too_large" => "The request is too large.",
-        "bad_body" => "Send sha, expectHead and key.",
-        "bad_cursor" => "That page cursor is not valid.",
+        "bad_request" => "The request is not complete or not valid.",
         "key_reused" => "That key was already used for a different undo.",
         "head_moved" => "This tool changed since you looked. Reload and try again.",
         "revert_conflict" => "Later changes build on this one, so it cannot be undone alone.",
@@ -114,7 +112,7 @@ fn failed(error: &Error) -> Response<Full<Bytes>> {
         Error::NotRevertable => conflict("not_revertable"),
         Error::ToolBusy => conflict("tool_busy"),
         Error::KeyReused => fail(StatusCode::BAD_REQUEST, "key_reused"),
-        Error::BadCursor => fail(StatusCode::BAD_REQUEST, "bad_cursor"),
+        Error::BadCursor => fail(StatusCode::BAD_REQUEST, "bad_request"),
         Error::Io(e) => {
             eprintln!("{}", json!({ "keeper_error": e.kind().to_string() }));
             fail(StatusCode::INTERNAL_SERVER_ERROR, "internal")
@@ -234,7 +232,7 @@ fn run(keeper: &Keeper, ask: Ask, body: &[u8]) -> Response<Full<Bytes>> {
             let head = text("expectHead").filter(|s| sandbox_vault::git::is_sha(s));
             let key = text("key").filter(|k| sandbox_vault::is_key(k));
             let (Some(sha), Some(head), Some(key)) = (sha, head, key) else {
-                return fail(StatusCode::BAD_REQUEST, "bad_body");
+                return fail(StatusCode::BAD_REQUEST, "bad_request");
             };
             let Some(mut writer) = keeper.write_within(UNDO_WAIT) else {
                 return failed(&Error::ToolBusy);
@@ -264,7 +262,7 @@ async fn handle(keeper: Arc<Keeper>, req: Request<Incoming>) -> Response<Full<By
     };
     let body = match Limited::new(req.into_body(), MAX_BODY).collect().await {
         Ok(b) => b.to_bytes(),
-        Err(_) => return fail(StatusCode::PAYLOAD_TOO_LARGE, "too_large"),
+        Err(_) => return fail(StatusCode::PAYLOAD_TOO_LARGE, "bad_request"),
     };
     tokio::task::spawn_blocking(move || run(&keeper, ask, &body))
         .await

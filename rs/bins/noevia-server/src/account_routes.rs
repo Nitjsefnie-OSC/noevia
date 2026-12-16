@@ -159,6 +159,8 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     // matching workspace_proxy.rs (`gate_embedded_blocking` + Role::Admin, noevia#3777).
     let mut viewer_may_open_workspaces = false;
     let mut viewer_id: Option<String> = None;
+    // Who `/api/missions` answers: only they are told the switch exists.
+    let mut viewer_may_use_missions = false;
     if framing || features {
         let layer = Arc::clone(&app.identity);
         let creds = crate::identity::creds_of(&parts);
@@ -169,6 +171,8 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
             Ok(Ok(identity)) => {
                 viewer_may_open_workspaces = identity.user.role == server_auth::Role::Admin
                     && matches!(identity.credential, server_auth::Credential::Session { .. });
+                viewer_may_use_missions =
+                    viewer_may_open_workspaces && identity.account_role == server_auth::Role::Admin;
                 viewer_id = Some(identity.user.id.clone());
                 if features
                     && path != "/api/features"
@@ -339,6 +343,11 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
                 "cliSignIn",
                 r,
             );
+            let r = if viewer_may_use_missions {
+                r
+            } else {
+                crate::chat_model::drop_flag(&request.method, &request.path, "agentMissions", r)
+            };
             account_response(r)
         }
         Outcome::Pass => {

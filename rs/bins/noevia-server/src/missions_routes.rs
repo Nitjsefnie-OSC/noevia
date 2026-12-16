@@ -7,6 +7,11 @@
 //! and everything else (a member, a device token, the legacy token) 404. No agent holds a
 //! browser session, so an agent can neither undo an undo nor answer itself.
 //!
+//! Errors are `{error, code}` with exactly the codes of the web contract: 400 `bad_request`,
+//! `key_reused`; 404 `not_found`; 409 `head_moved`, `revert_conflict`, `already_reverted`,
+//! `tool_busy`, `not_revertable`, `not_repliable`, `reply_pending`, and for a follow-up task `busy`,
+//! `paused`, `cap`; 503 `unavailable`. (401 and 403 are the platform's own answers.)
+//!
 //! `NOEVIA_MISSIONS_KEEPER_URL` (`http://<private IP>:<port>`) and
 //! `NOEVIA_MISSIONS_KEEPER_TOKEN_FILE`; without both, the routes answer 503.
 
@@ -39,6 +44,17 @@ const LEDGER_KEEP: usize = 500;
 /// 200 files of 64 KiB diff, escaped.
 const ANSWER_CAP: usize = 24 * 1024 * 1024;
 const TOKEN_CAP: u64 = 4096;
+/// The keeper's refusals that are passed on; anything else it says is `unavailable`.
+const KEEPER_CODES: [&str; 8] = [
+    "bad_request",
+    "key_reused",
+    "not_found",
+    "head_moved",
+    "revert_conflict",
+    "already_reverted",
+    "tool_busy",
+    "not_revertable",
+];
 
 pub fn owns(path: &str) -> bool {
     path.strip_prefix(PREFIX)
@@ -327,21 +343,20 @@ fn for_client(mut value: Value, can_reply: bool) -> Value {
 fn fail(status: StatusCode, code: &str) -> Response<Body> {
     let sentence = match code {
         "not_found" => "Not found.",
-        "too_large" => "The request is too large.",
-        "bad_body" => "The request is not complete or not valid.",
+        "bad_request" => "The request is not complete or not valid.",
         "key_reused" => "That key was already used for something else.",
         "reply_pending" => {
             "An earlier try did not finish. Check the agent's runs before replying again."
         }
-        "reply_unavailable" => "Agents cannot be reached from this account.",
-        "keeper_unavailable" => "The sandbox is not reachable right now.",
+        "not_repliable" => "This update cannot be answered from this account.",
+        "unavailable" => "This is not available right now. Try again shortly.",
         _ => "Something went wrong.",
     };
     reply::json(status, &json!({ "error": sentence, "code": code }), true)
 }
 
 fn unavailable() -> Response<Body> {
-    fail(StatusCode::SERVICE_UNAVAILABLE, "keeper_unavailable")
+    fail(StatusCode::SERVICE_UNAVAILABLE, "unavailable")
 }
 
 /// What one reply key did. `delivered` empty means a try started and its end is unknown.
@@ -413,7 +428,7 @@ async fn steer(
         }
         // Not this person's run, or gone.
         Err(response) if response.status() == StatusCode::NOT_FOUND => Ok(false),
-        Err(response) => Err(response),
+        Err(_) => Err(Box::new(unavailable())),
     }
 }
 
@@ -451,15 +466,16 @@ async fn follow_up(
     let (s, user) = (Arc::clone(svc), user.to_owned());
     match tokio::task::spawn_blocking(move || s.create_task(&user, &title, spec)).await {
         Ok(Ok(Ok(id))) => Ok(id),
+        Ok(Ok(Err(server_agents::Refusal::NotAllowed))) => {
+            Err(Box::new(fail(StatusCode::CONFLICT, "not_repliable")))
+        }
+        // busy, paused or cap.
         Ok(Ok(Err(refusal))) => Err(Box::new(reply::json(
             StatusCode::CONFLICT,
             &json!({ "error": agents_routes::refusal_text(refusal), "code": refusal.code() }),
             true,
         ))),
-        _ => Err(Box::new(fail(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "reply_unavailable",
-        ))),
+        _ => Err(Box::new(unavailable())),
     }
 }
 
@@ -471,17 +487,17 @@ async fn answer_letter(
     body: Body,
 ) -> Response<Body> {
     let Ok(bytes) = axum::body::to_bytes(body, REPLY_LIMIT).await else {
-        return fail(StatusCode::PAYLOAD_TOO_LARGE, "too_large");
+        return fail(StatusCode::BAD_REQUEST, "bad_request");
     };
     let Some((text, key)) = reply_body(&bytes) else {
-        return fail(StatusCode::BAD_REQUEST, "bad_body");
+        return fail(StatusCode::BAD_REQUEST, "bad_request");
     };
     let Some((svc, dir)) = agents_for(app, user).await else {
-        return fail(StatusCode::SERVICE_UNAVAILABLE, "reply_unavailable");
+        return fail(StatusCode::CONFLICT, "not_repliable");
     };
     let _one = keeper.replies.lock().await;
     let Some(mut ledger) = load(&dir) else {
-        return fail(StatusCode::SERVICE_UNAVAILABLE, "reply_unavailable");
+        return unavailable();
     };
     if let Some(sent) = ledger.iter().find(|s| s.user == user && s.key == key) {
         if sent.letter != id {
@@ -507,7 +523,7 @@ async fn answer_letter(
         run: None,
     });
     if store(&dir, &mut ledger).is_none() {
-        return fail(StatusCode::SERVICE_UNAVAILABLE, "reply_unavailable");
+        return unavailable();
     }
     let run = Some(text_of("run")).filter(|r| server_agents::id_shaped(r));
     let prefixed = format!("About your tool \"{}\": {text}", text_of("tool"));
@@ -557,8 +573,8 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         .await
     {
         Ok(Ok(id)) => id,
+        Ok(Err(identity::Rejection::Unavailable)) | Err(_) => return unavailable(),
         Ok(Err(rejection)) => return rejection.into_response(),
-        Err(_) => return identity::Rejection::Unavailable.into_response(),
     };
     // After the gate, so a signed-out caller cannot probe the switch (401 either way).
     if !crate::code_routes::feature(app, server_features::Feature::AgentMissions)
@@ -579,11 +595,11 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         Ask::Reply { id } => return answer_letter(app, &keeper, &user, id, body).await,
         Ask::Revert { .. } => {
             let Ok(bytes) = axum::body::to_bytes(body, BODY_LIMIT).await else {
-                return fail(StatusCode::PAYLOAD_TOO_LARGE, "too_large");
+                return fail(StatusCode::BAD_REQUEST, "bad_request");
             };
             match revert_body(&bytes) {
                 Some(body) => Some(body),
-                None => return fail(StatusCode::BAD_REQUEST, "bad_body"),
+                None => return fail(StatusCode::BAD_REQUEST, "bad_request"),
             }
         }
         _ => None,
@@ -594,6 +610,10 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
     if status == StatusCode::OK && matches!(ask, Ask::Letters { .. }) {
         let can_reply = agents_for(app, &user).await.is_some();
         return reply::json(status, &for_client(value, can_reply), true);
+    }
+    let code = value.get("code").and_then(Value::as_str);
+    if status != StatusCode::OK && !code.is_some_and(|c| KEEPER_CODES.contains(&c)) {
+        return unavailable();
     }
     reply::json(status, &value, true)
 }

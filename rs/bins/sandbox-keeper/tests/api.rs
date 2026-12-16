@@ -88,7 +88,7 @@ async fn the_missions_contract_end_to_end() {
         Value::Array(vec![letters["letters"][1].clone()])
     );
     let (status, bad) = get("/api/missions/letters?cursor=nope".into()).await;
-    assert_eq!((status, bad["code"].as_str()), (400, Some("bad_cursor")));
+    assert_eq!((status, bad["code"].as_str()), (400, Some("bad_request")));
 
     let (_, tools) = get("/api/missions/tools".into()).await;
     let tool = &tools["tools"][0];
@@ -132,8 +132,8 @@ async fn the_missions_contract_end_to_end() {
         (body(first, now, "key-3"), 409, "not_revertable"),
         (body(now, &head, "key-4"), 409, "head_moved"),
         (body(now, now, "key-1"), 400, "key_reused"),
-        (r#"{"sha":"HEAD"}"#.to_owned(), 400, "bad_body"),
-        (body(now, now, "has space"), 400, "bad_body"),
+        (r#"{"sha":"HEAD"}"#.to_owned(), 400, "bad_request"),
+        (body(now, now, "has space"), 400, "bad_request"),
     ] {
         let (got, answer) = call(addr, TOKEN, "POST", path, &sent).await;
         assert_eq!(
