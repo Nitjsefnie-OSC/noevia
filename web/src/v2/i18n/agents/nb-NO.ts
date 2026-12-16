@@ -280,7 +280,7 @@ export const NB_NO_AGENTS: Record<AgentsKey, string> = {
   "agents.workflows.keyMissing.open": "Åpne n8n",
   "agents.off.title": "Agenter er ikke slått på for denne kontoen",
   "agents.off.body": "Be en administrator slå det på for deg. Chat og resten av Noevia fungerer som vanlig.",
-  "agents.off.admin": "Du er administrator: Agenter er av på denne serveren eller ikke åpent for kontoen din. Serverens brytere finner du under Innstillinger › Funksjoner.",
+  "agents.off.admin": "Du er administrator: Agenter er av på denne serveren eller ikke åpent for kontoen din. Serverens brytere finner du under Innstillinger › System › Funksjoner.",
   "agents.off.features": "Åpne Funksjoner",
   "agents.off.chat": "Tilbake til chat",
   "agents.codeOff.title": "Kode er ikke tilgjengelig for denne kontoen",

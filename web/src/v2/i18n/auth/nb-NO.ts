@@ -28,7 +28,7 @@ export const NB_NO_AUTH: Record<AuthKey, string> = {
   "auth.invite.chooseUsername": "Velg et brukernavn. Du skriver det inn hver gang du logger på.",
   "auth.invite.submit": "Opprett konto",
   "auth.invite.submitting": "Oppretter kontoen din …",
-  "auth.invite.afterNote": "Etterpå kan du legge til en tilgangsnøkkel i Innstillinger, under Sikkerhet.",
+  "auth.invite.afterNote": "Etterpå kan du legge til en tilgangsnøkkel i Innstillinger > Kontoer og KI > Din Noevia-konto.",
   "auth.invite.haveAccount": "Jeg har allerede en konto",
   "auth.reset.title": "Velg et nytt passord",
   "auth.reset.intro": "Velg et nytt passord for kontoen din. Du blir logget av på alle enheter du var logget på. Tilgangsnøkler og apppassord du satte opp tidligere, må settes opp på nytt.",
