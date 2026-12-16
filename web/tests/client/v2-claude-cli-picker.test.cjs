@@ -1,5 +1,5 @@
 'use strict';
-// The account's Claude subscription in the model picker (sign-in slice 3c): what choosing it saves, the "starts fresh" words, and no model box or effort on it.
+// The account's Claude and Codex subscriptions in the model picker (sign-in slice 3c): what choosing it saves, the "starts fresh" words, and no model box or effort on it.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { startServer, withDom } = require('./v2-dom-harness.cjs');
@@ -11,6 +11,7 @@ test.after(async () => { await server.close(); });
 const PROVIDERS = [
   { id: 'default', label: 'This server', isDefault: true, managed: true },
   { id: 'claude-cli', kind: 'claude-cli', label: 'Claude (your subscription)', interactiveOnly: true, shared: false },
+  { id: 'codex-cli', kind: 'codex-cli', label: 'ChatGPT via Codex (your subscription)', interactiveOnly: true, shared: false },
 ];
 const project = (extra) => ({ id: 'p1', name: 'Synthetic', provider: 'default', routing: 'auto', model: null, files: [], ...extra });
 const world = (rel, method) => {
@@ -45,7 +46,7 @@ test('a project on Claude: the chip reads Claude, the list says each message sta
     await open(d, project({ provider: 'claude-cli', routing: 'manual', model: 'claude-cli' }));
     assert.match(d.q('button[aria-label^="Model "]').textContent, /^Claude/);
     const list = d.q('[data-slot="popover-content"]');
-    assert.match(list.querySelector('[data-claude-note]').textContent, /Each message starts fresh/);
+    assert.match(list.querySelector('[data-cli-note="claude"]').textContent, /Each message starts fresh/);
     assert.equal(list.querySelector('input[placeholder="gpt-5.4"]'), null, 'no model name box');
     assert.doesNotMatch(list.textContent, /Effort/);
   });
@@ -54,7 +55,24 @@ test('a project on Claude: the chip reads Claude, the list says each message sta
 test('a project on this server shows no Claude words and keeps the effort choice', async () => {
   await withDom(server, { hash: '#/', handler: world }, async (d) => {
     await open(d, project({}));
-    assert.equal(d.q('[data-claude-note]'), null);
+    assert.equal(d.q('[data-cli-note]'), null);
     assert.match(d.q('[data-slot="popover-content"]').textContent, /Effort/);
+  });
+});
+
+test('ChatGPT via Codex saves its own fixed model, and its chip, note and hidden controls match', async () => {
+  const { providerPatch, modelSource } = await server.ssrLoadModule('/src/v2/lib/model-pick.ts');
+  assert.equal(modelSource(PROVIDERS[2]), 'codex');
+  assert.deepEqual(providerPatch(PROVIDERS, 'codex-cli', 'claude'), { provider: 'codex-cli', routing: 'manual', model: 'codex-cli' });
+  assert.deepEqual(providerPatch(PROVIDERS, 'default', 'codex'), { provider: 'default', routing: 'auto', model: null });
+  const { isSignInRow } = await server.ssrLoadModule('/src/shared/slots-api.ts');
+  assert.equal(isSignInRow(PROVIDERS[2]), true, 'never offered for a slot');
+  await withDom(server, { hash: '#/', handler: world }, async (d) => {
+    await open(d, project({ provider: 'codex-cli', routing: 'manual', model: 'codex-cli' }));
+    assert.match(d.q('button[aria-label^="Model "]').textContent, /^ChatGPT/);
+    const list = d.q('[data-slot="popover-content"]');
+    assert.match(list.querySelector('[data-cli-note="codex"]').textContent, /ChatGPT sees only what you type now/);
+    assert.equal(list.querySelector('input[placeholder="gpt-5.4"]'), null, 'no model name box');
+    assert.doesNotMatch(list.textContent, /Effort/);
   });
 });

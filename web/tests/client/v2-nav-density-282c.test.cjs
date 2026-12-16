@@ -1,9 +1,9 @@
 'use strict';
 // #282 slice C: mobile nav, Settings discoverability, reply density, and ModelPicker project default label.
 // One test per item that fails on origin/main and passes after:
-// 1. History button aria-label and visible SheetTitle read "Chats";
-// 2. AccountRow (with Settings gear, the sheet's one Settings control) is pinned to the history sheet footer;
-// 3. More sheet has visible heading "More" and two groups: Workspace (Projects, Assistants) and System (AI, Models, Settings);
+// 1. A phone has no history sheet: the chats are in More (L47);
+// 2. The profile button (the one Settings control) is pinned to the More sheet footer;
+// 3. More sheet has visible heading "More" and the pages (Projects, Assistants, Models) as tiles;
 // 4. Desktop rail has one Settings control, a row above AccountRow that calls openSettings (no second gear);
 // 5. Assistant reply action row hides inline stats/sender on max-md behind a tap-accessible Info button (md:hidden) that opens a popover;
 // 6. User turn "Edit and re-run" keeps visible label at @md container width and hides it below @md, keeping aria-label and title;
@@ -45,29 +45,23 @@ async function mountMobileShell(d) {
   await d.settle(200);
 }
 
-test('1. mobile history button and sheet title read "Chats"', async () => {
+test('1. a phone has no history button or side sheet: the chats are in More (L47)', async () => {
   await withDom(server, { role: 'admin', hash: '#/chat', handler: (rel) => (rel === '/api/workspace' ? WS : undefined) }, async (d) => {
     await mountMobileShell(d);
-    const btn = d.q('button[aria-label="Chats"]');
-    assert.ok(btn, 'top-left button has aria-label="Chats"');
-    await d.click(btn);
-    const dlg = d.q('[role="dialog"]');
-    assert.ok(dlg, 'history sheet opens');
-    const title = dlg.querySelector('h2');
-    assert.ok(title, 'history sheet has a visible heading');
-    assert.equal(title.textContent.trim(), 'Chats');
-    assert.equal(title.className.split(/\s+/).includes('sr-only'), false, 'SheetTitle is visible');
+    assert.equal(d.q('button[aria-label="Chats"]'), null);
+    await d.click([...d.qa('nav[aria-label="Main"] button')].find((b) => b.textContent.trim() === 'More'));
+    await d.waitFor(() => /Live chat/.test(d.q('[role="dialog"]').textContent), { what: 'the chats in More' });
   });
 });
 
-test('2. history sheet footer pins the one profile button (its menu holds Settings); there is no gear beside it', async () => {
+test('2. More pins the one profile button (its menu holds Settings); there is no gear beside it', async () => {
   await withDom(server, { role: 'admin', hash: '#/chat', handler: (rel) => (rel === '/api/workspace' ? WS : undefined) }, async (d) => {
     await mountMobileShell(d);
-    await d.click(d.q('button[aria-label="Chats"]'));
+    await d.click([...d.qa('nav[aria-label="Main"] button')].find((b) => b.textContent.trim() === 'More'));
     const dlg = d.q('[role="dialog"]');
-    assert.ok(dlg, 'history sheet opens');
-    const accountBtn = dlg.querySelector('button[aria-label^="Account:"]');
-    assert.ok(accountBtn, 'the profile button is present in the history sheet');
+    assert.ok(dlg, 'More opens');
+    const accountBtn = dlg.querySelector('.more-foot button[aria-label^="Account:"]');
+    assert.ok(accountBtn, 'the profile button is pinned in the sheet footer');
     assert.equal(dlg.querySelector('button[aria-label="Settings"]'), null, 'and there is no second Settings control beside it');
     await d.act(async () => { accountBtn.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); });
     await d.click(await d.waitFor(() => d.byText('[role=menuitem]', 'Settings'), { what: 'Settings in the profile menu' }));
@@ -75,7 +69,7 @@ test('2. history sheet footer pins the one profile button (its menu holds Settin
   });
 });
 
-test('3. More sheet has visible heading "More" and Workspace / System groups', async () => {
+test('3. More sheet has visible heading "More" and the pages as tiles', async () => {
   const handler = (rel) => {
     if (rel === '/api/workspace') return WS;
     if (rel === '/api/spaces') return { spaces: [] };
@@ -96,20 +90,12 @@ test('3. More sheet has visible heading "More" and Workspace / System groups', a
     assert.ok(heading && heading.textContent.trim() === 'More', 'More drawer has visible "More" heading');
     assert.equal(heading.className.split(/\s+/).includes('sr-only'), false, 'More heading is visible');
 
-    const items = [...dlg.querySelectorAll('div, button')]
-      .filter((n) => n.children.length === 0 || n.tagName === 'BUTTON')
-      .map((n) => n.textContent.trim());
-    const at = (s) => items.indexOf(s);
-    assert.ok(at('Workspace') >= 0 && at('System') > at('Workspace'), `Workspace before System: ${items.join('|')}`);
-    const workspace = items.slice(at('Workspace') + 1, at('System'));
-    const system = items.slice(at('System') + 1);
-    assert.ok(workspace.includes('Projects'), `Workspace holds Projects: ${workspace.join('|')}`);
-    assert.equal(items.includes('Spaces'), false, `Spaces is not offered: ${items.join('|')}`);
-    assert.ok(workspace.includes('Assistants'), `Workspace holds Assistants: ${workspace.join('|')}`);
-    assert.ok(system.includes('Models'), `System holds Models: ${system.join('|')}`);
-    assert.ok(system.includes('Models'), `System holds Models: ${system.join('|')}`);
-    assert.ok(!system.includes('Settings'), `no Settings row in System: ${system.join('|')}`);
-    assert.equal(dlg.querySelectorAll('[data-profile-button]').length, 1, 'the profile button is the one way to Settings');
+    const tiles = [...dlg.querySelectorAll('.more-tile')].map((n) => n.textContent.trim());
+    for (const name of ['Projects', 'Assistants', 'Models']) assert.ok(tiles.includes(name), `${name} is a tile: ${tiles.join('|')}`);
+    assert.equal(tiles.includes('Spaces'), false, `Spaces is not offered: ${tiles.join('|')}`);
+    // L48 (live use): the sheet says it has settings, so there is a Settings tile as well as the profile menu.
+    assert.ok(tiles.includes('Settings'), `a Settings tile: ${tiles.join('|')}`);
+    assert.equal(dlg.querySelectorAll('[data-profile-button]').length, 1, 'one profile button');
     assert.equal(dlg.querySelector('button[aria-label="Settings"]'), null, 'no second Settings control beside the name');
   });
 });

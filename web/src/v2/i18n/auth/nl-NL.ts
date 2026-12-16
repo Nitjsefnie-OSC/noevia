@@ -28,7 +28,7 @@ export const NL_NL_AUTH: Record<AuthKey, string> = {
   "auth.invite.chooseUsername": "Kies een gebruikersnaam. Die typ je elke keer als je inlogt.",
   "auth.invite.submit": "Account maken",
   "auth.invite.submitting": "Je account wordt gemaakt…",
-  "auth.invite.afterNote": "Daarna kun je in Instellingen onder Beveiliging een toegangssleutel toevoegen.",
+  "auth.invite.afterNote": "Daarna kun je in Instellingen > Accounts en AI > Je Noevia-account een toegangssleutel toevoegen.",
   "auth.invite.haveAccount": "Ik heb al een account",
   "auth.reset.title": "Kies een nieuw wachtwoord",
   "auth.reset.intro": "Kies een nieuw wachtwoord voor je account. Op alle apparaten waarop je was ingelogd word je uitgelogd. Toegangssleutels en app-wachtwoorden die je eerder had ingesteld, moet je opnieuw instellen.",

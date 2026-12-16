@@ -593,7 +593,9 @@ const CONVERTED = [
   { file: 'data/open-approvals.ts' }, { file: 'genui/Renderer.tsx' },
   { file: 'surfaces/Ai.tsx' }, { file: 'surfaces/SlotEditor.tsx' }, { file: 'surfaces/AddProviderDialog.tsx' }, { file: 'surfaces/ProviderDetail.tsx' }, { file: 'surfaces/EngineHealth.tsx' }, { file: 'surfaces/AiModels.tsx' }, { file: 'surfaces/ModelLibrary.tsx' }, { file: 'components/AiBusyPill.tsx' }, { file: 'lib/queue-words.ts' }, { file: 'components/DownloadsTray.tsx' }, { file: 'lib/provider-status.ts', registeredBy: 'surfaces/Ai.tsx' }, { file: 'surfaces/CliProviders.tsx' },
   { file: 'surfaces/Workflows.tsx' },
-  { file: 'surfaces/NativeWorkflows.tsx' }, { file: 'surfaces/NativeWorkflowStarters.tsx' }, { file: 'data/flow-starters.ts' },
+  { file: 'surfaces/Missions.tsx' }, { file: 'surfaces/MissionsDrawer.tsx' },
+  { file: 'surfaces/NativeWorkflows.tsx' }, { file: 'surfaces/NativeWorkflowTriggers.tsx' },
+  { file: 'surfaces/NativeWorkflowStarters.tsx' }, { file: 'data/flow-starters.ts' },
 ];
 
 test('converted files hold no English sentence in JSX text, text attributes, status setters or plainError fallbacks (the rule behind phases B and C)', () => {

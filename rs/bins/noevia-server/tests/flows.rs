@@ -323,6 +323,135 @@ async fn flows_answer_404_and_create_no_file_when_switched_off() {
                 .0,
             404
         );
+        let id = "0".repeat(32);
+        assert_eq!(call(addr, &id, Some("nwh_x"), "").await.0, 404);
         assert!(!dir.path().join("workflows.db").exists());
     }
+}
+
+/// A webhook call: no cookie, the secret (if any) as a bearer token.
+async fn call(addr: SocketAddr, id: &str, secret: Option<&str>, body: &str) -> (u16, Value) {
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    let mut req =
+        format!("POST /api/flows/hooks/{id} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n");
+    if let Some(secret) = secret {
+        req.push_str(&format!("Authorization: Bearer {secret}\r\n"));
+    }
+    req.push_str(&format!("Content-Length: {}\r\n\r\n{body}", body.len()));
+    s.write_all(req.as_bytes()).await.unwrap();
+    let mut out = Vec::new();
+    // A refused body may close the connection before all of it is taken.
+    let _ = s.read_to_end(&mut out).await;
+    let text = String::from_utf8_lossy(&out).into_owned();
+    let status = text
+        .split_whitespace()
+        .nth(1)
+        .and_then(|c| c.parse().ok())
+        .unwrap_or(0);
+    let body = text.split_once("\r\n\r\n").map_or("", |(_, b)| b);
+    (status, serde_json::from_str(body).unwrap_or(Value::Null))
+}
+
+#[tokio::test]
+async fn a_schedule_is_checked_and_a_webhook_runs_only_with_its_secret() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path());
+    let addr = front(dir.path(), Some("1")).await;
+    let new = definition();
+    let (st, body) = send(addr, "POST", "/api/flows", Some(ADMIN), Some(&new), true).await;
+    assert_eq!(st, 201, "{body}");
+    let id = body["id"].as_str().unwrap().to_string();
+    let item = format!("/api/flows/{id}");
+
+    let schedule = format!("{item}/schedule");
+    for bad in [
+        json!({"cron": "* * * * *", "timezone": "UTC"}),
+        json!({"cron": "0 8 * * *", "timezone": "Mars/Base"}),
+        json!({"cron": "not a rule", "timezone": "UTC"}),
+    ] {
+        let (st, body) = send(addr, "PUT", &schedule, Some(ADMIN), Some(&bad), true).await;
+        assert_eq!(st, 400, "{body}");
+    }
+    let daily = json!({"cron": "0 8 * * *", "timezone": "America/New_York"});
+    assert_eq!(
+        send(addr, "PUT", &schedule, Some(MEMBER), Some(&daily), true)
+            .await
+            .0,
+        403
+    );
+    assert_eq!(
+        send(addr, "PUT", &schedule, Some(ADMIN), Some(&daily), false)
+            .await
+            .0,
+        403
+    );
+    let (st, body) = send(addr, "PUT", &schedule, Some(ADMIN), Some(&daily), true).await;
+    assert_eq!(st, 200, "{body}");
+    let (_, view) = send(addr, "GET", &item, Some(ADMIN), None, true).await;
+    assert_eq!(view["schedule"]["cron"], "0 8 * * *");
+    assert!(view["schedule"]["nextRunAt"].as_i64().unwrap() > noevia_server::identity::now_ms());
+    assert_eq!(view["hasHook"], false);
+
+    let hook = format!("{item}/hook");
+    assert_eq!(
+        send(addr, "POST", &hook, Some(MEMBER), Some(&json!({})), true)
+            .await
+            .0,
+        403
+    );
+    let (st, body) = send(addr, "POST", &hook, Some(ADMIN), Some(&json!({})), true).await;
+    assert_eq!(st, 201, "{body}");
+    let secret = body["secret"].as_str().unwrap().to_string();
+    assert_eq!(body["path"], format!("/api/flows/hooks/{id}"));
+    let (_, view) = send(addr, "GET", &item, Some(ADMIN), None, true).await;
+    assert_eq!(view["hasHook"], true);
+    assert!(
+        !view.to_string().contains("nwh_"),
+        "the secret is shown once only"
+    );
+
+    assert_eq!(call(addr, &id, None, "").await.0, 404);
+    assert_eq!(call(addr, &id, Some("nwh_wrong"), "").await.0, 404);
+    let large = "x".repeat(17 * 1024);
+    // Without the secret a large body is not even read.
+    assert_eq!(call(addr, &id, Some("nwh_wrong"), &large).await.0, 404);
+    assert_eq!(call(addr, &id, Some(&secret), &large).await.0, 413);
+    assert_eq!(
+        call(addr, &id, Some(&secret), r#"{"other":1}"#).await.0,
+        400
+    );
+    assert_eq!(
+        call(addr, &id, Some(&secret), r#"{"input":{"nope":"x"}}"#)
+            .await
+            .0,
+        400
+    );
+    let (st, body) = call(addr, &id, Some(&secret), r#"{"input":{"word":"hook"}}"#).await;
+    assert_eq!(st, 202, "{body}");
+    let one = format!("/api/flows/runs/{}", body["runId"].as_str().unwrap());
+    let mut detail = Value::Null;
+    for _ in 0..500 {
+        detail = send(addr, "GET", &one, Some(ADMIN), None, true).await.1;
+        if detail["run"]["state"] == "succeeded" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(detail["run"]["trigger"], "webhook", "{detail}");
+    assert_eq!(detail["run"]["output"], "You said hook");
+
+    let enabled = format!("{item}/enabled");
+    let off = json!({"enabled": false});
+    assert_eq!(
+        send(addr, "POST", &enabled, Some(ADMIN), Some(&off), true)
+            .await
+            .0,
+        200
+    );
+    assert_eq!(call(addr, &id, Some(&secret), "").await.0, 409);
+    assert_eq!(
+        send(addr, "DELETE", &hook, Some(ADMIN), None, true).await.0,
+        200
+    );
+    assert_eq!(call(addr, &id, Some(&secret), "").await.0, 404);
 }
