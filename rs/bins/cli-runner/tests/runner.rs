@@ -715,6 +715,8 @@ fn each_cli_goes_out_through_cli_egress_with_its_own_grant() {
     for host in [
         "example.com",
         "storage.googleapis.com",
+        // Not needed to sign agy in (release-gate row R-AGY-HOSTS): a change must be deliberate.
+        "www.googleapis.com",
         "evil-anthropic.com",
         "anthropic.com.evil.example",
         "localhost",

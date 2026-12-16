@@ -878,6 +878,22 @@ pub fn router_with_app(
             }),
         );
     }
+    // L46: self-hosted web search sidecar adapter (local_search.rs), behind NOEVIA_FEATURE_LOCAL_SEARCH (default off).
+    {
+        let (store, app) = (store.clone(), app.clone());
+        router = router.route(
+            "/v1/local-search/tool",
+            post(move |headers: HeaderMap, raw: Bytes| {
+                let (store, app) = (store.clone(), app.clone());
+                async move {
+                    if !authorised(&store, &headers) {
+                        return error(StatusCode::UNAUTHORIZED, "unauthorised");
+                    }
+                    crate::local_search::internal_op(app, &raw).await
+                }
+            }),
+        );
+    }
     // `rust-chat-mirror-v1`: Node's triggers for the chat mirror schedule (chat_mirror.rs), same secret.
     for op in ["schedule", "touch"] {
         let (store, app) = (store.clone(), app.clone());
