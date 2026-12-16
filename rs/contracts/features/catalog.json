@@ -280,6 +280,17 @@
       "label": "Engine Live",
       "description": "Add a Live tab to Engine that shows what the GPU and CPU are doing right now.",
       "availability": "none"
+    },
+    {
+      "id": "agentMissions",
+      "env": "NOEVIA_FEATURE_AGENT_MISSIONS",
+      "default": false,
+      "experimental": false,
+      "restart": false,
+      "legacy": null,
+      "label": "Agent missions",
+      "description": "Show what agents built, fixed or undid in their sandbox tools, with one-click undo. Administrators only.",
+      "availability": "none"
     }
   ]
 }

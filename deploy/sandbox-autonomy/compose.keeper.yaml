@@ -1,0 +1,69 @@
+# The keeper (auto-git + Missions API) and the self-test runner beside an autonomous sandbox.
+# KEEPER_IMAGE needs git 2.40 or newer. Both run as the sandbox's uid so they can read and restore
+# its tools; neither is on any network the sandbox is on.
+services:
+  keeper:
+    image: ${KEEPER_IMAGE:?set KEEPER_IMAGE (glibc with git >= 2.40, pinned by digest)}
+    entrypoint: ["/usr/local/bin/sandbox-keeper", "serve"]
+    user: "${SANDBOX_UID:-10000}:${SANDBOX_GID:-10000}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 128
+    mem_limit: 512m
+    cpus: 2
+    tmpfs: ["/tmp:rw,nosuid,nodev,noexec,size=16m"]
+    environment:
+      # A concrete address: the keeper refuses a wildcard.
+      SK_LISTEN: 172.31.250.2:8791 # host-hygiene: allow private-ipv4 -- fixed address on this file's own bridge
+      SK_TOKEN_FILE: /run/keeper/token
+      SK_TOOLS: /tools
+      SK_VAULT: /vault
+      SK_JOBS: /jobs
+      SK_RESULTS: /results
+      SK_AGENT: ${SK_AGENT:-Hermes}
+    volumes:
+      - ${SK_BINARY:?path of the sandbox-keeper binary}:/usr/local/bin/sandbox-keeper:ro
+      - ${SK_TOKEN_FILE:?}:/run/keeper/token:ro
+      - ${SANDBOX_TOOLS_DIR:?}:/tools
+      - ${SK_VAULT_DIR:?}:/vault
+      - ${SK_JOBS_DIR:?}:/jobs
+      - ${SK_RESULTS_DIR:?}:/results
+    ports:
+      - "${SK_PUBLISH_IP:?the private address the app server reaches}:8791:8791"
+    networks:
+      keeper:
+        ipv4_address: 172.31.250.2 # host-hygiene: allow private-ipv4 -- fixed address on this file's own bridge
+    restart: unless-stopped
+
+  tester:
+    image: ${SANDBOX_IMAGE:?}
+    entrypoint: ["/usr/local/bin/sandbox-keeper", "test-runner"]
+    user: "${SANDBOX_UID:-10000}:${SANDBOX_GID:-10000}"
+    # Agent-written tests run here: the sandbox's walls, and no network at all.
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 256
+    mem_limit: 2g
+    memswap_limit: 2g
+    cpus: 2
+    ulimits: { core: 0, fsize: 268435456, nofile: 4096 }
+    tmpfs: ["/tmp:rw,nosuid,nodev,size=512m,mode=1777"]
+    environment:
+      SK_JOBS: /jobs
+      SK_RESULTS: /results
+      SK_SCRATCH: /tmp
+    volumes:
+      - ${SK_BINARY:?}:/usr/local/bin/sandbox-keeper:ro
+      - ${SK_JOBS_DIR:?}:/jobs:ro
+      - ${SK_RESULTS_DIR:?}:/results
+    restart: unless-stopped
+
+networks:
+  keeper:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.31.250.0/29 # host-hygiene: allow private-ipv4 -- fixed address on this file's own bridge

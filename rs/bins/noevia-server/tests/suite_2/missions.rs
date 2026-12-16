@@ -1,0 +1,193 @@
+//! `/api/missions/*` through the real HTTP front, against a stand-in keeper: who may call it, that
+//! the agent's claimed run never reaches the client, and that a reply is delivered once. Synthetic
+//! QA accounts only; no engine, so a follow-up run just waits.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+use super::agents_feed::{call, seed_database, send, start, COOKIE_A, ON};
+use serde_json::{json, Value};
+use std::sync::{Arc, Mutex};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+};
+
+const ADMIN: &str = "cowork_session=qa-token-admin; cowork_csrf=csrf";
+const ADMIN_ID: &str = "cccccccc-3333-4ccc-8ccc-cccccccccccc";
+const FLAG: (&str, &str) = ("NOEVIA_FEATURE_AGENT_MISSIONS", "1");
+const KEEPER_TOKEN: &str = "synthetic-keeper-token-0123456789abcdef";
+const LEGACY: &str = "synthetic-legacy-token-0123456789abcdef";
+
+/// The run the stand-in's letters claim.
+type Claim = Arc<Mutex<String>>;
+
+async fn answer(mut stream: TcpStream, claim: Claim) {
+    let mut bytes = Vec::new();
+    let mut chunk = [0u8; 1024];
+    loop {
+        let n = stream.read(&mut chunk).await.unwrap_or(0);
+        if n == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&chunk[..n]);
+        let text = String::from_utf8_lossy(&bytes).to_lowercase();
+        let Some((head, body)) = text.split_once("\r\n\r\n") else {
+            continue;
+        };
+        let length = head
+            .lines()
+            .find_map(|l| l.strip_prefix("content-length:"))
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .unwrap_or(0);
+        if body.len() >= length {
+            break;
+        }
+    }
+    let request = String::from_utf8_lossy(&bytes).into_owned();
+    let path = request.split(' ').nth(1).unwrap_or("").to_owned();
+    let signed = request.contains(&format!("Bearer {KEEPER_TOKEN}"));
+    let run = claim.lock().unwrap().clone();
+    let letter = |id: &str| {
+        json!({"id": id, "at": 2, "agent": "Hermes", "tool": "disk-report", "verb": "built",
+               "summary": "A short report", "sha": null, "run": run})
+    };
+    let (status, body) = if !signed {
+        (401, json!({"error": "no", "code": "unauthorized"}))
+    } else if path.starts_with("/api/missions/letters?") {
+        (200, json!({"letters": [letter("l1")], "next": null}))
+    } else if let Some(id) = path.strip_prefix("/api/missions/letters/") {
+        match id {
+            "l1" | "l2" => (200, letter(id)),
+            _ => (404, json!({"error": "Not found.", "code": "not_found"})),
+        }
+    } else {
+        (409, json!({"error": "Reload.", "code": "head_moved"}))
+    };
+    let body = body.to_string();
+    let response = format!(
+        "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = stream.write_all(response.as_bytes()).await;
+}
+
+async fn keeper() -> (String, Claim) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let claim: Claim = Arc::new(Mutex::new("0123456789abcdef0123456789abcdef".to_owned()));
+    let shared = Arc::clone(&claim);
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            tokio::spawn(answer(stream, Arc::clone(&shared)));
+        }
+    });
+    (url, claim)
+}
+
+async fn with_bearer(addr: std::net::SocketAddr, token: &str, path: &str) -> u16 {
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    s.write_all(
+        format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nAuthorization: Bearer {token}\r\n\r\n")
+            .as_bytes(),
+    )
+    .await
+    .unwrap();
+    let mut text = String::new();
+    s.read_to_string(&mut text).await.unwrap();
+    text.split_whitespace().nth(1).unwrap().parse().unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_an_admins_browser_session_reaches_missions_and_a_reply_lands_once() {
+    let dir = tempfile::tempdir().unwrap();
+    seed_database(dir.path());
+    let token_file = dir.path().join("keeper-token");
+    std::fs::write(&token_file, KEEPER_TOKEN).unwrap();
+    let token_file = token_file.display().to_string();
+    let (url, claim) = keeper().await;
+    let (addr, _stop) = start(
+        dir.path(),
+        &[
+            ON,
+            FLAG,
+            ("NOEVIA_MISSIONS_KEEPER_URL", &url),
+            ("NOEVIA_MISSIONS_KEEPER_TOKEN_FILE", &token_file),
+            ("UI_AUTH_TOKEN", LEGACY),
+            ("LEGACY_AUTH_COMPAT", "true"),
+        ],
+    )
+    .await;
+    let letters = "/api/missions/letters?limit=30";
+
+    assert_eq!(call(addr, "GET", letters, "", "").await.0, 401);
+    assert_eq!(call(addr, "GET", letters, COOKIE_A, "").await.0, 404, "a member");
+    assert_eq!(with_bearer(addr, LEGACY, letters).await, 404, "no browser session");
+
+    // Before the account may use agents, nothing can be answered.
+    let (status, page) = call(addr, "GET", letters, ADMIN, "").await;
+    assert_eq!(status, 200, "{page}");
+    assert_eq!(page["letters"][0]["canReply"], false);
+    assert!(page["letters"][0].get("run").is_none());
+    let reply = "/api/missions/letters/l1/reply";
+    let first = json!({"text": "Show GB as well", "key": "k1"}).to_string();
+    let (status, body) = call(addr, "POST", reply, ADMIN, &first).await;
+    assert_eq!((status, body["code"].as_str()), (503, Some("reply_unavailable")));
+
+    let (status, _) = call(
+        addr,
+        "PUT",
+        "/api/admin/agents",
+        ADMIN,
+        &json!({"enabled": true, "allowedUsers": [ADMIN_ID]}).to_string(),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let (_, page) = call(addr, "GET", letters, ADMIN, "").await;
+    assert_eq!(page["letters"][0]["canReply"], true);
+
+    let (status, _) = send(addr, "POST", reply, ADMIN, &first, false).await;
+    assert_eq!(status, 403, "a reply needs the CSRF token");
+    let undo = "/api/missions/tools/disk-report/revert";
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    let click = json!({"sha": sha, "expectHead": sha, "key": "u1"}).to_string();
+    let (status, _) = send(addr, "POST", undo, ADMIN, &click, false).await;
+    assert_eq!(status, 403, "an undo needs the CSRF token");
+    let (status, body) = call(addr, "POST", undo, ADMIN, &click).await;
+    assert_eq!((status, body["code"].as_str()), (409, Some("head_moved")));
+
+    // The claimed run does not exist: the reply becomes one follow-up task, asked again or not.
+    let (status, sent) = call(addr, "POST", reply, ADMIN, &first).await;
+    assert_eq!(status, 202, "{sent}");
+    assert_eq!(sent["delivered"], "task");
+    let run = sent["runId"].as_str().unwrap().to_owned();
+    let (status, again) = call(addr, "POST", reply, ADMIN, &first).await;
+    assert_eq!((status, &again), (202, &sent));
+    let (_, runs) = call(addr, "GET", "/api/agents/runs", ADMIN, "").await;
+    assert_eq!(runs["runs"].as_array().unwrap().len(), 1, "{runs}");
+    let (status, body) = call(addr, "POST", "/api/missions/letters/l2/reply", ADMIN, &first).await;
+    assert_eq!((status, body["code"].as_str()), (400, Some("key_reused")));
+    let (status, _) = call(addr, "POST", "/api/missions/letters/l9/reply", ADMIN, r#"{"text":"x","key":"k9"}"#).await;
+    assert_eq!(status, 404);
+
+    // A letter naming the run that is now waiting steers it; no second task.
+    claim.lock().unwrap().clone_from(&run);
+    let second = json!({"text": "Sort by size", "key": "k2"}).to_string();
+    let (status, sent) = call(addr, "POST", reply, ADMIN, &second).await;
+    assert_eq!(status, 202, "{sent}");
+    assert_eq!((sent["delivered"].as_str(), sent["runId"].as_str()), (Some("steered"), Some(run.as_str())));
+    let (_, runs): (u16, Value) = call(addr, "GET", "/api/agents/runs", ADMIN, "").await;
+    assert_eq!(runs["runs"].as_array().unwrap().len(), 1, "{runs}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn with_the_switch_off_there_is_no_missions_route() {
+    let dir = tempfile::tempdir().unwrap();
+    seed_database(dir.path());
+    let (addr, _stop) = start(dir.path(), &[ON]).await;
+    for path in ["/api/missions/letters", "/api/missions/tools"] {
+        assert_eq!(call(addr, "GET", path, ADMIN, "").await.0, 404, "{path}");
+    }
+}
