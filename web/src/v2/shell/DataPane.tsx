@@ -7,7 +7,7 @@ import {
 import { readConversationsFile } from '../../shared/readExport';
 import { restorePatch } from '../../shared/chat-archive';
 import { downloadConversations, fetchRetention, importConversations, importSummary, saveRetention, type Retention } from '../data/account-data';
-import { useWorkspace, type ChatRow } from '../data/workspace';
+import { useOptionalWorkspace, type ChatRow } from '../data/workspace';
 import { plainError } from '../lib/errors';
 import { Choice, Row, Section } from './SettingsPanes';
 import '../i18n/common';
@@ -38,7 +38,8 @@ export function DataPane() {
 
 function ExportImport() {
   const t = useT();
-  const { refresh } = useWorkspace();
+  const ws = useOptionalWorkspace();
+  const refresh = ws?.refresh ?? (async () => {});
   const picker = useRef<HTMLInputElement>(null);
   const busyNow = useRef(false);
   const [busy, setBusy] = useState<'' | 'export' | 'import'>('');
@@ -88,7 +89,8 @@ function ExportImport() {
 
 function RetentionSection() {
   const t = useT();
-  const { refresh } = useWorkspace();
+  const ws = useOptionalWorkspace();
+  const refresh = ws?.refresh ?? (async () => {});
   const [state, setState] = useState<Retention | null>(null);
   const [loadError, setLoadError] = useState('');
   const [loading, setLoading] = useState(true);
@@ -203,7 +205,12 @@ function RetentionSection() {
 
 function ArchivedSection() {
   const t = useT();
-  const { chats, projects, loaded, error, patchChat } = useWorkspace();
+  const ws = useOptionalWorkspace();
+  const chats = ws?.chats ?? [];
+  const projects = ws?.projects ?? [];
+  const loaded = ws?.loaded ?? false;
+  const error = ws?.error ?? null;
+  const patchChat = ws?.patchChat ?? (async () => {});
   const [shown, setShown] = useState(ARCHIVE_SHOWN);
   const [busy, setBusy] = useState('');
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
@@ -223,7 +230,8 @@ function ArchivedSection() {
   };
 
   return (
-    <Section title={t('account.data.archivedTitle')} hint={t('account.data.archivedHint')}>
+    <div data-settings-section="archive">
+      <Section title={t('account.data.archivedTitle')} hint={t('account.data.archivedHint')}>
       {!loaded && <p role="status" className="text-xs text-fg-subtle">{t('common.loading')}</p>}
       {loaded && error && <p role="alert" className="text-xs text-danger">{t('account.data.archivedFailed')}</p>}
       {loaded && !error && archived.length === 0 && <p className="text-xs text-fg-subtle">{t('account.data.archivedNone')}</p>}
@@ -239,6 +247,7 @@ function ArchivedSection() {
       </ul>
       {archived.length > shown && <Button size="sm" variant="ghost" className="self-start" onClick={() => setShown((n) => n + ARCHIVE_SHOWN)}>{t('account.data.showMore', { count: Math.min(ARCHIVE_SHOWN, archived.length - shown) })}</Button>}
       {message && <p role={message.ok ? 'status' : 'alert'} className={message.ok ? 'text-xs text-fg-muted' : 'text-xs text-danger'}>{message.text}</p>}
-    </Section>
+      </Section>
+    </div>
   );
 }

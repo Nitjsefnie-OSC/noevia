@@ -126,16 +126,16 @@ test('item 4: the Settings page has an h1 heading that names it, and focus moves
     const nav = page.querySelector('nav[aria-label="Settings pages"]');
     assert.ok(nav, 'a labelled list of pages');
     const buttons = [...nav.querySelectorAll('button')];
-    assert.ok(buttons.length >= 10);
+    assert.equal(buttons.length, 6, '6 consolidated group buttons');
     for (const b of buttons) { assert.equal(b.type, 'button', b.textContent); assert.notEqual(b.getAttribute('tabindex'), '-1', `${b.textContent} stays in the tab order`); }
     assert.equal(nav.querySelectorAll('[aria-current="page"]').length, 1, 'one open page is marked');
-    buttons.find((b) => b.textContent.trim() === 'Memory').focus();
+    nav.querySelector('[data-settings-group-btn="chat-assistant"]').focus();
     await d.click(d.w.document.activeElement);
     await d.settle(60);
     const h1After = page.querySelector('h1');
-    assert.equal(h1After.textContent.trim(), 'Memory');
+    assert.equal(h1After.textContent.trim(), 'Chat & Assistant');
     assert.equal(d.w.document.activeElement, h1After, 'focus moves to the heading of the page that opened');
-    assert.equal(d.w.location.hash, '#/settings/memory');
+    assert.equal(d.w.location.hash, '#/settings/chat-assistant');
   });
 });
 

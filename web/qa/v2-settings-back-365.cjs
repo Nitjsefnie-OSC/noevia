@@ -87,7 +87,7 @@ async function openSettings(p, phone) {
   if (phone) await item.tap(); else await item.click();
   // Settings is a page, not a dialog: the address becomes #/settings and the chat is no longer on screen. Escape (or Back) leaves it.
   await p.waitForFunction(() => window.location.hash.startsWith('#/settings'), null, { timeout: 15000 });
-  await p.locator('h1:visible, h2:visible', { hasText: /Settings|General|Appearance/ }).first().waitFor({ state: 'visible', timeout: 15000 });
+  await p.locator('[data-settings-page]:visible').waitFor({ state: 'visible', timeout: 15000 });
   await p.waitForTimeout(700);
 }
 
@@ -128,7 +128,7 @@ async function runPage(p, opts) {
   await p.locator('[data-role="user"]', { hasText: text }).first().waitFor({ state: 'visible', timeout: 10000 });
   await openSettings(p, phone);
   await p.reload({ waitUntil: 'domcontentloaded' });
-  await p.locator('h1:visible, h2:visible', { hasText: /Settings|General|Appearance/ }).first().waitFor({ state: 'visible', timeout: 15000 });
+  await p.locator('[data-settings-page]:visible').waitFor({ state: 'visible', timeout: 15000 });
   await p.waitForTimeout(600);
   check(await onSettings(p), `${tag} reload: Settings is still open (${await hashOf(p)})`);
   await back(p);

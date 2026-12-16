@@ -177,19 +177,21 @@ test('through the shell: #/settings/<page> opens that Settings page and keeps th
     await d.waitFor(() => d.q(PAGE), { what: 'the open Settings page' }); // the Settings page is a lazy chunk (#160)
     assert.ok(d.q('[data-settings-page]'), 'Settings is open as a page, in the main pane');
     assert.equal(d.q('[role="dialog"]'), null, 'and not as a dialog');
-    assert.equal(d.q(PAGE).textContent.trim().startsWith('Backups'), true);
-    assert.equal(d.w.location.hash, '#/settings/backups', 'the address is the page');
+    assert.equal(d.q(PAGE).getAttribute('data-settings-group-btn'), 'privacy-data');
+    assert.equal(d.w.location.hash, '#/settings/privacy-data#backups', 'legacy #/settings/backups redirects to Privacy & Data');
+    assert.ok(d.q('[data-settings-section="backups"]'), 'Backups section rendered for admin');
   });
   await withDom(server, { role: 'member', hash: '#/settings/backups', handler }, async (d) => { if (!d.w.ResizeObserver) d.w.ResizeObserver = globalThis.ResizeObserver;
     await shell(d);
     await d.waitFor(() => d.q(PAGE), { what: 'the open Settings page' }); // the Settings page is a lazy chunk (#160)
-    assert.equal(d.q(PAGE).textContent.trim().startsWith('Appearance'), true, 'an administrator page falls back to the first page for a member');
+    assert.equal(d.q(PAGE).getAttribute('data-settings-group-btn'), 'privacy-data', 'a member lands on the parent group without admin content');
+    assert.equal(d.q('[data-settings-section="backups"]'), null, 'Backups admin section is hidden for a member');
     assert.equal(d.requests.filter((r) => r.url.startsWith('/api/admin/')).length, 0, 'and a member sends no administrator request');
   });
   await withDom(server, { role: 'member', hash: '#/settings/nope', handler }, async (d) => { if (!d.w.ResizeObserver) d.w.ResizeObserver = globalThis.ResizeObserver;
     await shell(d);
     await d.waitFor(() => d.q(PAGE), { what: 'the open Settings page' });
-    assert.equal(d.q(PAGE).textContent.trim().startsWith('Appearance'), true, 'an unknown page opens the first');
+    assert.equal(d.q(PAGE).getAttribute('data-settings-group-btn'), 'accounts-ai', 'an unknown page opens the first group (Accounts & AI)');
   });
 });
 
