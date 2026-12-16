@@ -987,6 +987,29 @@ impl<H: Host> Turn<'_, H> {
                     s.last = current;
                     break;
                 }
+                // Cut off by the repetition guard (#4031): settle markup, mark any streamed tool
+                // calls notRun so they never execute, and skip retries/needs_final straight to close.
+                StreamEnd::Repetition => {
+                    self.settle_markup(&mut current);
+                    for (i, slot) in &current.tool_calls {
+                        host.emit(&event(
+                            "tool_result",
+                            vec![
+                                ("index", js::n(self.exchange.tool_offset + i)),
+                                ("name", js::s(slot.name.clone())),
+                                (
+                                    "text",
+                                    js::s(
+                                        "Not run: the reply stopped because it started repeating.",
+                                    ),
+                                ),
+                                ("notRun", JValue::Bool(true)),
+                            ],
+                        ));
+                    }
+                    s.last = current;
+                    break;
+                }
                 StreamEnd::EndTurn => return Ended::Error,
                 StreamEnd::Left => return Ended::Left,
                 StreamEnd::Failed(text) => {

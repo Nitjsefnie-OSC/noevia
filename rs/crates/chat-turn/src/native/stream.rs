@@ -38,6 +38,16 @@ pub(crate) enum StreamEnd {
     Failed(String),
     /// A loaded skill was revoked while it streamed (#272): the stream is cancelled.
     Revoked,
+    /// Runaway repetition loop detected (#4031): the stream was cancelled; any partial/streamed
+    /// tool calls must be settled as notRun and no further rounds or retries may run.
+    Repetition,
+}
+
+enum FeedOutcome {
+    Continue,
+    EndTurn,
+    RepetitionContent,
+    RepetitionReasoning,
 }
 
 impl<H: Host> Turn<'_, H> {
@@ -191,9 +201,18 @@ impl<H: Host> Turn<'_, H> {
         }
     }
 
-    /// Feeds bytes to the round's line reader; `false` when an error frame ended the turn.
-    fn feed(&mut self, lines: &mut Lines, round: &mut Round, bytes: &[u8]) -> bool {
+    /// Feeds bytes to the round's line reader, checking repetition guards on every parsed SSE
+    /// frame (so coalesced multi-frame chunks never bypass frame counting, #4031).
+    fn feed(
+        &mut self,
+        lines: &mut Lines,
+        round: &mut Round,
+        bytes: &[u8],
+        mut guards: Option<(&mut RepetitionGuard, &mut RepetitionGuard)>,
+    ) -> FeedOutcome {
         for payload in lines.feed(&mut self.decoder, bytes) {
+            let prev_content = round.content.len();
+            let prev_reasoning = round.reasoning.len();
             let mut out = Vec::new();
             let flow = self.exchange.frame(
                 round,
@@ -205,10 +224,22 @@ impl<H: Host> Turn<'_, H> {
             );
             self.effects(out);
             if flow == Flow::EndTurn {
-                return false;
+                return FeedOutcome::EndTurn;
+            }
+            if let Some((rep_content, rep_reasoning)) = guards.as_deref_mut() {
+                if let Some(delta) = round.content.get(prev_content..) {
+                    if rep_content.push(delta) {
+                        return FeedOutcome::RepetitionContent;
+                    }
+                }
+                if let Some(delta) = round.reasoning.get(prev_reasoning..) {
+                    if rep_reasoning.push(delta) {
+                        return FeedOutcome::RepetitionReasoning;
+                    }
+                }
             }
         }
-        true
+        FeedOutcome::Continue
     }
 
     /// chat.cjs's check before each chunk the round's stream yields: at most once a second, a loaded skill
@@ -232,7 +263,7 @@ impl<H: Host> Turn<'_, H> {
         let mut lines = Lines::new();
         let first = self.first_byte_ms();
         let mut started = false;
-        let mut forced_used = false;
+        let mut forced_used = built.answer_directly;
         let mut rep_content = RepetitionGuard::new();
         let mut rep_reasoning = RepetitionGuard::new();
         let mut current = Some(body);
@@ -286,26 +317,28 @@ impl<H: Host> Turn<'_, H> {
                 if self.skill_cut().await {
                     return StreamEnd::Revoked;
                 }
-                let prev_content = round.content.len();
-                let prev_reasoning = round.reasoning.len();
-                if !self.feed(&mut lines, round, &c) {
-                    return StreamEnd::EndTurn;
-                }
-                if let Some(delta) = round.content.get(prev_content..) {
-                    if rep_content.push(delta) {
+                match self.feed(
+                    &mut lines,
+                    round,
+                    &c,
+                    Some((&mut rep_content, &mut rep_reasoning)),
+                ) {
+                    FeedOutcome::Continue => {
+                        started = true;
+                        continue;
+                    }
+                    FeedOutcome::EndTurn => return StreamEnd::EndTurn,
+                    FeedOutcome::RepetitionContent => {
                         drop(current.take());
                         self.host.emit(&event(
                             "warning",
                             vec![("text", js::s(REPETITION_STOP_WARNING))],
                         ));
-                        return StreamEnd::Done;
+                        return StreamEnd::Repetition;
                     }
-                }
-                if let Some(delta) = round.reasoning.get(prev_reasoning..) {
-                    if rep_reasoning.push(delta) {
+                    FeedOutcome::RepetitionReasoning => {
                         if !round.has_content && round.tool_calls.is_empty() && !forced_used {
                             cap = None;
-                            rep_reasoning.reset();
                             Some((REPETITION_REASONING_WARNING, None))
                         } else {
                             drop(current.take());
@@ -313,15 +346,9 @@ impl<H: Host> Turn<'_, H> {
                                 "warning",
                                 vec![("text", js::s(REPETITION_STOP_WARNING))],
                             ));
-                            return StreamEnd::Done;
+                            return StreamEnd::Repetition;
                         }
-                    } else {
-                        started = true;
-                        continue;
                     }
-                } else {
-                    started = true;
-                    continue;
                 }
             } else {
                 step
@@ -337,7 +364,7 @@ impl<H: Host> Turn<'_, H> {
                 if self.skill_cut().await {
                     return StreamEnd::Revoked;
                 }
-                if !self.feed(&mut lines, round, &b) {
+                if matches!(self.feed(&mut lines, round, &b, None), FeedOutcome::EndTurn) {
                     return StreamEnd::EndTurn;
                 }
             }
@@ -348,9 +375,14 @@ impl<H: Host> Turn<'_, H> {
             if self.skill_cut().await {
                 return StreamEnd::Revoked;
             }
-            if !self.feed(&mut lines, round, CUT_MARK) {
+            if matches!(
+                self.feed(&mut lines, round, CUT_MARK, None),
+                FeedOutcome::EndTurn
+            ) {
                 return StreamEnd::EndTurn;
             }
+            rep_reasoning.reset();
+            rep_content.reset();
             started = false;
             let forced = effort::forced_answer_body(&built.request, &self.p.provider);
             match self.send(&forced, true, None, self.first_byte_ms()).await {

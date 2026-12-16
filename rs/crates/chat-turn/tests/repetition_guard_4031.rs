@@ -44,6 +44,7 @@ struct ScriptHost {
     events: Mutex<Vec<JValue>>,
     requests: Mutex<Vec<JValue>>,
     reads: Mutex<usize>,
+    tool_execs: Mutex<usize>,
     clock: Mutex<f64>,
     uuids: Mutex<u64>,
 }
@@ -55,6 +56,7 @@ impl ScriptHost {
             events: Mutex::new(Vec::new()),
             requests: Mutex::new(Vec::new()),
             reads: Mutex::new(0),
+            tool_execs: Mutex::new(0),
             clock: Mutex::new(1_794_571_200_000.0),
             uuids: Mutex::new(0),
         }
@@ -70,6 +72,10 @@ impl ScriptHost {
 
     fn read_count(&self) -> usize {
         *self.reads.lock().unwrap()
+    }
+
+    fn tool_execs(&self) -> usize {
+        *self.tool_execs.lock().unwrap()
     }
 }
 
@@ -212,6 +218,7 @@ impl Host for ScriptHost {
     fn audit(&self, _e: &str, _d: &JValue) {}
 
     async fn execute_tool(&self, _run: &ToolRun) -> Ran {
+        *self.tool_execs.lock().unwrap() += 1;
         Ran::Done {
             text: "ok".to_owned(),
             failed: false,
@@ -335,11 +342,33 @@ fn sse_finish(reason: &str) -> String {
     format!("data: {}\n\n", js::stringify(&chunk))
 }
 
+fn sse_tool_call(id: &str, name: &str, args: &str) -> String {
+    let chunk = js::obj([(
+        "choices",
+        JValue::Arr(vec![js::obj([(
+            "delta",
+            js::obj([(
+                "tool_calls",
+                JValue::Arr(vec![js::obj([
+                    ("index", js::n(0.0)),
+                    ("id", js::s(id)),
+                    ("type", js::s("function")),
+                    (
+                        "function",
+                        js::obj([("name", js::s(name)), ("arguments", js::s(args))]),
+                    ),
+                ])]),
+            )]),
+        )])]),
+    )]);
+    format!("data: {}\n\n", js::stringify(&chunk))
+}
+
 #[test]
 fn content_repetition_loop_stops_early_with_warning() {
-    let row = "Alice,12,north\nBob,18,south\nCarol,25,east\n";
+    let row = "Alice,12,north\nBob,18,south\nCarol,25,east\n"; // 42 chars -> trips at 19 copies (798 chars)
     let mut stream = vec![sse_content("CSV summary:\n")];
-    for _ in 0..30 {
+    for _ in 0..40 {
         stream.push(sse_content(row));
     }
     stream.push("data: [DONE]\n\n".to_owned());
@@ -349,7 +378,7 @@ fn content_repetition_loop_stops_early_with_warning() {
     let ended = block_on(native::run(&host, &Process::default(), &helpers(), &p));
     assert_eq!(ended, Ended::Done);
     assert!(
-        host.read_count() < 10,
+        host.read_count() < 25,
         "must stop the looping stream early, got {} reads",
         host.read_count()
     );
@@ -365,9 +394,9 @@ fn content_repetition_loop_stops_early_with_warning() {
 
 #[test]
 fn reasoning_repetition_loop_forces_clean_answer() {
-    let thought = "Wait, let me re-read the 3 CSV rows carefully.\n";
+    let thought = "Wait, let me re-read the 3 CSV rows carefully.\n"; // 47 chars -> trips at 17 copies (799 chars)
     let mut looping_reasoning = Vec::new();
-    for _ in 0..20 {
+    for _ in 0..30 {
         looping_reasoning.push(sse_reasoning(thought));
     }
     let forced_answer = vec![
@@ -399,23 +428,107 @@ fn reasoning_repetition_loop_forces_clean_answer() {
 }
 
 #[test]
-fn near_miss_markdown_table_and_indented_code_do_not_trip() {
-    let stream = vec![
-        sse_content("| Name  | Val | Region |\n| ----- | --- | ------ |\n"),
-        sse_content("| Alice | 12  | north  |\n| Bob   | 18  | south  |\n| Carol | 25  | east   |\n\n"),
-        sse_content("```python\ndef parse_semver(s):\n    parts = s.split('.')\n    if len(parts) != 3:\n        raise ValueError('bad')\n    return tuple(int(p) for p in parts)\n```\n"),
-        sse_finish("stop"),
-        "data: [DONE]\n\n".to_owned(),
-    ];
+fn repetition_stop_never_executes_streamed_tool_calls_or_starts_another_round() {
+    let row = "Alice,12,north\nBob,18,south\nCarol,25,east\n";
+    let mut stream = vec![sse_tool_call(
+        "tc-1",
+        "tavily_search",
+        r#"{"query":"sqlite"}"#,
+    )];
+    for _ in 0..30 {
+        stream.push(sse_content(row));
+    }
+    stream.push("data: [DONE]\n\n".to_owned());
+
+    let host = ScriptHost::new(vec![stream]);
+    let mut p = prepared_for("Qwen4-35B-A3B-Q8_0");
+    p.tools = vec![js::obj([
+        ("type", js::s("function")),
+        (
+            "function",
+            js::obj([
+                ("name", js::s("tavily_search")),
+                ("description", js::s("Web search")),
+            ]),
+        ),
+    ])];
+    p.routes = vec![("tavily_search".to_owned(), "tavily".to_owned())];
+
+    let ended = block_on(native::run(&host, &Process::default(), &helpers(), &p));
+    assert_eq!(ended, Ended::Done);
+    assert_eq!(
+        host.tool_execs(),
+        0,
+        "streamed tool calls must never execute after StreamEnd::Repetition"
+    );
+    assert_eq!(
+        host.requests().len(),
+        1,
+        "no retry or final-answer round may run after StreamEnd::Repetition"
+    );
+    let events = host.events();
+    assert!(
+        events.iter().any(|e| {
+            e.get("type").as_str() == Some("tool_result")
+                && e.get("name").as_str() == Some("tavily_search")
+                && e.get("notRun") == &JValue::Bool(true)
+        }),
+        "streamed tool call must be settled as notRun:true"
+    );
+    assert!(events.iter().any(|e| {
+        e.get("type").as_str() == Some("warning")
+            && e.get("text").as_str() == Some(REPETITION_STOP_WARNING)
+    }));
+}
+
+#[test]
+fn coalesced_single_chunk_sse_frames_still_trip_repetition_guard() {
+    let row = "Alice,12,north\nBob,18,south\nCarol,25,east\n";
+    let mut coalesced = String::new();
+    for _ in 0..30 {
+        coalesced.push_str(&sse_content(row));
+    }
+    coalesced.push_str("data: [DONE]\n\n");
+
+    let host = ScriptHost::new(vec![vec![coalesced]]);
+    let p = prepared_for("Qwen4-35B-A3B-Q8_0");
+    let ended = block_on(native::run(&host, &Process::default(), &helpers(), &p));
+    assert_eq!(ended, Ended::Done);
+    assert!(
+        host.events().iter().any(|e| {
+            e.get("type").as_str() == Some("warning")
+                && e.get("text").as_str() == Some(REPETITION_STOP_WARNING)
+        }),
+        "coalesced multi-frame TCP chunk must count parsed SSE frames and still trip"
+    );
+}
+
+#[test]
+fn legitimate_repetition_streams_without_warning() {
+    let body = format!(
+        "{}\n{}\n{}\n{}\n",
+        "assert_eq!(resp.status(), StatusCode::OK);\n".repeat(4),
+        "| None ".repeat(12),
+        format!("[{}]", "null, ".repeat(12)),
+        "Hello world!\n".repeat(20),
+    );
+    let chars: Vec<char> = body.chars().collect();
+    let mut stream: Vec<String> = chars
+        .chunks(6)
+        .map(|c| sse_content(&c.iter().collect::<String>()))
+        .collect();
+    stream.push(sse_finish("stop"));
+    stream.push("data: [DONE]\n\n".to_owned());
+
     let host = ScriptHost::new(vec![stream]);
     let p = prepared_for("Qwen4-35B-A3B-Q8_0");
     let ended = block_on(native::run(&host, &Process::default(), &helpers(), &p));
     assert_eq!(ended, Ended::Done);
-    let events = host.events();
     assert!(
-        !events
+        !host
+            .events()
             .iter()
             .any(|e| e.get("type").as_str() == Some("warning")),
-        "near-miss table/code must not emit repetition warning: {events:?}"
+        "legitimate repetition must emit zero warnings"
     );
 }
