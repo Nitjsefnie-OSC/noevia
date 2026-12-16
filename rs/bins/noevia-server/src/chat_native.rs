@@ -4861,7 +4861,8 @@ mod tests {
                             break pos + 4;
                         }
                     };
-                    let head = String::from_utf8_lossy(buf.get(..header_end).unwrap_or_default()).into_owned();
+                    let head = String::from_utf8_lossy(buf.get(..header_end).unwrap_or_default())
+                        .into_owned();
                     let path = head
                         .lines()
                         .next()

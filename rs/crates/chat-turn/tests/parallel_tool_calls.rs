@@ -1420,12 +1420,26 @@ async fn diary_call_in_the_middle_of_a_batch_is_refused_by_the_privacy_gate() {
         "a Diary read refused by the privacy gate must never execute, ran: {ran:?}"
     );
     assert_eq!(ran.len(), 3, "the public reads still run: {ran:?}");
-    let tool_msgs = tool_messages_from_second_request(&host);
-    let ids: Vec<&str> = tool_msgs.iter().map(|(id, _)| id.as_str()).collect();
-    assert_eq!(ids, vec!["c0", "c1", "c2", "c3"]);
+    // Results reach the client in the model's order, with the refusal in the Diary call's place.
+    let results: Vec<(String, String)> = host
+        .events()
+        .iter()
+        .filter(|e| e.get("type").as_str() == Some("tool_result"))
+        .map(|e| {
+            (
+                e.get("name").as_str().unwrap_or("").to_owned(),
+                e.get("text").as_str().unwrap_or("").to_owned(),
+            )
+        })
+        .collect();
+    let order: Vec<&str> = results.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(order, names);
+    assert!(results[0].1.contains("ok-c0"), "got: {}", results[0].1);
     assert!(
-        !tool_msgs[1].1.contains("ok-c1"),
+        !results[1].1.contains("ok-c1"),
         "the refused call carries the refusal, got: {}",
-        tool_msgs[1].1
+        results[1].1
     );
+    // The Diary refusal also trips the cloud hold, as on the serial path: nothing more is sent.
+    assert_eq!(host.requests().len(), 1);
 }
