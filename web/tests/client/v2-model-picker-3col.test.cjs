@@ -318,6 +318,10 @@ test('i18n: all 9 locales + en-US overrides present, translated, no retired path
     'chat.model.scopeAria',
     'chat.model.scopeProjectDefault',
     'chat.model.subscriptions',
+    'chat.model.signInRow',
+    'chat.model.signInAction',
+    'chat.model.signInOr',
+    'chat.model.showProviderModels',
   ];
   const RETIRED = /\b(?:Settings\s*[›>]\s*(?:Features|Security|Devices|Integrations)|under Integrations)\b/i;
   for (const loc of locales) {
@@ -327,6 +331,7 @@ test('i18n: all 9 locales + en-US overrides present, translated, no retired path
       assert.ok(m && m[1].trim(), `${loc}: missing ${k}`);
       assert.equal(RETIRED.test(m[1]), false, `${loc} ${k} must not name retired settings paths`);
       if (k === 'chat.model.cliNote') assert.match(m[1], /\{account\}/, `${loc} chat.model.cliNote keeps {account} placeholder`);
+      if (k === 'chat.model.signInRow') assert.match(m[1], /\{names\}/, `${loc} chat.model.signInRow keeps {names} placeholder`);
     }
   }
   const us = fs.readFileSync(path.join(root, 'src/v2/i18n/chat/en-US.ts'), 'utf8');
@@ -706,7 +711,7 @@ test('copy audit: zero chat.model.provider or "Where the model runs" references 
   }
   const locales = ['en-GB', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE'];
   const enText = fs.readFileSync(path.join(srcRoot, 'v2/i18n/engine/en-GB.ts'), 'utf8').match(/"ai\.cli\.useInProject": "([^"]+)"/)?.[1];
-  assert.equal(enText, "You're signed in. Pick {account} from the model button in any chat.");
+  assert.equal(enText, "You're signed in. Open a project and pick {account} from the model button.");
   for (const loc of locales) {
     const body = fs.readFileSync(path.join(srcRoot, `v2/i18n/engine/${loc}.ts`), 'utf8');
     const val = body.match(/"ai\.cli\.useInProject": "([^"]+)"/)?.[1];
@@ -1001,4 +1006,95 @@ test('T2 r3 H1, M3, L4: my-proxy-cli hosted provider, connected-only gpt1 pre-#4
     { id: 'default', label: 'Local', isDefault: true, managed: true },
     { id: 'gpt1', label: 'ChatGPT', kind: 'chatgpt-oauth', enabled: true, connection: 'disconnected' },
   ], 'gpt1'), true, 'M3: disconnected gpt1 does not hide This chat');
+});
+
+
+test('#4137: unsigned subscriptions show compact sign-in row under Auto, open Providers, hide when all 3 signed in, and search filters machines & provider names', async () => {
+  const st = await server.ssrLoadModule('/src/v2/lib/model-picker-state.ts');
+  assert.deepEqual(st.unsignedSubscriptionIds({ providers: [], cliProviders: [] }), ['claude-cli', 'codex-cli', 'gemini-cli']);
+  assert.deepEqual(st.unsignedSubscriptionIds({
+    providers: [{ id: 'claude-cli', kind: 'claude-cli', label: 'Claude', enabled: true }],
+    cliProviders: [{ cli: 'codex', state: 'signed_in' }, { cli: 'agy', state: 'signed_in' }],
+  }), [], 'empty when all three are signed in');
+
+  // 1. Fresh unsigned chat (even when readOnlyFree / perChatModel off): sign-in row visible, live, matches "claude"/"gemini"/"chatgpt", opens #/settings/providers
+  const freshProviders = [{ id: 'default', label: 'Local engine', driver: 'noevia-engine', isDefault: true, managed: true, enabled: true }];
+  await withDom(server, { hash: '#/chat', handler: world({ providers: freshProviders, status: [], cliProviders: [] }).handler }, async (d) => {
+    await openPicker(d, { project: null, onChoose: null });
+    const signInRow = d.q('[data-subscription-signin]');
+    assert.ok(signInRow, 'compact sign-in row appears under Auto before sign-in');
+    assert.equal(signInRow.disabled, false, 'sign-in row is clickable even on read-only free chat');
+    assert.match(signInRow.textContent, /Use your Claude, ChatGPT or Gemini subscription/);
+    assert.match(signInRow.textContent, /Sign in/);
+
+    // Typing "claude", "gemini", "chatgpt" matches the sign-in row and NEVER shows "No models match"
+    const search = d.q('[data-slot="popover-content"] input[type="search"]');
+    for (const term of ['claude', 'gemini', 'chatgpt']) {
+      await d.setValue(search, term);
+      await d.settle(50);
+      assert.ok(d.q('[data-subscription-signin]'), `searching "${term}" matches the sign-in row`);
+      assert.equal(d.q('[data-slot="popover-content"] [role="status"]'), null, `searching "${term}" does not dead-end in No models match`);
+    }
+
+    // Clicking sign-in row navigates via settings route helper to Providers (#/settings/providers)
+    await d.click(d.q('[data-subscription-signin]'));
+    await d.settle(100);
+    assert.equal(d.w.location.hash, '#/settings/providers', 'sign-in row opens Settings at Providers page');
+  });
+
+  // 2. When all three subscriptions are signed in, the sign-in row is hidden
+  const allThreeProviders = [
+    { id: 'default', label: 'Local engine', driver: 'noevia-engine', isDefault: true, managed: true, enabled: true },
+    { id: 'claude-cli', kind: 'claude-cli', label: 'Claude (your subscription)', enabled: true, chatSource: 'cli:claude-cli' },
+    { id: 'codex-cli', kind: 'codex-cli', label: 'ChatGPT via Codex (your subscription)', enabled: true, chatSource: 'cli:codex-cli' },
+    { id: 'gemini-cli', kind: 'gemini-cli', label: 'Gemini (your subscription)', enabled: true, chatSource: 'cli:gemini-cli' },
+  ];
+  await withDom(server, { hash: '#/chat', handler: world({ providers: allThreeProviders, status: [] }).handler }, async (d) => {
+    await openPicker(d, { onChoose: () => {} });
+    assert.equal(d.q('[data-subscription-signin]'), null, 'sign-in row hides when all three subscriptions are signed in');
+    // Searching "gemini" or "chatgpt" matches the signed-in provider rows
+    const search = d.q('[data-slot="popover-content"] input[type="search"]');
+    await d.setValue(search, 'gemini');
+    await d.settle(50);
+    assert.ok(d.q('[data-subscription-row="gemini-cli"]'), 'searching "gemini" matches Gemini subscription row');
+    await d.setValue(search, 'chatgpt');
+    await d.settle(50);
+    assert.ok(d.q('[data-subscription-row="codex-cli"]'), 'searching "chatgpt" matches ChatGPT subscription row');
+  });
+
+  // 3. "On another machine" section respects search (project-default scope)
+  const proj = { id: 'p1', name: 'Desk', goal: '', instructions: '', memories: [], files: [], chats: [], routing: 'auto', model: null, provider: 'default', reasoningEffort: null, createdAt: 1, updatedAt: 1 };
+  const rolesWithRemote = {
+    configured: false,
+    roles: {},
+    machineModels: [
+      { model: 'Synthetic-70B-Remote', machine: { id: 'm2', name: 'Studio Box' } },
+      { model: 'Synthetic-8B-Lab', machine: { id: 'm3', name: 'Lab Mini' } },
+    ],
+  };
+  await withDom(server, { hash: '#/projects/p1', handler: world({ project: proj, providers: freshProviders, status: [], roles: rolesWithRemote }).handler }, async (d) => {
+    await openPicker(d, { project: proj, onChoose: null });
+    assert.equal(d.qa('[data-machine-model]').length, 2, 'both remote machine models shown initially');
+    const search = d.q('[data-slot="popover-content"] input[type="search"]');
+    await d.setValue(search, 'claude');
+    await d.settle(50);
+    assert.equal(d.q('[data-machine-model]'), null, '"On another machine" is filtered out when searching "claude"');
+    assert.ok(d.q('[data-subscription-signin]'), 'sign-in row stays matched when searching "claude"');
+    await d.setValue(search, 'Studio Box');
+    await d.settle(50);
+    const matched = d.qa('[data-machine-model]');
+    assert.equal(matched.length, 1, 'searching remote machine name filters to only the matching machine row');
+    assert.match(matched[0].textContent || '', /Synthetic-70B-Remote/, 'matching remote model stays visible');
+  });
+
+  // 4. All 9 engine locales carry both ai.cli.useInProject (project route) and ai.cli.useInAnyChat (#4133 route)
+  const root = path.join(__dirname, '..', '..');
+  const locales = ['en-GB', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE'];
+  for (const loc of locales) {
+    const src = fs.readFileSync(path.join(root, `src/v2/i18n/engine/${loc}.ts`), 'utf8');
+    for (const k of ['ai.cli.useInProject', 'ai.cli.useInAnyChat']) {
+      const m = new RegExp(`"${k.replace(/\./g, '\\.')}":\\s*"([^"]+)"`).exec(src);
+      assert.ok(m && m[1].includes('{account}'), `engine/${loc}.ts missing ${k} with {account}`);
+    }
+  }
 });

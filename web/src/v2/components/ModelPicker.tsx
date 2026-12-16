@@ -1,5 +1,5 @@
 import { useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { AlertCircle, Bot, Check, ChevronDown, Cloud, Cpu, Eye, Globe, KeyRound, Plug, Plus, Search, Server, Sparkles, Star, type LucideIcon } from 'lucide-react';
+import { AlertCircle, ArrowRight, Bot, Check, ChevronDown, Cloud, Cpu, Eye, Globe, KeyRound, Plug, Plus, Search, Server, Sparkles, Star, type LucideIcon } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { useIsMobile } from '../lib/use-mobile';
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from './ui/popover';
@@ -16,7 +16,7 @@ import { displayNamer, modelDisplayName } from '../../shared/model-display-name'
 import type { InstalledModel, Project, Provider } from '../../shared/types';
 import { plainError } from '../lib/errors';
 import { engineHostName } from '../lib/machines-view';
-import { PICK_WORDS, activeProviderId, cliName, contextChoiceOffered, isCliSource, isKnownCliRowId, machineModels, modelSource, providerPatch, type ModelSource } from '../lib/model-pick';
+import { CODEX_CLI, PICK_WORDS, activeProviderId, cliName, contextChoiceOffered, isCliSource, isKnownCliRowId, machineModels, modelSource, providerPatch, type ModelSource } from '../lib/model-pick';
 import { AUTO_CHOICE, chipName, isExternalSource, modelChoice, roleChoice, sourceChoice, type ChatModelChoice } from '../lib/chat-model-choice';
 import { groupModels, matchesQuery, tierModel } from '../lib/model-tiers';
 import {
@@ -28,6 +28,7 @@ import {
   providerIconKey,
   readFavoriteModels,
   toggleFavoriteModel,
+  unsignedSubscriptionIds,
   writeFavoriteModels,
   type RailFilter,
   type RailProviderEntry,
@@ -225,22 +226,26 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   }, [isMobile]);
 
   useEffect(() => {
-    if (readOnlyFree) return;
     let live = true;
     const needProviders = !!project || aiPane;
-    const needStatus = aiPane;
-    Promise.all([
-      needProviders ? fetchProviders().catch(() => ({ providers: [] as Provider[] })) : Promise.resolve({ providers: [] as Provider[] }),
-      needStatus ? fetchProviderStatus().catch(() => ({ providers: [] as ProviderStatusEntry[] })) : Promise.resolve({ providers: [] as ProviderStatusEntry[] }),
-      needStatus ? fetchCliProviders().catch(() => [] as CliProvider[]) : Promise.resolve([] as CliProvider[]),
-    ]).then(([p, st, cli]) => {
-      if (!live) return;
-      setProviders(p.providers ?? []);
-      setProviderStatus(st.providers ?? []);
-      setCliProviders(cli);
-    }).catch(() => undefined);
-    fetchAutoRoles().then((r) => { if (live) setRoles(r); }).catch(() => undefined);
-    if (project && isAdmin) fetchMachines().then((r) => { if (live) setEngineHost(engineHostName(r)); }).catch(() => undefined);
+    const needStatus = aiPane && !readOnlyFree;
+    const needCli = aiPane;
+    if (needProviders || needStatus || needCli) {
+      Promise.all([
+        needProviders ? fetchProviders().catch(() => ({ providers: [] as Provider[] })) : Promise.resolve({ providers: [] as Provider[] }),
+        needStatus ? fetchProviderStatus().catch(() => ({ providers: [] as ProviderStatusEntry[] })) : Promise.resolve({ providers: [] as ProviderStatusEntry[] }),
+        needCli ? fetchCliProviders().catch(() => [] as CliProvider[]) : Promise.resolve([] as CliProvider[]),
+      ]).then(([p, st, cli]) => {
+        if (!live) return;
+        setProviders(p.providers ?? []);
+        setProviderStatus(st.providers ?? []);
+        setCliProviders(cli);
+      }).catch(() => undefined);
+    }
+    if (!readOnlyFree) {
+      fetchAutoRoles().then((r) => { if (live) setRoles(r); }).catch(() => undefined);
+      if (project && isAdmin) fetchMachines().then((r) => { if (live) setEngineHost(engineHostName(r)); }).catch(() => undefined);
+    }
     return () => { live = false; };
   }, [readOnlyFree, project, aiPane, isAdmin]);
 
@@ -447,16 +452,46 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   const roleOn = (r: { id: string; model: string }) => chosenRole === r.id && chosenLocalOrLegacy === r.model;
   const stopRole = roleList.find(roleOn)?.id ?? null;
 
+  // #4137: compact sign-in row under Auto when at least one of the three subscription accounts is not signed in.
+  const unsignedIds = useMemo(
+    () => (includeCloud || aiPane ? unsignedSubscriptionIds({ providers, cliProviders }) : []),
+    [includeCloud, aiPane, providers, cliProviders],
+  );
+  const signInTitle = useMemo(() => {
+    const names = unsignedIds.map((id) => cliName(id) ?? id);
+    if (names.length === 0) return '';
+    const joined = names.length === 1
+      ? names[0]
+      : names.length === 2
+        ? `${names[0]} ${t('chat.model.signInOr')} ${names[1]}`
+        : `${names.slice(0, -1).join(', ')} ${t('chat.model.signInOr')} ${names[names.length - 1]}`;
+    return t('chat.model.signInRow', { names: joined });
+  }, [unsignedIds, t]);
+  const signInHaystack = useMemo(() => {
+    if (!unsignedIds.length) return '';
+    const extra = unsignedIds.flatMap((id) => [
+      id,
+      cliName(id) ?? '',
+      ...(id === CODEX_CLI ? ['chatgpt', 'codex'] : []),
+    ]);
+    return `${signInTitle} ${t('chat.model.signInAction')} ${extra.join(' ')}`.toLowerCase();
+  }, [unsignedIds, signInTitle, t]);
+  const showSignInRow = unsignedIds.length > 0
+    && (railFilter === 'all' || (!!q && railFilter !== 'favorites'))
+    && (!q || signInHaystack.includes(q));
+
+  const localProviderHaystack = `${engineHost ?? ''} ${t('chat.model.railLocal')}`.toLowerCase();
   const localVisible = useMemo(() => {
     if (!models) return [];
     if (railFilter !== 'all' && railFilter !== 'local' && railFilter !== 'favorites') return [];
+    const providerHit = !!q && localProviderHaystack.includes(q);
     return groupModels(models).flatMap((g) => g.rows.map((r) => r.model)).filter((m) => {
       if (railFilter === 'favorites' && !favorites.includes(m.name)) return false;
       const tiered = tierModel(m);
       if (tiered.tier === 'system' && !q && chosenLocalOrLegacy !== m.name) return false;
-      return matchesQuery(m, labelFor(m.name), query);
+      return providerHit || matchesQuery(m, labelFor(m.name), query);
     });
-  }, [models, railFilter, favorites, q, chosenLocalOrLegacy, labelFor, query]);
+  }, [models, railFilter, favorites, q, chosenLocalOrLegacy, labelFor, query, localProviderHaystack]);
 
   const cloudFiltered = useMemo(() => {
     if (railFilter === 'local') return [];
@@ -466,7 +501,8 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
         ...g,
         models: g.models.filter((m) => {
           if (railFilter === 'favorites' && !favorites.includes(m.id)) return false;
-          return !q || `${m.name} ${g.label}`.toLowerCase().includes(q);
+          const hay = `${m.name} ${m.wireModel} ${g.label} ${g.providerId} ${cliName(g.providerId) ?? ''}`.toLowerCase();
+          return !q || hay.includes(q);
         }),
       }))
       .filter((g) => g.models.length > 0);
@@ -479,9 +515,30 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     if (railFilter === 'favorites') return [];
     return unavailable.filter((u) => {
       if (railFilter !== 'all' && u.providerId !== railFilter) return false;
-      return !q || `${u.name} ${u.providerLabel} ${u.reason}`.toLowerCase().includes(q);
+      const hay = `${u.name} ${u.providerLabel} ${u.providerId} ${cliName(u.providerId) ?? ''} ${u.reason}`.toLowerCase();
+      return !q || hay.includes(q);
     });
   }, [unavailable, railFilter, q]);
+
+  const otherMachinesVisible = useMemo(() => {
+    if (!q) return otherMachines;
+    return otherMachines.filter((m) => `${m.model} ${modelDisplayName(m.model)} ${m.machine.name} ${PICK_WORDS.machine}`.toLowerCase().includes(q));
+  }, [otherMachines, q]);
+
+  // Signed-in account providers (such as ChatGPT OAuth) whose models load lazily via AccountModels when focused:
+  // surface a matching jump row when the person searches for that provider name from the All view.
+  const accountSearchMatches = useMemo(() => {
+    if (!q || railFilter !== 'all' || !includeCloud) return [];
+    const inCloud = new Set(cloudFiltered.map((g) => g.providerId));
+    const inUnavail = new Set(unavailableVisible.map((u) => u.providerId));
+    return providers.filter((p) => {
+      if (p.enabled === false || p.kind !== 'chatgpt-oauth') return false;
+      if (inCloud.has(p.id) || inUnavail.has(p.id)) return false;
+      const hasChatSrc = !!(p.chatSource || providerStatus.find((st) => st.id === p.id)?.chatSource);
+      if (effectiveScope !== 'project' && !hasChatSrc) return false;
+      return `${p.label} ${p.id} chatgpt`.toLowerCase().includes(q);
+    });
+  }, [q, railFilter, includeCloud, cloudFiltered, unavailableVisible, providers, providerStatus, effectiveScope]);
 
   // Special provider-scoped inline panels (ChatGPT OAuth account models or hosted manual model ID input)
   // shown when filtered to that provider in project-default scope, or when already on that provider on project home.
@@ -606,7 +663,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     }
     const keys = ['ArrowDown', 'ArrowUp', 'Home', 'End'];
     if (!keys.includes(e.key)) return;
-    const selector = useMenuRoles ? '[role="menuitemradio"], [role="menuitem"]' : '[data-model-row]';
+    const selector = useMenuRoles ? '[role="menuitemradio"], [role="menuitem"]' : '[data-model-row], [data-subscription-signin], [data-account-search], [data-machine-model]';
     const items = Array.from(e.currentTarget.querySelectorAll<HTMLElement>(selector));
     const rowEl = active?.closest('[data-model-row-group]')?.querySelector<HTMLElement>(selector) ?? active;
     const at = items.indexOf(rowEl as HTMLElement);
@@ -623,6 +680,11 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   const openManageProviders = () => {
     onDone();
     openSettingsPage('accounts-ai');
+  };
+
+  const openSignInProviders = () => {
+    onDone();
+    openSettingsPage('Providers');
   };
 
   // Roving tabindex stop inside menu mode.
@@ -649,13 +711,18 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   );
   const rowWrap = 'group flex items-center gap-0.5 rounded-md hover:bg-hover focus-within:bg-hover';
 
+  const showOtherMachines = !!project && effectiveScope === 'project' && (railFilter === 'all' || railFilter === 'local') && otherMachinesVisible.length > 0;
+
   const nothingMatched = !showAuto
+    && !showSignInRow
+    && accountSearchMatches.length === 0
     && roleList.length === 0
     && subCloudList.length === 0
     && localVisible.length === 0
     && apiCloudList.length === 0
     && !showAccountPanel
     && !showHostedPanel
+    && !showOtherMachines
     && unavailableVisible.length === 0;
 
   const searchBox = (
@@ -668,10 +735,10 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
         onChange={(e) => setQuery(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === 'ArrowDown') {
-            const first = e.currentTarget.closest('[data-model-picker-center]')?.querySelector<HTMLElement>('[role="menuitemradio"], [role="menuitem"], [data-model-row]');
+            const first = e.currentTarget.closest('[data-model-picker-center]')?.querySelector<HTMLElement>('[role="menuitemradio"], [role="menuitem"], [data-model-row], [data-subscription-signin], [data-account-search], [data-machine-model]');
             if (first) { e.preventDefault(); first.focus(); }
           } else if (e.key === 'Enter' && query.trim()) {
-            const first = e.currentTarget.closest('[data-model-picker-center]')?.querySelector<HTMLElement>('[role="menuitemradio"]:not([disabled]), [data-model-row]:not([disabled])');
+            const first = e.currentTarget.closest('[data-model-picker-center]')?.querySelector<HTMLElement>('[role="menuitemradio"]:not([disabled]), [role="menuitem"]:not([disabled]), [data-model-row]:not([disabled]), [data-subscription-signin]:not([disabled]), [data-account-search]:not([disabled]), [data-machine-model]:not([disabled])');
             if (first) { e.preventDefault(); first.click(); }
           }
         }}
@@ -814,6 +881,48 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
           </div>
         )}
 
+        {showSignInRow && (
+          <div role={useMenuRoles ? 'none' : undefined} data-model-row-group className={cn(rowWrap, isMobile ? 'my-1' : 'my-0.5')}>
+            <button
+              type="button"
+              role={useMenuRoles ? 'menuitem' : undefined}
+              data-subscription-signin=""
+              tabIndex={useMenuRoles ? (autoHasTabStop && !showAuto && firstFallbackId === null ? 0 : -1) : undefined}
+              onClick={openSignInProviders}
+              title={`${signInTitle} — ${t('chat.model.signInAction')}`}
+              className={cn(rowBtn, 'model-picker-signin-row', isMobile ? 'py-1.5' : 'py-1')}
+            >
+              <Sparkles aria-hidden strokeWidth={1.75} className="size-4 shrink-0 text-brand" />
+              <span className="min-w-0 flex-1 line-clamp-2 text-xs leading-snug font-medium text-fg">{signInTitle}</span>
+              <span className="model-picker-signin-cta inline-flex shrink-0 items-center gap-1 rounded-sm px-1.5 py-0.5 text-xs font-semibold text-fg">
+                <span>{t('chat.model.signInAction')}</span>
+                <ArrowRight aria-hidden className="size-3 shrink-0 text-brand" />
+              </span>
+            </button>
+          </div>
+        )}
+
+        {accountSearchMatches.map((p) => (
+          <div key={`acct-${p.id}`} role={useMenuRoles ? 'none' : undefined} data-model-row-group className={rowWrap}>
+            <button
+              type="button"
+              role={useMenuRoles ? 'menuitem' : undefined}
+              data-account-search={p.id}
+              tabIndex={useMenuRoles ? -1 : undefined}
+              onClick={() => { setRailFilter(p.id); setQuery(''); }}
+              title={`${p.label} — ${t('chat.model.showProviderModels')}`}
+              className={rowBtn}
+            >
+              <ProviderMark icon={providerIconKey(p)} />
+              <span className="min-w-0 flex-1 truncate text-sm text-fg">{p.label}</span>
+              <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-brand">
+                <span>{t('chat.model.showProviderModels')}</span>
+                <ArrowRight aria-hidden className="size-3 shrink-0" />
+              </span>
+            </button>
+          </div>
+        ))}
+
         {subCloudList.length > 0 && (
           <div role="group" aria-label={t('chat.model.subscriptions')} data-model-subscriptions className="flex flex-col gap-0.5 pt-0.5">
             {subCloudList.flatMap((g) => g.models.map((m) => renderCloudRow(g, m)))}
@@ -937,9 +1046,9 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
         />
       )}
 
-      {project && effectiveScope === 'project' && (railFilter === 'all' || railFilter === 'local') && (
+      {showOtherMachines && project && (
         <MachineModelRows
-          rows={otherMachines}
+          rows={otherMachinesVisible}
           project={project}
           busy={busy}
           onPick={(m) => void save(projectSource !== 'local' ? { provider: localProviderId, routing: 'manual', model: m } : { routing: 'manual', model: m }, true)}
