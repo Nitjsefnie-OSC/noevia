@@ -320,6 +320,7 @@ export const PT_BR_AGENTS: Record<AgentsKey, string> = {
   "agents.run.toolFailed": "Falhou",
   "agents.run.toolRunning": "Executando",
   "agents.run.attachmentsTitle": "Anexos",
+  "agents.run.actionError": "Não foi possível atualizar esta tarefa.",
   "agents.home.usage": "Uso de hoje",
   "agents.home.sectionRecent": "Recentes",
   "agents.home.personasBody": "Papéis prontos com os quais você pode iniciar uma conversa.",

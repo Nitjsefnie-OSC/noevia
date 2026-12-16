@@ -66,14 +66,16 @@ export type RunSteerResponse =
   | { steerable: false; reason: 'past_steerable_point' | 'not_active' | 'not_steerable' | 'unknown' };
 
 export const DIARY_HIDDEN_PLACEHOLDER = 'Diary (hidden)';
+export const MAX_STEER_CHARS = 2048;
 
-const SENSITIVE_KEY_RE = /^(api[_-]?key|x-api-key|access_token|refresh_token|auth_token|id_token|token|password|passwd|secret|client_secret|private_key|authorization|cookie|set-cookie)$/i;
+const REDACT_SCAN_MAX_CHARS = 4096;
+const SENSITIVE_KEY_RE = /^(api[_-]?key|apikey|x-api-key|access_token|refresh_token|auth_token|id_token|token|password|passwd|secret|client_secret|private_key|authorization|cookie|set-cookie)$/i;
 const SECRET_PREFIX_RE = /^(sk-[a-zA-Z0-9_-]{7,}|gh[pous]_[a-zA-Z0-9]{6,}|github_pat_[a-zA-Z0-9_]{6,}|xox[bpas]-[a-zA-Z0-9-]{6,}|AKIA[0-9A-Z]{16}|ngr1\.[^\s,;]+)$/;
 
 function touchesDiary(tool: string | null, arg: string | null): boolean {
-  const t = (tool ?? '').toLowerCase();
+  const t = (tool ?? '').slice(0, 256).toLowerCase();
   if (t.includes('diary')) return true;
-  const a = (arg ?? '').toLowerCase();
+  const a = (arg ?? '').slice(0, REDACT_SCAN_MAX_CHARS).toLowerCase();
   return (
     a.includes('/var/lib/noevia-diary')
     || a.includes('noevia-diary')
@@ -87,13 +89,165 @@ function stripTrimPunct(s: string): string {
   return s.replace(/^["'{[(),;]+|["'}\]),;]+$/g, '');
 }
 
+function hasUnclosedQuote(v: string): string | null {
+  if (v.length === 0) return null;
+  const q = v[0];
+  if (q !== '"' && q !== "'") return null;
+  return v.indexOf(q, 1) === -1 ? q : null;
+}
+
+interface RedactState {
+  redactNext: boolean;
+  redactUntilQuote: string | null;
+}
+
+function redactKvAtom(atom: string, state: RedactState): string {
+  const eq = atom.indexOf('=');
+  if (eq > 0) {
+    const k = atom.slice(0, eq);
+    const v = atom.slice(eq + 1);
+    const qIdx = k.indexOf('?');
+    const kParam = qIdx >= 0 ? k.slice(qIdx + 1) : k;
+    if (SENSITIVE_KEY_RE.test(stripTrimPunct(kParam)) || SECRET_PREFIX_RE.test(stripTrimPunct(v))) {
+      const openQ = hasUnclosedQuote(v);
+      if (openQ) state.redactUntilQuote = openQ;
+      return `${k}=[redacted]`;
+    }
+  }
+  const colon = atom.indexOf(':');
+  if (colon > 0) {
+    const k = atom.slice(0, colon);
+    const v = atom.slice(colon + 1);
+    if (SENSITIVE_KEY_RE.test(stripTrimPunct(k))) {
+      const vLow = stripTrimPunct(v).toLowerCase();
+      const openQ = hasUnclosedQuote(v);
+      if (openQ) {
+        state.redactUntilQuote = openQ;
+        return `${k}:[redacted]`;
+      }
+      if (!v || vLow === 'bearer' || vLow === 'basic') {
+        state.redactNext = true;
+        return !v ? `${k}:` : `${k}:[redacted]`;
+      }
+      return `${k}:[redacted]`;
+    }
+    if (SECRET_PREFIX_RE.test(stripTrimPunct(v))) {
+      return `${k}:[redacted]`;
+    }
+    if (v.includes(':') || v.includes('=')) {
+      return `${k}:${redactKvAtom(v, state)}`;
+    }
+  }
+  if (SECRET_PREFIX_RE.test(stripTrimPunct(atom))) {
+    return '[redacted]';
+  }
+  return atom;
+}
+
+function redactPlainToken(tok: string, state: RedactState): string {
+  const commaParts: string[] = [];
+  for (const cseg of tok.split(',')) {
+    const ampParts: string[] = [];
+    for (const aseg of cseg.split('&')) {
+      const semiParts: string[] = [];
+      for (const sseg of aseg.split(';')) {
+        semiParts.push(redactKvAtom(sseg, state));
+      }
+      ampParts.push(semiParts.join(';'));
+    }
+    commaParts.push(ampParts.join('&'));
+  }
+  return commaParts.join(',');
+}
+
+function redactPlainSegment(raw: string): string {
+  if (raw.includes('-----BEGIN ') && raw.includes('PRIVATE KEY-----')) {
+    return '[redacted]';
+  }
+  const cleaned = raw.replace(/[\u0000-\u001F\u007F]/g, ' ');
+  const out: string[] = [];
+  const state: RedactState = { redactNext: false, redactUntilQuote: null };
+  for (const tok of cleaned.split(/\s+/).filter(Boolean)) {
+    if (state.redactUntilQuote !== null) {
+      const closeIdx = tok.indexOf(state.redactUntilQuote);
+      if (closeIdx === -1) {
+        continue;
+      }
+      state.redactUntilQuote = null;
+      const tail = tok.slice(closeIdx + 1);
+      if (tail && tail !== '}' && tail !== ']' && tail !== ',' && tail !== ';') {
+        out.push(redactPlainToken(tail, state));
+      }
+      continue;
+    }
+    const bare = stripTrimPunct(tok).toLowerCase();
+    if (bare === 'bearer' || bare === 'basic') {
+      out.push(tok);
+      state.redactNext = true;
+      continue;
+    }
+    if (state.redactNext) {
+      const suffix = tok.endsWith('"') ? '"' : '';
+      out.push(`[redacted]${suffix}`);
+      state.redactNext = false;
+      continue;
+    }
+    out.push(redactPlainToken(tok, state));
+  }
+  return out.join(' ');
+}
+
+function redactJsonValue(val: unknown): unknown {
+  if (Array.isArray(val)) {
+    return val.map((item) => redactJsonValue(item));
+  }
+  if (val && typeof val === 'object') {
+    const obj = val as Record<string, unknown>;
+    const next: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(obj)) {
+      next[k] = SENSITIVE_KEY_RE.test(stripTrimPunct(k)) ? '[redacted]' : redactJsonValue(v);
+    }
+    return next;
+  }
+  if (typeof val === 'string') {
+    return redactPlainSegment(val);
+  }
+  return val;
+}
+
+function findBalancedJsonEnd(s: string, start: number): number {
+  const open = s[start];
+  const close = open === '{' ? '}' : open === '[' ? ']' : '';
+  if (!close) return -1;
+  let depth = 0;
+  let inStr = false;
+  let escaped = false;
+  for (let i = start; i < s.length; i += 1) {
+    const ch = s[i];
+    if (inStr) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') inStr = true;
+    else if (ch === open) depth += 1;
+    else if (ch === close) {
+      depth -= 1;
+      if (depth === 0) return i + 1;
+    }
+  }
+  return -1;
+}
+
 /** Client-side defense-in-depth redaction mirroring server-side `redact_tool_arg`. */
 export function redactClientToolDisplay(
   tool: string | null,
   arg: string | null,
   diaryHidden = false,
 ): { tool: string; arg: string | null; diaryHidden: boolean } {
-  if (diaryHidden || touchesDiary(tool, arg)) {
+  const boundedArg = arg === null ? null : arg.slice(0, REDACT_SCAN_MAX_CHARS);
+  if (diaryHidden || touchesDiary(tool, boundedArg)) {
     return {
       tool: DIARY_HIDDEN_PLACEHOLDER,
       arg: DIARY_HIDDEN_PLACEHOLDER,
@@ -101,63 +255,56 @@ export function redactClientToolDisplay(
     };
   }
   const safeTool = (tool ?? 'tool').trim() || 'tool';
-  if (!arg) return { tool: safeTool, arg: null, diaryHidden: false };
-  if (arg.includes('-----BEGIN ') && arg.includes('PRIVATE KEY-----')) {
+  if (!boundedArg) return { tool: safeTool, arg: null, diaryHidden: false };
+  if (boundedArg.includes('-----BEGIN ') && boundedArg.includes('PRIVATE KEY-----')) {
     return { tool: safeTool, arg: '[redacted]', diaryHidden: false };
   }
-  const cleaned = arg.replace(/[\u0000-\u001F\u007F]/g, ' ');
-  const out: string[] = [];
-  let redactNext = false;
-  for (const tok of cleaned.split(/\s+/).filter(Boolean)) {
-    const bare = stripTrimPunct(tok).toLowerCase();
-    if (bare === 'bearer' || bare === 'basic') {
-      out.push(tok);
-      redactNext = true;
-      continue;
+  const trimmed = boundedArg.trim();
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      return {
+        tool: safeTool,
+        arg: JSON.stringify(redactJsonValue(parsed)).slice(0, 320),
+        diaryHidden: false,
+      };
+    } catch {
+      // Fall through to embedded JSON / plain-text scanning.
     }
-    if (redactNext) {
-      out.push('[redacted]');
-      redactNext = false;
-      continue;
-    }
-    const subParts: string[] = [];
-    for (const seg of tok.split(',')) {
-      const eq = seg.indexOf('=');
-      if (eq > 0) {
-        const k = seg.slice(0, eq);
-        const v = seg.slice(eq + 1);
-        if (SENSITIVE_KEY_RE.test(stripTrimPunct(k)) || SECRET_PREFIX_RE.test(stripTrimPunct(v))) {
-          subParts.push(`${k}=[redacted]`);
-          continue;
-        }
-      }
-      const colon = seg.indexOf(':');
-      if (colon > 0) {
-        const k = seg.slice(0, colon);
-        const v = seg.slice(colon + 1);
-        if (SENSITIVE_KEY_RE.test(stripTrimPunct(k))) {
-          if (!v) {
-            subParts.push(`${k}:`);
-            redactNext = true;
-          } else {
-            subParts.push(`${k}:[redacted]`);
-          }
-          continue;
-        }
-        if (SECRET_PREFIX_RE.test(stripTrimPunct(v))) {
-          subParts.push(`${k}:[redacted]`);
-          continue;
-        }
-      }
-      if (SECRET_PREFIX_RE.test(stripTrimPunct(seg))) {
-        subParts.push('[redacted]');
-        continue;
-      }
-      subParts.push(seg);
-    }
-    out.push(subParts.join(','));
   }
-  return { tool: safeTool, arg: out.join(' ').slice(0, 320), diaryHidden: false };
+  const chunks: string[] = [];
+  let cursor = 0;
+  while (cursor < boundedArg.length) {
+    let pos = -1;
+    for (let i = cursor; i < boundedArg.length; i += 1) {
+      if (boundedArg[i] === '{' || boundedArg[i] === '[') {
+        pos = i;
+        break;
+      }
+    }
+    if (pos === -1) {
+      const tail = boundedArg.slice(cursor).trim();
+      if (tail) chunks.push(redactPlainSegment(tail));
+      break;
+    }
+    const end = findBalancedJsonEnd(boundedArg, pos);
+    if (end !== -1) {
+      try {
+        const parsed: unknown = JSON.parse(boundedArg.slice(pos, end));
+        const prefix = boundedArg.slice(cursor, pos).trim();
+        if (prefix) chunks.push(redactPlainSegment(prefix));
+        chunks.push(JSON.stringify(redactJsonValue(parsed)));
+        cursor = end;
+        continue;
+      } catch {
+        // Not valid JSON at pos; advance one char.
+      }
+    }
+    const seg = boundedArg.slice(cursor, pos + 1).trim();
+    if (seg) chunks.push(redactPlainSegment(seg));
+    cursor = pos + 1;
+  }
+  return { tool: safeTool, arg: chunks.join(' ').trim().slice(0, 320), diaryHidden: false };
 }
 
 export function parseRunOutputs(raw: unknown): RunOutputArtifact[] {

@@ -320,6 +320,7 @@ export const FR_FR_AGENTS: Record<AgentsKey, string> = {
   "agents.run.toolFailed": "Échec",
   "agents.run.toolRunning": "En cours",
   "agents.run.attachmentsTitle": "Pièces jointes",
+  "agents.run.actionError": "Impossible de mettre à jour cette tâche.",
   "agents.home.usage": "Utilisation aujourd'hui",
   "agents.home.sectionRecent": "Récents",
   "agents.home.personasBody": "Des rôles prêts à l’emploi pour démarrer une discussion.",

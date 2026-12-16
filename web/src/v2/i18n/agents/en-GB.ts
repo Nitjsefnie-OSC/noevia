@@ -319,6 +319,7 @@ export const EN_GB_AGENTS = {
   "agents.run.toolFailed": "Failed",
   "agents.run.toolRunning": "Running",
   "agents.run.attachmentsTitle": "Attachments",
+  "agents.run.actionError": "Could not update this task.",
   "agents.home.usage": "Usage today",
   "agents.home.sectionRecent": "Recent",
   "agents.home.personasBody": "Ready-made roles you can start a chat with.",

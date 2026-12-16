@@ -2929,7 +2929,7 @@ http.createServer(async (req, res) => {
       const run = state.agentsRuns.find((r) => r.id === m[1]);
       if (!run) return json({ error: 'not found' }, 404);
       const text = typeof b.text === 'string' ? b.text.trim() : '';
-      if (!text || text.length > 4000) return json({ error: 'bad text', code: 'bad_text' }, 400);
+      if (!text || text.length > 2048) return json({ error: 'bad text', code: 'bad_text' }, 400);
       if (run.kind === 'brief') return json({ steerable: false, reason: 'not_steerable' });
       if (!['queued', 'running'].includes(run.state)) return json({ steerable: false, reason: 'not_active' });
       if (run.pastCutoff) return json({ steerable: false, reason: 'past_steerable_point' });

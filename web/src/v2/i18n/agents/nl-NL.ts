@@ -320,6 +320,7 @@ export const NL_NL_AGENTS: Record<AgentsKey, string> = {
   "agents.run.toolFailed": "Mislukt",
   "agents.run.toolRunning": "Actief",
   "agents.run.attachmentsTitle": "Bijlagen",
+  "agents.run.actionError": "Kon deze taak niet bijwerken.",
   "agents.home.usage": "Gebruik vandaag",
   "agents.home.sectionRecent": "Recent",
   "agents.home.personasBody": "Kant-en-klare rollen waarmee je een gesprek kunt starten.",

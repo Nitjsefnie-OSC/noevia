@@ -41,9 +41,11 @@ async function mountRunDetail(d, props, { withAreas = true } = {}) {
   await d.settle(200);
 }
 
-test('pure model: redactClientToolDisplay masks secrets/keys/tokens and hides Diary touches', async () => {
+test('pure model: redactClientToolDisplay masks nested/compact JSON, multi-word, query strings, huge inputs, and hides Diary touches', async () => {
   await withDom(server, { role: 'admin', hash: '#/agents' }, async (d) => {
     const m = await d.ssr('/src/v2/lib/run-detail-model.ts');
+    assert.equal(m.MAX_STEER_CHARS, 2048);
+
     const sec = m.redactClientToolDisplay(
       'http.get',
       'Authorization: Bearer super_secret_tok {"url":"https://ok","api_key":"sk-proj-secret123456","token":"ghp_abc1234567890"}',
@@ -51,6 +53,35 @@ test('pure model: redactClientToolDisplay masks secrets/keys/tokens and hides Di
     assert.equal(sec.diaryHidden, false);
     assert.doesNotMatch(sec.arg, /super_secret_tok|sk-proj-secret123456|ghp_abc1234567890/);
     assert.match(sec.arg, /\[redacted\]/);
+
+    // Nested JSON & compact JSON Bearer & multi-word JSON values
+    const nested = m.redactClientToolDisplay(
+      'http.post',
+      '{"auth":{"token":"nested_tok_123","secret":"my super secret phrase"},"config":{"api_key":"sk-proj-nested12345"},"authorization":"Bearer compact_bearer_99"}',
+    );
+    assert.doesNotMatch(nested.arg, /nested_tok_123|my super secret phrase|sk-proj-nested12345|compact_bearer_99/);
+    assert.match(nested.arg, /\[redacted\]/);
+
+    // Truncated / malformed nested JSON with multi-word secret still redacts cleanly
+    const malformed = m.redactClientToolDisplay(
+      'http.post',
+      '{"auth":{"secret":"my super secret phrase","token":"trunc_tok_77"',
+    );
+    assert.doesNotMatch(malformed.arg, /my super secret phrase|trunc_tok_77/);
+
+    // Query strings after & and ?
+    const qs = m.redactClientToolDisplay(
+      'http.get',
+      'https://host.example/path?a=1&token=qs_tok_99&api_key=qs_key_88&ok=yes',
+    );
+    assert.doesNotMatch(qs.arg, /qs_tok_99|qs_key_88/);
+    assert.match(qs.arg, /a=1&token=\[redacted\]&api_key=\[redacted\]&ok=yes/);
+
+    // Huge input (200 KiB) bounded before scanning
+    const huge = `{"auth":{"token":"huge_tok_123"},"pad":"${'x'.repeat(200_000)}"}`;
+    const hugeRes = m.redactClientToolDisplay('http.post', huge);
+    assert.doesNotMatch(hugeRes.arg, /huge_tok_123/);
+    assert.ok(hugeRes.arg.length <= 320);
 
     const pem = m.redactClientToolDisplay('ssh.read', '-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----');
     assert.equal(pem.arg, '[redacted]');
@@ -217,6 +248,7 @@ test('RunDetail mid-run steering queues when steerable and honestly switches to 
     });
 
     await d.waitFor(() => d.q('[data-run-steer-input]'), { what: 'steer input on active steerable run' });
+    assert.equal(d.q('[data-run-steer-input]').getAttribute('maxlength'), '2048', 'steer input enforces shared MAX_STEER_CHARS');
     // 1. First steer succeeds and appears in steer list
     await d.setValue(d.q('[data-run-steer-input]'), 'Prioritize NVMe 1');
     await d.click(d.q('[data-run-steer-send]'));
@@ -229,5 +261,95 @@ test('RunDetail mid-run steering queues when steerable and honestly switches to 
     await d.waitFor(() => d.q('[data-run-steer-closed]'), { what: 'honest past-cutoff notice' });
     assert.equal(d.q('[data-run-steer-form]'), null, 'steer form hides once past cutoff');
     assert.equal(d.qa('[data-run-steer-item]').length, 1, 'refused steer must not be added as queued');
+  });
+});
+
+test('RunDetail surfaces visible role=alert error when cancel or archive fails', async () => {
+  const runId = 'c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6';
+  const handler = (rel, method) => {
+    const p = new URL(rel, 'http://localhost').pathname;
+    if (p === '/api/features') return { flags: { agents: true }, features: [] };
+    if (p === '/api/specialists') return { revision: 1, specialists: [] };
+    if (p === '/api/spaces') return { revision: 1, spaces: [] };
+    if (p === `/api/agents/runs/${runId}` && method === 'GET') {
+      return {
+        id: runId,
+        title: 'Flaky Action Run',
+        channel: 'ops',
+        kind: 'task',
+        state: 'running',
+        archived: false,
+        steerable: false,
+        steers: [],
+        steps: [],
+        tools: [],
+        outputs: [],
+        attachments: [],
+      };
+    }
+    if (p === '/api/agents/audit') return { entries: [] };
+    return undefined;
+  };
+
+  await withDom(server, { role: 'admin', hash: `#/agents/tasks/${runId}`, handler }, async (d) => {
+    await mountRunDetail(d, {
+      id: runId,
+      runs: [{ id: runId, title: 'Flaky Action Run', channel: 'ops', state: 'running', elapsed: '1 s', archived: false }],
+      feedItems: [],
+      loading: false,
+      refresh: async () => {},
+      onOpen: () => {},
+      onCancelRun: async () => { throw new Error('boom'); },
+    });
+
+    const cancelBtn = await d.waitFor(() => d.q('[data-run-detail-cancel]'), { what: 'cancel button' });
+    await d.click(cancelBtn);
+    const alert = await d.waitFor(() => d.q('[data-run-detail-action-error]'), { what: 'visible action error alert' });
+    assert.equal(alert.getAttribute('role'), 'alert');
+    assert.ok(alert.textContent.trim().length > 0);
+  });
+
+  // Archive rejection on a completed run also renders role="alert"
+  const doneRunId = 'd4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1';
+  const doneHandler = (rel, method) => {
+    const p = new URL(rel, 'http://localhost').pathname;
+    if (p === '/api/features') return { flags: { agents: true }, features: [] };
+    if (p === '/api/specialists') return { revision: 1, specialists: [] };
+    if (p === '/api/spaces') return { revision: 1, spaces: [] };
+    if (p === `/api/agents/runs/${doneRunId}` && method === 'GET') {
+      return {
+        id: doneRunId,
+        title: 'Flaky Archive Run',
+        channel: 'ops',
+        kind: 'task',
+        state: 'done',
+        archived: false,
+        steerable: false,
+        steers: [],
+        steps: [],
+        tools: [],
+        outputs: [],
+        attachments: [],
+      };
+    }
+    if (p === '/api/agents/audit') return { entries: [] };
+    return undefined;
+  };
+  await withDom(server, { role: 'admin', hash: `#/agents/tasks/${doneRunId}`, handler: doneHandler }, async (d) => {
+    await mountRunDetail(d, {
+      id: doneRunId,
+      runs: [{ id: doneRunId, title: 'Flaky Archive Run', channel: 'ops', state: 'done', elapsed: '5 s', archived: false }],
+      feedItems: [],
+      loading: false,
+      refresh: async () => {},
+      onOpen: () => {},
+      onArchiveRun: async () => { throw new Error('archive boom'); },
+    });
+
+    const archiveBtn = await d.waitFor(() => d.q('[data-run-detail-archive]'), { what: 'archive button' });
+    await d.click(archiveBtn);
+    const alert = await d.waitFor(() => d.q('[data-run-detail-action-error]'), { what: 'visible archive error alert' });
+    assert.equal(alert.getAttribute('role'), 'alert');
+    assert.ok(alert.textContent.trim().length > 0);
   });
 });

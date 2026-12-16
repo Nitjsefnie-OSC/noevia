@@ -320,6 +320,7 @@ export const DE_DE_AGENTS: Record<AgentsKey, string> = {
   "agents.run.toolFailed": "Fehlgeschlagen",
   "agents.run.toolRunning": "Läuft",
   "agents.run.attachmentsTitle": "Anhänge",
+  "agents.run.actionError": "Diese Aufgabe konnte nicht aktualisiert werden.",
   "agents.home.usage": "Nutzung heute",
   "agents.home.sectionRecent": "Zuletzt",
   "agents.home.personasBody": "Fertige Rollen, mit denen du einen Chat starten kannst.",

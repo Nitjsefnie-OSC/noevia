@@ -572,15 +572,124 @@ fn is_sensitive_key(key: &str) -> bool {
     )
 }
 
-/// Redacts secrets, bearer tokens, keys, and PEM blocks from tool-call arguments/results before
-/// returning them in `GET /api/agents/runs/{id}`.
-pub(crate) fn redact_tool_arg(tool: Option<&str>, arg: Option<&str>) -> Option<String> {
-    if touches_diary(tool, arg) {
-        return Some(DIARY_PLACEHOLDER.to_owned());
+const REDACT_SCAN_MAX_BYTES: usize = 4096;
+
+fn cap_utf8_prefix(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
     }
-    let raw = arg?;
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s.get(..end).unwrap_or(s)
+}
+
+fn has_unclosed_quote(v: &str) -> Option<char> {
+    let mut chars = v.chars();
+    let q = chars.next()?;
+    if q != '"' && q != '\'' {
+        return None;
+    }
+    if chars.any(|c| c == q) {
+        None
+    } else {
+        Some(q)
+    }
+}
+
+fn redact_json_value(v: &mut Value) {
+    match v {
+        Value::Object(map) => {
+            for (k, val) in map.iter_mut() {
+                if is_sensitive_key(k) {
+                    *val = Value::String("[redacted]".to_owned());
+                } else {
+                    redact_json_value(val);
+                }
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr.iter_mut() {
+                redact_json_value(item);
+            }
+        }
+        Value::String(s) => {
+            *s = redact_plain_segment(s);
+        }
+        _ => {}
+    }
+}
+
+fn redact_kv_atom(
+    atom: &str,
+    redact_next: &mut bool,
+    redact_until_quote: &mut Option<char>,
+) -> String {
+    if let Some((k, v)) = atom.split_once('=') {
+        let k_param = k.split_once('?').map_or(k, |(_, param)| param);
+        if is_sensitive_key(k_param) || looks_like_secret_token(v) {
+            if let Some(q) = has_unclosed_quote(v) {
+                *redact_until_quote = Some(q);
+            }
+            return format!("{k}=[redacted]");
+        }
+    }
+    if let Some((k, v)) = atom.split_once(':') {
+        if is_sensitive_key(k) {
+            if let Some(q) = has_unclosed_quote(v) {
+                *redact_until_quote = Some(q);
+                return format!("{k}:[redacted]");
+            }
+            let v_low = v
+                .trim_matches(|c: char| matches!(c, '"' | '\'' | ',' | '}'))
+                .to_ascii_lowercase();
+            if v.is_empty() {
+                *redact_next = true;
+                return format!("{k}:");
+            }
+            if v_low == "bearer" || v_low == "basic" {
+                *redact_next = true;
+                return format!("{k}:[redacted]");
+            }
+            return format!("{k}:[redacted]");
+        }
+        if looks_like_secret_token(v) {
+            return format!("{k}:[redacted]");
+        }
+        if v.contains(':') || v.contains('=') {
+            return format!("{k}:{}", redact_kv_atom(v, redact_next, redact_until_quote));
+        }
+    }
+    if looks_like_secret_token(atom) {
+        return "[redacted]".to_owned();
+    }
+    atom.to_owned()
+}
+
+fn redact_plain_token(
+    tok: &str,
+    redact_next: &mut bool,
+    redact_until_quote: &mut Option<char>,
+) -> String {
+    let mut comma_parts: Vec<String> = Vec::new();
+    for cseg in tok.split(',') {
+        let mut amp_parts: Vec<String> = Vec::new();
+        for aseg in cseg.split('&') {
+            let mut semi_parts: Vec<String> = Vec::new();
+            for sseg in aseg.split(';') {
+                semi_parts.push(redact_kv_atom(sseg, redact_next, redact_until_quote));
+            }
+            amp_parts.push(semi_parts.join(";"));
+        }
+        comma_parts.push(amp_parts.join("&"));
+    }
+    comma_parts.join(",")
+}
+
+fn redact_plain_segment(raw: &str) -> String {
     if raw.contains("-----BEGIN ") && raw.contains("PRIVATE KEY-----") {
-        return Some("[redacted]".to_owned());
+        return "[redacted]".to_owned();
     }
     let cleaned: String = raw
         .chars()
@@ -588,51 +697,161 @@ pub(crate) fn redact_tool_arg(tool: Option<&str>, arg: Option<&str>) -> Option<S
         .collect();
     let mut parts: Vec<String> = Vec::new();
     let mut redact_next = false;
+    let mut redact_until_quote: Option<char> = None;
     for tok in cleaned.split_whitespace() {
-        let low = tok.trim_matches(|c: char| matches!(c, '"' | '\'' | '{' | '}' | ',')).to_ascii_lowercase();
+        if let Some(q) = redact_until_quote {
+            if let Some(idx) = tok.find(q) {
+                redact_until_quote = None;
+                let tail = tok.get(idx + q.len_utf8()..).unwrap_or("");
+                if !tail.is_empty() && !matches!(tail, "}" | "]" | "," | ";") {
+                    parts.push(redact_plain_token(
+                        tail,
+                        &mut redact_next,
+                        &mut redact_until_quote,
+                    ));
+                }
+            }
+            continue;
+        }
+        let stripped = tok.trim_matches(|c: char| {
+            matches!(c, '"' | '\'' | '{' | '}' | '[' | ']' | ',' | ';')
+        });
+        let low = stripped.to_ascii_lowercase();
         if low == "bearer" || low == "basic" {
             parts.push(tok.to_owned());
             redact_next = true;
             continue;
         }
         if redact_next {
-            parts.push("[redacted]".to_owned());
+            let suffix = if tok.ends_with('"') { "\"" } else { "" };
+            parts.push(format!("[redacted]{suffix}"));
             redact_next = false;
             continue;
         }
-        let mut sub_parts: Vec<String> = Vec::new();
-        for seg in tok.split(',') {
-            if let Some((k, v)) = seg.split_once('=') {
-                if is_sensitive_key(k) || looks_like_secret_token(v) {
-                    sub_parts.push(format!("{k}=[redacted]"));
-                    continue;
-                }
-            }
-            if let Some((k, v)) = seg.split_once(':') {
-                if is_sensitive_key(k) {
-                    if v.is_empty() {
-                        sub_parts.push(format!("{k}:"));
-                        redact_next = true;
-                    } else {
-                        sub_parts.push(format!("{k}:[redacted]"));
-                    }
-                    continue;
-                }
-                if looks_like_secret_token(v) {
-                    sub_parts.push(format!("{k}:[redacted]"));
-                    continue;
-                }
-            }
-            if looks_like_secret_token(seg) {
-                sub_parts.push("[redacted]".to_owned());
-                continue;
-            }
-            sub_parts.push(seg.to_owned());
-        }
-        parts.push(sub_parts.join(","));
+        parts.push(redact_plain_token(
+            tok,
+            &mut redact_next,
+            &mut redact_until_quote,
+        ));
     }
-    let joined = parts.join(" ");
-    let truncated: String = joined.chars().take(320).collect();
+    parts.join(" ")
+}
+
+/// Finds the end byte index (exclusive) of a balanced JSON object/array starting at `start`.
+fn find_balanced_json_end(s: &str, start: usize) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let open = *bytes.get(start)?;
+    let close = match open {
+        b'{' => b'}',
+        b'[' => b']',
+        _ => return None,
+    };
+    let mut depth: usize = 0;
+    let mut in_str = false;
+    let mut escaped = false;
+    for (rel, &b) in bytes.get(start..)?.iter().enumerate() {
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            continue;
+        }
+        if b == b'"' {
+            in_str = true;
+        } else if b == open {
+            depth = depth.saturating_add(1);
+        } else if b == close {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                return Some(start + rel + 1);
+            }
+        }
+    }
+    None
+}
+
+/// Redacts secrets, nested/compact JSON keys, query-string secrets, bearer tokens, and PEM blocks
+/// from tool-call arguments/results before returning them in `GET /api/agents/runs/{id}`.
+/// Input is capped to `REDACT_SCAN_MAX_BYTES` on a UTF-8 char boundary BEFORE any lowercasing,
+/// copying, or JSON parsing.
+pub(crate) fn redact_tool_arg(tool: Option<&str>, arg: Option<&str>) -> Option<String> {
+    let bounded_arg = arg.map(|s| cap_utf8_prefix(s, REDACT_SCAN_MAX_BYTES));
+    if touches_diary(tool, bounded_arg) {
+        return Some(DIARY_PLACEHOLDER.to_owned());
+    }
+    let raw = bounded_arg?;
+    if raw.contains("-----BEGIN ") && raw.contains("PRIVATE KEY-----") {
+        return Some("[redacted]".to_owned());
+    }
+    // Fast path: whole input is JSON.
+    let trimmed = raw.trim();
+    if trimmed.starts_with('{') || trimmed.starts_with('[') {
+        if let Ok(mut val) = serde_json::from_str::<Value>(trimmed) {
+            redact_json_value(&mut val);
+            if let Ok(out) = serde_json::to_string(&val) {
+                return Some(out.chars().take(320).collect());
+            }
+        }
+    }
+    // Scan for JSON objects/arrays embedded inside plain text.
+    let mut out = String::new();
+    let mut cursor = 0usize;
+    let bytes = raw.as_bytes();
+    while cursor < bytes.len() {
+        let next_json = bytes
+            .get(cursor..)
+            .and_then(|slice| slice.iter().position(|&b| b == b'{' || b == b'['))
+            .map(|p| cursor + p);
+        let Some(pos) = next_json else {
+            let tail = raw.get(cursor..).unwrap_or("");
+            if !tail.is_empty() {
+                if !out.is_empty() {
+                    out.push(' ');
+                }
+                out.push_str(&redact_plain_segment(tail));
+            }
+            break;
+        };
+        if let Some(end) = find_balanced_json_end(raw, pos) {
+            if let Some(slice) = raw.get(pos..end) {
+                if let Ok(mut val) = serde_json::from_str::<Value>(slice) {
+                let prefix = raw.get(cursor..pos).unwrap_or("").trim();
+                if !prefix.is_empty() {
+                    if !out.is_empty() {
+                        out.push(' ');
+                    }
+                    out.push_str(&redact_plain_segment(prefix));
+                }
+                redact_json_value(&mut val);
+                if let Ok(s) = serde_json::to_string(&val) {
+                    if !out.is_empty() {
+                        out.push(' ');
+                    }
+                    out.push_str(&s);
+                }
+                cursor = end;
+                continue;
+                }
+            }
+        }
+        let mut next = pos + 1;
+        while next < raw.len() && !raw.is_char_boundary(next) {
+            next += 1;
+        }
+        let seg = raw.get(cursor..next).unwrap_or("");
+        if !seg.trim().is_empty() {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(&redact_plain_segment(seg));
+        }
+        cursor = next;
+    }
+    let truncated: String = out.trim().chars().take(320).collect();
     Some(truncated)
 }
 
@@ -700,8 +919,8 @@ fn list_attachments_meta(svc: &Service, run_id: &str) -> Vec<Value> {
     let mut items: Vec<Value> = Vec::new();
     if let Ok(rd) = std::fs::read_dir(&dir) {
         for entry in rd.flatten() {
-            if let Ok(meta) = entry.metadata() {
-                if meta.is_file() {
+            if let Ok(meta) = std::fs::symlink_metadata(entry.path()) {
+                if meta.file_type().is_file() {
                     if let Some(name) = entry.file_name().to_str() {
                         items.push(json!({"name": name, "bytes": meta.len()}));
                     }
@@ -827,7 +1046,9 @@ async fn run_output_download(
     let Some((meta, bytes)) = loaded else {
         return Err(Box::new(not_found()));
     };
-    let content_type = format!("{}; charset=utf-8", meta.mime_type);
+    let safe_mime = crate::agents_runner::output_mime_type(&meta.name)
+        .ok_or_else(|| Box::new(bad("Output filename is not allowed.", "bad_output_name")))?;
+    let content_type = format!("{safe_mime}; charset=utf-8");
     let disposition = format!("attachment; filename=\"{}\"", meta.name);
     let resp = Response::builder()
         .status(StatusCode::OK)
@@ -848,22 +1069,34 @@ async fn run_steer(svc: Arc<Service>, user: String, id: String, body: Body) -> A
     if !server_agents::id_shaped(&id) {
         return Err(Box::new(not_found()));
     }
+    // Check run ownership FIRST before body validation or load_task_spec so non-owners get 404 even on empty/invalid body.
+    let s_own = Arc::clone(&svc);
+    let u_own = user.clone();
+    let rid_own = id.clone();
+    let Some(run_row) = blocking(move || s_own.store.run(&u_own, &rid_own)).await? else {
+        return Err(Box::new(not_found()));
+    };
+
     let o = object(body).await?;
     let text = o
         .get("text")
         .and_then(Value::as_str)
         .map(str::trim)
         .unwrap_or("");
-    if text.is_empty() || text.chars().count() > 4000 {
+    if text.is_empty() || text.chars().count() > crate::agents_runner::MAX_STEER_CHARS {
         return Err(Box::new(bad(
-            "Steer text must be between 1 and 4000 characters.",
+            "Steer text must be between 1 and 2048 characters.",
             "bad_text",
         )));
     }
+    if run_row.kind != "task" {
+        return Ok(ok(json!({
+            "steerable": false,
+            "reason": "not_steerable",
+        })));
+    }
     let text_owned = text.to_owned();
     let now = identity::now_ms();
-    let s = Arc::clone(&svc);
-    let rid = id.clone();
     let spec = tokio::task::spawn_blocking({
         let s_io = Arc::clone(&svc);
         let rid_io = id.clone();
@@ -879,13 +1112,14 @@ async fn run_steer(svc: Arc<Service>, user: String, id: String, body: Body) -> A
         Queued(server_agents::ChannelSteer),
     }
 
+    let s = Arc::clone(&svc);
+    let u_q = user.clone();
+    let rid = id.clone();
     let outcome = blocking(move || {
-        let Some(run_row) = s.store.run(&user, &rid)? else {
+        // Re-check ownership in the steer transaction path.
+        let Some(run_row) = s.store.run(&u_q, &rid)? else {
             return Ok(SteerRouteResult::RunNotFound);
         };
-        if run_row.kind != "task" {
-            return Ok(SteerRouteResult::NotSteerable("not_steerable"));
-        }
         // Resolve the real channel and real worker_lane strictly on the server side.
         let channel = spec
             .as_ref()
@@ -900,7 +1134,7 @@ async fn run_steer(svc: Arc<Service>, user: String, id: String, body: Body) -> A
         let worker_lane = if channel == "tasks" {
             "lane_tasks".to_owned()
         } else {
-            let Some(ch) = s.store.channel_by_name(&user, &channel)? else {
+            let Some(ch) = s.store.channel_by_name(&u_q, &channel)? else {
                 return Ok(SteerRouteResult::ChannelNotFound);
             };
             if let Some(expected_id) = spec
@@ -915,15 +1149,41 @@ async fn run_steer(svc: Arc<Service>, user: String, id: String, body: Body) -> A
             ch.worker_lane
         };
         match s.store.queue_channel_steer_if_steerable(
-            &user,
+            &u_q,
             &channel,
             &worker_lane,
             &rid,
             &text_owned,
             now,
         )? {
-            server_agents::SteerQueueOutcome::Queued(st) => Ok(SteerRouteResult::Queued(st)),
+            server_agents::SteerQueueOutcome::Queued(st) => {
+                let _ = s.store.audit(
+                    &u_q,
+                    now,
+                    &server_agents::Audit {
+                        run_id: Some(&rid),
+                        actor: &u_q,
+                        action: "channel.steer",
+                        target: Some(&worker_lane),
+                        outcome: "queued",
+                        detail_code: None,
+                    },
+                );
+                Ok(SteerRouteResult::Queued(st))
+            }
             server_agents::SteerQueueOutcome::PastSteerablePoint => {
+                let _ = s.store.audit(
+                    &u_q,
+                    now,
+                    &server_agents::Audit {
+                        run_id: Some(&rid),
+                        actor: &u_q,
+                        action: "channel.steer",
+                        target: Some(&worker_lane),
+                        outcome: "past_steerable_point",
+                        detail_code: None,
+                    },
+                );
                 Ok(SteerRouteResult::NotSteerable("past_steerable_point"))
             }
             server_agents::SteerQueueOutcome::NotActive => {
@@ -4327,6 +4587,9 @@ mod channels_authz_tests {
         assert_eq!(st, 404, "cross-user traversal probe must STILL return 404");
         let (st, _) = decode(run_steer(Arc::clone(&svc), "user-b".into(), run_id.clone(), Body::from(r#"{"text":"hijack"}"#)).await).await;
         assert_eq!(st, 404, "cross-user POST /runs/{{id}}/steer must return 404");
+        // Cross-user steer with EMPTY body {} MUST return 404 (ownership before body validation), never 400.
+        let (st, _) = decode(run_steer(Arc::clone(&svc), "user-b".into(), run_id.clone(), Body::from("{}")).await).await;
+        assert_eq!(st, 404, "cross-user POST /runs/{{id}}/steer with empty body must return 404, not 400");
 
         // 2. Owner path traversal & non-allowlisted / HTML / SVG names -> 400 bad_output_name
         for bad_name in ["../task.json", "..%2Ftask.json", "index.html", "xss.svg", "notes.md"] {
@@ -4349,6 +4612,8 @@ mod channels_authz_tests {
         assert_eq!(nosniff, "nosniff");
         let csp = dl_resp.headers().get(axum::http::header::CONTENT_SECURITY_POLICY).unwrap().to_str().unwrap();
         assert!(csp.contains("sandbox"));
+        let cc = dl_resp.headers().get(axum::http::header::CACHE_CONTROL).unwrap().to_str().unwrap();
+        assert_eq!(cc, "no-store");
 
         // 4. Owner GET /runs/{{id}}: redaction + Diary (hidden) + outputs + steerable=true
         let (st, detail) = decode(run(Arc::clone(&svc), "user-a".into(), run_id.clone()).await).await;
@@ -4392,6 +4657,71 @@ mod channels_authz_tests {
         let (st, detail_after) = decode(run(Arc::clone(&svc), "user-a".into(), run_id.clone()).await).await;
         assert_eq!(st, 200);
         assert_eq!(detail_after["steerable"], false);
+
+        // 6. Owner steer > MAX_STEER_CHARS (2048) returns 400 bad_text
+        let too_long = serde_json::json!({ "text": "x".repeat(crate::agents_runner::MAX_STEER_CHARS + 1) }).to_string();
+        let (st, v_long) = decode(
+            run_steer(Arc::clone(&svc), "user-a".into(), run_id.clone(), Body::from(too_long)).await,
+        )
+        .await;
+        assert_eq!(st, 400, "steer over 2048 chars must return 400: {v_long}");
+        assert_eq!(v_long["code"], "bad_text");
+
+        // 7. Direct steer wrote channel.steer audit entries for both queued and past_steerable_point
+        let entries = store.audit_entries("user-a", None, 50).unwrap();
+        let steer_audits: Vec<_> = entries
+            .iter()
+            .filter(|e| e.action == "channel.steer" && e.run_id.as_deref() == Some(run_id.as_str()))
+            .collect();
+        assert!(
+            steer_audits.iter().any(|e| e.outcome == "queued" && e.target.as_deref() == Some(ops_a.worker_lane.as_str())),
+            "missing channel.steer queued audit entry: {steer_audits:?}"
+        );
+        assert!(
+            steer_audits.iter().any(|e| e.outcome == "past_steerable_point" && e.target.as_deref() == Some(ops_a.worker_lane.as_str())),
+            "missing channel.steer past_steerable_point audit entry: {steer_audits:?}"
+        );
+
+        // 8. Nested JSON, compact JSON Bearer, multi-word, embedded JSON, query strings, and huge input redaction
+        let nested = redact_tool_arg(
+            Some("http.post"),
+            Some(r#"{"auth":{"token":"nested_tok_123","secret":"my super secret phrase"},"config":{"api_key":"sk-proj-nested12345"},"authorization":"Bearer compact_bearer_99"}"#),
+        )
+        .unwrap();
+        for leak in ["nested_tok_123", "my super secret phrase", "sk-proj-nested12345", "compact_bearer_99"] {
+            assert!(!nested.contains(leak), "nested JSON redaction leaked {leak}: {nested}");
+        }
+        assert!(nested.contains("[redacted]"), "nested JSON should contain [redacted]: {nested}");
+
+        let embedded = redact_tool_arg(
+            Some("http.post"),
+            Some(r#"POST https://api.example/v1 {"auth":{"token":"embed_tok_55"}}"#),
+        )
+        .unwrap();
+        assert!(!embedded.contains("embed_tok_55"), "embedded JSON leaked: {embedded}");
+        assert!(embedded.contains("[redacted]"));
+
+        let malformed = redact_tool_arg(
+            Some("http.post"),
+            Some(r#"{"auth":{"secret":"my super secret phrase","token":"trunc_tok_77""#),
+        )
+        .unwrap();
+        for leak in ["my super secret phrase", "trunc_tok_77"] {
+            assert!(!malformed.contains(leak), "malformed JSON leaked {leak}: {malformed}");
+        }
+
+        let qs = redact_tool_arg(
+            Some("http.get"),
+            Some("https://host.example/p?a=1&token=qs_tok_99&api_key=qs_key_88&ok=yes"),
+        )
+        .unwrap();
+        assert!(!qs.contains("qs_tok_99") && !qs.contains("qs_key_88"), "query string leaked: {qs}");
+        assert!(qs.contains("a=1&token=[redacted]&api_key=[redacted]&ok=yes"), "unexpected qs output: {qs}");
+
+        let huge_payload = format!(r#"{{"auth":{{"token":"huge_tok_123"}},"pad":"{}"}}"#, "x".repeat(2 * 1024 * 1024));
+        let huge_res = redact_tool_arg(Some("http.post"), Some(&huge_payload)).unwrap();
+        assert!(!huge_res.contains("huge_tok_123"), "huge input leaked token: {huge_res}");
+        assert!(huge_res.chars().count() <= 320);
     }
 }
 

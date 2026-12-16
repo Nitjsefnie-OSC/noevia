@@ -34,6 +34,7 @@ import {
 } from '../data/agents-api';
 import type { AgentTask, TaskLink, TaskState } from '../data/agents-types';
 import {
+  MAX_STEER_CHARS,
   runOutputDownloadUrl,
   stepProgressSummary,
   type RunDetailPayload,
@@ -143,8 +144,9 @@ export function RunDetail({
   const [savedNames, setSavedNames] = useState<Record<string, { spaceId: string; pageId: string }>>({});
   const [saveError, setSaveError] = useState<string | null>(null);
 
-  // Action busy state (Cancel / Archive)
+  // Action busy & error state (Cancel / Archive)
   const [actionBusy, setActionBusy] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const loadDetail = useCallback(async () => {
     const seq = ++detailSeqRef.current;
@@ -172,6 +174,7 @@ export function RunDetail({
     setPreviewError(null);
     setSavedNames({});
     setSaveError(null);
+    setActionError(null);
     void loadDetail();
     return () => {
       runEpochRef.current += 1;
@@ -308,24 +311,34 @@ export function RunDetail({
 
   const handleCancel = async () => {
     if (!onCancelRun || actionBusy) return;
+    const epoch = runEpochRef.current;
     setActionBusy(true);
+    setActionError(null);
     try {
       await onCancelRun(id);
+      if (epoch !== runEpochRef.current) return;
       await loadDetail();
+    } catch {
+      if (epoch === runEpochRef.current) setActionError(t('agents.run.actionError'));
     } finally {
-      setActionBusy(false);
+      if (epoch === runEpochRef.current) setActionBusy(false);
     }
   };
 
   const handleArchive = async () => {
     if (!onArchiveRun || actionBusy) return;
+    const epoch = runEpochRef.current;
     const nextArchived = !(detail?.archived ?? run?.archived ?? false);
     setActionBusy(true);
+    setActionError(null);
     try {
       await onArchiveRun(id, nextArchived);
+      if (epoch !== runEpochRef.current) return;
       await loadDetail();
+    } catch {
+      if (epoch === runEpochRef.current) setActionError(t('agents.run.actionError'));
     } finally {
-      setActionBusy(false);
+      if (epoch === runEpochRef.current) setActionBusy(false);
     }
   };
 
@@ -403,6 +416,11 @@ export function RunDetail({
               {detail?.model && <span className="truncate font-mono text-fg-muted">{detail.model}</span>}
               {when && <span className="tabular-nums">{when}</span>}
             </div>
+            {actionError && (
+              <p role="alert" data-run-detail-action-error="" className="text-xs text-danger">
+                {actionError}
+              </p>
+            )}
           </header>
 
           {/* 1. Live step progress strip */}
@@ -480,7 +498,7 @@ export function RunDetail({
                 >
                   <Input
                     data-run-steer-input=""
-                    maxLength={4000}
+                    maxLength={MAX_STEER_CHARS}
                     value={steerText}
                     onChange={(e) => setSteerText(e.target.value)}
                     placeholder={t('agents.run.steerPlaceholder')}

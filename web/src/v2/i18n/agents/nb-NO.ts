@@ -320,6 +320,7 @@ export const NB_NO_AGENTS: Record<AgentsKey, string> = {
   "agents.run.toolFailed": "Feilet",
   "agents.run.toolRunning": "Kjører",
   "agents.run.attachmentsTitle": "Vedlegg",
+  "agents.run.actionError": "Kunne ikke oppdatere denne oppgaven.",
   "agents.home.usage": "Bruk i dag",
   "agents.home.sectionRecent": "Nylige",
   "agents.home.personasBody": "Ferdige roller du kan starte en samtale med.",

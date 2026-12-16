@@ -320,6 +320,7 @@ export const SV_SE_AGENTS: Record<AgentsKey, string> = {
   "agents.run.toolFailed": "Misslyckades",
   "agents.run.toolRunning": "Kör",
   "agents.run.attachmentsTitle": "Bilagor",
+  "agents.run.actionError": "Kunde inte uppdatera den här uppgiften.",
   "agents.home.usage": "Användning idag",
   "agents.home.sectionRecent": "Senaste",
   "agents.home.personasBody": "Färdiga roller du kan starta en chatt med.",
