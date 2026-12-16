@@ -2,9 +2,12 @@
 //! the tool into a jobs folder; a runner in its own walled container (no network) runs it and
 //! writes a verdict into a results folder. Neither side follows the other's links.
 //!
+//! The runner is a process of its own that adopts and kills everything a test starts, also what
+//! left the process group or the session, and hands the test none of its environment.
+//!
 //! A verdict is only a regression guard, not a security boundary: agent code can print `pass`.
 
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::os::fd::AsFd;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -31,11 +34,10 @@ pub struct Jobs {
 impl Tester for Jobs {
     fn run(&self, source: &Path, id: &str) -> Outcome {
         let job = self.jobs.join(id);
-        let prepared = (|| -> std::io::Result<()> {
+        let prepared = (|| -> io::Result<()> {
             fresh_dir(&job.join("src"))?;
             let from = tree::open_dir(source)?;
-            tree::copy_in(from.as_fd(), &job.join("src"))
-                .map_err(|_| std::io::Error::other("copy"))?;
+            tree::copy_in(from.as_fd(), &job.join("src")).map_err(|_| io::Error::other("copy"))?;
             std::fs::write(job.join("ready"), b"")
         })();
         if prepared.is_err() {
@@ -66,25 +68,132 @@ impl Tester for Jobs {
     }
 }
 
-/// One pass of the runner: run every ready job that has no result yet. Call this only inside the
-/// walled runner container.
-pub fn run_ready_jobs(jobs: &Path, results: &Path, scratch: &Path, timeout: Duration) {
+/// One pass of the runner: run every ready job that has no result yet.
+///
+/// Call this only from a dedicated process with no other children, inside the walled runner
+/// container: the process becomes the reaper of everything a test starts, and kills all of it.
+/// Run as the container's first process, a test cannot stop or kill it either.
+///
+/// # Errors
+/// When the process cannot adopt orphans, or something a test started would not die. The runner
+/// must stop then.
+pub fn run_ready_jobs(
+    jobs: &Path,
+    results: &Path,
+    scratch: &Path,
+    timeout: Duration,
+) -> io::Result<()> {
+    adopt_orphans()?;
     let Ok(ids) = tree::sub_directories(jobs) else {
-        return;
+        return Ok(());
     };
+    // Only this folder is emptied after a job: `scratch` itself may be a shared temp directory.
+    let root = scratch.join("self-tests");
     for id in ids {
         let job = jobs.join(&id);
         let result = results.join(&id);
         if !job.join("ready").is_file() || result.exists() {
             continue;
         }
-        let verdict = run_one(&job.join("src"), &scratch.join(&id), timeout);
+        let verdict = run_one(&job.join("src"), &root.join(&id), timeout);
+        // Before the verdict is published, so nothing of the test can overwrite it.
+        let cleared = sweep();
+        let _ = std::fs::remove_dir_all(&root);
+        cleared?;
         let partial = results.join(format!(".{id}.partial"));
         if std::fs::write(&partial, verdict).is_ok() {
             let _ = std::fs::rename(&partial, &result);
         }
-        let _ = std::fs::remove_dir_all(scratch.join(&id));
     }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn adopt_orphans() -> io::Result<()> {
+    Ok(rustix::process::set_child_subreaper(Some(
+        rustix::process::getpid(),
+    ))?)
+}
+
+/// Kill every descendant of this process, whatever group or session it moved to.
+#[cfg(target_os = "linux")]
+fn sweep() -> io::Result<()> {
+    use rustix::process::{kill_process, wait, Pid, Signal, WaitOptions};
+    for _ in 0..500 {
+        while matches!(wait(WaitOptions::NOHANG), Ok(Some(_))) {}
+        let left: Vec<Pid> = descendants()?
+            .into_iter()
+            .filter_map(Pid::from_raw)
+            .collect();
+        if left.is_empty() {
+            return Ok(());
+        }
+        // Stop them all first, so none can start another while the rest die.
+        for signal in [Signal::STOP, Signal::KILL] {
+            for pid in &left {
+                let _ = kill_process(*pid, signal);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Err(io::Error::other(
+        "a self-test left a process that would not die",
+    ))
+}
+
+#[cfg(target_os = "linux")]
+fn descendants() -> io::Result<Vec<i32>> {
+    let mut parents = Vec::new();
+    for entry in std::fs::read_dir("/proc")? {
+        let Some(pid) = entry?
+            .file_name()
+            .to_str()
+            .and_then(|n| n.parse::<i32>().ok())
+        else {
+            continue;
+        };
+        // `pid (name) state ppid ...`; the name may itself hold spaces and brackets.
+        let Ok(stat) = std::fs::read(format!("/proc/{pid}/stat")) else {
+            continue;
+        };
+        let stat = String::from_utf8_lossy(&stat);
+        let parent = stat
+            .rsplit_once(')')
+            .and_then(|(_, rest)| rest.split_whitespace().nth(1))
+            .and_then(|p| p.parse::<i32>().ok());
+        if let Some(parent) = parent {
+            parents.push((pid, parent));
+        }
+    }
+    let own = rustix::process::getpid().as_raw_nonzero().get();
+    let mut found = vec![own];
+    loop {
+        let more: Vec<i32> = parents
+            .iter()
+            .filter(|(pid, parent)| found.contains(parent) && !found.contains(pid))
+            .map(|(pid, _)| *pid)
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        found.extend(more);
+    }
+    found.retain(|pid| *pid != own);
+    Ok(found)
+}
+
+/// Without a way to adopt orphans no agent code is run at all.
+#[cfg(not(target_os = "linux"))]
+fn adopt_orphans() -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "self-tests run on Linux only",
+    ))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn sweep() -> io::Result<()> {
+    adopt_orphans()
 }
 
 fn run_one(source: &Path, work: &Path, timeout: Duration) -> String {
@@ -121,6 +230,12 @@ fn run_one(source: &Path, work: &Path, timeout: Duration) -> String {
     };
     let child = command
         .current_dir(work)
+        // Nothing of the runner's environment reaches agent code.
+        .env_clear()
+        .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+        .env("HOME", work)
+        .env("TMPDIR", work)
+        .env("LANG", "C")
         .stdin(Stdio::null())
         .stdout(sink)
         .stderr(sink_err)
