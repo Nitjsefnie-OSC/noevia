@@ -113,6 +113,8 @@ async fn only_an_admins_browser_session_reaches_missions_and_a_reply_lands_once(
         &[
             ON,
             FLAG,
+            // `/api/features` answers only on a started server.
+            ("NOEVIA_START_ID", "11111111111111111111111111111111"),
             ("NOEVIA_MISSIONS_KEEPER_URL", &url),
             ("NOEVIA_MISSIONS_KEEPER_TOKEN_FILE", &token_file),
             ("UI_AUTH_TOKEN", LEGACY),

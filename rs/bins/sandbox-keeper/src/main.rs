@@ -38,7 +38,9 @@ fn dir(name: &str) -> Result<PathBuf, String> {
 fn test_runner() -> Result<(), String> {
     let (jobs, results, scratch) = (dir("SK_JOBS")?, dir("SK_RESULTS")?, dir("SK_SCRATCH")?);
     loop {
-        run_ready_jobs(&jobs, &results, &scratch, TEST_TIMEOUT);
+        // A runner that cannot contain what it ran must not run anything else.
+        run_ready_jobs(&jobs, &results, &scratch, TEST_TIMEOUT)
+            .map_err(|e| format!("the test runner must stop: {e}"))?;
         std::thread::sleep(Duration::from_millis(200));
     }
 }

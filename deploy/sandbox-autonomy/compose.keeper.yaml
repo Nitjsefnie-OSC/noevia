@@ -42,6 +42,7 @@ services:
     user: "${SANDBOX_UID:-10000}:${SANDBOX_GID:-10000}"
     # Agent-written tests run here: the sandbox's walls, and no network at all.
     network_mode: none
+    ipc: private
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
