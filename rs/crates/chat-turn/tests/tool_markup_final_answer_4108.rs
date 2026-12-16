@@ -472,3 +472,180 @@ fn markup_retry_after_tool_rounds_folds_tool_exchanges_4108() {
         "final answer must reach client: {deltas:?}"
     );
 }
+
+/// #4117 HIGH 1: when a turn has `p.tools` empty (tools off) but history contains prior `tool_calls`,
+/// `fold_tool_exchanges` removes those `tool_calls` on the retry round. `self.markup` MUST stay armed
+/// on the retry round so a second raw `<tool_call>` is still blocked instead of leaking to the user.
+#[test]
+fn markup_guard_stays_armed_on_retry_when_tools_empty_4117() {
+    let host = ScriptHost::new(vec![
+        vec![
+            sse_delta(
+                "content",
+                "Checking... <tool_call>\n<function=web_search>\n</function>\n</tool_call>",
+            ),
+            "data: [DONE]\n\n".to_owned(),
+        ],
+        vec![
+            sse_delta(
+                "content",
+                "<tool_call>\n<function=secret_tool>\n</function>\n</tool_call>",
+            ),
+            "data: [DONE]\n\n".to_owned(),
+        ],
+    ]);
+    let mut p = prepared_with_search("Qwen3.8-Flash-Next-GSQ-RCO-abliterated", "medium");
+    p.tools.clear();
+    p.routes.clear();
+    // Prior assistant tool_call + tool result in history (tools off on this turn).
+    p.messages.push(js::obj([
+        ("role", js::s("assistant")),
+        ("content", js::s("")),
+        (
+            "tool_calls",
+            JValue::Arr(vec![js::obj([
+                ("id", js::s("call_hist")),
+                ("type", js::s("function")),
+                (
+                    "function",
+                    js::obj([("name", js::s("web_search")), ("arguments", js::s("{}"))]),
+                ),
+            ])]),
+        ),
+    ]));
+    p.messages.push(js::obj([
+        ("role", js::s("tool")),
+        ("tool_call_id", js::s("call_hist")),
+        ("name", js::s("web_search")),
+        ("content", js::s("Prior result snippet.")),
+    ]));
+    p.messages.push(js::obj([
+        ("role", js::s("user")),
+        ("content", js::s("Summarize without calling tools.")),
+    ]));
+
+    let ended = block_on(native::run(&host, &Process::default(), &helpers(), &p));
+    assert!(matches!(ended, Ended::Done));
+    let deltas: String = host
+        .events()
+        .iter()
+        .filter(|e| e.get("type").as_str() == Some("delta"))
+        .filter_map(|e| e.get("text").as_str())
+        .collect();
+    assert!(
+        !deltas.contains("<tool_call>") && !deltas.contains("secret_tool"),
+        "retry round with p.tools empty must keep markup guard armed and never leak raw <tool_call>: {deltas:?}"
+    );
+}
+
+/// #4117 MED 1 + MED 2 + LOW 1:
+/// - Multimodal `JValue::Arr` user turns do not produce consecutive `role: "user"` messages after folding.
+/// - Structured `JValue::Arr` `role: "tool"` messages are extracted rather than silently dropped.
+/// - `FINAL_ANSWER_NOTE` is not duplicated when already present at the end of the folded user turn.
+#[test]
+fn fold_tool_exchanges_preserves_multimodal_alternation_and_no_dup_note_4117() {
+    let host = ScriptHost::new(vec![
+        vec![
+            sse_tool_call("c1", "tavily_search", r#"{"query":"q1"}"#),
+            "data: [DONE]\n\n".to_owned(),
+        ],
+        vec![
+            sse_tool_call("c2", "tavily_search", r#"{"query":"q2"}"#),
+            "data: [DONE]\n\n".to_owned(),
+        ],
+        vec![
+            sse_tool_call("c3", "tavily_search", r#"{"query":"q3"}"#),
+            "data: [DONE]\n\n".to_owned(),
+        ],
+        vec![
+            sse_delta("content", "<tool_call>\n<function=tavily_search>"),
+            "data: [DONE]\n\n".to_owned(),
+        ],
+        vec![
+            sse_delta("content", "Clean answer from image and tools."),
+            "data: [DONE]\n\n".to_owned(),
+        ],
+    ]);
+    let mut p = prepared_with_search("Qwen3.8-Flash-Next-GSQ-RCO-abliterated", "medium");
+    // Seed a multimodal user turn + prior assistant tool_call with an array-valued `role: "tool"` result
+    // followed by another multimodal `role: "user"` turn (tests JValue::Arr merging and tool-array extraction).
+    p.messages.push(js::obj([
+        ("role", js::s("assistant")),
+        ("content", js::s("")),
+        (
+            "tool_calls",
+            JValue::Arr(vec![js::obj([
+                ("id", js::s("call_arr")),
+                ("type", js::s("function")),
+                (
+                    "function",
+                    js::obj([("name", js::s("tavily_search")), ("arguments", js::s("{}"))]),
+                ),
+            ])]),
+        ),
+    ]));
+    p.messages.push(js::obj([
+        ("role", js::s("tool")),
+        ("tool_call_id", js::s("call_arr")),
+        ("name", js::s("tavily_search")),
+        (
+            "content",
+            JValue::Arr(vec![js::obj([
+                ("type", js::s("text")),
+                ("text", js::s("Structured tool fact 42")),
+            ])]),
+        ),
+    ]));
+    p.messages.push(js::obj([
+        ("role", js::s("user")),
+        (
+            "content",
+            JValue::Arr(vec![
+                js::obj([
+                    ("type", js::s("text")),
+                    ("text", js::s("Analyze this chart.")),
+                ]),
+                js::obj([
+                    ("type", js::s("image_url")),
+                    (
+                        "image_url",
+                        js::obj([("url", js::s("data:image/png;base64,AA=="))]),
+                    ),
+                ]),
+            ]),
+        ),
+    ]));
+
+    let ended = block_on(native::run(&host, &Process::default(), &helpers(), &p));
+    assert!(matches!(ended, Ended::Done));
+
+    let reqs = host.requests();
+    let retry_body = reqs.last().unwrap();
+    let JValue::Arr(messages) = retry_body.get("messages") else {
+        panic!("messages array");
+    };
+    // Verify strict role alternation: no consecutive `user` or consecutive `assistant` messages.
+    for pair in messages.windows(2) {
+        let r0 = pair[0].get("role").as_str().unwrap_or("");
+        let r1 = pair[1].get("role").as_str().unwrap_or("");
+        assert!(
+            !(r0 == "user" && r1 == "user"),
+            "folded messages must not have consecutive user turns (multimodal): {messages:?}"
+        );
+        assert!(
+            !(r0 == "assistant" && r1 == "assistant"),
+            "folded messages must not have consecutive assistant turns: {messages:?}"
+        );
+    }
+    let serialized = js::stringify(retry_body);
+    assert!(
+        serialized.contains("Structured tool fact 42"),
+        "structured array role:tool content dropped: {serialized}"
+    );
+    let note = chat_turn::helpers::FINAL_ANSWER_NOTE;
+    assert_eq!(
+        serialized.matches(note).count(),
+        1,
+        "FINAL_ANSWER_NOTE duplicated in folded retry: {serialized}"
+    );
+}
