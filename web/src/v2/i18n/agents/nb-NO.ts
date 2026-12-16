@@ -398,6 +398,8 @@ export const NB_NO_AGENTS: Record<AgentsKey, string> = {
   "agents.feed.emptyTitle": "Hva skal Noevia jobbe med?",
   "agents.feed.emptyBody": "Be om en oppgave, en oppdatering eller en fast rutine. Hver kjøring kan inspiseres i Oppgaver-panelet.",
   "agents.feed.routedStarted": "Startet — følg fremdriften eller inspiser kjøringen i",
+  "agents.feed.taskDone": "Oppgaven er fullført",
+  "agents.feed.taskFailed": "Oppgaven ble ikke fullført",
   "agents.feed.openTasks": "Oppgaver",
   "agents.feed.inspectRun": "Inspiser kjøring",
   "agents.feed.aria": "Agentstrøm",
