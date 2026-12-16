@@ -4,7 +4,9 @@
 //!
 //! A verdict is only a regression guard, not a security boundary: agent code can print `pass`.
 
+use std::io::{Read, Seek, SeekFrom};
 use std::os::fd::AsFd;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -16,6 +18,7 @@ use crate::{Outcome, Tester};
 /// The self-test a tool may carry at its root.
 pub const SELF_TESTS: [&str; 2] = ["selftest", "selftest.sh"];
 const LOG_LIMIT: u64 = 4096;
+const LOG_TAIL: u64 = 2048;
 
 pub struct Jobs {
     /// Keeper writes, runner reads.
@@ -93,11 +96,19 @@ fn run_one(source: &Path, work: &Path, timeout: Duration) -> String {
     let Some(test) = SELF_TESTS.iter().find(|t| work.join(t).is_file()) else {
         return "fail\nthe self-test is missing".to_owned();
     };
-    let log = work.with_extension("log");
-    let Ok(sink) = std::fs::File::create(&log) else {
+    // The log is read back through this handle, never by name: the test could swap the name for a
+    // pipe or a link while it runs.
+    let path = work.with_extension("log");
+    let log = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&path);
+    let Ok(mut log) = log else {
         return "fail\nno log".to_owned();
     };
-    let Ok(sink_err) = sink.try_clone() else {
+    let (Ok(sink), Ok(sink_err)) = (log.try_clone(), log.try_clone()) else {
         return "fail\nno log".to_owned();
     };
     // `sh <file>` for the `.sh` name, so a tool need not set the executable bit.
@@ -113,10 +124,15 @@ fn run_one(source: &Path, work: &Path, timeout: Duration) -> String {
         .stdin(Stdio::null())
         .stdout(sink)
         .stderr(sink_err)
+        // Its own process group, so what it leaves running dies with it.
+        .process_group(0)
         .spawn();
     let Ok(mut child) = child else {
         return "fail\nthe self-test would not start".to_owned();
     };
+    let group = i32::try_from(child.id())
+        .ok()
+        .and_then(rustix::process::Pid::from_raw);
     let started = Instant::now();
     let passed = loop {
         match child.try_wait() {
@@ -124,21 +140,26 @@ fn run_one(source: &Path, work: &Path, timeout: Duration) -> String {
             Ok(None) if started.elapsed() < timeout => {
                 std::thread::sleep(Duration::from_millis(50));
             }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break false;
-            }
+            _ => break false,
         }
     };
-    let tail = std::fs::read(&log).unwrap_or_default();
-    let _ = std::fs::remove_file(&log);
-    let tail = tail
-        .get(tail.len().saturating_sub(2048)..)
-        .unwrap_or_default();
+    if let Some(group) = group {
+        let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    let mut tail = Vec::new();
+    let end = log.seek(SeekFrom::End(0)).unwrap_or(0);
+    if log
+        .seek(SeekFrom::Start(end.saturating_sub(LOG_TAIL)))
+        .is_ok()
+    {
+        let _ = log.take(LOG_TAIL).read_to_end(&mut tail);
+    }
+    let _ = std::fs::remove_file(&path);
     format!(
         "{}\n{}",
         if passed { "pass" } else { "fail" },
-        String::from_utf8_lossy(tail)
+        String::from_utf8_lossy(&tail)
     )
 }

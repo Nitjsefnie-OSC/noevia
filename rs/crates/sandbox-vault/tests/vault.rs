@@ -462,3 +462,31 @@ fn a_silent_test_runner_never_causes_a_rollback() {
         TestResult::None
     );
 }
+
+#[test]
+fn a_self_test_cannot_hang_the_runner_or_leave_anything_running() {
+    let sandbox = Sandbox::new();
+    let mut vault = sandbox.vault();
+    let beat = sandbox.dir.join("beat");
+    // Swaps its own log for a pipe, and leaves a child writing outside.
+    let script = format!(
+        "mkfifo p && mv p \"../$(basename \"$PWD\").log\"\n\
+         (while true; do echo . >>'{}'; sleep 0.05; done) >/dev/null 2>&1 &\n\
+         echo done\nexit 0\n",
+        beat.display()
+    );
+    sandbox.write("t", "selftest.sh", &script);
+    sandbox.write("t", ".reason", "one");
+    let started = std::time::Instant::now();
+    vault.pass();
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert_eq!(
+        vault.history("t", None, 30).unwrap().commits[0].test,
+        TestResult::Pass
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    let size = || fs::metadata(&beat).map_or(0, |m| m.len());
+    let before = size();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(size(), before, "the child outlived its test");
+}
