@@ -152,7 +152,7 @@ export function parseRun(raw: unknown): ParsedRun | null {
   if (typeof raw.trigger === 'string') run.trigger = raw.trigger;
   if (typeof raw.kind === 'string') run.kind = raw.kind;
   if (typeof raw.createdAt === 'number') run.createdAt = raw.createdAt;
-  if (raw.reason === 'busy' || raw.reason === 'no-model' || raw.reason === 'needs_reconcile') run.reason = raw.reason;
+  if (raw.reason === 'busy' || raw.reason === 'no-model' || raw.reason === 'loading' || raw.reason === 'needs_reconcile') run.reason = raw.reason;
   return run;
 }
 
@@ -246,18 +246,19 @@ export function hasLiveRun(runs: readonly { state: string; archived?: boolean }[
   return runs.some((r) => !r.archived && (r.state === 'queued' || r.state === 'running'));
 }
 
-export type QueuedReason = 'busy' | 'no-model';
+export type QueuedReason = 'busy' | 'no-model' | 'loading';
 export type RunReason = QueuedReason | 'needs_reconcile';
 
 /** `reason` from GET /api/agents/runs/{id}: only meaningful while the run is queued. Anything else is null. */
 export function parseRunReason(raw: unknown): QueuedReason | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = (raw as Record<string, unknown>).reason;
-  return r === 'busy' || r === 'no-model' ? r : null;
+  return r === 'busy' || r === 'no-model' || r === 'loading' ? r : null;
 }
 
 /** Short, readable text for why a queued run is waiting. */
 export function describeQueuedReason(reason: QueuedReason): string {
+  if (reason === 'loading') return t('agents.reason.loading');
   return reason === 'no-model' ? t('agents.reason.noModel') : t('agents.reason.busy');
 }
 

@@ -4282,6 +4282,7 @@ dependencies = [
 name = "server-projects"
 version = "0.1.0"
 dependencies = [
+ "chat-egress",
  "completeness-report",
  "document-read",
  "js-json",

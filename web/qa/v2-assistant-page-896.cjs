@@ -61,9 +61,9 @@ async function run(browser, { width, height, scheme, touch }) {
   await p.goto(`${BASE}/`);
   await signIn(p);
   await p.evaluate((h) => { window.location.hash = h; }, ASSISTANT);
-  // Only the loaded Assistant page has this button (the loading state and the error states do not).
-  const open = p.getByRole('button', { name: 'Open the ongoing conversation' });
-  await open.waitFor({ state: 'visible', timeout: 10000 });
+  // Only the loaded Assistant page shows the conversation (the loading state and the error states do not).
+  const talk = p.getByRole('list', { name: 'Conversation' });
+  await talk.waitFor({ state: 'visible', timeout: 10000 });
   await p.locator('h1', { hasText: 'Writer' }).waitFor({ state: 'visible', timeout: 5000 });
   // Give a chats request (the #896 bug) time to come back and draw its banner before looking.
   await p.waitForTimeout(800);
@@ -83,8 +83,10 @@ async function run(browser, { width, height, scheme, touch }) {
   await shot(p, `assistant-settings-tools-${tag}`);
   await p.keyboard.press('Escape');
   await p.locator('[role="dialog"]').waitFor({ state: 'hidden', timeout: 5000 });
-  await open.click();
-  await p.waitForFunction(() => window.location.hash === '#/chat/specialist-chat-asst-writer', null, { timeout: 5000 }).then(() => pass(`${tag}: the ongoing conversation opens`), () => fail(`${tag}: the ongoing conversation did not open`));
+  check(/tidy my notes/.test(await talk.innerText()), `${tag}: the saved conversation is on the page`);
+  // #4088: an address naming the conversation opens the assistant, where messages reach it.
+  await p.evaluate(() => { window.location.hash = '#/chat/specialist-chat-asst-writer'; });
+  await p.waitForFunction(() => window.location.hash === '#/assistants/asst-writer', null, { timeout: 5000 }).then(() => pass(`${tag}: the chat address opens the assistant`), () => fail(`${tag}: the chat address did not open the assistant`));
   check(pageErrors.length === 0, `${tag}: 0 pageerrors (${pageErrors.join(' | ') || 'none'})`);
   await ctx.close();
 }
