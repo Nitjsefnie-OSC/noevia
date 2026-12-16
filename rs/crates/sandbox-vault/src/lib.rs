@@ -183,7 +183,7 @@ pub fn is_tool_name(name: &str) -> bool {
 /// Whether `key` can name one undo or one reply.
 #[must_use]
 pub fn is_key(key: &str) -> bool {
-    is_run_id(key)
+    key.len() >= 8 && is_run_id(key)
 }
 
 fn is_run_id(id: &str) -> bool {
@@ -306,9 +306,13 @@ impl Vault {
 
     /// Copy the agent's folder into the private staging tree. `false` when the folder is gone.
     fn take_copy(&self, tool: &str) -> Result<bool, TreeError> {
+        self.copy_from(tool, &self.tools.join(tool))
+    }
+
+    fn copy_from(&self, tool: &str, at: &Path) -> Result<bool, TreeError> {
         let staging = self.repo(tool).work_tree;
         fresh_dir(&staging)?;
-        let source = match tree::open_dir(&self.tools.join(tool)) {
+        let source = match tree::open_dir(at) {
             Ok(fd) => fd,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
             Err(e) => return Err(e.into()),
@@ -447,9 +451,7 @@ impl Vault {
             return Ok(None);
         }
         // Unguessable, so one self-test cannot write a later one's verdict ahead of it.
-        let mut random = [0u8; 16];
-        std::fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
-        let id = format!("job-{:032x}", u128::from_ne_bytes(random));
+        let id = format!("job-{}", random_hex()?);
         Ok(Some(self.tester.run(source, &id)))
     }
 
@@ -591,20 +593,62 @@ impl Vault {
         };
         fresh_dir(&out.work_tree)?;
         out.check_out(commit)?;
-        // Compared last, after the slow part, so little can happen between this and the write.
-        if self.take_copy(tool).is_err() || repo.stage()? != expected {
+        // Compared after the slow part; `swap_in` looks again at what it actually replaced.
+        if !self.holds(tool, &self.tools.join(tool), expected)? {
             return Ok(false);
         }
-        let target = self.tools.join(tool);
-        match std::fs::create_dir(&target) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e),
+        self.replace(tool, &out.work_tree, expected)
+    }
+
+    /// Whether the folder at `at` holds exactly the tree `expected`.
+    fn holds(&self, tool: &str, at: &Path, expected: &str) -> io::Result<bool> {
+        Ok(self.copy_from(tool, at).is_ok() && self.repo(tool).stage()? == expected)
+    }
+
+    /// Build the new folder beside the tool's and swap the two by name, so a write that fails
+    /// part way never leaves half a tool. The spare name starts with a dot: it is no tool.
+    fn replace(&self, tool: &str, source: &Path, expected: &str) -> io::Result<bool> {
+        let spare = self.tools.join(format!(".keeper-{}", random_hex()?));
+        std::fs::create_dir(&spare)?;
+        let filled = tree::open_dir(&spare).and_then(|dir| {
+            tree::write_out(source, dir.as_fd())
+                .map_err(|_| io::Error::other("the folder could not be written"))
+        });
+        if let Err(error) = filled {
+            let _ = std::fs::remove_dir_all(&spare);
+            return Err(error);
         }
-        let target = tree::open_dir(&target)?;
-        tree::write_out(&out.work_tree, target.as_fd())
-            .map_err(|_| io::Error::other("the folder could not be written"))?;
-        Ok(true)
+        self.swap_in(tool, &spare, expected)
+    }
+
+    /// Put `spare` in the tool's place. The folder taken out must still hold `expected`: if the
+    /// agent edited it meanwhile it goes straight back and nothing changes.
+    ///
+    /// Whatever is left under the spare name is removed only once it is known to be unwanted.
+    fn swap_in(&self, tool: &str, spare: &Path, expected: &str) -> io::Result<bool> {
+        let target = self.tools.join(tool);
+        let old = match std::fs::symlink_metadata(&target) {
+            Ok(old) => old,
+            // The tool's folder is gone, which the caller saw. A rename only replaces an empty
+            // folder, so work that appeared there since is kept.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return match std::fs::rename(spare, &target) {
+                    Ok(()) => Ok(true),
+                    Err(_) => std::fs::remove_dir_all(spare).map(|()| false),
+                };
+            }
+            Err(e) => return Err(e),
+        };
+        if old.is_dir() {
+            std::fs::set_permissions(spare, old.permissions())?;
+        }
+        exchange(spare, &target)?;
+        let same = self.holds(tool, spare, expected);
+        if !matches!(same, Ok(true)) {
+            exchange(spare, &target)?;
+        }
+        let _ = std::fs::remove_dir_all(spare);
+        same
     }
 
     fn existing(&self, tool: &str) -> Result<(Repo, String), Error> {
@@ -813,6 +857,15 @@ impl Vault {
                 Err(Error::KeyReused)
             };
         }
+        // A key names one undo in the whole vault, not one per tool.
+        for other in self.known().iter().filter(|other| *other != tool) {
+            let Ok((other, newest)) = self.existing(other) else {
+                continue;
+            };
+            if undo_with_key(&other, &newest, key)?.is_some() {
+                return Err(Error::KeyReused);
+            }
+        }
         if !is_sha(sha) || !repo.in_history(sha) {
             return Err(Error::NotFound);
         }
@@ -976,6 +1029,34 @@ impl Vault {
     }
 }
 
+fn random_hex() -> io::Result<String> {
+    let mut random = [0u8; 16];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
+    Ok(format!("{:032x}", u128::from_ne_bytes(random)))
+}
+
+/// Swap what two names in one folder hold. Some mounts (FUSE, network) cannot do it in one step.
+fn exchange(a: &Path, b: &Path) -> io::Result<()> {
+    use rustix::fs::{renameat_with, RenameFlags, CWD};
+    use rustix::io::Errno;
+    match renameat_with(CWD, a, CWD, b, RenameFlags::EXCHANGE) {
+        Ok(()) => Ok(()),
+        Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => exchange_by_moves(a, b),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// The same in three renames through a third name.
+fn exchange_by_moves(a: &Path, b: &Path) -> io::Result<()> {
+    let aside = a.with_file_name(format!(".keeper-{}", random_hex()?));
+    std::fs::rename(b, &aside)?;
+    if let Err(error) = std::fs::rename(a, b) {
+        std::fs::rename(&aside, b)?;
+        return Err(error);
+    }
+    std::fs::rename(&aside, a)
+}
+
 /// A trailer below the subject line. An agent's reason is one line, so it cannot write one.
 fn trailer<'a>(message: &'a str, name: &str) -> Option<&'a str> {
     message
@@ -1036,4 +1117,95 @@ fn undo_with_key(repo: &Repo, head: &str, key: &str) -> io::Result<Option<(Strin
             author == OWNER && trailer(message, "Undo-Key: ") == Some(key)
         })
         .find_map(|(sha, _, message)| Some((sha, reverts_of(&message)?))))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    struct NoTests;
+
+    impl Tester for NoTests {
+        fn run(&self, _: &Path, _: &str) -> Outcome {
+            Outcome::Unavailable
+        }
+    }
+
+    struct Dir(PathBuf);
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A vault holding one tool, "t", with `a` saying "one"; and the tree of that.
+    fn saved(label: &str) -> (Dir, Vault, String) {
+        let name = format!("vault-swap-{label}-{}", random_hex().unwrap());
+        let dir = Dir(std::env::temp_dir().join(name));
+        let tool = dir.0.join("tools/t");
+        fs::create_dir_all(&tool).unwrap();
+        fs::write(tool.join("a"), "one").unwrap();
+        fs::write(tool.join(tree::REASON_FILE), "why").unwrap();
+        let (tools, root) = (dir.0.join("tools"), dir.0.join("vault"));
+        let mut vault = Vault::open(tools, root, "Agent", Box::new(NoTests)).unwrap();
+        vault.pass();
+        let (repo, head) = vault.existing("t").unwrap();
+        let tree = repo.rev(&format!("{head}^{{tree}}")).unwrap();
+        (dir, vault, tree)
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut out: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn a_write_that_fails_part_way_leaves_the_tool_as_it_was() {
+        let (dir, vault, tree) = saved("partial");
+        let source = dir.0.join("source");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("b"), "new").unwrap();
+        symlink("b", source.join("z")).unwrap();
+        assert!(vault.replace("t", &source, &tree).is_err());
+        assert_eq!(names(&dir.0.join("tools")), ["t"]);
+        assert_eq!(names(&dir.0.join("tools/t")), ["a"]);
+    }
+
+    #[test]
+    fn an_edit_made_before_the_swap_puts_the_folder_back() {
+        let (dir, vault, tree) = saved("edit");
+        let source = dir.0.join("source");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("b"), "new").unwrap();
+        // The agent edits after the caller compared: `replace` is past that look.
+        fs::write(dir.0.join("tools/t/a"), "mine").unwrap();
+        assert!(!vault.replace("t", &source, &tree).unwrap());
+        assert_eq!(names(&dir.0.join("tools")), ["t"]);
+        assert_eq!(names(&dir.0.join("tools/t")), ["a"]);
+        assert_eq!(fs::read_to_string(dir.0.join("tools/t/a")).unwrap(), "mine");
+
+        fs::write(dir.0.join("tools/t/a"), "one").unwrap();
+        assert!(vault.replace("t", &source, &tree).unwrap());
+        assert_eq!(names(&dir.0.join("tools")), ["t"]);
+        assert_eq!(names(&dir.0.join("tools/t")), ["b"]);
+    }
+
+    #[test]
+    fn three_renames_swap_as_one_exchange_does() {
+        let (dir, _, _) = saved("moves");
+        let (a, b) = (dir.0.join("tools/t"), dir.0.join("tools/other"));
+        fs::create_dir(&b).unwrap();
+        exchange_by_moves(&a, &b).unwrap();
+        assert_eq!(names(&a), Vec::<String>::new());
+        assert_eq!(names(&b), ["a"]);
+        assert_eq!(names(&dir.0.join("tools")), ["other", "t"]);
+    }
 }

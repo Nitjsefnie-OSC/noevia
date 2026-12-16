@@ -171,8 +171,9 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
             Ok(Ok(identity)) => {
                 viewer_may_open_workspaces = identity.user.role == server_auth::Role::Admin
                     && matches!(identity.credential, server_auth::Credential::Session { .. });
-                viewer_may_use_missions =
-                    viewer_may_open_workspaces && identity.account_role == server_auth::Role::Admin;
+                viewer_may_use_missions = viewer_may_open_workspaces
+                    && identity.account_role == server_auth::Role::Admin
+                    && app.config.missions_owner.as_deref() == Some(identity.user.id.as_str());
                 viewer_id = Some(identity.user.id.clone());
                 if features
                     && path != "/api/features"
@@ -806,19 +807,31 @@ mod tests {
             "INSERT INTO settings(key,value) VALUES('feature:agentMissions','true')",
             [],
         )?;
+        // A second data folder for a second front: two cannot share one.
+        let second = tempfile::tempdir()?;
+        let copy = db_path(second.path());
+        db.execute("VACUUM INTO ?1", [copy.to_string_lossy()])?;
+        Connection::open(&copy)?.pragma_update(None, "journal_mode", "WAL")?;
         // n8n configured, hermes NOT configured (mirrors production).
-        let config = crate::config::Config::from_lookup(|key| match key {
+        let owner = std::cell::Cell::new(uid);
+        let data = std::cell::Cell::new(dir.path());
+        let lookup = |key: &str| match key {
+            "NOEVIA_MISSIONS_OWNER" => Some(owner.get().to_owned()),
             "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
-            "UI_DATA_DIR" => Some(dir.path().to_string_lossy().into_owned()),
+            "UI_DATA_DIR" => Some(data.get().to_string_lossy().into_owned()),
             "NOEVIA_START_ID" => Some("11111111111111111111111111111111".into()),
             "PUBLIC_ORIGIN" => Some("https://noevia.example.test".into()),
             "TRUST_PROXY" => Some("true".into()),
             "NOEVIA_WORKSPACE_N8N_UPSTREAM" => Some("http://127.0.0.1:5678".into()),
             "NOEVIA_FEATURE_NATIVE_WORKFLOWS" => Some("1".into()),
             _ => None,
-        })?;
-        let app = App::new(config);
+        };
+        let app = App::new(crate::config::Config::from_lookup(lookup)?);
         let _controller = register(&app)?;
+        owner.set("00000000-0000-4000-8000-000000000002");
+        data.set(second.path());
+        let other = App::new(crate::config::Config::from_lookup(lookup)?);
+        let _other_controller = register(&other)?;
 
         async fn fetch_flags(app: &Arc<App>) -> Result<serde_json::Value, Error> {
             let req = Request::get("/api/features")
@@ -874,6 +887,11 @@ mod tests {
             Some(true),
             "{admin_flags}"
         );
+
+        // Another administrator than the sandbox's owner is not told either.
+        let flags = fetch_flags(&other).await?;
+        assert!(flags.get("workspaceN8n").is_some(), "{flags}");
+        assert!(flags.get("agentMissions").is_none(), "{flags}");
 
         // 2. Member browser session: neither workspace is offered (even though n8n is configured).
         db.execute("UPDATE users SET role='member'", [])?;

@@ -40,6 +40,14 @@ keeper. `test-runner-walls.sh` (with `SK_BINARY`) proves its walls with syntheti
 `attest.py --runner <tester> --jobs-dir <dir> --results-dir <dir> --keeper-sha256 <digest>` checks
 the running one. Both are needed, like the two checks above, before automatic approval.
 
+## Who sees the sandbox
+
+One sandbox, one account: the app server answers `/api/missions/*` only to the administrator whose
+user id is `NOEVIA_MISSIONS_OWNER`. Unset, it answers nobody.
+
+The keeper swaps a restored folder into place by name. An agent process whose working directory is
+inside a tool that is rolled back or undone has to enter the folder again.
+
 ## What these walls do not allow yet
 
 - **No web access at all.** A forward proxy cannot see the method or path inside TLS, so it cannot
