@@ -253,7 +253,10 @@ function PickerList({ project, chatModel, onDone }: { project: Project | null; c
   const controls = (
     <>
       {!project && (perChat
-        ? <p className="px-2 pt-1 pb-2 text-xs text-fg-muted">{t('chat.model.thisChat')}</p>
+        ? <>
+            <h3 className="px-2 pt-1 text-xs font-semibold text-fg">{t('chat.model.sectionThisChat')}</h3>
+            <p className="px-2 pb-2 text-xs text-fg-muted">{t('chat.model.thisChat')}</p>
+          </>
         : <p className="px-2 pt-1 pb-2 text-xs text-fg-subtle">{t('chat.model.freeChats')}</p>)}
       {project && <ProviderChoice providers={providers} value={providerId} busy={busy} engineHost={engineHost} onPick={(id) => void save(providerPatch(providers, id, source), false)} />}
       {project && isCliSource(source) && <p data-cli-note={source} className="px-2 pb-2 text-xs text-fg-muted">{source === 'codex' ? t('chat.model.codexNote') : t('chat.model.claudeNote')}</p>}
@@ -288,7 +291,14 @@ function PickerList({ project, chatModel, onDone }: { project: Project | null; c
       {project && offerContext && <ContextChoice project={project} auto={auto} busy={busy} onPick={(v) => void save({ contextProfile: v }, false)} />}
       {!isCliSource(source) && <>
         <div className="my-1 h-px bg-border" />
-        <div className="px-2 pt-1 pb-1 text-xs text-fg-subtle">{project ? t('chat.model.effort') : t('chat.model.effortDefault')}</div>
+        {project
+          ? <div className="px-2 pt-1 pb-1 text-xs text-fg-subtle">{t('chat.model.effort')}</div>
+          : <>
+              {/* #4069: the model above is this chat's; effort here is the default for all of them. */}
+              <h3 className="px-2 pt-1 text-xs font-semibold text-fg">{t('chat.model.sectionEveryChat')}</h3>
+              <p className="px-2 pb-1 text-xs text-fg-muted">{t('chat.model.effortDefault')}</p>
+              {effort && !effort.admin && <p className="px-2 pb-1 text-xs text-fg-muted">{t('chat.model.effortAdminOnly')}</p>}
+            </>}
         {EFFORTS.map((e) => (
           <button key={e.id} type="button" disabled={!canEffort} onClick={() => void pickEffort(e.id)} className="flex h-row items-center gap-2 rounded-md px-2 text-left text-sm hover:bg-hover disabled:text-fg-subtle disabled:hover:bg-transparent">
             <span className="flex-1">{t(e.label)} <span className="text-xs text-fg-subtle">· {t(e.hint)}</span></span>

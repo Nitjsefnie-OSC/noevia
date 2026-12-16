@@ -208,7 +208,7 @@ export const IT_IT_CHAT: Record<ChatKey, string> = {
   "chat.model.drawerHint": "Scegli un modello e lo sforzo",
   "chat.model.aria": "Modello {name}",
   "chat.model.ariaEffort": "Modello {name}, sforzo {effort}",
-  "chat.model.autoHint": "Veloce o Intelligente, scelto per ogni messaggio",
+  "chat.model.autoHint": "Sceglie un modello per ogni messaggio",
   "chat.model.roles": "Ruoli",
   "chat.model.cloud": "Cloud",
   "chat.model.cloudNote": "Inviato a un servizio esterno. Diario e ricordi sono disattivati per questa chat.",
@@ -230,7 +230,7 @@ export const IT_IT_CHAT: Record<ChatKey, string> = {
   "chat.model.ariaThisChatEffort": "Modello {name}, solo questa chat, sforzo {effort}",
   "chat.model.context": "Contesto da {size}K",
   "chat.model.effort": "Sforzo",
-  "chat.model.effortDefault": "Sforzo (predefinito per ogni chat)",
+  "chat.model.effortDefault": "Sforzo predefinito. La modifica vale per ogni chat.",
   "chat.model.effort.lowHint": "Risposte rapide",
   "chat.model.effort.highHint": "Ragiona più a lungo",
   "chat.model.effortAdminOnly": "Solo un amministratore può cambiare lo sforzo predefinito.",
@@ -463,4 +463,5 @@ export const IT_IT_CHAT: Record<ChatKey, string> = {
   "chat.modelUnreachable": "Il server locale dei modelli non risponde.",
   "chat.openEngineToCheck": "Apri Modelli",
   "chat.retryHealth": "Riprova",
+  "chat.model.sectionEveryChat": "Ogni chat",
 };

@@ -208,7 +208,7 @@ export const NL_NL_CHAT: Record<ChatKey, string> = {
   "chat.model.drawerHint": "Kies een model en inspanning",
   "chat.model.aria": "Model {name}",
   "chat.model.ariaEffort": "Model {name}, inspanning {effort}",
-  "chat.model.autoHint": "Snel of Slim, per bericht gekozen",
+  "chat.model.autoHint": "Kiest voor elk bericht een model",
   "chat.model.roles": "Rollen",
   "chat.model.cloud": "Cloud",
   "chat.model.cloudNote": "Verstuurd naar een externe dienst. Dagboek en herinneringen staan uit voor deze chat.",
@@ -230,7 +230,7 @@ export const NL_NL_CHAT: Record<ChatKey, string> = {
   "chat.model.ariaThisChatEffort": "Model {name}, alleen deze chat, inspanning {effort}",
   "chat.model.context": "{size}K context",
   "chat.model.effort": "Inspanning",
-  "chat.model.effortDefault": "Inspanning (standaard voor elke chat)",
+  "chat.model.effortDefault": "Standaardinspanning. Een wijziging geldt voor elke chat.",
   "chat.model.effort.lowHint": "Snelle antwoorden",
   "chat.model.effort.highHint": "Denkt langer na",
   "chat.model.effortAdminOnly": "Alleen een beheerder kan de standaardinspanning wijzigen.",
@@ -463,4 +463,5 @@ export const NL_NL_CHAT: Record<ChatKey, string> = {
   "chat.modelUnreachable": "De lokale modelserver reageert niet.",
   "chat.openEngineToCheck": "Modellen openen",
   "chat.retryHealth": "Opnieuw proberen",
+  "chat.model.sectionEveryChat": "Elke chat",
 };

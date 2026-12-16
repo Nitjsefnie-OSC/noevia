@@ -207,7 +207,7 @@ export const EN_GB_CHAT = {
   "chat.model.drawerHint": "Choose a model and effort",
   "chat.model.aria": "Model {name}",
   "chat.model.ariaEffort": "Model {name}, effort {effort}",
-  "chat.model.autoHint": "Fast or Smart, picked per message",
+  "chat.model.autoHint": "Picks a model for each message",
   "chat.model.roles": "Roles",
   "chat.model.cloud": "Cloud",
   "chat.model.cloudNote": "Sent to an outside service. Diary and memories are off for this chat.",
@@ -229,7 +229,7 @@ export const EN_GB_CHAT = {
   "chat.model.ariaThisChatEffort": "Model {name}, this chat only, effort {effort}",
   "chat.model.context": "{size}K context",
   "chat.model.effort": "Effort",
-  "chat.model.effortDefault": "Effort (default for every chat)",
+  "chat.model.effortDefault": "Default effort. Changing it affects every chat.",
   "chat.model.effort.lowHint": "Quick answers",
   "chat.model.effort.highHint": "Thinks longer",
   "chat.model.effortAdminOnly": "Only an administrator can change the default effort.",
@@ -462,5 +462,6 @@ export const EN_GB_CHAT = {
   "chat.modelUnreachable": "The local model server is not responding.",
   "chat.openEngineToCheck": "Open Models",
   "chat.retryHealth": "Retry",
+  "chat.model.sectionEveryChat": "Every chat",
 };
 export type ChatKey = keyof typeof EN_GB_CHAT;

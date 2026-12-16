@@ -208,7 +208,7 @@ export const SV_SE_CHAT: Record<ChatKey, string> = {
   "chat.model.drawerHint": "Välj modell och ansträngning",
   "chat.model.aria": "Modell {name}",
   "chat.model.ariaEffort": "Modell {name}, ansträngning {effort}",
-  "chat.model.autoHint": "Snabb eller Smart, väljs för varje meddelande",
+  "chat.model.autoHint": "Väljer en modell för varje meddelande",
   "chat.model.roles": "Roller",
   "chat.model.cloud": "Moln",
   "chat.model.cloudNote": "Skickas till en extern tjänst. Dagbok och minnen är av för den här chatten.",
@@ -230,7 +230,7 @@ export const SV_SE_CHAT: Record<ChatKey, string> = {
   "chat.model.ariaThisChatEffort": "Modell {name}, bara den här chatten, ansträngning {effort}",
   "chat.model.context": "{size}K kontext",
   "chat.model.effort": "Ansträngning",
-  "chat.model.effortDefault": "Ansträngning (standard för alla chattar)",
+  "chat.model.effortDefault": "Standardansträngning. En ändring gäller alla chattar.",
   "chat.model.effort.lowHint": "Snabba svar",
   "chat.model.effort.highHint": "Tänker längre",
   "chat.model.effortAdminOnly": "Bara en administratör kan ändra standardansträngningen.",
@@ -463,4 +463,5 @@ export const SV_SE_CHAT: Record<ChatKey, string> = {
   "chat.modelUnreachable": "Den lokala modellservern svarar inte.",
   "chat.openEngineToCheck": "Öppna Modeller",
   "chat.retryHealth": "Försök igen",
+  "chat.model.sectionEveryChat": "Alla chattar",
 };

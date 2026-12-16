@@ -208,7 +208,7 @@ export const FR_FR_CHAT: Record<ChatKey, string> = {
   "chat.model.drawerHint": "Choisissez un modèle et un niveau d’effort",
   "chat.model.aria": "Modèle {name}",
   "chat.model.ariaEffort": "Modèle {name}, effort {effort}",
-  "chat.model.autoHint": "Rapide ou Intelligent, choisi à chaque message",
+  "chat.model.autoHint": "Choisit un modèle pour chaque message",
   "chat.model.roles": "Rôles",
   "chat.model.cloud": "Cloud",
   "chat.model.cloudNote": "Envoyé à un service externe. Le journal et les souvenirs sont désactivés pour ce chat.",
@@ -230,7 +230,7 @@ export const FR_FR_CHAT: Record<ChatKey, string> = {
   "chat.model.ariaThisChatEffort": "Modèle {name}, cette discussion uniquement, effort {effort}",
   "chat.model.context": "Contexte de {size}K",
   "chat.model.effort": "Effort",
-  "chat.model.effortDefault": "Effort (par défaut pour toutes les discussions)",
+  "chat.model.effortDefault": "Effort par défaut. Le modifier concerne toutes les discussions.",
   "chat.model.effort.lowHint": "Réponses rapides",
   "chat.model.effort.highHint": "Réfléchit plus longtemps",
   "chat.model.effortAdminOnly": "Seul un administrateur peut modifier l’effort par défaut.",
@@ -463,4 +463,5 @@ export const FR_FR_CHAT: Record<ChatKey, string> = {
   "chat.modelUnreachable": "Le serveur de modèles local ne répond pas.",
   "chat.openEngineToCheck": "Ouvrir Modèles",
   "chat.retryHealth": "Réessayer",
+  "chat.model.sectionEveryChat": "Toutes les discussions",
 };

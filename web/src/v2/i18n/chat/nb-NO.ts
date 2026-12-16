@@ -208,7 +208,7 @@ export const NB_NO_CHAT: Record<ChatKey, string> = {
   "chat.model.drawerHint": "Velg modell og innsats",
   "chat.model.aria": "Modell {name}",
   "chat.model.ariaEffort": "Modell {name}, innsats {effort}",
-  "chat.model.autoHint": "Rask eller Smart, valgt per melding",
+  "chat.model.autoHint": "Velger en modell for hver melding",
   "chat.model.roles": "Roller",
   "chat.model.cloud": "Sky",
   "chat.model.cloudNote": "Sendes til en ekstern tjeneste. Dagbok og minner er av for denne samtalen.",
@@ -230,7 +230,7 @@ export const NB_NO_CHAT: Record<ChatKey, string> = {
   "chat.model.ariaThisChatEffort": "Modell {name}, bare denne chatten, innsats {effort}",
   "chat.model.context": "{size}K kontekst",
   "chat.model.effort": "Innsats",
-  "chat.model.effortDefault": "Innsats (standard for alle chatter)",
+  "chat.model.effortDefault": "Standard innsats. En endring gjelder alle chatter.",
   "chat.model.effort.lowHint": "Raske svar",
   "chat.model.effort.highHint": "Tenker lenger",
   "chat.model.effortAdminOnly": "Bare en administrator kan endre standardinnsatsen.",
@@ -463,4 +463,5 @@ export const NB_NO_CHAT: Record<ChatKey, string> = {
   "chat.modelUnreachable": "Den lokale modellserveren svarer ikke.",
   "chat.openEngineToCheck": "Åpne Modeller",
   "chat.retryHealth": "Prøv igjen",
+  "chat.model.sectionEveryChat": "Alle chatter",
 };

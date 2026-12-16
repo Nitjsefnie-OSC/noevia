@@ -100,7 +100,7 @@ for (const flag of [false, 'absent']) {
       await openList(d);
       assert.match(pop(d).textContent, /Free chats use your routing default\. Choose a model inside a project\./);
       assert.equal(rows(d).length, 0, 'no live rows');
-      const modelButtons = d.qa('[data-slot="popover-content"] button').filter((b) => /Synthetic-Chat/.test(b.textContent) || b.textContent.startsWith('AutoFast or Smart'));
+      const modelButtons = d.qa('[data-slot="popover-content"] button').filter((b) => /Synthetic-Chat/.test(b.textContent) || b.textContent.startsWith('AutoPicks a model'));
       assert.ok(modelButtons.length >= 3, 'Auto and both models are listed');
       assert.ok(modelButtons.every((b) => b.disabled), 'every one of them is disabled');
       await d.act(async () => { d.w.document.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
@@ -111,6 +111,23 @@ for (const flag of [false, 'absent']) {
       assert.equal('routing' in body, false);
       assert.equal('model' in body, false);
       for (const saved of w.freeSaves) for (const c of saved) { assert.equal('routing' in c, false); assert.equal('model' in c, false); }
+    });
+  });
+}
+
+for (const admin of [true, false]) {
+  test(`#4069: the list says what is for this chat and what is for every chat (${admin ? 'administrator' : 'member'})`, async () => {
+    const w = world();
+    const handler = (rel, method, body) => (rel.split('?')[0] === '/api/reasoning-settings' ? { default: 'default', effort: 'default', mode: 'real', admin } : w.handler(rel, method, body));
+    await withDom(server, { hash: '#/chat', handler }, async (d) => {
+      await screen(d);
+      await openList(d);
+      const heads = [...pop(d).querySelectorAll('h3')].map((h) => h.textContent.trim());
+      assert.ok(heads.indexOf('This chat') >= 0 && heads.indexOf('This chat') < heads.indexOf('Every chat'), heads.join(' | '));
+      assert.match(pop(d).textContent, /Default effort\. Changing it affects every chat\./);
+      assert.match(pop(d).textContent, /Picks a model for each message/);
+      assert.doesNotMatch(pop(d).textContent, /Fast or Smart/);
+      assert.equal(/Only an administrator can change the default effort\./.test(pop(d).textContent), !admin);
     });
   });
 }

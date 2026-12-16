@@ -596,4 +596,8 @@ export const SV_SE_PROJECTS: Record<ProjectsKey, string> = {
   "projects.edit.failed": "Kunde inte spara projektdetaljerna.",
   "projects.home.showAllChats": "Visa alla {count} chattar",
   "projects.home.showFewerChats": "Visa färre chattar",
+  "projects.files.preview": "Förhandsgranska {label}",
+  "projects.files.previewFailed": "Det gick inte att öppna filen.",
+  "projects.files.previewEmpty": "Filen har ingen text att visa.",
+  "projects.files.previewCut": "Bara början av den långa filen visas.",
 };

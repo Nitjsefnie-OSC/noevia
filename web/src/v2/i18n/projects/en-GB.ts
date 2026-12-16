@@ -595,5 +595,9 @@ export const EN_GB_PROJECTS = {
   "projects.edit.failed": "Could not save project details.",
   "projects.home.showAllChats": "Show all {count} chats",
   "projects.home.showFewerChats": "Show fewer chats",
+  "projects.files.preview": "Preview {label}",
+  "projects.files.previewFailed": "Could not open this file.",
+  "projects.files.previewEmpty": "This file has no text to show.",
+  "projects.files.previewCut": "Only the start of this long file is shown.",
 };
 export type ProjectsKey = keyof typeof EN_GB_PROJECTS;
