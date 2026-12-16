@@ -917,6 +917,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
     return (
       <SettingsDialog
         onClose={closeSettingsPage}
+        onBack={isMobile && !onList ? () => selectSettingsPage(undefined) : undefined}
         onEscape={(e) => {
           if (query && e.target instanceof HTMLElement && e.target.hasAttribute('data-settings-search')) { e.preventDefault(); setQuery(''); }
         }}

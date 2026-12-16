@@ -129,3 +129,71 @@ test('a phone still shows Settings as a page, not a dialog', async () => {
     assert.equal(composer(d), null, 'the chat is not mounted under a page');
   });
 });
+
+/** A window whose width can change while the app is open. */
+function resizable(d) {
+  let narrow = false;
+  const subs = new Set();
+  d.w.matchMedia = (query) => ({
+    get matches() { return narrow && /max-width:\s*767px/.test(query); },
+    media: query,
+    addEventListener(_, f) { subs.add(f); },
+    removeEventListener(_, f) { subs.delete(f); },
+  });
+  return async (next) => { narrow = next; await d.act(async () => { [...subs].forEach((f) => f()); }); await d.settle(120); };
+}
+
+test('narrowing the window while the dialog is open keeps the dialog and the draft under it', async () => {
+  await withDom(server, { hash: '#/chat', handler }, async (d) => {
+    const resize = resizable(d);
+    await inChatWithDraft(d);
+    const box = composer(d);
+    await openSettings(d);
+    await resize(true);
+    assert.ok(modal(d), 'still the dialog');
+    assert.ok(box.isConnected, 'the chat under it was not taken down');
+    assert.equal(box.value, 'half a thought');
+    // The narrow layout lists the groups; a group has a way back to the list.
+    await d.click(modal(d).querySelector('[data-settings-group-btn="appearance"]'));
+    await d.waitFor(() => modal(d).querySelector('[data-settings-back]'), { what: 'the way back' });
+    await d.click(modal(d).querySelector('[data-settings-back]'));
+    await d.waitFor(() => modal(d).querySelector('[data-settings-group-btn="system"]'), { what: 'the list of groups' });
+    await d.click(modal(d).querySelector('[data-slot="dialog-close"]'));
+    await d.waitFor(() => !modal(d), { what: 'closed' });
+    assert.equal(composer(d)?.value, 'half a thought');
+    // Opened again at this width it is a page.
+    await openSettings(d);
+    assert.equal(modal(d), null);
+  });
+});
+
+const FLOW = { id: 'a'.repeat(32), name: 'Ask the model', description: 'One question.', enabled: true, inputs: [], steps: [{ id: 'ask', name: 'Ask', kind: 'model' }], lastRun: null, schedule: null, hasHook: false };
+const flowsHandler = (rel, method) => {
+  if (rel === '/api/features') return { flags: { nativeWorkflows: true } };
+  const at = rel.split('?')[0];
+  if (at === '/api/flows' && method === 'GET') return { flows: [FLOW] };
+  if (at === '/api/flows/runs') return { runs: [] };
+  return handler(rel, method);
+};
+
+test('an unsaved workflow survives Settings, and leaving from Settings for another page closes it and asks', async () => {
+  await withDom(server, { hash: '#/workflows', handler: flowsHandler }, async (d) => {
+    await shell(d);
+    await d.waitFor(() => d.q('[data-flows-new]:not([disabled])'), { what: 'the Workflows page' });
+    await d.click(d.q('[data-flows-new]'));
+    const text = () => d.q('[data-flows-editor] textarea');
+    await d.waitFor(() => text(), { what: 'the editor' });
+    await d.setValue(text(), '{"name":"mine"}');
+    await openSettings(d);
+    await go(d, '#/settings/appearance');
+    assert.ok(modal(d), 'moving inside Settings asks nothing');
+    assert.equal(d.q('[data-flows-discard]'), null);
+    await go(d, '#/ai');
+    await d.waitFor(() => !modal(d), { what: 'the dialog closed' });
+    await d.settle(80);
+    assert.equal(d.w.location.hash, '#/workflows');
+    assert.ok(d.q('[data-flows-discard]'), 'asked, on the page that holds the text');
+    assert.equal(text().value, '{"name":"mine"}');
+  });
+});
+

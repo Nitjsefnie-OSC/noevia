@@ -238,7 +238,10 @@ export function resolveSettingsPage(slug: string, isAdmin: boolean, fragment = '
   if (GROUP_IDS.has(raw)) return to(landing(raw as SettingsGroupId), null);
   // A page this person may not open lands where its group does; anything unknown opens the default page.
   const legacy = SETTINGS_LEGACY_REDIRECTS[raw];
-  return { page: legacy ? landing(legacy.group) : DEFAULT_SETTINGS_PAGE, sectionId: null, canonical: '#/settings' };
+  if (!legacy) return { page: DEFAULT_SETTINGS_PAGE, sectionId: null, canonical: '#/settings' };
+  // The address names where they landed, so a reload stays there.
+  const page = landing(legacy.group);
+  return { page, sectionId: null, canonical: `#/settings/${sec(page).slug}` };
 }
 
 export interface SettingsPageMatch {

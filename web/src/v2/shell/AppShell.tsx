@@ -166,8 +166,13 @@ export function AppShell() {
   const isMobile = useIsMobile();
   const isTablet = useIsTablet();
   // Desktop and tablet: Settings is a dialog over the page you came from, which stays mounted and keeps its own address.
+  // Dialog or page is decided as Settings opens: a window that narrows or widens while it is open (a turned device) must
+  // not take down the page under it, or the form in front.
   const beneath = useBeneathHash();
-  const overlaid = surface === 'settings' && !isMobile && !activeApp;
+  const [openedAs, setOpenedAs] = useState<'dialog' | 'page' | null>(null);
+  const settingsAs = surface !== 'settings' ? null : openedAs ?? (isMobile ? 'page' : 'dialog');
+  if (settingsAs !== openedAs) setOpenedAs(settingsAs);
+  const overlaid = settingsAs === 'dialog' && !activeApp;
   const under = parseHash(beneath).surface;
   const pageSurface = !overlaid ? surface : under === 'agents' || under === 'code' || under === 'workflows' ? under : resolveSurface(under, facts);
   const notice = useSyncExternalStore(subscribeEntryNotice, entryNotice, () => '');

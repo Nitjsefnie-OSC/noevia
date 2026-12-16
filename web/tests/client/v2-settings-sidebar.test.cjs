@@ -65,8 +65,9 @@ test('a member who follows an administrator address gets a page of their own and
     const slug = slugOf(page);
     await withDom(server, { role: 'member', hash: `#/settings/${slug}`, handler }, async (d) => {
       await mount(d);
-      await d.waitFor(() => d.w.location.hash === '#/settings', { what: `${slug} rewritten` });
+      await d.waitFor(() => d.w.location.hash !== `#/settings/${slug}`, { what: `${slug} rewritten` });
       await d.settle(100);
+      assert.equal(d.w.location.hash, `#/settings/${current(d)}`, 'the address names the page on screen, so a reload stays there');
       assert.equal(d.q(`[data-settings-section="${slug}"]`), null, slug);
       assert.ok(current(d) && current(d) !== slug, `${slug} -> ${current(d)}`);
       assert.deepEqual(adminCalls(d), [], slug);
