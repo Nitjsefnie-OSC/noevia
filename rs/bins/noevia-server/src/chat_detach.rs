@@ -76,6 +76,8 @@ enum State {
     Pending,
     /// The front runs the turn and keeps its reply.
     Kept,
+    /// The front saves the reply, and its reader leaving still ends the turn ([`Detach::held_by_front`]).
+    Held,
     /// Core runs the turn itself: its client leaving ends it, as before.
     Disowned,
     /// An explicit Stop.
@@ -184,6 +186,25 @@ impl Detach {
         Some(d)
     }
 
+    /// A turn whose reader saves nothing, so the front does (an assistant's run, noevia#4088). Unlike a detached
+    /// turn it is in no registry (nothing to stop or ask about by chat), sends no `detach` line, and its reader
+    /// leaving ends it; [`Detach::stop`] first, and the reply so far is saved as stopped, not interrupted.
+    pub fn held_by_front(user: &str, chat: &str) -> Arc<Self> {
+        Arc::new(Self {
+            key: (user.to_string(), chat.to_string()),
+            turn: NEXT_TURN.fetch_add(1, Ordering::Relaxed),
+            id: None,
+            state: watch::Sender::new(State::Held),
+            gone: watch::Sender::new(false),
+            completed: OnceLock::new(),
+        })
+    }
+
+    /// Whether the front saves the reply: a kept detached turn, or a held one.
+    pub fn keeps_reply(&self) -> bool {
+        matches!(*self.state.borrow(), State::Kept | State::Held)
+    }
+
     /// Whether the client named the turn, so only a [`STOP_PATH`] request ends it, before its answer too.
     fn named(&self) -> bool {
         self.id.is_some()
@@ -233,7 +254,7 @@ impl Detach {
     }
 
     /// An explicit Stop: false when it comes too late (the turn's `done` went out) or the turn was stopped already.
-    fn stop(&self) -> bool {
+    pub(crate) fn stop(&self) -> bool {
         if self.done() {
             return false;
         }

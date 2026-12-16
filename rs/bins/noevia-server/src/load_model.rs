@@ -81,6 +81,16 @@ fn already_running(status: u16, body: &Option<Value>) -> bool {
 }
 
 pub async fn run(app: &Arc<App>, verb: Verb, raw: &str) -> Answer {
+    run_with(app, verb, raw, false).await
+}
+
+/// The load a waiting agent run asks for (noevia#4085). Nobody pressed a button, so it is refused for now (503) when
+/// a chat model is loaded or loading once the gate's lease is held: a chat can get there while the load queues.
+pub async fn load_if_free(app: &Arc<App>, raw: &str) -> Answer {
+    run_with(app, Verb::Load, raw, true).await
+}
+
+async fn run_with(app: &Arc<App>, verb: Verb, raw: &str, only_if_free: bool) -> Answer {
     let Ok(body) = serde_json::from_str::<Value>(raw) else {
         return refuse(400, "invalid JSON");
     };
@@ -171,7 +181,7 @@ pub async fn run(app: &Arc<App>, verb: Verb, raw: &str) -> Answer {
         )
         .await;
     }
-    load(app, router, name).await
+    load(app, router, name, only_if_free).await
 }
 
 async fn unload(app: &Arc<App>, router: &Router, name: &str, force: bool) -> Answer {
@@ -245,7 +255,7 @@ fn look_into_failure(app: &Arc<App>, name: &str) {
     tokio::spawn(async move { verdicts.observe_failure(&arch).await });
 }
 
-async fn load(app: &Arc<App>, router: &Router, name: &str) -> Answer {
+async fn load(app: &Arc<App>, router: &Router, name: &str, only_if_free: bool) -> Answer {
     let maint = Arc::clone(&app.config.maint);
     // #697: the memory budget first, before anything is switched or queued (Core's own decision; with no answer from
     // it nothing loads unchecked).
@@ -305,7 +315,7 @@ async fn load(app: &Arc<App>, router: &Router, name: &str) -> Answer {
         },
         None => None,
     };
-    let answer = loaded(app, router, name, lease.as_ref()).await;
+    let answer = loaded(app, router, name, lease.as_ref(), only_if_free).await;
     if let Some(lease) = lease {
         lease.release().await;
     }
@@ -317,12 +327,20 @@ async fn loaded(
     router: &Router,
     name: &str,
     lease: Option<&crate::model_maint::gate::Lease>,
+    only_if_free: bool,
 ) -> Answer {
     let held: Vec<_> = lease.map(|l| l.header()).into_iter().collect();
     let before = match router.models(None).await {
         Ok(r) => r,
         Err(_) => return internal(500),
     };
+    if only_if_free
+        && !(before.ok
+            && router::rows(&before.body)
+                .is_some_and(|rows| !crate::agents_runner::chat_model_up(rows)))
+    {
+        return refuse(503, "Another chat model is in use.");
+    }
     // #1758: never ask the router to load a sleeping model; the next request wakes it.
     let row_status = |rows: &Vec<Value>| {
         rows.iter()

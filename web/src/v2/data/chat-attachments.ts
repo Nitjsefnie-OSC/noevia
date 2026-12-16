@@ -5,7 +5,7 @@ import { uploadTakenNames, uploadUnderFreeName } from '../../shared/project-file
 import { dragHasFiles } from '../../shared/folder-import';
 import { plainError } from '../lib/errors';
 import { stageText, uploadFailureMessage, uploadOutcome } from '../lib/upload-words';
-import { attachIssue, looksLikeImage, turnOf, withAttached, withoutAttached, type Attached } from '../lib/chat-attach';
+import { attachIssue, createImageThumbnailDataUrl, looksLikeImage, turnOf, withAttached, withoutAttached, type Attached } from '../lib/chat-attach';
 import type { UploadRow } from './project-uploads';
 import type { Project } from '../../shared/types';
 import '../i18n/chat';
@@ -97,7 +97,9 @@ export function useChatAttachments(chatId: string, project: Project | null, onPr
           if (outcome.failed) { patchRow(id, { stage: outcome.text, percent: undefined, done: true, failed: true }); continue; }
           const assetId = result.attachment?.assetId;
           patchRow(id, { stage: outcome.text, percent: 100, done: true, failed: false });
-          patchSlot(forChat, (s) => ({ ...s, items: withAttached(s.items, { name, path: result.path || name, image: !!assetId || looksLikeImage(file), ...(assetId ? { assetId } : {}) }) }));
+          const isImage = !!assetId || looksLikeImage(file);
+          const previewUrl = isImage ? await createImageThumbnailDataUrl(file, dataBase64) : undefined;
+          patchSlot(forChat, (s) => ({ ...s, items: withAttached(s.items, { name, path: result.path || name, image: isImage, ...(assetId ? { assetId } : {}), ...(previewUrl ? { previewUrl } : {}) }) }));
         } catch (err) {
           patchRow(id, { stage: uploadFailureMessage(err, t('chat.attach.fileFailed')), percent: undefined, done: true, failed: true });
         }
