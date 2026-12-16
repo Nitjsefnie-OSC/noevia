@@ -115,6 +115,8 @@ function recordJumps(d, wanted) {
 }
 
 async function mountSettings(d) {
+  // The six groups and the collapsible Accounts & AI page are a phone's Settings; a wide screen is v2-settings-sidebar.test.cjs.
+  d.w.matchMedia = (q) => ({ matches: /max-width:\s*767px/.test(q), media: q, addEventListener() {}, removeEventListener() {} });
   (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
   const { SettingsPage } = await d.ssr('/src/v2/shell/SettingsPage.tsx');
   const { useTheme } = await d.ssr('/src/v2/shell/theme.ts');
@@ -124,13 +126,11 @@ async function mountSettings(d) {
   await d.settle(120);
 }
 
-test('6 consolidated groups render in order with Accounts & AI first and desktop default', async () => {
+test('on a phone, #/settings is the list of 6 consolidated groups with Accounts & AI first', async () => {
   await withDom(server, { role: 'admin', hash: '#/settings', handler: makeHandler() }, async (d) => {
     await mountSettings(d);
     const ids = d.qa('[data-settings-group-btn]').map((b) => b.getAttribute('data-settings-group-btn'));
     assert.deepEqual(ids, ['accounts-ai', 'chat-assistant', 'agents-automation', 'appearance', 'privacy-data', 'system']);
-    assert.equal(d.q('[data-settings-page] h1').textContent.trim(), 'Accounts & AI');
-    assert.equal(d.q('[data-settings-group-btn="accounts-ai"]').getAttribute('aria-current'), 'page');
   });
 });
 

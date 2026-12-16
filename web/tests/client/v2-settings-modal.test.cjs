@@ -59,7 +59,7 @@ test('Settings opens as a dialog over the chat, which stays mounted with its dra
     assert.ok(box.isConnected, 'the composer under the dialog is the same one');
     assert.equal(box.value, 'half a thought');
     assert.match(d.text(), /Loaded reply\./, 'the chat is still there under the dialog');
-    await d.click(modal(d).querySelector('[data-settings-group-btn="appearance"]'));
+    await d.click(modal(d).querySelector('[data-settings-page-btn="appearance"]'));
     await d.waitFor(() => d.w.location.hash === '#/settings/appearance', { what: 'the Appearance page' });
     assert.ok(box.isConnected, 'switching pages leaves it alone');
     assert.ok(!d.requests.some((r) => /\/api\/chats\/(appearance|settings)\//.test(r.url)), 'the chat under it never reads a Settings address as its own');

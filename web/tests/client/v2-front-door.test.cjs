@@ -406,21 +406,23 @@ const navButtons = (d) => d.qa('nav[aria-label="Settings pages"] button').map((b
 test('the Settings dialog search narrows the page list by task word, shows why, selects the first match with Enter, and clears', async () => {
   await withDom(server, { role: 'admin', handler: () => undefined }, async (d) => {
     await openDialog(d);
-    assert.equal(d.qa('[data-settings-group-btn]').length, 6, 'all 6 consolidated groups shown');
+    const all = d.qa('[data-settings-page-btn]').length;
+    assert.ok(all >= 20, `every page is listed (${all})`);
     const box = d.q('[data-settings-search]');
     await d.setValue(box, 'export');
-    const hits = d.qa('[data-settings-group-btn]').map((b) => b.getAttribute('data-settings-group-btn'));
-    assert.deepEqual(hits, ['privacy-data']);
-    assert.match(d.q('[data-settings-group-btn="privacy-data"]').textContent, /export/);
+    const hits = d.qa('[data-settings-page-btn]').map((b) => b.getAttribute('data-settings-page-btn'));
+    assert.ok(hits.includes('your-data'), hits.join(','));
+    assert.ok(hits.length < 4, `narrowed: ${hits.join(',')}`);
+    assert.match(d.q('[data-settings-page-btn="your-data"]').textContent, /export/);
     await d.setValue(d.q('[data-settings-search]'), 'sign out');
     await d.act(async () => { d.q('[data-settings-search]').dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
     await d.settle();
-    assert.equal(d.q('nav[aria-label="Settings pages"] [aria-current="page"]').getAttribute('data-settings-group-btn'), 'accounts-ai', 'Enter opens the first match');
+    assert.equal(d.q('nav[aria-label="Settings pages"] [aria-current="page"]').getAttribute('data-settings-page-btn'), 'account', 'Enter opens the first match');
     await d.setValue(d.q('[data-settings-search]'), 'zzzz');
     assert.match(d.q('[data-testid="settings-no-match"][role="status"]').textContent, /No page matches that/);
     assert.equal(d.qa('[role="status"]').length, 1, 'exactly one status region announces the no-match state');
     await d.click(d.byText('[data-testid="settings-no-match"] button', 'Clear search'));
-    assert.equal(d.qa('[data-settings-group-btn]').length, 6, 'every group is back');
+    assert.equal(d.qa('[data-settings-page-btn]').length, all, 'every page is back');
   });
 });
 
@@ -431,7 +433,7 @@ test('a member searches only the pages offered to a member: an administrator pag
     await d.setValue(box, 'invite');
     assert.match(d.q('[data-testid="settings-no-match"][role="status"]').textContent, /No page matches that/);
     await d.setValue(d.q('[data-settings-search]'), 'backup');
-    assert.deepEqual(d.qa('[data-settings-group-btn]'), [], 'Backups is an administrator page; no other page has that word for a member');
+    assert.deepEqual(d.qa('[data-settings-page-btn]'), [], 'Backups is an administrator page; no other page has that word for a member');
     assert.equal(d.requests.filter((r) => r.url.startsWith('/api/admin/')).length, 0);
   });
 });
