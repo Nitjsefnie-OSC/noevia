@@ -27,7 +27,7 @@ pub const DEFAULT_DNS_MAX_CONNS: usize = 32;
 pub const DEFAULT_DNS_TIMEOUT: Duration = Duration::from_secs(3);
 pub const DEFAULT_DNS_RATE_LIMIT_PER_SEC: u32 = 20;
 const DNS_RATE_WINDOW: Duration = Duration::from_secs(1);
-const MAX_TRACKED_SENDERS: usize = 256;
+pub const MAX_TRACKED_SENDERS: usize = 256;
 const MAX_UDP_DNS_PACKET: usize = 512;
 const MAX_ANSWER_RECORDS: usize = 8;
 const ANSWER_TTL_SECS: u32 = 60;
@@ -76,7 +76,7 @@ impl DnsRateLimiter {
     pub fn with_window(max_per_window: u32, window: Duration) -> Self {
         Self {
             max_per_window: max_per_window.max(1),
-            window,
+            window: window.max(Duration::from_millis(1)),
             buckets: HashMap::new(),
         }
     }
@@ -99,7 +99,14 @@ impl DnsRateLimiter {
             self.buckets
                 .retain(|_, (start, _)| now.saturating_duration_since(*start) < self.window);
             if self.buckets.len() >= MAX_TRACKED_SENDERS {
-                return false;
+                if let Some(oldest) = self
+                    .buckets
+                    .iter()
+                    .min_by_key(|(ip, (start, _))| (*start, *ip))
+                    .map(|(ip, _)| *ip)
+                {
+                    self.buckets.remove(&oldest);
+                }
             }
         }
         self.buckets.insert(sender, (now, 1));

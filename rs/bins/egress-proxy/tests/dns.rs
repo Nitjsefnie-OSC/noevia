@@ -345,3 +345,98 @@ proptest::proptest! {
         }
     }
 }
+
+#[test]
+fn dns_rate_limiter_clamps_window_to_1ms_and_evicts_oldest_when_full() {
+    use egress_proxy::dns::{DnsRateLimiter, MAX_TRACKED_SENDERS};
+    use std::time::{Duration, Instant};
+
+    // Zero window must clamp to >= 1ms (still enforces cap within same instant).
+    let mut lim_zero = DnsRateLimiter::with_window(1, Duration::ZERO);
+    let ip0 = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1));
+    let t0 = Instant::now();
+    assert!(lim_zero.allow(ip0, t0));
+    assert!(
+        !lim_zero.allow(ip0, t0),
+        "clamped 1ms window must throttle same-instant burst"
+    );
+    assert!(lim_zero.allow(ip0, t0 + Duration::from_millis(1)));
+
+    // When full with active entries, a new sender evicts the oldest entry and is admitted.
+    let mut lim = DnsRateLimiter::with_window(1, Duration::from_secs(60));
+    let oldest_ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 1));
+    assert!(lim.allow(oldest_ip, t0));
+    for i in 1..MAX_TRACKED_SENDERS {
+        let hi = (i / 250) as u8;
+        let lo = (i % 250) as u8 + 2;
+        let ip = IpAddr::V4(Ipv4Addr::new(192, 0, hi + 10, lo));
+        assert!(lim.allow(ip, t0 + Duration::from_millis(i as u64)));
+    }
+    // Table is now exactly at MAX_TRACKED_SENDERS and oldest_ip is still tracked (throttled).
+    assert!(!lim.allow(oldest_ip, t0 + Duration::from_millis(500)));
+    // New sender MUST be admitted by evicting oldest_ip (never refused when table is full).
+    let newcomer = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 99));
+    assert!(
+        lim.allow(newcomer, t0 + Duration::from_secs(1)),
+        "new sender must evict oldest entry instead of being refused"
+    );
+    // oldest_ip was evicted, so it gets a fresh allowance when it returns.
+    assert!(
+        lim.allow(oldest_ip, t0 + Duration::from_secs(2)),
+        "evicted oldest sender must be re-admitted cleanly"
+    );
+}
+
+proptest::proptest! {
+    #[test]
+    fn proptest_well_formed_queries_cover_answer_path_over_8_answers_and_aaaa(
+        labels in proptest::collection::vec("[a-z][a-z0-9]{0,12}", 2..=4),
+        is_aaaa in proptest::prelude::any::<bool>(),
+        ipv4_only in proptest::prelude::any::<bool>(),
+        n_v4 in 0usize..=14,
+        n_v6 in 0usize..=14,
+    ) {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let host = format!("{}.example", labels.join("."));
+        let mut ips: Vec<IpAddr> = Vec::with_capacity(n_v4 + n_v6);
+        for i in 0..n_v4 {
+            // Public TEST-style non-private IPv4s in 93.184.216.x
+            ips.push(IpAddr::V4(Ipv4Addr::new(93, 184, 216, (10 + i) as u8)));
+        }
+        for i in 0..n_v6 {
+            ips.push(IpAddr::V6(std::net::Ipv6Addr::new(
+                0x2606, 0x2800, 0x0220, 0x0001, 0, 0, 0, (1 + i) as u16,
+            )));
+        }
+        let mut map = HashMap::new();
+        map.insert(host.clone(), ips);
+        let lookup = MockLookup(map);
+        let qtype = if is_aaaa { 28u16 } else { 1u16 };
+        let pkt = build_query(0x7777, &host, qtype);
+
+        let reply = rt
+            .block_on(handle_dns_packet(&pkt, &lookup, ipv4_only))
+            .expect("well-formed query must produce a reply");
+        proptest::prop_assert!(reply.len() >= 12 && reply.len() <= 512);
+        proptest::prop_assert_eq!(reply[2] & 0x80, 0x80, "QR bit must be set in reply");
+        let rcode = reply[3] & 0x0F;
+        let ancount = u16::from_be_bytes([reply[6], reply[7]]) as usize;
+        if n_v4 + n_v6 == 0 {
+            proptest::prop_assert_eq!(rcode, 3, "empty lookup must return NXDOMAIN");
+            proptest::prop_assert_eq!(ancount, 0);
+        } else {
+            proptest::prop_assert_eq!(rcode, 0, "public lookup must return NOERROR");
+            proptest::prop_assert!(ancount <= 8, "ANCOUNT must be capped at 8, got {ancount}");
+            if is_aaaa && ipv4_only {
+                proptest::prop_assert_eq!(ancount, 0, "ipv4_only must emit 0 AAAA records");
+            } else if is_aaaa {
+                proptest::prop_assert_eq!(ancount, n_v6.min(8));
+            } else {
+                proptest::prop_assert_eq!(ancount, n_v4.min(8));
+            }
+        }
+    }
+}

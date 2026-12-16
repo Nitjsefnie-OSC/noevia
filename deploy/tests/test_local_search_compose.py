@@ -54,10 +54,17 @@ class LocalSearchComposeTests(unittest.TestCase):
         self.assertNotIn("local-search-crawl-api", crawl)
         self.assertNotIn("local-search-out", crawl)
         self.assertNotIn("local-search-crawl-out", crawl)
-        self.assertNotIn("NO_PROXY", crawl, "crawl4ai must not bypass proxy for internal names")
-        self.assertIn("HTTP_PROXY:", crawl)
-        self.assertIn("HTTPS_PROXY:", crawl)
-        self.assertIn("@crawl-egress-internal:8043", crawl)
+        self.assertNotRegex(
+            crawl,
+            r"(?im)^\s*(?:-\s*)?no_proxy\s*[:=]",
+            "crawl4ai must not bypass proxy for internal names (any casing)",
+        )
+        http_proxies = re.findall(r"(?im)^\s*(?:-\s*)?http_proxy\s*[:=]\s*(.+)$", crawl)
+        https_proxies = re.findall(r"(?im)^\s*(?:-\s*)?https_proxy\s*[:=]\s*(.+)$", crawl)
+        self.assertTrue(http_proxies, "crawl4ai must set HTTP_PROXY")
+        self.assertTrue(https_proxies, "crawl4ai must set HTTPS_PROXY")
+        for val in http_proxies + https_proxies:
+            self.assertIn("@crawl-egress-internal:8043", val)
 
         for peer in ("web", "searxng", "search-rerank", "search-egress"):
             block = _service_block(self.compose_text, peer)
@@ -124,7 +131,11 @@ class LocalSearchComposeTests(unittest.TestCase):
 
         searxng = _service_block(self.compose_text, "searxng")
         self.assertIn('GRANIAN_LOG_ACCESS: "false"', searxng)
-        self.assertIn("uid=977,gid=977", searxng)
+        self.assertRegex(
+            searxng,
+            r"(?m)^\s*-\s*/var/cache/searxng:(?=[^\n]*\bnoexec\b)(?=[^\n]*\bnosuid\b)(?=[^\n]*\buid=977\b)(?=[^\n]*\bgid=977\b)",
+            "searxng /var/cache/searxng tmpfs must set noexec,nosuid,uid=977,gid=977",
+        )
         self.assertIn('driver: "none"', searxng)
         self.assertIn('SEARXNG_UWSGI_DISABLE_LOGGING: "true"', searxng)
 
