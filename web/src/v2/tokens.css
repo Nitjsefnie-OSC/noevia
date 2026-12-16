@@ -630,6 +630,17 @@
 /* The Settings dialog fills the window but for a margin, as far as a comfortable width. */
 @utility w-settings { width: min(74rem, calc(100vw - 3rem)); }
 @utility h-settings { height: min(56rem, calc(100dvh - 3rem)); }
+
+/* #4069: a file preview fits a short screen (a phone held sideways) without a second scroll of the dialog. */
+@utility max-h-preview-text { max-height: min(24rem, calc(100dvh - 10rem)); }
+@utility max-h-preview-image { max-height: min(24rem, calc(100dvh - 7rem)); }
+/* A list that may be cut by a short screen: a shade at the bottom edge while there is more below. */
+@utility scroll-cue-y {
+  background:
+    linear-gradient(transparent, var(--elevated) 60%) center bottom / 100% 32px no-repeat local,
+    linear-gradient(transparent, color-mix(in oklab, var(--text) 18%, transparent)) center bottom / 100% 14px no-repeat scroll,
+    var(--elevated);
+}
 @utility rounded-inherit { border-radius: inherit; }
 @utility pb-safe { padding-bottom: env(safe-area-inset-bottom); }
 @utility pt-safe { padding-top: env(safe-area-inset-top); }
