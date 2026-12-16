@@ -125,11 +125,26 @@ async fn run_config(work: Config) -> Response<Body> {
     } else {
         named_in(&bytes, "model")
     };
-    // Sign-in slice 3c: the account's Claude subscription row is never stored, so it can be picked
+    // Sign-in slice 3c: a CLI subscription row is never stored, so it can be picked
     // exactly where the provider listing shows it (both flags on, this account signed in).
-    let picks_claude = !over
-        && named_in(&bytes, "provider").as_deref() == Some(crate::provider_routes::CLAUDE_CLI);
-    let claude = picks_claude && crate::cli_provider_routes::claude_signed_in(&app, &user).await;
+    let picked = if over {
+        None
+    } else {
+        named_in(&bytes, "provider").filter(|p| crate::provider_routes::is_cli_row_id(p))
+    };
+    let cli_row = match picked {
+        Some(id) => {
+            let cli = if id == crate::provider_routes::CODEX_CLI {
+                cli_runner_proto::Cli::Codex
+            } else {
+                cli_runner_proto::Cli::Claude
+            };
+            crate::cli_provider_routes::turns_signed_in(&app, &user, cli)
+                .await
+                .then_some(id)
+        }
+        None => None,
+    };
     // #3516: the named model's kind from its metadata (its listing row, else its service
     // assignment or the installed list's last answer), never its name.
     let kind = match &named {
@@ -182,8 +197,8 @@ async fn run_config(work: Config) -> Response<Body> {
             .unwrap_or_else(|| "default".into());
         // A stored row under the reserved id never counts, as in the listing.
         let known = |id: &str| {
-            if id == crate::provider_routes::CLAUDE_CLI {
-                claude
+            if crate::provider_routes::is_cli_row_id(id) {
+                cli_row.as_deref() == Some(id)
             } else {
                 provider_registered(&data_dir, &user, id, ai_providers)
             }

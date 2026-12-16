@@ -8,10 +8,17 @@ import { t } from '../i18n';
 // things; the sentences here are for a person who has never seen a server. A free chat holds no model of its own in classic either (the routing default
 // answers it), so everything here is for a chat inside a project.
 
-export type ModelSource = 'local' | 'chatgpt' | 'hosted' | 'claude';
+export type ModelSource = 'local' | 'chatgpt' | 'hosted' | 'claude' | 'codex';
 
-/** The account's Claude subscription row (the server adds it for a signed-in account), and the fixed model name a project on it holds. */
+/** The account's subscription rows (the server adds one for a signed-in account); each row's id is also its kind and the fixed model name a project on it holds. */
 export const CLAUDE_CLI = 'claude-cli';
+export const CODEX_CLI = 'codex-cli';
+
+/** A subscription that runs through its own program: there is no model or effort to choose, and each message starts fresh. */
+export const isCliSource = (source: ModelSource): boolean => source === 'claude' || source === 'codex';
+
+/** The chip's name for a project on a subscription row, or null for any other provider. */
+export const cliName = (providerId: string | null | undefined): 'Claude' | 'ChatGPT' | null => (providerId === CLAUDE_CLI ? 'Claude' : providerId === CODEX_CLI ? 'ChatGPT' : null);
 
 /** The provider a project uses; the legacy 'lemonade' name and no provider at all both mean the built-in local one. */
 export function activeProviderId(project: Pick<Project, 'provider'> | null, providers: Provider[]): string {
@@ -19,17 +26,18 @@ export function activeProviderId(project: Pick<Project, 'provider'> | null, prov
   return !project || !project.provider || project.provider === 'lemonade' ? fallback : project.provider;
 }
 
-/** Where the chosen provider's models come from: this server's own, the person's ChatGPT account, their Claude subscription (nothing to choose), or a hosted service with no list (the model is a name its documentation gives). */
+/** Where the chosen provider's models come from: this server's own, the person's ChatGPT account, their Claude or Codex subscription (nothing to choose), or a hosted service with no list (the model is a name its documentation gives). */
 export function modelSource(provider: Provider | undefined): ModelSource {
   if (provider?.kind === 'chatgpt-oauth') return 'chatgpt';
   if (provider?.kind === CLAUDE_CLI) return 'claude';
+  if (provider?.kind === CODEX_CLI) return 'codex';
   return !provider || provider.managed || provider.isDefault ? 'local' : 'hosted';
 }
 
-/** What choosing a provider saves. The Claude row has no model to choose, so it takes a fixed name; leaving it hands the project back to Auto, so that name never reaches this server's engine. */
+/** What choosing a provider saves. A subscription row has no model to choose, so it takes a fixed name; leaving it hands the project back to Auto, so that name never reaches this server's engine. */
 export function providerPatch(providers: Provider[], id: string, from: ModelSource): { provider: string; routing?: 'auto' | 'manual'; model?: string | null } {
-  if (modelSource(providers.find((p) => p.id === id)) === 'claude') return { provider: id, routing: 'manual', model: CLAUDE_CLI };
-  return from === 'claude' ? { provider: id, routing: 'auto', model: null } : { provider: id };
+  if (isCliSource(modelSource(providers.find((p) => p.id === id)))) return { provider: id, routing: 'manual', model: id };
+  return isCliSource(from) ? { provider: id, routing: 'auto', model: null } : { provider: id };
 }
 
 /** The name of a provider for a person: the built-in engine uses the engine host name when known, else "This server". */
