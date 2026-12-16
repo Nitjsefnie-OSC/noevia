@@ -973,3 +973,70 @@ async fn the_diary_grounding_line_reaches_the_model_only_when_no_diary_read_runs
     assert!(!diary_offered(&tools), "{tools:?}");
     assert!(!system.contains(line), "{system}");
 }
+
+/// One `POST /api/chat` as an API client: a service token and nothing else (no cookie, origin or CSRF token).
+async fn token_chat(s: &Setup, token: &str, body: &str) -> (u16, String) {
+    let addr = s.front.addr;
+    let mut t = TcpStream::connect(addr).await.unwrap();
+    t.write_all(format!("POST /api/chat HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+    let mut out = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(60), t.read_to_end(&mut out)).await;
+    let text = String::from_utf8_lossy(&out).into_owned();
+    let status = text.get(9..12).and_then(|s| s.parse().ok()).unwrap_or(0);
+    (status, text)
+}
+
+/// The web tools the engine was offered since the last look, over all its requests of the turn.
+fn web_tools_offered(engine: &Engine, text: &str) -> Vec<String> {
+    let chats = std::mem::take(&mut *engine.chats.lock().unwrap());
+    assert!(!chats.is_empty(), "the model answered: {text}");
+    chats
+        .iter()
+        .flat_map(|c| c["tools"].as_array().cloned().unwrap_or_default())
+        .filter_map(|t| t["function"]["name"].as_str().map(str::to_owned))
+        .filter(|n| n.starts_with("tavily_"))
+        .collect()
+}
+
+/// An n8n workflow's chat (integrations/n8n: a service token, `webChip: false`, no `webMode`), prepared here: off is
+/// off, so the model is offered no web tool and nothing reaches the web. Deployed workflows send exactly this body.
+/// The older web client's same `webChip: false` is not a choice and stays automatic (#3960).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_api_clients_web_chip_false_is_off() {
+    let _serial = SERIAL.lock().await;
+    let (s, engine) = native_setup(A, ADMIN).await;
+    const TOKEN: &str = "nvs_qa-n8n-synthetic";
+    let now = noevia_server::identity::now_ms();
+    let db = server_store::rusqlite::Connection::open(s._dir.path().join("cowork.db")).unwrap();
+    db.execute(
+        "INSERT INTO device_grants VALUES('qa-n8n',?1,'service:n8n:chat',?2,?2,?3,'ip','ua')",
+        (A, now, now + 86400000),
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO device_tokens VALUES(?1,'qa-n8n','access',?2,?3,NULL,NULL)",
+        (hex(TOKEN), now, now + 86400000),
+    )
+    .unwrap();
+    drop(db);
+    let n8n = serde_json::json!({ "mode": "chat", "spaceId": "chat", "message": MESSAGE, "history": [], "webChip": false })
+        .to_string();
+
+    let (status, text) = token_chat(&s, TOKEN, &n8n).await;
+    assert_eq!(status, 200, "{text}");
+    assert!(
+        s.core.turns.lock().unwrap().is_empty(),
+        "prepared here: {text}"
+    );
+    assert_eq!(web_tools_offered(&engine, &text), Vec::<String>::new());
+    assert!(s.core.executed.lock().unwrap().is_empty());
+    assert_eq!(tool_calls(&s.up), 0);
+
+    // The same body from a signed-in browser.
+    let (status, text) = chat(&s, &serde_json::from_str(&n8n).unwrap()).await;
+    assert_eq!(status, 200, "{text}");
+    assert!(
+        web_tools_offered(&engine, &text).contains(&"tavily_search".to_owned()),
+        "a browser's chip false stays automatic: {text}"
+    );
+}
