@@ -3130,7 +3130,7 @@ mod task_tests {
             let entered = Arc::clone(&self.first_entered);
             Box::pin(async move {
                 if n == 0 {
-                    entered.notify_waiters();
+                    entered.notify_one();
                     // Park until select! cancels this attempt via interactive_arrives()
                     std::future::pending::<()>().await;
                 }
