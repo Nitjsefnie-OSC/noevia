@@ -596,4 +596,10 @@ export const NL_NL_PROJECTS: Record<ProjectsKey, string> = {
   "projects.edit.failed": "Kan projectdetails niet opslaan.",
   "projects.home.showAllChats": "Alle {count} chats tonen",
   "projects.home.showFewerChats": "Minder chats tonen",
+  "projects.files.preview": "Voorbeeld van {label}",
+  "projects.files.previewPrefix": "Voorbeeld van",
+  "projects.files.previewSource": "Bron tonen",
+  "projects.files.previewFailed": "Dit bestand kon niet worden geopend.",
+  "projects.files.previewEmpty": "Dit bestand bevat geen tekst om te tonen.",
+  "projects.files.previewCut": "Alleen het begin van dit lange bestand wordt getoond.",
 };
