@@ -2024,11 +2024,20 @@ async fn channels_delete(
         let now = identity::now_ms();
         let u_sched = user;
         let ch_sched = ch_name;
-        let id_sched = id;
-        let _ = tokio::task::spawn_blocking(move || {
-            let _ = schedules::delete_for_channel(&dir, &u_sched, &ch_sched, Some(&id_sched), now);
+        let id_sched = id.clone();
+        match tokio::task::spawn_blocking(move || {
+            schedules::delete_for_channel(&dir, &u_sched, &ch_sched, Some(&id_sched), now)
         })
-        .await;
+        .await
+        {
+            Ok(Ok(_)) => {}
+            Ok(Err(err)) => {
+                eprintln!("[agents] delete_for_channel failed for channel {id}: {err:?}");
+            }
+            Err(err) => {
+                eprintln!("[agents] delete_for_channel task join failed for channel {id}: {err}");
+            }
+        }
     }
     Ok(ok(json!({ "deleted": true })))
 }
@@ -3710,12 +3719,70 @@ mod channels_authz_tests {
         assert_eq!(st, 200, "{vb_c}");
         assert_eq!(vb_c["schedule"]["channelId"], ops_b.id);
 
+        // Also seed user-a's #finance channel schedule and an unscoped "tasks" schedule to ensure
+        // deleting #ops removes ONLY #ops (killing a mutant that wipes all non-brief schedules for user-a).
+        let fin_a = store
+            .create_channel_with("user-a", "finance", "Track invoices", 1_700_000_000_003)
+            .unwrap();
+        let (st, vfin) = decode(
+            feed_reply(
+                dir.clone(),
+                Arc::clone(&svc),
+                "user-a".into(),
+                Body::from(json!({ "text": "weekdays at 9am, check invoices", "channel": "finance", "timezone": "America/New_York" }).to_string()),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st, 200, "{vfin}");
+        let (st, vfin_c) = decode(
+            feed_proposal_confirm(dir.clone(), Arc::clone(&svc), "user-a".into(), vfin["proposalId"].as_str().unwrap().into(), Body::from("{}")).await,
+        )
+        .await;
+        assert_eq!(st, 200, "{vfin_c}");
+        assert_eq!(vfin_c["schedule"]["channel"], "finance");
+        assert_eq!(vfin_c["schedule"]["channelId"], fin_a.id);
+
+        let (st, vgen) = decode(
+            feed_reply(
+                dir.clone(),
+                Arc::clone(&svc),
+                "user-a".into(),
+                Body::from(json!({ "text": "every day at 10am, run general cleanup", "timezone": "America/New_York" }).to_string()),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st, 200, "{vgen}");
+        let (st, vgen_c) = decode(
+            feed_proposal_confirm(dir.clone(), Arc::clone(&svc), "user-a".into(), vgen["proposalId"].as_str().unwrap().into(), Body::from("{}")).await,
+        )
+        .await;
+        assert_eq!(st, 200, "{vgen_c}");
+        assert!(vgen_c["schedule"].get("channel").is_none() || vgen_c["schedule"]["channel"].is_null());
+
         // Delete user-a's #ops channel via channels_delete
         let (st, vd) = decode(channels_delete(dir.clone(), Arc::clone(&svc), "user-a".into(), ops_a.id.clone()).await).await;
         assert_eq!(st, 200, "{vd}");
         let a_scheds = schedules::list(tmp.path(), "user-a", 1_700_000_000_100).unwrap();
-        assert_eq!(a_scheds.len(), 1, "only user-a's global brief should remain after deleting #ops: {a_scheds:?}");
-        assert_eq!(a_scheds[0].kind, "brief");
+        assert_eq!(
+            a_scheds.len(),
+            3,
+            "user-a must keep brief, #finance, and unscoped task after deleting #ops: {a_scheds:?}"
+        );
+        assert!(a_scheds.iter().any(|s| s.kind == "brief"), "user-a global brief must remain");
+        assert!(
+            a_scheds.iter().any(|s| s.channel.as_deref() == Some("finance") && s.channel_id.as_deref() == Some(fin_a.id.as_str())),
+            "user-a #finance schedule must remain untouched"
+        );
+        assert!(
+            a_scheds.iter().any(|s| s.kind == "task" && s.channel.is_none()),
+            "user-a unscoped task schedule must remain untouched"
+        );
+        assert!(
+            !a_scheds.iter().any(|s| s.channel.as_deref() == Some("ops") || s.channel_id.as_deref() == Some(ops_a.id.as_str())),
+            "user-a #ops schedule must be removed"
+        );
         let b_scheds = schedules::list(tmp.path(), "user-b", 1_700_000_000_100).unwrap();
         assert_eq!(b_scheds.len(), 1, "user-b's #ops schedule must remain untouched");
         assert_eq!(b_scheds[0].channel.as_deref(), Some("ops"));

@@ -2610,6 +2610,39 @@ mod channel_migration_tests {
             SteerQueueOutcome::PastSteerablePoint,
             "any steer arriving after atomic take_pending_channel_steers_and_close_window must get PastSteerablePoint"
         );
+        // Yielding model.complete re-opens steering; the retry attempt must take ONLY steer 2 (never re-taking steer 1)
+        store
+            .append_event(
+                "u1",
+                &u1_run,
+                1_700_000_000_050,
+                NewEvent {
+                    event: "tool.completed",
+                    step: None,
+                    tool: Some("model.complete"),
+                    arg: Some("yielded"),
+                    ok: Some(false),
+                },
+            )
+            .expect("yield event");
+        assert!(matches!(
+            store
+                .queue_channel_steer_if_steerable("u1", "ops", &u1_ops.worker_lane, &u1_run, "after yield retry", 1_700_000_000_055)
+                .expect("after yield"),
+            SteerQueueOutcome::Queued(_)
+        ));
+        let taken2 = store
+            .take_pending_channel_steers_and_close_window("u1", "ops", &u1_ops.worker_lane, &u1_run, "synth-model", 1_700_000_000_060)
+            .expect("second atomic take + close");
+        assert_eq!(taken2.len(), 1, "retry must take only unapplied steer 2");
+        assert_eq!(taken2[0].instruction, "after yield retry");
+        assert_eq!(
+            store
+                .queue_channel_steer_if_steerable("u1", "ops", &u1_ops.worker_lane, &u1_run, "after second cutoff", 1_700_000_000_065)
+                .expect("after second cutoff"),
+            SteerQueueOutcome::PastSteerablePoint,
+            "steering must close again on Attempt 2 cutoff"
+        );
 
         // Seed messages, steers, and proposals for BOTH u1 and u2 under the same slug `#ops`
         let empty = json!({});
