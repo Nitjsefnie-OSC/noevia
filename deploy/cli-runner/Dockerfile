@@ -9,9 +9,9 @@
 FROM rust:1.99-slim-bookworm@sha256:2c3a22f0a5533ea2dd5a16627bc841228151faa2d4de2644ac9987e4a2f1f2fa AS build
 # The rs/ subtree of one commit of this repo (Codex turns, #4063), staged by stage-rs-pins.sh as
 # `git archive --prefix=noevia-rs-<ref>/ <ref>:rs` at that commit's time; NOEVIA_RS_SHA256 is that tar's sha256.
-ARG NOEVIA_RS_REF=343c626aef42dba912438babf249cbf955882ee8
+ARG NOEVIA_RS_REF=9bb77b3c78b64f6ed72046765e9f9bd88471709d
 ARG NOEVIA_RS_SUBTREE=rs
-ARG NOEVIA_RS_SHA256=bdf7b347d0b5df6adea5949ee80467e54c5c5b8afffc3eacd433a72f142348eb
+ARG NOEVIA_RS_SHA256=425036eec5be50050fc3fdcb430a2caac09c8aea8d7bf53a1de982b689eb7975
 ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never CARGO_BUILD_JOBS=2
 WORKDIR /src
 RUN --mount=type=bind,source=rs-pins,target=/pins \
