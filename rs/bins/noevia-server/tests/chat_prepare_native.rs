@@ -3774,14 +3774,28 @@ async fn a_failed_load_says_load_failed_and_a_missing_file_or_unlisted_model_say
 
 /// The one streamed request the engine got for the turn just made.
 fn streamed_request(f: &TestFront) -> serde_json::Value {
-    f.engine
+    let mut request = f
+        .engine
         .chat_requests
         .lock()
         .unwrap()
         .iter()
         .find(|r| r.get("stream").and_then(|s| s.as_bool()) == Some(true))
         .cloned()
-        .expect("the engine streamed the turn")
+        .expect("the engine streamed the turn");
+    // #3867: the latest user message starts with the turn-times line, which states the time to the second, so two
+    // otherwise equal turns can differ by it. It is required and taken off.
+    let content = request["messages"]
+        .as_array_mut()
+        .and_then(|m| m.iter_mut().rev().find(|m| m["role"] == "user"))
+        .map(|m| &mut m["content"])
+        .expect("a user message");
+    let rest = match content.as_str().and_then(|c| c.split_once("\n\n")) {
+        Some((times, rest)) if times.starts_with("Turn times (") => rest.to_owned(),
+        _ => panic!("no turn-times line: {content}"),
+    };
+    *content = rest.into();
+    request
 }
 
 /// `request` without Looped Depth's two keys.
