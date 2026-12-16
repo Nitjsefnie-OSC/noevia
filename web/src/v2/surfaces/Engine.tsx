@@ -92,8 +92,10 @@ const helperBadgeText = (m: EngineModel, tr: ReturnType<typeof useT>): string =>
 const modelState = (m: EngineModel, failedWord: 'engine.st.failed' | 'engine.st.failedLoad'): string => (m.missingFile ? t('engine.st.notFound') : isModelLoadFailed(m) ? t(failedWord) : isSleeping(m) ? t('engine.st.asleep') : m.loaded ? t('engine.st.loaded') : t('engine.st.ready'));
 const ctxLabel = (v: number | null) => (v == null ? '—' : v >= 1024 ? `${Math.round(v / 1024)}K` : String(v));
 
-type ModelGroup = 'loaded' | 'ready' | 'notFound';
-const groupOf = (m: EngineModel): ModelGroup => (m.missingFile ? 'notFound' : isResident(m) ? 'loaded' : 'ready');
+type ModelGroup = 'loaded' | 'ready' | 'failed' | 'notFound';
+const groupOf = (m: EngineModel): ModelGroup => (
+  m.missingFile ? 'notFound' : isModelLoadFailed(m) || m.servable === false ? 'failed' : isResident(m) ? 'loaded' : 'ready'
+);
 const CHAT_ROLES = ['fast', 'smart', 'vision', 'code', 'creative'] as const;
 type ChatRole = (typeof CHAT_ROLES)[number];
 const ROLE_KEY = { fast: 'engine.role.fast', smart: 'engine.role.smart', vision: 'engine.role.vision', code: 'engine.role.code', creative: 'engine.role.creative' } as const;
@@ -268,6 +270,12 @@ export function Models({ models, error, roles, admin, onChanged, onNotice }: { m
         <h2 id="v2-models-chat" className="flex items-baseline gap-2 text-base font-medium text-fg">{t('engine.grp.chat')}<span className="text-xs font-normal tabular-nums text-fg-subtle">{chatModels.length}</span></h2>
         {group('loaded', t('engine.grp.loaded'), t('engine.grp.loadedEmpty'))}
         {group('ready', t('engine.grp.ready'), t('engine.grp.readyEmpty'))}
+        {by('failed').length > 0 && (
+          <section aria-labelledby="v2-models-failed" className="flex flex-col gap-2">
+            <h3 id="v2-models-failed" tabIndex={-1} className="flex items-baseline gap-2 text-sm font-medium text-danger outline-none">{t('engine.st.failedLoadTitle')}<span className="text-xs font-normal tabular-nums text-fg-subtle">{by('failed').length}</span></h3>
+            <ul className="list">{by('failed').map((m) => row(m, false))}</ul>
+          </section>
+        )}
       </section>
       {helpers.length > 0 && (
         <section aria-labelledby="v2-models-helpers" className="flex flex-col gap-2">
