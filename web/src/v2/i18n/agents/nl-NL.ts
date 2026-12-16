@@ -398,6 +398,8 @@ export const NL_NL_AGENTS: Record<AgentsKey, string> = {
   "agents.feed.emptyTitle": "Waar moet Noevia aan werken?",
   "agents.feed.emptyBody": "Vraag om een taak, een overzicht of een routine. Elke run blijft controleerbaar in het paneel Taken.",
   "agents.feed.routedStarted": "Gestart — volg de voortgang of bekijk de run in",
+  "agents.feed.taskDone": "Taak voltooid",
+  "agents.feed.taskFailed": "De taak is niet voltooid",
   "agents.feed.openTasks": "Taken",
   "agents.feed.inspectRun": "Run bekijken",
   "agents.feed.aria": "Agentoverzicht",

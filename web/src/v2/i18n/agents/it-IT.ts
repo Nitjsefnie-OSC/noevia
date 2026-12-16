@@ -398,6 +398,8 @@ export const IT_IT_AGENTS: Record<AgentsKey, string> = {
   "agents.feed.emptyTitle": "Su cosa deve lavorare Noevia?",
   "agents.feed.emptyBody": "Chiedi un'attività, un riepilogo o una routine. Ogni esecuzione resta ispezionabile nel pannello Attività.",
   "agents.feed.routedStarted": "Avviata — segui l'avanzamento o ispeziona l'esecuzione in",
+  "agents.feed.taskDone": "Attività completata",
+  "agents.feed.taskFailed": "L’attività non è stata completata",
   "agents.feed.openTasks": "Attività",
   "agents.feed.inspectRun": "Ispeziona esecuzione",
   "agents.feed.aria": "Aggiornamenti agenti",

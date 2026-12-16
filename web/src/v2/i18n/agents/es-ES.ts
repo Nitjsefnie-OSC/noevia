@@ -398,6 +398,8 @@ export const ES_ES_AGENTS: Record<AgentsKey, string> = {
   "agents.feed.emptyTitle": "¿En qué debe trabajar Noevia?",
   "agents.feed.emptyBody": "Pide una tarea, un resumen o una rutina. Cada ejecución sigue visible en el panel de Tareas.",
   "agents.feed.routedStarted": "Iniciada — sigue el progreso o inspecciona la ejecución en",
+  "agents.feed.taskDone": "Tarea terminada",
+  "agents.feed.taskFailed": "La tarea no ha terminado",
   "agents.feed.openTasks": "Tareas",
   "agents.feed.inspectRun": "Ver ejecución",
   "agents.feed.aria": "Novedades de agentes",

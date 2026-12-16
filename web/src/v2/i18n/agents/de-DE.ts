@@ -398,6 +398,8 @@ export const DE_DE_AGENTS: Record<AgentsKey, string> = {
   "agents.feed.emptyTitle": "Woran soll Noevia arbeiten?",
   "agents.feed.emptyBody": "Bitte um eine Aufgabe, einen Überblick oder eine Routine. Jeder Lauf bleibt im Aufgabenbereich prüfbar.",
   "agents.feed.routedStarted": "Gestartet — Fortschritt verfolgen oder Lauf ansehen unter",
+  "agents.feed.taskDone": "Aufgabe abgeschlossen",
+  "agents.feed.taskFailed": "Die Aufgabe wurde nicht abgeschlossen",
   "agents.feed.openTasks": "Aufgaben",
   "agents.feed.inspectRun": "Lauf ansehen",
   "agents.feed.aria": "Agenten-Verlauf",
