@@ -1604,3 +1604,38 @@ async fn r5_only_aged_staged_files_of_another_process_are_swept() {
     assert!(recent.exists(), "a 30 s old staged file was swept");
     assert!(!aged.exists(), "an aged staged file was kept");
 }
+
+/// #4022: the `cliSignIn` operator switch is published in `/api/features` (the web client shows the subscription
+/// sign-in rows only then), for every account, default off; a bad value refuses to start.
+#[tokio::test]
+async fn the_cli_sign_in_flag_is_published_default_off() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path());
+    let on = front_with(
+        dir.path(),
+        false,
+        false,
+        &[("NOEVIA_FEATURE_CLI_SIGN_IN", "1")],
+    )
+    .await;
+    for cookie in [ADMIN, MEMBER] {
+        let features = get(&on, "/api/features", cookie).await;
+        assert_eq!(
+            features.body["flags"]["cliSignIn"], true,
+            "{}",
+            features.body
+        );
+    }
+    let dir2 = tempfile::tempdir().unwrap();
+    seed(dir2.path());
+    let off = front(dir2.path(), false, false).await;
+    assert_ne!(
+        get(&off, "/api/features", MEMBER).await.body["flags"]["cliSignIn"],
+        true
+    );
+    let addr: std::net::SocketAddr = "127.0.0.1:1".parse().unwrap();
+    let mut env = env_map(dir.path(), addr, false, false);
+    env.insert("NOEVIA_FEATURE_CLI_SIGN_IN", "maybe".to_string());
+    let bad = Config::from_lookup(|k| env.get(k).cloned()).err().unwrap();
+    assert!(bad.contains("NOEVIA_FEATURE_CLI_SIGN_IN"), "{bad}");
+}
