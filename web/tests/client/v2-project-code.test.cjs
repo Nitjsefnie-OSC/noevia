@@ -38,7 +38,7 @@ test('an administrator gets a Code tab with the repositories, what the task may 
     assert.equal(d.button('Start task').disabled, true);
     assert.equal(count(d.requests, /\/code$/, 'GET'), 1, 'the access check and the tab share one read');
     assert.match(d.text(), /No tasks yet/);
-    assert.match(d.text(), /sandbox: no passwords or keys, and no network except the sites listed below/);
+    assert.match(d.text(), /sandbox: no passwords or keys, and no network at all/);
   });
 });
 
