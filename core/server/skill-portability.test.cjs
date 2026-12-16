@@ -161,7 +161,7 @@ test('chat: a pin whose required toolbox this request does not carry is refused 
   assert.equal(r.requests.length, 0); assert.deepEqual(r.saved, []);
   // Selected for the project, or added for this one message: the pin resolves. The skill never adds it.
   const selected = project({ content: body({ requires: 'web-search' }), toolboxes: ['core', 'web-search'] });
-  assert.equal((await run(t, { fixture: selected, reqBody: { skill: pinOf(selected) } })).reply, null);
+  assert.equal((await run(t, { fixture: selected, reqBody: { skill: pinOf(selected), message: 'what is the weather in Osaka today' } })).reply, null);
   const turnOnly = await run(t, { fixture, reqBody: { skill: pinOf(fixture), turnToolboxes: ['web-search'] } });
   assert.equal(turnOnly.reply, null); assert.equal(turnOnly.requests.length, 1);
 });

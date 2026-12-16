@@ -1,0 +1,194 @@
+#!/usr/bin/env python3
+"""Tests for sweep.py: a fake cargo and a fake pcrun, synthetic targets only. No cargo, no network."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import textwrap
+import time
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import sweep  # noqa: E402
+
+
+def write(path, text=""):
+    with open(path, "w") as f:
+        f.write(text)
+
+
+def read(path):
+    with open(path) as f:
+        return f.read()
+
+
+def script(path, body):
+    write(path, "#!%s\n%s" % (sys.executable, textwrap.dedent(body)))
+    os.chmod(path, 0o755)
+    return path
+
+
+class Scratch(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+
+    def path(self, name):
+        return os.path.join(self.dir, name)
+
+
+class RunOne(Scratch):
+    def run_body(self, body, limit=10):
+        return sweep.run_one([script(self.path("t"), body)], self.dir, dict(os.environ), limit)
+
+    def test_pass(self):
+        self.assertEqual(self.run_body("print('ok')")["status"], "pass")
+
+    def test_fail_names_the_failed_tests(self):
+        row = self.run_body(
+            """
+            print("failures:\\n\\n---- a::one stdout ----\\nboom\\n\\nfailures:\\n    a::one\\n    two\\n\\ntest result: FAILED")
+            raise SystemExit(101)
+            """
+        )
+        self.assertEqual((row["status"], row["tests"]), ("fail", ["a::one", "two"]))
+
+    def test_a_hang_is_a_timeout(self):
+        start = time.monotonic()
+        row = self.run_body("import time\ntime.sleep(60)", limit=1)
+        self.assertEqual(row["status"], "timeout")
+        self.assertLess(time.monotonic() - start, 20)
+
+    def test_nothing_the_binary_started_outlives_it(self):
+        mark = self.path("late")
+        child = "import time,sys; time.sleep(1.5); open(%r, 'w').close()" % mark
+        self.run_body("import subprocess,sys\nsubprocess.Popen([sys.executable, '-c', %r])" % child)
+        time.sleep(3)
+        self.assertFalse(os.path.exists(mark))
+
+
+class Judge(unittest.TestCase):
+    rows = {
+        "a:lib:a": {"status": "pass"},
+        "b:test:b": {"status": "fail", "tests": ["x", "y"]},
+        "c:test:c": {"status": "timeout", "tests": []},
+    }
+
+    def test_empty_list_makes_every_failure_a_regression(self):
+        self.assertEqual(sweep.judge(self.rows, {}), (["b:test:b", "c:test:c"], []))
+
+    def test_listed_targets_and_tests_are_not(self):
+        known = {"b:test:b": {"x", "y"}, "c:test:c": None, "a:lib:a": None}
+        self.assertEqual(sweep.judge(self.rows, known), ([], ["a:lib:a"]))
+
+    def test_a_new_failing_test_in_a_listed_target_is(self):
+        self.assertEqual(sweep.judge(self.rows, {"b:test:b": {"x"}, "c:test:c": None})[0], ["b:test:b"])
+
+    def test_a_listed_test_does_not_cover_a_timeout(self):
+        self.assertIn("c:test:c", sweep.judge(self.rows, {"c:test:c": {"x"}})[0])
+
+
+# `metadata` declares three targets, one behind a feature; `build` produces two, one of them only when asked
+# for with its feature; `gone` never builds.
+FAKE_CARGO = """
+import json, os, sys
+root = os.getcwd()
+args = sys.argv[1:]
+if args[0] == "metadata":
+    target = lambda name, **extra: dict({"name": name, "kind": ["test"], "test": True, "doctest": False}, **extra)
+    print(json.dumps({"target_directory": root + "/target", "packages": [{
+        "id": "p1", "name": "p", "version": "1.0.0", "manifest_path": root + "/rs/Cargo.toml",
+        "targets": [target("good"), target("gone"), target("gated", **{"required-features": ["f"]})]}]}))
+    raise SystemExit(0)
+name = "gated" if "--features" in args else "good"
+print(json.dumps({"reason": "compiler-artifact", "package_id": "p1", "executable": root + "/" + name,
+                  "target": {"name": name, "kind": ["test"]}, "profile": {"test": True}}))
+"""
+
+# Runs the inner mode here, as the build host would; FAKE_ONCE cuts the first run off after one result.
+FAKE_PCRUN = """
+import os, subprocess, sys
+state = os.environ["FAKE_STATE"]
+count = int(open(state).read()) if os.path.exists(state) else 0
+open(state, "w").write(str(count + 1))
+if count < int(os.environ.get("FAKE_REFUSE", "0")):
+    raise SystemExit(75)
+if os.environ.get("FAKE_DEAD"):
+    print("sync failed")
+    raise SystemExit(2)
+command = sys.argv[sys.argv.index("--") + 1].split()
+command[0:2] = [sys.executable, os.environ["SWEEP"]]
+out = subprocess.run(command, stdout=subprocess.PIPE, text=True).stdout.splitlines(True)
+if os.environ.get("FAKE_ONCE") and count == 0:
+    out = out[:2]
+sys.stdout.write("".join(out))
+"""
+
+
+class EndToEnd(Scratch):
+    def setUp(self):
+        super().setUp()
+        os.mkdir(self.path("rs"))
+        write(self.path("rs/Cargo.toml"))
+        subprocess.run(["git", "init", "-q", self.dir], check=True)
+        subprocess.run(
+            ["git", "-c", "user.name=qa", "-c", "user.email=qa@example.com", "commit", "-q", "--allow-empty", "-m", "qa"],
+            cwd=self.dir,
+            check=True,
+        )
+        script(self.path("good"), "print('ok')")
+        script(self.path("gated"), "print('ok')")
+        script(self.path("cargo"), FAKE_CARGO)
+        script(self.path("pcrun"), FAKE_PCRUN)
+        write(self.path("known"), "# empty\n")
+
+    def sweep(self, **env):
+        full = dict(
+            os.environ,
+            CARGO=self.path("cargo"),
+            FAKE_STATE=self.path("state"),
+            SWEEP=os.path.abspath(sweep.__file__),
+            **env,
+        )
+        done = subprocess.run(
+            [sys.executable, sweep.__file__, "--pcrun", self.path("pcrun"), "--known", self.path("known"),
+             "--report", self.path("report.txt"), "--inbox", self.path("inbox"), "--retry", "0", "--wait", "30"],
+            cwd=self.dir,
+            env=full,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        return done.returncode, read(self.path("inbox"))
+
+    def test_a_target_that_does_not_build_is_a_regression(self):
+        code, inbox = self.sweep()
+        self.assertEqual(code, 1, inbox)
+        self.assertIn(" rs-sweep -> main ", inbox)
+        self.assertIn("3 targets, 2 pass, 0 fail, 0 timeout, 1 build-fail; regressions: p:test:gone", inbox)
+        self.assertFalse(os.path.exists(self.path(sweep.DONE_FILE)))
+
+    def test_listed_it_passes(self):
+        write(self.path("known"), "p:test:gone  # never builds\n")
+        code, inbox = self.sweep()
+        self.assertEqual(code, 0, inbox)
+        self.assertIn("no regressions", inbox)
+
+    def test_a_cut_off_run_is_resumed_and_refusals_are_waited_out(self):
+        code, inbox = self.sweep(FAKE_ONCE="1")
+        self.assertEqual(code, 1, inbox)
+        self.assertIn("2 pass", inbox)
+        self.assertEqual(read(self.path("state")), "2")
+        os.remove(self.path("state"))
+        code, inbox = self.sweep(FAKE_REFUSE="2")
+        self.assertEqual((code, read(self.path("state"))), (1, "3"), inbox)
+
+    def test_a_sweep_that_cannot_run_says_so(self):
+        code, inbox = self.sweep(FAKE_DEAD="1")
+        self.assertEqual(code, 2, inbox)
+        self.assertIn("INCOMPLETE: a run made no progress (exit 2): sync failed", inbox)
+
+
+if __name__ == "__main__":
+    unittest.main()

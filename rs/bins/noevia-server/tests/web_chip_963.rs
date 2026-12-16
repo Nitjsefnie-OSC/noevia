@@ -825,13 +825,16 @@ async fn a_routing_mode_local_web_search_is_native_public_and_valid_json() {
     }
 }
 
-/// noevia-web#337 with the rs#963 shape: the same account's chip-OFF turn, now prepared here, offers no web search
-/// to the model and nothing reaches the web.
+/// noevia-web#337 with the rs#963 shape: the same account's turn with web search Off, now prepared here, offers no web
+/// search to the model and nothing reaches the web. Off is `webMode: "off"` (#3960), which the client sends with
+/// `webChip: false`; on a turn prepared here the chip's `false` alone is an older client's default, not a choice.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_routing_mode_local_chip_off_turn_offers_no_web_search() {
     let _serial = SERIAL.lock().await;
     let (s, engine) = native_setup(B, MEMBER).await;
-    let (status, text) = chat(&s, &home_turn(Some(false))).await;
+    let mut body = home_turn(Some(false));
+    body["webMode"] = serde_json::json!("off");
+    let (status, text) = chat(&s, &body).await;
     assert_eq!(status, 200, "{text}");
     assert!(
         s.core.turns.lock().unwrap().is_empty(),
@@ -853,7 +856,8 @@ async fn a_routing_mode_local_chip_off_turn_offers_no_web_search() {
 }
 
 /// noevia-rs#978 (items 2 and 4, and PB48 live round 1) on a full request: an account on routing mode `local` with
-/// the Diary add-on, and the history the web client sends (no tool entries, #1700). A carried follow-up the gate
+/// the Diary add-on. Outside the Diary the Diary box is a personal one (#3983): an ordinary chat is offered it only
+/// once the person switched it on. With that saved, and the history the web client sends (no tool entries, #1700). A carried follow-up the gate
 /// picks no read for gets the grounding line in the model's system text; so does a turn that names the Diary
 /// itself with no read picked; one the gate requires a Diary read for does not; a request for new writing in that
 /// chat is offered no Diary tool and gets no line.
@@ -938,6 +942,16 @@ async fn the_diary_grounding_line_reaches_the_model_only_when_no_diary_read_runs
     };
     let diary_offered = |tools: &[String]| tools.iter().any(|t| t.starts_with("diary_"));
 
+    // Not switched on: an ordinary chat is offered no Diary tool, even when it names the Diary, and gets no line.
+    let (system, tools) = ask("qa-978-0", "What is in my dairy?", serde_json::json!([])).await;
+    assert!(!diary_offered(&tools), "{tools:?}");
+    assert!(!system.contains(line), "{system}");
+    std::fs::write(
+        home.join("account-preferences.json"),
+        r#"{"tools":{"personal":["diary"],"off":[]}}"#,
+    )
+    .unwrap();
+
     // Carried, and the gate picks nothing: the line is in the route note.
     let (system, tools) = ask("qa-978-1", "And the one after that?", history.clone()).await;
     assert!(diary_offered(&tools), "{tools:?}");
@@ -958,4 +972,71 @@ async fn the_diary_grounding_line_reaches_the_model_only_when_no_diary_read_runs
     let (system, tools) = ask("qa-978-4", "Write a short poem about autumn.", history).await;
     assert!(!diary_offered(&tools), "{tools:?}");
     assert!(!system.contains(line), "{system}");
+}
+
+/// One `POST /api/chat` as an API client: a service token and nothing else (no cookie, origin or CSRF token).
+async fn token_chat(s: &Setup, token: &str, body: &str) -> (u16, String) {
+    let addr = s.front.addr;
+    let mut t = TcpStream::connect(addr).await.unwrap();
+    t.write_all(format!("POST /api/chat HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+    let mut out = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(60), t.read_to_end(&mut out)).await;
+    let text = String::from_utf8_lossy(&out).into_owned();
+    let status = text.get(9..12).and_then(|s| s.parse().ok()).unwrap_or(0);
+    (status, text)
+}
+
+/// The web tools the engine was offered since the last look, over all its requests of the turn.
+fn web_tools_offered(engine: &Engine, text: &str) -> Vec<String> {
+    let chats = std::mem::take(&mut *engine.chats.lock().unwrap());
+    assert!(!chats.is_empty(), "the model answered: {text}");
+    chats
+        .iter()
+        .flat_map(|c| c["tools"].as_array().cloned().unwrap_or_default())
+        .filter_map(|t| t["function"]["name"].as_str().map(str::to_owned))
+        .filter(|n| n.starts_with("tavily_"))
+        .collect()
+}
+
+/// An n8n workflow's chat (integrations/n8n: a service token, `webChip: false`, no `webMode`), prepared here: off is
+/// off, so the model is offered no web tool and nothing reaches the web. Deployed workflows send exactly this body.
+/// The older web client's same `webChip: false` is not a choice and stays automatic (#3960).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_api_clients_web_chip_false_is_off() {
+    let _serial = SERIAL.lock().await;
+    let (s, engine) = native_setup(A, ADMIN).await;
+    const TOKEN: &str = "nvs_qa-n8n-synthetic";
+    let now = noevia_server::identity::now_ms();
+    let db = server_store::rusqlite::Connection::open(s._dir.path().join("cowork.db")).unwrap();
+    db.execute(
+        "INSERT INTO device_grants VALUES('qa-n8n',?1,'service:n8n:chat',?2,?2,?3,'ip','ua')",
+        (A, now, now + 86400000),
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO device_tokens VALUES(?1,'qa-n8n','access',?2,?3,NULL,NULL)",
+        (hex(TOKEN), now, now + 86400000),
+    )
+    .unwrap();
+    drop(db);
+    let n8n = serde_json::json!({ "mode": "chat", "spaceId": "chat", "message": MESSAGE, "history": [], "webChip": false })
+        .to_string();
+
+    let (status, text) = token_chat(&s, TOKEN, &n8n).await;
+    assert_eq!(status, 200, "{text}");
+    assert!(
+        s.core.turns.lock().unwrap().is_empty(),
+        "prepared here: {text}"
+    );
+    assert_eq!(web_tools_offered(&engine, &text), Vec::<String>::new());
+    assert!(s.core.executed.lock().unwrap().is_empty());
+    assert_eq!(tool_calls(&s.up), 0);
+
+    // The same body from a signed-in browser.
+    let (status, text) = chat(&s, &serde_json::from_str(&n8n).unwrap()).await;
+    assert_eq!(status, 200, "{text}");
+    assert!(
+        web_tools_offered(&engine, &text).contains(&"tavily_search".to_owned()),
+        "a browser's chip false stays automatic: {text}"
+    );
 }

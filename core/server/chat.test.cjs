@@ -16,6 +16,9 @@ const { createApprovals } = require('../tests/server/approvals-reference.cjs');
 
 async function runDriveCall(t, { name, files = [], ragOverride = null, savedMode = null, connected = true, decision = 'approve', policyDuringApproval = null, autoDecision = null, history = [], sampling = undefined, autoSamplingEnabled = undefined, message = 'Synthetic Drive request', codeRoleConfigured = false, beforeChat = null, sourceWaitMs = undefined, projectId = undefined, realRag = false, stepSupervision = null }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-drive-chat-'));
+  // L38 F8: personal boxes come from a project list, a turn pick or a saved opt-in, not from a connected Drive or the message's
+  // wording. This test is about what happens once the box is on offer, so this person has opted in.
+  fs.writeFileSync(path.join(dir, 'account-preferences.json'), JSON.stringify({ tools: { personal: ['gdrive', 'diary', 'storage-files', 'nextcloud-files', 'nextcloud-notes', 'nextcloud-calendar', 'nextcloud-mail'] } }));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const user = { id: 'synthetic-user' }, project = { id: projectId || 'synthetic-project', model: 'synthetic-model', routing: autoDecision ? 'auto' : 'manual', toolboxes: ['core'], files, ...(sampling !== undefined ? { sampling } : {}) };
   const workspace = { userId: user.id, dir };
@@ -264,6 +267,9 @@ async function runFreeChat(t, { project = null, requestedProjectId = null, space
   const { createToolboxes } = require('./toolboxes.cjs');
   const { createToolExchange } = require('./tool-exchange.cjs');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-free-chat-'));
+  // L38 F8: personal boxes come from a project list, a turn pick or a saved opt-in, not from a connected Drive or the message's
+  // wording. This test is about what happens once the box is on offer, so this person has opted in.
+  fs.writeFileSync(path.join(dir, 'account-preferences.json'), JSON.stringify({ tools: { personal: ['gdrive', 'diary', 'storage-files', 'nextcloud-files', 'nextcloud-notes', 'nextcloud-calendar', 'nextcloud-mail'] } }));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const user = { id: 'synthetic-user' };
   const store = { workspace: { userId: user.id }, authn: { user } };

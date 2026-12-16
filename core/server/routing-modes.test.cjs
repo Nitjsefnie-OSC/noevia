@@ -245,6 +245,9 @@ const PROVIDERS = { default: { id: 'default', baseUrl: LOCAL }, 'cloud-x': { id:
 
 async function run(t, { freeChatId = null, ragOverride = null, flag, settings = null, chat = {}, project: projectOver = {}, message = 'Tell me about synthetic widgets', history = [], verdict = 'clear', answer = null, approvals = null, userId = 'synthetic-user', withRouting = true, toolResult = null, brainContext = null, localRoles = { fast: 'local-fast', smart: 'local-smart' }, sensitivity = null, toolBoxes = null, toolName = 'synthetic_read', historyCap = 20, turnToolboxes = undefined, offerAll = false, gateTool = null, connected = [], defaultToolboxes = [], skillsIndex = [], chatgptOAuth = null }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-routing-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  // L38 F8: personal boxes come from a project list, a turn pick or a saved opt-in, not from a connected Drive or the message's
+  // wording. This test is about what happens once the box is on offer, so this person has opted in.
+  fs.writeFileSync(path.join(dir, 'account-preferences.json'), JSON.stringify({ tools: { personal: ['gdrive', 'diary', 'storage-files', 'nextcloud-files', 'nextcloud-notes', 'nextcloud-calendar', 'nextcloud-mail'] } }));
   const events = [], calls = [], logs = [], flagsSet = [], errors = [];
   const res = new EventEmitter();
   res.writeHead = () => {}; res.end = () => { res.writableEnded = true; res.emit('finish'); };
@@ -1115,11 +1118,11 @@ test('#1640 review: createSensitivity does not ask about a partial input, and a 
 const HEALTH_TEXT = 'How diabetes is diagnosed: a fasting glucose test; diagnosis of type 2 diabetes needs two results.';
 test('#1592: the health rule does not hold a public web-search result on a cloud route; secrets still are', async (t) => {
   const web = [{ id: 'web-search', tools: ['tavily_search'] }];
-  const r = await run(t, { flag: true, settings: { ...HYBRID, mode: 'cloud' }, message: 'How is diabetes diagnosed?', project: { toolboxes: ['web-search'] },
+  const r = await run(t, { flag: true, settings: { ...HYBRID, mode: 'cloud' }, message: 'How is diabetes diagnosed?', project: { toolboxes: ['web-search'] }, turnToolboxes: ['web-search'],
     toolBoxes: web, toolName: 'tavily_search', toolResult: HEALTH_TEXT });
   assert.equal(r.events.some((e) => e.type === 'paused'), false, JSON.stringify(r.events.find((e) => e.type === 'paused')));
   assert.equal(r.upstream.length, 2); assert.ok(r.upstream[1].url.startsWith(CLOUD));
-  const secret = await run(t, { flag: true, settings: { ...HYBRID, mode: 'cloud' }, message: 'Search it', project: { toolboxes: ['web-search'] },
+  const secret = await run(t, { flag: true, settings: { ...HYBRID, mode: 'cloud' }, message: 'Search it', project: { toolboxes: ['web-search'] }, turnToolboxes: ['web-search'],
     toolBoxes: web, toolName: 'tavily_search', toolResult: `Account on file: ${SYN_IBAN}` });
   assert.equal(secret.events.find((e) => e.type === 'paused')?.flag, 'iban');
 });
@@ -1132,11 +1135,11 @@ test('#1592: a private-data or unknown tool result with health text is still hel
   const unknown = await run(t, { flag: true, settings: { ...HYBRID, mode: 'cloud' }, toolResult: HEALTH_TEXT });
   assert.equal(unknown.events.find((e) => e.type === 'paused')?.flag, 'health', 'a tool in no known box is not treated as public');
   // A private box exposing a tool with the public search tool's name is still held (review should-fix 1).
-  const lookalike = await run(t, { flag: true, settings: { ...HYBRID, mode: 'cloud' }, message: 'Search it', project: { toolboxes: ['web-search'] },
+  const lookalike = await run(t, { flag: true, settings: { ...HYBRID, mode: 'cloud' }, message: 'Search it', project: { toolboxes: ['web-search'] }, turnToolboxes: ['web-search'],
     toolBoxes: [{ id: 'web-search', tools: ['tavily_search'] }, { id: 'dir-x', tools: ['tavily_search'] }], toolName: 'tavily_search', toolResult: HEALTH_TEXT });
   assert.equal(lookalike.events.find((e) => e.type === 'paused')?.flag, 'health', 'a private box sharing a public tool name keeps the health rule');
   // A fetched page can be the user's own document behind a share link: web-crawl keeps the health rule.
-  const crawl = await run(t, { flag: true, settings: { ...HYBRID, mode: 'cloud' }, message: 'Read this link', project: { toolboxes: ['web-crawl'] },
+  const crawl = await run(t, { flag: true, settings: { ...HYBRID, mode: 'cloud' }, message: 'Read this link', project: { toolboxes: ['web-crawl'] }, turnToolboxes: ['web-search'],
     toolBoxes: [{ id: 'web-crawl', tools: ['crawl_page'] }], toolName: 'crawl_page', toolResult: HEALTH_TEXT });
   assert.equal(crawl.events.find((e) => e.type === 'paused')?.flag, 'health', 'web-crawl results keep the health rule');
 });

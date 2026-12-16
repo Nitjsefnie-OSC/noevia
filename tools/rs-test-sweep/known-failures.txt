@@ -1,0 +1,2 @@
+# Failures the nightly rs/ sweep does not report as regressions. It should be empty.
+# <package>:<kind>:<name> [test name]   # issue number and why

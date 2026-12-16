@@ -21,6 +21,9 @@ const SECRET = 'qa-front-secret-0123456789abcdef';
 // One synthetic turn through the real handleChat: a manual project, the local default provider, a scripted engine.
 async function runTurn(t, { handoff = null, requested = false, caps = [], supervising = false, frames, headersFor = () => ({}), project: extra = {}, before = () => {}, headers = {}, deps = {}, history = [], boxes = {}, body: extraBody = {}, onRes = () => {} } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-native-handoff-'));
+  // L38 F8: personal boxes come from a project list, a turn pick or a saved opt-in, not from a connected Drive or the message's
+  // wording. This test is about what happens once the box is on offer, so this person has opted in.
+  fs.writeFileSync(path.join(dir, 'account-preferences.json'), JSON.stringify({ tools: { personal: ['gdrive', 'diary', 'storage-files', 'nextcloud-files', 'nextcloud-notes', 'nextcloud-calendar', 'nextcloud-mail'] } }));
   before(dir);
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const user = { id: 'qa-user', role: 'admin' };

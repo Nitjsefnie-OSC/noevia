@@ -1,0 +1,986 @@
+{
+  "version": 1,
+  "description": "20 synthetic queries with varied initial candidate rankings for the offline fixture-mode BM25-fallback simulation. Real-world search quality and live container latency are unmeasured.",
+  "queries": [
+    {
+      "id": "q01",
+      "category": "rust",
+      "query": "rust tokio graceful shutdown cancellation token",
+      "candidates": [
+        {
+          "url": "https://ads.example.test/q01-1",
+          "title": "Best Rust T-Shirts 2026",
+          "searxng_snippet": "Shop developer apparel and stickers on sale today.",
+          "crawl4ai_markdown": "Summer developer merch sale with fast shipping and discount codes.",
+          "relevance": 0
+        },
+        {
+          "url": "https://docs.example.test/q01-4",
+          "title": "Tokio Graceful Shutdown with CancellationToken",
+          "searxng_snippet": "Short summary on stopping tasks.",
+          "crawl4ai_markdown": "<script>alert(1)</script>Use tokio_util::sync::CancellationToken together with tokio::signal::ctrl_c to trigger graceful shutdown across spawned tasks.",
+          "relevance": 3
+        },
+        {
+          "url": "https://blog.example.test/q01-2",
+          "title": "Why We Chose Go Over Rust",
+          "searxng_snippet": "Opinion piece comparing build times across languages.",
+          "crawl4ai_markdown": "Compilation speed and team onboarding tradeoffs in backend services.",
+          "relevance": 0
+        },
+        {
+          "url": "https://docs.example.test/q01-5",
+          "title": "Axum Graceful Shutdown Pattern",
+          "searxng_snippet": "Draining HTTP connections cleanly.",
+          "crawl4ai_markdown": "Pass a CancellationToken future into axum::serve with_graceful_shutdown so in-flight HTTP requests finish cleanly.",
+          "relevance": 3
+        },
+        {
+          "url": "https://forum.example.test/q01-3",
+          "title": "Async Rust Overview",
+          "searxng_snippet": "General intro to futures and executors in Rust.",
+          "crawl4ai_markdown": "Rust futures are lazy state machines polled by an async runtime.",
+          "relevance": 1
+        },
+        {
+          "url": "https://guide.example.test/q01-6",
+          "title": "TaskTracker and Graceful Shutdown in Tokio",
+          "searxng_snippet": "Waiting for background workers.",
+          "crawl4ai_markdown": "Combine Tokio TaskTracker with CancellationToken to wait until every background worker exits during shutdown.",
+          "relevance": 2
+        }
+      ]
+    },
+    {
+      "id": "q02",
+      "category": "databases",
+      "query": "sqlite wal mode checkpoint starvation concurrent readers",
+      "candidates": [
+        {
+          "url": "https://docs.example.test/q02-4",
+          "title": "SQLite WAL Mode and Checkpoint Starvation",
+          "searxng_snippet": "Write-Ahead Logging overview.",
+          "crawl4ai_markdown": "In SQLite WAL mode, long-running concurrent readers hold read marks that prevent a passive checkpoint from resetting the WAL file, causing checkpoint starvation.",
+          "relevance": 3
+        },
+        {
+          "url": "https://shop.example.test/q02-1",
+          "title": "Managed Cloud Database Pricing",
+          "searxng_snippet": "Compare enterprise database hosting tiers.",
+          "crawl4ai_markdown": "Sign up for our managed database cluster free trial with 99.9% uptime.",
+          "relevance": 0
+        },
+        {
+          "url": "https://news.example.test/q02-2",
+          "title": "Postgres 18 Release Notes",
+          "searxng_snippet": "New vacuum and async I/O features in PostgreSQL.",
+          "crawl4ai_markdown": "PostgreSQL improves sequential scan throughput and logical replication.",
+          "relevance": 0
+        },
+        {
+          "url": "https://ops.example.test/q02-5",
+          "title": "Preventing Unbounded SQLite WAL Growth",
+          "searxng_snippet": "Production SQLite tips.",
+          "crawl4ai_markdown": "Use PRAGMA wal_checkpoint(TRUNCATE) and bound read transaction duration to avoid SQLite WAL checkpoint starvation under concurrent readers.",
+          "relevance": 3
+        },
+        {
+          "url": "https://kb.example.test/q02-6",
+          "title": "SQLite Busy Timeout and WAL",
+          "searxng_snippet": "Handling SQLITE_BUSY errors.",
+          "crawl4ai_markdown": "Enable PRAGMA journal_mode=WAL and PRAGMA busy_timeout to allow concurrent readers alongside a writer in SQLite.",
+          "relevance": 2
+        },
+        {
+          "url": "https://wiki.example.test/q02-3",
+          "title": "SQLite Data Types",
+          "searxng_snippet": "Dynamic typing and storage classes in SQLite.",
+          "crawl4ai_markdown": "SQLite uses manifest typing with NULL, INTEGER, REAL, TEXT, and BLOB.",
+          "relevance": 1
+        }
+      ]
+    },
+    {
+      "id": "q03",
+      "category": "security",
+      "query": "docker read_only rootfs cap_drop all security hardening",
+      "candidates": [
+        {
+          "url": "https://ads.example.test/q03-1",
+          "title": "Container Hosting Deals",
+          "searxng_snippet": "Cheap VPS instances for containers.",
+          "crawl4ai_markdown": "Deploy apps in one click on our virtual private servers.",
+          "relevance": 0
+        },
+        {
+          "url": "https://blog.example.test/q03-2",
+          "title": "Docker Compose Networking Basics",
+          "searxng_snippet": "Bridge and overlay networks explained.",
+          "crawl4ai_markdown": "Containers on a user-defined bridge resolve each other by service name.",
+          "relevance": 0
+        },
+        {
+          "url": "https://docs.example.test/q03-3",
+          "title": "Dockerfile Multi-Stage Builds",
+          "searxng_snippet": "Keep container images small.",
+          "crawl4ai_markdown": "Copy only compiled artifacts into a minimal runtime stage.",
+          "relevance": 1
+        },
+        {
+          "url": "https://sec.example.test/q03-4",
+          "title": "Hardening Containers with read_only and cap_drop ALL",
+          "searxng_snippet": "Linux capabilities guide.",
+          "crawl4ai_markdown": "<img src=x onerror=alert(1)>Set read_only: true, cap_drop: [ALL], and no-new-privileges:true in Docker Compose to mount the rootfs immutable and drop all Linux capabilities.",
+          "relevance": 3
+        },
+        {
+          "url": "https://sec.example.test/q03-5",
+          "title": "Using tmpfs with Docker read_only Root Filesystems",
+          "searxng_snippet": "Scratch dirs for immutable containers.",
+          "crawl4ai_markdown": "Pair Docker read_only rootfs with noexec,nosuid tmpfs mounts and cap_drop ALL for strong container security hardening.",
+          "relevance": 3
+        },
+        {
+          "url": "https://sec.example.test/q03-6",
+          "title": "PIDs and Memory Limits in Compose Hardening",
+          "searxng_snippet": "Resource ceilings for sidecars.",
+          "crawl4ai_markdown": "Combine read_only rootfs, cap_drop ALL, mem_limit, and pids_limit to contain fork bombs and memory leaks.",
+          "relevance": 2
+        }
+      ]
+    },
+    {
+      "id": "q04",
+      "category": "networking",
+      "query": "http connect proxy dns rebinding ssrf protection",
+      "candidates": [
+        {
+          "url": "https://blog.example.test/q04-2",
+          "title": "Understanding HTTP/3 QUIC",
+          "searxng_snippet": "UDP transport for modern web.",
+          "crawl4ai_markdown": "QUIC reduces handshake latency and eliminates TCP head-of-line blocking.",
+          "relevance": 0
+        },
+        {
+          "url": "https://sec.example.test/q04-6",
+          "title": "Disabling Redirects Against SSRF",
+          "searxng_snippet": "Why HTTP clients refuse redirects.",
+          "crawl4ai_markdown": "Refuse automatic redirects and validate target IPs against private ranges for defense-in-depth SSRF protection.",
+          "relevance": 2
+        },
+        {
+          "url": "https://ads.example.test/q04-1",
+          "title": "Best VPN Services Compared",
+          "searxng_snippet": "Stream shows from anywhere.",
+          "crawl4ai_markdown": "Top consumer VPN subscriptions with coupon codes for annual plans.",
+          "relevance": 0
+        },
+        {
+          "url": "https://sec.example.test/q04-4",
+          "title": "Preventing DNS Rebinding SSRF in HTTP CONNECT Proxies",
+          "searxng_snippet": "Pin resolved IPs on connect.",
+          "crawl4ai_markdown": "To block DNS rebinding SSRF in an HTTP CONNECT proxy, resolve DNS once, verify every IP is public, and dial that exact validated socket address.",
+          "relevance": 3
+        },
+        {
+          "url": "https://sec.example.test/q04-5",
+          "title": "SSRF Protection for Egress Proxies",
+          "searxng_snippet": "Blocking RFC1918 and link-local ranges.",
+          "crawl4ai_markdown": "An egress HTTP CONNECT proxy must reject loopback, RFC1918, and cloud link-local metadata addresses after DNS resolution to defeat DNS rebinding SSRF.",
+          "relevance": 3
+        },
+        {
+          "url": "https://docs.example.test/q04-3",
+          "title": "HTTP Proxy Headers Reference",
+          "searxng_snippet": "Proxy-Authorization and Via headers.",
+          "crawl4ai_markdown": "Hop-by-hop headers like Proxy-Connection must be stripped by proxies.",
+          "relevance": 1
+        }
+      ]
+    },
+    {
+      "id": "q05",
+      "category": "ml-ir",
+      "query": "cross encoder reranker ndcg top 3 retrieval quality",
+      "candidates": [
+        {
+          "url": "https://ads.example.test/q05-1",
+          "title": "GPU Cloud Rental Rates",
+          "searxng_snippet": "Rent H100 clusters by the hour.",
+          "crawl4ai_markdown": "Scale your model training workloads on bare metal GPU instances.",
+          "relevance": 0
+        },
+        {
+          "url": "https://wiki.example.test/q05-3",
+          "title": "Cosine Similarity Definition",
+          "searxng_snippet": "Inner product of normalized vectors.",
+          "crawl4ai_markdown": "Bi-encoders map query and document into dense vectors independently.",
+          "relevance": 1
+        },
+        {
+          "url": "https://ir.example.test/q05-5",
+          "title": "Int8 CPU Cross-Encoder Reranker Latency vs NDCG",
+          "searxng_snippet": "Running gte-multilingual-reranker on CPU.",
+          "crawl4ai_markdown": "Quantized int8 ONNX cross-encoder rerankers achieve strong NDCG@3 and top-3 precision on CPU within a 2 GiB memory budget.",
+          "relevance": 3
+        },
+        {
+          "url": "https://news.example.test/q05-2",
+          "title": "Image Generation Benchmarks",
+          "searxng_snippet": "Diffusion model latency charts.",
+          "crawl4ai_markdown": "Comparing step counts and CFG guidance scales for image synthesis.",
+          "relevance": 0
+        },
+        {
+          "url": "https://ir.example.test/q05-4",
+          "title": "Cross-Encoder Reranking Improves Top-3 NDCG",
+          "searxng_snippet": "Two-stage retrieval architecture.",
+          "crawl4ai_markdown": "A cross-encoder reranker jointly attends over query and passage tokens, dramatically improving top-3 retrieval quality and NDCG over first-stage retrieval.",
+          "relevance": 3
+        },
+        {
+          "url": "https://ir.example.test/q05-6",
+          "title": "Evaluating Retrieval Quality with NDCG and MRR",
+          "searxng_snippet": "Standard IR ranking metrics.",
+          "crawl4ai_markdown": "NDCG@3 rewards placing the highest-grade relevant passages in the top 3 slots after reranking.",
+          "relevance": 2
+        }
+      ]
+    },
+    {
+      "id": "q06",
+      "category": "cryptography",
+      "query": "hkdf sha256 domain separation key derivation",
+      "candidates": [
+        {
+          "url": "https://sec.example.test/q06-6",
+          "title": "Comparing Argon2id and HKDF",
+          "searxng_snippet": "Password hashing vs KDFs.",
+          "crawl4ai_markdown": "Use Argon2id for low-entropy passwords and HKDF-SHA256 for high-entropy key derivation with domain separation.",
+          "relevance": 2
+        },
+        {
+          "url": "https://ads.example.test/q06-1",
+          "title": "Hardware Wallet Reviews",
+          "searxng_snippet": "Compare cold storage devices.",
+          "crawl4ai_markdown": "Best physical cryptocurrency wallets with USB-C support.",
+          "relevance": 0
+        },
+        {
+          "url": "https://blog.example.test/q06-2",
+          "title": "Base64url Encoding Rules",
+          "searxng_snippet": "RFC 4648 URL-safe alphabet.",
+          "crawl4ai_markdown": "Replace plus and slash with hyphen and underscore and omit padding.",
+          "relevance": 0
+        },
+        {
+          "url": "https://rfc.example.test/q06-4",
+          "title": "RFC 5869 HKDF-SHA256 Extract and Expand",
+          "searxng_snippet": "HMAC-based KDF specification.",
+          "crawl4ai_markdown": "HKDF-SHA256 uses an application-specific info label during HKDF-Expand to enforce cryptographic domain separation across derived subkeys.",
+          "relevance": 3
+        },
+        {
+          "url": "https://sec.example.test/q06-5",
+          "title": "Key Derivation Domain Separation Best Practices",
+          "searxng_snippet": "Never reuse a master secret directly.",
+          "crawl4ai_markdown": "Derive independent purpose-bound keys with HKDF-SHA256 using distinct context strings so a leak in one subsystem never compromises another.",
+          "relevance": 3
+        },
+        {
+          "url": "https://wiki.example.test/q06-3",
+          "title": "SHA-256 Hash Function",
+          "searxng_snippet": "256-bit cryptographic digest.",
+          "crawl4ai_markdown": "SHA-256 produces a fixed 32-byte digest from arbitrary input bytes.",
+          "relevance": 1
+        }
+      ]
+    },
+    {
+      "id": "q07",
+      "category": "linux",
+      "query": "systemd cgroup memory max oom kill slice",
+      "candidates": [
+        {
+          "url": "https://ads.example.test/q07-1",
+          "title": "Buy DDR5 RAM Kits",
+          "searxng_snippet": "Compare 64GB memory prices.",
+          "crawl4ai_markdown": "Low-latency DDR5 memory modules for desktop workstations.",
+          "relevance": 0
+        },
+        {
+          "url": "https://blog.example.test/q07-2",
+          "title": "Bash Scripting Loops Tutorial",
+          "searxng_snippet": "For and while loops in shell.",
+          "crawl4ai_markdown": "Always double-quote shell variables to prevent word splitting.",
+          "relevance": 0
+        },
+        {
+          "url": "https://docs.example.test/q07-4",
+          "title": "systemd.resource-control MemoryHigh and MemoryMax",
+          "searxng_snippet": "cgroup v2 memory limits.",
+          "crawl4ai_markdown": "Setting MemoryMax on a systemd slice enforces a hard cgroup v2 ceiling; exceeding it invokes the OOM killer inside that slice without crashing the host.",
+          "relevance": 3
+        },
+        {
+          "url": "https://wiki.example.test/q07-3",
+          "title": "Linux Virtual Memory Basics",
+          "searxng_snippet": "Pages and page tables overview.",
+          "crawl4ai_markdown": "The Linux kernel maps virtual pages to physical frames via page tables.",
+          "relevance": 1
+        },
+        {
+          "url": "https://ops.example.test/q07-5",
+          "title": "Capping Build Jobs in a systemd Slice",
+          "searxng_snippet": "Preventing host OOM freezes.",
+          "crawl4ai_markdown": "Run builds inside a dedicated systemd slice with MemoryHigh, MemoryMax, and MemorySwapMax=0 so runaway compilers OOM-kill cleanly inside the cgroup.",
+          "relevance": 3
+        },
+        {
+          "url": "https://ops.example.test/q07-6",
+          "title": "Inspecting cgroup v2 OOM Events",
+          "searxng_snippet": "Reading memory.events.",
+          "crawl4ai_markdown": "Check memory.events oom_kill counters on a systemd cgroup slice to confirm exit code 137 came from MemoryMax.",
+          "relevance": 2
+        }
+      ]
+    },
+    {
+      "id": "q08",
+      "category": "web-security",
+      "query": "prompt injection untrusted data boundary html sanitization",
+      "candidates": [
+        {
+          "url": "https://ads.example.test/q08-1",
+          "title": "Website Builder Templates",
+          "searxng_snippet": "Drag and drop landing pages.",
+          "crawl4ai_markdown": "Launch your portfolio website in minutes with responsive themes.",
+          "relevance": 0
+        },
+        {
+          "url": "https://blog.example.test/q08-2",
+          "title": "CSS Grid Layout Guide",
+          "searxng_snippet": "Two-dimensional page layouts.",
+          "crawl4ai_markdown": "Use grid-template-columns and gap to align responsive cards.",
+          "relevance": 0
+        },
+        {
+          "url": "https://wiki.example.test/q08-3",
+          "title": "HTML Entities Reference",
+          "searxng_snippet": "Named character references.",
+          "crawl4ai_markdown": "Ampersand and angle brackets are escaped in HTML text nodes.",
+          "relevance": 1
+        },
+        {
+          "url": "https://sec.example.test/q08-4",
+          "title": "Mitigating Indirect Prompt Injection with Untrusted Framing",
+          "searxng_snippet": "Separating data from instructions.",
+          "crawl4ai_markdown": "<!-- hidden -->Strip HTML scripts and tags from web excerpts and wrap results inside an escaped untrusted data boundary to defend against indirect prompt injection.",
+          "relevance": 3
+        },
+        {
+          "url": "https://sec.example.test/q08-5",
+          "title": "HTML Sanitization Before LLM Context Injection",
+          "searxng_snippet": "Removing hidden markup and comments.",
+          "crawl4ai_markdown": "Always perform HTML sanitization (removing script, style, comments, and event handlers) and escape closing delimiter tags before placing web text in an untrusted boundary.",
+          "relevance": 3
+        },
+        {
+          "url": "https://sec.example.test/q08-6",
+          "title": "Tool Approval Gates vs Prompt Injection",
+          "searxng_snippet": "Defense in depth for agents.",
+          "crawl4ai_markdown": "Pair untrusted data framing and HTML sanitization with human approval gates on write tools to stop prompt injection exploits.",
+          "relevance": 2
+        }
+      ]
+    },
+    {
+      "id": "q09",
+      "category": "privacy",
+      "query": "searxng private instance disable limiter telemetry json format",
+      "candidates": [
+        {
+          "url": "https://docs.example.test/q09-4",
+          "title": "Configuring SearXNG as a Private JSON Instance",
+          "searxng_snippet": "settings.yml options.",
+          "crawl4ai_markdown": "For a private SearXNG instance, set public_instance: false, enable_metrics: false, autocomplete: \"\", formats: [json], and configure limiter.toml with link_token = false.",
+          "relevance": 3
+        },
+        {
+          "url": "https://ops.example.test/q09-6",
+          "title": "SearXNG Outgoing Proxy Configuration",
+          "searxng_snippet": "Routing engine requests through an egress proxy.",
+          "crawl4ai_markdown": "Point SearXNG outgoing proxies at a local allowlisted egress proxy so private instance traffic only reaches approved engines.",
+          "relevance": 2
+        },
+        {
+          "url": "https://ads.example.test/q09-1",
+          "title": "SEO Keyword Tracking Software",
+          "searxng_snippet": "Rank higher on search engines.",
+          "crawl4ai_markdown": "Monitor backlinks and daily SERP movements across campaigns.",
+          "relevance": 0
+        },
+        {
+          "url": "https://blog.example.test/q09-2",
+          "title": "Nginx Reverse Proxy Tutorial",
+          "searxng_snippet": "Configure TLS certificates.",
+          "crawl4ai_markdown": "Use proxy_pass and Let's Encrypt to terminate HTTPS.",
+          "relevance": 0
+        },
+        {
+          "url": "https://ops.example.test/q09-5",
+          "title": "Disabling Telemetry and Query Logs in SearXNG",
+          "searxng_snippet": "Privacy hardening checklist.",
+          "crawl4ai_markdown": "Turn off debug, enable_metrics, and image_proxy in SearXNG settings.yml and restrict access to an internal Docker network for private JSON search.",
+          "relevance": 3
+        },
+        {
+          "url": "https://wiki.example.test/q09-3",
+          "title": "Metasearch Engine Overview",
+          "searxng_snippet": "Aggregating multiple indexes.",
+          "crawl4ai_markdown": "Metasearch engines forward queries to upstream engines and merge results.",
+          "relevance": 1
+        }
+      ]
+    },
+    {
+      "id": "q10",
+      "category": "cooking",
+      "query": "sourdough hydration percentage bulk fermentation temperature",
+      "candidates": [
+        {
+          "url": "https://blog.example.test/q10-2",
+          "title": "Best Espresso Grinders",
+          "searxng_snippet": "Flat vs conical burr comparison.",
+          "crawl4ai_markdown": "Dial in grind size for a 1:2 espresso extraction ratio.",
+          "relevance": 0
+        },
+        {
+          "url": "https://ads.example.test/q10-1",
+          "title": "Kitchen Knife Block Sets",
+          "searxng_snippet": "Forged stainless steel cutlery.",
+          "crawl4ai_markdown": "Sharpen your chef knife with a 1000-grit whetstone.",
+          "relevance": 0
+        },
+        {
+          "url": "https://bake.example.test/q10-6",
+          "title": "Cold Retard After Sourdough Bulk Fermentation",
+          "searxng_snippet": "Overnight fridge proofing.",
+          "crawl4ai_markdown": "Shape after bulk fermentation and refrigerate at 4 C for 12 hours to develop complex flavor.",
+          "relevance": 2
+        },
+        {
+          "url": "https://bake.example.test/q10-4",
+          "title": "Sourdough Bulk Fermentation Temperature Chart",
+          "searxng_snippet": "Timing fermentation by dough temp.",
+          "crawl4ai_markdown": "At 24 C dough temperature, 75% hydration sourdough completes bulk fermentation in roughly 4 to 5 hours until a 50% rise.",
+          "relevance": 3
+        },
+        {
+          "url": "https://bake.example.test/q10-5",
+          "title": "Adjusting Sourdough Hydration Percentage",
+          "searxng_snippet": "Water-to-flour baker's percentage.",
+          "crawl4ai_markdown": "Sourdough hydration percentage equals total water divided by total flour; higher hydration accelerates bulk fermentation slightly at warm temperatures.",
+          "relevance": 3
+        },
+        {
+          "url": "https://wiki.example.test/q10-3",
+          "title": "Wheat Flour Protein Content",
+          "searxng_snippet": "Bread flour vs all-purpose.",
+          "crawl4ai_markdown": "High-protein bread flour develops stronger gluten networks.",
+          "relevance": 1
+        }
+      ]
+    },
+    {
+      "id": "q11",
+      "category": "physics",
+      "query": "blackbody radiation planck law wien displacement peak wavelength",
+      "candidates": [
+        {
+          "url": "https://ads.example.test/q11-1",
+          "title": "LED Grow Lights Store",
+          "searxng_snippet": "Full-spectrum indoor lighting.",
+          "crawl4ai_markdown": "High-efficiency LED fixtures for indoor herbs and seedlings.",
+          "relevance": 0
+        },
+        {
+          "url": "https://phys.example.test/q11-5",
+          "title": "Computing Blackbody Peak Wavelength from Temperature",
+          "searxng_snippet": "Wien constant 2.898e-3 m K.",
+          "crawl4ai_markdown": "By Wien's displacement law, a 5778 K blackbody peaks near 501 nm in visible green light.",
+          "relevance": 3
+        },
+        {
+          "url": "https://blog.example.test/q11-2",
+          "title": "Camera Lens Focal Lengths",
+          "searxng_snippet": "Portrait vs wide-angle lenses.",
+          "crawl4ai_markdown": "Choose 50mm or 85mm prime lenses for shallow depth of field.",
+          "relevance": 0
+        },
+        {
+          "url": "https://wiki.example.test/q11-3",
+          "title": "Electromagnetic Spectrum Bands",
+          "searxng_snippet": "Radio through gamma rays.",
+          "crawl4ai_markdown": "Visible light spans approximately 380 nm to 750 nm.",
+          "relevance": 1
+        },
+        {
+          "url": "https://phys.example.test/q11-4",
+          "title": "Planck Law and Wien Displacement Law",
+          "searxng_snippet": "Thermal emission spectra.",
+          "crawl4ai_markdown": "Planck's law describes spectral radiance of blackbody radiation, and differentiating it yields Wien's displacement law: peak wavelength equals b / T.",
+          "relevance": 3
+        },
+        {
+          "url": "https://phys.example.test/q11-6",
+          "title": "Stefan-Boltzmann Integral of Planck Law",
+          "searxng_snippet": "Total radiated power.",
+          "crawl4ai_markdown": "Integrating Planck's blackbody radiation law over all wavelengths gives total flux proportional to T^4.",
+          "relevance": 2
+        }
+      ]
+    },
+    {
+      "id": "q12",
+      "category": "astronomy",
+      "query": "lagrange point l2 halo orbit james webb thermal shield",
+      "candidates": [
+        {
+          "url": "https://ads.example.test/q12-1",
+          "title": "Backyard Telescope Buyers Guide",
+          "searxng_snippet": "Dobsonian reflectors under $500.",
+          "crawl4ai_markdown": "Start stargazing with an 8-inch aperture Dobsonian telescope.",
+          "relevance": 0
+        },
+        {
+          "url": "https://news.example.test/q12-2",
+          "title": "Solar Eclipse Viewing Glasses",
+          "searxng_snippet": "ISO certified eclipse viewers.",
+          "crawl4ai_markdown": "Protect your eyes during partial solar eclipses with certified filters.",
+          "relevance": 0
+        },
+        {
+          "url": "https://wiki.example.test/q12-3",
+          "title": "Three-Body Gravitational Problem",
+          "searxng_snippet": "Orbital mechanics history.",
+          "crawl4ai_markdown": "Five equilibrium points exist in the restricted three-body system.",
+          "relevance": 1
+        },
+        {
+          "url": "https://astro.example.test/q12-5",
+          "title": "JWST Sunshield Cryogenic Thermal Design at L2",
+          "searxng_snippet": "Passive cooling below 50 K.",
+          "crawl4ai_markdown": "At Lagrange point L2, the Kapton thermal shield keeps James Webb's infrared optics below 50 K with minimal station-keeping fuel in its halo orbit.",
+          "relevance": 3
+        },
+        {
+          "url": "https://astro.example.test/q12-4",
+          "title": "Why James Webb Uses a Sun-Earth L2 Halo Orbit",
+          "searxng_snippet": "Keeping Sun, Earth, and Moon on one side.",
+          "crawl4ai_markdown": "Orbiting the Sun-Earth L2 Lagrange point in a halo orbit lets the James Webb five-layer thermal shield block Sun, Earth, and Moon infrared heat simultaneously while avoiding Earth's shadow.",
+          "relevance": 3
+        },
+        {
+          "url": "https://astro.example.test/q12-6",
+          "title": "Station-Keeping Maneuvers at L2",
+          "searxng_snippet": "Unstable saddle equilibrium.",
+          "crawl4ai_markdown": "Because L2 is a saddle point, spacecraft in a halo orbit perform small periodic thruster burns.",
+          "relevance": 2
+        }
+      ]
+    },
+    {
+      "id": "q13",
+      "category": "distributed-systems",
+      "query": "raft consensus log replication leader election term",
+      "candidates": [
+        {
+          "url": "https://dist.example.test/q13-6",
+          "title": "Randomized Election Timeouts in Raft",
+          "searxng_snippet": "Avoiding split votes.",
+          "crawl4ai_markdown": "Randomized election timeouts prevent repeated split votes during Raft leader election.",
+          "relevance": 2
+        },
+        {
+          "url": "https://blog.example.test/q13-2",
+          "title": "REST vs GraphQL APIs",
+          "searxng_snippet": "Frontend data fetching styles.",
+          "crawl4ai_markdown": "GraphQL lets clients request nested fields in a single query.",
+          "relevance": 0
+        },
+        {
+          "url": "https://ads.example.test/q13-1",
+          "title": "Whitewater Rafting Adventures",
+          "searxng_snippet": "Book guided river trips.",
+          "crawl4ai_markdown": "Class III and IV guided inflatable raft tours all summer.",
+          "relevance": 0
+        },
+        {
+          "url": "https://dist.example.test/q13-4",
+          "title": "Raft Consensus: Leader Election and Log Replication",
+          "searxng_snippet": "In Search of an Understandable Consensus Algorithm.",
+          "crawl4ai_markdown": "Raft divides time into monotonically increasing terms; each term begins with a leader election via RequestVote, and the elected leader drives log replication via AppendEntries.",
+          "relevance": 3
+        },
+        {
+          "url": "https://dist.example.test/q13-5",
+          "title": "Raft Log Matching and Commit Safety Property",
+          "searxng_snippet": "Preventing stale leader commits.",
+          "crawl4ai_markdown": "A Raft leader only commits entries from its current term directly via quorum replication, guaranteeing leader completeness across elections.",
+          "relevance": 3
+        },
+        {
+          "url": "https://wiki.example.test/q13-3",
+          "title": "State Machine Replication",
+          "searxng_snippet": "Fault-tolerant deterministic logs.",
+          "crawl4ai_markdown": "Replicas apply the same ordered log of commands to stay consistent.",
+          "relevance": 1
+        }
+      ]
+    },
+    {
+      "id": "q14",
+      "category": "compilers",
+      "query": "webassembly linear memory sandbox bounds checking",
+      "candidates": [
+        {
+          "url": "https://ads.example.test/q14-1",
+          "title": "Browser Extension Deals",
+          "searxng_snippet": "Productivity plugins for Chrome.",
+          "crawl4ai_markdown": "Manage tabs and bookmarks faster in your desktop browser.",
+          "relevance": 0
+        },
+        {
+          "url": "https://wiki.example.test/q14-3",
+          "title": "Bytecode Virtual Machines",
+          "searxng_snippet": "Stack vs register VMs.",
+          "crawl4ai_markdown": "Stack-based bytecode is compact and straightforward to validate.",
+          "relevance": 1
+        },
+        {
+          "url": "https://wasm.example.test/q14-4",
+          "title": "WebAssembly Linear Memory Sandbox Isolation",
+          "searxng_snippet": "Isolated contiguous byte array.",
+          "crawl4ai_markdown": "WebAssembly executes inside a sandbox whose linear memory is an isolated contiguous byte array; every load and store is bounds checked against the memory size.",
+          "relevance": 3
+        },
+        {
+          "url": "https://blog.example.test/q14-2",
+          "title": "TypeScript Generics Cheat Sheet",
+          "searxng_snippet": "Mapped and conditional types.",
+          "crawl4ai_markdown": "Use infer inside conditional types to unwrap Promise return types.",
+          "relevance": 0
+        },
+        {
+          "url": "https://wasm.example.test/q14-5",
+          "title": "Guard Pages for Zero-Cost Wasm Bounds Checking",
+          "searxng_snippet": "64-bit virtual memory guards.",
+          "crawl4ai_markdown": "Wasm runtimes reserve 4 GiB plus guard pages so 32-bit linear memory accesses trap in hardware for fast sandbox bounds checking.",
+          "relevance": 3
+        },
+        {
+          "url": "https://wasm.example.test/q14-6",
+          "title": "Host-Guest ABI Over WebAssembly Linear Memory",
+          "searxng_snippet": "Copying slices across the boundary.",
+          "crawl4ai_markdown": "Host code reads and writes bounded slices in WebAssembly linear memory without exposing host pointers to the guest.",
+          "relevance": 2
+        }
+      ]
+    },
+    {
+      "id": "q15",
+      "category": "biology",
+      "query": "crispr cas9 pam sequence guide rna double strand break",
+      "candidates": [
+        {
+          "url": "https://bio.example.test/q15-4",
+          "title": "CRISPR-Cas9 PAM Recognition and Double-Strand Break",
+          "searxng_snippet": "Mechanism of Cas9 cleavage.",
+          "crawl4ai_markdown": "Cas9 uses a single guide RNA to locate a target DNA sequence adjacent to an NGG PAM sequence, then its HNH and RuvC domains create a blunt double-strand break.",
+          "relevance": 3
+        },
+        {
+          "url": "https://ads.example.test/q15-1",
+          "title": "Lab Coat Discounts",
+          "searxng_snippet": "Cotton blend coats in all sizes.",
+          "crawl4ai_markdown": "Bulk orders for university chemistry lab coats and goggles.",
+          "relevance": 0
+        },
+        {
+          "url": "https://wiki.example.test/q15-3",
+          "title": "DNA Replication Enzymes",
+          "searxng_snippet": "Helicase and DNA polymerase.",
+          "crawl4ai_markdown": "DNA polymerase synthesizes the new strand in the 5' to 3' direction.",
+          "relevance": 1
+        },
+        {
+          "url": "https://news.example.test/q15-2",
+          "title": "Plant Taxonomy Updates",
+          "searxng_snippet": "Reclassifying flowering shrubs.",
+          "crawl4ai_markdown": "Botanists updated genus names for several Mediterranean species.",
+          "relevance": 0
+        },
+        {
+          "url": "https://bio.example.test/q15-5",
+          "title": "Guide RNA Design and PAM Constraints in CRISPR-Cas9",
+          "searxng_snippet": "Minimizing off-target cuts.",
+          "crawl4ai_markdown": "Without the downstream PAM sequence (5'-NGG-3' for SpCas9), Cas9 will not unwind the duplex or induce a double-strand break even if the guide RNA matches.",
+          "relevance": 3
+        },
+        {
+          "url": "https://bio.example.test/q15-6",
+          "title": "NHEJ and HDR Repair After Cas9 Cleavage",
+          "searxng_snippet": "Cellular DNA repair pathways.",
+          "crawl4ai_markdown": "After a CRISPR-Cas9 double-strand break, cells repair DNA via error-prone NHEJ or template-guided HDR.",
+          "relevance": 2
+        }
+      ]
+    },
+    {
+      "id": "q16",
+      "category": "hardware",
+      "query": "kv cache quantization q8_0 llama cpp context memory",
+      "candidates": [
+        {
+          "url": "https://blog.example.test/q16-2",
+          "title": "Mechanical Keyboard Switches",
+          "searxng_snippet": "Tactile vs linear actuation.",
+          "crawl4ai_markdown": "Lubed linear switches reduce spring ping when typing.",
+          "relevance": 0
+        },
+        {
+          "url": "https://ads.example.test/q16-1",
+          "title": "Gaming Monitor Refresh Rates",
+          "searxng_snippet": "240Hz OLED display reviews.",
+          "crawl4ai_markdown": "Low response time gaming monitors with DisplayPort 2.1.",
+          "relevance": 0
+        },
+        {
+          "url": "https://wiki.example.test/q16-3",
+          "title": "Transformer Self-Attention Formula",
+          "searxng_snippet": "Scaled dot-product attention.",
+          "crawl4ai_markdown": "Attention computes softmax(QK^T / sqrt(d_k))V across tokens.",
+          "relevance": 1
+        },
+        {
+          "url": "https://hw.example.test/q16-4",
+          "title": "llama.cpp KV Cache Quantization with q8_0",
+          "searxng_snippet": "Cutting long-context VRAM usage.",
+          "crawl4ai_markdown": "Passing --cache-type-k q8_0 and --cache-type-v q8_0 in llama.cpp halves KV cache memory compared to f16 with negligible perplexity loss across long context windows.",
+          "relevance": 3
+        },
+        {
+          "url": "https://hw.example.test/q16-5",
+          "title": "Flash Attention and Quantized KV Cache in llama.cpp",
+          "searxng_snippet": "Enabling V cache quantization.",
+          "crawl4ai_markdown": "Enabling --flash-attn on in llama.cpp unlocks q8_0 KV cache quantization, allowing larger context memory budgets on fixed VRAM.",
+          "relevance": 3
+        },
+        {
+          "url": "https://hw.example.test/q16-6",
+          "title": "Measuring KV Cache Size Per Token",
+          "searxng_snippet": "GQA reduces KV footprint.",
+          "crawl4ai_markdown": "Grouped-query attention combined with q8_0 KV cache quantization shrinks per-token context memory dramatically.",
+          "relevance": 2
+        }
+      ]
+    },
+    {
+      "id": "q17",
+      "category": "music-theory",
+      "query": "tritone substitution jazz ii v i chord progression",
+      "candidates": [
+        {
+          "url": "https://ads.example.test/q17-1",
+          "title": "Acoustic Guitar Strings Sale",
+          "searxng_snippet": "Phosphor bronze light gauge.",
+          "crawl4ai_markdown": "Buy three packs of coated acoustic strings and save 20%.",
+          "relevance": 0
+        },
+        {
+          "url": "https://music.example.test/q17-6",
+          "title": "Altered Scale Over Dominant Chords",
+          "searxng_snippet": "Lydian dominant connection.",
+          "crawl4ai_markdown": "Playing G altered over G7 matches Db Lydian dominant over its tritone substitution Db7.",
+          "relevance": 2
+        },
+        {
+          "url": "https://blog.example.test/q17-2",
+          "title": "Audio Interface Latency Tips",
+          "searxng_snippet": "Buffer sizes for recording.",
+          "crawl4ai_markdown": "Lower your DAW buffer to 64 samples when tracking vocals.",
+          "relevance": 0
+        },
+        {
+          "url": "https://music.example.test/q17-4",
+          "title": "Tritone Substitution in a Jazz ii-V-I Progression",
+          "searxng_snippet": "Shared guide tones.",
+          "crawl4ai_markdown": "In a jazz ii-V-I (Dm7-G7-Cmaj7), replacing G7 with Db7 is a tritone substitution; both dominant seventh chords share the same tritone guide tones (B and F) and yield chromatic bass motion D-Db-C.",
+          "relevance": 3
+        },
+        {
+          "url": "https://music.example.test/q17-5",
+          "title": "Voice Leading a Tritone Substitution",
+          "searxng_snippet": "3rd and 7th swap roles.",
+          "crawl4ai_markdown": "The 3rd and 7th of V7 invert into the 7th and 3rd of bII7, making tritone substitution smooth in any jazz ii-V-I chord progression.",
+          "relevance": 3
+        },
+        {
+          "url": "https://wiki.example.test/q17-3",
+          "title": "Major Scale Intervals",
+          "searxng_snippet": "Whole and half step pattern.",
+          "crawl4ai_markdown": "The Ionian mode follows W-W-H-W-W-W-H intervals.",
+          "relevance": 1
+        }
+      ]
+    },
+    {
+      "id": "q18",
+      "category": "architecture",
+      "query": "passive house thermal bridge airtightness blower door ach50",
+      "candidates": [
+        {
+          "url": "https://ads.example.test/q18-1",
+          "title": "Interior Paint Color Trends",
+          "searxng_snippet": "Warm neutrals for living rooms.",
+          "crawl4ai_markdown": "Order free peel-and-stick paint swatches for your walls.",
+          "relevance": 0
+        },
+        {
+          "url": "https://blog.example.test/q18-2",
+          "title": "Patio Deck Stain Guide",
+          "searxng_snippet": "Protecting outdoor cedar wood.",
+          "crawl4ai_markdown": "Clean and sand timber boards before applying oil-based stain.",
+          "relevance": 0
+        },
+        {
+          "url": "https://arch.example.test/q18-5",
+          "title": "Eliminating Thermal Bridges in Passive House Envelopes",
+          "searxng_snippet": "Psi-value detailing.",
+          "crawl4ai_markdown": "Continuous exterior insulation prevents thermal bridges at slab edges and balconies while taped membranes achieve sub-0.6 ACH50 airtightness on the blower door test.",
+          "relevance": 3
+        },
+        {
+          "url": "https://wiki.example.test/q18-3",
+          "title": "R-Value Insulation Units",
+          "searxng_snippet": "Thermal resistance basics.",
+          "crawl4ai_markdown": "Higher R-value indicates slower conductive heat transfer.",
+          "relevance": 1
+        },
+        {
+          "url": "https://arch.example.test/q18-4",
+          "title": "Passive House Airtightness Standard (0.6 ACH50)",
+          "searxng_snippet": "Blower door certification threshold.",
+          "crawl4ai_markdown": "Passive House certification requires blower door airtightness of at most 0.6 ACH50 plus continuous thermal-bridge-free insulation and heat-recovery ventilation.",
+          "relevance": 3
+        },
+        {
+          "url": "https://arch.example.test/q18-6",
+          "title": "Running a Blower Door Depressurization Test",
+          "searxng_snippet": "Finding air leaks at 50 Pa.",
+          "crawl4ai_markdown": "A blower door pressurizes or depressurizes a building to 50 Pascals to measure air changes per hour (ACH50).",
+          "relevance": 2
+        }
+      ]
+    },
+    {
+      "id": "q19",
+      "category": "gardening",
+      "query": "tomato blossom end rot calcium watering consistency",
+      "candidates": [
+        {
+          "url": "https://blog.example.test/q19-2",
+          "title": "Indoor Succulent Care",
+          "searxng_snippet": "Gritty soil for cacti.",
+          "crawl4ai_markdown": "Let cactus potting mix dry completely between waterings.",
+          "relevance": 0
+        },
+        {
+          "url": "https://garden.example.test/q19-4",
+          "title": "Preventing Tomato Blossom End Rot with Consistent Watering",
+          "searxng_snippet": "Calcium transport in xylem.",
+          "crawl4ai_markdown": "Tomato blossom end rot is a localized calcium deficiency in developing fruit usually caused by erratic watering rather than soil lacking calcium; mulch and consistent watering fix transport.",
+          "relevance": 3
+        },
+        {
+          "url": "https://ads.example.test/q19-1",
+          "title": "Lawn Mower Blade Replacement",
+          "searxng_snippet": "Universal 21-inch mulching blades.",
+          "crawl4ai_markdown": "Disconnect the spark plug before removing rotary mower blades.",
+          "relevance": 0
+        },
+        {
+          "url": "https://garden.example.test/q19-6",
+          "title": "Mulching Tomatoes for Even Moisture",
+          "searxng_snippet": "Straw mulch reduces moisture swings.",
+          "crawl4ai_markdown": "Apply 3 inches of straw mulch around tomato plants to maintain watering consistency and avoid blossom end rot.",
+          "relevance": 2
+        },
+        {
+          "url": "https://garden.example.test/q19-5",
+          "title": "Why Calcium Sprays Rarely Cure Blossom End Rot",
+          "searxng_snippet": "Root uptake vs foliar spray.",
+          "crawl4ai_markdown": "Calcium moves only through transpiration water in the xylem, so steady soil moisture and proper pH prevent tomato blossom end rot far better than foliar sprays.",
+          "relevance": 3
+        },
+        {
+          "url": "https://wiki.example.test/q19-3",
+          "title": "Soil pH Measurement",
+          "searxng_snippet": "Acidic vs alkaline soil.",
+          "crawl4ai_markdown": "Most vegetables prefer soil pH between 6.0 and 6.8.",
+          "relevance": 1
+        }
+      ]
+    },
+    {
+      "id": "q20",
+      "category": "git",
+      "query": "git worktree shared object store branch checkout isolation",
+      "candidates": [
+        {
+          "url": "https://ads.example.test/q20-1",
+          "title": "Ergonomic Desk Chairs",
+          "searxng_snippet": "Lumbar support for home offices.",
+          "crawl4ai_markdown": "Adjustable mesh office chairs with ten-year warranties.",
+          "relevance": 0
+        },
+        {
+          "url": "https://blog.example.test/q20-2",
+          "title": "Markdown Table Syntax",
+          "searxng_snippet": "Aligning columns with colons.",
+          "crawl4ai_markdown": "Use pipes and hyphens to render GitHub Flavored Markdown tables.",
+          "relevance": 0
+        },
+        {
+          "url": "https://wiki.example.test/q20-3",
+          "title": "Git Commit Hash SHA-1",
+          "searxng_snippet": "Content-addressed snapshots.",
+          "crawl4ai_markdown": "Git identifies commits and trees by cryptographic content hashes.",
+          "relevance": 1
+        },
+        {
+          "url": "https://git.example.test/q20-4",
+          "title": "Git Worktree: Parallel Branch Checkouts Sharing One Object Store",
+          "searxng_snippet": "git worktree add guide.",
+          "crawl4ai_markdown": "git worktree add creates an isolated working directory on a separate branch while sharing the repository's single .git object store, preventing two worktrees from checking out the same branch simultaneously.",
+          "relevance": 3
+        },
+        {
+          "url": "https://git.example.test/q20-5",
+          "title": "Cleaning Up Git Worktrees Safely",
+          "searxng_snippet": "git worktree remove and prune.",
+          "crawl4ai_markdown": "Use git worktree remove and git worktree prune after merging a branch checkout to remove isolated worktree metadata cleanly.",
+          "relevance": 3
+        },
+        {
+          "url": "https://git.example.test/q20-6",
+          "title": "Avoiding Stash Conflicts with Git Worktrees",
+          "searxng_snippet": "Zero-conflict parallel development.",
+          "crawl4ai_markdown": "Instead of stashing edits, open a second git worktree sharing the object store for isolated branch work.",
+          "relevance": 2
+        }
+      ]
+    }
+  ]
+}

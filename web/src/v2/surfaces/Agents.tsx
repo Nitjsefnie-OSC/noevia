@@ -792,7 +792,7 @@ export function AgentsSurface() {
   if (openRunId) {
     return (
       <SurfaceLayout title={t('agents.title')}>
-        <RunDetail id={openRunId} runs={liveRuns} feedItems={liveFeedItems} loading={backend.loading} refresh={backend.refresh} onOpen={onTask} />
+        <RunDetail id={openRunId} runs={liveRuns} feedItems={liveFeedItems} loading={backend.loading} refresh={backend.refresh} onOpen={onTask} onCancelRun={backend.cancelRun} onArchiveRun={backend.archiveRun} />
       </SurfaceLayout>
     );
   }
