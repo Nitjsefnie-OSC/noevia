@@ -963,7 +963,12 @@ export function EngineSurface({ defaultTab }: { defaultTab?: string } = {}) {
   const aiPaneOn = useFeature('aiPane').on;
   const aiProvidersOn = useFeature('aiProviders').on;
   const slotsOn = useSlotsAvailable(isAdmin && aiPaneOn && aiProvidersOn);
-  const changeRoles = slotsOn ? () => go('engine', 'who') : undefined;
+  const changeRoles = slotsOn ? () => {
+    if (raw !== 'who') { go('engine', 'who'); return; }
+    // Already on #/engine/who: no hashchange will follow, so open the editor and bring it back into view here.
+    setAiOpen(true);
+    holdInView('[data-engine-disclosure="ai"]', '[data-engine-unified]');
+  } : undefined;
 
   const counts = models ? { loaded: models.filter((m) => !m.missingFile && isResident(m)).length, all: models.filter((m) => !m.missingFile).length } : null;
   const openLive = liveOn

@@ -240,6 +240,7 @@ test('on a phone the rows of More and the profile button are 44 px tall', () => 
   assert.match(css, /\.more-mode \.nav-i, \.more-mode \.recent \{ min-height: 44px/, 'list rows');
   assert.match(css, /\.more-foot \.profile \{ min-height: 44px/, 'profile button');
   assert.match(css, /\.more-tile \{[^}]*min-height: 56px/, 'tiles');
+  assert.match(css, /\.more-tile > span \{[^}]*-webkit-line-clamp: 2/, 'a long tile name wraps to a second line');
 });
 
 test('T2 L3: More is one tile grid, the apps first and then the pages, and an open app keeps "Open in a new tab" there', async () => {

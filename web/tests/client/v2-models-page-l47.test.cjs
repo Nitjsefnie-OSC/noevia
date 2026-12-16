@@ -13,15 +13,15 @@ test.after(async () => { await server.close(); });
 const SERVICES = [{ id: 'chatFast', mode: 'chat', machine: 'local', model: 'model-a' }, { id: 'embedding', mode: 'reindex', machine: 'local', model: 'model-b' }];
 const SLOTS = { generation: 1, routingActive: false, slots: [{ slot: 'fast_worker', source: 'seeded', enabled: true, providerId: 'default', driver: 'noevia-engine', modelId: 'model-a', modelKnown: true, policy: { residency: 'resident', devicePin: 'gpu1', minComplexityThreshold: 0, minPromptTokens: 0, idleTtlSeconds: null, overflowOrder: [], plannerDelegateSlot: null, allowUserOverride: true, maxSwapWaitMs: 20000 }, problems: [] }] };
 
-const handler = ({ slots = true, cliFails = () => false } = {}) => (rel) => {
-  if (rel === '/api/features') return { flags: { aiPane: true, aiProviders: true, cliSignIn: true } };
+const handler = ({ slots = true, cliFails = () => false, flags = {}, cli = [{ cli: 'claude', state: 'signed_out', runner: 'ready' }] } = {}) => (rel) => {
+  if (rel === '/api/features') return { flags: { aiPane: true, aiProviders: true, cliSignIn: true, ...flags } };
   if (rel === '/api/providers') return { providers: [] };
   if (rel === '/api/providers/drivers') return { drivers: [] };
   if (rel === '/api/providers/status') return { providers: [] };
   if (rel === '/api/providers/slots') return slots ? SLOTS : json({ error: 'not found' }, 404);
   if (rel === '/api/providers/slots/status') return { checkedAt: 1, slots: [], devices: [] };
   if (rel.startsWith('/api/models/machines')) return { machines: [{ id: 'local', builtIn: true, name: null, address: null, services: [] }], services: SERVICES };
-  if (rel === '/api/cli-providers') return cliFails() ? json({ error: 'boom' }, 500) : { providers: [{ cli: 'claude', state: 'signed_out', runner: 'ready' }] };
+  if (rel === '/api/cli-providers') return cliFails() ? json({ error: 'boom' }, 500) : { providers: cli };
   return undefined;
 };
 
@@ -45,6 +45,57 @@ test('"Routing slots" opens the slot editor under Provider details', async () =>
     assert.equal(d.w.location.hash, '#/engine/who');
     await d.waitFor(() => d.q('[data-engine-disclosure="ai"] [data-slots-editor]'), { what: 'the slot editor' });
     assert.equal(into.at(-1), 'ai', 'the disclosure is brought into view');
+  });
+});
+
+test('a second press brings the editor back, even collapsed and with the address unchanged', async () => {
+  await withDom(server, { role: 'admin', hash: '#/engine', handler: handler() }, async (d) => {
+    const into = [];
+    await open(d, { into });
+    await d.click(await d.waitFor(() => d.q('[data-roles-change]'), { what: 'the routing button' }));
+    await hashChanged(d);
+    await d.waitFor(() => d.q('[data-engine-disclosure="ai"] [data-slots-editor]'), { what: 'the slot editor' });
+    await d.click(d.q('[data-jump="roles"]'));
+    await d.click(d.q('[data-engine-toggle="ai"]'));
+    assert.equal(d.q('[data-slots-editor]'), null, 'collapsed');
+    into.length = 0;
+    await d.click(d.q('[data-roles-change]'));
+    await d.settle(200);
+    assert.equal(d.w.location.hash, '#/engine/who');
+    assert.ok(d.q('[data-engine-disclosure="ai"] [data-slots-editor]'), 'open again');
+    assert.equal(into.at(-1), 'ai', 'and in view');
+  });
+});
+
+test('a deep link is held in view while the page fills in, until the person scrolls', async () => {
+  await withDom(server, { role: 'admin', hash: '#/engine/machines', handler: handler() }, async (d) => {
+    const watchers = [];
+    const Observer = class { constructor(run) { this.run = run; this.el = null; this.live = false; watchers.push(this); } observe(el) { this.el = el; this.live = true; } unobserve() {} disconnect() { this.live = false; } };
+    const saved = global.ResizeObserver;
+    global.ResizeObserver = Observer; d.w.ResizeObserver = Observer;
+    try {
+      const into = [];
+      await open(d, { into });
+      const holding = watchers.filter((w) => w.live && w.el?.hasAttribute('data-engine-unified'));
+      assert.equal(holding.length, 1, 'one hold on the page');
+      const before = into.length;
+      holding[0].run([]);
+      assert.equal(into.length, before + 1, 'the page grew: scrolled again');
+      assert.equal(into.at(-1), 'machines');
+      d.w.dispatchEvent(new d.w.Event('wheel'));
+      assert.equal(holding[0].live, false, 'the person scrolled: the hold is over');
+    } finally { global.ResizeObserver = saved; }
+  });
+});
+
+test('with both ChatGPT sign-ins on, the two carry different titles', async () => {
+  await withDom(server, { role: 'admin', hash: '#/engine', handler: handler({ flags: { chatgptOAuth: true }, cli: [{ cli: 'codex', state: 'signed_out', runner: 'ready' }] }) }, async (d) => {
+    await open(d);
+    const row = await d.waitFor(() => d.q('[data-subscription="codex"]'), { what: 'the plan row' });
+    const card = await d.waitFor(() => d.q('[data-account="chatgpt"] h3'), { what: 'the server sign-in' });
+    assert.equal(card.textContent, 'ChatGPT for this server');
+    assert.match(row.textContent, /ChatGPT \(your subscription\)/);
+    assert.ok(!row.textContent.includes(card.textContent));
   });
 });
 
