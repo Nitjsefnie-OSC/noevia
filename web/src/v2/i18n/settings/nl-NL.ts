@@ -177,7 +177,7 @@ export const NL_NL_SETTINGS: Record<SettingsKey, string> = {
   "settings.privacy.sensitive": "Als een bericht gevoelig lijkt",
   "settings.privacy.sensitiveAsk": "Vraag het mij",
   "settings.privacy.sensitiveLocal": "Lokaal houden",
-  "settings.privacy.needCloud": "Voeg eerst een cloud-AI-dienst toe onder Integraties.",
+  "settings.privacy.needCloud": "Voeg eerst een cloud-AI-dienst toe onder Accounts en AI.",
   "settings.privacy.organising": "Chats ordenen",
   "settings.privacy.acceptTags": "Voorgestelde projecten en labels accepteren",
   "settings.privacy.acceptTagsHint": "Nieuwe chats worden ingedeeld zonder te vragen.",

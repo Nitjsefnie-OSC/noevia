@@ -177,7 +177,7 @@ export const DE_DE_SETTINGS: Record<SettingsKey, string> = {
   "settings.privacy.sensitive": "Wenn eine Nachricht sensibel wirkt",
   "settings.privacy.sensitiveAsk": "Frag mich",
   "settings.privacy.sensitiveLocal": "Lokal halten",
-  "settings.privacy.needCloud": "Füge zuerst unter Integrationen einen Cloud-KI-Dienst hinzu.",
+  "settings.privacy.needCloud": "Füge zuerst unter Konten & KI einen Cloud-KI-Dienst hinzu.",
   "settings.privacy.organising": "Chats ordnen",
   "settings.privacy.acceptTags": "Vorgeschlagene Projekte und Tags übernehmen",
   "settings.privacy.acceptTagsHint": "Neue Chats werden ohne Nachfrage einsortiert.",

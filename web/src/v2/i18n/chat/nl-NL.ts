@@ -232,7 +232,7 @@ export const NL_NL_CHAT: Record<ChatKey, string> = {
   "chat.model.effortFailed": "De inspanning kon niet worden gewijzigd.",
   "chat.model.moreInEngine": "Meer modellen…",
   "chat.model.provider": "Waar het model draait",
-  "chat.model.providerHint": "Deze server of een cloudservice die je onder Integraties hebt toegevoegd.",
+  "chat.model.providerHint": "Deze server of een cloudservice die je onder Accounts en AI hebt toegevoegd.",
   "chat.model.thisServer": "Deze server",
   "chat.model.modelId": "Modelnaam",
   "chat.model.modelIdHint": "Typ de naam die de dienst voor het gewenste model opgeeft, bijvoorbeeld gpt-5.4.",
