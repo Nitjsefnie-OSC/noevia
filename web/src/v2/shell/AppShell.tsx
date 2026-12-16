@@ -19,7 +19,7 @@ import { go, hashIsUnknownSurface, useSurface, type Surface } from './routes';
 import { resolveSurface, surfaceVisible } from '../lib/unfinished-model';
 import { useNavFacts } from './nav-facts';
 import { useAgentsAvailable, useAgentsProbeError, useAgentsProbeSettled } from '../data/agents-availability';
-import { AgentsOff, AgentsUnreachable } from '../surfaces/AgentsOff';
+import { AgentsOff, AgentsUnreachable, CodeRouteOff, WorkflowsRouteOff } from '../surfaces/AgentsOff';
 import { useAiProbeSettled } from '../data/ai-availability';
 import { useAreas } from '../data/areas';
 import { ShellContext, type ShellState } from './shell-context';
@@ -88,6 +88,8 @@ function SurfaceView({ surface }: { surface: Surface }) {
     case 'spaces': return <SpacesSurface />;
     case 'assistants': return <AssistantsSurface />;
     case 'make': return <MakeSurface />;
+    case 'code': return <CodeRouteOff />;
+    case 'workflows': return <WorkflowsRouteOff />;
     default: return <ChatSurface />;
   }
 }
@@ -109,7 +111,7 @@ export function AppShell() {
   const routeSurface = useSurface();
   const urlSurface = startMode.landing ? 'agents' : routeSurface;
   // Agents is the one surface a link may open with nothing behind it: it says so (AgentsRoute) instead of falling back to Chat.
-  const surface = urlSurface === 'agents' ? 'agents' : resolveSurface(urlSurface, facts);
+  const surface = urlSurface === 'agents' || urlSurface === 'code' || urlSurface === 'workflows' ? urlSurface : resolveSurface(urlSurface, facts);
   // While an app is open in the shell nothing in Noevia's own navigation is the current page.
   const navSurface = activeApp ? null : surface;
   const modeIntent = useModeIntent();

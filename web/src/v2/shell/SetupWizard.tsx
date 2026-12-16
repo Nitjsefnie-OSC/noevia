@@ -12,7 +12,7 @@ import {
   stepTitle, accountProblem, guessResumeStep, originAdvice, setupErrorMessage, stepsFor, type WizardMode, type WizardStep,
 } from '../lib/setup-model';
 import type { BackupStatus } from '../data/backup-api';
-import { Field, PasswordInput } from './GetIn';
+import { Field, PasswordField } from './GetIn';
 import { BackupStep, DiaryStep, ErrorLine, PasskeyChoice, PrefsStep, ProviderStep, readBackupOffer } from './SetupSteps';
 import { useTheme } from './theme';
 import '../i18n/common';
@@ -224,7 +224,7 @@ function AccountStep({ publicOrigin, diaryEnabled, onDiary, onCreated }: { publi
       <p role="status" className={cn('text-xs', advice.tone === 'good' ? 'text-success' : advice.tone === 'bad' ? 'text-danger' : 'text-fg-subtle')}>{advice.text}</p>
       <Field label={t('auth.username')} hint={t('setup.account.usernameHint')}><Input autoComplete="username" autoCapitalize="none" autoCorrect="off" spellCheck={false} value={username} onChange={(e) => setUsername(e.target.value)} /></Field>
       <Field label={t('setup.account.name')} hint={t('setup.account.nameHint')}><Input autoComplete="name" maxLength={80} value={displayName} onChange={(e) => setDisplayName(e.target.value)} /></Field>
-      <Field label={t('auth.password')} hint={t('setup.account.passwordHint')}><PasswordInput value={password} onChange={setPassword} autoComplete="new-password" /></Field>
+      <PasswordField label={t('auth.password')} hint={t('setup.account.passwordHint')} value={password} onChange={setPassword} autoComplete="new-password" />
       <label className="flex items-start gap-3 text-sm">
         <Switch aria-label={t('setup.account.diary')} checked={diaryEnabled} onCheckedChange={onDiary} />
         <span className="flex flex-col"><span className="text-fg">{t('setup.account.diary')}</span><span className="text-xs text-fg-subtle">{t('setup.account.diaryHint')}</span></span>

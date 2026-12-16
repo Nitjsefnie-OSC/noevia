@@ -202,6 +202,30 @@ async fn the_view_is_computed_by_the_front_from_the_catalogue_and_the_account() 
     );
     let (_, member) = get(a, &format!("{PERMITTED}?mode=cowork"), MEMBER).await;
     assert_eq!(boxes(&member)["code"]["reasonCode"], "codeAdminOnly");
+    // sbstndalton/noevia#4032: admin chat copy uses current product wording (no retired brand or
+    // unreachable switch instruction), and a standard member in chat mode is told the harness is
+    // administrator-only rather than sent to a dead-end control.
+    let admin_code_reason = b["code"]["reason"].as_str().unwrap_or_default();
+    assert!(
+        !admin_code_reason.to_ascii_lowercase().contains("cowork"),
+        "admin code reason mentions retired brand: {admin_code_reason:?}"
+    );
+    assert!(
+        admin_code_reason.contains("Code tab"),
+        "admin code reason should point to a project Code tab: {admin_code_reason:?}"
+    );
+    let (_, member_chat) = get(a, &format!("{PERMITTED}?mode=chat"), MEMBER).await;
+    let member_code = &boxes(&member_chat)["code"];
+    assert_eq!(member_code["reasonCode"], "codeAdminOnly");
+    assert_eq!(
+        member_code["reason"],
+        "The coding harness is limited to administrators."
+    );
+    assert_eq!(member_code["tools"][0]["reasonCode"], "codeAdminOnly");
+    assert_eq!(
+        member_code["tools"][0]["reason"],
+        "The coding harness is limited to administrators."
+    );
     // No project: the operator default is the selection; the account has no project to run a task in.
     let (_, free) = get(a, PERMITTED, ADMIN).await;
     assert_eq!(free["projectId"], Value::Null);

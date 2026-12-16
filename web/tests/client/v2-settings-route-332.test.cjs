@@ -2,7 +2,7 @@
 // #332: opening `#/settings/members` sent `GET /api/chats/members/history`. The settings address is a command, not a place: its first segment is not a
 // surface, so the address reads as chat home, and the second segment (`members`) was still handed out as the sub-route, which the chat view and the rail
 // took for an open chat id. src/v2/shell/routes.ts now reads the surface, the sub-route and the deeper parts from one parse, and an address whose first
-// segment is not a surface has no sub-route and no parts. jsdom through Vite SSR with a fetch stub, not a real browser (qa/v2-settings-route-332.cjs is).
+// segment is not a surface has no sub-route and no parts. jsdom through Vite SSR with a fetch stub, not a real browser (qa/v2-settings-consolidation.cjs is).
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { startServer, withDom } = require('./v2-dom-harness.cjs');

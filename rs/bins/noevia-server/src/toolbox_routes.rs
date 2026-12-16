@@ -51,7 +51,7 @@ const REASONS: [(&str, &str); 11] = [
     ("notConnected", "Not connected on this server right now."),
     (
         "codeNeedsCowork",
-        "Switch this session to Cowork to use the coding harness.",
+        "Coding tools are available inside a project's Code tab.",
     ),
     (
         "codeAdminOnly",
@@ -60,7 +60,7 @@ const REASONS: [(&str, &str); 11] = [
     ("codeOff", "The coding harness is off on this server."),
     (
         "codeNeedsProject",
-        "Open a project chat to run a Cowork task.",
+        "Open a project's Code tab to run a Code task.",
     ),
     (
         "codeNoRepository",
@@ -443,10 +443,17 @@ fn compute(cat: &Catalogue, facts: &Facts, admin: bool, cowork: bool) -> Result<
         } else {
             "unavailable"
         };
+        let code_reason = |code: Option<&'static str>| -> Option<&'static str> {
+            if l.code && !admin && code == Some("codeNeedsCowork") {
+                Some("codeAdminOnly")
+            } else {
+                code
+            }
+        };
         let (mut reason, mut reason_code): (Option<&str>, Option<&str>) = if p.available {
             (None, None)
         } else {
-            let (t, c) = reason_for(p.reason_code);
+            let (t, c) = reason_for(code_reason(p.reason_code));
             (Some(t), Some(c))
         };
         if state == "available" {
@@ -462,7 +469,7 @@ fn compute(cat: &Catalogue, facts: &Facts, admin: bool, cowork: bool) -> Result<
         for (t, q) in l.tools.iter().zip(&p.tools) {
             let (permission, t_reason, t_code): (Permission, Option<&str>, Option<&str>) = if l.code
             {
-                let (r, c) = match q.reason_code {
+                let (r, c) = match code_reason(q.reason_code) {
                     Some(code) => {
                         let (t, c) = reason_for(Some(code));
                         (Some(t), Some(c))
@@ -886,6 +893,9 @@ mod differential {
         // #3493: the two setup-reason sentences name Settings → Integrations now; the frozen JS answers carry the
         // old wording, so it is put back (the frozen file is pinned and is never regenerated through this path).
         let mut out = JValue::Arr(out);
+        if !admin && !cowork {
+            restore_frozen_member_code_reason(&mut out);
+        }
         old_reason_wording(&mut out);
         check_personal_flag(&mut out);
         Some(out)
@@ -938,7 +948,50 @@ mod differential {
         }
     }
 
-    /// #3493: every `reason` text that is one of the two reworded setup sentences, as the frozen JS printed it.
+    /// #4032: for a non-admin in chat mode, `compute` now reports `codeAdminOnly` on the `code` box
+    /// and its tools instead of `codeNeedsCowork`. Assert that behaviour, then restore the frozen JS
+    /// fields so the pinned hash still verifies every other field identically.
+    fn restore_frozen_member_code_reason(v: &mut JValue) {
+        let JValue::Arr(boxes) = v else { return };
+        for b in boxes.iter_mut() {
+            if b.get("id").as_str() != Some(CODE_BOX) || b.get("source").as_str() != Some("code") {
+                continue;
+            }
+            assert_eq!(b.get("reasonCode").as_str(), Some("codeAdminOnly"));
+            assert_eq!(
+                b.get("reason").as_str(),
+                Some("The coding harness is limited to administrators.")
+            );
+            fn restore_obj(obj: &mut JValue) {
+                let JValue::Obj(pairs) = obj else { return };
+                for (k, val) in pairs.iter_mut() {
+                    match k.as_str() {
+                        "reasonCode" => *val = JValue::Str("codeNeedsCowork".into()),
+                        "reason" => {
+                            *val = JValue::Str(
+                                "Coding tools are available inside a project's Code tab.".into(),
+                            );
+                        }
+                        "tools" => {
+                            if let JValue::Arr(tools) = val {
+                                for tool in tools.iter_mut() {
+                                    assert_eq!(
+                                        tool.get("reasonCode").as_str(),
+                                        Some("codeAdminOnly")
+                                    );
+                                    restore_obj(tool);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            restore_obj(b);
+        }
+    }
+
+    /// #3493 / #4032: every `reason` text that was reworded, put back as the frozen JS printed it.
     fn old_reason_wording(v: &mut JValue) {
         match v {
             JValue::Arr(items) => items.iter_mut().for_each(old_reason_wording),
@@ -946,10 +999,19 @@ mod differential {
                 for (k, val) in pairs.iter_mut() {
                     if k == "reason" {
                         if let JValue::Str(t) = val {
-                            *t = t.replace(
-                                "Settings → Integrations first.",
-                                "Settings → Connected apps first.",
-                            );
+                            *t = t
+                                .replace(
+                                    "Settings → Integrations first.",
+                                    "Settings → Connected apps first.",
+                                )
+                                .replace(
+                                    "Coding tools are available inside a project's Code tab.",
+                                    "Switch this session to Cowork to use the coding harness.",
+                                )
+                                .replace(
+                                    "Open a project's Code tab to run a Code task.",
+                                    "Open a project chat to run a Cowork task.",
+                                );
                         }
                     } else {
                         old_reason_wording(val);
@@ -1112,6 +1174,22 @@ mod setup_hints {
             crate::storage_tools_call::DIARY_AT_ROOT,
         ] {
             check(hint, "Settings → Integrations → Storage");
+        }
+    }
+
+    /// sbstndalton/noevia#4032: no toolbox reason exposes the retired brand name or an unreachable
+    /// switch instruction.
+    #[test]
+    fn no_stale_cowork_brand_or_unreachable_switch_in_reasons() {
+        for (code, text) in REASONS {
+            assert!(
+                !text.to_ascii_lowercase().contains("cowork"),
+                "reason {code:?} still mentions retired brand: {text:?}"
+            );
+            assert!(
+                !text.to_ascii_lowercase().contains("switch this session"),
+                "reason {code:?} still gives an unreachable switch instruction: {text:?}"
+            );
         }
     }
 }
