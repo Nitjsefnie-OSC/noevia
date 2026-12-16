@@ -33,7 +33,7 @@ pub fn owns(pattern: &str) -> bool {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Target<'a> {
+pub(crate) enum Target<'a> {
     All,
     Runs,
     OneRun(&'a str),
@@ -97,6 +97,8 @@ fn err(status: StatusCode, message: &str) -> Response<Body> {
 fn not_found() -> Response<Body> {
     err(StatusCode::NOT_FOUND, "not found")
 }
+
+const STARTING: &str = "Workflows are starting. Try again in a moment.";
 
 fn unavailable(e: store::Error) -> Response<Body> {
     match e {
@@ -175,6 +177,8 @@ pub async fn serve(
         return err(StatusCode::BAD_REQUEST, "body too large");
     };
     let user = id.user.id.to_string();
+    // Takes over (and tidies the old front's runs) as soon as that front has stopped.
+    svc.leads();
     let Some(target) = target(&path) else {
         return not_found();
     };
@@ -190,7 +194,7 @@ pub async fn serve(
     handle(svc, &user, &parts.method, target, &query, &body)
 }
 
-fn handle(
+pub(crate) fn handle(
     svc: &Arc<Service>,
     user: &str,
     method: &Method,
@@ -254,6 +258,9 @@ fn handle(
             )
         }
         (&Method::DELETE, Target::One(id)) => {
+            if svc.runs_elsewhere(user, id) {
+                return err(StatusCode::SERVICE_UNAVAILABLE, STARTING);
+            }
             audit("delete", id);
             svc.cancel_workflow(user, id);
             changed(svc.store.delete(user, id), json!({ "deleted": true }))
@@ -294,6 +301,7 @@ fn handle(
                 Err(Refusal::Busy) => {
                     err(StatusCode::CONFLICT, "This workflow is already running.")
                 }
+                Err(Refusal::Starting) => err(StatusCode::SERVICE_UNAVAILABLE, STARTING),
                 Err(Refusal::Invalid(message)) => err(StatusCode::BAD_REQUEST, &message),
                 Err(Refusal::Store) => unavailable(store::Error::Unavailable),
             }
@@ -320,6 +328,9 @@ fn handle(
             Err(e) => unavailable(e),
         },
         (&Method::POST, Target::CancelRun(run)) => {
+            if !svc.leads() {
+                return err(StatusCode::SERVICE_UNAVAILABLE, STARTING);
+            }
             audit("cancel", run);
             if svc.cancel(user, run) {
                 json_resp(StatusCode::OK, &json!({ "cancelling": true }))

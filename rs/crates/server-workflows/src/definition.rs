@@ -10,6 +10,8 @@ pub const MAX_INPUTS: usize = 10;
 pub const MAX_NAME: usize = 80;
 pub const MAX_DESCRIPTION: usize = 400;
 pub const MAX_TEXT: usize = 8000;
+/// The most a model step's filled prompt and instructions may hold together.
+pub const MAX_MODEL_CHARS: usize = 16_000;
 pub const MAX_INPUT_CHARS: usize = 8000;
 pub const MAX_TOKENS: u32 = 4000;
 pub const DEFAULT_TOKENS: u32 = 600;

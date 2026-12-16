@@ -3,7 +3,12 @@
 //! `NOEVIA_FEATURE_NATIVE_WORKFLOWS`.
 //!
 //! A model step uses the chat model that is already loaded, on this machine's engine, and never
-//! loads or swaps one. Nothing here reads the Diary, the brain, mail or files.
+//! loads or swaps one. Model calls run one at a time and, like agent runs, only while no chat or
+//! Diary turn is being answered. Nothing here reads the Diary, the brain, mail or files.
+//!
+//! One front runs workflows: the one holding the `UI_DATA_DIR/workflows.lock` flock, taken for as
+//! long as the process lives. Only it marks unfinished runs `interrupted` and starts new ones, so
+//! a front starting during a cutover never touches the old front's live run.
 
 use crate::agents_runner::{pick_model, Engine, RouterEngine};
 use crate::identity::now_ms;
@@ -13,10 +18,14 @@ use server_workflows::definition::Method;
 use server_workflows::runner::{self, BoxFut, Ports, StepError};
 use server_workflows::store::{Store, Workflow};
 use std::collections::HashMap;
+use std::fs::File;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::sync::{watch, Semaphore};
 
+/// The lock file the one front that runs workflows holds.
+pub const LOCK_FILE: &str = "workflows.lock";
 /// Runs that execute at once; the rest wait as `queued`.
 const RUN_SLOTS: usize = 2;
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
@@ -30,6 +39,8 @@ pub enum Refusal {
     NotFound,
     /// This workflow already has a run going.
     Busy,
+    /// Another front still holds the workflows (a release is swapping over).
+    Starting,
     Invalid(String),
     Store,
 }
@@ -42,6 +53,10 @@ pub struct Service {
     agents: Option<Arc<crate::agents_runner::Service>>,
     cancels: Mutex<HashMap<String, watch::Sender<bool>>>,
     slots: Semaphore,
+    /// One model call at a time across every workflow.
+    model_turn: Semaphore,
+    lock_path: PathBuf,
+    lock: Mutex<Option<File>>,
 }
 
 impl Service {
@@ -61,22 +76,22 @@ impl Service {
                 return None;
             }
         };
-        match store.recover(now_ms()) {
-            Ok(0) => {}
-            Ok(n) => eprintln!("[flows] {n} unfinished runs marked interrupted"),
-            Err(e) => eprintln!("[flows] recover failed: {e}"),
-        }
         let engine: Option<Arc<dyn Engine>> = config.maint.router.clone().map(|router| {
             Arc::new(RouterEngine {
                 router,
                 maint: Arc::clone(&config.maint),
             }) as Arc<dyn Engine>
         });
-        Some(Self::new(store, engine, Egress::new(false)?, agents))
+        let svc = Self::new(store, dir, engine, Egress::new(false)?, agents);
+        if !svc.leads() {
+            eprintln!("[flows] another front runs workflows; waiting for it to stop");
+        }
+        Some(svc)
     }
 
     pub fn new(
         store: Arc<Store>,
+        dir: &Path,
         engine: Option<Arc<dyn Engine>>,
         egress: Arc<Egress>,
         agents: Option<Arc<crate::agents_runner::Service>>,
@@ -88,7 +103,43 @@ impl Service {
             agents,
             cancels: Mutex::new(HashMap::new()),
             slots: Semaphore::new(RUN_SLOTS),
+            model_turn: Semaphore::new(1),
+            lock_path: dir.join(LOCK_FILE),
+            lock: Mutex::new(None),
         })
+    }
+
+    /// Whether this front runs workflows. It takes the lock when it is free and only then marks
+    /// the runs a stopped front left unfinished; until then it starts nothing.
+    pub fn leads(&self) -> bool {
+        let mut held = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        if held.is_some() {
+            return true;
+        }
+        let Some(file) = try_lock(&self.lock_path) else {
+            return false;
+        };
+        match self.store.recover(now_ms()) {
+            Ok(0) => {}
+            Ok(n) => eprintln!("[flows] {n} unfinished runs marked interrupted"),
+            Err(e) => {
+                eprintln!("[flows] recover failed: {e}");
+                return false;
+            }
+        }
+        *held = Some(file);
+        true
+    }
+
+    /// Whether this workflow has a run that only the other front can stop.
+    pub fn runs_elsewhere(&self, user: &str, workflow_id: &str) -> bool {
+        !self.leads()
+            && self
+                .store
+                .runs(user, Some(workflow_id), 1)
+                .unwrap_or_default()
+                .first()
+                .is_some_and(|r| r.state == "queued" || r.state == "running")
     }
 
     fn cancels(&self) -> MutexGuard<'_, HashMap<String, watch::Sender<bool>>> {
@@ -111,6 +162,9 @@ impl Service {
         let inputs =
             runner::inputs_for(&workflow.definition, given).map_err(|e| Refusal::Invalid(e.0))?;
         let input_json = serde_json::to_string(&inputs).map_err(|_| Refusal::Store)?;
+        if !self.leads() {
+            return Err(Refusal::Starting);
+        }
         let run_id = self
             .store
             .create_run(user, &workflow.id, trigger, &input_json, now_ms())
@@ -203,6 +257,17 @@ impl Service {
     }
 }
 
+fn try_lock(path: &Path) -> Option<File> {
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)
+        .ok()?;
+    rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive).ok()?;
+    Some(file)
+}
+
 /// "Tuesday, December 15, 2026" in the person's zone (UTC when unknown).
 fn today(now: i64, timezone: Option<&str>) -> String {
     let zone = timezone
@@ -231,34 +296,52 @@ impl Ports for ServerPorts<'_> {
                 .engine
                 .as_ref()
                 .ok_or_else(|| StepError::fixed("No local model engine is set up."))?;
-            let _guard = self.svc.agents.as_ref().map(|a| a.interactive_guard());
-            let rows = engine
-                .models()
-                .await
-                .ok_or_else(|| StepError::transient("The model engine did not answer."))?;
-            let model = pick_model(&rows, engine.preferred().as_deref()).ok_or_else(|| {
-                StepError::transient(
-                    "No model is loaded right now. Send a message in a chat to load one, then run this again.",
-                )
+            // The agents service is what knows when a chat or Diary turn is being answered.
+            let agents = self.svc.agents.as_ref().ok_or_else(|| {
+                StepError::fixed("Model steps need agents, which are switched off on this server.")
             })?;
-            let mut messages = Vec::new();
-            if !system.trim().is_empty() {
-                messages.push(json!({"role": "system", "content": system}));
-            }
-            messages.push(json!({"role": "user", "content": prompt}));
-            let body = json!({
-                "model": model,
-                "messages": messages,
-                "max_tokens": max_tokens,
-                "stream": false,
-                // Thinking would be spent out of the step's answer budget.
-                "chat_template_kwargs": {"enable_thinking": false},
-            });
-            let answer = engine
-                .complete(body, MODEL_TIMEOUT)
+            let _turn = self
+                .svc
+                .model_turn
+                .acquire()
                 .await
-                .map_err(|()| StepError::transient("The model could not answer just now."))?;
-            answer_text(&answer)
+                .map_err(|_| StepError::transient("The model could not answer just now."))?;
+            // The step's time limit covers the waiting too.
+            loop {
+                agents.wait_until_quiet().await;
+                let rows = engine
+                    .models()
+                    .await
+                    .ok_or_else(|| StepError::transient("The model engine did not answer."))?;
+                let model = pick_model(&rows, engine.preferred().as_deref()).ok_or_else(|| {
+                    StepError::transient(
+                        "No model is loaded right now. Send a message in a chat to load one, then run this again.",
+                    )
+                })?;
+                let mut messages = Vec::new();
+                if !system.trim().is_empty() {
+                    messages.push(json!({"role": "system", "content": system}));
+                }
+                messages.push(json!({"role": "user", "content": prompt}));
+                let body = json!({
+                    "model": model,
+                    "messages": messages,
+                    "max_tokens": max_tokens,
+                    "stream": false,
+                    // Thinking would be spent out of the step's answer budget.
+                    "chat_template_kwargs": {"enable_thinking": false},
+                });
+                // A chat turn drops this request (the engine stops generating); it is asked again
+                // once things are quiet.
+                let answer = tokio::select! {
+                    biased;
+                    () = agents.interactive_arrives() => continue,
+                    answer = engine.complete(body, MODEL_TIMEOUT) => answer,
+                };
+                let answer = answer
+                    .map_err(|()| StepError::transient("The model could not answer just now."))?;
+                return answer_text(&answer);
+            }
         })
     }
 

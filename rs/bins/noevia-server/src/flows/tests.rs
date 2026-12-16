@@ -7,6 +7,9 @@
 )]
 
 use super::*;
+use crate::agents_runner::{Service as Agents, Timing};
+use crate::flows_routes::{handle, Target};
+use axum::http::Method as Verb;
 use server_workflows::definition::Definition;
 use server_workflows::store::Run;
 
@@ -44,10 +47,29 @@ impl Engine for Fake {
     }
 }
 
-fn service(
+/// The agents service with no quiet window, so only a request in flight counts as busy.
+fn agents(dir: &std::path::Path) -> Arc<Agents> {
+    Agents::new(
+        Arc::new(server_agents::Store::open(dir).unwrap()),
+        None,
+        Timing {
+            quiet: Duration::ZERO,
+            poll: Duration::from_millis(10),
+            poll_max: Duration::from_millis(20),
+            no_model_notice: Duration::from_secs(5),
+            no_model_max: Duration::from_secs(10),
+            max_wait: Duration::from_secs(10),
+        },
+        Arc::new(|| 0),
+        None,
+    )
+}
+
+fn service_with(
     dir: &std::path::Path,
     loaded: bool,
     reply: Value,
+    agents: Option<Arc<Agents>>,
 ) -> (Arc<Service>, Arc<Mutex<Vec<Value>>>) {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let engine = Fake {
@@ -57,11 +79,35 @@ fn service(
     };
     let svc = Service::new(
         Arc::new(Store::open(dir).unwrap()),
+        dir,
         Some(Arc::new(engine)),
         Egress::new(false).unwrap(),
-        None,
+        agents,
     );
     (svc, seen)
+}
+
+fn service(
+    dir: &std::path::Path,
+    loaded: bool,
+    reply: Value,
+) -> (Arc<Service>, Arc<Mutex<Vec<Value>>>) {
+    service_with(dir, loaded, reply, Some(agents(dir)))
+}
+
+async fn sent(seen: &Mutex<Vec<Value>>, count: usize) {
+    for _ in 0..500 {
+        if seen.lock().unwrap().len() >= count {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the model was not asked {count} times");
+}
+
+fn begin(svc: &Arc<Service>, workflow: Workflow) -> String {
+    svc.start("u1", workflow, "manual", &HashMap::new(), None)
+        .unwrap()
 }
 
 fn add(svc: &Service, steps: &str) -> Workflow {
@@ -166,6 +212,138 @@ async fn cancelling_a_workflow_stops_the_run_it_has_going() {
     );
     svc.cancel_workflow("u1", &workflow_id);
     assert_eq!(finished(&svc, &id).await.state, "cancelled");
+}
+
+#[tokio::test]
+async fn a_second_front_leaves_the_first_ones_run_alone_until_it_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (old, seen) = service(dir.path(), true, json!(HANG));
+    assert!(old.leads());
+    let workflow = add(&old, ASK);
+    let id = begin(&old, workflow.clone());
+    sent(&seen, 1).await;
+
+    let (new, _) = service(dir.path(), true, json!({}));
+    assert!(!new.leads());
+    assert_eq!(
+        new.start("u1", workflow.clone(), "manual", &HashMap::new(), None),
+        Err(Refusal::Starting)
+    );
+    assert!(new.runs_elsewhere("u1", &workflow.id));
+    let delete = handle(
+        &new,
+        "u1",
+        &Verb::DELETE,
+        Target::One(&workflow.id),
+        &HashMap::new(),
+        b"",
+    );
+    assert_eq!(delete.status(), 503);
+    assert_eq!(
+        new.store.run("u1", &id).unwrap().unwrap().0.state,
+        "running"
+    );
+
+    // The old front stops, leaving a run it never finished.
+    old.cancel("u1", &id);
+    finished(&old, &id).await;
+    let left = old
+        .store
+        .create_run("u1", &workflow.id, "manual", "{}", 2)
+        .unwrap()
+        .unwrap();
+    for _ in 0..500 {
+        if Arc::strong_count(&old) == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    drop(old);
+    assert!(new.leads());
+    assert_eq!(
+        new.store.run("u1", &left).unwrap().unwrap().0.state,
+        "interrupted"
+    );
+}
+
+#[tokio::test]
+async fn deleting_a_workflow_in_mid_run_stops_the_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, seen) = service(dir.path(), true, json!(HANG));
+    let workflow = add(&svc, ASK);
+    begin(&svc, workflow.clone());
+    sent(&seen, 1).await;
+    let delete = handle(
+        &svc,
+        "u1",
+        &Verb::DELETE,
+        Target::One(&workflow.id),
+        &HashMap::new(),
+        b"",
+    );
+    assert_eq!(delete.status(), 200);
+    for _ in 0..500 {
+        if svc.cancels().is_empty() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the run went on");
+}
+
+#[tokio::test]
+async fn model_calls_go_one_at_a_time_and_give_way_to_a_chat() {
+    let dir = tempfile::tempdir().unwrap();
+    let agents = agents(dir.path());
+    let (svc, seen) = service_with(dir.path(), true, json!(HANG), Some(Arc::clone(&agents)));
+
+    let chat = agents.interactive_guard();
+    let first = begin(&svc, add(&svc, ASK));
+    let second = begin(&svc, add(&svc, ASK));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "asked while a chat was going"
+    );
+
+    drop(chat);
+    sent(&seen, 1).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(seen.lock().unwrap().len(), 1, "two calls at once");
+
+    // A chat arrives mid-answer: the call is dropped, then asked again.
+    let chat = agents.interactive_guard();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    drop(chat);
+    sent(&seen, 2).await;
+    svc.cancel("u1", &first);
+    svc.cancel("u1", &second);
+}
+
+#[tokio::test]
+async fn an_over_long_prompt_is_never_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, seen) = service(dir.path(), true, json!({}));
+    let workflow = add(
+        &svc,
+        r#"[{"id":"ask","name":"Ask","kind":"model","system":"{{input.q}}","prompt":"{{input.q}}{{input.q}}"}]"#,
+    );
+    let given = HashMap::from([("q".to_string(), "a".repeat(6000))]);
+    let id = svc.start("u1", workflow, "manual", &given, None).unwrap();
+    let run = finished(&svc, &id).await;
+    assert!(run.error.unwrap().contains("over 16000 characters"));
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn without_agents_a_model_step_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, seen) = service_with(dir.path(), true, json!({}), None);
+    let id = begin(&svc, add(&svc, ASK));
+    let run = finished(&svc, &id).await;
+    assert!(run.error.unwrap().contains("need agents"));
+    assert!(seen.lock().unwrap().is_empty());
 }
 
 #[test]

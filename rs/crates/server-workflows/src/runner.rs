@@ -2,7 +2,8 @@
 //! server's [`Ports`]. A step's text is filled just before it runs.
 
 use crate::definition::{
-    public_https, Action, Definition, Invalid, Method, Op, Reshape, Step, DEFAULT_TOKENS, MAX_TEXT,
+    public_https, Action, Definition, Invalid, Method, Op, Reshape, Step, DEFAULT_TOKENS,
+    MAX_MODEL_CHARS, MAX_TEXT,
 };
 use crate::template::{self, Values};
 use std::collections::{HashMap, HashSet};
@@ -45,6 +46,9 @@ impl StepError {
 }
 
 /// Everything a run can do outside itself. The server binds the person and the run.
+///
+/// Rule for new methods: a run that can read private stores (Diary, brain, memory, mail, files)
+/// must never also be able to use `http`, or a definition could send what it read anywhere.
 pub trait Ports: Send + Sync {
     fn model<'a>(
         &'a self,
@@ -292,12 +296,15 @@ async fn perform(
             system,
             max_tokens,
         } => {
+            let (system, prompt) = (fill(system), fill(prompt));
+            if system.chars().count() + prompt.chars().count() > MAX_MODEL_CHARS {
+                return Err(StepError::fixed(format!(
+                    "The text for the model is over {MAX_MODEL_CHARS} characters. Shorten it first, \
+                     for example with a transform step that keeps the first part."
+                )));
+            }
             ports
-                .model(
-                    &fill(system),
-                    &fill(prompt),
-                    max_tokens.unwrap_or(DEFAULT_TOKENS),
-                )
+                .model(&system, &prompt, max_tokens.unwrap_or(DEFAULT_TOKENS))
                 .await
         }
         Action::Http { method, url, body } => {
@@ -308,7 +315,17 @@ async fn perform(
                     "Only public https:// addresses can be used.",
                 ));
             }
-            ports.http(*method, url, &fill(body)).await
+            // A body written as JSON stays JSON whatever the values hold.
+            let body = if template::is_json(body) {
+                let filled = template::fill_json(body, values);
+                if filled.chars().count() > MAX_PASSED_CHARS {
+                    return Err(StepError::fixed("There is too much to send."));
+                }
+                filled
+            } else {
+                fill(body)
+            };
+            ports.http(*method, url, &body).await
         }
         Action::Condition { value, op, other } => {
             Ok(compare(&fill(value), *op, &fill(other)).to_string())

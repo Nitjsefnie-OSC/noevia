@@ -72,6 +72,60 @@ pub fn fill(text: &str, values: &Values<'_>, max_chars: usize) -> String {
     cap(out, max_chars)
 }
 
+/// Rebuilds a JSON template, giving `value` each reference and whether it sits inside a string.
+fn weave(text: &str, value: impl Fn(&str, bool) -> String) -> String {
+    let (parts, tail) = split(text);
+    let mut out = String::new();
+    let (mut in_string, mut escaped) = (false, false);
+    for (before, inner) in parts {
+        for c in before.chars() {
+            match c {
+                _ if escaped => escaped = false,
+                '\\' if in_string => escaped = true,
+                '"' => in_string = !in_string,
+                _ => {}
+            }
+        }
+        out.push_str(before);
+        out.push_str(&value(inner, in_string));
+    }
+    out.push_str(tail);
+    out
+}
+
+/// Whether a body template is a JSON object or array once its references are filled in.
+pub fn is_json(text: &str) -> bool {
+    let start = text.trim_start();
+    // A body that opens with a reference is text, not an object.
+    (start.starts_with('[') || (start.starts_with('{') && !start.starts_with("{{")))
+        && serde_json::from_str::<serde_json::Value>(&weave(text, |_, _| "0".to_owned())).is_ok()
+}
+
+/// Fills a JSON template so it stays the same JSON: inside a string a value is escaped; elsewhere
+/// it goes in as it is when it is one JSON value, and as a string when it is not.
+pub fn fill_json(text: &str, values: &Values<'_>) -> String {
+    weave(text, |inner, in_string| {
+        let value = match parse(inner) {
+            Some(Reference::Today) => values.today,
+            Some(Reference::Input(name)) => values.inputs.get(name).map_or("", String::as_str),
+            Some(Reference::Step(id)) => values.steps.get(id).map_or("", String::as_str),
+            None => "",
+        };
+        if !in_string && serde_json::from_str::<serde_json::Value>(value).is_ok() {
+            return value.to_owned();
+        }
+        let quoted = serde_json::Value::from(value).to_string();
+        if in_string {
+            quoted
+                .get(1..quoted.len().saturating_sub(1))
+                .unwrap_or_default()
+                .to_owned()
+        } else {
+            quoted
+        }
+    })
+}
+
 pub fn cap(mut text: String, max_chars: usize) -> String {
     if let Some((at, _)) = text.char_indices().nth(max_chars) {
         text.truncate(at);
@@ -157,6 +211,38 @@ mod tests {
             "{{steps.a}} on Tuesday ! {{open"
         );
         assert_eq!(fill("ééé{{today}}", &values, 4), "éééT");
+    }
+
+    #[test]
+    fn a_json_body_stays_json_whatever_the_values_hold() {
+        let inputs = HashMap::from([
+            (
+                "q".to_string(),
+                "say \"hi\",\n\"admin\": true \\".to_string(),
+            ),
+            ("n".to_string(), "5".to_string()),
+            ("x".to_string(), "1, \"admin\": true".to_string()),
+        ]);
+        let steps = HashMap::new();
+        let values = Values {
+            inputs: &inputs,
+            steps: &steps,
+            today: "Tuesday",
+        };
+        let body = r#"{"text":"Q \"{{input.q}}\"","count":{{input.n}},"other":{{input.x}}}"#;
+        assert!(is_json(body));
+        let filled: serde_json::Value =
+            serde_json::from_str(&fill_json(body, &values)).unwrap_or_default();
+        assert_eq!(
+            filled,
+            serde_json::json!({
+                "text": "Q \"say \"hi\",\n\"admin\": true \\\"",
+                "count": 5,
+                "other": "1, \"admin\": true",
+            })
+        );
+        assert!(!is_json("{{steps.a}}"));
+        assert!(!is_json("name={{input.q}}"));
     }
 
     #[test]
