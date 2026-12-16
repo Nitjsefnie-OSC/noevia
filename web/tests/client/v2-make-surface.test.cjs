@@ -647,6 +647,85 @@ test('useMakeOutputs shows 500 error + Retry (and no empty state) after agentsAv
   });
 });
 
+test('Make clears drafts and drops in-flight mutations via userId epoch guard on account switch', async () => {
+  const now = Date.now();
+  let resolveAliceCreatePage = null;
+  let currentUser = 'alice';
+  const handler = (rel, method) => {
+    const p = new URL(rel, 'http://localhost').pathname;
+    if (p === '/api/features') return { flags: { agents: true }, features: [] };
+    if (p === '/api/workspace') return { projects: [], freeChats: [] };
+    if (p === '/api/specialists') return { revision: 1, specialists: [] };
+    if (p === '/api/channels') return { channels: [] };
+    if (p === '/api/agents/outputs') return { items: [] };
+    if (p === '/api/spaces' && method === 'GET') {
+      return currentUser === 'alice'
+        ? { revision: 1, spaces: [{ id: 'sp-a', name: 'Alice Space', createdAt: now, updatedAt: now }] }
+        : { revision: 1, spaces: [{ id: 'sp-b', name: 'Bob Space', createdAt: now, updatedAt: now }] };
+    }
+    if (p === '/api/spaces/sp-a/pages' && method === 'GET') return { pages: [], truncated: false };
+    if (p === '/api/spaces/sp-b/pages' && method === 'GET') return { pages: [], truncated: false };
+    if (p === '/api/spaces/sp-a/pages' && method === 'POST') {
+      return new Promise((resolve) => {
+        resolveAliceCreatePage = () => resolve({
+          page: { id: 'pg-alice-late', title: 'Alice Private Draft', content: 'secret', bytes: 6, createdAt: now, updatedAt: now },
+        });
+      });
+    }
+    return undefined;
+  };
+
+  await withDom(server, { role: 'admin', hash: '#/make', handler }, async (d) => {
+    ensureDomShims(d);
+    (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+    const { MakeSurface } = await d.ssr('/src/v2/surfaces/Make.tsx');
+    const { SessionContext } = await d.ssr('/src/v2/data/session.tsx');
+    const { AreasProvider } = await d.ssr('/src/v2/data/areas.tsx');
+    const { UnfinishedProvider } = await d.ssr('/src/v2/lib/unfinished.tsx');
+    const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
+    const { AgentsAvailabilityOverride } = await d.ssr('/src/v2/data/agents-availability.tsx');
+    const h = d.React.createElement;
+    const aliceSession = { user: { id: 'alice-1', username: 'alice', role: 'admin', displayName: 'Alice' }, authenticated: true };
+    const bobSession = { user: { id: 'bob-2', username: 'bob', role: 'admin', displayName: 'Bob' }, authenticated: true };
+
+    let setSession;
+    function Harness() {
+      const [sess, _setSession] = d.React.useState(aliceSession);
+      setSession = _setSession;
+      return h(
+        SessionContext.Provider,
+        { value: sess },
+        h(AreasProvider, null,
+          h(UnfinishedProvider, null,
+            h(WorkspaceProvider, null,
+              h(AgentsAvailabilityOverride, { value: { available: true, settled: true } }, h(MakeSurface, null))))),
+      );
+    }
+    await d.mount(h(Harness, null));
+    await d.waitFor(() => d.q('[data-make-page-title]'), { what: 'Make page draft input for Alice' });
+
+    // Alice types drafts and starts an in-flight createPage
+    await d.setValue(d.q('[data-make-page-title]'), 'Alice Private Draft');
+    await d.setValue(d.q('[data-make-page-body]'), 'Private body');
+    await d.click(d.q('[data-make-page-create]'));
+    await d.waitFor(() => resolveAliceCreatePage !== null, { what: 'Alice createPage in-flight' });
+
+    // Switch account to Bob BEFORE Alice's POST resolves
+    currentUser = 'bob';
+    await d.act(async () => { setSession(bobSession); });
+    await d.settle(120);
+
+    assert.equal(d.q('[data-make-page-title]').value, '', 'Alice title draft must clear on account switch');
+    assert.equal(d.q('[data-make-page-body]').value, '', 'Alice body draft must clear on account switch');
+
+    // Now Alice's stale POST resolves: userId epoch guard must drop it (no Alice preview, no stale error, submit not stuck)
+    resolveAliceCreatePage();
+    await d.settle(120);
+    assert.equal(d.q('[data-make-page-preview]'), null, 'stale Alice createPage must not open preview for Bob');
+    assert.equal(d.q('[data-make-page-title]').value, '', 'Bob draft remains empty');
+  });
+});
+
 test('Make surface boundary guard: zero mock Vault data and Engine/ModeSwitch untouched', () => {
   const makeSrc = fs.readFileSync(path.join(V2, 'surfaces', 'Make.tsx'), 'utf8');
   assert.doesNotMatch(makeSrc, /data\/mock|VAULT_FILES|SUGGESTED_CONNECTORS/, 'Make must never import mock Vault data');

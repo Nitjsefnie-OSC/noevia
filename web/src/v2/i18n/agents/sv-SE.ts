@@ -398,6 +398,8 @@ export const SV_SE_AGENTS: Record<AgentsKey, string> = {
   "agents.feed.emptyTitle": "Vad ska Noevia jobba med?",
   "agents.feed.emptyBody": "Be om en uppgift, en avstämning eller en rutin. Varje körning kan inspekteras i panelen Uppgifter.",
   "agents.feed.routedStarted": "Startad — följ framstegen eller inspektera körningen i",
+  "agents.feed.taskDone": "Uppgiften är klar",
+  "agents.feed.taskFailed": "Uppgiften blev inte klar",
   "agents.feed.openTasks": "Uppgifter",
   "agents.feed.inspectRun": "Inspektera körning",
   "agents.feed.aria": "Agentflöde",
