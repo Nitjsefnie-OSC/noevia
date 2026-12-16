@@ -47,7 +47,7 @@ export function AgentDraft({ onStarted, fullAuto = false }: { onStarted?: (runId
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [startedRunId, setStartedRunId] = useState<string | null>(null);
-  const [registry, retry] = useHarnesses();
+  const [registry, retry] = useHarnesses(panel === 'provider');
   const choices = registry.kind === 'ready' ? registry.harnesses : [];
   // Task dispatch runs on Auto only (POST /api/agents/runs rejects any other harness with harness_unsupported).
   const taskHarnessOk = (id: string) => id === 'auto';

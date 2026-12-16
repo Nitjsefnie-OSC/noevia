@@ -21,7 +21,7 @@ export const NL_NL_PROJECTS: Record<ProjectsKey, string> = {
   "projects.lib.restoreProject": "Project herstellen",
   "projects.lib.archiveProject": "Project archiveren",
   "projects.lib.deleteProject": "Project verwijderen",
-  "projects.lib.noDescription": "Nog geen beschrijving.",
+  "projects.lib.noDescription": "Nog geen doel. Eén regel helpt je later.",
   "projects.lib.restore": "Herstellen",
   "projects.lib.chats.one": "1 chat",
   "projects.lib.chats.other": "{count} chats",

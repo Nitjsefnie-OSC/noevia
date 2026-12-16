@@ -23,7 +23,7 @@ import type { AutoRoles } from '../../shared/api';
 import { isResident, isSleeping } from '../../shared/model-residency';
 import { drafterTargetOf, helperKindOf, isChatKindRow, isChatModelRow } from '../../shared/model-kind';
 import { engineHostName, machineDisplayName, machineTitleTipKey, mergeDuplicateMachines, servicesOnMachine } from '../lib/machines-view';
-import { t, useT } from '../i18n';
+import { t, useT, type V2Key } from '../i18n';
 import { formatDay, formatFixed, formatSizeGB } from '../i18n/format';
 import '../i18n/engine';
 import '../i18n/common';
@@ -47,6 +47,8 @@ import { engineGpus, engineMachine } from '../data/engine-health';
 import { usePolled } from '../data/poll';
 import { AgentsUsageTodayCard } from './AgentsUsageCard';
 import { useFeature } from '../data/features';
+import { holdInView } from '../lib/hold-in-view';
+import { useSlotsAvailable } from './SlotEditor';
 import { Later, lazyNamed } from '../shell/lazy';
 
 /** The Live section is its own chunk (fetched the first time it is opened, and never while the `engineView` switch is off). */
@@ -784,8 +786,10 @@ function TelemetryStrip({
   );
 }
 
-/** Legacy deep-link aliases kept working on the unified page: #/engine/downloads opens Get a model, #/engine/machines opens Connections. */
-const ALIASES: Record<string, string> = { downloads: 'get', machines: 'connections' };
+/** Legacy deep-link aliases kept working on the unified page: #/engine/downloads opens Get a model. */
+const ALIASES: Record<string, string> = { downloads: 'get' };
+/** The deep links that are plain parts of the page. The older "connections" link is about accounts, so it lands on the API keys. */
+const SECTION_FOR: Record<string, string> = { roles: 'roles', connections: 'keys', machines: 'machines' };
 /** Members see the models (read only), their own cloud accounts and their usage; everything else stays with administrators. */
 export const MEMBER_ENGINE_TABS = ['models', 'live', 'connections', 'usage'];
 
@@ -811,12 +815,15 @@ function CapabilitiesCard() {
     { id: 'modelManagement', label: t('engine.caps.modelManagement'), on: !!caps.modelManagement },
   ];
   return (
-    <section data-engine-capabilities="" aria-label={t('engine.caps.title')} className="mt-2 flex flex-col gap-3 rounded-lg bg-surface p-4">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 className="text-sm font-medium text-fg">{t('engine.caps.title')}</h2>
-        <span className="text-xs text-fg-subtle">{t('engine.caps.backend', { kind: kindLabel })}</span>
-      </div>
-      <dl className="grid grid-cols-1 gap-x-6 gap-y-2 sm:grid-cols-2">
+    <details data-engine-capabilities="" className="group rounded-lg bg-surface">
+      <summary className="flex min-h-touch cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 text-sm font-medium text-fg hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
+        <span>{t('engine.caps.title')}</span>
+        <span className="flex items-center gap-3 text-xs font-normal text-fg-subtle">
+          {t('engine.caps.backend', { kind: kindLabel })}
+          <ChevronRight className="size-4 shrink-0 text-fg-muted group-open:rotate-90" aria-hidden />
+        </span>
+      </summary>
+      <dl className="grid grid-cols-1 gap-x-6 gap-y-2 border-t border-border px-4 py-3 sm:grid-cols-2">
         {rows.map((r) => (
           <div key={r.id} data-cap={r.id} data-supported={String(r.on)} className="flex items-center justify-between gap-2 text-xs">
             <dt className="text-fg-muted">{r.label}</dt>
@@ -824,7 +831,37 @@ function CapabilitiesCard() {
           </div>
         ))}
       </dl>
-    </section>
+    </details>
+  );
+}
+
+/** The page's parts, one tap away. Scrolls inside the page: the address bar keeps its own deep links. */
+function JumpNav({ admin }: { admin: boolean }) {
+  const t = useT();
+  const items: [string, V2Key][] = [
+    ...(admin ? [['roles', 'engine.jump.roles'] as [string, V2Key]] : []),
+    ['models', 'engine.jump.models'],
+    ['subscriptions', 'engine.jump.subs'],
+    ['keys', 'engine.jump.keys'],
+    ['machines', 'engine.jump.services'],
+    ['advanced', 'engine.jump.more'],
+  ];
+  const jump = (id: string) => {
+    const calm = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const section = document.querySelector<HTMLElement>(`[data-engine-section="${id}"]`);
+    if (!section) return;
+    section.scrollIntoView?.({ block: 'start', behavior: calm ? 'auto' : 'smooth' });
+    section.tabIndex = -1;
+    section.focus({ preventScroll: true });
+  };
+  return (
+    <nav data-engine-jump="" aria-label={t('engine.jump.aria')} className="sticky top-0 z-sticky -mx-2 -my-2 flex gap-1 overflow-x-auto bg-bg px-2 py-2">
+      {items.map(([id, key]) => (
+        <button key={id} type="button" data-jump={id} onClick={() => jump(id)} className="min-h-8 shrink-0 rounded-full bg-surface px-3 text-xs font-medium text-fg-muted transition-colors duration-instant hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring phone:min-h-touch">
+          {t(key)}
+        </button>
+      ))}
+    </nav>
   );
 }
 
@@ -834,7 +871,7 @@ function UnifiedDisclosure({
 }: { id: string; title: string; open: boolean; onToggle: () => void; children: React.ReactNode }) {
   const panelId = `v2-engine-panel-${id}`;
   return (
-    <div data-engine-disclosure={id} className="rounded-lg bg-surface">
+    <div data-engine-disclosure={id} className="scroll-mt-14 rounded-lg bg-surface">
       <button
         type="button"
         data-engine-toggle={id}
@@ -874,12 +911,13 @@ export function EngineSurface({ defaultTab }: { defaultTab?: string } = {}) {
 
   // Target section from deep link (e.g. #/engine/get, #/engine/ai, #/engine/autotune, #/engine/memory, #/engine/usage, #/engine/live).
   // When defaultTab is set (e.g. #/ai/models or #/ai/who where sub belongs to AiSurface), defaultTab wins.
-  const KNOWN_SECTIONS = ['models', 'live', 'get', 'connections', 'ai', 'autotune', 'memory', 'usage'];
+  const KNOWN_SECTIONS = ['models', 'live', 'get', 'roles', 'connections', 'machines', 'ai', 'who', 'autotune', 'memory', 'usage'];
   const initialFocus = defaultTab || (KNOWN_SECTIONS.includes(sub) ? sub : '');
   const showLiveView = initialFocus === 'live' && liveOn;
 
   const [getOpen, setGetOpen] = useState(() => isAdmin && initialFocus === 'get');
-  const [aiOpen, setAiOpen] = useState(() => aiOn && initialFocus === 'ai');
+  // #/engine/who is the routing slot editor, which lives inside the provider details disclosure.
+  const [aiOpen, setAiOpen] = useState(() => aiOn && (initialFocus === 'ai' || initialFocus === 'who'));
   const [tuneOpen, setTuneOpen] = useState(() => isAdmin && initialFocus === 'autotune');
   const [memoryOpen, setMemoryOpen] = useState(() => isAdmin && initialFocus === 'memory');
   const [usageOpen, setUsageOpen] = useState(() => initialFocus === 'usage');
@@ -887,21 +925,23 @@ export function EngineSurface({ defaultTab }: { defaultTab?: string } = {}) {
   // When a deep link opens or changes, expand the matching section and scroll it into view.
   useEffect(() => {
     const target = defaultTab || (KNOWN_SECTIONS.includes(sub) ? sub : '');
+    if (!target || typeof document === 'undefined') return undefined;
+    const ai = (target === 'ai' || target === 'who') && aiOn;
     if (target === 'get' && isAdmin) setGetOpen(true);
-    else if (target === 'ai' && aiOn) setAiOpen(true);
+    else if (ai) setAiOpen(true);
     else if (target === 'autotune' && isAdmin) setTuneOpen(true);
     else if (target === 'memory' && isAdmin) setMemoryOpen(true);
     else if (target === 'usage') setUsageOpen(true);
-    const selector = target === 'connections'
-      ? '[data-engine-section="connections"]'
+    const selector = SECTION_FOR[target]
+      ? `[data-engine-section="${SECTION_FOR[target]}"]`
       : target === 'get' && isAdmin
-        ? '[data-engine-toggle="get"]'
-        : (target === 'ai' && aiOn) || (target === 'autotune' && isAdmin) || (target === 'memory' && isAdmin) || target === 'usage'
-          ? `[data-engine-disclosure="${target}"]`
-          : null;
-    if (selector && typeof document !== 'undefined') {
-      document.querySelector(selector)?.scrollIntoView?.({ block: 'nearest' });
-    }
+        ? '[data-engine-section="models"]'
+        : ai
+          ? '[data-engine-disclosure="ai"]'
+          : (target === 'autotune' && isAdmin) || (target === 'memory' && isAdmin) || target === 'usage'
+            ? `[data-engine-disclosure="${target}"]`
+            : null;
+    return selector ? holdInView(selector, '[data-engine-unified]') : undefined;
   }, [sub, defaultTab, isAdmin, aiOn]);
 
   // Read the list (again) after a load, unload, delete, role change or clean-up. A failed re-read keeps the list that is on screen.
@@ -918,6 +958,17 @@ export function EngineSurface({ defaultTab }: { defaultTab?: string } = {}) {
   useEffect(() => { refresh(); return () => { asked.current += 1; }; }, [refresh]);
   const handleMachines = useCallback((v: MachinesView) => { setEngineHost(engineHostName(v)); }, []);
   useModelsChanged(refresh);
+
+  // The slot editor is the only thing that changes routing from here, so the button exists only where the server has slots.
+  const aiPaneOn = useFeature('aiPane').on;
+  const aiProvidersOn = useFeature('aiProviders').on;
+  const slotsOn = useSlotsAvailable(isAdmin && aiPaneOn && aiProvidersOn);
+  const changeRoles = slotsOn ? () => {
+    if (raw !== 'who') { go('engine', 'who'); return; }
+    // Already on #/engine/who: no hashchange will follow, so open the editor and bring it back into view here.
+    setAiOpen(true);
+    holdInView('[data-engine-disclosure="ai"]', '[data-engine-unified]');
+  } : undefined;
 
   const counts = models ? { loaded: models.filter((m) => !m.missingFile && isResident(m)).length, all: models.filter((m) => !m.missingFile).length } : null;
   const openLive = liveOn
@@ -944,56 +995,42 @@ export function EngineSurface({ defaultTab }: { defaultTab?: string } = {}) {
           </div>
         ) : (
           <>
-            {/* 1. Installed models + inline Get a model */}
-            <section data-engine-section="models" aria-labelledby="v2-engine-models-h" className="flex flex-col gap-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 id="v2-engine-models-h" className="text-base font-semibold text-fg">{t('engine.unified.modelsHeading')}</h2>
-                {isAdmin && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant={getOpen ? 'secondary' : 'outline'}
-                    data-engine-toggle="get"
-                    aria-expanded={getOpen}
-                    onClick={() => setGetOpen((v) => !v)}
-                  >
-                    <Plus className="mr-1.5 size-3.5" strokeWidth={1.75} aria-hidden />
-                    {getOpen ? t('engine.unified.getModelHide') : t('engine.tab.get')}
-                  </Button>
-                )}
-              </div>
-
-              {isAdmin && getOpen && (
-                <div data-engine-get-panel="" className="flex flex-col gap-6 rounded-lg bg-surface p-4">
-                  <GetModel machine={engineHost} onQueued={() => setQueuedCount((n) => n + 1)} />
-                  <Downloads refreshKey={queuedCount} onFinished={refresh} />
+            <JumpNav admin={isAdmin} />
+            {/* Jobs, this server's models, then subscriptions, API keys, other engines and machines. */}
+            <Connections isAdmin={isAdmin} models={models} roles={roles} onMachines={handleMachines} onChangeRoles={aiOn ? changeRoles : undefined}>
+              <section data-engine-section="models" aria-labelledby="v2-engine-models-h" className="flex scroll-mt-14 flex-col gap-4 border-t border-border pt-6">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 id="v2-engine-models-h" className="text-base font-semibold text-fg">{t('engine.unified.modelsHeading')}</h2>
+                  {isAdmin && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={getOpen ? 'secondary' : 'outline'}
+                      data-engine-toggle="get"
+                      aria-expanded={getOpen}
+                      onClick={() => setGetOpen((v) => !v)}
+                    >
+                      <Plus className="mr-1.5 size-3.5" strokeWidth={1.75} aria-hidden />
+                      {getOpen ? t('engine.unified.getModelHide') : t('engine.tab.get')}
+                    </Button>
+                  )}
                 </div>
-              )}
 
-              {isAdmin && notice && <p id="v2-engine-notice" tabIndex={-1} role={notice.ok ? 'status' : 'alert'} className={cn('break-words text-sm outline-none', notice.ok ? 'text-fg-muted' : 'text-danger')}>{notice.text}</p>}
-              {isAdmin && <p className="text-xs text-fg-subtle">{t('engine.selectHint2')}</p>}
-              <Models models={models} error={error} roles={roles} admin={isAdmin} onChanged={refresh} onNotice={setNotice} />
-              <CapabilitiesCard />
-            </section>
+                {isAdmin && getOpen && (
+                  <div data-engine-get-panel="" className="flex flex-col gap-6 rounded-lg bg-surface p-4">
+                    <GetModel machine={engineHost} onQueued={() => setQueuedCount((n) => n + 1)} />
+                    <Downloads refreshKey={queuedCount} onFinished={refresh} />
+                  </div>
+                )}
 
-            {/* 2. Connections & Cloud AI */}
-            <section data-engine-section="connections" aria-labelledby="v2-engine-conn-h" className="flex flex-col gap-4 border-t border-border pt-6">
-              <h2 id="v2-engine-conn-h" className="text-base font-semibold text-fg">{t('engine.unified.connectionsHeading')}</h2>
-              <Connections isAdmin={isAdmin} models={models} roles={roles} onMachines={handleMachines} />
-              {aiOn && (
-                <UnifiedDisclosure
-                  id="ai"
-                  title={t('engine.unified.aiProviders')}
-                  open={aiOpen}
-                  onToggle={() => setAiOpen((v) => !v)}
-                >
-                  <div data-engine-ai-tab=""><AiSurface embedded /></div>
-                </UnifiedDisclosure>
-              )}
-            </section>
+                {isAdmin && notice && <p id="v2-engine-notice" tabIndex={-1} role={notice.ok ? 'status' : 'alert'} className={cn('break-words text-sm outline-none', notice.ok ? 'text-fg-muted' : 'text-danger')}>{notice.text}</p>}
+                {isAdmin && <p className="text-xs text-fg-subtle">{t('engine.selectHint2')}</p>}
+                <Models models={models} error={error} roles={roles} admin={isAdmin} onChanged={refresh} onNotice={setNotice} />
+              </section>
+            </Connections>
 
             {/* 3. Tuning, Memory & Usage (collapsed by default, one click to expand) */}
-            <section data-engine-section="advanced" aria-labelledby="v2-engine-adv-h" className="flex flex-col gap-3 border-t border-border pt-6">
+            <section data-engine-section="advanced" aria-labelledby="v2-engine-adv-h" className="flex scroll-mt-14 flex-col gap-3 border-t border-border pt-6">
               <h2 id="v2-engine-adv-h" className="text-base font-semibold text-fg">{t('engine.unified.advancedHeading')}</h2>
               {isAdmin && (
                 <UnifiedDisclosure
@@ -1026,6 +1063,17 @@ export function EngineSurface({ defaultTab }: { defaultTab?: string } = {}) {
               >
                 <Usage isAdmin={isAdmin} />
               </UnifiedDisclosure>
+              {aiOn && (
+                <UnifiedDisclosure
+                  id="ai"
+                  title={t('engine.unified.aiProviders')}
+                  open={aiOpen}
+                  onToggle={() => setAiOpen((v) => !v)}
+                >
+                  <div data-engine-ai-tab=""><AiSurface embedded /></div>
+                </UnifiedDisclosure>
+              )}
+              <CapabilitiesCard />
             </section>
           </>
         )}

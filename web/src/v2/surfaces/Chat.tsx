@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useRef, useState, type MouseEvent } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import {
   ArrowDown, CalendarDays, Check, Cloud, ChevronLeft, ChevronRight, Copy, Info, Lightbulb, Pencil, PenLine, Play, RotateCcw, Square, Wrench, type LucideIcon,
 } from 'lucide-react';
@@ -65,6 +65,14 @@ const SUGGESTION_ICON: Record<(typeof STARTERS)[number]['icon'], LucideIcon> = {
   explain: Lightbulb, write: PenLine, week: CalendarDays,
 };
 
+/** The mark wakes once per page load: not on every visit to a new chat, nor when the greeting is shown again after typing on a phone. */
+let markWoke = false;
+function Greet({ className, children }: { className: string; children: ReactNode }) {
+  const [wake, setWake] = useState(() => !markWoke);
+  useEffect(() => { markWoke = true; }, []);
+  return <div className={className} data-wake={wake ? '' : undefined} onAnimationEnd={() => setWake(false)}>{children}</div>;
+}
+
 /** What a person sees on the chat home: generic starters. */
 export const STARTERS = [
   { id: 's1', icon: 'explain', text: 'chat.starter.explain' },
@@ -73,11 +81,14 @@ export const STARTERS = [
 ] as const;
 
 function greeting(t: Translate, name: string) {
-  const h = new Date().getHours();
-  if (h < 5 || h >= 22) return t('chat.greeting.lateNight');
-  if (h < 12) return t('chat.greeting.morning', { name });
-  if (h < 18) return t('chat.greeting.afternoon', { name });
-  return t('chat.greeting.evening', { name });
+  const now = new Date();
+  const h = now.getHours();
+  // Two lines for each part of the day, swapping by date: it changes between days, never between two looks at the page.
+  const other = now.getDate() % 2 === 0;
+  if (h < 5 || h >= 22) return t(other ? 'chat.greeting.lateNightAlt' : 'chat.greeting.lateNight', { name });
+  if (h < 12) return t(other ? 'chat.greeting.morningAlt' : 'chat.greeting.morning', { name });
+  if (h < 18) return t(other ? 'chat.greeting.afternoonAlt' : 'chat.greeting.afternoon', { name });
+  return t(other ? 'chat.greeting.eveningAlt' : 'chat.greeting.evening', { name });
 }
 
 function CopyButton({ text, label }: { text: string; label?: string }) {
@@ -716,10 +727,10 @@ export function ChatSurface() {
         <div className="min-h-0 flex-1 overflow-y-auto">
           <div className="chat-home group/home" onMouseDown={keepMessageFocus}>
             <div className="chat-home-body">
-              <div className="greet max-md:group-has-[textarea:focus]/home:hidden">
+              <Greet className="greet max-md:group-has-[textarea:focus]/home:hidden">
                 <NoeviaMark className="logo" />
                 <h1 className="display">{greeting(t, user.displayName || user.username)}</h1>
-              </div>
+              </Greet>
               {noModel && (
                 <p role="status" className="-mt-2 text-center text-sm text-fg-muted">
                   {t('chat.noModel')}{' '}

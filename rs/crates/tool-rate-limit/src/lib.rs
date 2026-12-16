@@ -31,6 +31,7 @@ pub const MAX_MS: f64 = 300_000.0;
 struct Entry {
     until: f64,
     strikes: u32,
+    last_hit_at: f64,
 }
 
 /// core `createToolRateLimit()`.
@@ -92,14 +93,55 @@ impl RateLimit {
             Entry {
                 until: now + wait,
                 strikes,
+                last_hit_at: now,
             },
         );
         wait
     }
 
+    /// Records a 429 for a call that started at `started_at`.
+    ///
+    /// If `key` is already in an active cooldown from a strike recorded at or after `started_at`
+    /// (for example concurrent sibling calls hitting 429 together), this coalesces into the single
+    /// strike for the active window instead of multiplying strikes, while still honoring any longer
+    /// `retry_after_ms`.
+    pub fn hit_for_call(
+        &mut self,
+        key: &str,
+        retry_after_ms: Option<f64>,
+        started_at: f64,
+        now: f64,
+    ) -> f64 {
+        self.remaining(key, now);
+        if let Some(prev) = self.state.get_mut(key) {
+            if prev.until > now && prev.last_hit_at >= started_at {
+                if let Some(r) = retry_after_ms.filter(|r| r.is_finite() && *r > 0.0) {
+                    let cap_wait = self.max_ms.min(r.max(1000.0));
+                    if now + cap_wait > prev.until {
+                        prev.until = now + cap_wait;
+                    }
+                }
+                return (prev.until - now).max(0.0);
+            }
+        }
+        self.hit(key, retry_after_ms, now)
+    }
+
     /// `clear(key)`.
     pub fn clear(&mut self, key: &str) {
         self.state.remove(key);
+    }
+
+    /// Clears `key`'s cooldown only if the succeeding call started strictly after the last 429
+    /// strike, so an earlier in-flight sibling finishing after a 429 cannot clear the cooldown.
+    pub fn clear_if_started_after(&mut self, key: &str, started_at: f64) {
+        let should_clear = self
+            .state
+            .get(key)
+            .is_some_and(|prev| started_at > prev.last_hit_at);
+        if should_clear {
+            self.state.remove(key);
+        }
     }
 
     /// `size()`: entries held.
@@ -394,5 +436,30 @@ mod tests {
     fn the_texts_are_cores() {
         assert!(rate_limited_text("t", 0.0).contains("wait about 1 s"));
         assert!(cooling_down_text("t", 15_001.0).contains("retry in about 16 s"));
+    }
+
+    #[test]
+    fn concurrent_429_burst_counts_as_one_strike_and_older_success_keeps_cooldown() {
+        let mut r = RateLimit::with(15_000.0, 300_000.0);
+        // Four calls start together at t=1000 and all hit 429 around t=1050..1080.
+        let started_at = 1_000.0;
+        let w1 = r.hit_for_call("web:u1", None, started_at, 1_050.0);
+        let w2 = r.hit_for_call("web:u1", None, started_at, 1_060.0);
+        let w3 = r.hit_for_call("web:u1", None, started_at, 1_070.0);
+        let w4 = r.hit_for_call("web:u1", None, started_at, 1_080.0);
+        assert_eq!(w1, 15_000.0);
+        assert!(w2 <= 15_000.0 && w3 <= 15_000.0 && w4 <= 15_000.0);
+        // Must remain a single 15s strike (NOT escalated to 120s).
+        assert!(r.remaining("web:u1", 1_080.0) <= 15_000.0);
+        assert!(r.remaining("web:u1", 1_080.0) > 14_900.0);
+
+        // A sibling that started BEFORE the strike (t=1000) and succeeds at t=1100 MUST NOT clear cooldown.
+        r.clear_if_started_after("web:u1", started_at);
+        assert!(r.remaining("web:u1", 1_100.0) > 14_000.0);
+
+        // A new call that starts AFTER the cooldown (t=17000) and succeeds DOES clear it.
+        r.clear_if_started_after("web:u1", 17_000.0);
+        assert_eq!(r.remaining("web:u1", 17_050.0), 0.0);
+        assert_eq!(r.len(), 0);
     }
 }

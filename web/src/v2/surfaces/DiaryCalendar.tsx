@@ -139,7 +139,8 @@ export function DiaryCalendar({ month, months, today, days, error, retry, change
         <button type="button" className="journal-today" onClick={() => select(today)}>{t('diary.cal.today')}</button>
         {summaryReady && (
           <button type="button" className="journal-month-button" aria-haspopup="dialog" aria-expanded={sheet} onClick={() => setSheet(true)}>
-            <CalendarDays aria-hidden />{t('diary.month.title')}
+            {/* A phone has no room for the words beside Today; the calendar icon stands for them and they are still read out. */}
+            <CalendarDays aria-hidden /><span className="journal-month-words">{t('diary.month.title')}</span>
           </button>
         )}
       </div>
