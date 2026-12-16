@@ -186,6 +186,9 @@ pub struct Config {
     /// The QuotaLB hub, read-only (`NOEVIA_QUOTA_HUB_URL`, `NOEVIA_QUOTA_HUB_TOKEN_FILE`; off unless
     /// both are set): `GET /api/admin/quota-hub` (quota_hub_routes.rs).
     pub quota_hub: Option<std::sync::Arc<crate::quota_hub_routes::Hub>>,
+    /// The sandbox-keeper behind `/api/missions/*` (`NOEVIA_MISSIONS_KEEPER_URL`,
+    /// `NOEVIA_MISSIONS_KEEPER_TOKEN_FILE`; 503 unless both are set): missions_routes.rs.
+    pub missions: Option<std::sync::Arc<crate::missions_routes::Keeper>>,
     /// Deep research (sbstndalton/noevia#2218): the engine address, the bridge to Node and the flag's
     /// environment override, as core index.cjs reads them.
     pub research: std::sync::Arc<crate::research_routes::Research>,
@@ -216,7 +219,7 @@ pub struct Config {
     pub rust_routing_mode: Option<server_store::RustRoutingMode>,
     pub routing_feature_env: Option<bool>,
     /// Immutable native operator selections, in the canonical full catalog order.
-    pub feature_context_env: [Option<bool>; 25],
+    pub feature_context_env: [Option<bool>; 26],
     /// GET /api/routing-default (M6, #1305).
     pub rust_routing_default: bool,
     /// GET /api/stats (M6, #1650): the engine it reads, configured from the keys core index.cjs
@@ -703,7 +706,7 @@ impl Config {
         } else {
             None
         };
-        let mut feature_context_env = [None; 25];
+        let mut feature_context_env = [None; 26];
         for (feature, slot) in server_features::Feature::ALL
             .into_iter()
             .zip(&mut feature_context_env)
@@ -1053,7 +1056,12 @@ impl Config {
             get(crate::quota_hub_routes::URL_ENV),
             get(crate::quota_hub_routes::TOKEN_FILE_ENV),
         );
+        let missions = crate::missions_routes::Keeper::from_env(
+            get(crate::missions_routes::URL_ENV),
+            get(crate::missions_routes::TOKEN_FILE_ENV),
+        );
         Ok(Config {
+            missions,
             quota_hub,
             system_one_deadline_ms,
             front_only,

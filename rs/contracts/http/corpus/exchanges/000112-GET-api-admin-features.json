@@ -349,6 +349,17 @@
             "locked": false,
             "env": "NOEVIA_FEATURE_ENGINE_VIEW",
             "pendingRestart": false
+          },
+          {
+            "id": "agentMissions",
+            "name": "agentMissions",
+            "label": "Agent missions",
+            "description": "Show what agents built, fixed or undid in their sandbox tools, with one-click undo. Administrators only.",
+            "enabled": false,
+            "source": "default",
+            "locked": false,
+            "env": "NOEVIA_FEATURE_AGENT_MISSIONS",
+            "pendingRestart": false
           }
         ]
       }

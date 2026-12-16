@@ -33,6 +33,13 @@ It starts a disposable project with a synthetic gateway and gate, so it uses no 
 
 Automatic approval stays **off** until then; nothing in this folder switches it on.
 
+## The self-test runner
+
+Agent-written self-tests run in the `tester` container of `compose.keeper.yaml`, never in the
+keeper. `test-runner-walls.sh` (with `SK_BINARY`) proves its walls with synthetic jobs, and
+`attest.py --runner <tester> --jobs-dir <dir> --results-dir <dir> --keeper-sha256 <digest>` checks
+the running one. Both are needed, like the two checks above, before automatic approval.
+
 ## What these walls do not allow yet
 
 - **No web access at all.** A forward proxy cannot see the method or path inside TLS, so it cannot

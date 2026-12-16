@@ -456,14 +456,15 @@ impl<H: Host> Turn<'_, H> {
                 return;
             }
         };
-        let msg = match full.get("choices") {
-            JValue::Arr(c) => c
-                .first()
-                .map(|c| c.get("message").clone())
-                .unwrap_or(JValue::Undefined),
-            JValue::Obj(_) => full.get("choices").get("0").get("message").clone(),
-            _ => JValue::Undefined,
+        let choice = match full.get("choices") {
+            JValue::Arr(c) => c.first().unwrap_or(&JValue::Undefined),
+            JValue::Obj(_) => full.get("choices").get("0"),
+            _ => &JValue::Undefined,
         };
+        if choice.get("finish_reason").as_str() == Some("length") {
+            round.finish_reason_length = true;
+        }
+        let msg = choice.get("message").clone();
         let calls = match msg.get("tool_calls") {
             JValue::Arr(t) => t.clone(),
             _ => Vec::new(),

@@ -134,6 +134,45 @@ PROXY_WEAKENINGS = {
 }
 
 
+RUNNER = {
+    "State": {"Running": True, "Restarting": False},
+    "Config": {
+        "User": "10000:10000", "Entrypoint": [attest.KEEPER_BINARY, "test-runner"], "Cmd": None,
+        "Env": ["SK_JOBS=/jobs", "SK_RESULTS=/results", "SK_SCRATCH=/tmp", "PATH=/usr/bin:/bin"],
+    },
+    "HostConfig": dict(HARDENED, NetworkMode="none"),
+    "Mounts": [
+        {"Type": "bind", "Source": "/srv/keeper", "Destination": attest.KEEPER_BINARY, "RW": False},
+        {"Type": "bind", "Source": "/srv/jobs", "Destination": "/jobs", "RW": False},
+        {"Type": "bind", "Source": "/srv/results", "Destination": "/results", "RW": True},
+    ],
+    "NetworkSettings": {"Networks": {"none": {}}},
+}
+
+RUNNER_WEAKENINGS = {
+    "not running": lambda r: r["State"].__setitem__("Running", False),
+    "crash looping": lambda r: r["State"].__setitem__("Restarting", True),
+    "no state": lambda r: r.pop("State"),
+    "root": config("User", "0"),
+    "a shell": config("Entrypoint", ["/bin/sh"]),
+    "extra arguments": config("Cmd", ["x"]),
+    "behind an init": lambda r: r["HostConfig"].__setitem__("Init", True),
+    "a bridge": lambda r: r["HostConfig"].__setitem__("NetworkMode", "bridge"),
+    "attached network": lambda r: r["NetworkSettings"]["Networks"].__setitem__("x", {}),
+    "writable jobs": lambda r: r["Mounts"][1].__setitem__("RW", True),
+    "other jobs": lambda r: r["Mounts"][1].__setitem__("Source", "/"),
+    "the tools too": lambda r: r["Mounts"].append(
+        {"Type": "bind", "Source": TOOLS, "Destination": "/tools", "RW": False}),
+    "no results": lambda r: r["Mounts"].pop(),
+    "a token": lambda r: r["Config"]["Env"].append("SK_TOKEN_FILE=/x"),
+    "privileged": lambda r: r["HostConfig"].__setitem__("Privileged", True),
+}
+
+
+def runner(value, mounted=DIGEST):
+    return attest.check_runner(value, "/srv/jobs", "/srv/results", DIGEST, mounted, IMAGE_ENV)
+
+
 def sandbox(container, network):
     return attest.check(container, {"p_inner": network}, TOOLS, IMAGE_ENV)
 
@@ -163,6 +202,15 @@ class AttestTest(unittest.TestCase):
         self.assertTrue(peer(copy.deepcopy(PROXY), mounted="d" * 64), "another binary")
         self.assertTrue(peer(copy.deepcopy(PROXY), mounted=None), "unreadable binary")
         self.assertTrue(peer(copy.deepcopy(PROXY), image="base:latest"), "unpinned")
+
+    def test_the_runner_walls(self):
+        self.assertEqual(runner(copy.deepcopy(RUNNER)), [])
+        for name, weaken in RUNNER_WEAKENINGS.items():
+            with self.subTest(name):
+                value = copy.deepcopy(RUNNER)
+                weaken(value)
+                self.assertTrue(runner(value), name)
+        self.assertTrue(runner(copy.deepcopy(RUNNER), mounted="d" * 64), "another binary")
 
     def test_a_refusal_never_prints_a_value(self):
         container = copy.deepcopy(GOOD)
