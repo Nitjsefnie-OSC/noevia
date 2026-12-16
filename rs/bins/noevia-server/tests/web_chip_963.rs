@@ -825,13 +825,16 @@ async fn a_routing_mode_local_web_search_is_native_public_and_valid_json() {
     }
 }
 
-/// noevia-web#337 with the rs#963 shape: the same account's chip-OFF turn, now prepared here, offers no web search
-/// to the model and nothing reaches the web.
+/// noevia-web#337 with the rs#963 shape: the same account's turn with web search Off, now prepared here, offers no web
+/// search to the model and nothing reaches the web. Off is `webMode: "off"` (#3960), which the client sends with
+/// `webChip: false`; on a turn prepared here the chip's `false` alone is an older client's default, not a choice.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_routing_mode_local_chip_off_turn_offers_no_web_search() {
     let _serial = SERIAL.lock().await;
     let (s, engine) = native_setup(B, MEMBER).await;
-    let (status, text) = chat(&s, &home_turn(Some(false))).await;
+    let mut body = home_turn(Some(false));
+    body["webMode"] = serde_json::json!("off");
+    let (status, text) = chat(&s, &body).await;
     assert_eq!(status, 200, "{text}");
     assert!(
         s.core.turns.lock().unwrap().is_empty(),
@@ -853,7 +856,8 @@ async fn a_routing_mode_local_chip_off_turn_offers_no_web_search() {
 }
 
 /// noevia-rs#978 (items 2 and 4, and PB48 live round 1) on a full request: an account on routing mode `local` with
-/// the Diary add-on, and the history the web client sends (no tool entries, #1700). A carried follow-up the gate
+/// the Diary add-on. Outside the Diary the Diary box is a personal one (#3983): an ordinary chat is offered it only
+/// once the person switched it on. With that saved, and the history the web client sends (no tool entries, #1700). A carried follow-up the gate
 /// picks no read for gets the grounding line in the model's system text; so does a turn that names the Diary
 /// itself with no read picked; one the gate requires a Diary read for does not; a request for new writing in that
 /// chat is offered no Diary tool and gets no line.
@@ -937,6 +941,16 @@ async fn the_diary_grounding_line_reaches_the_model_only_when_no_diary_read_runs
         }
     };
     let diary_offered = |tools: &[String]| tools.iter().any(|t| t.starts_with("diary_"));
+
+    // Not switched on: an ordinary chat is offered no Diary tool, even when it names the Diary, and gets no line.
+    let (system, tools) = ask("qa-978-0", "What is in my dairy?", serde_json::json!([])).await;
+    assert!(!diary_offered(&tools), "{tools:?}");
+    assert!(!system.contains(line), "{system}");
+    std::fs::write(
+        home.join("account-preferences.json"),
+        r#"{"tools":{"personal":["diary"],"off":[]}}"#,
+    )
+    .unwrap();
 
     // Carried, and the gate picks nothing: the line is in the route note.
     let (system, tools) = ask("qa-978-1", "And the one after that?", history.clone()).await;
