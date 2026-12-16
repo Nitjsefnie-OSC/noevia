@@ -131,12 +131,24 @@ const visibleInputMinFontPx = (p) => p.evaluate(() => {
 async function measureDesktopRects(p) {
   return p.evaluate(() => {
     const popEl = document.querySelector('[data-slot="popover-content"]');
-    const navEl = document.querySelector('.mode-header, .top, header, [data-top-nav]');
+    const topBars = [...document.querySelectorAll('.mode-header, header.top, [data-top-nav]')]
+      .map((el) => el.getBoundingClientRect())
+      .filter((b) => b.height > 0 && b.width > 0 && b.top < 200);
+    const navRect = topBars.length
+      ? {
+          top: Math.round(Math.min(...topBars.map((b) => b.top))),
+          bottom: Math.round(Math.max(...topBars.map((b) => b.bottom))),
+          left: Math.round(Math.min(...topBars.map((b) => b.left))),
+          right: Math.round(Math.max(...topBars.map((b) => b.right))),
+          width: Math.round(Math.max(...topBars.map((b) => b.right)) - Math.min(...topBars.map((b) => b.left))),
+          height: Math.round(Math.max(...topBars.map((b) => b.bottom)) - Math.min(...topBars.map((b) => b.top))),
+        }
+      : null;
     const compEl = document.querySelector('textarea[aria-label="Message"]')?.closest('[data-composer], form, .composer') || document.querySelector('textarea[aria-label="Message"]');
     const r = (el) => { if (!el) return null; const b = el.getBoundingClientRect(); return { top: Math.round(b.top), bottom: Math.round(b.bottom), left: Math.round(b.left), right: Math.round(b.right), width: Math.round(b.width), height: Math.round(b.height) }; };
     const rows = [...(popEl?.querySelectorAll('[role="menuitemradio"]') ?? [])].map((el) => Math.round(el.getBoundingClientRect().height));
     const rail = popEl?.querySelector('[data-provider-rail]');
-    return { pop: r(popEl), nav: r(navEl), composer: r(compEl), rail: r(rail), rowHeights: rows };
+    return { pop: r(popEl), nav: navRect, composer: r(compEl), rail: r(rail), rowHeights: rows };
   });
 }
 
@@ -210,11 +222,29 @@ async function runMobile(browser, base, name, viewport, scheme) {
   check((await overflow(p)) <= 0, `${name} ${scheme}: no sideways scroll`);
   const minPx = await visibleInputMinFontPx(p);
   check(minPx >= 16, `${name} ${scheme}: all visible inputs >= 16px (min=${minPx}px)`);
-  const minRowH = await p.evaluate(() => {
-    const hs = [...document.querySelectorAll('[data-slot="drawer-content"] [role="menuitemradio"]')].map((e) => Math.round(e.getBoundingClientRect().height));
-    return hs.length ? Math.min(...hs) : 44;
+  const interactiveCheck = await p.evaluate(() => {
+    const drawer = document.querySelector('[data-slot="drawer-content"]');
+    if (!drawer) return { count: 0, offenders: ['missing drawer'], stars: [] };
+    const els = [...drawer.querySelectorAll('button, input, select, a[href], [role="menuitemradio"], [role="menuitem"]')]
+      .filter((e) => e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden' && getComputedStyle(e).display !== 'none');
+    const offenders = [];
+    for (const e of els) {
+      const b = e.getBoundingClientRect();
+      const h = Math.round(b.height);
+      const w = Math.round(b.width);
+      const isIconOnly = e.hasAttribute('data-rail-add') || e.hasAttribute('data-star-toggle');
+      if (h < 44 || (isIconOnly && w < 44)) {
+        offenders.push(`${e.tagName.toLowerCase()}[${e.getAttribute('aria-label') || e.getAttribute('data-rail-item') || e.getAttribute('data-star-toggle') || e.type || ''}] ${w}x${h}`);
+      }
+    }
+    const stars = [...drawer.querySelectorAll('[data-star-toggle]')].map((e) => {
+      const b = e.getBoundingClientRect();
+      return { w: Math.round(b.width), h: Math.round(b.height), opacity: parseFloat(getComputedStyle(e).opacity) };
+    });
+    return { count: els.length, offenders, stars };
   });
-  check(minRowH >= 44, `${name} ${scheme}: mobile row tap target >= 44px (min=${minRowH}px)`);
+  check(interactiveCheck.count > 0 && interactiveCheck.offenders.length === 0, `${name} ${scheme}: every interactive control inside drawer >= 44px (${interactiveCheck.count} checked, offenders: ${interactiveCheck.offenders.join(', ') || 'none'})`);
+  check(interactiveCheck.stars.length > 0 && interactiveCheck.stars.every((s) => s.w >= 44 && s.h >= 44 && s.opacity >= 0.9), `${name} ${scheme}: mobile star toggles visible & >= 44x44 (${JSON.stringify(interactiveCheck.stars[0])})`);
   const visibleRows = await p.evaluate(() => {
     const s = document.querySelector('[data-slot="drawer-content"]');
     if (!s) return 0;
@@ -320,6 +350,9 @@ async function runRsiMatrix(browser, base) {
     await r.p.waitForTimeout(300);
     const m1440 = await measureDesktopRects(r.p);
     console.log(`RSI_METRICS_1440x900_${scheme}:`, JSON.stringify(m1440));
+    check(!!m1440.pop && (!m1440.nav || m1440.pop.top >= m1440.nav.bottom - 1), `RSI 1440x900 ${scheme}: clears all top chrome (pop.top=${m1440.pop?.top}, nav.bottom=${m1440.nav?.bottom})`);
+    const noComp = !m1440.composer || !m1440.pop || m1440.pop.bottom <= m1440.composer.top + 1 || m1440.pop.top >= m1440.composer.bottom - 1;
+    check(noComp, `RSI 1440x900 ${scheme}: clears composer (pop=${m1440.pop?.top}..${m1440.pop?.bottom}, composer=${m1440.composer?.top}..${m1440.composer?.bottom})`);
     await shot(r.p, `1440x900-open-${scheme}`);
     await r.ctx.close();
   }

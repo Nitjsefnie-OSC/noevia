@@ -411,3 +411,99 @@ test('signed-in CLI subscriptions from /api/cli-providers appear in plain-chat r
     assert.match(row.textContent, /Coming to plain chats/);
   });
 });
+
+test('keyboard starring via ArrowRight/ArrowLeft and S/F shortcut, and UnavailableRows outside role=menu', async () => {
+  await withDom(server, { hash: '#/chat', handler: world().handler }, async (d) => {
+    await openPicker(d);
+    const menu = d.q('[role="menu"]');
+    assert.ok(menu, 'menu container exists');
+    assert.equal(menu.querySelector('[role="note"]'), null, 'UnavailableRows (role=note) must not be nested inside role=menu');
+    assert.ok(d.q('[data-model-unavailable-group] [role="note"]'), 'UnavailableRows still renders inside popover outside role=menu');
+
+    const firstModelRow = d.q('[role="menuitemradio"][data-fav-id="Synth-Think-35B"]');
+    assert.ok(firstModelRow, 'local model row exposes data-fav-id');
+    firstModelRow.focus();
+    await d.act(async () => {
+      firstModelRow.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+    });
+    const starBtn = d.q('[data-star-toggle="Synth-Think-35B"]');
+    assert.equal(d.w.document.activeElement, starBtn, 'ArrowRight moves focus to the star button');
+    await d.act(async () => {
+      starBtn.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }));
+    });
+    assert.equal(d.w.document.activeElement, firstModelRow, 'ArrowLeft returns focus to the model row');
+    await d.act(async () => {
+      firstModelRow.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 's', bubbles: true, cancelable: true }));
+    });
+    await d.settle(50);
+    assert.equal(d.q('[data-star-toggle="Synth-Think-35B"]').getAttribute('data-starred'), 'true', 'S key stars focused model row');
+    await d.act(async () => {
+      firstModelRow.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'f', bubbles: true, cancelable: true }));
+    });
+    await d.settle(50);
+    assert.equal(d.q('[data-star-toggle="Synth-Think-35B"]').getAttribute('data-starred'), 'false', 'F key unstars focused model row');
+  });
+});
+
+test('mobile bottom sheet gives >=44px tap targets to chips, +, search, and visible stars', async () => {
+  await withDom(server, { hash: '#/chat', handler: world().handler }, async (d) => {
+    await openPicker(d, { mobile: true });
+    const railBtns = d.qa('[data-provider-rail] button');
+    assert.ok(railBtns.length >= 4, 'mobile rail buttons rendered');
+    for (const btn of railBtns) {
+      assert.equal(btn.getAttribute('data-tap'), null, 'mobile rail button does not opt out of 44px tap target');
+      assert.match(btn.className, /(?:min-h-11|size-11)/, `mobile rail button has 44px sizing (${btn.className})`);
+    }
+    const star = d.q('[data-star-toggle="Synth-Think-35B"]');
+    assert.ok(star, 'mobile star toggle rendered');
+    assert.equal(star.getAttribute('data-tap'), null, 'mobile star does not opt out of 44px tap target');
+    assert.match(star.className, /size-11/, 'mobile star is 44x44');
+    assert.match(star.className, /opacity-100/, 'mobile star is always visible on touch');
+    const search = d.q('[data-slot="drawer-content"] input[type="search"]');
+    assert.match(search.className, /min-h-11/, 'mobile search input is at least 44px');
+  });
+});
+
+test('project chat override mode: clicking cloud rail filters This chat instead of emptying it', async () => {
+  const proj = { id: 'p1', name: 'Desk', goal: '', instructions: '', memories: [], files: [], chats: [], routing: 'auto', model: null, provider: 'default', reasoningEffort: null, createdAt: 1, updatedAt: 1 };
+  const picks = [];
+  await withDom(server, { hash: '#/chat/pc1', handler: world({ project: proj }).handler }, async (d) => {
+    await openPicker(d, { project: proj, choice: null, onChoose: (c) => picks.push(c), onClear: () => {} });
+    const alphaRail = d.q('[data-rail-item="prov-alpha"]');
+    assert.ok(alphaRail, 'cloud provider appears in override rail');
+    await d.click(alphaRail);
+    await d.settle(50);
+    assert.equal(d.q('[role="status"]'), null, 'clicking cloud provider in override mode must not empty This chat');
+    const cloudRow = d.q('[data-model-cloud-row="provider:prov-alpha/alpha-think"]');
+    assert.ok(cloudRow, 'cloud provider model appears in This chat rows');
+    await d.click(cloudRow);
+    assert.deepEqual(picks.at(-1), { routing: 'manual', model: 'provider:prov-alpha/alpha-think' });
+  });
+});
+
+test('project home rail highlights active provider, skips redundant saves, and switches back to Local', async () => {
+  const projCloud = { id: 'p1', name: 'Desk', goal: '', instructions: '', memories: [], files: [], chats: [], routing: 'manual', model: 'alpha-think', provider: 'prov-alpha', reasoningEffort: null, createdAt: 1, updatedAt: 1 };
+  const w = world({ project: projCloud });
+  await withDom(server, { hash: '#/projects/p1', handler: w.handler }, async (d) => {
+    await openPicker(d, { project: projCloud, onChoose: null });
+    assert.equal(d.q('[data-rail-item="prov-alpha"]').getAttribute('aria-pressed'), 'true', 'active project provider is selected in rail');
+    assert.equal(d.q('[data-rail-item="local"]').getAttribute('aria-pressed'), 'false', 'local is not selected while on cloud provider');
+    await d.click(d.q('[data-rail-item="prov-alpha"]'));
+    await d.settle(100);
+    assert.equal(w.puts.length, 0, 'clicking already-active provider does not re-save');
+    await d.click(d.q('[data-rail-item="local"]'));
+    await d.settle(100);
+    assert.equal(w.puts.length, 1, 'clicking Local saves providerPatch to switch back to local');
+    assert.equal(w.puts[0].provider, 'default');
+  });
+});
+
+test('project thinking level uses project.reasoningEffort ?? default instead of global effort', async () => {
+  const projUnset = { id: 'p1', name: 'Desk', goal: '', instructions: '', memories: [], files: [], chats: [], routing: 'auto', model: null, provider: 'default', reasoningEffort: null, createdAt: 1, updatedAt: 1 };
+  const w = world({ project: projUnset, reasoning: { default: 'high', effort: 'high', mode: 'real', admin: true } });
+  await withDom(server, { hash: '#/projects/p1', handler: w.handler }, async (d) => {
+    await openPicker(d, { project: projUnset, onChoose: null });
+    assert.equal(d.q('[data-effort-option="default"]').getAttribute('aria-pressed'), 'true', 'unset project shows Auto even when global effort is high');
+    assert.equal(d.q('[data-effort-option="high"]').getAttribute('aria-pressed'), 'false', 'global high effort does not override unset project Auto');
+  });
+});
