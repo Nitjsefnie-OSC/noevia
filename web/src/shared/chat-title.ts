@@ -15,13 +15,24 @@ export function deriveChatTitle(text: string): string {
   return head.replace(/\s+$/, '') + '…';
 }
 
-/** Only an automatically derived title follows an edited first prompt. */
-export function titleAfterSend(title: string, previous: Message[], base: Message[] | undefined, text: string): string {
+/** Only an automatically derived or server-generated title follows an edited first prompt (#4105). */
+export function titleAfterSend(
+  title: string,
+  previous: Message[],
+  base: Message[] | undefined,
+  text: string,
+  autoTitle?: string | null,
+): string {
   const first = previous.find(message => message.role === 'user');
   // #3418: a chat row can exist before its first send (a project chat), with no title yet; its first prompt names it.
   if (!first && !title?.trim()) return deriveChatTitle(text);
-  // Derived means what the first prompt gives now, or what the old bare 80-character cut gave.
-  const derived = !!first && (title === deriveChatTitle(first.content) || title === first.content.slice(0, CHAT_TITLE_MAX));
+  // Derived means what the first prompt gives now, what the old bare 80-character cut gave,
+  // or a server-generated title that the user has not manually renamed (#4105).
+  const derived = !!first && (
+    title === deriveChatTitle(first.content)
+    || title === first.content.slice(0, CHAT_TITLE_MAX)
+    || (!!autoTitle && title === autoTitle)
+  );
   return base?.length === 0 && derived ? deriveChatTitle(text) : title;
 }
 
