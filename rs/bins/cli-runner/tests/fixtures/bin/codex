@@ -6,6 +6,9 @@
 #   sign-in and prints a key-shaped canary (which the runner must redact).
 # - login status (on stderr, as codex does): from its own sign-in file; `apikey` in the home = an API key sign-in.
 # - logout: removes the sign-in; records its flags beside the home (the home itself is deleted after).
+# - app-server: a scripted turn over stdio (newline JSON-RPC). It records its arguments, what it found in its home,
+#   its environment's names and each request beside the home (the home is emptied after a turn). The prompt picks the
+#   script: `wait-please` answers one piece then hangs, `tool-please` asks for an approval then starts a command.
 TOKEN="$CODEX_HOME/auth.canary"
 flags=""
 while [ "$1" = "-c" ]; do flags="$flags $2"; shift 2; done
@@ -53,10 +56,45 @@ case "$1" in
         ;;
     esac
     ;;
+  app-server)
+    out="$CODEX_HOME/.."
+    printf '%s\n' "$@" > "$out/codex.args"
+    ls -A "$CODEX_HOME" > "$out/codex.homeseen"
+    printf '%s' "${HTTPS_PROXY}" > "$out/codex.proxy"
+    env | sed 's/=.*//' > "$out/codex.env"
+    printf '%s' "$$" > "$out/codex.pid"
+    read -r line
+    echo '{"id":1,"result":{}}'
+    read -r line
+    read -r line
+    printf '%s' "$line" > "$out/codex.thread"
+    echo '{"id":2,"result":{"thread":{"id":"t1"},"model":"fake-model"}}'
+    read -r line
+    printf '%s' "$line" > "$out/codex.turn"
+    echo '{"id":3,"result":{}}'
+    case "$line" in
+      *wait-please*)
+        echo '{"method":"item/agentMessage/delta","params":{"itemId":"m1","delta":"waiting"}}'
+        sleep 30
+        ;;
+      *tool-please*)
+        echo '{"id":9,"method":"item/commandExecution/requestApproval","params":{}}'
+        read -r reply
+        printf '%s' "$reply" > "$out/codex.reply"
+        echo '{"method":"item/started","params":{"item":{"type":"commandExecution","id":"c1"}}}'
+        sleep 30
+        ;;
+      *)
+        echo '{"method":"item/agentMessage/delta","params":{"itemId":"m1","delta":"from codex"}}'
+        echo '{"method":"thread/tokenUsage/updated","params":{"tokenUsage":{"total":{"inputTokens":5,"cachedInputTokens":0,"outputTokens":2}}}}'
+        echo '{"method":"turn/completed","params":{"turn":{"status":"completed"}}}'
+        ;;
+    esac
+    ;;
   logout)
     rm -f "$TOKEN"
     printf '%s' "$flags" > "$CODEX_HOME/../codex.logout"
     echo "Successfully logged out" >&2
     ;;
 esac
-[ "$1" = "--version" ] || [ "$1" = "login" ] || [ "$1" = "logout" ] || { echo "fake codex: unknown command" >&2; exit 2; }
+[ "$1" = "--version" ] || [ "$1" = "login" ] || [ "$1" = "logout" ] || [ "$1" = "app-server" ] || { echo "fake codex: unknown command" >&2; exit 2; }

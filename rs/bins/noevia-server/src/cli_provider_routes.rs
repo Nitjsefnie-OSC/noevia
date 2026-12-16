@@ -141,8 +141,8 @@ impl Target {
             [_, "login", _, "resize"] => Target::Resize(cli, login(2)?),
             [_, "login", _, "cancel"] => Target::Cancel(cli, login(2)?),
             // Turns are Claude's only, for now (agy: slice 4, Codex: slice 8).
-            [_, "turn"] if cli == Cli::Claude => Target::Turn(cli),
-            [_, "turn", "cancel"] if cli == Cli::Claude => Target::TurnCancel(cli),
+            [_, "turn"] if has_turns(cli) => Target::Turn(cli),
+            [_, "turn", "cancel"] if has_turns(cli) => Target::TurnCancel(cli),
             _ => return None,
         })
     }
@@ -869,6 +869,11 @@ async fn events(
     sse_response(rx)
 }
 
+/// The CLIs an owner can run turns on.
+fn has_turns(cli: Cli) -> bool {
+    matches!(cli, Cli::Claude | Cli::Codex)
+}
+
 /// The body of Node's internal turn call: the account and exactly what its owner typed (`deny_unknown_fields`).
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -880,13 +885,17 @@ struct InternalTurnBody {
     model: Option<String>,
     #[serde(default)]
     effort: Option<String>,
+    /// Which subscription: `claude` (the default) or `codex`.
+    #[serde(default)]
+    cli: Option<String>,
 }
 
 /// `POST /v1/cli/turn` on the internal store listener (project_store.rs: loopback, `x-noevia-store-token`; slice 3c).
 /// Node's chat calls it for a chat on the account's Claude subscription row, with the signed-in person's own account
 /// and only the message they typed; Rust-native dispatch will call the same path once the native executor runs chats.
-/// The same rules as `POST …/claude/turn`: `cliSignIn` and `cliTurns` on (404 otherwise), the body exactly `{userId,
-/// prompt, model?, effort?}` (400 otherwise), and the same SSE answer; the caller going away cancels the turn.
+/// The same rules as `POST …/{claude,codex}/turn`: `cliSignIn` and `cliTurns` on (404 otherwise), the body exactly
+/// `{userId, prompt, model?, effort?, cli?}` (400 otherwise), and the same SSE answer; the caller going away cancels
+/// the turn.
 pub async fn internal_turn(app: &App, headers: &HeaderMap, raw: &[u8]) -> Response<Body> {
     if !app.config.cli_sign_in || !app.config.cli_turns {
         return not_found();
@@ -908,6 +917,11 @@ pub async fn internal_turn(app: &App, headers: &HeaderMap, raw: &[u8]) -> Respon
     if !browser_session_of(app, headers, &b.user_id).await {
         return identity::Rejection::Refused(server_auth::Refusal::BrowserOnly).into_response();
     }
+    let cli = match b.cli.as_deref() {
+        None | Some("claude") => Cli::Claude,
+        Some("codex") => Cli::Codex,
+        Some(_) => return refused(Refusal::BadRequest),
+    };
     let turn = TurnRequest {
         prompt: b.prompt,
         model: b.model,
@@ -916,7 +930,7 @@ pub async fn internal_turn(app: &App, headers: &HeaderMap, raw: &[u8]) -> Respon
     if !turn.is_valid() {
         return refused(Refusal::BadRequest);
     }
-    turn_stream(&paths, &b.user_id, Cli::Claude, turn).await
+    turn_stream(&paths, &b.user_id, cli, turn).await
 }
 
 /// Whether `headers` carry a browser session (a `cowork_session` cookie, never a device or service token) of `user`.
@@ -957,10 +971,10 @@ const BROWSER_TURN_PATH: &str = "/api/cli-providers/claude/turn";
 /// How long the provider listing waits for the runner's answer about Claude (a slow or down runner hides the row).
 const LISTING_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// Whether `user` may see the Claude subscription row (sign-in slice 3c): `cliSignIn` and `cliTurns` on, a runner
-/// configured, and the runner says this account is signed in to Claude Code. Anything else, the runner down or slow
-/// included, is `false`.
-pub(crate) async fn claude_signed_in(app: &App, user: &str) -> bool {
+/// Whether `user` may see `cli`'s subscription row (sign-in slice 3c): `cliSignIn` and `cliTurns` on, a runner
+/// configured, and the runner says this account is signed in to that CLI and, for codex, that it can run its turns (a
+/// runner image older than codex turns cannot). Anything else, the runner down or slow included, is `false`.
+pub(crate) async fn turns_signed_in(app: &App, user: &str, cli: Cli) -> bool {
     if !app.config.cli_sign_in || !app.config.cli_turns {
         return false;
     }
@@ -972,7 +986,7 @@ pub(crate) async fn claude_signed_in(app: &App, user: &str) -> bool {
         paths,
         user,
         Op::Status,
-        Some(Cli::Claude),
+        Some(cli),
         RunnerRequest::default(),
     )
     .await
@@ -982,7 +996,7 @@ pub(crate) async fn claude_signed_in(app: &App, user: &str) -> bool {
             .providers
             .unwrap_or_default()
             .iter()
-            .any(|f| f.cli == Cli::Claude && f.state == "signed_in"),
+            .any(|f| f.cli == cli && f.state == "signed_in" && (cli == Cli::Claude || f.turns)),
         _ => false,
     }
 }
@@ -1094,7 +1108,15 @@ mod tests {
     }
 
     #[test]
-    fn turns_are_claude_s_two_post_paths_and_take_exactly_three_fields() {
+    fn turns_are_claude_s_and_codex_s_post_paths_and_take_exactly_three_fields() {
+        assert_eq!(
+            Target::parse("/api/cli-providers/codex/turn"),
+            Some(Target::Turn(Cli::Codex))
+        );
+        assert_eq!(
+            Target::parse("/api/cli-providers/codex/turn/cancel"),
+            Some(Target::TurnCancel(Cli::Codex))
+        );
         assert_eq!(
             Target::parse("/api/cli-providers/claude/turn"),
             Some(Target::Turn(Cli::Claude))
@@ -1105,7 +1127,7 @@ mod tests {
         );
         for bad in [
             "/api/cli-providers/agy/turn",
-            "/api/cli-providers/codex/turn",
+            "/api/cli-providers/freebuff/turn",
             "/api/cli-providers/claude/turn/x",
             "/api/cli-providers/claude/turns",
         ] {
@@ -1168,6 +1190,7 @@ mod tests {
             email: Some("synthetic.user@example.com".into()),
             checked_at: Some(1),
             login_id: None,
+            turns: false,
         };
         let p = provider(&f);
         assert_eq!(p["email"], "s\u{2026}@example.com");

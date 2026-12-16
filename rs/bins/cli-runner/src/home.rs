@@ -78,6 +78,53 @@ pub fn ensure_cli_home(
     Ok(dir)
 }
 
+/// What a Codex home keeps between turns: the sign-in and the installation id.
+const CODEX_KEPT: [&str; 2] = ["auth.json", "installation_id"];
+
+/// Empties a Codex home of everything but [`CODEX_KEPT`], by name: nothing in it is opened. `codex app-server` reads
+/// its config (MCP servers it would start), `.env` and more from there and has no switch to ignore them, so only the
+/// sign-in carries over into a turn, or out of it. A link is removed, never followed.
+pub fn sweep_codex_home(dir: &Path) -> io::Result<()> {
+    if !std::fs::symlink_metadata(dir)?.file_type().is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "a home path is not a directory",
+        ));
+    }
+    let entries = std::fs::read_dir(dir)?; // guard:names-only
+    for entry in entries {
+        let entry = entry?;
+        if !CODEX_KEPT.iter().any(|k| entry.file_name() == *k) {
+            remove(&entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+/// A Codex home made ready for one turn.
+pub struct TurnDirs {
+    pub codex_home: PathBuf,
+    /// The turn's working directory: empty.
+    pub work: PathBuf,
+    /// Its database and logs.
+    pub scratch: PathBuf,
+}
+
+/// The account's Codex home, swept, with an empty scratch and working directory.
+pub fn fresh_codex_home(homes: &Path, uid: u32, owner: Option<u32>) -> io::Result<TurnDirs> {
+    let home = ensure_cli_home(homes, uid, "codex", owner)?;
+    sweep_codex_home(&home)?;
+    ensure_cli_home(homes, uid, "codex", owner)?;
+    let scratch = home.join(".tmp");
+    let work = scratch.join("work");
+    ensure_dir(&work, 0o700, owner)?;
+    Ok(TurnDirs {
+        codex_home: home,
+        work,
+        scratch,
+    })
+}
+
 /// Delete one cli's directory of an account, without reading it. Missing is done.
 pub fn remove_cli_home(homes: &Path, uid: u32, cli: &str) -> io::Result<()> {
     remove(&cli_dir(homes, uid, cli))
@@ -128,6 +175,38 @@ mod tests {
         remove_account(&homes, 20001).unwrap();
         assert!(!account_dir(&homes, 20001).exists());
         remove_account(&homes, 20001).unwrap();
+    }
+
+    #[test]
+    fn a_codex_home_keeps_only_the_sign_in() {
+        let t = tempfile::tempdir().unwrap();
+        let homes = t.path().join("homes");
+        ensure_root(&homes, &homes.join(".runner")).unwrap();
+        let other = ensure_cli_home(&homes, 20002, "codex", None).unwrap();
+        std::fs::write(other.join("keep"), b"other account").unwrap();
+        let dir = ensure_cli_home(&homes, 20001, "codex", None).unwrap();
+        for name in CODEX_KEPT {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        std::fs::write(dir.join("config.toml"), b"[mcp_servers.x]").unwrap();
+        std::fs::write(dir.join(".env"), b"HTTPS_PROXY=").unwrap();
+        std::fs::create_dir_all(dir.join("rules")).unwrap();
+        std::fs::write(dir.join("rules/a"), b"x").unwrap();
+        std::os::unix::fs::symlink(&other, dir.join("skills")).unwrap();
+        let dirs = fresh_codex_home(&homes, 20001, None).unwrap();
+        assert!(dirs.work.is_dir() && dirs.scratch.is_dir());
+        for name in CODEX_KEPT {
+            assert!(dirs.codex_home.join(name).exists(), "{name}");
+        }
+        for name in ["config.toml", ".env", "rules", "skills"] {
+            assert!(!dirs.codex_home.join(name).exists(), "{name}");
+        }
+        assert!(
+            other.join("keep").exists(),
+            "the link's target is untouched"
+        );
+        sweep_codex_home(&dirs.codex_home).unwrap();
+        assert!(!dirs.scratch.exists(), "nothing of a turn stays");
     }
 
     #[test]

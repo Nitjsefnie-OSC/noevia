@@ -668,11 +668,26 @@ fn each_cli_goes_out_through_cli_egress_with_its_own_grant() {
         .find(|x| x.task_id == "cli-codex")
         .unwrap()
         .clone();
-    assert_eq!(codex.domains, vec!["auth.openai.com".to_owned()]);
-    assert!(egress::host_allowed("auth.openai.com", &codex.domains));
+    // Codex: the sign-in host and the ChatGPT backend, nothing else.
+    assert_eq!(
+        codex.domains,
+        vec!["auth.openai.com".to_owned(), "chatgpt.com".to_owned()]
+    );
+    for host in ["auth.openai.com", "chatgpt.com"] {
+        assert!(egress::host_allowed(host, &codex.domains), "{host}");
+        for other in parsed.iter().filter(|g| g.task_id != "cli-codex") {
+            assert!(
+                !egress::host_allowed(host, &other.domains),
+                "{} reaches {host}",
+                other.task_id
+            );
+        }
+    }
     for host in [
         "api.openai.com",
-        "chatgpt.com",
+        "evilchatgpt.com",
+        "chatgpt.com.evil.example",
+        "github.com",
         "openai.com",
         "auth.openai.com.evil.example",
         "evil-auth.openai.com.example",
@@ -1646,4 +1661,204 @@ fn codex_signs_in_with_a_device_code_and_reads_its_own_status() {
             .contains("forced_login_method=\"chatgpt\""),
         "codex's own logout ran with the runner's flags"
     );
+}
+
+/// The runner with a test proxy, `user` signed in to codex through the fake.
+fn codex_runner(root: &Path) -> Runner {
+    Runner::start_with(root, &[("CLI_RUNNER_HTTPS_PROXY", "http://127.0.0.1:9")])
+}
+
+fn codex_sign_in(r: &Runner, user: &str, home: &Path) {
+    let (a, _, raw) = r.call(&r.req(user, Op::Login, Some(Cli::Codex)));
+    assert!(a.ok, "login: {raw}");
+    let id = a.login_id.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !home.join("flags.seen").exists() {
+        assert!(Instant::now() < deadline, "codex login did not start");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::fs::write(home.join("approve"), b"").unwrap();
+    let mut ev = r.req(user, Op::Events, Some(Cli::Codex));
+    ev.login_id = Some(id);
+    let (_, events, raw) = r.call(&ev);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::Exit { code: 0, .. })),
+        "{raw}"
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let (a, _, raw) = r.call(&r.req(user, Op::Status, Some(Cli::Codex)));
+        if a.providers.unwrap()[0].state == "signed_in" {
+            break;
+        }
+        assert!(Instant::now() < deadline, "not signed in: {raw}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn read(p: PathBuf) -> String {
+    std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+}
+
+/// A codex turn: the runner drives `app-server` itself in the account's swept home, with codex's own grant (here the
+/// test proxy), tools off and nothing inherited, and leaves only what the next turn needs. An account that is not
+/// signed in gets a fixed sentence and no process.
+#[test]
+fn an_owner_started_codex_turn_is_text_only_and_leaves_nothing() {
+    let t = tempfile::tempdir().unwrap();
+    let r = codex_runner(t.path());
+    let account = t.path().join("homes/20001");
+    let home = account.join("codex");
+    codex_sign_in(&r, A, &home);
+    std::fs::write(home.join("config.toml"), b"[mcp_servers.x]").unwrap();
+    std::fs::write(home.join(".env"), b"HTTPS_PROXY=x").unwrap();
+    std::fs::create_dir_all(home.join("rules")).unwrap();
+
+    let (a, evs, ended) = turn(&r, A, Cli::Codex, prompt("hello-owner"));
+    assert!(a.ok, "{a:?} {}", r.log_text());
+    assert!(a.turn_id.is_some() && ended);
+    let kinds: Vec<&str> = evs.iter().map(|e| e["type"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["init", "text", "result"], "{evs:?}");
+    assert_eq!(evs[0]["model"], "fake-model");
+    assert_eq!(evs[1]["text"], "from codex");
+    assert_eq!(evs[2]["usage"]["input"], 5);
+
+    let seen = read(account.join("codex.homeseen"));
+    for gone in ["config.toml", ".env", "rules", "auth.canary"] {
+        assert!(
+            !seen.lines().any(|l| l == gone),
+            "codex found {gone}: {seen}"
+        );
+    }
+    let args = read(account.join("codex.args"));
+    let args: Vec<&str> = args.lines().collect();
+    assert_eq!(args[0], "app-server");
+    for pair in [
+        ["--disable", "shell_tool"],
+        ["--disable", "unified_exec"],
+        ["-c", "sandbox_mode=\"read-only\""],
+        ["-c", "approval_policy=\"never\""],
+        ["-c", "forced_login_method=\"chatgpt\""],
+    ] {
+        assert!(args.windows(2).any(|w| w == pair), "{pair:?}: {args:?}");
+    }
+    let thread: serde_json::Value =
+        serde_json::from_str(&read(account.join("codex.thread"))).unwrap();
+    assert_eq!(thread["params"]["ephemeral"], true);
+    assert_eq!(thread["params"]["sandbox"], "read-only");
+    assert_eq!(thread["params"]["approvalPolicy"], "never");
+    let asked: serde_json::Value = serde_json::from_str(&read(account.join("codex.turn"))).unwrap();
+    assert_eq!(asked["params"]["input"][0]["text"], "hello-owner");
+    assert_eq!(read(account.join("codex.proxy")), "http://127.0.0.1:9");
+    let env = read(account.join("codex.env"));
+    assert!(
+        !env.lines().any(|n| n.starts_with("ANTHROPIC")
+            || n.starts_with("GOOGLE")
+            || n.starts_with("OPENAI")),
+        "{env}"
+    );
+    assert!(!home.join(".tmp").exists(), "the turn's scratch is gone");
+    let log = r.log_text();
+    assert!(!log.contains("hello-owner"), "{log}");
+
+    // B is not signed in: one fixed sentence, and codex is not started.
+    let (a, evs, ended) = turn(&r, B, Cli::Codex, prompt("b"));
+    assert!(a.ok && ended, "{a:?}");
+    assert_eq!(evs.len(), 1);
+    assert_eq!(evs[0]["kind"], "not_signed_in");
+    assert!(!t.path().join("homes/20002/codex.args").exists());
+}
+
+/// No egress grant and no proxy: no turn.
+#[test]
+fn a_codex_turn_without_egress_is_unavailable() {
+    let t = tempfile::tempdir().unwrap();
+    let r = Runner::start(t.path());
+    let (a, _, _) = turn(&r, A, Cli::Codex, prompt("x"));
+    assert_eq!(a.refusal, Some(Refusal::Unavailable));
+    let (a, _, _) = turn(&r, A, Cli::Agy, prompt("x"));
+    assert_eq!(a.refusal, Some(Refusal::BadRequest));
+}
+
+/// An approval request is refused, and a command starting stops the turn and kills codex.
+#[test]
+fn a_codex_turn_that_runs_something_is_stopped() {
+    let t = tempfile::tempdir().unwrap();
+    let r = codex_runner(t.path());
+    let account = t.path().join("homes/20001");
+    codex_sign_in(&r, A, &account.join("codex"));
+    let (a, evs, ended) = turn(&r, A, Cli::Codex, prompt("tool-please"));
+    assert!(a.ok && ended, "{a:?}");
+    assert_eq!(evs.last().unwrap()["type"], "error", "{evs:?}");
+    let reply: serde_json::Value =
+        serde_json::from_str(&read(account.join("codex.reply"))).unwrap();
+    assert_eq!(reply["id"], 9);
+    assert!(reply.get("result").is_none() && reply.get("error").is_some());
+    let pid: u32 = read(account.join("codex.pid")).parse().unwrap();
+    let _cleanup = KillOnDrop(vec![pid]);
+    assert!(gone_within(pid, Duration::from_secs(5)), "codex still runs");
+}
+
+/// Stop kills the codex turn it names and no other; signing out stops a running turn before the home goes.
+#[test]
+fn cancel_and_sign_out_stop_a_running_codex_turn() {
+    let t = tempfile::tempdir().unwrap();
+    let r = codex_runner(t.path());
+    let account = t.path().join("homes/20001");
+    let home = account.join("codex");
+    codex_sign_in(&r, A, &home);
+
+    let start = || {
+        let mut q = r.req(A, Op::Turn, Some(Cli::Codex));
+        q.turn = Some(prompt("wait-please"));
+        let mut s = UnixStream::connect(r.sock()).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        let mut line = serde_json::to_vec(&q).unwrap();
+        line.push(b'\n');
+        s.write_all(&line).unwrap();
+        let mut rd = BufReader::new(s);
+        let mut raw = String::new();
+        rd.read_line(&mut raw).unwrap();
+        let a: Answer = serde_json::from_str(raw.trim_end()).unwrap();
+        assert!(a.ok, "{raw}");
+        // Wait for its first piece: the process is up.
+        loop {
+            let mut l = String::new();
+            assert!(rd.read_line(&mut l).unwrap() > 0, "the turn ended early");
+            if l.contains("waiting") {
+                break;
+            }
+        }
+        let pid: u32 = read(account.join("codex.pid")).parse().unwrap();
+        (a.turn_id.unwrap(), pid, rd)
+    };
+    let cancel = |id: u64| {
+        let mut q = r.req(A, Op::TurnCancel, Some(Cli::Codex));
+        q.turn_id = Some(id);
+        assert!(r.call(&q).0.ok);
+    };
+
+    let (id, pid, rd) = start();
+    let mut cleanup = KillOnDrop(vec![pid]);
+    let (a, _, _) = turn(&r, A, Cli::Codex, prompt("second"));
+    assert_eq!(a.refusal, Some(Refusal::Busy), "one turn at a time");
+    cancel(id + 1);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(alive(pid), "a cancel for another turn does nothing");
+    cancel(id);
+    let (_, ended) = finish_turn(rd);
+    assert!(ended);
+    assert!(gone_within(pid, Duration::from_secs(5)), "codex still runs");
+
+    codex_sign_in(&r, A, &home);
+    let (_, pid, rd) = start();
+    cleanup.0.push(pid);
+    let (a, _, raw) = r.call(&r.req(A, Op::Logout, Some(Cli::Codex)));
+    assert!(a.ok, "{raw}");
+    let (_, ended) = finish_turn(rd);
+    assert!(ended);
+    assert!(gone_within(pid, Duration::from_secs(5)), "codex still runs");
+    assert!(!home.exists(), "the home stays gone");
 }

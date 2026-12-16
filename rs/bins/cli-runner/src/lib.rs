@@ -8,6 +8,7 @@
 //! stdin are never logged; the log line is `{u: <account hash, 12 hex>, cli, op, exit, ms, bytes}`.
 
 pub mod admission;
+pub mod codex_turn;
 pub mod config;
 pub mod egress;
 pub mod home;
@@ -34,6 +35,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::Notify;
 
 /// A refresh repeated within this many ms answers the cached status (contract §3).
 const REFRESH_EVERY_MS: i64 = 10_000;
@@ -86,11 +88,19 @@ struct Inner {
     sidecars: sidecar::Sidecars,
     /// The turn each account runs now (account hash -> turn id): one at a time per account, enforced here and not
     /// only by the sidecar (T2 #3975 L4).
-    turns: Mutex<HashMap<String, u64>>,
+    turns: Mutex<HashMap<String, Active>>,
     turn_seq: std::sync::atomic::AtomicU64,
     /// Held while a turn is registered and while a cancel checks its id and reaches the sidecar, so a cancel meant for
     /// a turn that just ended can never reach the account's next turn (T2 #3975 L2).
     turn_gate: tokio::sync::Mutex<()>,
+}
+
+/// The turn an account runs now.
+struct Active {
+    id: u64,
+    cli: Cli,
+    /// Rung to stop a codex turn (a claude turn is stopped through its sidecar).
+    cancel: Arc<Notify>,
 }
 
 /// The account's turn while it runs: dropping it (the turn ended, however) frees the account for its next turn.
@@ -98,12 +108,13 @@ struct TurnGuard {
     inner: Arc<Inner>,
     hash: String,
     id: u64,
+    cancel: Arc<Notify>,
 }
 
 impl Drop for TurnGuard {
     fn drop(&mut self) {
         if let Ok(mut turns) = self.inner.turns.lock() {
-            if turns.get(&self.hash) == Some(&self.id) {
+            if turns.get(&self.hash).map(|a| a.id) == Some(self.id) {
                 turns.remove(&self.hash);
             }
         }
@@ -463,7 +474,11 @@ impl Inner {
                 // A cancel naming a turn reaches the sidecar only while that turn is the account's turn; the gate
                 // keeps the account's next turn from starting until this cancel is done (T2 #3975 L2).
                 let _gate = self.turn_gate.lock().await;
-                let active = self.turns.lock().ok().and_then(|t| t.get(hash).copied());
+                let active = self
+                    .turns
+                    .lock()
+                    .ok()
+                    .and_then(|t| t.get(hash).filter(|a| a.cli == Cli::Claude).map(|a| a.id));
                 let this_turn = active.is_some_and(|a| req.turn_id.is_none_or(|id| id == a));
                 if this_turn {
                     if let Some(ep) = self.uid_of(hash).and_then(|u| self.sidecars.running(u)) {
@@ -476,6 +491,17 @@ impl Inner {
                             if e.kind() == std::io::ErrorKind::PermissionDenied {
                                 self.sidecars.stop(ep.uid);
                             }
+                        }
+                    }
+                }
+                Answer::ok()
+            }
+            (Op::TurnCancel, Some(Cli::Codex)) => {
+                let _gate = self.turn_gate.lock().await;
+                if let Ok(turns) = self.turns.lock() {
+                    if let Some(a) = turns.get(hash) {
+                        if a.cli == Cli::Codex && req.turn_id.is_none_or(|id| id == a.id) {
+                            a.cancel.notify_one();
                         }
                     }
                 }
@@ -600,6 +626,7 @@ impl Inner {
             email: None,
             checked_at: None,
             login_id,
+            turns: installed && matches!(cli, Cli::Claude | Cli::Codex),
         };
         if !installed {
             f.version = None;
@@ -1043,6 +1070,10 @@ impl Inner {
         cli: Option<Cli>,
         req: Request,
     ) {
+        if cli == Some(Cli::Codex) {
+            self.codex_turn(w, hash, req).await;
+            return;
+        }
         let refuse = |r| Answer::refused(r);
         let answer = 'pre: {
             if cli != Some(Cli::Claude) {
@@ -1062,7 +1093,7 @@ impl Inner {
             else {
                 break 'pre Err(refuse(Refusal::Internal));
             };
-            let Some(guard) = self.begin_turn(hash).await else {
+            let Some(guard) = self.begin_turn(hash, Cli::Claude).await else {
                 break 'pre Err(refuse(Refusal::Busy));
             };
             let Ok(permit) = self.gate.admit(Cli::Claude) else {
@@ -1116,9 +1147,104 @@ impl Inner {
         write_line(w, &cli_runner_proto::TurnLine::End).await;
     }
 
+    /// Slice 3b: one owner-started Codex turn (codex_turn.rs). Answer line, events, `End`, like a claude turn.
+    async fn codex_turn(
+        self: &Arc<Self>,
+        w: &mut (impl AsyncWriteExt + Unpin),
+        hash: &str,
+        req: Request,
+    ) {
+        let refuse = |r| Answer::refused(r);
+        let answer = 'pre: {
+            let Some(turn) = req.turn.filter(cli_runner_proto::TurnRequest::is_valid) else {
+                break 'pre Err(refuse(Refusal::BadRequest));
+            };
+            if !is_executable(&self.cfg.bin(Cli::Codex)) {
+                break 'pre Err(refuse(Refusal::NotInstalled));
+            }
+            // Like the claude sidecar: no egress grant (or test proxy), no turn.
+            let proxied =
+                self.cfg.https_proxy.is_some() || self.cfg.egress_tokens.contains_key(&Cli::Codex);
+            if !proxied && (self.cfg.privileged || !self.cfg.sidecar_allow_no_proxy) {
+                break 'pre Err(refuse(Refusal::Unavailable));
+            }
+            let Some(uid) = self.uid_for(hash) else {
+                break 'pre Err(refuse(Refusal::Internal));
+            };
+            let owner = self.cfg.privileged.then_some(uid);
+            let Some(guard) = self.begin_turn(hash, Cli::Codex).await else {
+                break 'pre Err(refuse(Refusal::Busy));
+            };
+            // The permit comes first: no login or status command of codex runs while its home is emptied.
+            let Ok(permit) = self.gate.admit(Cli::Codex) else {
+                break 'pre Err(refuse(Refusal::Busy));
+            };
+            let Ok(dirs) = home::fresh_codex_home(&self.cfg.homes, uid, owner) else {
+                break 'pre Err(refuse(Refusal::Internal));
+            };
+            Ok((turn, uid, dirs, permit, guard))
+        };
+        let (turn, uid, dirs, permit, guard) = match answer {
+            Ok(x) => x,
+            Err(a) => {
+                write_line(w, &a).await;
+                return;
+            }
+        };
+        let ok = Answer {
+            turn_id: Some(guard.id),
+            ..Answer::ok()
+        };
+        if !write_line(w, &ok).await {
+            return;
+        }
+        // Signed out, codex would fall back to the API host and retry without end.
+        if self
+            .known(uid, Cli::Codex)
+            .is_some_and(|k| k.state == "signed_in")
+        {
+            let args: Vec<OsString> = codex_turn::args(&dirs.scratch)
+                .into_iter()
+                .map(OsString::from)
+                .collect();
+            let mut command = spawn::command(&self.cfg, Cli::Codex, uid, &dirs.codex_home, &args, false);
+            command.current_dir(&dirs.work);
+            let turn = codex_turn::Turn::new(turn, &dirs.work);
+            codex_turn::run(w, command, turn, &guard.cancel).await;
+        } else {
+            let ev = codex_turn::not_signed_in();
+            write_line(w, &cli_runner_proto::TurnLine::Turn { ev }).await;
+        }
+        // Nothing of the turn stays behind.
+        if home::sweep_codex_home(&dirs.codex_home).is_err() {
+            eprintln!("cli-runner: a codex home could not be emptied after a turn");
+        }
+        drop(permit);
+        drop(guard);
+        write_line(w, &cli_runner_proto::TurnLine::End).await;
+    }
+
+    /// Stops the account's codex turn, if one runs, and waits until it is gone: its home is about to be removed, and
+    /// a codex still running could write its sign-in there again.
+    async fn end_codex_turn(&self, hash: &str) -> bool {
+        for _ in 0..500 {
+            let running = self.turns.lock().ok().and_then(|t| {
+                t.get(hash)
+                    .filter(|a| a.cli == Cli::Codex)
+                    .map(|a| Arc::clone(&a.cancel))
+            });
+            let Some(cancel) = running else {
+                return true;
+            };
+            cancel.notify_one();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        false
+    }
+
     /// The account's turn, unless it already runs one (then `None`: Busy). Registered under the turn gate, so it
     /// waits for a cancel that is still reaching the sidecar.
-    async fn begin_turn(self: &Arc<Self>, hash: &str) -> Option<TurnGuard> {
+    async fn begin_turn(self: &Arc<Self>, hash: &str, cli: Cli) -> Option<TurnGuard> {
         let _gate = self.turn_gate.lock().await;
         let mut turns = self.turns.lock().ok()?;
         if turns.contains_key(hash) {
@@ -1128,11 +1254,20 @@ impl Inner {
             .turn_seq
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             + 1;
-        turns.insert(hash.to_owned(), id);
+        let cancel = Arc::new(Notify::new());
+        turns.insert(
+            hash.to_owned(),
+            Active {
+                id,
+                cli,
+                cancel: Arc::clone(&cancel),
+            },
+        );
         Some(TurnGuard {
             inner: Arc::clone(self),
             hash: hash.to_owned(),
             id,
+            cancel,
         })
     }
 
@@ -1183,6 +1318,13 @@ impl Inner {
         if let Some(l) = self.live_login(hash, cli) {
             l.cancel();
         }
+        let mut slot = None;
+        if cli == Cli::Codex {
+            if !self.end_codex_turn(hash).await {
+                return Answer::refused(Refusal::Busy);
+            }
+            slot = self.begin_turn(hash, cli).await;
+        }
         if let Some(uid) = self.uid_of(hash) {
             if cli == Cli::Claude {
                 self.sidecars.stop(uid);
@@ -1198,6 +1340,7 @@ impl Inner {
             k.checked_at = Some(now_ms());
             self.set_known(uid, cli, k);
         }
+        drop(slot);
         let mut f = self.facts(hash, cli);
         if f.installed {
             f.state = "signed_out".into();
@@ -1292,6 +1435,10 @@ impl Inner {
         for l in &mine {
             l.cancel();
         }
+        if !self.end_codex_turn(hash).await {
+            return Answer::refused(Refusal::Busy);
+        }
+        let _slot = self.begin_turn(hash, Cli::Codex).await;
         if let Some(uid) = self.uid_of(hash) {
             self.sidecars.stop(uid);
             for cli in Cli::ALL {

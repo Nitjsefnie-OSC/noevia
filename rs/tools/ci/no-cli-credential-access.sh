@@ -2,7 +2,8 @@
 # Subscription sign-in (plan 2026-12-04 §E1): no Noevia code may touch the official CLIs' own
 # credential stores. Fails on any mention, in any file under crates/ or bins/, of a CLI credential
 # file or store, outside one allowlisted file: bins/cli-runner/src/home.rs, which may only create,
-# chown and remove directories (it is also checked for any file read).
+# chown and remove directories (it is also checked for any file read). One listing is let through: a line marked
+# `// guard:names-only`, the Codex home sweep, which looks at entry names to remove them.
 #
 # Usage: tools/ci/no-cli-credential-access.sh [root]   (default: this repository)
 # Exit: 0 clean, 1 a violation (each printed as path:line), 2 usage.
@@ -28,7 +29,7 @@ if [ ${#dirs[@]} -gt 0 ]; then
   fi
 fi
 if [ -f "$ALLOW" ]; then
-  reads=$(grep -nE "$READS" "$ALLOW" || true)
+  reads=$(grep -nE "$READS" "$ALLOW" | grep -vE 'let entries = std::fs::read_dir\(dir\)\?; // guard:names-only$' || true)
   if [ -n "$reads" ]; then
     echo "no-cli-credential-access: $ALLOW may only create, chown and remove directories, but reads:" >&2
     echo "$reads" | sed "s|^|$ALLOW:|" >&2

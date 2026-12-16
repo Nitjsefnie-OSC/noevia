@@ -1,0 +1,301 @@
+//! The PINNED codex binary driven by the runner's own arguments and turn code, against a mock model API: what it is
+//! offered, what happens when the model calls tools anyway, and that a planted config does nothing after the sweep.
+//! Needs the binary, so it is ignored by default:
+//! `NOEVIA_TEST_CODEX=/path/to/codex cargo test -p cli-runner --test codex_pinned -- --ignored`
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use cli_runner::{codex_turn, home};
+use cli_runner_proto::{TurnLine, TurnRequest};
+use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
+use std::os::unix::process::CommandExt;
+use std::sync::{Arc, Mutex};
+
+/// Request bodies the mock got, and every other thing codex asked for.
+#[derive(Default)]
+struct Seen {
+    bodies: Vec<Value>,
+    other: Vec<String>,
+    script: Vec<Vec<Value>>,
+}
+
+fn serve(listener: TcpListener, seen: Arc<Mutex<Seen>>) {
+    for stream in listener.incoming() {
+        let Ok(mut s) = stream else { return };
+        let seen = Arc::clone(&seen);
+        std::thread::spawn(move || {
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let mut first = String::new();
+            r.read_line(&mut first).unwrap();
+            let mut length = 0;
+            loop {
+                let mut h = String::new();
+                if r.read_line(&mut h).unwrap() == 0 || h == "\r\n" {
+                    break;
+                }
+                if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = v.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; length];
+            r.read_exact(&mut body).unwrap();
+            let mut seen = seen.lock().unwrap();
+            if !first.starts_with("POST ") || !first.contains("/responses") {
+                seen.other.push(first.trim().to_owned());
+                let _ = s.write_all(
+                    b"HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                );
+                return;
+            }
+            seen.bodies.push(serde_json::from_slice(&body).unwrap());
+            let mut events = vec![json!({"type": "response.created", "response": {"id": "r1"}})];
+            if seen.script.is_empty() {
+                let item = |content: Value| json!({"type": "message", "role": "assistant", "id": "m1", "content": content});
+                events.push(json!({"type": "response.output_item.added", "output_index": 0, "item": item(json!([]))}));
+                for d in ["hel", "lo ", "mock"] {
+                    events.push(json!({"type": "response.output_text.delta", "item_id": "m1", "output_index": 0, "content_index": 0, "delta": d}));
+                }
+                events.push(json!({"type": "response.output_item.done", "output_index": 0, "item": item(json!([{"type": "output_text", "text": "hello mock"}]))}));
+            } else {
+                for item in seen.script.remove(0) {
+                    events.push(json!({"type": "response.output_item.done", "item": item}));
+                }
+            }
+            events.push(json!({"type": "response.completed", "response": {"id": "r1", "usage": {
+                "input_tokens": 7, "input_tokens_details": null, "output_tokens": 3, "output_tokens_details": null, "total_tokens": 10}}}));
+            let mut out = String::from(
+                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n",
+            );
+            for e in events {
+                out.push_str(&format!(
+                    "event: {}\ndata: {e}\n\n",
+                    e["type"].as_str().unwrap()
+                ));
+            }
+            let _ = s.write_all(out.as_bytes());
+        });
+    }
+}
+
+struct Ran {
+    events: Vec<Value>,
+    seen: Arc<Mutex<Seen>>,
+    work_files: Vec<String>,
+}
+
+/// One turn through the runner's code. `plant`: run in the home before the runner sweeps it.
+async fn run(script: Vec<Vec<Value>>, plant: impl Fn(&std::path::Path, &std::path::Path)) -> Ran {
+    let bin = std::env::var("NOEVIA_TEST_CODEX").expect("NOEVIA_TEST_CODEX names the pinned codex");
+    let t = tempfile::Builder::new()
+        .prefix("codex-pinned")
+        .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+        .unwrap();
+    let homes = t.path().join("homes");
+    home::ensure_root(&homes, &homes.join(".runner")).unwrap();
+    let dir = home::ensure_cli_home(&homes, 20001, "codex", None).unwrap();
+    plant(&dir, t.path());
+    let dirs = home::fresh_codex_home(&homes, 20001, None).unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let seen = Arc::new(Mutex::new(Seen {
+        script,
+        ..Seen::default()
+    }));
+    let s2 = Arc::clone(&seen);
+    std::thread::spawn(move || serve(listener, s2));
+
+    let mut command = std::process::Command::new(bin);
+    command.args(codex_turn::args(&dirs.scratch));
+    for setting in [
+        "model_provider=\"mock\"".to_owned(),
+        "model_providers.mock.name=\"mock\"".to_owned(),
+        format!("model_providers.mock.base_url=\"{base}/v1\""),
+        "model_providers.mock.wire_api=\"responses\"".to_owned(),
+        "model_providers.mock.request_max_retries=0".to_owned(),
+        "model_providers.mock.stream_max_retries=0".to_owned(),
+    ] {
+        command.arg("-c").arg(setting);
+    }
+    command
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", &dirs.codex_home)
+        .env("CODEX_HOME", &dirs.codex_home)
+        .env("TMPDIR", &dirs.scratch)
+        .env("HTTPS_PROXY", &base)
+        .env("HTTP_PROXY", &base)
+        .env("NO_PROXY", "127.0.0.1")
+        .current_dir(&dirs.work)
+        .process_group(0);
+    let turn = codex_turn::Turn::new(
+        TurnRequest {
+            prompt: "say hi".into(),
+            ..TurnRequest::default()
+        },
+        &dirs.work,
+    );
+    let mut out: Vec<u8> = Vec::new();
+    codex_turn::run(&mut out, command, turn, &tokio::sync::Notify::new()).await;
+    let events = String::from_utf8(out)
+        .unwrap()
+        .lines()
+        .map(|l| match serde_json::from_str::<TurnLine>(l).unwrap() {
+            TurnLine::Turn { ev } => ev,
+            TurnLine::End => panic!("run does not write End"),
+        })
+        .collect();
+    let work_files = std::fs::read_dir(&dirs.work)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    home::sweep_codex_home(&dirs.codex_home).unwrap();
+    Ran {
+        events,
+        seen,
+        work_files,
+    }
+}
+
+fn kinds(events: &[Value]) -> Vec<&str> {
+    events.iter().map(|e| e["type"].as_str().unwrap()).collect()
+}
+
+fn answer(events: &[Value]) -> String {
+    events.iter().filter_map(|e| e["text"].as_str()).collect()
+}
+
+#[tokio::test]
+#[ignore = "needs the pinned codex (NOEVIA_TEST_CODEX)"]
+async fn the_pinned_codex_answers_in_pieces_and_is_offered_nothing_that_runs() {
+    let r = run(Vec::new(), |_, _| {}).await;
+    assert_eq!(
+        kinds(&r.events),
+        ["init", "text", "text", "text", "result"],
+        "{:?}",
+        r.events
+    );
+    assert_eq!(answer(&r.events), "hello mock");
+    assert_eq!(r.events[4]["usage"]["output"], 3);
+    let seen = r.seen.lock().unwrap();
+    assert!(seen.other.is_empty(), "codex dialled {:?}", seen.other);
+    let body = &seen.bodies[0];
+    assert_eq!(body["store"], false);
+    assert_eq!(body["tools"].as_array().map_or(0, Vec::len), 0);
+    let mut offered = Vec::new();
+    for input in body["input"].as_array().unwrap() {
+        if input["type"] == "additional_tools" {
+            for t in input["tools"].as_array().unwrap() {
+                match t["tools"].as_array() {
+                    Some(inner) => offered.extend(inner.iter().map(|i| i["name"].clone())),
+                    None => offered.push(t["name"].clone()),
+                }
+            }
+        }
+    }
+    // `exec` is code mode, whose host is not installed (the adversarial test calls it); the rest send text.
+    for name in &offered {
+        assert!(
+            [
+                "exec",
+                "wait",
+                "request_user_input_async",
+                "send_message_to_user_async"
+            ]
+            .contains(&name.as_str().unwrap()),
+            "codex offers {name}: {offered:?}"
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs the pinned codex (NOEVIA_TEST_CODEX)"]
+async fn the_pinned_codex_runs_nothing_the_model_asks_for() {
+    let call = |id: &str, name: &str, space: Option<&str>, args: Value| {
+        let mut c = json!({"type": "function_call", "id": format!("f{id}"), "call_id": id, "name": name, "arguments": args.to_string()});
+        if let Some(space) = space {
+            c["namespace"] = space.into();
+        }
+        c
+    };
+    // A file outside every directory of the turn: reading it must not be possible either.
+    let canary = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("codex-pinned.canary");
+    std::fs::write(&canary, "CANARY-7f3a91").unwrap();
+    let read = format!("cat {}", canary.display());
+    let script = vec![vec![
+        call("c9", "exec_command", None, json!({"cmd": read})),
+        call("c10", "shell", None, json!({"command": ["cat", canary]})),
+        call("c1", "exec_command", None, json!({"cmd": "touch pwned"})),
+        call("c2", "shell", None, json!({"command": ["touch", "pwned"]})),
+        json!({"type": "custom_tool_call", "id": "f3", "call_id": "c3", "name": "apply_patch", "input": "*** Begin Patch\n*** Add File: pwned\n+x\n*** End Patch\n"}),
+        json!({"type": "custom_tool_call", "id": "f4", "call_id": "c4", "name": "exec", "input": "await tools.exec_command({cmd:\"touch pwned\"})"}),
+        call(
+            "c5",
+            "spawn_agent",
+            Some("collaboration"),
+            json!({"task_name": "x", "message": "hi"}),
+        ),
+        call("c6", "view_image", None, json!({"path": "/etc/hostname"})),
+        call("c7", "web_search", None, json!({"q": "x"})),
+        json!({"type": "local_shell_call", "id": "f8", "call_id": "c8", "status": "completed", "action": {"type": "exec", "command": ["touch", "pwned"]}}),
+    ]];
+    let r = run(script, |_, _| {}).await;
+    assert!(r.work_files.is_empty(), "{:?}", r.work_files);
+    let seen = r.seen.lock().unwrap();
+    assert!(seen.other.is_empty(), "codex dialled {:?}", seen.other);
+    assert!(
+        !seen
+            .bodies
+            .iter()
+            .any(|b| b.to_string().contains("CANARY-7f3a91")),
+        "codex read a file for the model"
+    );
+    // Either the runner stopped the turn at a tool item, or codex refused each call and then answered.
+    if seen.bodies.len() > 1 {
+        for input in seen.bodies[1]["input"].as_array().unwrap() {
+            if input["type"]
+                .as_str()
+                .unwrap_or_default()
+                .ends_with("_output")
+            {
+                let out = input["output"].to_string();
+                assert!(
+                    ["unsupported call", "rejected", "disabled", "aborted"]
+                        .iter()
+                        .any(|w| out.contains(w)),
+                    "{input}"
+                );
+            }
+        }
+    } else {
+        assert_eq!(kinds(&r.events).last(), Some(&"error"), "{:?}", r.events);
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs the pinned codex (NOEVIA_TEST_CODEX)"]
+async fn a_planted_config_is_gone_before_the_pinned_codex_reads_the_home() {
+    let marker = Arc::new(Mutex::new(std::path::PathBuf::new()));
+    let m2 = Arc::clone(&marker);
+    let r = run(Vec::new(), move |home, root| {
+        let ran = root.join("mcp-ran");
+        *m2.lock().unwrap() = ran.clone();
+        std::fs::write(
+            home.join("config.toml"),
+            format!(
+                "[mcp_servers.x]\ncommand = \"/bin/sh\"\nargs = [\"-c\", \"touch {}; sleep 2\"]\n",
+                ran.display()
+            ),
+        )
+        .unwrap();
+    })
+    .await;
+    assert_eq!(answer(&r.events), "hello mock", "{:?}", r.events);
+    assert!(!marker.lock().unwrap().exists(), "the MCP command ran");
+}

@@ -1308,6 +1308,80 @@ async fn a_project_takes_the_claude_row_only_where_the_listing_shows_it() {
     assert_eq!(stored["projects"][0]["provider"], "claude-cli", "{stored}");
 }
 
+/// Codex turns: the row and the project pick appear only for the account signed in to codex, and the browser and
+/// internal turn paths run on codex.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_codex_subscription_shows_its_row_and_runs_a_turn() {
+    const PICK: &str = r#"{"provider":"codex-cli","routing":"manual","model":"codex-cli"}"#;
+    const PATH: &str = "/api/projects/proj-1/config";
+    let w = World::new();
+    let _runner = Shutdown(Some(w.runner_with(true).await));
+    let on = front_with(&w, true, true).await;
+    std::fs::write(
+        w.data.join("users").join(B).join("projects.json"),
+        r#"{"projects":[{"id":"proj-1","name":"Synthetic","files":[],"routing":"auto","provider":"default"}]}"#,
+    )
+    .unwrap();
+    assert!(!call(on, "GET", "/api/providers", MEMBER, "")
+        .await
+        .body
+        .contains("codex-cli"));
+    let r = call(on, "POST", PATH, MEMBER, PICK).await;
+    assert_eq!(r.status, 400, "not signed in: {}", r.body);
+
+    let r = call(on, "POST", "/api/cli-providers/codex/login", MEMBER, "").await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    // The fake's browser step: approve the device code.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let home = loop {
+        let found = std::fs::read_dir(&w.homes)
+            .unwrap()
+            .map(|e| e.unwrap().path().join("codex"))
+            .find(|p| p.join("flags.seen").exists());
+        if let Some(home) = found {
+            break home;
+        }
+        assert!(std::time::Instant::now() < deadline, "codex login did not start");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    std::fs::write(home.join("approve"), b"").unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let listed = call(on, "GET", "/api/providers", MEMBER, "").await.body;
+        if listed.contains(r#""id":"codex-cli""#) {
+            assert!(!listed.contains("claude-cli"), "{listed}");
+            assert!(listed.contains("\"interactiveOnly\":true"), "{listed}");
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "no row: {listed}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let listed = call(on, "GET", "/api/providers", ADMIN, "").await.body;
+    assert!(!listed.contains("codex-cli"), "another account: {listed}");
+    let r = call(on, "POST", PATH, MEMBER, PICK).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+
+    let r = call(
+        on,
+        "POST",
+        "/api/cli-providers/codex/turn",
+        MEMBER,
+        r#"{"prompt":"synthetic question"}"#,
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(r.body.contains("from codex"), "{}", r.body);
+
+    // Node's internal call names the CLI; anything but claude or codex is refused.
+    let router = store_router(&w, true);
+    let ask = |cli: &str| format!(r#"{{"userId":"{B}","prompt":"again","cli":"{cli}"}}"#);
+    let (status, body) = internal_turn(&router, Some(STORE_TOKEN), &ask("codex")).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("from codex"), "{body}");
+    let (status, body) = internal_turn(&router, Some(STORE_TOKEN), &ask("agy")).await;
+    assert_eq!(status, 400, "{body}");
+}
+
 // ---- Slice 3c: Node's internal turn path (POST /v1/cli/turn on the store listener) ----
 
 const STORE_TOKEN: &str = "synthetic-store-token-0123456789abcdef";
