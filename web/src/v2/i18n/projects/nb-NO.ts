@@ -596,4 +596,10 @@ export const NB_NO_PROJECTS: Record<ProjectsKey, string> = {
   "projects.edit.failed": "Kunne ikke lagre prosjektdetaljene.",
   "projects.home.showAllChats": "Vis alle {count} chatter",
   "projects.home.showFewerChats": "Vis færre chatter",
+  "projects.files.preview": "Forhåndsvis {label}",
+  "projects.files.previewPrefix": "Forhåndsvis",
+  "projects.files.previewSource": "Vis kilden",
+  "projects.files.previewFailed": "Kunne ikke åpne denne filen.",
+  "projects.files.previewEmpty": "Denne filen har ingen tekst å vise.",
+  "projects.files.previewCut": "Bare starten av denne lange filen vises.",
 };
