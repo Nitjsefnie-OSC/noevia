@@ -629,7 +629,11 @@
 @utility max-h-composer-mobile { max-height: calc(var(--visible-viewport-height, 100dvh) * 0.3); }
 /* The Settings dialog fills the window but for a margin, as far as a comfortable width. */
 @utility w-settings { width: min(74rem, calc(100vw - 3rem)); }
-@utility h-settings { height: min(56rem, calc(100dvh - 3rem)); }
+@utility h-settings { height: min(64rem, calc(100dvh - 3rem)); }
+/* Under the dialog's own header the page needs less room above its search. */
+[data-settings-modal] .settings { padding-top: var(--sp-5); }
+/* The page list stays a step under the dialog's header once the page scrolls, not flush against it. */
+[data-settings-modal] .snav { top: var(--sp-4); }
 
 /* #4069: a file preview fits a short screen (a phone held sideways) without a second scroll of the dialog. */
 @utility max-h-preview-text { max-height: min(24rem, calc(100dvh - 10rem)); }

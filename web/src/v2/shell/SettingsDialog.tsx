@@ -25,7 +25,7 @@ export function SettingsDialog({ onClose, onEscape, children }: {
       <DialogContent
         aria-describedby={undefined}
         data-settings-modal=""
-        className="w-settings h-settings max-w-none gap-0 overflow-hidden bg-bg p-0"
+        className="w-settings h-settings max-w-none gap-0 overflow-hidden border border-border-strong bg-bg p-0 [&>[data-slot=dialog-close]]:bg-transparent [&>[data-slot=dialog-close]:hover]:bg-hover"
         // The page's own heading takes focus, not the close button.
         onOpenAutoFocus={(e) => {
           e.preventDefault();
