@@ -520,7 +520,7 @@ test('flag off or a 404: nothing new; the Who answers what tab keeps its old lin
     assert.equal(d.q('[data-host]').textContent, '');
     assert.equal(d.requests.filter((r) => r.url.startsWith('/api/providers/slots')).length, 0);
   });
-  // A server without the routes (404): #/ai/who shows the providers list as before, and the tab goes to Connections.
+  // A server without the routes (404): #/ai/who shows the providers list as before, and the tab goes to the roles table.
   await withDom(server, { role: 'admin', hash: '#/ai/who', handler: makeHandler({ slots: () => json({ error: 'not found' }, 404) }) }, async (d) => {
     await openAiWho(d);
     await d.waitFor(() => d.q('[data-provider-detail]'), { what: 'the providers list' });
@@ -528,7 +528,7 @@ test('flag off or a 404: nothing new; the Who answers what tab keeps its old lin
     assert.equal(d.q('[data-slots-editor]'), null);
     assert.equal(d.q('[data-ai-tab="providers"]').getAttribute('aria-current'), 'page');
     await d.click(d.q('[data-ai-tab="who"]'));
-    assert.equal(d.w.location.hash, '#/engine/connections');
+    assert.equal(d.w.location.hash, '#/engine/roles', 'the tab goes to the roles table');
   });
 });
 

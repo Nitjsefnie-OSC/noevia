@@ -119,6 +119,7 @@ export const NB_NO_SPACES: Record<SpacesKey, string> = {
   "spaces.asst.mayWrite": "Områder den kan skrive i",
   "spaces.asst.spaceGone": "Et område som ikke finnes lenger",
   "spaces.asst.saveFailed": "Det ble ikke lagret. Endringene dine er fortsatt her; prøv igjen.",
+  "spaces.asst.toolsPreparing": "Verktøylisten gjøres fortsatt klar. Prøv igjen om et øyeblikk.",
   "spaces.asst.deleteFailed": "Assistenten kunne ikke slettes. Prøv igjen.",
   "spaces.asst.staleDelete": "Denne assistenten ble endret et annet sted, så den ble ikke slettet. Sjekk innstillingene og prøv igjen.",
   "spaces.asst.limit": "Du har nådd det høyeste antallet assistenter en konto kan ha. Slett én for å få plass.",
@@ -178,4 +179,7 @@ export const NB_NO_SPACES: Record<SpacesKey, string> = {
   "spaces.asst.run.approvalDeclined": "Avslått.",
   "spaces.asst.run.approvalConflict": "Denne godkjenningen er allerede håndtert.",
   "spaces.asst.run.approvalError": "Kunne ikke sende svaret ditt. Prøv igjen.",
+  "spaces.asst.noConversation": "Det finnes ingen lagret samtale ennå.",
+  "spaces.asst.tool.coreDesc": "Alltid trygge innebygde funksjoner: serverklokken og full lesing av assistentens egne filer.",
+  "spaces.asst.tool.filesDesc": "List opp, les, søk i og rediger assistentens egne filer.",
 };

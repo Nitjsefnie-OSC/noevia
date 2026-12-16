@@ -750,7 +750,8 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi }: Pag
           data-settings-section={s.slug}
           className="flex flex-col gap-4 border-t border-border pt-6 first:border-t-0 first:pt-0"
         >
-          <h2 className="text-base font-medium text-fg">{settingsPageLabel(t, s.page)}</h2>
+          {/* A page named like its group already has that heading above it. */}
+          {settingsPageLabel(t, s.page) !== groupLabel(activeGroup) && <h2 className="text-base font-medium text-fg">{settingsPageLabel(t, s.page)}</h2>}
           <div className="flex flex-col gap-5">{renderSectionPane(s.page)}</div>
         </section>
       ))}

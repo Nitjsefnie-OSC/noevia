@@ -17,8 +17,9 @@ test('#3565: on a phone the greeting block collapses while the empty-state compo
   assert.match(wrapper[1], /\bgroup\/home\b/, 'the wrapper is the group');
   const css = fs.readFileSync(path.join(__dirname, '../../src/v2/prototype.css'), 'utf8');
   assert.match(css, /\.chat-home:has\(textarea:focus\) \{[^}]*padding-top/, 'the top padding shrinks while the textarea is focused');
-  const greet = chat.match(/<div className="(greet[^"]*)">\s*<NoeviaMark className="logo" \/>\s*<h1 className="display">/);
+  const greet = chat.match(/<Greet className="(greet[^"]*)">\s*<NoeviaMark className="logo" \/>\s*<h1 className="display">/);
   assert.ok(greet, 'logo and greeting found inside the .greet block');
+  assert.match(chat, /return <div className=\{className\} data-wake=/, 'Greet puts those classes on its own block');
   assert.match(greet[1], /max-md:group-has-\[textarea:focus\]\/home:hidden/, 'logo and greeting hide while the textarea is focused');
 });
 

@@ -413,7 +413,7 @@ export function AiSurface({ embedded = false }: { embedded?: boolean } = {}) {
               type="button"
               data-ai-tab="who"
               aria-current={showWho ? 'page' : undefined}
-              onClick={() => (slotsOn ? go('ai', 'who') : go('engine', 'connections'))}
+              onClick={() => (slotsOn ? go('ai', 'who') : go('engine', 'roles'))}
               className={cn(TAB, showWho ? TAB_ON : TAB_OFF)}
             >
               {t('ai.tab.whoAnswers')}

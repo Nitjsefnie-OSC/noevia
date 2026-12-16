@@ -21,7 +21,7 @@ export const NB_NO_PROJECTS: Record<ProjectsKey, string> = {
   "projects.lib.restoreProject": "Gjenopprett prosjekt",
   "projects.lib.archiveProject": "Arkiver prosjekt",
   "projects.lib.deleteProject": "Slett prosjekt",
-  "projects.lib.noDescription": "Ingen beskrivelse ennå.",
+  "projects.lib.noDescription": "Ikke noe mål ennå. Én linje hjelper deg senere.",
   "projects.lib.restore": "Gjenopprett",
   "projects.lib.chats.one": "1 chat",
   "projects.lib.chats.other": "{count} chatter",

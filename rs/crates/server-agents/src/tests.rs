@@ -878,3 +878,34 @@ fn recover_resuming_never_resumes_a_run_that_used_a_tool() {
     assert_eq!((n, kept), (1, None), "a run with tool activity is held for reconciliation, never resumed");
     assert_eq!(s.run(A, &id).unwrap().unwrap().reason.as_deref(), Some("needs_reconcile"));
 }
+
+#[test]
+fn an_archived_run_takes_its_feed_items_with_it() {
+    let (_d, s) = store();
+    let run = s
+        .create_run(A, "brief", "manual", "brief", "t", 1)
+        .unwrap()
+        .unwrap();
+    let body = json!({});
+    let add = |run_id: Option<&str>, at: i64| {
+        let item = NewFeed {
+            run_id,
+            kind: "update",
+            channel: "brief",
+            title: "t",
+            body: &body,
+        };
+        s.add_feed(A, item, at).unwrap()
+    };
+    let linked = add(Some(&run), 100);
+    let free = add(None, 200);
+    s.finish(A, &run, "done", None, 300).unwrap();
+    let ids = |items: Vec<FeedItem>| items.into_iter().map(|i| i.id).collect::<Vec<_>>();
+    assert_eq!(s.archive(A, &run, true).unwrap(), Some(true));
+    assert_eq!(ids(s.feed(A, None, None, 50).unwrap()), [free.clone()]);
+    assert_eq!(ids(s.feed_since(A, 0).unwrap()), [free.clone()]);
+    assert_eq!(s.counts(A).unwrap().0, 1);
+    s.archive(A, &run, false).unwrap();
+    assert_eq!(ids(s.feed(A, None, None, 50).unwrap()), [free, linked]);
+    assert_eq!(s.counts(A).unwrap().0, 2);
+}

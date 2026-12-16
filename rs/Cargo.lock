@@ -609,6 +609,7 @@ dependencies = [
  "chat-egress",
  "chat-template-caps",
  "context-fit",
+ "futures-util",
  "js-json",
  "prompt-framing",
  "provider-error",
@@ -616,6 +617,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "stream-guard",
+ "tokio",
  "tool-exchange",
 ]
 

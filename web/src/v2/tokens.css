@@ -73,6 +73,7 @@
   --dur-instant: 60ms;
   --dur-fast: 120ms;
   --dur-base: 200ms;
+  --dur-wake: 640ms;
   --dur-sheet: 300ms;
   --ease-out: cubic-bezier(.165, .84, .44, 1);
   --ease-snap: cubic-bezier(.32, .72, 0, 1);
@@ -457,6 +458,8 @@
   :where(input, textarea, select):not([data-field-size="large"]) { font-size: max(16px, 1em) !important; }
   /* A long press on a control must not select its label like page text. */
   :where(button, [role="button"], [role="tab"], summary) { -webkit-user-select: none; user-select: none; }
+  /* The small type sizes carry a 16px line, so a multi-line field needs its own line height once its type is 16px. */
+  textarea:is(.text-xs, .text-sm) { line-height: 1.5; }
 }
 
 /* Print (a chat as a document): let the page grow past the viewport instead of clipping to one screen. */
@@ -799,7 +802,6 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 
 .top { position: relative; display: flex; align-items: center; gap: var(--sp-2); height: var(--topbar-h); padding: 0 var(--sp-3) 0 var(--sp-4); border-bottom: 1px solid var(--border); flex: none; background: var(--bg) }
 .top .title { font-size: 14px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: calc(50% - 96px); min-width: 0 }
-.top .menu-btn { display: inline-grid; width: var(--tap); height: var(--tap) }
 /* L31 phone bar: an iOS-style navigation bar. Its height counts the notch inset (the old bar squeezed its 48 px row under it in an installed
    app). Menu or back on the left, the page name next to it once the page's own large heading has scrolled away (SurfaceLayout usePhoneBar),
    actions on the right, and a hairline only once something has scrolled under it. */
@@ -825,15 +827,14 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
    sits 16 px under the bar (Column max-md:pt-4). */
 @media (max-width: 767px) { .text-display { font-size: var(--fs-h1m); line-height: 1.15 } }
 :root[data-layout="mobile"] .text-display { font-size: var(--fs-h1m); line-height: 1.15 }
-/* L31 phone chats drawer: its header is a bar row like the page bar (title, Search, Close on one centre line, the notch inset counted). */
-.history-head { display: flex; flex: none; align-items: center; gap: 0; height: var(--topbar-h); padding: 0 var(--sp-2) 0 var(--sp-4) }
-.history-head .icon-btn { border-radius: var(--radius-full) }
-.history-head .icon-btn .i { width: 20px; height: 20px }
-/* L31 phone More sheet: an inset grouped list. Title, group labels and rows share one 16 px edge; rows are 48 px with a hairline that starts
-   at the text; tone (--field on the sheet's --elevated), not outlines, makes the groups. */
-.more-title { padding: var(--sp-1) var(--sp-4) var(--sp-2); font-size: 17px; font-weight: 600; letter-spacing: -.01em }
-.more-sheet { display: flex; flex-direction: column; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 var(--sp-4) var(--sp-4) }
-.more-label { padding: var(--sp-4) var(--sp-4) var(--sp-2); font-size: var(--fs-label); font-weight: 500; color: var(--text-subtle) }
+/* Phone More sheet, the one menu on a phone: a title row with search, apps and pages as one tile grid, then the mode's list (the desktop sidebar's),
+   with the account pinned at the bottom. Tone (--field on the sheet's --elevated), not outlines, makes the groups. */
+.more-head { display: flex; flex: none; align-items: center; gap: 0; padding: 0 var(--sp-2) 0 var(--sp-4) }
+.more-head .icon-btn { border-radius: var(--radius-full) }
+.more-title { flex: 1; padding: var(--sp-1) var(--sp-4) var(--sp-2) 0; font-size: 17px; font-weight: 600; letter-spacing: -.01em }
+.more-sheet { display: flex; flex-direction: column; min-height: 0 }
+.more-scroll { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 var(--sp-4) var(--sp-2) }
+.more-foot { flex: none; border-top: 1px solid var(--border); padding: var(--sp-2) var(--sp-4) }
 .more-group { display: flex; flex-direction: column; border-radius: var(--radius-lg); background: var(--field); overflow: hidden }
 .more-group + .more-group { margin-top: var(--sp-3) }
 .more-row { position: relative; display: flex; align-items: center; gap: var(--sp-3); width: 100%; min-height: 48px; height: auto; padding: 0 var(--sp-4); border-radius: 0; font-size: 16px; text-align: left; -webkit-tap-highlight-color: transparent; transition: background-color var(--dur-fast) ease }
@@ -843,11 +844,15 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 .more-group > * + *::before { content: ""; position: absolute; top: 0; right: 0; left: calc(var(--sp-4) + 20px + var(--sp-3)); height: 1px; background: var(--border); pointer-events: none }
 .more-group > :first-child::before { display: none }
 .more-group > * + * { position: relative }
-.more-account { padding: var(--sp-1) var(--sp-2) }
-.more-account .nav-i { min-height: 44px; font-size: 16px; color: var(--text) }
-/* T2 M2/L1: a phone's finger targets are 44 px. The drawer's rows (New task, Tasks, Workflows, recent runs, Stop all agents) and both profile buttons (the drawer's and More's) were 32-40 px. */
-.more-account .profile, .history-foot .profile { min-height: 44px; font-size: 16px }
-[data-history-rows] .nav-i, [data-history-rows] .recent { min-height: 44px }
+.more-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--sp-2) }
+.more-tile { flex-direction: column; justify-content: center; gap: var(--sp-1); min-height: 56px; padding: var(--sp-2) var(--sp-1); border-radius: var(--radius-lg); background: var(--field); font-size: 12px; text-align: center }
+.more-tile > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; max-width: 100%; overflow: hidden; line-height: 1.2; overflow-wrap: anywhere; hyphens: auto }
+.more-tile[aria-current="page"] { background: var(--selected) }
+.more-newtab { margin-top: var(--sp-2) }
+.more-mode { display: flex; flex-direction: column; gap: var(--sp-2); margin-top: var(--sp-3); padding-top: var(--sp-2); border-top: 1px solid var(--border) }
+/* A phone's finger targets are 44 px: the list's rows and the profile button. */
+.more-mode .nav-i, .more-mode .recent { min-height: 44px; font-size: 16px }
+.more-foot .profile { min-height: 44px; font-size: 16px }
 @media (hover: hover) and (pointer: fine) { .more-row:hover { background: var(--hover) } }
 
 /* L31 phone tab bar: a floating capsule on the page colour instead of a flat strip with a hairline. The capsule is a tone step up (--elevated)
