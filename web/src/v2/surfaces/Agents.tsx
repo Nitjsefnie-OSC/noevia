@@ -34,6 +34,7 @@ import { TasksPanel } from './TasksPanel';
 import { EverythingFeed } from './EverythingFeed';
 
 import { WorkflowsSurface } from './Workflows';
+import { MissionsPage } from './Missions';
 import { go, goPath, useHashParts, useSubroute } from '../shell/routes';
 
 import { useAreas } from '../data/areas';
@@ -769,7 +770,9 @@ export function AgentsSurface() {
   const channelState = useAgentChannels();
   // The Remote browser is offered only while the server reports it switched on.
   const remoteBrowser = useRemoteBrowserEnabled(useAgentsAvailable()) === true;
-  const { flags } = useFeatureFlagState();
+  const { flags, settled: flagsSettled } = useFeatureFlagState();
+  // Missions and tools: dark until the server lists the switch (data/missions-api.ts holds the contract).
+  const missionsAvailable = flagsSettled && flags.agentMissions === true;
   const personasAvailable = useAreas().assistants;
   const workflowsAvailable = flags.workspaceN8n === true;
   const liveRuns = useMemo(() => backend.runs.map((r) => ({ ...apiRunToUiTask(r), reason: backend.queuedReasons[r.id] ?? r.reason })), [backend.runs, backend.queuedReasons]);
@@ -786,6 +789,8 @@ export function AgentsSurface() {
       </SurfaceLayout>
     );
   }
+
+  if (sub === 'missions' && missionsAvailable) return <MissionsPage tool={hashParts[1]} sha={hashParts[2]} />;
 
   // #/agents/tasks/<run>: that run in full (every point of a brief, the whole result, its links, its timeline).
   const openRunId = sub === 'tasks' ? hashParts[1] : undefined;
@@ -902,6 +907,7 @@ export function AgentsSurface() {
           renderDiff={(diff) => <DiffBlock diff={diff} />}
           personasAvailable={personasAvailable}
           workflowsAvailable={workflowsAvailable}
+          missionsAvailable={missionsAvailable}
           activeChannel={activeChannel}
           channels={channelState.channels}
         />
