@@ -163,7 +163,7 @@ pub fn check_addresses(
 }
 
 /// Hostnames that are always refused under `public_any` even before DNS resolution.
-fn is_blocked_public_any_host(host: &str) -> bool {
+pub fn is_blocked_public_any_host(host: &str) -> bool {
     let h = host.trim();
     h.is_empty()
         || h.ends_with('.')

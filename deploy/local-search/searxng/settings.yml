@@ -2,23 +2,35 @@
 # - Uses POST (SearXNG privacy default) so queries never appear in URL lines.
 # - Public-instance features & limiter disabled (bound exclusively to internal Docker network;
 #   no Valkey/Redis dependency, no image proxy, no autocomplete, no metrics, no access logs).
-# - Explicitly keeps ONLY the six privacy-oriented upstream engines below.
+# - Explicitly keeps and enables ONLY the general web + reference engines verified live through
+#   search-egress without anti-bot 403/429 failures.
 use_default_settings:
   engines:
     keep_only:
-      - duckduckgo
-      - brave
-      - wikipedia
-      - wikidata
+      - bing
+      - startpage
       - mojeek
-      - qwant
+      - duckduckgo
+      - wikipedia
+
+engines:
+  - name: bing
+    disabled: false
+  - name: startpage
+    disabled: false
+  - name: mojeek
+    disabled: false
+  - name: duckduckgo
+    disabled: false
+  - name: wikipedia
+    disabled: false
 
 general:
   debug: false
   instance_name: "private-search"
   privacypolicy_url: false
   donation_url: false
-  contact_url: false
+  contact_url: "mailto:admin@localhost"
   enable_metrics: false
 
 search:
