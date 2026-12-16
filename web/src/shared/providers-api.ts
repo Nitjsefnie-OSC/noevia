@@ -45,6 +45,8 @@ export interface ProviderStatusModel {
   /** Backend gap (S3c): the engine could not load this model; `failedReason` says why. Absent on today's server. */
   failed?: boolean;
   failedReason?: string;
+  /** #4074: true when this model is pickable in a plain (non-project) chat; false disables it. */
+  plainChat?: boolean;
 }
 
 export interface ProviderStatusEntry {

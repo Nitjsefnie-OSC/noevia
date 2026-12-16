@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertCircle, CheckCircle2, CalendarClock, CircleSlash, Clock, MinusCircle, Pencil, Play, Plus, RefreshCw, Trash2, XCircle } from 'lucide-react';
+import { AlertCircle, CheckCircle2, CalendarClock, CircleSlash, Clock, LayoutTemplate, MinusCircle, Pencil, Play, Plus, RefreshCw, Trash2, XCircle } from 'lucide-react';
 import { Column, SurfaceLayout } from '../shell/SurfaceLayout';
 import { cn } from '../lib/utils';
 import { t, tPlural } from '../i18n';
@@ -319,10 +319,10 @@ export function NativeWorkflowsSurface() {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="ghost" onClick={reload} data-flows-refresh>
-            <RefreshCw aria-hidden="true" /> {t('agents.workflows.refresh')}
+            <RefreshCw aria-hidden="true" /> <span className="max-sm:sr-only">{t('agents.workflows.refresh')}</span>
           </Button>
           <Button variant="ghost" disabled={!flows} onClick={() => setStarters(true)} data-flows-starters-open>
-            {t('agents.flows.starter.open')}
+            <LayoutTemplate aria-hidden="true" /> {t('agents.flows.starter.open')}
           </Button>
           <Button variant="secondary" disabled={!flows} onClick={() => { setNotice(null); setDescribing(true); }} data-flows-new>
             <Plus aria-hidden="true" /> {t('agents.flows.new')}
@@ -364,7 +364,14 @@ export function NativeWorkflowsSurface() {
               <h2 id="flows-list-heading"><b>{t('agents.workflows.list.heading')}</b></h2>
             </div>
             {flows.length === 0 ? (
-              <p className="feed-card text-sm text-fg-subtle" data-flows-empty>{t('agents.flows.empty')}</p>
+              <div className="feed-card" data-flows-empty>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <p className="text-sm text-fg-subtle">{t('agents.flows.empty')}</p>
+                  <Button size="sm" variant="secondary" onClick={() => setStarters(true)} data-flows-empty-starters>
+                    <LayoutTemplate aria-hidden="true" /> {t('agents.flows.starter.title')}
+                  </Button>
+                </div>
+              </div>
             ) : (
               <ul className="list" data-flows-list>
                 {flows.map((flow) => {
