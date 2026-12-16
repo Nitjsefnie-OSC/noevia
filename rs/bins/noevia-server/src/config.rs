@@ -285,6 +285,8 @@ pub struct Config {
     pub task_facts: bool,
     /// The Offline Wikipedia tools in the front (kiwix_tools.rs, `NOEVIA_RUST_KIWIX_TOOLS=1`).
     pub kiwix: crate::kiwix_tools::Settings,
+    /// Self-hosted web search sidecar adapter (local_search.rs, `NOEVIA_FEATURE_LOCAL_SEARCH`, default off).
+    pub local_search: crate::local_search::Settings,
     /// Track R11: the inference budget and idle unload PUTs (`NOEVIA_RUST_MODEL_WRITES`).
     pub model_writes: crate::model_writes_routes::Settings,
     /// Track R11: `/api/embedding`, every method (`NOEVIA_RUST_EMBEDDING_ADMIN`).
@@ -1196,6 +1198,7 @@ impl Config {
             },
             task_facts: get(crate::task_routes::FACTS_SWITCH).as_deref() == Some("1"),
             kiwix: crate::kiwix_tools::Settings::from_lookup(&get),
+            local_search: crate::local_search::Settings::from_lookup(&get)?,
             model_writes: crate::model_writes_routes::Settings::from_lookup(&get),
             embedding_admin: crate::embedding_admin_routes::Settings::from_lookup(&get),
             model_pull_hub: crate::model_pull_routes::Hub::default(),

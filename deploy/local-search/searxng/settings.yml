@@ -1,0 +1,55 @@
+# Private single-deployment SearXNG configuration for Noevia local search.
+# - Uses POST (SearXNG privacy default) so queries never appear in URL lines.
+# - Public-instance features & limiter disabled (bound exclusively to internal Docker network;
+#   no Valkey/Redis dependency, no image proxy, no autocomplete, no metrics, no access logs).
+# - Explicitly keeps ONLY the six privacy-oriented upstream engines below.
+use_default_settings:
+  engines:
+    keep_only:
+      - duckduckgo
+      - brave
+      - wikipedia
+      - wikidata
+      - mojeek
+      - qwant
+
+general:
+  debug: false
+  instance_name: "private-search"
+  privacypolicy_url: false
+  donation_url: false
+  contact_url: false
+  enable_metrics: false
+
+search:
+  safe_search: 0
+  autocomplete: ""
+  default_lang: "auto"
+  ban_time_on_fail: 5
+  max_ban_time_on_fail: 60
+  formats:
+    - json
+
+server:
+  port: 8080
+  bind_address: "0.0.0.0"
+  base_url: false
+  limiter: false
+  public_instance: false
+  image_proxy: false
+  http_protocol_version: "1.1"
+  method: "POST"
+  default_http_headers:
+    X-Content-Type-Options: nosniff
+    X-Download-Options: noopen
+    X-Robots-Tag: noindex, nofollow
+    Referrer-Policy: no-referrer
+
+outgoing:
+  request_timeout: 4.0
+  max_request_timeout: 8.0
+  pool_connections: 32
+  pool_maxsize: 16
+  enable_http2: true
+  using_tor_proxy: false
+  useragent_suffix: ""
