@@ -129,6 +129,8 @@ struct ParallelTestHost {
     /// Once this many calls are confirmed, the next skill check finds a revocation (`true`) or
     /// cannot be made (`false`).
     skills_change_after_confirm: Option<(usize, bool)>,
+    /// `cancelled()` never resolves (the trait's default), so only `left()` says the client went.
+    never_signals: bool,
     clock_base: Instant,
     uuids: AtomicUsize,
 }
@@ -158,6 +160,7 @@ impl ParallelTestHost {
             confirms: AtomicUsize::new(0),
             refuse_confirm: None,
             skills_change_after_confirm: None,
+            never_signals: false,
             clock_base: Instant::now(),
             uuids: AtomicUsize::new(0),
         }
@@ -229,6 +232,9 @@ impl Host for ParallelTestHost {
     async fn cancelled(&self) {
         // Registered before the check, so a `cancel_run` between the two is not lost.
         let notified = self.cancel_notify.notified();
+        if self.never_signals {
+            std::future::pending::<()>().await;
+        }
         if self.left() {
             return;
         }
@@ -1909,4 +1915,55 @@ async fn a_batch_keeps_answers_that_arrive_with_the_cancel() {
         host.aborted_exchanges().is_empty(),
         "nothing was left to abort"
     );
+}
+
+/// A batch handed two calls to one web provider runs them one at a time.
+#[tokio::test]
+async fn a_batch_itself_runs_one_call_per_web_provider() {
+    let host = ParallelTestHost::new(Vec::new(), HashMap::new());
+    let runs = (0..2)
+        .map(|slot| ToolRun {
+            name: "web_search".to_owned(),
+            ..direct_run(slot)
+        })
+        .collect();
+    let mut batch = Batch::new(&host, runs, ParallelConfig::default());
+
+    let results = drain(&mut batch).await;
+
+    assert_eq!(results.len(), 2);
+    assert_eq!(host.peak_active(), 1);
+}
+
+/// A host that only reports through `left()` still ends the batch.
+#[tokio::test]
+async fn a_batch_ends_when_the_client_left_without_a_cancel_signal() {
+    let actions = (0..2)
+        .map(|slot| {
+            (
+                ("drive_read_file".to_owned(), direct_run(slot).args),
+                ToolAction::WaitFor {
+                    release: Arc::new(Notify::new()),
+                    text: "never".to_owned(),
+                },
+            )
+        })
+        .collect();
+    let mut host = ParallelTestHost::new(Vec::new(), actions);
+    host.never_signals = true;
+    let mut batch = Batch::new(
+        &host,
+        (0..2).map(direct_run).collect(),
+        ParallelConfig::default(),
+    );
+    assert!(batch.next().now_or_never().is_none(), "both are in flight");
+
+    host.left.store(true, Ordering::SeqCst);
+    let results = tokio::time::timeout(Duration::from_secs(2), drain(&mut batch))
+        .await
+        .expect("the batch ends");
+
+    assert!(results.is_empty());
+    assert!(batch.cancelled());
+    assert_eq!(host.aborted_exchanges(), vec!["qa-batch".to_owned()]);
 }
