@@ -627,6 +627,16 @@
 @utility bg-ambient { background: radial-gradient(ellipse 60% 42% at 50% 46%, var(--ambient) 0%, color-mix(in oklab, var(--ambient) 38%, transparent) 42%, transparent 72%); }
 @utility max-h-sheet { max-height: calc(var(--visible-viewport-height, 100dvh) * 0.85); }
 @utility max-h-composer-mobile { max-height: calc(var(--visible-viewport-height, 100dvh) * 0.3); }
+/* The Settings dialog fills the window but for a margin, as far as a comfortable width. */
+@utility w-settings { width: min(74rem, calc(100vw - 3rem)); }
+@utility h-settings { height: min(64rem, calc(100dvh - 3rem)); }
+/* On a dark theme the dialog is told from the dimmed page by tone, not an outline: its page sits a step up, and its cards a step above that. */
+[data-theme="dark"] [data-settings-modal] { --bg: var(--elevated); --surface: color-mix(in oklab, var(--elevated) 95%, var(--text)); }
+/* Under the dialog's own header the page needs less room above its search. */
+[data-settings-modal] .settings { padding-top: var(--sp-5); }
+/* The page list stays a step under the dialog's header once the page scrolls, not flush against it. */
+[data-settings-modal] .snav { top: var(--sp-4); }
+
 /* #4069: a file preview fits a short screen (a phone held sideways) without a second scroll of the dialog. */
 @utility max-h-preview-text { max-height: min(24rem, calc(100dvh - 10rem)); }
 @utility max-h-preview-image { max-height: min(24rem, calc(100dvh - 7rem)); }

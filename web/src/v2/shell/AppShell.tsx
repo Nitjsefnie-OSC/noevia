@@ -13,7 +13,7 @@ import { CommandPalette, openPalette } from './CommandPalette';
 import { railModeOf } from './rail-mode';
 import { hashCommand, renamedHash, requestArchivedList, entryNotice, setEntryNotice, subscribeEntryNotice } from '../lib/entry-routes';
 import { NoeviaMark } from '../components/NoeviaMark';
-import { go, hashIsUnknownSurface, useSurface, type Surface } from './routes';
+import { go, hashIsUnknownSurface, useSurface, type Surface, HeldHash, parseHash, useBeneathHash } from './routes';
 import { resolveSurface, surfaceVisible } from '../lib/unfinished-model';
 import { useNavFacts } from './nav-facts';
 import { useAgentsAvailable, useAgentsProbeError, useAgentsProbeSettled } from '../data/agents-availability';
@@ -165,6 +165,11 @@ export function AppShell() {
   }, []);
   const isMobile = useIsMobile();
   const isTablet = useIsTablet();
+  // Desktop and tablet: Settings is a dialog over the page you came from, which stays mounted and keeps its own address.
+  const beneath = useBeneathHash();
+  const overlaid = surface === 'settings' && !isMobile && !activeApp;
+  const under = parseHash(beneath).surface;
+  const pageSurface = !overlaid ? surface : under === 'agents' || under === 'code' || under === 'workflows' ? under : resolveSurface(under, facts);
   const notice = useSyncExternalStore(subscribeEntryNotice, entryNotice, () => '');
   const keyboardOpen = useKeyboardOpen();
   const modsState = useMods();
@@ -346,7 +351,16 @@ export function AppShell() {
             {/* A hidden surface's deep link waits for the Agents probe instead of flashing Chat with that link's sub-route. */}
             {activeApp
               ? (healthSettled && health[activeApp] ? <WorkspaceFrame workspace={WORKSPACES.find((w) => w.id === activeApp)!} onKey={onWorkspaceKey} /> : null)
-              : urlSurface === surface || probed ? <Later>{surface === 'settings' ? <SettingsPage key="settings" themeState={themeState} layoutState={layoutState} modsState={modsState} onResetUi={resetUi} /> : <SurfaceView key={surface} surface={surface} />}</Later> : null}
+              : urlSurface === surface || probed ? (
+                <>
+                  {(overlaid || surface !== 'settings') && (
+                    <Later><HeldHash.Provider value={overlaid ? beneath : null}><SurfaceView key={pageSurface} surface={pageSurface} /></HeldHash.Provider></Later>
+                  )}
+                  {surface === 'settings' && (
+                    <Later fallback={overlaid ? null : undefined}><SettingsPage key="settings" modal={overlaid} themeState={themeState} layoutState={layoutState} modsState={modsState} onResetUi={resetUi} /></Later>
+                  )}
+                </>
+              ) : null}
             {/* Last in the column: from md up the tray is docked under the page, which ends above it (ui/corner-panel.tsx). */}
             <Later fallback={null}><DownloadsTray /></Later>
             {layout.preset === 'pro' && (

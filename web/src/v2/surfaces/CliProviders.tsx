@@ -314,9 +314,9 @@ export function CliProviderCards({
               data-cli-card={p.cli}
               data-cli-row={p.cli}
               data-cli-detail={p.cli}
-              className="flex flex-col gap-3 rounded-xl bg-surface p-4 sm:flex-row sm:items-center sm:justify-between"
+              className="flex flex-col gap-3 rounded-xl bg-surface p-4 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between"
             >
-              <div className="flex min-w-0 items-start gap-3.5">
+              <div className="flex min-w-0 items-start gap-3.5 sm:flex-1 sm:basis-64">
                 <ProviderMark cli={p.cli} signedIn={p.state === 'signed_in'} />
                 <div className="flex min-w-0 flex-1 flex-col gap-1">
                   <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
@@ -357,7 +357,7 @@ export function CliProviderCards({
                 </div>
               </div>
 
-              <div className="flex shrink-0 flex-wrap items-center gap-2 sm:justify-end">
+              <div className="flex shrink-0 flex-wrap items-center gap-2 sm:ml-auto sm:justify-end">
                 {showSignIn && (
                   <Button
                     type="button"

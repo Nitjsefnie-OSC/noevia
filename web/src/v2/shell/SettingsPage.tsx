@@ -18,6 +18,7 @@ import {
 } from './theme';
 import { Later, lazyNamed } from './lazy';
 import { SurfaceLayout } from './SurfaceLayout';
+import { SettingsDialog } from './SettingsDialog';
 import { useHashFragment, useSubroute } from './routes';
 import { closeSettingsPage, selectSettingsPage, settingsSlug } from './settings-nav';
 import { useIsMobile } from '../lib/use-mobile';
@@ -445,9 +446,11 @@ function LayoutPane({ layoutState }: { layoutState: ReturnType<typeof useLayout>
 type PageProps = {
   themeState: ReturnType<typeof useTheme>;
   layoutState: ReturnType<typeof useLayout>; modsState?: ReturnType<typeof useMods>; onResetUi: () => void;
+  /** Desktop and tablet: drawn in a dialog over the page the person came from. */
+  modal?: boolean;
 };
 
-/** Settings is a page (`#/settings` and `#/settings/<page>`), not a dialog: Back, reload and deep links all work. Its words for the interface language
+/** Settings has addresses (`#/settings` and `#/settings/<page>`), so Back, reload and deep links all work. A phone shows it as a page, wider screens as a dialog. Its words for the interface language
  *  are fetched with the page code, so the page waits for them the first time (a moment, never English-then-German). */
 export function SettingsPage(props: PageProps) {
   const ready = useT().ready;
@@ -489,7 +492,7 @@ const ANCHOR_HOLD_MS = 4000;
 /** The person taking over: any of these ends a jump. */
 const TAKEOVER_EVENTS = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
 
-function SettingsPageBody({ themeState, layoutState, modsState, onResetUi }: PageProps) {
+function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal }: PageProps) {
   const t = useT();
   const isMobile = useIsMobile();
   const fallbackMods = useMods();
@@ -610,6 +613,8 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi }: Pag
 
   // Escape clears search first; a second Escape steps back to the phone list or leaves Settings.
   useEffect(() => {
+    // The dialog handles its own Escape (nested menus and confirms first).
+    if (modal) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return;
       const el = e.target as HTMLElement | null;
@@ -628,7 +633,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi }: Pag
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [isMobile, resolved.groupId, query]);
+  }, [isMobile, resolved.groupId, query, modal]);
 
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
@@ -750,62 +755,79 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi }: Pag
     </div>
   );
 
+  const body = (
+    <div className="settings" data-settings-page="">
+      {searchBar}
+      {(!isMobile || onList) && (
+        <nav aria-label={t('settings.pagesNav')} className={cn('snav', onList && 'snav-list')}>
+          <div role="group" data-settings-group="consolidated" className="snav-group">
+            {matches.map((m) => {
+              const { Icon, subtitle } = GROUP_META[m.groupId];
+              const label = groupLabel(m.groupId);
+              const active = !onList && activeGroup === m.groupId;
+              return (
+                <button
+                  key={m.groupId}
+                  type="button"
+                  data-settings-group-btn={m.groupId}
+                  onClick={() => openGroup(m.groupId, m.sectionId)}
+                  aria-current={active ? 'page' : undefined}
+                  aria-describedby={m.via ? `settings-match-${m.groupId}` : undefined}
+                >
+                  <Icon aria-hidden strokeWidth={1.75} className={cn('mt-0.5 size-4 shrink-0', active ? 'text-fg' : 'text-fg-subtle')} />
+                  <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <span className="truncate font-medium text-fg">{label}</span>
+                    {m.via ? (
+                      <span id={`settings-match-${m.groupId}`} className="truncate text-xs font-normal text-fg-muted">
+                        {t('rail.matchesWord', { word: m.via })}
+                      </span>
+                    ) : (
+                      <span className="truncate text-xs font-normal text-fg-subtle">{t(subtitle)}</span>
+                    )}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          {onList && noMatch && pane}
+        </nav>
+      )}
+      {!onList && (
+        <div className={cn('sbody', isMobile && 'sbody-only')}>
+          <div className={cn('row sbody-head', headSrOnly && 'sr-only')}>
+            <div className="flex flex-col gap-1">
+              <h1 ref={heading} tabIndex={-1} className="outline-none">{groupLabel(activeGroup)}</h1>
+              <p className="text-sm text-fg-muted">{t(GROUP_META[activeGroup].subtitle)}</p>
+            </div>
+            <span className="sp" />
+            {activeGroup === 'appearance' && !noMatch && <ResetUiButton onReset={onResetUi} />}
+          </div>
+          <p className="sr-only">{t('settings.pageDescription', { page: groupLabel(activeGroup) })}</p>
+          <div className="flex flex-col gap-6 pt-5">{pane}</div>
+        </div>
+      )}
+    </div>
+  );
+
+  if (modal) {
+    return (
+      <SettingsDialog
+        onClose={closeSettingsPage}
+        onEscape={(e) => {
+          if (query && e.target instanceof HTMLElement && e.target.hasAttribute('data-settings-search')) { e.preventDefault(); setQuery(''); }
+        }}
+      >
+        {body}
+      </SettingsDialog>
+    );
+  }
+
   return (
     <SurfaceLayout
       title={onList || !isMobile ? t('common.settings') : groupLabel(activeGroup)}
       back={isMobile && !onList ? { label: t('common.settings'), onClick: () => selectSettingsPage(undefined), testId: 'settings' } : undefined}
     >
-      <div className="settings" data-settings-page="">
-        {searchBar}
-        {(!isMobile || onList) && (
-          <nav aria-label={t('settings.pagesNav')} className={cn('snav', onList && 'snav-list')}>
-            <div role="group" data-settings-group="consolidated" className="snav-group">
-              {matches.map((m) => {
-                const { Icon, subtitle } = GROUP_META[m.groupId];
-                const label = groupLabel(m.groupId);
-                const active = !onList && activeGroup === m.groupId;
-                return (
-                  <button
-                    key={m.groupId}
-                    type="button"
-                    data-settings-group-btn={m.groupId}
-                    onClick={() => openGroup(m.groupId, m.sectionId)}
-                    aria-current={active ? 'page' : undefined}
-                    aria-describedby={m.via ? `settings-match-${m.groupId}` : undefined}
-                  >
-                    <Icon aria-hidden strokeWidth={1.75} className={cn('mt-0.5 size-4 shrink-0', active ? 'text-fg' : 'text-fg-subtle')} />
-                    <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                      <span className="truncate font-medium text-fg">{label}</span>
-                      {m.via ? (
-                        <span id={`settings-match-${m.groupId}`} className="truncate text-xs font-normal text-fg-muted">
-                          {t('rail.matchesWord', { word: m.via })}
-                        </span>
-                      ) : (
-                        <span className="truncate text-xs font-normal text-fg-subtle">{t(subtitle)}</span>
-                      )}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-            {onList && noMatch && pane}
-          </nav>
-        )}
-        {!onList && (
-          <div className={cn('sbody', isMobile && 'sbody-only')}>
-            <div className={cn('row sbody-head', headSrOnly && 'sr-only')}>
-              <div className="flex flex-col gap-1">
-                <h1 ref={heading} tabIndex={-1} className="outline-none">{groupLabel(activeGroup)}</h1>
-                <p className="text-sm text-fg-muted">{t(GROUP_META[activeGroup].subtitle)}</p>
-              </div>
-              <span className="sp" />
-              {activeGroup === 'appearance' && !noMatch && <ResetUiButton onReset={onResetUi} />}
-            </div>
-            <p className="sr-only">{t('settings.pageDescription', { page: groupLabel(activeGroup) })}</p>
-            <div className="flex flex-col gap-6 pt-5">{pane}</div>
-          </div>
-        )}
-      </div>
+      {body}
     </SurfaceLayout>
   );
 }
