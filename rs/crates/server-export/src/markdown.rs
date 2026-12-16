@@ -2,6 +2,7 @@
 //! No parser, clock, filesystem, history ownership, or HTTP route lives here.
 use chrono::{Datelike, NaiveDate, Timelike, Utc};
 use js_json::JValue;
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 // Per chat (meta and history together). Sized for the export route (#1315), whose whole payload
@@ -255,6 +256,225 @@ pub fn render_as_node(chat: &JValue, history: &JValue) -> Result<String, Error> 
     })
 }
 
+/// Case-insensitive ASCII prefix match on byte slices.
+fn starts_with_ci(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack
+        .get(..needle.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(needle))
+}
+
+/// Case-insensitive ASCII substring search returning the byte offset of the first match.
+fn find_ci(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return None;
+    }
+    haystack
+        .windows(needle.len())
+        .position(|w| w.eq_ignore_ascii_case(needle))
+}
+
+/// Extracts a safe tool/function name (`[A-Za-z0-9_.:-]`, up to 64 bytes) from a raw tool-call
+/// markup block (e.g. `<function=tavily_search>` or `"name": "web_search"`).
+fn extract_tool_name(block: &str) -> Option<&str> {
+    const MAX_NAME: usize = 64;
+    let b = block.as_bytes();
+    if let Some(pos) = find_ci(b, b"<function=") {
+        let start = pos + b"<function=".len();
+        let rest = b.get(start..)?;
+        let len = rest
+            .iter()
+            .take(MAX_NAME)
+            .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.' | b':'))
+            .count();
+        if len > 0 {
+            return block.get(start..start + len);
+        }
+    }
+    if let Some(pos) = find_ci(b, b"\"name\"") {
+        let mut i = pos + b"\"name\"".len();
+        while matches!(b.get(i), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+            i += 1;
+        }
+        if b.get(i) == Some(&b':') {
+            i += 1;
+            while matches!(b.get(i), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+                i += 1;
+            }
+            if b.get(i) == Some(&b'"') {
+                let start = i + 1;
+                let rest = b.get(start..)?;
+                let len = rest
+                    .iter()
+                    .take(MAX_NAME)
+                    .take_while(|c| {
+                        c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.' | b':')
+                    })
+                    .count();
+                if len > 0 {
+                    return block.get(start..start + len);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Matches a raw internal tool-call block starting at byte offset `i` in `text`, returning
+/// `(end_offset, optional_tool_name)` when matched. Truncated blocks with no closing tag consume
+/// through the end of `text` so partial internal markup never leaks into exported Markdown.
+fn match_raw_tool_call(text: &str, i: usize, at_line_start: bool) -> Option<(usize, Option<&str>)> {
+    let b = text.as_bytes();
+    let rest = b.get(i..)?;
+    if starts_with_ci(rest, b"<tool_call>") {
+        let end =
+            find_ci(rest, b"</tool_call>").map_or(b.len(), |rel| i + rel + b"</tool_call>".len());
+        let block = text.get(i..end)?;
+        return Some((end, extract_tool_name(block)));
+    }
+    if starts_with_ci(rest, b"<function=") {
+        let after = rest.get(b"<function=".len()).copied();
+        if after.is_some_and(|c| c.is_ascii_alphabetic() || c == b'_') {
+            let end =
+                find_ci(rest, b"</function>").map_or(b.len(), |rel| i + rel + b"</function>".len());
+            let block = text.get(i..end)?;
+            return Some((end, extract_tool_name(block)));
+        }
+    }
+    if at_line_start && starts_with_ci(rest, b"[TOOL_CALLS]") {
+        let after = rest.get(b"[TOOL_CALLS]".len()..).unwrap_or_default();
+        let ws = after
+            .iter()
+            .take_while(|c| matches!(c, b' ' | b'\t' | b'\n' | b'\r'))
+            .count();
+        if matches!(after.get(ws), Some(b'[' | b'{')) {
+            let block = text.get(i..)?;
+            return Some((b.len(), extract_tool_name(block)));
+        }
+    }
+    None
+}
+
+/// #4108: strips raw internal tool-call markup (`<tool_call>...</tool_call>`,
+/// `<function=...>...</function>`, `[TOOL_CALLS] [...]`, including truncated blocks) from
+/// exported assistant replies and renders each as a neutral Markdown line, leaving fenced code
+/// blocks and inline code spans intact.
+fn sanitize_assistant_tool_markup(text: &str) -> Cow<'_, str> {
+    let b = text.as_bytes();
+    if !b.contains(&b'<') && !b.contains(&b'[') {
+        return Cow::Borrowed(text);
+    }
+    let mut out: Option<String> = None;
+    let mut last = 0usize;
+    let mut i = 0usize;
+    let mut mid_line = false;
+    let mut line_text = false;
+    let mut prev_newline = false;
+    let mut fence: Option<(u8, usize)> = None;
+    let mut inline: Option<usize> = None;
+
+    while let Some(&c) = b.get(i) {
+        if !mid_line {
+            let mut j = i;
+            while j < i + 3 && b.get(j) == Some(&b' ') {
+                j += 1;
+            }
+            if let Some(&f) = b.get(j).filter(|f| **f == b'`' || **f == b'~') {
+                let run = b.iter().skip(j).take_while(|x| **x == f).count();
+                if run >= 3 {
+                    match fence {
+                        None if inline.is_none() => fence = Some((f, run)),
+                        Some((open, len)) if open == f && run >= len => fence = None,
+                        _ => {}
+                    }
+                    let line_end = b
+                        .iter()
+                        .skip(j + run)
+                        .position(|x| *x == b'\n')
+                        .map_or(b.len(), |p| j + run + p);
+                    i = line_end;
+                    mid_line = true;
+                    line_text = true;
+                    continue;
+                }
+            }
+            mid_line = true;
+        }
+        if c == b'\n' {
+            if prev_newline {
+                inline = None;
+            }
+            prev_newline = true;
+            mid_line = false;
+            line_text = false;
+            i += 1;
+            continue;
+        }
+        prev_newline = false;
+        if fence.is_some() {
+            i += 1;
+            continue;
+        }
+        if c == b'`' {
+            let run = b.iter().skip(i).take_while(|x| **x == b'`').count();
+            match inline {
+                None => inline = Some(run),
+                Some(open) if open == run => inline = None,
+                _ => {}
+            }
+            i += run;
+            line_text = true;
+            continue;
+        }
+        if inline.is_none() && (c == b'<' || c == b'[') {
+            if let Some((end, name)) = match_raw_tool_call(text, i, !line_text) {
+                let buf = out.get_or_insert_with(|| String::with_capacity(text.len()));
+                if let Some(before) = text.get(last..i) {
+                    buf.push_str(before);
+                }
+                let trimmed_len = buf.trim_end_matches(is_space).len();
+                buf.truncate(trimmed_len);
+                if !buf.is_empty() {
+                    buf.push_str("\n\n");
+                }
+                if let Some(tool) = name {
+                    buf.push_str("_(Tool call: ");
+                    buf.push_str(tool);
+                    buf.push_str(")_");
+                } else {
+                    buf.push_str("_(Tool call)_");
+                }
+                let mut next = end;
+                while matches!(b.get(next), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+                    next += 1;
+                }
+                if next < b.len() {
+                    buf.push_str("\n\n");
+                }
+                last = next;
+                i = next;
+                mid_line = false;
+                line_text = false;
+                prev_newline = false;
+                continue;
+            }
+        }
+        if c != b' ' && c != b'\t' {
+            line_text = true;
+        }
+        i += 1;
+    }
+
+    match out {
+        None => Cow::Borrowed(text),
+        Some(mut buf) => {
+            if let Some(tail) = text.get(last..) {
+                buf.push_str(tail);
+            }
+            Cow::Owned(buf)
+        }
+    }
+}
+
 fn write(
     chat: &JValue,
     history: &JValue,
@@ -303,7 +523,12 @@ fn write(
             if content.truthy() {
                 coerce(content, &mut scratch)?;
             }
-            let trimmed = scratch.0.trim_matches(is_space);
+            let sanitized = if role == Some("assistant") {
+                sanitize_assistant_tool_markup(&scratch.0)
+            } else {
+                Cow::Borrowed(scratch.0.as_str())
+            };
+            let trimmed = sanitized.trim_matches(is_space);
             // sbstndalton/noevia#2116: an assistant turn with a non-empty `failure` string is a reply that failed, not an
             // answer. core's chatMarkdown (chat-export.cjs) says the same words.
             let failed = role == Some("assistant")
@@ -440,6 +665,65 @@ mod tests {
         };
         assert_eq!(budget.nodes(1), Err(Error::Limit));
         assert_eq!(budget.bytes(1), Err(Error::Limit));
+        Ok(())
+    }
+    fn assistant(content: &str) -> JValue {
+        obj(vec![
+            ("role", JValue::Str("assistant".into())),
+            ("content", JValue::Str(content.into())),
+        ])
+    }
+    #[test]
+    fn export_sanitizes_raw_tool_call_markup_into_neutral_lines_4108() -> Result<(), Error> {
+        let chat = obj(vec![("title", JValue::Str("SQLite check".into()))]);
+        // Exact #4108 truncated <tool_call><function=tavily_s... repro
+        let truncated = JValue::Arr(vec![
+            user("Search for SQLite"),
+            assistant("<tool_call>\n<function=tavily_s"),
+        ]);
+        let md = render_as_node(&chat, &truncated)?;
+        assert!(!md.contains("<tool_call>"), "raw tag leaked: {md}");
+        assert!(!md.contains("<function="), "raw function tag leaked: {md}");
+        assert!(
+            md.contains("## Assistant\n\n_(Tool call: tavily_s)_\n"),
+            "expected neutral tool-call line: {md}"
+        );
+
+        // Complete XML block + JSON block + prose around it
+        let full = JValue::Arr(vec![assistant(
+            "Checking now.\n<tool_call>\n<function=tavily_search>\n<parameter=query>sqlite</parameter>\n</function>\n</tool_call>\nDone.",
+        )]);
+        let md_full = render(&chat, &full)?;
+        assert!(!md_full.contains("<tool_call>") && !md_full.contains("<parameter="));
+        assert!(
+            md_full.contains("Checking now.\n\n_(Tool call: tavily_search)_\n\nDone."),
+            "prose around raw tool call must stay clean: {md_full}"
+        );
+
+        // JSON tool-call payload inside <tool_call>
+        let json_call = JValue::Arr(vec![assistant(
+            "<tool_call>{\"name\": \"web_search\", \"arguments\": {\"query\": \"sqlite\"}}</tool_call>",
+        )]);
+        let md_json = render_as_node(&chat, &json_call)?;
+        assert!(md_json.contains("_(Tool call: web_search)_"), "{md_json}");
+        assert!(!md_json.contains("<tool_call>"));
+
+        // Unnamed tool call
+        let unnamed = JValue::Arr(vec![assistant("<tool_call>malformed</tool_call>")]);
+        let md_unnamed = render_as_node(&chat, &unnamed)?;
+        assert!(md_unnamed.contains("_(Tool call)_"), "{md_unnamed}");
+
+        // Fenced code blocks and inline code spans remain intact
+        let code_example = "Example:\n```xml\n<tool_call>\n<function=tavily_search>\n</function>\n</tool_call>\n```\nInline `<tool_call>` stays.";
+        let md_code = render_as_node(&chat, &JValue::Arr(vec![assistant(code_example)]))?;
+        assert!(
+            md_code.contains(code_example),
+            "code examples must not be stripped: {md_code}"
+        );
+
+        // User messages are never altered
+        let md_user = render_as_node(&chat, &JValue::Arr(vec![user("<tool_call><function=x>")]))?;
+        assert!(md_user.contains("<tool_call><function=x>"), "{md_user}");
         Ok(())
     }
 }
