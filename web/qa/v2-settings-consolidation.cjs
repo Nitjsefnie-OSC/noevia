@@ -8,6 +8,8 @@
 // - Non-admin member cannot see admin-only sections even via legacy hashes
 // - Ai.tsx shows live sign-in status summary card linking to #/settings/accounts-ai (no duplicate sign-in rows)
 // - Phone 390px: 6-group home list with >= 44px touch targets -> detail view with Back button, zero overflow
+// - A settings address is never read as a chat id (web#332); a real chat address still loads its own history
+// - The panes inside the groups: per-row reset, "/" search, General, Chat, Keybindings, About, Archive, Environments, Agent
 'use strict';
 const path = require('node:path');
 const fs = require('node:fs');
@@ -44,7 +46,7 @@ async function startStub() {
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
   const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], {
-    env: { ...process.env, QA_DIST: DIST, QA_AI_PANE: '1', QA_CLI_RUNNER: '1' },
+    env: { ...process.env, QA_DIST: DIST, QA_AI_PANE: '1', QA_CLI_RUNNER: '1', QA_AGENT: '1' },
     stdio: 'ignore',
   });
   for (let i = 0; i < 100; i++) {
@@ -183,6 +185,13 @@ async function openAt(browser, base, size, hash, user = 'qa-v2') {
         'agent', 'environments', 'layout', 'mods', 'privacy', 'your-data', 'archive', 'backups', 'devices', 'members', 'web-address', 'features',
         'advanced', 'about'];
       const missed = [];
+      const history = [];
+      p.on('request', (r) => {
+        const at = new URL(r.url()).pathname;
+        if (/^\/api\/chats\/[^/]+\/history$/.test(at)) history.push(at);
+      });
+      // The chat that was open before is allowed to load; a settings page name is not a chat.
+      const pageAsChat = () => history.filter((h) => legacy.some((s) => h === `/api/chats/${s}/history`));
       for (const slug of legacy) {
         await p.goto('about:blank');
         await p.goto(`${base}/#/settings/${slug}`);
@@ -206,6 +215,17 @@ async function openAt(browser, base, size, hash, user = 'qa-v2') {
         if (!landed) missed.push(`${slug}:${JSON.stringify(at)}`);
       }
       check(missed.length === 0, `desktop 1440: all ${legacy.length} old addresses land on their section (${missed.join(' ') || 'none missed'})`);
+      check(pageAsChat().length === 0, `desktop 1440: no old address is read as a chat id (${pageAsChat().join(', ') || 'none'})`);
+      const chatId = await p.evaluate(async () => {
+        const ws = await (await fetch('/api/workspace')).json();
+        const chats = [...(ws.freeChats || []), ...(ws.projects || []).flatMap((x) => x.chats || [])];
+        return chats.find((c) => !c.archived)?.id ?? null;
+      });
+      await p.goto('about:blank');
+      history.length = 0;
+      await p.goto(`${base}/#/chat/${chatId}`);
+      await p.waitForTimeout(2000);
+      check(chatId !== null && history.includes(`/api/chats/${chatId}/history`), `desktop 1440: a real chat address loads its own history (${history.join(', ') || 'none'})`);
 
       // Check Ai.tsx live-status link card (no duplicates)
       await p.goto(`${base}/#/ai`);
@@ -261,7 +281,81 @@ async function openAt(browser, base, size, hash, user = 'qa-v2') {
       await p.goto(`${base}/#/settings/members`);
       await p.waitForTimeout(600);
       check((await p.locator('[data-settings-section="members"]').count()) === 0, 'member: members section is hidden');
+      await p.goto(`${base}/#/settings/agents-automation#environments`);
+      await p.locator('[data-env-adminonly]').waitFor({ state: 'visible', timeout: 15000 });
+      check(true, 'member: the machines are said to be for administrators');
       check(errors.length === 0, `member: zero page errors (${errors.join('; ')})`);
+      await ctx.close();
+    }
+
+    // 4. The panes inside the groups
+    for (const size of ['desktop', 'phone']) {
+      const at = `${size} panes`;
+      await fetch(base + '/api/auth/logout', { method: 'POST' });
+      const { ctx, p, errors } = await openAt(browser, base, size, '#/settings/appearance#appearance');
+      const go = async (hash, sel) => {
+        await p.goto(`${base}/${hash}`);
+        await p.locator(sel).first().waitFor({ state: 'visible', timeout: 15000 });
+        check((await overflow(p)) <= 1, `${at}: ${hash} has no sideways scroll`);
+      };
+
+      await go('#/settings/appearance#appearance', '[data-settings-section="appearance"]');
+      check((await p.locator('[data-settings-page] [data-restore-defaults]').count()) >= 1, `${at}: Restore defaults is offered`);
+      const motion = p.getByRole('switch', { name: /motion/i }).first();
+      await motion.click();
+      check((await p.locator('[data-setting-reset]').count()) === 1, `${at}: a changed row shows its reset icon`);
+      await p.locator('[data-setting-reset]').first().click();
+      check((await p.locator('[data-setting-reset]').count()) === 0 && (await motion.getAttribute('aria-checked')) === 'false', `${at}: the reset icon puts the row back and goes away`);
+      if (size === 'desktop') {
+        await p.locator('[data-settings-page] h1').click();
+        await p.keyboard.press('/');
+        check(await p.evaluate(() => document.activeElement?.hasAttribute('data-settings-search') === true), `${at}: "/" focuses the search`);
+        await p.locator('[data-settings-search]:visible').first().fill('');
+      }
+
+      await go('#/settings/chat-assistant#general', '[data-general-pane]');
+      check((await p.locator('[data-general-pane] select').count()) === 1 && (await p.locator('[data-general-pane] [data-restore-defaults]').count()) === 1, `${at}: General has the language, notifications and Restore defaults`);
+
+      await go('#/settings/chat-assistant#chat', '[data-chat-pane]');
+      await p.locator('[data-chat-pane] [role=radio]').nth(1).click();
+      await p.waitForTimeout(1200);
+      check((await p.locator('[data-chat-pane] [data-setting-reset]').count()) >= 1, `${at}: a changed send key shows its reset icon`);
+      await p.locator('[data-chat-pane] [data-setting-reset]').first().click();
+      await p.waitForTimeout(1200);
+      check((await p.locator('[data-chat-pane] [role=radio]').first().getAttribute('aria-checked')) === 'true', `${at}: the reset icon puts the send key back to Enter`);
+
+      await go('#/settings/chat-assistant#keybindings', '[data-keybindings-pane]');
+      const keys = await p.locator('[data-keys]').allInnerTexts();
+      check(keys.includes('Enter') && keys.includes('Esc') && keys.includes('/'), `${at}: Keybindings lists Enter, Esc and / (${keys.join(' ')})`);
+
+      await go('#/settings/system#about', '[data-about-pane]');
+      const licence = (await p.locator('[data-about-pane]').textContent()) || '';
+      check((await p.locator('[data-notices] li').count()) >= 5 && /T3 Tools Inc\./.test(licence), `${at}: About lists the notices and keeps the T3 Code MIT notice`);
+
+      await go('#/settings/privacy-data#archive', '[data-settings-section="archive"]');
+      const archive = p.locator('[data-settings-section="archive"]');
+      const archived = archive.locator('li');
+      await p.waitForTimeout(1500);
+      const before = await archived.count();
+      // Both sizes share one stub, so the first may have restored the only archived chat: then the list has to say it is empty.
+      if (before > 0) {
+        await archived.first().getByRole('button', { name: /restore/i }).click();
+        await p.waitForTimeout(1500);
+        check((await archived.count()) === before - 1, `${at}: Restore takes a chat out of the archive list (from ${before})`);
+      } else check(/No archived chats/.test(await archive.innerText()), `${at}: an empty archive says so`);
+
+      await go('#/settings/agents-automation#environments', '[data-environments-pane]');
+      await p.locator('[data-env-machine]:visible').first().waitFor({ state: 'visible', timeout: 15000 });
+      const states = await p.locator('[data-env-machine]').evaluateAll((els) => els.filter((x) => x.getBoundingClientRect().width > 0).map((x) => x.getAttribute('data-env-state')));
+      check(states.length >= 2 && states.every((x) => x === 'online'), `${at}: machines show their online state (${states.join(',')})`);
+      check((await p.locator('[data-env-map]').isVisible()) === (size === 'desktop'), `${at}: the map is drawn on a wide screen only`);
+
+      await go('#/settings/agents-automation#agent', '[data-agent-pane]');
+      await p.locator('[data-agent-state]').waitFor({ state: 'visible', timeout: 15000 });
+      check((await p.locator('[data-agent-state]').getAttribute('data-agent-state')) === 'idle', `${at}: Agent shows the loop state`);
+      check((await p.locator('[data-agent-counts] > *').count()) === 6 && (await p.locator('[data-agent-recent] li').count()) === 3, `${at}: Agent shows its counts and recent actions`);
+
+      check(errors.length === 0, `${at}: zero page errors (${errors.join('; ')})`);
       await ctx.close();
     }
   } finally {
