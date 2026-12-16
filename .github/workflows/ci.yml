@@ -111,10 +111,11 @@ jobs:
               - 'tools/repo-split/**'
             sandbox:
               - 'core/code-sandbox/**'
-            # The codex pin and what runs it (deploy/cli-runner/check-codex-pin.sh).
+            # The codex and agy pins and what runs them (deploy/cli-runner/check-{codex,agy}-pin.sh).
             codex:
               - 'deploy/cli-runner/pins.env'
               - 'deploy/cli-runner/check-codex-pin.sh'
+              - 'deploy/cli-runner/check-agy-pin.sh'
               - 'deploy/cli-runner/Dockerfile'
               - 'rs/bins/cli-runner/**'
               - 'rs/crates/cli-runner-proto/**'
@@ -902,7 +903,7 @@ jobs:
 
   # Single aggregate result. Passes when every job succeeded or was skipped;
   # fails on any failure or cancellation.
-  # The pinned codex binary against the runner's tests for it: required for a pin bump or a runner change.
+  # The pinned codex and agy binaries against the runner's tests for them: required for a pin bump or a runner change.
   codex-pin:
     name: Codex pin
     needs: changes
@@ -912,7 +913,7 @@ jobs:
     steps:
       - name: Skip (no relevant changes)
         if: env.RUN_JOB != 'true'
-        run: echo "Codex pin and runner unchanged; skipping."
+        run: echo "CLI pins and runner unchanged; skipping."
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         if: env.RUN_JOB == 'true'
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
@@ -924,6 +925,9 @@ jobs:
       - name: Tests against the pinned codex
         if: env.RUN_JOB == 'true'
         run: bash deploy/cli-runner/check-codex-pin.sh
+      - name: Tests against the pinned agy
+        if: env.RUN_JOB == 'true'
+        run: bash deploy/cli-runner/check-agy-pin.sh
 
   ci-required:
     name: CI required

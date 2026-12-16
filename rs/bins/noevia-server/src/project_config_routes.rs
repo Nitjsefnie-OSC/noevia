@@ -134,10 +134,10 @@ async fn run_config(work: Config) -> Response<Body> {
     };
     let cli_row = match picked {
         Some(id) => {
-            let cli = if id == crate::provider_routes::CODEX_CLI {
-                cli_runner_proto::Cli::Codex
-            } else {
-                cli_runner_proto::Cli::Claude
+            let cli = match id.as_str() {
+                crate::provider_routes::CODEX_CLI => cli_runner_proto::Cli::Codex,
+                crate::provider_routes::GEMINI_CLI => cli_runner_proto::Cli::Agy,
+                _ => cli_runner_proto::Cli::Claude,
             };
             crate::cli_provider_routes::turns_signed_in(&app, &user, cli)
                 .await

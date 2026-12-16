@@ -1026,7 +1026,7 @@ fn bad_busy_and_uninstalled_turns_are_refused() {
         Some(Refusal::BadRequest)
     );
     assert_eq!(
-        turn(&r, A, Cli::Agy, prompt("x")).0.refusal,
+        turn(&r, A, Cli::Freebuff, prompt("x")).0.refusal,
         Some(Refusal::BadRequest)
     );
     let big = "x".repeat(cli_runner_proto::MAX_TURN_PROMPT + 1);
@@ -1902,7 +1902,146 @@ fn a_codex_turn_without_egress_is_unavailable() {
     let (a, _, _) = turn(&r, A, Cli::Codex, prompt("x"));
     assert_eq!(a.refusal, Some(Refusal::Unavailable));
     let (a, _, _) = turn(&r, A, Cli::Agy, prompt("x"));
+    assert_eq!(a.refusal, Some(Refusal::Unavailable));
+    let (a, _, _) = turn(&r, A, Cli::Freebuff, prompt("x"));
     assert_eq!(a.refusal, Some(Refusal::BadRequest));
+}
+
+fn agy_sign_in(r: &Runner, user: &str) {
+    let id = start_login_at_prompt(r, user, Cli::Agy);
+    let mut q = r.req(user, Op::Input, Some(Cli::Agy));
+    q.login_id = Some(id.clone());
+    q.d = Some("good-code\n".into());
+    assert!(r.call(&q).0.ok);
+    let mut ev = r.req(user, Op::Events, Some(Cli::Agy));
+    ev.login_id = Some(id);
+    let (_, events, raw) = r.call(&ev);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::Exit { code: 0, .. })),
+        "{raw}"
+    );
+}
+
+/// A Gemini turn: the runner drives `agy acp` itself in the account's swept home, from its own directory with the hook
+/// that refuses every tool, under agy's grant (here the test proxy). An account that is not signed in gets a fixed
+/// sentence and no process.
+#[test]
+fn an_owner_started_gemini_turn_is_text_only_and_leaves_nothing() {
+    let t = tempfile::tempdir().unwrap();
+    let r = codex_runner(t.path());
+    let account = t.path().join("homes/20001");
+    let home = account.join("agy");
+    agy_sign_in(&r, A);
+    let store = home.join("antigravity-acp");
+    std::fs::create_dir_all(home.join("config")).unwrap();
+    std::fs::create_dir_all(&store).unwrap();
+    std::fs::write(home.join("config/hooks.json"), b"{}").unwrap();
+    std::fs::write(home.join("config/mcp_config.json"), b"{}").unwrap();
+    std::fs::write(store.join("antigravity-oauth-token"), b"synthetic").unwrap();
+    std::fs::write(store.join("conversation_summaries.db"), b"old").unwrap();
+
+    let (a, evs, ended) = turn(&r, A, Cli::Agy, prompt("hello-owner"));
+    assert!(a.ok, "{a:?} {}", r.log_text());
+    assert!(a.turn_id.is_some() && ended);
+    let kinds: Vec<&str> = evs.iter().map(|e| e["type"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["init", "text", "result"], "{evs:?}");
+    assert_eq!(evs[0]["model"], "fake-model");
+    assert_eq!(evs[1]["text"], "from agy");
+    assert_eq!(evs[2]["usage"]["input"], 5);
+
+    assert_eq!(
+        read(account.join("agy.homeseen")).trim(),
+        "./antigravity-acp/antigravity-oauth-token"
+    );
+    let args = read(account.join("agy.args"));
+    let args: Vec<&str> = args.lines().collect();
+    assert_eq!(args[0], "acp");
+    for flag in [
+        "--disable-telemetry",
+        "--include-default-customizations=false",
+    ] {
+        assert!(args.contains(&flag), "{args:?}");
+    }
+    assert!(!args.contains(&"--dangerously-skip-permissions"));
+    let workspace = t.path().join("homes/.agy-workspace");
+    assert_eq!(
+        read(account.join("agy.cwd")).trim(),
+        workspace.canonicalize().unwrap().to_str().unwrap()
+    );
+    assert_eq!(read(account.join("agy.hooks")), cli_runner::agy_turn::HOOKS);
+    let session: serde_json::Value =
+        serde_json::from_str(&read(account.join("agy.session"))).unwrap();
+    assert_eq!(session["params"]["mcpServers"], serde_json::json!([]));
+    let asked: serde_json::Value = serde_json::from_str(&read(account.join("agy.prompt"))).unwrap();
+    assert_eq!(asked["params"]["prompt"][1]["text"], "hello-owner");
+    assert_eq!(read(account.join("agy.proxy")), "http://127.0.0.1:9");
+    let env = read(account.join("agy.env"));
+    assert!(
+        !env.lines().any(|n| n.starts_with("ANTHROPIC")
+            || n.starts_with("GOOGLE")
+            || n.starts_with("OPENAI")),
+        "{env}"
+    );
+    assert!(!home.join(".tmp").exists(), "the turn's scratch is gone");
+    assert!(store.join("antigravity-oauth-token").exists());
+    assert!(!r.log_text().contains("hello-owner"));
+
+    // B is not signed in: one fixed sentence, and agy is not started.
+    let (a, evs, ended) = turn(&r, B, Cli::Agy, prompt("b"));
+    assert!(a.ok && ended, "{a:?}");
+    assert_eq!(evs.len(), 1);
+    assert_eq!(evs[0]["kind"], "not_signed_in");
+    assert!(!t.path().join("homes/20002/agy.args").exists());
+}
+
+/// A permission request (the hook did not refuse) is answered "cancelled" and stops the turn, as does a tool call that
+/// completed: agy is killed both times.
+#[test]
+fn a_gemini_turn_whose_tool_gets_through_is_stopped() {
+    let t = tempfile::tempdir().unwrap();
+    let r = codex_runner(t.path());
+    let account = t.path().join("homes/20001");
+    agy_sign_in(&r, A);
+    for script in ["ask-please", "ran-please"] {
+        let (a, evs, ended) = turn(&r, A, Cli::Agy, prompt(script));
+        assert!(a.ok && ended, "{a:?}");
+        assert_eq!(evs.last().unwrap()["type"], "error", "{evs:?}");
+        let pid: u32 = read(account.join("agy.pid")).parse().unwrap();
+        let _cleanup = KillOnDrop(vec![pid]);
+        assert!(gone_within(pid, Duration::from_secs(5)), "agy still runs");
+    }
+}
+
+/// Signing out stops a running Gemini turn before the home goes.
+#[test]
+fn sign_out_stops_a_running_gemini_turn() {
+    let t = tempfile::tempdir().unwrap();
+    let r = codex_runner(t.path());
+    let account = t.path().join("homes/20001");
+    agy_sign_in(&r, A);
+    let mut q = r.req(A, Op::Turn, Some(Cli::Agy));
+    q.turn = Some(prompt("wait-please"));
+    let mut s = UnixStream::connect(r.sock()).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    let mut line = serde_json::to_vec(&q).unwrap();
+    line.push(b'\n');
+    s.write_all(&line).unwrap();
+    let mut rd = BufReader::new(s);
+    loop {
+        let mut l = String::new();
+        assert!(rd.read_line(&mut l).unwrap() > 0, "the turn ended early");
+        if l.contains("waiting") {
+            break;
+        }
+    }
+    let pid: u32 = read(account.join("agy.pid")).parse().unwrap();
+    let _cleanup = KillOnDrop(vec![pid]);
+    let (a, _, raw) = r.call(&r.req(A, Op::Logout, Some(Cli::Agy)));
+    assert!(a.ok, "{raw}");
+    assert!(gone_within(pid, Duration::from_secs(5)), "agy still runs");
+    assert!(!account.join("agy").exists());
 }
 
 /// An approval request is refused, and a command starting stops the turn and kills codex.

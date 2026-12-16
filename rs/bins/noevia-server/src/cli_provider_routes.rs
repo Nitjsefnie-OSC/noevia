@@ -881,7 +881,7 @@ async fn events(
 
 /// The CLIs an owner can run turns on.
 fn has_turns(cli: Cli) -> bool {
-    matches!(cli, Cli::Claude | Cli::Codex)
+    matches!(cli, Cli::Claude | Cli::Codex | Cli::Agy)
 }
 
 /// The body of Node's internal turn call: the account and exactly what its owner typed (`deny_unknown_fields`).
@@ -895,7 +895,7 @@ struct InternalTurnBody {
     model: Option<String>,
     #[serde(default)]
     effort: Option<String>,
-    /// Which subscription: `claude` (the default) or `codex`.
+    /// Which subscription: `claude` (the default), `codex` or `agy` (Gemini).
     #[serde(default)]
     cli: Option<String>,
 }
@@ -930,6 +930,7 @@ pub async fn internal_turn(app: &App, headers: &HeaderMap, raw: &[u8]) -> Respon
     let cli = match b.cli.as_deref() {
         None | Some("claude") => Cli::Claude,
         Some("codex") => Cli::Codex,
+        Some("agy") => Cli::Agy,
         Some(_) => return refused(Refusal::BadRequest),
     };
     let turn = TurnRequest {
@@ -982,8 +983,8 @@ const BROWSER_TURN_PATH: &str = "/api/cli-providers/claude/turn";
 const LISTING_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Whether `user` may see `cli`'s subscription row (sign-in slice 3c): `cliSignIn` and `cliTurns` on, a runner
-/// configured, and the runner says this account is signed in to that CLI and, for codex, that it can run its turns (a
-/// runner image older than codex turns cannot). Anything else, the runner down or slow included, is `false`.
+/// configured, and the runner says this account is signed in to that CLI and, for codex and agy, that it can run its
+/// turns (a runner image older than their turns cannot). Anything else, the runner down or slow included, is `false`.
 pub(crate) async fn turns_signed_in(app: &App, user: &str, cli: Cli) -> bool {
     if !app.config.cli_sign_in || !app.config.cli_turns {
         return false;

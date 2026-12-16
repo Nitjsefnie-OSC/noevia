@@ -33,7 +33,7 @@ const MAX_RETRIES: u32 = 12;
 /// The longest line read from codex (the last one repeats the whole answer).
 const MAX_CODEX_LINE: usize = 4 * 1024 * 1024;
 /// The longest answer relayed, bytes.
-const MAX_ANSWER: usize = 1024 * 1024;
+pub(crate) const MAX_ANSWER: usize = 1024 * 1024;
 /// A relayed text event's largest piece, bytes (escaped as JSON it still fits the relay's line).
 const PIECE: usize = 8 * 1024;
 
@@ -121,6 +121,16 @@ pub fn args(scratch: &Path) -> Vec<String> {
     out
 }
 
+/// One turn's protocol, apart from the process it runs over (codex's here, agy's in agy_turn.rs).
+pub trait Conversation {
+    /// The first message to send.
+    fn hello(&self) -> Value;
+    /// Takes one message from the program.
+    fn on(&mut self, m: &Value) -> Step;
+    /// The one event for a turn that did not work.
+    fn failed(&self) -> Value;
+}
+
 /// What one line from codex means: messages to send back, events to relay, and whether the turn is over.
 #[derive(Default, Debug)]
 pub struct Step {
@@ -161,7 +171,7 @@ pub fn not_signed_in() -> Value {
 }
 
 /// The text of `text` in pieces of at most [`PIECE`] bytes, cut between characters.
-fn pieces(text: &str) -> Vec<&str> {
+pub(crate) fn pieces(text: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut rest = text;
     while rest.len() > PIECE {
@@ -193,11 +203,6 @@ impl Turn {
             retries: 0,
             resets_at: None,
         }
-    }
-
-    /// The first message to send.
-    pub fn hello() -> Value {
-        json!({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "noevia", "title": "noevia", "version": "1"}}})
     }
 
     fn text(&mut self, item: &str, delta: &str, step: &mut Step) {
@@ -258,7 +263,7 @@ impl Turn {
     }
 
     /// Takes one message from codex.
-    pub fn on(&mut self, m: &Value) -> Step {
+    fn take(&mut self, m: &Value) -> Step {
         let mut step = Step::default();
         let method = m.get("method").and_then(Value::as_str);
         let id = m.get("id");
@@ -396,6 +401,20 @@ impl Turn {
     }
 }
 
+impl Conversation for Turn {
+    fn hello(&self) -> Value {
+        json!({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "noevia", "title": "noevia", "version": "1"}}})
+    }
+
+    fn on(&mut self, m: &Value) -> Step {
+        self.take(m)
+    }
+
+    fn failed(&self) -> Value {
+        failed()
+    }
+}
+
 async fn send(w: &mut (impl AsyncWriteExt + Unpin), v: &Value) -> bool {
     crate::write_line(w, v).await
 }
@@ -405,11 +424,11 @@ async fn drive(
     out: &mut (impl AsyncWriteExt + Unpin),
     stdin: &mut (impl AsyncWriteExt + Unpin),
     stdout: &mut (impl AsyncBufRead + Unpin),
-    mut turn: Turn,
+    mut turn: impl Conversation,
 ) {
-    let fail = |out_ev: Value| TurnLine::Turn { ev: out_ev };
-    if !send(stdin, &Turn::hello()).await {
-        crate::write_line(out, &fail(failed())).await;
+    let fail = TurnLine::Turn { ev: turn.failed() };
+    if !send(stdin, &turn.hello()).await {
+        crate::write_line(out, &fail).await;
         return;
     }
     loop {
@@ -419,7 +438,7 @@ async fn drive(
         )
         .await;
         let Ok(Ok(Some(line))) = line else {
-            crate::write_line(out, &fail(failed())).await;
+            crate::write_line(out, &fail).await;
             return;
         };
         let Ok(message) = serde_json::from_slice::<Value>(&line) else {
@@ -428,7 +447,7 @@ async fn drive(
         let step = turn.on(&message);
         for m in &step.send {
             if !send(stdin, m).await {
-                crate::write_line(out, &fail(failed())).await;
+                crate::write_line(out, &fail).await;
                 return;
             }
         }
@@ -443,14 +462,15 @@ async fn drive(
     }
 }
 
-/// Runs one turn: starts `command` (the app-server), relays its events to `out`, and leaves no process behind,
+/// Runs one turn: starts `command` (codex's app-server, or `agy acp`), relays its events to `out`, and leaves no process behind,
 /// however it ends (done, cancelled, timed out, the caller gone).
 pub async fn run(
     out: &mut (impl AsyncWriteExt + Unpin),
     mut command: std::process::Command,
-    turn: Turn,
+    turn: impl Conversation,
     cancel: &Notify,
 ) {
+    let failed = turn.failed();
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -459,7 +479,7 @@ pub async fn run(
         .kill_on_drop(true)
         .spawn();
     let Ok(mut child) = child else {
-        crate::write_line(out, &TurnLine::Turn { ev: failed() }).await;
+        crate::write_line(out, &TurnLine::Turn { ev: failed }).await;
         return;
     };
     let pid = child.id();
@@ -470,7 +490,7 @@ pub async fn run(
             () = cancel.notified() => false,
         };
         if timed_out {
-            crate::write_line(out, &TurnLine::Turn { ev: failed() }).await;
+            crate::write_line(out, &TurnLine::Turn { ev: failed }).await;
         }
     }
     if let Some(pid) = pid {
