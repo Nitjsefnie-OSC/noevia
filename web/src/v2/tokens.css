@@ -1168,6 +1168,20 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   outline: none;
   box-shadow: inset 0 0 0 1px var(--accent);
 }
+.model-picker-signin-row {
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--selected) 45%, transparent);
+  transition: border-color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out);
+}
+.model-picker-signin-row:hover,
+.model-picker-signin-row:focus-visible {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--selected) 75%, transparent);
+}
+.model-picker-signin-row:hover .model-picker-signin-cta,
+.model-picker-signin-row:focus-visible .model-picker-signin-cta {
+  border-color: var(--accent);
+}
 [data-model-picker="mobile"] .model-picker-scope-btn {
   min-height: 44px;
 }

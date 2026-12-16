@@ -356,6 +356,59 @@ async function runTabletTouch(browser, base) {
   await ctx.close();
 }
 
+async function runUnsignedSignIn5Sizes(browser, base) {
+  const sizes = [
+    ['1440x900-dark', { viewport: { width: 1440, height: 900 }, colorScheme: 'dark' }, false],
+    ['1440x900-light', { viewport: { width: 1440, height: 900 }, colorScheme: 'light' }, false],
+    ['1280x720-dark', { viewport: { width: 1280, height: 720 }, colorScheme: 'dark' }, false],
+    ['820x1180-tablet-dark', { viewport: { width: 820, height: 1180 }, isMobile: true, hasTouch: true, colorScheme: 'dark' }, true],
+    ['390x844-mobile-dark', { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: 'dark' }, true],
+    ['568x320-landscape-dark', { viewport: { width: 568, height: 320 }, isMobile: true, hasTouch: true, colorScheme: 'dark' }, true],
+  ];
+  for (const [tag, opts, touch] of sizes) {
+    const { ctx, p, errors } = await openChat(browser, base, opts, false);
+    await p.route('**/api/providers', (route) => route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ providers: [{ id: 'default', label: 'Local engine', driver: 'noevia-engine', enabled: true, isDefault: true, managed: true }] }),
+    }));
+    await p.route('**/api/providers/status', (route) => route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ providers: [{ id: 'default', status: 'ready', checkedAt: 1, models: [] }] }),
+    }));
+    await p.route('**/api/cli-providers', (route) => route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ providers: [] }),
+    }));
+    const chip = p.locator('button[aria-label^="Model "]').first();
+    await chip.click();
+    const row = p.locator('[data-subscription-signin]').first();
+    await row.waitFor({ state: 'visible', timeout: 10000 });
+    await p.waitForTimeout(250);
+    await shot(p, `signin-${tag}`);
+    const box = await row.boundingBox();
+    const minH = touch ? 44 : 32;
+    check(!!box && box.height >= minH, `signin-${tag}: sign-in row height ${box && Math.round(box.height)}px >= ${minH}px`);
+    check((await overflow(p)) <= 0, `signin-${tag}: no sideways scroll`);
+    if (tag === '1440x900-dark') {
+      const search = p.locator('input[type="search"]').first();
+      await search.fill('claude');
+      await p.waitForTimeout(200);
+      await shot(p, 'signin-1440x900-search-claude');
+      check((await p.locator('[data-subscription-signin]').count()) === 1, 'signin-1440x900: searching claude matches sign-in row');
+      check((await p.getByText('No models match').count()) === 0, 'signin-1440x900: searching claude never shows No models match');
+      await row.click();
+      await p.waitForTimeout(350);
+      const hash = await p.evaluate(() => window.location.hash);
+      check(/#\/settings\/(providers|accounts-ai)/.test(hash), `signin-1440x900: clicking sign-in row lands on Settings Providers (${hash})`);
+    }
+    check(errors.length === 0, `signin-${tag}: no pageerrors (${errors.join('; ')})`);
+    await ctx.close();
+  }
+}
+
 async function runComputerUseWalkthrough(browser, base) {
   // Computer-use UX walkthrough (no CSS/data-attr cheats — user-visible role/name clicks only):
   // Goal 1: "Use your Claude subscription to send a message" in <= 2 clicks from composer!
@@ -559,6 +612,7 @@ async function runRsiMatrix(browser, base) {
     await runMobile(browser, base, 'landscape-568x320', { width: 568, height: 320 }, 'dark');
     await runMobileProjectScope(browser, base);
     await runTabletTouch(browser, base);
+    await runUnsignedSignIn5Sizes(browser, base);
     await runComputerUseWalkthrough(browser, base);
     await runShortPopover(browser, base);
     if (RSI) await runRsiMatrix(browser, base);

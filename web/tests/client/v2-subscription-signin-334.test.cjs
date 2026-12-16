@@ -265,16 +265,28 @@ test('member: Sign in starts the login, links only the claude.ai address, sends 
   });
 });
 
-test('signed in and listed in the model picker: the line says where to pick the account, not that it is coming', async () => {
+test('signed in and listed in the model picker: points to a project before #4133 and to any chat once chatSource is advertised', async () => {
+  // Pre-#4133 (no chatSource on provider rows): points to the project route (never "Where the model runs")
   const r = runner({ rows: { claude: { state: 'signed_in' }, agy: { state: 'signed_in' } } });
   r.st.listed = [{ id: 'claude-cli', kind: 'claude-cli', label: 'Claude (your subscription)' }];
   await withDom(server, { role: 'member', hash: '#/ai', handler: r.handler }, async (d) => {
     await openPane(d);
     const line = (cli) => d.q(`[data-cli-row="${cli}"] [data-cli-use-next]`)?.textContent;
-    await soon(d, () => /model button in any chat/.test(line('claude') ?? ''), 'the Claude line points at the flat chat model picker');
+    await soon(d, () => /Open a project/.test(line('claude') ?? ''), 'pre-#4133 Claude line points to the project route');
+    assert.equal(line('claude'),
+      "You're signed in. Open a project and pick Claude from the model button.");
+    assert.match(line('agy'), /coming in the next update\.$/, 'an account the picker does not offer keeps the old line');
+  });
+
+  // #4133 active (server advertises chatSource): points to the model button in any chat
+  const r2 = runner({ rows: { claude: { state: 'signed_in' } } });
+  r2.st.listed = [{ id: 'claude-cli', kind: 'claude-cli', label: 'Claude (your subscription)', chatSource: 'cli:claude-cli' }];
+  await withDom(server, { role: 'member', hash: '#/ai', handler: r2.handler }, async (d) => {
+    await openPane(d);
+    const line = (cli) => d.q(`[data-cli-row="${cli}"] [data-cli-use-next]`)?.textContent;
+    await soon(d, () => /model button in any chat/.test(line('claude') ?? ''), '#4133 Claude line points to the model button in any chat');
     assert.equal(line('claude'),
       "You're signed in. Pick Claude from the model button in any chat.");
-    assert.match(line('agy'), /coming in the next update\.$/, 'an account the picker does not offer keeps the old line');
   });
 });
 

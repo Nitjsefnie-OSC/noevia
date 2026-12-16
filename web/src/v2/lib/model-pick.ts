@@ -14,6 +14,7 @@ export type ModelSource = 'local' | 'chatgpt' | 'hosted' | 'claude' | 'codex' | 
 export const CLAUDE_CLI = 'claude-cli';
 export const CODEX_CLI = 'codex-cli';
 export const GEMINI_CLI = 'gemini-cli';
+export const SUBSCRIPTION_ROW_IDS = [CLAUDE_CLI, CODEX_CLI, GEMINI_CLI] as const;
 
 const CLI_ID = /^[a-z0-9._-]+-cli$/i;
 
