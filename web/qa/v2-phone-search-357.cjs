@@ -62,7 +62,7 @@ async function phoneRun(browser) {
   await p.waitForTimeout(600);
   await signIn(p);
 
-  const histBtn = p.locator('button[aria-label="Chats"]');
+  const histBtn = p.locator('button[data-phone-tab="more"]');
   await histBtn.waitFor({ state: 'visible', timeout: 5000 });
   await histBtn.tap();
   const dlg = p.locator('[role="dialog"]');
@@ -70,7 +70,7 @@ async function phoneRun(browser) {
   await p.waitForTimeout(300);
 
   const search = dlg.getByRole('button', { name: 'Search chats' });
-  check((await search.count()) === 1 && (await search.isVisible()), '390: the drawer shows a visible "Search chats" button (accessible name)');
+  check((await search.count()) === 1 && (await search.isVisible()), '390: More shows a visible "Search chats" button (accessible name)');
   const box = await search.boundingBox();
   check(Boolean(box && box.width >= 44 && box.height >= 44), `390: the Search chats hit area is at least 44x44 (${box ? `${Math.round(box.width)}x${Math.round(box.height)}` : 'none'})`);
   const closeBox = await dlg.getByRole('button', { name: 'Close', exact: true }).boundingBox();
@@ -106,9 +106,9 @@ async function desktopRun(browser) {
   await signIn(p);
   const nav = p.locator('nav[aria-label="Main"]');
   await nav.waitFor({ state: 'visible', timeout: 5000 });
-  check((await p.locator('button[aria-label="Chats"]').count()) === 0, '1280: no phone drawer button on the desktop layout');
+  check((await p.locator('button[data-phone-tab="more"]').count()) === 0, '1280: no phone bar on the desktop layout');
   const railSearch = nav.getByRole('button', { name: 'Search chats' });
-  check((await railSearch.count()) === 1, '1280: exactly one Search chats button (the rail header), none added by the phone drawer');
+  check((await railSearch.count()) === 1, '1280: exactly one Search chats button (the rail header), none added by the phone menu');
   await railSearch.click();
   const input = p.locator('input[data-palette-input]');
   await input.waitFor({ state: 'visible', timeout: 5000 });
