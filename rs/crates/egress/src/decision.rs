@@ -310,4 +310,119 @@ mod public_any_tests {
             );
         }
     }
+    #[test]
+    fn public_any_refuses_special_ipv6_literals_and_dns_vectors_while_allowing_public_ipv6() {
+        let mut store = TokenStore::new();
+        let tok = "tok-public-v6-0123456789";
+        store.insert(
+            Grant {
+                token: tok.into(),
+                task_id: "crawl4ai".into(),
+                domains: vec![],
+                idle_ttl_ms: 0,
+                public_any: true,
+                no_expire: true,
+            },
+            100,
+        );
+        let hdr = auth_hdr(tok);
+        let mut expired = Vec::new();
+
+        // Special/non-public IPv6 literals in request target must be refused at check_target.
+        for bad_v6_target in [
+            "[::1]:443",
+            "[::]:443",
+            "[fe80::1]:443", // host-hygiene: allow link-local-ula -- SSRF link-local test fixture
+            "[fc00::1]:443", // host-hygiene: allow link-local-ula -- SSRF ULA test fixture
+            "[fd12:3456::1]:443", // host-hygiene: allow link-local-ula -- SSRF ULA test fixture
+            "[::ffff:127.0.0.1]:443", // IPv4-mapped loopback
+            "[::ffff:10.0.0.5]:443", // host-hygiene: allow private-ipv4 -- SSRF IPv4-mapped test fixture
+            "[::ffff:169.254.169.254]:80", // host-hygiene: allow link-local-ula -- SSRF IPv4-mapped metadata test fixture
+            "[::ffff:100.64.0.1]:443", // host-hygiene: allow cgnat-tailnet -- SSRF IPv4-mapped CGNAT test fixture
+            "[64:ff9b::127.0.0.1]:443", // NAT64 well-known prefix
+            "[64:ff9b::10.0.0.5]:443", // host-hygiene: allow private-ipv4 -- SSRF NAT64 test fixture
+            "[2002:7f00:0001::1]:443", // 6to4
+            "[2001:0:4136:e378::1]:443", // Teredo
+            "[2001:db8::1]:443",       // Documentation prefix
+            "[ff02::1]:443",           // Multicast
+        ] {
+            let err = check_target(
+                &mut store,
+                Some(&hdr),
+                Some(bad_v6_target),
+                443,
+                &crate::policy::ALLOWED_PORTS,
+                100,
+                &mut expired,
+            )
+            .unwrap_err();
+            assert_eq!(err.status, 403, "literal {bad_v6_target} must be refused");
+        }
+
+        // Genuine public IPv6 target is permitted on 443.
+        let ok_v6 = check_target(
+            &mut store,
+            Some(&hdr),
+            Some("[2606:2800:220:1:248:1893:25c8:1946]:443"),
+            443,
+            &crate::policy::ALLOWED_PORTS,
+            150,
+            &mut expired,
+        )
+        .unwrap();
+        let pinned_v6 = check_addresses(
+            &store,
+            &ok_v6,
+            &[IpAddr::V6(
+                "2606:2800:220:1:248:1893:25c8:1946".parse().unwrap(),
+            )],
+        )
+        .unwrap();
+        assert_eq!(
+            pinned_v6.address,
+            IpAddr::V6("2606:2800:220:1:248:1893:25c8:1946".parse().unwrap())
+        );
+
+        // DNS returning any special IPv6 address (alone or mixed with public IP) is refused.
+        let pending = check_target(
+            &mut store,
+            Some(&hdr),
+            Some("dualstack.example.test:443"),
+            443,
+            &crate::policy::ALLOWED_PORTS,
+            200,
+            &mut expired,
+        )
+        .unwrap();
+        for bad_v6_str in [
+            "::1",
+            "::",
+            "fe80::1", // host-hygiene: allow link-local-ula -- SSRF link-local test fixture
+            "fc00::1", // host-hygiene: allow link-local-ula -- SSRF ULA test fixture
+            "fd12:3456::1", // host-hygiene: allow link-local-ula -- SSRF ULA test fixture
+            "::ffff:127.0.0.1",
+            "::ffff:10.0.0.5", // host-hygiene: allow private-ipv4 -- SSRF IPv4-mapped test fixture
+            "::ffff:169.254.169.254", // host-hygiene: allow link-local-ula -- SSRF IPv4-mapped metadata test fixture
+            "::ffff:100.64.0.1", // host-hygiene: allow cgnat-tailnet -- SSRF IPv4-mapped CGNAT test fixture
+            "64:ff9b::127.0.0.1",
+            "2002:7f00:0001::1",
+            "2001:0:4136:e378::1",
+            "2001:db8::1",
+            "ff02::1",
+        ] {
+            let bad_ip: IpAddr = IpAddr::V6(bad_v6_str.parse().unwrap());
+            let err_alone = check_addresses(&store, &pending, &[bad_ip]).unwrap_err();
+            assert_eq!(err_alone.status, 403, "alone {bad_v6_str}");
+            let err_mixed = check_addresses(
+                &store,
+                &pending,
+                &[
+                    IpAddr::V6("2606:2800:220:1:248:1893:25c8:1946".parse().unwrap()),
+                    bad_ip,
+                ],
+            )
+            .unwrap_err();
+            assert_eq!(err_mixed.status, 403, "mixed {bad_v6_str}");
+        }
+    }
 }

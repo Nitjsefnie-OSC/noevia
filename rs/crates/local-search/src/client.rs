@@ -3,7 +3,7 @@
 //! canonical Noevia web-search result shape.
 
 use crate::rerank::{lexical_rerank_scores, tei_rerank};
-use crate::sanitize::{frame_untrusted_text, strip_html, truncate_chars};
+use crate::sanitize::{frame_untrusted_text, strip_html_async, truncate_chars};
 use crate::{
     Config, DegradedNotes, ExtractResponse, SearchError, SearchRequest, SearchResponse,
     SearchResult, CRAWL4AI_BODY_CAP_BYTES, DNS_LOOKUP_TIMEOUT_MS, HARD_MAX_EXCERPT_CHARS,
@@ -91,6 +91,8 @@ struct SearxngItem {
 struct Crawl4aiBrowserConfig<'a> {
     user_agent: &'a str,
     text_mode: bool,
+    java_script_enabled: bool,
+    extra_args: &'static [&'static str],
 }
 
 #[derive(Serialize)]
@@ -310,7 +312,7 @@ impl LocalSearchProvider {
             } else {
                 cand.title
             };
-            let clean_title = truncate_chars(&strip_html(&raw_title), MAX_TITLE_CHARS);
+            let clean_title = truncate_chars(&strip_html_async(raw_title).await, MAX_TITLE_CHARS);
             let title_final = if clean_title.is_empty() {
                 truncate_chars(&cand.url, MAX_TITLE_CHARS)
             } else {
@@ -318,7 +320,7 @@ impl LocalSearchProvider {
             };
 
             let raw_body = crawled_map.get(&cand.url).cloned().unwrap_or(cand.snippet);
-            let clean_body = truncate_chars(&strip_html(&raw_body), max_excerpt_chars);
+            let clean_body = truncate_chars(&strip_html_async(raw_body).await, max_excerpt_chars);
 
             rerank_docs.push(format!("{title_final}\n{clean_body}"));
             prepared.push((
@@ -417,7 +419,7 @@ impl LocalSearchProvider {
         let urls = vec![target.to_owned()];
         let crawled = self.fetch_crawl4ai(crawl_base, &urls).await?;
         let raw_content = crawled.get(target).cloned().unwrap_or_default();
-        let clean = truncate_chars(&strip_html(&raw_content), max_total_chars);
+        let clean = truncate_chars(&strip_html_async(raw_content).await, max_total_chars);
         Ok(ExtractResponse {
             url: target.to_owned(),
             content: clean,
@@ -475,6 +477,8 @@ impl LocalSearchProvider {
             browser_config: Crawl4aiBrowserConfig {
                 user_agent: &self.config.user_agent,
                 text_mode: true,
+                java_script_enabled: self.config.crawl_javascript_enabled,
+                extra_args: &["--proxy-bypass-list=<-loopback>"],
             },
             crawler_config: Crawl4aiCrawlerConfig {
                 cache_mode: "bypass",
@@ -486,13 +490,16 @@ impl LocalSearchProvider {
         };
         let payload_bytes =
             serde_json::to_vec(&payload).map_err(|_| SearchError::MalformedResponse)?;
+        let mut req = self
+            .http
+            .post(&endpoint)
+            .header("content-type", "application/json")
+            .header("accept", "application/json");
+        if let Some(tok) = self.config.crawl4ai_ingress_token.as_deref() {
+            req = req.header(crate::CRAWL_INGRESS_TOKEN_HEADER, tok);
+        }
         let bytes = read_capped_response(
-            self.http
-                .post(&endpoint)
-                .header("content-type", "application/json")
-                .header("accept", "application/json")
-                .body(payload_bytes)
-                .send(),
+            req.body(payload_bytes).send(),
             self.config.crawl_timeout,
             CRAWL4AI_BODY_CAP_BYTES,
         )

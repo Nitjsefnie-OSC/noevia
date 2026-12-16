@@ -32,6 +32,7 @@ use std::time::Duration;
 
 use egress::{Grant, GrantKey};
 use egress_proxy::control::{engine::Engine, keyfile::KeyFile};
+use egress_proxy::ingress::{serve_ingress, validate_ingress_bind, IngressConfig};
 use egress_proxy::{parse_grants_with_options, stderr_log, KeySource, Limits, ProxyBuilder};
 use std::{path::PathBuf, sync::Arc};
 
@@ -42,7 +43,7 @@ struct NativeProfile {
 }
 struct IngressForward {
     listen: SocketAddr,
-    upstream: String,
+    config: IngressConfig,
 }
 struct Args {
     native: Option<NativeProfile>,
@@ -78,14 +79,20 @@ fn parse_options(args: Vec<String>, env: &impl Fn(&str) -> Option<String>) -> Re
     let mut max_connections = env("CODE_EGRESS_MAX_CONNECTIONS");
     let mut per_task = env("CODE_EGRESS_MAX_CONNECTIONS_PER_TASK");
     let mut tunnel_idle = env("CODE_EGRESS_TUNNEL_IDLE_MS");
-    let mut allow_public_any = env("CODE_EGRESS_ALLOW_PUBLIC_ANY").as_deref() == Some("1");
+    let raw_allow_public_any = env("CODE_EGRESS_ALLOW_PUBLIC_ANY").filter(|v| !v.trim().is_empty());
+    let mut allow_public_any = raw_allow_public_any.as_deref() == Some("1");
     let static_token = env("CODE_EGRESS_STATIC_TOKEN").filter(|v| !v.is_empty());
     let static_task = env("CODE_EGRESS_STATIC_TASK").filter(|v| !v.trim().is_empty());
     let static_domains = env("CODE_EGRESS_STATIC_DOMAINS").filter(|v| !v.trim().is_empty());
-    let static_public_any = env("CODE_EGRESS_STATIC_PUBLIC_ANY").as_deref() == Some("1");
+    let raw_static_public_any =
+        env("CODE_EGRESS_STATIC_PUBLIC_ANY").filter(|v| !v.trim().is_empty());
+    let static_public_any = raw_static_public_any.as_deref() == Some("1");
     let ingress_bind = env("CODE_EGRESS_INGRESS_BIND").filter(|v| !v.trim().is_empty());
     let ingress_port = env("CODE_EGRESS_INGRESS_PORT").filter(|v| !v.trim().is_empty());
     let ingress_upstream = env("CODE_EGRESS_INGRESS_UPSTREAM").filter(|v| !v.trim().is_empty());
+    let ingress_token = env("CODE_EGRESS_INGRESS_TOKEN").filter(|v| !v.is_empty());
+    let ingress_upstream_token =
+        env("CODE_EGRESS_INGRESS_UPSTREAM_TOKEN").filter(|v| !v.is_empty());
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -120,13 +127,17 @@ fn parse_options(args: Vec<String>, env: &impl Fn(&str) -> Option<String>) -> Re
             || key_file.is_some()
             || raw_key.is_some()
             || allow_public_any
+            || raw_allow_public_any.is_some()
             || static_token.is_some()
             || static_task.is_some()
             || static_domains.is_some()
             || static_public_any
+            || raw_static_public_any.is_some()
             || ingress_bind.is_some()
             || ingress_port.is_some()
             || ingress_upstream.is_some()
+            || ingress_token.is_some()
+            || ingress_upstream_token.is_some()
         {
             return Err("native control refuses legacy grants and keys".into());
         }
@@ -200,9 +211,15 @@ fn parse_options(args: Vec<String>, env: &impl Fn(&str) -> Option<String>) -> Re
     } else {
         None
     };
-    let ingress = match (ingress_bind, ingress_port, ingress_upstream) {
-        (None, None, None) => None,
-        (Some(ibind), Some(iport), Some(iup)) => {
+    let ingress = match (
+        ingress_bind,
+        ingress_port,
+        ingress_upstream,
+        ingress_token,
+        ingress_upstream_token,
+    ) {
+        (None, None, None, None, None) => None,
+        (Some(ibind), Some(iport), Some(iup), Some(itok), iup_tok) => {
             let resolved = resolve_bind(ibind.trim())?;
             let addr_str = if resolved.contains(':') {
                 format!("[{}]:{}", resolved, iport.trim())
@@ -212,14 +229,13 @@ fn parse_options(args: Vec<String>, env: &impl Fn(&str) -> Option<String>) -> Re
             let listen = addr_str
                 .parse::<SocketAddr>()
                 .map_err(|_| "invalid ingress listen address")?;
-            Some(IngressForward {
-                listen,
-                upstream: iup.trim().to_owned(),
-            })
+            validate_ingress_bind(&ibind, listen)?;
+            let config = IngressConfig::new(iup.trim().to_owned(), itok, iup_tok)?;
+            Some(IngressForward { listen, config })
         }
         _ => {
             return Err(
-                "CODE_EGRESS_INGRESS_BIND, CODE_EGRESS_INGRESS_PORT and CODE_EGRESS_INGRESS_UPSTREAM must all be set together"
+                "CODE_EGRESS_INGRESS_BIND, CODE_EGRESS_INGRESS_PORT, CODE_EGRESS_INGRESS_UPSTREAM and CODE_EGRESS_INGRESS_TOKEN must all be set together"
                     .into(),
             )
         }
@@ -478,134 +494,11 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            tokio::spawn(serve_crawl_ingress(ingress_listener, ingress.upstream));
+            tokio::spawn(serve_ingress(ingress_listener, ingress.config));
         }
         proxy.serve(listener).await;
         ExitCode::SUCCESS
     })
-}
-
-const INGRESS_BODY_CAP: usize = 4 * 1024 * 1024;
-
-/// Single-upstream ingress reverse proxy for isolated `crawl4ai`: binds exclusively to the
-/// web-facing internal network alias and forwards ONLY `POST /crawl` and `GET /health` to the
-/// fixed `crawl4ai` upstream on the crawl-only bridge.
-async fn serve_crawl_ingress(listener: tokio::net::TcpListener, upstream: String) {
-    use http_body_util::{BodyExt, Full, Limited};
-    use hyper::body::{Bytes, Incoming};
-    use hyper::server::conn::http1 as server_http1;
-    use hyper::service::service_fn;
-    use hyper::{Method, Request, Response, StatusCode};
-    use hyper_util::rt::TokioIo;
-
-    let upstream = Arc::new(upstream);
-    loop {
-        let Ok((stream, _)) = listener.accept().await else {
-            continue;
-        };
-        let upstream = upstream.clone();
-        tokio::spawn(async move {
-            let io = TokioIo::new(stream);
-            let svc = service_fn(move |req: Request<Incoming>| {
-                let upstream = upstream.clone();
-                async move {
-                    let allowed = (req.method() == Method::POST && req.uri().path() == "/crawl")
-                        || (req.method() == Method::GET && req.uri().path() == "/health");
-                    if !allowed {
-                        let mut r = Response::new(Full::new(Bytes::from_static(b"not found")));
-                        *r.status_mut() = StatusCode::NOT_FOUND;
-                        return Ok::<_, std::convert::Infallible>(r);
-                    }
-                    let method = req.method().clone();
-                    let path = req
-                        .uri()
-                        .path_and_query()
-                        .map(|pq| pq.as_str().to_owned())
-                        .unwrap_or_else(|| "/".to_owned());
-                    let content_type = req.headers().get(hyper::header::CONTENT_TYPE).cloned();
-                    let accept = req.headers().get(hyper::header::ACCEPT).cloned();
-                    let body = match Limited::new(req.into_body(), INGRESS_BODY_CAP)
-                        .collect()
-                        .await
-                    {
-                        Ok(collected) => collected.to_bytes(),
-                        Err(_) => {
-                            let mut r =
-                                Response::new(Full::new(Bytes::from_static(b"body too large")));
-                            *r.status_mut() = StatusCode::PAYLOAD_TOO_LARGE;
-                            return Ok(r);
-                        }
-                    };
-                    let conn = match tokio::net::TcpStream::connect(upstream.as_str()).await {
-                        Ok(s) => s,
-                        Err(_) => {
-                            let mut r = Response::new(Full::new(Bytes::from_static(
-                                b"upstream unavailable",
-                            )));
-                            *r.status_mut() = StatusCode::BAD_GATEWAY;
-                            return Ok(r);
-                        }
-                    };
-                    let Ok((mut sender, driver)) =
-                        hyper::client::conn::http1::handshake(TokioIo::new(conn)).await
-                    else {
-                        let mut r = Response::new(Full::new(Bytes::from_static(
-                            b"upstream handshake failed",
-                        )));
-                        *r.status_mut() = StatusCode::BAD_GATEWAY;
-                        return Ok(r);
-                    };
-                    tokio::spawn(async move {
-                        let _ = driver.await;
-                    });
-                    let mut out_req = Request::builder()
-                        .method(method)
-                        .uri(path)
-                        .header(hyper::header::HOST, upstream.as_str());
-                    if let Some(ct) = content_type {
-                        out_req = out_req.header(hyper::header::CONTENT_TYPE, ct);
-                    }
-                    if let Some(ac) = accept {
-                        out_req = out_req.header(hyper::header::ACCEPT, ac);
-                    }
-                    let Ok(out_req) = out_req.body(Full::new(body)) else {
-                        let mut r = Response::new(Full::new(Bytes::from_static(b"bad request")));
-                        *r.status_mut() = StatusCode::BAD_REQUEST;
-                        return Ok(r);
-                    };
-                    let Ok(up_res) = sender.send_request(out_req).await else {
-                        let mut r = Response::new(Full::new(Bytes::from_static(
-                            b"upstream request failed",
-                        )));
-                        *r.status_mut() = StatusCode::BAD_GATEWAY;
-                        return Ok(r);
-                    };
-                    let status = up_res.status();
-                    let up_ct = up_res.headers().get(hyper::header::CONTENT_TYPE).cloned();
-                    let up_body = match Limited::new(up_res.into_body(), INGRESS_BODY_CAP)
-                        .collect()
-                        .await
-                    {
-                        Ok(c) => c.to_bytes(),
-                        Err(_) => {
-                            let mut r = Response::new(Full::new(Bytes::from_static(
-                                b"upstream body too large",
-                            )));
-                            *r.status_mut() = StatusCode::BAD_GATEWAY;
-                            return Ok(r);
-                        }
-                    };
-                    let mut resp = Response::new(Full::new(up_body));
-                    *resp.status_mut() = status;
-                    if let Some(ct) = up_ct {
-                        resp.headers_mut().insert(hyper::header::CONTENT_TYPE, ct);
-                    }
-                    Ok(resp)
-                }
-            });
-            let _ = server_http1::Builder::new().serve_connection(io, svc).await;
-        });
-    }
 }
 
 #[cfg(test)]
@@ -798,5 +691,121 @@ mod tests {
             && a.static_grant.is_some_and(|g| !g.public_any
                 && g.no_expire
                 && g.domains == vec!["duckduckgo.com", "wikipedia.org"])));
+    }
+    #[cfg(unix)]
+    #[test]
+    fn native_control_refuses_all_public_any_static_and_ingress_env_vars() {
+        let base = [
+            "--native-control-v1",
+            "--control-key-file",
+            "/tmp/control.key",
+            "--control-key-uid",
+            "0",
+            "--control-key-gid",
+            "60101",
+            "--listen",
+            "127.0.0.1:1",
+        ];
+        for (key, val) in [
+            ("CODE_EGRESS_ALLOW_PUBLIC_ANY", "1"),
+            ("CODE_EGRESS_ALLOW_PUBLIC_ANY", "true"),
+            (
+                "CODE_EGRESS_STATIC_TOKEN",
+                "0123456789abcdef0123456789abcdef",
+            ),
+            ("CODE_EGRESS_STATIC_TASK", "crawl4ai"),
+            ("CODE_EGRESS_STATIC_DOMAINS", "example.com"),
+            ("CODE_EGRESS_STATIC_PUBLIC_ANY", "1"),
+            ("CODE_EGRESS_INGRESS_BIND", "127.0.0.1"),
+            ("CODE_EGRESS_INGRESS_PORT", "11235"),
+            ("CODE_EGRESS_INGRESS_UPSTREAM", "crawl4ai:11235"),
+            (
+                "CODE_EGRESS_INGRESS_TOKEN",
+                "0123456789abcdef0123456789abcdef",
+            ),
+            (
+                "CODE_EGRESS_INGRESS_UPSTREAM_TOKEN",
+                "fedcba9876543210fedcba9876543210",
+            ),
+        ] {
+            let err = options(&base, &[(key, val)]).err();
+            assert!(err.is_some(), "native-control must refuse {key}={val}");
+        }
+        assert!(
+            options(
+                &[
+                    "--native-control-v1",
+                    "--allow-public-any",
+                    "--control-key-file",
+                    "/tmp/control.key",
+                    "--control-key-uid",
+                    "0",
+                    "--control-key-gid",
+                    "60101",
+                    "--listen",
+                    "127.0.0.1:1",
+                ],
+                &[]
+            )
+            .is_err(),
+            "native-control must refuse --allow-public-any flag"
+        );
+    }
+
+    #[test]
+    fn ingress_refuses_wildcard_bind_and_missing_or_weak_tokens() {
+        let base_env = [
+            ("CODE_EGRESS_BIND", "127.0.0.1"),
+            ("CODE_EGRESS_PORT", "8043"),
+            ("CODE_EGRESS_ALLOW_PUBLIC_ANY", "1"),
+            ("CODE_EGRESS_STATIC_PUBLIC_ANY", "1"),
+            ("CODE_EGRESS_STATIC_TASK", "crawl4ai"),
+            (
+                "CODE_EGRESS_STATIC_TOKEN",
+                "0123456789abcdef0123456789abcdef",
+            ),
+        ];
+        for bad_bind in ["0.0.0.0", "::", "[::]"] {
+            let mut env = base_env.to_vec();
+            env.push(("CODE_EGRESS_INGRESS_BIND", bad_bind));
+            env.push(("CODE_EGRESS_INGRESS_PORT", "11235"));
+            env.push(("CODE_EGRESS_INGRESS_UPSTREAM", "127.0.0.1:11235"));
+            env.push(("CODE_EGRESS_INGRESS_TOKEN", "ingress-secret-token-123456"));
+            assert!(
+                options(&[], &env).is_err(),
+                "ingress must refuse wildcard bind {bad_bind}"
+            );
+        }
+        {
+            let mut env = base_env.to_vec();
+            env.push(("CODE_EGRESS_INGRESS_BIND", "127.0.0.1"));
+            env.push(("CODE_EGRESS_INGRESS_PORT", "11235"));
+            env.push(("CODE_EGRESS_INGRESS_UPSTREAM", "127.0.0.1:11235"));
+            assert!(
+                options(&[], &env).is_err(),
+                "missing ingress token must fail"
+            );
+        }
+        {
+            let mut env = base_env.to_vec();
+            env.push(("CODE_EGRESS_INGRESS_BIND", "127.0.0.1"));
+            env.push(("CODE_EGRESS_INGRESS_PORT", "11235"));
+            env.push(("CODE_EGRESS_INGRESS_UPSTREAM", "127.0.0.1:11235"));
+            env.push(("CODE_EGRESS_INGRESS_TOKEN", "too-short"));
+            assert!(options(&[], &env).is_err(), "short ingress token must fail");
+        }
+        {
+            let mut env = base_env.to_vec();
+            env.push(("CODE_EGRESS_INGRESS_BIND", "127.0.0.1"));
+            env.push(("CODE_EGRESS_INGRESS_PORT", "11235"));
+            env.push(("CODE_EGRESS_INGRESS_UPSTREAM", "127.0.0.1:11235"));
+            env.push(("CODE_EGRESS_INGRESS_TOKEN", "ingress-secret-token-123456"));
+            env.push((
+                "CODE_EGRESS_INGRESS_UPSTREAM_TOKEN",
+                "crawl4ai-api-token-abcdef0123",
+            ));
+            let parsed = options(&[], &env).ok();
+            assert!(parsed.is_some_and(|a| a.ingress.is_some()));
+        }
     }
 }

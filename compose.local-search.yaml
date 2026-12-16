@@ -79,6 +79,11 @@ services:
       DO_NOT_TRACK: "1"
       XDG_CACHE_HOME: "/tmp/cache"
       MAX_CONCURRENT_TASKS: "${LOCAL_SEARCH_CRAWL4AI_CONCURRENCY:-4}"
+      # Chromium --proxy-bypass-list=<-loopback> forces loopback traffic through crawl-egress too,
+      # which blocks loopback. Verify exact Crawl4AI 0.9.6 env/config keys in a disposable run
+      # before enabling NOEVIA_FEATURE_LOCAL_SEARCH.
+      CRAWL4AI_API_TOKEN: "${CRAWL4AI_API_TOKEN:?Set CRAWL4AI_API_TOKEN (separate token, at least 16 printable chars)}"
+      CRAWL4AI_EXTRA_BROWSER_ARGS: "--proxy-bypass-list=<-loopback>"
       HTTP_PROXY: "http://crawl4ai:${CRAWL4AI_EGRESS_TOKEN:?Set CRAWL4AI_EGRESS_TOKEN (separate token, at least 16 printable chars)}@crawl-egress-internal:8043"
       HTTPS_PROXY: "http://crawl4ai:${CRAWL4AI_EGRESS_TOKEN:?Set CRAWL4AI_EGRESS_TOKEN (separate token, at least 16 printable chars)}@crawl-egress-internal:8043"
     depends_on:
@@ -187,6 +192,8 @@ services:
       CODE_EGRESS_INGRESS_BIND: "crawl-egress-api"
       CODE_EGRESS_INGRESS_PORT: "11235"
       CODE_EGRESS_INGRESS_UPSTREAM: "crawl4ai:11235"
+      CODE_EGRESS_INGRESS_TOKEN: "${CRAWL_INGRESS_TOKEN:?Set CRAWL_INGRESS_TOKEN (separate token, at least 16 printable chars)}"
+      CODE_EGRESS_INGRESS_UPSTREAM_TOKEN: "${CRAWL4AI_API_TOKEN:?Set CRAWL4AI_API_TOKEN (separate token, at least 16 printable chars)}"
       CODE_EGRESS_MAX_CONNECTIONS: "64"
       CODE_EGRESS_MAX_CONNECTIONS_PER_TASK: "32"
     networks:
@@ -207,6 +214,8 @@ services:
       NOEVIA_FEATURE_LOCAL_SEARCH: "${NOEVIA_FEATURE_LOCAL_SEARCH:-false}"
       LOCAL_SEARCH_SEARXNG_URL: "${LOCAL_SEARCH_SEARXNG_URL:-http://searxng:8080}"
       LOCAL_SEARCH_CRAWL4AI_URL: "${LOCAL_SEARCH_CRAWL4AI_URL:-http://crawl-egress-api:11235}"
+      LOCAL_SEARCH_CRAWL4AI_INGRESS_TOKEN: "${CRAWL_INGRESS_TOKEN:-}"
+      LOCAL_SEARCH_CRAWL_JS_ENABLED: "${LOCAL_SEARCH_CRAWL_JS_ENABLED:-false}"
       LOCAL_SEARCH_RERANK_URL: "${LOCAL_SEARCH_RERANK_URL:-http://search-rerank:8080}"
       LOCAL_SEARCH_FALLBACK_EXTERNAL: "${LOCAL_SEARCH_FALLBACK_EXTERNAL:-false}"
 

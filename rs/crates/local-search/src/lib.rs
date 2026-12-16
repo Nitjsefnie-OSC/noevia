@@ -14,7 +14,7 @@ pub use client::{
     validate_public_url_with_dns, DnsResolver, LocalSearchProvider, SystemDnsResolver,
 };
 pub use rerank::{lexical_rerank_scores, tei_rerank, RerankError};
-pub use sanitize::{frame_untrusted_text, strip_html, truncate_chars};
+pub use sanitize::{frame_untrusted_text, strip_html, strip_html_async, truncate_chars};
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -27,6 +27,8 @@ pub const FEATURE_FLAG: &str = "NOEVIA_FEATURE_LOCAL_SEARCH";
 pub const PROVIDER_ID: &str = "local-search";
 /// Generic non-identifying User-Agent sent by the adapter (no hostnames or product fingerprint).
 pub const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (compatible; PrivateSearchClient/1.0)";
+/// Shared-secret header sent from `web` to the `crawl-egress` ingress forwarder.
+pub const CRAWL_INGRESS_TOKEN_HEADER: &str = "x-noevia-crawl-ingress-token";
 
 pub const MAX_QUERY_CHARS: usize = 400;
 pub const MAX_TITLE_CHARS: usize = 200;
@@ -54,6 +56,10 @@ pub struct Config {
     pub searxng_url: Option<String>,
     /// Internal Crawl4AI origin (e.g. `http://crawl-egress-api:11235`).
     pub crawl4ai_url: Option<String>,
+    /// Shared secret sent to the `crawl-egress` ingress forwarder (`x-noevia-crawl-ingress-token`).
+    pub crawl4ai_ingress_token: Option<String>,
+    /// Whether JavaScript execution is enabled in Crawl4AI browser fetches (defaults to `false`).
+    pub crawl_javascript_enabled: bool,
     /// Internal CPU TEI reranker origin (e.g. `http://search-rerank:8080`).
     pub rerank_url: Option<String>,
     /// Timeout for the SearXNG metasearch request.
@@ -81,6 +87,8 @@ impl Default for Config {
             enabled: false,
             searxng_url: None,
             crawl4ai_url: None,
+            crawl4ai_ingress_token: None,
+            crawl_javascript_enabled: false,
             rerank_url: None,
             searxng_timeout: Duration::from_millis(DEFAULT_SEARXNG_TIMEOUT_MS),
             crawl_timeout: Duration::from_millis(DEFAULT_CRAWL_TIMEOUT_MS),
@@ -118,6 +126,20 @@ impl Config {
             "LOCAL_SEARCH_CRAWL4AI_URL",
             get("LOCAL_SEARCH_CRAWL4AI_URL").as_deref(),
         )?;
+        let crawl4ai_ingress_token = get("LOCAL_SEARCH_CRAWL4AI_INGRESS_TOKEN")
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty());
+        if let Some(ref tok) = crawl4ai_ingress_token {
+            if tok.len() < 16 || tok.bytes().any(|c| c.is_ascii_control() || c == b' ') {
+                return Err(
+                    "LOCAL_SEARCH_CRAWL4AI_INGRESS_TOKEN: must be at least 16 printable bytes without spaces"
+                        .to_owned(),
+                );
+            }
+        }
+        let crawl_javascript_enabled =
+            parse_bool_env(get("LOCAL_SEARCH_CRAWL_JS_ENABLED").as_deref())
+                .ok_or_else(|| "LOCAL_SEARCH_CRAWL_JS_ENABLED: expected true/false".to_owned())?;
         let rerank_url = parse_optional_origin(
             "LOCAL_SEARCH_RERANK_URL",
             get("LOCAL_SEARCH_RERANK_URL").as_deref(),
@@ -170,6 +192,8 @@ impl Config {
             enabled,
             searxng_url,
             crawl4ai_url,
+            crawl4ai_ingress_token,
+            crawl_javascript_enabled,
             rerank_url,
             searxng_timeout,
             crawl_timeout,

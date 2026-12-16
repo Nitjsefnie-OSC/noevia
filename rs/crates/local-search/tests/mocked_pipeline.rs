@@ -69,6 +69,7 @@ struct RecordedState {
     searxng_headers: Mutex<Vec<HashMap<String, String>>>,
     searxng_bodies: Mutex<Vec<String>>,
     crawl_bodies: Mutex<Vec<Value>>,
+    crawl_headers: Mutex<Vec<HashMap<String, String>>>,
     crawl_urls: Mutex<Vec<String>>,
     crawl_hits: Mutex<usize>,
     rerank_hits: Mutex<usize>,
@@ -159,10 +160,14 @@ async fn end_to_end_post_searxng_crawl4ai_rerank_and_provider_shape_parity() {
     let crawl_state = state.clone();
     let crawl4ai = spawn_router(Router::new().route(
         "/crawl",
-        post(move |raw: Bytes| {
+        post(move |headers: HeaderMap, raw: Bytes| {
             let st = crawl_state.clone();
             async move {
                 *st.crawl_hits.lock().unwrap() += 1;
+                st.crawl_headers
+                    .lock()
+                    .unwrap()
+                    .push(headers_to_map(&headers));
                 let body: Value = serde_json::from_slice(&raw).unwrap();
                 st.crawl_bodies.lock().unwrap().push(body.clone());
                 let urls: Vec<String> = body["urls"]
@@ -229,6 +234,7 @@ async fn end_to_end_post_searxng_crawl4ai_rerank_and_provider_shape_parity() {
         enabled: true,
         searxng_url: Some(searxng),
         crawl4ai_url: Some(crawl4ai),
+        crawl4ai_ingress_token: Some("ingress-shared-token-0123456789".to_owned()),
         rerank_url: Some(rerank),
         ..Config::default()
     };
@@ -292,6 +298,24 @@ async fn end_to_end_post_searxng_crawl4ai_rerank_and_provider_shape_parity() {
     assert_eq!(
         crawl_reqs[0]["browser_config"]["user_agent"].as_str(),
         Some(DEFAULT_USER_AGENT)
+    );
+    assert_eq!(
+        crawl_reqs[0]["browser_config"]["java_script_enabled"].as_bool(),
+        Some(false),
+        "JS must default OFF on crawls"
+    );
+    assert_eq!(
+        crawl_reqs[0]["browser_config"]["extra_args"],
+        json!(["--proxy-bypass-list=<-loopback>"]),
+        "Chromium must route loopback through crawl-egress proxy"
+    );
+    let crawl_hdrs = state.crawl_headers.lock().unwrap();
+    assert_eq!(
+        crawl_hdrs[0]
+            .get(local_search::CRAWL_INGRESS_TOKEN_HEADER)
+            .map(String::as_str),
+        Some("ingress-shared-token-0123456789"),
+        "shared-secret ingress header must be sent to crawl-egress"
     );
     assert_eq!(crawl_reqs[0]["crawler_config"]["follow_redirects"], false);
     assert_eq!(

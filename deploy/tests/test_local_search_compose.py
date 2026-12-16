@@ -69,6 +69,13 @@ class LocalSearchComposeTests(unittest.TestCase):
         self.assertIn('CODE_EGRESS_STATIC_PUBLIC_ANY: "1"', crawl_egress)
         self.assertIn('CODE_EGRESS_INGRESS_BIND: "crawl-egress-api"', crawl_egress)
         self.assertNotIn("0.0.0.0", crawl_egress)
+        self.assertIn("${CRAWL_INGRESS_TOKEN:?", crawl_egress)
+        self.assertIn("${CRAWL4AI_API_TOKEN:?", crawl_egress)
+        self.assertIn("${CRAWL4AI_API_TOKEN:?", crawl)
+        self.assertIn("--proxy-bypass-list=<-loopback>", crawl)
+        web = _service_block(self.compose_text, "web")
+        self.assertIn('LOCAL_SEARCH_CRAWL_JS_ENABLED: "${LOCAL_SEARCH_CRAWL_JS_ENABLED:-false}"', web)
+        self.assertIn('LOCAL_SEARCH_CRAWL4AI_INGRESS_TOKEN:', web)
 
     def test_search_egress_is_allowlist_only_and_bound_internal(self):
         search_egress = _service_block(self.compose_text, "search-egress")
