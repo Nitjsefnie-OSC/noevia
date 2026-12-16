@@ -1,8 +1,11 @@
 //! Admin-only `/api/flows/*`: the native workflows, their runs and each run's steps (flows.rs).
 //! Signed in with CSRF and Origin on every change, like the other admin routes; every change is
 //! logged with `[audit]`. With `NOEVIA_FEATURE_NATIVE_WORKFLOWS` off they answer 404.
+//!
+//! The one exception is `POST /api/flows/hooks/{id}`, a workflow's webhook: no session, the
+//! workflow's own secret as `Authorization: Bearer nwh_…`, rate limited, at most 16 KiB.
 
-use crate::flows::{Refusal, Service};
+use crate::flows::{next_after, HookRefusal, Refusal, Service};
 use crate::identity::{self, creds_of, now_ms};
 use crate::App;
 use axum::body::{to_bytes, Body};
@@ -16,9 +19,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 const MAX_BODY: usize = 128 * 1024;
+const MAX_HOOK_BODY: usize = 16 * 1024;
 
 /// The paths as routes.toml names them.
-const PATTERNS: [&str; 7] = [
+const PATTERNS: [&str; 10] = [
     "/api/flows",
     "/api/flows/runs",
     "/api/flows/runs/{runId}",
@@ -26,6 +30,9 @@ const PATTERNS: [&str; 7] = [
     "/api/flows/{id}",
     "/api/flows/{id}/enabled",
     "/api/flows/{id}/run",
+    "/api/flows/{id}/schedule",
+    "/api/flows/{id}/hook",
+    "/api/flows/hooks/{id}",
 ];
 
 pub fn owns(pattern: &str) -> bool {
@@ -41,6 +48,8 @@ pub(crate) enum Target<'a> {
     One(&'a str),
     Enabled(&'a str),
     Run(&'a str),
+    Schedule(&'a str),
+    Hook(&'a str),
 }
 
 fn id_shaped(s: &str) -> bool {
@@ -60,6 +69,8 @@ fn target(path: &str) -> Option<Target<'_>> {
         [id] if id_shaped(id) => Some(Target::One(id)),
         [id, "enabled"] if id_shaped(id) => Some(Target::Enabled(id)),
         [id, "run"] if id_shaped(id) => Some(Target::Run(id)),
+        [id, "schedule"] if id_shaped(id) => Some(Target::Schedule(id)),
+        [id, "hook"] if id_shaped(id) => Some(Target::Hook(id)),
         _ => None,
     }
 }
@@ -79,6 +90,23 @@ struct Enabled {
 struct RunRequest {
     input: HashMap<String, String>,
     timezone: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ScheduleRequest {
+    cron: Option<String>,
+    timezone: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct HookRequest {
+    input: HashMap<String, String>,
+}
+
+fn hook_id(path: &str) -> Option<&str> {
+    path.strip_prefix("/api/flows/hooks/")
+        .filter(|id| id_shaped(id))
 }
 
 fn json_resp(status: StatusCode, body: &Value) -> Response<Body> {
@@ -144,6 +172,8 @@ fn view(svc: &Service, user: &str, workflow: &Workflow) -> Value {
         "inputs": workflow.definition.inputs,
         "steps": steps,
         "templateId": workflow.template_id,
+        "schedule": workflow.schedule,
+        "hasHook": workflow.has_hook,
         "createdAt": workflow.created_at,
         "updatedAt": workflow.updated_at,
         "lastRun": last,
@@ -157,6 +187,9 @@ pub async fn serve(
     path: String,
 ) -> Response<Body> {
     let (parts, body) = req.into_parts();
+    if let Some(id) = hook_id(&path) {
+        return hook(app, &parts, body, id).await;
+    }
     let creds = creds_of(&parts);
     let layer = Arc::clone(&app.identity);
     let (gatepath, now) = (path.clone(), now_ms());
@@ -192,6 +225,84 @@ pub async fn serve(
         })
         .unwrap_or_default();
     handle(svc, &user, &parts.method, target, &query, &body)
+}
+
+/// The webhook. Nothing of the body is read before the secret has been accepted.
+async fn hook(
+    app: &Arc<App>,
+    parts: &axum::http::request::Parts,
+    body: Body,
+    id: &str,
+) -> Response<Body> {
+    let Some(svc) = app.flows.clone() else {
+        return not_found();
+    };
+    if parts.method != Method::POST {
+        return err(StatusCode::METHOD_NOT_ALLOWED, "method not allowed");
+    }
+    let secret = parts
+        .headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .unwrap_or_default()
+        .to_owned();
+    let (checker, wanted) = (Arc::clone(&svc), id.to_owned());
+    let checked =
+        tokio::task::spawn_blocking(move || checker.check_hook(&wanted, &secret, now_ms())).await;
+    let user = match checked {
+        Ok(Ok(user)) => user,
+        Ok(Err(HookRefusal::Unknown)) => return not_found(),
+        Ok(Err(HookRefusal::TooMany)) => {
+            let mut reply = err(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Too many calls. Wait a minute.",
+            );
+            reply
+                .headers_mut()
+                .insert(header::RETRY_AFTER, header::HeaderValue::from_static("60"));
+            return reply;
+        }
+        _ => return unavailable(store::Error::Unavailable),
+    };
+    let Ok(body) = to_bytes(body, MAX_HOOK_BODY).await else {
+        return err(StatusCode::PAYLOAD_TOO_LARGE, "body too large");
+    };
+    let request: HookRequest = if body.is_empty() {
+        HookRequest::default()
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(r) => r,
+            Err(_) => {
+                return err(
+                    StatusCode::BAD_REQUEST,
+                    "Send nothing, or {\"input\": {\"name\": \"text\"}}.",
+                )
+            }
+        }
+    };
+    let workflow = match svc.store.get(&user, id) {
+        Ok(Some(w)) => w,
+        Ok(None) => return not_found(),
+        Err(e) => return unavailable(e),
+    };
+    if !workflow.enabled {
+        return err(StatusCode::CONFLICT, "This workflow is switched off.");
+    }
+    eprintln!("[audit] flows.hook user_id={user} id={id}");
+    let zone = workflow.schedule.as_ref().map(|s| s.timezone.clone());
+    started(svc.start(&user, workflow, "webhook", &request.input, zone.as_deref()))
+}
+
+fn started(result: Result<String, Refusal>) -> Response<Body> {
+    match result {
+        Ok(run_id) => json_resp(StatusCode::ACCEPTED, &json!({ "runId": run_id })),
+        Err(Refusal::NotFound) => not_found(),
+        Err(Refusal::Busy) => err(StatusCode::CONFLICT, "This workflow is already running."),
+        Err(Refusal::Starting) => err(StatusCode::SERVICE_UNAVAILABLE, STARTING),
+        Err(Refusal::Invalid(message)) => err(StatusCode::BAD_REQUEST, &message),
+        Err(Refusal::Store) => unavailable(store::Error::Unavailable),
+    }
 }
 
 pub(crate) fn handle(
@@ -270,6 +381,20 @@ pub(crate) fn handle(
                 return err(StatusCode::BAD_REQUEST, "enabled boolean required");
             };
             audit(if wanted.enabled { "enable" } else { "disable" }, id);
+            // Switching on again starts from now; times that passed while off are not made up.
+            if wanted.enabled {
+                let workflow = match found(id) {
+                    Ok(w) => w,
+                    Err(r) => return *r,
+                };
+                if let Some(s) = workflow.schedule {
+                    let next = next_after(&s.cron, &s.timezone, now_ms());
+                    let kept = next.map(|at| (s.cron.as_str(), s.timezone.as_str(), at));
+                    if let Err(e) = svc.store.set_schedule(user, id, kept, now_ms()) {
+                        return unavailable(e);
+                    }
+                }
+            }
             changed(
                 svc.store.set_enabled(user, id, wanted.enabled, now_ms()),
                 json!({ "id": id, "enabled": wanted.enabled }),
@@ -289,22 +414,69 @@ pub(crate) fn handle(
                 Err(r) => return *r,
             };
             audit("run", id);
-            match svc.start(
+            started(svc.start(
                 user,
                 workflow,
                 "manual",
                 &request.input,
                 request.timezone.as_deref(),
-            ) {
-                Ok(run_id) => json_resp(StatusCode::ACCEPTED, &json!({ "runId": run_id })),
-                Err(Refusal::NotFound) => not_found(),
-                Err(Refusal::Busy) => {
-                    err(StatusCode::CONFLICT, "This workflow is already running.")
-                }
-                Err(Refusal::Starting) => err(StatusCode::SERVICE_UNAVAILABLE, STARTING),
-                Err(Refusal::Invalid(message)) => err(StatusCode::BAD_REQUEST, &message),
-                Err(Refusal::Store) => unavailable(store::Error::Unavailable),
+            ))
+        }
+        (&Method::PUT, Target::Schedule(id)) => {
+            let Ok(request) = serde_json::from_slice::<ScheduleRequest>(body) else {
+                return err(StatusCode::BAD_REQUEST, "invalid JSON body");
+            };
+            if let Err(r) = found(id) {
+                return *r;
             }
+            let refuse = |message: String| err(StatusCode::BAD_REQUEST, &message);
+            let Some(cron) = request.cron else {
+                audit("unschedule", id);
+                return changed(
+                    svc.store.set_schedule(user, id, None, now_ms()),
+                    json!({ "schedule": null }),
+                );
+            };
+            let rule = match agent_schedule::Cron::parse(&cron) {
+                Ok(rule) => rule,
+                Err(e) => return refuse(format!("That schedule does not work: {e}.")),
+            };
+            let zone = request.timezone.unwrap_or_else(|| "UTC".into());
+            if agent_schedule::parse_zone(&zone).is_none() {
+                return refuse("That time zone is not known.".into());
+            }
+            let Some(next) = next_after(rule.as_str(), &zone, now_ms()) else {
+                return refuse("That schedule never comes up.".into());
+            };
+            audit("schedule", id);
+            changed(
+                svc.store
+                    .set_schedule(user, id, Some((rule.as_str(), &zone, next)), now_ms()),
+                json!({ "schedule": {"cron": rule.as_str(), "timezone": zone, "nextRunAt": next} }),
+            )
+        }
+        (&Method::POST, Target::Hook(id)) => {
+            let secret = store::new_secret();
+            audit("hook_new", id);
+            match svc
+                .store
+                .set_hook(user, id, Some(&server_auth::js::digest(&secret)), now_ms())
+            {
+                // The only time the secret is ever sent.
+                Ok(true) => json_resp(
+                    StatusCode::CREATED,
+                    &json!({ "secret": secret, "path": format!("/api/flows/hooks/{id}") }),
+                ),
+                Ok(false) => not_found(),
+                Err(e) => unavailable(e),
+            }
+        }
+        (&Method::DELETE, Target::Hook(id)) => {
+            audit("hook_remove", id);
+            changed(
+                svc.store.set_hook(user, id, None, now_ms()),
+                json!({ "removed": true }),
+            )
         }
         (&Method::GET, Target::Runs) => {
             let workflow = query.get("flowId").map(String::as_str);

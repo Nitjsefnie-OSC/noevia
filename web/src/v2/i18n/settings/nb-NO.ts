@@ -177,7 +177,7 @@ export const NB_NO_SETTINGS: Record<SettingsKey, string> = {
   "settings.privacy.sensitive": "Når en melding ser sensitiv ut",
   "settings.privacy.sensitiveAsk": "Spør meg",
   "settings.privacy.sensitiveLocal": "Hold det lokalt",
-  "settings.privacy.needCloud": "Legg først til en sky-KI-tjeneste under Integrasjoner.",
+  "settings.privacy.needCloud": "Legg først til en sky-KI-tjeneste under Kontoer og KI.",
   "settings.privacy.organising": "Chat-organisering",
   "settings.privacy.acceptTags": "Godta foreslåtte prosjekter og merkelapper",
   "settings.privacy.acceptTagsHint": "Nye chatter blir sortert uten at du blir spurt.",

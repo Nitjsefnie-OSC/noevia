@@ -233,7 +233,7 @@ export const NB_NO_CHAT: Record<ChatKey, string> = {
   "chat.model.effortFailed": "Kunne ikke endre innsatsen.",
   "chat.model.moreInEngine": "Flere modeller …",
   "chat.model.provider": "Hvor modellen kjører",
-  "chat.model.providerHint": "Denne serveren eller en skytjeneste du la til under Integrasjoner.",
+  "chat.model.providerHint": "Denne serveren eller en skytjeneste du la til under Kontoer og KI.",
   "chat.model.thisServer": "Denne serveren",
   "chat.model.modelId": "Modellnavn",
   "chat.model.modelIdHint": "Skriv inn navnet tjenesten oppgir for modellen du vil bruke, for eksempel gpt-5.4.",

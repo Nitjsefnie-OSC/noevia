@@ -372,6 +372,9 @@ const OVERLAY_UNREADABLE: (StatusCode, &str) = (
     "the memory changes page cannot be read",
 );
 
+type LoadedView = (MemoryView, usize, bool);
+type ViewError = (StatusCode, &'static str);
+
 /// Load an account's graph root into a view (the items as the views endpoint lists them). `None`: no graph.
 /// `Some(Err(_))`: the overlay of changes is there but cannot be read whole, so nothing may be shown as active.
 fn load_view(
@@ -379,7 +382,7 @@ fn load_view(
     place: &Place<'_>,
     owner: &str,
     scope: Target,
-) -> Option<Result<(MemoryView, usize, bool), (StatusCode, &'static str)>> {
+) -> Option<Result<LoadedView, ViewError>> {
     let reader = brain.reader(place).ok()?;
     let cfg = LoadConfig {
         owner,

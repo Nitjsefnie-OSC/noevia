@@ -177,7 +177,7 @@ export const SV_SE_SETTINGS: Record<SettingsKey, string> = {
   "settings.privacy.sensitive": "När ett meddelande ser känsligt ut",
   "settings.privacy.sensitiveAsk": "Fråga mig",
   "settings.privacy.sensitiveLocal": "Behåll det lokalt",
-  "settings.privacy.needCloud": "Lägg först till en moln-AI-tjänst under Integrationer.",
+  "settings.privacy.needCloud": "Lägg först till en moln-AI-tjänst under Konton och AI.",
   "settings.privacy.organising": "Chattorganisering",
   "settings.privacy.acceptTags": "Godkänn föreslagna projekt och taggar",
   "settings.privacy.acceptTagsHint": "Nya chattar sorteras in utan att du tillfrågas.",

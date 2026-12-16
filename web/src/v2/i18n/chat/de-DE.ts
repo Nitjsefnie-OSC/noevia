@@ -233,7 +233,7 @@ export const DE_DE_CHAT: Record<ChatKey, string> = {
   "chat.model.effortFailed": "Der Aufwand konnte nicht geändert werden.",
   "chat.model.moreInEngine": "Weitere Modelle …",
   "chat.model.provider": "Wo das Modell läuft",
-  "chat.model.providerHint": "Dieser Server oder ein Cloud-Dienst, den du unter „Integrationen“ hinzugefügt hast.",
+  "chat.model.providerHint": "Dieser Server oder ein Cloud-Dienst, den du unter „Konten & KI“ hinzugefügt hast.",
   "chat.model.thisServer": "Dieser Server",
   "chat.model.modelId": "Modellname",
   "chat.model.modelIdHint": "Gib den Namen ein, den der Dienst für das gewünschte Modell dokumentiert, zum Beispiel gpt-5.4.",

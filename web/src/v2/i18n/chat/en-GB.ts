@@ -232,7 +232,7 @@ export const EN_GB_CHAT = {
   "chat.model.effortFailed": "Could not change the effort.",
   "chat.model.moreInEngine": "More models in Models…",
   "chat.model.provider": "Where the model runs",
-  "chat.model.providerHint": "This server, or a cloud service you added under Integrations.",
+  "chat.model.providerHint": "This server, or a cloud service you added under Accounts & AI.",
   "chat.model.thisServer": "This server",
   "chat.model.modelId": "Model name",
   "chat.model.modelIdHint": "Type the name the service documents for the model you want, for example gpt-5.4.",
