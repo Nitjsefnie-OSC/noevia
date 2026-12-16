@@ -9,7 +9,7 @@ import '../i18n/chat';
 import { t } from '../i18n';
 
 /** One file saved for the next message: the name it was stored under, where, and its picture id when it is one. */
-export interface Attached { name: string; path: string; image: boolean; assetId?: string }
+export interface Attached { name: string; path: string; image: boolean; assetId?: string; previewUrl?: string }
 
 /** Why this file cannot be attached, in words for a person, or null. An empty file has nothing to read. */
 export function attachIssue(file: { name: string; size: number }): string | null {
@@ -19,6 +19,26 @@ export function attachIssue(file: { name: string; size: number }): string | null
 
 const IMAGE_NAME = /\.(png|jpe?g|gif|webp|bmp|avif|heic|heif)$/i;
 export const looksLikeImage = (file: { name: string; type?: string }): boolean => /^image\//i.test(file.type || '') || IMAGE_NAME.test(file.name);
+
+const SAFE_PREVIEW_MIMES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/bmp', 'image/avif']);
+const EXT_TO_PREVIEW_MIME: Record<string, string> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  bmp: 'image/bmp',
+  avif: 'image/avif',
+};
+
+/** Safe raster `data:` URL for a composer image thumbnail (compatible with `img-src 'self' data:` CSP; never SVG). */
+export function imagePreviewDataUrl(file: { name: string; type?: string }, dataBase64: string): string | undefined {
+  if (!dataBase64) return undefined;
+  const rawType = (file.type || '').split(';')[0].trim().toLowerCase();
+  const ext = (file.name.split('.').pop() || '').toLowerCase();
+  const mime = SAFE_PREVIEW_MIMES.has(rawType) ? rawType : EXT_TO_PREVIEW_MIME[ext];
+  return mime ? `data:${mime};base64,${dataBase64}` : undefined;
+}
 
 /** A picture pasted from the clipboard is always called "image.png"; give it a name that tells two of them apart. */
 export function pastedName(file: { name: string; type?: string }, now: Date = new Date()): string {

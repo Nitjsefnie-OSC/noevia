@@ -168,8 +168,11 @@ test('attach button: the picked files are uploaded to the chat\'s own storage, b
     assert.deepEqual(log.contexts, ['c1'], 'one storage for the chat');
     assert.deepEqual(log.uploads.map((u) => [u.id, u.name]), [['ctx-c1', 'menu.md'], ['ctx-c1', 'plan.png']]);
     assert.equal(Buffer.from(log.uploads[0].base64, 'base64').toString(), 'hello');
-    const chips = qa('[aria-label="Files attached to your message"] li').map((li) => li.querySelector('.truncate').textContent);
+    const chips = qa('[aria-label="Files attached to your message"] li').map((li) => li.querySelector('.truncate')?.textContent ?? li.querySelector('img')?.getAttribute('alt'));
     assert.deepEqual(chips, ['menu.md', 'plan.png']);
+    const thumb = q('[data-testid="composer-image-thumb"] img');
+    assert.ok(thumb, 'attached image renders as a composer thumbnail');
+    assert.match(thumb.getAttribute('src') || '', /^data:image\/png;base64,/);
     assert.match(q('body').textContent, /Saved with this chat/);
     assert.equal(q('[aria-label="Adding files"]'), null, 'progress lines go away once the files are chips');
   });
@@ -354,4 +357,42 @@ test('sent messages show their files as chips; the chat screen wires attach, dro
   const composer = fs.readFileSync(path.join(ROOT, 'src/v2/components/Composer.tsx'), 'utf8');
   assert.doesNotMatch(composer, /Attach files in the classic/);
   assert.match(composer, /chat\.composer\.attach/);
+});
+
+test('imagePreviewDataUrl builds safe raster data URIs and ComposerChips renders an image thumbnail with remove button', async () => {
+  await withDom(async (ctx) => {
+    const { React, load, mount, q, qa, click } = ctx;
+    const attach = await load('/src/v2/lib/chat-attach.ts');
+    const { ComposerChips } = await load('/src/v2/components/AttachmentChips.tsx');
+
+    assert.equal(
+      attach.imagePreviewDataUrl({ name: 'red.png', type: 'image/png' }, 'iVBORw0KGgo='),
+      'data:image/png;base64,iVBORw0KGgo='
+    );
+    assert.equal(
+      attach.imagePreviewDataUrl({ name: 'photo.jpg', type: '' }, '/9j/4AAQ'),
+      'data:image/jpeg;base64,/9j/4AAQ'
+    );
+    assert.equal(attach.imagePreviewDataUrl({ name: 'icon.svg', type: 'image/svg+xml' }, 'PHN2Zz4='), undefined);
+    assert.equal(attach.imagePreviewDataUrl({ name: 'data.csv', type: 'text/csv' }, 'YSxi'), undefined);
+    assert.equal(attach.imagePreviewDataUrl({ name: 'empty.png', type: 'image/png' }, ''), undefined);
+
+    const removed = [];
+    const previewUrl = attach.imagePreviewDataUrl({ name: 'red.png', type: 'image/png' }, 'iVBORw0KGgo=');
+    await mount(React.createElement(ComposerChips, {
+      items: [
+        { name: 'red.png', path: 'red.png', image: true, assetId: 'a1', previewUrl },
+        { name: 'notes.csv', path: 'notes.csv', image: false },
+      ],
+      inProject: false,
+      onRemove: (name) => removed.push(name),
+    }));
+    const thumb = q('[data-testid="composer-image-thumb"] img');
+    assert.ok(thumb, 'image attachment renders a thumbnail <img>');
+    assert.equal(thumb.getAttribute('src'), previewUrl);
+    assert.equal(thumb.getAttribute('alt'), 'red.png');
+    assert.equal(qa('li').length, 2, 'image thumbnail + non-image pill both render');
+    await click(q('[data-testid="composer-image-thumb"] button'));
+    assert.deepEqual(removed, ['red.png']);
+  });
 });
