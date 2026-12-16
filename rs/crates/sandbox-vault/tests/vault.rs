@@ -226,6 +226,11 @@ fn one_click_undo_answers_a_key_the_same_way_even_after_a_restart() {
     let mut vault = sandbox.vault();
     let shas = two_changes(&sandbox, &mut vault);
     let (head, second) = (&shas[0], &shas[1]);
+    // The vault holds the length of a key itself, whatever the server in front lets through.
+    assert!(matches!(
+        vault.revert("t", second, head, "key-001"),
+        Err(Error::KeyReused)
+    ));
     let done = vault.revert("t", second, head, "key-0001").unwrap();
     assert!(!sandbox.tool("t").join("b").exists());
     assert_eq!(done.head, done.revert_sha);
@@ -249,6 +254,17 @@ fn one_click_undo_answers_a_key_the_same_way_even_after_a_restart() {
     assert!(matches!(
         vault.revert("t", head, head, "key-0003"),
         Err(Error::HeadMoved)
+    ));
+    // A key names one undo in the whole vault, not one per tool.
+    for text in ["1", "2"] {
+        sandbox.write("u", "a", text);
+        sandbox.write("u", ".reason", text);
+        vault.pass();
+    }
+    let newest = vault.history("u", None, 30).unwrap().commits.remove(0).sha;
+    assert!(matches!(
+        vault.revert("u", &newest, &newest, "key-0001"),
+        Err(Error::KeyReused)
     ));
     assert!(matches!(
         vault.revert("t", &shas[2], &done.head, "key-0004"),

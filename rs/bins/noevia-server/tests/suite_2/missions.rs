@@ -90,12 +90,15 @@ async fn keeper() -> (String, Claim) {
     (url, claim)
 }
 
-/// The run began before the stand-in's letters (they are stamped 2).
-fn mark_started(dir: &std::path::Path, run: &str) {
+/// When the run began, beside the stand-in's letters (they are stamped 2).
+fn mark_started(dir: &std::path::Path, run: &str, at: i64) {
     let db = server_store::rusqlite::Connection::open(dir.join("agents.db")).unwrap();
     db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
     let changed = db
-        .execute("UPDATE runs SET started_at=1 WHERE id=?1", [run])
+        .execute(
+            "UPDATE runs SET started_at=?1 WHERE id=?2",
+            server_store::rusqlite::params![at, run],
+        )
         .unwrap();
     assert_eq!(changed, 1);
 }
@@ -160,6 +163,19 @@ async fn only_an_admins_browser_session_reaches_missions_and_a_reply_lands_once(
         (status, body["code"].as_str()),
         (409, Some("not_repliable"))
     );
+    let unknown = r#"{"text":"x","key":"reply-0008"}"#;
+    let (status, _) = call(
+        addr,
+        "POST",
+        "/api/missions/letters/l9/reply",
+        ADMIN,
+        unknown,
+    )
+    .await;
+    assert_eq!(
+        status, 404,
+        "an unknown letter, whatever the account may do"
+    );
 
     let (status, _) = call(
         addr,
@@ -213,7 +229,7 @@ async fn only_an_admins_browser_session_reaches_missions_and_a_reply_lands_once(
 
     // The claim names a run of this person's that is not the sandbox agent's: not steered.
     claim.lock().unwrap().clone_from(&run);
-    mark_started(dir.path(), &run);
+    mark_started(dir.path(), &run, 1);
     let other = json!({"text": "And by date", "key": "reply-0002"}).to_string();
     let (status, body) = call(addr, "POST", reply, ADMIN, &other).await;
     // It asks for a new task instead, which waits for the one still going.
@@ -228,7 +244,16 @@ async fn only_an_admins_browser_session_reaches_missions_and_a_reply_lands_once(
     let mut task: Value = serde_json::from_slice(&std::fs::read(&spec).unwrap()).unwrap();
     task["harness"] = json!("hermes");
     std::fs::write(&spec, task.to_string()).unwrap();
-    mark_started(dir.path(), &run);
+    // A run that began after the letter cannot be the one that wrote it.
+    mark_started(dir.path(), &run, 5);
+    let late = json!({"text": "Sort by name", "key": "reply-0004"}).to_string();
+    let (status, body) = call(addr, "POST", reply, ADMIN, &late).await;
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (409, Some("busy")),
+        "{body}"
+    );
+    mark_started(dir.path(), &run, 1);
     let second = json!({"text": "Sort by size", "key": "reply-0003"}).to_string();
     let (status, sent) = call(addr, "POST", reply, ADMIN, &second).await;
     assert_eq!(status, 202, "{sent}");
