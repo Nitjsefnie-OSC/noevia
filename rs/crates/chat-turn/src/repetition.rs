@@ -77,7 +77,7 @@ fn is_primitive_period(unit: &[char]) -> bool {
     let p = unit.len();
     let mut d = 1usize;
     while d * 2 <= p {
-        if p % d == 0 {
+        if p.is_multiple_of(d) {
             if let Some(sub) = unit.get(..d) {
                 if unit.chunks_exact(d).all(|chunk| chunk == sub) {
                     return false;
