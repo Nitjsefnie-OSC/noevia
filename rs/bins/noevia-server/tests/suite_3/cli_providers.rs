@@ -1330,7 +1330,7 @@ async fn a_codex_subscription_shows_its_row_and_runs_a_turn() {
     assert_eq!(r.status, 400, "not signed in: {}", r.body);
 
     let r = call(on, "POST", "/api/cli-providers/codex/login", MEMBER, "").await;
-    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.status, 201, "{}", r.body);
     // The fake's browser step: approve the device code.
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     let home = loop {
@@ -1341,7 +1341,10 @@ async fn a_codex_subscription_shows_its_row_and_runs_a_turn() {
         if let Some(home) = found {
             break home;
         }
-        assert!(std::time::Instant::now() < deadline, "codex login did not start");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "codex login did not start"
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
     std::fs::write(home.join("approve"), b"").unwrap();
