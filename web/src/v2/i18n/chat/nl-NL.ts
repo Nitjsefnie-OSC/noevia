@@ -208,6 +208,7 @@ export const NL_NL_CHAT: Record<ChatKey, string> = {
   "chat.model.roles": "Rollen",
   "chat.model.cloud": "Cloud",
   "chat.model.cloudNote": "Verstuurd naar een externe dienst. Dagboek en herinneringen staan uit voor deze chat.",
+  "chat.model.claudeNote": "Elk bericht begint opnieuw: Claude ziet alleen wat je nu typt, niet eerdere berichten of bestanden. Het gebruikt je Claude-abonnement.",
   "chat.cloud.brainOff": "Hersencontext stond uit voor dit antwoord (cloudmodel).",
   "chat.model.role.fast": "Snel",
   "chat.model.role.smart": "Slim",

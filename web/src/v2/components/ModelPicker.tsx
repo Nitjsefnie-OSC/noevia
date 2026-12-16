@@ -15,7 +15,7 @@ import { displayNamer, modelDisplayName } from '../../shared/model-display-name'
 import type { InstalledModel, Project, Provider } from '../../shared/types';
 import { plainError } from '../lib/errors';
 import { engineHostName } from '../lib/machines-view';
-import { PICK_WORDS, activeProviderId, contextChoiceOffered, machineModels, modelSource } from '../lib/model-pick';
+import { CLAUDE_CLI, PICK_WORDS, activeProviderId, contextChoiceOffered, machineModels, modelSource, providerPatch } from '../lib/model-pick';
 import { AUTO_CHOICE, chipName, modelChoice, roleChoice, type ChatModelChoice } from '../lib/chat-model-choice';
 import { AccountModels, ContextChoice, HostedModel, MachineModelRows, ProviderChoice } from './ModelSources';
 import { MODEL_SEARCH_MIN, ModelBadges, ModelSearch, TierGroups, useParamsText } from './ModelTierRows';
@@ -247,7 +247,7 @@ function PickerList({ project, chatModel, onDone }: { project: Project | null; c
   };
   const canEffort = !!project || !!effort?.admin;
   const labelFor = displayNamer(models?.map((m) => m.name) ?? []);
-  const projectName = project && project.routing === 'manual' && project.model ? labelFor(project.model) : t('chat.model.auto');
+  const projectName = project?.provider === CLAUDE_CLI ? 'Claude' : project && project.routing === 'manual' && project.model ? labelFor(project.model) : t('chat.model.auto');
 
   // The project's own controls: what is saved to the project. In a project chat with its own choice they sit under "Project default".
   const controls = (
@@ -255,7 +255,8 @@ function PickerList({ project, chatModel, onDone }: { project: Project | null; c
       {!project && (perChat
         ? <p className="px-2 pt-1 pb-2 text-xs text-fg-muted">{t('chat.model.thisChat')}</p>
         : <p className="px-2 pt-1 pb-2 text-xs text-fg-subtle">{t('chat.model.freeChats')}</p>)}
-      {project && <ProviderChoice providers={providers} value={providerId} busy={busy} engineHost={engineHost} onPick={(id) => void save({ provider: id }, false)} />}
+      {project && <ProviderChoice providers={providers} value={providerId} busy={busy} engineHost={engineHost} onPick={(id) => void save(providerPatch(providers, id, source), false)} />}
+      {project && source === 'claude' && <p data-claude-note className="px-2 pb-2 text-xs text-fg-muted">{t('chat.model.claudeNote')}</p>}
       {!perChat && <button type="button" disabled={!project || busy} onClick={() => void pickModel(null)} className="flex items-start gap-3 rounded-md px-2 py-2 text-left hover:bg-hover disabled:hover:bg-transparent">
         <span className="flex-1">
           <span className="block text-sm text-fg">{t('chat.model.auto')}</span>
@@ -285,15 +286,17 @@ function PickerList({ project, chatModel, onDone }: { project: Project | null; c
       )}
       {project && source === 'local' && <MachineModelRows rows={otherMachines} project={project} busy={busy} onPick={(m) => void save({ routing: 'manual', model: m }, true)} />}
       {project && offerContext && <ContextChoice project={project} auto={auto} busy={busy} onPick={(v) => void save({ contextProfile: v }, false)} />}
-      <div className="my-1 h-px bg-border" />
-      <div className="px-2 pt-1 pb-1 text-xs text-fg-subtle">{project ? t('chat.model.effort') : t('chat.model.effortDefault')}</div>
-      {EFFORTS.map((e) => (
-        <button key={e.id} type="button" disabled={!canEffort} onClick={() => void pickEffort(e.id)} className="flex h-row items-center gap-2 rounded-md px-2 text-left text-sm hover:bg-hover disabled:text-fg-subtle disabled:hover:bg-transparent">
-          <span className="flex-1">{t(e.label)} <span className="text-xs text-fg-subtle">· {t(e.hint)}</span></span>
-          {effort?.value === e.id && <Check className="size-4 text-brand" />}
-        </button>
-      ))}
-      {effortFailed && <p role="alert" className="px-2 py-1 text-xs text-danger">{t('chat.model.effortLoadError')}</p>}
+      {source !== 'claude' && <>
+        <div className="my-1 h-px bg-border" />
+        <div className="px-2 pt-1 pb-1 text-xs text-fg-subtle">{project ? t('chat.model.effort') : t('chat.model.effortDefault')}</div>
+        {EFFORTS.map((e) => (
+          <button key={e.id} type="button" disabled={!canEffort} onClick={() => void pickEffort(e.id)} className="flex h-row items-center gap-2 rounded-md px-2 text-left text-sm hover:bg-hover disabled:text-fg-subtle disabled:hover:bg-transparent">
+            <span className="flex-1">{t(e.label)} <span className="text-xs text-fg-subtle">· {t(e.hint)}</span></span>
+            {effort?.value === e.id && <Check className="size-4 text-brand" />}
+          </button>
+        ))}
+        {effortFailed && <p role="alert" className="px-2 py-1 text-xs text-danger">{t('chat.model.effortLoadError')}</p>}
+      </>}
       {error && <p role="alert" className="px-2 py-1 text-xs text-danger">{error}</p>}
       <div className="my-1 h-px bg-border" />
       <button type="button" onClick={() => { onDone(); go('engine'); }} className="flex h-row items-center rounded-md px-2 text-sm text-fg-muted hover:bg-hover hover:text-fg">{t('chat.model.moreInEngine')}</button>
@@ -345,9 +348,10 @@ export function ModelPicker({ project = null, chatModel, className }: { project?
   const shown = heldGone ? { routing: 'auto' as const } : held;
   // A project chat that holds its own choice shows it, flagged as "this chat"; one that holds none shows what its project resolves to, as before.
   const own = !!project && !!shown;
+  const onClaude = !own && project?.provider === CLAUDE_CLI;
   const name = perChat || own ? chipName(shown, t('chat.model.auto'), (m) => (isCloudModel(m) ? cloudModelName(m) : modelDisplayName(m)))
-    : project && project.routing === 'manual' && project.model ? modelDisplayName(project.model) : t('chat.model.auto');
-  const effort = project?.reasoningEffort === 'low' ? t('chat.model.effort.low') : project?.reasoningEffort === 'high' ? t('chat.model.effort.high') : '';
+    : onClaude ? 'Claude' : project && project.routing === 'manual' && project.model ? modelDisplayName(project.model) : t('chat.model.auto');
+  const effort = onClaude ? '' : project?.reasoningEffort === 'low' ? t('chat.model.effort.low') : project?.reasoningEffort === 'high' ? t('chat.model.effort.high') : '';
   const label = own ? (effort ? t('chat.model.ariaThisChatEffort', { name, effort }) : t('chat.model.ariaThisChat', { name }))
     : effort ? t('chat.model.ariaEffort', { name, effort }) : t('chat.model.aria', { name });
   const trigger = (

@@ -208,6 +208,7 @@ export const SV_SE_CHAT: Record<ChatKey, string> = {
   "chat.model.roles": "Roller",
   "chat.model.cloud": "Moln",
   "chat.model.cloudNote": "Skickas till en extern tjänst. Dagbok och minnen är av för den här chatten.",
+  "chat.model.claudeNote": "Varje meddelande börjar om: Claude ser bara det du skriver nu, inte tidigare meddelanden eller filer. Det använder din Claude-prenumeration.",
   "chat.cloud.brainOff": "Hjärnkontexten var av för det här svaret (molnmodell).",
   "chat.model.role.fast": "Snabb",
   "chat.model.role.smart": "Smart",
