@@ -2,6 +2,7 @@
 //!
 //! - [`definition`]: what a workflow is, and every check made before it is saved;
 //! - [`template`]: `{{input.x}}`, `{{steps.id}}` and `{{today}}` inside a step's text;
+//! - [`draft`]: a workflow written from a person's words, and everywhere it would send things;
 //! - [`runner`]: runs the steps in order through [`runner::Ports`] (the server supplies the model,
 //!   the public web, the status check and the feed), with timeouts, retries and cancel;
 //! - [`store`]: the SQLite file `workflows.db`.
@@ -10,6 +11,7 @@
 //! definition holds no secrets.
 
 pub mod definition;
+pub mod draft;
 pub mod runner;
 pub mod store;
 pub mod template;

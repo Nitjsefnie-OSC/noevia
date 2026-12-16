@@ -595,7 +595,7 @@ const CONVERTED = [
   { file: 'surfaces/Workflows.tsx' },
   { file: 'surfaces/Missions.tsx' }, { file: 'surfaces/MissionsDrawer.tsx' },
   { file: 'surfaces/NativeWorkflows.tsx' }, { file: 'surfaces/NativeWorkflowTriggers.tsx' },
-  { file: 'surfaces/NativeWorkflowStarters.tsx' }, { file: 'data/flow-starters.ts' }, { file: 'surfaces/native-workflow-error.ts' },
+  { file: 'surfaces/NativeWorkflowStarters.tsx' }, { file: 'surfaces/NativeWorkflowDraft.tsx' }, { file: 'data/flow-starters.ts' }, { file: 'surfaces/native-workflow-error.ts' },
 ];
 
 test('converted files hold no English sentence in JSX text, text attributes, status setters or plainError fallbacks (the rule behind phases B and C)', () => {

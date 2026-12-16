@@ -5,7 +5,7 @@
 //! The one exception is `POST /api/flows/hooks/{id}`, a workflow's webhook: no session, the
 //! workflow's own secret as `Authorization: Bearer nwh_…`, rate limited, at most 16 KiB.
 
-use crate::flows::{next_after, HookRefusal, Refusal, Service};
+use crate::flows::{next_after, HookRefusal, NoDraft, Refusal, Service};
 use crate::identity::{self, creds_of, now_ms};
 use crate::App;
 use axum::body::{to_bytes, Body};
@@ -26,8 +26,10 @@ const NEEDS_DEFAULTS: &str =
     "A timetable has nobody to ask: give every input a default value first.";
 
 /// The paths as routes.toml names them.
-const PATTERNS: [&str; 10] = [
+const PATTERNS: [&str; 12] = [
     "/api/flows",
+    "/api/flows/draft",
+    "/api/flows/dry-run",
     "/api/flows/runs",
     "/api/flows/runs/{runId}",
     "/api/flows/runs/{runId}/cancel",
@@ -46,6 +48,8 @@ pub fn owns(pattern: &str) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Target<'a> {
     All,
+    Draft,
+    DryRun,
     Runs,
     OneRun(&'a str),
     CancelRun(&'a str),
@@ -67,6 +71,8 @@ fn target(path: &str) -> Option<Target<'_>> {
     let rest = path.strip_prefix("/api/flows/")?;
     let parts: Vec<&str> = rest.split('/').collect();
     match parts.as_slice() {
+        ["draft"] => Some(Target::Draft),
+        ["dry-run"] => Some(Target::DryRun),
         ["runs"] => Some(Target::Runs),
         ["runs", run] if id_shaped(run) => Some(Target::OneRun(run)),
         ["runs", run, "cancel"] if id_shaped(run) => Some(Target::CancelRun(run)),
@@ -92,6 +98,20 @@ struct Enabled {
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct RunRequest {
+    input: HashMap<String, String>,
+    timezone: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct DraftRequest {
+    description: String,
+    timezone: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct DryRunRequest {
+    definition: Value,
+    #[serde(default)]
     input: HashMap<String, String>,
     timezone: Option<String>,
 }
@@ -228,7 +248,58 @@ pub async fn serve(
                 .collect()
         })
         .unwrap_or_default();
-    handle(svc, &user, &parts.method, target, &query, &body)
+    if matches!(target, Target::Draft | Target::DryRun) {
+        if parts.method != Method::POST {
+            return err(StatusCode::METHOD_NOT_ALLOWED, "method not allowed");
+        }
+        return write_or_try(&svc, &user, target, &body).await;
+    }
+    handle(&svc, &user, &parts.method, target, &query, &body)
+}
+
+/// The two calls that wait on the model. Neither saves anything; the words sent are not logged.
+pub(crate) async fn write_or_try(
+    svc: &Arc<Service>,
+    user: &str,
+    target: Target<'_>,
+    body: &[u8],
+) -> Response<Body> {
+    let result = if target == Target::Draft {
+        let Ok(request) = serde_json::from_slice::<DraftRequest>(body) else {
+            return err(StatusCode::BAD_REQUEST, "Say what it should do.");
+        };
+        eprintln!("[audit] flows.draft user_id={user}");
+        svc.draft(user, &request.description, request.timezone.as_deref())
+            .await
+    } else {
+        let Ok(request) = serde_json::from_slice::<DryRunRequest>(body) else {
+            return err(StatusCode::BAD_REQUEST, "Send a workflow definition.");
+        };
+        let Ok(definition) = serde_json::from_value::<Definition>(request.definition) else {
+            return err(
+                StatusCode::BAD_REQUEST,
+                "The workflow has a missing or unknown setting.",
+            );
+        };
+        eprintln!("[audit] flows.dryrun user_id={user}");
+        svc.dry_run(
+            user,
+            &definition,
+            &request.input,
+            request.timezone.as_deref(),
+        )
+        .await
+    };
+    match result {
+        Ok(view) => json_resp(StatusCode::OK, &view),
+        Err(NoDraft::Busy) => err(
+            StatusCode::CONFLICT,
+            "Noevia is already writing or trying a workflow. Wait for it to finish.",
+        ),
+        Err(NoDraft::Invalid(message)) => err(StatusCode::BAD_REQUEST, &message),
+        Err(NoDraft::Unavailable(message)) => err(StatusCode::SERVICE_UNAVAILABLE, &message),
+        Err(NoDraft::Unusable(message)) => err(StatusCode::UNPROCESSABLE_ENTITY, &message),
+    }
 }
 
 /// The webhook. Nothing of the body is read before the secret has been accepted.
@@ -595,6 +666,8 @@ mod tests {
         let id = "0123456789abcdef0123456789abcdef";
         assert_eq!(target("/api/flows"), Some(Target::All));
         assert_eq!(target("/api/flows/runs"), Some(Target::Runs));
+        assert_eq!(target("/api/flows/draft"), Some(Target::Draft));
+        assert_eq!(target("/api/flows/dry-run"), Some(Target::DryRun));
         assert_eq!(
             target(&format!("/api/flows/{id}/run")),
             Some(Target::Run(id))

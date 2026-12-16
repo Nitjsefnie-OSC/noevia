@@ -9,7 +9,8 @@ import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Textarea } from '../components/ui/textarea';
 import { Switch } from '../components/ui/switch';
-import { FlowTriggers } from './NativeWorkflowTriggers';
+import { FlowTriggers, describeCron } from './NativeWorkflowTriggers';
+import { FlowDraftDialog } from './NativeWorkflowDraft';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '../components/ui/alert-dialog';
 import {
@@ -24,7 +25,9 @@ import {
   runFlow,
   saveFlow,
   setFlowEnabled,
+  setFlowSchedule,
   type Flow,
+  type FlowDraft,
   type FlowRun,
   type FlowRunState,
   type FlowStepRun,
@@ -82,7 +85,7 @@ function StateIcon({ state }: { state: FlowRunState | FlowStepState }) {
 
 // The server's sentences are shown as they come; the browser's own ("Failed to fetch", "HTTP 502") are not.
 /** One opening of the editor. `token` ties a late answer to the editor that asked, `was` is what would be lost. */
-type Editing = { token: number; id: string | null; text: string; was: string; error: string; busy: boolean; discarding: boolean };
+type Editing = { token: number; id: string | null; text: string; was: string; error: string; busy: boolean; discarding: boolean; schedule?: FlowDraft['schedule'] };
 
 /** The Workflows page when Noevia runs its workflows itself (`nativeWorkflows`). */
 export function NativeWorkflowsSurface() {
@@ -99,6 +102,7 @@ export function NativeWorkflowsSurface() {
   const [deleting, setDeleting] = useState<Flow | null>(null);
   const [timing, setTiming] = useState<string | null>(null);
   const [starters, setStarters] = useState(false);
+  const [describing, setDescribing] = useState(false);
   const [confirmStop, setConfirmStop] = useState<FlowRun | null>(null);
   const [stopping, setStopping] = useState<ReadonlySet<string>>(new Set());
   const stopAsked = useRef(new Set<string>());
@@ -244,6 +248,14 @@ export function NativeWorkflowsSurface() {
     }
   };
 
+  /** A draft taken to the editor: it stays unsaved, with its timetable. */
+  const editDraft = (draft: FlowDraft) => {
+    const text = JSON.stringify(draft.definition, null, 2);
+    setDescribing(false);
+    // `was` differs, so leaving asks first: the draft would be lost.
+    setEditing({ token: ++editorSeq.current, id: null, text, was: '', error: '', busy: false, discarding: false, schedule: draft.schedule });
+  };
+
   const save = async () => {
     if (!editing || editing.busy) return;
     const { token, id, text } = editing;
@@ -257,7 +269,15 @@ export function NativeWorkflowsSurface() {
     patchEditor(token, { busy: true, error: '', discarding: false });
     try {
       if (id) await saveFlow(id, definition);
-      else await createFlow(definition);
+      else {
+        const created = await createFlow(definition);
+        const timetable = editing.schedule;
+        if (timetable) {
+          // The workflow is saved either way; say so if its timetable was not.
+          await setFlowSchedule(created, timetable.cron, timetable.timezone)
+            .catch((err: unknown) => setNotice({ tone: 'error', text: message(err) }));
+        }
+      }
       setEditing((open) => (open?.token === token ? null : open));
       reload();
     } catch (err) {
@@ -304,7 +324,7 @@ export function NativeWorkflowsSurface() {
           <Button variant="ghost" disabled={!flows} onClick={() => setStarters(true)} data-flows-starters-open>
             {t('agents.flows.starter.open')}
           </Button>
-          <Button variant="secondary" disabled={!flows} onClick={() => void edit(null)} data-flows-new>
+          <Button variant="secondary" disabled={!flows} onClick={() => { setNotice(null); setDescribing(true); }} data-flows-new>
             <Plus aria-hidden="true" /> {t('agents.flows.new')}
           </Button>
         </div>
@@ -504,6 +524,21 @@ export function NativeWorkflowsSurface() {
         />
       )}
 
+      {describing && (
+        <FlowDraftDialog
+          onClose={() => setDescribing(false)}
+          onWrite={() => { setDescribing(false); void edit(null); }}
+          onEdit={editDraft}
+          onSaved={(name, problem) => {
+            setDescribing(false);
+            setNotice(problem
+              ? { tone: 'error', text: t('agents.flows.review.savedNoTimetable', { name, why: problem }) }
+              : { tone: 'info', text: t('agents.flows.review.saved', { name }) });
+            reload();
+          }}
+        />
+      )}
+
       <Dialog open={editing !== null} onOpenChange={(open) => { if (!open) closeEditor(); }}>
         <DialogContent className="max-h-dvh overflow-y-auto" data-flows-editor>
           <DialogHeader>
@@ -519,6 +554,11 @@ export function NativeWorkflowsSurface() {
             readOnly={editing?.busy}
             onChange={(e) => editing && patchEditor(editing.token, { text: e.target.value, discarding: false })}
           />
+          {editing?.schedule && (
+            <p className="text-sm text-fg-muted" data-flows-editor-timetable>
+              {t('agents.flows.review.editorTimetable', { when: describeCron(editing.schedule.cron) })}
+            </p>
+          )}
           {editing?.error && <p role="alert" className="text-sm text-danger" data-flows-editor-error>{editing.error}</p>}
           {editing?.discarding ? (
             <DialogFooter className="flex-wrap items-center">

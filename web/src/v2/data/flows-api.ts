@@ -50,8 +50,8 @@ export class FlowsApiError extends Error {
   }
 }
 
-async function flowsFetch<T>(path: string, method = 'GET', json?: unknown): Promise<T> {
-  const init: RequestInit = { method };
+async function flowsFetch<T>(path: string, method = 'GET', json?: unknown, signal?: AbortSignal): Promise<T> {
+  const init: RequestInit = { method, signal };
   if (json !== undefined) {
     init.headers = { 'Content-Type': 'application/json' };
     init.body = JSON.stringify(json);
@@ -85,8 +85,8 @@ export async function readFlowDefinition(id: string): Promise<unknown> {
   return (await flowsFetch<{ definition: unknown }>(one(id))).definition;
 }
 
-export async function createFlow(definition: unknown): Promise<void> {
-  await flowsFetch('/api/flows', 'POST', { definition });
+export async function createFlow(definition: unknown): Promise<string> {
+  return (await flowsFetch<{ id: string }>('/api/flows', 'POST', { definition })).id;
 }
 
 export async function saveFlow(id: string, definition: unknown): Promise<void> {
@@ -123,4 +123,69 @@ export async function removeFlowHook(id: string): Promise<void> {
 
 export async function cancelFlowRun(runId: string): Promise<void> {
   await flowsFetch(`${oneRun(runId)}/cancel`, 'POST', {});
+}
+
+export interface FlowStepDefinition {
+  id: string;
+  name: string;
+  kind: string;
+  prompt?: string;
+  title?: string;
+  method?: 'GET' | 'POST';
+  url?: string;
+  op?: string;
+  when?: { step: string; is: boolean };
+}
+
+export interface FlowDefinition {
+  name: string;
+  description?: string;
+  inputs?: FlowInput[];
+  steps: FlowStepDefinition[];
+}
+
+export type FlowSent = { kind: 'input' | 'step'; name: string } | { kind: 'today' };
+
+/** One web request the workflow can make, as the server reads it from the definition. */
+export interface FlowOutbound {
+  step: string;
+  name: string;
+  method: 'GET' | 'POST';
+  url: string;
+  body: string;
+  destination: { kind: 'host'; host: string } | { kind: 'input'; name: string; label: string; default: string } | { kind: 'decided' };
+  sends: FlowSent[];
+  /** False when the person's own words do not hold the host. */
+  named: boolean;
+}
+
+export interface FlowDraft {
+  definition: FlowDefinition;
+  schedule: { cron: string; timezone: string; nextRunAt: number } | null;
+  outbound: FlowOutbound[];
+}
+
+export interface FlowDryStep {
+  stepId: string;
+  name: string;
+  kind: string;
+  state: FlowStepState;
+  error: string | null;
+  output?: string | null;
+  /** A web request that was only described. */
+  request?: { method: string; url: string; body: string };
+  /** Built from a web answer the dry run did not fetch. */
+  needsWeb?: boolean;
+}
+
+export interface FlowDryRun { state: FlowRunState; error: string | null; steps: FlowDryStep[] }
+
+/** The local model writes a workflow from plain words. Nothing is saved. */
+export async function draftFlow(description: string, timezone: string, signal?: AbortSignal): Promise<FlowDraft> {
+  return flowsFetch('/api/flows/draft', 'POST', { description, timezone }, signal);
+}
+
+/** Tries a definition: nothing is sent, posted or kept. */
+export async function dryRunFlow(definition: unknown, input: Record<string, string>, timezone: string, signal?: AbortSignal): Promise<FlowDryRun> {
+  return flowsFetch('/api/flows/dry-run', 'POST', { definition, input, timezone }, signal);
 }

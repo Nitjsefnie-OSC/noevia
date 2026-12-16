@@ -722,3 +722,79 @@ async fn switching_back_on_drops_a_timetable_that_has_nobody_to_ask() {
     let (_, view) = send(addr, "GET", &item, Some(ADMIN), None, true).await;
     assert!(view["schedule"].is_null(), "{view}");
 }
+
+#[tokio::test]
+async fn drafting_and_dry_runs_are_admin_only_and_keep_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path());
+    let addr = front(dir.path(), Some("1")).await;
+    let ask = json!({"description": "Say hello each morning"});
+    let attempt = definition();
+
+    for (path, body) in [("/api/flows/draft", &ask), ("/api/flows/dry-run", &attempt)] {
+        for (cookie, csrf, status) in [
+            (None, true, 401),
+            (Some(MEMBER), true, 403),
+            (Some(ADMIN), false, 403),
+        ] {
+            assert_eq!(
+                send(addr, "POST", path, cookie, Some(body), csrf).await.0,
+                status,
+                "{path}"
+            );
+        }
+        assert_eq!(
+            send(addr, "GET", path, Some(ADMIN), None, true).await.0,
+            405,
+            "{path}"
+        );
+        assert_eq!(
+            send(
+                addr,
+                "POST",
+                path,
+                Some(ADMIN),
+                Some(&json!({"x": 1})),
+                true
+            )
+            .await
+            .0,
+            400,
+            "{path}"
+        );
+    }
+
+    let (st, body) = send(
+        addr,
+        "POST",
+        "/api/flows/dry-run",
+        Some(ADMIN),
+        Some(&attempt),
+        true,
+    )
+    .await;
+    assert_eq!(st, 200, "{body}");
+    assert_eq!(body["state"], "succeeded", "{body}");
+    assert_eq!(body["steps"][0]["output"], "You said hello", "{body}");
+
+    // No model engine is set up here, and the answer says so.
+    let (st, body) = send(
+        addr,
+        "POST",
+        "/api/flows/draft",
+        Some(ADMIN),
+        Some(&ask),
+        true,
+    )
+    .await;
+    assert_eq!(st, 503, "{body}");
+    assert!(
+        body["error"].as_str().unwrap().contains("model engine"),
+        "{body}"
+    );
+
+    let (_, body) = send(addr, "GET", "/api/flows", Some(ADMIN), None, true).await;
+    assert_eq!(body["flows"], json!([]));
+    let (_, body) = send(addr, "GET", "/api/flows/runs", Some(ADMIN), None, true).await;
+    assert_eq!(body["runs"], json!([]));
+}
