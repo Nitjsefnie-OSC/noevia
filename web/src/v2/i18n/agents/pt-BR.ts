@@ -280,7 +280,7 @@ export const PT_BR_AGENTS: Record<AgentsKey, string> = {
   "agents.workflows.keyMissing.open": "Abrir n8n",
   "agents.off.title": "Agentes não está ativado para esta conta",
   "agents.off.body": "Peça a um administrador para ativá-lo para você. O chat e o resto do Noevia funcionam como sempre.",
-  "agents.off.admin": "Você é administrador: Agentes está desativado neste servidor ou não está aberto à sua conta. As chaves do servidor ficam em Configurações › Recursos.",
+  "agents.off.admin": "Você é administrador: Agentes está desativado neste servidor ou não está aberto à sua conta. As chaves do servidor ficam em Configurações › Sistema › Recursos.",
   "agents.off.features": "Abrir Recursos",
   "agents.off.chat": "Voltar ao chat",
   "agents.codeOff.title": "Código não está disponível para esta conta",

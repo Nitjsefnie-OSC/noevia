@@ -280,7 +280,7 @@ export const SV_SE_AGENTS: Record<AgentsKey, string> = {
   "agents.workflows.keyMissing.open": "Öppna n8n",
   "agents.off.title": "Agenter är inte påslaget för det här kontot",
   "agents.off.body": "Be en administratör slå på det åt dig. Chatten och resten av Noevia fungerar som vanligt.",
-  "agents.off.admin": "Du är administratör: Agenter är avstängt på den här servern eller inte öppet för ditt konto. Serverns reglage finns under Inställningar › Funktioner.",
+  "agents.off.admin": "Du är administratör: Agenter är avstängt på den här servern eller inte öppet för ditt konto. Serverns reglage finns under Inställningar › System › Funktioner.",
   "agents.off.features": "Öppna Funktioner",
   "agents.off.chat": "Tillbaka till chatten",
   "agents.codeOff.title": "Kod är inte tillgängligt för det här kontot",

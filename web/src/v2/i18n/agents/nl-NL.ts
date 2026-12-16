@@ -280,7 +280,7 @@ export const NL_NL_AGENTS: Record<AgentsKey, string> = {
   "agents.workflows.keyMissing.open": "n8n openen",
   "agents.off.title": "Agenten staat niet aan voor dit account",
   "agents.off.body": "Vraag een beheerder het voor je aan te zetten. Chat en de rest van Noevia werken zoals altijd.",
-  "agents.off.admin": "Je bent beheerder: Agenten staat uit op deze server of is niet open voor je account. De schakelaars van de server vind je onder Instellingen › Functies.",
+  "agents.off.admin": "Je bent beheerder: Agenten staat uit op deze server of is niet open voor je account. De schakelaars van de server vind je onder Instellingen › Systeem › Functies.",
   "agents.off.features": "Functies openen",
   "agents.off.chat": "Terug naar chat",
   "agents.codeOff.title": "Code is niet beschikbaar voor dit account",

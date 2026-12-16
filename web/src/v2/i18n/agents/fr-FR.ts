@@ -280,7 +280,7 @@ export const FR_FR_AGENTS: Record<AgentsKey, string> = {
   "agents.workflows.keyMissing.open": "Ouvrir n8n",
   "agents.off.title": "Agents n’est pas activé pour ce compte",
   "agents.off.body": "Demandez à un administrateur de l’activer pour vous. Le chat et le reste de Noevia fonctionnent comme d’habitude.",
-  "agents.off.admin": "Vous êtes administrateur : Agents est désactivé sur ce serveur ou n’est pas ouvert à votre compte. Les interrupteurs du serveur se trouvent dans Réglages › Fonctionnalités.",
+  "agents.off.admin": "Vous êtes administrateur : Agents est désactivé sur ce serveur ou n’est pas ouvert à votre compte. Les interrupteurs du serveur se trouvent dans Réglages › Système › Fonctionnalités.",
   "agents.off.features": "Ouvrir Fonctionnalités",
   "agents.off.chat": "Retour au chat",
   "agents.codeOff.title": "Code n’est pas disponible pour ce compte",

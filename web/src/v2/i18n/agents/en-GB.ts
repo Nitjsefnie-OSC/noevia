@@ -279,7 +279,7 @@ export const EN_GB_AGENTS = {
   "agents.workflows.keyMissing.open": "Open n8n",
   "agents.off.title": "Agents isn't switched on for this account",
   "agents.off.body": "Ask an administrator to switch it on for you. Chat and the rest of Noevia work as usual.",
-  "agents.off.admin": "You are an administrator: Agents is off on this server or not open to your account. The server's switches are under Settings › Features.",
+  "agents.off.admin": "You are an administrator: Agents is off on this server or not open to your account. The server's switches are under Settings › System › Features.",
   "agents.off.features": "Open Features",
   "agents.off.chat": "Back to Chat",
   "agents.codeOff.title": "Code isn't available for this account",

@@ -28,7 +28,7 @@ export const SV_SE_AUTH: Record<AuthKey, string> = {
   "auth.invite.chooseUsername": "Välj ett användarnamn. Du skriver det varje gång du loggar in.",
   "auth.invite.submit": "Skapa konto",
   "auth.invite.submitting": "Skapar ditt konto …",
-  "auth.invite.afterNote": "Efteråt kan du lägga till en passnyckel i Inställningar, under Säkerhet.",
+  "auth.invite.afterNote": "Efteråt kan du lägga till en passnyckel i Inställningar > Konton och AI > Ditt Noevia-konto.",
   "auth.invite.haveAccount": "Jag har redan ett konto",
   "auth.reset.title": "Välj ett nytt lösenord",
   "auth.reset.intro": "Välj ett nytt lösenord för ditt konto. Du loggas ut från alla enheter där du var inloggad. Passnycklar och applösenord som du ställt in tidigare måste ställas in på nytt.",
