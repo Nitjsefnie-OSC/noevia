@@ -347,13 +347,15 @@ export interface Provider {
   /** What the provider's API accepts (#675); the server fills a preset's default for older rows. */
   capabilities?: ProviderCapabilities;
   /** Sign in with ChatGPT (#447): the account's own private connection, sent to an external service. */
-  kind?: 'chatgpt-oauth';
+  kind?: 'chatgpt-oauth' | 'claude-cli' | 'codex-cli';
   external?: boolean;
   connection?: ChatGptConnectionState;
   /** S2a/S2b: registered driver id, assigned machine id, and enabled state when `aiProviders` is enabled. */
   driver?: string;
   machineId?: string | null;
   enabled?: boolean;
+  /** #4074: true when this provider row is pickable directly in a plain (non-project) chat. */
+  plainChat?: boolean;
   /** Backend gap (S3c): the list colour the owner picked. Present (even null) only once the server stores it. */
   accentColor?: string | null;
 }

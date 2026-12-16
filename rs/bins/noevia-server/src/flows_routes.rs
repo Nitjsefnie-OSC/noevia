@@ -9,7 +9,7 @@ use crate::flows::{next_after, HookRefusal, Refusal, Service};
 use crate::identity::{self, creds_of, now_ms};
 use crate::App;
 use axum::body::{to_bytes, Body};
-use axum::http::{header, Method, Request, Response, StatusCode};
+use axum::http::{header, HeaderMap, Method, Request, Response, StatusCode};
 use axum::response::IntoResponse;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -20,6 +20,10 @@ use std::sync::Arc;
 
 const MAX_BODY: usize = 128 * 1024;
 const MAX_HOOK_BODY: usize = 16 * 1024;
+const HOOK_BODY_TIME: std::time::Duration = std::time::Duration::from_secs(10);
+/// A timetable and a required input do not go together: there is nobody to ask.
+const NEEDS_DEFAULTS: &str =
+    "A timetable has nobody to ask: give every input a default value first.";
 
 /// The paths as routes.toml names them.
 const PATTERNS: [&str; 10] = [
@@ -182,13 +186,13 @@ fn view(svc: &Service, user: &str, workflow: &Workflow) -> Value {
 
 pub async fn serve(
     app: &Arc<App>,
-    _conn: crate::serve::Conn,
+    conn: crate::serve::Conn,
     req: Request<Body>,
     path: String,
 ) -> Response<Body> {
     let (parts, body) = req.into_parts();
     if let Some(id) = hook_id(&path) {
-        return hook(app, &parts, body, id).await;
+        return hook(app, conn.peer.ip(), &parts, body, id).await;
     }
     let creds = creds_of(&parts);
     let layer = Arc::clone(&app.identity);
@@ -230,6 +234,7 @@ pub async fn serve(
 /// The webhook. Nothing of the body is read before the secret has been accepted.
 async fn hook(
     app: &Arc<App>,
+    peer: std::net::IpAddr,
     parts: &axum::http::request::Parts,
     body: Body,
     id: &str,
@@ -248,25 +253,25 @@ async fn hook(
         .unwrap_or_default()
         .to_owned();
     let (checker, wanted) = (Arc::clone(&svc), id.to_owned());
-    let checked =
-        tokio::task::spawn_blocking(move || checker.check_hook(&wanted, &secret, now_ms())).await;
+    let Some(slot) = svc.hook_slot().await else {
+        return too_many();
+    };
+    let checked = tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        checker.check_hook(&wanted, &secret, now_ms())
+    })
+    .await;
     let user = match checked {
         Ok(Ok(user)) => user,
         Ok(Err(HookRefusal::Unknown)) => return not_found(),
-        Ok(Err(HookRefusal::TooMany)) => {
-            let mut reply = err(
-                StatusCode::TOO_MANY_REQUESTS,
-                "Too many calls. Wait a minute.",
-            );
-            reply
-                .headers_mut()
-                .insert(header::RETRY_AFTER, header::HeaderValue::from_static("60"));
-            return reply;
-        }
+        Ok(Err(HookRefusal::TooMany)) => return too_many(),
         _ => return unavailable(store::Error::Unavailable),
     };
-    let Ok(body) = to_bytes(body, MAX_HOOK_BODY).await else {
-        return err(StatusCode::PAYLOAD_TOO_LARGE, "body too large");
+    // A caller with the secret still may not hold the connection open with a body that never ends.
+    let body = match tokio::time::timeout(HOOK_BODY_TIME, to_bytes(body, MAX_HOOK_BODY)).await {
+        Ok(Ok(body)) => body,
+        Ok(Err(_)) => return err(StatusCode::PAYLOAD_TOO_LARGE, "body too large"),
+        Err(_) => return err(StatusCode::REQUEST_TIMEOUT, "The body took too long."),
     };
     let request: HookRequest = if body.is_empty() {
         HookRequest::default()
@@ -281,7 +286,41 @@ async fn hook(
             }
         }
     };
-    let workflow = match svc.store.get(&user, id) {
+    let source = hook_source(peer, &parts.headers, app.config.trust_proxy);
+    let id = id.to_owned();
+    // SQLite, off the async threads; `start` still finds the runtime from here.
+    tokio::task::spawn_blocking(move || start_from_hook(&svc, &user, &id, &request, &source))
+        .await
+        .unwrap_or_else(|_| unavailable(store::Error::Unavailable))
+}
+
+/// The address a webhook call came from, as the audit line records it.
+fn hook_source(peer: std::net::IpAddr, headers: &HeaderMap, trust_proxy: bool) -> String {
+    let forwarded = headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned())
+        .collect::<Vec<_>>()
+        .join(", ");
+    server_account::util::client_address(
+        peer,
+        (!forwarded.is_empty()).then_some(forwarded.as_str()),
+        trust_proxy,
+    )
+}
+
+fn hook_audit(user: &str, id: &str, source: &str) -> String {
+    format!("[audit] flows.hook user_id={user} id={id} source={source}")
+}
+
+fn start_from_hook(
+    svc: &Arc<Service>,
+    user: &str,
+    id: &str,
+    request: &HookRequest,
+    source: &str,
+) -> Response<Body> {
+    let workflow = match svc.store.get(user, id) {
         Ok(Some(w)) => w,
         Ok(None) => return not_found(),
         Err(e) => return unavailable(e),
@@ -289,9 +328,27 @@ async fn hook(
     if !workflow.enabled {
         return err(StatusCode::CONFLICT, "This workflow is switched off.");
     }
-    eprintln!("[audit] flows.hook user_id={user} id={id}");
+    eprintln!("{}", hook_audit(user, id, source));
     let zone = workflow.schedule.as_ref().map(|s| s.timezone.clone());
-    started(svc.start(&user, workflow, "webhook", &request.input, zone.as_deref()))
+    started(svc.start(user, workflow, "webhook", &request.input, zone.as_deref()))
+}
+
+fn too_many() -> Response<Body> {
+    let mut reply = err(
+        StatusCode::TOO_MANY_REQUESTS,
+        "Too many calls. Wait a minute.",
+    );
+    reply
+        .headers_mut()
+        .insert(header::RETRY_AFTER, header::HeaderValue::from_static("60"));
+    reply
+}
+
+fn missing_default(definition: &Definition) -> bool {
+    definition
+        .inputs
+        .iter()
+        .any(|i| i.default.trim().is_empty())
 }
 
 fn started(result: Result<String, Refusal>) -> Response<Body> {
@@ -362,6 +419,11 @@ pub(crate) fn handle(
                 Ok(d) => d,
                 Err(r) => return *r,
             };
+            if missing_default(&definition)
+                && matches!(svc.store.get(user, id), Ok(Some(w)) if w.schedule.is_some())
+            {
+                return err(StatusCode::BAD_REQUEST, NEEDS_DEFAULTS);
+            }
             audit("update", id);
             changed(
                 svc.store.update(user, id, &definition, now_ms()),
@@ -381,6 +443,7 @@ pub(crate) fn handle(
                 return err(StatusCode::BAD_REQUEST, "enabled boolean required");
             };
             audit(if wanted.enabled { "enable" } else { "disable" }, id);
+            let mut removed = false;
             // Switching on again starts from now; times that passed while off are not made up.
             if wanted.enabled {
                 let workflow = match found(id) {
@@ -388,8 +451,13 @@ pub(crate) fn handle(
                     Err(r) => return *r,
                 };
                 if let Some(s) = workflow.schedule {
-                    let next = next_after(&s.cron, &s.timezone, now_ms());
+                    // Nobody is there to fill a blank input, so such a timetable is dropped.
+                    let next = (!missing_default(&workflow.definition))
+                        .then(|| next_after(&s.cron, &s.timezone, now_ms()))
+                        .flatten();
                     let kept = next.map(|at| (s.cron.as_str(), s.timezone.as_str(), at));
+                    // Said in the answer, so a timetable never disappears without a word.
+                    removed = kept.is_none();
                     if let Err(e) = svc.store.set_schedule(user, id, kept, now_ms()) {
                         return unavailable(e);
                     }
@@ -397,7 +465,7 @@ pub(crate) fn handle(
             }
             changed(
                 svc.store.set_enabled(user, id, wanted.enabled, now_ms()),
-                json!({ "id": id, "enabled": wanted.enabled }),
+                json!({ "id": id, "enabled": wanted.enabled, "scheduleRemoved": removed }),
             )
         }
         (&Method::POST, Target::Run(id)) => {
@@ -426,9 +494,10 @@ pub(crate) fn handle(
             let Ok(request) = serde_json::from_slice::<ScheduleRequest>(body) else {
                 return err(StatusCode::BAD_REQUEST, "invalid JSON body");
             };
-            if let Err(r) = found(id) {
-                return *r;
-            }
+            let workflow = match found(id) {
+                Ok(w) => w,
+                Err(r) => return *r,
+            };
             let refuse = |message: String| err(StatusCode::BAD_REQUEST, &message);
             let Some(cron) = request.cron else {
                 audit("unschedule", id);
@@ -437,6 +506,9 @@ pub(crate) fn handle(
                     json!({ "schedule": null }),
                 );
             };
+            if missing_default(&workflow.definition) {
+                return refuse(NEEDS_DEFAULTS.into());
+            }
             let rule = match agent_schedule::Cron::parse(&cron) {
                 Ok(rule) => rule,
                 Err(e) => return refuse(format!("That schedule does not work: {e}.")),
@@ -539,5 +611,27 @@ mod tests {
         ] {
             assert_eq!(target(bad), None, "{bad}");
         }
+    }
+}
+
+#[cfg(test)]
+mod audit_tests {
+    use super::*;
+
+    #[test]
+    fn the_audit_line_names_the_caller_and_believes_a_proxy_only_when_told_to() {
+        let peer = std::net::IpAddr::from([198, 51, 100, 9]);
+        let mut headers = HeaderMap::new();
+        headers.append(
+            "x-forwarded-for",
+            header::HeaderValue::from_static("203.0.113.7"),
+        );
+        assert_eq!(hook_source(peer, &headers, false), "198.51.100.9");
+        assert_eq!(hook_source(peer, &headers, true), "203.0.113.7");
+        assert_eq!(hook_source(peer, &HeaderMap::new(), true), "198.51.100.9");
+        assert_eq!(
+            hook_audit("u", "w", "203.0.113.7"),
+            "[audit] flows.hook user_id=u id=w source=203.0.113.7"
+        );
     }
 }

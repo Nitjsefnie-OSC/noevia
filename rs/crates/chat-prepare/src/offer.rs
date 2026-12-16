@@ -256,6 +256,10 @@ pub fn request_toolboxes(t: &ToolTurn<'_>, added: &[String]) -> Vec<String> {
             (id == tools_mode::WEB_SEARCH_BOX && t.web_chip == Some(true))
                 || t.policy.allows(id, picked(t, id))
         });
+        // #4080: project documents exist only inside a project; never offer them in a free chat.
+        if !t.project.truthy() {
+            selected.retain(|id| id != PROJECT_DOCS_BOX);
+        }
     }
     selected.retain(|id| !t.oauth_ids.contains(id) || (t.account_ready)(id));
     // #3492: a box on the Nextcloud MCP server reaches only an account whose own Nextcloud connection is usable
@@ -621,6 +625,7 @@ pub fn offer(t: &ToolTurn<'_>, sel: &Selection, o: OfferInput<'_>) -> Result<Off
     let blocked = |name: &str| {
         (o.policy_blocks)(name, t.writes.is_write(name))
             || (t.cloud_ungranted && PRIVATE_CORE_TOOLS.contains(&name))
+            || (t.policy.personal_gate && !t.project.truthy() && PRIVATE_CORE_TOOLS.contains(&name))
             || (t.web_chip == Some(false) && web_tool_off(name, &mentioned, &curated))
     };
     let ids = if routing.routed {

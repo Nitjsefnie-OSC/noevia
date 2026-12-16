@@ -281,3 +281,41 @@ test('going back with typed text stays on the page and asks', async () => {
     await d.waitFor(() => routed === 1, { what: 'navigation free again' });
   });
 });
+
+test('a refused stop is remembered until a list holds that run again', async () => {
+  const { state, handler } = backend();
+  state.runs = [runOf('running')];
+  let hidden = false;
+  const refusing = async (rel, method, body) => {
+    if (rel === `/api/flows/runs/${RUN}/cancel`) { hidden = true; return json({ error: 'That run is not going any more.' }, 409); }
+    if (rel.startsWith('/api/flows/runs?') && hidden) return { runs: [] };
+    return handler(rel, method, body);
+  };
+  await withDom(server, { handler: refusing }, async (d) => {
+    await open(d);
+    await d.click(d.q('[data-flow-run-stop]'));
+    await d.waitFor(() => d.q('[data-flows-stop-confirm]'), { what: 'the question' });
+    await d.click(d.q('[data-flows-stop-confirm]'));
+    await d.waitFor(() => !d.q('[data-flow-run-stop]'), { what: 'a list without the run' });
+    hidden = false;
+    await d.click(d.q('[data-flows-refresh]'));
+    await d.waitFor(() => d.q('[data-flow-run-stop]') && !d.q('[data-flow-run-stop]').disabled, { what: 'the button usable again' });
+  });
+});
+
+test('the web address warns that a caller chooses the inputs, and a removed timetable is said', async () => {
+  const { state, handler } = backend();
+  state.flows = [{ ...state.flows[0], schedule: { cron: '0 8 * * *', timezone: 'UTC', nextRunAt: null }, enabled: false }];
+  const removing = async (rel, method, body) => {
+    if (rel === `/api/flows/${ID}/enabled`) return { id: ID, enabled: true, scheduleRemoved: true };
+    return handler(rel, method, body);
+  };
+  await withDom(server, { handler: removing }, async (d) => {
+    await open(d);
+    await d.click(d.q('[data-flow-enabled]'));
+    await d.waitFor(() => d.q('[data-flows-notice]'), { what: 'the notice' });
+    assert.match(d.q('[data-flows-notice]').textContent, /timetable/i);
+    await d.click(d.q('[data-flow-timing]'));
+    await d.waitFor(() => d.q('[data-flows-hook-inputs]'), { what: 'the warning' });
+  });
+});

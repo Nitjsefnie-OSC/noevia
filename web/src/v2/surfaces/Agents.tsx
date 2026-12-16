@@ -559,7 +559,7 @@ export function TasksTab({
                 ) : (
                   <span className={cn(row.state === 'needs-input' && 'text-warning')}>{taskLabel(row.state)}</span>
                 )}
-                {row.state === 'queued' && (row.reason === 'busy' || row.reason === 'no-model') && <span data-queued-reason={row.reason}>· {describeQueuedReason(row.reason)}</span>}
+                {row.state === 'queued' && (row.reason === 'busy' || row.reason === 'no-model' || row.reason === 'loading') && <span data-queued-reason={row.reason}>· {describeQueuedReason(row.reason)}</span>}
                 {row.state === 'interrupted' && describeInterruptedReason(row.reason) && <span data-interrupted-reason={row.reason} className="text-warning">· {describeInterruptedReason(row.reason)}</span>}
               </span>
             </Wrapper>

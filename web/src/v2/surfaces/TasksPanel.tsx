@@ -148,7 +148,7 @@ function TaskRow({
 
   const detail = (() => {
     if (item.approvalDetail) return item.approvalDetail;
-    if (item.state === 'queued' && (item.reason === 'busy' || item.reason === 'no-model')) return describeQueuedReason(item.reason) ?? '';
+    if (item.state === 'queued' && (item.reason === 'busy' || item.reason === 'no-model' || item.reason === 'loading')) return describeQueuedReason(item.reason) ?? '';
     if (item.state === 'interrupted' && item.reason === 'needs_reconcile') return describeInterruptedReason(item.reason) ?? '';
     if (item.excerpt && item.excerpt.lines[0]) return item.excerpt.lines[0];
     return '';
