@@ -4908,14 +4908,8 @@ mod tests {
 
         let (host, rx) = tool_host(dir.path(), &format!("http://{addr}"), None, false);
         let runs = vec![
-            (
-                0usize,
-                tool_call("drive_read_file", r#"{"id":"a"}"#, &["drive_read_file"]),
-            ),
-            (
-                1usize,
-                tool_call("drive_read_file", r#"{"id":"b"}"#, &["drive_read_file"]),
-            ),
+            tool_call("drive_read_file", r#"{"id":"a"}"#, &["drive_read_file"]),
+            tool_call("drive_read_file", r#"{"id":"b"}"#, &["drive_read_file"]),
         ];
 
         let cancel_rx = tokio::spawn(async move {
@@ -4924,16 +4918,16 @@ mod tests {
         });
 
         let started = std::time::Instant::now();
-        let res = chat_turn::parallel::execute_batch(
+        let mut batch = chat_turn::parallel::Batch::new(
             &host,
             runs,
             chat_turn::parallel::ParallelConfig::default(),
-        )
-        .await;
+        );
+        let first = batch.next().await;
         cancel_rx.await.unwrap();
 
         assert!(
-            res.is_none(),
+            first.is_none() && batch.cancelled(),
             "dropping the client stream must cancel the in-flight parallel batch"
         );
         assert!(

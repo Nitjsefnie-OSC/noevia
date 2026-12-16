@@ -19,8 +19,10 @@ use chat_turn::host::{
 };
 use chat_turn::js;
 use chat_turn::native::{self, Ended, Helpers, Process};
-use chat_turn::parallel::{execute_batch, ParallelConfig};
-use chat_turn::prepared::Prepared;
+use chat_turn::parallel::{Batch, ParallelConfig, ParallelOutcome};
+use chat_turn::prepared::{Prepared, Skills};
+use chat_turn::record::TurnRecord;
+use futures_util::FutureExt;
 use js_json::{wtf16, JValue};
 use tokio::sync::Notify;
 
@@ -55,6 +57,10 @@ enum ToolAction {
     SleepPanic {
         delay: Duration,
         message: String,
+    },
+    WaitFor {
+        release: Arc<Notify>,
+        text: String,
     },
     HangUntilCancel {
         entered: Arc<AtomicUsize>,
@@ -117,6 +123,12 @@ struct ParallelTestHost {
     completed_count: AtomicUsize,
     left: AtomicBool,
     cancel_notify: Notify,
+    confirms: AtomicUsize,
+    /// `confirm_call` number (from 1) that says no.
+    refuse_confirm: Option<usize>,
+    /// Once this many calls are confirmed, the next skill check finds a revocation (`true`) or
+    /// cannot be made (`false`).
+    skills_change_after_confirm: Option<(usize, bool)>,
     clock_base: Instant,
     uuids: AtomicUsize,
 }
@@ -143,6 +155,9 @@ impl ParallelTestHost {
             completed_count: AtomicUsize::new(0),
             left: AtomicBool::new(false),
             cancel_notify: Notify::new(),
+            confirms: AtomicUsize::new(0),
+            refuse_confirm: None,
+            skills_change_after_confirm: None,
             clock_base: Instant::now(),
             uuids: AtomicUsize::new(0),
         }
@@ -375,6 +390,11 @@ impl Host for ParallelTestHost {
 
     async fn revoke_grant(&self, _chat_id: Option<&str>) {}
 
+    async fn confirm_call(&self) -> bool {
+        let n = self.confirms.fetch_add(1, Ordering::SeqCst) + 1;
+        self.refuse_confirm != Some(n)
+    }
+
     async fn execute_tool(&self, run: &ToolRun) -> Ran {
         let active = self.active_now.fetch_add(1, Ordering::SeqCst) + 1;
         self.peak_active.fetch_max(active, Ordering::SeqCst);
@@ -432,6 +452,14 @@ impl Host for ParallelTestHost {
                 self.active_now.fetch_sub(1, Ordering::SeqCst);
                 panic!("{message}");
             }
+            ToolAction::WaitFor { release, text } => {
+                release.notified().await;
+                Ran::Done {
+                    text,
+                    failed: false,
+                    not_run: false,
+                }
+            }
             ToolAction::HangUntilCancel {
                 entered,
                 all_entered,
@@ -475,9 +503,19 @@ impl Host for ParallelTestHost {
     async fn skills_revoked(
         &self,
         _project_id: &str,
-        _loaded: &[Skill],
+        loaded: &[Skill],
     ) -> Option<Vec<(String, String)>> {
-        Some(Vec::new())
+        match self.skills_change_after_confirm {
+            Some((after, revoke)) if self.confirms.load(Ordering::SeqCst) >= after => {
+                revoke.then(|| {
+                    loaded
+                        .iter()
+                        .map(|skill| (skill.file.clone(), skill.name.clone()))
+                        .collect()
+                })
+            }
+            _ => Some(Vec::new()),
+        }
     }
 
     async fn skills_read(
@@ -1446,8 +1484,8 @@ async fn diary_call_in_the_middle_of_a_batch_is_refused_by_the_privacy_gate() {
     assert_eq!(host.requests().len(), 1);
 }
 
-fn direct_run(slot: usize) -> (usize, ToolRun) {
-    let run = ToolRun {
+fn direct_run(slot: usize) -> ToolRun {
+    ToolRun {
         project_id: None,
         name: "drive_read_file".to_owned(),
         args: format!(r#"{{"id":"{slot}"}}"#),
@@ -1457,13 +1495,20 @@ fn direct_run(slot: usize) -> (usize, ToolRun) {
         exchange_key: "qa-batch".to_owned(),
         edit_target: None,
         grant: None,
-    };
-    (slot, run)
+    }
+}
+
+async fn drain<H: Host>(batch: &mut Batch<'_, H>) -> Vec<(usize, ParallelOutcome)> {
+    let mut out = Vec::new();
+    while let Some(result) = batch.next().await {
+        out.push(result);
+    }
+    out
 }
 
 /// The executor bounds itself: a caller handing it more calls than the cap never has more in flight.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn execute_batch_itself_bounds_concurrency_and_keeps_the_tool_deadline() {
+async fn a_batch_itself_bounds_concurrency_and_keeps_the_tool_deadline() {
     let host = ParallelTestHost::new(Vec::new(), HashMap::new());
     let config = ParallelConfig {
         max_concurrency: 2,
@@ -1471,9 +1516,9 @@ async fn execute_batch_itself_bounds_concurrency_and_keeps_the_tool_deadline() {
     };
     assert_eq!(config.call_timeout, Some(Duration::from_secs(15 * 60)));
 
-    let results = execute_batch(&host, (0..6).map(direct_run).collect(), config)
-        .await
-        .expect("not cancelled");
+    let mut batch = Batch::new(&host, (0..6).map(direct_run).collect(), config);
+    let results = drain(&mut batch).await;
+    assert!(!batch.cancelled());
 
     assert_eq!(host.peak_active(), 2);
     let order: Vec<usize> = results.iter().map(|(idx, _)| *idx).collect();
@@ -1482,11 +1527,11 @@ async fn execute_batch_itself_bounds_concurrency_and_keeps_the_tool_deadline() {
 
 /// `cancelled()` alone ends the batch, even before the host reports the client as gone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn execute_batch_stops_on_cancelled_before_left_turns_true() {
+async fn a_batch_stops_on_cancelled_before_left_turns_true() {
     let actions = (0..2)
         .map(|slot| {
             (
-                ("drive_read_file".to_owned(), direct_run(slot).1.args),
+                ("drive_read_file".to_owned(), direct_run(slot).args),
                 ToolAction::SleepOk {
                     delay: Duration::from_millis(400),
                     text: "late".to_owned(),
@@ -1495,7 +1540,7 @@ async fn execute_batch_stops_on_cancelled_before_left_turns_true() {
         })
         .collect();
     let host = ParallelTestHost::new(Vec::new(), actions);
-    let batch = execute_batch(
+    let mut batch = Batch::new(
         &host,
         (0..2).map(direct_run).collect(),
         ParallelConfig::default(),
@@ -1505,9 +1550,363 @@ async fn execute_batch_stops_on_cancelled_before_left_turns_true() {
         host.cancel_notify.notify_waiters();
     };
 
-    let (results, ()) = tokio::join!(batch, cancel);
+    let (results, ()) = tokio::join!(drain(&mut batch), cancel);
 
-    assert!(results.is_none(), "a cancelled batch commits nothing");
+    assert!(
+        results.is_empty(),
+        "nothing had finished, so nothing is committed"
+    );
+    assert!(batch.cancelled());
     assert!(!host.left());
     assert_eq!(host.aborted_exchanges(), vec!["qa-batch".to_owned()]);
+}
+
+/// The `(tool call index, text)` of every tool result sent to the client, in the order sent.
+fn tool_results(host: &ParallelTestHost) -> Vec<(i64, String)> {
+    host.events()
+        .iter()
+        .filter(|e| e.get("type").as_str() == Some("tool_result"))
+        .map(|e| {
+            let index = match e.get("index") {
+                JValue::Num(n) => *n as i64,
+                _ => -1,
+            };
+            (index, e.get("text").as_str().unwrap_or("").to_owned())
+        })
+        .collect()
+}
+
+/// What core saves of a reply stopped here, from the events it was sent.
+fn saved_partial(host: &ParallelTestHost) -> String {
+    let mut record = TurnRecord::at(0);
+    for event in host.events() {
+        record.observe(&event);
+    }
+    let entry = record.stopped_entry().expect("a stopped reply is saved");
+    js::stringify(&entry)
+}
+
+/// Four drive reads of which `hanging` never answers; the run is stopped once `ready` holds.
+async fn stop_with_one_hanging(
+    hanging: usize,
+    ready: impl Fn(&ParallelTestHost) -> bool,
+) -> ParallelTestHost {
+    let calls = [
+        ("c0", "drive_read_file", r#"{"id":"0"}"#),
+        ("c1", "drive_read_file", r#"{"id":"1"}"#),
+        ("c2", "drive_read_file", r#"{"id":"2"}"#),
+        ("c3", "drive_read_file", r#"{"id":"3"}"#),
+    ];
+    let actions = calls
+        .iter()
+        .enumerate()
+        .map(|(slot, (_, name, args))| {
+            let action = if slot == hanging {
+                ToolAction::HangUntilCancel {
+                    entered: Arc::new(AtomicUsize::new(0)),
+                    all_entered: Arc::new(Notify::new()),
+                    target: 1,
+                }
+            } else {
+                ToolAction::SleepOk {
+                    delay: Duration::from_millis(10),
+                    text: format!("kept-{slot}"),
+                }
+            };
+            (((*name).to_owned(), (*args).to_owned()), action)
+        })
+        .collect();
+    let host = ParallelTestHost::new(vec![sse_tool_calls_lines(&calls)], actions);
+    let prepared = prepared_with_tools(&["drive_read_file"], &[]);
+    let process = Process::default();
+    let helpers = helpers();
+
+    let stop = async {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !ready(&host) && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let reached = ready(&host);
+        host.cancel_run();
+        reached
+    };
+    let (_, reached) = tokio::join!(native::run(&host, &process, &helpers, &prepared), stop);
+
+    assert!(reached, "events at Stop: {:?}", tool_results(&host));
+    assert_eq!(host.aborted_exchanges().len(), 1);
+    assert_eq!(host.dropped_in_flight.load(Ordering::SeqCst), 1);
+    assert_eq!(host.requests().len(), 1);
+    host
+}
+
+/// A slow call does not hold back the results before it, and Stop keeps them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stop_keeps_the_results_already_committed_ahead_of_a_hanging_call() {
+    let host = stop_with_one_hanging(3, |host| tool_results(host).len() == 3).await;
+
+    let results = tool_results(&host);
+    assert_eq!(
+        results.iter().map(|(i, _)| *i).collect::<Vec<_>>(),
+        vec![0, 1, 2]
+    );
+    let saved = saved_partial(&host);
+    for slot in 0..3 {
+        assert!(saved.contains(&format!("kept-{slot}")), "got: {saved}");
+    }
+}
+
+/// Results finished behind a hanging call wait for their turn, and Stop commits them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stop_commits_the_results_that_finished_behind_a_hanging_call() {
+    let host = stop_with_one_hanging(0, |host| {
+        let finished = host.records().len() == 3;
+        assert!(tool_results(host).is_empty() || host.left());
+        finished
+    })
+    .await;
+
+    let results = tool_results(&host);
+    assert_eq!(
+        results.iter().map(|(i, _)| *i).collect::<Vec<_>>(),
+        vec![1, 2, 3]
+    );
+    let saved = saved_partial(&host);
+    for slot in 1..4 {
+        assert!(saved.contains(&format!("kept-{slot}")), "got: {saved}");
+    }
+}
+
+/// A second call to one web provider is gated when it is about to run, not while it waits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_queued_call_to_the_same_provider_reads_its_policy_when_it_runs() {
+    let calls = [
+        ("c0", "web_search", r#"{"query":"a"}"#),
+        ("c1", "web_search", r#"{"query":"b"}"#),
+    ];
+    let host = ParallelTestHost::new(
+        vec![sse_tool_calls_lines(&calls), sse_answer_lines("Done.")],
+        HashMap::new(),
+    )
+    .block_tool_after_completed(1, "web_search");
+    let prepared = prepared_with_tools(&["web_search"], &[]);
+
+    let ended = native::run(&host, &Process::default(), &helpers(), &prepared).await;
+
+    assert_eq!(ended, Ended::Done);
+    assert_eq!(
+        host.records().len(),
+        1,
+        "the blocked second search never runs"
+    );
+    assert_eq!(tool_results(&host).len(), 2);
+}
+
+/// The call that ends a batch is gated again: its policy was read before the batch ran.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_policy_read_before_a_batch_is_not_reused_after_it() {
+    let calls = [
+        ("c0", "drive_read_file", r#"{"id":"a"}"#),
+        ("c1", "drive_read_file", r#"{"id":"b"}"#),
+        ("c2", "wikipedia_search", r#"{"query":"q"}"#),
+    ];
+    let host = ParallelTestHost::new(
+        vec![sse_tool_calls_lines(&calls), sse_answer_lines("Done.")],
+        HashMap::new(),
+    )
+    .with_policy("wikipedia_search", "ask")
+    .block_tool_after_completed(2, "wikipedia_search");
+    let prepared = prepared_with_tools(&["drive_read_file", "wikipedia_search"], &[]);
+
+    let ended = native::run(&host, &Process::default(), &helpers(), &prepared).await;
+
+    assert_eq!(ended, Ended::Done);
+    assert!(
+        host.approvals_asked().is_empty(),
+        "the tool is blocked by now, so no card is shown"
+    );
+    assert_eq!(host.records().len(), 2);
+    assert_eq!(tool_results(&host).len(), 3);
+}
+
+/// Four drive reads in a project turn that has one skill loaded.
+async fn four_reads_with_a_skill(set: impl FnOnce(&mut ParallelTestHost)) -> ParallelTestHost {
+    let calls = [
+        ("c0", "drive_read_file", r#"{"id":"0"}"#),
+        ("c1", "drive_read_file", r#"{"id":"1"}"#),
+        ("c2", "drive_read_file", r#"{"id":"2"}"#),
+        ("c3", "drive_read_file", r#"{"id":"3"}"#),
+    ];
+    let mut host = ParallelTestHost::new(
+        vec![sse_tool_calls_lines(&calls), sse_answer_lines("Done.")],
+        HashMap::new(),
+    );
+    set(&mut host);
+    let skill = || Skill {
+        file: "skills/synth.md".to_owned(),
+        hash: "synth-hash".to_owned(),
+        name: "synth-skill".to_owned(),
+    };
+    let mut prepared = prepared_with_tools(&["drive_read_file"], &[]);
+    prepared.project_id = Some("synth-project".to_owned());
+    prepared.skills = Some(Skills {
+        loaded: vec![skill()],
+        enabled: vec![skill()],
+        revoked_in_history: Vec::new(),
+        image_warning: String::new(),
+        coverage_warning: String::new(),
+    });
+    let ended = native::run(&host, &Process::default(), &helpers(), &prepared).await;
+    // A revoked or uncheckable skill ends the reply with its notice, as on the serial path.
+    assert_eq!(ended, Ended::Error);
+    host
+}
+
+fn ran_ids(host: &ParallelTestHost) -> usize {
+    host.records().len()
+}
+
+/// A skill revoked while a batch is being gated refuses the calls not yet gated.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_skill_revoked_inside_a_batch_refuses_the_next_call() {
+    let host =
+        four_reads_with_a_skill(|host| host.skills_change_after_confirm = Some((2, true))).await;
+
+    assert_eq!(
+        ran_ids(&host),
+        2,
+        "only the calls gated before the revocation run"
+    );
+    let results = tool_results(&host);
+    assert!(results.len() >= 3, "got: {results:?}");
+    assert!(results[0].1.starts_with("ok:"), "got: {results:?}");
+    assert!(results[1].1.starts_with("ok:"), "got: {results:?}");
+    assert!(!results[2].1.starts_with("ok:"), "got: {results:?}");
+}
+
+/// A skill check that fails still sends every result of the calls that ran.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_skill_check_sends_every_result_of_the_batch_before_ending() {
+    let host =
+        four_reads_with_a_skill(|host| host.skills_change_after_confirm = Some((2, false))).await;
+
+    assert_eq!(ran_ids(&host), 2);
+    let results = tool_results(&host);
+    assert_eq!(
+        results.iter().map(|(i, _)| *i).collect::<Vec<_>>(),
+        vec![0, 1, 2],
+        "both executed results and the refusal, got: {results:?}"
+    );
+}
+
+/// A call the host no longer confirms is not run, inside a batch as on the serial path.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unconfirmed_call_inside_a_batch_does_not_run() {
+    let calls = [
+        ("c0", "drive_read_file", r#"{"id":"0"}"#),
+        ("c1", "drive_read_file", r#"{"id":"1"}"#),
+        ("c2", "drive_read_file", r#"{"id":"2"}"#),
+    ];
+    let mut host = ParallelTestHost::new(
+        vec![sse_tool_calls_lines(&calls), sse_answer_lines("Done.")],
+        HashMap::new(),
+    );
+    host.refuse_confirm = Some(3);
+    let prepared = prepared_with_tools(&["drive_read_file"], &[]);
+
+    let ended = native::run(&host, &Process::default(), &helpers(), &prepared).await;
+
+    assert_eq!(ended, Ended::Done);
+    assert_eq!(host.records().len(), 2);
+    let results = tool_results(&host);
+    assert_eq!(results.len(), 3);
+    assert!(
+        results[2].1.contains("so it was not run"),
+        "got: {results:?}"
+    );
+}
+
+/// A call refused inside a batch charges the client's result budget in its own turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_call_takes_the_client_budget_in_call_order() {
+    let calls = [
+        ("c0", "drive_read_file", r#"{"id":"0"}"#),
+        ("c1", "drive_read_file", r#"{"id":"1"}"#),
+        ("c2", "drive_read_file", r#"{"id":"2"}"#),
+        ("c3", "drive_read_file", r#"{"id":"3"}"#),
+        ("c4", "drive_read_file", r#"{"id":"4"}"#),
+        ("c5", "wikipedia_search", r#"{"query":"q"}"#),
+    ];
+    let mut sent = Vec::new();
+    for max_concurrency in [1, 4] {
+        let actions = calls[..5]
+            .iter()
+            .enumerate()
+            .map(|(slot, (_, name, args))| {
+                // Four results use 12000 of the 16000; the fifth wants all that is left.
+                let size = if slot < 4 { 3000 } else { 6000 };
+                (
+                    ((*name).to_owned(), (*args).to_owned()),
+                    ToolAction::SleepOk {
+                        delay: Duration::from_millis(5),
+                        text: "x".repeat(size),
+                    },
+                )
+            })
+            .collect();
+        let host = ParallelTestHost::new(
+            vec![sse_tool_calls_lines(&calls), sse_answer_lines("Done.")],
+            actions,
+        )
+        .with_policy("wikipedia_search", "block");
+        let prepared = prepared_with_tools(&["drive_read_file", "wikipedia_search"], &[]);
+        let process = Process::default().with_parallel(ParallelConfig {
+            max_concurrency,
+            ..ParallelConfig::default()
+        });
+        let ended = native::run(&host, &process, &helpers(), &prepared).await;
+        assert_eq!(ended, Ended::Done);
+        sent.push(tool_results(&host));
+    }
+
+    assert_eq!(sent[0].len(), 6);
+    assert_eq!(sent[1], sent[0], "a batch sends what the serial path sends");
+}
+
+/// A call that has already answered when the run is cancelled is kept, even before the batch has
+/// looked at it.
+#[tokio::test]
+async fn a_batch_keeps_answers_that_arrive_with_the_cancel() {
+    let release = Arc::new(Notify::new());
+    let actions = (0..2)
+        .map(|slot| {
+            (
+                ("drive_read_file".to_owned(), direct_run(slot).args),
+                ToolAction::WaitFor {
+                    release: Arc::clone(&release),
+                    text: format!("answer-{slot}"),
+                },
+            )
+        })
+        .collect();
+    let host = ParallelTestHost::new(Vec::new(), actions);
+    let mut batch = Batch::new(
+        &host,
+        (0..2).map(direct_run).collect(),
+        ParallelConfig::default(),
+    );
+    assert!(batch.next().now_or_never().is_none(), "both are in flight");
+
+    release.notify_waiters();
+    host.cancel_run();
+    let results = drain(&mut batch).await;
+
+    assert_eq!(
+        results.iter().map(|(slot, _)| *slot).collect::<Vec<_>>(),
+        vec![0, 1]
+    );
+    assert!(batch.cancelled());
+    assert!(
+        host.aborted_exchanges().is_empty(),
+        "nothing was left to abort"
+    );
 }

@@ -9,7 +9,9 @@
 
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::panic::AssertUnwindSafe;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -276,124 +278,165 @@ fn panic_message(payload: Box<dyn Any + Send>) -> String {
     }
 }
 
-/// Execute `runs` concurrently with bounded concurrency (`config.max_concurrency`), per-provider
-/// concurrency 1 for rate-limited web search/fetch providers, per-call timeout
-/// (`config.call_timeout`), panic and error isolation, and immediate cancellation when
-/// `host.cancelled()` resolves or `host.left()` becomes true.
+type Running<'a> = Pin<Box<dyn Future<Output = (usize, ParallelOutcome)> + Send + 'a>>;
+
+/// Independent read-only calls running concurrently: bounded by `config.max_concurrency`, one at a
+/// time per rate-limited web provider, each with its own timeout (`config.call_timeout`) and with a
+/// panic or error kept to that call.
 ///
-/// On cancellation, notifies `host.abort_in_flight_tools` for every distinct exchange key in the
-/// batch before dropping in-flight tool futures, and returns `None`. Otherwise returns
-/// `Some(outcomes)` in the exact input order of `runs`.
-pub async fn execute_batch<H: Host>(
+/// [`Batch::next`] hands the results out in the order the calls were given, each as soon as it and
+/// every call before it have finished. When `host.cancelled()` resolves or `host.left()` turns true,
+/// it notifies `host.abort_in_flight_tools` for every exchange key in the batch, drops what is still
+/// running and hands out the results that had finished.
+pub struct Batch<'a, H: Host> {
+    host: &'a H,
+    in_flight: FuturesUnordered<Running<'a>>,
+    finished: Vec<Option<ParallelOutcome>>,
+    next_slot: usize,
+    exchange_keys: Vec<String>,
+    cancelled: bool,
+}
+
+impl<'a, H: Host> Batch<'a, H> {
+    #[must_use]
+    pub fn new(host: &'a H, runs: Vec<ToolRun>, config: ParallelConfig) -> Self {
+        let semaphore = Arc::new(Semaphore::new(config.max_concurrency.max(1)));
+        let timeout = config.call_timeout;
+        let mut finished = Vec::with_capacity(runs.len());
+        let mut exchange_keys: Vec<String> = Vec::new();
+        let mut provider_sems: HashMap<String, Arc<Semaphore>> = HashMap::new();
+        let in_flight = FuturesUnordered::<Running<'a>>::new();
+        for (slot, run) in runs.into_iter().enumerate() {
+            finished.push(None);
+            if !run.exchange_key.is_empty() && !exchange_keys.contains(&run.exchange_key) {
+                exchange_keys.push(run.exchange_key.clone());
+            }
+            let provider_sem = rate_limited_provider_key(&run.name, &run.routes).map(|key| {
+                Arc::clone(
+                    provider_sems
+                        .entry(key)
+                        .or_insert_with(|| Arc::new(Semaphore::new(1))),
+                )
+            });
+            let sem = Arc::clone(&semaphore);
+            in_flight.push(Box::pin(async move {
+                (slot, run_one(host, run, sem, provider_sem, timeout).await)
+            }));
+        }
+        Self {
+            host,
+            in_flight,
+            finished,
+            next_slot: 0,
+            exchange_keys,
+            cancelled: false,
+        }
+    }
+
+    /// The next result and the position of its call in `runs`; `None` when there is nothing more
+    /// to commit.
+    pub async fn next(&mut self) -> Option<(usize, ParallelOutcome)> {
+        loop {
+            if !self.cancelled && self.host.left() {
+                self.cancel();
+            }
+            while let Some(entry) = self.finished.get_mut(self.next_slot) {
+                if let Some(outcome) = entry.take() {
+                    let slot = self.next_slot;
+                    self.next_slot += 1;
+                    return Some((slot, outcome));
+                }
+                if !self.cancelled {
+                    break;
+                }
+                self.next_slot += 1;
+            }
+            if self.cancelled || self.next_slot >= self.finished.len() {
+                return None;
+            }
+            let host = self.host;
+            tokio::select! {
+                biased;
+                () = host.cancelled() => self.cancel(),
+                done = self.in_flight.next() => {
+                    let (slot, outcome) = done?;
+                    self.keep(slot, outcome);
+                }
+            }
+        }
+    }
+
+    /// Whether the run was cancelled: the caller commits what [`Batch::next`] still gives and stops.
+    #[must_use]
+    pub fn cancelled(&self) -> bool {
+        self.cancelled
+    }
+
+    fn keep(&mut self, slot: usize, outcome: ParallelOutcome) {
+        if outcome != ParallelOutcome::Cancelled {
+            if let Some(entry) = self.finished.get_mut(slot) {
+                *entry = Some(outcome);
+            }
+        }
+    }
+
+    fn cancel(&mut self) {
+        self.cancelled = true;
+        // Keep every call that has already answered, before anything is aborted.
+        while let Some(Some((slot, outcome))) = self.in_flight.next().now_or_never() {
+            self.keep(slot, outcome);
+        }
+        if !self.in_flight.is_empty() {
+            for key in &self.exchange_keys {
+                self.host.abort_in_flight_tools(key);
+            }
+            self.in_flight = FuturesUnordered::new();
+        }
+    }
+}
+
+async fn run_one<H: Host>(
     host: &H,
-    runs: Vec<(usize, ToolRun)>,
-    config: ParallelConfig,
-) -> Option<Vec<(usize, ParallelOutcome)>> {
-    if runs.is_empty() {
-        return Some(Vec::new());
-    }
-    if host.left() {
-        return None;
-    }
-
-    let max_conc = config.max_concurrency.max(1);
-    let semaphore = Arc::new(Semaphore::new(max_conc));
-    let timeout = config.call_timeout;
-    let total = runs.len();
-    let mut ordered: Vec<Option<(usize, ParallelOutcome)>> = (0..total).map(|_| None).collect();
-
-    let mut exchange_keys: Vec<String> = Vec::new();
-    let mut provider_sems: HashMap<String, Arc<Semaphore>> = HashMap::new();
-    for (_, run) in &runs {
-        if !run.exchange_key.is_empty() && !exchange_keys.contains(&run.exchange_key) {
-            exchange_keys.push(run.exchange_key.clone());
-        }
-        if let Some(pkey) = rate_limited_provider_key(&run.name, &run.routes) {
-            provider_sems
-                .entry(pkey)
-                .or_insert_with(|| Arc::new(Semaphore::new(1)));
-        }
-    }
-
-    let mut in_flight = FuturesUnordered::new();
-    for (slot, (orig_idx, run)) in runs.into_iter().enumerate() {
-        let sem = Arc::clone(&semaphore);
-        let provider_sem = rate_limited_provider_key(&run.name, &run.routes)
-            .and_then(|k| provider_sems.get(&k).cloned());
-        in_flight.push(async move {
-            // Acquire per-provider permit before the global batch permit so queued same-provider
-            // calls never hold global concurrency slots idle (strict lock order avoids deadlocks).
-            let _provider_permit = match provider_sem {
-                Some(psem) => match psem.acquire_owned().await {
-                    Ok(permit) => Some(permit),
-                    Err(_) => return (slot, orig_idx, ParallelOutcome::Cancelled),
-                },
-                None => None,
-            };
-            let Ok(_permit) = sem.acquire_owned().await else {
-                return (slot, orig_idx, ParallelOutcome::Cancelled);
-            };
-            if host.left() {
-                return (slot, orig_idx, ParallelOutcome::Cancelled);
-            }
-            let started = host.now_ms();
-            let call_fut = AssertUnwindSafe(host.execute_tool(&run)).catch_unwind();
-            let outcome = match (timeout, tokio::runtime::Handle::try_current().is_ok()) {
-                (Some(dur), true) => match tokio::time::timeout(dur, call_fut).await {
-                    Ok(Ok(ran)) => ParallelOutcome::Completed {
-                        ran,
-                        elapsed_ms: host.now_ms() - started,
-                    },
-                    Ok(Err(payload)) => ParallelOutcome::Completed {
-                        ran: Ran::Threw(format!("internal error: {}", panic_message(payload))),
-                        elapsed_ms: host.now_ms() - started,
-                    },
-                    Err(_) => ParallelOutcome::TimedOut {
-                        timeout: dur,
-                        elapsed_ms: host.now_ms() - started,
-                    },
-                },
-                _ => match call_fut.await {
-                    Ok(ran) => ParallelOutcome::Completed {
-                        ran,
-                        elapsed_ms: host.now_ms() - started,
-                    },
-                    Err(payload) => ParallelOutcome::Completed {
-                        ran: Ran::Threw(format!("internal error: {}", panic_message(payload))),
-                        elapsed_ms: host.now_ms() - started,
-                    },
-                },
-            };
-            (slot, orig_idx, outcome)
-        });
-    }
-
-    let completed = tokio::select! {
-        biased;
-        () = host.cancelled() => false,
-        done = async {
-            while let Some((slot, orig_idx, outcome)) = in_flight.next().await {
-                if host.left() {
-                    return false;
-                }
-                if let Some(entry) = ordered.get_mut(slot) {
-                    *entry = Some((orig_idx, outcome));
-                }
-            }
-            true
-        } => done,
+    run: ToolRun,
+    sem: Arc<Semaphore>,
+    provider_sem: Option<Arc<Semaphore>>,
+    timeout: Option<Duration>,
+) -> ParallelOutcome {
+    // Acquire per-provider permit before the global batch permit so queued same-provider
+    // calls never hold global concurrency slots idle (strict lock order avoids deadlocks).
+    let _provider_permit = match provider_sem {
+        Some(psem) => match psem.acquire_owned().await {
+            Ok(permit) => Some(permit),
+            Err(_) => return ParallelOutcome::Cancelled,
+        },
+        None => None,
     };
-
-    if !completed || host.left() {
-        for key in &exchange_keys {
-            host.abort_in_flight_tools(key);
-        }
-        drop(in_flight);
-        return None;
+    let Ok(_permit) = sem.acquire_owned().await else {
+        return ParallelOutcome::Cancelled;
+    };
+    if host.left() {
+        return ParallelOutcome::Cancelled;
     }
-
-    drop(in_flight);
-    Some(ordered.into_iter().flatten().collect())
+    let started = host.now_ms();
+    let call_fut = AssertUnwindSafe(host.execute_tool(&run)).catch_unwind();
+    let ran = match (timeout, tokio::runtime::Handle::try_current().is_ok()) {
+        (Some(dur), true) => match tokio::time::timeout(dur, call_fut).await {
+            Ok(ran) => ran,
+            Err(_) => {
+                return ParallelOutcome::TimedOut {
+                    timeout: dur,
+                    elapsed_ms: host.now_ms() - started,
+                }
+            }
+        },
+        _ => call_fut.await,
+    };
+    ParallelOutcome::Completed {
+        ran: ran.unwrap_or_else(|payload| {
+            Ran::Threw(format!("internal error: {}", panic_message(payload)))
+        }),
+        elapsed_ms: host.now_ms() - started,
+    }
 }
 
 #[cfg(test)]

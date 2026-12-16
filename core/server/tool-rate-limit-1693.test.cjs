@@ -146,3 +146,37 @@ test('concurrent 429 burst counts as one strike and an earlier-started success d
   rl.clearIfStartedAfter('web:u1', 17000);
   assert.equal(rl.remaining('web:u1'), 0);
 });
+
+const deferred = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
+const reached = async (b, n) => { while (b.calls.length < n) await new Promise((r) => setImmediate(r)); };
+
+for (const [label, reply] of [
+  ['an HTTP 429', () => Promise.reject(Object.assign(new Error('MCP 429: slow down'), { httpStatus: 429 }))],
+  ['a 429 tool error', () => Promise.resolve(LIMITED)],
+]) {
+  test(`#4013: four overlapping calls each answered with ${label} are one strike`, async () => {
+    const together = deferred();
+    const b = build({ answer: () => together.promise.then(reply) });
+    await b.wiring.discoverMcpTools();
+    const running = [b.call(), b.call(), b.call(), b.call()];
+    await reached(b, 4);
+    together.resolve();
+    for (const text of await Promise.all(running)) assert.match(text, /wait about 15 s/);
+    b.advance(BASE_MS + 1);
+    await b.call();
+    assert.equal(b.calls.length, 5, 'the next call goes out after one backoff');
+  });
+}
+
+test('#4013: a success from a call that started before the 429 leaves the backoff in place', async () => {
+  const slow = deferred();
+  const b = build({ answer: (n) => (n === 1 ? slow.promise : LIMITED) });
+  await b.wiring.discoverMcpTools();
+  const first = b.call();
+  await reached(b, 1);
+  assert.match(await b.call(), /was rate limited/);
+  slow.resolve(OK);
+  assert.match(await first, /synthetic result/);
+  assert.match(await b.call(), /was not called/);
+  assert.equal(b.calls.length, 2);
+});

@@ -38,8 +38,10 @@ use js_json::JValue;
 use crate::cap::remaining_cap;
 use crate::effort::Rejected;
 use crate::egress::Egress;
-use crate::gate::{Call, Outcome, ParallelPreflight, PreparedParallel, RecentWrites, Tools};
-use crate::host::{Host, ToolRun};
+use crate::gate::{
+    Call, Outcome, ParallelPreflight, PreparedParallel, RecentWrites, RefusedParallel, Tools,
+};
+use crate::host::Host;
 use crate::js;
 use crate::parallel::{self, ParallelConfig, ParallelOutcome, Segment};
 use crate::prepared::Prepared;
@@ -1498,7 +1500,7 @@ impl<H: Host> Turn<'_, H> {
         indices: &[usize],
     ) {
         enum Stopper {
-            Immediate(usize, Outcome),
+            Refused(Box<RefusedParallel>),
             Fallback(usize, Option<String>),
         }
 
@@ -1510,22 +1512,30 @@ impl<H: Host> Turn<'_, H> {
                 return;
             }
             let mut ready: Vec<PreparedParallel> = Vec::new();
+            let mut providers: Vec<String> = Vec::new();
             let mut stopper: Option<Stopper> = None;
             while ready.len() < chunk_limit {
                 let Some(&call_idx) = indices.get(pos) else {
                     break;
                 };
-                pos += 1;
                 let Some(call) = round_calls.get(call_idx) else {
+                    pos += 1;
                     continue;
                 };
-                match gate
-                    .preflight_parallel(host, call, self.exchange.tool_offset)
-                    .await
-                {
-                    ParallelPreflight::Ready(prep) => ready.push(*prep),
-                    ParallelPreflight::Immediate(outcome) => {
-                        stopper = Some(Stopper::Immediate(call_idx, outcome));
+                // Calls to one web provider run one at a time, so the chunk ends before the next
+                // one: its gates are read when it is about to run, not while it waits.
+                let provider = gate.provider_key(&call.name);
+                if provider.as_ref().is_some_and(|p| providers.contains(p)) {
+                    break;
+                }
+                pos += 1;
+                match gate.preflight_parallel(host, call).await {
+                    ParallelPreflight::Ready(prep) => {
+                        providers.extend(provider);
+                        ready.push(*prep);
+                    }
+                    ParallelPreflight::Refused(refusal) => {
+                        stopper = Some(Stopper::Refused(refusal));
                         break;
                     }
                     ParallelPreflight::FallbackSequential(policy) => {
@@ -1535,18 +1545,18 @@ impl<H: Host> Turn<'_, H> {
                 }
             }
 
-            if !ready.is_empty() {
-                let runs: Vec<(usize, ToolRun)> = ready
-                    .iter()
-                    .enumerate()
-                    .map(|(slot, prep)| (slot, prep.run.clone()))
-                    .collect();
-                let Some(results) =
-                    parallel::execute_batch(host, runs, self.process.parallel).await
-                else {
-                    return;
-                };
-                for (prep, (_, parallel_outcome)) in ready.into_iter().zip(results) {
+            let ran_batch = !ready.is_empty();
+            if ran_batch {
+                let runs = ready.iter().map(|prep| prep.run.clone()).collect();
+                let mut batch = parallel::Batch::new(host, runs, self.process.parallel);
+                let mut waiting: Vec<Option<PreparedParallel>> =
+                    ready.into_iter().map(Some).collect();
+                // Each result is committed as soon as it and the calls before it are in; a Stop
+                // commits whatever had finished.
+                while let Some((slot, parallel_outcome)) = batch.next().await {
+                    let Some(prep) = waiting.get_mut(slot).and_then(Option::take) else {
+                        continue;
+                    };
                     let elapsed_ms = match &parallel_outcome {
                         ParallelOutcome::Completed { elapsed_ms, .. }
                         | ParallelOutcome::TimedOut { elapsed_ms, .. } => *elapsed_ms,
@@ -1563,26 +1573,30 @@ impl<H: Host> Turn<'_, H> {
                     );
                     self.apply_outcome(gate, s, &call_name, &call_args, outcome)
                         .await;
-                    if host.left() || self.skills.failed() {
-                        return;
-                    }
                 }
+                if batch.cancelled() {
+                    return;
+                }
+            }
+            if host.left() {
+                return;
             }
 
             match stopper {
-                Some(Stopper::Immediate(call_idx, outcome)) => {
-                    if let Some(call) = round_calls.get(call_idx) {
-                        self.stages.add(&format!("tool.{}", call.name), 0.0);
-                        self.apply_outcome(gate, s, &call.name, &call.args, outcome)
-                            .await;
-                    }
+                Some(Stopper::Refused(refusal)) => {
+                    let (name, args) = (refusal.call.name.clone(), refusal.call.args.clone());
+                    self.stages.add(&format!("tool.{name}"), 0.0);
+                    let outcome = gate.commit_refusal(host, *refusal, self.exchange.tool_offset);
+                    self.apply_outcome(gate, s, &name, &args, outcome).await;
                 }
-                Some(Stopper::Fallback(call_idx, policy)) => {
+                Some(Stopper::Fallback(call_idx, policy)) if !self.skills.failed() => {
                     if let Some(call) = round_calls.get(call_idx) {
+                        // A policy read before a batch ran may be old by now.
+                        let policy = policy.filter(|_| !ran_batch);
                         self.run_single_call(gate, s, call, policy).await;
                     }
                 }
-                None => {}
+                _ => {}
             }
         }
     }

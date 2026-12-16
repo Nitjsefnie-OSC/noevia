@@ -402,12 +402,29 @@ pub(crate) struct PreparedParallel {
     pub run: ToolRun,
 }
 
+/// A call refused at preflight, waiting for its turn to be committed.
+pub(crate) struct RefusedParallel {
+    pub call: Call,
+    name_units: Vec<u16>,
+    result: String,
+}
+
+fn refused(call: Call, name_units: Vec<u16>, result: String) -> ParallelPreflight {
+    ParallelPreflight::Refused(Box::new(RefusedParallel {
+        call,
+        name_units,
+        result,
+    }))
+}
+
 /// Result of preflighting a call planned for a parallel segment.
 pub(crate) enum ParallelPreflight {
     /// Call passed all read-only preflight checks and is ready to execute concurrently.
     Ready(Box<PreparedParallel>),
-    /// Call was refused before execution (for example skill revocation or stale turn).
-    Immediate(Outcome),
+    /// Call was refused before execution (for example skill revocation or stale turn). It is made
+    /// into an outcome by [`Tools::commit_refusal`] in its turn, so the client's result budget is
+    /// charged in the model's call order.
+    Refused(Box<RefusedParallel>),
     /// Call must fall back to sequential execution (for example policy is `"ask"`).
     /// Carries the already-read policy when one was queried, avoiding duplicate `Host::tool_policy` calls.
     FallbackSequential(Option<String>),
@@ -832,7 +849,6 @@ impl<'a> Tools<'a> {
         &mut self,
         host: &H,
         call: &Call,
-        offset: f64,
     ) -> ParallelPreflight {
         let cleaned_args = clean_schedule_args(&call.name, &call.args).into_owned();
         let cleaned = Call {
@@ -848,14 +864,7 @@ impl<'a> Tools<'a> {
         let name_units = js::to_units(&cleaned.name);
         if let Some(r) = self.skill_refusal(host, &cleaned.name).await {
             self.cache.insert(key, (r.clone(), false));
-            return ParallelPreflight::Immediate(self.finalize_read_outcome(
-                host,
-                &cleaned,
-                &name_units,
-                offset,
-                r,
-                false,
-            ));
+            return refused(cleaned, name_units, r);
         }
         // First policy check (matches `gate()`).
         let policy = self.policy(host, &cleaned.name, false);
@@ -863,20 +872,13 @@ impl<'a> Tools<'a> {
             audit_denied(host, &cleaned.name, "blocked");
             let r = blocked_text(&cleaned.name);
             self.cache.insert(key, (r.clone(), false));
-            return ParallelPreflight::Immediate(self.finalize_read_outcome(
-                host,
-                &cleaned,
-                &name_units,
-                offset,
-                r,
-                false,
-            ));
+            return refused(cleaned, name_units, r);
         }
         if policy != "allow" {
             return ParallelPreflight::FallbackSequential(Some(policy));
         }
         let mut final_binding = None;
-        if let Some(refused) = self
+        if let Some(text) = self
             .after_answer(
                 host,
                 &cleaned,
@@ -888,15 +890,8 @@ impl<'a> Tools<'a> {
             )
             .await
         {
-            self.cache.insert(key, (refused.clone(), false));
-            return ParallelPreflight::Immediate(self.finalize_read_outcome(
-                host,
-                &cleaned,
-                &name_units,
-                offset,
-                refused,
-                false,
-            ));
+            self.cache.insert(key, (text.clone(), false));
+            return refused(cleaned, name_units, text);
         }
         let run = ToolRun {
             project_id: self.project_id.clone(),
@@ -915,6 +910,28 @@ impl<'a> Tools<'a> {
             name_units,
             run,
         }))
+    }
+
+    /// Makes the outcome of a call refused at preflight, when its turn in call order has come.
+    pub(crate) fn commit_refusal<H: Host>(
+        &mut self,
+        host: &H,
+        refusal: RefusedParallel,
+        offset: f64,
+    ) -> Outcome {
+        self.finalize_read_outcome(
+            host,
+            &refusal.call,
+            &refusal.name_units,
+            offset,
+            refusal.result,
+            false,
+        )
+    }
+
+    /// The rate-limited provider `name` is routed to, if it is a web search or fetch tool.
+    pub(crate) fn provider_key(&self, name: &str) -> Option<String> {
+        parallel::rate_limited_provider_key(name, &self.routes)
     }
 
     /// Commits one completed (or timed-out/failed) read-only call from a parallel batch in deterministic
