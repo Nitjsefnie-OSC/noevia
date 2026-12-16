@@ -194,3 +194,42 @@ test("T2 #3997 M1: a subscription turn is never handed to the native executor as
   assert.equal(native.egressRow({ ...t, cliTurn: true }), false);
   assert.equal(native.frontRow({ ...t, cliTurn: true }), false);
 });
+
+test('the ChatGPT row names its program to the front and speaks of ChatGPT; the Claude row is unchanged', async () => {
+  let frames = TURN;
+  let status = 200;
+  const store = await fakeStore((req, body, res) => { res.writeHead(status); res.end(status === 200 ? sse(frames) : ''); });
+  try {
+    const f = () => shim(store.env, { providerId: cliTurn.CODEX_PROVIDER_ID });
+    const url = 'http://codex-cli.invalid/v1/chat/completions';
+    const ask = () => f()(url, { method: 'POST', body: chatBody({ model: 'codex-cli', stream: false }) });
+    const r = await ask();
+    assert.equal(r.status, 200);
+    assert.equal((await r.json()).choices[0].message.content, 'Hello there');
+    assert.deepEqual(JSON.parse(store.seen[0].body), { userId: 'user-a', prompt: TYPED, cli: 'codex' });
+    for (const [kind, words] of [['usage_limit', /ChatGPT has reached your plan's usage limit/], ['not_signed_in', /ChatGPT is signed out/], ['failed', /ChatGPT stopped: failed/]]) {
+      frames = [{ t: 'turn', ev: { type: 'error', kind } }, { t: 'end' }];
+      const e = await ask();
+      assert.equal(e.status, 502);
+      assert.match((await e.json()).error.message, words);
+    }
+    status = 409;
+    assert.match((await (await ask()).json()).error.message, /^Codex is not installed/);
+  } finally { store.server.close(); }
+});
+
+test('each reserved id answers its own never-stored row; no other id is a subscription', () => {
+  const registry = createProviderRegistry({ PROVIDERS: [{ id: 'codex-cli', baseUrl: 'https://stored.example/v1', apiKey: 'k' }], DEFAULT_PROVIDER_ID: 'local' });
+  const row = registry.getProvider('codex-cli');
+  assert.equal(row.baseUrl, 'http://codex-cli.invalid/v1');
+  assert.equal(row.apiKey, '');
+  assert.equal(row.external, true);
+  assert.equal(row.shared, false);
+  assert.equal(cliTurn.cliTurnId(row), 'codex-cli');
+  assert.equal(cliTurn.subscriptionName(row), 'ChatGPT subscription');
+  assert.equal(cliTurn.subscriptionName(cliTurn.providerRow()), 'Claude subscription');
+  for (const id of ['chatgpt', 'constructor', '__proto__', 'codex', '']) {
+    assert.equal(cliTurn.providerRow(id), null, id);
+    assert.equal(cliTurn.isCliTurnProvider({ id, kind: id }), false, id);
+  }
+});

@@ -59,7 +59,7 @@ async function run(t, body, extra = {}) {
     reasoningEffort: require('./reasoning-effort.cjs'), authService: { audit() {} }, crypto: require('node:crypto'), path, fs, fetch,
     HISTORY_CAP: 20, DEFAULT_PROVIDER_ID: 'default', createToolExchange,
     currentWorkspace: () => ({ userId: 'synthetic-user', dir, assetDir: () => '/synthetic-only' }),
-    getProject: () => project, getProvider: (id) => (id === cliTurn.PROVIDER_ID ? { ...cliTurn.providerRow(), capabilities: {} } : { id: 'default', baseUrl: 'http://default.invalid' }), providerHeaders: () => ({}),
+    getProject: () => project, getProvider: (id) => (cliTurn.providerRow(id) ? { ...cliTurn.providerRow(id), capabilities: {} } : { id: 'default', baseUrl: 'http://default.invalid' }), providerHeaders: () => ({}),
     autoRoles: () => null, classifyFastOrSmart: async () => 'fast', servedCatalogue: async () => [], modelsInstalled: async () => [],
     missingRoles: () => [], staleRolesError: () => null, lastLoadedModel: () => null,
     skillsIndexFor: () => [], visionDescriptions: new Map(), visionProbe: createVisionProbe({ fetchImpl: fetch }),
@@ -125,4 +125,21 @@ test('T2 #3997 H2: earlier turns never reach the CLI, compaction is refused, and
   const compact = await run(t, { compactOnly: true, message: '', history });
   assert.equal(seen.length, 1, 'compaction sent nothing');
   assert.ok(compact.replies.some((x) => x.status >= 400), JSON.stringify(compact.replies));
+});
+
+test('a chat on the ChatGPT subscription row sends only the typed message, names codex, and refuses like the Claude row', async (t) => {
+  const seen = await fakeStore(t);
+  const codex = { project: { model: 'codex-cli', provider: 'codex-cli' } };
+  const history = [{ role: 'user', content: 'EARLIER-QUESTION-SECRET' }, { role: 'assistant', content: 'EARLIER-ANSWER-SECRET' }];
+  const r = await run(t, { history }, codex);
+  assert.equal(r.requests.length, 0, `no provider URL was fetched: ${JSON.stringify(r.requests)}`);
+  assert.equal(seen.length, 1, JSON.stringify(r.replies));
+  assert.deepEqual(JSON.parse(seen[0].body), { userId: 'synthetic-user', prompt: 'What I typed for Claude', cli: 'codex' });
+  const device = await run(t, {}, { ...codex, authn: { user: { id: 'synthetic-user', role: 'member' }, device: { id: 'service', clientName: 'service' } } });
+  const diary = await run(t, { spaceId: 'diary' }, codex);
+  const compact = await run(t, { compactOnly: true, message: '', history }, codex);
+  assert.equal(seen.length, 1, 'nothing else reached ChatGPT');
+  assert.ok(device.replies.some((x) => x.status === 403 && /ChatGPT subscription/.test(x.payload.error)), JSON.stringify(device.replies));
+  assert.ok(compact.replies.some((x) => x.status === 409 && /ChatGPT subscription/.test(x.payload.error)), JSON.stringify(compact.replies));
+  assert.equal(diary.requests.length, 0);
 });
