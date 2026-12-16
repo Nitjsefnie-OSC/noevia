@@ -39,7 +39,7 @@
 //! never marked.
 use axum::body::{Body, Bytes};
 use axum::http::{header, Response, StatusCode};
-use chat_prepare::offer::{at_mentions, web_chip_on, web_egress_off, web_tool_off};
+use chat_prepare::offer::{at_mentions, web_egress_off, web_tool_off};
 use chat_prepare::web_need;
 use js_json::{wtf16, JValue};
 use std::collections::HashMap;
@@ -251,7 +251,7 @@ pub fn mark(user: &str, body: &[u8]) -> Option<Mark> {
 }
 
 /// Notes a chat turn of `user` with request body `body` before it goes to core. `None` when the web is open on
-/// this turn: the Web chip is ON ([`web_chip_on`]), `webMode` is on, or an automatic turn the rules open
+/// this turn: the Web chip is ON ([`chat_prepare::offer::web_chip_on`]), `webMode` is on, or an automatic turn the rules open
 /// (web_need::node_open, the rule Node's chat.cjs applies too). A closed-web turn is marked even when it `@`
 /// mentions every curated web box, since another server's web tools are still ruled out (noevia-rs#972). The
 /// mark is a refusal when the front cannot enforce it ([`Mark::chip_off`]) for an explicit Off (`webMode` off or
