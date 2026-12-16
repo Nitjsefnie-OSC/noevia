@@ -76,7 +76,7 @@ export function useProjectIsLocal(project: Pick<Project, 'provider'> | null): bo
         const list = r.providers ?? [];
         const p = list.find((x) => x.id === providerId);
         const supportsChatSource = list.some((x) => typeof x.chatSource === 'string' && x.chatSource.length > 0);
-        const hasEnabledExternal = list.some((x) => !isLocalProviderRow(x) && x.enabled !== false && x.kind !== 'chatgpt-oauth');
+        const hasEnabledExternal = list.some((x) => !isLocalProviderRow(x) && x.enabled !== false && (x.kind !== 'chatgpt-oauth' || x.connection === 'connected'));
         if (live) setKnown({ id: providerId, allowed: (!!p && modelSource(p) === 'local') || supportsChatSource || !hasEnabledExternal });
       })
       .catch(() => { if (live) setKnown({ id: providerId, allowed: false }); });

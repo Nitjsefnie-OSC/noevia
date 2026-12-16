@@ -20,9 +20,19 @@ const CLI_ID = /^[a-z0-9._-]+-cli$/i;
 /** True when a provider id/kind names a CLI subscription row (e.g. `claude-cli`, `codex-cli`, `gemini-cli`). */
 export const isCliProviderId = (id: string | null | undefined): boolean => typeof id === 'string' && CLI_ID.test(id);
 
-/** True when a provider row is a signed-in CLI subscription (by `chatSource: "cli:..."`, `kind`, or `id`). */
-export const isCliProviderRow = (provider: Pick<Provider, 'id' | 'kind' | 'chatSource'> | null | undefined): boolean =>
-  !!provider && (provider.chatSource?.startsWith('cli:') === true || isCliProviderId(provider.kind) || isCliProviderId(provider.id));
+/** True for the well-known built-in CLI subscription row ids. */
+export const isKnownCliRowId = (id: string | null | undefined): boolean =>
+  id === CLAUDE_CLI || id === CODEX_CLI || id === GEMINI_CLI;
+
+/** True when a provider row is a signed-in CLI subscription. Never treats a `provider:...` row as a CLI subscription. */
+export const isCliProviderRow = (provider: Pick<Provider, 'id' | 'kind' | 'chatSource'> | null | undefined): boolean => {
+  if (!provider) return false;
+  if (provider.chatSource?.startsWith('provider:')) return false;
+  return provider.chatSource?.startsWith('cli:') === true
+    || isCliProviderId(provider.kind)
+    || provider.id === CLAUDE_CLI
+    || provider.id === CODEX_CLI;
+};
 
 /** A subscription that runs through its own program: there is no model or effort to choose, and each message starts fresh. */
 export const isCliSource = (source: ModelSource): boolean => source === 'claude' || source === 'codex' || source === 'cli';
@@ -49,6 +59,7 @@ export function activeProviderId(project: Pick<Project, 'provider'> | null, prov
 /** Where the chosen provider's models come from: this server's own, the person's ChatGPT account, a CLI subscription (nothing to choose), or a hosted service with no list (the model is a name its documentation gives). */
 export function modelSource(provider: Provider | undefined): ModelSource {
   if (provider?.kind === 'chatgpt-oauth') return 'chatgpt';
+  if (provider?.chatSource?.startsWith('provider:')) return 'hosted';
   if (provider?.kind === CLAUDE_CLI || provider?.id === CLAUDE_CLI) return 'claude';
   if (provider?.kind === CODEX_CLI || provider?.id === CODEX_CLI) return 'codex';
   if (isCliProviderRow(provider)) return 'cli';

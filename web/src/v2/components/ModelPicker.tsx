@@ -16,7 +16,7 @@ import { displayNamer, modelDisplayName } from '../../shared/model-display-name'
 import type { InstalledModel, Project, Provider } from '../../shared/types';
 import { plainError } from '../lib/errors';
 import { engineHostName } from '../lib/machines-view';
-import { PICK_WORDS, activeProviderId, cliName, contextChoiceOffered, machineModels, modelSource, providerPatch, type ModelSource } from '../lib/model-pick';
+import { PICK_WORDS, activeProviderId, cliName, contextChoiceOffered, isCliSource, isKnownCliRowId, machineModels, modelSource, providerPatch, type ModelSource } from '../lib/model-pick';
 import { AUTO_CHOICE, chipName, isExternalSource, modelChoice, roleChoice, sourceChoice, type ChatModelChoice } from '../lib/chat-model-choice';
 import { groupModels, matchesQuery, tierModel } from '../lib/model-tiers';
 import {
@@ -320,7 +320,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
 
   const canEffort = (!!project && (effectiveScope === 'project' || !!chatModel)) || !!effort?.admin;
   const labelFor = useMemo(() => displayNamer(models?.map((m) => m.name) ?? []), [models]);
-  const projectName = cliName(project?.provider) ?? (project && project.routing === 'manual' && project.model ? labelFor(project.model) : t('chat.model.auto'));
+  const projectName = (isCliSource(projectSource) ? cliName(project?.provider) : null) ?? (project && project.routing === 'manual' && project.model ? labelFor(project.model) : t('chat.model.auto'));
 
   const handleToggleFavorite = (id: string) => {
     setFavorites((prev) => {
@@ -1170,16 +1170,25 @@ export function ModelPicker({ project = null, chatModel, className }: { project?
   const heldGone = !!heldModel && !heldExternal && installedNames !== null && !installedNames.includes(heldModel);
   const shown = heldGone ? { routing: 'auto' as const } : held;
   const own = !!project && !!shown;
-  const legacyCliRow = shown?.routing === 'manual' && isCloudModel(shown.model)
-    ? shown.model.slice('provider:'.length).split('/')[0]
+  const legacyCliRow = shown?.routing === 'manual' && !shown.source && isCloudModel(shown.model)
+    ? (() => {
+      const rest = shown.model.slice('provider:'.length);
+      const slash = rest.indexOf('/');
+      if (slash <= 0) return null;
+      const rowId = rest.slice(0, slash);
+      const modelName = rest.slice(slash + 1);
+      return rowId === modelName && isKnownCliRowId(rowId) ? rowId : null;
+    })()
     : null;
   const onCli = own || perChat
     ? (shown?.routing === 'manual'
-      ? (shown.source?.startsWith('cli:')
-        ? (cliName(shown.model) ?? cliName(shown.source.slice('cli:'.length)))
-        : cliName(legacyCliRow))
+      ? (shown.source?.startsWith('provider:')
+        ? null
+        : shown.source?.startsWith('cli:')
+          ? (cliName(shown.model) ?? cliName(shown.source.slice('cli:'.length)))
+          : cliName(legacyCliRow))
       : null)
-    : cliName(project?.provider);
+    : (project?.provider && isKnownCliRowId(project.provider) ? cliName(project.provider) : null);
   const name = perChat || own
     ? chipName(shown, t('chat.model.auto'), (m, src) => (isExternalSource(src) || isCloudModel(m) ? cloudChipName(m, src) : modelDisplayName(m)))
     : onCli ? onCli : project && project.routing === 'manual' && project.model ? modelDisplayName(project.model) : t('chat.model.auto');

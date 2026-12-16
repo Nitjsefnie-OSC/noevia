@@ -1,6 +1,6 @@
 import type { Provider } from '../../shared/types';
 import type { ProviderStatusEntry } from '../../shared/providers-api';
-import { CLAUDE_CLI, CODEX_CLI, cliName, isCliProviderRow } from './model-pick';
+import { CLAUDE_CLI, CODEX_CLI, cliName, isCliProviderRow, isKnownCliRowId } from './model-pick';
 import { modelChoice, sourceChoice, type ChatModelChoice } from './chat-model-choice';
 
 // Connected cloud and subscription models for the chat model picker:
@@ -41,15 +41,21 @@ export function serverSupportsChatSource(
 /** Display name for a cloud or subscription chip: subscription rows show their short account name rather than the wire id. */
 export function cloudChipName(id: string, source?: string): string {
   if (source?.startsWith('cli:')) return cliName(id) ?? cliName(source.slice('cli:'.length)) ?? id;
+  if (source?.startsWith('provider:')) return isCloudModel(id) ? cloudModelName(id) : id;
   if (isCloudModel(id)) {
     const rest = id.slice(CLOUD_PREFIX.length);
     const slash = rest.indexOf('/');
-    const rowId = slash > 0 ? rest.slice(0, slash) : rest;
-    const fromRow = cliName(rowId);
-    if (fromRow) return fromRow;
+    if (slash > 0) {
+      const rowId = rest.slice(0, slash);
+      const modelName = rest.slice(slash + 1);
+      if (rowId === modelName && isKnownCliRowId(rowId)) {
+        return cliName(rowId) ?? modelName;
+      }
+      return modelName;
+    }
+    return rest;
   }
-  const name = isCloudModel(id) ? cloudModelName(id) : id;
-  return cliName(name) ?? name;
+  return id;
 }
 
 export interface CloudModelEntry {
@@ -150,10 +156,12 @@ export function cloudGroups(
             return [{ id, name: m.id, ...(useSource ? { chatSource: useSource } : {}), wireModel: m.id }];
           })
       : [];
+    const hasListedChatModels = (s?.models ?? []).some((m) => m.kind === 'chat');
     if (statusModels.length) {
       out.push({ providerId: p.id, label: p.label, ...(chatSource ? { chatSource } : {}), models: statusModels });
       continue;
     }
+    if (hasListedChatModels) continue;
 
     // Custom-endpoint provider with a configured defaultModel and no listed status models (never synthesize wireModel for chatgpt-oauth).
     if (p.kind !== 'chatgpt-oauth' && (projectDefault || !!chatSource || (!hasChatSourceApi && p.plainChat === true))) {

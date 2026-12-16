@@ -314,6 +314,10 @@ test('i18n: all 9 locales + en-US overrides present, translated, no retired path
     'chat.model.unavailableProvider',
     'chat.model.searchPlaceholder',
     'chat.model.projectChatsOnly',
+    'chat.model.cliNote',
+    'chat.model.scopeAria',
+    'chat.model.scopeProjectDefault',
+    'chat.model.subscriptions',
   ];
   const RETIRED = /\b(?:Settings\s*[›>]\s*(?:Features|Security|Devices|Integrations)|under Integrations)\b/i;
   for (const loc of locales) {
@@ -322,6 +326,7 @@ test('i18n: all 9 locales + en-US overrides present, translated, no retired path
       const m = new RegExp(`"${k.replace(/\./g, '\\.')}":\\s*"([^"]+)"`).exec(src);
       assert.ok(m && m[1].trim(), `${loc}: missing ${k}`);
       assert.equal(RETIRED.test(m[1]), false, `${loc} ${k} must not name retired settings paths`);
+      if (k === 'chat.model.cliNote') assert.match(m[1], /\{account\}/, `${loc} chat.model.cliNote keeps {account} placeholder`);
     }
   }
   const us = fs.readFileSync(path.join(root, 'src/v2/i18n/chat/en-US.ts'), 'utf8');
@@ -738,12 +743,15 @@ test('T2 HIGH-3: generic *-cli seam supports gemini-cli across rail, plain chat,
     assert.deepEqual(picks.at(-1), { routing: 'manual', source: 'cli:gemini-cli', model: 'gemini-cli' });
   });
 
-  // Project home on gemini-cli: no HostedModel text box, no Thinking level column, chip reads Gemini
+  // Project home on gemini-cli: onChoose:null enters real project home (no scope bar), clicking gemini-cli rail shows no HostedModel and no Thinking level
   const gemProj = { id: 'p-gem', name: 'GemProj', goal: '', instructions: '', memories: [], files: [], chats: [], routing: 'manual', model: 'gemini-cli', provider: 'gemini-cli', reasoningEffort: null, createdAt: 1, updatedAt: 1 };
   await withDom(server, { hash: '#/projects/p-gem', handler: world({ providers, project: gemProj }).handler }, async (d) => {
-    await openPicker(d, { project: gemProj, onChoose: undefined });
+    await openPicker(d, { project: gemProj, onChoose: null });
+    assert.equal(d.q('[data-picker-scope]'), null, 'project home has no scope bar');
     const chip = d.q('button[aria-label^="Model "]');
     assert.match(chip.textContent, /Gemini/);
+    await d.click(d.q('[data-rail-item="gemini-cli"]'));
+    await d.settle(50);
     assert.equal(d.q('[data-slot="popover-content"] form input[placeholder="gpt-5.4"]'), null, 'no HostedModel input on gemini-cli');
     assert.equal(d.q('[data-effort-column]'), null, 'Thinking level hidden on gemini-cli');
   });
@@ -909,4 +917,88 @@ test('T2 MED-10: useProjectIsLocal allows non-local project when server has chat
     { id: 'default', label: 'Local', isDefault: true, managed: true },
     { id: 'hosted1', label: 'Hosted', enabled: false },
   ], 'hosted1'), true, 'This chat stays available when all external providers are disabled');
+});
+
+
+test('T2 r3 H1, M3, L4: my-proxy-cli hosted provider, connected-only gpt1 pre-#4074 guard, no defaultModel fallthrough', async () => {
+  const mp = await server.ssrLoadModule('/src/v2/lib/model-pick.ts');
+  const cm = await server.ssrLoadModule('/src/v2/lib/cloud-models.ts');
+  const st = await server.ssrLoadModule('/src/v2/lib/model-picker-state.ts');
+  const { useProjectIsLocal } = await server.ssrLoadModule('/src/v2/data/chat-model-choice.ts');
+
+  // H1: hosted provider whose id ends in -cli with chatSource provider:my-proxy-cli stays a normal hosted provider
+  const proxyRow = {
+    id: 'my-proxy-cli',
+    label: 'My Proxy',
+    driver: 'cloud',
+    enabled: true,
+    chatSource: 'provider:my-proxy-cli',
+    capabilities: { reasoningEffortParam: true },
+  };
+  assert.equal(mp.isCliProviderRow(proxyRow), false, 'provider:my-proxy-cli is not a CLI subscription');
+  assert.equal(mp.modelSource(proxyRow), 'hosted');
+  assert.equal(st.isSubscriptionProviderRow(proxyRow), false);
+  assert.equal(cm.cloudChipName('proxy-chat-cli', 'provider:my-proxy-cli'), 'proxy-chat-cli', 'cloudChipName does not rewrite non-CLI -cli model name');
+  assert.equal(cm.cloudChipName('provider:my-proxy-cli/proxy-chat-cli'), 'proxy-chat-cli');
+  assert.equal(cm.cloudChipName('provider:claude-cli/claude-cli'), 'Claude');
+  assert.equal(cm.cloudChipName('provider:claude-cli/other-model'), 'other-model');
+
+  const proxyProviders = [
+    { id: 'default', label: 'Local', driver: 'noevia-engine', isDefault: true, managed: true, enabled: true },
+    proxyRow,
+  ];
+  const proxyStatus = [
+    { id: 'default', status: 'ready', checkedAt: 1, models: [] },
+    { id: 'my-proxy-cli', status: 'ready', checkedAt: 1, chatSource: 'provider:my-proxy-cli', models: [{ id: 'proxy-chat-cli', kind: 'chat', pickable: true }] },
+  ];
+  const picks = [];
+  await withDom(server, { hash: '#/chat', handler: world({ providers: proxyProviders, status: proxyStatus }).handler }, async (d) => {
+    await openPicker(d, { choice: { routing: 'manual', source: 'provider:my-proxy-cli', model: 'proxy-chat-cli' }, onChoose: (c) => picks.push(c) });
+    assert.equal(d.q('[data-subscription-row="my-proxy-cli"]'), null, 'my-proxy-cli is not rendered as a subscription row');
+    const row = d.q('[data-model-cloud-row="provider:my-proxy-cli/proxy-chat-cli"]');
+    assert.ok(row, 'my-proxy-cli lists its real chat model');
+    assert.ok(d.q('[data-effort-column]'), 'Thinking level column shown for my-proxy-cli with reasoningEffortParam');
+    const chip = d.q('button[aria-label^="Model "]');
+    assert.match(chip.textContent, /proxy-chat-cli/, 'chip keeps raw model name for provider:my-proxy-cli');
+    await d.click(row);
+    assert.deepEqual(picks.at(-1), { routing: 'manual', source: 'provider:my-proxy-cli', model: 'proxy-chat-cli' });
+  });
+
+  // L4: do not fall through to defaultModel when s.models lists chat models that are all failed or unpickable
+  const allUnpickableProviders = [
+    { id: 'default', label: 'Local', isDefault: true, managed: true, enabled: true },
+    { id: 'prov-listed', label: 'Listed', driver: 'cloud', enabled: true, defaultModel: 'should-not-appear', chatSource: 'provider:prov-listed' },
+  ];
+  const allUnpickableStatus = [
+    { id: 'prov-listed', status: 'ready', checkedAt: 1, chatSource: 'provider:prov-listed', models: [{ id: 'm-failed', kind: 'chat', failed: true }, { id: 'm-off', kind: 'chat' }] },
+  ];
+  assert.equal(cm.cloudGroups(allUnpickableProviders, allUnpickableStatus, { projectDefault: false }).length, 0, 'L4: no defaultModel fallback when listed chat models are all failed/unpickable');
+  const allFailedStatus = [
+    { id: 'prov-listed', status: 'ready', checkedAt: 1, chatSource: 'provider:prov-listed', models: [{ id: 'm-failed', kind: 'chat', failed: true }] },
+  ];
+  assert.equal(cm.cloudGroups(allUnpickableProviders, allFailedStatus, { projectDefault: true }).length, 0, 'L4: no defaultModel fallback in projectDefault when all listed chat models failed');
+
+  // M3: pre-#4074 server with ONLY default + connected gpt1 (no chatSource) hides This chat on gpt1 project
+  const probe = async (providers, projectProvider) => {
+    let val = null;
+    await withDom(server, { hash: '#/chat', handler: world({ providers }).handler }, async (d) => {
+      (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+      (await d.ssr('/src/shared/model-reads.ts')).invalidateModelReads();
+      function Probe() {
+        val = useProjectIsLocal({ provider: projectProvider });
+        return d.React.createElement('span', null, String(val));
+      }
+      await d.mount(d.React.createElement(Probe));
+      await d.settle(200);
+    });
+    return val;
+  };
+  assert.equal(await probe([
+    { id: 'default', label: 'Local', isDefault: true, managed: true },
+    { id: 'gpt1', label: 'ChatGPT', kind: 'chatgpt-oauth', enabled: true, connection: 'connected' },
+  ], 'gpt1'), false, 'M3: connected gpt1 without chatSource keeps pre-#4074 R1 guard');
+  assert.equal(await probe([
+    { id: 'default', label: 'Local', isDefault: true, managed: true },
+    { id: 'gpt1', label: 'ChatGPT', kind: 'chatgpt-oauth', enabled: true, connection: 'disconnected' },
+  ], 'gpt1'), true, 'M3: disconnected gpt1 does not hide This chat');
 });
