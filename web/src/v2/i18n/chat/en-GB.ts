@@ -462,7 +462,5 @@ export const EN_GB_CHAT = {
   "chat.modelUnreachable": "The local model server is not responding.",
   "chat.openEngineToCheck": "Open Models",
   "chat.retryHealth": "Retry",
-  "chat.assistantNoConversation": "There is no saved conversation here.",
-  "chat.openAssistant": "Open the assistant",
 };
 export type ChatKey = keyof typeof EN_GB_CHAT;

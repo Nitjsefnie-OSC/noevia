@@ -1942,7 +1942,7 @@ impl FrontHost {
     /// `left`: the client went away. A kept detached turn's error is not a failed reply either (its reply so far is
     /// kept, interrupted: chat-turn after.rs `Client::Detached`).
     fn observe(&self, event: &JValue, left: bool) {
-        let kept = self.detach.as_ref().is_some_and(|d| d.kept());
+        let kept = self.detach.as_ref().is_some_and(|d| d.keeps_reply());
         if let Ok(mut s) = self.saving.lock() {
             s.observe(event, left || kept);
             // #3603: still the reply's words when nothing else is kept (a Stop's late error is not).

@@ -147,6 +147,16 @@ pub struct RunHandle {
 }
 
 impl RunHandle {
+    /// Whether the person cancelled this run (a pause ends its turn too, and is not a cancel).
+    fn cancelled(&self) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .summary
+            .status
+            == RunStatus::Cancelled
+    }
+
     fn push_ndjson(&self, ev: &js_json::JValue) -> bool {
         let mut inner = self
             .inner
@@ -912,6 +922,12 @@ fn async_stream_sse(
     }
 }
 
+/// Reads what is left of a finished turn's stream. The turn saves its reply after its last event, and a reader
+/// that has gone by then would have it saved as interrupted (noevia#4088).
+async fn drain(mut body: Body) {
+    while let Some(Ok(_)) = body.frame().await {}
+}
+
 /// Drive the NDJSON body from `chat_prepare_native` / `chat_native`, translating each line into
 /// AG-UI events on `handle`. Dropping `body` on `cancel_rx` closes `FrontHost::tx` and aborts
 /// the underlying native turn.
@@ -919,6 +935,7 @@ pub async fn drive_run(
     handle: Arc<RunHandle>,
     mut body: Body,
     mut cancel_rx: oneshot::Receiver<()>,
+    keeper: Arc<crate::chat_detach::Detach>,
 ) {
     let mut buf: Vec<u8> = Vec::new();
     let mut cancelled = false;
@@ -960,6 +977,7 @@ pub async fn drive_run(
             match wtf16::parse(line) {
                 Ok(ev) => {
                     if handle.push_ndjson(&ev) {
+                        drain(body).await;
                         return;
                     }
                 }
@@ -973,6 +991,10 @@ pub async fn drive_run(
         }
     }
     if cancelled {
+        // noevia#4088: a run the person cancelled is saved as stopped; one paused for approval as interrupted.
+        if handle.cancelled() {
+            keeper.stop();
+        }
         drop(body);
         return;
     }
