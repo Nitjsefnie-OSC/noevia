@@ -265,6 +265,8 @@ function createChatHandler({
   stepSupervision = null, chatMachines = null, fs, path, crypto, fetch, codeTasksFor = () => [], heuristicWantsCode = require('./auto-router.cjs').createAutoRouter({}).heuristicWantsCode, reasoningEffort, diaryExtras, createToolExchange, rag, prefill, reduceToolResult, HISTORY_CAP, DEFAULT_PROVIDER_ID, DIARY_BASE, TOOL_RESULT_CAP, authService, toolPolicy, modelManager, requestScope, currentWorkspace, json, getProject, getProvider, providerHeaders, saveChats, endpointApproved, diaryHeaders, diaryStorageRetry = (send) => send(true), autoRoles, lastLoadedModel, classifyFastOrSmart, servedCatalogue, modelsInstalled, missingRoles, staleRolesError, visionProbe, visionDescriptions, skillsIndexFor, chatSkillRouter, chatToolRouter, toolGate = null, chatFramingEnabled = () => false, freeChats = () => [], framingReasoner = null, reasoningTraces = null, DEFAULT_TOOLBOXES, CONNECTOR_BOXES, connectedBoxes, allToolboxes, resolveTools, isWriteTool: injectedIsWriteTool, executeToolCall, oauthServerIds, accountReady, chatWideApproved, redeemChatGrant = null, awaitApproval, openApproval = async ({ onCard } = {}) => { onCard?.(true); return true; }, recordUsage, recordToolUse, chatListHolder = () => undefined, revokeChatGrant = () => {}, grantContext = (chat) => currentWorkspace().chatPermissions.context(chat),
   // #1550: per request, whether a box Automatic may add is usable by this account (its Nextcloud connection, for one).
   automaticToolsReady = () => () => true,
+  // L38 F8: a text-free record of which front served the turn (decision log kind `chat-path`; the Rust front records its own).
+  recordChatPath = () => {},
   // Track R16 (R8 D19): the log-only count of what keeps turns from the native executor, names and counts only.
   handoffCounts = require('./chat-handoff-counts.cjs').counts,
   chatgptOAuth = null, chatgptEnabled = () => false, skillHistory = null,
@@ -412,6 +414,7 @@ function createChatHandler({
     // provider prefill, not only the final upstream request's network time.
     const exchangeStartedAt = Date.now();
     const { spaceId, message, history } = body || {};
+    try { recordChatPath({ path: 'node', diary: spaceId === 'diary' || spaceId === 'diary-extras', compact: body?.compactOnly === true }); } catch { /* never fails a turn */ }
     if (spaceId === 'diary-extras') {
       if (body.extrasEnabled !== true) return json(res, 400, { error: 'Extra attachments and tools are off' });
       if (!authn || !authService.diaryEnabled(authn.user.id)) return json(res, 404, { error: 'Diary add-on is disabled' });
@@ -551,6 +554,39 @@ function createChatHandler({
     // `automaticAdded` (#1550): boxes an Automatic turn adds for this message, placed after the default boxes and
     // the Project documents box (so they never push out the core tools) and before the rest; they pass the same
     // Diary add-on and sign-in filters as everything else.
+    // L38 F8: the personal-tool gate. Outside the Diary a personal box (tools-mode.cjs isPersonalBox) is offered only
+    // when the person picked it (the project's saved list or this turn's `turnToolboxes`) or saved it as an opt-in
+    // (account tools prefs); wording, the connected Drive default and Automatic never add one. A box they turned off
+    // is never offered, except that this turn's own Web chip ON keeps Web search. Same rules as the Rust front.
+    const toolPrefs = require('./account-tools.cjs').read((() => { try { return currentWorkspace().dir; } catch { return undefined; } })());
+    // The Diary context is the real Diary only: its own space or extras project, for an account that has the add-on on, never a
+    // service-token turn; a made-up `spaceId` that merely starts with "diary" is an ordinary turn (T2 H1).
+    const inDiary = () => !serviceTurn && !!(chatUser && authService && typeof authService.diaryEnabled === 'function' && authService.diaryEnabled(chatUser.id))
+      && (spaceId === 'diary' || spaceId === 'diary-extras' || (typeof diaryExtras?.PROJECT_ID === 'string' && project?.id === diaryExtras.PROJECT_ID));
+    const tm = require('./tools-mode.cjs');
+    // A project's own list counts as a pick only in Manual mode: a project switched to Automatic keeps its old list, which
+    // selectedToolboxIds ignores, so it must not unlock a personal box here either (T2 M1).
+    const pickedBox = (id) => !CONNECTOR_BOXES.has(id) && ((tm.toolsModeOf(project) === 'manual' && Array.isArray(project?.toolboxes) && project.toolboxes.includes(id)) || (Array.isArray(body.turnToolboxes) && body.turnToolboxes.includes(id)));
+    // The web choice (`webMode`, the older Web chip ON, the saved opt-out, else automatic) and whether the web is open on
+    // this Node turn (tools-mode.cjs webOpenOnNode, as the front's web_need::node_open). A closed web removes every web
+    // box, even a saved one, except one the message `@` mentions; an explicit `on` also keeps it past a saved opt-out.
+    const pickedWeb = Array.isArray(body.turnToolboxes) && body.turnToolboxes.includes('web-search');
+    const webChoice = tm.relayedWebChoice({ webMode: typeof body.webMode === 'string' ? body.webMode : undefined,
+      webChip: typeof body.webChip === 'boolean' ? body.webChip : undefined, userOff: toolPrefs.off.includes('web-search'), pickedWeb });
+    // What a follow-up inherits the web from: the recent user messages and tool results, oldest first.
+    const earlierForWeb = (Array.isArray(history) ? history : []).flatMap((h) => (!h || typeof h !== 'object' ? []
+      : h.role === 'user' && typeof h.content === 'string' ? [h.content]
+      : (h.role === 'tool' || h.role === 'function') ? [{ tool: typeof h.name === 'string' ? h.name : '' }] : []));
+    const toolNamesOf = (id) => ((allToolboxes().find((b) => b && b.id === id) || {}).tools || []).map((x) => x?.function?.name).filter((n) => typeof n === 'string');
+    const toolKind = (name) => (!tm.isPublicToolName(name, allToolboxes()) ? 'private' : toolNamesOf('web-search').includes(name) ? 'web' : 'public');
+    const webOpen = tm.webOpenOnNode(webChoice, message, earlierForWeb, inDiary(), toolKind);
+    const webAllowed = (id) => tm.webBoxAllowed(webChoice, id, toolPrefs.off);
+    // A web box already selected survives a closed web only when the message `@` mentions it (or one of its tools).
+    const boxOk = (id) => (tm.WEB_EGRESS_BOXES.includes(id)
+      ? (webOpen || tm.mentionsBox(message, id, toolNamesOf(id))) && webAllowed(id)
+      : tm.boxAllowed(id, { gate: true, diaryContext: inDiary(), personalOn: toolPrefs.personal, off: toolPrefs.off, explicit: pickedBox(id) }));
+    // What Automatic may ADD: a web box only while the web is open (a mention keeps a box that is already selected, never adds one).
+    const addOk = (id) => (tm.WEB_EGRESS_BOXES.includes(id) ? webOpen && webAllowed(id) : boxOk(id));
     const requestToolboxes = (automaticAdded = []) => {
       const base = require('./toolboxes-permitted.cjs').selectedToolboxIds({ project, defaultToolboxes: DEFAULT_TOOLBOXES, connectorBoxes: CONNECTOR_BOXES, connected: connectedBoxes(chatUser) });
       const added = automaticAdded.filter((id) => !base.includes(id));
@@ -565,6 +601,10 @@ function createChatHandler({
       // Diary tools reach only accounts with the Diary add-on on, whether the project or the turn
       // asked for them (the same predicate the permitted catalogue uses to mark Diary unavailable).
       if (serviceTurn || !(chatUser && authService && typeof authService.diaryEnabled === 'function' && authService.diaryEnabled(chatUser.id))) { for (let k = selectedBoxes.length - 1; k >= 0; k--) if (selectedBoxes[k] === 'diary') selectedBoxes.splice(k, 1); }
+      // L38 F8: personal boxes only where the person chose them (or in the Diary), and nothing they turned off.
+      for (let k = selectedBoxes.length - 1; k >= 0; k--) if (!boxOk(selectedBoxes[k])) selectedBoxes.splice(k, 1);
+      // An explicit web choice ON opens the web search box for the turn, as the Web chip did.
+      if (webChoice === 'on' && !selectedBoxes.includes('web-search') && allToolboxes().some((b) => b.id === 'web-search') && !CONNECTOR_BOXES.has('web-search')) selectedBoxes.push('web-search');
       // A sign-in server's tools reach only the accounts that signed in to it themselves.
       { const oauthIds = oauthServerIds(); for (let k = selectedBoxes.length - 1; k >= 0; k--) if (oauthIds.has(selectedBoxes[k]) && !accountReady(chatUser?.id, selectedBoxes[k])) selectedBoxes.splice(k, 1); }
       // #3492: a box on the Nextcloud MCP server reaches only an account whose own Nextcloud connection is usable
@@ -1310,7 +1350,7 @@ function createChatHandler({
       let wanted = Array.isArray(body.turnToolboxes) ? carriedIds.filter((id) => body.turnToolboxes.includes(id) && toolModes.isPrivateDataBox(id)) : [];
       if (!wanted.length && automaticTools) {
         wanted = toolModes.automaticAdditions({ message, base: carriedIds, boxes: allToolboxes(), connectorBoxes: CONNECTOR_BOXES,
-          isWriteTool, ready: automaticToolsReady(chatUser), privateData: true }).filter(toolModes.isPrivateDataBox);
+          isWriteTool, ready: automaticToolsReady(chatUser), privateData: true, allow: addOk }).filter(toolModes.isPrivateDataBox);
       }
       if (!wanted.length && toolGate && carriedIds.some(toolModes.isPrivateDataBox)) {
         const everything = resolveTools({ ...project, toolsMode: 'manual', toolboxes: carriedIds }, model, (name) => policyMode(chatUser?.id, name) === 'block');
@@ -1364,7 +1404,7 @@ function createChatHandler({
       // A private tool result in recent history stops the carry (#1702), whether or not it is replayed.
       const carried = toolModes.carriedPublicBoxes({ history: mappedHistory, boxes: allToolboxes() });
       automaticAdded = toolModes.automaticAdditions({ message, base: requestToolboxes(), boxes: allToolboxes(), connectorBoxes: CONNECTOR_BOXES,
-        isWriteTool, ready: automaticToolsReady(chatUser), privateData: automaticLocal, carried });
+        isWriteTool, ready: automaticToolsReady(chatUser), privateData: automaticLocal, carried, allow: addOk });
     }
     const selectedBoxes = requestToolboxes(automaticAdded);
     // Rule 2 of provider-egress.cjs: private tools (the Diary) are not offered through an external provider.

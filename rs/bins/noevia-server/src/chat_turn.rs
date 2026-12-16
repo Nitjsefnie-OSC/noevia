@@ -37,6 +37,7 @@ use axum::{
     http::{header, HeaderValue, Request, Response, StatusCode},
     response::IntoResponse,
 };
+use js_json::JValue;
 use std::sync::Arc;
 
 pub const PATH: &str = "/api/chat";
@@ -355,6 +356,10 @@ async fn turn(
             "{}",
             crate::chat_prepare_native::deferred_line(crate::chat_prepare_native::NOT_EXECUTOR)
         );
+        log_chat_path(
+            app,
+            &path_entry(Some(crate::chat_prepare_native::NOT_EXECUTOR)),
+        );
     }
     if native && app.config.chat_prepare_native {
         let preparing = crate::chat_prepare_native::try_serve(app, &authn, &bytes, detach.clone());
@@ -367,6 +372,14 @@ async fn turn(
         };
         // noevia-rs#681: one secret-free line per turn, the live proof of native vs deferred.
         eprintln!("{}", outcome.log_line());
+        // L38 F8: the same fact in the decision log, so the share of turns still served by Core can be counted.
+        log_chat_path(
+            app,
+            &path_entry(match &outcome {
+                crate::chat_prepare_native::Outcome::Response(_) => None,
+                crate::chat_prepare_native::Outcome::Defer(reason) => Some(*reason),
+            }),
+        );
         if let crate::chat_prepare_native::Outcome::Response(res) = outcome {
             return if chat_wire::is_ndjson(res.headers()) {
                 let res = not_kept(res, asked, detach.as_ref());
@@ -431,8 +444,23 @@ async fn turn(
     // refused until the turn's answer is done (web_chip_turns.rs).
     // noevia-rs#983: the results this turn may mark public are of the tool runs it makes from here on.
     let relayed = crate::web_chip_turns::begin(&authn.user.id);
+    // The account's saved Web search opt-out and its Diary add-on, which the mark's web rule reads (L38 F8).
+    let facts = crate::web_chip_turns::Facts {
+        user_off: app
+            .config
+            .data_dir
+            .as_deref()
+            .and_then(|d| server_projects::store::user_dir(d, &authn.user.id).ok())
+            .is_some_and(|dir| {
+                server_account::tool_prefs(&dir)
+                    .off
+                    .iter()
+                    .any(|id| id == chat_prepare::tools_mode::WEB_SEARCH_BOX)
+            }),
+        diary_enabled: authn.user.diary_enabled && !authn.is_service(),
+    };
     let web_off = (target == TURN_PATH)
-        .then(|| crate::web_chip_turns::mark(&authn.user.id, &bytes))
+        .then(|| crate::web_chip_turns::mark_with(&authn.user.id, &bytes, facts))
         .flatten();
     // Without the front's tool calls core runs every call itself, unguarded: a `webChip: false` turn is not
     // relayed (fail closed), and an older client's turn (no chip) goes with a loud line.
@@ -600,6 +628,25 @@ fn set_choice_header(headers: &mut axum::http::HeaderMap, target: &str, per_chat
     }
 }
 
+/// L38 F8: the text-free decision-log entry for which path served a turn. `None` is a turn the front served
+/// itself (`chat-path` `{path:"rust"}`); a reason is a turn handed to Core, which then writes its own
+/// `chat-path` `{path:"node"}` when it starts the turn. No message text, ids or model names go in.
+fn path_entry(deferred: Option<&str>) -> JValue {
+    match deferred {
+        None => JValue::Obj(vec![("path".to_string(), JValue::Str("rust".to_string()))]),
+        Some(reason) => JValue::Obj(vec![
+            ("path".to_string(), JValue::Str("deferred".to_string())),
+            ("reason".to_string(), JValue::Str(reason.to_string())),
+        ]),
+    }
+}
+
+fn log_chat_path(app: &App, entry: &JValue) {
+    if let Some(dir) = app.config.data_dir.as_deref() {
+        crate::chat_framing_native::decision_log(dir, "chat-path", entry);
+    }
+}
+
 /// Whether a Cowork start may be the front's own (noevia#2675 item 2): only a start to Cowork whose
 /// harness flag was read as on. An unread flag (`None`) or an off one leaves the start to Core.
 fn front_cowork(target: &str, harness: Option<bool>) -> bool {
@@ -610,6 +657,18 @@ fn front_cowork(target: &str, harness: Option<bool>) -> bool {
 #[allow(clippy::unwrap_used)]
 mod front_cowork_tests {
     use super::*;
+
+    #[test]
+    fn the_path_entry_names_the_path_and_a_deferral_reason_and_nothing_else() {
+        assert_eq!(
+            js_json::stringify(&path_entry(None)).unwrap(),
+            r#"{"path":"rust"}"#
+        );
+        assert_eq!(
+            js_json::stringify(&path_entry(Some("write-tools"))).unwrap(),
+            r#"{"path":"deferred","reason":"write-tools"}"#
+        );
+    }
 
     #[test]
     fn only_a_cowork_start_with_the_harness_read_as_on_is_the_fronts() {

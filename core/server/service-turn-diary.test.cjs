@@ -47,6 +47,9 @@ test('a client cannot set the marker: without the per-start secret the turn path
 
 async function offered(t, req, diaryOn) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-service-turn-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  // L38 F8: personal boxes come from a project list, a turn pick or a saved opt-in, not from a connected Drive or the message's
+  // wording. This test is about what happens once the box is on offer, so this person has opted in.
+  fs.writeFileSync(path.join(dir, 'account-preferences.json'), JSON.stringify({ tools: { personal: ['gdrive', 'diary', 'storage-files', 'nextcloud-files', 'nextcloud-notes', 'nextcloud-calendar', 'nextcloud-mail'] } }));
   const selections = [], replies = [];
   const fetch = async () => ({ ok: false, status: 500, json: async () => ({}), text: async () => '', body: null });
   const res = new EventEmitter(); res.writeHead = () => {}; res.write = (c) => { replies.push(String(c)); }; res.end = () => { res.emit('finish'); };
@@ -58,7 +61,7 @@ async function offered(t, req, diaryOn) {
     getProject: () => null, skillsIndexFor: () => [], getProvider: () => ({ id: 'default', label: 'Local', baseUrl: 'http://fixture.invalid' }),
     providerHeaders: () => ({}), autoRoles: () => null, visionDescriptions: new Map(), visionProbe: createVisionProbe({ fetchImpl: fetch }),
     chatSkillRouter: { select: async () => ({ loaded: [] }) }, oauthServerIds: () => new Set(), accountReady: () => false,
-    chatToolRouter: { select: async (ids) => ({ ids, routed: false }) }, DEFAULT_TOOLBOXES: ['diary', 'web'], CONNECTOR_BOXES: new Set(), connectedBoxes: () => [],
+    chatToolRouter: { select: async (ids) => ({ ids, routed: false }) }, DEFAULT_TOOLBOXES: ['diary', 'web-search'], CONNECTOR_BOXES: new Set(), connectedBoxes: () => [],
     toolPolicy: { mode: () => 'allow' },
     requestScope: { getStore: () => ({ authn: { user: { id: 'synthetic-user', role: 'admin' } }, workspace: { userId: 'synthetic-user' } }) },
     resolveTools: (selection) => { selections.push(JSON.stringify(selection)); return { tools: [], dropped: [] }; }, isWriteTool: () => false,
@@ -66,11 +69,11 @@ async function offered(t, req, diaryOn) {
     DIARY_BASE: 'http://fixture.invalid', TOOL_RESULT_CAP: 8000, saveChats() {}, endpointApproved: () => true, diaryHeaders: () => ({}),
     lastLoadedModel: () => 'synthetic-loaded', classifyFastOrSmart: async () => 'fast', servedCatalogue: async () => [{ name: 'synthetic-loaded' }],
     modelsInstalled: async () => [{ name: 'synthetic-loaded' }], missingRoles: () => [], staleRolesError: () => null,
-    allToolboxes: () => [{ id: 'diary' }, { id: 'web' }], grantContext: async (raw) => require('../tests/server/chat-grant-fixture.cjs').context(raw, { holder: { kind: 'absent' } }),
+    allToolboxes: () => [{ id: 'diary' }, { id: 'web-search' }], grantContext: async (raw) => require('../tests/server/chat-grant-fixture.cjs').context(raw, { holder: { kind: 'absent' } }),
     chatWideApproved: () => false, awaitApproval: async () => 'deny', recordUsage() {}, recordToolUse() {}, executeToolCall: async () => '',
     json: (_res, status, payload) => { replies.push(JSON.stringify({ status, payload })); },
   });
-  await handleChat(req, res, { chatId: 'fixture-chat', message: 'hello', history: [] });
+  await handleChat(req, res, { chatId: 'fixture-chat', message: 'hello', history: [], webMode: 'on' });
   return { selections, text: replies.join('') };
 }
 
