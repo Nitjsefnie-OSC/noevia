@@ -994,7 +994,7 @@ impl<H: Host> Turn<'_, H> {
                     break;
                 }
             }
-            if !current.saw_anything {
+            if !current.saw_anything && !current.finish_reason_length {
                 // chat.cjs's retry body names the forced tool as the round's own request does (forceChoice(round),
                 // on the final pass too, as there).
                 let forced = self.forced(&s, round);
@@ -1668,6 +1668,8 @@ impl<H: Host> Turn<'_, H> {
             ));
         } else if !s.paused && !s.last.has_content && js::has_text(&s.last.reasoning) {
             host.emit(&event("delta", vec![("text", js::s(REASONING_ONLY_NOTE))]));
+        } else if !s.paused && !s.last.has_content && s.last.finish_reason_length {
+            host.emit(&event("delta", vec![("text", js::s(LENGTH_EMPTY_NOTE))]));
         }
         host.emit(&event(
             "telemetry",
