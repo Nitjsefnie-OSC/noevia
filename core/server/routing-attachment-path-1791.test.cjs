@@ -50,3 +50,18 @@ test('#1791 review: the real chat-id path is still blanked', () => {
   for (const id of ['c-1792032562282-oehma1', 'c-1792034361215-pyyzo4', 'c-1792033770417-g4v2ym', 'c-1792033770417-x'])
     assert.equal(preRule(`noevia projects/cowork-chat-context-${id}/Images/qa-red-square.png`), null, id);
 });
+
+test('#4045: v2 free-chat attachment path (no c- prefix) with harmless synthetic CSV is not flagged, while real secrets/PII/health still are', () => {
+  const v2Path = 'noevia projects/cowork-chat-context-1797410000000-ab12cd/latency.csv';
+  const csv = 'service,latency_ms,errors\nalpha,42,0\nbeta,185,3\ngamma,19,0';
+  assert.equal(preRule(`The user attached these files to this chat (1): "${v2Path}".\n${csv}`), null);
+  for (const id of ['1792032562282-oehma1', '1797410000000-ab12cd', '1792033770417-x']) {
+    assert.equal(preRule(`noevia projects/cowork-chat-context-${id}/latency.csv`), null, id);
+  }
+  // Negative controls: real sensitive content beside the v2 attachment path must still be caught.
+  assert.equal(preRule(`${v2Path}\n${csv}\napi_key = "sk-synthetic-0123456789abcdef"`), 'secret');
+  assert.equal(preRule(`${v2Path}\nDE89 3704 0044 0532 0130 00`), 'iban');
+  assert.equal(preRule(`${v2Path}\nI was diagnosed with diabetes.`), 'health');
+  assert.equal(preRule('cowork-chat-context-1792032562282-zq_synth_abcd1234efgh5678ijkl/'), 'secret');
+  assert.equal(preRule('cowork-chat-context-1797410000000-ab12cd'), 'secret');
+});
