@@ -56,9 +56,20 @@ test('Accounts & AI asks for the coding agents only when their section is opened
   });
 });
 
+/** The Agents home draws its composer only for a server with agent routes. */
+const agentsHandler = (rel) => {
+  if (rel.startsWith('/api/agents/summary')) return { needsYou: 0, unread: 0, running: 0, since: Date.now(), away: { finished: 0, outputs: 0, needs: 0, lines: [] }, agent: { name: 'Noevia agent', status: 'idle', last: Date.now() } };
+  if (rel.startsWith('/api/agents/feed')) return { items: [], next: null };
+  if (rel.startsWith('/api/agents/runs')) return { runs: [] };
+  if (rel === '/api/agents/settings') return { paused: false, fullAuto: false, dailyTokenCap: 300000, usedToday: 0, runTokenCap: 50000, maxRunSecs: 300 };
+  return handler(rel);
+};
+
 test('the Agents home asks for the coding agents only when a picker is opened', async () => {
-  await withDom(server, { hash: '#/agents', handler }, async (d) => {
+  await withDom(server, { hash: '#/agents', handler: agentsHandler }, async (d) => {
     await ready(d);
+    globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} };
+    d.w.ResizeObserver ??= globalThis.ResizeObserver;
     const { AgentsSurface } = await d.ssr('/src/v2/surfaces/Agents.tsx');
     const { AreasProvider } = await d.ssr('/src/v2/data/areas.tsx');
     const { UnfinishedProvider } = await d.ssr('/src/v2/lib/unfinished.tsx');
@@ -66,10 +77,9 @@ test('the Agents home asks for the coding agents only when a picker is opened', 
     const { ActiveTasksProvider } = await d.ssr('/src/v2/data/active-tasks.tsx');
     const h = d.React.createElement;
     await d.mount(h(AreasProvider, null, h(UnfinishedProvider, null, h(AgentsAvailabilityOverride, { value: { available: true, settled: true } }, h(ActiveTasksProvider, null, h(AgentsSurface))))));
-    await d.settle(400);
+    const opener = await d.waitFor(() => d.q('[data-bare-plus]'), { what: 'the composer + menu' });
+    await d.settle(200);
     assert.equal(asked(d), 0);
-    const opener = d.q('[data-draft-provider]') ?? d.q('[data-bare-plus]');
-    assert.ok(opener, 'the home has a composer with a picker');
     await d.click(opener);
     await d.settle(200);
     assert.equal(asked(d), 1);
@@ -88,7 +98,10 @@ test('no Settings page shows the same heading twice', async () => {
   for (const group of ['chat-assistant', 'agents-automation', 'appearance', 'privacy-data', 'system']) {
     await withDom(server, { hash: `#/settings/${group}`, handler }, async (d) => {
       await mountSettings(d);
-      const headings = d.qa('[data-settings-page] .sbody h1, [data-settings-page] .sbody h2, [data-settings-page] .sbody h3').map((n) => n.textContent.trim()).filter(Boolean);
+      // The shortcut list under Keybindings is grouped by the area it works in ("Chat"), which may name a page too.
+      const headings = d.qa('[data-settings-page] .sbody h1, [data-settings-page] .sbody h2, [data-settings-page] .sbody h3')
+        .filter((n) => !(n.tagName === 'H3' && n.closest('[data-settings-section="keybindings"]')))
+        .map((n) => n.textContent.trim()).filter(Boolean);
       assert.ok(headings.length > 0, group);
       assert.deepEqual(headings.filter((x, i) => headings.indexOf(x) !== i), [], `${group}: ${headings.join(' | ')}`);
     });
