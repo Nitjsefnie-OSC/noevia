@@ -329,6 +329,16 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
                 "memorySettings",
                 r,
             );
+            // #4022: the web client shows the subscription sign-in rows (Settings > Providers, the AI pane) only when
+            // `/api/features` says `cliSignIn`; without this the operator switch turned the routes on but the page never
+            // showed a Sign in button, so only the API-key providers were reachable.
+            let r = crate::chat_model::with_flag_named(
+                app.config.cli_sign_in,
+                &request.method,
+                &request.path,
+                "cliSignIn",
+                r,
+            );
             account_response(r)
         }
         Outcome::Pass => {

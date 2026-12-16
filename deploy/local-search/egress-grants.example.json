@@ -1,0 +1,18 @@
+[
+  {
+    "token": "replace-with-operator-generated-token-at-least-16-chars",
+    "task": "searxng",
+    "static": true,
+    "domains": [
+      "duckduckgo.com",
+      "html.duckduckgo.com",
+      "lite.duckduckgo.com",
+      "search.brave.com",
+      "wikipedia.org",
+      "wikidata.org",
+      "mojeek.com",
+      "qwant.com",
+      "api.qwant.com"
+    ]
+  }
+]

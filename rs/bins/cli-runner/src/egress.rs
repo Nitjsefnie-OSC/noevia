@@ -31,6 +31,7 @@ pub const IDLE_MS: u64 = 10 * 365 * 24 * 60 * 60 * 1000;
 /// - claude: the API, the claude.ai sign-in pages and the token endpoints the official `claude auth login` uses.
 /// - agy: Google's sign-in and token endpoints and the Antigravity service hosts. Checked live in the release gate
 ///   (row R-AGY-HOSTS): the proxy logs every refused host, and a missing one is added here by a reviewed change.
+///   `www.googleapis.com` is left out: the live sign-in used `oauth2.googleapis.com` only.
 /// - codex: OpenAI's sign-in host only. `login --device-auth`, `login status` and `logout` reach nothing else (the
 ///   device-code, token and refresh endpoints are all under auth.openai.com). Turns are not in this slice.
 pub fn hosts(cli: Cli) -> &'static [&'static str] {
@@ -44,7 +45,6 @@ pub fn hosts(cli: Cli) -> &'static [&'static str] {
         Cli::Agy => &[
             "accounts.google.com",
             "oauth2.googleapis.com",
-            "www.googleapis.com",
             "cloudcode-pa.googleapis.com",
             "antigravity.google",
         ],

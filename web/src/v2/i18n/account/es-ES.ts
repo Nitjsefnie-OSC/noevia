@@ -302,7 +302,7 @@ export const ES_ES_ACCOUNT: Record<AccountKey, string> = {
   "account.admin.experiments": "Experimentos",
   "account.admin.experimentsHint": "Prueba un comportamiento distinto para todos en este servidor. Cada uno indica qué cambia. Desactívalo para volver al funcionamiento normal de Noevia.",
   "account.admin.featuresFooter": "Estos interruptores son para todo el servidor. El interruptor aparte «Show unfinished features» de Avanzado solo cambia este navegador.",
-  "account.backups.reasonOff": "Las copias de seguridad externas están desactivadas. Actívalas en Ajustes > Funciones.",
+  "account.backups.reasonOff": "Las copias externas están desactivadas. Actívalas en Ajustes > Sistema > Funciones.",
   "account.backups.reasonNotConfigured": "Las copias de seguridad aún no están configuradas en este servidor. Quien lo instaló debe elegir dónde se guardan y darles una clave.",
   "account.backups.reasonKey": "Las copias de seguridad están en pausa porque no se puede usar la clave. Comprueba que el archivo de clave del servidor existe y es válido.",
   "account.backups.reasonNotReady": "Las copias de seguridad aún no están listas.",

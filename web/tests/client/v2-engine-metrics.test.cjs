@@ -71,3 +71,40 @@ test('engineMetricsLine renders real captured /props n_ctx + /v1 timings and hon
   );
   assert.match(htmlMissing, /Context: not reported · Draft acceptance: not reported/);
 });
+
+test("#4033: footer uses known context ceiling and does not duplicate speculative-decoding acceptance", async () => {
+  const { replyExtrasFromUsage, engineMetricsLine, replyFooterLine } = await server.ssrLoadModule("/src/v2/lib/reply-stats.ts");
+  assert.equal(typeof replyFooterLine, "function", "replyFooterLine helper exported");
+
+  const extras = replyExtrasFromUsage({
+    timeToFirstToken: 22.3,
+    drafted: 100,
+    accepted: 41,
+    totalTokens: 1320,
+  });
+  const msg = {
+    stats: { tokensPerSecond: 50.2, completionTokens: 320, totalTokens: 1320, elapsedMs: 28800 },
+    replyExtras: extras,
+    contextMeter: { meter: { used: 1320, limit: 262144, threshold: 200000, parts: [] }, replyBytes: 100 },
+  };
+
+  const metricsFromMsg = engineMetricsLine(msg);
+  assert.match(metricsFromMsg, /Context 1,320 \/ 262,144/);
+  assert.doesNotMatch(metricsFromMsg, /not reported/);
+
+  const metricsFromChat = engineMetricsLine({ stats: msg.stats, replyExtras: extras }, { contextLimit: 262144 });
+  assert.match(metricsFromChat, /Context 1,320 \/ 262,144/);
+
+  const line = replyFooterLine(msg, { senderLabel: "Auto (smart) · model-x", contextLimit: 262144 });
+  assert.match(line, /speed-up guesses 41% right/);
+  assert.doesNotMatch(line, /Draft acceptance/);
+  assert.match(line, /Context 1,320 \/ 262,144/);
+
+  const withoutDraft = replyFooterLine(
+    { stats: { tokensPerSecond: 40, completionTokens: 100, totalTokens: 500, elapsedMs: 2500 } },
+    { senderLabel: "model-x", contextLimit: 32768 },
+  );
+  assert.match(withoutDraft, /Context 500 \/ 32,768/);
+  assert.match(withoutDraft, /Draft acceptance: not reported/);
+  assert.doesNotMatch(withoutDraft, /speed-up guesses/);
+});

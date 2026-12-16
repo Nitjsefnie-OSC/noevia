@@ -7,13 +7,19 @@
 pub const DEFAULT_TOKEN_TTL_MS: u64 = 6 * 60 * 60 * 1000;
 
 /// What a task was granted. Fixed at creation; never widened.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Grant {
     pub token: String,
     pub task_id: String,
     pub domains: Vec<String>,
-    /// Idle TTL in milliseconds (> 0).
+    /// Idle TTL in milliseconds (> 0 unless `no_expire` is true).
     pub idle_ttl_ms: u64,
+    /// Explicit opt-in mode allowing any PUBLIC host on the allowed web ports (80/443),
+    /// still enforcing DNS pinning and blocking all private/loopback/link-local/metadata/CGNAT IPs.
+    /// Defaults to `false` (strict domain allowlist).
+    pub public_any: bool,
+    /// Static sidecar grant that never idle-expires during `TokenStore::sweep`. Defaults to `false`.
+    pub no_expire: bool,
 }
 
 /// Opaque handle for a live grant; stays unique for the store's lifetime.
@@ -40,6 +46,7 @@ pub struct Authorized {
     pub id: GrantId,
     pub task_id: String,
     pub domains: Vec<String>,
+    pub public_any: bool,
 }
 
 #[derive(Debug, Default)]
@@ -56,7 +63,7 @@ impl TokenStore {
     /// Adds a grant, dropping any earlier grant for the same task (as JS `grant()` does).
     /// Returns the new grant's id and the ids it replaced. A zero TTL falls back to the default.
     pub fn insert(&mut self, mut grant: Grant, now_ms: u64) -> (GrantId, Vec<GrantId>) {
-        if grant.idle_ttl_ms == 0 {
+        if !grant.no_expire && grant.idle_ttl_ms == 0 {
             grant.idle_ttl_ms = DEFAULT_TOKEN_TTL_MS;
         }
         let mut replaced = Vec::new();
@@ -95,7 +102,7 @@ impl TokenStore {
         let mut expired = Vec::new();
         self.entries.retain(|e| {
             let idle = now_ms.saturating_sub(e.last_used_ms);
-            let keep = idle <= e.grant.idle_ttl_ms;
+            let keep = e.grant.no_expire || idle <= e.grant.idle_ttl_ms;
             if !keep {
                 expired.push(Expired {
                     id: e.id,
@@ -151,6 +158,7 @@ impl TokenStore {
             id: e.id,
             task_id: e.grant.task_id.clone(),
             domains: e.grant.domains.clone(),
+            public_any: e.grant.public_any,
         })
     }
 }
@@ -239,6 +247,8 @@ mod tests {
                 task_id: "task-1".into(),
                 domains: vec!["example.com".into()],
                 idle_ttl_ms: 1000,
+                public_any: false,
+                no_expire: false,
             },
             0,
         );
@@ -310,6 +320,8 @@ mod tests {
                 task_id: "task-1".into(),
                 domains: vec![],
                 idle_ttl_ms: 0,
+                public_any: false,
+                no_expire: false,
             },
             0,
         );
@@ -317,5 +329,29 @@ mod tests {
         assert_eq!(s.len(), 1);
         assert_eq!(s.revoke("task-1").len(), 1);
         assert!(s.is_empty());
+    }
+
+    #[test]
+    fn static_no_expire_grant_survives_arbitrary_idle_sweep() {
+        let mut s = TokenStore::new();
+        let (id, _) = s.insert(
+            Grant {
+                token: "static-sidecar-token-0123456789".into(),
+                task_id: "crawl4ai".into(),
+                domains: vec![],
+                idle_ttl_ms: 0,
+                public_any: true,
+                no_expire: true,
+            },
+            1_000,
+        );
+        let far_future = 1_000 + 365 * 24 * 60 * 60 * 1_000;
+        assert!(s.sweep(far_future).is_empty());
+        assert!(s.contains(id));
+        let mut expired = Vec::new();
+        let h = header("static-sidecar-token-0123456789");
+        let auth = s.authorize(Some(&h), far_future + 999_999, &mut expired);
+        assert!(expired.is_empty());
+        assert!(auth.is_some_and(|a| a.public_any));
     }
 }

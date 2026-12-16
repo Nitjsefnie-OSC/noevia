@@ -390,6 +390,7 @@ kit_switch_requires() {
     "NOEVIA_GATEWAY INFERENCE_GATE_AGENT_TOKEN *" \
     "NOEVIA_RUST_STORAGE_TOOLS NOEVIA_RUST_MCP_CALLS" \
     "NOEVIA_FEATURE_AI_SLOTS NOEVIA_FEATURE_AI_PROVIDERS" \
+    "NOEVIA_FEATURE_CLI_TURNS NOEVIA_FEATURE_CLI_SIGN_IN" \
     "NOEVIA_RUST_FILES_CONTEXT NOEVIA_RUST_RETRIEVAL *"
 }
 # Coupled rollback pairs (sbstndalton/noevia#3333): rolling back either key via rollback-switch.sh

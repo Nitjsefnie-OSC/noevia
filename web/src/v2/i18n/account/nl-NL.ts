@@ -302,7 +302,7 @@ export const NL_NL_ACCOUNT: Record<AccountKey, string> = {
   "account.admin.experiments": "Experimenten",
   "account.admin.experimentsHint": "Probeer ander gedrag voor iedereen op deze server. Elk experiment zegt wat het verandert. Zet het uit om terug te gaan naar hoe Noevia normaal werkt.",
   "account.admin.featuresFooter": "Deze schakelaars gelden voor de hele server. De aparte schakelaar “Show unfinished features” onder Geavanceerd verandert alleen deze browser.",
-  "account.backups.reasonOff": "Externe back-ups staan uit. Zet ze aan onder Instellingen > Functies.",
+  "account.backups.reasonOff": "Externe back-ups staan uit. Schakel ze in onder Instellingen > Systeem > Functies.",
   "account.backups.reasonNotConfigured": "Back-ups zijn op deze server nog niet ingesteld. Wie hem heeft geïnstalleerd, moet kiezen waar de back-ups heen gaan en er een sleutel voor geven.",
   "account.backups.reasonKey": "Back-ups zijn gepauzeerd omdat de back-upsleutel niet bruikbaar is. Controleer of het sleutelbestand op de server bestaat en geldig is.",
   "account.backups.reasonNotReady": "Back-ups zijn nog niet klaar.",
