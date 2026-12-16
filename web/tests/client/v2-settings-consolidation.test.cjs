@@ -166,7 +166,7 @@ test('Accounts & AI: 3 subscription cards, distinct marks, one primary action pe
 
     // Collapsible sections in exact order with Account LAST
     const sectionIds = d.qa('[data-collapsible-section]').map((el) => el.getAttribute('data-collapsible-section'));
-    assert.deepEqual(sectionIds, ['engine', 'api-providers', 'integrations', 'agent-providers', 'service-tokens', 'account']);
+    assert.deepEqual(sectionIds, ['engine', 'api-providers', 'integrations', 'agent-providers', 'hermes-app', 'service-tokens', 'account']);
     for (const id of sectionIds) {
       assert.equal(d.q(`[data-section-toggle="${id}"]`).getAttribute('aria-expanded'), 'false');
     }

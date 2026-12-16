@@ -4,7 +4,8 @@
 //! access token) whose `client_name` is `service:<label>:<scopes>` (`server_auth::service`), with ONE
 //! access token (`nvs_…`, no refresh token). server-auth restricts such a grant to the operations its
 //! scopes name (`chat`: `POST /api/chat`, `agent`: `POST /api/agents/runs`, `brain_read`:
-//! `GET /api/brain/pages/<name>`; `inference` is reserved and grants nothing here), whether or not the
+//! `GET /api/brain/pages/<name>`; `inference` is reserved and grants nothing here; `workspace:hermes`,
+//! always alone, opens only `/app/hermes/`), whether or not the
 //! nativeClientAuth switch is on. Issuing, listing and revoking need an administrator's signed-in
 //! browser session: not a device, service or legacy credential.
 //!
@@ -195,11 +196,17 @@ fn create(acct: &Account, req: &Request, uid: &str, now: i64) -> Result<Option<O
     let Some(mut scopes) = scopes else {
         return reply(Reply::error(
             400,
-            "scopes must be a non-empty list of: chat, agent, brain_read, inference, inference:local, inference:owner, inference:swap",
+            "scopes must be a non-empty list of: chat, agent, brain_read, inference, inference:local, inference:owner, inference:swap, workspace:hermes",
         ));
     };
     scopes.sort_unstable();
     scopes.dedup();
+    if scopes.contains(&Scope::WorkspaceHermes) && scopes.len() != 1 {
+        return reply(Reply::error(
+            400,
+            "workspace:hermes cannot be combined with other scopes",
+        ));
+    }
     if scopes.contains(&Scope::InferenceOwner)
         && !scopes.contains(&Scope::Inference)
         && !scopes.contains(&Scope::InferenceLocal)

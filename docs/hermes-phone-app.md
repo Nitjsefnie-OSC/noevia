@@ -1,0 +1,64 @@
+# Connect the Hermes iOS app
+
+The Hermes Agent phone app can use the Hermes workspace of a Noevia server. It talks to Noevia
+only; Noevia talks to Hermes. No Hermes port is opened to anything.
+
+```
+app → https://<your Noevia address>/app/hermes → Noevia → Hermes → Noevia's model gateway
+```
+
+You need: an administrator account, and the Hermes workspace switched on
+(`NOEVIA_WORKSPACE_HERMES_UPSTREAM`, with `NOEVIA_WORKSPACE_HERMES_TOKEN_FILE`).
+
+## Connect
+
+1. In Noevia: **Settings → Accounts & AI → Hermes phone app → Create app token**. Copy the token; it
+   is shown once.
+2. In the app:
+   - **Gateway**: `https://<your Noevia address>/app/hermes` (the same card shows it). Keep the
+     `/app/hermes` part.
+   - **Sign In**: **Token**, and paste the token as the session token.
+   - **Trust Self-Signed**: only if your Noevia address uses a certificate you made yourself.
+
+If your version of the app cannot take a session token, add it under **Custom Headers** instead:
+`X-Noevia-Proxy-Token: <token>`.
+
+Do **not** use **Browser** sign-in. The app's browser sign-in is not supported behind Noevia.
+
+## What the token can do
+
+Everything you can do in Hermes, including whatever Hermes is allowed to run. Treat it like a
+password. It opens `/app/hermes/` and nothing else in Noevia: no chat, no Diary, no settings, no
+model gateway, no n8n.
+
+It lasts 90 days. It counts toward the five service tokens an account may hold.
+
+## Revoke
+
+**Settings → Accounts & AI → Hermes phone app → Revoke** (or the same token under *Service tokens*).
+New requests are refused at once. Connections already open close within a minute
+(`NOEVIA_WORKSPACE_HERMES_WS_RECHECK_MS`).
+
+## What a stranger can learn
+
+The app asks `/app/hermes/api/status` how to sign in before it has a token. While at least one app
+token exists, Noevia answers that one address without sign-in, with Hermes's version and whether
+its gateway is running. With no app token, it answers `unauthorized` like the rest of `/app/hermes/`.
+
+## For client authors
+
+| Where | Carrier |
+|---|---|
+| HTTP | `X-Hermes-Session-Token`, `Authorization: Bearer`, or `X-Noevia-Proxy-Token` |
+| WebSocket | any of those, or `?token=` |
+
+Noevia removes the token before the request reaches Hermes and puts Hermes's own in its place. A
+request with a token needs no `Origin`; one that names another site is refused. Ten bad tokens from
+one address within a minute are answered `429`.
+
+## If it does not connect
+
+- *"A sign-in page guards this address"*: create an app token first; the status address answers only
+  while one exists. Check the Gateway ends in `/app/hermes`.
+- *"Hermes did not accept that session token"*: the token was revoked, has expired, or was pasted
+  incompletely. Create a new one.

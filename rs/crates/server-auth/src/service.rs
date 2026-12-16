@@ -10,6 +10,7 @@
 //! | `agent`      | `POST /api/agents/runs`, `GET /api/inference/queue` (counts only) |
 //! | `brain_read` | `GET /api/brain/pages/<name>`            |
 //! | `inference`  | reserved: nothing generic (see below)    |
+//! | `workspace:hermes` | `/app/hermes/` (a phone app); held alone, by an administrator |
 //!
 //! `inference` is for the inbound `/v1/*` gateway, which authorises itself with
 //! [`verify_service_bearer`]; no generic route accepts it, so a service token gets 403 on every `/v1/*`
@@ -46,10 +47,14 @@ pub enum Scope {
     /// The gateway's allow-swap grant (default off): a `local:` pin may name a model that is not loaded, which makes
     /// the engine swap (and flush its cache). Held beside `inference` or `inference:local`.
     InferenceSwap,
+    /// A native app's sign-in to the embedded Hermes workspace (`/app/hermes/`, noevia-server
+    /// `workspace_token.rs`). No generic route or gateway accepts it, it is never held beside another
+    /// scope, and only an active administrator account may exercise it.
+    WorkspaceHermes,
 }
 
 impl Scope {
-    pub const ALL: [Scope; 7] = [
+    pub const ALL: [Scope; 8] = [
         Scope::Agent,
         Scope::BrainRead,
         Scope::Chat,
@@ -57,6 +62,7 @@ impl Scope {
         Scope::InferenceLocal,
         Scope::InferenceOwner,
         Scope::InferenceSwap,
+        Scope::WorkspaceHermes,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -68,6 +74,7 @@ impl Scope {
             Scope::InferenceLocal => "inference:local",
             Scope::InferenceOwner => "inference:owner",
             Scope::InferenceSwap => "inference:swap",
+            Scope::WorkspaceHermes => "workspace:hermes",
         }
     }
 
@@ -113,6 +120,11 @@ pub fn parse_client_name(name: &str) -> Option<ServiceName> {
     let mut scopes = scopes;
     scopes.sort_unstable();
     scopes.dedup();
+    // The workspace scope is a whole token of its own: a name that holds it beside anything else
+    // holds nothing.
+    if scopes.contains(&Scope::WorkspaceHermes) && scopes.len() != 1 {
+        scopes.clear();
+    }
     Some(ServiceName {
         label: label.to_string(),
         scopes,
@@ -322,8 +334,11 @@ pub fn verify_service_bearer(
             if !holds {
                 return Ok(Err(ServiceTokenDenied::WrongScope));
             }
-            // Owner-class gateway tokens are valid only while their owning account remains an admin.
-            if parsed.scopes.contains(&Scope::InferenceOwner) && account_role != Role::Admin {
+            // Owner-class gateway and workspace tokens are valid only while their account is an admin.
+            if (parsed.scopes.contains(&Scope::InferenceOwner)
+                || parsed.scopes.contains(&Scope::WorkspaceHermes))
+                && account_role != Role::Admin
+            {
                 return Ok(Err(ServiceTokenDenied::WrongScope));
             }
             let touch = js::number(&last_used).is_some_and(|l| at - l >= GRANT_TOUCH_MS as f64);
@@ -351,6 +366,33 @@ pub fn verify_service_bearer(
         });
     }
     Ok(info)
+}
+
+/// Whether some active administrator holds a live grant of `scope`.
+pub fn any_live_admin_grant(
+    store: &Store,
+    scope: Scope,
+    now_ms: i64,
+) -> Result<bool, server_store::StoreError> {
+    let sql = format!(
+        "SELECT device_grants.client_name, device_grants.expires_at, u.role FROM device_grants JOIN users u ON u.id=device_grants.user_id WHERE u.disabled_at IS NULL AND {REAL_GRANT_SQL}"
+    );
+    store.read(|r| {
+        let rows = r.rows(&sql, [], |row| {
+            Ok((
+                row.get::<_, Value>(0)?,
+                row.get::<_, Value>(1)?,
+                row.get::<_, Value>(2)?,
+            ))
+        })?;
+        Ok(rows.iter().any(|(name, expires, role)| {
+            gt(js::number(expires), now_ms as f64)
+                && Role::parse(role) == Some(Role::Admin)
+                && js::text(name)
+                    .and_then(parse_client_name)
+                    .is_some_and(|n| n.scopes.contains(&scope))
+        }))
+    })
 }
 
 #[cfg(test)]
@@ -488,6 +530,56 @@ mod tests {
             assert!(parsed.scopes.is_empty(), "{bad}");
         }
         assert!(label_ok("a-1") && !label_ok("") && !label_ok("A") && !label_ok(&"a".repeat(33)));
+    }
+
+    #[test]
+    fn the_workspace_scope_is_held_alone_by_an_admin_and_opens_no_route() {
+        let f = fixture();
+        grant(
+            &f.node,
+            "g-ws",
+            "u1",
+            "service:phone:workspace:hermes",
+            "nvs_ws",
+            FAR,
+        );
+        grant(
+            &f.node,
+            "g-mix",
+            "u1",
+            "service:mix:chat+workspace:hermes",
+            "nvs_mix",
+            FAR,
+        );
+        assert!(verify(&f, "nvs_ws", Scope::WorkspaceHermes).is_ok());
+        for bad in ["nvs_mix", "nvs_all", "nvs_inf"] {
+            assert_eq!(
+                verify(&f, bad, Scope::WorkspaceHermes),
+                Err(ServiceTokenDenied::WrongScope),
+                "{bad}"
+            );
+        }
+        assert_eq!(
+            verify(&f, "nvs_mix", Scope::Chat),
+            Err(ServiceTokenDenied::WrongScope)
+        );
+        assert_eq!(
+            verify(&f, "nvs_ws", Scope::Inference),
+            Err(ServiceTokenDenied::WrongScope)
+        );
+        for (m, p) in [("POST", "/api/chat"), ("GET", "/app/hermes/api/status")] {
+            assert!(!allows(&[Scope::WorkspaceHermes], m, p), "{m} {p}");
+        }
+        assert!(any_live_admin_grant(&f.store, Scope::WorkspaceHermes, NOW).unwrap());
+        assert!(!any_live_admin_grant(&f.store, Scope::WorkspaceHermes, FAR).unwrap());
+        f.node
+            .execute("UPDATE users SET role='member' WHERE id='u1'", [])
+            .unwrap();
+        assert_eq!(
+            verify(&f, "nvs_ws", Scope::WorkspaceHermes),
+            Err(ServiceTokenDenied::WrongScope)
+        );
+        assert!(!any_live_admin_grant(&f.store, Scope::WorkspaceHermes, NOW).unwrap());
     }
 
     #[test]

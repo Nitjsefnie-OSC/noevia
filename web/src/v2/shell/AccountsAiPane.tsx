@@ -5,7 +5,8 @@ import type { CliName, CliProvider } from '../../shared/cli-providers-api';
 import { fetchMachines, type MachinesView } from '../../shared/machines-api';
 import type { Provider } from '../../shared/types';
 import { Button } from '../components/ui/button';
-import { listServiceTokens } from '../data/service-tokens-api';
+import { listServiceTokens, type ServiceToken } from '../data/service-tokens-api';
+import { useFeature } from '../data/features';
 import { useSession } from '../data/session';
 import { useT } from '../i18n';
 import '../i18n/account';
@@ -16,6 +17,7 @@ import '../i18n/settings';
 import { formatClock } from '../i18n/format';
 import { canStartSignIn } from '../lib/cli-provider-status';
 import { engineMachines, machineName } from '../lib/engine-machines';
+import { isHermesAppToken } from '../lib/hermes-app-model';
 import { cn } from '../lib/utils';
 import { CliProviderCards, useCliProviders } from '../surfaces/CliProviders';
 import { AgentProvidersCard } from './AgentProvidersCard';
@@ -24,11 +26,13 @@ import { Later, lazyNamed } from './lazy';
 import { ProvidersSection } from './ProvidersSection';
 import { SettingCard, SettingRow } from './settings-ui';
 import { StorageSection } from './StorageSection';
+import { useHermesApp } from './use-hermes-app';
 import { isSignInRow } from '../../shared/slots-api';
 
 const AccountPane = lazyNamed(() => import('./SettingsPanes'), 'AccountPane');
 const EnginePane = lazyNamed(() => import('./SettingsPanes'), 'EnginePane');
 const ServiceTokensPane = lazyNamed(() => import('./ServiceTokensPane'), 'ServiceTokensPane');
+const HermesAppCard = lazyNamed(() => import('./HermesAppCard'), 'HermesAppCard');
 
 const PRIMARY_SIGNIN_CLIS: readonly {
   cli: CliName;
@@ -49,6 +53,7 @@ function CollapsibleSection({
   summary,
   open,
   onToggle,
+  action,
   children,
 }: {
   id: string;
@@ -56,6 +61,8 @@ function CollapsibleSection({
   summary: string;
   open: boolean;
   onToggle: () => void;
+  /** A button on the section's own row, beside the toggle. */
+  action?: ReactNode;
   children: ReactNode;
 }) {
   return (
@@ -64,24 +71,27 @@ function CollapsibleSection({
       data-collapsible-section={id}
       className="overflow-hidden rounded-xl bg-surface"
     >
-      <button
-        type="button"
-        data-section-toggle={id}
-        aria-expanded={open}
-        aria-controls={`settings-section-body-${id}`}
-        onClick={onToggle}
-        className="flex min-h-touch w-full items-center gap-3 px-4 py-3.5 text-left outline-none transition-colors duration-instant hover:bg-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-      >
-        <span className="min-w-0 flex-1">
-          <span className="block truncate text-sm font-medium text-fg">{title}</span>
-          <span data-section-summary={id} className="mt-0.5 block truncate text-xs text-fg-muted">{summary}</span>
-        </span>
-        {open ? (
-          <ChevronDown aria-hidden strokeWidth={1.75} className="size-4 shrink-0 text-fg-subtle" />
-        ) : (
-          <ChevronRight aria-hidden strokeWidth={1.75} className="size-4 shrink-0 text-fg-subtle" />
-        )}
-      </button>
+      <div className="flex items-center">
+        <button
+          type="button"
+          data-section-toggle={id}
+          aria-expanded={open}
+          aria-controls={`settings-section-body-${id}`}
+          onClick={onToggle}
+          className="flex min-h-touch min-w-0 flex-1 items-center gap-3 px-4 py-3.5 text-left outline-none transition-colors duration-instant hover:bg-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        >
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-sm font-medium text-fg">{title}</span>
+            <span data-section-summary={id} className="mt-0.5 block truncate text-xs text-fg-muted">{summary}</span>
+          </span>
+          {open ? (
+            <ChevronDown aria-hidden strokeWidth={1.75} className="size-4 shrink-0 text-fg-subtle" />
+          ) : (
+            <ChevronRight aria-hidden strokeWidth={1.75} className="size-4 shrink-0 text-fg-subtle" />
+          )}
+        </button>
+        {action && <div className="shrink-0 pr-3">{action}</div>}
+      </div>
       {open && (
         <div
           id={`settings-section-body-${id}`}
@@ -126,6 +136,9 @@ export function AccountsAiPane({
   const [apiProviderCount, setApiProviderCount] = useState<number | null>(null);
   const [storageConnected, setStorageConnected] = useState<boolean | null>(null);
   const [tokenCount, setTokenCount] = useState<number | null>(null);
+  const [tokens, setTokens] = useState<ServiceToken[] | null>(null);
+  const [tokensFailed, setTokensFailed] = useState(false);
+  const hermesOn = useFeature('workspaceHermes').on;
 
   // Collapsible sub-sections open on click or explicit navigation / deep-link (never left open by search typing).
   const [openSections, setOpenSections] = useState<Record<string, boolean>>(() =>
@@ -159,8 +172,12 @@ export function AccountsAiPane({
           .then((v) => { setMachinesView(v); setMachinesFailed(false); })
           .catch(() => setMachinesFailed(true)),
         listServiceTokens()
-          .then((list) => setTokenCount(Array.isArray(list) ? list.length : 0))
-          .catch(() => setTokenCount(null)),
+          .then((list) => {
+            setTokenCount(Array.isArray(list) ? list.length : 0);
+            setTokens(Array.isArray(list) ? list : []);
+            setTokensFailed(false);
+          })
+          .catch(() => { setTokenCount(null); setTokensFailed(true); }),
       );
     }
     await Promise.all(tasks);
@@ -169,6 +186,7 @@ export function AccountsAiPane({
   useEffect(() => { void loadSummaries(); }, [loadSummaries]);
 
   const refreshSummaries = () => void loadSummaries();
+  const hermesApp = useHermesApp(tokens, refreshSummaries);
 
   const recheck = async () => {
     setBusy(true);
@@ -238,6 +256,11 @@ export function AccountsAiPane({
     tokenCount === null || tokenCount === 0
       ? t('settings.accountsAi.tokensNone')
       : t.plural('settings.accountsAi.tokensActive', tokenCount);
+
+  const appTokens = tokens?.filter(isHermesAppToken).length ?? 0;
+  const appSummary = appTokens
+    ? t('account.hermesApp.summaryCount', { count: String(appTokens) })
+    : t('account.hermesApp.summaryNone');
 
   const accountSummary = t('settings.accountsAi.accountSummary', { username: user.username });
 
@@ -381,6 +404,33 @@ export function AccountsAiPane({
         >
           <AgentProvidersCard refresh={checkedAt} onReady={setReadyHarnesses} />
         </CollapsibleSection>
+
+        {isAdmin && hermesOn && (
+          <CollapsibleSection
+            id="hermes-app"
+            title={t('account.hermesApp.title')}
+            summary={appSummary}
+            open={Boolean(openSections['hermes-app'])}
+            onToggle={() => toggleSection('hermes-app')}
+            action={
+              <Button
+                size="sm"
+                variant={hermesApp.created ? 'outline' : 'default'}
+                data-hermes-app-create=""
+                className="max-md:min-h-touch"
+                disabled={!hermesApp.ready}
+                onClick={() => {
+                  setOpenSections((prev) => ({ ...prev, 'hermes-app': true }));
+                  void hermesApp.create();
+                }}
+              >
+                {hermesApp.busy ? t('account.serviceTokens.creating') : t('account.hermesApp.create')}
+              </Button>
+            }
+          >
+            <Later><HermesAppCard tokens={tokens} failed={tokensFailed} app={hermesApp} /></Later>
+          </CollapsibleSection>
+        )}
 
         {isAdmin && (
           <CollapsibleSection

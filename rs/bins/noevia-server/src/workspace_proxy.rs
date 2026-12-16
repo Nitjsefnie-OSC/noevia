@@ -30,7 +30,7 @@
 //!   client goes away.
 
 use crate::legacy_proxy::{strip_hop_by_hop, AbortOnDrop, UpstreamBody};
-use crate::{identity, reply, App};
+use crate::{identity, reply, workspace_token, App};
 use axum::body::Body;
 use axum::http::{
     header, HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode,
@@ -40,6 +40,7 @@ use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
 use serde::Deserialize;
 use serde_json::json;
+use server_auth::service::ServiceTokenDenied;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -899,24 +900,69 @@ fn ws_slots() -> &'static Arc<Semaphore> {
     SLOTS.get_or_init(|| Arc::new(Semaphore::new(WS_MAX_OPEN)))
 }
 
-/// What an open websocket needs to ask again whether its session is still the owner's: the same identity layer
-/// and the credentials of the handshake request, which are never sent upstream.
+/// Who holds a request: the browser's session, or a `workspace:hermes` token (workspace_token.rs).
+enum Holder {
+    Session(server_auth::Creds),
+    Token(zeroize::Zeroizing<String>),
+}
+
+/// What an open websocket needs to ask again whether its holder is still the owner: the credentials of the
+/// handshake request, which are never sent upstream.
 struct Recheck {
-    layer: Arc<identity::IdentityLayer>,
-    creds: server_auth::Creds,
+    app: Arc<App>,
+    holder: Holder,
     every: Duration,
 }
 
-/// True while the session is still a valid owner (Admin) session, by the same gate as the HTTP requests.
+/// True while the session is still a valid owner (Admin) session, by the same gate as the HTTP requests, or
+/// the token is still live (not revoked, not expired, its account still an administrator).
 /// Fails closed: a store that cannot answer ends the socket (the dashboard reconnects on its own).
 async fn still_owner(r: &Recheck) -> bool {
-    let layer = Arc::clone(&r.layer);
-    let creds = r.creds.clone();
-    let now = identity::now_ms();
-    matches!(
-        tokio::task::spawn_blocking(move || layer.gate_embedded_blocking(&creds, now)).await,
-        Ok(Ok(id)) if id.user.role == server_auth::Role::Admin
-    )
+    match &r.holder {
+        Holder::Session(creds) => {
+            let layer = Arc::clone(&r.app.identity);
+            let creds = creds.clone();
+            let now = identity::now_ms();
+            matches!(
+                tokio::task::spawn_blocking(move || layer.gate_embedded_blocking(&creds, now)).await,
+                Ok(Ok(id)) if id.user.role == server_auth::Role::Admin
+            )
+        }
+        Holder::Token(token) => workspace_token::verify(&r.app, token.clone()).await.is_ok(),
+    }
+}
+
+/// Hermes's own status, asked without any credential, as the app is told it.
+async fn app_status(app: &App, target: &Target, h: &HeaderMap, peer: SocketAddr) -> Response<Body> {
+    let mut headers = upstream_headers(app, peer, h, HERMES_PREFIX, false, None);
+    headers.remove(header::AUTHORIZATION);
+    headers.remove(header::COOKIE);
+    let mut req = Request::new(Limited::new(Body::empty(), BODY_CAP));
+    *req.uri_mut() = axum::http::Uri::from_static("/api/status");
+    *req.headers_mut() = headers;
+    match send_upstream(target, false, req).await {
+        Ok((res, guard)) => status_answer(res, guard).await,
+        Err((status, msg)) => deny(status, msg),
+    }
+}
+
+/// The upstream status rewritten for a token client; nothing of the upstream response's headers crosses.
+async fn status_answer(res: Response<hyper::body::Incoming>, guard: AbortOnDrop) -> Response<Body> {
+    const CAP: usize = 256 * 1024;
+    const BAD: &str = "the workspace did not answer its status";
+    if res.status() != StatusCode::OK {
+        return deny(StatusCode::BAD_GATEWAY, BAD);
+    }
+    let read = tokio::time::timeout(HEADER_TIMEOUT, Limited::new(res.into_body(), CAP).collect());
+    let body = read.await;
+    drop(guard);
+    let Ok(Ok(body)) = body else {
+        return deny(StatusCode::BAD_GATEWAY, BAD);
+    };
+    match workspace_token::token_mode_status(&body.to_bytes()) {
+        Some(status) => reply::json(StatusCode::OK, &status, true),
+        None => deny(StatusCode::BAD_GATEWAY, BAD),
+    }
 }
 
 /// Answers the client's handshake with Hermes's 101 and joins the two upgraded sockets. Only the handshake
@@ -1137,24 +1183,67 @@ pub async fn serve(
     // Only the Hermes workspace may upgrade; take the client's upgrade handle before the request is split.
     let on_client = (prefix == HERMES_PREFIX).then(|| hyper::upgrade::on(&mut req));
     let (parts, body) = req.into_parts();
-    let creds = identity::creds_of(&parts);
+    // A native app's `workspace:hermes` token (workspace_token.rs). Without one this is the browser's request
+    // and the cookie rules apply unchanged; with one, the token rules apply and any cookie is ignored.
+    let presented = if prefix == HERMES_PREFIX {
+        workspace_token::presented(
+            &parts.headers,
+            parts.uri.query(),
+            wants_upgrade(&parts.headers),
+        )
+    } else {
+        workspace_token::Presented::None
+    };
+    let (holder, user_id) = match presented {
+        workspace_token::Presented::None => {
+            if prefix == HERMES_PREFIX
+                && workspace_token::is_first_probe(&parts.method, &path, &parts.headers)
+            {
+                match workspace_token::probe_allowed(app, &parts.headers, peer).await {
+                    Err(refused) => return *refused,
+                    Ok(true) => return app_status(app, target, &parts.headers, peer).await,
+                    Ok(false) => {}
+                }
+            }
+            let creds = identity::creds_of(&parts);
+            let layer = Arc::clone(&app.identity);
+            let asked = creds.clone();
+            let now = identity::now_ms();
+            let who = match tokio::task::spawn_blocking(move || {
+                layer.gate_embedded_blocking(&asked, now)
+            })
+            .await
+            {
+                Ok(Ok(id)) => id,
+                Ok(Err(rejection)) => return rejection.into_response(),
+                Err(_) => return identity::Rejection::Unavailable.into_response(),
+            };
+            if who.user.role != server_auth::Role::Admin {
+                return deny(StatusCode::FORBIDDEN, "owner only");
+            }
+            (Holder::Session(creds), who.user.id)
+        }
+        workspace_token::Presented::Token(token) => {
+            if workspace_token::foreign_origin(&parts.headers, origin_is_own) {
+                return deny(StatusCode::FORBIDDEN, "cross-origin request refused");
+            }
+            match workspace_token::verify(app, token.clone()).await {
+                Ok(info) => (Holder::Token(token), info.user_id),
+                Err(why) => return workspace_token::refuse(app, &parts.headers, peer, why),
+            }
+        }
+        workspace_token::Presented::Conflicting => {
+            return workspace_token::refuse(app, &parts.headers, peer, ServiceTokenDenied::Invalid)
+        }
+    };
+    let by_token = matches!(holder, Holder::Token(_));
+    let asks_status =
+        by_token && parts.method == Method::GET && path == workspace_token::STATUS_PATH;
     let recheck = Recheck {
-        layer: Arc::clone(&app.identity),
-        creds: creds.clone(),
+        app: Arc::clone(app),
+        holder,
         every: app.config.workspace_ws_recheck,
     };
-    let layer = Arc::clone(&app.identity);
-    let now = identity::now_ms();
-    let who = match tokio::task::spawn_blocking(move || layer.gate_embedded_blocking(&creds, now))
-        .await
-    {
-        Ok(Ok(id)) => id,
-        Ok(Err(rejection)) => return rejection.into_response(),
-        Err(_) => return identity::Rejection::Unavailable.into_response(),
-    };
-    if who.user.role != server_auth::Role::Admin {
-        return deny(StatusCode::FORBIDDEN, "owner only");
-    }
     if path == prefix {
         let mut res = Response::new(Body::empty());
         *res.status_mut() = StatusCode::PERMANENT_REDIRECT;
@@ -1172,7 +1261,7 @@ pub async fn serve(
                 "this workspace is reached over plain HTTP and server-sent events only",
             );
         }
-        if !origin_is_own(&parts.headers) {
+        if !by_token && !origin_is_own(&parts.headers) {
             return deny(StatusCode::FORBIDDEN, "cross-origin websocket refused");
         }
         match Arc::clone(ws_slots()).try_acquire_owned() {
@@ -1192,6 +1281,21 @@ pub async fn serve(
         .path_and_query()
         .map(|pq| upstream_target_at(prefix, pq.as_str()))
         .unwrap_or_else(|| "/".into());
+    let target_uri = if prefix == HERMES_PREFIX {
+        let bare = workspace_token::without_token_params(&target_uri, by_token);
+        if by_token && ws {
+            let deployment = app
+                .config
+                .workspace_hermes_token
+                .as_ref()
+                .map(|t| t.as_str());
+            workspace_token::websocket_target(bare, &up_parts.headers, deployment)
+        } else {
+            bare
+        }
+    } else {
+        target_uri
+    };
     let Ok(uri) = target_uri.parse::<axum::http::Uri>() else {
         return deny(StatusCode::BAD_REQUEST, "bad path");
     };
@@ -1222,7 +1326,7 @@ pub async fn serve(
         )
     });
     let mut injected_cookie = match (n8n_bridge, inject_n8n_auth) {
-        (Some(bridge), true) => bridge.acquire(target, &who.user.id).await,
+        (Some(bridge), true) => bridge.acquire(target, &user_id).await,
         _ => None,
     };
     let mut headers = upstream_headers(
@@ -1251,7 +1355,7 @@ pub async fn serve(
         if let (Some(bridge), Some(used)) = (n8n_bridge, injected_cookie.as_ref()) {
             if let Some((retry_method, retry_uri, orig_headers)) = retry_ctx {
                 if let Some(fresh) = bridge
-                    .refresh_after_unauthorized(target, &who.user.id, used.as_str())
+                    .refresh_after_unauthorized(target, &user_id, used.as_str())
                     .await
                 {
                     let retry_headers = upstream_headers(
@@ -1287,6 +1391,9 @@ pub async fn serve(
         (ws, res.status(), on_client, ws_permit)
     {
         return relay_websocket(res, on_client, guard, permit, recheck);
+    }
+    if asks_status {
+        return status_answer(res, guard).await;
     }
     let (mut rparts, incoming) = res.into_parts();
     if let Some(bridge) = n8n_bridge {
