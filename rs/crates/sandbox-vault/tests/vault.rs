@@ -9,23 +9,24 @@
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::process::{Child, Command};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use sandbox_vault::test_job::{run_ready_jobs, Jobs};
+use sandbox_vault::test_job::Jobs;
 use sandbox_vault::{Error, Letter, TestResult, Vault, Verb};
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 struct Sandbox {
     dir: PathBuf,
-    stop: Arc<AtomicBool>,
+    runner: Child,
 }
 
 impl Drop for Sandbox {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
+        let _ = self.runner.kill();
+        let _ = self.runner.wait();
         let _ = fs::remove_dir_all(&self.dir);
     }
 }
@@ -41,20 +42,14 @@ impl Sandbox {
         for sub in ["tools", "vault", "jobs", "results", "scratch"] {
             fs::create_dir_all(dir.join(sub)).unwrap();
         }
-        let stop = Arc::new(AtomicBool::new(false));
-        let (flag, jobs, results, scratch) = (
-            Arc::clone(&stop),
-            dir.join("jobs"),
-            dir.join("results"),
-            dir.join("scratch"),
-        );
-        std::thread::spawn(move || {
-            while !flag.load(Ordering::SeqCst) {
-                run_ready_jobs(&jobs, &results, &scratch, Duration::from_secs(5));
-                std::thread::sleep(Duration::from_millis(20));
-            }
-        });
-        Self { dir, stop }
+        // A process of its own, as in the runner container: it kills everything it is parent to.
+        let runner = Command::new(env!("CARGO_BIN_EXE_vault-test-runner"))
+            .args([dir.join("jobs"), dir.join("results"), dir.join("scratch")])
+            .arg("5")
+            .env("VAULT_CANARY", "synthetic-runner-value")
+            .spawn()
+            .unwrap();
+        Self { dir, runner }
     }
 
     fn vault(&self) -> Vault {
@@ -395,7 +390,6 @@ fn a_nested_repository_or_hostile_git_files_change_nothing_outside() {
     assert_eq!(seen.len(), 1, "reported once");
     assert_eq!(seen[0].verb, Verb::Failed);
 
-    sandbox.write("h", ".gitattributes", "* filter=evil text eol=crlf\n");
     sandbox.write("h", ".gitignore", "*\n");
     sandbox.write("h", "a.txt", "line\n");
     vault.pass();
@@ -403,10 +397,49 @@ fn a_nested_repository_or_hostile_git_files_change_nothing_outside() {
     let head = vault.history("h", None, 30).unwrap().head;
     assert_eq!(
         vault.files("h", &head).unwrap().len(),
-        3,
+        2,
         "nothing is ignored"
     );
     assert!(!marker.exists());
+}
+
+/// Built-in attributes need no configuration, so each of these would act if it were honoured.
+#[test]
+fn a_tools_own_gitattributes_changes_no_byte_hides_no_diff_and_forces_no_conflict() {
+    for attributes in [
+        "* text eol=crlf ident working-tree-encoding=UTF-16\n",
+        "* binary\n",
+    ] {
+        let sandbox = Sandbox::new();
+        let mut vault = sandbox.vault();
+        let first = "$Id$\nunix\ndos\r\n1\n2\n3\n4\n5\n6\nend\n";
+        sandbox.write("t", ".gitattributes", attributes);
+        sandbox.write("t", "a.txt", first);
+        sandbox.write("t", ".reason", "one");
+        vault.pass();
+        let second = first.replace("unix", "changed");
+        sandbox.write("t", "a.txt", &second);
+        sandbox.write("t", ".reason", "two");
+        vault.pass();
+        let two = vault.history("t", None, 30).unwrap().head;
+        sandbox.write("t", "a.txt", &second.replace("end", "later"));
+        sandbox.write("t", ".reason", "three");
+        vault.pass();
+        let three = vault.history("t", None, 30).unwrap().head;
+
+        let files = vault.files("t", &two).unwrap();
+        assert!(
+            files[0].patch.as_ref().unwrap().contains("+changed"),
+            "{attributes}"
+        );
+        // Undoing the middle change merges line by line with the later one.
+        vault.revert("t", &two, &three, "k").unwrap();
+        assert_eq!(
+            sandbox.read("t", "a.txt"),
+            first.replace("end", "later"),
+            "{attributes}"
+        );
+    }
 }
 
 #[test]
@@ -460,6 +493,65 @@ fn a_silent_test_runner_never_causes_a_rollback() {
     assert_eq!(
         vault.history("report", None, 30).unwrap().commits[0].test,
         TestResult::None
+    );
+}
+
+#[test]
+fn a_child_that_leaves_the_session_is_still_killed() {
+    let sandbox = Sandbox::new();
+    let mut vault = sandbox.vault();
+    let beat = sandbox.dir.join("beat");
+    let beater = format!(
+        "while true; do echo . >>'{}'; sleep 0.05; done",
+        beat.display()
+    );
+    // Its own session, then orphaned: no process group of the test reaches it.
+    let script = format!("(setsid sh -c \"{beater}\" >/dev/null 2>&1 &)\nsleep 0.3\necho done\n");
+    sandbox.write("t", "selftest.sh", &script);
+    sandbox.write("t", ".reason", "one");
+    vault.pass();
+    assert_eq!(
+        vault.history("t", None, 30).unwrap().commits[0].test,
+        TestResult::Pass
+    );
+    let size = || fs::metadata(&beat).map_or(0, |m| m.len());
+    let before = size();
+    assert!(before > 0, "the escaped child ran");
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(size(), before, "the escaped child outlived its test");
+}
+
+#[test]
+fn a_self_test_sees_none_of_the_runners_environment() {
+    let sandbox = Sandbox::new();
+    let mut vault = sandbox.vault();
+    sandbox.write(
+        "t",
+        "selftest.sh",
+        "[ -z \"$VAULT_CANARY\" ] && [ \"$HOME\" = \"$PWD\" ]\n",
+    );
+    sandbox.write("t", ".reason", "one");
+    vault.pass();
+    assert_eq!(
+        vault.history("t", None, 30).unwrap().commits[0].test,
+        TestResult::Pass
+    );
+}
+
+#[test]
+fn too_many_entries_in_the_tools_folder_is_reported_once() {
+    let sandbox = Sandbox::new();
+    let mut vault = sandbox.vault();
+    for i in 0..=2000 {
+        fs::write(sandbox.tool(&format!("f{i}")), "").unwrap();
+    }
+    vault.pass();
+    vault.pass();
+    let seen = letters(&vault);
+    assert_eq!(seen.len(), 1);
+    assert_eq!(
+        (seen[0].verb, seen[0].tool.as_str()),
+        (Verb::Failed, "tools-folder")
     );
 }
 

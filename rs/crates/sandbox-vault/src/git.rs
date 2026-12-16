@@ -91,7 +91,7 @@ impl Repo {
         // Highest precedence: an in-tree .gitattributes cannot turn on a filter or line rewriting.
         std::fs::write(
             info.join("attributes"),
-            "* -text -filter -ident -eol -working-tree-encoding\n",
+            "* -text -filter -ident -eol -working-tree-encoding !diff !merge\n",
         )
     }
 

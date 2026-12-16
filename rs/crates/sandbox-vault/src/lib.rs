@@ -11,7 +11,7 @@ pub mod test_job;
 pub mod tree;
 
 use std::collections::BTreeMap;
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -230,7 +230,6 @@ pub struct Vault {
     agent: String,
     tester: Box<dyn Tester>,
     last_letter_at: u64,
-    runs: u64,
     /// The tree each tool had on the previous pass: a change is committed once it has settled.
     seen: BTreeMap<String, String>,
 }
@@ -259,7 +258,6 @@ impl Vault {
             },
             tester,
             last_letter_at: 0,
-            runs: 0,
             seen: BTreeMap::new(),
         };
         vault.last_letter_at = vault.read_letters().iter().map(|l| l.at).max().unwrap_or(0);
@@ -348,7 +346,14 @@ impl Vault {
     /// Look at every tool once and commit the ones whose change has settled (the same on two
     /// passes running), or that came with a reason.
     pub fn pass(&mut self) {
-        let mut tools: Vec<String> = tree::sub_directories(&self.tools)
+        let listed = tree::sub_directories(&self.tools);
+        if let Err(error) = self.report_folder(listed.is_err()) {
+            eprintln!(
+                "{}",
+                serde_json::json!({ "keeper_error": error.kind().to_string() })
+            );
+        }
+        let mut tools: Vec<String> = listed
             .unwrap_or_default()
             .into_iter()
             .filter(|n| is_tool_name(n))
@@ -364,6 +369,23 @@ impl Vault {
                 );
             }
         }
+    }
+
+    /// Say once that new tools cannot be seen. Its record name starts with a dot, so no tool can
+    /// share it.
+    fn report_folder(&mut self, unreadable: bool) -> io::Result<()> {
+        const SUMMARY: &str =
+            "The tools folder holds too much to be listed, so new tools are not saved.";
+        let mut record = self.record(".tools-folder");
+        if record.problem.is_some() == unreadable {
+            return Ok(());
+        }
+        record.problem = unreadable.then(|| SUMMARY.to_owned());
+        self.save(".tools-folder", &record)?;
+        if !unreadable {
+            return Ok(());
+        }
+        self.write_letter("tools-folder", Verb::Failed, SUMMARY.to_owned(), None, None)
     }
 
     /// Commit what the tool's folder holds now if it differs from the newest commit. Without
@@ -419,13 +441,16 @@ impl Vault {
             .find_map(|name| repo.rev(&format!("{commit}:{name}")))
     }
 
-    fn run_test(&mut self, repo: &Repo, sha: &str) -> io::Result<Option<Outcome>> {
+    /// Test `commit` as laid out in `source`.
+    fn run_test(&self, repo: &Repo, sha: &str, source: &Path) -> io::Result<Option<Outcome>> {
         if Self::has_self_test(repo, sha).is_none() {
             return Ok(None);
         }
-        self.runs += 1;
-        let id = format!("job-{}-{}", now_ms(), self.runs);
-        Ok(Some(self.tester.run(&repo.work_tree, &id)))
+        // Unguessable, so one self-test cannot write a later one's verdict ahead of it.
+        let mut random = [0u8; 16];
+        std::fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
+        let id = format!("job-{:032x}", u128::from_ne_bytes(random));
+        Ok(Some(self.tester.run(source, &id)))
     }
 
     /// Commit a changed tool, test it, and roll back a regression.
@@ -455,7 +480,7 @@ impl Vault {
         };
         let sha = repo.commit(tree, parent, &why, &author)?;
         self.drop_reason(tool);
-        let outcome = self.run_test(&repo, &sha)?;
+        let outcome = self.run_test(&repo, &sha, &repo.work_tree)?;
         let result = match &outcome {
             Some(Outcome::Pass) => TestResult::Pass,
             Some(Outcome::Fail(_)) => TestResult::Fail,
@@ -514,14 +539,12 @@ impl Vault {
     ) -> io::Result<()> {
         let repo = self.repo(tool);
         let bad_tree = repo.rev(&format!("{bad}^{{tree}}"));
+        let changed_again =
+            format!("Its self-test failed, and it changed again before it could be undone: {why}");
         // Do not overwrite work the agent has done since the failing version was taken.
-        let untouched = self.take_copy(tool).is_ok() && bad_tree == Some(repo.stage()?);
-        if !untouched {
-            let summary = format!(
-                "Its self-test failed, and it changed again before it could be undone: {why}"
-            );
-            return self.write_letter(tool, Verb::Failed, summary, Some(bad.to_owned()), run);
-        }
+        let Some(bad_tree) = bad_tree else {
+            return Ok(());
+        };
         let Some(good_tree) = repo.rev(&format!("{good}^{{tree}}")) else {
             return Ok(());
         };
@@ -531,9 +554,17 @@ impl Vault {
             at_seconds: now_ms() / 1000,
         };
         let sha = repo.commit(&good_tree, Some(bad), &message, &author)?;
-        if let Err(error) = self.put(tool, &sha) {
-            repo.reset(bad)?;
-            return Err(error);
+        match self.put(tool, &sha, &bad_tree) {
+            Ok(true) => {}
+            Ok(false) => {
+                repo.reset(bad)?;
+                let bad = Some(bad.to_owned());
+                return self.write_letter(tool, Verb::Failed, changed_again, bad, run);
+            }
+            Err(error) => {
+                repo.reset(bad)?;
+                return Err(error);
+            }
         }
         let mut record = self.record(tool);
         record.tests.insert(sha.clone(), TestResult::Pass);
@@ -545,11 +576,25 @@ impl Vault {
         self.write_letter(tool, Verb::Reverted, plain_line(&summary), Some(sha), run)
     }
 
-    /// Make the tool's folder hold exactly what `commit` holds.
-    fn put(&self, tool: &str, commit: &str) -> io::Result<()> {
+    /// Where a commit is laid out before it is written back to the agent's folder.
+    fn checkout(&self, tool: &str) -> PathBuf {
+        self.root.join("checkout").join(tool)
+    }
+
+    /// Make the tool's folder hold exactly what `commit` holds, if it still holds `expected`.
+    /// `false` when the agent changed it: then nothing is written.
+    fn put(&self, tool: &str, commit: &str, expected: &str) -> io::Result<bool> {
         let repo = self.repo(tool);
-        fresh_dir(&repo.work_tree)?;
-        repo.check_out(commit)?;
+        let out = Repo {
+            git_dir: repo.git_dir.clone(),
+            work_tree: self.checkout(tool),
+        };
+        fresh_dir(&out.work_tree)?;
+        out.check_out(commit)?;
+        // Compared last, after the slow part, so little can happen between this and the write.
+        if self.take_copy(tool).is_err() || repo.stage()? != expected {
+            return Ok(false);
+        }
         let target = self.tools.join(tool);
         match std::fs::create_dir(&target) {
             Ok(()) => {}
@@ -557,8 +602,9 @@ impl Vault {
             Err(e) => return Err(e),
         }
         let target = tree::open_dir(&target)?;
-        tree::write_out(&repo.work_tree, target.as_fd())
-            .map_err(|_| io::Error::other("the folder could not be written"))
+        tree::write_out(&out.work_tree, target.as_fd())
+            .map_err(|_| io::Error::other("the folder could not be written"))?;
+        Ok(true)
     }
 
     fn existing(&self, tool: &str) -> Result<(Repo, String), Error> {
@@ -798,12 +844,22 @@ impl Vault {
             at_seconds: now_ms() / 1000,
         };
         let new = repo.commit(&tree, Some(&head), &message, &author)?;
-        if let Err(error) = self.put(tool, &new) {
-            repo.reset(&head)?;
-            return Err(error.into());
+        let written = head_tree
+            .as_deref()
+            .map_or(Ok(false), |expected| self.put(tool, &new, expected));
+        match written {
+            Ok(true) => {}
+            Ok(false) => {
+                repo.reset(&head)?;
+                return Err(Error::ToolBusy);
+            }
+            Err(error) => {
+                repo.reset(&head)?;
+                return Err(error.into());
+            }
         }
         // The owner asked for this state: test it and say how it went, but never undo it.
-        let outcome = self.run_test(&repo, &new)?;
+        let outcome = self.run_test(&repo, &new, &self.checkout(tool))?;
         let result = match outcome {
             Some(Outcome::Pass) => TestResult::Pass,
             Some(Outcome::Fail(_)) => TestResult::Fail,
