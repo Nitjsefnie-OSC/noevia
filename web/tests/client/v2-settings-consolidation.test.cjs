@@ -239,17 +239,35 @@ test('#section deep links: parseHash, resolveSettingsRoute, accounts-ai#engine a
     assert.ok(d.q('[data-section-body="engine"]'));
   });
 
-  // DOM: #/settings/appearance#layout opens Appearance and scrolls to layout
+  // DOM: #/settings/appearance#layout opens Appearance and scrolls the pane that holds the section, and only that pane (scrollIntoView would
+  // also move the app shell). jsdom has no layout, so the section is given a position and writes to scrollTop are recorded.
   await withDom(server, { role: 'member', hash: '#/settings/appearance#layout', handler: makeHandler() }, async (d) => {
-    let scrolled = null;
-    const orig = d.w.HTMLElement.prototype.scrollIntoView;
-    d.w.HTMLElement.prototype.scrollIntoView = function () { scrolled = this.getAttribute('data-settings-section'); };
+    const proto = d.w.Element.prototype;
+    const rect = proto.getBoundingClientRect;
+    const scrollTop = Object.getOwnPropertyDescriptor(proto, 'scrollTop');
+    const intoView = d.w.HTMLElement.prototype.scrollIntoView;
+    const moved = [];
+    let intoViewCalls = 0;
+    proto.getBoundingClientRect = function () {
+      const r = rect.call(this);
+      return this.getAttribute('data-settings-section') === 'layout' ? { top: 500, bottom: 900, left: 0, right: 0, width: 0, height: 400, x: 0, y: 500 } : r;
+    };
+    Object.defineProperty(proto, 'scrollTop', { configurable: true, get: () => 0, set(value) { if (value) moved.push({ el: this, value }); } });
+    d.w.HTMLElement.prototype.scrollIntoView = () => { intoViewCalls += 1; };
     try {
       await mountSettings(d);
-      await d.waitFor(() => scrolled === 'layout', { what: 'scrolled to layout section' });
+      await d.waitFor(() => moved.length > 0, { what: 'scrolled to layout section' });
+      await d.settle(80);
+      assert.equal(moved.length, 1, 'one box is scrolled');
+      assert.equal(moved[0].value, 500, 'by the distance from the pane to the section');
+      assert.match(d.w.getComputedStyle(moved[0].el).overflowY, /auto|scroll/, 'and that box is a scrolling pane');
+      assert.ok(moved[0].el.querySelector('[data-settings-section="layout"]'), 'which holds the section');
+      assert.equal(intoViewCalls, 0, 'scrollIntoView is not used: it would move every box above the pane');
       assert.equal(d.q('[data-settings-page] h1').textContent.trim(), 'Appearance');
     } finally {
-      d.w.HTMLElement.prototype.scrollIntoView = orig;
+      proto.getBoundingClientRect = rect;
+      if (scrollTop) Object.defineProperty(proto, 'scrollTop', scrollTop); else delete proto.scrollTop;
+      d.w.HTMLElement.prototype.scrollIntoView = intoView;
     }
   });
 });
