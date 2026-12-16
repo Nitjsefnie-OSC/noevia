@@ -501,8 +501,6 @@ export const NL_NL_SETTINGS: Record<SettingsKey, string> = {
   "settings.accountsAi.firstRunBtn": "Aanmelden met {provider}",
   "settings.accountsAi.localEngineTitle": "Lokale engine en modellen",
   "settings.accountsAi.localRunning": "Lokale engine: actief · {models}",
-  "settings.accountsAi.localDown": "Lokale engine: niet bereikbaar",
-  "settings.accountsAi.localDefault": "Draait op je eigen apparaten",
   "settings.accountsAi.models.one": "{count} model",
   "settings.accountsAi.models.other": "{count} modellen",
   "settings.accountsAi.apiProvidersTitle": "API-providers",

@@ -518,7 +518,8 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi }: Pag
   useEffect(() => {
     if (resolved.redirected && resolved.groupId) {
       triggerSection(resolved.sectionId);
-      window.location.replace(`#/settings/${resolved.groupId}`);
+      // The section stays in the address, so the next read of it (and a reload) still names where to land.
+      window.location.replace(`#/settings/${resolved.groupId}${resolved.sectionId ? `#${resolved.sectionId}` : ''}`);
     } else if (resolved.sectionId) {
       triggerSection(resolved.sectionId);
     }

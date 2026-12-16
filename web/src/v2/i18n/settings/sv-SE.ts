@@ -501,8 +501,6 @@ export const SV_SE_SETTINGS: Record<SettingsKey, string> = {
   "settings.accountsAi.firstRunBtn": "Logga in med {provider}",
   "settings.accountsAi.localEngineTitle": "Lokal motor och modeller",
   "settings.accountsAi.localRunning": "Lokal motor: körs · {models}",
-  "settings.accountsAi.localDown": "Lokal motor: inte nåbar",
-  "settings.accountsAi.localDefault": "Körs på dina egna datorer",
   "settings.accountsAi.models.one": "{count} modell",
   "settings.accountsAi.models.other": "{count} modeller",
   "settings.accountsAi.apiProvidersTitle": "API-leverantörer",

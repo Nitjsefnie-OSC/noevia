@@ -120,7 +120,7 @@ async function openAt(browser, base, size, hash, user = 'qa-v2') {
       const marks = await p.locator('[data-cli-mark]').evaluateAll((els) => els.map((e) => e.textContent.trim()));
       check(JSON.stringify(marks) === JSON.stringify(['C', 'G', 'GPT']), `desktop 1440: distinct provider marks (${marks.join(',')})`);
       const agyHasSignOut = await p.locator('[data-cli-card="agy"] [data-cli-signout]').count();
-      check(agyHasSignOut === 0, 'desktop 1440: Gemini unknown state never shows Sign out alongside Sign in');
+      check(agyHasSignOut === 1, 'desktop 1440: Gemini unknown state keeps Sign out available');
       const otherToolsVisible = await p.locator('[data-cli-other-tools] [data-cli-row="freebuff"]').isVisible();
       check(otherToolsVisible, 'desktop 1440: Freebuff moved below into quiet Other tools row');
       const searchVisible = await p.locator('[data-settings-search]').isVisible();
@@ -144,7 +144,7 @@ async function openAt(browser, base, size, hash, user = 'qa-v2') {
       await p.goto(`${base}/#/settings/account`);
       await p.waitForTimeout(600);
       const hashAfter = await p.evaluate(() => window.location.hash);
-      check(hashAfter === '#/settings/accounts-ai', `desktop 1440: #/settings/account redirects to #/settings/accounts-ai (${hashAfter})`);
+      check(hashAfter === '#/settings/accounts-ai#account', `desktop 1440: #/settings/account redirects to #/settings/accounts-ai#account (${hashAfter})`);
       check(await p.locator('[data-section-body="account"]').isVisible(), 'desktop 1440: #/settings/account auto-expands Your Noevia account');
 
       // `#section` deep links: the section ends up open and on screen, after the lazy panes above it have loaded
@@ -177,6 +177,35 @@ async function openAt(browser, base, size, hash, user = 'qa-v2') {
       check(layoutTop !== null && layoutTop >= 48 && layoutTop < 450, `desktop 1440: appearance#layout is scrolled into view (top=${layoutTop})`);
       check((await shellShift('[data-settings-section="layout"]')) === 0, `desktop 1440: appearance#layout leaves the app shell in place (shift=${await shellShift('[data-settings-section="layout"]')})`);
       await shot(p, 'settings-desktop-1440-deeplink-layout');
+
+      // Every old address, loaded cold, ends up with its own section at the top of the pane (or as high as the pane can go)
+      const legacy = ['providers', 'engine', 'integrations', 'service-tokens', 'account', 'general', 'chat', 'assistant', 'memory', 'keybindings',
+        'agent', 'environments', 'layout', 'mods', 'privacy', 'your-data', 'archive', 'backups', 'devices', 'members', 'web-address', 'features',
+        'advanced', 'about'];
+      const missed = [];
+      for (const slug of legacy) {
+        await p.goto('about:blank');
+        await p.goto(`${base}/#/settings/${slug}`);
+        await p.waitForTimeout(2500);
+        const at = await p.evaluate((s) => {
+          const el = document.querySelector(`[data-settings-section="${s}"]`);
+          if (!el) return null;
+          let pane = el.parentElement;
+          while (pane && !/(auto|scroll)/.test(getComputedStyle(pane).overflowY)) pane = pane.parentElement;
+          let shift = window.scrollY;
+          for (let n = el.parentElement; n; n = n.parentElement) if (!/(auto|scroll)/.test(getComputedStyle(n).overflowY)) shift += n.scrollTop;
+          const box = (pane ?? document.documentElement).getBoundingClientRect();
+          return {
+            off: Math.round(el.getBoundingClientRect().top - box.top),
+            atEnd: !!pane && pane.scrollHeight - pane.clientHeight - pane.scrollTop <= 2,
+            height: Math.round(box.height),
+            shift: Math.round(shift),
+          };
+        }, slug);
+        const landed = at && at.shift === 0 && (Math.abs(at.off) <= 4 || (at.atEnd && at.off >= 0 && at.off < at.height));
+        if (!landed) missed.push(`${slug}:${JSON.stringify(at)}`);
+      }
+      check(missed.length === 0, `desktop 1440: all ${legacy.length} old addresses land on their section (${missed.join(' ') || 'none missed'})`);
 
       // Check Ai.tsx live-status link card (no duplicates)
       await p.goto(`${base}/#/ai`);

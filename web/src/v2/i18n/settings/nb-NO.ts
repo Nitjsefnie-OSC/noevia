@@ -501,8 +501,6 @@ export const NB_NO_SETTINGS: Record<SettingsKey, string> = {
   "settings.accountsAi.firstRunBtn": "Logg inn med {provider}",
   "settings.accountsAi.localEngineTitle": "Lokal motor og modeller",
   "settings.accountsAi.localRunning": "Lokal motor: kjører · {models}",
-  "settings.accountsAi.localDown": "Lokal motor: ikke tilgjengelig",
-  "settings.accountsAi.localDefault": "Kjører på dine egne maskiner",
   "settings.accountsAi.models.one": "{count} modell",
   "settings.accountsAi.models.other": "{count} modeller",
   "settings.accountsAi.apiProvidersTitle": "API-leverandører",

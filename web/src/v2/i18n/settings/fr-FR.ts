@@ -501,8 +501,6 @@ export const FR_FR_SETTINGS: Record<SettingsKey, string> = {
   "settings.accountsAi.firstRunBtn": "Se connecter avec {provider}",
   "settings.accountsAi.localEngineTitle": "Moteur local et modèles",
   "settings.accountsAi.localRunning": "Moteur local : actif · {models}",
-  "settings.accountsAi.localDown": "Moteur local : inaccessible",
-  "settings.accountsAi.localDefault": "Fonctionne sur vos propres machines",
   "settings.accountsAi.models.one": "{count} modèle",
   "settings.accountsAi.models.other": "{count} modèles",
   "settings.accountsAi.apiProvidersTitle": "Fournisseurs API",

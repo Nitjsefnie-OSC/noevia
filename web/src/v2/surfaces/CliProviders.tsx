@@ -1,10 +1,10 @@
-// Subscription sign-in in the AI pane (issue #334, plan 2026-12-04-subscription-signin §C, contract 2026-12-04-cli-runner-contract):
-// rows in the provider list for the caller's own sign-ins, a detail with Sign in / Sign out in T3 Code's Providers anatomy, and a
+// Subscription sign-in in Settings > Accounts & AI (issue #334, plan 2026-12-04-subscription-signin §C, contract 2026-12-04-cli-runner-contract):
+// one card per provider for the caller's own sign-ins, with Sign in / Sign out on the card, and a
 // sign-in sheet with a terminal in which the server has already started the program's own login. Members and administrators see the
 // same rows, each for their own account only. Behind the `cliSignIn` switch; a 404 from GET /api/cli-providers also hides the rows.
 // What the terminal shows and what is typed into it go only to the terminal and to the input POST: never to logs, storage or telemetry.
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { CircleUserRound, ExternalLink, RefreshCw, SquareTerminal, type LucideIcon } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ExternalLink, RefreshCw, SquareTerminal } from 'lucide-react';
 import {
   cancelCliLogin,
   fetchCliProviders,
@@ -52,7 +52,6 @@ import type { CliTerminalHandle } from './CliSignInTerminal';
 
 const CliSignInTerminal = lazyNamed(() => import('./CliSignInTerminal'), 'CliSignInTerminal');
 
-const ICON: Record<CliName, LucideIcon> = { claude: CircleUserRound, agy: CircleUserRound, freebuff: SquareTerminal, codex: CircleUserRound };
 /** How long to wait before reopening a dropped event stream, and how many times in a row. */
 const RECONNECT_MS = 1000;
 const RECONNECTS = 5;
@@ -100,11 +99,6 @@ export function useCliProviders(paneOn: boolean) {
   return { providers: visible ? providers ?? [] : [], visible, loading, error: visible && error, reload, update, hide: () => setHidden(true) };
 }
 
-function StatusDot({ dot }: { dot: 'warning' | 'error' | null }) {
-  if (!dot) return null;
-  return <span aria-hidden data-status-dot={dot} className={cn('size-2 shrink-0 rounded-full', dot === 'error' ? 'bg-danger' : 'bg-warning')} />;
-}
-
 /** The row title and subtitle from the page's own words by `cli`; the server's text only if this build does not know the cli. */
 function useCliWords() {
   const t = useT();
@@ -113,59 +107,6 @@ function useCliWords() {
     via: (p: CliProvider) => (CLI_VIA_KEY[p.cli] ? t(CLI_VIA_KEY[p.cli]) : p.via),
   };
 }
-
-export function CliProviderRows({ providers, selected, onSelect }: { providers: CliProvider[]; selected: CliName | null; onSelect: (cli: CliName) => void }) {
-  const t = useT();
-  const words = useCliWords();
-  if (providers.length === 0) return null;
-  return (
-    <div data-cli-rows="" role="group" aria-labelledby="ai-cli-group" className="divide-y divide-border">
-      <h3 id="ai-cli-group" className="px-3 pt-3 pb-1 text-xs font-medium text-fg-subtle">{t('ai.cli.group')}</h3>
-      {providers.map((p) => {
-        const Icon = ICON[p.cli];
-        const line = cliStatusLine(p);
-        const title = words.title(p);
-        return (
-          <button
-            key={p.cli}
-            type="button"
-            data-cli-row={p.cli}
-            aria-label={t('ai.providers.selectAria', { provider: title })}
-            aria-pressed={selected === p.cli}
-            onClick={() => onSelect(p.cli)}
-            className={cn(
-              'flex w-full cursor-pointer items-start gap-3 px-3 py-3 text-left transition-colors duration-instant outline-none hover:bg-hover focus-visible:bg-hover',
-              selected === p.cli && 'bg-selected',
-            )}
-          >
-            <Icon aria-hidden strokeWidth={1.75} className="mt-0.5 size-4 shrink-0 text-fg-muted" />
-            <span className="min-w-0 flex-1">
-              <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                <span data-cli-title className="truncate text-sm font-medium text-fg">{title}</span>
-                <span data-cli-via className="truncate text-xs text-fg-subtle">{words.via(p)}</span>
-                {p.version && <code className="shrink-0 text-xs text-fg-subtle">{p.version}</code>}
-              </span>
-              <span className="mt-1 flex items-center gap-1.5 text-xs text-fg-muted">
-                <StatusDot dot={line.dot} />
-                <span data-cli-status className="line-clamp-2">{t(line.key, line.params)}</span>
-              </span>
-            </span>
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
-function Row({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <>
-      <dt className="text-xs font-medium text-fg-subtle sm:pt-2">{title}</dt>
-      <dd className="flex min-w-0 flex-col gap-1.5">{children}</dd>
-    </>
-  );
-}
-
 
 const SUBSCRIPTION_CLIS: readonly CliName[] = ['claude', 'agy', 'codex'];
 
@@ -330,11 +271,27 @@ export function CliProviderCards({
           const isRefreshing = refreshingCli === p.cli;
           const isReal = byCli.has(p.cli);
           const canSignInNow = Boolean(accountKey && p.installed && (p.loginId || canStartSignIn(p)));
-          // Nothing to sign in or out of yet, so "Check again" is the one labelled action.
-          const needsCheck = isReal && (p.state === 'unknown' || p.state === 'not_installed') && !p.loginId;
           const isSignedIn = p.state === 'signed_in' && !p.loginId;
-          const showSignOut = Boolean(accountKey && p.installed && isSignedIn && canSignOut(p));
           const showSignIn = Boolean(canSignInNow && !isSignedIn);
+          // As wide as the server allows: a stuck (`needs_attention`) or unreadable (`unknown`) account must still be removable.
+          const showSignOut = Boolean(accountKey && canSignOut(p) && !p.loginId);
+          // With nothing known yet, "Check again" is spelled out; it is the primary action only when there is no Sign in to offer.
+          const labelledCheck = (p.state === 'unknown' || p.state === 'not_installed') && !p.loginId;
+          const check = isReal && (
+            <Button
+              type="button"
+              size="sm"
+              variant={!labelledCheck ? 'ghost' : showSignIn ? 'secondary' : 'brand'}
+              data-cli-refresh=""
+              className="max-md:min-h-touch"
+              disabled={isRefreshing}
+              aria-label={t('ai.cli.refreshNamed', { provider: title })}
+              onClick={() => void refresh(p)}
+            >
+              <RefreshCw aria-hidden strokeWidth={1.75} className={cn('size-3.5', isRefreshing && 'animate-spin')} />
+              <span className={labelledCheck ? undefined : 'sm:sr-only'}>{t('ai.cli.refresh')}</span>
+            </Button>
+          );
 
           return (
             <div
@@ -371,6 +328,11 @@ export function CliProviderCards({
                       {t('ai.cli.useNext', { account: t(accountKey) })}
                     </p>
                   )}
+                  {!isReal && (
+                    <p id={`cli-unreported-${p.cli}`} data-cli-unreported="" className="max-w-prose text-xs text-fg-muted">
+                      {t('ai.cli.unreported')}
+                    </p>
+                  )}
                   {rowError && (
                     <p role="alert" data-cli-error="" className="text-xs text-danger">
                       {t(rowError)}
@@ -380,79 +342,46 @@ export function CliProviderCards({
               </div>
 
               <div className="flex shrink-0 flex-wrap items-center gap-2 sm:justify-end">
-                {needsCheck ? (
-                  <>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="brand"
-                      data-cli-refresh=""
-                      aria-label={t('ai.cli.refreshNamed', { provider: title })}
-                      className="max-md:min-h-touch"
-                      disabled={isRefreshing || !isReal}
-                      onClick={() => void refresh(p)}
-                    >
-                      <RefreshCw aria-hidden strokeWidth={1.75} className={cn('size-3.5', isRefreshing && 'animate-spin')} />
-                      <span>{t('ai.cli.refresh')}</span>
-                    </Button>
-                    {showSignIn && (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="secondary"
-                        data-cli-signin=""
-                        aria-label={t('ai.cli.signInNamed', { provider: title })}
-                        className="max-md:min-h-touch"
-                        onClick={() => setSheetCli(p.cli)}
-                      >
-                        {t('ai.cli.signIn')}
-                      </Button>
-                    )}
-                  </>
-                ) : (
-                  <>
-                    {showSignIn && (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="brand"
-                        data-cli-signin=""
-                        aria-label={t(p.loginId ? 'ai.cli.resumeNamed' : 'ai.cli.signInNamed', { provider: title })}
-                        className="max-md:min-h-touch"
-                        onClick={() => setSheetCli(p.cli)}
-                      >
-                        {t(p.loginId ? 'ai.cli.resume' : 'ai.cli.signIn')}
-                      </Button>
-                    )}
-                    {showSignOut && (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="secondary"
-                        data-cli-signout=""
-                        aria-label={t('ai.cli.signOutNamed', { provider: title })}
-                        className="max-md:min-h-touch"
-                        onClick={() => setConfirmOutCli(p.cli)}
-                      >
-                        {t('ai.cli.signOut')}
-                      </Button>
-                    )}
-                    {isReal && (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        data-cli-refresh=""
-                        className="max-md:min-h-touch"
-                        disabled={isRefreshing}
-                        aria-label={t('ai.cli.refreshNamed', { provider: title })}
-                        onClick={() => void refresh(p)}
-                      >
-                        <RefreshCw aria-hidden strokeWidth={1.75} className={cn('size-3.5', isRefreshing && 'animate-spin')} />
-                        <span className="sm:sr-only">{t('ai.cli.refresh')}</span>
-                      </Button>
-                    )}
-                  </>
+                {showSignIn && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="brand"
+                    data-cli-signin=""
+                    aria-label={t(p.loginId ? 'ai.cli.resumeNamed' : 'ai.cli.signInNamed', { provider: title })}
+                    className="max-md:min-h-touch"
+                    onClick={() => setSheetCli(p.cli)}
+                  >
+                    {t(p.loginId ? 'ai.cli.resume' : 'ai.cli.signIn')}
+                  </Button>
+                )}
+                {labelledCheck && check}
+                {showSignOut && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    data-cli-signout=""
+                    aria-label={t('ai.cli.signOutNamed', { provider: title })}
+                    className="max-md:min-h-touch"
+                    onClick={() => setConfirmOutCli(p.cli)}
+                  >
+                    {t('ai.cli.signOut')}
+                  </Button>
+                )}
+                {!labelledCheck && check}
+                {!isReal && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    disabled
+                    aria-label={t('ai.cli.signInNamed', { provider: title })}
+                    aria-describedby={`cli-unreported-${p.cli}`}
+                    className="max-md:min-h-touch"
+                  >
+                    {t('ai.cli.signIn')}
+                  </Button>
                 )}
               </div>
             </div>
@@ -536,139 +465,6 @@ export function CliProviderCards({
             </AlertDialogFooter>
           </AlertDialogContent>
         )}
-      </AlertDialog>
-    </div>
-  );
-}
-
-export function CliProviderDetail({ provider, onProvider, reload, onGone }: {
-  provider: CliProvider;
-  onProvider: (p: CliProvider) => void;
-  reload: () => Promise<CliProvider[] | null>;
-  onGone: () => void;
-}) {
-  const t = useT();
-  const words = useCliWords();
-  const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState<V2Key | null>(null);
-  const [sheetOpen, setSheetOpen] = useState(false);
-  const [confirmOut, setConfirmOut] = useState(false);
-  const [signingOut, setSigningOut] = useState(false);
-  const Icon = ICON[provider.cli];
-  const line = cliStatusLine(provider);
-  const title = words.title(provider);
-
-  useEffect(() => { setError(null); setSheetOpen(false); setConfirmOut(false); }, [provider.cli]);
-
-  const fail = (err: unknown, key: V2Key) => {
-    if (status(err) === 404) onGone();
-    else setError(status(err) === 429 || status(err) === 504 ? 'ai.cli.sheet.busy' : status(err) === 503 ? 'ai.cli.status.unavailable' : key);
-  };
-
-  const refresh = async () => {
-    setRefreshing(true);
-    setError(null);
-    try { onProvider(await refreshCliProvider(provider.cli)); } catch (err: unknown) { fail(err, 'ai.cli.refreshFailed'); } finally { setRefreshing(false); }
-  };
-
-  const signOut = async () => {
-    setSigningOut(true);
-    setError(null);
-    try {
-      onProvider(await logoutCli(provider.cli));
-      setConfirmOut(false);
-    } catch (err: unknown) {
-      fail(err, 'ai.cli.signOutFailed');
-      setConfirmOut(false);
-    } finally {
-      setSigningOut(false);
-    }
-  };
-
-  const accountKey = CLI_ACCOUNT_KEY[provider.cli];
-  return (
-    <div data-cli-detail={provider.cli} className="flex flex-col gap-5 p-4 sm:p-6">
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-4">
-        <div className="flex min-w-0 items-center gap-2.5">
-          <Icon aria-hidden strokeWidth={1.75} className="size-5 shrink-0 text-fg-muted" />
-          <div className="min-w-0">
-            <h3 className="flex min-w-0 items-baseline gap-2 text-base font-medium text-fg">
-              <span className="truncate" data-provider-title>{title}</span>
-              {provider.version && <code className="shrink-0 text-xs font-normal text-fg-subtle">{provider.version}</code>}
-            </h3>
-            <p className="text-xs text-fg-subtle">{words.via(provider)}</p>
-          </div>
-        </div>
-        <Button type="button" size="sm" variant="ghost" data-cli-refresh disabled={refreshing} aria-busy={refreshing} onClick={() => void refresh()}>
-          <RefreshCw aria-hidden className={cn('size-3.5', refreshing && 'animate-spin')} />
-          <span>{t('ai.cli.refresh')}</span>
-        </Button>
-      </header>
-
-      {error && <p role="alert" data-cli-error className="text-sm text-danger">{t(error)}</p>}
-
-      <dl className="grid grid-cols-1 gap-3 text-sm sm:grid-cols-label-value sm:gap-x-6 sm:gap-y-4">
-        <Row title={t('ai.providers.statusLabel')}>
-          <span className="flex items-center gap-2 font-medium text-fg" aria-live="polite">
-            <StatusDot dot={line.dot} />
-            <span data-cli-detail-status>{t(line.key, line.params)}</span>
-          </span>
-        </Row>
-        {provider.email && (
-          <Row title={t('ai.cli.account')}>
-            <span data-cli-email className="text-sm text-fg sm:pt-1.5">{provider.email}</span>
-          </Row>
-        )}
-      </dl>
-      {provider.state === 'signed_in' && accountKey && (
-        // Plain words instead of a dead button: chats with this account are the next slice (owner 2026-12-15).
-        <p data-cli-use-next className="max-w-prose text-xs text-fg-muted">{t('ai.cli.useNext', { account: t(accountKey) })}</p>
-      )}
-
-      {accountKey && provider.installed && (
-        <section aria-labelledby="ai-cli-setup" className="flex flex-col gap-3 border-t border-border pt-4">
-          <h4 id="ai-cli-setup" className="text-xs font-medium text-fg-subtle">{t('ai.cli.setup')}</h4>
-          <p className="max-w-prose text-xs text-fg-muted">{t('ai.cli.sheet.member', { account: t(accountKey) })}</p>
-          <div className="flex flex-wrap items-center gap-2">
-            {(provider.loginId || canStartSignIn(provider)) && (
-              <Button type="button" size="sm" data-cli-signin onClick={() => setSheetOpen(true)}>
-                {t(provider.loginId ? 'ai.cli.resume' : 'ai.cli.signIn')}
-              </Button>
-            )}
-            {canSignOut(provider) && !provider.loginId && (
-              <Button type="button" size="sm" variant="secondary" data-cli-signout onClick={() => setConfirmOut(true)}>
-                {t('ai.cli.signOut')}
-              </Button>
-            )}
-          </div>
-        </section>
-      )}
-
-      {sheetOpen && accountKey && (
-        <CliSignInSheet
-          provider={provider}
-          title={title}
-          account={t(accountKey)}
-          onClose={() => { setSheetOpen(false); void reload(); }}
-          onProvider={onProvider}
-          reload={reload}
-          onGone={onGone}
-        />
-      )}
-
-      <AlertDialog open={confirmOut} onOpenChange={(o) => { if (!signingOut) setConfirmOut(o); }}>
-        <AlertDialogContent data-cli-signout-dialog>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('ai.cli.signOutTitle', { provider: title })}</AlertDialogTitle>
-            <AlertDialogDescription>{t('ai.cli.signOutBody')}</AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={signingOut}>{t('ai.providers.wizard.cancel')}</AlertDialogCancel>
-            <AlertDialogAction data-cli-signout-confirm disabled={signingOut} onClick={(e) => { e.preventDefault(); void signOut(); }}>
-              {t('ai.cli.signOut')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
       </AlertDialog>
     </div>
   );

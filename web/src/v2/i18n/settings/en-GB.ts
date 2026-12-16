@@ -500,8 +500,6 @@ export const EN_GB_SETTINGS = {
   "settings.accountsAi.firstRunBtn": "Sign in with {provider}",
   "settings.accountsAi.localEngineTitle": "Local engine & models",
   "settings.accountsAi.localRunning": "Local engine: running · {models}",
-  "settings.accountsAi.localDown": "Local engine: not reachable",
-  "settings.accountsAi.localDefault": "Runs on your own machines",
   "settings.accountsAi.models.one": "{count} model",
   "settings.accountsAi.models.other": "{count} models",
   "settings.accountsAi.apiProvidersTitle": "API providers",

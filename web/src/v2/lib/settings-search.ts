@@ -165,7 +165,8 @@ export function resolveSettingsRoute(slug: string, isAdmin: boolean, fragment = 
     const explicit = frag ? sectionForGroup(groupId, frag, isAdmin) : null;
     return {
       groupId,
-      sectionId: explicit ?? (groupId === 'appearance' && !frag ? 'appearance' : null),
+      // A bare group names no section: it must not overwrite a jump that is already on its way (search, or a link from a pane).
+      sectionId: explicit,
       redirected: false,
     };
   }

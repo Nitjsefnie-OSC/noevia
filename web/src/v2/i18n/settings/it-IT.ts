@@ -501,8 +501,6 @@ export const IT_IT_SETTINGS: Record<SettingsKey, string> = {
   "settings.accountsAi.firstRunBtn": "Accedi con {provider}",
   "settings.accountsAi.localEngineTitle": "Motore locale e modelli",
   "settings.accountsAi.localRunning": "Motore locale: attivo · {models}",
-  "settings.accountsAi.localDown": "Motore locale: non raggiungibile",
-  "settings.accountsAi.localDefault": "Funziona sui tuoi dispositivi",
   "settings.accountsAi.models.one": "{count} modello",
   "settings.accountsAi.models.other": "{count} modelli",
   "settings.accountsAi.apiProvidersTitle": "Provider API",

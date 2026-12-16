@@ -80,6 +80,38 @@ function makeHandler({
   };
 }
 
+const primaryButtons = (d, cli) => [...d.q(`[data-cli-card="${cli}"]`).querySelectorAll('button')]
+  .filter((b) => /(^|\s)bg-brand(\s|$)/.test(b.className)).map((b) => b.textContent.trim());
+
+/** jsdom has no layout: the wanted section is given one position and every other section another, and each jump is recorded. */
+function recordJumps(d, wanted) {
+  const proto = d.w.Element.prototype;
+  const rect = proto.getBoundingClientRect;
+  const scrollTop = Object.getOwnPropertyDescriptor(proto, 'scrollTop');
+  const intoView = d.w.HTMLElement.prototype.scrollIntoView;
+  const jumps = [];
+  const top = (el) => {
+    const section = el.getAttribute('data-settings-section');
+    return section === null ? 0 : section === wanted() ? 500 : 900;
+  };
+  proto.getBoundingClientRect = function () {
+    const y = top(this);
+    return y ? { top: y, bottom: y + 100, left: 0, right: 0, width: 0, height: 100, x: 0, y } : rect.call(this);
+  };
+  Object.defineProperty(proto, 'scrollTop', { configurable: true, get: () => 0, set(value) { if (value) jumps.push({ el: this, value }); } });
+  let intoViewCalls = 0;
+  d.w.HTMLElement.prototype.scrollIntoView = () => { intoViewCalls += 1; };
+  return {
+    jumps,
+    intoViewCalls: () => intoViewCalls,
+    restore() {
+      proto.getBoundingClientRect = rect;
+      if (scrollTop) Object.defineProperty(proto, 'scrollTop', scrollTop); else delete proto.scrollTop;
+      d.w.HTMLElement.prototype.scrollIntoView = intoView;
+    },
+  };
+}
+
 async function mountSettings(d) {
   (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
   const { SettingsPage } = await d.ssr('/src/v2/shell/SettingsPage.tsx');
@@ -114,11 +146,11 @@ test('Accounts & AI: 3 subscription cards, distinct marks, one primary action pe
     assert.ok(d.q('[data-cli-card="claude"] [data-cli-signin]'));
     assert.equal(d.q('[data-cli-card="claude"] [data-cli-signout]'), null);
     assert.match(d.q('[data-cli-card="claude"] [data-cli-signin]').getAttribute('aria-label'), /Claude/);
-    // Unknown state (Gemini): Check again primary + Sign in secondary, NO Sign out, plain status text
+    // Unknown state (Gemini): Sign in is the one primary action; Check again and Sign out stay beside it
     assert.equal(d.q('[data-cli-card="agy"] [data-cli-status]').textContent, 'Not checked yet');
-    assert.equal(d.q('[data-cli-card="agy"] [data-cli-signout]'), null, 'unknown state never shows Sign out');
+    assert.deepEqual(primaryButtons(d, 'agy'), ['Sign in']);
     assert.ok(d.q('[data-cli-card="agy"] [data-cli-refresh]'));
-    assert.ok(d.q('[data-cli-card="agy"] [data-cli-signin]'));
+    assert.ok(d.q('[data-cli-card="agy"] [data-cli-signout]'), 'an unknown account may hold a sign-in');
     // ChatGPT not installed: shows Not installed, no Sign in/Sign out
     assert.equal(d.q('[data-cli-card="codex"] [data-cli-status]').textContent, 'Not installed');
 
@@ -182,7 +214,11 @@ test('the three subscription cards survive an empty provider list, and a not-ins
     await mountSettings(d);
     await d.waitFor(() => d.qa('[data-cli-card]').length === 3, { what: '3 cards from an empty list' });
     assert.equal(d.q('[data-cli-card="codex"] [data-cli-status]').textContent, 'Not installed');
-    assert.equal(d.q('[data-cli-card="codex"] button'), null, 'nothing to press on a row the server did not send');
+    const button = d.q('[data-cli-card="codex"] button');
+    assert.equal(button.disabled, true, 'a row the server did not send cannot be acted on');
+    const reason = d.q('[data-cli-card="codex"] [data-cli-unreported]');
+    assert.match(reason.textContent, /does not report this program/);
+    assert.equal(button.getAttribute('aria-describedby'), reason.id, 'and says why');
   });
   await withDom(server, { role: 'member', hash: '#/settings/accounts-ai', handler: makeHandler({ cliProviders: CLI_SIGNED_OUT }) }, async (d) => {
     await mountSettings(d);
@@ -240,36 +276,82 @@ test('#section deep links: parseHash, resolveSettingsRoute, accounts-ai#engine a
   });
 
   // DOM: #/settings/appearance#layout opens Appearance and scrolls the pane that holds the section, and only that pane (scrollIntoView would
-  // also move the app shell). jsdom has no layout, so the section is given a position and writes to scrollTop are recorded.
+  // also move the app shell).
   await withDom(server, { role: 'member', hash: '#/settings/appearance#layout', handler: makeHandler() }, async (d) => {
-    const proto = d.w.Element.prototype;
-    const rect = proto.getBoundingClientRect;
-    const scrollTop = Object.getOwnPropertyDescriptor(proto, 'scrollTop');
-    const intoView = d.w.HTMLElement.prototype.scrollIntoView;
-    const moved = [];
-    let intoViewCalls = 0;
-    proto.getBoundingClientRect = function () {
-      const r = rect.call(this);
-      return this.getAttribute('data-settings-section') === 'layout' ? { top: 500, bottom: 900, left: 0, right: 0, width: 0, height: 400, x: 0, y: 500 } : r;
-    };
-    Object.defineProperty(proto, 'scrollTop', { configurable: true, get: () => 0, set(value) { if (value) moved.push({ el: this, value }); } });
-    d.w.HTMLElement.prototype.scrollIntoView = () => { intoViewCalls += 1; };
+    const rec = recordJumps(d, () => 'layout');
     try {
       await mountSettings(d);
-      await d.waitFor(() => moved.length > 0, { what: 'scrolled to layout section' });
+      await d.waitFor(() => rec.jumps.length > 0, { what: 'scrolled to layout section' });
       await d.settle(80);
-      assert.equal(moved.length, 1, 'one box is scrolled');
-      assert.equal(moved[0].value, 500, 'by the distance from the pane to the section');
-      assert.match(d.w.getComputedStyle(moved[0].el).overflowY, /auto|scroll/, 'and that box is a scrolling pane');
-      assert.ok(moved[0].el.querySelector('[data-settings-section="layout"]'), 'which holds the section');
-      assert.equal(intoViewCalls, 0, 'scrollIntoView is not used: it would move every box above the pane');
+      assert.equal(rec.jumps.length, 1, 'one box is scrolled');
+      assert.equal(rec.jumps[0].value, 500, 'by the distance from the pane to the section');
+      assert.match(d.w.getComputedStyle(rec.jumps[0].el).overflowY, /auto|scroll/, 'and that box is a scrolling pane');
+      assert.ok(rec.jumps[0].el.querySelector('[data-settings-section="layout"]'), 'which holds the section');
+      assert.equal(rec.intoViewCalls(), 0, 'scrollIntoView is not used: it would move every box above the pane');
       assert.equal(d.q('[data-settings-page] h1').textContent.trim(), 'Appearance');
     } finally {
-      proto.getBoundingClientRect = rect;
-      if (scrollTop) Object.defineProperty(proto, 'scrollTop', scrollTop); else delete proto.scrollTop;
-      d.w.HTMLElement.prototype.scrollIntoView = intoView;
+      rec.restore();
     }
   });
+});
+
+test('every legacy hash jumps to its own section, not to the top of its group', async () => {
+  const { SETTINGS_PAGE_LIST, resolveSettingsRoute } = await server.ssrLoadModule('/src/v2/lib/settings-search.ts');
+  let checked = 0;
+  for (const page of SETTINGS_PAGE_LIST) {
+    const slug = page.toLowerCase().replace(/ /g, '-');
+    const { groupId, redirected } = resolveSettingsRoute(slug, true);
+    if (!redirected) continue; // the slug is a group's own address: it opens at the top
+    checked += 1;
+    await withDom(server, { role: 'admin', hash: `#/settings/${slug}`, handler: makeHandler() }, async (d) => {
+      const rec = recordJumps(d, () => slug);
+      try {
+        await mountSettings(d);
+        await d.waitFor(() => rec.jumps.length > 0, { what: `a jump for #/settings/${slug}` });
+        await d.settle(150);
+        assert.equal(d.w.location.hash, `#/settings/${groupId}#${slug}`);
+        assert.deepEqual([...new Set(rec.jumps.map((j) => j.value))], [500], `#/settings/${slug} lands on ${slug}`);
+      } finally {
+        rec.restore();
+      }
+    });
+  }
+  assert.equal(checked, 24, 'all but "appearance", which is its group');
+});
+
+test('a search hit on a section of another group lands on that section', async () => {
+  for (const [word, slug] of [['layout', 'layout'], ['mods', 'mods']]) {
+    await withDom(server, { role: 'member', hash: '#/settings/accounts-ai', handler: makeHandler() }, async (d) => {
+      const rec = recordJumps(d, () => slug);
+      try {
+        await mountSettings(d);
+        await d.setValue(d.q('[data-settings-search]'), word);
+        await d.waitFor(() => rec.jumps.length > 0, { what: `a jump for the search "${word}"` });
+        await d.settle(150);
+        assert.equal(d.w.location.hash, '#/settings/appearance');
+        assert.equal(rec.jumps.at(-1).value, 500, `searching "${word}" lands on ${slug}`);
+      } finally {
+        rec.restore();
+      }
+    });
+  }
+});
+
+test('a stuck or unreadable account can still be signed out', async () => {
+  for (const state of ['needs_attention', 'unknown']) {
+    for (const cli of ['claude', 'agy', 'codex']) {
+      const rows = CLI_MIXED.map((p) => ({ ...p, state: p.cli === cli ? state : 'signed_out', email: null, plan: null }));
+      await withDom(server, { role: 'member', hash: '#/settings/accounts-ai', handler: makeHandler({ cliProviders: rows }) }, async (d) => {
+        await mountSettings(d);
+        await d.waitFor(() => d.qa('[data-cli-card]').length === 3, { what: '3 cards' });
+        assert.ok(primaryButtons(d, cli).length === 1, `${cli} ${state}: one primary action (${primaryButtons(d, cli)})`);
+        const out = d.q(`[data-cli-card="${cli}"] [data-cli-signout]`);
+        assert.ok(out, `${cli} ${state}: Sign out is offered`);
+        await d.click(out);
+        await d.waitFor(() => d.q('[data-cli-signout-confirm]'), { what: `${cli} ${state}: the confirm` });
+      });
+    }
+  }
 });
 
 test('all 25 legacy category hashes redirect in DOM and land on their target section (0 settings lost) + single archive list', async () => {
@@ -280,10 +362,11 @@ test('all 25 legacy category hashes redirect in DOM and land on their target sec
     const slug = page.toLowerCase().replace(/ /g, '-');
     const resolved = resolveSettingsRoute(slug, true);
     assert.ok(resolved.groupId, `admin resolves ${slug} -> ${resolved.groupId}`);
-    assert.equal(resolved.sectionId, slug, `admin preserves target section ${slug}`);
+    assert.equal(resolved.sectionId, resolved.redirected ? slug : null, `admin preserves target section ${slug}`);
     await withDom(server, { role: 'admin', hash: `#/settings/${slug}`, handler: makeHandler() }, async (d) => {
       await mountSettings(d);
-      await d.waitFor(() => d.w.location.hash === `#/settings/${resolved.groupId}`, { what: `redirect ${slug} -> ${resolved.groupId}` });
+      const target = slug === resolved.groupId ? `#/settings/${slug}` : `#/settings/${resolved.groupId}#${slug}`;
+      await d.waitFor(() => d.w.location.hash === target, { what: `redirect ${slug} -> ${target}` });
       await d.waitFor(() => d.q(`[data-settings-section="${slug}"]`), { what: `section ${slug} rendered` });
       if (slug === 'archive') {
         assert.equal(d.qa('[data-settings-section="archive"]').length, 1, 'Privacy & Data renders only ONE archive list');

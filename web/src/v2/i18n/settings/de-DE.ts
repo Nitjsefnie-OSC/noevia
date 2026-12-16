@@ -501,8 +501,6 @@ export const DE_DE_SETTINGS: Record<SettingsKey, string> = {
   "settings.accountsAi.firstRunBtn": "Mit {provider} anmelden",
   "settings.accountsAi.localEngineTitle": "Lokale Engine & Modelle",
   "settings.accountsAi.localRunning": "Lokale Engine: läuft · {models}",
-  "settings.accountsAi.localDown": "Lokale Engine: nicht erreichbar",
-  "settings.accountsAi.localDefault": "Läuft auf deinen eigenen Geräten",
   "settings.accountsAi.models.one": "{count} Modell",
   "settings.accountsAi.models.other": "{count} Modelle",
   "settings.accountsAi.apiProvidersTitle": "API-Anbieter",
