@@ -26,7 +26,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
-use tokio::sync::{watch, Semaphore};
+use tokio::sync::{watch, OwnedSemaphorePermit, Semaphore};
 
 /// The lock file the one front that runs workflows holds.
 pub const LOCK_FILE: &str = "workflows.lock";
@@ -40,6 +40,12 @@ const LATE_MS: i64 = 60 * 60 * 1000;
 const HOOK_PER_MINUTE: u64 = 10;
 /// Across every webhook: how many refused calls a minute get a plain 404 before 429.
 const HOOK_FAILURES_PER_MINUTE: u64 = 30;
+/// Webhook calls whose secret is being checked at once: what bad calls can load the server with.
+const HOOK_CHECKS: usize = 4;
+/// How many more calls may wait for a check, first come first served, and for how long. Bad calls
+/// are checked in milliseconds, so the real caller gets a turn instead of being turned away.
+const HOOK_WAITERS: usize = 64;
+const HOOK_WAIT: Duration = Duration::from_secs(2);
 /// The runner's step limit is what ends a slow answer; this is only the client's ceiling.
 const MODEL_TIMEOUT: Duration = Duration::from_secs(600);
 
@@ -86,6 +92,9 @@ pub struct Service {
     lock_path: PathBuf,
     lock: Mutex<Option<File>>,
     may_run: MayRun,
+    hook_checks: Arc<Semaphore>,
+    /// Places for calls being checked or waiting to be.
+    hook_places: Arc<Semaphore>,
     hook_rate: Mutex<server_account::rate::RateLimiter>,
 }
 
@@ -168,6 +177,8 @@ impl Service {
             lock_path: dir.join(LOCK_FILE),
             lock: Mutex::new(None),
             may_run,
+            hook_checks: Arc::new(Semaphore::new(HOOK_CHECKS)),
+            hook_places: Arc::new(Semaphore::new(HOOK_CHECKS + HOOK_WAITERS)),
             hook_rate: Mutex::new(server_account::rate::RateLimiter::new(now_ms())),
         })
     }
@@ -217,6 +228,15 @@ impl Service {
                 None => eprintln!("[audit] flows.scheduled user_id={} id={}", d.user, d.id),
             }
         }
+    }
+
+    /// A turn to check one call's secret, waiting a moment for one. `None` when too many calls
+    /// are already waiting or no turn came in time.
+    pub async fn hook_slot(&self) -> Option<(OwnedSemaphorePermit, OwnedSemaphorePermit)> {
+        let place = Arc::clone(&self.hook_places).try_acquire_owned().ok()?;
+        let turn = Arc::clone(&self.hook_checks).acquire_owned();
+        let turn = tokio::time::timeout(HOOK_WAIT, turn).await.ok()?.ok()?;
+        Some((place, turn))
     }
 
     /// Whose workflow this webhook call may run: the secret is compared in constant time, and

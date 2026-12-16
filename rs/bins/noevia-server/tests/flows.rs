@@ -15,6 +15,8 @@ use serde_json::{json, Value};
 use server_store::rusqlite::Connection;
 use sha2::{Digest, Sha256};
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -62,6 +64,10 @@ fn seed(dir: &std::path::Path) {
 }
 
 async fn front(dir: &std::path::Path, flag: Option<&str>) -> SocketAddr {
+    front_and_app(dir, flag).await.0
+}
+
+async fn front_and_app(dir: &std::path::Path, flag: Option<&str>) -> (SocketAddr, Arc<App>) {
     let dir_s = dir.to_string_lossy().to_string();
     let cfg = Config::from_lookup(|k| match k {
         "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".to_string()),
@@ -73,10 +79,11 @@ async fn front(dir: &std::path::Path, flag: Option<&str>) -> SocketAddr {
     let app = App::new(cfg);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
+    let served = Arc::clone(&app);
     tokio::spawn(async move {
-        let _ = serve(listener, app, Limits::default(), std::future::pending()).await;
+        let _ = serve(listener, served, Limits::default(), std::future::pending()).await;
     });
-    addr
+    (addr, app)
 }
 
 async fn send(
@@ -454,4 +461,264 @@ async fn a_schedule_is_checked_and_a_webhook_runs_only_with_its_secret() {
         200
     );
     assert_eq!(call(addr, &id, Some(&secret), "").await.0, 404);
+}
+
+#[tokio::test]
+async fn timetables_need_defaults_secrets_are_digests_and_only_the_leader_answers_webhooks() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path());
+    let addr = front(dir.path(), Some("1")).await;
+    let daily = json!({"cron": "0 8 * * *", "timezone": "UTC"});
+
+    let mut needy = definition();
+    needy["definition"]["inputs"][0]["default"] = json!("");
+    let (st, body) = send(addr, "POST", "/api/flows", Some(ADMIN), Some(&needy), true).await;
+    assert_eq!(st, 201, "{body}");
+    let item = format!("/api/flows/{}/schedule", body["id"].as_str().unwrap());
+    let (st, body) = send(addr, "PUT", &item, Some(ADMIN), Some(&daily), true).await;
+    assert_eq!(st, 400, "{body}");
+
+    let new = definition();
+    let (_, body) = send(addr, "POST", "/api/flows", Some(ADMIN), Some(&new), true).await;
+    let id = body["id"].as_str().unwrap().to_string();
+    let item = format!("/api/flows/{id}");
+    let schedule = format!("{item}/schedule");
+    let (st, body) = send(addr, "PUT", &schedule, Some(ADMIN), Some(&daily), true).await;
+    assert_eq!(st, 200, "{body}");
+    // Nor can an edit take the default away from a workflow that has a timetable.
+    assert_eq!(
+        send(addr, "PUT", &item, Some(ADMIN), Some(&needy), true)
+            .await
+            .0,
+        400
+    );
+
+    // Times that passed while it was off are not made up.
+    let enabled = format!("{item}/enabled");
+    let off = json!({"enabled": false});
+    assert_eq!(
+        send(addr, "POST", &enabled, Some(ADMIN), Some(&off), true)
+            .await
+            .0,
+        200
+    );
+    let db = Connection::open(dir.path().join("workflows.db")).unwrap();
+    db.execute("UPDATE workflows SET next_run_at=1 WHERE id=?1", [&id])
+        .unwrap();
+    let on = json!({"enabled": true});
+    let (st, body) = send(addr, "POST", &enabled, Some(ADMIN), Some(&on), true).await;
+    assert_eq!(
+        (st, &body["scheduleRemoved"]),
+        (200, &json!(false)),
+        "{body}"
+    );
+    let (_, view) = send(addr, "GET", &item, Some(ADMIN), None, true).await;
+    assert!(view["schedule"]["nextRunAt"].as_i64().unwrap() > noevia_server::identity::now_ms());
+
+    let hook = format!("{item}/hook");
+    let (_, body) = send(addr, "POST", &hook, Some(ADMIN), Some(&json!({})), true).await;
+    let secret = body["secret"].as_str().unwrap().to_string();
+    let stored: String = db
+        .query_row("SELECT hook_hash FROM workflows WHERE id=?1", [&id], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(stored, hex(&secret));
+    for file in ["workflows.db", "workflows.db-wal"] {
+        let bytes = std::fs::read(dir.path().join(file)).unwrap_or_default();
+        assert!(
+            !bytes.windows(secret.len()).any(|w| w == secret.as_bytes()),
+            "{file} holds the secret"
+        );
+    }
+
+    // A second front, as in a release swap: it answers the webhook, and starts nothing.
+    let second = front(dir.path(), Some("1")).await;
+    let (st, body) = call(second, &id, Some(&secret), "").await;
+    assert_eq!(st, 503, "{body}");
+}
+
+/// A workflow with a web address: its id and secret.
+async fn with_hook(addr: SocketAddr) -> (String, String) {
+    let new = definition();
+    let (st, body) = send(addr, "POST", "/api/flows", Some(ADMIN), Some(&new), true).await;
+    assert_eq!(st, 201, "{body}");
+    let id = body["id"].as_str().unwrap().to_string();
+    let hook = format!("/api/flows/{id}/hook");
+    let (st, body) = send(addr, "POST", &hook, Some(ADMIN), Some(&json!({})), true).await;
+    assert_eq!(st, 201, "{body}");
+    (id, body["secret"].as_str().unwrap().to_string())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bad_calls_do_not_lock_out_the_real_caller() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path());
+    let (addr, app) = front_and_app(dir.path(), Some("1")).await;
+    let svc = app.flows.clone().unwrap();
+    let (id, secret) = with_hook(addr).await;
+
+    // Every check busy: the call waits its turn.
+    let mut held = Vec::new();
+    for _ in 0..4 {
+        held.push(svc.hook_slot().await.unwrap());
+    }
+    let waiting = tokio::spawn({
+        let (id, secret) = (id.clone(), secret.clone());
+        async move { call(addr, &id, Some(&secret), "").await }
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!waiting.is_finished());
+    drop(held);
+    let (st, body) = waiting.await.unwrap();
+    assert_eq!(st, 202, "{body}");
+
+    // Forty callers hammering with a wrong secret.
+    let stop = Arc::new(AtomicBool::new(false));
+    let flood: Vec<_> = (0..40)
+        .map(|_| {
+            let (id, stop) = (id.clone(), Arc::clone(&stop));
+            tokio::spawn(async move {
+                while !stop.load(Ordering::Relaxed) {
+                    call(addr, &id, Some("nwh_wrong"), "").await;
+                }
+            })
+        })
+        .collect();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    for n in 0..5 {
+        let (st, body) = call(addr, &id, Some(&secret), "").await;
+        // 409: an earlier run is still going, which also means the secret was accepted.
+        assert!(st == 202 || st == 409, "call {n}: {st} {body}");
+    }
+    stop.store(true, Ordering::Relaxed);
+    for task in flood {
+        task.await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_webhook_call_gives_up_when_no_check_comes_free() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path());
+    let (addr, app) = front_and_app(dir.path(), Some("1")).await;
+    let svc = app.flows.clone().unwrap();
+    let (id, secret) = with_hook(addr).await;
+    let mut held = Vec::new();
+    for _ in 0..4 {
+        held.push(svc.hook_slot().await.unwrap());
+    }
+
+    // Sixty-four may wait; the next is refused at once.
+    let waiting: Vec<_> = (0..64)
+        .map(|_| {
+            let id = id.clone();
+            tokio::spawn(async move { call(addr, &id, Some("nwh_wrong"), "").await.0 })
+        })
+        .collect();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let asked = std::time::Instant::now();
+    assert_eq!(call(addr, &id, Some(&secret), "").await.0, 429);
+    assert!(
+        asked.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        asked.elapsed()
+    );
+    // Those that waited give up after two seconds.
+    for task in waiting {
+        assert_eq!(task.await.unwrap(), 429);
+    }
+    let asked = std::time::Instant::now();
+    assert_eq!(call(addr, &id, Some(&secret), "").await.0, 429);
+    assert!(asked.elapsed() >= Duration::from_secs(2));
+}
+
+#[tokio::test]
+async fn a_webhook_body_that_never_ends_is_cut_off() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path());
+    let addr = front(dir.path(), Some("1")).await;
+    let (id, secret) = with_hook(addr).await;
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    let head = format!(
+        "POST /api/flows/hooks/{id} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {secret}\r\nContent-Length: 100\r\n\r\n{{"
+    );
+    s.write_all(head.as_bytes()).await.unwrap();
+    let asked = std::time::Instant::now();
+    let mut reply = [0u8; 64];
+    let n = tokio::time::timeout(Duration::from_secs(20), s.read(&mut reply))
+        .await
+        .expect("no answer to a stalled body")
+        .unwrap();
+    let text = String::from_utf8_lossy(&reply[..n]);
+    assert!(text.starts_with("HTTP/1.1 408"), "{text}");
+    assert!(asked.elapsed() >= Duration::from_secs(9));
+}
+
+/// One thread, so a database wait on it would stall every other request.
+#[tokio::test]
+async fn a_webhook_start_waiting_on_the_database_does_not_stall_the_front() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path());
+    let addr = front(dir.path(), Some("1")).await;
+    let (id, secret) = with_hook(addr).await;
+    let db = Connection::open(dir.path().join("workflows.db")).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let starting = tokio::spawn({
+        let (id, secret) = (id.clone(), secret.clone());
+        async move { call(addr, &id, Some(&secret), "").await }
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!starting.is_finished(), "the run was not held back");
+    let asked = std::time::Instant::now();
+    // A request that needs no database: the workflow store is one connection, and it is busy.
+    // Signed out, so it is answered from the sessions table alone.
+    let refused = send(addr, "GET", "/api/flows", None, None, true).await.0;
+    assert_eq!(refused, 401);
+    assert!(
+        asked.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        asked.elapsed()
+    );
+    db.execute_batch("COMMIT").unwrap();
+    let (st, body) = starting.await.unwrap();
+    assert_eq!(st, 202, "{body}");
+}
+
+#[tokio::test]
+async fn switching_back_on_drops_a_timetable_that_has_nobody_to_ask() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path());
+    let addr = front(dir.path(), Some("1")).await;
+    let mut needy = definition();
+    needy["definition"]["inputs"][0]["default"] = json!("");
+    let (st, body) = send(addr, "POST", "/api/flows", Some(ADMIN), Some(&needy), true).await;
+    assert_eq!(st, 201, "{body}");
+    let id = body["id"].as_str().unwrap().to_string();
+    let item = format!("/api/flows/{id}");
+    let enabled = format!("{item}/enabled");
+    let off = json!({"enabled": false});
+    let (st, _) = send(addr, "POST", &enabled, Some(ADMIN), Some(&off), true).await;
+    assert_eq!(st, 200);
+    // As saved by a build that did not ask for defaults.
+    let later = noevia_server::identity::now_ms() + 3_600_000;
+    let kept = server_workflows::Store::open(dir.path())
+        .unwrap()
+        .set_schedule(
+            "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            &id,
+            Some(("0 8 * * *", "UTC", later)),
+            noevia_server::identity::now_ms(),
+        )
+        .unwrap();
+    assert!(kept);
+    let on = json!({"enabled": true});
+    let (st, body) = send(addr, "POST", &enabled, Some(ADMIN), Some(&on), true).await;
+    assert_eq!(
+        (st, &body["scheduleRemoved"]),
+        (200, &json!(true)),
+        "{body}"
+    );
+    let (_, view) = send(addr, "GET", &item, Some(ADMIN), None, true).await;
+    assert!(view["schedule"].is_null(), "{view}");
 }

@@ -684,3 +684,147 @@ fn the_diary_is_the_diary_extras_project_alone() {
         "qa-diary-extras"
     ));
 }
+
+// ── #4080: project tools only inside a project ────────────────────────────────────────────────────────
+
+#[test]
+fn free_chat_never_offers_read_project_file_or_project_docs_4080() {
+    let core = chat_prepare::toolboxes::core_box().unwrap();
+    let project_docs = qa_box("project-docs", "project_read_file");
+    let wiki = qa_box("offline-wikipedia", "wiki_lookup");
+    let boxes = vec![core, project_docs, wiki];
+    let writes = Writes::new(&boxes, &|_| false);
+    let ready = |_: &Toolbox| true;
+    let account_ready = |_: &str| true;
+    let turn_boxes = strs(&["project-docs", "offline-wikipedia"]);
+
+    let turn = ToolTurn {
+        policy: ToolPolicy::for_turn(false, vec![], vec![]),
+        project: &JValue::Null,
+        diary_extras_id: None,
+        message: "Using Offline Wikipedia, what year did Rust first appear?",
+        history: &[],
+        turn_toolboxes: &turn_boxes,
+        web_chip: Some(false),
+        compact_only: false,
+        boxes: &boxes,
+        connected: &[],
+        diary_enabled: false,
+        oauth_ids: &[],
+        account_ready: &account_ready,
+        automatic_ready: &ready,
+        writes: &writes,
+        local: true,
+        strip_private: false,
+        cloud_ungranted: false,
+    };
+    let sel = offer::select(&turn);
+    assert!(
+        !sel.selected.iter().any(|id| id == "project-docs"),
+        "free chat must not select project-docs: {:?}",
+        sel.selected
+    );
+    let offered = offer::offer(
+        &turn,
+        &sel,
+        OfferInput {
+            ranked: None,
+            model: "qa-model",
+            prefill: &|_, _| None,
+            machine_scope: None,
+            policy_blocks: &|_, _| false,
+            template_gate: false,
+        },
+    )
+    .unwrap();
+    let names: Vec<&str> = offered
+        .active_tools
+        .iter()
+        .filter_map(|t| t.get("function").get("name").as_str())
+        .collect();
+    assert!(
+        !names.contains(&"read_project_file"),
+        "free chat must not offer read_project_file: {names:?}"
+    );
+    assert!(
+        !names.contains(&"project_read_file"),
+        "free chat must not offer project-docs tools: {names:?}"
+    );
+    assert!(
+        names.contains(&"get_current_time"),
+        "free chat still keeps non-project core tools: {names:?}"
+    );
+    assert!(
+        names.contains(&"wiki_lookup"),
+        "free chat still offers offline-wikipedia: {names:?}"
+    );
+}
+
+#[test]
+fn project_chat_keeps_read_project_file_and_project_docs_4080() {
+    let core = chat_prepare::toolboxes::core_box().unwrap();
+    let project_docs = qa_box("project-docs", "project_read_file");
+    let boxes = vec![core, project_docs];
+    let writes = Writes::new(&boxes, &|_| false);
+    let ready = |_: &Toolbox| true;
+    let account_ready = |_: &str| true;
+    let project = JValue::obj([
+        ("id", JValue::Str("qa-project".to_string())),
+        ("toolsMode", JValue::Str("auto".to_string())),
+        ("docsToolboxDefaulted", JValue::Bool(true)),
+        ("toolboxes", strs(&["project-docs"])),
+    ]);
+
+    let turn = ToolTurn {
+        policy: ToolPolicy::for_turn(false, vec![], vec![]),
+        project: &project,
+        diary_extras_id: None,
+        message: "Read the attached notes.",
+        history: &[],
+        turn_toolboxes: &JValue::Undefined,
+        web_chip: Some(false),
+        compact_only: false,
+        boxes: &boxes,
+        connected: &[],
+        diary_enabled: false,
+        oauth_ids: &[],
+        account_ready: &account_ready,
+        automatic_ready: &ready,
+        writes: &writes,
+        local: true,
+        strip_private: false,
+        cloud_ungranted: false,
+    };
+    let sel = offer::select(&turn);
+    assert!(
+        sel.selected.iter().any(|id| id == "project-docs"),
+        "project chat must keep project-docs: {:?}",
+        sel.selected
+    );
+    let offered = offer::offer(
+        &turn,
+        &sel,
+        OfferInput {
+            ranked: None,
+            model: "qa-model",
+            prefill: &|_, _| None,
+            machine_scope: None,
+            policy_blocks: &|_, _| false,
+            template_gate: false,
+        },
+    )
+    .unwrap();
+    let names: Vec<&str> = offered
+        .active_tools
+        .iter()
+        .filter_map(|t| t.get("function").get("name").as_str())
+        .collect();
+    assert!(
+        names.contains(&"read_project_file"),
+        "project chat must keep read_project_file: {names:?}"
+    );
+    assert!(
+        names.contains(&"project_read_file"),
+        "project chat must keep project-docs tools: {names:?}"
+    );
+}

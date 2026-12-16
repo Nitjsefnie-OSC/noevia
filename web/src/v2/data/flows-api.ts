@@ -102,8 +102,9 @@ export async function runFlow(id: string, input: Record<string, string>): Promis
   return (await flowsFetch<{ runId: string }>(`${one(id)}/run`, 'POST', { input, timezone })).runId;
 }
 
-export async function setFlowEnabled(id: string, enabled: boolean): Promise<void> {
-  await flowsFetch(`${one(id)}/enabled`, 'POST', { enabled });
+/** True when the timetable could not be kept and was removed. */
+export async function setFlowEnabled(id: string, enabled: boolean): Promise<boolean> {
+  return (await flowsFetch<{ scheduleRemoved?: boolean }>(`${one(id)}/enabled`, 'POST', { enabled })).scheduleRemoved === true;
 }
 
 /** `cron: null` removes the timetable. */
