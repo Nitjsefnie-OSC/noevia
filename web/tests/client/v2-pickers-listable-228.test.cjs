@@ -116,7 +116,7 @@ test('a project whose chosen model is hidden still names it as the current choic
     assert.equal(chip(d).getAttribute('aria-label'), 'Model Synthetic-No-Chat', 'the stored name, plainly');
     assert.ok(!names(d).includes('Synthetic-No-Chat'), 'not offered as a choice');
     const modelRows = d.qa('[data-slot="popover-content"] button').filter((b) => /^Synthetic-/.test(b.textContent.trim()));
-    assert.ok(modelRows.length > 0 && modelRows.every((b) => !b.querySelector('svg')), 'no listed model is marked');
+    assert.ok(modelRows.length > 0 && modelRows.every((b) => !b.querySelector('[data-model-check]')), 'no listed model is marked');
   });
 });
 
