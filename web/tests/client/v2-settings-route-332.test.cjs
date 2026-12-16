@@ -89,13 +89,14 @@ test('through the shell: opening every #/settings/<page> opens that Settings pag
   const { resolveSettingsRoute } = await load('/src/v2/lib/settings-search.ts');
   const sent = {}; // every page is opened before the verdict, so a failure lists them all
   for (const slug of Object.keys(SETTINGS_PAGES)) {
-    const expectedGroup = resolveSettingsRoute(slug, true).groupId;
+    const { groupId: expectedGroup, sectionId, redirected } = resolveSettingsRoute(slug, true);
+    const expectedHash = `#/settings/${expectedGroup}${redirected && sectionId ? `#${sectionId}` : ''}`;
     await withDom(server, { role: 'admin', hash: `#/settings/${slug}`, handler }, async (d) => {
       await shell(d);
       await d.waitFor(() => d.q('nav[aria-label="Settings pages"] [aria-current="page"]'), { what: `the open Settings page for ${slug}` });
       assert.ok(d.q('[data-settings-page]'), `Settings is open for ${slug}`);
       await d.settle(200);
-      assert.equal(d.w.location.hash, `#/settings/${expectedGroup}`, `${slug}: redirects to its consolidated group ${expectedGroup}`);
+      assert.equal(d.w.location.hash, expectedHash, `${slug}: redirects to its consolidated group ${expectedGroup}, keeping the section`);
       assert.ok(d.requests.some((r) => r.url === '/api/workspace'), `${slug}: the shell did load (the history check is not vacuous)`);
       const calls = historyCalls(d);
       if (calls.length) sent[slug] = calls;

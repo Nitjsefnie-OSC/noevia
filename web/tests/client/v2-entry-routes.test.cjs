@@ -178,7 +178,7 @@ test('through the shell: #/settings/<page> opens that Settings page and keeps th
     assert.ok(d.q('[data-settings-page]'), 'Settings is open as a page, in the main pane');
     assert.equal(d.q('[role="dialog"]'), null, 'and not as a dialog');
     assert.equal(d.q(PAGE).getAttribute('data-settings-group-btn'), 'privacy-data');
-    assert.equal(d.w.location.hash, '#/settings/privacy-data', 'legacy #/settings/backups redirects to Privacy & Data');
+    assert.equal(d.w.location.hash, '#/settings/privacy-data#backups', 'legacy #/settings/backups redirects to Privacy & Data');
     assert.ok(d.q('[data-settings-section="backups"]'), 'Backups section rendered for admin');
   });
   await withDom(server, { role: 'member', hash: '#/settings/backups', handler }, async (d) => { if (!d.w.ResizeObserver) d.w.ResizeObserver = globalThis.ResizeObserver;

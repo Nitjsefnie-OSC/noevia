@@ -487,9 +487,16 @@ function WorkspacesJumpSection() {
 function scrollPaneTo(el: Element) {
   let pane = el.parentElement;
   while (pane && !/(auto|scroll)/.test(getComputedStyle(pane).overflowY)) pane = pane.parentElement;
-  if (pane) pane.scrollTop += el.getBoundingClientRect().top - pane.getBoundingClientRect().top;
-  else el.scrollIntoView?.({ block: 'start' });
+  if (!pane) { el.scrollIntoView?.({ block: 'start' }); return; }
+  const off = el.getBoundingClientRect().top - pane.getBoundingClientRect().top;
+  if (Math.abs(off) >= 1) pane.scrollTop += off;
 }
+
+/** How long a jump waits for its section to exist, and then holds it in place while the panes above it load. */
+const ANCHOR_WAIT_MS = 2000;
+const ANCHOR_HOLD_MS = 4000;
+/** The person taking over: any of these ends a jump. */
+const TAKEOVER_EVENTS = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
 
 function SettingsPageBody({ themeState, layoutState, modsState, onResetUi }: PageProps) {
   const t = useT();
@@ -540,37 +547,46 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi }: Pag
     else openGroup(DEFAULT_SETTINGS_GROUP, null);
   };
 
-  // Bounded scroll retry (up to 2 s) so lazy panes mount before the jump runs, then clear pendingScroll so repeat jumps work.
+  // The jump: wait for the section to exist (lazy panes), then keep it at the top while the panes above it load and grow,
+  // which would otherwise push it far down the page. Bounded, and the first wheel, touch, click or key ends it.
+  const reached = useRef<{ nonce: number; group: SettingsGroupId } | null>(null);
   useEffect(() => {
     if (!pendingScroll || onList) return;
-    let cancelled = false;
-    const deadline = Date.now() + 2000;
+    // Already landed, and the person has since moved to another group: the jump is over.
+    if (reached.current?.nonce === targetNonce && reached.current.group !== activeGroup) { setPendingScroll(null); return; }
+    let until = Date.now() + ANCHOR_WAIT_MS;
+    let found = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
-    // The jump is used up: forget the target so coming back to this group later does not reopen or re-scroll it.
-    const landed = () => {
+    let frame = 0;
+    const stop = () => {
+      cancelAnimationFrame(frame);
+      if (timer !== null) clearTimeout(timer);
+      timer = null;
+      TAKEOVER_EVENTS.forEach((name) => window.removeEventListener(name, done, true));
+    };
+    // Forget the target so coming back to this group later does not reopen or re-scroll it.
+    function done() {
+      stop();
       setPendingScroll(null);
       setTargetSection(null);
-    };
+    }
     const attempt = () => {
-      if (cancelled) return;
       const el = document.querySelector(`[data-settings-section="${pendingScroll}"]`);
       if (el) {
         scrollPaneTo(el);
-        landed();
-        return;
+        if (!found) {
+          found = true;
+          until = Date.now() + ANCHOR_HOLD_MS;
+          reached.current = { nonce: targetNonce, group: activeGroup };
+          setTargetSection(null);
+        }
       }
-      if (Date.now() < deadline) {
-        timer = setTimeout(attempt, 50);
-      } else {
-        landed();
-      }
+      if (Date.now() < until) timer = setTimeout(attempt, 100);
+      else done();
     };
-    const frame = requestAnimationFrame(attempt);
-    return () => {
-      cancelled = true;
-      cancelAnimationFrame(frame);
-      if (timer !== null) clearTimeout(timer);
-    };
+    frame = requestAnimationFrame(attempt);
+    TAKEOVER_EVENTS.forEach((name) => window.addEventListener(name, done, { capture: true, passive: true }));
+    return stop;
   }, [activeGroup, pendingScroll, targetNonce, onList]);
 
   // Always-visible top search: finds any setting by group, sub-section, or keyword ("sign in", "login", "claude", "gemini", "chatgpt", "codex", "account", etc.).

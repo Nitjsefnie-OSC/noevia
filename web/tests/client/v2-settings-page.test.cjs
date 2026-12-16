@@ -105,7 +105,7 @@ test('opening Settings from code on a named page lands on that page with its hea
     await shell(d);
     const nav = await d.ssr('/src/v2/shell/settings-nav.ts');
     await d.act(async () => { nav.openSettingsPage('Integrations'); });
-    await d.waitFor(() => d.w.location.hash === '#/settings/accounts-ai', { what: 'redirected to Accounts & AI' });
+    await d.waitFor(() => d.w.location.hash === '#/settings/accounts-ai#integrations', { what: 'redirected to Accounts & AI' });
     assert.equal(d.q('[data-settings-page] h1').textContent.trim(), 'Accounts & AI');
     assert.equal(d.q('[data-section-toggle="integrations"]')?.getAttribute('aria-expanded'), 'true', 'Integrations section expanded on deep link');
   });

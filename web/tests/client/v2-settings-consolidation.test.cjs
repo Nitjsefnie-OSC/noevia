@@ -92,18 +92,20 @@ function recordJumps(d, wanted) {
   const jumps = [];
   const top = (el) => {
     const section = el.getAttribute('data-settings-section');
-    return section === null ? 0 : section === wanted() ? 500 : 900;
+    return section === null ? 0 : section === wanted() ? (aligned ? 0 : 500) : 900;
   };
   proto.getBoundingClientRect = function () {
     const y = top(this);
     return y ? { top: y, bottom: y + 100, left: 0, right: 0, width: 0, height: 100, x: 0, y } : rect.call(this);
   };
-  Object.defineProperty(proto, 'scrollTop', { configurable: true, get: () => 0, set(value) { if (value) jumps.push({ el: this, value }); } });
+  Object.defineProperty(proto, 'scrollTop', { configurable: true, get: () => 0, set(value) { if (value) { jumps.push({ el: this, value }); if (value === 500) aligned = true; } } });
   let intoViewCalls = 0;
+  let aligned = false; // once the pane has scrolled to it, the wanted section sits at the top until something pushes it down
   d.w.HTMLElement.prototype.scrollIntoView = () => { intoViewCalls += 1; };
   return {
     jumps,
     intoViewCalls: () => intoViewCalls,
+    pushDown() { aligned = false; },
     restore() {
       proto.getBoundingClientRect = rect;
       if (scrollTop) Object.defineProperty(proto, 'scrollTop', scrollTop); else delete proto.scrollTop;
@@ -317,6 +319,24 @@ test('every legacy hash jumps to its own section, not to the top of its group', 
     });
   }
   assert.equal(checked, 24, 'all but "appearance", which is its group');
+});
+
+test('content that grows above the section after the jump is corrected, until the person takes over', async () => {
+  await withDom(server, { role: 'member', hash: '#/settings/appearance#mods', handler: makeHandler() }, async (d) => {
+    const rec = recordJumps(d, () => 'mods');
+    try {
+      await mountSettings(d);
+      await d.waitFor(() => rec.jumps.length === 1, { what: 'the first jump' });
+      rec.pushDown();
+      await d.waitFor(() => rec.jumps.length === 2, { what: 'the section is brought back after a pane above it grew' });
+      await d.act(() => { d.w.dispatchEvent(new d.w.Event('wheel')); });
+      rec.pushDown();
+      await d.settle(400);
+      assert.equal(rec.jumps.length, 2, 'after a wheel turn the page is left alone');
+    } finally {
+      rec.restore();
+    }
+  });
 });
 
 test('a search hit on a section of another group lands on that section', async () => {
