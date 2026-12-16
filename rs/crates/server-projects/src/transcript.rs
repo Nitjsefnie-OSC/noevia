@@ -36,6 +36,7 @@
 //! The chat id is reduced to `[A-Za-z0-9_-]` as Node's `safeChatId` does; one that reduces to
 //! nothing is refused ([`TranscriptError::InvalidChat`]).
 
+use crate::assistant_record;
 use crate::chats::TOMBSTONES_FILE;
 use crate::history::{archive_file, history_file, revision_of, safe_chat_id};
 use crate::history_bounds;
@@ -410,9 +411,17 @@ fn archive(file: &Path, entries: &[JValue]) -> std::io::Result<()> {
     Ok(())
 }
 
-fn store_text(next: &[JValue]) -> Result<String, StoreError> {
-    wtf16::stringify_pretty(&JValue::obj([("history", JValue::Arr(next.to_vec()))]))
-        .ok_or(StoreError::Corrupt)
+fn store_text(file: &Path, chat: &str, next: &[JValue]) -> Result<String, StoreError> {
+    let mut doc = vec![("history", JValue::Arr(next.to_vec()))];
+    // noevia#4088: an assistant's conversation that ever used a personal tool says so, and keeps saying it.
+    if assistant_record::is_assistant_chat(chat)
+        && (assistant_record::derived(next)
+            || store::read_json(file)?
+                .is_some_and(|v| v.get(assistant_record::DERIVED) == &JValue::Bool(true)))
+    {
+        doc.push((assistant_record::DERIVED, JValue::Bool(true)));
+    }
+    wtf16::stringify_pretty(&JValue::obj(doc)).ok_or(StoreError::Corrupt)
 }
 
 /// The journal entry for a mutation just made (the lock still held). Best effort: the transcript
@@ -520,6 +529,7 @@ pub(crate) fn write_as_held(
 ) -> Result<Saved, TranscriptError> {
     let (dir, safe) = locate(data_dir, user, chat)?;
     let mut next = sanitized(history)?;
+    assistant_record::keep_references(&safe, &mut next);
     let file = history_file(&dir, &safe);
     if tombstoned(&dir, &safe)? {
         return Ok(Saved::Deleted);
@@ -553,7 +563,7 @@ pub(crate) fn write_as_held(
         _ => {}
     }
     let proposed = revision_of(&JValue::Arr(next.clone())).ok_or(StoreError::Corrupt)?;
-    let text = store_text(&next)?;
+    let text = store_text(&file, &safe, &next)?;
     if !holds {
         return Ok(Saved::Conflict {
             current: now,
@@ -637,6 +647,7 @@ pub fn append_if_last_as(
     let mut all = history.clone();
     all.push(entry.clone());
     let mut next = sanitized(&all)?;
+    assistant_record::keep_references(&safe, &mut next);
     let report = bound_against(&mut next, Some(history.as_slice()));
     // A reply has no one waiting to be told "too long": it is never refused and never lost. The
     // oldest entries the chat cap names go to the archive; when the archive cannot be written,
@@ -666,7 +677,7 @@ pub fn append_if_last_as(
     log_bounds(&report, &chat);
     let revision = revision_of(&JValue::Arr(next.clone())).ok_or(StoreError::Corrupt)?;
     sweep_stale_temps(&file);
-    write_atomic(&file, &store_text(&next)?)?;
+    write_atomic(&file, &store_text(&file, &safe, &next)?)?;
     note(&dir, &safe, Some(&revision), journal::Op::Append, origin);
     Ok(Appended::Saved { revision })
 }

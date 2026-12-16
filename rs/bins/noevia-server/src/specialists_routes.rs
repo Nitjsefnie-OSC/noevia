@@ -1056,6 +1056,9 @@ async fn start_run(
                     ok(StatusCode::CREATED, &json!({ "run": summary }))
                 }
                 crate::specialist_runs::CommitOutcome::CancelledBeforeStart(_) => {
+                    // noevia#4088: nothing was answered, so what was asked is taken back, as for a refused turn;
+                    // then the turn is stopped, which dropping its answer would not do for a held one.
+                    take_back(asked).await;
                     keeper.stop();
                     drop(res);
                     failure(
@@ -1670,6 +1673,55 @@ mod tests {
         ] {
             assert_eq!(target(bad), None, "{bad}");
         }
+    }
+
+    /// noevia#4088: the take-back holds only while the conversation is exactly as the save left it.
+    #[tokio::test]
+    async fn a_refused_message_is_taken_back_only_from_an_unchanged_conversation() {
+        use server_projects::transcript::{self, Base, Origin, Saved};
+        let dir = tempfile::tempdir().expect("synthetic");
+        let (user, chat) = ("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "specialist-chat-qa");
+        std::fs::create_dir_all(dir.path().join("users").join(user)).expect("synthetic");
+        let say = |text: &str| {
+            JValue::obj([
+                ("role", JValue::from("user")),
+                ("content", JValue::from(text)),
+            ])
+        };
+        let write = |history: &[JValue], base: Base| match transcript::write_as(
+            dir.path(),
+            user,
+            chat,
+            history,
+            &base,
+            None,
+            Origin::Turn,
+        ) {
+            Ok(Saved::Saved { revision }) => revision,
+            _ => panic!("not saved"),
+        };
+        let read = || transcript::read(dir.path(), user, chat).expect("synthetic");
+        let length = || match read().history {
+            JValue::Arr(messages) => messages.len(),
+            _ => 0,
+        };
+        let asked = |revision: String| {
+            Some(Asked {
+                data_dir: dir.path().to_owned(),
+                user: user.into(),
+                chat: chat.into(),
+                revision,
+            })
+        };
+        let first = write(&[say("asked")], Base::Absent);
+        write(
+            &[say("asked"), say("said since")],
+            Base::Revision(first.clone()),
+        );
+        take_back(asked(first)).await;
+        assert_eq!(length(), 2, "a conversation that changed is left alone");
+        take_back(asked(read().revision)).await;
+        assert_eq!(length(), 1);
     }
 
     #[test]

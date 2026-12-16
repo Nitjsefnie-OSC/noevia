@@ -66,6 +66,7 @@ fn json_res(status: u16, body: String) -> Response<UpBody> {
 struct MockEngine {
     addr: SocketAddr,
     hold_stream: AtomicBool,
+    break_stream: AtomicBool,
     release: Notify,
     first_chunk_sent: Notify,
     hold_models: AtomicBool,
@@ -80,6 +81,7 @@ async fn mock_engine() -> Arc<MockEngine> {
     let eng = Arc::new(MockEngine {
         addr: listener.local_addr().unwrap(),
         hold_stream: AtomicBool::new(false),
+        break_stream: AtomicBool::new(false),
         release: Notify::new(),
         first_chunk_sent: Notify::new(),
         hold_models: AtomicBool::new(false),
@@ -225,6 +227,9 @@ async fn mock_engine() -> Arc<MockEngine> {
                                 e_clone.first_chunk_sent.notify_one();
                                 if hold {
                                     e_clone.release.notified().await;
+                                }
+                                if e_clone.break_stream.load(Ordering::SeqCst) {
+                                    return Err(std::io::Error::other("qa: the stream broke"));
                                 }
                                 Ok::<_, std::io::Error>(hyper::body::Frame::data(Bytes::from(
                                     chunk2,
@@ -2604,4 +2609,179 @@ async fn an_account_wipe_removes_assistant_conversations() {
             "mid reply: {mid_reply}"
         );
     }
+}
+
+/// noevia#4088: after a run that used a personal tool, the next one is asked with that conversation in front:
+/// the assistant's answer, not what the tool returned.
+#[tokio::test]
+async fn the_next_run_gets_a_personal_runs_answer_and_not_the_tools_words() {
+    use server_projects::transcript::{self, Base, Origin};
+    let r = rig().await;
+    let spec_id = create_specialist(r.addr, COOKIE_A).await;
+    run_to_end(r.addr, &spec_id, "Say hello.").await;
+    conversation(&r, &spec_id, 2).await;
+    let turn = js_json::wtf16::parse(
+        r#"[{"role":"user","content":"What did I plant?"},{"role":"assistant","content":"You planted beans.","toolCalls":[{"name":"diary_read_today","args":"{}","result":"CANARY-diary-42","status":"done"}]}]"#,
+    )
+    .unwrap();
+    let js_json::JValue::Arr(turn) = turn else {
+        panic!("a list")
+    };
+    transcript::write_as(
+        r._dir.path(),
+        USER_A,
+        &format!("specialist-chat-{spec_id}"),
+        &turn,
+        &Base::Any,
+        None,
+        Origin::Turn,
+    )
+    .unwrap();
+    r.engine.asked.lock().unwrap().clear();
+    run_to_end(r.addr, &spec_id, "And when?").await;
+    let asked = serde_json::to_string(&*r.engine.asked.lock().unwrap()).unwrap();
+    assert!(asked.contains("You planted beans."), "{asked}");
+    assert!(!asked.contains("CANARY-diary-42"), "{asked}");
+}
+
+/// noevia#4088: an account wipe while a reply streams stays a wipe: neither the periodic partial save
+/// nor the save at the end makes the account's folder again. Assistant runs and ordinary chats share
+/// those savers.
+#[tokio::test]
+async fn a_reply_streaming_through_an_account_wipe_writes_nothing_back() {
+    for assistant in [true, false] {
+        let r = rig().await;
+        let account = r._dir.path().join("users").join(USER_A);
+        let mut plain = None;
+        let chat = if assistant {
+            let spec_id = create_specialist(r.addr, COOKIE_A).await;
+            held_run(&r, &spec_id, "Remember: marmalade.").await;
+            format!("specialist-chat-{spec_id}")
+        } else {
+            let first_chunk = r.engine.first_chunk_sent.notified();
+            tokio::pin!(first_chunk);
+            first_chunk.as_mut().enable();
+            r.engine.hold_stream.store(true, Ordering::SeqCst);
+            let addr = r.addr;
+            plain = Some(tokio::spawn(async move {
+                send(
+                    addr,
+                    "POST",
+                    "/api/chat",
+                    COOKIE_A,
+                    Some(&json!({ "message": "Remember: marmalade.", "chatId": "qa-plain" })),
+                    Csrf::Valid,
+                    &[],
+                )
+                .await
+            }));
+            tokio::time::timeout(Duration::from_secs(5), first_chunk)
+                .await
+                .expect("engine did not reach first chunk");
+            "qa-plain".to_owned()
+        };
+        // The periodic saver has the reply so far on disk, so the wipe meets a saver at work.
+        let partial = server_projects::partial::file_for(&account, &chat);
+        let mut saved = String::new();
+        for _ in 0..200 {
+            saved = std::fs::read_to_string(&partial).unwrap_or_default();
+            if saved.contains("Hello") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(saved.contains("Hello"), "assistant: {assistant}: {saved}");
+        assert!(noevia_server::admin_user_routes::remove_folder(
+            r._dir.path(),
+            USER_A
+        ));
+        // At least one more periodic save falls due while the reply is still held.
+        tokio::time::sleep(Duration::from_millis(4500)).await;
+        assert!(!account.exists(), "periodic save, assistant: {assistant}");
+        r.engine.release.notify_one();
+        if let Some(answer) = plain {
+            assert_eq!(answer.await.unwrap().status, 200);
+        }
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert!(!account.exists(), "end of turn, assistant: {assistant}");
+    }
+}
+
+/// noevia#4088: an engine that breaks mid-reply does not lose a run's reply so far: it is kept, marked
+/// interrupted, not saved as a failed reply.
+#[tokio::test]
+async fn a_run_whose_engine_breaks_keeps_what_was_said() {
+    let r = rig().await;
+    let spec_id = create_specialist(r.addr, COOKIE_A).await;
+    r.engine.break_stream.store(true, Ordering::SeqCst);
+    held_run(&r, &spec_id, "Say hello.").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    r.engine.release.notify_one();
+    conversation(&r, &spec_id, 2).await;
+    let file = r
+        ._dir
+        .path()
+        .join("users")
+        .join(USER_A)
+        .join(format!("history-specialist-chat-{spec_id}.json"));
+    let doc: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    let reply = &doc["history"][1];
+    assert_eq!(
+        reply["content"].as_str().map(str::trim),
+        Some("Hello"),
+        "{doc}"
+    );
+    assert_ne!(reply["error"], json!(true), "{doc}");
+}
+
+/// noevia#4088: a run cancelled before it starts leaves neither its message nor a turn still answering.
+#[tokio::test]
+async fn a_run_cancelled_before_it_starts_leaves_nothing_behind() {
+    let r = rig().await;
+    let spec_id = create_specialist(r.addr, COOKIE_A).await;
+    r.engine.hold_models.store(true, Ordering::SeqCst);
+    r.engine.hold_stream.store(true, Ordering::SeqCst);
+    let run_id = "00000000-0000-4000-8000-000000000778";
+    let models_entered = r.engine.models_entered.notified();
+    tokio::pin!(models_entered);
+    models_entered.as_mut().enable();
+    let addr = r.addr;
+    let spec = spec_id.clone();
+    let start = tokio::spawn(async move {
+        send(
+            addr,
+            "POST",
+            &format!("/api/specialists/{spec}/runs"),
+            COOKIE_A,
+            Some(&json!({ "message": "Never mind this.", "runId": run_id, "model": "good" })),
+            Csrf::Valid,
+            &[],
+        )
+        .await
+    });
+    tokio::time::timeout(Duration::from_secs(10), models_entered)
+        .await
+        .expect("the start reached the engine");
+    let cancel = send(
+        r.addr,
+        "POST",
+        &format!("/api/specialists/{spec_id}/runs/{run_id}/cancel"),
+        COOKIE_A,
+        Some(&json!({})),
+        Csrf::Valid,
+        &[],
+    )
+    .await;
+    assert_eq!(cancel.status, 200, "{}", cancel.body);
+    r.engine.hold_models.store(false, Ordering::SeqCst);
+    r.engine.models_release.notify_one();
+    assert_eq!(start.await.unwrap().status, 409);
+    assert_eq!(conversation(&r, &spec_id, 0).await, Vec::new());
+    // A turn left running would be held mid-reply and save it as running within four seconds.
+    tokio::time::sleep(Duration::from_millis(5500)).await;
+    let account = r._dir.path().join("users").join(USER_A);
+    let partial =
+        server_projects::partial::file_for(&account, &format!("specialist-chat-{spec_id}"));
+    let left = std::fs::read_to_string(partial).unwrap_or_default();
+    assert!(!left.contains("\"running\""), "{left}");
 }

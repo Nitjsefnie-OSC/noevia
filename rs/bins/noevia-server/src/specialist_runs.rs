@@ -1034,6 +1034,38 @@ mod tests {
     use super::*;
     use futures_util::StreamExt;
 
+    /// noevia#4088: after the terminal event the turn's stream is still read to its end: the turn saves its reply
+    /// after that event, and a reader gone by then would have it saved as interrupted.
+    #[tokio::test]
+    async fn a_finished_run_reads_its_turn_to_the_end() {
+        let reg = RunRegistry::new();
+        let res = reg
+            .reserve("u1", "s1", "r1".into(), "c1".into())
+            .expect("reserve");
+        let (cancel_tx, cancel_rx) = oneshot::channel();
+        let CommitOutcome::Started(handle, _) = res.commit(cancel_tx) else {
+            panic!("starts");
+        };
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Result<Vec<u8>, std::io::Error>>();
+        let body = Body::from_stream(futures_util::stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|item| (item, rx))
+        }));
+        let keeper = crate::chat_detach::Detach::held_by_front("u1", "c1");
+        let run = tokio::spawn(drive_run(handle, body, cancel_rx, keeper));
+        tx.send(Ok(b"{\"type\":\"done\"}\n".to_vec()))
+            .expect("the run reads");
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(
+            !run.is_finished() && !tx.is_closed(),
+            "the stream is still being read"
+        );
+        drop(tx);
+        tokio::time::timeout(std::time::Duration::from_secs(5), run)
+            .await
+            .expect("ends with the stream")
+            .expect("no panic");
+    }
+
     #[test]
     fn pre_commit_cancel_never_emits_run_started() {
         let reg = RunRegistry::new();
