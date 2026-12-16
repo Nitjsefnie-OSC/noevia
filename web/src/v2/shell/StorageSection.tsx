@@ -188,7 +188,7 @@ function StorageEditor({ onSaved, pollMs }: { onSaved: (c: StorageConnection) =>
 }
 
 /** Settings > Integrations > Storage. Shows where files live; the editor is offered while the Diary is on, as in classic. */
-export function StorageSection({ pollMs = NEXTCLOUD_POLL_MS }: { pollMs?: number }) {
+export function StorageSection({ pollMs = NEXTCLOUD_POLL_MS, onChanged }: { pollMs?: number; onChanged?: () => void }) {
   const t = useT();
   const user = useContext(SessionContext)?.user;
   const isAdmin = user?.role === 'admin';
@@ -211,7 +211,7 @@ export function StorageSection({ pollMs = NEXTCLOUD_POLL_MS }: { pollMs?: number
       {storage && !diaryOn && <p className={note}>{t('account.storage.diaryOff')}</p>}
       {editing && (
         <>
-          <StorageEditor pollMs={pollMs} onSaved={(c) => setStorage(c)} />
+          <StorageEditor pollMs={pollMs} onSaved={(c) => { setStorage(c); onChanged?.(); }} />
           <Button variant="ghost" size="sm" className="self-start" onClick={() => setEditing(false)}>{t('common.done')}</Button>
         </>
       )}

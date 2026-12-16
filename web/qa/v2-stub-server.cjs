@@ -872,6 +872,7 @@ const cliState = { busy: Number(process.env.QA_CLI_BUSY || 0), timeoutMs: Number
 const CLI_INFO = {
   claude: { title: 'Claude (your subscription)', via: 'Claude Code', version: '2.1.40' },
   agy: { title: 'Gemini (your Google account)', via: 'Google Antigravity', version: '1.4.2' },
+  codex: { title: 'ChatGPT (your subscription)', via: 'OpenAI Codex', version: '0.11.0' },
   freebuff: { title: 'Freebuff', via: 'terminal only', version: null },
 };
 function cliRows(user) {
@@ -879,6 +880,7 @@ function cliRows(user) {
     cliState.byUser.set(user, {
       claude: { state: 'signed_out', plan: null, email: null, checkedAt: Date.now() },
       agy: { state: 'unknown', plan: null, email: null, checkedAt: null },
+      codex: { state: 'signed_out', plan: null, email: null, checkedAt: Date.now() },
       freebuff: { state: 'not_installed', plan: null, email: null, checkedAt: null },
     });
   }

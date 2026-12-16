@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Playwright verification + screenshots for #334 (subscription sign-in, slice 2): the AI pane's sign-in rows and the sign-in sheet against the
+// Playwright verification + screenshots for #334 (subscription sign-in, slice 2): the Accounts & AI sign-in cards and the sign-in sheet against the
 // stub's fake runner (QA_AI_PANE=1 QA_CLI_RUNNER=1). In light and dark at 1280 and 390 px: the full sign-in (terminal output, the claude.ai
 // address linked and the evil.example one left as text, the code typed into the terminal, exit 0, "Signed in · Max"), Sign out with its
 // confirm, and Cancel. A fresh stub per run. Every wait targets an element that only appears after the state change it checks.
@@ -68,24 +68,21 @@ async function runPage(p, opts) {
   const tap = (loc) => (phone ? loc.tap() : loc.click());
   p.on('pageerror', (e) => fail(`${tag}: page error: ${e.message}`));
   await signIn(p, 'qa-v2');
-  await p.goto(`${BASE}/ui-v2.html#/ai`);
+  await p.goto(`${BASE}/ui-v2.html#/settings/accounts-ai`);
   await p.reload({ waitUntil: 'domcontentloaded' });
-  // The runner lives with the app, so its rows sit under the app's machine tab.
-  const appTab = p.locator('[data-device-tab="Apphost"]');
-  await appTab.waitFor({ timeout: 15000 });
-  await press(p, tap, appTab, '[data-cli-row="claude"]');
+  await p.locator('[data-cli-row="claude"]').waitFor({ timeout: 15000 });
   const rows = await p.locator('[data-cli-row] [data-cli-title]').allInnerTexts();
-  check(rows.join('|') === 'Claude (your subscription)|Gemini (your Google account)|Freebuff', `${tag}: three rows (${rows.join('|')})`);
-  check((await p.locator('[data-cli-row="agy"] [data-cli-status]').innerText()) === 'Sign-in checked at last use', `${tag}: agy reads "Sign-in checked at last use"`);
+  check(rows.join('|') === 'Claude (your subscription)|Gemini (your Google account)|ChatGPT (your subscription)|Freebuff', `${tag}: three cards and Freebuff (${rows.join('|')})`);
+  check((await p.locator('[data-cli-row="agy"] [data-cli-status]').innerText()) === 'Not checked yet', `${tag}: agy reads "Not checked yet"`);
   check((await p.locator('[data-cli-row="claude"] code').innerText()) === '2.1.40', `${tag}: version in <code>`);
-  await p.locator('[data-cli-rows]').scrollIntoViewIfNeeded();
+  await p.locator('[data-cli-cards]').scrollIntoViewIfNeeded();
   await shot(p, `334-rows-${tag}`);
 
   // Full sign-in.
-  await press(p, tap, p.locator('[data-cli-row="claude"]'), '[data-cli-detail="claude"]');
-  await p.locator('[data-cli-signin]').scrollIntoViewIfNeeded();
+  const signIn_ = p.locator('[data-cli-card="claude"] [data-cli-signin]');
+  await signIn_.scrollIntoViewIfNeeded();
   await shot(p, `334-detail-signed-out-${tag}`);
-  await press(p, tap, p.locator('[data-cli-signin]'), '[data-cli-sheet="claude"]');
+  await press(p, tap, signIn_, '[data-cli-sheet="claude"]');
   check(await waitTerminal(p, 'Paste code here'), `${tag}: the login's prompt shows in the terminal`);
   check((await terminalText(p)).includes('evil.example'), `${tag}: the evil.example address is in the terminal as text`);
   const link = p.locator('[data-cli-open-page]');
@@ -106,21 +103,21 @@ async function runPage(p, opts) {
   await shot(p, `334-sheet-done-${tag}`);
   await tap(p.locator('[data-cli-close]'));
   await p.locator('[data-cli-sheet]').waitFor({ state: 'detached', timeout: 5000 });
-  await p.waitForFunction(() => document.querySelector('[data-cli-row="claude"] [data-cli-status]')?.textContent === 'Signed in · Max', null, { timeout: 10000 });
-  pass(`${tag}: the row reads Signed in · Max`);
-  check((await p.locator('[data-cli-email]').innerText()) === 's…@gmail.com', `${tag}: masked email shown as given`);
+  await p.waitForFunction(() => document.querySelector('[data-cli-row="claude"] [data-cli-status]')?.textContent === 'Signed in as s…@gmail.com', null, { timeout: 10000 });
+  pass(`${tag}: the card reads Signed in as the masked email, as given`);
+  check((await p.locator('[data-cli-card="claude"] [data-cli-plan]').innerText()) === 'Max', `${tag}: plan Max shown beside it`);
   await p.locator('[data-cli-detail="claude"]').scrollIntoViewIfNeeded();
   await shot(p, `334-detail-signed-in-${tag}`);
 
   // Sign out, with its confirm.
-  await press(p, tap, p.locator('[data-cli-signout]'), '[data-cli-signout-dialog]');
+  await press(p, tap, p.locator('[data-cli-card="claude"] [data-cli-signout]'), '[data-cli-signout-dialog]');
   await shot(p, `334-signout-confirm-${tag}`);
   await tap(p.locator('[data-cli-signout-confirm]'));
   await p.waitForFunction(() => document.querySelector('[data-cli-row="claude"] [data-cli-status]')?.textContent === 'Not signed in', null, { timeout: 10000 });
   pass(`${tag}: after Sign out the row reads Not signed in`);
 
   // Cancel.
-  await press(p, tap, p.locator('[data-cli-signin]'), '[data-cli-sheet="claude"]');
+  await press(p, tap, signIn_, '[data-cli-sheet="claude"]');
   check(await waitTerminal(p, 'Paste code here'), `${tag}: second sign-in started`);
   await tap(p.locator('[data-cli-cancel]'));
   await p.locator('[data-cli-exit="cancelled"]').waitFor({ timeout: 10000 });
@@ -131,8 +128,7 @@ async function runPage(p, opts) {
   await tap(p.locator('[data-cli-close]'));
 
   // Freebuff: status only.
-  await press(p, tap, p.locator('[data-cli-row="freebuff"]'), '[data-cli-detail="freebuff"]');
-  check((await p.locator('[data-cli-signin]').count()) === 0, `${tag}: Freebuff has no Sign in`);
+  check((await p.locator('[data-cli-other-tools] [data-cli-row="freebuff"] [data-cli-signin]').count()) === 0, `${tag}: Freebuff has no Sign in`);
 }
 
 async function runViewport(browser, opts) {

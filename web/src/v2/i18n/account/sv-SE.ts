@@ -302,7 +302,7 @@ export const SV_SE_ACCOUNT: Record<AccountKey, string> = {
   "account.admin.experiments": "Experiment",
   "account.admin.experimentsHint": "Prova ett annat beteende för alla på den här servern. Varje experiment säger vad det ändrar. Stäng av det för att gå tillbaka till hur Noevia vanligtvis fungerar.",
   "account.admin.featuresFooter": "De här reglagen gäller hela servern. Det separata reglaget ”Show unfinished features” under Avancerat ändrar bara den här webbläsaren.",
-  "account.backups.reasonOff": "Externa säkerhetskopior är avstängda. Slå på dem under Inställningar > Funktioner.",
+  "account.backups.reasonOff": "Externa säkerhetskopior är avstängda. Slå på dem under Inställningar > System > Funktioner.",
   "account.backups.reasonNotConfigured": "Säkerhetskopior är inte inställda på den här servern än. Den som installerade den måste välja vart de ska och ge dem en nyckel.",
   "account.backups.reasonKey": "Säkerhetskopiorna är pausade eftersom säkerhetskopieringsnyckeln inte kan användas. Kontrollera att nyckelfilen på servern finns och är giltig.",
   "account.backups.reasonNotReady": "Säkerhetskopiorna är inte redo än.",
