@@ -25,13 +25,15 @@ nobody else types or sees a code, a token or a password.
 | R-ISO | QA account B: `R -u 20002 <runner> ls /homes/20001` | permission denied |
 | R-PERSIST | Recreate cli-runner, then web (kit) | both rows still signed in |
 | R-WIPE | QA account B presses **Sign in** on Claude Code (creates its uid and home), cancels; an admin deletes account B | B's home is gone (runner wipe); `cli-wipe-pending` is empty |
-| R-TURN-* | One owner-started turn per CLI | BLOCKED until turns are built (Claude client, agy ACP, Codex own-login). The page says plainly that use comes next |
+| R-TURN-claude | `NOEVIA_FEATURE_CLI_TURNS` on; the owner picks Claude (your subscription) in a chat in a project that is not Diary, and sends one message | the answer streams back; the picker says each message starts fresh; `docker logs <egress>` shows no refused host for `cli-claude` |
+| R-TURN-codex | Same switch, on a runner pinned at or after Codex turns: the owner picks ChatGPT via Codex and sends one message | the answer streams back; `docker logs <egress>` shows no refused host for `cli-codex`; afterwards `R <runner> ls -A` on the account's Codex home lists only `auth.json` and `installation_id` |
+| R-TURN-agy | One owner-started turn | BLOCKED until agy turns are built (ACP). The page says plainly that use comes next |
 
 ## Known limits (accepted for the first release)
 
 - **Connection cap is per CLI, not per account.** The proxy's per-task limit
   (`CODE_EGRESS_MAX_CONNECTIONS_PER_TASK`, default 64) and its log lines are
-  keyed by the CLI (`cli-claude`, `cli-agy`). One account's CLI can hold all
+  keyed by the CLI (`cli-claude`, `cli-agy`, `cli-codex`). One account's CLI can hold all
   64 tunnels and starve every other account's copy of the same CLI, and a
   refusal in the log cannot be traced to an account. Fine for one household;
   per-account grants are the fix if it is ever shared more widely.
