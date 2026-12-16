@@ -1,0 +1,983 @@
+//! Auto-git for an agent sandbox's tools folder.
+//!
+//! Each folder directly under `tools` is one tool with its own history, kept in the vault where
+//! the sandbox cannot reach it (so an agent can never rewrite what it did). Every settled change
+//! is committed with the agent's reason, self-tested, and rolled back to the last passing version
+//! when it breaks. History is only ever added to: a rollback or an undo is a new commit.
+#![forbid(unsafe_code)]
+
+pub mod git;
+pub mod test_job;
+pub mod tree;
+
+use std::collections::BTreeMap;
+use std::io::{self, BufRead, Write};
+use std::os::fd::AsFd;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+use git::{fresh_dir, is_sha, Author, Repo};
+use tree::TreeError;
+
+/// The largest diff returned for one file.
+pub const MAX_PATCH: usize = 64 * 1024;
+const MAX_DIFF_FILES: usize = 200;
+/// The author of an undo the person asked for.
+const OWNER: &str = "Owner";
+
+/// The result of running a tool's self-test.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    Pass,
+    Fail(String),
+    /// The runner did not answer: never a reason to roll back.
+    Unavailable,
+}
+
+pub trait Tester: Send + Sync {
+    /// Run the self-test of the tool copied at `source`. `id` is unique to this run.
+    fn run(&self, source: &Path, id: &str) -> Outcome;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TestResult {
+    Pass,
+    Fail,
+    None,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Verb {
+    Built,
+    Changed,
+    Repaired,
+    Reverted,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Letter {
+    pub id: String,
+    pub at: u64,
+    pub agent: String,
+    pub tool: String,
+    pub verb: Verb,
+    pub summary: String,
+    pub sha: Option<String>,
+    /// The run that made the change, as the agent named it: a claim, for the app server only,
+    /// which must check the run belongs to the person before using it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Tool {
+    pub name: String,
+    pub agent: String,
+    pub head: String,
+    pub last_good: Option<String>,
+    pub updated_at: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Commit {
+    pub sha: String,
+    pub at: u64,
+    pub author: String,
+    pub message: String,
+    pub test: TestResult,
+    pub files: usize,
+    pub reverts: Option<String>,
+    /// The commit that has undone this one and was not itself undone.
+    #[serde(rename = "revertedBy")]
+    pub reverted_by: Option<String>,
+    pub revertable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct History {
+    pub tool: String,
+    pub head: String,
+    pub last_good: Option<String>,
+    pub commits: Vec<Commit>,
+    pub next: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CommitFile {
+    pub path: String,
+    pub status: &'static str,
+    pub additions: u64,
+    pub deletions: u64,
+    pub patch: Option<String>,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Reverted {
+    pub head: String,
+    pub revert_sha: String,
+}
+
+#[derive(Debug)]
+pub enum Error {
+    NotFound,
+    /// The tool changed since the caller looked.
+    HeadMoved,
+    /// Later commits build on the one to undo.
+    RevertConflict,
+    /// The change is already undone.
+    AlreadyReverted,
+    /// The folder holds work that is not committed yet.
+    ToolBusy,
+    /// The first version of a tool cannot be undone on its own.
+    NotRevertable,
+    /// This key was used for a different undo.
+    KeyReused,
+    BadCursor,
+    Io(io::Error),
+}
+
+impl From<io::Error> for Error {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+/// What is known about one tool's commits.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Record {
+    #[serde(default)]
+    tests: BTreeMap<String, TestResult>,
+    #[serde(default)]
+    last_good: Option<String>,
+    /// The last folder problem reported, so it is written once and not every pass.
+    #[serde(default)]
+    problem: Option<String>,
+}
+
+#[derive(Debug, Default)]
+struct Reason {
+    text: Option<String>,
+    run: Option<String>,
+}
+
+/// Whether `name` can be a tool: the contract's folder-name rule.
+#[must_use]
+pub fn is_tool_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    bytes.len() <= 64
+        && bytes.first().is_some_and(u8::is_ascii_alphanumeric)
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// Whether `key` can name one undo or one reply.
+#[must_use]
+pub fn is_key(key: &str) -> bool {
+    is_run_id(key)
+}
+
+fn is_run_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id != "."
+        && id != ".."
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// Characters that hide or reorder text on screen.
+fn hides_text(c: char) -> bool {
+    matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+/// Make hidden or reordering characters visible as a replacement mark.
+fn visible(text: &str) -> String {
+    text.chars()
+        .map(|c| if hides_text(c) { '\u{fffd}' } else { c })
+        .collect()
+}
+
+/// One plain line: no control or direction-changing characters, at most 200 characters.
+fn plain_line(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_control() && !hides_text(*c))
+        .take(200)
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+pub struct Vault {
+    tools: PathBuf,
+    root: PathBuf,
+    agent: String,
+    tester: Box<dyn Tester>,
+    last_letter_at: u64,
+    runs: u64,
+    /// The tree each tool had on the previous pass: a change is committed once it has settled.
+    seen: BTreeMap<String, String>,
+}
+
+impl Vault {
+    /// `tools` is the folder the sandbox writes; `root` is the keeper's alone.
+    ///
+    /// # Errors
+    /// When the vault folders cannot be made.
+    pub fn open(
+        tools: PathBuf,
+        root: PathBuf,
+        agent: &str,
+        tester: Box<dyn Tester>,
+    ) -> io::Result<Self> {
+        let root = std::path::absolute(root)?;
+        std::fs::create_dir_all(root.join("repos"))?;
+        std::fs::create_dir_all(root.join("staging"))?;
+        std::fs::create_dir_all(root.join("records"))?;
+        let mut vault = Self {
+            tools,
+            root,
+            agent: match plain_line(agent) {
+                a if a == OWNER => "Agent".to_owned(),
+                a => a,
+            },
+            tester,
+            last_letter_at: 0,
+            runs: 0,
+            seen: BTreeMap::new(),
+        };
+        vault.last_letter_at = vault.read_letters().iter().map(|l| l.at).max().unwrap_or(0);
+        Ok(vault)
+    }
+
+    fn repo(&self, tool: &str) -> Repo {
+        Repo {
+            git_dir: self.root.join("repos").join(format!("{tool}.git")),
+            work_tree: self.root.join("staging").join(tool),
+        }
+    }
+
+    fn record(&self, tool: &str) -> Record {
+        std::fs::read(self.root.join("records").join(format!("{tool}.json")))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+
+    fn save(&self, tool: &str, record: &Record) -> io::Result<()> {
+        let path = self.root.join("records").join(format!("{tool}.json"));
+        let partial = path.with_extension("partial");
+        std::fs::write(&partial, serde_json::to_vec(record)?)?;
+        std::fs::rename(partial, path)
+    }
+
+    /// Tools that have at least one commit.
+    fn known(&self) -> Vec<String> {
+        let Ok(entries) = std::fs::read_dir(self.root.join("repos")) else {
+            return Vec::new();
+        };
+        let mut out: Vec<String> = entries
+            .filter_map(Result::ok)
+            .filter_map(|e| {
+                e.file_name()
+                    .to_str()
+                    .and_then(|n| n.strip_suffix(".git"))
+                    .map(str::to_owned)
+            })
+            .filter(|n| is_tool_name(n))
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// Copy the agent's folder into the private staging tree. `false` when the folder is gone.
+    fn take_copy(&self, tool: &str) -> Result<bool, TreeError> {
+        let staging = self.repo(tool).work_tree;
+        fresh_dir(&staging)?;
+        let source = match tree::open_dir(&self.tools.join(tool)) {
+            Ok(fd) => fd,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e.into()),
+        };
+        tree::copy_in(source.as_fd(), &staging)?;
+        Ok(true)
+    }
+
+    fn reason(&self, tool: &str) -> Reason {
+        let mut out = Reason::default();
+        let Ok(dir) = tree::open_dir(&self.tools.join(tool)) else {
+            return out;
+        };
+        let Some(bytes) = tree::read_small(dir.as_fd(), tree::REASON_FILE, 2048) else {
+            return out;
+        };
+        for line in String::from_utf8_lossy(&bytes).lines() {
+            match line.split_once(':').map(|(k, v)| (k.trim(), v.trim())) {
+                Some(("run", id)) if is_run_id(id) => out.run = Some(id.to_owned()),
+                Some(("run" | "session", _)) => {}
+                _ => {
+                    if out.text.is_none() {
+                        out.text = Some(plain_line(line)).filter(|t| !t.is_empty());
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn drop_reason(&self, tool: &str) {
+        let _ = std::fs::remove_file(self.tools.join(tool).join(tree::REASON_FILE));
+    }
+
+    /// Look at every tool once and commit the ones whose change has settled (the same on two
+    /// passes running), or that came with a reason.
+    pub fn pass(&mut self) {
+        let mut tools: Vec<String> = tree::sub_directories(&self.tools)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|n| is_tool_name(n))
+            .collect();
+        tools.extend(self.known());
+        tools.sort();
+        tools.dedup();
+        for tool in tools {
+            if let Err(error) = self.look(&tool, false) {
+                eprintln!(
+                    "{}",
+                    serde_json::json!({ "tool": tool, "keeper_error": error.kind().to_string() })
+                );
+            }
+        }
+    }
+
+    /// Commit what the tool's folder holds now if it differs from the newest commit. Without
+    /// `now`, only a change seen unchanged on the previous pass (or one with a reason) is taken.
+    fn look(&mut self, tool: &str, now: bool) -> io::Result<()> {
+        let repo = self.repo(tool);
+        let present = match self.take_copy(tool) {
+            Ok(present) => present,
+            Err(TreeError::Io(e)) => return Err(e),
+            Err(problem) => return self.report(tool, &problem),
+        };
+        repo.init()?;
+        let tree = repo.stage()?;
+        let head = repo.head();
+        let current = head
+            .as_deref()
+            .and_then(|h| repo.rev(&format!("{h}^{{tree}}")));
+        let empty = std::fs::read_dir(&repo.work_tree)?.next().is_none();
+        if current.as_deref() == Some(tree.as_str()) || (head.is_none() && empty) {
+            self.seen.remove(tool);
+            return Ok(());
+        }
+        let reason = self.reason(tool);
+        let settled = self.seen.get(tool) == Some(&tree);
+        if !(now || settled || reason.text.is_some()) {
+            self.seen.insert(tool.to_owned(), tree);
+            return Ok(());
+        }
+        self.seen.remove(tool);
+        self.accept(tool, &tree, head.as_deref(), present && !empty, reason)
+    }
+
+    fn report(&mut self, tool: &str, problem: &TreeError) -> io::Result<()> {
+        let summary = match problem {
+            TreeError::NestedRepository => "It has a .git folder inside, so nothing was saved.",
+            TreeError::TooLarge => "It grew too large, so nothing was saved.",
+            TreeError::SpecialFile => "It holds a special file, so nothing was saved.",
+            TreeError::Link => "It holds a link, so nothing was saved.",
+            TreeError::Io(_) => "It could not be read, so nothing was saved.",
+        };
+        let mut record = self.record(tool);
+        if record.problem.as_deref() == Some(summary) {
+            return Ok(());
+        }
+        record.problem = Some(summary.to_owned());
+        self.save(tool, &record)?;
+        self.write_letter(tool, Verb::Failed, summary.to_owned(), None, None)
+    }
+
+    fn has_self_test(repo: &Repo, commit: &str) -> Option<String> {
+        test_job::SELF_TESTS
+            .iter()
+            .find_map(|name| repo.rev(&format!("{commit}:{name}")))
+    }
+
+    fn run_test(&mut self, repo: &Repo, sha: &str) -> io::Result<Option<Outcome>> {
+        if Self::has_self_test(repo, sha).is_none() {
+            return Ok(None);
+        }
+        self.runs += 1;
+        let id = format!("job-{}-{}", now_ms(), self.runs);
+        Ok(Some(self.tester.run(&repo.work_tree, &id)))
+    }
+
+    /// Commit a changed tool, test it, and roll back a regression.
+    fn accept(
+        &mut self,
+        tool: &str,
+        tree: &str,
+        parent: Option<&str>,
+        has_files: bool,
+        reason: Reason,
+    ) -> io::Result<()> {
+        let repo = self.repo(tool);
+        let mut record = self.record(tool);
+        record.problem = None;
+        let why = reason.text.clone().unwrap_or_else(|| {
+            match (parent, has_files) {
+                (None, _) => "First version",
+                (_, false) => "Removed",
+                _ => "Changed without a reason",
+            }
+            .to_owned()
+        });
+        let agent = self.agent.clone();
+        let author = Author {
+            name: &agent,
+            at_seconds: now_ms() / 1000,
+        };
+        let sha = repo.commit(tree, parent, &why, &author)?;
+        self.drop_reason(tool);
+        let outcome = self.run_test(&repo, &sha)?;
+        let result = match &outcome {
+            Some(Outcome::Pass) => TestResult::Pass,
+            Some(Outcome::Fail(_)) => TestResult::Fail,
+            _ => TestResult::None,
+        };
+        record.tests.insert(sha.clone(), result);
+        let was_broken = parent.is_some_and(|p| record.tests.get(p) == Some(&TestResult::Fail));
+        let good = record.last_good.clone();
+        let old_test = good.as_deref().and_then(|g| Self::has_self_test(&repo, g));
+        let new_test = Self::has_self_test(&repo, &sha);
+        // Deleting the self-test of a tool that passed one is a regression; removing the whole
+        // tool is not (the owner can undo it).
+        let test_removed = has_files && old_test.is_some() && new_test.is_none();
+        let broke = result == TestResult::Fail || test_removed;
+        let test_edited = old_test.is_some() && new_test.is_some() && old_test != new_test;
+
+        if broke {
+            let log = match &outcome {
+                Some(Outcome::Fail(log)) => log.as_str(),
+                _ => "the self-test was removed",
+            };
+            self.log_failure(tool, &sha, &why, log)?;
+            if let Some(good) = good {
+                self.save(tool, &record)?;
+                return self.roll_back(tool, &sha, &good, &why, reason.run);
+            }
+            self.save(tool, &record)?;
+            let summary = format!("Its self-test failed: {why}");
+            return self.write_letter(tool, Verb::Failed, summary, Some(sha), reason.run);
+        }
+        if result == TestResult::Pass {
+            record.last_good = Some(sha.clone());
+        }
+        self.save(tool, &record)?;
+        let verb = match (parent, was_broken && result == TestResult::Pass) {
+            (None, _) => Verb::Built,
+            (_, true) => Verb::Repaired,
+            _ => Verb::Changed,
+        };
+        let summary = if test_edited {
+            format!("{why} (its self-test changed too)")
+        } else {
+            why
+        };
+        self.write_letter(tool, verb, summary, Some(sha), reason.run)
+    }
+
+    /// Commit the last passing tree again on top of the failing one and write it to the folder.
+    fn roll_back(
+        &mut self,
+        tool: &str,
+        bad: &str,
+        good: &str,
+        why: &str,
+        run: Option<String>,
+    ) -> io::Result<()> {
+        let repo = self.repo(tool);
+        let bad_tree = repo.rev(&format!("{bad}^{{tree}}"));
+        // Do not overwrite work the agent has done since the failing version was taken.
+        let untouched = self.take_copy(tool).is_ok() && bad_tree == Some(repo.stage()?);
+        if !untouched {
+            let summary = format!(
+                "Its self-test failed, and it changed again before it could be undone: {why}"
+            );
+            return self.write_letter(tool, Verb::Failed, summary, Some(bad.to_owned()), run);
+        }
+        let Some(good_tree) = repo.rev(&format!("{good}^{{tree}}")) else {
+            return Ok(());
+        };
+        let message = format!("Back to the last version that passed\n\nReverts: {bad}\n");
+        let author = Author {
+            name: "Self-test",
+            at_seconds: now_ms() / 1000,
+        };
+        let sha = repo.commit(&good_tree, Some(bad), &message, &author)?;
+        if let Err(error) = self.put(tool, &sha) {
+            repo.reset(bad)?;
+            return Err(error);
+        }
+        let mut record = self.record(tool);
+        record.tests.insert(sha.clone(), TestResult::Pass);
+        record.last_good = Some(sha.clone());
+        self.save(tool, &record)?;
+        let summary = format!(
+            "Its self-test failed after “{why}”, so I went back to the last version that passed."
+        );
+        self.write_letter(tool, Verb::Reverted, plain_line(&summary), Some(sha), run)
+    }
+
+    /// Make the tool's folder hold exactly what `commit` holds.
+    fn put(&self, tool: &str, commit: &str) -> io::Result<()> {
+        let repo = self.repo(tool);
+        fresh_dir(&repo.work_tree)?;
+        repo.check_out(commit)?;
+        let target = self.tools.join(tool);
+        match std::fs::create_dir(&target) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+        let target = tree::open_dir(&target)?;
+        tree::write_out(&repo.work_tree, target.as_fd())
+            .map_err(|_| io::Error::other("the folder could not be written"))
+    }
+
+    fn existing(&self, tool: &str) -> Result<(Repo, String), Error> {
+        if !is_tool_name(tool) {
+            return Err(Error::NotFound);
+        }
+        let repo = self.repo(tool);
+        if !repo.git_dir.join("HEAD").is_file() {
+            return Err(Error::NotFound);
+        }
+        let head = repo.head().ok_or(Error::NotFound)?;
+        Ok((repo, head))
+    }
+
+    #[must_use]
+    pub fn tools(&self) -> Vec<Tool> {
+        self.known()
+            .into_iter()
+            .filter_map(|name| {
+                let (repo, head) = self.existing(&name).ok()?;
+                let at = repo.run(&["log", "-1", "--format=%at", &head]).ok()?;
+                let seconds: u64 = String::from_utf8_lossy(&at).trim().parse().ok()?;
+                Some(Tool {
+                    agent: self.agent.clone(),
+                    last_good: self.record(&name).last_good,
+                    updated_at: seconds.saturating_mul(1000),
+                    head,
+                    name,
+                })
+            })
+            .collect()
+    }
+
+    /// Newest first; `before` is the `next` of the previous page.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown tool or commit.
+    pub fn history(
+        &self,
+        tool: &str,
+        before: Option<&str>,
+        limit: usize,
+    ) -> Result<History, Error> {
+        let (repo, head) = self.existing(tool)?;
+        let from = match before {
+            None => head.clone(),
+            Some(sha) if is_sha(sha) && repo.in_history(sha) => sha.to_owned(),
+            Some(_) => return Err(Error::NotFound),
+        };
+        let limit = limit.clamp(1, 100);
+        let count = format!("--max-count={}", limit + 1);
+        let out = repo.run(&[
+            "log",
+            "--first-parent",
+            "--no-show-signature",
+            &count,
+            "-z",
+            "--format=%H%x01%P%x01%at%x01%an%x01%B",
+            &from,
+        ])?;
+        let record = self.record(tool);
+        let undone = reverted(&repo, &head)?;
+        let text = String::from_utf8_lossy(&out);
+        let mut commits = Vec::new();
+        for entry in text.split('\0').filter(|e| !e.trim().is_empty()) {
+            let mut parts = entry.splitn(5, '\u{1}');
+            let (Some(sha), Some(parents), Some(at), Some(author), Some(body)) = (
+                parts.next(),
+                parts.next(),
+                parts.next(),
+                parts.next(),
+                parts.next(),
+            ) else {
+                continue;
+            };
+            let sha = sha.trim();
+            let names = repo.run(&[
+                "diff-tree",
+                "--no-commit-id",
+                "--name-only",
+                "--no-renames",
+                "--root",
+                "-r",
+                "-z",
+                sha,
+            ])?;
+            commits.push(Commit {
+                sha: sha.to_owned(),
+                at: at.parse::<u64>().unwrap_or(0).saturating_mul(1000),
+                author: author.to_owned(),
+                message: body.lines().next().unwrap_or_default().to_owned(),
+                test: record.tests.get(sha).copied().unwrap_or(TestResult::None),
+                files: names.split(|b| *b == 0).filter(|n| !n.is_empty()).count(),
+                reverts: reverts_of(body),
+                reverted_by: undone.get(sha).cloned(),
+                revertable: !parents.is_empty(),
+            });
+        }
+        let next = if commits.len() > limit {
+            commits.pop().map(|c| c.sha)
+        } else {
+            None
+        };
+        Ok(History {
+            tool: tool.to_owned(),
+            head,
+            last_good: record.last_good,
+            commits,
+            next,
+        })
+    }
+
+    /// What one commit changed, file by file.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown tool or commit.
+    pub fn files(&self, tool: &str, sha: &str) -> Result<Vec<CommitFile>, Error> {
+        let (repo, _) = self.existing(tool)?;
+        if !is_sha(sha) || !repo.in_history(sha) {
+            return Err(Error::NotFound);
+        }
+        let diff = |extra: &[&str]| {
+            let mut args = vec![
+                "diff-tree",
+                "--no-commit-id",
+                "--no-renames",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--root",
+                "-r",
+            ];
+            args.extend_from_slice(extra);
+            repo.run(&args)
+        };
+        let listed = diff(&["--name-status", "-z", sha])?;
+        let mut fields = listed.split(|b| *b == 0).filter(|f| !f.is_empty());
+        let mut out = Vec::new();
+        while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
+            if out.len() >= MAX_DIFF_FILES {
+                break;
+            }
+            let path = String::from_utf8_lossy(path).into_owned();
+            let literal = format!(":(literal){path}");
+            let stat = diff(&["--numstat", sha, "--", &literal])?;
+            let stat = String::from_utf8_lossy(&stat);
+            let mut counts = stat.split('\t');
+            let additions = counts.next().and_then(|n| n.parse().ok());
+            let deletions = counts.next().and_then(|n| n.parse().ok());
+            let binary = additions.is_none();
+            let (patch, truncated) = if binary {
+                (None, false)
+            } else {
+                let raw = diff(&["--patch", sha, "--", &literal])?;
+                let mut text = String::from_utf8_lossy(&raw).into_owned();
+                let truncated = text.len() > MAX_PATCH;
+                if truncated {
+                    let mut end = MAX_PATCH;
+                    while !text.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    text.truncate(end);
+                }
+                (Some(text), truncated)
+            };
+            out.push(CommitFile {
+                path: visible(&path),
+                status: match status.first() {
+                    Some(b'A') => "added",
+                    Some(b'D') => "deleted",
+                    _ => "modified",
+                },
+                additions: additions.unwrap_or(0),
+                deletions: deletions.unwrap_or(0),
+                patch: patch.map(|p| visible(&p)),
+                truncated,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Undo one commit with a new commit. The same `key` again gets the same answer, also after
+    /// a restart: the key is kept in the commit itself.
+    ///
+    /// # Errors
+    /// `ToolBusy` while the folder holds uncommitted work, `HeadMoved` when the tool changed,
+    /// `AlreadyReverted`, `NotRevertable` for a first version, `RevertConflict` when later commits
+    /// build on `sha`, `KeyReused`, and `NotFound` for an unknown tool or commit.
+    pub fn revert(
+        &mut self,
+        tool: &str,
+        sha: &str,
+        expect_head: &str,
+        key: &str,
+    ) -> Result<Reverted, Error> {
+        let (repo, head) = self.existing(tool)?;
+        if !is_key(key) {
+            return Err(Error::KeyReused);
+        }
+        if let Some((done, target)) = undo_with_key(&repo, &head, key)? {
+            return if target == sha {
+                Ok(Reverted {
+                    head: done.clone(),
+                    revert_sha: done,
+                })
+            } else {
+                Err(Error::KeyReused)
+            };
+        }
+        if !is_sha(sha) || !repo.in_history(sha) {
+            return Err(Error::NotFound);
+        }
+        if repo.rev(&format!("{sha}^")).is_none() {
+            return Err(Error::NotRevertable);
+        }
+        if reverted(&repo, &head)?.contains_key(sha) {
+            return Err(Error::AlreadyReverted);
+        }
+        if head != expect_head {
+            return Err(Error::HeadMoved);
+        }
+        // Never write over work the agent has not had committed yet.
+        let head_tree = repo.rev(&format!("{head}^{{tree}}"));
+        if self.take_copy(tool).is_err() || Some(repo.stage()?) != head_tree {
+            return Err(Error::ToolBusy);
+        }
+        let tree = repo
+            .tree_without(&head, sha)?
+            .ok_or(Error::RevertConflict)?;
+        if head_tree.as_deref() == Some(tree.as_str()) {
+            return Err(Error::AlreadyReverted);
+        }
+        let subject = repo.run(&["log", "-1", "--format=%s", sha])?;
+        let subject = plain_line(&String::from_utf8_lossy(&subject));
+        let message = format!("Undo: {subject}\n\nReverts: {sha}\nUndo-Key: {key}\n");
+        let author = Author {
+            name: OWNER,
+            at_seconds: now_ms() / 1000,
+        };
+        let new = repo.commit(&tree, Some(&head), &message, &author)?;
+        if let Err(error) = self.put(tool, &new) {
+            repo.reset(&head)?;
+            return Err(error.into());
+        }
+        // The owner asked for this state: test it and say how it went, but never undo it.
+        let outcome = self.run_test(&repo, &new)?;
+        let result = match outcome {
+            Some(Outcome::Pass) => TestResult::Pass,
+            Some(Outcome::Fail(_)) => TestResult::Fail,
+            _ => TestResult::None,
+        };
+        let mut record = self.record(tool);
+        record.tests.insert(new.clone(), result);
+        match result {
+            TestResult::Pass => record.last_good = Some(new.clone()),
+            // Never roll forward again to the version the owner just undid.
+            _ => record.last_good = None,
+        }
+        self.save(tool, &record)?;
+        let mut summary = format!("You undid “{subject}”.");
+        if result == TestResult::Fail {
+            summary.push_str(" Its self-test fails now.");
+        }
+        self.write_letter(
+            tool,
+            Verb::Reverted,
+            plain_line(&summary),
+            Some(new.clone()),
+            None,
+        )?;
+        Ok(Reverted {
+            head: new.clone(),
+            revert_sha: new,
+        })
+    }
+
+    fn read_letters(&self) -> Vec<Letter> {
+        let Ok(file) = std::fs::File::open(self.root.join("letters.jsonl")) else {
+            return Vec::new();
+        };
+        io::BufReader::new(file)
+            .lines()
+            .map_while(Result::ok)
+            .filter_map(|line| serde_json::from_str(&line).ok())
+            .collect()
+    }
+
+    /// Newest first. `cursor` is the `next` of the previous page.
+    ///
+    /// # Errors
+    /// `BadCursor` for anything this did not hand out.
+    pub fn letters(
+        &self,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<(Vec<Letter>, Option<String>), Error> {
+        let before = match cursor {
+            None => None,
+            Some(c) => Some(
+                c.strip_prefix('c')
+                    .and_then(|n| n.parse::<u64>().ok())
+                    .ok_or(Error::BadCursor)?,
+            ),
+        };
+        let limit = limit.clamp(1, 100);
+        let mut all = self.read_letters();
+        all.retain(|l| before.is_none_or(|b| l.at < b));
+        all.sort_by_key(|l| std::cmp::Reverse(l.at));
+        let more = all.len() > limit;
+        all.truncate(limit);
+        let next = all.last().filter(|_| more).map(|l| format!("c{}", l.at));
+        Ok((all, next))
+    }
+
+    #[must_use]
+    pub fn letter(&self, id: &str) -> Option<Letter> {
+        self.read_letters().into_iter().find(|l| l.id == id)
+    }
+
+    fn append(&self, file: &str, value: &impl Serialize) -> io::Result<()> {
+        let mut line = serde_json::to_vec(value)?;
+        line.push(b'\n');
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.root.join(file))?
+            .write_all(&line)
+    }
+
+    fn write_letter(
+        &mut self,
+        tool: &str,
+        verb: Verb,
+        summary: String,
+        sha: Option<String>,
+        run: Option<String>,
+    ) -> io::Result<()> {
+        // Strictly increasing, so paging by time never skips a letter.
+        let at = now_ms().max(self.last_letter_at + 1);
+        self.last_letter_at = at;
+        let letter = Letter {
+            id: format!("l{at}"),
+            at,
+            agent: self.agent.clone(),
+            tool: tool.to_owned(),
+            verb,
+            summary,
+            sha,
+            run,
+        };
+        self.append("letters.jsonl", &letter)
+    }
+
+    /// Failures are kept for the agent and the owner to learn from.
+    fn log_failure(&self, tool: &str, sha: &str, reason: &str, log: &str) -> io::Result<()> {
+        self.append(
+            "failures.jsonl",
+            &serde_json::json!({ "at": now_ms(), "tool": tool, "sha": sha, "reason": reason, "log": log }),
+        )
+    }
+}
+
+/// A trailer below the subject line. An agent's reason is one line, so it cannot write one.
+fn trailer<'a>(message: &'a str, name: &str) -> Option<&'a str> {
+    message
+        .lines()
+        .skip(1)
+        .find_map(|l| l.strip_prefix(name))
+        .map(str::trim)
+}
+
+fn reverts_of(message: &str) -> Option<String> {
+    trailer(message, "Reverts: ")
+        .filter(|s| is_sha(s))
+        .map(str::to_owned)
+}
+
+/// `(sha, author, message)` of every commit, newest first.
+fn messages(repo: &Repo, head: &str) -> io::Result<Vec<(String, String, String)>> {
+    let out = repo.run(&[
+        "log",
+        "--first-parent",
+        "--no-show-signature",
+        "-z",
+        "--format=%H%x01%an%x01%B",
+        head,
+    ])?;
+    Ok(String::from_utf8_lossy(&out)
+        .split('\0')
+        .filter_map(|entry| {
+            let mut parts = entry.splitn(3, '\u{1}');
+            Some((
+                parts.next()?.trim().to_owned(),
+                parts.next()?.to_owned(),
+                parts.next()?.to_owned(),
+            ))
+        })
+        .collect())
+}
+
+/// Which commits are undone now, and by what. An undo that was itself undone no longer counts.
+fn reverted(repo: &Repo, head: &str) -> io::Result<BTreeMap<String, String>> {
+    let mut out = BTreeMap::new();
+    // Newest first, so whether a commit was undone is known before what it undid.
+    for (sha, _, message) in messages(repo, head)? {
+        if let Some(target) = reverts_of(&message) {
+            if !out.contains_key(&sha) {
+                out.entry(target).or_insert(sha);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The undo already made with `key`: `(its sha, what it undid)`.
+fn undo_with_key(repo: &Repo, head: &str, key: &str) -> io::Result<Option<(String, String)>> {
+    Ok(messages(repo, head)?
+        .into_iter()
+        .filter(|(_, author, message)| {
+            author == OWNER && trailer(message, "Undo-Key: ") == Some(key)
+        })
+        .find_map(|(sha, _, message)| Some((sha, reverts_of(&message)?))))
+}

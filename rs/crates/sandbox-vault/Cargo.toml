@@ -1,0 +1,18 @@
+[package]
+name = "sandbox-vault"
+version = "0.1.0"
+description = "Auto-git for an agent sandbox's tools: commit with a reason, self-test, roll back, undo"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.5", features = ["fs"] }
