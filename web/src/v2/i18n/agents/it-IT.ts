@@ -474,6 +474,8 @@ export const IT_IT_AGENTS: Record<AgentsKey, string> = {
   "agents.missions.alreadyUndone": "Questa modifica è già stata annullata.",
   "agents.missions.toolBusy": "L’agente sta lavorando su questo strumento. Riprova tra poco.",
   "agents.missions.furtherBack": "La modifica collegata è più indietro. Usa «Mostra precedenti».",
+  "agents.missions.tryLater": "Non disponibile al momento. Riprova tra poco.",
+  "agents.missions.notRevertable": "La prima versione e le unioni non si possono annullare.",
   "agents.flows.subtitle": "Piccole automazioni eseguite sul tuo Noevia.",
   "agents.flows.new": "Nuovo flusso di lavoro",
   "agents.flows.empty": "Ancora nessun flusso di lavoro.",

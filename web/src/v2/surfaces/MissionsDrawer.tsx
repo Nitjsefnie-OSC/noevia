@@ -90,7 +90,8 @@ export function ToolDrawer({ tool, sha, onOpenCommit, onClose, onReverted }: {
   const [busy, setBusy] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
   /** The result of an undo, shown on the commit it was asked for. */
-  const [note, setNote] = useState<{ sha: string; tone: 'ok' | 'err'; text: string } | null>(null);
+  // `unsure`: the undo may have happened all the same, so the error gives way once the list shows it undone.
+  const [note, setNote] = useState<{ sha: string; tone: 'ok' | 'err'; text: string; unsure?: boolean } | null>(null);
   /** Undone from this drawer, kept in case reading the history again fails. */
   const [undoneHere, setUndoneHere] = useState<Record<string, string>>({});
   const [listNote, setListNote] = useState<string | null>(null);
@@ -110,6 +111,10 @@ export function ToolDrawer({ tool, sha, onOpenCommit, onClose, onReverted }: {
       }
       if (mine !== epoch.current) return;
       setHistory(next);
+      // The server's answer replaces what was remembered: a change whose undo was itself undone is live again.
+      setUndoneHere({});
+      // An undo the list confirms is over; undoing the same change later is a new request.
+      for (const c of next.commits) if (c.revertedBy) delete keys.current[c.sha];
       setLoadError(null);
       setListNote(find && next.next && !next.commits.some((c) => c.sha === find) ? t('agents.missions.furtherBack') : null);
     } catch (e) {
@@ -166,9 +171,13 @@ export function ToolDrawer({ tool, sha, onOpenCommit, onClose, onReverted }: {
       onReverted();
     } catch (e) {
       const code = e instanceof MissionsApiError ? e.code : '';
-      const words = code === 'head_moved' ? t('agents.missions.headMoved') : code === 'revert_conflict' ? t('agents.missions.conflict')
-        : code === 'already_reverted' ? t('agents.missions.alreadyUndone') : code === 'tool_busy' ? t('agents.missions.toolBusy') : t('agents.missions.undoFailed');
-      setNote({ sha: commit.sha, tone: 'err', text: words });
+      // The key stays for a retry after a lost answer, unless the server says it belongs to something else.
+      if (code === 'key_reused') delete keys.current[commit.sha];
+      const known = code === 'head_moved' ? t('agents.missions.headMoved') : code === 'revert_conflict' ? t('agents.missions.conflict')
+        : code === 'already_reverted' ? t('agents.missions.alreadyUndone') : code === 'tool_busy' ? t('agents.missions.toolBusy')
+        : code === 'not_revertable' ? t('agents.missions.notRevertable') : null;
+      const words = known ?? (code === 'unavailable' ? t('agents.missions.tryLater') : t('agents.missions.undoFailed'));
+      setNote({ sha: commit.sha, tone: 'err', text: words, unsure: known === null });
       onReverted();
     } finally {
       // Whatever happened, even a lost answer, the list is read again before another undo.
@@ -201,7 +210,7 @@ export function ToolDrawer({ tool, sha, onOpenCommit, onClose, onReverted }: {
               const open = sha === c.sha;
               const undoneBy = c.revertedBy ?? undoneHere[c.sha] ?? null;
               const named = t('agents.missions.undoNamed', { message: c.message, sha: shortSha(c.sha) });
-              const mine = note?.sha === c.sha ? note : null;
+              const mine = note?.sha === c.sha && !(note.unsure && c.revertedBy) ? note : null;
               return (
                 <li key={c.sha} data-commit={c.sha} className="flex min-w-0 flex-col gap-2 rounded-lg bg-elevated px-3 py-2.5">
                   <button type="button" aria-expanded={open} onClick={() => onOpenCommit(open ? null : c.sha)} className="flex min-h-8 phone:min-h-touch min-w-0 flex-col items-start gap-1 rounded-md text-left">

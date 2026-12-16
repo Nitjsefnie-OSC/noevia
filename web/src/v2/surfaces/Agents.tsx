@@ -1,5 +1,5 @@
 import { apiFetch } from '../../shared/api';
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   Archive,
   ArrowLeft,
@@ -43,6 +43,7 @@ import { useActiveTasks } from '../data/active-tasks';
 import { useAgentsAvailable } from '../data/agents-availability';
 import { useAgentChannels } from '../data/agents-channels';
 import { useFeatureFlagState } from '../../shared/features/useFeatureFlags';
+import { SessionContext } from '../data/session';
 import { t, useT } from '../i18n';
 import { formatClock, formatMonthDay } from '../i18n/format';
 import '../i18n/agents';
@@ -773,7 +774,9 @@ export function AgentsSurface() {
   const remoteBrowser = useRemoteBrowserEnabled(useAgentsAvailable()) === true;
   const { flags, settled: flagsSettled } = useFeatureFlagState();
   // Missions and tools: dark until the server lists the switch (data/missions-api.ts holds the contract).
-  const missionsAvailable = flagsSettled && flags.agentMissions === true;
+  // Administrators only, as the routes are.
+  const isAdmin = useContext(SessionContext)?.user.role === 'admin';
+  const missionsAvailable = isAdmin && flagsSettled && flags.agentMissions === true;
   const personasAvailable = useAreas().assistants;
   const nativeWorkflows = flags.nativeWorkflows === true;
   const workflowsAvailable = nativeWorkflows || flags.workspaceN8n === true;

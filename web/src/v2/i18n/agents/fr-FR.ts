@@ -474,6 +474,8 @@ export const FR_FR_AGENTS: Record<AgentsKey, string> = {
   "agents.missions.alreadyUndone": "Ce changement a déjà été annulé.",
   "agents.missions.toolBusy": "L’agent travaille sur cet outil. Réessayez dans un instant.",
   "agents.missions.furtherBack": "Le changement lié est plus ancien. Utilisez « Afficher les plus anciens ».",
+  "agents.missions.tryLater": "Indisponible pour le moment. Réessayez dans un instant.",
+  "agents.missions.notRevertable": "La première version et les fusions ne peuvent pas être annulées.",
   "agents.flows.subtitle": "De petites automatisations qui s’exécutent sur votre propre Noevia.",
   "agents.flows.new": "Nouveau workflow",
   "agents.flows.empty": "Aucun workflow pour l’instant.",

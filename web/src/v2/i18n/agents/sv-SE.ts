@@ -474,6 +474,8 @@ export const SV_SE_AGENTS: Record<AgentsKey, string> = {
   "agents.missions.alreadyUndone": "Ändringen har redan ångrats.",
   "agents.missions.toolBusy": "Agenten arbetar med verktyget. Försök igen om en stund.",
   "agents.missions.furtherBack": "Den länkade ändringen ligger längre bak. Använd ”Visa äldre”.",
+  "agents.missions.tryLater": "Det här är inte tillgängligt just nu. Försök igen om en stund.",
+  "agents.missions.notRevertable": "Den första versionen och sammanslagningar kan inte ångras.",
   "agents.flows.subtitle": "Små automatiseringar som körs på din egen Noevia.",
   "agents.flows.new": "Nytt arbetsflöde",
   "agents.flows.empty": "Inga arbetsflöden ännu.",

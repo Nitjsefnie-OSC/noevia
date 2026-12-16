@@ -474,6 +474,8 @@ export const NL_NL_AGENTS: Record<AgentsKey, string> = {
   "agents.missions.alreadyUndone": "Deze wijziging is al ongedaan gemaakt.",
   "agents.missions.toolBusy": "De agent werkt aan dit hulpmiddel. Probeer het zo opnieuw.",
   "agents.missions.furtherBack": "De gelinkte wijziging is ouder. Gebruik ‘Oudere tonen’.",
+  "agents.missions.tryLater": "Dit is nu niet beschikbaar. Probeer het zo opnieuw.",
+  "agents.missions.notRevertable": "De eerste versie en samenvoegingen kunnen niet ongedaan worden gemaakt.",
   "agents.flows.subtitle": "Kleine automatiseringen die op je eigen Noevia draaien.",
   "agents.flows.new": "Nieuwe workflow",
   "agents.flows.empty": "Nog geen workflows.",

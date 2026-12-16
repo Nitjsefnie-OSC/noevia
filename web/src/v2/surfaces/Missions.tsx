@@ -20,7 +20,7 @@ import '../i18n/common';
 const REFRESH_MS = 20_000;
 
 /** The owner's answer to a letter. The server delivers it: into the run while it works, else as a follow-up task. */
-function LetterReply({ id, agent }: { id: string; agent: string }) {
+function LetterReply({ id, agent, canReply }: { id: string; agent: string; canReply: boolean }) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const [text, setText] = useState('');
@@ -47,15 +47,19 @@ function LetterReply({ id, agent }: { id: string; agent: string }) {
       // The key stays unless the server says it belongs to something else: a pending reply must not be sent twice.
       if (code === 'key_reused') attempt.current = null;
       setError(code === 'not_repliable' ? t('agents.missions.replyClosed') : code === 'busy' ? t('agents.missions.replyBusy') : code === 'paused' ? t('agents.missions.replyPaused')
-        : code === 'cap' ? t('agents.missions.replyCap') : code === 'reply_pending' ? t('agents.missions.replyPending') : t('agents.run.steerError'));
+        : code === 'cap' ? t('agents.missions.replyCap') : code === 'reply_pending' ? t('agents.missions.replyPending')
+        : code === 'unavailable' ? t('agents.missions.tryLater') : t('agents.run.steerError'));
     } finally {
       setBusy(false);
     }
   };
 
+  // A refresh may close the letter to replies; typed words, an error or a sent note are never taken away by that.
+  if (!canReply && !open && !text && !error && !sent) return null;
+
   return (
     <div className="flex flex-col gap-2">
-      {!open && (
+      {!open && (canReply || !!text) && (
         <Button type="button" size="sm" variant="ghost" className="self-start" data-letter-reply="" onClick={() => setOpen(true)}>
           <CornerDownRight className="size-3.5" aria-hidden /> {t('agents.missions.reply')}
         </Button>
@@ -99,7 +103,7 @@ function Letter({ letter }: { letter: MissionLetter }) {
           <History className="size-3.5" aria-hidden /> {sha ? <span className="font-mono">{shortSha(sha)}</span> : t('agents.missions.history')}
         </Button>
       </div>
-      {letter.canReply && <LetterReply id={letter.id} agent={letter.agent} />}
+      <LetterReply id={letter.id} agent={letter.agent} canReply={letter.canReply} />
     </article>
   );
 }

@@ -474,6 +474,8 @@ export const ES_ES_AGENTS: Record<AgentsKey, string> = {
   "agents.missions.alreadyUndone": "Este cambio ya se había deshecho.",
   "agents.missions.toolBusy": "El agente está trabajando en esta herramienta. Vuelve a intentarlo en un momento.",
   "agents.missions.furtherBack": "El cambio enlazado es anterior. Usa «Mostrar anteriores».",
+  "agents.missions.tryLater": "No está disponible ahora mismo. Vuelve a intentarlo en un momento.",
+  "agents.missions.notRevertable": "La primera versión y las fusiones no se pueden deshacer.",
   "agents.flows.subtitle": "Pequeñas automatizaciones que se ejecutan en tu propio Noevia.",
   "agents.flows.new": "Nuevo flujo de trabajo",
   "agents.flows.empty": "Todavía no hay flujos de trabajo.",

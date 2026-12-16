@@ -474,6 +474,8 @@ export const DE_DE_AGENTS: Record<AgentsKey, string> = {
   "agents.missions.alreadyUndone": "Diese Änderung wurde bereits rückgängig gemacht.",
   "agents.missions.toolBusy": "Der Agent arbeitet gerade an diesem Werkzeug. Versuche es gleich noch einmal.",
   "agents.missions.furtherBack": "Die verlinkte Änderung liegt weiter zurück. Nutze „Ältere anzeigen“.",
+  "agents.missions.tryLater": "Das ist gerade nicht verfügbar. Versuche es gleich noch einmal.",
+  "agents.missions.notRevertable": "Die erste Version und Zusammenführungen lassen sich nicht rückgängig machen.",
   "agents.flows.subtitle": "Kleine Automatisierungen, die auf deinem eigenen Noevia laufen.",
   "agents.flows.new": "Neuer Workflow",
   "agents.flows.empty": "Noch keine Workflows.",

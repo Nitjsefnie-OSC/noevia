@@ -473,6 +473,8 @@ export const EN_GB_AGENTS = {
   "agents.missions.alreadyUndone": "This change was already undone.",
   "agents.missions.toolBusy": "The agent is working on this tool. Try again in a moment.",
   "agents.missions.furtherBack": "The linked change is further back. Use Show older.",
+  "agents.missions.tryLater": "This isn't available right now. Try again shortly.",
+  "agents.missions.notRevertable": "The first version and merges can't be undone.",
   "agents.flows.subtitle": "Small automations that run on your own Noevia.",
   "agents.flows.new": "New workflow",
   "agents.flows.empty": "No workflows yet.",

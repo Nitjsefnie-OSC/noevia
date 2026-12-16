@@ -2,8 +2,9 @@ import { apiFetch } from '../../shared/api';
 
 // Missions and tools: what agents built, fixed or undid in their sandbox tool folders, and one-click undo.
 //
-// CONTRACT for the backend lane (the sandbox auto-git). Same origin, scoped to the signed-in account. Behind the `agentMissions` switch:
-// while it is off, /api/features does not list it and every route below answers 404. Times are epoch ms, every `sha` is the full 40
+// CONTRACT for the backend lane (the sandbox auto-git). Same origin, for an administrator's signed-in browser session only; a member or a
+// device token gets 404 and /api/features does not list the switch for them. Behind the `agentMissions` switch: while it is off every
+// route below answers 404. Times are epoch ms, every `sha` is the full 40
 // lower-case hex characters, `tool` is the folder name (^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$), a letter `id` matches ^[A-Za-z0-9._-]{1,128}$.
 //
 //   GET  /api/missions/letters?cursor=<next>&limit=30 -> { letters: MissionLetter[], next: string | null }      newest first; cursor is opaque
@@ -27,10 +28,11 @@ import { apiFetch } from '../../shared/api';
 // nothing again. A failed attempt is not remembered. A key sent again for another thing is 400 key_reused; a reply whose earlier try
 // ended unknown is 409 reply_pending.
 //
-// ERRORS are { error: <sentence>, code: <machine> } like the agents routes. 400 bad_request; 401; 403 (CSRF); 404 not_found (another
-// account's tool or letter too); 409 head_moved | revert_conflict | already_reverted | tool_busy (the agent is writing, or the tree is
-// dirty) | not_revertable | not_repliable | reply_pending, and for a follow-up task busy (one run at a time) | paused | cap; 429;
-// 503 unavailable.
+// ERRORS are { error: <sentence>, code: <machine> } like the agents routes. 400 bad_request (an oversize body too) | key_reused;
+// 404 not_found (another account's tool or letter too); 409 head_moved | revert_conflict | already_reverted | tool_busy (the agent is
+// writing, or the tree is dirty) | not_revertable | not_repliable | reply_pending, and for a follow-up task busy (one run at a time) |
+// paused | cap; 503 unavailable (also when the history service cannot be reached). 401 and 403 (CSRF) are the platform's own answers,
+// without a code. These routes send no 429.
 //
 // SERVER SAFETY. The agent writes these folders, so the backend does not trust them: git metadata lives outside the agent-writable
 // tree; hooks, fsmonitor, filters, textconv and external diff are off; symlinks and paths that leave the account's folder are refused.

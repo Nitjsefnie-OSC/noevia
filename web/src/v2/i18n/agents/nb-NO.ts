@@ -474,6 +474,8 @@ export const NB_NO_AGENTS: Record<AgentsKey, string> = {
   "agents.missions.alreadyUndone": "Denne endringen er allerede angret.",
   "agents.missions.toolBusy": "Agenten arbeider med dette verktøyet. Prøv igjen om litt.",
   "agents.missions.furtherBack": "Den lenkede endringen ligger lenger tilbake. Bruk «Vis eldre».",
+  "agents.missions.tryLater": "Dette er ikke tilgjengelig akkurat nå. Prøv igjen om litt.",
+  "agents.missions.notRevertable": "Den første versjonen og sammenslåinger kan ikke angres.",
   "agents.flows.subtitle": "Små automatiseringer som kjører på din egen Noevia.",
   "agents.flows.new": "Ny arbeidsflyt",
   "agents.flows.empty": "Ingen arbeidsflyter ennå.",
