@@ -1036,9 +1036,13 @@ fn upstream_headers(
         HeaderValue::from_static(if https { "https" } else { "http" }),
     );
     if prefix == HERMES_PREFIX {
-        // #4041: request uncompressed upstream HTML so remote Google Fonts `<link>` tags can be
-        // stripped before reaching the browser (keeping `HERMES_CSP` strict).
+        // #4041: request a fresh, uncompressed full body from Hermes so remote Google Fonts URLs
+        // in HTML and JS chunks are always stripped and never bypassed by 304/206 responses
+        // (keeping `HERMES_CSP` strict).
         out.remove(header::ACCEPT_ENCODING);
+        out.remove(header::IF_NONE_MATCH);
+        out.remove(header::IF_MODIFIED_SINCE);
+        out.remove(header::RANGE);
         out.insert(
             "x-forwarded-prefix",
             HeaderValue::from_static(HERMES_PREFIX),
@@ -1322,10 +1326,7 @@ pub async fn serve(
         if let Ok(html) = std::str::from_utf8(&bytes) {
             let cleaned = strip_hermes_google_fonts(html);
             if cleaned.len() != html.len() {
-                rparts
-                    .headers
-                    .insert(header::CONTENT_LENGTH, HeaderValue::from(cleaned.len()));
-                rparts.headers.remove(header::ETAG);
+                mark_hermes_rewritten(&mut rparts.headers, cleaned.len());
             }
             return Response::from_parts(rparts, Body::from(cleaned));
         }
@@ -1349,10 +1350,7 @@ pub async fn serve(
         if let Ok(js) = std::str::from_utf8(&bytes) {
             let cleaned = strip_hermes_js_google_fonts(js);
             if cleaned.len() != js.len() {
-                rparts
-                    .headers
-                    .insert(header::CONTENT_LENGTH, HeaderValue::from(cleaned.len()));
-                rparts.headers.remove(header::ETAG);
+                mark_hermes_rewritten(&mut rparts.headers, cleaned.len());
             }
             return Response::from_parts(rparts, Body::from(cleaned));
         }
@@ -1377,6 +1375,20 @@ fn within_cap(h: &HeaderMap, cap: usize) -> bool {
         .is_none_or(|len| len <= cap)
 }
 
+/// Updates headers after rewriting a proxied Hermes HTML/JS body so stale upstream validators
+/// (`ETag`, `Last-Modified`, `Accept-Ranges`) and `immutable` cache directives cannot cause
+/// browsers to retain or 304-revalidate an unrewritten chunk (#4041).
+fn mark_hermes_rewritten(h: &mut HeaderMap, new_len: usize) {
+    h.insert(header::CONTENT_LENGTH, HeaderValue::from(new_len));
+    h.remove(header::ETAG);
+    h.remove(header::LAST_MODIFIED);
+    h.remove(header::ACCEPT_RANGES);
+    h.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-cache"),
+    );
+}
+
 /// True when the response is plain JavaScript without transport compression.
 fn is_unencoded_js(h: &HeaderMap) -> bool {
     let js = h
@@ -1388,6 +1400,8 @@ fn is_unencoded_js(h: &HeaderMap) -> bool {
                 mime.eq_ignore_ascii_case("application/javascript")
                     || mime.eq_ignore_ascii_case("text/javascript")
                     || mime.eq_ignore_ascii_case("application/x-javascript")
+                    || mime.eq_ignore_ascii_case("application/ecmascript")
+                    || mime.eq_ignore_ascii_case("text/ecmascript")
             })
         });
     let encoded = h
@@ -1400,10 +1414,102 @@ fn is_unencoded_js(h: &HeaderMap) -> bool {
     js && !encoded
 }
 
-/// #4041 part 2: empties quoted `https://fonts.googleapis.com/...` and `https://fonts.gstatic.com/...`
-/// string literals in proxied Hermes JS chunks (e.g. `fontUrl:"https://fonts.googleapis.com/..."`
-/// in `backend-sync-*.js`) so runtime theme font loaders become no-ops and log zero CSP violations
-/// while `HERMES_CSP` stays unchanged.
+/// Scans a JS string/template literal starting at the opening quote `quote` (whose content begins
+/// at `start`), returning the index of the matching closing quote within `limit`. For backtick
+/// template literals, `${...}` expressions are skipped with balanced brace/quote tracking so
+/// interpolated Google Fonts URLs (e.g. `` `https://fonts.googleapis.com/css2?family=${f}` ``)
+/// are emptied as a whole.
+fn find_js_literal_end(bytes: &[u8], start: usize, quote: u8, limit: usize) -> Option<usize> {
+    let mut j = start;
+    while j < limit {
+        let &b = bytes.get(j)?;
+        if b == quote {
+            return Some(j);
+        }
+        if b == b'\n' || b == b'\r' {
+            return None;
+        }
+        if b == b'\\' {
+            j = j.saturating_add(2);
+            continue;
+        }
+        if quote == b'`' && b == b'$' && bytes.get(j + 1) == Some(&b'{') {
+            j = j.saturating_add(2);
+            let mut depth: usize = 1;
+            let mut nested_quote: Option<u8> = None;
+            while j < limit && depth > 0 {
+                let &c = bytes.get(j)?;
+                if c == b'\n' || c == b'\r' {
+                    return None;
+                }
+                if let Some(nq) = nested_quote {
+                    if c == b'\\' {
+                        j = j.saturating_add(2);
+                        continue;
+                    }
+                    if c == nq {
+                        nested_quote = None;
+                    }
+                    j += 1;
+                    continue;
+                }
+                match c {
+                    b'"' | b'\'' | b'`' => nested_quote = Some(c),
+                    b'{' => depth = depth.saturating_add(1),
+                    b'}' => depth -= 1,
+                    _ => {}
+                }
+                j += 1;
+            }
+            if depth != 0 {
+                return None;
+            }
+            continue;
+        }
+        j += 1;
+    }
+    None
+}
+
+/// Advances past any immediately concatenated quoted string/template literals (`+ "..."`,
+/// `+ '...'`, or `` + `...` ``) following a blanked Google Fonts literal so pieces like
+/// `"https://fonts.googleapis.com" + "/css2?family=Inter"` collapse to `""` instead of
+/// becoming a relative URL.
+fn consume_concat_string_literals(bytes: &[u8], mut close_idx: usize, limit: usize) -> usize {
+    loop {
+        let mut k = close_idx + 1;
+        while k < limit && matches!(bytes.get(k), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+            k += 1;
+        }
+        if bytes.get(k) != Some(&b'+') {
+            break;
+        }
+        if bytes.get(k + 1) == Some(&b'+') {
+            break;
+        }
+        k += 1;
+        while k < limit && matches!(bytes.get(k), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+            k += 1;
+        }
+        let Some(&rhs_quote) = bytes.get(k) else {
+            break;
+        };
+        if rhs_quote != b'"' && rhs_quote != b'\'' && rhs_quote != b'`' {
+            break;
+        }
+        let Some(rhs_end) = find_js_literal_end(bytes, k + 1, rhs_quote, limit) else {
+            break;
+        };
+        close_idx = rhs_end;
+    }
+    close_idx
+}
+
+/// #4041 part 2+: empties quoted (`"..."`, `'...'`, `` `...` ``) `https://fonts.googleapis.com/...`
+/// and `https://fonts.gstatic.com/...` string/template literals (including `${...}` template
+/// interpolations and adjacent `+ "..."` string-literal concatenations) in proxied Hermes JS
+/// chunks (e.g. `` fontUrl:`https://fonts.googleapis.com/...` `` in `backend-sync-*.js`) so runtime
+/// theme font loaders become no-ops and log zero CSP violations while `HERMES_CSP` stays unchanged.
 fn strip_hermes_js_google_fonts(js: &str) -> String {
     const PREFIXES: &[&[u8]] = &[
         b"https://fonts.googleapis.com",
@@ -1446,40 +1552,23 @@ fn strip_hermes_js_google_fonts(js: &str) -> String {
                 None
             }
         });
-        let Some(mut j) = matched else {
+        let Some(after_prefix) = matched else {
             i += 1;
             continue;
         };
         let limit = url_start
             .saturating_add(HERMES_FONT_URL_MAX)
             .min(bytes.len());
-        let mut valid = false;
-        while j < limit {
-            let Some(&b) = bytes.get(j) else {
-                break;
-            };
-            if b == quote {
-                valid = true;
-                break;
-            }
-            if b == b'\n' || b == b'\r' {
-                break;
-            }
-            if quote == b'`' && b == b'$' && bytes.get(j + 1) == Some(&b'{') {
-                break;
-            }
-            if b == b'\\' {
-                j = j.saturating_add(2);
-                continue;
-            }
-            j += 1;
-        }
-        if valid {
-            if let Some(before) = js.get(last..=i) {
+        if let Some(close_idx) = find_js_literal_end(bytes, after_prefix, quote, limit) {
+            let final_end = consume_concat_string_literals(bytes, close_idx, limit);
+            if let Some(before) = js.get(last..i) {
                 out.push_str(before);
             }
-            last = j;
-            i = j + 1;
+            let q = quote as char;
+            out.push(q);
+            out.push(q);
+            last = final_end + 1;
+            i = last;
             continue;
         }
         i += 1;
@@ -2144,5 +2233,46 @@ mod tests {
         assert!(cleaned.contains("https://nousresearch.github.io/hermes/plugins.json"));
         assert!(cleaned.contains("https://example.com/?ref=fonts.googleapis.com"));
         assert!(!HERMES_CSP.contains("fonts.googleapis.com"));
+    }
+
+    #[test]
+    fn strip_hermes_js_google_fonts_handles_real_backend_sync_backticks_templates_and_concat() {
+        // Real built Hermes backend-sync-*.js theme snippet (all 5 backtick fontUrl entries),
+        // plus interpolated template-literal and concatenated string forms.
+        let js = concat!(
+            "var A={name:`github`,label:`GitHub`,...t.github,typography:{fontSans:O,fontMono:k,fontUrl:`https://fonts.googleapis.com/css2?family=Courier+Prime:wght@400;700&display=swap`}},",
+            "B={name:`nous`,...t.nous,typography:{fontSans:O,fontMono:k,fontUrl:`https://fonts.googleapis.com/css2?family=Courier+Prime:wght@400;700&display=swap`}},",
+            "C={name:`nous-alt`,...t[`nous-alt`],typography:{fontSans:O,fontMono:k,fontUrl:`https://fonts.googleapis.com/css2?family=Courier+Prime:wght@400;700&display=swap`}},",
+            "D={name:`midnight`,...t.midnight,typography:{fontMono:`\"JetBrains Mono\", ${k}`,fontUrl:`https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&display=swap`}},",
+            "E={name:`ember`,...t.ember,typography:{fontMono:`\"IBM Plex Mono\", ${k}`,fontUrl:`https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;700&display=swap`}},",
+            "F={fontUrl:`https://fonts.googleapis.com/css2?family=${encodeURIComponent(fam)}&display=swap`},",
+            "G={fontUrl:`https://fonts.googleapis.com` + `/css2?family=Inter` + `&display=swap`},",
+            "H={url:`https://nousresearch.github.io/hermes/plugins.json`};"
+        );
+        let cleaned = strip_hermes_js_google_fonts(js);
+        assert!(
+            !cleaned.contains("fonts.googleapis.com"),
+            "no Google Fonts host may remain: {cleaned}"
+        );
+        assert!(
+            !cleaned.contains("Courier+Prime")
+                && !cleaned.contains("JetBrains+Mono")
+                && !cleaned.contains("IBM+Plex+Mono")
+                && !cleaned.contains("/css2?family=Inter"),
+            "all font query tails must be removed: {cleaned}"
+        );
+        assert_eq!(
+            cleaned.matches("fontUrl:``").count(),
+            7,
+            "every fontUrl entry must become an empty backtick string: {cleaned}"
+        );
+        assert!(
+            cleaned.contains("fontMono:`\"JetBrains Mono\", ${k}`"),
+            "adjacent non-fontUrl backtick template literals must stay intact: {cleaned}"
+        );
+        assert!(
+            cleaned.contains("url:`https://nousresearch.github.io/hermes/plugins.json`"),
+            "non-Google URLs must stay intact: {cleaned}"
+        );
     }
 }

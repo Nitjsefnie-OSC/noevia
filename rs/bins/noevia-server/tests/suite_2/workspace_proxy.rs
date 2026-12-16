@@ -1998,18 +1998,37 @@ async fn hermes_html_strips_google_fonts_without_loosening_csp() {
                             .and_then(|v| v.to_str().ok())
                             .map(str::to_string);
                         let req_path = r.uri().path().to_string();
+                        let has_cond_or_range = r.headers().contains_key("if-none-match")
+                            || r.headers().contains_key("if-modified-since")
+                            || r.headers().contains_key("range");
                         let _ = r.into_body().collect().await;
                         if req_path.ends_with(".js") {
+                            // If conditional/range headers leaked upstream, mimic uvicorn returning 304
+                            // (which would bypass stripping and re-validate a stale cached chunk).
+                            if has_cond_or_range {
+                                return Ok::<_, std::convert::Infallible>(
+                                    Response::builder()
+                                        .status(304)
+                                        .body(Full::new(Bytes::new()))
+                                        .unwrap(),
+                                );
+                            }
                             let js = concat!(
                                 "const themes=[",
                                 "{id:\"a\",fontUrl:\"https://fonts.googleapis.com/css2?family=Inter&display=swap\"},",
+                                "{id:\"github\",typography:{fontSans:O,fontMono:k,fontUrl:`https://fonts.googleapis.com/css2?family=Courier+Prime:wght@400;700&display=swap`}},",
+                                "{id:\"dyn\",fontUrl:`https://fonts.googleapis.com/css2?family=${fam}&display=swap`},",
                                 "{id:\"b\",url:\"https://nousresearch.github.io/hermes/plugins.json\"}",
                                 "];"
                             );
                             return Ok::<_, std::convert::Infallible>(
                                 Response::builder()
                                     .status(200)
-                                    .header("content-type", "application/javascript; charset=utf-8")
+                                    .header("content-type", "text/javascript; charset=utf-8")
+                                    .header("etag", "\"5f3f9cebdec28b12237106f1ceefe283\"")
+                                    .header("last-modified", "Mon, 14 Dec 2026 12:36:48 GMT")
+                                    .header("accept-ranges", "bytes")
+                                    .header("cache-control", "public, max-age=31536000, immutable")
                                     .header("content-length", js.len().to_string())
                                     .body(Full::new(Bytes::from_static(js.as_bytes())))
                                     .unwrap(),
@@ -2078,18 +2097,36 @@ async fn hermes_html_strips_google_fonts_without_loosening_csp() {
         "upstream HTML request should avoid compressed transfer so Google Fonts links can be stripped"
     );
 
-    // #4041 part 2: lazy JS chunks (e.g. backend-sync-*.js) also have runtime Google Fonts URLs emptied.
+    // #4041 part 2+: lazy JS chunks (e.g. backend-sync-*.js) strip quoted, backtick, and
+    // interpolated Google Fonts URLs even when the browser sends conditional/range headers.
     let js_res = call(
         front,
         "GET",
-        "/app/hermes/assets/backend-sync-abc123.js",
-        &[("cookie", ADMIN), ("accept-encoding", "gzip, br")],
+        "/app/hermes/assets/backend-sync-BKTnd3Tq.js",
+        &[
+            ("cookie", ADMIN),
+            ("accept-encoding", "gzip, br"),
+            ("if-none-match", "\"5f3f9cebdec28b12237106f1ceefe283\""),
+            ("if-modified-since", "Mon, 14 Dec 2026 12:36:48 GMT"),
+            ("range", "bytes=0-100"),
+        ],
     )
     .await;
     assert_eq!(js_res.0, 200);
     assert_eq!(
         first(&js_res, "content-security-policy"),
         HERMES_CSP_EXPECTED
+    );
+    assert_eq!(
+        first(&js_res, "cache-control"),
+        "private, no-cache",
+        "rewritten JS must not keep upstream immutable caching"
+    );
+    assert!(
+        first(&js_res, "etag").is_empty()
+            && first(&js_res, "last-modified").is_empty()
+            && first(&js_res, "accept-ranges").is_empty(),
+        "rewritten JS must drop upstream validators and accept-ranges"
     );
     assert!(
         !js_res.2.contains("fonts.googleapis.com"),
@@ -2098,7 +2135,13 @@ async fn hermes_html_strips_google_fonts_without_loosening_csp() {
     );
     assert!(
         js_res.2.contains("fontUrl:\"\""),
-        "fontUrl literal should be emptied to valid JS: {}",
+        "double-quoted fontUrl literal should be emptied to valid JS: {}",
+        js_res.2
+    );
+    assert_eq!(
+        js_res.2.matches("fontUrl:``").count(),
+        2,
+        "backtick and interpolated backtick fontUrl literals must be emptied: {}",
         js_res.2
     );
     assert!(
