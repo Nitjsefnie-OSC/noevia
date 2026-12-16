@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Check } from 'lucide-react';
 import { getJson } from '../../shared/api';
 import { MarkdownPreview } from '../../shared/markdown-preview';
 import { plainError } from '../lib/errors';
@@ -16,6 +17,9 @@ export const PREVIEW_CHARS = 100_000;
 export function canPreview(row: FileRow): boolean {
   return !!row.imageSrc || (row.kind === 'file' && !row.unreadable);
 }
+
+/** Blank and comment-only lines before the first words: drawn, they are an empty gap above the first heading. */
+const LEADING_BLANK = /^(?:[ \t]*(?:<!--[^]*?-->[ \t]*)*\r?\n)+/;
 
 type State = { text: string } | { error: string } | null;
 
@@ -47,12 +51,19 @@ function TextBody({ projectId, row }: { projectId: string; row: FileRow }) {
   const cut = state.text.length > PREVIEW_CHARS;
   const shown = cut ? state.text.slice(0, PREVIEW_CHARS) : state.text;
   const markdown = /\.(md|markdown)$/i.test(row.path);
+  // Markdown that is only comments draws as nothing: show what is written instead, with nothing to toggle.
+  const blank = markdown && !shown.replace(/<!--[^]*?-->/g, '').trim();
   return (
     <>
-      {markdown && <Button size="sm" variant="ghost" className="self-start phone:min-h-touch" aria-pressed={source} onClick={() => setSource((v) => !v)}>{t('projects.files.previewSource')}</Button>}
-      <div tabIndex={0} role="region" aria-label={t('projects.files.preview', { label: row.label })} data-preview-text="" className="max-h-96 min-w-0 overflow-auto rounded-md bg-field px-3 py-2 text-sm">
-        {markdown && !source
-          ? <MarkdownPreview text={shown} />
+      {markdown && !blank && (
+        <Button size="sm" variant="secondary" className="self-start phone:min-h-touch" aria-pressed={source} onClick={() => setSource((v) => !v)}>
+          {source && <Check aria-hidden="true" />}
+          {t('projects.files.previewSource')}
+        </Button>
+      )}
+      <div tabIndex={0} role="region" aria-label={t('projects.files.preview', { label: row.label })} data-preview-text="" className="max-h-preview-text min-w-0 overflow-auto rounded-md bg-field px-3 py-2 text-sm">
+        {markdown && !source && !blank
+          ? <MarkdownPreview text={shown.replace(LEADING_BLANK, '')} />
           : <pre className="whitespace-pre-wrap break-words font-mono text-xs">{shown}</pre>}
       </div>
       {cut && <p className="text-xs text-fg-muted">{t('projects.files.previewCut')}</p>}
@@ -65,12 +76,12 @@ export function FilePreview({ projectId, row, onClose }: { projectId: string; ro
   const t = useT();
   return (
     <Dialog open={!!row} onOpenChange={(o) => { if (!o) onClose(); }}>
-      <DialogContent aria-describedby={undefined} className="max-h-dvh overflow-y-auto sm:max-w-2xl">
+      <DialogContent aria-describedby={undefined} className="max-h-dvh overflow-y-auto sm:max-w-2xl [@media(max-height:480px)]:gap-2 [@media(max-height:480px)]:p-4 [@media(max-height:480px)]:[&>[data-slot=dialog-close]]:top-1">
         <DialogHeader>
-          <DialogTitle className="break-words pr-8">{row?.label}</DialogTitle>
+          <DialogTitle className="break-words pr-8 [@media(max-height:480px)]:text-base">{row?.label}</DialogTitle>
         </DialogHeader>
         {row && (row.imageSrc
-          ? <img src={row.imageSrc} alt={t('projects.files.preview', { label: row.label })} className="max-h-96 w-full rounded-md bg-field object-contain" />
+          ? <img src={row.imageSrc} alt={t('projects.files.preview', { label: row.label })} className="max-h-preview-image w-full rounded-md bg-field object-contain" />
           : <TextBody key={row.key} projectId={projectId} row={row} />)}
       </DialogContent>
     </Dialog>

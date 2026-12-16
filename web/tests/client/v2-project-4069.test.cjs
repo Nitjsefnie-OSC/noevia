@@ -227,3 +227,35 @@ test('Delete project… in the projects list asks, deletes and reads the list ag
   });
 });
 
+test('Markdown that is only comments shows what is written, with no toggle and no blank box', async () => {
+  const source = '<!-- only a comment -->\n\n<!-- and\n another -->';
+  const own = (rel) => (rel.startsWith('/api/projects/p1/sources/text') ? { content: source } : undefined);
+  await openProject(server, { project: { files: [{ name: 'hidden.md', chars: 30 }] }, routes: own }, async (d) => {
+    await open(d, 'hidden.md');
+    assert.equal(dialog(d).querySelector('pre').textContent, source);
+    assert.ok(!dialog(d).querySelector('.markdown-preview'));
+    assert.equal(dialog(d).querySelector('button[aria-pressed]'), null);
+  });
+});
+
+test('the source toggle shows that it is on', async () => {
+  await openProject(server, { project: { files: FILES }, routes }, async (d) => {
+    await open(d, 'notes.md');
+    const toggle = dialog(d).querySelector('button[aria-pressed]');
+    assert.equal(toggle.querySelector('svg'), null);
+    await d.click(toggle);
+    assert.ok(toggle.querySelector('svg'), 'a mark while the source is shown');
+    await d.click(toggle);
+    assert.equal(toggle.querySelector('svg'), null);
+  });
+});
+
+test('a comment above the first heading leaves no empty gap over it', async () => {
+  const source = '<!-- a note -->\n\n# Title\n\nwords';
+  const own = (rel) => (rel.startsWith('/api/projects/p1/sources/text') ? { content: source } : undefined);
+  await openProject(server, { project: { files: [{ name: 'top.md', chars: 30 }] }, routes: own }, async (d) => {
+    await open(d, 'top.md');
+    assert.equal(dialog(d).querySelector('.markdown-preview').firstElementChild.textContent, 'Title');
+  });
+});
+

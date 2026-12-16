@@ -208,7 +208,7 @@ export const DE_DE_CHAT: Record<ChatKey, string> = {
   "chat.model.drawerHint": "Modell und Aufwand wählen",
   "chat.model.aria": "Modell {name}",
   "chat.model.ariaEffort": "Modell {name}, Aufwand {effort}",
-  "chat.model.autoHint": "Wählt für jede Nachricht ein Modell",
+  "chat.model.autoHint": "Schnell oder Smart, pro Nachricht gewählt",
   "chat.model.roles": "Rollen",
   "chat.model.cloud": "Cloud",
   "chat.model.cloudNote": "An einen externen Dienst gesendet. Tagebuch und Erinnerungen sind für diesen Chat aus.",
@@ -230,7 +230,7 @@ export const DE_DE_CHAT: Record<ChatKey, string> = {
   "chat.model.ariaThisChatEffort": "Modell {name}, nur dieser Chat, Aufwand {effort}",
   "chat.model.context": "{size}K Kontext",
   "chat.model.effort": "Aufwand",
-  "chat.model.effortDefault": "Standardaufwand. Eine Änderung gilt für jeden Chat.",
+  "chat.model.effortDefault": "Aufwand (Standard für jeden Chat)",
   "chat.model.effort.lowHint": "Schnelle Antworten",
   "chat.model.effort.highHint": "Denkt länger nach",
   "chat.model.effortAdminOnly": "Nur ein Administrator kann den Standard-Aufwand ändern.",
@@ -463,5 +463,4 @@ export const DE_DE_CHAT: Record<ChatKey, string> = {
   "chat.modelUnreachable": "Der lokale Modellserver antwortet nicht.",
   "chat.openEngineToCheck": "Modelle öffnen",
   "chat.retryHealth": "Erneut prüfen",
-  "chat.model.sectionEveryChat": "Jeder Chat",
 };
