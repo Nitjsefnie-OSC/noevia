@@ -701,6 +701,12 @@ sed -i 's/^NOEVIA_FEATURE_CLI_SIGN_IN=1$/NOEVIA_FEATURE_CLI_SIGN_IN=true/' "$A/c
 check "CLI sign-in: a non-strict value (true) is refused" '[ $rc = 1 ]'
 setup cs2; run env DRY=1 bash "$K/switch.sh" NOEVIA_FEATURE_CLI_SIGN_IN 1 -
 check "CLI sign-in: switch.sh may plan NOEVIA_FEATURE_CLI_SIGN_IN=1 (DRY, nothing committed)" '[ $rc = 0 ] && grep -qF "NOEVIA_FEATURE_CLI_SIGN_IN=1" <<<"$out" && ! grep -q held_switch_refused <<<"$out"'
+# Subscription turns (L40): one front row and one config.rs code row; never on without sign-in.
+check "CLI turns: NOEVIA_FEATURE_CLI_TURNS has its ^1\$ front row and its config.rs code row once" '[ "$(grep -cxF "NOEVIA_FEATURE_CLI_TURNS ^1\$ front" "$kit/web-switches.txt")" = 1 ] && [ "$(grep -c "^NOEVIA_FEATURE_CLI_TURNS " "$kit/switch-code.txt")" = 1 ]'
+setup ct1; run env DRY=1 bash "$K/switch.sh" NOEVIA_FEATURE_CLI_TURNS 1 -
+check "CLI turns: switch.sh refuses turns while sign-in is off" '[ $rc != 0 ] && grep -qF "NOEVIA_FEATURE_CLI_TURNS>NOEVIA_FEATURE_CLI_SIGN_IN" <<<"$out"'
+setup ct2; printf 'NOEVIA_FEATURE_CLI_SIGN_IN=1\n' >>"$A/config/.env"; run env DRY=1 bash "$K/switch.sh" NOEVIA_FEATURE_CLI_TURNS 1 -
+check "CLI turns: switch.sh may plan turns when sign-in is on (DRY, nothing committed)" '[ $rc = 0 ] && grep -qF "NOEVIA_FEATURE_CLI_TURNS=1" <<<"$out"'
 for k in NOEVIA_RUST_BROWSER; do
   check "held: $k is a row in held-switches.txt (until its reviewer clears it)" 'grep -qx "'$k'" "$kit/held-switches.txt"'
   setup e2h; run env DRY=1 bash "$K/switch.sh" "$k" 1 -
