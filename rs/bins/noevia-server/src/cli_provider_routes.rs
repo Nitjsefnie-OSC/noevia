@@ -228,6 +228,16 @@ fn refused(r: Refusal) -> Response<Body> {
             "This program cannot reach its provider from this server right now.",
             "provider_unreachable",
         ),
+        Refusal::Starting => {
+            let mut res = coded(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "The sign-in service is still starting. Try again in a moment.",
+                "starting",
+            );
+            res.headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
+            res
+        }
     }
 }
 
