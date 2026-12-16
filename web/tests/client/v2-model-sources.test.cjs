@@ -99,7 +99,8 @@ test('this server: its models, the models other machines serve (labelled), and S
     assert.match(text, /Remote-70B/);
     assert.match(text, /Runs on Garage box/);
     assert.match(text, /On another machine/);
-    assert.equal(!!d.q('select[aria-label="Where the model runs"]'), true, 'a cloud service is available, so the provider is a choice');
+    assert.equal(d.q('select[aria-label="Where the model runs"]'), null, 'flat picker has no nested provider dropdown');
+    assert.ok(d.q('[data-rail-item="openai"]'), 'cloud provider appears directly in the left rail');
     assert.ok(d.q('[role="radiogroup"][aria-label="How much it can remember"]'));
     await d.click([...d.qa('[role="radiogroup"][aria-label="How much it can remember"] [role="radio"]')].find((b) => b.textContent === 'Long'));
     await d.settle();
@@ -115,17 +116,18 @@ test('another provider: choosing it saves {provider}; a hosted service takes a t
   const w = world();
   await withDom(server, { handler: w.handler }, async (d) => {
     await openPicker(d, w);
-    const select = d.q('select[aria-label="Where the model runs"]');
-    assert.deepEqual([...select.options].map((o) => o.textContent), ['This server', 'My OpenAI', 'ChatGPT']);
-    await d.act(async () => { Object.getOwnPropertyDescriptor(d.w.HTMLSelectElement.prototype, 'value').set.call(select, 'openai'); select.dispatchEvent(new d.w.Event('change', { bubbles: true })); });
+    assert.ok(d.q('[data-rail-item="local"]'), 'Local in rail');
+    assert.ok(d.q('[data-rail-item="openai"]'), 'My OpenAI in rail');
+    assert.ok(d.q('[data-rail-item="gpt"]'), 'ChatGPT in rail');
+    await d.click(d.q('[data-rail-item="openai"]'));
     await d.settle(200);
-    assert.deepEqual(w.saves.at(-1), { provider: 'openai' });
-    assert.ok(d.q('input[placeholder="gpt-5.4"]'), 'a hosted service has no list: the model is a name to type');
-    assert.doesNotMatch(pop(d).textContent, /Local-Small/, 'this server\'s models are not offered for another provider');
+    assert.equal(w.saves.length, 0, 'browsing a provider in the rail does not save prematurely');
+    assert.ok(d.q('input[placeholder="gpt-5.4"]'), 'a hosted service with no list shows the model name input');
+    assert.doesNotMatch(pop(d).textContent, /Local-Small/, 'filtering to My OpenAI hides local models');
     await d.setValue(d.q('input[placeholder="gpt-5.4"]'), 'gpt-5.4-nano');
     await d.click(btn(d, 'Use this model'));
     await d.settle(200);
-    assert.deepEqual(w.saves.at(-1), { routing: 'manual', model: 'gpt-5.4-nano' });
+    assert.deepEqual(w.saves.at(-1), { provider: 'openai', routing: 'manual', model: 'gpt-5.4-nano' });
   });
   const g = world({ project: { provider: 'gpt', model: 'gpt-5.4' } });
   await withDom(server, { handler: g.handler }, async (d) => {
@@ -139,7 +141,7 @@ test('another provider: choosing it saves {provider}; a hosted service takes a t
     assert.match(pop(d).textContent, /gpt-6/);
     await d.click(btn(d, 'gpt-5.4-mini'));
     await d.settle(200);
-    assert.deepEqual(g.saves.at(-1), { routing: 'manual', model: 'gpt-5.4-mini' });
+    assert.deepEqual(g.saves.at(-1), { provider: 'gpt', routing: 'manual', model: 'gpt-5.4-mini' });
   });
   const o = world({ project: { provider: 'default' } });
   await withDom(server, { handler: o.handler }, async (d) => {
@@ -161,6 +163,6 @@ test('a failed save says so in a fixed sentence and changes nothing; the provide
   const solo = world({ providers: [PROVIDERS[0]] });
   await withDom(server, { handler: solo.handler }, async (d) => {
     await openPicker(d, solo);
-    assert.equal(d.q('select[aria-label="Where the model runs"]'), null);
+    assert.equal(d.q('[data-rail-item="openai"]'), null);
   });
 });
