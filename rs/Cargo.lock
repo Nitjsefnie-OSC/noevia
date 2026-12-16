@@ -4255,6 +4255,7 @@ name = "server-export"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "chat-template-caps",
  "chrono",
  "crc32fast",
  "hex",

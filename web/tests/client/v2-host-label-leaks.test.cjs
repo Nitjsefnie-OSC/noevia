@@ -180,11 +180,11 @@ for (const [label, mkPayload, engineId] of [
       await d.click(d.q('button[aria-label^="Model "]'));
       await d.settle(200);
 
-      const select = d.q('select[aria-label="Where the model runs"]');
-      assert.ok(select, 'provider select rendered');
-      const options = [...select.options].map((o) => o.textContent);
-      assert.deepEqual(options, ['MODELHOST', 'My OpenAI']);
-      assert.doesNotMatch(options.join(' '), /This server|This machine|Primary host/);
+      assert.equal(d.q('select[aria-label="Where the model runs"]'), null, 'no nested Where the model runs select');
+      const railLabels = d.qa('[data-provider-rail] [data-rail-item]').map((b) => b.getAttribute('aria-label')).filter((l) => l && l !== 'Favourites' && l !== 'Favorites');
+      assert.ok(railLabels.includes('MODELHOST'), `local rail uses MODELHOST (got ${railLabels.join(', ')})`);
+      assert.ok(railLabels.includes('My OpenAI'), `cloud provider in rail (got ${railLabels.join(', ')})`);
+      assert.doesNotMatch(railLabels.join(' '), /This server|This machine|Primary host/);
     });
   });
 }
