@@ -227,8 +227,8 @@ test('each reserved id answers its own never-stored row; no other id is a subscr
   assert.equal(row.shared, false);
   assert.equal(cliTurn.cliTurnId(row), 'codex-cli');
   assert.equal(cliTurn.subscriptionName(row), 'ChatGPT subscription');
-  assert.equal(cliTurn.subscriptionName(cliTurn.providerRow()), 'Claude subscription');
-  for (const id of ['chatgpt', 'constructor', '__proto__', 'codex', '']) {
+  assert.equal(cliTurn.subscriptionName(cliTurn.providerRow(cliTurn.PROVIDER_ID)), 'Claude subscription');
+  for (const id of ['chatgpt', 'constructor', '__proto__', 'codex', '', undefined, null]) {
     assert.equal(cliTurn.providerRow(id), null, id);
     assert.equal(cliTurn.isCliTurnProvider({ id, kind: id }), false, id);
   }

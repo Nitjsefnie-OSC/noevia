@@ -31,8 +31,8 @@ const isCliTurnProvider = (provider) => cliTurnId(provider) !== null;
 /** "Claude subscription" or "ChatGPT subscription", for the messages chat.cjs writes. */
 const subscriptionName = (provider) => (rowFor(cliTurnId(provider)) || ROWS[PROVIDER_ID]).subscription;
 
-/** The row getProvider answers for a reserved id: external, private, no key, no reachable endpoint. */
-function providerRow(id = PROVIDER_ID) {
+/** The row getProvider answers for a reserved id (null for any other, including none): external, private, no key, no reachable endpoint. */
+function providerRow(id) {
   const row = rowFor(id);
   if (!row) return null;
   return { id, kind: id, label: row.label, baseUrl: baseUrlFor(id), apiKey: '', defaultModel: '', shared: false, external: true };

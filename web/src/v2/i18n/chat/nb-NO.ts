@@ -209,6 +209,7 @@ export const NB_NO_CHAT: Record<ChatKey, string> = {
   "chat.model.cloud": "Sky",
   "chat.model.cloudNote": "Sendes til en ekstern tjeneste. Dagbok og minner er av for denne samtalen.",
   "chat.model.claudeNote": "Hver melding starter på nytt: Claude ser bare det du skriver nå, ikke tidligere meldinger eller filer. Det bruker Claude-abonnementet ditt.",
+  "chat.model.codexNote": "Hver melding starter på nytt: ChatGPT ser bare det du skriver nå, ikke tidligere meldinger eller filer. Det bruker ChatGPT-abonnementet ditt.",
   "chat.cloud.brainOff": "Hjernekonteksten var av for dette svaret (skymodell).",
   "chat.model.role.fast": "Rask",
   "chat.model.role.smart": "Smart",
