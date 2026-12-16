@@ -646,7 +646,7 @@ async fn the_rows_and_chat_models_a_chat_may_pick_are_marked() {
     let (ready_addr, _) = spawn_mock_http(
         200,
         "",
-        r#"{"data":[{"id":"vendor/m-chat"},{"id":"m-emb","object":"embedding"},{"id":"not a pick"}]}"#
+        r#"{"data":[{"id":"vendor/m-chat"},{"id":"m-emb","object":"embedding"},{"id":"not a pick"},{"id":"m-broken","status":{"failed":true,"exit_code":1}}]}"#
             .to_owned(),
     )
     .await;
@@ -688,6 +688,8 @@ async fn the_rows_and_chat_models_a_chat_may_pick_are_marked() {
         assert_eq!(by_id(&status, "p-ready")["chatSource"], "provider:p-ready", "{status}");
         assert!(models[1].get("pickable").is_none(), "an embedder: {status}");
         assert!(models[2].get("pickable").is_none(), "not a pick: {status}");
+        assert_eq!((&models[3]["kind"], &models[3]["failed"]), (&"chat".into(), &true.into()), "{status}");
+        assert!(models[3].get("pickable").is_none(), "failed to load: {status}");
         assert!(
             !by_id(&status, "default").to_string().contains("chatSource"),
             "{status}"
