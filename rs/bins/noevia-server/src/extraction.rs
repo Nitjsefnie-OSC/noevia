@@ -461,6 +461,7 @@ fn assigned_url(raw: &str, kind: &str) -> Option<String> {
         m.get("id").as_str() == Some(machine)
             && machine != "local"
             && m.get("name").as_str().is_some()
+            && !matches!(m.get("enabled"), JValue::Bool(false))
     })?;
     let address = m.get("address").as_str()?;
     Some(format!("{address}:{}", js_json::number_to_string(port)))
@@ -929,6 +930,23 @@ pub fn spawn(app: &Arc<crate::App>) {
     clippy::expect_used
 )]
 mod tests {
+    #[test]
+    fn a_machine_that_is_switched_off_is_not_the_assigned_address() {
+        let row = |extra: &str| {
+            format!(
+                r#"{{"version":1,"machines":[{{"id":"m1","name":"Rock","address":"http://machine-a"{extra}}}],"assignments":{{"ocr":{{"machine":"m1","port":9}}}}}}"#
+            )
+        };
+        assert_eq!(
+            super::assigned_url(&row(""), "ocr").as_deref(),
+            Some("http://machine-a:9")
+        );
+        assert_eq!(
+            super::assigned_url(&row(r#","enabled":false"#), "ocr"),
+            None
+        );
+    }
+
     use super::*;
 
     #[tokio::test]
@@ -984,7 +1002,7 @@ mod tests {
     #[test]
     fn only_this_network_is_reached_for_a_machine() {
         assert!(on_this_network("http://127.0.0.1:5001"));
-        assert!(on_this_network("http://10.0.0.5:5001"));
+        assert!(on_this_network("http://machine-a:5001"));
         assert!(on_this_network("http://100.100.1.1:5001"));
         assert!(!on_this_network("http://8.8.8.8:5001"));
         assert!(!on_this_network("not a url"));

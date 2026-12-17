@@ -72,6 +72,8 @@ pub fn chat_target(row: Option<&str>, role: &str) -> Option<Target> {
             && machine_id != LOCAL_ID
             && m.get("name").as_str().is_some()
             && m.get("address").as_str().is_some()
+            // Switched off by an administrator: the role reads as not on a machine.
+            && !matches!(m.get("enabled"), JValue::Bool(false))
     })?;
     let address = machine.get("address").as_str()?;
     let port_text = js_json::number_to_string(port);
@@ -128,6 +130,16 @@ mod tests {
         for role in ["fast", "code", "creative", "vision", "nope"] {
             assert_eq!(chat_target(Some(ROW), role), None, "{role}");
         }
+    }
+
+    #[test]
+    fn a_machine_that_is_switched_off_takes_no_role() {
+        let off = ROW.replacen(r#""name":"Rock""#, r#""name":"Rock","enabled":false"#, 1);
+        assert_ne!(off, ROW);
+        assert_eq!(chat_target(Some(&off), "smart"), None);
+        // Only an explicit false switches it off.
+        let on = ROW.replacen(r#""name":"Rock""#, r#""name":"Rock","enabled":true"#, 1);
+        assert!(chat_target(Some(&on), "smart").is_some());
     }
 
     #[test]
