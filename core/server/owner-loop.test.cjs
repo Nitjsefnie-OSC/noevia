@@ -110,6 +110,7 @@ describe('Owner-account loop Slice 1 — reason codes & schema (Spec §8, §9)',
       'mark',
       'name-collision',
       'bad-request',
+      'config',
       'internal',
       'not-implemented',
     ]) {
@@ -220,7 +221,7 @@ describe('AT-1: Marker header gives zero power and is deleted on /internal/chat/
     assert.equal(req.headers['x-unrelated'], 'keep');
   });
 
-  it('refuses unauthenticated, relayed-member, and relayed-owner calls to /internal/owner-loop/turn with 404 and zero side effects', async () => {
+  it('refuses unauthenticated, client-ip, xff, GET, and real relayed-owner/relayed-member calls to /internal/owner-loop/turn with 404 and zero side effects', async () => {
     const tmp = mkTmp();
     try {
       writeEnableMarker(tmp.stateDir);
@@ -274,6 +275,21 @@ describe('AT-1: Marker header gives zero power and is deleted on /internal/chat/
           },
         });
         assert.equal(r4.status, 404);
+
+        // Real chat-relay headers (store token + chat user) aimed at /internal/owner-loop/turn
+        // for both owner and member accounts -> 404, zero side effects.
+        for (const relayedUserId of ['u-owner', 'u-member']) {
+          const rRelayed = await sendRaw(srv.port, {
+            headers: {
+              Host: `127.0.0.1:${srv.port}`,
+              'x-noevia-store-token': VALID_STORE_SECRET,
+              'x-noevia-chat-user': relayedUserId,
+              'x-noevia-owner-loop': '1',
+            },
+            body: VALID_BODY,
+          });
+          assert.equal(rRelayed.status, 404);
+        }
 
         assert.equal(logs.length, 0);
         assert.equal(fs.existsSync(path.join(tmp.stateDir, 'off')), false);
@@ -416,9 +432,17 @@ describe('AT-31: Sticky off-flag survives restart/recreate and fails closed on s
         NOEVIA_OWNER_LOOP_STATE_DIR: tmp.stateDir,
       };
 
-      assert.equal(ownerLoop.setStickyOff(tmp.stateDir, 'off'), true);
+      assert.equal(ownerLoop.setStickyOff(tmp.stateDir, 'account'), true);
       const offStat = fs.lstatSync(path.join(tmp.stateDir, 'off'));
       assert.equal(offStat.mode & 0o777, 0o600);
+      const offJson = JSON.parse(fs.readFileSync(path.join(tmp.stateDir, 'off'), 'utf8'));
+      assert.equal(offJson.v, 1);
+      assert.equal(offJson.reason, 'account');
+      assert.equal(typeof offJson.at, 'number');
+      assert.deepEqual(ownerLoop.checkStickyOff(tmp.stateDir), { off: true, reason: 'account' });
+      // Arbitrary free text in `off` maps to closed enum 'off' (never echoed).
+      fs.writeFileSync(path.join(tmp.stateDir, 'off'), 'arbitrary free text\n', { mode: 0o600 });
+      assert.deepEqual(ownerLoop.checkStickyOff(tmp.stateDir), { off: true, reason: 'off' });
 
       const srv = await startRouteServer({
         env: { ...baseEnv },
@@ -525,6 +549,27 @@ describe('AT-44: Positive enable marker outside UI_DATA_DIR / backups', () => {
         ownerLoop.resolveStateDir({ NOEVIA_OWNER_LOOP_STATE_DIR: insideDataDir }, tmp.dataDir),
         null
       );
+      // F1: NOEVIA_OWNER_LOOP_STATE_DIR unset has NO default -> fails closed with 'config'.
+      assert.equal(ownerLoop.resolveStateDir({}, tmp.dataDir), null);
+      const gateNoStateDir = ownerLoop.checkTurnGates({
+        env: { NOEVIA_OWNER_LOOP: '1', NOEVIA_OWNER_LOOP_USER: 'u-owner' },
+        dataDir: tmp.dataDir,
+        authService: makeFakeAuth(users),
+        secret: VALID_LOOP_SECRET,
+        autoSetOff: false,
+      });
+      assert.equal(gateNoStateDir.ok, false);
+      assert.equal(gateNoStateDir.reason, 'config');
+      // Nit: not-yet-created subdir under a symlink pointing into UI_DATA_DIR is rejected.
+      const symParent = path.join(tmp.base, 'sym-to-data');
+      fs.symlinkSync(tmp.dataDir, symParent);
+      assert.equal(
+        ownerLoop.resolveStateDir(
+          { NOEVIA_OWNER_LOOP_STATE_DIR: path.join(symParent, 'not-created-yet') },
+          tmp.dataDir
+        ),
+        null
+      );
 
       fs.mkdirSync(tmp.stateDir, { recursive: true, mode: 0o700 });
       writeEnableMarker(tmp.stateDir, 0o644);
@@ -586,6 +631,18 @@ describe('AT-45: Forged Host: 127.0.0.1:<corePort> is refused with 404 and zero 
           body: VALID_BODY,
         });
         assert.equal(rWrongPort.status, 404);
+
+        // Bare Host with no explicit port -> refused 404 (Spec §1.2 item 2).
+        for (const bareHost of ['127.0.0.1', 'localhost', '[::1]']) {
+          const rNoPort = await sendRaw(srv.port, {
+            headers: {
+              Host: bareHost,
+              [ownerLoop.SECRET_HEADER]: VALID_LOOP_SECRET,
+            },
+            body: VALID_BODY,
+          });
+          assert.equal(rNoPort.status, 404, `bare Host ${bareHost} must be refused`);
+        }
 
         const rStoreSecret = await sendRaw(srv.port, {
           headers: {

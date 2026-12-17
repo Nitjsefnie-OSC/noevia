@@ -2297,8 +2297,15 @@ async fn admin_put(svc: Arc<Service>, admin: String, body: Body) -> Response<Bod
 async fn admin_stop(app: &Arc<App>, svc: Arc<Service>, admin: String) -> Response<Body> {
     let owner_loop = app.config.owner_loop.clone();
     match blocking(move || {
-        // Spec §6.5: the existing Agents kill switch also sets the sticky owner-loop off-flag.
-        let _ = owner_loop.set_sticky_off(crate::owner_loop::REASON_OFF);
+        // Spec §6.5 (F3): only write the sticky owner-loop off-flag when NOEVIA_OWNER_LOOP=1,
+        // avoiding any side effect when default-off, and log a reason code on write failure.
+        if owner_loop.enabled_switch {
+            if let Err(e) = owner_loop.set_sticky_off(crate::owner_loop::REASON_OFF) {
+                eprintln!(
+                    "noevia-server: owner_loop.stop_off_write_failed reason=internal: {e}"
+                );
+            }
+        }
         svc.stop_all(&admin)
     })
     .await

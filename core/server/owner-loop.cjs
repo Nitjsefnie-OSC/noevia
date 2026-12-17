@@ -20,7 +20,6 @@ const { LOOPBACK, loopbackAuthority, sameSecret } = require('./trusted-front.cjs
 const PATH = '/internal/owner-loop/turn';
 const SECRET_HEADER = 'x-noevia-owner-loop-secret';
 const HEADER_PREFIX = 'x-noevia-owner-loop';
-const DEFAULT_STATE_DIR = '/var/lib/noevia-owner-loop';
 const MAX_SECRET_BYTES = 4096;
 const MAX_BODY_BYTES = 16 * 1024;
 const MAX_PROMPT_BYTES = 8 * 1024;
@@ -51,6 +50,7 @@ const REASON_CODES = Object.freeze({
   BUDGET: 'budget',
   DIARY_OFF: 'diary-off',
   BAD_REQUEST: 'bad-request',
+  CONFIG: 'config',
   INTERNAL: 'internal',
   NOT_IMPLEMENTED: 'not-implemented',
 });
@@ -79,6 +79,7 @@ function readFdBounded(fd) {
   const chunks = [];
   let total = 0;
   const buf = Buffer.alloc(1024);
+  let combined = null;
   try {
     while (true) {
       let n = 0;
@@ -93,10 +94,14 @@ function readFdBounded(fd) {
       if (total > MAX_SECRET_BYTES) throw new Error('loop secret exceeds maximum length');
       chunks.push(Buffer.from(buf.subarray(0, n)));
     }
+    combined = Buffer.concat(chunks);
+    return combined.toString('utf8').replace(/[\r\n]+$/, '');
   } finally {
+    buf.fill(0);
+    for (const c of chunks) c.fill(0);
+    if (combined) combined.fill(0);
     try { fs.closeSync(fd); } catch { /* already closed */ }
   }
-  return Buffer.concat(chunks).toString('utf8').replace(/[\r\n]+$/, '');
 }
 
 /**
@@ -136,39 +141,66 @@ function stripOwnerLoopHeaders(headers) {
   return removed;
 }
 
-/** Dedicated loopback authority check (Spec §1.2 item 2). */
+function hasExplicitArrivalPort(hostHeader, localPort) {
+  if (typeof hostHeader !== 'string' || !Number.isInteger(localPort) || localPort <= 0) {
+    return false;
+  }
+  const h = hostHeader.trim().toLowerCase();
+  const suffix = `:${localPort}`;
+  return h === `127.0.0.1${suffix}` || h === `[::1]${suffix}` || h === `localhost${suffix}`;
+}
+
+/** Dedicated loopback authority check (Spec §1.2 item 2). Requires explicit arrival port on Host. */
 function trustedLoopAuthority(req, secret) {
   if (!secret || typeof secret !== 'string') return false;
   return LOOPBACK.test(req.socket?.remoteAddress || '')
     && !req.headers['x-noevia-client-ip']
     && !req.headers['x-forwarded-for']
+    && hasExplicitArrivalPort(req.headers.host, req.socket?.localPort)
     && loopbackAuthority(req.headers.host, req.socket?.localPort)
     && sameSecret(req.headers[SECRET_HEADER], secret);
 }
 
-function realOrResolved(p) {
-  const abs = path.resolve(p);
-  try { return fs.realpathSync(abs); } catch { return abs; }
+function canonicalizeDeepest(p) {
+  const norm = path.resolve(p);
+  try { return fs.realpathSync(norm); } catch { /* walk up */ }
+  const suffix = [];
+  let cur = norm;
+  while (true) {
+    const parent = path.dirname(cur);
+    if (parent === cur) return norm;
+    suffix.push(path.basename(cur));
+    try {
+      const realParent = fs.realpathSync(parent);
+      return path.join(realParent, ...suffix.reverse());
+    } catch {
+      cur = parent;
+    }
+  }
 }
 
 function isEqualOrInside(candidate, base) {
   if (!candidate || !base) return false;
-  const c = realOrResolved(candidate);
-  const b = realOrResolved(base);
-  const rel = path.relative(b, c);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  const cLex = path.resolve(candidate);
+  const bLex = path.resolve(base);
+  const relLex = path.relative(bLex, cLex);
+  if (relLex === '' || (!relLex.startsWith('..') && !path.isAbsolute(relLex))) return true;
+  const cReal = canonicalizeDeepest(candidate);
+  const bReal = canonicalizeDeepest(base);
+  const relReal = path.relative(bReal, cReal);
+  return relReal === '' || (!relReal.startsWith('..') && !path.isAbsolute(relReal));
 }
 
 /**
- * Resolves the state directory holding `enabled` and `off` (Spec §6.5).
- * Must be an absolute path outside `dataDir` (the backed-up data dir), never containing NUL bytes.
- * Returns null if misconfigured (fail closed).
+ * Resolves the explicit state directory holding `enabled` and `off` (Spec §6.5, F1).
+ * Must be set explicitly via NOEVIA_OWNER_LOOP_STATE_DIR (no default — must live on a dedicated
+ * named volume outside UI_DATA_DIR / backups, writable by the web UID). Returns null if unset or
+ * misconfigured (fail closed).
  */
 function resolveStateDir(env = process.env, dataDir = '') {
   const raw = String(env.NOEVIA_OWNER_LOOP_STATE_DIR || '').trim();
-  const dir = raw || DEFAULT_STATE_DIR;
-  if (!dir || dir.includes('\0') || !path.isAbsolute(dir)) return null;
-  const normalized = path.resolve(dir);
+  if (!raw || raw.includes('\0') || !path.isAbsolute(raw)) return null;
+  const normalized = path.resolve(raw);
   if (dataDir && isEqualOrInside(normalized, dataDir)) return null;
   return normalized;
 }
@@ -205,7 +237,16 @@ function checkStickyOff(stateDir) {
   let fd;
   try {
     fd = fs.openSync(offPath, fs.constants.O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-    return { off: true, reason: REASON_CODES.OFF };
+    const buf = Buffer.alloc(4096);
+    const n = fs.readSync(fd, buf, 0, buf.length, 0);
+    let reason = REASON_CODES.OFF;
+    try {
+      const parsed = JSON.parse(buf.subarray(0, n).toString('utf8'));
+      if (parsed && typeof parsed.reason === 'string' && REASON_CODE_SET.has(parsed.reason)) {
+        reason = parsed.reason;
+      }
+    } catch { /* non-JSON or unknown content maps to closed enum 'off' */ }
+    return { off: true, reason };
   } catch (err) {
     if (err && err.code === 'ENOENT') return { off: false };
     return { off: true, reason: REASON_CODES.OFF };
@@ -249,7 +290,7 @@ function setStickyOff(stateDir, reason = REASON_CODES.OFF) {
   try {
     const flags = fs.constants.O_CREAT | fs.constants.O_WRONLY | fs.constants.O_TRUNC | O_NOFOLLOW | O_CLOEXEC;
     fd = fs.openSync(offPath, flags, 0o600);
-    const payload = JSON.stringify({ v: 1, reason: safeReason, at: new Date().toISOString() }) + '\n';
+    const payload = JSON.stringify({ v: 1, reason: safeReason, at: Date.now() }) + '\n';
     fs.writeSync(fd, payload, 0, 'utf8');
     fs.fsyncSync(fd);
     return true;
@@ -324,6 +365,9 @@ function checkTurnGates({ env = process.env, dataDir = '', authService, secret, 
   if (!secret || typeof secret !== 'string') {
     if (autoSetOff && stateDir) setStickyOff(stateDir, REASON_CODES.SECRET);
     return { ok: false, status: 403, reason: REASON_CODES.SECRET };
+  }
+  if (!stateDir) {
+    return { ok: false, status: 403, reason: REASON_CODES.CONFIG };
   }
   const offState = checkStickyOff(stateDir);
   if (offState.off) {
@@ -461,7 +505,6 @@ module.exports = {
   PATH,
   SECRET_HEADER,
   HEADER_PREFIX,
-  DEFAULT_STATE_DIR,
   MAX_BODY_BYTES,
   MAX_PROMPT_BYTES,
   REASON_CODES,

@@ -289,10 +289,34 @@ async fn at1_and_at45_public_internal_loop_refused_and_headers_stripped_on_forwa
     )
     .await;
     assert_eq!(r_internal.status, 404);
+    // F7: path variants (trailing slash, dot-segments, double-slash, percent-encoded) are all
+    // refused 404 at the public listener and never reach upstream Core.
+    for variant in [
+        "/internal/owner-loop/turn/",
+        "/internal/owner-loop/../owner-loop/turn",
+        "//internal/owner-loop/turn",
+        "/internal/%6Fwner-loop/turn",
+        "/internal%2Fowner-loop/turn",
+        "/internal/owner-loop/%74urn",
+    ] {
+        let r_var = send(
+            front_addr,
+            "POST",
+            variant,
+            Some(&forged_host),
+            &[
+                format!("{}: {LOOP_SECRET}", owner_loop::SECRET_HEADER),
+                "X-Noevia-Owner-Loop: 1".into(),
+            ],
+            r#"{"v":1,"run":"r1","phase":"private","prompt":"hi","model":"m1"}"#,
+        )
+        .await;
+        assert_eq!(r_var.status, 404, "variant {variant} must be 404");
+    }
     assert_eq!(
         hits.load(Ordering::SeqCst),
         0,
-        "public /internal/owner-loop/turn must never reach Core"
+        "public /internal/owner-loop/turn and variants must never reach Core"
     );
 
     // AT-1: forwarded public request carrying x-noevia-owner-loop* headers has every one stripped
@@ -396,6 +420,46 @@ async fn at2_at31_at44_admin_session_enable_disable_clear_off_and_auth_boundarie
         assert_eq!(r.status, 409, "body={}", r.body);
         assert_eq!(r.json()["reason"], "disabled");
         assert!(!state_dir.join("enabled").exists());
+        let _ = shutdown.send(());
+    }
+
+    // 1a. F1: NOEVIA_OWNER_LOOP=1 with NOEVIA_OWNER_LOOP_STATE_DIR unset has NO default -> `config`.
+    {
+        let (addr, shutdown) = start_front(
+            &data_dir,
+            "http://127.0.0.1:9",
+            &[
+                (owner_loop::SWITCH_ENV, "1".into()),
+                (owner_loop::USER_ENV, ADMIN_ID.into()),
+                ("CODE_HARNESS_ENDPOINT", "code-sandbox:8030".into()),
+            ],
+            Some(LOOP_SECRET),
+        )
+        .await;
+        let r_st = send(
+            addr,
+            "GET",
+            "/api/admin/agents/owner-loop/status",
+            None,
+            &[format!("Cookie: {COOKIE_ADMIN}")],
+            "",
+        )
+        .await;
+        assert_eq!(r_st.status, 200);
+        assert_eq!(r_st.json()["stateDirConfigured"], false);
+        assert_eq!(r_st.json()["reason"], "config");
+
+        let r_en = send(
+            addr,
+            "POST",
+            "/api/admin/agents/owner-loop/enable",
+            None,
+            &admin_csrf_headers(addr),
+            "{}",
+        )
+        .await;
+        assert_eq!(r_en.status, 409, "body={}", r_en.body);
+        assert_eq!(r_en.json()["reason"], "config");
         let _ = shutdown.send(());
     }
 
@@ -602,6 +666,12 @@ async fn at2_at31_at44_admin_session_enable_disable_clear_off_and_auth_boundarie
         assert_eq!(r_dis.status, 200);
         assert!(state_dir.join("off").exists());
         assert!(!marker_path.exists());
+        // F6: unified JSON off-file format shared with Core.
+        let off_json: Value =
+            serde_json::from_str(&std::fs::read_to_string(state_dir.join("off")).unwrap()).unwrap();
+        assert_eq!(off_json["v"], 1);
+        assert_eq!(off_json["reason"], "off");
+        assert!(off_json["at"].is_i64());
 
         let _ = shutdown.send(());
     }
@@ -664,6 +734,39 @@ async fn at2_at31_at44_admin_session_enable_disable_clear_off_and_auth_boundarie
         );
         assert!(state_dir.join("off").exists());
 
+        // F6: arbitrary free text written to `off` maps to closed enum "off" on /status (never echoed).
+        std::fs::write(state_dir.join("off"), "free text do not echo\n").unwrap();
+        let r_free = send(
+            addr,
+            "GET",
+            "/api/admin/agents/owner-loop/status",
+            None,
+            &[format!("Cookie: {COOKIE_ADMIN}")],
+            "",
+        )
+        .await;
+        assert_eq!(r_free.status, 200);
+        assert_eq!(r_free.json()["stickyOff"], true);
+        assert_eq!(r_free.json()["stickyOffReason"], "off");
+
+        // F6: Core-written JSON `{"v":1,"reason":"account","at":...}` maps to enum "account".
+        std::fs::write(
+            state_dir.join("off"),
+            r#"{"v":1,"reason":"account","at":1700000000000}"#,
+        )
+        .unwrap();
+        let r_core_off = send(
+            addr,
+            "GET",
+            "/api/admin/agents/owner-loop/status",
+            None,
+            &[format!("Cookie: {COOKIE_ADMIN}")],
+            "",
+        )
+        .await;
+        assert_eq!(r_core_off.status, 200);
+        assert_eq!(r_core_off.json()["stickyOffReason"], "account");
+
         // Admin browser session clears off (does NOT auto-enable).
         let r_clear = send(
             addr,
@@ -716,8 +819,173 @@ async fn at2_at31_at44_admin_session_enable_disable_clear_off_and_auth_boundarie
     }
 }
 
+#[tokio::test]
+async fn f3_admin_stop_writes_off_only_when_loop_switch_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().join("ui-data");
+    let state_dir_off = dir.path().join("state-when-loop-off");
+    let state_dir_on = dir.path().join("state-when-loop-on");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let _db = seed_db(&data_dir);
+
+    // 1. Default-off (NOEVIA_OWNER_LOOP=0): POST /api/admin/agents/stop succeeds with unchanged
+    //    response and MUST NOT create state_dir or write `off`.
+    {
+        let (addr, shutdown) = start_front(
+            &data_dir,
+            "http://127.0.0.1:9",
+            &[
+                ("NOEVIA_AGENTS_FEED", "1".into()),
+                (owner_loop::SWITCH_ENV, "0".into()),
+                (
+                    owner_loop::STATE_DIR_ENV,
+                    state_dir_off.display().to_string(),
+                ),
+            ],
+            None,
+        )
+        .await;
+        let r = send(
+            addr,
+            "POST",
+            "/api/admin/agents/stop",
+            None,
+            &admin_csrf_headers(addr),
+            "{}",
+        )
+        .await;
+        assert_eq!(r.status, 200, "body={}", r.body);
+        assert_eq!(r.json()["ok"], true);
+        assert_eq!(r.json()["cancelled"], 0);
+        assert!(
+            !state_dir_off.exists(),
+            "admin stop with NOEVIA_OWNER_LOOP=0 must not create state dir"
+        );
+        let _ = shutdown.send(());
+    }
+
+    // 2. With NOEVIA_OWNER_LOOP=1: POST /api/admin/agents/stop keeps identical response AND sets
+    //    sticky `off` in unified JSON format, blocking subsequent POST .../owner-loop/enable.
+    {
+        let (addr, shutdown) = start_front(
+            &data_dir,
+            "http://127.0.0.1:9",
+            &[
+                ("NOEVIA_AGENTS_FEED", "1".into()),
+                (owner_loop::SWITCH_ENV, "1".into()),
+                (owner_loop::USER_ENV, ADMIN_ID.into()),
+                (
+                    owner_loop::STATE_DIR_ENV,
+                    state_dir_on.display().to_string(),
+                ),
+                ("CODE_HARNESS_ENDPOINT", "code-sandbox:8030".into()),
+            ],
+            Some(LOOP_SECRET),
+        )
+        .await;
+        let r_stop = send(
+            addr,
+            "POST",
+            "/api/admin/agents/stop",
+            None,
+            &admin_csrf_headers(addr),
+            "{}",
+        )
+        .await;
+        assert_eq!(r_stop.status, 200, "body={}", r_stop.body);
+        assert_eq!(r_stop.json()["ok"], true);
+        assert_eq!(r_stop.json()["cancelled"], 0);
+        let off_path = state_dir_on.join("off");
+        assert!(
+            off_path.exists(),
+            "admin stop with NOEVIA_OWNER_LOOP=1 must write off"
+        );
+        let off_json: Value =
+            serde_json::from_str(&std::fs::read_to_string(&off_path).unwrap()).unwrap();
+        assert_eq!(off_json["v"], 1);
+        assert_eq!(off_json["reason"], "off");
+
+        let r_en = send(
+            addr,
+            "POST",
+            "/api/admin/agents/owner-loop/enable",
+            None,
+            &admin_csrf_headers(addr),
+            "{}",
+        )
+        .await;
+        assert_eq!(r_en.status, 409);
+        assert_eq!(r_en.json()["reason"], "off");
+
+        // F1 / AT-31: wiping the state volume leaves the loop refused as `not-enabled` (never armed).
+        std::fs::remove_dir_all(&state_dir_on).unwrap();
+        std::fs::create_dir_all(&state_dir_on).unwrap();
+        let r_wiped = send(
+            addr,
+            "GET",
+            "/api/admin/agents/owner-loop/status",
+            None,
+            &[format!("Cookie: {COOKIE_ADMIN}")],
+            "",
+        )
+        .await;
+        assert_eq!(r_wiped.status, 200);
+        assert_eq!(r_wiped.json()["enableMarker"], false);
+        assert_eq!(r_wiped.json()["ready"], false);
+        assert_eq!(r_wiped.json()["reason"], "not-enabled");
+
+        let _ = shutdown.send(());
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn proc_status_field(pid: &str, field: &str) -> Option<String> {
+    let text = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    text.lines()
+        .find_map(|l| l.strip_prefix(field))
+        .map(|v| v.trim().to_owned())
+}
+
 #[test]
 fn at3_real_binary_reads_owner_loop_secret_from_fd_closes_it_and_scrubs_proc_environ() {
+    // Part 1 (F2): non-vacuous proof from INSIDE the real hardened binary that both inherited FDs
+    // are closed (`EBADF`/absent from /proc/self/fd), env keys removed, RLIMIT_CORE=0/0, and
+    // PR_GET_DUMPABLE=0 — works identically in every CI profile (non-root, Docker root, bare root).
+    {
+        let store_fd = open_secret_pipe(STORE_SECRET);
+        let raw_store_fd = store_fd.as_raw_fd();
+        let loop_fd = open_secret_pipe(LOOP_SECRET);
+        let raw_loop_fd = loop_fd.as_raw_fd();
+
+        let out = Command::new(env!("CARGO_BIN_EXE_noevia-server"))
+            .arg("--check-secret-handoff")
+            .env_clear()
+            .env("NOEVIA_PROJECT_STORE_TOKEN_FD", raw_store_fd.to_string())
+            .env("NOEVIA_OWNER_LOOP_SECRET_FD", raw_loop_fd.to_string())
+            .output()
+            .unwrap();
+        drop(loop_fd);
+        drop(store_fd);
+
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "check failed: stdout={stdout} stderr={stderr}"
+        );
+        assert!(stdout.contains("rlimit_core=0/0\n"), "{stdout}");
+        #[cfg(target_os = "linux")]
+        assert!(stdout.contains("dumpable=0\n"), "{stdout}");
+        assert!(stdout.contains("store_loaded=1\n"), "{stdout}");
+        assert!(stdout.contains("store_fd_closed=1\n"), "{stdout}");
+        assert!(stdout.contains("loop_loaded=1\n"), "{stdout}");
+        assert!(stdout.contains("loop_fd_closed=1\n"), "{stdout}");
+        assert!(stdout.contains("loop_env_scrubbed=1\n"), "{stdout}");
+        assert!(!stdout.contains(LOOP_SECRET) && !stderr.contains(LOOP_SECRET));
+        assert!(!stdout.contains(STORE_SECRET) && !stderr.contains(STORE_SECRET));
+    }
+
+    // Part 2: full live server boot + --features + non-vacuous /proc verification.
     let dir = tempfile::tempdir().unwrap();
     let data_dir = dir.path().join("data");
     let state_dir = dir.path().join("owner-loop-state");
@@ -788,7 +1056,6 @@ fn at3_real_binary_reads_owner_loop_secret_from_fd_closes_it_and_scrubs_proc_env
     }
     assert!(ready, "noevia-server did not start within 10 s");
 
-    // Verify --features advertises owner-loop-secret-fd.
     let feat_out = Command::new(env!("CARGO_BIN_EXE_noevia-server"))
         .arg("--features")
         .output()
@@ -802,30 +1069,41 @@ fn at3_real_binary_reads_owner_loop_secret_from_fd_closes_it_and_scrubs_proc_env
 
     #[cfg(target_os = "linux")]
     {
-        // Note: PR_SET_DUMPABLE=0 restricts /proc/<pid>/environ & /proc/<pid>/fd from unprivileged
-        // peers. If readable (same process / root), verify non-vacuously that neither secret nor
-        // *_FD appears in environ and that the inherited loop FD is closed.
-        if let Ok(environ_bytes) = std::fs::read(format!("/proc/{pid}/environ")) {
-            let environ = String::from_utf8_lossy(&environ_bytes);
-            assert!(
-                environ.contains("QA_PROC_SENTINEL=visible-in-environ"),
-                "non-vacuous environ sentinel missing"
-            );
-            assert!(
-                !environ.contains(LOOP_SECRET),
-                "loop secret leaked into /proc/{pid}/environ"
-            );
-            assert!(
-                !environ.contains("NOEVIA_OWNER_LOOP_SECRET"),
-                "loop secret env key leaked into /proc/{pid}/environ"
+        let pid_s = pid.to_string();
+        let cap_eff = proc_status_field("self", "CapEff:").unwrap_or_else(|| "unknown".into());
+        // Strict Dumpable parse (F2): if the kernel exposes Dumpable: in /proc/<pid>/status,
+        // it MUST equal "0" (never empty/tab).
+        if let Some(dump_val) = proc_status_field(&pid_s, "Dumpable:") {
+            assert_eq!(
+                dump_val, "0",
+                "expected Dumpable: 0, got {dump_val:?} (CapEff={cap_eff})"
             );
         }
-        // Check /proc/<pid>/status reports Dumpable: 0 (or non-dumpable) via PR_SET_DUMPABLE=0.
-        if let Ok(status_text) = std::fs::read_to_string(format!("/proc/{pid}/status")) {
-            if let Some(line) = status_text.lines().find(|l| l.starts_with("Dumpable:")) {
+        // Non-vacuous /proc/<pid>/environ assertion (F2):
+        // - If readable (e.g. root with CAP_SYS_PTRACE), sentinel MUST be present and the secret
+        //   VALUE MUST NOT appear (key NOEVIA_OWNER_LOOP_SECRET_FD=<n> is expected in startup env).
+        // - If unreadable, error MUST be PermissionDenied (proving PR_SET_DUMPABLE=0 blocked read).
+        match std::fs::read(format!("/proc/{pid}/environ")) {
+            Ok(environ_bytes) => {
+                let environ = String::from_utf8_lossy(&environ_bytes);
                 assert!(
-                    line.ends_with('\t') || line.ends_with("0"),
-                    "expected Dumpable: 0, got {line}"
+                    environ.contains("QA_PROC_SENTINEL=visible-in-environ"),
+                    "non-vacuous environ sentinel missing (CapEff={cap_eff})"
+                );
+                assert!(
+                    !environ.contains(LOOP_SECRET),
+                    "loop secret VALUE leaked into /proc/{pid}/environ"
+                );
+                assert!(
+                    !environ.contains(STORE_SECRET),
+                    "store secret VALUE leaked into /proc/{pid}/environ"
+                );
+            }
+            Err(e) => {
+                assert_eq!(
+                    e.kind(),
+                    std::io::ErrorKind::PermissionDenied,
+                    "expected EACCES/EPERM reading non-dumpable /proc/{pid}/environ, got {e} (CapEff={cap_eff})"
                 );
             }
         }
@@ -837,39 +1115,60 @@ fn at3_real_binary_reads_owner_loop_secret_from_fd_closes_it_and_scrubs_proc_env
 
 #[test]
 fn at46_front_non_dumpable_zero_core_and_sibling_denied() {
-    // Spec v2.2 AT-46 (front half): when noevia-server holds the loop secret,
+    // Spec v2.2 / v2.3 AT-46 (front half, F2 non-vacuous):
     // 1. /proc/<pid>/limits reports Max core file size 0 0;
-    // 2. a same-UID sibling process fails with EACCES/EPERM on /proc/<pid>/{mem,environ,fd}
-    //    and ptrace(PTRACE_ATTACH) (when non-root);
-    // 3. sending SIGSEGV produces zero core files in the working directory.
-    let dir = tempfile::tempdir().unwrap();
-    let data_dir = dir.path().join("data");
-    let state_dir = dir.path().join("owner-loop-state");
-    let run_cwd = dir.path().join("cwd");
-    std::fs::create_dir_all(&data_dir).unwrap();
-    std::fs::create_dir_all(&run_cwd).unwrap();
-
-    for flag in ["--ensure-schema", "--ensure-secrets-key"] {
-        let status = Command::new(env!("CARGO_BIN_EXE_noevia-server"))
-            .arg(flag)
-            .env_clear()
-            .env("UI_DATA_DIR", &data_dir)
-            .status()
-            .unwrap();
-        assert!(status.success(), "{flag} failed: {status}");
+    // 2. a same-UID non-root sibling process ALWAYS runs (dropping to UID 65534 if the test runner
+    //    is root, never silently skipping!) and fails with EACCES/EPERM on
+    //    /proc/<pid>/{mem,environ,fd} and ptrace(PTRACE_ATTACH), recording euid & CapEff;
+    // 3. crashing with SIGSEGV terminates with signal 11 and produces zero core files in cwd.
+    #[cfg(not(target_os = "linux"))]
+    {
+        return;
     }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        use std::os::unix::process::{CommandExt, ExitStatusExt};
 
-    let ui_port = free_port();
-    let store_port = free_port();
-    let legacy_port = free_port();
+        let runner_uid = std::fs::metadata("/proc/self").unwrap().uid();
+        let runner_cap = proc_status_field("self", "CapEff:").unwrap_or_else(|| "unknown".into());
+        let drop_uid: Option<u32> = (runner_uid == 0).then_some(65534);
 
-    let store_fd = open_secret_pipe(STORE_SECRET);
-    let raw_store_fd = store_fd.as_raw_fd();
-    let loop_fd = open_secret_pipe(LOOP_SECRET);
-    let raw_loop_fd = loop_fd.as_raw_fd();
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let state_dir = dir.path().join("owner-loop-state");
+        let run_cwd = dir.path().join("cwd");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&state_dir).unwrap();
+        std::fs::create_dir_all(&run_cwd).unwrap();
+        if drop_uid.is_some() {
+            // Allow dropped non-root UID 65534 to traverse tempdir and create cowork.db/secrets.key.
+            for p in [dir.path(), &data_dir, &state_dir, &run_cwd] {
+                std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o777)).unwrap();
+            }
+        }
 
-    let mut child_guard = ChildGuard(
-        Command::new(env!("CARGO_BIN_EXE_noevia-server"))
+        for flag in ["--ensure-schema", "--ensure-secrets-key"] {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_noevia-server"));
+            cmd.arg(flag).env_clear().env("UI_DATA_DIR", &data_dir);
+            if let Some(u) = drop_uid {
+                cmd.uid(u).gid(u);
+            }
+            let status = cmd.status().unwrap();
+            assert!(status.success(), "{flag} failed: {status}");
+        }
+
+        let ui_port = free_port();
+        let store_port = free_port();
+        let legacy_port = free_port();
+
+        let store_fd = open_secret_pipe(STORE_SECRET);
+        let raw_store_fd = store_fd.as_raw_fd();
+        let loop_fd = open_secret_pipe(LOOP_SECRET);
+        let raw_loop_fd = loop_fd.as_raw_fd();
+
+        let mut server_cmd = Command::new(env!("CARGO_BIN_EXE_noevia-server"));
+        server_cmd
             .current_dir(&run_cwd)
             .env_clear()
             .env("UI_HOST", "127.0.0.1")
@@ -887,35 +1186,35 @@ fn at46_front_non_dumpable_zero_core_and_sibling_denied() {
             .env("NOEVIA_START_ID", START_ID)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap(),
-    );
-    let child = &mut child_guard.0;
-    drop(loop_fd);
-    drop(store_fd);
+            .stderr(Stdio::piped());
+        if let Some(u) = drop_uid {
+            server_cmd.uid(u).gid(u);
+        }
 
-    let pid = child.id();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let mut ready = false;
-    while Instant::now() < deadline {
-        if let Ok(Some(status)) = child.try_wait() {
-            let mut err = String::new();
-            if let Some(mut stderr) = child.stderr.take() {
-                let _ = std::io::Read::read_to_string(&mut stderr, &mut err);
+        let mut child_guard = ChildGuard(server_cmd.spawn().unwrap());
+        let child = &mut child_guard.0;
+        drop(loop_fd);
+        drop(store_fd);
+
+        let pid = child.id();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut ready = false;
+        while Instant::now() < deadline {
+            if let Ok(Some(status)) = child.try_wait() {
+                let mut err = String::new();
+                if let Some(mut stderr) = child.stderr.take() {
+                    let _ = std::io::Read::read_to_string(&mut stderr, &mut err);
+                }
+                panic!("noevia-server exited early ({status}): {err}");
             }
-            panic!("noevia-server exited early ({status}): {err}");
+            if std::net::TcpStream::connect(("127.0.0.1", store_port)).is_ok() {
+                ready = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
         }
-        if std::net::TcpStream::connect(("127.0.0.1", store_port)).is_ok() {
-            ready = true;
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    assert!(ready, "noevia-server did not start within 10 s");
+        assert!(ready, "noevia-server did not start within 10 s");
 
-    #[cfg(target_os = "linux")]
-    {
         // 1. /proc/<pid>/limits MUST show Max core file size 0 0.
         let limits = std::fs::read_to_string(format!("/proc/{pid}/limits")).unwrap();
         let core_line = limits
@@ -929,13 +1228,25 @@ fn at46_front_non_dumpable_zero_core_and_sibling_denied() {
             fields.len() >= 2 && fields[0] == "0" && fields[1] == "0",
             "expected Max core file size 0 0, got: {core_line}"
         );
+        if let Some(dump_val) = proc_status_field(&pid.to_string(), "Dumpable:") {
+            assert_eq!(dump_val, "0", "expected Dumpable: 0, got {dump_val:?}");
+        }
 
-        // 2. Spawn a real same-UID sibling process to probe /proc/<pid>/{mem,environ,fd} and ptrace(ATTACH).
+        // 2. Spawn a real same-UID non-root sibling process to probe /proc/<pid>/{mem,environ,fd}
+        //    and ptrace(PTRACE_ATTACH). Never skipped (even on root runners via drop_uid).
         let probe_script = r#"
-import ctypes, errno, json, os, sys
+import ctypes, json, os, sys
 pid = int(sys.argv[1])
-euid = os.geteuid()
-res = {"euid": euid}
+cap_eff = "unknown"
+try:
+    with open("/proc/self/status", "r") as f:
+        for line in f:
+            if line.startswith("CapEff:"):
+                cap_eff = line.split(":", 1)[1].strip()
+                break
+except OSError:
+    pass
+res = {"euid": os.geteuid(), "cap_eff": cap_eff}
 for name in ("mem", "environ"):
     try:
         with open(f"/proc/{pid}/{name}", "rb") as f:
@@ -959,33 +1270,37 @@ else:
     res["ptrace"] = ctypes.get_errno()
 print(json.dumps(res))
 "#;
-        let out = Command::new("python3")
-            .arg("-c")
-            .arg(probe_script)
-            .arg(pid.to_string())
-            .output()
-            .unwrap();
+        let mut probe_cmd = Command::new("python3");
+        probe_cmd.arg("-c").arg(probe_script).arg(pid.to_string());
+        if let Some(u) = drop_uid {
+            probe_cmd.uid(u).gid(u);
+        }
+        let out = probe_cmd.output().unwrap();
         assert!(
             out.status.success(),
-            "sibling probe failed: {}",
+            "sibling probe failed (runner_uid={runner_uid} runner_cap={runner_cap}): {}",
             String::from_utf8_lossy(&out.stderr)
         );
         let probe: Value = serde_json::from_slice(&out.stdout).unwrap();
-        let euid = probe["euid"].as_u64().unwrap_or(0);
-        if euid != 0 {
-            let denied = [libc_eacces(), libc_eperm()];
-            for key in ["mem", "environ", "fd", "ptrace"] {
-                let code = probe[key].as_i64().unwrap_or(-1);
-                assert!(
-                    denied.contains(&code),
-                    "AT-46: same-UID sibling {key} must fail with EACCES(13)/EPERM(1), got {probe}"
-                );
-            }
+        let probe_euid = probe["euid"].as_u64().unwrap();
+        let probe_cap = probe["cap_eff"].as_str().unwrap_or("unknown");
+        assert_ne!(
+            probe_euid, 0,
+            "AT-46 sibling probe must run as non-root UID (got euid=0, cap_eff={probe_cap})"
+        );
+        let denied = [
+            i64::from(nix::errno::Errno::EACCES as i32),
+            i64::from(nix::errno::Errno::EPERM as i32),
+        ];
+        for key in ["mem", "environ", "fd", "ptrace"] {
+            let code = probe[key].as_i64().unwrap_or(-1);
+            assert!(
+                denied.contains(&code),
+                "AT-46: same-UID sibling {key} must fail with EACCES(13)/EPERM(1) (probe_euid={probe_euid}, probe_cap={probe_cap}, runner_uid={runner_uid}, runner_cap={runner_cap}), got {probe}"
+            );
         }
 
-        // 3. Crash front with SIGSEGV and verify zero core files are written in cwd.
-        // Rust's stack-overflow handler resets SIGSEGV to SIG_DFL and returns on an external
-        // kill(SIGSEGV) (no faulting instruction to re-execute), so a second SIGSEGV hits SIG_DFL.
+        // 3. Crash front with SIGSEGV and verify signal 11 + zero core files written in cwd.
         let target_pid = rustix::process::Pid::from_raw(i32::try_from(pid).unwrap()).unwrap();
         let _ = rustix::process::kill_process(target_pid, rustix::process::Signal::SEGV);
         std::thread::sleep(Duration::from_millis(50));
@@ -1002,7 +1317,6 @@ print(json.dumps(res))
             std::thread::sleep(Duration::from_millis(25));
         }
         let st = exit_status.expect("AT-46: front did not exit after SIGSEGV");
-        use std::os::unix::process::ExitStatusExt;
         assert_eq!(
             st.signal(),
             Some(11),
@@ -1017,20 +1331,4 @@ print(json.dumps(res))
             "AT-46: SIGSEGV must write zero core files under RLIMIT_CORE=0, found: {cwd_entries:?}"
         );
     }
-
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn libc_eacces() -> i64 {
-    i64::from(nix::errno::Errno::EACCES as i32)
-}
-
-#[cfg(target_os = "linux")]
-fn libc_eperm() -> i64 {
-    i64::from(nix::errno::Errno::EPERM as i32)
 }

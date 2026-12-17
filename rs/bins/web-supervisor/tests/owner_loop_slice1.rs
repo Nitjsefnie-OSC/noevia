@@ -133,12 +133,13 @@ fn n1_switch_feature_and_unconditional_code_spawn_refusal() {
     assert!(err.contains("update the paired image"), "{err}");
     assert!(!w.path().join("log").exists());
 
-    // 3. AT-3: NOEVIA_OWNER_LOOP=1 + CODE_HARNESS_COMMAND without CODE_HARNESS_ENDPOINT is
-    //    UNCONDITIONALLY refused (exit 2), EVEN WITH NOEVIA_ALLOW_UNSAFE_CODE_SPAWN=1.
+    // 3. AT-3: Code spawn mode is refused when NOEVIA_OWNER_LOOP=1, even with
+    //    NOEVIA_ALLOW_UNSAFE_CODE_SPAWN=1 (exit 2).
     let w = stub_work();
     let out = rust_sup(w.path())
         .env("UI_PORT", "8021")
         .env("NOEVIA_OWNER_LOOP", "1")
+        .env("NOEVIA_OWNER_LOOP_STATE_DIR", w.path().join("loop-state"))
         .env("CODE_HARNESS_COMMAND", "opencode")
         .env("NOEVIA_ALLOW_UNSAFE_CODE_SPAWN", "1")
         .output()
@@ -148,6 +149,40 @@ fn n1_switch_feature_and_unconditional_code_spawn_refusal() {
     assert!(
         err.contains("NOEVIA_OWNER_LOOP=1 refuses Code spawn mode"),
         "{err}"
+    );
+    assert!(!w.path().join("log").exists());
+
+    // 3b. F1: NOEVIA_OWNER_LOOP=1 with unset NOEVIA_OWNER_LOOP_STATE_DIR (or inside UI_DATA_DIR)
+    //     is refused with exit 2 (no default state dir).
+    let w = stub_work();
+    let out = rust_sup(w.path())
+        .env("UI_PORT", "8021")
+        .env("NOEVIA_OWNER_LOOP", "1")
+        .env("CODE_HARNESS_ENDPOINT", "code-sandbox:8030")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("NOEVIA_OWNER_LOOP_STATE_DIR"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!w.path().join("log").exists());
+
+    let w = stub_work();
+    let out = rust_sup(w.path())
+        .env("UI_PORT", "8021")
+        .env("UI_DATA_DIR", w.path().join("ui-data"))
+        .env("NOEVIA_OWNER_LOOP", "1")
+        .env("NOEVIA_OWNER_LOOP_STATE_DIR", w.path().join("ui-data/loop"))
+        .env("CODE_HARNESS_ENDPOINT", "code-sandbox:8030")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("outside UI_DATA_DIR"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
     );
     assert!(!w.path().join("log").exists());
 
@@ -371,6 +406,7 @@ exit 3
             .env("NOEVIA_SERVER_BIN", d.join("noevia-server"))
             .env("UI_PORT", "8021")
             .env("NOEVIA_OWNER_LOOP", "1")
+            .env("NOEVIA_OWNER_LOOP_STATE_DIR", d.join("loop-state"))
             .env("CODE_HARNESS_ENDPOINT", "code-sandbox:8030")
             .env("NOEVIA_TEST_SENTINEL", "at3-rust-sup-sentinel")
             .output()

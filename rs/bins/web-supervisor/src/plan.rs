@@ -227,6 +227,29 @@ pub fn plan_with_loop_secret(
         }
     }
     let owner_loop_secret = if owner_loop {
+        // F1: NOEVIA_OWNER_LOOP=1 requires an explicit absolute NOEVIA_OWNER_LOOP_STATE_DIR
+        // (no default; must be mounted on a dedicated named volume outside UI_DATA_DIR/backups).
+        let state_raw = env.get("NOEVIA_OWNER_LOOP_STATE_DIR").trim();
+        if state_raw.is_empty()
+            || state_raw.contains(' ')
+            || !std::path::Path::new(state_raw).is_absolute()
+        {
+            return Err(Refusal(
+                "web-supervisor: NOEVIA_OWNER_LOOP=1 requires an explicit absolute NOEVIA_OWNER_LOOP_STATE_DIR on a dedicated volume outside UI_DATA_DIR; refusing to start"
+                    .to_owned(),
+            ));
+        }
+        let data_raw = env.get("UI_DATA_DIR").trim();
+        if !data_raw.is_empty() {
+            let sp = std::path::Path::new(state_raw);
+            let dp = std::path::Path::new(data_raw);
+            if dp.is_absolute() && (sp == dp || sp.starts_with(dp)) {
+                return Err(Refusal(
+                    "web-supervisor: NOEVIA_OWNER_LOOP_STATE_DIR must be outside UI_DATA_DIR (excluded from backups); refusing to start"
+                        .to_owned(),
+                ));
+            }
+        }
         let bytes = loop_secret_bytes.unwrap_or(&[]);
         let h = hex(bytes);
         if h.len() != 64 {

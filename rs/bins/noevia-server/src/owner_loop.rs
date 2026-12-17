@@ -1,4 +1,4 @@
-//! Owner-account loop — Slice 1 (default-off; Spec v2.1).
+//! Owner-account loop — Slice 1 (default-off; Spec v2.1 + v2.2 + v2.3 N1).
 //!
 //! Responsibilities in Slice 1:
 //! - Dedicated per-start loop secret handoff over an inherited read-only pipe FD
@@ -8,9 +8,11 @@
 //! - Positive enable marker (`<state_dir>/enabled`, outside `UI_DATA_DIR`/backups; mode 0600 is
 //!   hygiene only — same-UID processes in the container are not separated by file modes, Spec v2.2)
 //!   created ONLY by an explicit CSRF-protected browser admin-session action (AT-44).
-//! - Sticky off-flag (`<state_dir>/off`, `O_NOFOLLOW`, any error other than `ENOENT` treated as
-//!   off) surviving restarts and container recreates, cleared ONLY by an explicit CSRF-protected
-//!   browser admin-session action (AT-31).
+//! - Sticky off-flag (`<state_dir>/off`, unified JSON format, `O_NOFOLLOW`, any error other than
+//!   `ENOENT` treated as off, cleared ONLY by an explicit CSRF-protected browser admin-session
+//!   action). `NOEVIA_OWNER_LOOP_STATE_DIR` has NO default when `NOEVIA_OWNER_LOOP=1` and must be
+//!   mounted on a dedicated named volume outside `UI_DATA_DIR` / offsite backups (writable by the
+//!   web UID in every profile) so the sticky off-flag survives container recreates (F1, AT-31).
 //! - Zero model calls or runner execution in Slice 1.
 
 use std::fmt;
@@ -27,7 +29,7 @@ use nix::errno::Errno;
 use nix::fcntl::{open, OFlag};
 use nix::sys::stat::{fstat, Mode, SFlag};
 use rand_core::{OsRng, RngCore};
-use serde_json::json;
+use serde_json::{json, Value};
 use server_auth::{Credential, Role};
 use zeroize::Zeroizing;
 
@@ -36,7 +38,6 @@ use crate::{identity, reply, App};
 pub const SWITCH_ENV: &str = "NOEVIA_OWNER_LOOP";
 pub const USER_ENV: &str = "NOEVIA_OWNER_LOOP_USER";
 pub const STATE_DIR_ENV: &str = "NOEVIA_OWNER_LOOP_STATE_DIR";
-pub const DEFAULT_STATE_DIR: &str = "/var/lib/noevia-owner-loop";
 
 pub const OWNER_LOOP_SECRET_FD_ENV: &str = "NOEVIA_OWNER_LOOP_SECRET_FD";
 pub const OWNER_LOOP_SECRET_ENV: &str = "NOEVIA_OWNER_LOOP_SECRET";
@@ -49,15 +50,53 @@ pub const INTERNAL_PREFIX: &str = "/internal/owner-loop";
 pub const ADMIN_PREFIX: &str = "/api/admin/agents/owner-loop";
 
 const MAX_MARKER_BYTES: u64 = 4096;
-const MAX_OFF_BYTES: u64 = 256;
+const MAX_OFF_BYTES: u64 = 4096;
 
-/// Frozen Slice-1 refusal reason codes (Spec §9).
+/// Closed reason-code enum shared with Core (`core/server/owner-loop.cjs`, Spec §7/§9).
 pub const REASON_DISABLED: &str = "disabled";
 pub const REASON_NOT_ENABLED: &str = "not-enabled";
 pub const REASON_OFF: &str = "off";
 pub const REASON_ACCOUNT: &str = "account";
 pub const REASON_SECRET: &str = "secret";
 pub const REASON_UNTRUSTED_PROCESS: &str = "untrusted-process";
+pub const REASON_CONFIG: &str = "config";
+
+const VALID_REASONS: &[&str] = &[
+    REASON_DISABLED,
+    REASON_NOT_ENABLED,
+    REASON_OFF,
+    REASON_SECRET,
+    REASON_ACCOUNT,
+    REASON_UNTRUSTED_PROCESS,
+    "not-local",
+    "model-changed",
+    "no-model",
+    "gate-busy",
+    "maintenance",
+    "held",
+    "quiet-window",
+    "mark",
+    "name-collision",
+    "write-refused",
+    "bad-tool-call",
+    "bad-output",
+    "budget",
+    "diary-off",
+    "bad-request",
+    REASON_CONFIG,
+    "internal",
+    "not-implemented",
+];
+
+/// Maps any raw string onto the closed reason-code enum; unknown values become `"off"` (F6).
+pub fn parse_reason_code(raw: &str) -> &'static str {
+    let trimmed = raw.trim();
+    VALID_REASONS
+        .iter()
+        .copied()
+        .find(|code| *code == trimmed)
+        .unwrap_or(REASON_OFF)
+}
 
 /// Removes every `x-noevia-owner-loop*` header (case-insensitive) from `headers`.
 /// Called on all client-facing forwarded and relayed traffic so a client-supplied marker header
@@ -77,12 +116,67 @@ pub fn strip_owner_loop_headers(headers: &mut HeaderMap) {
     }
 }
 
-/// True for any `/internal/owner-loop` path that must never be reachable from the public listener.
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn percent_decode_ascii_lower(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = String::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let Some(&b) = bytes.get(i) else { break };
+        if b == b'%' {
+            if let (Some(&h1), Some(&h2)) = (bytes.get(i + 1), bytes.get(i + 2)) {
+                if let (Some(v1), Some(v2)) = (hex_val(h1), hex_val(h2)) {
+                    let decoded = (v1 << 4) | v2;
+                    if decoded.is_ascii() {
+                        out.push((decoded as char).to_ascii_lowercase());
+                        i += 3;
+                        continue;
+                    }
+                }
+            }
+        }
+        out.push((b as char).to_ascii_lowercase());
+        i += 1;
+    }
+    out
+}
+
+fn collapse_slashes_and_dots(path: &str) -> String {
+    let mut segs: Vec<&str> = Vec::new();
+    for seg in path.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                let _ = segs.pop();
+            }
+            other => segs.push(other),
+        }
+    }
+    format!("/{}", segs.join("/"))
+}
+
+/// True for any `/internal/owner-loop` path (including double-slash, dot-segment, and
+/// percent-encoded variants) that must never be reachable from the public listener (AT-1/AT-45/F7).
 pub fn is_internal_path(path: &str) -> bool {
-    path == INTERNAL_PREFIX
-        || path
-            .strip_prefix(INTERNAL_PREFIX)
-            .is_some_and(|rest| rest.starts_with('/'))
+    let check = |p: &str| {
+        p == INTERNAL_PREFIX
+            || p.strip_prefix(INTERNAL_PREFIX)
+                .is_some_and(|rest| rest.starts_with('/'))
+    };
+    if check(path) {
+        return true;
+    }
+    let decoded = percent_decode_ascii_lower(path);
+    let collapsed = collapse_slashes_and_dots(&decoded);
+    check(&decoded) || check(&collapsed)
 }
 
 /// True for `/api/admin/agents/owner-loop` and its sub-paths.
@@ -94,8 +188,8 @@ pub fn owns(path: &str) -> bool {
 }
 
 /// True when Code is configured in local spawn mode (`CODE_HARNESS_COMMAND` set without
-/// `CODE_HARNESS_ENDPOINT`). The Owner-account loop is unconditionally refused in spawn mode
-/// (Spec §1.4 item 5, AT-3).
+/// `CODE_HARNESS_ENDPOINT`). Refused when `NOEVIA_OWNER_LOOP=1`, even with
+/// `NOEVIA_ALLOW_UNSAFE_CODE_SPAWN=1` (Spec §1.4 item 5, AT-3).
 pub fn is_code_spawn_mode(get: &impl Fn(&str) -> Option<String>) -> bool {
     let cmd = get("CODE_HARNESS_COMMAND").unwrap_or_default();
     let endpoint = get("CODE_HARNESS_ENDPOINT").unwrap_or_default();
@@ -176,11 +270,13 @@ fn is_same_or_inside(candidate: &Path, base: &Path) -> bool {
     c_real == b_real || c_real.starts_with(&b_real)
 }
 
+/// Resolves `NOEVIA_OWNER_LOOP_STATE_DIR` with NO default (F1): must be set explicitly to an
+/// absolute path outside `UI_DATA_DIR` / backups (mounted on a dedicated named volume writable
+/// by the web UID). Returns `None` if unset or misconfigured.
 fn resolve_state_dir(raw_state: Option<String>, raw_data_dir: Option<String>) -> Option<PathBuf> {
     let raw = raw_state
         .map(|v| v.trim().to_owned())
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| DEFAULT_STATE_DIR.to_owned());
+        .filter(|v| !v.is_empty())?;
     if raw.contains('\0') {
         return None;
     }
@@ -200,10 +296,10 @@ fn resolve_state_dir(raw_state: Option<String>, raw_data_dir: Option<String>) ->
     Some(normalize_lexical(&candidate))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StickyOffState {
     Clear,
-    Off(String),
+    Off(&'static str),
 }
 
 impl StickyOffState {
@@ -211,10 +307,10 @@ impl StickyOffState {
         matches!(self, Self::Off(_))
     }
 
-    pub fn reason(&self) -> Option<&str> {
+    pub fn reason(&self) -> Option<&'static str> {
         match self {
             Self::Clear => None,
-            Self::Off(r) => Some(r.as_str()),
+            Self::Off(r) => Some(*r),
         }
     }
 }
@@ -225,7 +321,8 @@ pub struct Settings {
     pub owner_user: Option<String>,
     pub state_dir: Option<PathBuf>,
     pub code_spawn_mode: bool,
-    secret: Option<Zeroizing<String>>,
+    // Shared via Arc so cloning Settings never allocates fresh copies of the secret bytes.
+    secret: Option<Arc<Zeroizing<String>>>,
 }
 
 impl fmt::Debug for Settings {
@@ -256,7 +353,7 @@ impl Settings {
             owner_user,
             state_dir,
             code_spawn_mode,
-            secret: preloaded_secret,
+            secret: preloaded_secret.map(Arc::new),
         })
     }
 
@@ -265,28 +362,30 @@ impl Settings {
     }
 
     pub fn secret_str(&self) -> Option<&str> {
-        self.secret.as_deref().map(String::as_str)
+        self.secret.as_deref().map(|z| z.as_str())
     }
 
     fn verified_existing_state_dir(&self) -> Result<Option<&Path>, &'static str> {
         let Some(dir) = self.state_dir.as_deref() else {
-            return Err("invalid-state-dir");
+            return Err(REASON_CONFIG);
         };
         match fs::symlink_metadata(dir) {
             Ok(meta) => {
                 if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-                    return Err("state-dir-untrusted");
+                    return Err(REASON_OFF);
                 }
                 Ok(Some(dir))
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(_) => Err("state-dir-unreadable"),
+            Err(_) => Err(REASON_OFF),
         }
     }
 
     fn ensure_state_dir(&self) -> Result<&Path, String> {
         let Some(dir) = self.state_dir.as_deref() else {
-            return Err("owner-loop state directory is invalid or inside UI_DATA_DIR".into());
+            return Err(
+                "NOEVIA_OWNER_LOOP_STATE_DIR is unset, invalid, or inside UI_DATA_DIR".into(),
+            );
         };
         match fs::symlink_metadata(dir) {
             Ok(meta) => {
@@ -309,13 +408,15 @@ impl Settings {
         Ok(dir)
     }
 
-    /// Reads `<state_dir>/off` with `O_NOFOLLOW | O_CLOEXEC`. Any error other than `ENOENT`
-    /// fails closed as `StickyOffState::Off` (Spec §6.5).
+    /// Reads `<state_dir>/off` with `O_NOFOLLOW | O_CLOEXEC` in the unified JSON format
+    /// `{"v":1,"reason":"<code>","at":<epoch-ms>}`. Any error other than `ENOENT` fails closed as
+    /// `StickyOffState::Off(REASON_OFF)`. Unknown or non-JSON content maps to `REASON_OFF` (never
+    /// echoing arbitrary free text — F6).
     pub fn check_sticky_off(&self) -> StickyOffState {
         let dir = match self.verified_existing_state_dir() {
             Ok(Some(d)) => d,
             Ok(None) => return StickyOffState::Clear,
-            Err(why) => return StickyOffState::Off(why.to_owned()),
+            Err(why) => return StickyOffState::Off(why),
         };
         let off_path = dir.join("off");
         match open(
@@ -326,16 +427,18 @@ impl Settings {
             Ok(fd) => {
                 let mut buf = Vec::new();
                 let _ = File::from(fd).take(MAX_OFF_BYTES).read_to_end(&mut buf);
-                let text = String::from_utf8_lossy(&buf).trim().to_owned();
-                let reason = if text.is_empty() {
-                    REASON_OFF.to_owned()
-                } else {
-                    text
-                };
+                let reason = serde_json::from_slice::<Value>(&buf)
+                    .ok()
+                    .and_then(|v| {
+                        v.get("reason")
+                            .and_then(Value::as_str)
+                            .map(parse_reason_code)
+                    })
+                    .unwrap_or(REASON_OFF);
                 StickyOffState::Off(reason)
             }
             Err(Errno::ENOENT) => StickyOffState::Clear,
-            Err(_) => StickyOffState::Off("off-unreadable".to_owned()),
+            Err(_) => StickyOffState::Off(REASON_OFF),
         }
     }
 
@@ -402,16 +505,22 @@ impl Settings {
         Ok(())
     }
 
-    /// Writes the sticky `<state_dir>/off` file (mode 0600). Survives restarts and recreates.
+    /// Writes the sticky `<state_dir>/off` file in the unified JSON format
+    /// `{"v":1,"reason":"<code>","at":<epoch-ms>}` (F6). Persistence across container recreates
+    /// requires mounting `NOEVIA_OWNER_LOOP_STATE_DIR` on a dedicated named volume outside
+    /// `UI_DATA_DIR` / backups (F1).
     pub fn set_sticky_off(&self, reason: &str) -> Result<(), String> {
         let dir = self.ensure_state_dir()?;
-        let clean = reason.trim();
-        let line = if clean.is_empty() {
-            format!("{REASON_OFF}\n")
-        } else {
-            format!("{clean}\n")
-        };
-        Self::write_private_file_atomic(dir, "off", line.as_bytes())
+        let code = parse_reason_code(reason);
+        let payload = json!({
+            "v": 1,
+            "reason": code,
+            "at": identity::now_ms(),
+        });
+        let mut bytes =
+            serde_json::to_vec(&payload).map_err(|e| format!("cannot encode off file: {e}"))?;
+        bytes.push(b'\n');
+        Self::write_private_file_atomic(dir, "off", &bytes)
     }
 
     /// Removes the sticky `<state_dir>/off` file. Does NOT create the enable marker.
@@ -430,7 +539,7 @@ impl Settings {
         }
     }
 
-    /// Writes the positive `<state_dir>/enabled` marker (mode 0600).
+    /// Writes the positive `<state_dir>/enabled` marker (mode 0600 hygiene).
     pub fn create_enable_marker(&self, admin_id: &str) -> Result<(), String> {
         let dir = self.ensure_state_dir()?;
         let payload = json!({
@@ -490,8 +599,14 @@ fn effective_block_reason(
     if !settings.enabled_switch {
         return Some(REASON_DISABLED);
     }
+    if settings.state_dir.is_none() {
+        return Some(REASON_CONFIG);
+    }
     if settings.code_spawn_mode {
         return Some(REASON_UNTRUSTED_PROCESS);
+    }
+    if !settings.has_secret() {
+        return Some(REASON_SECRET);
     }
     if settings.check_sticky_off().is_off() {
         return Some(REASON_OFF);
@@ -501,9 +616,6 @@ fn effective_block_reason(
     }
     if !owner_is_active_admin {
         return Some(REASON_ACCOUNT);
-    }
-    if !settings.has_secret() {
-        return Some(REASON_SECRET);
     }
     None
 }
@@ -570,6 +682,7 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
                 &json!({
                     "ok": true,
                     "switchEnabled": settings.enabled_switch,
+                    "stateDirConfigured": settings.state_dir.is_some(),
                     "enableMarker": marker,
                     "stickyOff": sticky.is_off(),
                     "stickyOffReason": sticky.reason(),
@@ -588,6 +701,13 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
                 return reply::json(
                     StatusCode::CONFLICT,
                     &json!({ "ok": false, "reason": REASON_DISABLED }),
+                    true,
+                );
+            }
+            if settings.state_dir.is_none() {
+                return reply::json(
+                    StatusCode::CONFLICT,
+                    &json!({ "ok": false, "reason": REASON_CONFIG }),
                     true,
                 );
             }
@@ -656,6 +776,13 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
             }
         }
         (Method::POST, "/disable") => {
+            if settings.state_dir.is_none() {
+                return reply::json(
+                    StatusCode::CONFLICT,
+                    &json!({ "ok": false, "reason": REASON_CONFIG }),
+                    true,
+                );
+            }
             let s_clone = settings.clone();
             let res = tokio::task::spawn_blocking(move || {
                 let _ = s_clone.remove_enable_marker();
@@ -681,6 +808,13 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
             }
         }
         (Method::POST, "/clear-off") => {
+            if settings.state_dir.is_none() {
+                return reply::json(
+                    StatusCode::CONFLICT,
+                    &json!({ "ok": false, "reason": REASON_CONFIG }),
+                    true,
+                );
+            }
             let s_clone = settings.clone();
             let res = tokio::task::spawn_blocking(move || s_clone.clear_sticky_off()).await;
             match res {
@@ -750,13 +884,33 @@ mod tests {
     }
 
     #[test]
+    fn is_internal_path_matches_normalized_and_encoded_variants() {
+        for p in [
+            "/internal/owner-loop",
+            "/internal/owner-loop/turn",
+            "/internal/owner-loop/turn/",
+            "//internal/owner-loop/turn",
+            "/internal/owner-loop/../owner-loop/turn",
+            "/internal/%6Fwner-loop/turn",
+            "/internal%2Fowner-loop/turn",
+            "/internal/owner-loop/%74urn",
+        ] {
+            assert!(is_internal_path(p), "must match internal path: {p}");
+        }
+        assert!(!is_internal_path("/api/admin/agents/owner-loop/status"));
+        assert!(!is_internal_path("/internal/chat/turn"));
+    }
+
+    #[test]
     fn strict_switch_defaults_off_and_rejects_bad_values() {
         let off = Settings::from_lookup(&env_map(&[]), None).unwrap();
         assert!(!off.enabled_switch);
+        assert!(off.state_dir.is_none(), "no default state dir when unset");
         let zero = Settings::from_lookup(&env_map(&[(SWITCH_ENV, "0")]), None).unwrap();
         assert!(!zero.enabled_switch);
         let on = Settings::from_lookup(&env_map(&[(SWITCH_ENV, "1")]), None).unwrap();
         assert!(on.enabled_switch);
+        assert!(on.state_dir.is_none(), "no default state dir when unset");
         for bad in ["true", "yes", "2", "on"] {
             assert!(
                 Settings::from_lookup(&env_map(&[(SWITCH_ENV, bad)]), None).is_err(),
@@ -799,7 +953,6 @@ mod tests {
         assert!(s_inside.check_sticky_off().is_off());
         assert!(s_inside.create_enable_marker("u1").is_err());
 
-        // Relative path also refused.
         let s_rel = Settings::from_lookup(
             &env_map(&[(SWITCH_ENV, "1"), (STATE_DIR_ENV, "relative/state")]),
             None,
@@ -810,7 +963,7 @@ mod tests {
     }
 
     #[test]
-    fn sticky_off_survives_restart_and_symlinks_fail_closed() {
+    fn sticky_off_uses_unified_json_maps_free_text_and_symlinks_fail_closed() {
         let dir = tempfile::tempdir().unwrap();
         let data_dir = dir.path().join("ui-data");
         let state_dir = dir.path().join("owner-loop-state");
@@ -837,8 +990,15 @@ mod tests {
             & 0o777;
         assert_eq!(mode, 0o600);
 
-        // Set sticky off and simulate full restart / recreate with a fresh Settings instance.
+        // Unified JSON format written by Rust and readable by both front and Core (F6).
         s1.set_sticky_off("account").unwrap();
+        let raw_json: Value =
+            serde_json::from_str(&fs::read_to_string(state_dir.join("off")).unwrap()).unwrap();
+        assert_eq!(raw_json["v"], 1);
+        assert_eq!(raw_json["reason"], "account");
+        assert!(raw_json["at"].is_i64());
+
+        // Simulate restart with fresh Settings on the same volume path.
         let s2 = Settings::from_lookup(
             &env_map(&[
                 (SWITCH_ENV, "1"),
@@ -848,10 +1008,11 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(
-            s2.check_sticky_off(),
-            StickyOffState::Off("account".to_owned())
-        );
+        assert_eq!(s2.check_sticky_off(), StickyOffState::Off("account"));
+
+        // Arbitrary free text in `off` MUST map to closed enum "off" (never echoed — F6).
+        fs::write(state_dir.join("off"), "free text from rogue writer\n").unwrap();
+        assert_eq!(s2.check_sticky_off(), StickyOffState::Off(REASON_OFF));
 
         // Clear sticky off.
         s2.clear_sticky_off().unwrap();
@@ -861,10 +1022,10 @@ mod tests {
         let target = dir.path().join("other");
         fs::write(&target, "hi").unwrap();
         std::os::unix::fs::symlink(&target, state_dir.join("off")).unwrap();
-        assert!(s2.check_sticky_off().is_off());
+        assert_eq!(s2.check_sticky_off(), StickyOffState::Off(REASON_OFF));
         fs::remove_file(state_dir.join("off")).unwrap();
 
-        // Loose mode on `enabled` (0644) MUST be rejected.
+        // Loose mode on `enabled` (0644) fails hygiene check.
         fs::set_permissions(state_dir.join("enabled"), fs::Permissions::from_mode(0o644)).unwrap();
         assert!(!s2.check_enable_marker());
     }
@@ -872,13 +1033,11 @@ mod tests {
     #[test]
     fn resolve_loop_secret_uses_fd_only_and_closes_it() {
         let _guard = FD_LOCK.lock().unwrap();
-        // Env var alone is ignored (no env fallback!).
         assert!(
             resolve_loop_secret_from_fd(&env_map(&[(OWNER_LOOP_SECRET_ENV, VALID_SECRET)]))
                 .unwrap()
                 .is_none()
         );
-        // Valid pipe FD is read once and closed.
         let (r_fd, w_fd) = nix::unistd::pipe().unwrap();
         {
             let mut w = File::from(w_fd);
@@ -893,17 +1052,21 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(secret.as_str(), VALID_SECRET);
-        // FD must already be closed.
         assert!(nix::unistd::close(raw).is_err());
     }
 
     #[test]
-    fn debug_impl_redacts_secret() {
+    fn debug_impl_redacts_secret_and_clone_shares_arc() {
         let s = Settings::from_lookup(
             &env_map(&[(SWITCH_ENV, "1")]),
             Some(Zeroizing::new(VALID_SECRET.to_owned())),
         )
         .unwrap();
+        let s_clone = s.clone();
+        assert!(Arc::ptr_eq(
+            s.secret.as_ref().unwrap(),
+            s_clone.secret.as_ref().unwrap()
+        ));
         let rendered = format!("{s:?}");
         assert!(
             !rendered.contains(VALID_SECRET),

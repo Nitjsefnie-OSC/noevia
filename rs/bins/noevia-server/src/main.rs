@@ -264,6 +264,8 @@ fn main() -> ExitCode {
     // sbstndalton/noevia#4174: consume and close NOEVIA_PROJECT_STORE_TOKEN_FD (or _FILE) at
     // process start before spawning any Tokio worker threads or child processes, and remove all
     // store-token env keys while single-threaded so no child process inherits NOEVIA_PROJECT_STORE_TOKEN_FD.
+    let raw_store_fd = std::env::var(noevia_server::store_token::STORE_TOKEN_FD_ENV).ok();
+    let raw_loop_fd = std::env::var(noevia_server::owner_loop::OWNER_LOOP_SECRET_FD_ENV).ok();
     let preloaded_store_token =
         match noevia_server::store_token::resolve_store_token(&|k| std::env::var(k).ok()) {
             Ok(token) => token,
@@ -288,6 +290,60 @@ fn main() -> ExitCode {
     std::env::remove_var(noevia_server::owner_loop::OWNER_LOOP_SECRET_FD_ENV);
     std::env::remove_var(noevia_server::owner_loop::OWNER_LOOP_SECRET_FILE_ENV);
     std::env::remove_var(noevia_server::owner_loop::OWNER_LOOP_SECRET_ENV);
+    // Pre-network self-check used by AT-3/AT-46 tests to prove from inside the hardened binary
+    // that both inherited FDs are closed and env keys scrubbed, without ever printing secret bytes.
+    if command.as_deref() == Some(OsStr::new("--check-secret-handoff")) {
+        let fd_is_closed = |raw: &Option<String>| -> &'static str {
+            let Some(s) = raw.as_deref().filter(|v| !v.is_empty()) else {
+                return "none";
+            };
+            #[cfg(target_os = "linux")]
+            let fd_path = format!("/proc/self/fd/{s}");
+            #[cfg(not(target_os = "linux"))]
+            let fd_path = format!("/dev/fd/{s}");
+            if std::fs::symlink_metadata(&fd_path).is_err() {
+                "1"
+            } else {
+                "0"
+            }
+        };
+        #[cfg(unix)]
+        let rlimit_core = {
+            let lim = rustix::process::getrlimit(rustix::process::Resource::Core);
+            format!("{}/{}", lim.current.unwrap_or(u64::MAX), lim.maximum.unwrap_or(u64::MAX))
+        };
+        #[cfg(not(unix))]
+        let rlimit_core = "n/a".to_owned();
+        #[cfg(target_os = "linux")]
+        let dumpable = match rustix::process::dumpable_behavior() {
+            Ok(rustix::process::DumpableBehavior::NotDumpable) => "0",
+            Ok(_) => "1",
+            Err(_) => "err",
+        };
+        #[cfg(not(target_os = "linux"))]
+        let dumpable = "n/a";
+        let env_loop_scrubbed = std::env::var_os(noevia_server::owner_loop::OWNER_LOOP_SECRET_FD_ENV).is_none()
+            && std::env::var_os(noevia_server::owner_loop::OWNER_LOOP_SECRET_ENV).is_none()
+            && std::env::var_os(noevia_server::owner_loop::OWNER_LOOP_SECRET_FILE_ENV).is_none();
+        let mut stdout = io::stdout().lock();
+        let res = writeln!(
+            stdout,
+            "rlimit_core={rlimit_core}
+dumpable={dumpable}
+store_loaded={}
+store_fd_closed={}
+loop_loaded={}
+loop_fd_closed={}
+loop_env_scrubbed={}",
+            u8::from(preloaded_store_token.is_some()),
+            fd_is_closed(&raw_store_fd),
+            u8::from(preloaded_loop_secret.is_some()),
+            fd_is_closed(&raw_loop_fd),
+            u8::from(env_loop_scrubbed),
+        )
+        .and_then(|()| stdout.flush());
+        return if res.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+    }
     match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
