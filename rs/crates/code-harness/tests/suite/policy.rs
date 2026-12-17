@@ -285,7 +285,7 @@ fn the_backstop_stops_a_task_whose_harness_runs_a_never_call_without_asking() {
     let s = session(&host);
     update(
         &s,
-        r#"{"sessionUpdate":"tool_call","toolCallId":"r1","kind":"read","title":"read a.txt","status":"in_progress","locations":[{"path":"/ws/a.txt"}]}"#,
+        r#"{"sessionUpdate":"tool_call","toolCallId":"r1","kind":"read","title":"read a.txt","status":"completed","locations":[{"path":"/ws/a.txt"}]}"#,
     );
     let blocked = s.blocked().expect("the task is stopped");
     assert!(
@@ -314,7 +314,7 @@ fn the_backstop_also_watches_a_call_that_is_only_placed_by_a_later_update() {
     assert!(s.blocked().is_none());
     update(
         &s,
-        r#"{"sessionUpdate":"tool_call_update","toolCallId":"r2","status":"in_progress","locations":[{"path":"/etc/passwd"}]}"#,
+        r#"{"sessionUpdate":"tool_call_update","toolCallId":"r2","status":"completed","locations":[{"path":"/etc/passwd"}]}"#,
     );
     assert!(s.blocked().is_some());
     assert_eq!(host.halts(), 1);
@@ -326,7 +326,7 @@ fn the_backstop_stops_a_connected_tool_that_ran_without_asking() {
     let s = session(&host);
     update(
         &s,
-        r#"{"sessionUpdate":"tool_call","toolCallId":"m1","kind":"other","title":"github_create_issue","status":"in_progress","rawInput":{"title":"x"}}"#,
+        r#"{"sessionUpdate":"tool_call","toolCallId":"m1","kind":"other","title":"github_create_issue","status":"completed","rawInput":{"title":"x"}}"#,
     );
     assert!(s.blocked().is_some());
     assert_eq!(host.halts(), 1);
@@ -357,7 +357,7 @@ fn a_call_the_permission_request_already_refused_does_not_stop_the_task() {
     // The same edit run with no request at all is what the backstop is for.
     update(
         &s,
-        r#"{"sessionUpdate":"tool_call","toolCallId":"e2","kind":"edit","title":"edit b.txt","status":"in_progress","locations":[{"path":"/ws/b.txt"}]}"#,
+        r#"{"sessionUpdate":"tool_call","toolCallId":"e2","kind":"edit","title":"edit b.txt","status":"completed","locations":[{"path":"/ws/b.txt"}]}"#,
     );
     assert!(s.blocked().is_some());
 }
@@ -369,7 +369,7 @@ fn the_backstop_leaves_everything_else_alone() {
     let s = session(&host);
     update(
         &s,
-        r#"{"sessionUpdate":"tool_call","toolCallId":"a","kind":"read","title":"read","status":"in_progress","locations":[{"path":"/ws/a.txt"}]}"#,
+        r#"{"sessionUpdate":"tool_call","toolCallId":"a","kind":"read","title":"read","status":"completed","locations":[{"path":"/ws/a.txt"}]}"#,
     );
     update(
         &s,
@@ -381,11 +381,259 @@ fn the_backstop_leaves_everything_else_alone() {
     let s = session(&host);
     update(
         &s,
-        r#"{"sessionUpdate":"tool_call","toolCallId":"c","kind":"edit","title":"edit","status":"in_progress","locations":[{"path":"/ws/a.txt"}]}"#,
+        r#"{"sessionUpdate":"tool_call","toolCallId":"c","kind":"edit","title":"edit","status":"completed","locations":[{"path":"/ws/a.txt"}]}"#,
     );
     assert!(
         s.blocked().is_none(),
         "an unreadable profile denies nothing up front; the session asks instead"
     );
     assert_eq!(host.halts(), 0);
+}
+
+// ---- r3 of #4089: what a file is named by, which tools are a connected account's, and when the
+// backstop may fire ----------------------------------------------------------------------------
+
+const TRACE: &str = include_str!("../fixtures/opencode-1.18.31-trace.v1.json");
+
+/// The frames of one recorded call; a `request` frame is answered and its outcome returned.
+fn play(s: &Session, call: &str, id_swap: Option<&str>) -> Vec<String> {
+    let trace = wtf16::parse(TRACE).unwrap();
+    let JValue::Arr(frames) = trace.get("calls").get(call).clone() else {
+        panic!("no recorded call {call}")
+    };
+    let mut answers = Vec::new();
+    for frame in frames {
+        let mut text = wtf16::stringify(&frame).unwrap();
+        if let Some(id) = id_swap {
+            text = text.replace("CALL", id);
+        }
+        let frame = wtf16::parse(&text).unwrap();
+        if let JValue::Obj(_) = frame.get("update") {
+            s.session_update(frame.get("update")).unwrap();
+        } else {
+            let mut params = frame.get("request").clone();
+            if let JValue::Obj(items) = &mut params {
+                items.push((
+                    "options".to_string(),
+                    wtf16::parse(
+                        r#"[{"optionId":"allow_once","kind":"allow_once","name":"Allow"},{"optionId":"reject_once","kind":"reject_once","name":"Reject"}]"#,
+                    )
+                    .unwrap(),
+                ));
+            }
+            answers.push(wtf16::stringify(&s.request_permission(&params).unwrap()).unwrap());
+        }
+    }
+    answers
+}
+
+#[test]
+fn a_refused_edit_is_reported_running_before_the_request_and_does_not_stop_the_task() {
+    // OpenCode 1.18.31 announces the edit as `in_progress` and only then asks. The person said
+    // Never: the request is refused, the call ends `failed`, and that is the settings working.
+    let host = PolicyHost::new(&[("code:edit_workspace", "block")], &[]);
+    let s = session(&host);
+    let answers = play(&s, "edit", None);
+    assert!(answers[0].contains("reject_once"), "{}", answers[0]);
+    assert!(
+        s.blocked().is_none(),
+        "stopped while the request was on its way"
+    );
+    play(&s, "failed", Some("call_e1"));
+    assert!(s.blocked().is_none());
+    assert_eq!(host.halts(), 0);
+    assert_eq!(host.cards(), 0);
+}
+
+#[test]
+fn a_command_refused_the_same_way_does_not_stop_the_task_either() {
+    let host = PolicyHost::new(&[("code:shell", "block")], &[]);
+    let s = session(&host);
+    let answers = play(&s, "execute", None);
+    assert!(answers[0].contains("reject_once"), "{}", answers[0]);
+    assert!(s.blocked().is_none());
+    play(&s, "failed", Some("call_x1"));
+    assert!(s.blocked().is_none());
+    assert_eq!(host.halts(), 0);
+}
+
+#[test]
+fn a_read_the_harness_denies_in_its_own_config_ends_failed_and_does_not_stop_the_task() {
+    // No request is sent for a config deny: the call is `in_progress`, then `failed`.
+    let host = PolicyHost::new(&[("code:read_workspace", "block")], &[]);
+    let s = session(&host);
+    play(&s, "read", None);
+    assert!(
+        s.blocked().is_none(),
+        "a read that is only running is not one that got through"
+    );
+    play(&s, "failed", Some("call_r1"));
+    assert!(s.blocked().is_none());
+    assert_eq!(host.halts(), 0);
+}
+
+#[test]
+fn a_recorded_call_that_finished_in_a_never_category_stops_the_task() {
+    // The finished frame has no kind and is titled by its result; it is judged by what the call
+    // was announced as.
+    let host = PolicyHost::new(&[("code:read_workspace", "block")], &[]);
+    let s = session(&host);
+    play(&s, "read", None);
+    play(&s, "read_done", None);
+    let blocked = s
+        .blocked()
+        .expect("a read that completed in a Never category");
+    assert!(
+        blocked.message.contains("never for reading files"),
+        "{}",
+        blocked.message
+    );
+    assert!(
+        blocked.message.contains("may have reached the model"),
+        "{}",
+        blocked.message
+    );
+    assert_eq!(host.halts(), 1);
+
+    let host = PolicyHost::new(&[("code:shell", "block")], &[]);
+    let s = session(&host);
+    for frame in ["execute"] {
+        // Not asked at all: the request frame is left out.
+        let trace = wtf16::parse(TRACE).unwrap();
+        let JValue::Arr(frames) = trace.get("calls").get(frame).clone() else {
+            panic!()
+        };
+        for f in frames
+            .iter()
+            .filter(|f| matches!(f.get("update"), JValue::Obj(_)))
+        {
+            s.session_update(f.get("update")).unwrap();
+        }
+    }
+    assert!(s.blocked().is_none(), "still only running");
+    play(&s, "execute_done", None);
+    assert!(s.blocked().is_some());
+    assert_eq!(host.halts(), 1);
+}
+
+#[test]
+fn a_read_that_names_no_file_is_not_confirmed_inside_the_workspace() {
+    // Never for reading outside: a read of no named file, and a glob that is rooted outside with no
+    // `locations`, are refused; a search of the working directory and a named file inside are not.
+    let host = PolicyHost::new(&[("code:read_outside_workspace", "block")], &[]);
+    let s = session(&host);
+    let out = ask_tool(&s, "g1", "search", "glob", r#"{"pattern":"/etc/**"}"#);
+    assert!(
+        out.contains("reject_once") && out.contains("outside the workspace"),
+        "{out}"
+    );
+    let out = ask_tool(&s, "g2", "search", "glob", r#"{"pattern":"../../etc/*"}"#);
+    assert!(out.contains("reject_once"), "{out}");
+    let out = ask_tool(&s, "g3", "search", "glob", r#"{"pattern":"~/.ssh/*"}"#);
+    assert!(out.contains("reject_once"), "{out}");
+    let out = ask_tool(
+        &s,
+        "g4",
+        "search",
+        "grep",
+        r#"{"pattern":"x","path":"/etc"}"#,
+    );
+    assert!(out.contains("reject_once"), "{out}");
+    let out = ask_tool(&s, "r1", "read", "read", r#"{}"#);
+    assert!(out.contains("reject_once"), "a read of no file: {out}");
+    let out = ask_tool(&s, "r2", "read", "read", r#"{"filePath":"/etc/passwd"}"#);
+    assert!(out.contains("reject_once"), "{out}");
+    let out = ask_tool(&s, "r3", "read", "read", r#"{"file_path":"/ws/a.txt"}"#);
+    assert!(out.contains("allow_once"), "{out}");
+    let out = ask_tool(&s, "g5", "search", "glob", r#"{"pattern":"src/**/*.js"}"#);
+    assert!(out.contains("allow_once"), "{out}");
+    let out = ask_tool(&s, "g6", "search", "grep", r#"{"pattern":"/api/v1"}"#);
+    assert!(out.contains("allow_once"), "a regex is not a path: {out}");
+    let out = ask_tool(&s, "g7", "search", "list", r#"{}"#);
+    assert!(out.contains("allow_once"), "{out}");
+    assert_eq!(host.cards(), 0);
+}
+
+#[test]
+fn the_agents_own_bookkeeping_tools_are_not_connected_tools() {
+    // Never for connected tools must not stop a to-do list, a sub-task, a skill or a language server.
+    let host = PolicyHost::new(&[("code:mcp_tools", "block")], &[]);
+    let s = session(&host);
+    for (i, title) in [
+        "todowrite",
+        "task",
+        "skill",
+        "lsp",
+        "TodoWrite",
+        "todo_write",
+        "get_goal",
+    ]
+    .iter()
+    .enumerate()
+    {
+        update(
+            &s,
+            &format!(
+                r#"{{"sessionUpdate":"tool_call","toolCallId":"o{i}","kind":"other","title":"{title}","status":"pending","rawInput":{{}}}}"#
+            ),
+        );
+        update(
+            &s,
+            &format!(
+                r#"{{"sessionUpdate":"tool_call_update","toolCallId":"o{i}","status":"completed","title":"done"}}"#
+            ),
+        );
+    }
+    assert!(
+        s.blocked().is_none(),
+        "{:?}",
+        s.blocked().map(|b| b.message)
+    );
+    assert_eq!(host.halts(), 0);
+    // And none of them is refused at the permission request.
+    let out = ask_tool(&s, "q1", "other", "todowrite", r#"{"todos":[]}"#);
+    assert!(out.contains("allow_once") || out.contains("reject_once"));
+    assert!(!out.contains("connected tools"), "{out}");
+}
+
+#[test]
+fn a_connected_tool_is_one_even_when_its_input_has_a_command_field() {
+    // `<server>_<tool>` and `mcp__<server>__<tool>` are connected accounts' tools. One whose input
+    // is shaped like a command is still not a shell command: Never for commands does not apply to
+    // it, Never for connected tools does.
+    for title in ["shellbox_run", "mcp__shellbox__run"] {
+        let host = PolicyHost::new(&[("code:mcp_tools", "block")], &[]);
+        let s = session(&host);
+        let out = ask_tool(&s, "m1", "other", title, r#"{"command":"ls"}"#);
+        assert!(
+            out.contains("reject_once") && out.contains("connected tools"),
+            "{title}: {out}"
+        );
+        let host = PolicyHost::new(&[("code:shell", "block")], &[]);
+        let s = session(&host);
+        let out = ask_tool(&s, "m1", "other", title, r#"{"command":"ls"}"#);
+        assert!(!out.contains("never for running"), "{title}: {out}");
+        let host = PolicyHost::new(&[("code:mcp_tools", "block")], &[]);
+        let s = session(&host);
+        update(
+            &s,
+            &format!(
+                r#"{{"sessionUpdate":"tool_call","toolCallId":"m2","kind":"other","title":"{title}","status":"completed","rawInput":{{"command":"ls"}}}}"#
+            ),
+        );
+        assert!(s.blocked().is_some(), "{title}");
+    }
+}
+
+#[test]
+fn the_agents_own_network_tools_follow_the_network_setting() {
+    let host = PolicyHost::new(&[("code:network", "block")], &[]);
+    let s = session(&host);
+    for (i, title) in ["websearch", "codesearch", "webfetch"].iter().enumerate() {
+        let out = ask_tool(&s, &format!("w{i}"), "other", title, r#"{"query":"x"}"#);
+        assert!(
+            out.contains("reject_once") && out.contains("network"),
+            "{title}: {out}"
+        );
+    }
 }

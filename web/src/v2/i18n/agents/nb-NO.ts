@@ -117,7 +117,7 @@ export const NB_NO_AGENTS: Record<AgentsKey, string> = {
   "agents.harness.reason.disabled": "En administrator har slått den av.",
   "agents.harness.reason.unknown": "Den kan ikke brukes på denne serveren akkurat nå.",
   "agents.policy.title": "Hva agenter kan gjøre",
-  "agents.policy.hint": "Alltid kjører uten å spørre, Spør viser deg først et kort, Aldri blokkerer det. Gjør en agent likevel noe du har satt til Aldri uten å spørre, stoppes oppgaven.",
+  "agents.policy.hint": "Alltid kjører uten å spørre, Spør viser deg først et kort, Aldri blokkerer det. Aldri settes også i hver agents egne innstillinger der de tillater det. Gjør en agent likevel noe du har satt til Aldri uten å spørre, stoppes oppgaven, men det kan allerede ha skjedd, og det agenten har lest kan ha nådd modellen.",
   "agents.policy.loading": "Laster tillatelser…",
   "agents.policy.missing": "Tillatelser er ikke tilgjengelige på denne serveren.",
   "agents.policy.failed": "Tillatelsene ble ikke lastet.",

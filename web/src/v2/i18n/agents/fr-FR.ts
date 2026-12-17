@@ -117,7 +117,7 @@ export const FR_FR_AGENTS: Record<AgentsKey, string> = {
   "agents.harness.reason.disabled": "Un administrateur l’a désactivé.",
   "agents.harness.reason.unknown": "Il ne peut pas être utilisé sur ce serveur pour le moment.",
   "agents.policy.title": "Ce que les agents peuvent faire",
-  "agents.policy.hint": "Toujours s’exécute sans demander, Demander vous montre d’abord une carte, Jamais le bloque. Si un agent fait malgré tout sans demander une chose réglée sur Jamais, la tâche est arrêtée.",
+  "agents.policy.hint": "Toujours s’exécute sans demander, Demander vous montre d’abord une carte, Jamais le bloque. Jamais est aussi réglé dans les paramètres propres à chaque agent lorsqu’ils le permettent. Si un agent fait malgré tout sans demander une chose réglée sur Jamais, la tâche est arrêtée, mais cela a pu déjà se produire et ce que l’agent a lu a pu parvenir au modèle.",
   "agents.policy.loading": "Chargement des autorisations…",
   "agents.policy.missing": "Les autorisations ne sont pas disponibles sur ce serveur.",
   "agents.policy.failed": "Les autorisations ne se sont pas chargées.",

@@ -117,7 +117,7 @@ export const SV_SE_AGENTS: Record<AgentsKey, string> = {
   "agents.harness.reason.disabled": "En administratör har stängt av den.",
   "agents.harness.reason.unknown": "Den kan inte användas på den här servern just nu.",
   "agents.policy.title": "Vad agenter får göra",
-  "agents.policy.hint": "Alltid körs utan att fråga, Fråga visar först ett kort, Aldrig blockerar det. Gör en agent ändå något du satt till Aldrig utan att fråga, stoppas uppgiften.",
+  "agents.policy.hint": "Alltid körs utan att fråga, Fråga visar först ett kort, Aldrig blockerar det. Aldrig ställs också in i varje agents egna inställningar där de tillåter det. Gör en agent ändå något du satt till Aldrig utan att fråga, stoppas uppgiften, men det kan redan ha hänt, och det agenten läst kan ha nått modellen.",
   "agents.policy.loading": "Läser in behörigheter…",
   "agents.policy.missing": "Behörigheter är inte tillgängliga på den här servern.",
   "agents.policy.failed": "Behörigheterna lästes inte in.",

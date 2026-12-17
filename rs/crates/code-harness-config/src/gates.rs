@@ -118,3 +118,26 @@ export function apply(ctx) {
   }, { prepend: true });
 }
 "#;
+
+/// [`DSH_GATE`] with the reads the person set to Never made to ask (#4089). A tool that is not in
+/// the no-ask list returns `ask`, which the harness sends to noevia as a permission request, and
+/// noevia refuses a call in a Never category there without a card. So when `read_workspace` or
+/// `read_outside_workspace` is Never, the four read tools (`read`, `read_image`, `glob`, `grep`)
+/// leave the no-ask list and every read is judged by the session: a read inside the workspace by
+/// `read_workspace`, one outside it by `read_outside_workspace`. Nothing denied: [`DSH_GATE`] itself.
+pub fn dsh_gate_for(denied: &[&str]) -> String {
+    if !denied.contains(&"read_workspace") && !denied.contains(&"read_outside_workspace") {
+        return DSH_GATE.to_owned();
+    }
+    DSH_GATE
+        .replacen(
+            "const NO_ASK = new Set([\"read\",\"read_image\",\"glob\",\"grep\",\"todo_write\",\"get_goal\"]);",
+            "const NO_ASK = new Set([\"todo_write\",\"get_goal\"]);",
+            1,
+        )
+        .replacen(
+            "every DeepSeek Harness tool that is not a plain read asks",
+            "every DeepSeek Harness tool asks (the person set reading to Never, so reads are judged too)",
+            1,
+        )
+}

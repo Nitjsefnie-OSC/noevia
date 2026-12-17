@@ -167,6 +167,7 @@ impl Approvals for Scripted {
 fn sandbox(
     script: Vec<JValue>,
     on_cancel: Box<dyn Fn() + Send>,
+    pinned: Arc<Mutex<String>>,
 ) -> (u16, std::thread::JoinHandle<Vec<String>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -183,6 +184,16 @@ fn sandbox(
                 let mut l = String::new();
                 reader.read_line(&mut l).unwrap();
                 lines.push(l.strip_suffix('\n').unwrap_or(&l).to_string());
+                // The first line says where the agent starts: the config pinned for it is there now.
+                if lines.len() == 1 {
+                    let cwd = wtf16::parse(&lines[0])
+                        .ok()
+                        .and_then(|v| v.get("cwd").as_str().map(str::to_string));
+                    if let Some(cwd) = cwd {
+                        let file = Path::new(&cwd).join("opencode.json");
+                        *pinned.lock().unwrap() = fs::read_to_string(file).unwrap_or_default();
+                    }
+                }
             } else if let Some(chunk) = step.get("send").as_str() {
                 std::thread::sleep(Duration::from_millis(5));
                 writer.write_all(chunk.as_bytes()).unwrap();
@@ -268,6 +279,46 @@ fn the_persons_profile_reaches_the_task_session() {
     assert_eq!(asked.len(), 1, "an unreadable profile still asks");
 }
 
+/// #4089: what a person set to Never reaches the harness itself: the `opencode.json` written for
+/// the task denies it, and so does the permission list the agent is sent when the session opens;
+/// with nothing set to Never both still only ask about edits, commands and fetches.
+#[test]
+fn a_never_reaches_the_files_the_harness_is_given() {
+    use code_actions::policy::{Known, Profile};
+    let f = wtf16::parse(&fs::read_to_string(FIXTURE).unwrap()).unwrap();
+    let sc = f.get("scenarios").get("completes");
+    let run = |rows: &'static [(&'static str, &'static str)]| {
+        let seen = Mutex::new(Vec::new());
+        let lookup: code_harness::executor::PolicyLookup =
+            Arc::new(move || Known::Profile(Profile::from_rows(rows.iter().copied())));
+        replay_capturing(&f, "completes", sc, Some(lookup), &seen);
+        seen.into_inner().unwrap()
+    };
+    let never = run(&[
+        ("code:shell", "block"),
+        ("code:read_workspace", "block"),
+        ("code:network", "block"),
+    ]);
+    let (sent, pinned) = (&never[0], &never[1]);
+    for denied in [
+        "\"bash\":\"deny\"",
+        "\"read\":\"deny\"",
+        "\"webfetch\":\"deny\"",
+    ] {
+        assert!(
+            pinned.replace([' ', '\n'], "").contains(denied),
+            "{denied} is not in the pinned opencode.json: {pinned}"
+        );
+        assert!(
+            sent.contains(denied),
+            "{denied} is not sent to the agent: {sent}"
+        );
+    }
+    let nothing = run(&[]);
+    assert!(!nothing[1].contains("deny"), "{}", nothing[1]);
+    assert!(!nothing[0].contains("\"deny\""), "{}", nothing[0]);
+}
+
 /// One recorded run through a real executor and the fake sandbox. With `policy` `None` every
 /// answer is compared with Node's; with one, the run is only played and the cards asked returned.
 fn replay(
@@ -275,6 +326,18 @@ fn replay(
     name: &str,
     sc: &JValue,
     policy: Option<code_harness::executor::PolicyLookup>,
+) -> Vec<JValue> {
+    replay_capturing(f, name, sc, policy, &Mutex::new(Vec::new()))
+}
+
+/// [`replay`], also handing back what the harness was given: the lines the agent's side of the
+/// socket received and the `opencode.json` pinned into the task's working tree.
+fn replay_capturing(
+    f: &JValue,
+    name: &str,
+    sc: &JValue,
+    policy: Option<code_harness::executor::PolicyLookup>,
+    capture: &Mutex<Vec<String>>,
 ) -> Vec<JValue> {
     {
         eprintln!("scenario {name}");
@@ -343,10 +406,12 @@ fn replay(
         // Node's generator opens no sandbox for a task that cannot start.
         // Node's sandbox heard nothing: the run never connected, so none is opened here either.
         let connects = matches!(sc.get("sandboxLines"), JValue::Arr(l) if !l.is_empty());
+        let pinned = Arc::new(Mutex::new(String::new()));
         let sandboxed = (!script.is_empty() && connects).then(|| {
             sandbox(
                 script.clone(),
                 Box::new(move || canceller.get().unwrap().cancel(TASK).unwrap()),
+                pinned.clone(),
             )
         });
         let port = sandboxed.as_ref().map_or(9, |(p, _)| *p);
@@ -430,6 +495,9 @@ fn replay(
             .map(|(_, t)| t.join().unwrap())
             .unwrap_or_default();
         if policy.is_some() {
+            let mut seen = capture.lock().unwrap();
+            seen.push(lines.join("\n"));
+            seen.push(pinned.lock().unwrap().clone());
             return approvals.asked.lock().unwrap().clone();
         }
         // Node's recorder learns the tree only when the agent connects (`connect`'s `cwd`).

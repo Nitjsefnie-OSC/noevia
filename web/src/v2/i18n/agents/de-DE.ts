@@ -117,7 +117,7 @@ export const DE_DE_AGENTS: Record<AgentsKey, string> = {
   "agents.harness.reason.disabled": "Ein Administrator hat ihn ausgeschaltet.",
   "agents.harness.reason.unknown": "Er kann auf diesem Server gerade nicht genutzt werden.",
   "agents.policy.title": "Was Agenten dürfen",
-  "agents.policy.hint": "Immer läuft ohne Nachfrage, Fragen zeigt dir zuerst eine Karte, Nie blockiert es. Tut ein Agent trotzdem etwas, das du auf Nie gestellt hast, ohne zu fragen, wird die Aufgabe gestoppt.",
+  "agents.policy.hint": "Immer läuft ohne Nachfrage, Fragen zeigt dir zuerst eine Karte, Nie blockiert es. Nie wird außerdem in den eigenen Einstellungen jedes Agenten gesetzt, soweit er das erlaubt. Tut ein Agent trotzdem etwas, das du auf Nie gestellt hast, ohne zu fragen, wird die Aufgabe gestoppt, aber es kann schon passiert sein, und was der Agent gelesen hat, kann beim Modell angekommen sein.",
   "agents.policy.loading": "Berechtigungen werden geladen…",
   "agents.policy.missing": "Berechtigungen sind auf diesem Server nicht verfügbar.",
   "agents.policy.failed": "Berechtigungen wurden nicht geladen.",

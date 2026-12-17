@@ -766,6 +766,39 @@ the module header).
 | DeepSeek Harness | `~/.dsh/profiles/acp/{cordis.patch.yml,noevia-gate.mjs}` | inserted `tools/pre-execute` gate: every tool but plain reads returns `ask`, through dsh's fail-closed seam; approval `ask` and sandbox `workspace-write` pinned rather than read from env | one `llm-pi-ai` route → engine, key as a header | OTel upload, DeepSeek session log, web search, DeepSeek route/account, plugin manager, config editors, repository instructions and skills |
 | pi | `~/.pi/agent/{models.json,settings.json,extensions/noevia-gate.js}` | the one explicit extension: every non-read tool asks with full input and a five-minute fail-closed timeout; no UI channel, an error or anything but `true` blocks | provider `noevia`, `openai-completions` | startup network, repository context files, discovered extensions/skills/templates/themes, project trust, session persistence, install telemetry |
 
+**Never, per harness (#4089).** A person's Always / Ask / Never profile reaches a harness three ways, and
+which one applies depends on the harness and the category:
+
+1. **Its own config denies it** (the call never runs): `opencode.json` `permission` keys (OpenCode 1.18.31's
+   own schema: `read`, `edit`, `glob`, `grep`, `list`, `bash`, `external_directory`, `webfetch`, `websearch`;
+   `codesearch` is not a tool of this version); Claude Code `permissions.deny`; Qwen Code `tools.exclude`
+   (read as `permissions.deny`, names checked against 0.24.3: `read_file`, `list_directory`, `glob`,
+   `grep_search`, `edit`, `write_file`, `notebook_edit`, `run_shell_command`, `monitor`, `web_fetch`,
+   `web_search`); the pi gate and the DeepSeek gate, which both refuse in their own `tools/pre-execute` /
+   `tool_call` hook.
+2. **The harness asks, noevia refuses without a card** (the call never runs): every call the pinned config
+   makes the harness ask about reaches `session/request_permission`, where a Never is refused.
+3. **The backstop** (the call has already run): a call that `completed` in a Never category with no refused
+   request is stopped and the task ends. What it did may have taken effect and anything it read may have
+   reached the model. A call is judged only when it completes: OpenCode 1.18.31 reports a tool as `in_progress`
+   before it asks or refuses (recorded run, `cc1bc4a9f`), so a running call is not yet one that got through.
+
+| Category | OpenCode | Claude Code | Qwen Code | pi | DeepSeek |
+|---|---|---|---|---|---|
+| Read project files | own config | own config | own config | own gate | asks (gate) |
+| Edit project files | own config | own config | own config | own gate | asks (gate) |
+| Run commands | own config | own config | own config | own gate | asks (gate) |
+| Use the internet | own config | own config | own config | no such tool | asks (gate) |
+| Read outside the project | own config (`external_directory`) | asks, else backstop | asks, else backstop | own gate | asks (gate) |
+| Connected tools | backstop | own config (`mcp__*`) | backstop | no such tool | asks (gate) |
+| Install / computer use | asks, else backstop | asks, else backstop | asks, else backstop | asks, else backstop | asks, else backstop |
+
+"Asks, else backstop" means the harness asks in the pinned config, so it is refused before it runs; a call it
+runs without asking is only caught after. "Asks (gate)" is DeepSeek's gate, which answers `ask` for every tool
+except its to-do and goal bookkeeping (and, unless a read is Never, plain reads). Not measured against live
+harnesses: the Claude Code and Qwen Code rows are from their configuration and packages, not a run.
+A child a command starts with `setsid` outlives the stop (the executor guard has the same limit).
+
 **Deployment status.** pi 0.87.0 is live by the user's explicit approval (release `6300572`);
 the hardening described here is local source work until a later deployment. Claude Code, Qwen
 Code and DeepSeek Harness remain selectable pins, not installed live. Codex is refused rather than offered. Installing

@@ -117,7 +117,7 @@ export const IT_IT_AGENTS: Record<AgentsKey, string> = {
   "agents.harness.reason.disabled": "Un amministratore l’ha disattivato.",
   "agents.harness.reason.unknown": "Al momento non si può usare su questo server.",
   "agents.policy.title": "Cosa possono fare gli agenti",
-  "agents.policy.hint": "Sempre procede senza chiedere, Chiedi mostra prima una scheda, Mai lo blocca. Se un agente fa comunque senza chiedere qualcosa impostato su Mai, l’attività viene fermata.",
+  "agents.policy.hint": "Sempre procede senza chiedere, Chiedi mostra prima una scheda, Mai lo blocca. Mai viene impostato anche nelle impostazioni proprie di ogni agente, dove lo consentono. Se un agente fa comunque senza chiedere qualcosa impostato su Mai, l’attività viene fermata, ma potrebbe essere già successo e ciò che l’agente ha letto potrebbe essere arrivato al modello.",
   "agents.policy.loading": "Caricamento dei permessi…",
   "agents.policy.missing": "I permessi non sono disponibili su questo server.",
   "agents.policy.failed": "I permessi non si sono caricati.",

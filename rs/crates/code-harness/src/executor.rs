@@ -1133,11 +1133,8 @@ impl Executor {
             // code-acp refuses a missing transport in Node's words ("No coding harness ...").
             options.transport = self.deps.transport.clone();
             options.home = home.clone();
-            options.permission = Some(JValue::obj([
-                ("edit", s("ask")),
-                ("bash", s("ask")),
-                ("webfetch", s("ask")),
-            ]));
+            // What the harness is told it may ask about is the same list its config denies.
+            options.permission = Some(code_harness_config::permission_json_for(&never));
             options.harness = Some(req.harness.clone());
             options.proxy = proxy;
             options.model = chosen.clone();

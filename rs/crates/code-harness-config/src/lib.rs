@@ -20,8 +20,11 @@
 //! - [`cwd_pin_paths`]: the pinned paths that land in the working tree and must never be committed.
 //! - [`PinOptions::denied`] (#4089): the Code categories a person set to Never, which each harness is
 //!   given as its own denial where it has one (opencode `permission`, claude-code `deny`, qwen-code
-//!   `tools.exclude`, the pi gate); the deepseek profile has none, so the session's backstop stops it.
-//!   An empty list writes exactly what Node writes.
+//!   `tools.exclude`, the pi and deepseek gates). The deepseek gate answers `ask` for everything
+//!   but plain reads, so Never on commands, edits and the network is refused on the ask path, and
+//!   a Never on reading takes the reads off its no-ask list. An empty list writes exactly what Node
+//!   writes. What no harness can deny is caught by the session's backstop after the call has run
+//!   (see the coverage table in `docs/spec-agent-execution.md`).
 //!
 //! Proved against fixtures recorded from the Node module (`tools/gen-fixtures.cjs`, replayed by
 //! `tests/fixtures.rs`). Inputs are Rust strings, so the lone UTF-16 surrogates a JS string can
@@ -53,7 +56,7 @@ mod gates;
 #[cfg(unix)]
 mod write;
 
-pub use gates::{pi_gate_for, DSH_GATE, PI_GATE};
+pub use gates::{dsh_gate_for, pi_gate_for, DSH_GATE, PI_GATE};
 use js_json::JValue;
 #[cfg(unix)]
 pub use write::{
@@ -247,7 +250,11 @@ fn never(denied: &[&str], category: &str) -> bool {
 
 /// The `opencode` `permission` object with the categories the person set to Never denied
 /// (`read`, `glob`, `grep`, `list`; `external_directory`; `edit`; `bash`; `webfetch`,
-/// `websearch`). With nothing denied this is [`permission_json`].
+/// `websearch`, `codesearch`). With nothing denied this is [`permission_json`]. The keys are the
+/// pinned OpenCode 1.18.31's own permission schema (`read`, `edit`, `glob`, `grep`, `list`, `bash`,
+/// `task`, `external_directory`, `todowrite`, `question`, `webfetch`, `websearch`, `lsp`,
+/// `doom_loop`, `skill`, and any other tool name as a key of its own); `codesearch` is not a tool
+/// of 1.18.31, and is denied only so a later version's tool of that name is refused too.
 pub fn permission_json_for(denied: &[&str]) -> JValue {
     let mut items: Vec<(&str, &str)> = PERMISSION.to_vec();
     let mut set = |key: &'static str| match items.iter_mut().find(|(k, _)| *k == key) {
@@ -261,8 +268,9 @@ pub fn permission_json_for(denied: &[&str]) -> JValue {
         set("bash");
     }
     if never(denied, "network") {
-        set("webfetch");
-        set("websearch");
+        for key in ["webfetch", "websearch", "codesearch"] {
+            set(key);
+        }
     }
     if never(denied, "read_workspace") {
         for key in ["read", "glob", "grep", "list"] {
@@ -293,26 +301,27 @@ fn claude_denials(denied: &[&str]) -> Vec<&'static str> {
     out
 }
 
-/// The qwen-code tool names (`tools.exclude`) a Never category is excluded as.
+/// The qwen-code tool names (`tools.exclude`) a Never category is excluded as, checked against the
+/// pinned Qwen Code 0.24.3 package: the names are `ToolNames` in `chunks/chunk-RSWOFJBY.js:12-50`
+/// (`read_file`, `list_directory`, `glob`, `grep_search`, `edit`, `write_file`, `notebook_edit`,
+/// `run_shell_command`, `monitor`, `web_fetch`, `web_search`). The old grep name `search_file_content` is
+/// only a legacy alias (`ToolNamesMigration`, `chunk-RSWOFJBY.js:155`), `read_many_files` and
+/// `google_web_search` are not tools of this version. `tools.exclude` is read as `permissions.deny`
+/// rules (`migrateLegacyPermissions`, `chunks/chunk-EVNJAS37.js:1248`), which match a tool by its
+/// canonical name and aliases (`chunks/chunk-LWQKWO5I.js:146962`).
 fn qwen_exclusions(denied: &[&str]) -> Vec<&'static str> {
     let mut out = Vec::new();
     if never(denied, "read_workspace") {
-        out.extend([
-            "read_file",
-            "read_many_files",
-            "list_directory",
-            "glob",
-            "search_file_content",
-        ]);
+        out.extend(["read_file", "list_directory", "glob", "grep_search"]);
     }
     if never(denied, "edit_workspace") {
-        out.extend(["edit", "write_file"]);
+        out.extend(["edit", "write_file", "notebook_edit"]);
     }
     if never(denied, "shell") {
-        out.push("run_shell_command");
+        out.extend(["run_shell_command", "monitor"]);
     }
     if never(denied, "network") {
-        out.extend(["web_fetch", "web_search", "google_web_search"]);
+        out.extend(["web_fetch", "web_search"]);
     }
     out
 }
@@ -785,7 +794,7 @@ pub fn pin_files_for(o: &PinOptions<'_>) -> Result<Pinned, Refusal> {
                     file(
                         Base::Home,
                         ".dsh/profiles/acp/noevia-gate.mjs",
-                        DSH_GATE.to_owned(),
+                        dsh_gate_for(o.denied),
                     ),
                 ],
                 model: name,
@@ -828,6 +837,7 @@ mod tests {
         assert!(DSH_GATE.contains(&format!("const NO_ASK = new Set({dsh});\n")));
     }
 
+    #[allow(clippy::panic)]
     fn pinned_with(harness: &str, denied: &[&str]) -> Pinned {
         pin_files_for(&PinOptions {
             harness: Some(harness),
@@ -839,6 +849,7 @@ mod tests {
         .unwrap_or_else(|e| panic!("{harness}: {e}"))
     }
 
+    #[allow(clippy::panic)]
     fn file_text<'a>(p: &'a Pinned, path: &str) -> &'a str {
         p.files
             .iter()
@@ -955,13 +966,24 @@ mod tests {
                 "run_shell_command",
                 "read_file",
                 "glob",
-                "search_file_content",
+                "grep_search",
                 "list_directory",
                 "edit",
                 "write_file",
+                "notebook_edit",
+                "monitor",
                 "web_fetch",
+                "web_search",
             ] {
                 assert!(text.contains(&format!("\"{tool}\"")), "{tool}");
+            }
+            // The names Qwen Code 0.24.3 does not have are not written.
+            for gone in [
+                "search_file_content",
+                "read_many_files",
+                "google_web_search",
+            ] {
+                assert!(!text.contains(gone), "{gone}");
             }
         }
         assert!(
@@ -995,11 +1017,30 @@ mod tests {
     }
 
     #[test]
-    fn deepseek_has_no_denial_to_pin_and_is_left_as_it_was() {
+    fn deepseek_gate_is_left_alone_unless_a_read_is_never() {
+        // Commands, edits and the network already ask in its gate.
         assert_eq!(
-            pinned_with("deepseek", &["shell", "read_workspace"]),
+            pinned_with("deepseek", &["shell", "edit_workspace", "network"]),
             pinned_with("deepseek", &[])
         );
+        assert_eq!(dsh_gate_for(&[]), DSH_GATE);
+        for denied in [["read_workspace"], ["read_outside_workspace"]] {
+            let gate = dsh_gate_for(&denied);
+            assert!(
+                gate.contains("const NO_ASK = new Set([\"todo_write\",\"get_goal\"]);"),
+                "{gate}"
+            );
+            for tool in ["read", "read_image", "glob", "grep"] {
+                assert!(
+                    !gate.contains(&format!("\"{tool}\"")),
+                    "{tool} still skips asking"
+                );
+            }
+            assert_ne!(
+                pinned_with("deepseek", &denied),
+                pinned_with("deepseek", &[])
+            );
+        }
     }
 
     #[test]
