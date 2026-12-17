@@ -31,9 +31,9 @@ function quietly(fn) {
 }
 
 test('the module exports the rules chat.cjs calls and the port projections: no JS rule, switch or canonicaliser remains', () => {
-  // noevia#4176: `diaryView` and `isLoopbackUrl` only widen what the port is told for a Diary turn (a row that is not on
-  // this box is passed as external); every refusal is still the port's.
-  assert.deepEqual(Object.keys(pe).sort(), ['__setStreamGuardEnabledForTests', 'diaryView', 'egressRefusal', 'evaluateToolCall', 'isExternalProvider', 'isLoopbackUrl', 'isTrialTermsHost',
+  // noevia#4176: `diaryView` only widens what the port is told for a Diary turn (a row that is neither the router nor an
+  // Inference machine is passed as external); every refusal is still the port's.
+  assert.deepEqual(Object.keys(pe).sort(), ['__setStreamGuardEnabledForTests', 'diaryView', 'egressRefusal', 'evaluateToolCall', 'isExternalProvider', 'isTrialTermsHost',
     'providerProjection', 'setToolArgumentSchema', 'storageProjection', 'stripPrivateToolboxes', 'toolRefusal', 'validateToolArguments']);
 });
 

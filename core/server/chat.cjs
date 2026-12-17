@@ -1154,6 +1154,7 @@ function createChatHandler({
     // `diaryScope` reads wider than the port's own two fields (a `diary…` chat and its context project), so it is
     // handed on as the space.
     // noevia#4176: the Diary rules read the row by where it sends the request (a custom cloud row is off this box).
+    const DIARY_ROW_TEXT = "This provider is not on this box's private list: Diary chats only use the built-in model or your Inference machines.";
     const egressArgs = { provider: egress.diaryView(provider, DEFAULT_PROVIDER_ID), spaceId: diaryScope ? 'diary' : spaceId, projectId: project?.id, diaryProjectId: diaryExtras.PROJECT_ID };
     let egressRefused = egress.egressRefusal(egressArgs);
     // A chat that has read the Diary never sends anything to an external provider either, however the provider was
@@ -1162,7 +1163,8 @@ function createChatHandler({
       const asDiary = egress.egressRefusal({ ...egressArgs, spaceId: 'diary' });
       if (asDiary && await diaryInChat()) egressRefused = asDiary;
     }
-    if (egressRefused) return json(res, 409, { error: egressRefused });
+    // A row that is external for the Diary only because it is not on this box's list says so, not "external" (noevia#4176).
+    if (egressRefused) return json(res, 409, { error: egressArgs.provider !== provider ? DIARY_ROW_TEXT : egressRefused });
     let chatgptProvider = require('./chatgpt-oauth.cjs').isChatGptProvider(provider);
     // Rule 4 (#452): storage tools never reach the Diary folder through an external provider.
     // The stream-guard schema check (#516) inside evaluateToolCall runs for every provider,
@@ -1912,6 +1914,9 @@ function createChatHandler({
           // carries what differs (no record, no supervision, no title, declineEndsReply) (track R16).
           diary: diaryTurn && !handoffCaps.has('diary'), compactOnly: body.compactOnly === true,
           providerId: provider.id, defaultProviderId: DEFAULT_PROVIDER_ID, machine: !!provider.machine, external: !!externalProvider, chatgpt: !!chatgptProvider,
+          // noevia#4176: a row that is external for the Diary (every one but the router and a machine) keeps its turn here: the
+          // front's tool bridge has no per-call Diary rules for a plain row.
+          diaryExternal: egress.diaryView(provider, DEFAULT_PROVIDER_ID)?.external === true,
           // T2 #3997 M1: a subscription turn stays here (its shim and typed-text binding); the front has no such row.
           cliTurn: cliTurn.isCliTurnProvider(provider),
           // #778: a route kept local is the executor's for a front naming `routed-local` (native.routeTargetKept).

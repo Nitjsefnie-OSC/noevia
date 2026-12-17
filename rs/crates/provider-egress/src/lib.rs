@@ -171,34 +171,6 @@ pub fn trial(provider: Option<&Provider>) -> Option<bool> {
     }
 }
 
-/// noevia#4176: whether `base_url` names this box itself: http(s) to `localhost`, 127.0.0.0/8 or `::1` (its IPv4-mapped
-/// form too), as provider-egress.cjs `isLoopbackUrl` reads it. A name that merely resolves there, a private-network address,
-/// an address that does not parse and one this port cannot read (non-ASCII text, a percent sign, an `xn--` label) are not.
-pub fn loopback_destination(base_url: &[u16]) -> bool {
-    if base_url.iter().any(|&c| c >= 0x80 || c == u16::from(b'%')) || ci_contains(base_url, "xn--")
-    {
-        return false;
-    }
-    let text: String = base_url
-        .iter()
-        .map(|&c| char::from(u8::try_from(c).unwrap_or(b'?')))
-        .collect();
-    let Ok(url) = url::Url::parse(&text) else {
-        return false;
-    };
-    if !matches!(url.scheme(), "http" | "https") {
-        return false;
-    }
-    match url.host() {
-        Some(url::Host::Domain(d)) => d.trim_end_matches('.').eq_ignore_ascii_case("localhost"),
-        Some(url::Host::Ipv4(a)) => a.is_loopback(),
-        Some(url::Host::Ipv6(a)) => {
-            a.is_loopback() || a.to_ipv4_mapped().is_some_and(|v| v.is_loopback())
-        }
-        None => false,
-    }
-}
-
 /// `isExternalProvider(provider)` (`None`: unknown).
 pub fn external(provider: Option<&Provider>) -> Option<bool> {
     let Some(p) = provider else {
@@ -1004,55 +976,6 @@ mod tests {
             Some(storage),
         )
         .map(|u| s(&u))
-    }
-
-    /// noevia#4176: the same vectors as core/server/provider-egress-4176.test.cjs (`isLoopbackUrl`).
-    #[test]
-    fn only_an_address_on_this_box_is_loopback() {
-        let lan = |a: &str, b: &str, c: &str, d: &str| format!("http://{a}.{b}.{c}.{d}");
-        for url in [
-            "http://localhost:8080/v1",
-            "https://LOCALHOST/v1",
-            "http://localhost./v1",
-            "http://127.0.0.1:11434/v1",
-            "http://127.1.2.3/v1",
-            "http://127.1/v1",
-            "http://2130706433/v1",
-            "http://[::1]:8080/v1",
-            "http://[::ffff:127.0.0.1]/v1",
-            "http://user:pass@127.0.0.1/v1",
-        ] {
-            assert!(loopback_destination(&units(url)), "{url}");
-        }
-        let private = [
-            format!("{}:8080/v1", lan("192", "168", "1", "20")),
-            format!("{}/v1", lan("10", "0", "0", "5")),
-            format!("http://[::ffff:{}]/v1", &lan("10", "0", "0", "1")[7..]),
-        ];
-        for url in [
-            "https://api.openai.com/v1",
-            "http://lan.invalid:11434/v1",
-            "http://0.0.0.0:8080/v1",
-            "http://128.0.0.1/v1",
-            "http://localhost.example.com/v1",
-            "http://127.0.0.1.example.com/v1",
-            "http://foo.localhost/v1",
-            "http://[::2]/v1",
-            "ftp://localhost/",
-            "file:///x",
-            "localhost:8080",
-            "not a url",
-            "",
-            "http://l\u{f6}calhost/v1",
-            "http://xn--localhost/v1",
-            "http://localhost%2f/v1",
-        ]
-        .map(str::to_owned)
-        .into_iter()
-        .chain(private)
-        {
-            assert!(!loopback_destination(&units(&url)), "{url}");
-        }
     }
 
     #[test]

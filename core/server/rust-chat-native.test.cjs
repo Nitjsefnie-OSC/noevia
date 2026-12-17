@@ -366,7 +366,8 @@ test('a plain provider row hands off only to a front naming providers, with the 
   assert.equal(native.refusal(named), null);
   assert.equal(native.refusal({ ...named, authorized: false }), null);
   // Never a machine, an external row, the sign-in provider or a route target; never the default row's key.
-  for (const change of [{ machine: true }, { external: true }, { chatgpt: true }, { routeTarget: true }]) {
+  // (noevia#4176: nor a row the Diary rules read as external, which is every custom row: its turn stays in Node, where the per-call Diary rules run.)
+  for (const change of [{ machine: true }, { external: true }, { chatgpt: true }, { routeTarget: true }, { diaryExternal: true }]) {
     assert.equal(native.plainProviderRow({ ...named, ...change }), false, JSON.stringify(change));
     assert.equal(native.refusal({ ...named, ...change }), 'provider', JSON.stringify(change));
   }

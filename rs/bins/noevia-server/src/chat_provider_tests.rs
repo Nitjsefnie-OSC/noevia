@@ -168,8 +168,8 @@ fn a_member_own_row_is_cut_and_bound_to_the_frame() {
     assert!(matches!(plan(&stated, &f), Plan::Provider(_)));
 }
 
-/// noevia#4176: a Diary turn (a `diary…` space or chat, the Diary's projects) is cut only for a row whose address is on this
-/// box; the same frame on any other turn, and a Diary turn on a loopback row, are not refused for that.
+/// noevia#4176: a Diary turn (a `diary…` space or chat, the Diary's projects) is refused on any row this front runs, whatever
+/// its address (a loopback or LAN one included); the same frame on any other turn is not refused for that.
 #[test]
 fn a_diary_frame_is_never_cut_for_a_row_off_this_box() {
     let u = member();
@@ -220,12 +220,20 @@ fn a_diary_frame_is_never_cut_for_a_row_off_this_box() {
     ] {
         assert!(matches!(plan(&p, &f), Plan::Provider(_)), "{label}");
     }
-    // A row on this box is not refused for being a Diary turn (whatever else the cut says about it).
-    let loopback = row(&own_row("", "http://127.0.0.1:11434/v1", ""));
-    let lf = facts(Some(&u), Some(&loopback), "http://127.0.0.1:11434");
-    let mut p = frame(HOSTED);
-    p.space_id = Some("diary".into());
-    assert_ne!(plan(&p, &lf), Plan::Refuse(DIARY_ROW));
+    // No address makes a row fit the Diary: loopback (a proxy or tunnel can sit behind it) and a LAN one are refused too.
+    let lan = format!("http://{}.{}.{}.{}:11434/v1", 192, 168, 1, 20);
+    for (label, url) in [
+        ("localhost", "http://localhost:11434/v1"),
+        ("127.0.0.1", "http://127.0.0.1:11434/v1"),
+        ("::1", "http://[::1]:11434/v1"),
+        ("LAN", lan.as_str()),
+    ] {
+        let own = row(&own_row("", url, ""));
+        let of = facts(Some(&u), Some(&own), url);
+        let mut p = frame(HOSTED);
+        p.space_id = Some("diary".into());
+        assert_eq!(plan(&p, &of), Plan::Refuse(DIARY_ROW), "{label}");
+    }
     // The default row is never this front's row: its turn is as before.
     let mut local = scoped(&|p| p.space_id = Some("diary".into()));
     local.provider.id = "default".into();
