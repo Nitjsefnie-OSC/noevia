@@ -67,6 +67,23 @@ async function startStub() {
       }, sel);
       const reset = async () => { await p.goto(`${base}/ui-v2.html#/chat`); await p.locator('textarea').first().waitFor({ timeout: 10000 }); };
 
+      if (process.env.QA_BEFORE === '1') {
+        // The same walk on main, for the BEFORE pictures: the panel, the Models page, and the Other services section where the form had to be found.
+        await reset();
+        const e0 = p.locator('[data-engine-entry] button').first();
+        await e0.waitFor({ timeout: 8000 });
+        await e0.click();
+        await p.locator('[data-engine-drawer-settings]').waitFor({ timeout: 8000 });
+        await shot('before-1-panel');
+        await p.locator('[data-engine-drawer-settings]').click();
+        await p.locator('[data-engine-section="machines"]').first().waitFor({ timeout: 10000 });
+        await shot('before-2-page-top');
+        await p.locator('[data-engine-section="machines"]').first().scrollIntoViewIfNeeded();
+        await shot('before-3-other-services');
+        await ctx.close();
+        continue;
+      }
+
       // 1. The Models panel: the add button sits beside Model settings, both reachable.
       await reset();
       const entry = p.locator('[data-engine-entry] button').first();
