@@ -50,7 +50,11 @@ struct Mock {
     complete_at: Mutex<Vec<i64>>,
     dropped: Arc<AtomicUsize>,
     preferred: Option<String>,
+    /// Runs at each model listing, with the number of the listing (1 is the first).
+    on_models: Mutex<Option<OnModels>>,
 }
+
+type OnModels = Box<dyn FnMut(usize) + Send>;
 
 struct DropFlag(Arc<AtomicUsize>, bool);
 impl Drop for DropFlag {
@@ -73,13 +77,17 @@ impl Mock {
             complete_at: Mutex::new(Vec::new()),
             dropped: Arc::new(AtomicUsize::new(0)),
             preferred: None,
+            on_models: Mutex::new(None),
         })
     }
 }
 
 impl Engine for Mock {
     fn models(&self) -> BoxFut<'_, Option<Vec<Value>>> {
-        self.model_calls.fetch_add(1, Ordering::SeqCst);
+        let call = self.model_calls.fetch_add(1, Ordering::SeqCst) + 1;
+        if let Some(f) = self.on_models.lock().unwrap().as_mut() {
+            f(call);
+        }
         let rows = self.rows.lock().unwrap().clone();
         Box::pin(async move { Some(rows) })
     }
@@ -1302,6 +1310,79 @@ async fn a_run_refused_a_load_for_now_can_be_replaced_again() {
     .await;
     assert_eq!(state(&svc, &id), "cancelled");
     svc.cancel(A, &next.unwrap(), "user");
+}
+
+#[tokio::test]
+async fn a_chat_arriving_while_the_load_hangs_leaves_nothing_more_to_load() {
+    let (_d, svc, mock, loader) = cold_service(&[], true);
+    let id = warm_task(&svc, "manual");
+    until("loading", || !loader.calls().is_empty()).await;
+    let guard = svc.interactive_guard();
+    until("stepped aside", || {
+        reason(&svc, &id).as_deref() == Some("busy")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert_eq!(
+        loader.calls(),
+        ["qa-b"],
+        "no load is asked for while the chat runs"
+    );
+    // The chat's turn loaded its own model: the task uses that one and loads nothing.
+    mock.rows.lock().unwrap()[0]["status"]["value"] = json!("loaded");
+    *mock.answer.lock().unwrap() = answer("QA task done.", "qa-a", 1, 1);
+    drop(guard);
+    until("done", || state(&svc, &id) == "done").await;
+    assert_eq!(loader.calls(), ["qa-b"], "no load after the chat either");
+    assert_eq!(mock.bodies.lock().unwrap()[0]["model"], "qa-a");
+}
+
+#[tokio::test]
+async fn a_chat_that_gets_there_during_the_last_listing_stops_the_load() {
+    // The engine's lease count rises without telling anyone, inside the listing the warm-up makes
+    // just before it loads: only the look right before the load can see it.
+    let mock = Mock::new(
+        cold_rows(),
+        answer("QA task done.", "qa-b", 1, 1),
+        Duration::from_millis(1),
+    );
+    let held = Arc::new(AtomicUsize::new(0));
+    let (_d, svc) = service_timed(Arc::clone(&mock), Arc::clone(&held), timing());
+    let loader = StubLoader::new(&mock, &[], false);
+    svc.set_loader(Arc::clone(&loader) as Arc<dyn Loader>);
+    let lease = Arc::clone(&held);
+    *mock.on_models.lock().unwrap() = Some(Box::new(move |call| {
+        if call == 2 {
+            lease.store(1, Ordering::SeqCst);
+        }
+    }));
+    let id = warm_task(&svc, "manual");
+    until("stepped aside", || {
+        reason(&svc, &id).as_deref() == Some("busy")
+    })
+    .await;
+    assert!(loader.calls().is_empty());
+    held.store(0, Ordering::SeqCst);
+    until("done", || state(&svc, &id) == "done").await;
+    assert_eq!(loader.calls(), ["qa-b"]);
+}
+
+#[test]
+fn a_live_warm_up_is_never_old_enough_to_be_replaced() {
+    let bound = i64::try_from(Timing::default().no_model_max.as_millis()).unwrap();
+    assert!(bound < server_agents::STALE_LOADING_MS);
+}
+
+#[tokio::test]
+async fn a_warm_up_is_dated_in_the_audit() {
+    let (_d, svc, _mock, loader) = cold_service(&[], true);
+    let id = warm_task(&svc, "manual");
+    until("loading", || !loader.calls().is_empty()).await;
+    let dated = svc.store.audit_entries(A, None, 20).unwrap();
+    assert!(dated.iter().any(|e| {
+        e.action == server_agents::WARM_UP_ACTION && e.run_id.as_deref() == Some(id.as_str())
+    }));
+    svc.cancel(A, &id, "user");
 }
 
 #[tokio::test]
