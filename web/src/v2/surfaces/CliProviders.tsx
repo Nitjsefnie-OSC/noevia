@@ -279,7 +279,7 @@ export function CliProviderCards({
     if (p.state === 'signed_in' && p.email) {
       return t('ai.cli.status.signedInAs', { email: p.email });
     }
-    if (p.state === 'unknown') {
+    if (p.state === 'unknown' && p.checkedAt == null) {
       return t('ai.cli.status.notChecked');
     }
     const line = cliStatusLine(p);
@@ -303,17 +303,17 @@ export function CliProviderCards({
           const canSignInNow = Boolean(accountKey && p.installed && (p.loginId || canStartSignIn(p)));
           const isSignedIn = p.state === 'signed_in' && !p.loginId;
           const showSignIn = Boolean(canSignInNow && !isSignedIn);
-          // As wide as the server allows: a stuck (`needs_attention`) or unreadable (`unknown`) account must still be removable.
+          // Follow the real stored state from the status API: Sign out is offered when signed in, needing attention, or checked-but-unreadable (unknown with checkedAt != null).
           const showSignOut = Boolean(accountKey && canSignOut(p) && !p.loginId);
-          // With nothing known yet, "Check again" is spelled out; it is the primary action only when there is no Sign in to offer.
-          const labelledCheck = (p.state === 'unknown' || p.state === 'not_installed') && !p.loginId;
+          // Spell out "Check again" only when there is no Sign in action to offer; otherwise keep the refresh control compact and consistent across cards.
+          const labelledCheck = !showSignIn && (p.state === 'unknown' || p.state === 'not_installed') && !p.loginId;
           const check = isReal && (
             <Button
               type="button"
               size="sm"
               variant={!labelledCheck ? 'ghost' : showSignIn ? 'secondary' : 'brand'}
               data-cli-refresh=""
-              className="max-md:min-h-touch"
+              className={labelledCheck ? "max-md:min-h-touch" : "max-md:min-h-touch sm:w-8 sm:px-0"}
               disabled={isRefreshing}
               aria-label={t('ai.cli.refreshNamed', { provider: title })}
               title={t('ai.cli.refreshNamed', { provider: title })}
@@ -356,7 +356,7 @@ export function CliProviderCards({
                   </div>
                   {p.state === 'signed_in' && p.enabled && accountKey && (
                     <p data-cli-use-next="" className="max-w-prose text-xs text-fg-muted">
-                      {chatKinds.has(`${p.cli}-cli`)
+                      {chatKinds.has(p.cli === 'agy' ? 'gemini-cli' : `${p.cli}-cli`)
                         ? t(plainChatSupported ? 'ai.cli.useInAnyChat' : 'ai.cli.useInProject', { account: t(accountKey) })
                         : t('ai.cli.useNext', { account: t(accountKey) })}
                     </p>
@@ -382,7 +382,7 @@ export function CliProviderCards({
                     variant="brand"
                     data-cli-signin=""
                     aria-label={t(p.loginId ? 'ai.cli.resumeNamed' : 'ai.cli.signInNamed', { provider: title })}
-                    className="max-md:min-h-touch"
+                    className="max-md:min-h-touch focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
                     onClick={() => setSheetCli(p.cli)}
                   >
                     {t(p.loginId ? 'ai.cli.resume' : 'ai.cli.signIn')}

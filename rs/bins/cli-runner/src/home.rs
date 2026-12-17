@@ -91,6 +91,31 @@ pub fn ensure_root(homes: &Path, state: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// The nearest directory at or above `path` (itself included) that holds a `.git` entry (a directory, or the file a
+/// worktree or submodule leaves), or `None`. The pinned agy reads the git remote of the repository it runs in and
+/// contacts that remote's host before it asks the model anything (found against the pinned 1.5.31: a workspace inside a
+/// checkout whose `origin` is github.com made it CONNECT to github.com:443). Only the name `.git` is looked for in each
+/// ancestor, nothing is read inside one, and nothing under `path` is opened. Any other error than "no such entry" is
+/// returned, so a directory that cannot be looked at is not taken for clean.
+pub fn git_ancestor(path: &Path) -> io::Result<Option<PathBuf>> {
+    let start = match std::fs::canonicalize(path) {
+        Ok(p) => p,
+        Err(_) => std::path::absolute(path)?,
+    };
+    for dir in start.ancestors() {
+        match std::fs::symlink_metadata(dir.join(".git")) {
+            Ok(_) => return Ok(Some(dir.to_path_buf())),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(None)
+}
+
 /// The account's home and one cli's directory in it (plus that directory's `.tmp`), all 0700 and
 /// owned by `uid` when the runner can chown (`owner` is `None` only in the unprivileged test mode).
 pub fn ensure_cli_home(
@@ -279,6 +304,39 @@ mod tests {
         remove_account(&homes, 20001).unwrap();
         assert!(!account_dir(&homes, 20001).exists());
         remove_account(&homes, 20001).unwrap();
+    }
+
+    #[test]
+    fn a_git_ancestor_is_found_at_or_above_the_path_and_never_below_it() {
+        let t = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(t.path()).unwrap();
+        let deep = base.join("a/b/c");
+        std::fs::create_dir_all(&deep).unwrap();
+        assert_eq!(git_ancestor(&deep).unwrap(), None);
+        // Below the path does not count: only its ancestors and itself are asked.
+        std::fs::create_dir_all(deep.join("below/.git")).unwrap();
+        assert_eq!(git_ancestor(&deep).unwrap(), None);
+        // A checkout's directory.
+        std::fs::create_dir(base.join("a/.git")).unwrap();
+        assert_eq!(git_ancestor(&deep).unwrap(), Some(base.join("a")));
+        // The path itself.
+        std::fs::create_dir(deep.join(".git")).unwrap();
+        assert_eq!(git_ancestor(&deep).unwrap(), Some(deep.clone()));
+        std::fs::remove_dir(deep.join(".git")).unwrap();
+        // A worktree or submodule leaves a file, a link to a repo something too.
+        std::fs::remove_dir(base.join("a/.git")).unwrap();
+        std::fs::write(base.join("a/b/.git"), "gitdir: /elsewhere\n").unwrap();
+        assert_eq!(git_ancestor(&deep).unwrap(), Some(base.join("a/b")));
+        std::fs::remove_file(base.join("a/b/.git")).unwrap();
+        std::os::unix::fs::symlink("/nonexistent", base.join("a/.git")).unwrap();
+        assert_eq!(git_ancestor(&deep).unwrap(), Some(base.join("a")));
+        // A path that does not exist yet is read through its existing ancestors.
+        assert_eq!(
+            git_ancestor(&deep.join("not/yet")).unwrap(),
+            Some(base.join("a"))
+        );
+        std::fs::remove_file(base.join("a/.git")).unwrap();
+        assert_eq!(git_ancestor(&deep.join("not/yet")).unwrap(), None);
     }
 
     #[test]
