@@ -549,8 +549,19 @@ async function runRsiMatrix(browser, base) {
   check(cliNoteVisible, 'RSI 1280x720: CLI fresh-turn note is visibly rendered (not sr-only)');
   await p.locator('[data-rail-item="cloud-alpha"]').hover();
   await p.waitForTimeout(260);
-  const alphaTip = await p.locator('[data-rail-tooltip]').first().innerText().catch(() => '');
-  check(alphaTip.includes('Alpha API'), `RSI 1280x720: hovering AA monogram shows full service name tooltip ("${alphaTip}")`);
+  const tipInfo = await p.evaluate(() => {
+    const tip = document.querySelector('[data-rail-tooltip]');
+    const center = document.querySelector('[data-model-picker-center]');
+    if (!tip || !center) return null;
+    const tb = tip.getBoundingClientRect();
+    const cb = center.getBoundingClientRect();
+    return {
+      text: tip.textContent?.trim() || '',
+      pointerEvents: getComputedStyle(tip).pointerEvents,
+      clearsList: tb.right <= cb.left + 1 || tb.left >= cb.right - 1,
+    };
+  });
+  check(!!tipInfo && tipInfo.text.includes('Alpha API') && tipInfo.pointerEvents === 'none' && tipInfo.clearsList, `RSI 1280x720: rail tooltip shows full name, pointer-events:none, and clears model list (${JSON.stringify(tipInfo)})`);
   await shot(p, '1280x720-04a-rail-tooltip');
 
   // Provider selected in rail (Alpha API)

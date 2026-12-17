@@ -955,8 +955,8 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   to { opacity: 1; transform: scale(1); }
 }
 :root {
-  --radix-popover-content-available-height: 404px;
-  --radix-popover-content-transform-origin: bottom right;
+  --radix-popover-content-available-height: initial;
+  --radix-popover-content-transform-origin: initial;
 }
 [data-slot="popover-content"].model-picker-pop {
   width: min(536px, calc(100vw - 1.5rem));
