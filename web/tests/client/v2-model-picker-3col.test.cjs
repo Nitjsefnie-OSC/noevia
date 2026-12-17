@@ -63,7 +63,7 @@ function world(over = {}) {
   return { handler, puts };
 }
 
-async function openPicker(d, { project = null, choice = null, onChoose = () => {}, onClear, pane = true, mobile = false } = {}) {
+async function openPicker(d, { project = null, choice = null, onChoose = () => {}, onClear, pane = true, mobile = false, userId = null, role = 'admin' } = {}) {
   if (mobile) {
     d.w.matchMedia = (q) => ({ matches: /max-width: 767px/.test(q), addEventListener() {}, removeEventListener() {} });
   }
@@ -75,7 +75,21 @@ async function openPicker(d, { project = null, choice = null, onChoose = () => {
   const props = project
     ? { project, chatModel: onChoose ? { choice, onChoose, onClear } : undefined }
     : { chatModel: { choice, onChoose } };
-  const inner = d.React.createElement(ModelPicker, props);
+  const { SessionContext } = await d.ssr('/src/v2/data/session.tsx');
+  const rawInner = d.React.createElement(ModelPicker, props);
+  const inner = userId
+    ? d.React.createElement(
+        SessionContext.Provider,
+        {
+          value: {
+            user: { id: userId, username: userId, displayName: userId, role, diaryEnabled: false },
+            logout: async () => {},
+            setDiaryEnabled: () => {},
+          },
+        },
+        rawInner,
+      )
+    : rawInner;
   await d.mount(
     d.React.createElement(
       WorkspaceProvider,
@@ -1140,7 +1154,7 @@ test('T3 picker: duplicate Gemini bug fixed (providers gemini-cli + cliProviders
   const geminiRail = rail.filter((r) => /gemini|agy/i.test(`${r.id} ${r.label}`));
   assert.equal(geminiRail.length, 1, `expected exactly 1 Gemini rail entry, got ${JSON.stringify(geminiRail)}`);
   assert.equal(geminiRail[0].id, 'gemini-cli');
-  assert.equal(geminiRail[0].icon, 'sub-2');
+  assert.equal(geminiRail[0].icon, 'subscription');
 
   // Unavailable list has ONE Gemini entry (never duplicated by agy)
   const unavail = collectUnavailableModels({
@@ -1196,5 +1210,280 @@ test('T3 picker: per-account favorites persistence and mobile project-chat Scope
     await d.settle(50);
     assert.match(scopeBtn.textContent, /Set as project default/);
     assert.ok(sheet.querySelector('[data-default-badge]'), 'Default pill renders on project default model');
+  });
+});
+
+
+test('r2 HIGH #1: per-account favorites isolation on one browser, one-shot owner migration, clearDeviceState, stale-tab guard, no unsigned write', async () => {
+  await withDom(server, { hash: '#/chat', handler: world().handler }, async (d) => {
+    const fav = await d.ssr('/src/shared/favorite-models.ts');
+    const dev = await d.ssr('/src/shared/account-device-state.ts');
+    const lastView = await d.ssr('/src/shared/last-view.ts');
+    const sessionMod = await d.ssr('/src/shared/account-session.ts');
+
+    // Unsigned writes are rejected and unsigned reads return []
+    fav.writeFavoriteModels(['Synth-Think-35B'], '');
+    fav.writeFavoriteModels(['Synth-Think-35B'], null);
+    assert.equal(d.w.localStorage.getItem(fav.FAVORITE_MODELS_KEY), null, 'no global key written without userId');
+    assert.deepEqual(fav.readFavoriteModels(''), [], 'unsigned read returns empty');
+
+    // Legacy unscoped key is NOT read directly without migration
+    d.w.localStorage.setItem(fav.FAVORITE_MODELS_KEY, JSON.stringify(['Synth-Think-35B']));
+    assert.deepEqual(fav.readFavoriteModels('acct-a'), [], 'readFavoriteModels never falls back to unscoped legacy key');
+
+    // One-shot migration ONLY when previous browser owner matches userId, then delete legacy key
+    lastView.writeLastPlace({ user: 'acct-a', view: { kind: 'chat', chatId: 'chat-a', projectId: null }, settings: null });
+    dev.claimDeviceState('acct-a');
+    assert.equal(d.w.localStorage.getItem(fav.FAVORITE_MODELS_KEY), null, 'legacy key deleted after migration');
+    assert.deepEqual(fav.readFavoriteModels('acct-a'), ['Synth-Think-35B'], 'migrated to matching owner acct-a');
+
+    // DOM test: account A sees migrated favorite, stars a second model, and persists across remount
+    await openPicker(d, { userId: 'acct-a' });
+    assert.equal(d.q('[data-star-toggle="Synth-Think-35B"]').getAttribute('data-starred'), 'true');
+    await d.click(d.q('[data-star-toggle="Synth-Plain-8B"]'));
+    await d.settle(50);
+    // Unmount and remount for acct-a -> both favorites persist
+    await openPicker(d, { userId: 'acct-a' });
+    assert.equal(d.q('[data-star-toggle="Synth-Think-35B"]').getAttribute('data-starred'), 'true', 'favorite persists across remount');
+    assert.equal(d.q('[data-star-toggle="Synth-Plain-8B"]').getAttribute('data-starred'), 'true', 'newly starred favorite persists across remount');
+
+    // Account B signs in on the same browser: zero leak from Account A, and legacy key belonging to A is dropped without migrating
+    d.w.localStorage.setItem(fav.FAVORITE_MODELS_KEY, JSON.stringify(['Synth-Think-35B']));
+    dev.claimDeviceState('acct-b');
+    assert.equal(d.w.localStorage.getItem(fav.FAVORITE_MODELS_KEY), null, 'legacy key deleted on account switch');
+    assert.deepEqual(fav.readFavoriteModels('acct-b'), [], 'account B sees zero favorites from account A');
+    await openPicker(d, { userId: 'acct-b' });
+    assert.equal(d.q('[data-star-toggle="Synth-Think-35B"]').getAttribute('data-starred'), 'false', 'DOM confirms zero cross-account leak');
+
+    // Cross-tab stale account guard: when another tab replaces the marker, writes are blocked
+    sessionMod.bindTabAccount('acct-b');
+    d.w.localStorage.setItem('noevia:tab-account', 'acct-c');
+    fav.writeFavoriteModels(['Synth-Plain-8B'], 'acct-b');
+    assert.deepEqual(fav.readFavoriteModels('acct-b'), [], 'write blocked after accountChangedElsewhere()');
+
+    // clearDeviceState removes legacy, owner, and all per-account favorite keys
+    sessionMod.releaseTabAccount();
+    dev.claimDeviceState('acct-c');
+    fav.writeFavoriteModels(['Synth-Think-35B'], 'acct-c');
+    dev.clearDeviceState();
+    assert.equal(d.w.localStorage.getItem(fav.FAVORITE_MODELS_KEY), null);
+    assert.equal(d.w.localStorage.getItem(fav.FAVORITE_MODELS_OWNER_KEY), null);
+    assert.deepEqual(fav.readFavoriteModels('acct-c'), [], 'clearDeviceState clears account favorites');
+  });
+});
+
+test('r2 HIGH #2 + LOW #12: pickEffort sends Content-Type, checks r.ok, sends null for project default, guards non-local fallback', async () => {
+  // 1. Free chat PUT /api/reasoning-settings sends Content-Type and keeps local state on !r.ok
+  const seenHeaders = [];
+  let failPut = false;
+  const baseW = world({ reasoning: { default: 'low', effort: 'low', mode: 'real', admin: true } });
+  await withDom(server, { hash: '#/chat', handler: baseW.handler }, async (d) => {
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async (url, init) => {
+      if (String(url).includes('/api/reasoning-settings') && (init?.method || 'GET').toUpperCase() === 'PUT') {
+        seenHeaders.push(init?.headers);
+        if (failPut) return new Response(JSON.stringify({ error: 'Forbidden' }), { status: 403, headers: { 'content-type': 'application/json' } });
+      }
+      return origFetch(url, init);
+    };
+    try {
+      await openPicker(d, { choice: { routing: 'manual', model: 'Synth-Think-35B' } });
+      await d.click(d.q('[data-effort-option="high"]'));
+      await d.settle(150);
+      const hdr = seenHeaders.at(-1);
+      const ct = hdr && (hdr['Content-Type'] || hdr['content-type'] || (typeof hdr.get === 'function' && hdr.get('content-type')));
+      assert.equal(ct, 'application/json', 'PUT /api/reasoning-settings sends Content-Type: application/json');
+      assert.equal(d.q('[data-effort-option="high"]').getAttribute('aria-pressed'), 'true');
+
+      // Now fail the PUT -> local state stays 'high' and alert displays
+      failPut = true;
+      await d.click(d.q('[data-effort-option="low"]'));
+      await d.settle(150);
+      assert.equal(d.q('[data-effort-option="high"]').getAttribute('aria-pressed'), 'true', 'failed PUT does not mutate local effort state');
+      assert.ok(d.q('[data-slot="popover-content"] [role="alert"]'), 'failed PUT displays inline error alert');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  // 2. Project default scope sends reasoningEffort: null for "default" (not string "default")
+  const proj = { id: 'p-eff', name: 'Eff', goal: '', instructions: '', memories: [], files: [], chats: [], routing: 'manual', model: 'Synth-Think-35B', provider: 'default', reasoningEffort: 'high', createdAt: 1, updatedAt: 1 };
+  const wProj = world({ project: proj });
+  await withDom(server, { hash: '#/projects/p-eff', handler: wProj.handler }, async (d) => {
+    await openPicker(d, { project: proj, onChoose: null });
+    await d.click(d.q('[data-effort-option="default"]'));
+    await d.settle(150);
+    assert.deepEqual(wProj.puts.at(-1), { reasoningEffort: null }, 'project scope sends null for default, not "default"');
+  });
+
+  // 3. Project chat scope non-local fallback respects routing==="manual" && project.model guard
+  const picks = [];
+  const nonLocalAutoProj = { id: 'p-nl-auto', name: 'NL', goal: '', instructions: '', memories: [], files: [], chats: [], routing: 'auto', model: null, provider: 'prov-alpha', reasoningEffort: null, createdAt: 1, updatedAt: 1 };
+  const statusWithSource = PROVIDER_STATUS.map((s) => (s.id === 'prov-alpha' ? { ...s, chatSource: 'provider:prov-alpha' } : s));
+  const provsWithSource = PROVIDERS.map((p) => (p.id === 'prov-alpha' ? { ...p, chatSource: 'provider:prov-alpha' } : p));
+  await withDom(server, { hash: '#/chat/pc-nl', handler: world({ project: nonLocalAutoProj, providers: provsWithSource, status: statusWithSource }).handler }, async (d) => {
+    await openPicker(d, { project: nonLocalAutoProj, choice: null, onChoose: (c) => picks.push(c), onClear: () => {} });
+    const opt = d.q('[data-effort-option="high"]');
+    if (opt) {
+      await d.click(opt);
+      await d.settle(100);
+      assert.deepEqual(picks.at(-1), { routing: 'auto', effort: 'high' }, 'non-local auto project falls back to routing:auto without fabricating a model id');
+    }
+  });
+});
+
+test('r2 HIGH #3: buildRailProviders and collectUnavailableModels dedup by id so 2 chatgpt-oauth accounts both show and disabled row never poisons enabled one', async () => {
+  const { buildRailProviders, collectUnavailableModels } = await server.ssrLoadModule('/src/v2/lib/model-picker-state.ts');
+  const twoOauth = [
+    { id: 'default', label: 'Local', isDefault: true, managed: true, driver: 'noevia-engine', enabled: true },
+    { id: 'chatgpt-off', kind: 'chatgpt-oauth', label: 'ChatGPT Disabled', enabled: false, connection: 'connected' },
+    { id: 'chatgpt-work', kind: 'chatgpt-oauth', label: 'ChatGPT Work', enabled: true, connection: 'connected' },
+    { id: 'chatgpt-home', kind: 'chatgpt-oauth', label: 'ChatGPT Home', enabled: true, connection: 'connected' },
+  ];
+  const rail = buildRailProviders({
+    localModels: LOCAL_MODELS,
+    machineModels: [],
+    providers: twoOauth,
+    providerStatus: [],
+    cliProviders: [{ cli: 'codex', title: 'ChatGPT', via: '', installed: true, version: '1', state: 'signed_in', plan: null, email: null, checkedAt: 1, canSignIn: false, loginId: null }],
+    cloud: [],
+    includeCloud: true,
+    localLabel: 'Local',
+  });
+  const ids = rail.map((r) => r.id);
+  assert.ok(!ids.includes('chatgpt-off'), 'disabled chatgpt-oauth row omitted');
+  assert.ok(ids.includes('chatgpt-work'), 'first enabled chatgpt-oauth row not poisoned by disabled row');
+  assert.ok(ids.includes('chatgpt-home'), 'second distinct chatgpt-oauth row appears in rail');
+  assert.ok(!ids.includes('codex-cli'), 'cli codex entry deduplicated against connected chatgpt-oauth');
+
+  const unavail = collectUnavailableModels({
+    allInstalled: LOCAL_MODELS,
+    providers: twoOauth,
+    providerStatus: [],
+    cliProviders: [],
+    includeCloud: true,
+    projectDefault: false,
+    localLabel: 'Local',
+    labels: { failed: 'Failed', missing: 'Missing', notServable: 'Not servable', providerUnavailable: 'Unavailable', projectOnly: 'Coming to plain chats' },
+  });
+  const unavailIds = unavail.map((u) => u.providerId);
+  assert.ok(unavailIds.includes('chatgpt-work') && unavailIds.includes('chatgpt-home'), 'both enabled chatgpt-oauth rows collected when not plain-chat enabled');
+});
+
+test('r2 MED #5-#10 + LOW #11-#12: disclosures, single Default badge on non-local project, ARIA roles, rail labels, vision badge, and keyboard nav', async () => {
+  // 1. Free chat: "Every chat" tag on Thinking level (desktop & mobile) + visible CLI note (not sr-only) + neutral monogram
+  const providersWithClaude = [
+    ...PROVIDERS,
+    { id: 'claude-cli', kind: 'claude-cli', label: 'Claude (your subscription)', enabled: true, chatSource: 'cli:claude-cli' },
+  ];
+  const statusWithClaude = [
+    ...PROVIDER_STATUS,
+    { id: 'claude-cli', label: 'Claude (your subscription)', status: 'ready', chatSource: 'cli:claude-cli', models: [] },
+  ];
+  await withDom(server, { hash: '#/chat', handler: world({ providers: providersWithClaude, status: statusWithClaude }).handler }, async (d) => {
+    await openPicker(d, { choice: { routing: 'manual', model: 'Synth-Think-35B' } });
+    const everyChat = d.q('[data-every-chat-tag]');
+    assert.ok(everyChat, 'desktop free-chat Thinking level shows Every chat tag');
+    assert.match(everyChat.textContent, /Every chat/);
+
+    const cliNote = d.q('[data-cli-note="claude"]');
+    assert.ok(cliNote, 'CLI subscription note renders');
+    assert.ok(!cliNote.className.includes('sr-only'), 'CLI subscription note is visible (not sr-only)');
+    assert.match(cliNote.textContent, /Each message starts fresh/);
+
+    // Every rail button has aria-label
+    for (const btn of d.qa('[data-provider-rail] button')) {
+      assert.ok((btn.getAttribute('aria-label') || '').trim().length > 0, 'every rail icon button has aria-label');
+    }
+
+    // Keyboard nav: ArrowDown -> Home/End -> printable char redirects back to search -> Escape closes & returns focus
+    const search = d.q('[data-slot="popover-content"] input[type="search"]');
+    await d.act(async () => {
+      search.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+    });
+    const firstRow = d.w.document.activeElement;
+    assert.equal(firstRow.getAttribute('role'), 'menuitemradio', 'ArrowDown from search moves focus into menu');
+    await d.act(async () => {
+      firstRow.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }));
+    });
+    const lastRow = d.w.document.activeElement;
+    assert.notEqual(lastRow, firstRow, 'End moves focus to last row');
+    await d.act(async () => {
+      lastRow.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }));
+    });
+    assert.equal(d.w.document.activeElement, firstRow, 'Home returns focus to first row');
+    // Printable character redirects focus back to search and appends query
+    await d.act(async () => {
+      firstRow.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'q', bubbles: true, cancelable: true }));
+    });
+    await d.settle(50);
+    assert.equal(d.w.document.activeElement, search, 'typing printable character in list returns focus to search');
+    assert.equal(search.value, 'q', 'typed character is appended to search query');
+    // Escape closes the popover and returns focus to the Model trigger chip
+    const chipBtn = d.q('button[aria-label^="Model "]');
+    await d.act(async () => {
+      search.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    await d.settle(150);
+    assert.equal(d.q('[data-slot="popover-content"]'), null, 'Escape closes desktop popover');
+    assert.equal(d.w.document.activeElement, chipBtn, 'Escape returns focus to Model trigger button');
+  });
+
+  // 2. Non-local project: ONLY ONE Default pill renders (on Claude, NOT on Auto), and project scope uses role="listbox" + role="option"
+  const claudeProj = { id: 'p-cl', name: 'Cl', goal: '', instructions: '', memories: [], files: [], chats: [], routing: 'auto', model: null, provider: 'claude-cli', reasoningEffort: null, createdAt: 1, updatedAt: 1 };
+  await withDom(server, { hash: '#/projects/p-cl', handler: world({ project: claudeProj, providers: providersWithClaude, status: statusWithClaude }).handler }, async (d) => {
+    await openPicker(d, { project: claudeProj, onChoose: null });
+    const defaults = d.qa('[data-slot="popover-content"] [data-default-badge]');
+    assert.equal(defaults.length, 1, `non-local project shows exactly 1 Default pill, got ${defaults.length}`);
+    assert.ok(defaults[0].closest('[data-subscription-row="claude-cli"]'), 'Default pill sits on the Claude subscription row, not Auto');
+    const listbox = d.q('[data-slot="popover-content"] [role="listbox"]');
+    assert.ok(listbox, 'project-default scope uses role="listbox" instead of role-less div');
+    const opts = listbox.querySelectorAll('[role="option"]');
+    assert.ok(opts.length >= 2, 'listbox rows use role="option"');
+    for (const o of opts) assert.ok(o.hasAttribute('aria-selected'), 'option rows expose aria-selected');
+  });
+
+  // 3. Mobile: free-chat Every chat tag, mobile search ArrowDown + Enter, and mobile Scope aria-pressed
+  await withDom(server, { hash: '#/chat', handler: world({ providers: providersWithClaude, status: statusWithClaude }).handler }, async (d) => {
+    const picks = [];
+    await openPicker(d, { choice: { routing: 'manual', model: 'Synth-Think-35B' }, onChoose: (c) => picks.push(c), mobile: true });
+    assert.ok(d.q('[data-slot="drawer-content"] [data-every-chat-tag]'), 'mobile free-chat Thinking level shows Every chat tag');
+    const search = d.q('[data-slot="drawer-content"] input[type="search"]');
+    await d.act(async () => {
+      search.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+    });
+    assert.equal(d.w.document.activeElement.getAttribute('role'), 'menuitemradio', 'mobile search ArrowDown focuses first row');
+    await d.setValue(search, 'Synth-Plain-8B');
+    await d.settle(50);
+    await d.act(async () => {
+      search.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    });
+    await d.settle(100);
+    assert.deepEqual(picks.at(-1), { routing: 'manual', model: 'Synth-Plain-8B' }, 'mobile search Enter selects first match');
+  });
+
+  // Mobile project chat: Scope toggle exposes aria-pressed
+  const pScope = { id: 'p-sc', name: 'Sc', goal: '', instructions: '', memories: [], files: [], chats: [], routing: 'manual', model: 'Synth-Think-35B', provider: 'default', reasoningEffort: 'low', createdAt: 1, updatedAt: 1 };
+  await withDom(server, { hash: '#/chat/pc-sc', handler: world({ project: pScope }).handler }, async (d) => {
+    await openPicker(d, { project: pScope, choice: null, onChoose: () => {}, onClear: () => {}, mobile: true });
+    const scopeBtn = d.q('[data-mobile-scope-trigger]');
+    assert.equal(scopeBtn.getAttribute('aria-pressed'), 'false', 'mobile Scope toggle starts aria-pressed=false in chat scope');
+    await d.click(scopeBtn);
+    await d.settle(50);
+    assert.equal(scopeBtn.getAttribute('aria-pressed'), 'true', 'mobile Scope toggle sets aria-pressed=true in project scope');
+  });
+
+  // 4. LOW #11: useChatModels filters out failed & missingFile; vision icon uses tierModel(m).badges
+  const visionModels = [
+    { name: 'Synth-Vision-12B', sizeGB: 7.2, loaded: true, labels: [], capabilities: ['tools', 'vision'], maxContext: 65536 },
+    { name: 'Synth-Missing-7B', sizeGB: 4.0, loaded: false, labels: [], missingFile: true, maxContext: 32768 },
+    { name: 'Synth-Failed-7B', sizeGB: 4.0, loaded: false, labels: [], failed: true, maxContext: 32768 },
+  ];
+  await withDom(server, { hash: '#/chat', handler: world({ models: visionModels }).handler }, async (d) => {
+    await openPicker(d);
+    const visRow = d.q('[data-fav-id="Synth-Vision-12B"]');
+    assert.ok(visRow && visRow.getAttribute('title').includes('Vision'), 'tierModel(m).badges.includes(vision) drives vision indicator');
+    assert.equal(d.q('[data-fav-id="Synth-Missing-7B"]'), null, 'missingFile model excluded from pickable list');
+    assert.equal(d.q('[data-fav-id="Synth-Failed-7B"]'), null, 'failed model excluded from pickable list');
   });
 });

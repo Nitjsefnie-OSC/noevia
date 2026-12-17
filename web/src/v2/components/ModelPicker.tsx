@@ -1,9 +1,10 @@
-import { useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { AlertCircle, ArrowRight, Bot, Check, ChevronDown, ChevronsUpDown, Cloud, Cpu, Eye, Globe, KeyRound, Layers, Plug, Plus, Search, Server, Sparkles, Star, X, type LucideIcon } from 'lucide-react';
+import { useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from 'react';
+import { AlertCircle, ArrowRight, Bot, Check, ChevronDown, ChevronsUpDown, Cloud, Cpu, Eye, Globe, KeyRound, Layers, Plug, Plus, Search, Server, Sparkles, Star, Terminal, X, type LucideIcon } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { useIsMobile } from '../lib/use-mobile';
 import { useKeyboardOpen } from '../lib/use-keyboard-open';
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from './ui/popover';
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './ui/tooltip';
 import { Drawer, DrawerContent, DrawerDescription, DrawerTitle, DrawerTrigger } from './ui/drawer';
 import { apiFetch, fetchAutoRoles, fetchInstalledModels, fetchProviders, fetchReasoningSettings, saveProjectConfig } from '../../shared/api';
 import { fetchMachines } from '../../shared/machines-api';
@@ -67,30 +68,19 @@ const MARK_ICONS: Record<string, LucideIcon> = {
   plug: Plug,
 };
 
-function ProviderMark({ icon, className }: { icon: string; className?: string }) {
+function ProviderMark({ icon, label, compact = false, className }: { icon: string; label?: string; compact?: boolean; className?: string }) {
   const key = icon.toLowerCase();
   if (key === 'local') return <NoeviaMark className={cn('size-4 shrink-0 text-fg-muted', className)} />;
-  if (key === 'sub-0') {
-    return (
-      <svg viewBox="0 0 24 24" fill="none" aria-hidden className={cn('size-4 shrink-0 text-brand', className)}>
-        <path d="M12 3.2v17.6M3.2 12h17.6M5.8 5.8l12.4 12.4M18.2 5.8L5.8 18.2" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" />
-      </svg>
-    );
-  }
-  if (key === 'sub-1') {
-    return (
-      <svg viewBox="0 0 24 24" fill="none" aria-hidden className={cn('size-4 shrink-0 text-fg', className)}>
-        <polygon points="12,3 19.8,7.5 19.8,16.5 12,21 4.2,16.5 4.2,7.5" stroke="currentColor" strokeWidth="1.9" strokeLinejoin="round" />
-        <circle cx="12" cy="12" r="3.2" stroke="currentColor" strokeWidth="1.8" />
-      </svg>
-    );
-  }
-  if (key === 'sub-2') {
-    return (
-      <svg viewBox="0 0 24 24" fill="none" aria-hidden className={cn('size-4 shrink-0 text-brand', className)}>
-        <path d="M12 2.8C13 8.1 15.9 11 21.2 12C15.9 13 13 15.9 12 21.2C11 15.9 8.1 13 2.8 12C8.1 11 11 8.1 12 2.8Z" fill="currentColor" />
-      </svg>
-    );
+  if (key === 'subscription') {
+    const text = label ? monogramFor(label) : '';
+    if (text && text !== '?') {
+      return (
+        <span aria-hidden className={cn('model-picker-monogram is-sub shrink-0', compact && 'is-compact', className)}>
+          {text}
+        </span>
+      );
+    }
+    return <Terminal aria-hidden strokeWidth={1.75} className={cn('size-4 shrink-0 text-fg-muted', className)} />;
   }
   const Icon = MARK_ICONS[key] ?? Cloud;
   return <Icon aria-hidden strokeWidth={1.75} className={cn('size-4 shrink-0 text-fg-muted', className)} />;
@@ -105,7 +95,7 @@ export function useChatModels(): { models: InstalledModel[] | null; failed: bool
   useEffect(() => {
     let live = true;
     fetchInstalledModels()
-      .then((rows) => { if (live) setState({ models: rows.filter((m) => !m.system && m.chatCapable !== false && isChatModelRow(m)), failed: false }); })
+      .then((rows) => { if (live) setState({ models: rows.filter((m) => !m.system && m.chatCapable !== false && isChatModelRow(m) && !m.failed && !m.missingFile), failed: false }); })
       .catch(() => { if (live) setState({ models: [], failed: true }); });
     return () => { live = false; };
   }, []);
@@ -201,7 +191,7 @@ function UnavailableRows({ items }: { items: readonly UnavailableModelItem[] }) 
           title={`${item.name} — ${item.reason}`}
           className="flex min-w-0 items-center gap-2 rounded-lg px-2 py-1 text-left opacity-70"
         >
-          <ProviderMark icon={item.icon} className="opacity-70" />
+          <ProviderMark icon={item.icon} label={cliName(item.providerId, item.providerLabel) ?? item.providerLabel} compact className="opacity-70" />
           <span className="min-w-0 flex-1">
             <span className="block truncate text-sm text-fg-muted">{item.name}</span>
             <span className="flex items-center gap-1 truncate text-xs text-fg-subtle">
@@ -326,33 +316,43 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
           next = { ...activeChoice, effort: value };
         } else if (projectSource === 'local' && project.routing === 'manual' && project.model) {
           next = { routing: 'manual', model: project.model, effort: value };
-        } else if (projectSource !== 'local') {
+        } else {
           const projProv = providers.find((x) => x.id === providerId);
           const projSrc = projProv?.chatSource || providerStatus.find((s) => s.id === providerId)?.chatSource;
-          const projModel = project.model || providerId;
-          if (projSrc) {
-            next = { routing: 'manual', source: projSrc, model: projModel, effort: value };
+          if (projSrc && project.routing === 'manual' && project.model) {
+            next = sourceChoice(projSrc, project.model, value);
           } else {
-            next = { routing: 'manual', model: `provider:${providerId}/${projModel}`, effort: value };
+            next = { routing: 'auto', effort: value };
           }
-        } else {
-          next = { routing: 'auto', effort: value };
         }
         chatModel.onChoose(next);
         setMobileEffortOpen(false);
         return;
       }
       if (project) {
-        await save({ reasoningEffort: value }, false);
+        if (busy) return;
+        setBusy(true);
+        try {
+          await saveProjectConfig(project.id, { reasoningEffort: value === 'default' ? null : value });
+          await refresh();
+        } finally {
+          setBusy(false);
+        }
+        invalidateReasoningSettings();
         setEffort((cur) => (cur ? { ...cur, value } : { value, mode: 'real', admin: true }));
         setMobileEffortOpen(false);
         return;
       }
-      await apiFetch('/api/reasoning-settings', { method: 'PUT', body: JSON.stringify({ default: value }) });
+      const r = await apiFetch('/api/reasoning-settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ default: value }),
+      });
+      if (!r.ok) throw new Error(t('chat.model.effortAdminOnly'));
       invalidateReasoningSettings();
       setEffort((cur) => (cur ? { ...cur, value } : cur));
       setMobileEffortOpen(false);
-    } catch (e) { setError(plainError(e, PICK_WORDS.failed)); }
+    } catch (e) { setError(e instanceof Error ? e.message : t('chat.model.effortFailed')); }
   };
 
   const handleToggleFavorite = (id: string) => {
@@ -707,9 +707,27 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
         return;
       }
     }
+    if (e.key === 'Backspace' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      if (searchRef.current) {
+        e.preventDefault();
+        setQuery((cur) => cur.slice(0, -1));
+        searchRef.current.focus();
+      }
+      return;
+    }
+    if (e.key.length === 1 && e.key !== ' ' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      if (searchRef.current) {
+        e.preventDefault();
+        setQuery((cur) => cur + e.key);
+        searchRef.current.focus();
+      }
+      return;
+    }
     const keys = ['ArrowDown', 'ArrowUp', 'Home', 'End'];
     if (!keys.includes(e.key)) return;
-    const selector = useMenuRoles ? '[role="menuitemradio"], [role="menuitem"]' : '[data-model-row], [data-subscription-signin], [data-account-search], [data-machine-model]';
+    const selector = useMenuRoles
+      ? '[role="menuitemradio"], [role="menuitem"]'
+      : '[role="option"], [data-model-row], [data-subscription-signin], [data-account-search], [data-machine-model]';
     const items = Array.from(e.currentTarget.querySelectorAll<HTMLElement>(selector));
     const rowEl = active?.closest('[data-model-row-group]')?.querySelector<HTMLElement>(selector) ?? active;
     const at = items.indexOf(rowEl as HTMLElement);
@@ -772,10 +790,10 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   const handleSearchKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     const scopeRoot = e.currentTarget.closest('[data-model-picker-root]') ?? e.currentTarget.closest('[data-model-picker-center]');
     if (e.key === 'ArrowDown') {
-      const first = scopeRoot?.querySelector<HTMLElement>('[role="menuitemradio"], [role="menuitem"], [data-model-row], [data-subscription-signin], [data-account-search], [data-machine-model]');
+      const first = scopeRoot?.querySelector<HTMLElement>('[role="menuitemradio"], [role="menuitem"], [role="option"], [data-model-row], [data-subscription-signin], [data-account-search], [data-machine-model]');
       if (first) { e.preventDefault(); first.focus(); }
     } else if (e.key === 'Enter' && query.trim()) {
-      const first = scopeRoot?.querySelector<HTMLElement>('[role="menuitemradio"]:not([disabled]), [role="menuitem"]:not([disabled]), [data-model-row]:not([disabled]), [data-subscription-signin]:not([disabled]), [data-account-search]:not([disabled]), [data-machine-model]:not([disabled])');
+      const first = scopeRoot?.querySelector<HTMLElement>('[role="menuitemradio"]:not([disabled]), [role="menuitem"]:not([disabled]), [role="option"]:not([disabled]), [data-model-row]:not([disabled]), [data-subscription-signin]:not([disabled]), [data-account-search]:not([disabled]), [data-machine-model]:not([disabled])');
       if (first) { e.preventDefault(); first.click(); }
     }
   };
@@ -797,7 +815,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
           type="button"
           aria-label={t('chat.model.showAll')}
           onClick={() => { setQuery(''); searchRef.current?.focus(); }}
-          className="inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-fg-subtle hover:text-fg"
+          className="model-picker-search-clear inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-fg-subtle hover:text-fg"
         >
           <X aria-hidden className="size-3" />
         </button>
@@ -830,7 +848,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
             type="button"
             aria-label={t('chat.model.showAll')}
             onClick={() => { setQuery(''); searchRef.current?.focus(); }}
-            className="inline-flex size-10 shrink-0 items-center justify-center rounded-full text-fg-subtle hover:text-fg"
+            className="inline-flex size-11 shrink-0 items-center justify-center rounded-full text-fg-subtle hover:text-fg"
           >
             <X aria-hidden className="size-4" />
           </button>
@@ -915,28 +933,35 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
         : g.subscription
           ? t('chat.model.cliNote', { account: m.name })
           : null;
+    const markLabel = cliName(g.providerId, g.label) ?? g.label;
     return (
-      <div key={m.id} role={useMenuRoles ? 'none' : undefined} data-model-row-group className={cn(rowWrap, checked && 'is-selected')}>
+      <div key={m.id} role="none" data-model-row-group className={cn(rowWrap, checked && 'is-selected')}>
         <button
           type="button"
-          role={useMenuRoles ? 'menuitemradio' : undefined}
+          role={useMenuRoles ? 'menuitemradio' : 'option'}
           data-model-row={!useMenuRoles ? '' : undefined}
           data-model-cloud-row={m.id}
           data-subscription-row={g.subscription ? g.providerId : undefined}
           data-fav-id={m.id}
           aria-checked={useMenuRoles ? checked : undefined}
-          aria-pressed={!useMenuRoles ? checked : undefined}
+          aria-selected={!useMenuRoles ? checked : undefined}
           tabIndex={useMenuRoles ? (stop === m.id || firstFallbackId === m.id ? 0 : -1) : undefined}
           disabled={readOnlyFree || busy}
           onClick={() => selectCloud(g, m)}
           title={subNote ? `${m.name} — ${subNote}` : `${m.name} — ${g.label}`}
           className={rowBtn}
         >
-          {!hideRowIconOnMobile && <ProviderMark icon={icon} />}
-          <span className="min-w-0 truncate"><span className="font-medium text-fg">{m.name}</span></span>
+          {!hideRowIconOnMobile && <ProviderMark icon={icon} label={markLabel} compact />}
+          {subNote ? (
+            <span className="flex min-w-0 flex-1 flex-col">
+              <span className="truncate font-medium text-fg">{m.name}</span>
+              <span data-cli-note={g.subscription} className="truncate text-xs leading-tight text-fg-subtle">{subNote}</span>
+            </span>
+          ) : (
+            <span className="min-w-0 truncate"><span className="font-medium text-fg">{m.name}</span></span>
+          )}
           {showDefault && <span data-default-badge className="model-picker-default-badge"> {t('chat.model.defaultBadge')}</span>}
-          <span aria-hidden className="min-w-0 flex-1" />
-          {subNote && <span data-cli-note={g.subscription} className="sr-only">{subNote}</span>}
+          {!subNote && <span aria-hidden className="min-w-0 flex-1" />}
           {!g.subscription && (railFilter === 'all' || railFilter === 'favorites') && <span className="max-w-24 shrink-0 truncate text-xs text-fg-subtle">{g.label}</span>}
           {checked && <Check data-model-check aria-hidden className={cn('shrink-0', isMobile ? 'size-4 text-fg' : 'size-3.5 text-brand')} />}
           {!isMobile && hint !== undefined && <kbd aria-hidden data-shortcut-hint={hint} className="model-picker-kbd">Alt+{hint}</kbd>}
@@ -951,15 +976,15 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
       {readOnlyFree && <p className="px-2.5 pb-1 text-xs text-fg-subtle">{t('chat.model.freeChats')}</p>}
       {modelsFailed && <p role="alert" className="px-2 py-1 text-xs text-danger">{t('chat.model.loadError')}</p>}
 
-      <div role={useMenuRoles ? 'menu' : undefined} aria-label={t('chat.model.title')} onKeyDown={handleListKeyDown} className="flex flex-col gap-0.5">
+      <div role={useMenuRoles ? 'menu' : 'listbox'} aria-label={t('chat.model.title')} onKeyDown={handleListKeyDown} className="flex flex-col gap-0.5">
         {showAuto && (
-          <div role={useMenuRoles ? 'none' : undefined} data-model-row-group className={cn(rowWrap, checkedAuto && stopRole === null && 'is-selected')}>
+          <div role="none" data-model-row-group className={cn(rowWrap, checkedAuto && stopRole === null && 'is-selected')}>
             <button
               type="button"
-              role={useMenuRoles ? 'menuitemradio' : undefined}
+              role={useMenuRoles ? 'menuitemradio' : 'option'}
               data-model-row={!useMenuRoles ? '' : undefined}
               aria-checked={useMenuRoles ? (checkedAuto && stopRole === null) : undefined}
-              aria-pressed={!useMenuRoles ? (checkedAuto && stopRole === null) : undefined}
+              aria-selected={!useMenuRoles ? (checkedAuto && stopRole === null) : undefined}
               tabIndex={useMenuRoles ? (autoHasTabStop ? 0 : -1) : undefined}
               disabled={readOnlyFree || busy}
               onClick={selectAuto}
@@ -968,7 +993,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
             >
               {!hideRowIconOnMobile && <Sparkles aria-hidden strokeWidth={1.75} className="size-4 shrink-0 text-fg-muted" />}
               <span className="min-w-0 truncate"><span className="font-medium text-fg">{t('chat.model.auto')}</span></span>
-              {(!project || projectAuto) && <span data-default-badge className="model-picker-default-badge"> {t('chat.model.defaultBadge')}</span>}
+              {(!project || (projectSource === 'local' && projectAuto)) && <span data-default-badge className="model-picker-default-badge"> {t('chat.model.defaultBadge')}</span>}
               <span aria-hidden className="min-w-0 flex-1" />
               {checkedAuto && stopRole === null && <Check data-model-check aria-hidden className={cn('shrink-0', isMobile ? 'size-4 text-fg' : 'size-3.5 text-brand')} />}
             </button>
@@ -976,10 +1001,11 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
         )}
 
         {showSignInRow && (
-          <div role={useMenuRoles ? 'none' : undefined} data-model-row-group className={cn(rowWrap, isMobile ? 'my-1' : 'my-0.5')}>
+          <div role="none" data-model-row-group className={cn(rowWrap, isMobile ? 'my-1' : 'my-0.5')}>
             <button
               type="button"
-              role={useMenuRoles ? 'menuitem' : undefined}
+              role={useMenuRoles ? 'menuitem' : 'option'}
+              aria-selected={!useMenuRoles ? false : undefined}
               data-subscription-signin=""
               tabIndex={useMenuRoles ? (autoHasTabStop && !showAuto && firstFallbackId === null ? 0 : -1) : undefined}
               onClick={openSignInProviders}
@@ -1002,14 +1028,14 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
             {roleList.map((r) => {
               const checked = roleOn(r);
               return (
-                <div key={r.id} role={useMenuRoles ? 'none' : undefined} data-model-row-group className={cn(rowWrap, checked && 'is-selected')}>
+                <div key={r.id} role="none" data-model-row-group className={cn(rowWrap, checked && 'is-selected')}>
                   <button
                     type="button"
-                    role={useMenuRoles ? 'menuitemradio' : undefined}
+                    role={useMenuRoles ? 'menuitemradio' : 'option'}
                     data-model-row={!useMenuRoles ? '' : undefined}
                     data-model-role={r.id}
                     aria-checked={useMenuRoles ? checked : undefined}
-                    aria-pressed={!useMenuRoles ? checked : undefined}
+                    aria-selected={!useMenuRoles ? checked : undefined}
                     tabIndex={useMenuRoles ? (stopRole === r.id ? 0 : -1) : undefined}
                     disabled={readOnlyFree || busy}
                     onClick={() => { if (!chatModel) return; chatModel.onChoose(roleChoice(r.id, r.model)); onDone(); }}
@@ -1030,17 +1056,18 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
         )}
 
         {accountSearchMatches.map((p) => (
-          <div key={p.id} role={useMenuRoles ? 'none' : undefined} data-model-row-group className={rowWrap}>
+          <div key={p.id} role="none" data-model-row-group className={rowWrap}>
             <button
               type="button"
-              role={useMenuRoles ? 'menuitem' : undefined}
+              role={useMenuRoles ? 'menuitem' : 'option'}
+              aria-selected={!useMenuRoles ? false : undefined}
               data-account-search={p.id}
               tabIndex={useMenuRoles ? -1 : undefined}
               onClick={() => { setRailFilter(p.id); setQuery(''); }}
               title={`${p.label} — ${t('chat.model.showProviderModels')}`}
               className={rowBtn}
             >
-              {!hideRowIconOnMobile && <ProviderMark icon={providerIconKey(p)} />}
+              {!hideRowIconOnMobile && <ProviderMark icon={providerIconKey(p)} label={cliName(p.id, p.label) ?? p.label} compact />}
               <span className="min-w-0 flex-1 truncate font-medium text-fg">{p.label}</span>
               <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-brand">
                 <span>{t('chat.model.showProviderModels')}</span>
@@ -1061,18 +1088,18 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
           const showDefault = isLocalDefault(m.name);
           const label = labelFor(m.name);
           const facts = modelFacts(m, t, paramsOf(m.name));
-          const hasVision = (m.labels ?? []).includes('vision');
+          const hasVision = tierModel(m).badges.includes('vision');
           const hint = shortcutMap.get(m.name);
           const isFav = favorites.includes(m.name);
           return (
-            <div key={m.name} role={useMenuRoles ? 'none' : undefined} data-model-row-group className={cn(rowWrap, checked && 'is-selected')}>
+            <div key={m.name} role="none" data-model-row-group className={cn(rowWrap, checked && 'is-selected')}>
               <button
                 type="button"
-                role={useMenuRoles ? 'menuitemradio' : undefined}
+                role={useMenuRoles ? 'menuitemradio' : 'option'}
                 data-model-row={!useMenuRoles ? '' : undefined}
                 data-fav-id={m.name}
                 aria-checked={useMenuRoles ? checked : undefined}
-                aria-pressed={!useMenuRoles ? checked : undefined}
+                aria-selected={!useMenuRoles ? checked : undefined}
                 tabIndex={useMenuRoles ? (stop === m.name || firstFallbackId === m.name ? 0 : -1) : undefined}
                 disabled={readOnlyFree || busy}
                 onClick={() => selectLocal(m.name)}
@@ -1182,6 +1209,11 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
         <span className="min-w-0 truncate text-right text-xs text-fg-subtle" title={activeModelShortLabel ?? effortHeaderValue}>{activeModelShortLabel ?? effortHeaderValue}</span>
       </div>
       <div className="flex flex-col gap-0.5 p-2">
+        {!project && (
+          <div className="flex items-center px-1 pb-1">
+            <span data-every-chat-tag className="model-picker-default-badge">{t('chat.model.sectionEveryChat')}</span>
+          </div>
+        )}
         {EFFORTS.map((e) => {
           const active = displayedEffortValue === e.id;
           return (
@@ -1209,57 +1241,77 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     </div>
   ) : null;
 
-  const renderRailContent = (mobileRail: boolean) => (
-    <>
-      <button
-        type="button"
-        data-rail-item="favorites"
-        aria-pressed={railFilter === 'favorites'}
-        aria-label={t('chat.model.favorites')}
-        title={t('chat.model.favorites')}
-        onClick={() => toggleRail('favorites')}
-        className={cn(mobileRail ? 'model-picker-mobile-rail-btn size-11' : 'model-picker-rail-btn')}
-      >
-        <Star aria-hidden className={cn(mobileRail ? 'size-5' : 'size-4', railFilter === 'favorites' && 'fill-current')} />
-      </button>
-      <div className="model-picker-rail-list">
-        {railProviders.map((entry) => {
-          const selected = railFilter === entry.id;
-          const shortName = cliName(entry.id, entry.label) ?? entry.label;
-          return (
+  const wrapRailTip = (mobileRail: boolean, tip: string, btn: ReactElement) => {
+    if (mobileRail) return btn;
+    return (
+      <Tooltip>
+        <TooltipTrigger asChild>{btn}</TooltipTrigger>
+        <TooltipContent side="right" sideOffset={8} data-rail-tooltip="">{tip}</TooltipContent>
+      </Tooltip>
+    );
+  };
+
+  const renderRailContent = (mobileRail: boolean) => {
+    const inner = (
+      <>
+        {wrapRailTip(
+          mobileRail,
+          t('chat.model.favorites'),
+          <button
+            type="button"
+            data-rail-item="favorites"
+            aria-pressed={railFilter === 'favorites'}
+            aria-label={t('chat.model.favorites')}
+            onClick={() => toggleRail('favorites')}
+            className={cn(mobileRail ? 'model-picker-mobile-rail-btn size-11' : 'model-picker-rail-btn')}
+          >
+            <Star aria-hidden className={cn(mobileRail ? 'size-5' : 'size-4', railFilter === 'favorites' && 'fill-current')} />
+          </button>,
+        )}
+        <div className="model-picker-rail-list">
+          {railProviders.map((entry) => {
+            const selected = railFilter === entry.id;
+            const shortName = cliName(entry.id, entry.label) ?? entry.label;
+            const tip = entry.reason ? `${entry.label} — ${entry.reason}` : entry.label;
+            const btn = (
+              <button
+                key={entry.id}
+                type="button"
+                data-rail-item={entry.id}
+                aria-pressed={selected}
+                aria-label={entry.label}
+                onClick={() => toggleRail(entry.id)}
+                className={cn(mobileRail ? 'model-picker-mobile-rail-btn size-11' : 'model-picker-rail-btn', entry.available ? undefined : 'opacity-65')}
+              >
+                {entry.kind === 'cloud' && entry.icon === 'cloud' ? (
+                  <span aria-hidden className="model-picker-monogram">{monogramFor(shortName)}</span>
+                ) : (
+                  <ProviderMark icon={entry.icon} label={shortName} className={cn(mobileRail ? 'size-5' : 'size-4', selected && 'text-fg')} />
+                )}
+              </button>
+            );
+            return <span key={entry.id} className="inline-flex">{wrapRailTip(mobileRail, tip, btn)}</span>;
+          })}
+        </div>
+        <div className={mobileRail ? 'model-picker-mobile-rail-foot' : 'model-picker-rail-foot'}>
+          {wrapRailTip(
+            mobileRail,
+            t('chat.model.railAdd'),
             <button
-              key={entry.id}
               type="button"
-              data-rail-item={entry.id}
-              aria-pressed={selected}
-              aria-label={entry.label}
-              title={entry.reason ? `${entry.label} — ${entry.reason}` : entry.label}
-              onClick={() => toggleRail(entry.id)}
-              className={cn(mobileRail ? 'model-picker-mobile-rail-btn size-11' : 'model-picker-rail-btn', entry.available ? undefined : 'opacity-65')}
+              data-rail-add
+              aria-label={t('chat.model.railAdd')}
+              onClick={openManageProviders}
+              className={cn(mobileRail ? 'model-picker-mobile-rail-btn size-11' : 'model-picker-rail-btn')}
             >
-              {entry.kind === 'cloud' && entry.icon === 'cloud' ? (
-                <span aria-hidden className="model-picker-monogram">{monogramFor(shortName)}</span>
-              ) : (
-                <ProviderMark icon={entry.icon} className={cn(mobileRail ? 'size-5' : 'size-4', selected && 'text-fg')} />
-              )}
-            </button>
-          );
-        })}
-      </div>
-      <div className={mobileRail ? 'model-picker-mobile-rail-foot' : 'model-picker-rail-foot'}>
-        <button
-          type="button"
-          data-rail-add
-          aria-label={t('chat.model.railAdd')}
-          title={t('chat.model.railAdd')}
-          onClick={openManageProviders}
-          className={cn(mobileRail ? 'model-picker-mobile-rail-btn size-11' : 'model-picker-rail-btn')}
-        >
-          <Plus aria-hidden className={mobileRail ? 'size-5' : 'size-4'} />
-        </button>
-      </div>
-    </>
-  );
+              <Plus aria-hidden className={mobileRail ? 'size-5' : 'size-4'} />
+            </button>,
+          )}
+        </div>
+      </>
+    );
+    return mobileRail ? inner : <TooltipProvider delayDuration={150}>{inner}</TooltipProvider>;
+  };
 
   if (isMobile) {
     const isShortViewport = typeof window !== 'undefined' && window.innerHeight <= 520;
@@ -1282,7 +1334,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
               ) : paneHeader.icon === 'all' ? (
                 <Layers aria-hidden className="size-3.5 shrink-0 text-fg-subtle" />
               ) : (
-                <ProviderMark icon={paneHeader.icon} className="size-3.5 text-fg-subtle" />
+                <ProviderMark icon={paneHeader.icon} label={paneHeader.label} compact className="size-3.5 text-fg-subtle" />
               )}
               <span className="truncate">{paneHeader.label}</span>
             </div>
@@ -1304,7 +1356,10 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
                         onClick={() => setMobileEffortOpen((v) => !v)}
                         className="model-picker-options-row min-h-11"
                       >
-                        <span className="text-sm font-medium text-fg">{t('chat.model.thinkingLevel')}</span>
+                        <span className="inline-flex min-w-0 items-center gap-1.5">
+                          <span className="truncate text-sm font-medium text-fg">{t('chat.model.thinkingLevel')}</span>
+                          {!project && <span data-every-chat-tag className="model-picker-default-badge">{t('chat.model.sectionEveryChat')}</span>}
+                        </span>
                         <span className="inline-flex items-center gap-1 text-sm text-fg-muted">
                           <span>{effortHeaderValue}</span>
                           <ChevronsUpDown aria-hidden className="size-3.5 shrink-0 text-fg-subtle" />
@@ -1343,6 +1398,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
                       <button
                         type="button"
                         data-mobile-scope-trigger
+                        aria-pressed={scope === 'project'}
                         aria-label={`${t('chat.model.scope')}: ${scope === 'chat' ? t('chat.model.sectionThisChat') : t('chat.model.scopeProjectDefault')}`}
                         onClick={() => setScope((s) => (s === 'chat' ? 'project' : 'chat'))}
                         className="model-picker-options-row min-h-11"
@@ -1485,11 +1541,11 @@ export function ModelPicker({ project = null, chatModel, className }: { project?
     if (next && triggerRef.current && typeof window !== 'undefined') {
       const comp = triggerRef.current.closest('.composer, [data-composer], form') ?? triggerRef.current;
       const r = comp.getBoundingClientRect();
-      const topPad = Math.max(64, topChromeBottom() + 8);
+      const topPad = Math.max(56, topChromeBottom() + 8);
       setTopClearance(topPad);
       const above = r.top - topPad - 8;
-      const below = window.innerHeight - r.bottom - 20;
-      setPreferredSide(above < 280 && below > above ? 'bottom' : 'top');
+      const below = window.innerHeight - r.bottom - 16;
+      setPreferredSide(above < 260 && below > above ? 'bottom' : 'top');
     }
     setOpen(next);
   };

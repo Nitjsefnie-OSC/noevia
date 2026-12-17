@@ -206,6 +206,16 @@ async function runDesktop(browser, base, viewport, scheme) {
     return Number(((l1 + 0.05) / (l2 + 0.05)).toFixed(2));
   });
   check(contrast !== null && contrast >= 4.5, `${tag}: WCAG AA contrast on row text vs popover (${contrast}:1 >= 4.5:1)`);
+  const everyChatOk = await p.evaluate(() => {
+    const ec = document.querySelector('[data-slot="popover-content"] [data-every-chat-tag]');
+    const eb = ec?.getBoundingClientRect();
+    return !!eb && eb.width > 20 && eb.height > 8;
+  });
+  check(everyChatOk, `${tag}: free-chat Every chat tag is visible`);
+  await p.locator('[data-slot="popover-content"] [data-rail-item="favorites"]').hover();
+  await p.waitForTimeout(260);
+  const favTip = await p.locator('[data-rail-tooltip]').first().innerText().catch(() => '');
+  check(/fav/i.test(favTip), `${tag}: hovering rail Favorites shows visible tooltip ("${favTip}")`);
   check(errors.length === 0, `${tag}: no pageerrors (${errors.join('; ')})`);
   await ctx.close();
 }
@@ -326,17 +336,22 @@ async function runTabletTouch(browser, base) {
   check(noComp, `${tag}: clears composer (pop=${rects.pop?.top}..${rects.pop?.bottom}, composer=${rects.composer?.top}..${rects.composer?.bottom})`);
   check((await overflow(p)) <= 0, `${tag}: no sideways scroll`);
 
+  // Type a query so the search clear (x) button is visible and measured by the 44px touch check (MED #8)
+  const tabletSearch = p.locator('[data-slot="popover-content"] input[type="search"]');
+  await tabletSearch.fill('qwen');
+  await p.waitForTimeout(150);
+
   const touchCheck = await p.evaluate(() => {
     const popEl = document.querySelector('[data-slot="popover-content"]');
-    if (!popEl) return { count: 0, offenders: ['missing popover'], stars: [] };
-    const els = [...popEl.querySelectorAll('button, input, select, [role="menuitemradio"], [role="menuitemcheckbox"], [role="menuitem"]')]
+    if (!popEl) return { count: 0, offenders: ['missing popover'], stars: [], clearCount: 0 };
+    const els = [...popEl.querySelectorAll('button, input, select, [role="menuitemradio"], [role="menuitemcheckbox"], [role="menuitem"], [role="option"]')]
       .filter((e) => e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden' && getComputedStyle(e).display !== 'none');
     const offenders = [];
     for (const e of els) {
       const b = e.getBoundingClientRect();
       const h = Math.round(b.height);
       const w = Math.round(b.width);
-      const isIcon = e.hasAttribute('data-rail-item') || e.hasAttribute('data-rail-add') || e.hasAttribute('data-star-toggle');
+      const isIcon = e.hasAttribute('data-rail-item') || e.hasAttribute('data-rail-add') || e.hasAttribute('data-star-toggle') || e.classList.contains('model-picker-search-clear');
       if (h < 44 || (isIcon && w < 44)) {
         offenders.push(`${e.tagName.toLowerCase()}[${e.getAttribute('aria-label') || e.getAttribute('data-rail-item') || e.getAttribute('data-star-toggle') || e.type || ''}] ${w}x${h}`);
       }
@@ -345,9 +360,13 @@ async function runTabletTouch(browser, base) {
       const b = e.getBoundingClientRect();
       return { w: Math.round(b.width), h: Math.round(b.height), opacity: parseFloat(getComputedStyle(e).opacity) };
     });
-    return { count: els.length, offenders, stars };
+    const clearCount = popEl.querySelectorAll('.model-picker-search-clear').length;
+    return { count: els.length, offenders, stars, clearCount };
   });
+  check(touchCheck.clearCount === 1, `${tag}: search clear button rendered during touch check (count=${touchCheck.clearCount})`);
   check(touchCheck.count > 0 && touchCheck.offenders.length === 0, `${tag}: every interactive control >= 44px on coarse-pointer tablet (${touchCheck.count} checked, offenders: ${touchCheck.offenders.join(', ') || 'none'})`);
+  await p.locator('[data-slot="popover-content"] .model-picker-search-clear').tap();
+  await p.waitForTimeout(120);
   check(touchCheck.stars.length > 0 && touchCheck.stars.every((s) => s.w >= 44 && s.h >= 44 && s.opacity >= 0.9), `${tag}: stars always visible & >= 44x44 (${JSON.stringify(touchCheck.stars[0])})`);
   const headerAlign = await p.evaluate(() => {
     const s = document.querySelector('[data-slot="popover-content"] .model-picker-search')?.getBoundingClientRect();
@@ -520,6 +539,19 @@ async function runRsiMatrix(browser, base) {
   await shot(p, '1280x720-03-searching-qwen');
   await search.fill('');
   await p.waitForTimeout(150);
+
+  // Verify visible CLI fresh-turn note (MED #6) and hover rail monogram tooltip (MED #10)
+  const cliNoteVisible = await p.evaluate(() => {
+    const cn = document.querySelector('[data-slot="popover-content"] [data-cli-note]');
+    const cb = cn?.getBoundingClientRect();
+    return !!cb && cb.width > 40 && cb.height > 8 && !cn.className.includes('sr-only');
+  });
+  check(cliNoteVisible, 'RSI 1280x720: CLI fresh-turn note is visibly rendered (not sr-only)');
+  await p.locator('[data-rail-item="cloud-alpha"]').hover();
+  await p.waitForTimeout(260);
+  const alphaTip = await p.locator('[data-rail-tooltip]').first().innerText().catch(() => '');
+  check(alphaTip.includes('Alpha API'), `RSI 1280x720: hovering AA monogram shows full service name tooltip ("${alphaTip}")`);
+  await shot(p, '1280x720-04a-rail-tooltip');
 
   // Provider selected in rail (Alpha API)
   await p.locator('[data-rail-item="cloud-alpha"]').click();
