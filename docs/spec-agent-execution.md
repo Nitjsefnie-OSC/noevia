@@ -824,7 +824,10 @@ A child a command starts with `setsid` outlives the stop (the executor guard has
 A read is plain, in the pi and DeepSeek gates, only when the file the harness will open is inside the
 workspace, judged the way that harness spells a path. pi (0.87.0, `utils/paths.js`) turns unusual spaces into
 spaces, drops one leading `@`, reads `~` as the home directory and a `file://` URL as the file it names
-(percent-decoded), then folds `..` as text; the pi gate does exactly that before the check (a value it cannot
+(percent-decoded), then folds `..` as text; for a file that is missing, its `read` tool also tries the name with a narrow
+no-break space before `AM.`/`PM.`, the NFD form, `'` as the curly apostrophe, and NFD with the curly apostrophe, and opens
+the first that exists, so the gate requires every one of those spellings to stay inside (a link planted under one of
+them would lead out). The pi gate does exactly that before the check (a value it cannot
 turn into a path counts as outside), so `@/etc/passwd`, `@../x` and `file:///etc/passwd` ask or are refused
 like `/etc/passwd` (#4226). DeepSeek reads none of those specially (an `@` or `file:` is a file name under the
 workspace) but follows a link first and then goes up a `..`, so the DeepSeek gate sends any `..` to the ask.
