@@ -152,6 +152,7 @@ impl World {
             local_turn: None,
             fence,
             stopped: Arc::new(|| false),
+            diary_turn: false,
         }
     }
 
