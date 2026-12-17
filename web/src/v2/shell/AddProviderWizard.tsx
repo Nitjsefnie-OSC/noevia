@@ -85,6 +85,7 @@ export function AddProviderWizard({ allowShared, cliProviders, signInsOn, onCanc
   const box = useRef<HTMLDivElement>(null);
   const moved = useRef(false);
   const sending = useRef(false);
+  const alert = useRef<HTMLParagraphElement>(null);
   // After a step changes, the cursor goes to that step's first control (the grid tile you came from when you go back), so a keyboard
   // or screen-reader user is not left on a button that has just left the page.
   useEffect(() => {
@@ -95,6 +96,8 @@ export function AddProviderWizard({ allowShared, cliProviders, signInsOn, onCanc
       : root.querySelector<HTMLElement>('input:not([type=checkbox]), [data-wizard-signin]');
     target?.focus({ preventScroll: true });
   }, [step]); // eslint-disable-line react-hooks/exhaustive-deps
+  // A refusal sits under a long form: bring it into view, so it is not missed below the fold.
+  useEffect(() => { const el = alert.current; if (error && el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'nearest' }); }, [error]);
   // The cursor starts on the first tile, so the keyboard is in the steps as soon as they open.
   useEffect(() => { box.current?.querySelector<HTMLElement>('[data-wizard-tile]')?.focus({ preventScroll: true }); }, []);
 
@@ -245,7 +248,7 @@ export function AddProviderWizard({ allowShared, cliProviders, signInsOn, onCanc
               <Field label={t('account.prov.context')} hint={t('account.prov.contextHint')}><Input inputMode="numeric" value={context} onChange={(e) => { setContext(e.target.value); setError(''); }} /></Field>
               {isNvidiaHost(baseUrl) && <p className={note}>{t('account.prov.nvidia')}</p>}
               {!allowShared && <p className={note}>{t('settings.pm.wiz.memberNote')}</p>}
-              {error && <p role="alert" className="text-xs text-danger">{error}</p>}
+              {error && <p ref={alert} role="alert" className="text-xs text-danger">{error}</p>}
               <div className="flex flex-wrap gap-2">
                 <Button type="submit" variant="brand" disabled={busy || !baseUrl.trim()}>{busy ? t('account.devices.connecting') : t('account.prov.connect')}</Button>
                 <Button type="button" variant="ghost" disabled={busy} onClick={back}>{t('common.back')}</Button>
