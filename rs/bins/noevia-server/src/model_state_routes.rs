@@ -622,6 +622,64 @@ pub(crate) fn file_for<'a>(scan: Option<&'a [JValue]>, id: &str) -> Option<&'a J
     })
 }
 
+/// Match a scanned file by `id` first, then by `--model` path/filename from `/models` `status.args`
+/// (#4010, read-only over the scan already in memory).
+fn file_for_row<'a>(scan: Option<&'a [JValue]>, id: &str, args: &[String]) -> Option<&'a JValue> {
+    if let Some(found) = file_for(scan, id) {
+        return Some(found);
+    }
+    let path = model_path(args)?;
+    let base = path.rsplit('/').next().unwrap_or(path);
+    scan?.iter().find(|f| {
+        let fp = f.get("path").as_str().or_else(|| f.get("file").as_str());
+        fp.is_some_and(|p| p == path || p == base || p.rsplit('/').next() == Some(base))
+    })
+}
+
+/// Configured context window from llama.cpp router `/models` `status.args` (`-c`, `--ctx-size`).
+/// Read-only over `/models` data: never probes `/props` or `/slots` (which can autoload models, #4010).
+fn ctx_from_args(args: &[String]) -> Option<f64> {
+    let parse_ctx = |raw: &str| -> Option<f64> {
+        let n = raw.trim().parse::<u64>().ok()?;
+        (n >= 256).then_some(n as f64)
+    };
+    let mut i = 0;
+    while i < args.len() {
+        let a = args.get(i).map(String::as_str).unwrap_or_default();
+        if a == "-c" || a == "--ctx-size" {
+            if let Some(v) = args.get(i + 1).and_then(|s| parse_ctx(s)) {
+                return Some(v);
+            }
+            i += 2;
+            continue;
+        }
+        if let Some(rest) = a
+            .strip_prefix("--ctx-size=")
+            .or_else(|| a.strip_prefix("-c="))
+        {
+            if let Some(v) = parse_ctx(rest) {
+                return Some(v);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Context length from the folder scan's GGUF header `shape`, when present (#4010).
+fn shape_ctx(shape: &JValue) -> Option<f64> {
+    for key in ["n_ctx_train", "context_length", "ctx"] {
+        if let Some(n) = shape
+            .get(key)
+            .as_num()
+            .filter(|n| n.is_finite() && *n >= 256.0)
+        {
+            return Some(n);
+        }
+    }
+    None
+}
+
 /// The preset rows the folder scan has no file for whose `model =` path is a library path: `(id, path)`, bounded.
 /// Nothing is asked of the library unless the scan was taken and a row points there.
 fn library_candidates<'a>(
@@ -883,7 +941,8 @@ async fn installed_list_with(
                     to_look_into.push(a.clone());
                 }
             }
-            let file = file_for(scan, name);
+            let row_args = args_of(row);
+            let file = file_for_row(scan, name, &row_args);
             let in_library = file.is_none().then(|| library.get(name)).flatten().copied();
             let sidecar = sidecars.contains(name.trim());
             let up = sidecar && sidecar_loaded.contains(name);
@@ -906,11 +965,13 @@ async fn installed_list_with(
                 .and_then(|f| f.get("bytes").as_num())
                 .or_else(|| in_library.map(|b| b as f64))
                 .filter(|b| *b > 0.0);
+            let row_size = meta_number(row, "size").or_else(|| match row.get("size") {
+                Some(Value::Num(n)) if n.is_finite() && *n > 0.0 => Some(*n),
+                _ => None,
+            });
             let size = match bytes {
                 Some(b) => JValue::Num(round1(b / 1e9)),
-                None => {
-                    meta_number(row, "size").map_or(JValue::Null, |s| JValue::Num(round1(s / 1e9)))
-                }
+                None => row_size.map_or(JValue::Null, |s| JValue::Num(round1(s / 1e9))),
             };
             let arch = file.and_then(|f| f.get("shape").get("arch").as_str().map(str::to_owned));
             let shape = file
@@ -942,12 +1003,11 @@ async fn installed_list_with(
             put("labels", labels_json(&native_labels(row, kind)));
             put("system", JValue::Bool(system));
             put("mtp", mtp.clone());
-            put(
-                "maxContext",
-                meta_number(row, "n_ctx_train")
-                    .filter(|n| *n != 0.0)
-                    .map_or(JValue::Null, JValue::Num),
-            );
+            let max_ctx = meta_number(row, "n_ctx_train")
+                .filter(|n| *n > 0.0)
+                .or_else(|| ctx_from_args(&row_args))
+                .or_else(|| shape_ctx(&shape));
+            put("maxContext", max_ctx.map_or(JValue::Null, JValue::Num));
             put("suggested", JValue::Bool(false));
             put("status", JValue::Str(status));
             let failed = !up && (router_failed || missing);
@@ -1031,5 +1091,36 @@ mod tests {
             wtf16::stringify(&JValue::Str(t)).unwrap(),
             "\"a\\ud800\"".to_owned()
         );
+    }
+
+    #[test]
+    fn ctx_from_args_and_file_for_row_read_only_4010() {
+        let a1: Vec<String> = vec!["llama-server", "-m", "/models/qwen.gguf", "-c", "65536"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(ctx_from_args(&a1), Some(65536.0));
+        let a2: Vec<String> = vec!["llama-server", "--ctx-size=131072"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(ctx_from_args(&a2), Some(131072.0));
+        let a3: Vec<String> = vec!["llama-server", "--ctx-size", "0"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(ctx_from_args(&a3), None);
+
+        let scan = vec![JValue::obj([
+            ("path", JValue::Str("qwen.gguf".into())),
+            ("bytes", JValue::Num(17_100_000_000.0)),
+            (
+                "shape",
+                JValue::obj([("context_length", JValue::Num(32768.0))]),
+            ),
+        ])];
+        let matched = file_for_row(Some(&scan), "Synthetic-27B", &a1).unwrap();
+        assert_eq!(matched.get("bytes").as_num(), Some(17_100_000_000.0));
+        assert_eq!(shape_ctx(matched.get("shape")), Some(32768.0));
     }
 }

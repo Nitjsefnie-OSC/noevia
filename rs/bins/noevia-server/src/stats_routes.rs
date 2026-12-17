@@ -145,7 +145,20 @@ pub fn host_from_backends(backends: &[JValue], containers: &[String]) -> Host {
         let gpu = stats.get("gpu");
         if gpu.get("measured").as_bool() == Some(true) {
             max(&mut host.gpu_percent, finite(gpu.get("util_pct")));
-            let vram = finite(gpu.get("vram_used_gb"));
+            let vram = finite(gpu.get("vram_used_gb")).or_else(|| {
+                let JValue::Arr(cards) = gpu.get("cards") else {
+                    return None;
+                };
+                let mut sum = 0.0;
+                let mut any = false;
+                for card in cards {
+                    if let Some(v) = finite(card.get("vram_used_gb")).filter(|n| *n >= 0.0) {
+                        sum += v;
+                        any = true;
+                    }
+                }
+                any.then_some(sum)
+            });
             let shared = finite(gpu.get("shared_used_gb"));
             let used = match (vram, shared) {
                 (None, None) => None,
@@ -578,6 +591,22 @@ mod tests {
             requests.load(Ordering::SeqCst),
             1,
             "devices() must not be requested after backends() times out"
+        );
+    }
+
+    #[test]
+    fn host_from_backends_sums_per_card_vram_when_top_level_missing_4010() {
+        let list = backends(
+            r#"[{"name":"syn-llama-1","stats":{"ok":true,"gpu":{"measured":true,"util_pct":48,"cards":[{"index":0,"vram_used_gb":8.25},{"index":1,"vram_used_gb":6.25}]},"container":{"cpu_pct":18,"mem_used_gb":10.2}}}]"#,
+        );
+        assert_eq!(
+            host_from_backends(&list, &[]),
+            Host {
+                cpu_percent: Some(18.0),
+                gpu_percent: Some(48.0),
+                vram_gb: Some(14.5),
+                memory_gb: Some(10.2),
+            }
         );
     }
 }

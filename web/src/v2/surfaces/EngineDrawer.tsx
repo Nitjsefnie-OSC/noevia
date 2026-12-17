@@ -165,7 +165,10 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
     const gpuUtils = activeGpus.map((g) => g.readouts.util).filter((n): n is number => n != null);
     const gpuPct = gpuUtils.length ? Math.max(...gpuUtils) : (stats?.gpuPercent ?? null);
 
-    // Combined VRAM used / total only across active GPUs that report both fields.
+    // Combined VRAM used / total across active GPUs (#4010):
+    // - When cards report both used & total, sum paired cards so denominators are never inflated.
+    // - When used VRAM comes from stats.vramGb (or placement) while devices report total card VRAM,
+    //   preserve the measured total across active GPUs that report memTotalBytes.
     const pairedGpus = activeGpus.filter((g) => g.memUsedBytes != null && g.memTotalBytes != null);
     let deviceVramUsed: number | null = null;
     let deviceVramTotal: number | null = null;
@@ -175,6 +178,8 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
     } else {
       const usedOnly = activeGpus.map((g) => g.memUsedBytes).filter((n): n is number => n != null);
       if (usedOnly.length > 0) deviceVramUsed = usedOnly.reduce((a, b) => a + b, 0);
+      const totalOnly = activeGpus.map((g) => g.memTotalBytes).filter((n): n is number => n != null && n > 0);
+      if (totalOnly.length > 0) deviceVramTotal = totalOnly.reduce((a, b) => a + b, 0);
     }
 
     let placementGpuBytes: number | null = null;
@@ -191,7 +196,7 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
       if (any) placementGpuBytes = sum;
     }
     const vramUsedBytes = deviceVramUsed ?? (stats?.vramGb != null ? stats.vramGb * 1024 ** 3 : placementGpuBytes);
-    const vramTotalBytes = deviceVramUsed != null ? deviceVramTotal : null;
+    const vramTotalBytes = deviceVramTotal;
     const vramPct = vramUsedBytes != null && vramTotalBytes != null && vramTotalBytes > 0
       ? Math.min(100, Math.max(0, (vramUsedBytes / vramTotalBytes) * 100))
       : null;
@@ -213,8 +218,15 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
     const residentGb = (models ?? [])
       .filter((m) => isResident(m) && m.sizeGB != null)
       .reduce((acc, m) => acc + (m.sizeGB ?? 0), 0);
+    const installedGb = (models ?? [])
+      .filter((m) => !m.missingFile && !m.servedElsewhere && m.sizeGB != null)
+      .reduce((acc, m) => acc + (m.sizeGB ?? 0), 0);
 
-    const primaryLoaded = loadedChatModels[0] ?? null;
+    const primaryLoaded =
+      loadedChatModels.find((m) => m.maxContext != null)
+      ?? loadedChatModels[0]
+      ?? (models ?? []).find((m) => isResident(m) && m.maxContext != null)
+      ?? null;
     const maxContext = primaryLoaded?.maxContext ?? null;
     const activeTokens = stats?.inputTokens != null || stats?.outputTokens != null
       ? (stats.inputTokens ?? 0) + (stats.outputTokens ?? 0)
@@ -238,6 +250,7 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
       ttft: stats?.timeToFirstToken ?? null,
       busyCount: busyModels.length,
       residentGb: residentGb > 0 ? residentGb : null,
+      installedGb: installedGb > 0 ? installedGb : null,
       maxContext,
       activeTokens,
       contextPct,
@@ -364,7 +377,9 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
     ? `${formatBinaryBytes(telemetry.vramUsedBytes, locale)} / ${formatBinaryBytes(telemetry.vramTotalBytes, locale)}`
     : telemetry.vramUsedBytes != null
       ? formatBinaryBytes(telemetry.vramUsedBytes, locale)
-      : t('engine.live.notMeasured');
+      : telemetry.vramTotalBytes != null
+        ? t('engine.drawer.vramTotalOnly', { total: formatBinaryBytes(telemetry.vramTotalBytes, locale) })
+        : t('engine.live.notMeasured');
 
   const ramText = telemetry.ramUsedBytes != null && telemetry.ramTotalBytes != null
     ? `${formatBinaryBytes(telemetry.ramUsedBytes, locale)} / ${formatBinaryBytes(telemetry.ramTotalBytes, locale)}`
@@ -373,7 +388,11 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
       : t('engine.live.notMeasured');
 
   const storageParts = [
-    telemetry.residentGb != null ? t('engine.drawer.residentSize', { size: formatSizeGB(telemetry.residentGb) }) : null,
+    telemetry.residentGb != null
+      ? t('engine.drawer.residentSize', { size: formatSizeGB(telemetry.residentGb) })
+      : telemetry.installedGb != null
+        ? t('engine.drawer.installedSize', { size: formatSizeGB(telemetry.installedGb) })
+        : null,
     modelsDir?.free != null ? t('engine.drawer.storageFree', { free: formatBinaryBytes(modelsDir.free, locale) }) : null,
   ].filter(Boolean);
 
@@ -417,7 +436,7 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
         <Cpu className="size-4 shrink-0 text-fg-muted" strokeWidth={1.75} aria-hidden />
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
-            <span className="text-sm font-semibold text-fg">{t('engine.drawer.title')}</span>
+            <span data-engine-drawer-title="" className="text-sm font-semibold text-fg">{t('engine.drawer.title')}</span>
             <StatusDot state={stats?.up ? 'running' : stats ? 'disconnected' : 'idle'} />
             <span className="truncate text-xs text-fg-muted">{statusHeadline}</span>
           </div>
@@ -454,7 +473,7 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
                 </span>
               </div>
               {telemetry.gpuPct != null && <Progress value={Math.min(100, Math.max(0, telemetry.gpuPct))} aria-label={t('engine.tel.gpu')} />}
-              <span className="truncate font-mono text-xs tabular-nums text-fg-subtle" data-metric="vram">
+              <span className="truncate font-mono text-xs tabular-nums text-fg-subtle" data-metric="vram" title={`${t('engine.drawer.vram')}: ${vramText}`}>
                 {t('engine.drawer.vram')}: {vramText}
               </span>
             </div>

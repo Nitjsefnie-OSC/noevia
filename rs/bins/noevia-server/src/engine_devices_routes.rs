@@ -153,9 +153,50 @@ async fn machine(app: &Arc<App>, admin: bool) -> (String, String) {
     (merged.unwrap_or_else(|| "engine".into()), name)
 }
 
-fn view(snapshot: &Snapshot, id: &str, name: &str, admin: bool) -> Value {
+/// Fill missing GPU `memTotalBytes` from the engine host's already-cached GPU capacities
+/// (`inference_budget.cached_gpus()`, read-only — never triggers a probe or model load, #4010).
+/// Never fabricates `memUsedBytes`.
+fn backfill_gpu_totals(devices: &mut [Value], cached_gpus: Option<&[(String, f64)]>) {
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    let Some(gpus) = cached_gpus.filter(|g| !g.is_empty()) else {
+        return;
+    };
+    let mut gpu_idx = 0usize;
+    for dev in devices.iter_mut() {
+        let Some(obj) = dev.as_object_mut() else {
+            continue;
+        };
+        if obj.get("kind").and_then(Value::as_str) != Some("gpu") {
+            continue;
+        }
+        let idx = gpu_idx;
+        gpu_idx += 1;
+        if !obj.get("memTotalBytes").is_none_or(Value::is_null) {
+            continue;
+        }
+        let dev_id = obj.get("id").and_then(Value::as_str).unwrap_or_default();
+        let matched = gpus
+            .iter()
+            .find(|(gid, _)| gid == dev_id)
+            .or_else(|| gpus.get(idx));
+        if let Some((_, gib)) = matched.filter(|(_, g)| g.is_finite() && *g > 0.0) {
+            let bytes = (*gib * GIB).round();
+            if bytes.is_finite() && bytes > 0.0 && bytes < 9.0e15 {
+                obj.insert("memTotalBytes".into(), json!(bytes as u64));
+            }
+        }
+    }
+}
+
+fn view(
+    snapshot: &Snapshot,
+    id: &str,
+    name: &str,
+    admin: bool,
+    cached_gpus: Option<&[(String, f64)]>,
+) -> Value {
     let readings = snapshot.readings.as_ref();
-    let devices: Vec<Value> = readings
+    let mut devices: Vec<Value> = readings
         .and_then(|r| match r.get("devices") {
             JValue::Arr(devices) => Some(devices),
             _ => None,
@@ -165,6 +206,7 @@ fn view(snapshot: &Snapshot, id: &str, name: &str, admin: bool) -> Value {
         .take(MAX_DEVICES)
         .filter_map(|d| device(d, admin))
         .collect();
+    backfill_gpu_totals(&mut devices, cached_gpus);
     let measured = readings.is_some();
     let reason: Value = match readings.and_then(|r| r.get("reason").as_str()) {
         _ if !measured => "noExporter".into(),
@@ -243,7 +285,16 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         return reply::error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error", true);
     };
     let (id, name) = machine(app, admin).await;
-    reply::json(StatusCode::OK, &view(&shared, &id, &name, admin), true)
+    let cached_gpus = app
+        .config
+        .inference_budget
+        .as_ref()
+        .and_then(|(_, r)| r.cached_gpus());
+    reply::json(
+        StatusCode::OK,
+        &view(&shared, &id, &name, admin, cached_gpus.as_deref()),
+        true,
+    )
 }
 
 #[cfg(test)]
@@ -273,5 +324,27 @@ mod tests {
         assert_eq!(read().await, "1");
         tokio::time::advance(Duration::from_millis(1)).await;
         assert_eq!(read().await, "2");
+    }
+
+    #[test]
+    fn backfill_gpu_totals_fills_missing_total_without_inventing_used_4010() {
+        let snap = Snapshot {
+            measured_at: "2026-12-17T00:00:00Z".into(),
+            readings: js_json::wtf16::parse(
+                r#"{"windowMs":500,"devices":[
+                    {"id":"gpu0","kind":"gpu","inference":true,"utilPct":48,"memUsedBytes":null,"memTotalBytes":null},
+                    {"id":"gpu1","kind":"gpu","inference":true,"utilPct":36,"memUsedBytes":null,"memTotalBytes":25769803776}
+                ]}"#,
+            )
+            .ok(),
+            activity: Vec::new(),
+        };
+        let cached = vec![("card0".to_owned(), 16.0), ("card1".to_owned(), 16.0)];
+        let out = view(&snap, "engine", "Engine", true, Some(&cached));
+        let devs = out["machines"][0]["devices"].as_array().unwrap();
+        assert_eq!(devs[0]["memUsedBytes"], Value::Null);
+        assert_eq!(devs[0]["memTotalBytes"], json!(16u64 * 1024 * 1024 * 1024));
+        // Already-reported memTotalBytes is preserved untouched.
+        assert_eq!(devs[1]["memTotalBytes"], json!(25769803776u64));
     }
 }

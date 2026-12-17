@@ -437,3 +437,59 @@ test('L43 D5: Hermes/n8n auto-collapses sidebar, restores expanded pref, and pre
     assert.equal(d.q('nav.side').classList.contains('collapsed'), true, 'saved railCollapsed=true preserved on return to Noevia');
   });
 });
+
+test('#4010: drawer wires VRAM (stats.vramGb + device total), Context, Model storage, honest total-only fallback, and unified "Models" title', async () => {
+  // 1. Measured stats.vramGb + device memTotalBytes (memUsedBytes=null), loaded model with sizeGB + maxContext
+  const baseHandler = makeHandler({ admin: false }).handler;
+  const measuredHandler = (rel, method, body) => {
+    const p = rel.split('?')[0];
+    if (p === '/api/stats') {
+      return {
+        up: true, tokensPerSecond: 38.4, timeToFirstToken: 0.4, requestCount: 4,
+        cpuPercent: 18, gpuPercent: 48, vramGb: 14.5, memoryGb: 10.2,
+        inputTokens: null, outputTokens: null,
+      };
+    }
+    if (p === '/api/engine/devices') {
+      return {
+        measuredAt: new Date().toISOString(),
+        machines: [{
+          machineId: 'engine', name: 'Engine', kind: 'engine', source: 'agent', reason: null, windowMs: 1000,
+          devices: [
+            { id: 'gpu0', kind: 'gpu', name: null, memUsedBytes: null, memTotalBytes: 16 * GIB, inference: true, utilPct: 48 },
+            { id: 'gpu1', kind: 'gpu', name: null, memUsedBytes: null, memTotalBytes: 16 * GIB, inference: true, utilPct: 36 },
+            { id: 'cpu', kind: 'cpu', name: null, memUsedBytes: null, memTotalBytes: null, inference: false, utilPct: 18 },
+          ],
+        }],
+        activity: [],
+      };
+    }
+    return baseHandler(rel, method, body);
+  };
+  await withDom(server, { role: 'member', hash: '#/chat', handler: measuredHandler }, async (d) => {
+    await mountShell(d);
+    await d.click(d.q('[data-engine-entry] button'));
+    await d.waitFor(() => d.q('[data-engine-drawer]'), { what: 'drawer open' });
+    await d.waitFor(() => /14\.5\s*GiB\s*\/\s*32(\.0)?\s*GiB/.test(d.q('[data-metric="vram"]')?.textContent || ''), { what: 'VRAM used / total rendered' });
+    assert.equal(d.q('[data-engine-drawer-title]').textContent.trim(), 'Models', 'drawer title unified with Models pill');
+    assert.match(d.q('[data-metric="context"]').textContent, /131K\s*max/, 'Context shows loaded model maxContext');
+    assert.match(d.q('[data-metric="storage"]').textContent, /16\.5\s*GB\s*loaded/, 'Model storage shows resident models size (14.5 + 2.0)');
+  });
+
+  // 2. Honest fallback when VRAM usage is null (memUsedBytes=null & stats.vramGb=null) while total GPU VRAM is measured
+  const totalOnlyHandler = (rel, method, body) => {
+    if (rel.split('?')[0] === '/api/stats') {
+      return {
+        up: true, tokensPerSecond: null, timeToFirstToken: null, requestCount: 0,
+        cpuPercent: 5, gpuPercent: 12, vramGb: null, memoryGb: 4.1,
+        inputTokens: null, outputTokens: null,
+      };
+    }
+    return measuredHandler(rel, method, body);
+  };
+  await withDom(server, { role: 'member', hash: '#/chat', handler: totalOnlyHandler }, async (d) => {
+    await mountShell(d);
+    await d.click(d.q('[data-engine-entry] button'));
+    await d.waitFor(() => /Not measured.*32(\.0)?\s*GiB/i.test(d.q('[data-metric="vram"]')?.textContent || ''), { what: 'honest Not measured + total VRAM' });
+  });
+});
