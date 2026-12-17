@@ -2557,6 +2557,15 @@ rr_after="const FRONT_SECRET = String(process.env.NOEVIA_PROJECT_STORE_TOKEN || 
 awk -v l="$rr_after" '/^const FRONT_SECRET/ { next } { print } /clientFromEnv/ { print l }' "$work/rr-index.saved" > "$w/server/index.cjs"
 rr_try research-secret-after
 check "a Core that captures the secret after clientFromEnv is refused" 'refused "hand its admission lease and research bridge the front.s secret"'
+# #4174: the secret is taken by fd with takeTokenFromEnv. The awk program is single-quoted in bash, so its string for
+# this form once lost its quotes (a literal single quote inside it ends the bash quoting) and no real Core ever matched.
+rr_fd="const FRONT_SECRET = require('./project-store-client.cjs').takeTokenFromEnv(process.env);"
+awk -v l="$rr_fd" '/^const FRONT_SECRET/ { print l; next } { print }' "$work/rr-index.saved" > "$w/server/index.cjs"
+rr_try research-fd-secret
+check "#4174: a Core that takes the secret by fd (takeTokenFromEnv) before clientFromEnv assembles" '[ $rc -eq 0 ] && [ -f "$out/noevia-release-$tsha.tar.gz" ]'
+awk -v l="$rr_fd" '/^const FRONT_SECRET/ { next } { print } /clientFromEnv/ { print l }' "$work/rr-index.saved" > "$w/server/index.cjs"
+rr_try research-fd-secret-after
+check "#4174: a Core that takes the secret by fd only after clientFromEnv is refused" 'refused "hand its admission lease and research bridge the front.s secret"'
 # Captured but only one of the two gets it.
 sed "/createResearchBridge/{n;s/secret: FRONT_SECRET/secret: ''/;}" "$work/rr-index.saved" > "$w/server/index.cjs"
 rr_try research-bridge-no-secret

@@ -199,6 +199,8 @@ pub struct Resolved {
     /// Optional per-turn engine opener (Code engine relay, noevia#3258): opens a lease when an
     /// executor turn actually starts and revokes it as soon as the turn ends.
     pub turn_opener: Option<crate::executor::TurnOpener>,
+    /// The signed-in person's Always / Ask / Never profile (#4089), read when a task asks to act.
+    pub policy: Option<crate::executor::PolicyLookup>,
     pub inference: Option<Arc<dyn Inference>>,
     pub context: String,
     /// Whatever else the host learned for this start (the front: core's engine facts), for its
@@ -827,6 +829,7 @@ impl Service {
                 tenant_id: user_id.map(str::to_string),
                 engine: resolved.engine,
                 turn_opener: resolved.turn_opener,
+                policy: resolved.policy,
                 machine: None,
                 inference: resolved
                     .inference
@@ -907,6 +910,7 @@ impl Service {
                 PipeHarness::new(tenant.executor.clone(), resolved.engine.clone(), relayed)
                     .with_relayed_machine(relayed_machine)
                     .with_turn_opener(resolved.turn_opener.clone())
+                    .with_policy(resolved.policy.clone())
             }),
             approvals: Arc::new(Asker(self.registry.clone())),
             tree: tenant.workspaces.clone(),

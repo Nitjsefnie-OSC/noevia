@@ -2812,6 +2812,7 @@ dependencies = [
  "cli-runner",
  "cli-runner-proto",
  "code-acp",
+ "code-actions",
  "code-engine-relay",
  "code-harness",
  "code-net-guard",

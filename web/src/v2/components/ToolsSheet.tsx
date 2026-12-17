@@ -18,7 +18,7 @@ function Choice<V extends string>({ label, value, options, onChange }: { label: 
     <div role="radiogroup" aria-label={label} className="inline-flex shrink-0 rounded-full bg-selected p-0.5 text-xs">
       {options.map((o) => (
         <button key={o.id} type="button" role="radio" aria-checked={o.id === value} data-choice={o.id} onClick={() => onChange(o.id)}
-          className={cn('h-6 rounded-full px-2.5', o.id === value ? 'bg-surface font-medium shadow-raised' : 'text-fg-muted hover:text-fg')}>{o.text}</button>
+          className={cn('h-7 rounded-full px-2.5 outline-none transition-colors duration-instant focus-visible:ring-2 focus-visible:ring-ring phone:min-h-touch', o.id === value ? 'bg-surface font-medium shadow-raised' : 'text-fg-muted hover:text-fg')}>{o.text}</button>
       ))}
     </div>
   );
@@ -57,7 +57,7 @@ export function ToolsSheet({ chat }: { chat: { chatId: string; home: string | nu
   );
   const body = !open ? null : (
     <div ref={sheetRef} tabIndex={-1} data-tools-sheet className="flex min-h-0 flex-1 flex-col overflow-hidden text-fg outline-none">
-      <div data-tools-scroll className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto px-4 py-3">
+      <div data-tools-scroll className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-4 py-2.5">
         <section aria-label={t('chat.tools.thisChat')}>
           <h3 className="text-xs font-semibold text-fg">{t('chat.tools.thisChat')}</h3>
           <Row title={t('chat.tools.web')} hint={t('chat.tools.webHint')}>
@@ -65,21 +65,25 @@ export function ToolsSheet({ chat }: { chat: { chatId: string; home: string | nu
           </Row>
           {tools.savedWebOff && <button type="button" data-web-back-on className="text-xs underline underline-offset-2 text-fg-muted hover:text-fg" onClick={tools.webBackOn}>{t('chat.tools.webBackOn')}</button>}
         </section>
-        <h3 className="-mb-1.5 mt-1 text-xs font-semibold text-fg">{t('chat.tools.allChats')}</h3>
-        <section aria-label={t('chat.tools.standard')}>
-          <h3 className="text-xs font-medium text-fg-muted">{t('chat.tools.standard')}</h3>
-          <p className="text-xs text-fg-muted">{t('chat.tools.standardHint')}</p>
-          {tools.loading && <p className="py-2 text-sm text-fg-muted">{t('chat.tools.loading')}</p>}
-          {tools.failed && <p role="alert" className="py-2 text-sm text-fg-muted">{t('chat.tools.failed')}</p>}
-          {tools.standard.map((b) => {
-            const copy = toolboxCopy(sharedT, b);
-            return (
-              <Row key={b.id} title={copy.label} hint={copy.description}>
-                <Switch aria-label={copy.label} data-tool={b.id} checked={!tools.prefs.off.includes(b.id)} onCheckedChange={(v) => tools.setStandard(b.id, v)} />
-              </Row>
-            );
-          })}
-        </section>
+        {(tools.loading || tools.failed || tools.standard.length > 0 || tools.personal.length > 0) && (
+          <h3 className="-mb-1 border-t border-border pt-2 text-xs font-semibold text-fg">{t('chat.tools.allChats')}</h3>
+        )}
+        {(tools.loading || tools.failed || tools.standard.length > 0) && (
+          <section aria-label={t('chat.tools.standard')}>
+            <h3 className="text-xs font-medium text-fg-muted">{t('chat.tools.standard')}</h3>
+            <p className="text-xs text-fg-muted">{t('chat.tools.standardHint')}</p>
+            {tools.loading && <p className="py-2 text-sm text-fg-muted">{t('chat.tools.loading')}</p>}
+            {tools.failed && <p role="alert" className="py-2 text-sm text-fg-muted">{t('chat.tools.failed')}</p>}
+            {tools.standard.map((b) => {
+              const copy = toolboxCopy(sharedT, b);
+              return (
+                <Row key={b.id} title={copy.label} hint={copy.description}>
+                  <Switch aria-label={copy.label} data-tool={b.id} checked={!tools.prefs.off.includes(b.id)} onCheckedChange={(v) => tools.setStandard(b.id, v)} />
+                </Row>
+              );
+            })}
+          </section>
+        )}
         {tools.personal.length > 0 && (
           <section aria-label={t('chat.tools.personal')}>
             <h3 className="text-xs font-medium text-fg-muted">{t('chat.tools.personal')}</h3>
@@ -96,8 +100,8 @@ export function ToolsSheet({ chat }: { chat: { chatId: string; home: string | nu
         )}
         {tools.saveError && <p role="alert" className="text-xs text-danger">{t('chat.tools.saveFailed')}</p>}
       </div>
-      <div data-tools-footer className="shrink-0 border-t border-border px-4 py-2.5">
-        <button type="button" className="text-xs underline underline-offset-2 text-fg-muted hover:text-fg" onClick={() => { setOpen(false); openSettings('Integrations'); }}>{t('chat.tools.manage')}</button>
+      <div data-tools-footer className="shrink-0 border-t border-border px-4 py-2">
+        <button type="button" className="rounded-xs text-xs underline underline-offset-2 text-fg-muted outline-none hover:text-fg focus-visible:ring-2 focus-visible:ring-ring" onClick={() => { setOpen(false); openSettings('Integrations'); }}>{t('chat.tools.manage')}</button>
       </div>
     </div>
   );
@@ -125,7 +129,7 @@ export function ToolsSheet({ chat }: { chat: { chatId: string; home: string | nu
         className="flex w-96 flex-col overflow-hidden p-0"
         aria-label={t('chat.tools.title')}
       >
-        <p className="shrink-0 border-b border-border px-4 py-2.5 text-sm font-medium">{t('chat.tools.title')}</p>
+        <p className="shrink-0 border-b border-border px-4 py-2 text-sm font-medium">{t('chat.tools.title')}</p>
         {body}
       </PopoverContent>
     </Popover>

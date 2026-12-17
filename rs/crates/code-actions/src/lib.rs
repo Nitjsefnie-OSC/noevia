@@ -45,6 +45,7 @@
 
 #[cfg(feature = "host")]
 pub mod host;
+pub mod policy;
 
 use std::collections::HashSet;
 

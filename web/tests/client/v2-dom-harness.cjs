@@ -89,6 +89,8 @@ async function withDom(server, { role = 'admin', hash = '#/chat', search = '', h
   const ssr = (p) => server.ssrLoadModule(p);
   // The tab's account binding is module state that outlives one test's window: a test starts as a tab that is bound to nobody (#1643).
   (await ssr('/src/shared/account-session.ts')).releaseTabAccount();
+  // Whether this server has the coding-agent list is module state too (#4009): each test starts by not knowing.
+  (await ssr('/src/shared/harnesses-api.ts')).resetHarnessesProbe();
   const { SessionContext } = await ssr('/src/v2/data/session.tsx');
   const { ShellContext } = await ssr('/src/v2/shell/shell-context.tsx');
   const shell = { isMobile: false, isTablet: false, inspectorOpen: false, setInspectorOpen() {}, openHistory() {}, openSettings() {}, layout: {}, setLayout() {} };
