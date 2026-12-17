@@ -61,6 +61,10 @@ fn sigusr1_opens_an_inspector_without_the_flag_and_none_with_it() {
         return;
     }
     if listening() {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "something already listens on 127.0.0.1:{PORT}, and CI must run this test"
+        );
         eprintln!("skip - something already listens on 127.0.0.1:{PORT}");
         return;
     }
@@ -83,7 +87,10 @@ fn sigusr1_opens_an_inspector_without_the_flag_and_none_with_it() {
     std::thread::sleep(Duration::from_millis(500));
     usr1(&hardened);
     let opened = wait_until(Duration::from_secs(2), listening);
+    // Core must also still be running: a Core that dies of SIGUSR1 would take the container down with it.
+    let alive = matches!(hardened.try_wait(), Ok(None));
     let _ = hardened.kill();
     let _ = hardened.wait();
     assert!(!opened, "SIGUSR1 must open no inspector on 127.0.0.1:{PORT}");
+    assert!(alive, "Core must survive SIGUSR1 (it is ignored, not fatal)");
 }

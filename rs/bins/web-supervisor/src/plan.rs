@@ -43,6 +43,8 @@ pub const NODE_HARDENING_ARGS: &[&str] = &["--disable-sigusr1"];
 
 /// Flags (as prefixes, after `_` is read as `-`, as Node reads them) that open a way into Core's memory
 /// or write it to disk: the inspector, heap snapshots, diagnostic reports and their directory.
+/// `NODE_OPTIONS` text with a `"` or a `\` is refused whole (see [`node_options_quoted`]): Node drops every
+/// `"` inside a flag and reads `\x` as `x`, so `--ins"pect"` would otherwise pass this list.
 const FORBIDDEN_NODE_FLAGS: &[&str] = &[
     "--inspect",
     "--debug-port",
@@ -51,12 +53,31 @@ const FORBIDDEN_NODE_FLAGS: &[&str] = &[
     "--diagnostic-dir",
 ];
 
+/// Flags (exact names, after `_` is read as `-`; the value follows after `=` or as the next token) that load
+/// code into Core before its own: a preload can open the inspector itself (`require('inspector').open()`),
+/// whatever the list above says. Nothing in the web image uses one.
+const FORBIDDEN_NODE_PRELOADS: &[&str] = &[
+    "-r",
+    "--require",
+    "--import",
+    "--loader",
+    "--experimental-loader",
+];
+
+/// True when a `NODE_OPTIONS` value holds a `"` or a `\`, which Node reads inside a flag name (it removes every
+/// `"` and unescapes `\x`). Refused whole: simple and strict, and no deployment needs either.
+pub fn node_options_quoted(text: &str) -> bool {
+    text.contains('"') || text.contains('\\')
+}
+
 /// The first forbidden Node flag in `text` (a `NODE_OPTIONS` value or an argv joined by spaces).
 pub fn forbidden_node_flag(text: &str) -> Option<String> {
     for raw in text.split_whitespace() {
         let token = raw.trim_matches(|c| c == '"' || c == '\'');
         let name = token.split('=').next().unwrap_or_default().replace('_', "-");
-        if FORBIDDEN_NODE_FLAGS.iter().any(|p| name.starts_with(p)) {
+        if FORBIDDEN_NODE_FLAGS.iter().any(|p| name.starts_with(p))
+            || FORBIDDEN_NODE_PRELOADS.contains(&name.as_str())
+        {
             return Some(name);
         }
     }
@@ -108,8 +129,17 @@ pub fn ui_port(env: &Env) -> Result<(String, u32), Refusal> {
 }
 
 /// Lower-case hex of the bytes (`od -An -tx1 | tr -d ' \n'`).
+///
+/// Built in one buffer of its final size, with no per-byte temporaries and no regrowth: the store secret
+/// goes through this, and a freed copy would not be wiped. (The caller wraps it at once.)
 pub fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        out.push(char::from(DIGITS[usize::from(b >> 4)]));
+        out.push(char::from(DIGITS[usize::from(b & 0x0f)]));
+    }
+    out
 }
 
 /// Builds both children. `store_token` is 32 random bytes and `start_id` 16, made for this start
@@ -128,13 +158,19 @@ pub fn plan(
         .map(|a| (*a).to_owned())
         .chain(std::iter::once("server/index.cjs".to_owned()))
         .collect();
+    if node_options_quoted(env.get("NODE_OPTIONS")) {
+        return Err(Refusal(
+            "web-supervisor: NODE_OPTIONS carries a double quote or a backslash, which Node reads inside a flag name; refusing to start".to_owned(),
+        ));
+    }
+    // (Core's own argv is fixed today, so the second entry is a guard for the day it is configurable.)
     for (what, text) in [
         ("NODE_OPTIONS", env.get("NODE_OPTIONS").to_owned()),
         ("Core's arguments", node_args.join(" ")),
     ] {
         if let Some(flag) = forbidden_node_flag(&text) {
             return Err(Refusal(format!(
-                "web-supervisor: {what} carries {flag}: the inspector, heap snapshots and diagnostic reports open a way into Core's memory; refusing to start"
+                "web-supervisor: {what} carries {flag}: the inspector, heap snapshots, diagnostic reports and preloaded code open a way into Core's memory; refusing to start"
             )));
         }
     }
@@ -148,8 +184,8 @@ pub fn plan(
             env.get_or("UI_PORT", "8021")
         )));
     }
-    let token = hex(store_token);
-    if token.len() != 64 {
+    let token = StoreToken::new(hex(store_token));
+    if token.as_str().len() != 64 {
         return Err(Refusal(
             "web-supervisor: could not make the project store secret".to_owned(),
         ));
@@ -249,7 +285,7 @@ pub fn plan(
         },
         legacy_port: legacy,
         store_port,
-        store_token: Some(StoreToken::new(token)),
+        store_token: Some(token),
         warnings,
     })
 }
@@ -476,18 +512,50 @@ mod tests {
             "--report_dir=/tmp",
             "--diagnostic-dir=/tmp/d",
             "--max-old-space-size=100 --inspect",
-            "\"--inspect=0\"",
+            "--require ./x.cjs",
+            "--require=./x.cjs",
+            "-r ./x.cjs",
+            "--import=./x.mjs",
+            "--import ./x.mjs",
+            "--loader=./l.mjs",
+            "--experimental-loader ./l.mjs",
+            "--experimental_loader=./l.mjs",
         ] {
             let env = Env::from_pairs([("NODE_OPTIONS", bad)]);
             let err = plan(&env, "/bin/front", &paired(), &[0xab; 32], &[0x01; 16]).unwrap_err().0;
             assert!(err.contains("NODE_OPTIONS carries --"), "{bad}: {err}");
             assert!(err.contains("refusing to start"), "{err}");
         }
-        for fine in ["", "--max-old-space-size=4096", "--no-warnings --enable-source-maps", "--require=./x.cjs"] {
+        // Node removes every `"` inside a flag and reads `\x` as `x`, so these reach the inspector and the
+        // reports although no token starts with a forbidden name: any `"` or `\` in NODE_OPTIONS is refused.
+        for quoted in [
+            "--ins\"pect\"",
+            "\"--report\"-on-signal",
+            "--\"heapsnapshot-signal\"=SIGUSR2",
+            "\"--inspect=0\"",
+            "\"--max-old-space-size=1 --inspect\"",
+            "--insp\\ect",
+        ] {
+            let env = Env::from_pairs([("NODE_OPTIONS", quoted)]);
+            let err = plan(&env, "/bin/front", &paired(), &[0xab; 32], &[0x01; 16]).unwrap_err().0;
+            assert!(
+                err.contains("NODE_OPTIONS carries a double quote or a backslash") && err.contains("refusing to start"),
+                "{quoted}: {err}"
+            );
+        }
+        for fine in [
+            "",
+            "--max-old-space-size=4096",
+            "--no-warnings --enable-source-maps",
+            "--dns-result-order=ipv4first",
+            "--reporter=x --heap-prof",
+        ] {
             let env = Env::from_pairs([("NODE_OPTIONS", fine)]);
             assert!(plan(&env, "/bin/front", &paired(), &[0xab; 32], &[0x01; 16]).is_ok(), "{fine}");
         }
-        assert_eq!(forbidden_node_flag("--reporter=x --heap-prof"), None);
+        assert_eq!(forbidden_node_flag("--reporter=x --heap-prof --test-reporter=tap"), None);
+        assert_eq!(forbidden_node_flag("--required-thing"), None, "preloads are matched by exact name");
+        assert_eq!(forbidden_node_flag("--max-old-space-size=1 -r x").as_deref(), Some("-r"));
         assert_eq!(forbidden_node_flag("--max-old-space-size=1 --report-dir=/x").as_deref(), Some("--report-dir"));
     }
 

@@ -158,6 +158,38 @@ fn refusals_exit_2_before_anything_starts() {
             "--diagnostic-dir=/tmp/d",
             "NODE_OPTIONS carries --diagnostic-dir",
         ),
+        // Node drops every `"` inside a flag: these are the inspector and the reports (r1 A1).
+        (
+            "NODE_OPTIONS",
+            "--ins\"pect\"",
+            "NODE_OPTIONS carries a double quote or a backslash",
+        ),
+        (
+            "NODE_OPTIONS",
+            "\"--report\"-on-signal",
+            "NODE_OPTIONS carries a double quote or a backslash",
+        ),
+        // A preload can open the inspector itself.
+        (
+            "NODE_OPTIONS",
+            "--require=./preload.cjs",
+            "NODE_OPTIONS carries --require",
+        ),
+        (
+            "NODE_OPTIONS",
+            "-r ./preload.cjs",
+            "NODE_OPTIONS carries -r",
+        ),
+        (
+            "NODE_OPTIONS",
+            "--import=./preload.mjs",
+            "NODE_OPTIONS carries --import",
+        ),
+        (
+            "NODE_OPTIONS",
+            "--experimental-loader=./l.mjs",
+            "NODE_OPTIONS carries --experimental-loader",
+        ),
         (
             "STUB_FEATURES",
             "code-net-guard rust-auth client-address-header rust-chatgpt-status rust-storage-reads rust-storage-browse rust-export rust-free-chats rust-usage rust-stats rust-routing-default rust-sampling-settings rust-reasoning-settings rust-routing-mode rust-projects rust-project-chats rust-project-writes project-store",
@@ -445,6 +477,25 @@ fn the_supervisor_is_not_dumpable_has_no_core_limit_and_core_inherits_the_limit(
     }
     fs::write(w.path().join("die-front"), "").unwrap_or_else(|e| unreachable!("{e}"));
     let _ = child.wait_with_output();
+}
+
+/// A hardening that fails ends the start with exit 2 before anything is read, made or started (a test build
+/// forces the failure; the hook exists only under the `tests` feature, which this package's own test builds turn on).
+#[cfg(feature = "tests")]
+#[test]
+fn a_hardening_that_fails_refuses_to_start_and_starts_nothing() {
+    let w = work();
+    let out = supervisor(w.path())
+        .env("WEB_SUPERVISOR_TEST_FAIL_HARDENING", "1")
+        .output()
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    assert_eq!(out.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("hardening forced to fail; refusing to start"), "{err}");
+    assert!(log(w.path()).is_empty(), "nothing may have started: {}", log(w.path()));
+    // And without the variable the same binary starts (so the failure above is the hook's doing).
+    let ok = supervisor(w.path()).arg("--check").output().unwrap_or_else(|e| unreachable!("{e}"));
+    assert_eq!(ok.status.code(), Some(0), "{}", String::from_utf8_lossy(&ok.stderr));
 }
 
 /// Core is started with --disable-sigusr1 first and its script last, and with nothing from the environment
