@@ -89,6 +89,11 @@ pub trait Approvals: Send + Sync {
     fn ask(&self, request: &JValue, ended: &Arc<Ended>) -> String;
 }
 
+/// Reads the person's Always / Ask / Never profile (#4089) each time a task asks to do something.
+/// The front gives each start the signed-in person's; a failure to read it is
+/// [`code_actions::policy::Known::Unreadable`], which makes every call ask.
+pub type PolicyLookup = Arc<dyn Fn() -> code_actions::policy::Known + Send + Sync>;
+
 /// The deployment's model endpoint for coding tasks (core index.cjs `engine`).
 #[derive(Clone, Default, PartialEq)]
 pub struct Engine {
@@ -210,6 +215,8 @@ pub struct StartRequest {
     /// agent turn actually starts and dropped as soon as it ends, so no relay lease stays open
     /// while a human decides on a Planner plan card or review card.
     pub turn_opener: Option<TurnOpener>,
+    /// The person's permission profile for this task (#4089); `None`: nothing chosen.
+    pub policy: Option<PolicyLookup>,
     /// The machine target pinned by a Planner session for this turn (`opts.machine`), checked
     /// by `turn_opener` so role drift across plan approval is refused.
     pub machine: Option<JValue>,
@@ -234,6 +241,7 @@ impl std::fmt::Debug for StartRequest {
             .field("model", &self.model)
             .field("engine", &self.engine)
             .field("turn_opener", &self.turn_opener.is_some())
+            .field("policy", &self.policy.is_some())
             .field("machine", &self.machine.is_some())
             .field("review", &self.review.is_some())
             .finish_non_exhaustive()
@@ -298,6 +306,7 @@ struct TaskHost {
     deps: Arc<Deps>,
     task_id: String,
     halt: Arc<Cancel>,
+    policy: Option<PolicyLookup>,
 }
 
 impl Host for TaskHost {
@@ -342,6 +351,12 @@ impl Host for TaskHost {
     }
     fn halt(&self) {
         self.halt.cancel();
+    }
+    fn policy(&self) -> code_actions::policy::Known {
+        match &self.policy {
+            Some(read) => read(),
+            None => code_actions::policy::Known::Profile(code_actions::policy::Profile::default()),
+        }
     }
 }
 
@@ -1000,6 +1015,7 @@ impl Executor {
                     deps: self.deps.clone(),
                     task_id: task_id.to_string(),
                     halt: agent_cancel.clone(),
+                    policy: req.policy.clone(),
                 }),
                 Task {
                     task_id: task_id.to_string(),

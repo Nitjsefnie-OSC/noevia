@@ -158,6 +158,7 @@ browser-cdp = { path = "../../crates/browser-cdp" }
 browser-task = { path = "../../crates/browser-task" }
 kiwix-tools = { path = "../../crates/kiwix-tools" }
 local-search = { path = "../../crates/local-search" }
+code-actions = { path = "../../crates/code-actions" }
 code-harness = { path = "../../crates/code-harness" }
 code-engine-relay = { path = "../../crates/code-engine-relay" }
 # Track R11: the Code engine facts the front can answer for itself (code_facts.rs).

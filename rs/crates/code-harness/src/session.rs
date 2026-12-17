@@ -22,6 +22,8 @@ use crate::files;
 use crate::tool_schemas::{reject_outcome, ExecutorGuard, GuardHooks, GuardOptions};
 use crate::{meta, Thrown};
 use code_actions::host as actions;
+use code_actions::policy::{self, Base, Known, Mode, Outcome};
+use code_actions::Action;
 use js_json::{wtf16, JValue};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -137,6 +139,11 @@ pub trait Host: Send + Sync {
     fn now(&self) -> f64;
     /// The guard stopped the task: stop the agent (Node: `halt.abort()` on the next tick).
     fn halt(&self);
+    /// The person's Always / Ask / Never profile (#4089), read at each decision. A host with no
+    /// profile to give leaves the harness as it was: reading allowed, everything else asked.
+    fn policy(&self) -> Known {
+        Known::Profile(policy::Profile::default())
+    }
 }
 
 /// The task the session belongs to.
@@ -543,8 +550,9 @@ impl Session {
         let domains = JValue::Arr(self.task.domains.iter().map(|d| s(d)).collect());
         let verdict = actions::decide(&classified, &capabilities, &domains, in_workspace.as_bool());
         let action = classified.get("action").clone();
-        let reason = verdict.get("reason").clone();
-        match verdict.get("decision").as_str() {
+        let (decision, reason, by_settings) =
+            self.apply_policy(&classified, &verdict, in_workspace.as_bool());
+        match Some(decision) {
             Some("deny") => {
                 st.counts.denied += 1;
                 drop(st);
@@ -566,6 +574,17 @@ impl Session {
             }
             Some("allow") => {
                 st.counts.allowed += 1;
+                drop(st);
+                if by_settings {
+                    self.record(vec![
+                        ("event", s("code.policy")),
+                        ("action", action),
+                        (
+                            "decision",
+                            s("allowed by the person\u{2019}s Always setting"),
+                        ),
+                    ]);
+                }
                 return Ok(actions::pick_option(&options, "allow_once"));
             }
             _ => {}
@@ -646,6 +665,83 @@ impl Session {
         Self::reject(&options, &s(why))
     }
 
+    /// The decision once the person's profile has had its say (#4089): `(decision, reason, by
+    /// settings)`, the decision being `deny`, `ask` or `allow`. A denial stays a denial; a Never
+    /// refuses; an Always settles only a plain call in a category that can be Always; a profile
+    /// that cannot be read leaves nothing allowed that the harness did not already allow, and
+    /// asks about it. The rules are `code_actions::policy::apply`.
+    fn apply_policy(
+        &self,
+        classified: &JValue,
+        verdict: &JValue,
+        in_workspace: Option<bool>,
+    ) -> (&'static str, JValue, bool) {
+        let reason = verdict.get("reason").clone();
+        let base = match verdict.get("decision").as_str() {
+            Some("deny") => return ("deny", reason, false),
+            Some("allow") => Base::Allow,
+            _ => Base::Ask,
+        };
+        let class_of = |name: &str| {
+            let units: Vec<u16> = name.encode_utf16().collect();
+            Action::from_units(&units)
+        };
+        let mut classes: Vec<Action> = match classified.get("actions") {
+            JValue::Arr(all) => all
+                .iter()
+                .filter_map(|c| c.as_str().and_then(class_of))
+                .collect(),
+            _ => Vec::new(),
+        };
+        if classes.is_empty() {
+            classes.extend(classified.get("action").as_str().and_then(class_of));
+        }
+        let outside = in_workspace == Some(false);
+        let mut categories: Vec<&'static str> = Vec::new();
+        for class in &classes {
+            if let Some(category) = policy::category_for(*class, outside) {
+                if !categories.contains(&category) {
+                    categories.push(category);
+                }
+            }
+        }
+        let flag = |name: &str, otherwise: bool| match classified.get(name) {
+            JValue::Bool(b) => *b,
+            _ => otherwise,
+        };
+        let standable = flag("standable", true)
+            && *verdict.get("standable") != JValue::Bool(false)
+            && !classes
+                .iter()
+                .any(|c| matches!(c, Action::Delete | Action::GitPush));
+        let call = policy::Call {
+            categories: &categories,
+            readable: flag("readable", false),
+            simple: flag("simple", false),
+            standable,
+        };
+        match policy::apply(base, &call, &self.host.policy()) {
+            Outcome::Deny(why) => ("deny", s(&why), true),
+            Outcome::Allow => ("allow", reason, base == Base::Ask),
+            Outcome::Ask if base == Base::Allow => {
+                ("ask", s("Your Code settings ask first for this."), true)
+            }
+            Outcome::Ask => ("ask", reason, false),
+        }
+    }
+
+    /// A file call the person's settings say never to (#4089): refused as the agent's own fault.
+    fn never_by_settings(&self, category: &str) -> Result<(), Refusal> {
+        if let Known::Profile(profile) = self.host.policy() {
+            if profile.mode(category) == Mode::Never {
+                let why = policy::never_reason(category);
+                self.record(vec![("event", s("code.refused")), ("reason", s(&why))]);
+                return Err(Refusal::invalid(&why));
+            }
+        }
+        Ok(())
+    }
+
     /// noevia's file API for the agent, inside the worktree or not at all: the path contains()
     /// judged, resolved against the worktree.
     fn inside(&self, target: &JValue) -> Result<String, Refusal> {
@@ -696,6 +792,7 @@ impl Session {
     /// `fs/read_text_file`: `{ content }`, optionally a line window.
     pub fn read_text_file(&self, params: &JValue) -> Result<JValue, Refusal> {
         self.guard_fs(false, params)?;
+        self.never_by_settings("read_workspace")?;
         let target = self.inside(params.get("path"))?;
         let root = self.host.root();
         let content =
@@ -731,6 +828,7 @@ impl Session {
     /// `fs/write_text_file`: checked again at write time, recorded as `tool.completed`.
     pub fn write_text_file(&self, params: &JValue) -> Result<JValue, Refusal> {
         self.guard_fs(true, params)?;
+        self.never_by_settings("edit_workspace")?;
         let content = params.get("content");
         let text = if content.is_nullish() {
             String::new()
