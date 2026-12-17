@@ -1950,6 +1950,15 @@ impl Service {
             Ok(false) => return Err(Stop::Cancelled),
             Err(_) => return Ok(None),
         }
+        // Dates this `loading` row: one left by a front that died is replaceable after a while.
+        self.audit(
+            user,
+            Some(run),
+            "system",
+            server_agents::WARM_UP_ACTION,
+            "started",
+            None,
+        );
         let tries = async {
             for model in candidates {
                 if *cancel.borrow() {
