@@ -107,8 +107,17 @@ mod tests {
     fn ids_are_unique_and_every_row_can_be_used_some_way() {
         for (i, e) in REGISTRY.iter().enumerate() {
             assert!(!e.auth_modes.is_empty(), "{}", e.id);
-            assert!(REGISTRY.iter().skip(i + 1).all(|o| o.id != e.id), "{}", e.id);
-            assert_eq!(e.cli.is_some(), e.auth_modes.contains(&CLI_LOGIN), "{}", e.id);
+            assert!(
+                REGISTRY.iter().skip(i + 1).all(|o| o.id != e.id),
+                "{}",
+                e.id
+            );
+            assert_eq!(
+                e.cli.is_some(),
+                e.auth_modes.contains(&CLI_LOGIN),
+                "{}",
+                e.id
+            );
         }
         assert!(entry("opencode").is_some());
         assert!(entry(" opencode").is_none());

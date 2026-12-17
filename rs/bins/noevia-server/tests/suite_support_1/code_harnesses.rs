@@ -76,7 +76,14 @@ async fn it_lists_the_registry_and_the_one_harness_this_server_runs() {
         .collect();
     assert_eq!(
         ids,
-        ["opencode", "claude-code", "qwen-code", "pi", "deepseek", "codex"]
+        [
+            "opencode",
+            "claude-code",
+            "qwen-code",
+            "pi",
+            "deepseek",
+            "codex"
+        ]
     );
     assert_eq!(
         row(&body, "qwen-code"),
@@ -101,7 +108,10 @@ async fn the_default_harness_is_opencode_and_codex_stays_cannot_pin_even_when_co
     let rig = self::rig(true, &[("CODE_HARNESS_NAME", "codex")]).await;
     let (_, body) = get(rig.front.addr, ROUTE, MEMBER).await;
     let codex = row(&body, "codex");
-    assert_eq!((codex["available"].clone(), codex["reason"].clone()), (json!(false), json!("cannot_pin")));
+    assert_eq!(
+        (codex["available"].clone(), codex["reason"].clone()),
+        (json!(false), json!("cannot_pin"))
+    );
     assert!(body["harnesses"]
         .as_array()
         .unwrap()
@@ -121,10 +131,12 @@ async fn a_member_and_an_administrator_read_the_same_list() {
 #[tokio::test]
 async fn without_a_cli_runner_nobody_is_signed_in_and_nothing_private_is_in_the_answer() {
     let rig = rig(true, &[]).await;
-    let (status, headers, text) =
-        raw_text(rig.front.addr, "GET", ROUTE, ADMIN, "", b"").await;
+    let (status, headers, text) = raw_text(rig.front.addr, "GET", ROUTE, ADMIN, "", b"").await;
     assert_eq!(status, 200);
-    assert!(headers.contains("cache-control: private, no-store"), "{headers}");
+    assert!(
+        headers.contains("cache-control: private, no-store"),
+        "{headers}"
+    );
     let body: Value = serde_json::from_str(&text).unwrap();
     assert!(body["harnesses"]
         .as_array()

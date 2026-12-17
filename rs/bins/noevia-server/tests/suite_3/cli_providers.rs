@@ -1919,6 +1919,16 @@ async fn an_unreadable_switch_file_fails_closed_and_is_kept() {
 
 // ---- the harness registry's `signedIn` (GET /api/code/harnesses) ----
 
+/// Code mode on, by the admin setting (the boot facts these fronts register know no environment switch).
+fn code_mode_on(w: &World) {
+    let db = Connection::open(w.data.join("cowork.db")).unwrap();
+    db.execute(
+        "INSERT OR REPLACE INTO settings VALUES('feature:codeHarness','true')",
+        [],
+    )
+    .unwrap();
+}
+
 async fn harness_rows(addr: std::net::SocketAddr, cookie: &str) -> Vec<Value> {
     let r = call(addr, "GET", "/api/code/harnesses", cookie, "").await;
     assert_eq!(r.status, 200, "{}", r.body);
@@ -1935,8 +1945,8 @@ fn signed_in_of(rows: &[Value], id: &str) -> Value {
 async fn the_harness_registry_says_signed_in_only_for_the_accounts_own_cli_login() {
     let w = World::new();
     let _runner = w.runner().await;
-    let env = [("NOEVIA_FEATURE_CODE_HARNESS", "true".to_string())];
-    let addr = front_env(&w, true, false, &env).await;
+    code_mode_on(&w);
+    let addr = front_env(&w, true, false, &[]).await;
     let rows = harness_rows(addr, MEMBER).await;
     assert_eq!(signed_in_of(&rows, "claude-code"), false);
     signed_in_to_claude(addr).await;
@@ -1949,7 +1959,9 @@ async fn the_harness_registry_says_signed_in_only_for_the_accounts_own_cli_login
     let theirs = harness_rows(addr, ADMIN).await;
     assert_eq!(signed_in_of(&theirs, "claude-code"), false);
     // The answer carries nothing the runner knows about the login.
-    let text = call(addr, "GET", "/api/code/harnesses", MEMBER, "").await.body;
+    let text = call(addr, "GET", "/api/code/harnesses", MEMBER, "")
+        .await
+        .body;
     for private in ["example.com", "token", "canary", "plan", "email"] {
         assert!(!text.to_lowercase().contains(private), "{private}: {text}");
     }
@@ -1959,14 +1971,14 @@ async fn the_harness_registry_says_signed_in_only_for_the_accounts_own_cli_login
 async fn the_harness_registry_shows_no_sign_in_while_the_sign_in_flag_is_off() {
     let w = World::new();
     let _runner = w.runner().await;
-    let env = [("NOEVIA_FEATURE_CODE_HARNESS", "true".to_string())];
-    let on = front_env(&w, true, false, &env).await;
+    code_mode_on(&w);
+    let on = front_env(&w, true, false, &[]).await;
     signed_in_to_claude(on).await;
     assert_eq!(
         signed_in_of(&harness_rows(on, MEMBER).await, "claude-code"),
         true
     );
-    let off = front_env(&w, false, false, &env).await;
+    let off = front_env(&w, false, false, &[]).await;
     assert_eq!(
         signed_in_of(&harness_rows(off, MEMBER).await, "claude-code"),
         false
@@ -1976,8 +1988,8 @@ async fn the_harness_registry_shows_no_sign_in_while_the_sign_in_flag_is_off() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_down_runner_leaves_the_registry_readable_with_nobody_signed_in() {
     let w = World::new();
-    let env = [("NOEVIA_FEATURE_CODE_HARNESS", "true".to_string())];
-    let down = front_env(&w, true, false, &env).await;
+    code_mode_on(&w);
+    let down = front_env(&w, true, false, &[]).await;
     let rows = harness_rows(down, MEMBER).await;
     assert!(rows.iter().all(|h| h["signedIn"] == false), "{rows:?}");
     assert_eq!(rows.len(), 6);

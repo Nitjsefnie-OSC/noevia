@@ -141,7 +141,10 @@ mod tests {
         assert_eq!(q["reason"], "not_installed");
         assert_eq!(q["version"], "");
         let c = by_id(&v, "codex");
-        assert_eq!((c["available"].clone(), c["reason"].clone()), (false.into(), "cannot_pin".into()));
+        assert_eq!(
+            (c["available"].clone(), c["reason"].clone()),
+            (false.into(), "cannot_pin".into())
+        );
     }
 
     #[test]
@@ -162,7 +165,10 @@ mod tests {
             assert_eq!(by_id(&v, other)["signedIn"], false, "{other}");
         }
         // A CLI that is not a harness's own (agy, freebuff) is nobody's sign-in here.
-        let v = view(&("opencode".into(), String::new()), &[Cli::Agy, Cli::Freebuff]);
+        let v = view(
+            &("opencode".into(), String::new()),
+            &[Cli::Agy, Cli::Freebuff],
+        );
         assert!(v["harnesses"]
             .as_array()
             .unwrap()
