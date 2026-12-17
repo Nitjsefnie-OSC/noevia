@@ -516,8 +516,9 @@ async fn hermes_desktop_opens_the_gateway_socket_from_a_file_page_and_nothing_el
     let socket = "/app/hermes/api/ws";
     let in_address = format!("{socket}?token={token}");
 
-    // The desktop's origins, with the token in a header or in the address: the socket opens.
-    for origin in ["file://", "null"] {
+    // The desktop's origin, with the token in a header or in the address: the socket opens.
+    {
+        let origin = "file://";
         for (path, carrier) in [(socket, &[app][..]), (in_address.as_str(), &[][..])] {
             let mut headers = carrier.to_vec();
             headers.push(("origin", origin));
@@ -552,6 +553,7 @@ async fn hermes_desktop_opens_the_gateway_socket_from_a_file_page_and_nothing_el
         "file:///",
         "file:///etc/passwd",
         "FILE://",
+        "null",
         "Null",
         "app://hermes",
     ] {
@@ -566,8 +568,22 @@ async fn hermes_desktop_opens_the_gateway_socket_from_a_file_page_and_nothing_el
     assert_eq!(ws_open(s.front, socket, &two).await.0, 403, "two origins");
     assert!(s.seen.lock().unwrap().is_empty(), "{:?}", s.seen);
 
-    // The allowance is for that one handshake: no other route, method or socket takes the desktop origin.
+    // Odd spellings of the same address are not the gateway socket either.
     let desktop = [app, ("origin", "file://")];
+    for path in [
+        "/app/hermes//api/ws",
+        "/app/hermes/api/w%73",
+        "/app/hermes/api/./ws",
+        "/app/hermes/api/../api/ws",
+        "/app/hermes/api/ws%2F",
+        "/app/hermes/%2e%2e/api/ws",
+    ] {
+        let (st, head, _) = ws_open(s.front, path, &desktop).await;
+        assert!((400..500).contains(&st), "{path}: {st} {head}");
+    }
+    assert!(s.seen.lock().unwrap().is_empty(), "{:?}", s.seen);
+
+    // The allowance is for that one handshake: no other route, method or socket takes the desktop origin.
     for path in [
         "/app/hermes/api/host-terminal",
         "/app/hermes/ws",
@@ -589,6 +605,87 @@ async fn hermes_desktop_opens_the_gateway_socket_from_a_file_page_and_nothing_el
         let (st, text) = send(s.front, method, path, &desktop, "").await;
         assert_eq!(st, 403, "{method} {path}: {text}");
     }
+    assert!(s.seen.lock().unwrap().is_empty(), "{:?}", s.seen);
+}
+
+/// The desktop origin is only an exception to the origin rule: the token is still looked up, throttled and revoked.
+#[tokio::test]
+async fn the_desktop_origin_still_needs_a_good_token() {
+    let s = stand(None).await;
+    let (id, token) = mint(s.front, "desktop", &["workspace:hermes"]).await;
+    let socket = "/app/hermes/api/ws";
+    let file = ("origin", "file://");
+    let bearer_value = bearer(&token);
+
+    // Each carrier the app may use opens the socket.
+    for carrier in [
+        ("x-hermes-session-token", token.as_str()),
+        ("x-noevia-proxy-token", token.as_str()),
+        ("authorization", bearer_value.as_str()),
+    ] {
+        let (st, head, _sock) = ws_open(s.front, socket, &[carrier, file]).await;
+        assert_eq!(st, 101, "{}: {head}", carrier.0);
+    }
+    let in_address = format!("{socket}?token={token}");
+    assert_eq!(ws_open(s.front, &in_address, &[file]).await.0, 101);
+
+    // A token that was never made is refused, in every carrier.
+    s.seen.lock().unwrap().clear();
+    let random = "nvs_0123456789abcdefghijklmnopqrstuvwxyzABCDEF";
+    let random_address = format!("{socket}?token={random}");
+    for (path, carrier) in [
+        (socket, ("x-hermes-session-token", random)),
+        (socket, ("x-noevia-proxy-token", random)),
+        (
+            socket,
+            (
+                "authorization",
+                "Bearer nvs_0123456789abcdefghijklmnopqrstuvwxyzABCDEF",
+            ),
+        ),
+        (random_address.as_str(), ("x-unrelated", "1")),
+    ] {
+        let (st, head, _) = ws_open(s.front, path, &[carrier, file]).await;
+        assert_eq!(st, 401, "{}: {head}", carrier.0);
+    }
+
+    // Revoked, it is refused too.
+    revoke(s.front, &id).await;
+    for (path, headers) in [
+        (
+            socket,
+            vec![("x-hermes-session-token", token.as_str()), file],
+        ),
+        (socket, vec![("x-noevia-proxy-token", token.as_str()), file]),
+        (socket, vec![("authorization", bearer_value.as_str()), file]),
+        (in_address.as_str(), vec![file]),
+    ] {
+        let (st, head, _) = ws_open(s.front, path, &headers).await;
+        assert_eq!(st, 401, "{path}: {head}");
+    }
+    assert!(s.seen.lock().unwrap().is_empty(), "{:?}", s.seen);
+}
+
+/// ...and the failures count: ten bad tokens with the desktop origin close the address for the minute.
+#[tokio::test]
+async fn bad_tokens_with_the_desktop_origin_are_counted_and_then_refused() {
+    let s = stand(None).await;
+    let (_, token) = mint(s.front, "desktop", &["workspace:hermes"]).await;
+    let socket = "/app/hermes/api/ws";
+    let file = ("origin", "file://");
+    let mut statuses = Vec::new();
+    for n in 0..12 {
+        let bad = format!("nvs_guess{n}");
+        let (st, _, _) = ws_open(s.front, socket, &[("x-hermes-session-token", &bad), file]).await;
+        statuses.push(st);
+    }
+    assert_eq!(statuses[..10], [401; 10]);
+    assert_eq!(statuses[10..], [429; 2]);
+    // Now even the good token waits out the minute, with the desktop origin as without.
+    s.seen.lock().unwrap().clear();
+    let good = ("x-hermes-session-token", token.as_str());
+    assert_eq!(ws_open(s.front, socket, &[good, file]).await.0, 429);
+    assert_eq!(ws_open(s.front, socket, &[good]).await.0, 429);
     assert!(s.seen.lock().unwrap().is_empty(), "{:?}", s.seen);
 }
 

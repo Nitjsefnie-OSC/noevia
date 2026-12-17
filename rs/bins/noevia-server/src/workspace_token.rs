@@ -289,14 +289,14 @@ pub(crate) fn foreign_origin(h: &HeaderMap, own: impl Fn(&HeaderMap) -> bool) ->
 }
 
 /// The `Origin` a packaged desktop app (Hermes Desktop, Electron) sends when its `file://` page dials
-/// the gateway socket: exactly `file://` or the opaque `null`, and only one `Origin` header. Anything
-/// else, an `https://` site included, stays foreign. Hermes itself trusts these two for the same
-/// reason: a page cannot add a credential to a socket, the token is what authenticates.
+/// the gateway socket: exactly `file://`, and only one `Origin` header. Anything else stays foreign,
+/// an `https://` site and the opaque `null` included: any web page can send `null` (from a sandboxed
+/// frame or a `data:` page), but only a local file can send `file://`.
 pub(crate) fn desktop_origin(h: &HeaderMap) -> bool {
     let mut all = h.get_all(header::ORIGIN).iter();
     matches!(
         (all.next(), all.next()),
-        (Some(v), None) if v.as_bytes() == b"file://" || v.as_bytes() == b"null"
+        (Some(v), None) if v.as_bytes() == b"file://"
     )
 }
 
@@ -565,15 +565,15 @@ mod tests {
     }
 
     #[test]
-    fn only_a_file_page_or_the_opaque_origin_is_a_desktop_origin() {
+    fn only_a_file_page_is_a_desktop_origin() {
         let origin = |v: &str| desktop_origin(&headers(&[("origin", v)]));
         assert!(origin("file://"));
-        assert!(origin("null"));
         for other in [
             "file:///",
             "file:///etc/passwd",
             "file://host",
             "FILE://",
+            "null",
             "Null",
             "NULL",
             "https://evil.example",

@@ -1949,7 +1949,8 @@ mod tests {
             };
         let ws = "/app/hermes/api/ws";
         let hermes = HERMES_PREFIX;
-        for origin in ["file://", "null"] {
+        {
+            let origin = "file://";
             assert!(
                 dial(&Method::GET, Some(origin), true, ws, hermes),
                 "{origin}"
@@ -1996,6 +1997,7 @@ mod tests {
             None,
             Some("https://evil.example"),
             Some("file:///x"),
+            Some("null"),
             Some(""),
         ] {
             assert!(!dial(&Method::GET, origin, true, ws, hermes), "{origin:?}");
