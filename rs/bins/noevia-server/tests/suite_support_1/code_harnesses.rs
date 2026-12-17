@@ -158,8 +158,11 @@ async fn the_route_reads_and_writes_nothing() {
         .unwrap();
     assert_eq!(get(rig.front.addr, ROUTE, MEMBER).await.0, 200);
     for method in ["POST", "PUT", "DELETE", "PATCH"] {
-        let (status, _) = write(rig.front.addr, method, ROUTE, ADMIN, "{}").await;
-        assert_eq!(status, 405, "{method}");
+        // The route is GET only: any other method is not answered here (it goes to the upstream, which
+        // is down in this rig), and never with the list.
+        let (status, body) = write(rig.front.addr, method, ROUTE, ADMIN, "{}").await;
+        assert_ne!(status, 200, "{method}");
+        assert!(body.get("harnesses").is_none(), "{method}: {body}");
     }
     let after: i64 = rig
         .db
