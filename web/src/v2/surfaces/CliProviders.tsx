@@ -469,6 +469,7 @@ export function CliProviderCards({
                     data-cli-refresh=""
                     disabled={isRefreshing}
                     aria-label={t('ai.cli.refreshNamed', { provider: title })}
+                    title={t('ai.cli.refreshNamed', { provider: title })}
                     onClick={() => void refresh(p)}
                   >
                     <RefreshCw aria-hidden strokeWidth={1.75} className={cn('size-3.5', isRefreshing && 'animate-spin')} />

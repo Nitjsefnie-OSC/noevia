@@ -132,16 +132,22 @@ export function ProvidersModelsPane({ targetSection = null, targetNonce = 0 }: {
 
   // The old section links (#/settings/api-providers, #/settings/agent-providers) land on the matching row: the coding agents, or the
   // first saved service (Add provider when there is none yet).
+  const [pendingLink, setPendingLink] = useState<'agent-providers' | 'api-providers' | null>(null);
   useEffect(() => {
     if (targetSection !== 'agent-providers' && targetSection !== 'api-providers') return;
     const key = `${targetSection}:${targetNonce}`;
     if (handledLink.current === key) return;
-    if (targetSection === 'agent-providers') { handledLink.current = key; setSel('agents'); return; }
-    if (rows === null) return;
     handledLink.current = key;
+    setPendingLink(targetSection);
+  }, [targetSection, targetNonce]);
+  useEffect(() => {
+    if (!pendingLink) return;
+    if (pendingLink === 'agent-providers') { setSel('agents'); setPendingLink(null); return; }
+    if (rows === null) return;
     const first = rows.find((p) => !isSignInRow(p) && !p.isDefault);
     setSel(first ? `api:${first.id}` : 'add');
-  }, [targetSection, targetNonce, rows]);
+    setPendingLink(null);
+  }, [pendingLink, rows]);
 
   const signIns = cli.providers.filter((p) => SWITCHABLE_CLI.includes(p.cli));
   const otherTools = cli.providers.filter((p) => !SWITCHABLE_CLI.includes(p.cli));
@@ -321,15 +327,17 @@ export function ProvidersModelsPane({ targetSection = null, targetNonce = 0 }: {
           <div className="ai-providers-list border-b border-border bg-field">
             <ScrollArea className="ai-providers-scroll @container min-w-0">
               <div aria-label={t('settings.prov.listAria')} role="group" className="flex flex-col pb-1">
-                <ListRow
-                  id="local"
-                  selected={effective === 'local'}
-                  onSelect={() => choose('local')}
-                  mark={<Mark on><Cpu strokeWidth={1.75} className="size-4" /></Mark>}
-                  title={t('settings.prov.localEngine')}
-                  dot="idle"
-                  status={t('settings.prov.localVia')}
-                />
+                <div role="list" aria-label={t('settings.prov.localEngine')} className="flex flex-col">
+                  <ListRow
+                    id="local"
+                    selected={effective === 'local'}
+                    onSelect={() => choose('local')}
+                    mark={<Mark on><Cpu strokeWidth={1.75} className="size-4" /></Mark>}
+                    title={t('settings.prov.localEngine')}
+                    dot="idle"
+                    status={t('settings.prov.localVia')}
+                  />
+                </div>
                 {cli.visible && (signIns.length > 0 || otherTools.length > 0) && (
                   <Group title={t('settings.pm.groupSignIns')}>
                     {signIns.map((p) => {
