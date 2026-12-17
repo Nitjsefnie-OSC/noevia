@@ -42,6 +42,8 @@ const MAX_STATUS_BODY: usize = 256 * 1024;
 pub const GATE_TOKEN_HEADER: &str = "x-noevia-class-token";
 /// The gate route that says whether the owner is using the models.
 pub const GATE_PATH: &str = "/gate/v1/user-active";
+/// The gate route that says it is up; it needs no credential.
+pub const GATE_HEALTH_PATH: &str = "/gate/v1/health";
 /// The gateway route that says what the presented token may do.
 pub const TOKEN_PATH: &str = "/v1/token";
 /// The one scope the proxy's token may hold.
@@ -201,33 +203,46 @@ impl Drop for AbortOnDrop {
     }
 }
 
+/// The status of one GET and its JSON body, `null` when it is not JSON.
+async fn get_answer(
+    authority: &str,
+    path: &str,
+    header: Option<(&str, &str)>,
+    timeout: Duration,
+) -> Option<(StatusCode, serde_json::Value)> {
+    let mut request = Request::builder()
+        .method(Method::GET)
+        .uri(path)
+        .header(HOST, authority);
+    if let Some((name, value)) = header {
+        request = request.header(name, value);
+    }
+    let request = request.body(Full::new(Bytes::new())).ok()?;
+    let fetch = async {
+        let upstream = call(authority, request, timeout, timeout).await.ok()?;
+        let _guard = AbortOnDrop(Some(upstream.connection));
+        let status = upstream.response.status();
+        let body = Limited::new(upstream.response.into_body(), MAX_STATUS_BODY)
+            .collect()
+            .await
+            .ok()?
+            .to_bytes();
+        Some((status, serde_json::from_slice(&body).unwrap_or_default()))
+    };
+    tokio::time::timeout(timeout, fetch).await.ok().flatten()
+}
+
+/// The body of a successful GET.
 async fn get_json(
     authority: &str,
     path: &str,
     header: (&str, &str),
     timeout: Duration,
 ) -> Option<serde_json::Value> {
-    let request = Request::builder()
-        .method(Method::GET)
-        .uri(path)
-        .header(HOST, authority)
-        .header(header.0, header.1)
-        .body(Full::new(Bytes::new()))
-        .ok()?;
-    let fetch = async {
-        let upstream = call(authority, request, timeout, timeout).await.ok()?;
-        let _guard = AbortOnDrop(Some(upstream.connection));
-        if upstream.response.status() != StatusCode::OK {
-            return None;
-        }
-        let body = Limited::new(upstream.response.into_body(), MAX_STATUS_BODY)
-            .collect()
-            .await
-            .ok()?
-            .to_bytes();
-        serde_json::from_slice(&body).ok()
-    };
-    tokio::time::timeout(timeout, fetch).await.ok().flatten()
+    match get_answer(authority, path, Some(header), timeout).await? {
+        (StatusCode::OK, body) if !body.is_null() => Some(body),
+        _ => None,
+    }
 }
 
 /// Whether a model name asks for a cloud provider.
@@ -448,6 +463,51 @@ pub async fn verify(cfg: &Config) -> Result<(), &'static str> {
         Cloud::Reachable => Err("the token can list a cloud provider"),
         Cloud::TooBroad => Err("the token's scopes are not exactly inference:local"),
     }
+}
+
+/// Whether what answers at the gate's address behaves as the inference gate: its health, the
+/// owner's flag for this token, and its two refusals for a caller without one. A stand-in or
+/// another service fails this; something built to imitate the gate would not.
+///
+/// # Errors
+/// Which of those it did not do.
+pub async fn verify_gate(cfg: &Config) -> Result<(), &'static str> {
+    let gate = cfg.gate.as_str();
+    let timeout = Duration::from_secs(5);
+    // Exactly these fields, so another service that merely answers 200 is not taken for it.
+    let healthy = matches!(
+        get_answer(gate, GATE_HEALTH_PATH, None, timeout).await,
+        Some((StatusCode::OK, body)) if body.as_object().is_some_and(|o| o.len() == 2)
+            && body.get("ok") == Some(&serde_json::Value::Bool(true))
+            && body.get("router_up").is_some_and(serde_json::Value::is_boolean)
+    );
+    if !healthy {
+        return Err("the gate's health answer is not the inference gate's");
+    }
+    let token = Some((GATE_TOKEN_HEADER, cfg.gate_token.as_str()));
+    let readable = matches!(
+        get_answer(gate, GATE_PATH, token, timeout).await,
+        Some((StatusCode::OK, body)) if body.as_object().is_some_and(|o| o.len() == 1)
+            && body.get("userActive").is_some_and(serde_json::Value::is_boolean)
+    );
+    if !readable {
+        return Err("the gate does not accept this agent-lane token");
+    }
+    let wrong = Some((GATE_TOKEN_HEADER, "not-the-agent-lane-token"));
+    for (header, status, code) in [
+        (None, StatusCode::UNAUTHORIZED, "token_required"),
+        (wrong, StatusCode::FORBIDDEN, "forbidden"),
+    ] {
+        let refused = matches!(
+            get_answer(gate, GATE_PATH, header, timeout).await,
+            Some((got, body)) if got == status
+                && body.pointer("/error/code").and_then(serde_json::Value::as_str) == Some(code)
+        );
+        if !refused {
+            return Err("the gate does not refuse a caller without the token");
+        }
+    }
+    Ok(())
 }
 
 /// Serve `listener` until the process ends.

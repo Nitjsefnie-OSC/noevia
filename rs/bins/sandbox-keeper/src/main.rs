@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sandbox_keeper::{serve, Keeper};
-use sandbox_vault::test_job::{run_ready_jobs, Jobs};
+use sandbox_vault::test_job::{run_ready_jobs, shield, Jobs};
 use sandbox_vault::Vault;
 
 const PASS_EVERY: Duration = Duration::from_secs(2);
@@ -36,6 +36,7 @@ fn dir(name: &str) -> Result<PathBuf, String> {
 }
 
 fn test_runner() -> Result<(), String> {
+    shield().map_err(|e| format!("the test runner cannot shield itself: {e}"))?;
     let (jobs, results, scratch) = (dir("SK_JOBS")?, dir("SK_RESULTS")?, dir("SK_SCRATCH")?);
     loop {
         // A runner that cannot contain what it ran must not run anything else.
