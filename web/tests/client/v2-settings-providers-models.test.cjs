@@ -244,3 +244,27 @@ test('the old section links land on the matching row: the coding agents, or the 
     await d.waitFor(() => rowPressed(d, 'api:p1') === 'true', { what: 'the first saved service open' });
   });
 });
+
+test('every list item on the page sits in a list (valid markup for screen readers)', async () => {
+  await withDom(server, { role: 'admin', hash: '#/settings/providers', handler: makeHandler([]) }, async (d) => {
+    await mount(d);
+    await d.waitFor(() => rowIds(d).includes('machine:m-1'), { what: 'every row' });
+    const orphans = d.qa('[data-providers-models] [role="listitem"]').filter((li) => !li.parentElement?.closest('[role="list"]') || li.parentElement.getAttribute('role') === 'group');
+    assert.deepEqual(orphans.map((li) => li.getAttribute('data-pm-row') ?? li.getAttribute('data-cli-row')), []);
+    for (const li of d.qa('[data-providers-models] [role="listitem"]')) {
+      const parent = li.parentElement;
+      assert.ok(parent.getAttribute('role') === 'list' || parent.closest('[role="list"]'), 'a list item has a list around it');
+    }
+  });
+});
+
+test('a deep link to the services waits for the list to load, even when it loads late', async () => {
+  const base = makeHandler([]);
+  await withDom(server, { role: 'admin', hash: '#/settings/api-providers', handler: async (rel, method, body) => {
+    if (rel === '/api/providers' && method === 'GET') await new Promise((r) => setTimeout(r, 2500));
+    return base(rel, method, body);
+  } }, async (d) => {
+    await mount(d);
+    await d.waitFor(() => rowPressed(d, 'api:p1') === 'true', { what: 'the first saved service open after a slow load' });
+  });
+});

@@ -192,7 +192,7 @@ export function ProvidersSection({ onChanged, title, hint, addLabel, only, reloa
 }
 
 /** The Providers page's detail pane for one saved AI service: what it is, change it, remove it. Same requests and the same server-side
- *  authority as the list above (PUT / DELETE /api/providers/:id); the enabled switch lives on the list row, not here. */
+ *  authority as the list above (PUT / DELETE /api/providers/:id). The on/off switch is on the list row and, when this person may use it, also passed in as `useInChat`. */
 export function ApiProviderDetail({ provider, onChanged, onRemoved, useInChat }: { provider: Provider; onChanged: () => void; onRemoved: () => void; /** The on/off switch, when this person may switch the service. */ useInChat?: React.ReactNode }) {
   const t = useT();
   const isAdmin = useContext(SessionContext)?.user.role === 'admin';
