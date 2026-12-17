@@ -333,9 +333,22 @@ function splitEndpoint(endpoint) {
 /** The transport `code-service.cjs` injects, configured by the deployment. */
 function createAcpTransport({ command = process.env.CODE_HARNESS_COMMAND,
   args = String(process.env.CODE_HARNESS_ARGS || '').split(' ').filter(Boolean),
-  endpoint = process.env.CODE_HARNESS_ENDPOINT || null, log = () => {}, spawnFn, connectFn } = {}) {
+  endpoint = process.env.CODE_HARNESS_ENDPOINT || null, env = process.env, log = () => {}, spawnFn, connectFn } = {}) {
   // The sandbox wins when both are set: a deployment that has one should not fall back to
   // running the agent beside noevia's own state because of a stale variable.
+  // #4174: refuse spawn mode alongside the web project store unless explicitly opted in for local dev.
+  const hasStore = Boolean(
+    env && (env.NOEVIA_PROJECT_STORE_PORT || env.NOEVIA_PROJECT_STORE_TOKEN || env.NOEVIA_PROJECT_STORE_TOKEN_FD || env.NOEVIA_PROJECT_STORE_TOKEN_FILE)
+  );
+  if (!endpoint && command && hasStore) {
+    if (String(env.NOEVIA_ALLOW_UNSAFE_CODE_SPAWN || '') !== '1') {
+      throw Object.assign(
+        Error('CODE_HARNESS_COMMAND without CODE_HARNESS_ENDPOINT (spawn mode) is refused alongside the web store secret; configure CODE_HARNESS_ENDPOINT (socket mode) in production, or set NOEVIA_ALLOW_UNSAFE_CODE_SPAWN=1 for local development only'),
+        { status: 500 },
+      );
+    }
+    log({ event: 'code.harness.unsafe_spawn_warning', message: 'NOEVIA_ALLOW_UNSAFE_CODE_SPAWN=1 allows Code spawn mode inside the web container; use CODE_HARNESS_ENDPOINT in production' });
+  }
   return async function connect({ cwd, home, handlers, signal, permission, harness, proxy, model }) {
     return connectAcp({ command: endpoint ? null : command, args, endpoint, cwd, home, handlers, signal,
       permission, harness, proxy, model, onLog: (line) => log({ event: 'code.harness', line }), spawnFn, connectFn });

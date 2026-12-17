@@ -466,9 +466,17 @@ async fn exempt_work_and_reads_that_load_nothing_run_while_a_hold_is_held() {
         started.elapsed() < Duration::from_millis(1500),
         "it did not wait for the hold"
     );
+    // noevia#4178: /slots is always refused with 403.
+    let blocked = client()
+        .get(gate.url(&format!("/slots?model={CODE}&autoload=false")))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(blocked.status().as_u16(), 403);
+    assert_eq!(json_of(blocked).await["error"]["code"], "path_not_allowed");
     // A read that loads nothing is answered too.
     let read = client()
-        .get(gate.url(&format!("/slots?model={CODE}&autoload=false")))
+        .get(gate.url(&format!("/props?model={CODE}&autoload=false")))
         .send()
         .await
         .unwrap();

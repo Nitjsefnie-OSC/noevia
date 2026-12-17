@@ -1,3 +1,6 @@
+// sbstndalton/noevia#2210, #2218, #4174: read and close NOEVIA_PROJECT_STORE_TOKEN_FD (or _FILE/env)
+// on line 1 before any other module loads so no child spawned during require() can inherit the fd.
+const FRONT_SECRET = require('./project-store-client.cjs').takeTokenFromEnv(process.env);
 const reasoningEffort = require('./reasoning-effort.cjs');
 const diaryExtras = require('./diary-extras.cjs');
 // Cowork UI proxy server — zero-dependency Node http server.
@@ -99,16 +102,14 @@ const rustAuth = require('./rust-auth.cjs').createRustAuthGuard();
 require('./rust-projects.cjs').warnRetired(process.env);
 // sbstndalton/noevia#1264: both files are written through the Rust front's internal store, never by
 // Node itself, so without the store (its port and secret, from the web supervisor) nothing starts.
-if (!require('./project-store-client.cjs').enabledFrom(process.env)) {
-  console.error('FATAL: the Rust project store is required (NOEVIA_PROJECT_STORE_PORT and NOEVIA_PROJECT_STORE_TOKEN, set by the web supervisor): Node writes projects.json and free-chats.json only through it (sbstndalton/noevia#1071).');
+if (!require('./project-store-client.cjs').enabledFrom(process.env, undefined, FRONT_SECRET)) {
+  console.error('FATAL: the Rust project store is required (NOEVIA_PROJECT_STORE_PORT and NOEVIA_PROJECT_STORE_TOKEN_FD / _FILE / NOEVIA_PROJECT_STORE_TOKEN, set by the web supervisor): Node writes projects.json and free-chats.json only through it (sbstndalton/noevia#1071).');
   process.exit(2);
 }
-// sbstndalton/noevia#2210, #2218: kept in this closure only: the front proves itself with it (trusted-front.cjs) when it asks for a
-// maintenance lease, an admission lease or the research bridge. Taken here, before clientFromEnv deletes it from process.env.
-const FRONT_SECRET = String(process.env.NOEVIA_PROJECT_STORE_TOKEN || '');
 require('./native-machines-client.cjs').configure({port: process.env.NOEVIA_PROJECT_STORE_PORT, token: FRONT_SECRET});
+require('./cli-turn-client.cjs').configure({port: process.env.NOEVIA_PROJECT_STORE_PORT, token: FRONT_SECRET});
 const FRONT_PORT = Number(process.env.NOEVIA_PROJECT_STORE_PORT);
-const PROJECT_STORE = require('./project-store-client.cjs').clientFromEnv(process.env); // #1916: the secret leaves process.env here
+const PROJECT_STORE = require('./project-store-client.cjs').clientFromEnv(process.env, { token: FRONT_SECRET }); // #1916/#4174: secret read once and never left in process.env
 const authService = createAuth({
   rustAuth,
   dataDir: DATA_DIR,
@@ -483,6 +484,7 @@ const {
   getProject: (id) => getProject(id),
   documentSources,
   workspace: () => currentWorkspace(),
+  serverRemote: (id) => require('./diary-scope.cjs').remoteServer(mcpWiring.serverById(id)),
   executeMcp: (name, args, signal, serverId) => executeMcpToolCall(name, args, signal, serverId),
 });
 // GET /api/toolboxes/permitted is the Rust front's (sbstndalton/noevia#2202 round 2, rust-toolboxes-permitted.cjs):

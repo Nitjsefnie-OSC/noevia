@@ -54,10 +54,132 @@ health_probe() { # the image HEALTHCHECK: GET /api/setup/status on the front, bo
 }
 if [ "${1:-}" = --health ]; then health_probe; exit $?; fi
 
+# sbstndalton/noevia#4183: the web container runs hardened (compose `user:`, `cap_drop`, `security_opt`). Three modes
+# support that; the default start never reaches them.
+#   --check-hardened [--root] [MASK]    prints the process's ids and capability sets and exits non-zero unless it is
+#                                       hardened (below).
+#   --require-hardened [--root] [MASK]  the same check, then the normal start (the compose `command`): a container
+#                                       started without the hardening refuses to run instead of running unhardened.
+#   --chown-state UID:GID DIR...        one-shot, idempotent hand-over of root-owned state to that user (the
+#                                       `web-init` compose service). Only entries owned by root move.
+# Hardened means, read from /proc/self/status: no real/effective/saved/fs uid 0, no gid 0 and no supplementary group 0;
+# NoNewPrivs set; and the permitted, effective, ambient and bounding capability sets all inside MASK (hex, default 0,
+# so none). The inheritable set grants nothing by itself and is not checked. With --root (the reduced-root profile
+# while Code mode is on) uid 0, gid 0 and group 0 are accepted, and MASK is then the exact set compose adds back
+# (`b` = CHOWN, DAC_OVERRIDE, FOWNER). The status file is /proc/self/status and nothing in the environment changes that;
+# tests source this file (functions only) and hand the functions a fixture.
+hardening_verdict() { # STATUS_FILE ALLOW_ROOT(0|1) MASK_HEX -> 0 hardened, 1 not, 2 unreadable or malformed
+  local f="$1" root="$2" mask="$3" ids line k v nnp=""
+  local uids gids groups
+  [[ "$mask" =~ ^[0-9a-fA-F]{1,16}$ ]] || { echo "web-supervisor: hardening check: the capability mask is not hex" >&2; return 2; }
+  [ -r "$f" ] || { echo "web-supervisor: hardening check: cannot read the process status; refusing" >&2; return 2; }
+  uids=$(awk '$1=="Uid:"{print $2,$3,$4,$5; exit}' "$f") && gids=$(awk '$1=="Gid:"{print $2,$3,$4,$5; exit}' "$f") || return 2
+  groups=$(awk '$1=="Groups:"{$1=""; print; exit}' "$f")
+  nnp=$(awk '$1=="NoNewPrivs:"{print $2; exit}' "$f")
+  [[ "$uids" =~ ^[0-9]+\ [0-9]+\ [0-9]+\ [0-9]+$ && "$gids" =~ ^[0-9]+\ [0-9]+\ [0-9]+\ [0-9]+$ && "$nnp" =~ ^[01]$ ]] \
+    || { echo "web-supervisor: hardening check: the process status is not readable as expected; refusing" >&2; return 2; }
+  [[ -z "${groups// /}" || "$groups" =~ ^[\ 0-9]+$ ]] || { echo "web-supervisor: hardening check: the group list is malformed; refusing" >&2; return 2; }
+  local caps="" bad=0
+  for k in CapPrm CapEff CapAmb CapBnd; do
+    v=$(awk -v k="$k:" '$1==k{print $2; exit}' "$f")
+    [[ "$v" =~ ^[0-9a-fA-F]{1,16}$ ]] || { echo "web-supervisor: hardening check: $k is missing or malformed; refusing" >&2; return 2; }
+    caps="$caps ${k,,}=$v"
+    if (( (16#$v & ~16#$mask) != 0 )); then bad=1; echo "web-supervisor: not hardened: $k holds capabilities beyond the allowed set" >&2; fi
+  done
+  echo "web-supervisor: hardening: uid=${uids// //} gid=${gids// /\/} groups=[${groups# }]$caps nonewprivs=$nnp" >&2
+  if [ "$root" != 1 ]; then
+    for ids in $uids; do [ "$ids" -ne 0 ] || { echo "web-supervisor: not hardened: running as root (a uid is 0)" >&2; bad=1; break; }; done
+    for ids in $gids; do [ "$ids" -ne 0 ] || { echo "web-supervisor: not hardened: gid 0 (the root group)" >&2; bad=1; break; }; done
+    for ids in $groups; do [ "$ids" -ne 0 ] || { echo "web-supervisor: not hardened: a supplementary group is 0" >&2; bad=1; break; }; done
+  fi
+  [ "$nnp" = 1 ] || { echo "web-supervisor: not hardened: no-new-privileges is not set" >&2; bad=1; }
+  return "$bad"
+}
+check_hardened() { # [--root] [MASK]
+  local root=0
+  if [ "${1:-}" = --root ]; then root=1; shift; fi
+  hardening_verdict /proc/self/status "$root" "${1:-0}"
+}
+chown_state() { # UID:GID DIR...
+  local owner="${1:-}" dir dots left rc rc2 uid matched handed
+  shift || true
+  [[ "$owner" =~ ^[0-9]+:[0-9]+$ ]] || { echo "web-supervisor: chown-state needs UID:GID" >&2; return 2; }
+  uid="${owner%%:*}"
+  [ "$((10#$uid))" -ne 0 ] || { echo "web-supervisor: chown-state refuses to hand state to root" >&2; return 2; }
+  [ "$#" -ge 1 ] || { echo "web-supervisor: chown-state needs a directory" >&2; return 2; }
+  for dir in "$@"; do
+    case "$dir" in /|.|..|'') echo "web-supervisor: chown-state refuses '$dir'" >&2; return 2 ;; esac
+    if [ -L "$dir" ] || [ ! -d "$dir" ]; then echo "web-supervisor: chown-state: not a plain directory: $dir" >&2; return 2; fi
+    # One walk. Only what root owns; -xdev stays on this volume; no -L. -execdir runs chown from the entry's own
+    # directory with a bare ./name, so nothing is resolved from the top again at chown time and a directory renamed
+    # to a link in between cannot send the chown elsewhere; -h changes a link itself, never its target.
+    rc=0
+    # The tools' own error text names files, so it is dropped: the log says how many, never which.
+    dots=$(find "$dir" -xdev -user 0 -printf . -execdir chown -h "$owner" {} + 2>/dev/null) || rc=$?
+    matched=${#dots}
+    # Then count what root still owns (a count only, never names). The matches printed before the batched chown ran, so
+    # `matched` over-counts when a chown failed; what was handed over is matched less what is left.
+    rc2=0
+    left=$(find "$dir" -xdev -user 0 -printf . 2>/dev/null) || rc2=$?
+    left=${#left}
+    handed=$((matched - left)); [ "$handed" -ge 0 ] || handed=0
+    echo "web-supervisor: chown-state: $dir: $matched root-owned entries found, $handed handed to $owner, $left still root-owned" >&2
+    if [ "$rc" -ne 0 ] || [ "$rc2" -ne 0 ] || [ "$left" -gt 0 ]; then
+      # A root-owned file left in the state directory (a database, its -wal or -shm) is readable but not writable by the
+      # unprivileged web: it would pass its health check and fail on its first write. Fail here instead.
+      if [ "${NOEVIA_WEB_INIT_ALLOW_LEFTOVERS:-}" = 1 ]; then
+        echo "web-supervisor: chown-state: $dir: WARNING: $left root-owned entries remain (find exit $rc/$rc2); continuing because NOEVIA_WEB_INIT_ALLOW_LEFTOVERS=1" >&2
+      else
+        echo "web-supervisor: chown-state: $dir: refusing: $left root-owned entries remain (find exit $rc/$rc2); web would fail on them later. Fix the entries, or set NOEVIA_WEB_INIT_ALLOW_LEFTOVERS=1 on web-init to continue anyway" >&2
+        return 1
+      fi
+    fi
+  done
+}
+# The profile must match Code mode. Code on needs root (the reduced-root profile): the hand-over of worktrees to the
+# sandbox user, taking them back and sealing them need capabilities an unprivileged web does not have. The check reads
+# the environment and can only make the start stricter: it refuses an unprivileged start with Code on, and it never lets
+# anything through that the hardening check refused. Code is "on" when NOEVIA_FEATURE_CODE_HARNESS is true/1/yes/on, or
+# CODE_HARNESS_USER is set and the feature is not explicitly false/0/no/off (an explicit "off" is the operator's answer).
+# The reverse (root profile, Code off) is a warning and a log field, not a refusal: Code can also be switched on at
+# run time, so the environment cannot prove it is off, and refusing would take web down for a configuration that works.
+code_mode_state() { # prints "on", "off"
+  local f="${NOEVIA_FEATURE_CODE_HARNESS:-}" u="${CODE_HARNESS_USER:-}"
+  f="${f,,}"
+  case "$f" in true|1|yes|on) echo on; return ;; esac
+  case "$f" in false|0|no|off) echo off; return ;; esac
+  [ -n "$u" ] && echo on || echo off
+}
+profile_gate() { # ROOT(0|1) -> 0 ok, 1 refused; logs the profile
+  local root="$1" code
+  code=$(code_mode_state)
+  echo "web-supervisor: profile: run_as=$([ "$root" = 1 ] && echo reduced-root || echo unprivileged) code_mode=$code" >&2
+  if [ "$root" != 1 ] && [ "$code" = on ]; then
+    echo "web-supervisor: refusing: Code mode is on, and an unprivileged web cannot hand worktrees to the sandbox user or take them back. Use deploy/examples/web-code-root.override.yml (reduced root), or turn Code mode off" >&2
+    return 1
+  fi
+  if [ "$root" = 1 ] && [ "$code" = off ]; then
+    echo "web-supervisor: WARNING: the reduced-root profile (uid 0 with CHOWN, DAC_OVERRIDE, FOWNER) is in use but Code mode looks off in the environment; if it is off, switch to the unprivileged profile (remove web-code-root.override.yml)" >&2
+  fi
+  return 0
+}
+# Sourced by a test: the functions above are all it wants.
+[[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
+case "${1:-}" in
+  --check-hardened) shift; check_hardened "$@"; exit $? ;;
+  --chown-state) shift; chown_state "$@"; exit $? ;;
+  --require-hardened)
+    shift
+    _root=0; [ "${1:-}" = --root ] && _root=1
+    check_hardened "$@" || exit $?
+    profile_gate "$_root" || exit 1
+    unset _root; set -- ;;
+esac
+
 # Only this script may hand out the project store (below);
 # never trust a value from the environment. (The retired confirmations, rust-auth's, the projects'
 # and the front routes', are scrubbed too, so an inherited value can never reach a Node of either age.)
-unset NOEVIA_RUST_AUTH_CONFIRMED NOEVIA_RUST_PROJECTS_CONFIRMED NOEVIA_RUST_PROJECT_CHATS_CONFIRMED NOEVIA_RUST_FREE_CHATS_CONFIRMED NOEVIA_RUST_USAGE_CONFIRMED NOEVIA_RUST_SAMPLING_SETTINGS_CONFIRMED NOEVIA_RUST_REASONING_SETTINGS_CONFIRMED NOEVIA_RUST_ROUTING_MODE_CONFIRMED NOEVIA_RUST_ROUTING_DEFAULT_CONFIRMED NOEVIA_RUST_STATS_CONFIRMED NOEVIA_RUST_EXPORT_CONFIRMED NOEVIA_RUST_STORAGE_READS_CONFIRMED NOEVIA_RUST_STORAGE_BROWSE_CONFIRMED NOEVIA_RUST_CHATGPT_STATUS_CONFIRMED NOEVIA_RUST_PROJECT_WRITES_CONFIRMED NOEVIA_RUST_PROJECT_STORE_CONFIRMED NOEVIA_PROJECT_STORE_PORT NOEVIA_PROJECT_STORE_TOKEN NOEVIA_FRONT_CLIENT_IP NOEVIA_LEGACY_CLAIM_BIN NOEVIA_START_ID
+unset NOEVIA_RUST_AUTH_CONFIRMED NOEVIA_RUST_PROJECTS_CONFIRMED NOEVIA_RUST_PROJECT_CHATS_CONFIRMED NOEVIA_RUST_FREE_CHATS_CONFIRMED NOEVIA_RUST_USAGE_CONFIRMED NOEVIA_RUST_SAMPLING_SETTINGS_CONFIRMED NOEVIA_RUST_REASONING_SETTINGS_CONFIRMED NOEVIA_RUST_ROUTING_MODE_CONFIRMED NOEVIA_RUST_ROUTING_DEFAULT_CONFIRMED NOEVIA_RUST_STATS_CONFIRMED NOEVIA_RUST_EXPORT_CONFIRMED NOEVIA_RUST_STORAGE_READS_CONFIRMED NOEVIA_RUST_STORAGE_BROWSE_CONFIRMED NOEVIA_RUST_CHATGPT_STATUS_CONFIRMED NOEVIA_RUST_PROJECT_WRITES_CONFIRMED NOEVIA_RUST_PROJECT_STORE_CONFIRMED NOEVIA_PROJECT_STORE_PORT NOEVIA_PROJECT_STORE_TOKEN NOEVIA_PROJECT_STORE_TOKEN_FD NOEVIA_PROJECT_STORE_TOKEN_FILE NOEVIA_FRONT_CLIENT_IP NOEVIA_LEGACY_CLAIM_BIN NOEVIA_START_ID
 # NOEVIA_FRONT_ONLY (noevia-rs#712) is the native supervisor's to set, for a front it starts without Node.
 unset NOEVIA_FRONT_ONLY
 FRONT_ROUTE_FEATURES="rust-chatgpt-status rust-storage-reads rust-storage-browse rust-export rust-free-chats rust-usage rust-stats rust-routing-default rust-sampling-settings rust-reasoning-settings rust-routing-mode rust-projects rust-project-chats rust-project-writes project-store"
@@ -149,6 +271,13 @@ for feature in $FRONT_ROUTE_FEATURES; do
 done
 if [ -n "$missing" ]; then
   echo "web-supervisor: this noevia-server lacks the front route feature(s):$missing; Node no longer answers those routes (sbstndalton/noevia#1071), so update the image" >&2
+  exit 2
+fi
+# sbstndalton/noevia#4174: this supervisor passes the per-start store secret via
+# NOEVIA_PROJECT_STORE_TOKEN_FD (never in the environment). Refuse an older front before
+# starting either process so a mismatched image never restart-loops.
+if ! grep -qx 'store-token-fd' <<<"$rust_features"; then
+  echo "web-supervisor: this noevia-server lacks store-token-fd (--features); update the paired image" >&2
   exit 2
 fi
 # The native supervisor's run (NOEVIA_RUST_SUPERVISOR=1, block above). The checks so far read only the
@@ -929,6 +1058,26 @@ if ! [[ "$start_id" =~ ^[0-9a-f]{32}$ ]]; then
   exit 2
 fi
 
+# sbstndalton/noevia#4174: Code spawn mode (CODE_HARNESS_COMMAND without CODE_HARNESS_ENDPOINT)
+# runs the coding agent inside the web container alongside the store secret. Prefer socket mode
+# (CODE_HARNESS_ENDPOINT) in production and refuse spawn mode unless explicitly opted in.
+case "${NOEVIA_ALLOW_UNSAFE_CODE_SPAWN-}" in
+  ''|0) allow_unsafe_code_spawn=0 ;;
+  1) allow_unsafe_code_spawn=1 ;;
+  *)
+    echo "web-supervisor: NOEVIA_ALLOW_UNSAFE_CODE_SPAWN must be unset, empty, 0 or 1; refusing to start" >&2
+    exit 2
+    ;;
+esac
+if [[ "${CODE_HARNESS_COMMAND:-}" =~ [^[:space:]] ]] && ! [[ "${CODE_HARNESS_ENDPOINT:-}" =~ [^[:space:]] ]]; then
+  if [ "$allow_unsafe_code_spawn" = 1 ]; then
+    echo "web-supervisor: WARNING: NOEVIA_ALLOW_UNSAFE_CODE_SPAWN=1 allows Code spawn mode (CODE_HARNESS_COMMAND) inside the web container; use CODE_HARNESS_ENDPOINT (socket mode) in production" >&2
+  else
+    echo "web-supervisor: CODE_HARNESS_COMMAND without CODE_HARNESS_ENDPOINT runs Code mode in spawn mode inside the web container alongside the store secret; configure CODE_HARNESS_ENDPOINT (socket mode) for production, or set NOEVIA_ALLOW_UNSAFE_CODE_SPAWN=1 for local development only" >&2
+    exit 2
+  fi
+fi
+
 # A native sharing pair binds DAV in the front using the original environment.
 # Only rollback pairs with the old listener need Node on UI_HOST; the native
 # pair keeps the legacy listener loopback-only even with sharing configured.
@@ -975,16 +1124,38 @@ stop() {
 }
 trap 'signalled=1; stop' TERM INT
 
+# sbstndalton/noevia#4174: pass the per-start store secret over a private read-only kernel pipe fd
+# (here-string, zero temp files on bash >= 5.1 and unlinked 0600 fd on older bash) instead of an
+# environment variable, so /proc/<pid>/environ never contains it. Each child gets its own fd 7 and
+# the supervisor closes its copy immediately after spawning each child.
+open_secret_fd() {
+  exec 7<<<"$store_token"
+}
+
+if ! open_secret_fd; then
+  echo "web-supervisor: could not prepare the project store secret fd" >&2
+  exit 2
+fi
 UI_HOST="$node_host" UI_PORT="$legacy" \
   NOEVIA_FRONT_CLIENT_IP="$client_ip_confirmed" \
   NOEVIA_LEGACY_CLAIM_BIN="$legacy_claim_bin" \
-  NOEVIA_PROJECT_STORE_PORT="$store_port" NOEVIA_PROJECT_STORE_TOKEN="$store_token" \
+  NOEVIA_PROJECT_STORE_PORT="$store_port" NOEVIA_PROJECT_STORE_TOKEN_FD=7 \
   NOEVIA_START_ID="$start_id" \
   node server/index.cjs &
 node_pid=$!
-NOEVIA_PROJECT_STORE_PORT="$store_port" NOEVIA_PROJECT_STORE_TOKEN="$store_token" \
+exec 7<&-
+
+if ! open_secret_fd; then
+  echo "web-supervisor: could not prepare the project store secret fd" >&2
+  stop
+  wait "$node_pid" 2>/dev/null
+  exit 2
+fi
+NOEVIA_PROJECT_STORE_PORT="$store_port" NOEVIA_PROJECT_STORE_TOKEN_FD=7 \
   NOEVIA_START_ID="$start_id" NOEVIA_LEGACY_UPSTREAM="http://127.0.0.1:$legacy" "$bin" &
 front_pid=$!
+exec 7<&-
+unset store_token
 
 # Whichever exits first (or a signal) ends the wait.
 wait -n "$node_pid" "$front_pid"

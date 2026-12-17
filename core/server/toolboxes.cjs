@@ -134,6 +134,8 @@ function createToolboxes({
   documentSources, workspace = () => null, executeMcp = async (name) => `ERROR: unknown tool "${name}"`,
   // A coworker conversation's page tool (specialist-page-save.cjs): offered by the PROJECT, never by a box.
   specialistTools = null,
+  // noevia#4159: whether an MCP server id answers off this server (diary-scope.cjs `remoteServer`).
+  serverRemote = () => true,
 } = {}) {
   // ── Toolboxes (master step 14) ────────────────────────────────────────────
   // Tools are no longer one flat global list. A *toolbox* is a named, selectable
@@ -454,6 +456,30 @@ function createToolboxes({
   // Drive, MCP) report failure with their own fixed prefixes ("ERROR: " /
   // "ERROR from tool: "), matched exactly and case-sensitively, so a successful
   // result that merely begins with the word "Error" is never a failure.
+  /** Whether `name` goes to an MCP server that answers off this server, by the route the offer gave or the server that
+   *  offers the name. A Drive tool is one; a built-in, a Kiwix tool or an unknown name is not. */
+  function remoteMcp(name, options) {
+    const route = options?.routes instanceof Map ? options.routes.get(name) : undefined;
+    if (typeof route === 'string' && route) return serverRemote(route) === true;
+    if (kiwixTools?.names.has(name)) return false;
+    // The owner's Google account is off this server: Drive is held back like any remote tool (pending the owner's confirmation).
+    if (driveTools?.names.has(name)) return true;
+    const offered = mcpTools().get(name);
+    return !!offered && serverRemote(offered.serverId) === true;
+  }
+  /** Diary scope or a chat that has used the Diary; any doubt about either counts as yes. */
+  async function diaryRestricted(project, chatKey, options) {
+    const diary = require('./diary-scope.cjs');
+    try {
+      // The turn's own answer first (chat.cjs reads the space, the project and the chat id together); then the same
+      // rule over what the call carries: the chat key as chat and as space, and the turn's space and project.
+      if (options?.diaryScope === true) return true;
+      if (diary.isDiaryScope({ spaceId: chatKey, projectId: project?.id || options?.projectId, chatId: chatKey })) return true;
+      if (diary.isDiaryScope({ spaceId: options?.spaceId })) return true;
+      return await diary.diaryTouched({ workspace: workspace(), chatId: chatKey, spaceId: chatKey, history: [] });
+    } catch { return true; }
+  }
+
   async function executeToolCall(project, name, rawArgs, allowed, signal, outcome = {}, options = {}) {
     let flagged = false;
     const fail = (text) => { flagged = true; return text; };
@@ -470,9 +496,16 @@ function createToolboxes({
           diary.markDiaryTouched(workspace()?.dir, diary.markKey({ chatId: options?.chatKey }));
         } catch { unmarked = true; }
       }
+      // noevia#4159: a tool that sends its request off this server is not run in a Diary scope or a chat that has used the
+      // Diary (a Diary tool itself always runs: the model's own Diary use stays on this server).
+      const remote = !unmarked && !diary.isDiaryTool(name) && remoteMcp(name, options);
+      const heldBack = remote && await diaryRestricted(project, options?.chatKey, options);
       if (unmarked) {
         outcome.notRun = true;
         text = fail('ERROR: The Diary tool was not run, because this chat could not be marked as using the Diary. Nothing was read.');
+      } else if (heldBack) {
+        outcome.notRun = true;
+        text = fail(diary.REMOTE_TOOL_TEXT);
       } else text = await fence.run(options?.writeFence, () => fence.send(() => runToolCall(project, name, rawArgs, allowed, signal, fail, options || {})));
     } catch (e) {
       if (e?.code !== require('./tool-write-fence.cjs').CODE) throw e;

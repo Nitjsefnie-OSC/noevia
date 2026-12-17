@@ -193,6 +193,59 @@ function nativeEgressProfile(array $config): array {
     }
     return $errors;
 }
+/**
+ * noevia#4178: if inference-gate publishes host ports, every port must bind an explicit
+ * non-wildcard IP address and valid port (never a bare port, 0.0.0.0, ::, or *).
+ */
+function inferenceGatePublish(array $config): array {
+    $gate = $config['services']['inference-gate'] ?? null;
+    if (!is_array($gate) || empty($gate['ports'])) return [];
+    if (!is_array($gate['ports'])) return ['inference-gate: ports must be a list.'];
+    $validIp = static function (string $raw): bool {
+        $ip = trim($raw);
+        if (str_starts_with($ip, '[') && str_ends_with($ip, ']')) $ip = substr($ip, 1, -1);
+        if ($ip === '' || $ip === '*') return false;
+        if (filter_var($ip, FILTER_VALIDATE_IP) === false) return false;
+        $packed = @inet_pton($ip);
+        if ($packed === false) return false;
+        // Unwrap IPv4-mapped IPv6 (::ffff:0:0/96) before checking for unspecified 0.0.0.0.
+        if (strlen($packed) === 16 && substr($packed, 0, 12) === "\0\0\0\0\0\0\0\0\0\0\xff\xff") {
+            $packed = substr($packed, 12, 4);
+        }
+        // Reject unspecified addresses (0.0.0.0 and :: / 0:0:...::0).
+        return trim($packed, "\0") !== '';
+    };
+    $validPort = static fn($p): bool => is_scalar($p) && preg_match('/^[1-9][0-9]{0,4}\z/', trim((string)$p)) === 1 && (int)$p <= 65535;
+    $errors = [];
+    foreach ($gate['ports'] as $entry) {
+        if (is_string($entry)) {
+            $s = trim(explode('/', $entry, 2)[0]);
+            if (str_starts_with($s, '[') && str_contains($s, ']:')) {
+                [$ip, $rest] = explode(']:', substr($s, 1), 2);
+                $parts = explode(':', $rest);
+                if (count($parts) !== 2 || !$validIp($ip) || !$validPort($parts[0])) {
+                    $errors[] = 'inference-gate: published port must bind an explicit non-wildcard IP:port (noevia#4178).';
+                }
+            } else {
+                $parts = explode(':', $s);
+                if (count($parts) !== 3 || !$validIp($parts[0]) || !$validPort($parts[1])) {
+                    $errors[] = 'inference-gate: published port must bind an explicit non-wildcard IP:port (noevia#4178).';
+                }
+            }
+            continue;
+        }
+        if (!is_array($entry)) {
+            $errors[] = 'inference-gate: unrecognised port entry.';
+            continue;
+        }
+        $hostIp = is_string($entry['host_ip'] ?? null) ? $entry['host_ip'] : '';
+        $published = $entry['published'] ?? '';
+        if (!$validIp($hostIp) || !$validPort($published)) {
+            $errors[] = 'inference-gate: published port must bind an explicit non-wildcard IP:port (noevia#4178).';
+        }
+    }
+    return $errors;
+}
 function preflightMain(array $arguments): int {
     try {
         if (count($arguments) < 2 || $arguments[0] !== '--config-json') throw new RuntimeException('Input required');
@@ -202,7 +255,7 @@ function preflightMain(array $arguments): int {
         $raw = @file_get_contents($arguments[1] === '-' ? 'php://stdin' : $arguments[1]);
         $config = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
         if (!is_array($config) || empty($config['services']) || !is_array($config['services'])) throw new RuntimeException('No services');
-        $errors = array_merge(validateMounts($config), modelLoaderBoundary($config), nativeEgressProfile($config));
+        $errors = array_merge(validateMounts($config), modelLoaderBoundary($config), nativeEgressProfile($config), inferenceGatePublish($config));
         if ($errors) { foreach ($errors as $error) fwrite(STDERR, "BLOCKED: $error\n"); return 1; }
         echo "PASS: resolved writable mounts do not expose the protected boot directory/device.\n";
         if (isset($config['services']['model-loader'])) echo "PASS: model-loader is token-gated and unreachable from the Diary sidecar.\n";

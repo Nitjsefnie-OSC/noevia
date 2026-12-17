@@ -101,7 +101,8 @@ zeroize = { version = "=1.9.1", default-features = false, features = ["alloc"] }
 s3-sign = { path = "../../crates/s3-sign" }
 storage-path = { path = "../../crates/storage-path", optional = true }
 rand_core = { version = "0.6", features = ["getrandom"] }
-rustix = { version = "=1.1.5", features = ["fs"] }
+rustix = { version = "=1.1.5", features = ["fs", "process"] }
+nix = { version = "0.30", features = ["fs"] }
 boot-schema = { path = "../../crates/boot-schema" }
 google-token-seal = { path = "../../crates/google-token-seal" }
 egress = { path = "../../crates/egress" }

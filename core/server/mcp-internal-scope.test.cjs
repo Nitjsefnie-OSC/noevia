@@ -28,7 +28,7 @@ function harness() {
     internal: { mintToken: (_key, claims) => { minted.push(claims); return 'tok'; } }, internalKey: 'test-key',
     reduceToolResult: (text) => ({ text, reduced: false }), logger: { log() {}, warn() {} },
   });
-  const { executeToolCall } = require('./toolboxes.cjs').createToolboxes({
+  const { executeToolCall } = require('./toolboxes.cjs').createToolboxes({ serverRemote: () => false,
     scope,
     mcpTools: () => new Map([['nc_notes_search_notes', {}]]),
     documentSources: { notice: () => '' },

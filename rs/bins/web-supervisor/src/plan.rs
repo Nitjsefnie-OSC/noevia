@@ -12,12 +12,32 @@ pub struct ChildSpec {
     pub set: Vec<(String, String)>,
 }
 
+/// The per-start project store secret (#4174): passed to each child over a private read-only
+/// file descriptor (never an environment variable), and redacted in Debug output.
+#[derive(Clone, PartialEq, Eq)]
+pub struct StoreToken(String);
+
+impl StoreToken {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for StoreToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[redacted]")
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Launch {
     pub node: ChildSpec,
     pub front: ChildSpec,
     pub legacy_port: u32,
     pub store_port: u32,
+    /// Per-start project store secret handed to each child over NOEVIA_PROJECT_STORE_TOKEN_FD
+    /// instead of the environment (#4174).
+    pub store_token: StoreToken,
     /// Notes printed before the launch (stderr).
     pub warnings: Vec<String>,
 }
@@ -85,6 +105,34 @@ pub fn plan(
         ));
     }
     let mut warnings = Vec::new();
+    // sbstndalton/noevia#4174: Code spawn mode (CODE_HARNESS_COMMAND without CODE_HARNESS_ENDPOINT)
+    // runs the coding agent inside the web container alongside the store secret. Prefer socket mode
+    // (CODE_HARNESS_ENDPOINT) in production and refuse spawn mode unless explicitly opted in.
+    let allow_unsafe_spawn = match env.get("NOEVIA_ALLOW_UNSAFE_CODE_SPAWN") {
+        "" | "0" => false,
+        "1" => true,
+        _ => {
+            return Err(Refusal(
+                "web-supervisor: NOEVIA_ALLOW_UNSAFE_CODE_SPAWN must be unset, empty, 0 or 1; refusing to start"
+                    .to_owned(),
+            ));
+        }
+    };
+    let has_code_command = !env.get("CODE_HARNESS_COMMAND").trim().is_empty();
+    let has_code_endpoint = !env.get("CODE_HARNESS_ENDPOINT").trim().is_empty();
+    if has_code_command && !has_code_endpoint {
+        if allow_unsafe_spawn {
+            warnings.push(
+                "web-supervisor: WARNING: NOEVIA_ALLOW_UNSAFE_CODE_SPAWN=1 allows Code spawn mode (CODE_HARNESS_COMMAND) inside the web container; use CODE_HARNESS_ENDPOINT (socket mode) in production"
+                    .to_owned(),
+            );
+        } else {
+            return Err(Refusal(
+                "web-supervisor: CODE_HARNESS_COMMAND without CODE_HARNESS_ENDPOINT runs Code mode in spawn mode inside the web container alongside the store secret; configure CODE_HARNESS_ENDPOINT (socket mode) for production, or set NOEVIA_ALLOW_UNSAFE_CODE_SPAWN=1 for local development only"
+                    .to_owned(),
+            ));
+        }
+    }
     // Only a rollback pair with the old listener needs Node on UI_HOST for DAV; the native pair
     // keeps the legacy listener loopback-only even with sharing configured.
     let mut node_host = "127.0.0.1".to_owned();
@@ -100,7 +148,6 @@ pub fn plan(
             "NOEVIA_PROJECT_STORE_PORT".to_owned(),
             store_port.to_string(),
         ));
-        set.push(("NOEVIA_PROJECT_STORE_TOKEN".to_owned(), token.clone()));
         set.push(("NOEVIA_START_ID".to_owned(), start.clone()));
     };
     let mut node_set = vec![
@@ -144,6 +191,7 @@ pub fn plan(
         },
         legacy_port: legacy,
         store_port,
+        store_token: StoreToken(token),
         warnings,
     })
 }
@@ -189,9 +237,18 @@ mod tests {
         );
         assert_eq!(get(&l.front.set, "NOEVIA_FRONT_CLIENT_IP"), None);
         assert_eq!(get(&l.front.set, "NOEVIA_FRONT_WRITE_FENCE"), None);
-        let token = get(&l.front.set, "NOEVIA_PROJECT_STORE_TOKEN");
-        assert_eq!(token, get(&l.node.set, "NOEVIA_PROJECT_STORE_TOKEN"));
-        assert_eq!(token.map(str::len), Some(64));
+        assert_eq!(
+            get(&l.front.set, "NOEVIA_PROJECT_STORE_TOKEN"),
+            None,
+            "the store secret must never be placed in child env"
+        );
+        assert_eq!(
+            get(&l.node.set, "NOEVIA_PROJECT_STORE_TOKEN"),
+            None,
+            "the store secret must never be placed in child env"
+        );
+        assert_eq!(l.store_token.as_str().len(), 64);
+        assert!(!format!("{l:?}").contains(l.store_token.as_str()));
         assert_eq!(
             get(&l.node.set, "NOEVIA_START_ID"),
             Some("01010101010101010101010101010101")
@@ -285,6 +342,59 @@ mod tests {
         assert_eq!(
             get(&l.node.set, "NOEVIA_LEGACY_CLAIM_BIN"),
             Some("/usr/local/bin/noevia-server")
+        );
+    }
+
+    #[test]
+    fn code_spawn_mode_without_socket_is_refused_unless_explicitly_allowed() {
+        let spawn = Env::from_pairs([("CODE_HARNESS_COMMAND", "opencode")]);
+        let err = plan(&spawn, "/bin/front", &paired(), &[0xab; 32], &[0x01; 16])
+            .unwrap_err()
+            .0;
+        assert!(err.contains("CODE_HARNESS_ENDPOINT"), "{err}");
+        assert!(err.contains("NOEVIA_ALLOW_UNSAFE_CODE_SPAWN=1"), "{err}");
+
+        let socket_wins = Env::from_pairs([
+            ("CODE_HARNESS_COMMAND", "opencode"),
+            ("CODE_HARNESS_ENDPOINT", "code-sandbox:8030"),
+        ]);
+        let ok = plan(
+            &socket_wins,
+            "/bin/front",
+            &paired(),
+            &[0xab; 32],
+            &[0x01; 16],
+        )
+        .unwrap();
+        assert!(ok.warnings.is_empty());
+
+        let allowed = Env::from_pairs([
+            ("CODE_HARNESS_COMMAND", "opencode"),
+            ("NOEVIA_ALLOW_UNSAFE_CODE_SPAWN", "1"),
+        ]);
+        let warned = plan(&allowed, "/bin/front", &paired(), &[0xab; 32], &[0x01; 16]).unwrap();
+        assert!(
+            warned
+                .warnings
+                .iter()
+                .any(|w| w.contains("NOEVIA_ALLOW_UNSAFE_CODE_SPAWN=1")),
+            "{:?}",
+            warned.warnings
+        );
+
+        let bad_switch = Env::from_pairs([("NOEVIA_ALLOW_UNSAFE_CODE_SPAWN", "yes")]);
+        let err = plan(
+            &bad_switch,
+            "/bin/front",
+            &paired(),
+            &[0xab; 32],
+            &[0x01; 16],
+        )
+        .unwrap_err()
+        .0;
+        assert!(
+            err.contains("NOEVIA_ALLOW_UNSAFE_CODE_SPAWN must be"),
+            "{err}"
         );
     }
 }

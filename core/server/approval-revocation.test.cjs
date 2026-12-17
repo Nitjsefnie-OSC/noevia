@@ -66,7 +66,7 @@ for (const kind of ['token-load', 'retry', 'metadata']) {
     const driveTools = require('./gdrive-tools.cjs').createDriveTools({ accounts });
     const { AsyncLocalStorage } = require('node:async_hooks');
     const scope = new AsyncLocalStorage();
-    const tools = require('./toolboxes.cjs').createToolboxes({ driveTools, scope });
+    const tools = require('./toolboxes.cjs').createToolboxes({ serverRemote: () => false, driveTools, scope, workspace: () => ({ dir: require('node:fs').mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'noevia-rev-')) }) });
     if (kind === 'metadata') {
       const read = await driveTools.execute({ id:'owner' }, 'drive_read_file', { fileId:'file' });
       assert.match(read, /synthetic/);
