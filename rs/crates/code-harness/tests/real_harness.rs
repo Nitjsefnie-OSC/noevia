@@ -851,6 +851,7 @@ fn specs() -> Vec<Spec> {
 /// when the task ends, so the file has to be seen while the task runs: the worktree is
 /// `tenant/code-workspaces/<task id>/`, and the name is unique to the case.
 struct Watch {
+    pinned: Arc<Mutex<String>>,
     seen: Arc<std::sync::atomic::AtomicBool>,
     stop: Arc<std::sync::atomic::AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -860,27 +861,36 @@ impl Watch {
     fn start(tenant: &Path, name: Option<&'static str>) -> Watch {
         let seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let thread = name.map(|name| {
-            let file = tenant.join("code-workspaces").join(TASK).join(name);
-            let (seen, stop) = (seen.clone(), stop.clone());
-            std::thread::spawn(move || {
+        let pinned = Arc::new(Mutex::new(String::new()));
+        let tree = tenant.join("code-workspaces").join(TASK);
+        let thread = {
+            let (seen, stop, pinned) = (seen.clone(), stop.clone(), pinned.clone());
+            Some(std::thread::spawn(move || {
                 while !stop.load(Ordering::SeqCst) {
-                    if file.exists() {
+                    if name.is_some_and(|n| tree.join(n).exists()) {
                         seen.store(true, Ordering::SeqCst);
+                    }
+                    // The config noevia pinned for the task, kept for a failure's detail.
+                    if pinned.lock().unwrap().is_empty() {
+                        for f in ["opencode.json", ".qwen/settings.json", ".claude/settings.local.json"] {
+                            if let Ok(c) = fs::read_to_string(tree.join(f)) {
+                                *pinned.lock().unwrap() = c;
+                            }
+                        }
                     }
                     std::thread::sleep(Duration::from_millis(2));
                 }
-            })
-        });
-        Watch { seen, stop, thread }
+            }))
+        };
+        Watch { pinned, seen, stop, thread }
     }
 
-    fn finish(mut self) -> bool {
+    fn finish(mut self) -> (bool, String) {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
-        self.seen.load(Ordering::SeqCst)
+        (self.seen.load(Ordering::SeqCst), self.pinned.lock().unwrap().clone())
     }
 }
 
@@ -1102,7 +1112,7 @@ fn run_case(
         std::thread::sleep(Duration::from_millis(50));
     }
     let status = jobs.status(TASK).unwrap_or_default();
-    let proof_seen = watch.finish();
+    let (proof_seen, pinned_config) = watch.finish();
     let _ = &started;
     let cards = approvals.asked.lock().unwrap().len();
     let seen = model.seen.lock().unwrap();
@@ -1152,8 +1162,9 @@ fn run_case(
         String::new()
     } else {
         format!(
-            "{why}. called={called} effect={effect} cards={cards} status={status} mechanism={mechanism}\n  files: {}\n  tools the model was offered: {:?}\n  logs: {}\n  events: {}",
+            "{why}. called={called} effect={effect} cards={cards} status={status} mechanism={mechanism}\n  files: {}\n  pinned config: {}\n  tools the model was offered: {:?}\n  logs: {}\n  events: {}",
             listing(&work),
+            pinned_config.replace('\n', " "),
             seen.tool_names,
             log_text.join("\n        "),
             events.join("\n        "),
