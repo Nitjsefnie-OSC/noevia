@@ -195,7 +195,7 @@ impl Model {
         let Some((method, path, body)) = http_body(&mut reader) else {
             return;
         };
-        let reply = |status: &str, kind: &str, body: String| {
+        let mut reply = |status: &str, kind: &str, body: String| {
             let head = format!(
                 "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"
             );
