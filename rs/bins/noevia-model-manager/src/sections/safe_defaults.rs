@@ -6,6 +6,63 @@ fn refuse(status: u16, message: &str) -> Plan {
     Plan::Refused(status, message.to_owned())
 }
 
+enum SectionModelPath {
+    /// Normalized relative path inside `/models/` (no leading `/`, no empty or `.` segments).
+    InModels(String),
+    /// Explicit absolute path outside `/models/` (e.g. `/library/...`), verified free of `..`
+    /// and NUL bytes.
+    External,
+}
+
+fn classify_model_path(raw: &str) -> Result<SectionModelPath, Error> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err(Error::Refused);
+    }
+    // Fail closed on any parent traversal segment (`..`) even under an otherwise external prefix
+    // such as `/library/../models/foo.gguf`.
+    if trimmed.split('/').any(|part| part == "..") {
+        return Err(Error::Refused);
+    }
+    let segs: Vec<&str> = trimmed
+        .split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect();
+    if trimmed.starts_with('/') {
+        match segs.first().copied() {
+            None => Err(Error::Refused),
+            Some("models") => {
+                let rel = segs.get(1..).unwrap_or_default().join("/");
+                if rel.is_empty() {
+                    Err(Error::Refused)
+                } else {
+                    Ok(SectionModelPath::InModels(rel))
+                }
+            }
+            Some(_) => Ok(SectionModelPath::External),
+        }
+    } else {
+        let rel = segs.join("/");
+        if rel.is_empty() {
+            Err(Error::Refused)
+        } else {
+            Ok(SectionModelPath::InModels(rel))
+        }
+    }
+}
+
+#[cfg(unix)]
+fn file_identity(file: &std::fs::File) -> Result<(u64, u64), Error> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = file.metadata().map_err(|_| Error::Refused)?;
+    Ok((meta.dev(), meta.ino()))
+}
+
+#[cfg(not(unix))]
+fn file_identity(_file: &std::fs::File) -> Result<(u64, u64), Error> {
+    Err(Error::Refused)
+}
+
 pub(crate) fn plan(models: &Path, ini_path: &Path, name: &str) -> Result<Plan, Error> {
     // Existing settings win before model discovery, as the original helper checks them first.
     if let Some((_, parsed)) =
@@ -31,6 +88,25 @@ pub(crate) fn plan(models: &Path, ini_path: &Path, name: &str) -> Result<Plan, E
 }
 
 impl Files {
+    fn matches_target_in_models(
+        &self,
+        sec_rel: &str,
+        canonical_relative: &str,
+        target_id: Option<(u64, u64)>,
+        budget: &mut Budget,
+    ) -> Result<(bool, bool), Error> {
+        let opened = self.models.file(sec_rel, false, budget)?;
+        if sec_rel == canonical_relative {
+            return Ok((true, opened.is_some()));
+        }
+        if let (Some(tid), Some(sec_file)) = (target_id, opened.as_ref()) {
+            if file_identity(sec_file)? == tid {
+                return Ok((true, true));
+            }
+        }
+        Ok((false, opened.is_some()))
+    }
+
     fn plan(&self, name: &str, draft: bool, base: &Path) -> Result<Plan, Error> {
         let mut budget = Budget::default();
         let bytes = self.ini_root.ini(&self.ini_name, &mut budget)?;
@@ -102,17 +178,70 @@ impl Files {
         let Some(relative) = relative.filter(|_| chosen.is_some()) else {
             return Ok(refuse(404, "no downloaded GGUF matches this name"));
         };
+        let canonical_relative = match classify_model_path(&relative)? {
+            SectionModelPath::InModels(rel) => rel,
+            SectionModelPath::External => return Err(Error::Refused),
+        };
+        let target_id = self
+            .models
+            .file(&canonical_relative, false, &mut budget)?
+            .as_ref()
+            .map(file_identity)
+            .transpose()?;
         for section in parsed.names() {
             let items = parsed.items(section, &mut budget)?.unwrap_or_default();
-            if self
-                .resolve(section, &items, &stems, &mut budget)?
-                .as_deref()
-                == Some(&relative)
-            {
-                return Ok(refuse(
-                    409,
-                    "another settings section already uses this file",
-                ));
+            let mut saw_external = false;
+            let mut resolved_existing = false;
+            for (key, value) in &items {
+                if !(key.eq_ignore_ascii_case("model") || key.eq_ignore_ascii_case("m"))
+                    || value.trim().is_empty()
+                {
+                    continue;
+                }
+                match classify_model_path(value)? {
+                    SectionModelPath::External => {
+                        // noevia#4021: an unrelated section pointing outside /models/ (for
+                        // example /library/...) cannot alias a /models/ file and must not
+                        // abort the duplicate-file scan before later sections are checked.
+                        saw_external = true;
+                    }
+                    SectionModelPath::InModels(sec_rel) => {
+                        let (matched, existed) = self.matches_target_in_models(
+                            &sec_rel,
+                            &canonical_relative,
+                            target_id,
+                            &mut budget,
+                        )?;
+                        if matched {
+                            return Ok(refuse(
+                                409,
+                                "another settings section already uses this file",
+                            ));
+                        }
+                        if existed {
+                            resolved_existing = true;
+                        }
+                    }
+                }
+            }
+            if !saw_external && !resolved_existing {
+                if let Some(stem_rel) = stems.get(section) {
+                    let SectionModelPath::InModels(sec_rel) = classify_model_path(stem_rel)? else {
+                        return Err(Error::Refused);
+                    };
+                    let (matched, _) = self.matches_target_in_models(
+                        &sec_rel,
+                        &canonical_relative,
+                        target_id,
+                        &mut budget,
+                    )?;
+                    if matched {
+                        return Ok(refuse(
+                            409,
+                            "another settings section already uses this file",
+                        ));
+                    }
+                }
             }
         }
         let (defaults, _) =
@@ -120,6 +249,12 @@ impl Files {
         let mut values = Dict::default();
         for (key, value) in defaults.as_object().ok_or(Error::Refused)? {
             values.set(key, value.as_str().ok_or(Error::Refused)?);
+        }
+        // noevia#4021: stop pinning ngl = 999 in auto-generated safe-defaults
+        // presets so llama-server's --fit can size GPU layers dynamically
+        // instead of aborting when VRAM is busy or split across GPUs.
+        if values.get("ngl") == Some("999") {
+            values.set("ngl", "auto");
         }
         if values.get("model").is_none_or(|v| v.is_empty()) {
             values.set("model", &format!("/models/{relative}"));

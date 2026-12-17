@@ -23,7 +23,7 @@ import {
 import { Later, lazyNamed } from './lazy';
 import { SurfaceLayout } from './SurfaceLayout';
 import { SettingsDialog } from './SettingsDialog';
-import { useHashFragment, useSubroute } from './routes';
+import { modelsPhoneHash, useHashFragment, useSubroute } from './routes';
 import { closeSettingsPage, selectSettingsPage, settingsSlug } from './settings-nav';
 import { useIsMobile } from '../lib/use-mobile';
 
@@ -32,6 +32,7 @@ const AccountsAiPane = lazyNamed(() => import('./AccountsAiPane'), 'AccountsAiPa
 const ProvidersPagePane = lazyNamed(() => import('./AccountsAiPane'), 'ProvidersPagePane');
 const EnginePagePane = lazyNamed(() => import('./AccountsAiPane'), 'EnginePagePane');
 const IntegrationsPagePane = lazyNamed(() => import('./AccountsAiPane'), 'IntegrationsPagePane');
+const HermesAppPagePane = lazyNamed(() => import('./AccountsAiPane'), 'HermesAppPagePane');
 const ServiceTokensPane = lazyNamed(() => import('./ServiceTokensPane'), 'ServiceTokensPane');
 const AccountPane = lazyNamed(() => import('./SettingsPanes'), 'AccountPane');
 const ArchivedSection = lazyNamed(() => import('./DataPane'), 'ArchivedSection');
@@ -546,6 +547,9 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
       if (view.canonical) window.location.replace(view.canonical);
       return;
     }
+    // A part of the Models page has its own full page on a phone (a window narrowed with the dialog open).
+    const away = slug === 'engine' ? modelsPhoneHash(fragment) : null;
+    if (away) { window.location.replace(away); return; }
     if (resolved.redirected && resolved.groupId) {
       triggerSection(resolved.sectionId);
       // The section stays in the address, so the next read of it (and a reload) still names where to land.
@@ -798,6 +802,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
     <section data-settings-section={settingsSlug(view.page)} className="flex flex-col gap-5">
       {renderSectionPane(view.page)}
       {view.page === 'Environments' && <WorkspacesJumpSection />}
+      {view.page === 'Devices' && <Later><HermesAppPagePane /></Later>}
     </section>
   ) : activeGroup === 'accounts-ai' ? (
     <Later><AccountsAiPane targetSection={targetSection} targetNonce={targetNonce} /></Later>
@@ -830,7 +835,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
     // One more row beyond it, so it is plain that the list goes on.
     if (item.bottom > box.bottom) list.scrollTop += item.bottom - box.bottom + item.height;
     else if (item.top < box.top) list.scrollTop -= box.top - item.top + item.height;
-  }, [view.page]);
+  }, [view.page, pageMatches.length]);
 
   const sidebar = (
     <div className="snav-col">

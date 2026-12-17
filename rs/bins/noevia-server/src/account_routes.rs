@@ -268,6 +268,10 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
             true,
         );
     };
+    // `/app/hermes/` remembers whether any app token exists (workspace_token.rs).
+    if request.method != "GET" && request.path.starts_with("/api/admin/service-tokens") {
+        app.hermes_limits.forget_grants();
+    }
     match outcome {
         Outcome::Reply(r) => {
             let r = crate::chat_model::with_flag(

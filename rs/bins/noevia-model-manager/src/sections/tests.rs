@@ -478,3 +478,21 @@ fn replacement_response_keeps_raw_byte_revision_coherent() {
     }
     worker.join().unwrap();
 }
+
+#[test]
+fn resolve_refuses_empty_relative_model_paths() {
+    let temp = tempfile::tempdir().unwrap();
+    let files = synthetic(temp.path());
+    let stems = HashMap::new();
+    for raw in [".", "./", ".//."] {
+        let items = vec![("model".to_owned(), raw.to_owned())];
+        let mut budget = Budget::default();
+        assert!(
+            matches!(
+                files.resolve("syn", &items, &stems, &mut budget),
+                Err(Error::Refused)
+            ),
+            "expected Refused for model = {raw:?}"
+        );
+    }
+}

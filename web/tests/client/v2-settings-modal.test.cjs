@@ -191,7 +191,7 @@ test('an unsaved workflow survives Settings, and leaving from Settings for anoth
     await go(d, '#/settings/appearance');
     assert.ok(modal(d), 'moving inside Settings asks nothing');
     assert.equal(d.q('[data-flows-discard]'), null);
-    await go(d, '#/ai');
+    await go(d, '#/projects');
     await d.waitFor(() => !modal(d), { what: 'the dialog closed' });
     await d.settle(80);
     assert.equal(d.w.location.hash, '#/workflows');

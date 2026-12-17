@@ -21,22 +21,22 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use tokio::net::{TcpListener, TcpStream};
 
-const A: &str = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
-const B: &str = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
-const ADMIN: &str = "cowork_session=admin-token; cowork_csrf=csrf; n8n-auth=wk";
-const MEMBER: &str = "cowork_session=member-token; cowork_csrf=csrf";
+pub(crate) const A: &str = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+pub(crate) const B: &str = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+pub(crate) const ADMIN: &str = "cowork_session=admin-token; cowork_csrf=csrf; n8n-auth=wk";
+pub(crate) const MEMBER: &str = "cowork_session=member-token; cowork_csrf=csrf";
 const SCHEMA: &str = include_str!("../../../../crates/server-store/tests/fixtures/node-schema.sql");
 
-type Seen = Arc<Mutex<Vec<(String, HashMap<String, String>)>>>;
+pub(crate) type Seen = Arc<Mutex<Vec<(String, HashMap<String, String>)>>>;
 
-fn hex(s: &str) -> String {
+pub(crate) fn hex(s: &str) -> String {
     Sha256::digest(s.as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
 }
 
-fn seed(dir: &Path) {
+pub(crate) fn seed(dir: &Path) {
     std::fs::write(dir.join("secrets.key"), [7u8; 32]).unwrap();
     let db = Connection::open(dir.join("cowork.db")).unwrap();
     db.execute_batch(SCHEMA).unwrap();
@@ -57,7 +57,7 @@ fn seed(dir: &Path) {
 }
 
 /// A stand-in n8n: records each request's path and headers, answers by path.
-async fn workspace() -> (SocketAddr, Seen) {
+pub(crate) async fn workspace() -> (SocketAddr, Seen) {
     let seen: Seen = Arc::default();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -131,7 +131,7 @@ async fn front_with(
     front_full(data, upstream, hermes, None).await
 }
 
-async fn front_full(
+pub(crate) async fn front_full(
     data: &Path,
     upstream: Option<SocketAddr>,
     hermes: Option<SocketAddr>,
@@ -141,10 +141,10 @@ async fn front_full(
 }
 
 /// `recheck_ms` shortens how often an open Hermes websocket re-checks its session (tests only).
-async fn front_x(
+pub(crate) async fn front_x(
     data: &Path,
     upstream: Option<SocketAddr>,
-    hermes: Option<SocketAddr>,
+    hermes: Option<impl std::fmt::Display>,
     hermes_token_file: Option<&Path>,
     recheck_ms: Option<u64>,
 ) -> SocketAddr {
@@ -181,9 +181,14 @@ async fn front_x(
     addr
 }
 
-type Reply = (u16, HashMap<String, Vec<String>>, String);
+pub(crate) type Reply = (u16, HashMap<String, Vec<String>>, String);
 
-async fn call(addr: SocketAddr, method: &str, path: &str, headers: &[(&str, &str)]) -> Reply {
+pub(crate) async fn call(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+) -> Reply {
     let stream = TcpStream::connect(addr).await.unwrap();
     let (mut send, conn) =
         hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream))
@@ -223,7 +228,7 @@ connect-src 'self' https://nousresearch.github.io; \
 media-src 'self' blob:; worker-src 'self' blob:; frame-src 'self'; object-src 'none'; base-uri 'self'; \
 form-action 'self'; frame-ancestors 'self'";
 
-fn first<'a>(r: &'a Reply, name: &str) -> &'a str {
+pub(crate) fn first<'a>(r: &'a Reply, name: &str) -> &'a str {
     r.1.get(name)
         .and_then(|v| v.first())
         .map_or("", String::as_str)
@@ -793,9 +798,9 @@ async fn a_bad_hermes_upstream_refuses_startup_naming_its_variable() {
 
 // ---- Hermes: prefix header, bearer, WebSocket relay, SSE, 502 ----
 
-const TOKEN: &str = "t0ken-0123456789-0123456789-0123456789-abcdef";
+pub(crate) const TOKEN: &str = "t0ken-0123456789-0123456789-0123456789-abcdef";
 
-fn token_file(dir: &Path) -> std::path::PathBuf {
+pub(crate) fn token_file(dir: &Path) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let p = dir.join("hermes.token");
     std::fs::write(&p, format!("{TOKEN}\n")).unwrap();
@@ -806,9 +811,10 @@ fn token_file(dir: &Path) -> std::path::PathBuf {
 type BodyOut = http_body_util::combinators::BoxBody<Bytes, std::convert::Infallible>;
 
 /// A stand-in Hermes dashboard: records every request; `/sse` streams one event, waits for `release`,
-/// then a second; `/ws` completes a WebSocket handshake and echoes the bytes upper-cased;
-/// `/ws-denied` answers an upgrade with 401.
-async fn hermes_standin(release: Arc<tokio::sync::Notify>) -> (SocketAddr, Seen) {
+/// then a second; `/ws` and `/api/ws` complete a WebSocket handshake and echo the bytes upper-cased;
+/// `/ws-denied` answers an upgrade with 401; the socket-ticket route answers the deployment token with
+/// a ticket (`profile=missing` and `profile=junk` make it fail).
+pub(crate) async fn hermes_standin(release: Arc<tokio::sync::Notify>) -> (SocketAddr, Seen) {
     let seen: Seen = Arc::default();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -841,7 +847,28 @@ async fn hermes_standin(release: Arc<tokio::sync::Notify>) -> (SocketAddr, Seen)
                                 .header("content-type", "text/event-stream")
                                 .body(body.boxed())
                                 .unwrap()
-                        } else if path == "/ws" {
+                        } else if path.starts_with("/api/webapp/socket-ticket?") {
+                            let signed = r
+                                .headers()
+                                .get("authorization")
+                                .is_some_and(|v| v == format!("Bearer {TOKEN}").as_str());
+                            let (status, body): (u16, &[u8]) = if !signed {
+                                (401, b"no")
+                            } else if path.contains("profile=missing") {
+                                (404, br#"{"ticket":"tkt-on-a-404"}"#)
+                            } else if path.contains("profile=junk") {
+                                (200, b"<html>")
+                            } else {
+                                (200, br#"{"ticket":"tkt-1","ttl_seconds":30}"#)
+                            };
+                            Response::builder()
+                                .status(status)
+                                .body(Full::new(Bytes::from_static(body)).boxed())
+                                .unwrap()
+                        } else if ["/ws", "/api/ws"]
+                            .iter()
+                            .any(|p| path == *p || path.starts_with(&format!("{p}?")))
+                        {
                             let on = hyper::upgrade::on(&mut r);
                             tokio::spawn(async move {
                                 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -864,6 +891,17 @@ async fn hermes_standin(release: Arc<tokio::sync::Notify>) -> (SocketAddr, Seen)
                                 .header("upgrade", "websocket")
                                 .header("sec-websocket-accept", "stand-in-accept")
                                 .body(Full::new(Bytes::new()).boxed())
+                                .unwrap()
+                        } else if path == "/api/status" {
+                            Response::builder()
+                                .header("content-type", "application/json")
+                                .header("set-cookie", "hermes_session_at=x; Path=/")
+                                .body(
+                                    Full::new(Bytes::from_static(
+                                        br#"{"auth_required":true,"auth_providers":["session-token"],"auth_flows":["cookie"],"version":"1.0.4","components":{"dashboard":"up"}}"#,
+                                    ))
+                                    .boxed(),
+                                )
                                 .unwrap()
                         } else if path == "/ws-denied" {
                             Response::builder()
@@ -889,7 +927,11 @@ async fn hermes_standin(release: Arc<tokio::sync::Notify>) -> (SocketAddr, Seen)
 }
 
 /// A WebSocket handshake over a raw socket; returns the status, the response head and the socket.
-async fn ws_open(addr: SocketAddr, path: &str, extra: &[(&str, &str)]) -> (u16, String, TcpStream) {
+pub(crate) async fn ws_open(
+    addr: SocketAddr,
+    path: &str,
+    extra: &[(&str, &str)],
+) -> (u16, String, TcpStream) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut s = TcpStream::connect(addr).await.unwrap();
     let mut req = format!(
@@ -916,7 +958,7 @@ async fn ws_open(addr: SocketAddr, path: &str, extra: &[(&str, &str)]) -> (u16, 
     (status, head, s)
 }
 
-const OWN: (&str, &str) = ("origin", "http://front.test");
+pub(crate) const OWN: (&str, &str) = ("origin", "http://front.test");
 
 #[tokio::test]
 async fn hermes_is_told_its_prefix_and_given_its_own_token_and_nothing_of_noevia() {

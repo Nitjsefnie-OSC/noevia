@@ -100,7 +100,7 @@ function StatusDotIndicator({ dot }: { dot: 'warning' | 'error' | null }) {
   );
 }
 
-export function AiSurface({ embedded = false }: { embedded?: boolean } = {}) {
+export function AiSurface({ embedded = false, sub: heldSub }: { embedded?: boolean; sub?: string } = {}) {
   const t = useT();
   const session = useContext(SessionContext);
   const isAdmin = session ? session.user.role === 'admin' : false;
@@ -135,7 +135,9 @@ export function AiSurface({ embedded = false }: { embedded?: boolean } = {}) {
   const enabled = aiPane.on && aiProviders.on;
   // "Who answers what" opens the slot editor here when the server has the slots routes; otherwise the tab keeps its old link.
   const slotsOn = useSlotsAvailable(enabled);
-  const sub = useSubroute();
+  const urlSub = useSubroute();
+  // Inside the Settings dialog the tab is named by the address fragment, which the page around this one has read.
+  const sub = heldSub ?? urlSub;
   // While the first read is out, #/ai/who shows neither tab's content, so a direct link does not flash the providers list.
   const showWho = slotsOn !== false && sub === 'who';
   // S5: the Models tab lives here (#/ai/models), no longer a link out to the Engine page.
