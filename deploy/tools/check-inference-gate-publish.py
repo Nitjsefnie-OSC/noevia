@@ -30,6 +30,10 @@ def _valid_ip(host_ip: str) -> bool:
         addr = ipaddress.ip_address(ip_text)
     except ValueError:
         return False
+    # Unwrap IPv4-mapped IPv6 addresses (e.g. ::ffff:0.0.0.0) before the wildcard check so
+    # Python < 3.13 refuses ::ffff:0.0.0.0 identically to 0.0.0.0 while allowing ::ffff:127.0.0.1.
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
     return not addr.is_unspecified
 
 

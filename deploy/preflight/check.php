@@ -208,6 +208,10 @@ function inferenceGatePublish(array $config): array {
         if (filter_var($ip, FILTER_VALIDATE_IP) === false) return false;
         $packed = @inet_pton($ip);
         if ($packed === false) return false;
+        // Unwrap IPv4-mapped IPv6 (::ffff:0:0/96) before checking for unspecified 0.0.0.0.
+        if (strlen($packed) === 16 && substr($packed, 0, 12) === "\0\0\0\0\0\0\0\0\0\0\xff\xff") {
+            $packed = substr($packed, 12, 4);
+        }
         // Reject unspecified addresses (0.0.0.0 and :: / 0:0:...::0).
         return trim($packed, "\0") !== '';
     };

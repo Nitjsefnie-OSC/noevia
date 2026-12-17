@@ -264,9 +264,9 @@ class RenderedComposeTests(unittest.TestCase):
     def test_inference_gate_publish_preflight_rejects_bare_port_and_wildcards(self):
         # noevia#4178: real preflight check (deploy/tools/check-inference-gate-publish.py) refuses
         # bare ports and wildcards (0.0.0.0 / [::] / *) on rendered Compose JSON and .env files.
-        for bad in ['18000', ':18000', '0.0.0.0:18000', '[::]:18000', '*:18000', '']:
+        for bad in ['18000', ':18000', '0.0.0.0:18000', '[::]:18000', '[::ffff:0.0.0.0]:18000', '[::ffff:0:0]:18000', '*:18000', '']:
             self.assertFalse(valid_gate_publish(bad), bad)
-        for good in ['192.0.2.10:18000', '127.0.0.1:18000', '[2001:db8::1]:18000']:
+        for good in ['192.0.2.10:18000', '127.0.0.1:18000', '[2001:db8::1]:18000', '[::ffff:127.0.0.1]:18000']:
             self.assertTrue(valid_gate_publish(good), good)
 
         def run_preflight(cfg_json):
@@ -283,7 +283,15 @@ class RenderedComposeTests(unittest.TestCase):
         ok_check = run_preflight(ok_cfg.stdout)
         self.assertEqual(ok_check.returncode, 0, ok_check.stderr)
 
-        for bad_publish in ['18000', '0.0.0.0:18000', '[::]:18000']:
+        self.assertEqual(
+            _PUBLISH_MOD.validate_compose_config({'services': {'inference-gate': {'ports': [{'host_ip': '::ffff:127.0.0.1', 'published': '18000', 'target': 8080}]}}}),
+            [],
+        )
+        self.assertTrue(
+            _PUBLISH_MOD.validate_compose_config({'services': {'inference-gate': {'ports': [{'host_ip': '::ffff:0.0.0.0', 'published': '18000', 'target': 8080}]}}}),
+        )
+
+        for bad_publish in ['18000', '0.0.0.0:18000', '[::]:18000', '[::ffff:0.0.0.0]:18000']:
             bad_cfg = compose(STUB_MACHINE, SPLIT, env={'INFERENCE_GATE_PUBLISH': bad_publish, 'MODEL_MANAGER_VERSION': 'stub'})
             self.assertEqual(bad_cfg.returncode, 0, f"compose render for {bad_publish}: {bad_cfg.stderr}")
             bad_check = run_preflight(bad_cfg.stdout)
