@@ -300,6 +300,7 @@ pub struct Batch<'a, H: Host> {
 impl<'a, H: Host> Batch<'a, H> {
     #[must_use]
     pub fn new(host: &'a H, runs: Vec<ToolRun>, config: ParallelConfig) -> Self {
+        host.batch_planned(&runs);
         let semaphore = Arc::new(Semaphore::new(config.max_concurrency.max(1)));
         let timeout = config.call_timeout;
         let mut finished = Vec::with_capacity(runs.len());

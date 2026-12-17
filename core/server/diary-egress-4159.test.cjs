@@ -150,3 +150,26 @@ test('the mark is named for the sha256 of the safe chat id (the Rust runner read
     assert.equal(crypto.createHash('sha256').update(chat).digest('hex'), hash);
   }
 });
+
+test('a mark that cannot be read still refuses, and logs the error code only: no path, chat id or content', async (t) => {
+  const w = world(t, { transcript: () => ({ history: [] }) });
+  // The mark folder is a plain file, so the mark's own lookup fails with ENOTDIR, not "absent".
+  fs.writeFileSync(path.join(w.dir, 'diary-touched'), 'x');
+  const warned = [], warn = console.warn;
+  console.warn = (...a) => warned.push(a.join(' '));
+  let r;
+  try { r = await w.run('tavily_search', 'chat-unreadable-SECRET-ID'); } finally { console.warn = warn; }
+  refused(r, 'unreadable mark');
+  assert.deepEqual(w.sent, []);
+  const lines = warned.filter((l) => l.includes('[diary]'));
+  assert.ok(lines.length >= 1, 'a line is logged');
+  for (const l of lines) {
+    assert.match(l, /ENOTDIR/, l);
+    for (const secret of [w.dir, 'chat-unreadable-SECRET-ID', SECRET, 'diary-touched']) assert.ok(!l.includes(secret), `the line names nothing of the call: ${secret}`);
+  }
+  // An absent mark is the usual case: nothing is logged for it.
+  const clean = world(t, { transcript: () => ({ history: [] }) });
+  warned.length = 0; console.warn = (...a) => warned.push(a.join(' '));
+  try { assert.equal((await clean.run('tavily_search', 'chat-clean-1')).text, 'result'); } finally { console.warn = warn; }
+  assert.deepEqual(warned.filter((l) => l.includes('[diary]')), []);
+});
