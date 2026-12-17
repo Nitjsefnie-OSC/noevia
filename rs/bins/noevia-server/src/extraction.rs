@@ -1002,7 +1002,8 @@ mod tests {
     #[test]
     fn only_this_network_is_reached_for_a_machine() {
         assert!(on_this_network("http://127.0.0.1:5001"));
-        assert!(on_this_network("http://machine-a:5001"));
+        // IP literal on purpose: on_this_network does a real DNS lookup; hostnames make this test environment-dependent.
+        assert!(on_this_network("http://10.0.0.5:5001")); // host-hygiene: allow private-ipv4 -- synthetic fixture address, not a real host
         assert!(on_this_network("http://100.100.1.1:5001"));
         assert!(!on_this_network("http://8.8.8.8:5001"));
         assert!(!on_this_network("not a url"));
