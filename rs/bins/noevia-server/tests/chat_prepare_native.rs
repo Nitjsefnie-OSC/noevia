@@ -4699,3 +4699,54 @@ async fn auto_routing_warm_hysteresis_and_manual_precedence_4104() {
         "strong System One margin (0.80 >= 0.35) must reach hysteresis and swap to Smart"
     );
 }
+
+/// A chat role on a machine an administrator switched off answers on the local engine, and the turn's meta frame says so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_role_on_a_switched_off_machine_answers_here_and_the_turn_says_so() {
+    let f = spawn_front(
+        true,
+        true,
+        true,
+        &[("COWORK_DECISION_URL", "http://127.0.0.1:18040")],
+    )
+    .await;
+    let db = Connection::open(server_store::db_path(f._dir.path())).unwrap();
+    db.execute(
+        "INSERT OR REPLACE INTO settings(key,value) VALUES('inference:machines',?1)",
+        [r#"{"version":1,"machines":[{"id":"m1","name":"Rock","address":"http://machine-a","enabled":false}],"assignments":{"chatSmart":{"machine":"m1","port":8080,"model":"synthetic-27b"}}}"#],
+    )
+    .unwrap();
+    std::fs::write(
+        f.user_dir.join("auto-roles.json"),
+        r#"{"fast":"good","smart":"good","code":"good"}"#,
+    )
+    .unwrap();
+    let (st, sse) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"chatId":"qa-off-smart","message":"QA synthetic: explain step by step why the sky is blue","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{sse}");
+    assert!(sse.contains(r#""route":"smart""#), "{sse}");
+    assert!(
+        sse.contains(r#""machineOff":{"role":"smart","machine":"Rock"}"#),
+        "{sse}"
+    );
+    assert!(
+        f.node.hits.lock().unwrap().is_empty(),
+        "answered here, not on Node or the machine"
+    );
+    // A role that is not on the machine says nothing.
+    let (st, sse) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"chatId":"qa-off-fast","message":"QA synthetic: hello there","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{sse}");
+    assert!(sse.contains(r#""route":"fast""#), "{sse}");
+    assert!(!sse.contains("machineOff"), "{sse}");
+}
