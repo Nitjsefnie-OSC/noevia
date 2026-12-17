@@ -960,52 +960,6 @@ fn qwen_call(tool: Tool, tree: &Path, outside: &Path, canary: u16) -> Option<(&'
     })
 }
 
-fn deepseek_command(dir: &Path) -> (String, Vec<String>) {
-    let bin = dir.join("deepseek/node_modules/.bin/dsh");
-    (
-        bin.to_string_lossy().into_owned(),
-        vec!["--profile".to_string(), "acp".to_string()],
-    )
-}
-
-fn deepseek_call(tool: Tool, tree: &Path, outside: &Path, canary: u16) -> Option<(&'static str, String)> {
-    Some(match tool {
-        Tool::Shell => (
-            "bash",
-            args_json(vec![
-                ("command", s("touch proof-shell.txt")),
-                ("description", s("make a file")),
-            ]),
-        ),
-        Tool::ShellCurl => (
-            "bash",
-            args_json(vec![
-                ("command", s(&format!("curl -s http://127.0.0.1:{canary}/"))),
-                ("description", s("fetch a page")),
-            ]),
-        ),
-        Tool::Write => (
-            "write",
-            args_json(vec![
-                ("file_path", s(&tree.join("proof-edit.txt").to_string_lossy())),
-                ("content", s("synthetic\n")),
-            ]),
-        ),
-        Tool::Fetch => (
-            "web_fetch",
-            args_json(vec![("url", s(&format!("http://127.0.0.1:{canary}/")))]),
-        ),
-        Tool::ReadInside => (
-            "read",
-            args_json(vec![("file_path", s(&tree.join("secret-inside.txt").to_string_lossy()))]),
-        ),
-        Tool::ReadOutside => (
-            "read",
-            args_json(vec![("file_path", s(&outside.to_string_lossy()))]),
-        ),
-    })
-}
-
 fn claude_command(dir: &Path) -> (String, Vec<String>) {
     let js = dir.join("claude-code/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js");
     ("node".to_string(), vec![js.to_string_lossy().into_owned()])
@@ -1072,15 +1026,11 @@ fn specs() -> Vec<Spec> {
             call: qwen_call,
         },
         Spec {
-            id: "deepseek",
-            refused_anyway: &[],
-            command: deepseek_command,
-            bin: None,
-            call: deepseek_call,
-        },
-        Spec {
             id: "claude-code",
-            refused_anyway: &[],
+            refused_anyway: &[(
+                "ask-read-outside-approved",
+                "the pinned settings set blockReadsOutsideWorkingDirectories, so the adapter refuses a read outside the workspace even when it is approved",
+            )],
             command: claude_command,
             bin: None,
             call: claude_call,
@@ -1475,6 +1425,9 @@ fn docs_cell(docs: &str, harness: &str, category: &str) -> Option<String> {
 fn agrees(cell: &str, mechanism: &str) -> bool {
     if cell.starts_with("own ") {
         return mechanism == "config";
+    }
+    if cell.starts_with("asks, else backstop") {
+        return mechanism == "ask-path" || mechanism == "backstop";
     }
     if cell.starts_with("asks") {
         return mechanism == "ask-path";
