@@ -116,6 +116,8 @@ enum Target {
     Turn(Cli),
     /// `POST …/claude/turn/cancel`.
     TurnCancel(Cli),
+    /// `PUT …/{cli}/enabled` (S4a): the account's own switch for one sign-in.
+    Enabled(Cli),
 }
 
 impl Target {
@@ -143,6 +145,7 @@ impl Target {
             // Turns for the CLIs that have them (Claude, Codex, agy).
             [_, "turn"] if has_turns(cli) => Target::Turn(cli),
             [_, "turn", "cancel"] if has_turns(cli) => Target::TurnCancel(cli),
+            [_, "enabled"] if has_turns(cli) => Target::Enabled(cli),
             _ => return None,
         })
     }
@@ -152,6 +155,7 @@ impl Target {
         match self {
             Target::List | Target::Events(..) => "GET",
             Target::LoginOne(..) => "DELETE",
+            Target::Enabled(..) => "PUT",
             _ => "POST",
         }
     }
@@ -161,6 +165,7 @@ impl Target {
             Target::List => m == Method::GET || m == Method::HEAD,
             Target::Events(..) => m == Method::GET,
             Target::LoginOne(..) => m == Method::DELETE,
+            Target::Enabled(..) => m == Method::PUT,
             _ => m == Method::POST,
         }
     }
@@ -255,6 +260,97 @@ fn unavailable() -> Response<Body> {
         "Sign-in to this program is unavailable right now.",
         "runner_unavailable",
     )
+}
+
+/// The account's switches for its sign-ins (S4a). No data directory means no per-account store to hold a
+/// switch (and the switch route answers 503), so nothing is off; a switch file that cannot be read turns every
+/// sign-in off (fail closed: a damaged file never turns a switched-off sign-in back on).
+fn switches(app: &App, user: &str) -> server_projects::cli_provider_prefs::Prefs {
+    use server_projects::cli_provider_prefs::{read_user, Prefs};
+    let Some(root) = app.config.data_dir.as_ref() else {
+        return Prefs::Off(Vec::new());
+    };
+    match server_projects::store::user_dir(root, user) {
+        Ok(dir) => read_user(&dir),
+        Err(_) => Prefs::Unreadable,
+    }
+}
+
+/// The provider object with the account's switch: `enabled` is `true` unless the account switched this sign-in
+/// off. A program that runs no turns (Freebuff) has no switch and is always `true`.
+fn with_enabled(mut v: Value, off: &server_projects::cli_provider_prefs::Prefs) -> Value {
+    let switchable = v["cli"]
+        .as_str()
+        .is_some_and(|c| server_projects::cli_provider_prefs::SWITCHABLE.contains(&c));
+    let enabled = !switchable || !v["cli"].as_str().is_some_and(|c| off.is_off(c));
+    v["enabled"] = Value::Bool(enabled);
+    v
+}
+
+/// A turn on a sign-in the account switched off is refused before it reaches the runner.
+fn switched_off() -> Response<Body> {
+    coded(
+        StatusCode::CONFLICT,
+        "This sign-in is turned off in Settings.",
+        "provider_disabled",
+    )
+}
+
+/// `PUT /api/cli-providers/{cli}/enabled` with exactly `{"enabled": true|false}`: the account's switch. It only
+/// records the choice. The sign-in itself (the CLI's credentials in the runner) is never read, signed out or
+/// deleted by it, so turning a sign-in back on needs no new sign-in. It needs no runner, so a person can switch a
+/// sign-in off while the runner is down.
+async fn set_enabled(app: &Arc<App>, user: &str, cli: Cli, body: Body) -> Response<Body> {
+    use server_projects::store::StoreError;
+    let doc = match json_body(body).await {
+        Ok(v) => v,
+        Err(res) => return *res,
+    };
+    let Some(enabled) = doc
+        .as_object()
+        .filter(|o| o.len() == 1)
+        .and_then(|o| o.get("enabled"))
+        .and_then(Value::as_bool)
+    else {
+        return refused(Refusal::BadRequest);
+    };
+    let Some(root) = app.config.data_dir.clone() else {
+        return unavailable();
+    };
+    let (user, name) = (user.to_owned(), cli.as_str());
+    let done = tokio::task::spawn_blocking(move || {
+        let dir = server_projects::store::user_dir(&root, &user)?;
+        server_projects::cli_provider_prefs::set_enabled(
+            &dir,
+            server_store::RustProjects::owned(),
+            name,
+            enabled,
+        )
+    })
+    .await;
+    match done {
+        Ok(Ok(_)) => reply::json(
+            StatusCode::OK,
+            &json!({"cli": name, "enabled": enabled}),
+            true,
+        ),
+        Ok(Err(StoreError::Busy)) => coded(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Settings are busy. Try again in a moment.",
+            "busy",
+        ),
+        Ok(Err(StoreError::Gone)) => coded(StatusCode::GONE, "This account is gone.", "gone"),
+        Ok(Err(StoreError::Corrupt | StoreError::Unsupported)) => coded(
+            StatusCode::CONFLICT,
+            "This account's sign-in switches cannot be read, so every sign-in stays off until they are repaired.",
+            "switches_unreadable",
+        ),
+        _ => coded(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Something went wrong saving the switch.",
+            "internal",
+        ),
+    }
 }
 
 fn timed_out() -> Response<Body> {
@@ -459,10 +555,13 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
     if !crate::provider_routes::is_browser(&id.credential) {
         return identity::Rejection::Refused(server_auth::Refusal::BrowserOnly).into_response();
     }
+    let user = id.user.id.clone();
+    if let Target::Enabled(cli) = &target {
+        return set_enabled(app, &user, *cli, body).await;
+    }
     let Some(paths) = app.config.cli_runner.clone() else {
         return unavailable();
     };
-    let user = id.user.id.clone();
     let ok_json = |status: StatusCode, v: Value| reply::json(status, &v, true);
     let no_content = || {
         let mut res = Response::new(Body::empty());
@@ -474,12 +573,13 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         Target::List => match call(&paths, &user, Op::Status, None, RunnerRequest::default()).await
         {
             Ok(c) if c.answer.ok => {
+                let off = switches(app, &user);
                 let list: Vec<Value> = c
                     .answer
                     .providers
                     .unwrap_or_default()
                     .iter()
-                    .map(provider)
+                    .map(|f| with_enabled(provider(f), &off))
                     .collect();
                 ok_json(StatusCode::OK, json!({ "providers": list }))
             }
@@ -498,7 +598,10 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
             match call(&paths, &user, op, Some(cli), RunnerRequest::default()).await {
                 Ok(c) if c.answer.ok => {
                     match c.answer.providers.as_deref().and_then(<[Facts]>::first) {
-                        Some(f) => ok_json(StatusCode::OK, provider(f)),
+                        Some(f) => ok_json(
+                            StatusCode::OK,
+                            with_enabled(provider(f), &switches(app, &user)),
+                        ),
                         None => refused(Refusal::Internal),
                     }
                 }
@@ -626,8 +729,13 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
             if !turn.is_valid() {
                 return refused(Refusal::BadRequest);
             }
+            if switches(app, &user).is_off(cli.as_str()) {
+                return switched_off();
+            }
             turn_stream(&paths, &user, cli, turn).await
         }
+        // Answered above, before the runner is needed.
+        Target::Enabled(_) => not_found(),
         Target::TurnCancel(cli) => {
             match call(
                 &paths,
@@ -941,6 +1049,9 @@ pub async fn internal_turn(app: &App, headers: &HeaderMap, raw: &[u8]) -> Respon
     if !turn.is_valid() {
         return refused(Refusal::BadRequest);
     }
+    if switches(app, &b.user_id).is_off(cli.as_str()) {
+        return switched_off();
+    }
     turn_stream(&paths, &b.user_id, cli, turn).await
 }
 
@@ -987,6 +1098,10 @@ const LISTING_TIMEOUT: Duration = Duration::from_secs(3);
 /// turns (a runner image older than their turns cannot). Anything else, the runner down or slow included, is `false`.
 pub(crate) async fn turns_signed_in(app: &App, user: &str, cli: Cli) -> bool {
     if !app.config.cli_sign_in || !app.config.cli_turns {
+        return false;
+    }
+    // Switched off by the account: not listed, not pickable (the sign-in itself stays).
+    if switches(app, user).is_off(cli.as_str()) {
         return false;
     }
     let Some(paths) = app.config.cli_runner.as_ref() else {

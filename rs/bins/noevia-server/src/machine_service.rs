@@ -836,6 +836,16 @@ pub async fn start(app: &Arc<App>, body: &Value) -> Result<Value, registry::Refu
         ));
     }
     let s = read(app).await?;
+    let assigned = registry::assignment(&s, &service);
+    if registry::machine(&s, &registry::text(&assigned["machine"]))
+        .is_some_and(|m| !registry::enabled(m))
+    {
+        return Err(registry::fail(
+            409,
+            "machineDisabled",
+            "That machine is turned off. Turn it on to measure it.",
+        ));
+    }
     let target = registry::target(&s, role);
     if target.is_null() {
         return Err(registry::fail(
@@ -1190,6 +1200,14 @@ fn validate_derived(
             }
         }
     }
+    if action == "enable" && body["enabled"] == false && e["machine"] == registry::text(&body["id"])
+    {
+        return Err(registry::fail(
+            409,
+            "embeddingOnMachine",
+            "Embeddings run on this machine. Move them to another machine first, then turn it off.",
+        ));
+    }
     if action == "remove" {
         let target_id = registry::text(&body["id"]);
         let merged_engine = registry::is_merged_engine_machine(s, &target_id, &|k| {
@@ -1401,6 +1419,12 @@ fn audit_detail(
                 value["needsConfirm"] = json!(recheck)
             }
             value
+        }
+        Some("enable") => {
+            let m = registry::machine(after, &registry::text(&body["id"]))
+                .cloned()
+                .unwrap_or(Value::Null);
+            json!({"id":m["id"],"name":m["name"],"enabled":body["enabled"]})
         }
         Some("remove") => {
             let old = registry::machine(before, &registry::text(&body["id"]))

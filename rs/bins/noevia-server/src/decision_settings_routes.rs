@@ -395,6 +395,7 @@ pub(crate) fn machine_url_for(
     let machines: Vec<(&str, &str)> = machines
         .iter()
         .filter(|m| m.truthy() && m.get("name").as_str().is_some())
+        .filter(|m| !matches!(m.get("enabled"), JValue::Bool(false)))
         .filter_map(|m| {
             let id = m.get("id").as_str()?;
             let address = m.get("address").as_str()?;
