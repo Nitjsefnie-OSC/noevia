@@ -32,6 +32,7 @@ jobs:
       split: ${{ steps.filter.outputs.split == 'true' || steps.filter.outputs.ci == 'true' }}
       sandbox: ${{ steps.filter.outputs.sandbox == 'true' || steps.filter.outputs.ci == 'true' }}
       codex: ${{ steps.filter.outputs.codex == 'true' || steps.filter.outputs.ci == 'true' }}
+      rs: ${{ steps.filter.outputs.rs == 'true' || steps.filter.outputs.ci == 'true' }}
     steps:
       - uses: actions/checkout@v4
       # The macOS client moved to its own repo (#900). Stop it creeping back in here.
@@ -111,6 +112,9 @@ jobs:
               - 'tools/repo-split/**'
             sandbox:
               - 'core/code-sandbox/**'
+            # The Rust workspace: clippy (rs-clippy) runs on every change under rs/.
+            rs:
+              - 'rs/**'
             # The codex and agy pins and what runs them (deploy/cli-runner/check-{codex,agy}-pin.sh).
             codex:
               - 'deploy/cli-runner/pins.env'
@@ -901,6 +905,35 @@ jobs:
         env:
           REPO_SPLIT_REQUIRE_FILTER_REPO: "1"
 
+  # clippy -D warnings over the whole rs/ workspace, tests and bins included. CI never ran clippy on rs/ before, so noevia-server
+  # drifted to ~270 findings. The same command a developer runs: cd rs && cargo clippy --locked --workspace --all-targets -- -D warnings
+  rs-clippy:
+    name: Rust clippy (rs/)
+    needs: changes
+    runs-on: ubuntu-latest
+    env:
+      RUN_JOB: ${{ needs.changes.outputs.rs }}
+    defaults:
+      run:
+        working-directory: rs
+    steps:
+      - name: Skip (no relevant changes)
+        if: env.RUN_JOB != 'true'
+        working-directory: .
+        run: echo "No rs/ changes; skipping."
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: env.RUN_JOB == 'true'
+      - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
+        if: env.RUN_JOB == 'true'
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        if: env.RUN_JOB == 'true'
+        with:
+          workspaces: rs
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+        if: env.RUN_JOB == 'true'
+
   # Single aggregate result. Passes when every job succeeded or was skipped;
   # fails on any failure or cancellation.
   # The pinned codex and agy binaries against the runner's tests for them: required for a pin bump or a runner change.
@@ -932,7 +965,7 @@ jobs:
   ci-required:
     name: CI required
     if: always()
-    needs: [changes, deploy-tests, assembled-release, web-qualification, repo-split, code-sandbox-tests, codex-pin]
+    needs: [changes, deploy-tests, assembled-release, web-qualification, repo-split, rs-clippy, code-sandbox-tests, codex-pin]
     runs-on: ubuntu-latest
     steps:
       - name: Check job results

@@ -895,6 +895,7 @@ mod tests {
 
 #[cfg(test)]
 mod change_answer_tests {
+    #![allow(clippy::unwrap_used)]
     use super::unfinished;
     use axum::http::StatusCode;
 

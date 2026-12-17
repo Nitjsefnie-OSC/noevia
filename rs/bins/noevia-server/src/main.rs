@@ -677,7 +677,7 @@ async fn server_main(
     noevia_server::mcp_discovery_backend::warm(&app);
     #[cfg(feature = "rust-storage-reads")]
     let storage_metadata = std::sync::Arc::clone(&app.storage_metadata);
-    let embedding_background = match noevia_server::embedding_background::start(&app, &env_lookup) {
+    let embedding_background = match noevia_server::embedding_background::start(&app, env_lookup) {
         Ok(worker) => worker,
         Err(error) => {
             eprintln!("noevia-server: optional embedding background idle: {error}");

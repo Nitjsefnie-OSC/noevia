@@ -3580,6 +3580,7 @@ async fn chat_props_probe_uses_autoload_false_maps_effort_and_honors_owner_grant
 }
 
 #[tokio::test]
+#[allow(clippy::await_holding_lock)]
 async fn chat_stream_fallback_retries_once_and_double_400_stops_at_two_calls() {
     use std::sync::{Arc, Mutex};
 
@@ -3733,6 +3734,7 @@ async fn chat_stream_fallback_retries_once_and_double_400_stops_at_two_calls() {
 }
 
 #[tokio::test]
+#[allow(clippy::await_holding_lock)]
 async fn chat_effort_negative_cache_and_partial_merge() {
     use std::sync::{Arc, Mutex};
 

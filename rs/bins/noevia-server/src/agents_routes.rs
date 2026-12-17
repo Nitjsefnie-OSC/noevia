@@ -2959,7 +2959,7 @@ async fn briefing_schedule_put(app: &Arc<App>, user: String, body: Body) -> Answ
 
 #[cfg(test)]
 mod briefing_schedule_tests {
-    #![allow(clippy::expect_used, clippy::unwrap_used)]
+    #![allow(clippy::expect_used, clippy::unwrap_used, clippy::indexing_slicing)]
     use super::*;
 
     #[test]
@@ -4393,6 +4393,7 @@ async fn feed_proposal_cancel(
 
 #[cfg(test)]
 mod channels_authz_tests {
+    #![allow(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
     use super::*;
 
     #[test]

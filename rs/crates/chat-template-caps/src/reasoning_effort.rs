@@ -464,6 +464,7 @@ pub fn extract_kwargs_effort(obj: &Map<String, Value>) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::indexing_slicing, clippy::unwrap_used)]
     use super::*;
     use serde_json::json;
 
