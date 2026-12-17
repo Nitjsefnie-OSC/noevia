@@ -4706,7 +4706,10 @@ mod tests {
         // The constructor uses it (a regression that seeds `false` would let a Diary space's first remote call through).
         let src = include_str!("chat_native.rs");
         // (The needle is built in two parts, so this test's own text cannot satisfy it.)
-        let seeded = concat!("diary_turn: AtomicBool::", "new(diary_space(p.space_id.as_deref()))");
+        let seeded = concat!(
+            "diary_turn: AtomicBool::",
+            "new(diary_space(p.space_id.as_deref()))"
+        );
         assert!(
             src.contains(seeded),
             "the host's flag is seeded from the turn's space"
@@ -4739,7 +4742,10 @@ mod tests {
         let (core, _paths, bodies) = core_bridge_bodies().await;
         let (host, _rx) = tool_host(d.path(), &core, None, true);
         let _ = host
-            .run_tool_with(&tool_call("diary_read_today", "{}", &["diary_read_today"]), false)
+            .run_tool_with(
+                &tool_call("diary_read_today", "{}", &["diary_read_today"]),
+                false,
+            )
             .await;
         let _ = host.run_tool_with(&call, false).await;
         let all = bodies.lock().unwrap().clone();
