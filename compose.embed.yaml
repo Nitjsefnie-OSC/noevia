@@ -69,6 +69,8 @@ services:
       - "0.0.0.0"
       - "--port"
       - "8080"
+      # #4175: disable /slots on the router and child embedding processes.
+      - "--no-slots"
     volumes:
       # [live: verify] deployment.md does not record whether embed shares
       # LLAMACPP_MODELS_DIR or has its own folder; sharing is the safest
@@ -172,6 +174,8 @@ services:
       - "2"
       - "-t"
       - "${EMBED_NEXT_THREADS:-4}"
+      # #4175: disable /slots monitoring endpoint.
+      - "--no-slots"
     volumes:
       - ${LLAMACPP_MODELS_DIR:?Set the existing public models directory}:/models:ro
     mem_limit: ${EMBED_NEXT_MEMORY_LIMIT:-3g}
