@@ -91,9 +91,12 @@ export async function readFlowDefinition(id: string): Promise<unknown> {
   return (await flowsFetch<{ definition: unknown }>(one(id))).definition;
 }
 
-/** Has the server check a definition and say everywhere it sends. Its digest is what a save must carry. */
-export async function reviewFlow(definition: unknown, schedule?: FlowTimetable | null): Promise<FlowDraft> {
-  return flowsFetch('/api/flows/review', 'POST', { definition, schedule: schedule ?? undefined });
+/**
+ * Has the server check a definition and say everywhere it sends. Its digest is what a save must carry.
+ * An edit names the workflow it is for (`id`); the review is then of that workflow and the timetable it has.
+ */
+export async function reviewFlow(definition: unknown, schedule?: FlowTimetable | null, id?: string | null): Promise<FlowDraft> {
+  return flowsFetch('/api/flows/review', 'POST', { definition, schedule: schedule ?? undefined, id: id ?? undefined });
 }
 
 /** Saves what was reviewed, timetable and all. The server refuses anything else. */

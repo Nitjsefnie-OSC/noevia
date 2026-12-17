@@ -208,7 +208,9 @@ pub fn outbound(definition: &Definition) -> Vec<Outbound> {
                     default,
                 }
             } else if let Some(host) = fixed_host(url) {
-                Destination::Fixed { host }
+                Destination::Fixed {
+                    host: shown_host(url, host),
+                }
             } else {
                 Destination::Decided
             };
@@ -308,6 +310,25 @@ fn holds_secret(url: &str) -> bool {
             .any(|end| name.ends_with(end));
         named && !value.is_empty() && !value.contains("{{")
     })
+}
+
+/// The host as the card says it: with the port when the address names one other than 443, so a
+/// person reading "example.org" never has a request go to "example.org:8443" unseen.
+fn shown_host(address: &str, host: String) -> String {
+    let rest = address.strip_prefix("https://").unwrap_or_default();
+    let end = rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len());
+    let authority = rest.get(..end).unwrap_or_default();
+    match authority.rsplit_once(':') {
+        Some((_, port))
+            if !authority.ends_with(']')
+                && !port.is_empty()
+                && port.bytes().all(|b| b.is_ascii_digit())
+                && port.trim_start_matches('0') != "443" =>
+        {
+            format!("{host}:{port}")
+        }
+        _ => host,
+    }
 }
 
 /// A port other than the usual one has to be one the person wrote, with its host.
@@ -647,7 +668,9 @@ mod tests {
         for (url, host) in [
             ("https://api.example.com/a?b={{input.q}}", "api.example.com"),
             ("https://example.com?q={{steps.a}}", "example.com"),
-            ("https://example.com:8443/{{today}}", "example.com"),
+            ("https://example.com:8443/{{today}}", "example.com:8443"),
+            ("https://example.com:443/{{today}}", "example.com"),
+            ("https://example.com:0443/x", "example.com"),
             ("https://EXAMPLE.com/x", "example.com"),
         ] {
             assert_eq!(

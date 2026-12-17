@@ -280,7 +280,7 @@ export function NativeWorkflowsSurface() {
     patchEditor(token, { busy: true, error: '', discarding: false });
     try {
       // What was typed is checked and, if it sends anything, shown before it can be saved.
-      const review = editing.review ?? await reviewFlow(definition, id ? undefined : editing.schedule);
+      const review = editing.review ?? await reviewFlow(definition, id ? undefined : editing.schedule, id);
       if (!editing.review && review.outbound.length > 0) {
         patchEditor(token, { busy: false, review });
         return;

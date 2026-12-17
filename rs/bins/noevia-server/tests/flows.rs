@@ -24,6 +24,7 @@ use tokio::net::{TcpListener, TcpStream};
 const SCHEMA: &str = include_str!("../../../crates/server-store/tests/fixtures/node-schema.sql");
 const ADMIN: &str = "cowork_session=session-admin; cowork_csrf=csrf";
 const MEMBER: &str = "cowork_session=session-member; cowork_csrf=csrf";
+const ADMIN_B: &str = "cowork_session=session-admin-b; cowork_csrf=csrf";
 
 fn hex(s: &str) -> String {
     Sha256::digest(s.as_bytes())
@@ -48,6 +49,12 @@ fn seed(dir: &std::path::Path) {
             "bob",
             "member",
             "session-member",
+        ),
+        (
+            "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+            "cara",
+            "admin",
+            "session-admin-b",
         ),
     ] {
         db.execute(
@@ -504,6 +511,7 @@ async fn timetables_need_defaults_secrets_are_digests_and_only_the_leader_answer
     let (st, body) = send(addr, "PUT", &schedule, Some(ADMIN), Some(&daily), true).await;
     assert_eq!(st, 200, "{body}");
     // Nor can an edit take the default away from a workflow that has a timetable.
+    let needy = reviewed(addr, &json!({"definition": needy["definition"], "id": id})).await;
     assert_eq!(
         send(addr, "PUT", &item, Some(ADMIN), Some(&needy), true)
             .await
@@ -825,13 +833,74 @@ async fn only_what_was_reviewed_is_saved() {
     let (_, one) = send(addr, "GET", &item, Some(ADMIN), None, true).await;
     assert_eq!(one["schedule"]["cron"], "0 8 * * *", "{one}");
 
+    // Another administrator cannot save what this one was shown.
+    let (st, body) = send(
+        addr,
+        "POST",
+        "/api/flows",
+        Some(ADMIN_B),
+        Some(&saved),
+        true,
+    )
+    .await;
+    assert_eq!(st, 409, "{body}");
+
     // An edit is reviewed again; the digest of the first save does not carry it.
     let edit = json!({"definition": other["definition"], "digest": view["digest"]});
     let (st, body) = send(addr, "PUT", &item, Some(ADMIN), Some(&edit), true).await;
     assert_eq!(st, 409, "{body}");
-    let edit = reviewed(addr, &json!({"definition": other["definition"]})).await;
+    // Nor does a review of a workflow with no timetable, or of a new one, save over this scheduled one.
+    let no_id = reviewed(addr, &json!({"definition": other["definition"]})).await;
+    let (st, body) = send(addr, "PUT", &item, Some(ADMIN), Some(&no_id), true).await;
+    assert_eq!(st, 409, "{body}");
+    let id = item.rsplit('/').next().unwrap();
+    // A review of this workflow is for this workflow and the timetable it has now.
+    let (st, mine) = send(
+        addr,
+        "POST",
+        "/api/flows/review",
+        Some(ADMIN),
+        Some(&json!({"definition": other["definition"], "id": id})),
+        true,
+    )
+    .await;
+    assert_eq!(st, 200, "{mine}");
+    assert_eq!(mine["schedule"]["cron"], "0 8 * * *", "{mine}");
+    let edit = json!({"definition": other["definition"], "digest": mine["digest"]});
+    // Not for another administrator's save (the workflow is not theirs to see) ...
+    let (st, body) = send(addr, "PUT", &item, Some(ADMIN_B), Some(&edit), true).await;
+    assert_eq!(st, 404, "{body}");
+    let (st, body) = send(
+        addr,
+        "POST",
+        "/api/flows/review",
+        Some(ADMIN_B),
+        Some(&json!({"definition": other["definition"], "id": id})),
+        true,
+    )
+    .await;
+    assert_eq!(st, 404, "{body}");
+    // ... and not once its timetable has changed since it was shown.
+    let moved = json!({"cron": "0 9 * * *", "timezone": "America/New_York"});
+    let path = format!("{item}/schedule");
+    let (st, body) = send(addr, "PUT", &path, Some(ADMIN), Some(&moved), true).await;
+    assert_eq!(st, 200, "{body}");
+    let (st, body) = send(addr, "PUT", &item, Some(ADMIN), Some(&edit), true).await;
+    assert_eq!(st, 409, "{body}");
+    let (_, again) = send(
+        addr,
+        "POST",
+        "/api/flows/review",
+        Some(ADMIN),
+        Some(&json!({"definition": other["definition"], "id": id})),
+        true,
+    )
+    .await;
+    let edit = json!({"definition": other["definition"], "digest": again["digest"]});
     let (st, body) = send(addr, "PUT", &item, Some(ADMIN), Some(&edit), true).await;
     assert_eq!(st, 200, "{body}");
+    let (_, one) = send(addr, "GET", &item, Some(ADMIN), None, true).await;
+    assert_eq!(one["schedule"]["cron"], "0 9 * * *", "{one}");
 }
 
 #[tokio::test]

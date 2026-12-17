@@ -325,7 +325,7 @@ export function FlowDraftDialog({ onClose, onWrite, onEdit, onSaved }: Props) {
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
       {/* A stray click outside would throw away a minute's writing. */}
-      <DialogContent className="max-h-dvh overflow-y-auto" data-flows-draft onInteractOutside={(e) => { if (ask.trim()) e.preventDefault(); }}>
+      <DialogContent data-flows-draft onInteractOutside={(e) => { if (ask.trim()) e.preventDefault(); }}>
         {!draft || !shown ? (
           <form className="flex flex-col gap-4" onSubmit={(e) => { e.preventDefault(); void write(); }}>
             <DialogHeader>

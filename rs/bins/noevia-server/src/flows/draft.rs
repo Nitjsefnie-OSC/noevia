@@ -16,6 +16,8 @@ use tokio::sync::watch;
 /// Waiting for a quiet model and both tries together.
 const DRAFT_TIME: Duration = Duration::from_secs(180);
 const DRY_TIME: Duration = Duration::from_secs(180);
+/// How long a person has to read a review and save what it showed.
+pub(crate) const DIGEST_LIFE: Duration = Duration::from_secs(3600);
 /// Stands where a web answer would be; anything built on it is not asked of the model either.
 const UNSENT: &str = "[noevia-dry-run-unsent]";
 
@@ -65,13 +67,86 @@ fn timed(schedule: &Value) -> Option<(&str, &str)> {
 
 impl Service {
     /// What a save must send back: the workflow and its timetable as this person was shown them.
+    /// `flow` is the stored workflow an edit is for, with `schedule` the timetable it has now; a
+    /// new workflow has none. The digest is keyed with a secret only this process holds, names who
+    /// was shown it, and goes stale after [`DIGEST_LIFE`].
     pub fn digest(
         &self,
         user: &str,
+        flow: Option<&str>,
         definition: &Definition,
         schedule: Option<(&str, &str)>,
     ) -> String {
-        server_auth::js::digest(&json!([self.seal, user, definition, schedule]).to_string())
+        self.digest_at(now_ms(), user, flow, definition, schedule)
+    }
+
+    pub(crate) fn digest_at(
+        &self,
+        now: i64,
+        user: &str,
+        flow: Option<&str>,
+        definition: &Definition,
+        schedule: Option<(&str, &str)>,
+    ) -> String {
+        format!("{now}.{}", self.mac(now, user, flow, definition, schedule))
+    }
+
+    /// Whether `given` is a fresh digest of exactly this.
+    pub fn digest_ok(
+        &self,
+        given: &str,
+        user: &str,
+        flow: Option<&str>,
+        definition: &Definition,
+        schedule: Option<(&str, &str)>,
+    ) -> bool {
+        self.digest_ok_at(now_ms(), given, user, flow, definition, schedule)
+    }
+
+    pub(crate) fn digest_ok_at(
+        &self,
+        now: i64,
+        given: &str,
+        user: &str,
+        flow: Option<&str>,
+        definition: &Definition,
+        schedule: Option<(&str, &str)>,
+    ) -> bool {
+        let Some((issued, _)) = given.split_once('.') else {
+            return false;
+        };
+        let Ok(issued) = issued.parse::<i64>() else {
+            return false;
+        };
+        let age = now.saturating_sub(issued);
+        // A stamp from the future is not one this process made.
+        let life = i64::try_from(DIGEST_LIFE.as_millis()).unwrap_or(i64::MAX);
+        if !(0..=life).contains(&age) {
+            return false;
+        }
+        let want = self.digest_at(issued, user, flow, definition, schedule);
+        server_auth::js::ct_eq(given, &want)
+    }
+
+    fn mac(
+        &self,
+        issued: i64,
+        user: &str,
+        flow: Option<&str>,
+        definition: &Definition,
+        schedule: Option<(&str, &str)>,
+    ) -> String {
+        use hmac::{Hmac, Mac};
+        use std::fmt::Write;
+        let mut mac = Hmac::<sha2::Sha256>::new_from_slice(self.seal.as_bytes())
+            .unwrap_or_else(|_| unreachable!("a key of any length is accepted"));
+        let what = json!([issued, user, flow, definition, schedule]);
+        mac.update(what.to_string().as_bytes());
+        let mut out = String::with_capacity(64);
+        for b in mac.finalize().into_bytes() {
+            let _ = write!(out, "{b:02x}");
+        }
+        out
     }
 
     /// Asks the local model for a workflow that does what `description` says, checks it, and says
@@ -167,7 +242,7 @@ impl Service {
             .await
             .unwrap_or_else(|_| Err(NoDraft::Unavailable(BUSY_MODEL.into())))?;
         let outbound = draft::vet(&mut definition, description, cron.is_some());
-        let digest = self.digest(user, &definition, timed(&schedule));
+        let digest = self.digest(user, None, &definition, timed(&schedule));
         Ok(json!({
             "digest": digest,
             "outbound": outbound,

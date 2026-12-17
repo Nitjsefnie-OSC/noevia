@@ -552,16 +552,43 @@ async fn a_draft_is_checked_lists_where_it_sends_and_saves_nothing() {
     // The digest is of exactly this workflow and timetable, for this person.
     let definition: Definition = serde_json::from_value(view["definition"].clone()).unwrap();
     let zone = Some(("0 7 * * *", "Europe/Oslo"));
-    assert_eq!(view["digest"], svc.digest("u1", &definition, zone));
-    for other in [
-        svc.digest("u2", &definition, zone),
-        svc.digest("u1", &definition, None),
-        service(dir.path(), true, json!({}))
-            .0
-            .digest("u1", &definition, zone),
+    let shown = view["digest"].as_str().unwrap();
+    assert!(svc.digest_ok(shown, "u1", None, &definition, zone));
+    // Not another person's, another workflow's, another timetable's, another server's, or kept
+    // past its hour; nor one that was only made to look like one.
+    let (elsewhere, _) = service(dir.path(), true, json!({}));
+    let mut changed = definition.clone();
+    changed.name.push('!');
+    assert!(!svc.digest_ok(shown, "u2", None, &definition, zone));
+    assert!(!svc.digest_ok(shown, "u1", Some("f1"), &definition, zone));
+    assert!(!svc.digest_ok(shown, "u1", None, &definition, None));
+    assert!(!svc.digest_ok(shown, "u1", None, &changed, zone));
+    assert!(!elsewhere.digest_ok(shown, "u1", None, &definition, zone));
+    let (issued, mac) = shown.split_once('.').unwrap();
+    assert_eq!(mac.len(), 64);
+    let issued: i64 = issued.parse().unwrap();
+    let hour = 3_600_000;
+    let ok = |at: i64, given: &str| svc.digest_ok_at(at, given, "u1", None, &definition, zone);
+    assert!(ok(issued + hour, shown));
+    assert!(!ok(issued + hour + 1, shown));
+    assert!(!ok(issued - 1, shown));
+    // Moving the stamp does not move the proof.
+    assert!(!ok(issued + 5, &format!("{}.{mac}", issued + 5)));
+    for junk in [
+        "",
+        ".",
+        "x.y",
+        mac,
+        &format!("{issued}."),
+        &format!("{issued}.{}", &mac[1..]),
     ] {
-        assert_ne!(view["digest"], other);
+        assert!(!ok(issued, junk), "{junk}");
     }
+    // The same of a workflow already saved: its id and its timetable now are part of it.
+    let edit = svc.digest("u1", Some("f1"), &definition, zone);
+    assert!(svc.digest_ok(&edit, "u1", Some("f1"), &definition, zone));
+    assert!(!svc.digest_ok(&edit, "u1", Some("f2"), &definition, zone));
+    assert!(!svc.digest_ok(&edit, "u1", Some("f1"), &definition, None));
     assert!(svc.store.list("u1").unwrap().is_empty());
     let sent = seen.lock().unwrap();
     assert_eq!(sent.len(), 1);

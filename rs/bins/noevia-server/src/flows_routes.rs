@@ -92,6 +92,9 @@ fn target(path: &str) -> Option<Target<'_>> {
 #[derive(Deserialize)]
 struct Saved {
     definition: Value,
+    /// A review of an edit names the stored workflow it is for.
+    #[serde(default)]
+    id: Option<String>,
     #[serde(default)]
     schedule: Option<Timetable>,
     /// From the draft or the review that showed this definition.
@@ -521,18 +524,30 @@ pub(crate) fn handle(
                 Ok(d) => d,
                 Err(r) => return *r,
             };
-            let schedule = match asked.schedule {
-                None => None,
-                Some(_) if missing_default(&definition) => {
-                    return err(StatusCode::BAD_REQUEST, NEEDS_DEFAULTS)
-                }
-                Some(t) => match timetable(&t.cron, &t.timezone) {
-                    Ok(t) => Some(t),
+            let (flow, schedule) = match asked.id.as_deref() {
+                Some(id) if id_shaped(id) => match found(id) {
+                    Ok(w) => (
+                        Some(id),
+                        w.schedule
+                            .map(|s| (s.cron, s.timezone, s.next_run_at.unwrap_or(0))),
+                    ),
                     Err(r) => return *r,
+                },
+                Some(_) => return not_found(),
+                None => match asked.schedule {
+                    None => (None, None),
+                    Some(_) if missing_default(&definition) => {
+                        return err(StatusCode::BAD_REQUEST, NEEDS_DEFAULTS)
+                    }
+                    Some(t) => match timetable(&t.cron, &t.timezone) {
+                        Ok(t) => (None, Some(t)),
+                        Err(r) => return *r,
+                    },
                 },
             };
             let digest = svc.digest(
                 user,
+                flow,
                 &definition,
                 schedule.as_ref().map(|(c, z, _)| (c.as_str(), z.as_str())),
             );
@@ -558,7 +573,7 @@ pub(crate) fn handle(
                 .schedule
                 .as_ref()
                 .map(|t| (t.cron.as_str(), t.timezone.as_str()));
-            if saved.digest != svc.digest(user, &definition, asked) {
+            if !svc.digest_ok(&saved.digest, user, None, &definition, asked) {
                 return err(StatusCode::CONFLICT, UNREVIEWED);
             }
             let schedule = match asked.map(|(c, z)| timetable(c, z)).transpose() {
@@ -598,8 +613,17 @@ pub(crate) fn handle(
                 Ok(d) => d,
                 Err(r) => return *r,
             };
-            // An edit is reviewed like a new workflow; its timetable is set on its own.
-            if saved.digest != svc.digest(user, &definition, None) {
+            // An edit is reviewed like a new workflow, for this workflow and the timetable it has
+            // now (it is set on its own): a review of another one, or from before the timetable
+            // changed, does not carry it.
+            let current = match found(id) {
+                Ok(w) => w.schedule,
+                Err(r) => return *r,
+            };
+            let now = current
+                .as_ref()
+                .map(|s| (s.cron.as_str(), s.timezone.as_str()));
+            if !svc.digest_ok(&saved.digest, user, Some(id), &definition, now) {
                 return err(StatusCode::CONFLICT, UNREVIEWED);
             }
             if missing_default(&definition)
