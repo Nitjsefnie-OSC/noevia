@@ -366,6 +366,7 @@ pub struct PipeHarness {
     /// Pinned machine target key (`id|baseUrl|model`) for this relayed start (noevia#3257).
     relayed_machine: Option<String>,
     turn_opener: Option<TurnOpener>,
+    policy: Option<crate::executor::PolicyLookup>,
     handles: Mutex<HashMap<u64, RunHandle>>,
     next: AtomicU64,
 }
@@ -378,6 +379,7 @@ impl PipeHarness {
             relayed,
             relayed_machine: None,
             turn_opener: None,
+            policy: None,
             handles: Mutex::new(HashMap::new()),
             next: AtomicU64::new(1),
         }
@@ -394,6 +396,12 @@ impl PipeHarness {
     /// its own relay lease instead of keeping one open across Planner cards (noevia#3258).
     pub fn with_turn_opener(mut self, opener: Option<TurnOpener>) -> Self {
         self.turn_opener = opener;
+        self
+    }
+
+    /// Attach the person's permission profile (#4089), so every turn of this start follows it.
+    pub fn with_policy(mut self, policy: Option<crate::executor::PolicyLookup>) -> Self {
+        self.policy = policy;
         self
     }
 
@@ -491,6 +499,7 @@ impl driver::Harness for PipeHarness {
             context: text("context"),
             engine: self.engine.clone(),
             turn_opener: self.turn_opener.clone(),
+            policy: self.policy.clone(),
             machine: opts
                 .get("machine")
                 .truthy()

@@ -16,6 +16,7 @@ import {
   fetchHarnesses,
   fetchPolicy,
   isHarnessesMissing,
+  HELD_CATEGORIES,
   policyModeAllowed,
   savePolicy,
   type Harness,
@@ -53,7 +54,7 @@ export function useHarnesses(wanted = true): [ListState, () => void] {
     if (!flag.on) { setState({ kind: 'missing' }); return; }
     let live = true;
     setState({ kind: 'loading' });
-    fetchHarnesses()
+    fetchHarnesses(attempt > 0)
       .then((harnesses) => { if (live) setState({ kind: 'ready', harnesses }); })
       .catch((err) => { if (live) setState(isHarnessesMissing(err) ? { kind: 'missing' } : { kind: 'error' }); });
     return () => { live = false; };
@@ -82,6 +83,9 @@ export function HarnessPolicy({ defaultOpen = false }: { defaultOpen?: boolean }
   const [state, setState] = useState<PolicyState>({ kind: 'loading' });
   const [note, setNote] = useState<'saving' | 'saved' | 'failed' | null>(null);
   const seq = useRef(0);
+  const noteRef = useRef<HTMLParagraphElement>(null);
+  // A refused save puts the old choice back; its sentence sits below the last row, so bring it into view.
+  useEffect(() => { if (note === 'failed') noteRef.current?.scrollIntoView?.({ block: 'nearest' }); }, [note]);
   useEffect(() => {
     if (!open || state.kind !== 'loading') return;
     let live = true;
@@ -105,7 +109,7 @@ export function HarnessPolicy({ defaultOpen = false }: { defaultOpen?: boolean }
 
   return (
     <Collapsible open={open} onOpenChange={setOpen} className="flex flex-col gap-2" data-harness-policy={state.kind}>
-      <CollapsibleTrigger className="flex items-center gap-1.5 self-start rounded-md text-sm text-fg-muted hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand">
+      <CollapsibleTrigger className="flex min-h-touch items-center gap-1.5 self-start rounded-md text-sm font-medium text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand">
         <ChevronRight aria-hidden className={cn('size-4 transition-transform duration-fast', open && 'rotate-90')} />
         {t('agents.policy.title')}
       </CollapsibleTrigger>
@@ -125,7 +129,7 @@ export function HarnessPolicy({ defaultOpen = false }: { defaultOpen?: boolean }
               const label = t(CATEGORY_KEY[c]);
               const writes = !policyModeAllowed(c, 'always');
               // #291: the shell row names what it runs; the other locked rows keep the write wording.
-              const why = c === 'shell' ? t('agents.policy.commandsAsk') : t('agents.policy.writesAsk');
+              const why = c === 'shell' ? t('agents.policy.commandsAsk') : HELD_CATEGORIES.has(c) ? t('agents.policy.heldAsk') : t('agents.policy.writesAsk');
               return (
                 <div key={c} data-policy-row={c} className="flex items-center gap-2 rounded-md px-1.5 py-1 max-md:flex-col max-md:items-stretch">
                   <span className="min-w-0 flex-1">
@@ -151,7 +155,7 @@ export function HarnessPolicy({ defaultOpen = false }: { defaultOpen?: boolean }
               );
             })}
             {note && (
-              <p data-policy-note={note} role={note === 'failed' ? 'alert' : 'status'} className={cn('px-1.5 text-xs', note === 'failed' ? 'text-danger' : 'text-fg-subtle')}>
+              <p ref={noteRef} data-policy-note={note} role={note === 'failed' ? 'alert' : 'status'} className={cn('px-1.5 text-xs', note === 'failed' ? 'text-danger' : 'text-fg-subtle')}>
                 {note === 'saving' ? t('agents.policy.saving') : note === 'saved' ? t('agents.policy.saved') : t('agents.policy.saveFailed')}
               </p>
             )}

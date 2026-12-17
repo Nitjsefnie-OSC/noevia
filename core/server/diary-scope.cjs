@@ -42,7 +42,12 @@ function markDiaryTouched(dir, chatKey) {
   fs.writeFileSync(file, '', { mode: 0o600 });
 }
 function diaryMarked(dir, chatKey) {
-  try { fs.statSync(markFile(dir, chatKey)); return true; } catch (e) { return e.code !== 'ENOENT'; }
+  try { fs.statSync(markFile(dir, chatKey)); return true; } catch (e) {
+    if (e.code === 'ENOENT') return false;
+    // Unreadable counts as marked (the chat stays closed to remote tools); the code only, never a path or any content.
+    console.warn(`[diary] the chat's Diary mark cannot be read (${e.code || 'error'}); remote tools are refused in it`);
+    return true;
+  }
 }
 
 /** The key a Diary tool's mark is written under, and read from: the chat's id, else its space, else none (the
@@ -60,4 +65,14 @@ async function diaryTouched({ workspace, chatId, spaceId, history }) {
   try { return diaryToolIn((await workspace.transcripts.read(String(chatId))).history); } catch { return true; }
 }
 
-module.exports = { isDiaryScope, isDiaryTool, diaryToolIn, markDiaryTouched, diaryMarked, diaryTouched, markKey };
+/** A tool call that sends what it is given off this server: an MCP server that is not noevia's own (`internal`) or the
+ *  owner's Nextcloud (`nextcloud`, where the Diary itself lives). That takes the web search and crawl boxes, the
+ *  public-registry servers and any other remote one; a server the list does not know counts as remote. */
+function remoteServer(server) {
+  return !server || (server.auth !== 'internal' && server.auth !== 'nextcloud');
+}
+
+/** The fixed answer to a remote tool call in a chat that has used the Diary. It names nothing the call held. */
+const REMOTE_TOOL_TEXT = 'ERROR: This chat has used your Diary, so a tool that sends its request off this server was not run. Nothing was sent. Use a source on this server, or start a new chat.';
+
+module.exports = { remoteServer, REMOTE_TOOL_TEXT, isDiaryScope, isDiaryTool, diaryToolIn, markDiaryTouched, diaryMarked, diaryTouched, markKey };

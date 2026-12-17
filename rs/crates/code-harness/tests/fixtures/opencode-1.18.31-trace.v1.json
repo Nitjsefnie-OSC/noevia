@@ -1,0 +1,31 @@
+{
+  "source": "Frame order, kinds, titles, statuses and input field names are from the recorded OpenCode 1.18.31 run archived at cc1bc4a9f (experiments/acp-spike/contract-v1-opencode-9b-solved-2026-09-18.json): a read is announced `pending` with an empty input and then `in_progress` with `filePath`; an edit as kind `edit` titled `write` with `filePath` and `content`; a command as kind `execute` titled `bash` and then by its command, with `command` and `cwd`; a finished call carries no kind and is titled by its result (`median.js`). The permission request of the edit and the command came after the call was `in_progress` (the recorded run asked about both, and the file was written and the command run only after it was approved). Paths and text are synthetic. Constructed, not recorded: the `failed` frame a refused call ends with.",
+  "calls": {
+    "read": [
+      {"update": {"sessionUpdate": "tool_call", "toolCallId": "call_r1", "kind": "read", "title": "read", "status": "pending", "rawInput": {}}},
+      {"update": {"sessionUpdate": "tool_call_update", "toolCallId": "call_r1", "kind": "read", "title": "read", "status": "in_progress", "rawInput": {"filePath": "/ws/median.js"}}}
+    ],
+    "read_done": [
+      {"update": {"sessionUpdate": "tool_call_update", "toolCallId": "call_r1", "status": "completed", "title": "median.js", "content": [{"type": "content", "content": {"type": "text", "text": "// a synthetic file"}}]}}
+    ],
+    "edit": [
+      {"update": {"sessionUpdate": "tool_call", "toolCallId": "call_e1", "kind": "edit", "title": "write", "status": "pending", "rawInput": {}}},
+      {"update": {"sessionUpdate": "tool_call_update", "toolCallId": "call_e1", "kind": "edit", "title": "write", "status": "in_progress", "rawInput": {"filePath": "/ws/median.js", "content": "// synthetic"}}},
+      {"request": {"toolCall": {"toolCallId": "call_e1", "kind": "edit", "title": "/ws/median.js", "locations": [{"path": "/ws/median.js"}], "rawInput": {"filepath": "/ws/median.js", "diff": "synthetic"}}}}
+    ],
+    "edit_done": [
+      {"update": {"sessionUpdate": "tool_call_update", "toolCallId": "call_e1", "status": "completed", "title": "median.js", "content": [{"type": "content", "content": {"type": "text", "text": "Wrote file successfully."}}]}}
+    ],
+    "execute": [
+      {"update": {"sessionUpdate": "tool_call", "toolCallId": "call_x1", "kind": "execute", "title": "bash", "status": "pending", "rawInput": {"cwd": "/ws"}}},
+      {"update": {"sessionUpdate": "tool_call_update", "toolCallId": "call_x1", "kind": "execute", "title": "node test.js", "status": "in_progress", "rawInput": {"command": "node test.js", "cwd": "/ws"}}},
+      {"request": {"toolCall": {"toolCallId": "call_x1", "kind": "execute", "title": "node test.js", "rawInput": {"command": "node test.js"}}}}
+    ],
+    "execute_done": [
+      {"update": {"sessionUpdate": "tool_call_update", "toolCallId": "call_x1", "status": "completed", "title": "node test.js", "content": [{"type": "content", "content": {"type": "text", "text": "ok\n"}}]}}
+    ],
+    "failed": [
+      {"update": {"sessionUpdate": "tool_call_update", "toolCallId": "CALL", "status": "failed", "title": "synthetic", "content": [{"type": "content", "content": {"type": "text", "text": "The tool call was refused."}}]}}
+    ]
+  }
+}

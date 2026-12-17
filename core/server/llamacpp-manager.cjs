@@ -91,7 +91,8 @@ function createLlamaCppManager({ budgetWatchDir = null, baseUrl, apiKey, fetchJs
   // Set once evidenceStore/importEvidence exist below; the tracker is created first because
   // presets/evidence require the request() helper this closure also builds.
   let onDownloadCompleted=null;
-  const tracker=require('./llamacpp-downloads.cjs').createDownloadTracker({base,headers,file:downloadStatePath,fetchStream,onCompleted:model=>onDownloadCompleted?.(model)});
+  const trackerHeaders=extra=>headers({...(gateClient.adminHeaders?.()||{}),...extra});
+  const tracker=require('./llamacpp-downloads.cjs').createDownloadTracker({base,headers:trackerHeaders,file:downloadStatePath,fetchStream,onCompleted:model=>onDownloadCompleted?.(model)});
   const store=presetPath ? require('./llamacpp-presets.cjs').createPresetStore(presetPath,{writer:presetWriter,cacheRam:autoconfig.cacheRam||null}) : null;
   // Every commit (apply, calibration, auto-tune, restores) settles an uncertain Model Loader
   // write by reading models.ini back instead of assuming nothing changed (#339).
@@ -829,7 +830,7 @@ function createLlamaCppManager({ budgetWatchDir = null, baseUrl, apiKey, fetchJs
     pull: ({ checkpoint }) => mutate(async () => {
       if (!/^[\w.-]+\/[\w.-]+(?::[\w.-]+)?$/.test(checkpoint || '')) return { ok: false, status: 400, body: { error: 'Choose a Hugging Face repository and quantization' } };
       tracker.requested(checkpoint);
-      const response = await post('/models', { model: checkpoint });
+      const response = await request('/models', { method: 'POST', body: JSON.stringify({ model: checkpoint }), headers: gateClient.adminHeaders?.() || {} }, 120000);
       if(!response.ok)tracker.rejected(checkpoint);
       return response.ok ? { ...response, body: { ...response.body, id: checkpoint, modelName: checkpoint } } : response;
     }),

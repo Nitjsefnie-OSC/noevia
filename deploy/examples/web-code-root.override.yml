@@ -19,8 +19,7 @@ services:
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
     command: ["bash", "/app/web-supervisor.sh", "--require-hardened", "--root", "b"]
     tmpfs: !reset []
-    depends_on: !override
-      diary:
-        condition: service_healthy
+    depends_on:
+      web-init: !reset null
   web-init:
     profiles: ["web-init-off"]

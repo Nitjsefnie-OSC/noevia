@@ -2116,7 +2116,7 @@ function createChatHandler({
       send({ type: 'tool', index, name: call.name, args: call.args });
       const outcome = { failed: false };
       const result = String(await runToolRaw(call, async () => {
-        const out = await executeToolCall(project, call.name, call.args, allowedToolNames, chatSignal.signal, outcome, { chatKey, exchangeKey, routes: toolRoutes });
+        const out = await executeToolCall(project, call.name, call.args, allowedToolNames, chatSignal.signal, outcome, { chatKey, exchangeKey, routes: toolRoutes, diaryScope, spaceId, projectId });
         recordToolUse(chatWorkspace, call.name);
         return out;
       }));
@@ -3000,7 +3000,7 @@ function createChatHandler({
               if (!guarded) return notChecked();
               ownFence = guarded;
             }
-            const options = { chatKey, exchangeKey, routes: toolRoutes, writeFence: ownFence, ...(editTarget !== null ? { editTarget: editTargets.targetDigest(editTarget, editAccount) } : {}) };
+            const options = { chatKey, exchangeKey, routes: toolRoutes, diaryScope, spaceId, projectId, writeFence: ownFence, ...(editTarget !== null ? { editTarget: editTargets.targetDigest(editTarget, editAccount) } : {}) };
             // Early refusal only. The executor rechecks at its actual outbound write after all awaits.
             if (ownFence && !ownFence.open()) return notChecked();
             markWriteAttempt();

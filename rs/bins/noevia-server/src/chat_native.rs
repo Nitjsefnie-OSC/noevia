@@ -1105,6 +1105,7 @@ async fn drive_prepared(
         approved_at: AtomicI64::new(0),
         egress,
         local_turn: chat_graph::turn_may_read_brain(no_provider, egress, p.provider.local_engine),
+        diary_turn: AtomicBool::new(diary_space(p.space_id.as_deref())),
         uses_local_engine: no_provider && (p.provider.local_engine || p.model_lease),
         detach: detach.clone(),
         first_token: Arc::new(AtomicBool::new(false)),
@@ -1566,6 +1567,12 @@ fn clear_partial(user_dir: &Path, chat: &str) {
     }
 }
 
+/// noevia#4159: whether a turn's space is the Diary (its id starts with "diary", in any case). The same test core's
+/// `isDiaryScope` makes of a space id; a turn in it never sends a Diary reader's text off this server.
+fn diary_space(space_id: Option<&str>) -> bool {
+    space_id.is_some_and(|s| s.get(..5).is_some_and(|h| h.eq_ignore_ascii_case("diary")))
+}
+
 /// One native turn's side of this process.
 pub(crate) struct FrontHost {
     app: Arc<App>,
@@ -1614,6 +1621,8 @@ pub(crate) struct FrontHost {
     /// The turn is provably local ([`chat_graph::turn_may_read_brain`]): a call on any other turn may not name
     /// the Brain or Diary folders (brain_path_deny.rs).
     local_turn: bool,
+    /// noevia#4159: the turn is in a `diary…` space, or a Diary tool has been asked for in it already.
+    diary_turn: AtomicBool,
     /// noevia-rs#918: the turn outlives its client (chat_detach.rs).
     detach: Option<Arc<crate::chat_detach::Detach>>,
     /// Whether this turn targets the local inference engine (counted on `GET /api/inference/queue`, noevia#3776).
@@ -3435,6 +3444,12 @@ impl FrontHost {
         // noevia-rs#957: nor the front's own card lookups (`write_target` with NOEVIA_RUST_TOOL_EXEC drive/mcp,
         // `edit_target_with` with NOEVIA_RUST_EDIT_TARGET): an egress turn asks core's /tools/target and
         // /tools/edit-target. An egress call with no turn fence is refused before any request to core.
+        // noevia#4159: from here on, a call that sends its request off this server is core's.
+        // (Calls batched in parallel are the one gap, and a deliberate one: a batch's arguments are written before any
+        // result of it exists, so no Diary reader's text can be in them. The next batch sees the flag.)
+        if crate::chat_graph::is_diary_tool(&run.name) {
+            self.diary_turn.store(true, Ordering::SeqCst);
+        }
         let native = !self.egress;
         // Track R13: read_project_file answered here when NOEVIA_RUST_READ_FILE is on and the call is one
         // the port answers as core would (project_file_read.rs); core still counts it.
@@ -3510,6 +3525,7 @@ impl FrontHost {
                 held,
                 local_turn: Some(self.local_turn),
                 stopped: Arc::new(move || tx.is_closed() && !*hold.borrow()),
+                diary_turn: self.diary_turn.load(Ordering::SeqCst),
             })
             .await;
             match native {
@@ -3610,6 +3626,11 @@ impl FrontHost {
                 run.edit_target.clone().map_or(JValue::Null, js::s),
             ),
         ];
+        // noevia#4159: a turn in the Diary, or one that asked for a Diary tool, says so: core's own scope test has only
+        // the chat key, which an ordinary chat id (a project named "diary-x", an API caller's) does not betray.
+        if self.diary_turn.load(Ordering::SeqCst) {
+            body.push(("diaryScope", JValue::Bool(true)));
+        }
         // noevia-rs#566: every call carries core's turn fence when the turn has one (core refuses a write in a fenced
         // chat without it, up to its outbound write). A call a card answered after the client left is `held`, with
         // the time it was approved: core refuses it without both; [`Self::held_call_current`] already stopped one
@@ -4606,6 +4627,7 @@ mod tests {
             approved_at: AtomicI64::new(0),
             egress: false,
             local_turn: false,
+            diary_turn: AtomicBool::new(false),
             uses_local_engine: false,
             detach: None,
             first_token: Arc::new(AtomicBool::new(false)),
@@ -4663,6 +4685,74 @@ mod tests {
     }
 
     type Seen = Arc<std::sync::Mutex<Vec<String>>>;
+
+    /// noevia#4159: only a space whose id starts with "diary" (any case) is the Diary; nothing else, and no id means no.
+    #[test]
+    fn only_a_diary_space_seeds_the_diary_flag() {
+        for (id, diary) in [
+            (Some("diary"), true),
+            (Some("Diary-extras"), true),
+            (Some("DIARY"), true),
+            (Some("diary-abc"), true),
+            (Some("dia"), false),
+            (Some("diar"), false),
+            (Some("my-diary"), false),
+            (Some(""), false),
+            (Some("diarý"), false),
+            (None, false),
+        ] {
+            assert_eq!(diary_space(id), diary, "{id:?}");
+        }
+        // The constructor uses it (a regression that seeds `false` would let a Diary space's first remote call through).
+        let src = include_str!("chat_native.rs");
+        // (The needle is built in two parts, so this test's own text cannot satisfy it.)
+        let seeded = concat!(
+            "diary_turn: AtomicBool::",
+            "new(diary_space(p.space_id.as_deref()))"
+        );
+        assert!(
+            src.contains(seeded),
+            "the host's flag is seeded from the turn's space"
+        );
+    }
+
+    /// noevia#4159: a turn in the Diary (or one that asked for a Diary tool) tells core on every call it hands over,
+    /// as `diaryScope: true`; any other turn's call carries no such field.
+    #[tokio::test]
+    async fn a_diary_turns_calls_to_core_say_so() {
+        let call = tool_call("web_search", "{}", &["web_search"]);
+        for diary in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            let (core, paths, bodies) = core_bridge_bodies().await;
+            let (host, _rx) = tool_host(d.path(), &core, None, true);
+            host.diary_turn.store(diary, Ordering::SeqCst);
+            let ran = host.run_tool_with(&call, false).await;
+            assert_eq!(done_text(&ran), "core-answer", "{diary}");
+            assert_eq!(paths.lock().unwrap().clone(), [EXECUTE], "{diary}");
+            let all = bodies.lock().unwrap().clone();
+            let v = wtf16::parse(all.first().unwrap()).unwrap();
+            if diary {
+                assert_eq!(v.get("diaryScope"), &JValue::Bool(true));
+            } else {
+                assert!(!names(&v, "diaryScope"), "{}", js::stringify(&v));
+            }
+        }
+        // A Diary tool asked for in the turn flags the calls after it, not only the first.
+        let d = tempfile::tempdir().unwrap();
+        let (core, _paths, bodies) = core_bridge_bodies().await;
+        let (host, _rx) = tool_host(d.path(), &core, None, true);
+        let _ = host
+            .run_tool_with(
+                &tool_call("diary_read_today", "{}", &["diary_read_today"]),
+                false,
+            )
+            .await;
+        let _ = host.run_tool_with(&call, false).await;
+        let all = bodies.lock().unwrap().clone();
+        let last = wtf16::parse(all.last().unwrap()).unwrap();
+        assert_eq!(last.get("name").as_str(), Some("web_search"));
+        assert_eq!(last.get("diaryScope"), &JValue::Bool(true));
+    }
 
     /// noevia-rs#957: [`core_bridge`], with each request's body kept as well (in the order of the paths).
     async fn core_bridge_bodies() -> (String, Seen, Seen) {
@@ -4958,6 +5048,7 @@ mod tests {
             approved_at: AtomicI64::new(0),
             egress,
             local_turn: false,
+            diary_turn: AtomicBool::new(false),
             uses_local_engine: false,
             detach: None,
             first_token: Arc::new(AtomicBool::new(false)),
@@ -4998,6 +5089,22 @@ mod tests {
             Ran::Unavailable => "unavailable".into(),
             Ran::Aborted => "aborted".into(),
         }
+    }
+
+    /// noevia#4159: a turn that asked for a Diary tool remembers it, so a later call in the same turn that sends its
+    /// request off this server is core's (the chat is only saved, and its transcript only holds the call, after the turn).
+    #[tokio::test]
+    async fn a_turn_remembers_that_it_asked_for_a_diary_tool() {
+        let d = tempfile::tempdir().unwrap();
+        let (core, _paths) = core_bridge().await;
+        let (host, _rx) = tool_host(d.path(), &core, None, false);
+        assert!(!host.diary_turn.load(Ordering::SeqCst));
+        let time = tool_call("get_current_time", "{}", &["get_current_time"]);
+        let _ = host.run_tool_with(&time, false).await;
+        assert!(!host.diary_turn.load(Ordering::SeqCst));
+        let diary = tool_call("diary_read_today", "{}", &["diary_read_today"]);
+        let _ = host.run_tool_with(&diary, false).await;
+        assert!(host.diary_turn.load(Ordering::SeqCst));
     }
 
     /// noevia-rs#937 (review finding 2): with NOEVIA_RUST_READ_FILE on, an egress turn's read_project_file goes to
@@ -5460,6 +5567,7 @@ mod tests {
                 approved_at: AtomicI64::new(0),
                 egress: false,
                 local_turn: true,
+                diary_turn: AtomicBool::new(false),
                 uses_local_engine: true,
                 detach: None,
                 first_token: Arc::new(AtomicBool::new(false)),
@@ -5911,6 +6019,7 @@ mod tests {
             approved_at: AtomicI64::new(0),
             egress: false,
             local_turn: true,
+            diary_turn: AtomicBool::new(false),
             uses_local_engine: true,
             detach: None,
             first_token: Arc::new(AtomicBool::new(false)),
@@ -6082,6 +6191,7 @@ mod tests {
                 approved_at: AtomicI64::new(0),
                 egress: false,
                 local_turn: true,
+                diary_turn: AtomicBool::new(false),
                 uses_local_engine: true,
                 detach: None,
                 first_token: Arc::new(AtomicBool::new(false)),

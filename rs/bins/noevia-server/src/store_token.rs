@@ -132,6 +132,35 @@ pub fn resolve_store_token(
         .map(Zeroizing::new))
 }
 
+/// Hardens the process against core dumps and same-UID memory/procfs inspection before secrets
+/// are held in memory (follow-up to sbstndalton/noevia#4174 / #4182).
+///
+/// - Sets `RLIMIT_CORE` soft and hard limits to `0` so crashes never write core dumps to disk.
+/// - On Linux, sets `PR_SET_DUMPABLE=0`, which disables core dumps and makes
+///   `/proc/<pid>/{mem,environ,fd}` owned by root so same-UID child processes cannot attach via
+///   `ptrace`/`process_vm_readv` or read process memory/environment/descriptors.
+pub fn harden_process_memory() -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use rustix::process::{setrlimit, Resource, Rlimit};
+        setrlimit(
+            Resource::Core,
+            Rlimit {
+                current: Some(0),
+                maximum: Some(0),
+            },
+        )
+        .map_err(|e| format!("cannot disable core dumps (RLIMIT_CORE=0): {e}"))?;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use rustix::process::{set_dumpable_behavior, DumpableBehavior};
+        set_dumpable_behavior(DumpableBehavior::NotDumpable)
+            .map_err(|e| format!("cannot set PR_SET_DUMPABLE=0: {e}"))?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod tests {
@@ -141,9 +170,13 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     const VALID_TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    // Serialize tests that assert a closed raw fd stays closed (EBADF), so a sibling test thread
+    // cannot immediately reuse the lowest free fd number between close and check.
+    static FD_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn reads_token_from_pipe_fd_and_closes_it() {
+        let _guard = FD_TEST_LOCK.lock().unwrap();
         let (r_fd, w_fd) = nix::unistd::pipe().unwrap();
         {
             let mut w = File::from(w_fd);
@@ -159,6 +192,7 @@ mod tests {
 
     #[test]
     fn rejects_invalid_fd_numbers_and_bad_tokens() {
+        let _guard = FD_TEST_LOCK.lock().unwrap();
         for bad in ["0", "1", "2", "-1", "abc", " 7", "999999999999999999"] {
             assert!(read_token_from_fd(bad).is_err(), "bad fd {bad:?}");
         }
@@ -178,6 +212,7 @@ mod tests {
 
     #[test]
     fn reads_mode_0600_file_and_refuses_loose_perms_or_symlinks() {
+        let _guard = FD_TEST_LOCK.lock().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let secret_file = dir.path().join("store.token");
         std::fs::write(&secret_file, format!("{VALID_TOKEN}\n")).unwrap();

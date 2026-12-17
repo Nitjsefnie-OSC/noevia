@@ -516,7 +516,7 @@ async fn facts_cached(cache: &ProbeCache, base_url: &str, model: &str) -> Machin
     let models_url = format!("{}/v1/models", base_url.trim_end_matches('/'));
     let encoded_model: String = url::form_urlencoded::byte_serialize(model.as_bytes()).collect();
     let props_url = format!(
-        "{}/props?model={encoded_model}",
+        "{}/props?model={encoded_model}&autoload=false",
         base_url.trim_end_matches('/')
     );
     let (models_res, props_res) = tokio::join!(
@@ -1330,6 +1330,60 @@ mod tests {
         assert_eq!(
             machine_failing(&[("decision", &up), ("reranker", &down)]),
             "reranker"
+        );
+    }
+
+    #[tokio::test]
+    async fn facts_cached_requests_props_with_autoload_false() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen_srv = std::sync::Arc::clone(&seen);
+        let srv = tokio::spawn(async move {
+            for _ in 0..2 {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let seen_srv = std::sync::Arc::clone(&seen_srv);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let target = req
+                        .lines()
+                        .next()
+                        .and_then(|l| l.split_whitespace().nth(1))
+                        .unwrap_or("")
+                        .to_owned();
+                    seen_srv.lock().unwrap().push(target.clone());
+                    let body = if target.starts_with("/props") {
+                        r#"{"default_generation_settings":{"n_ctx":32768},"modalities":{"vision":true}}"#
+                    } else {
+                        r#"{"data":[{"id":"qa-m"}]}"#
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let cache = ProbeCache::default();
+        let facts = facts_cached(&cache, &format!("http://{addr}"), "qa-m").await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), srv).await;
+        assert_eq!(facts.context_tokens, Some(32768));
+        assert_eq!(facts.vision, Some(true));
+        let targets = seen.lock().unwrap().clone();
+        assert!(
+            targets
+                .iter()
+                .any(|t| t == "/props?model=qa-m&autoload=false"),
+            "expected /props?model=qa-m&autoload=false, saw {targets:?}"
         );
     }
 }

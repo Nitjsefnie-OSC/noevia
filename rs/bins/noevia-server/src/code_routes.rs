@@ -1013,6 +1013,7 @@ async fn resolve(
         return Ok(Resolved {
             engine: Some(engine),
             turn_opener: None,
+            policy: Some(crate::code_policy_routes::lookup(&app, &user)),
             inference: Some(inference),
             context: facts.get("context").as_str().unwrap_or("").to_string(),
             facts: Some(facts),
@@ -1032,6 +1033,7 @@ async fn resolve(
             .unwrap_or_else(|| "code".into()),
         ..gate
     };
+    let policy = crate::code_policy_routes::lookup(&app, &user);
     Ok(Resolved {
         engine: None,
         turn_opener: Some(crate::code_relay::turn_opener_for(
@@ -1040,6 +1042,7 @@ async fn resolve(
             user,
             pinned_machine,
         )),
+        policy: Some(policy),
         inference: Some(Arc::new(gate)),
         context: facts.get("context").as_str().unwrap_or("").to_string(),
         facts: Some(facts),

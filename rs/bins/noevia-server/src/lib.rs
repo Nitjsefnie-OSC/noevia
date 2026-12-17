@@ -89,6 +89,7 @@ pub mod edit_target_native;
 pub mod embedding_admin_routes;
 pub mod embedding_background;
 pub mod engine_architectures;
+pub mod code_policy_routes;
 pub mod engine_devices_routes;
 pub mod export_routes;
 pub mod extraction;
@@ -1402,6 +1403,7 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
                     | routes::Native::Brain
                     | routes::Native::BrainHarness
                     | routes::Native::EngineDevices
+                    | routes::Native::CodePolicy
                     | routes::Native::Export
                     | routes::Native::ChatgptStatus
                     | routes::Native::Diary
@@ -1557,6 +1559,7 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
             | routes::Native::Brain
             | routes::Native::BrainHarness
             | routes::Native::EngineDevices
+            | routes::Native::CodePolicy
             | routes::Native::Export
             | routes::Native::ChatgptStatus
             | routes::Native::Diary
@@ -1788,6 +1791,12 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
                 return reply::error(StatusCode::BAD_REQUEST, "invalid URL", true);
             };
             engine_devices_routes::serve(&app, req, p).await
+        }
+        Some(routes::Native::CodePolicy) => {
+            let Some(p) = whatwg else {
+                return reply::error(StatusCode::BAD_REQUEST, "invalid URL", true);
+            };
+            code_policy_routes::serve(&app, req, p).await
         }
         Some(routes::Native::Stats) => {
             let Some(p) = whatwg else {

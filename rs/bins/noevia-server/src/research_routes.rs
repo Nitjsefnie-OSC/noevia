@@ -877,7 +877,7 @@ impl JobTools {
     }
 
     async fn tool(&self, name: &str, args: Value, cancel: &Cancel) -> Result<String, Failure> {
-        let body = json!({ "user": self.account.user, "name": name, "args": args });
+        let body = json!({ "user": self.account.user, "project": self.project, "name": name, "args": args });
         let research = self.account.research();
         match research
             .bridge_call("/internal/research/tool", &body, TOOL_DEADLINE, cancel)

@@ -965,7 +965,7 @@ async fn script(app: &Arc<App>, id: &str, target: &Value) -> Result<Value, regis
     let props = fetch(
         &client,
         &format!(
-            "{base}/props?model={}",
+            "{base}/props?model={}&autoload=false",
             url::form_urlencoded::byte_serialize(registry::text(&model).as_bytes())
                 .collect::<String>()
         ),
@@ -1992,5 +1992,70 @@ mod read_bound_tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert!(read(&app).await.is_ok(), "reads recover once lock clears");
+    }
+
+    #[tokio::test]
+    async fn script_requests_props_with_autoload_false() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let (_dir, app) = test_app();
+        let (cancel, _) = tokio::sync::watch::channel(false);
+        {
+            let mut r = app.machines.inner.lock().unwrap();
+            r.active = Some("run-props".into());
+            r.run = Some(Run {
+                status: json!({"id": "run-props", "state": "running"}),
+                cancel,
+            });
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen_srv = Arc::clone(&seen);
+        let srv = tokio::spawn(async move {
+            for _ in 0..2 {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 2048];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let target = req
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .unwrap_or("")
+                    .to_owned();
+                seen_srv.lock().unwrap().push(target.clone());
+                let (status, body) = if target.starts_with("/props") {
+                    (
+                        "200 OK",
+                        r#"{"default_generation_settings":{"n_ctx":4096}}"#,
+                    )
+                } else {
+                    ("500 Internal Server Error", r#"{"error":"stop"}"#)
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let target = json!({
+            "baseUrl": format!("http://{addr}"),
+            "model": "qa-m",
+        });
+        let _ = script(&app, "run-props", &target).await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), srv).await;
+        let targets = seen.lock().unwrap().clone();
+        assert!(
+            targets
+                .iter()
+                .any(|t| t == "/props?model=qa-m&autoload=false"),
+            "expected /props?model=qa-m&autoload=false, saw {targets:?}"
+        );
     }
 }
