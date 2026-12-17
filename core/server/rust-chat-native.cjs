@@ -49,7 +49,7 @@
 // framing reasoner would condense ('framing-reasoner'), a chat deleted meanwhile ('deleted'), a Diary turn ('diary')
 // and a recoverable Diary extras preparation ('diary-recovery'). The header is removed either way.
 //
-//   POST /internal/chat/tools/execute  {user, projectId, name, args, allowed, routes, chatKey, exchangeKey, editTarget?, grant?, turnFence?, held?}
+//   POST /internal/chat/tools/execute  {user, projectId, name, args, allowed, routes, chatKey, exchangeKey, editTarget?, diaryScope?, grant?, turnFence?, held?}
 //        -> 200 {text, failed} | {text, failed, notRun: true} | {redeem: 'refused' | 'unavailable' | 'aborted'}
 //                                        one tool call through the toolboxes (index.cjs executeToolCall), as the
 //                                        user, counted as chat.cjs counts it (recordToolUse). `editTarget`: an
@@ -1004,6 +1004,8 @@ function createToolBridge({ secret, json, readJson, asUser, getProject, executeT
     }
     const chatKey = body.chatKey === undefined || body.chatKey === null ? null : text(body.chatKey, CHAT_ID_CAP);
     if (chatKey === null && body.chatKey !== undefined && body.chatKey !== null) { json(res, 400, { error: 'chatKey is invalid.' }); return true; }
+    // noevia#4159: the front says a turn is in the Diary (its space, or a Diary tool already asked for); only `true` counts.
+    const diaryScope = body.diaryScope === true;
     try {
       if (path === TARGET_PATH) {
         let found;
@@ -1132,7 +1134,7 @@ function createToolBridge({ secret, json, readJson, asUser, getProject, executeT
           let out;
           try {
             out = await executeToolCall(project, name, args, allowed, signal, outcome,
-              { chatKey, exchangeKey, routes, ...(editTarget !== null ? { editTarget } : {}), ...(fence ? { writeFence: fence } : {}) });
+              { chatKey, exchangeKey, routes, projectId, ...(editTarget !== null ? { editTarget } : {}), ...(diaryScope ? { diaryScope: true } : {}), ...(fence ? { writeFence: fence } : {}) });
           } finally { fence?.started(); }
           const reply = { text: String(out ?? ''), failed: outcome.failed === true };
           // Refused at its outbound write (a closed fence): not run, so not counted (chat.cjs).

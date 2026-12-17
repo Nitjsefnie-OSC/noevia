@@ -410,6 +410,7 @@ impl McpWorld {
             held,
             local_turn: None,
             stopped,
+            diary_turn: false,
         }
     }
 
@@ -641,6 +642,236 @@ async fn oracle_parity_against_recorded_node_mcp_calls() {
     assert_eq!(nc.calls.load(Ordering::SeqCst), 1);
 }
 
+/// noevia#4159: a chat whose transcript holds a Diary tool call has its MCP calls run by core, which refuses the ones that
+/// send their request off this server; a clean chat's call is still answered here.
+#[tokio::test]
+async fn a_chat_that_used_the_diary_has_its_mcp_calls_run_by_core() {
+    let stub = start_stub_mcp(
+        vec![tool_def("qa_note_read", None)],
+        Arc::new(|_name, _args, _hdrs, id| {
+            StubReply::json_result(id, json!({"content": [{"type": "text", "text": "read"}]}))
+        }),
+    )
+    .await;
+    let spec = format!("notes|{}|none", stub.url);
+    let w = McpWorld::new(&spec, &[]).await;
+    let ask = |w: &McpWorld| {
+        let x = w.exchange();
+        w.call(
+            A,
+            w.tool("qa_note_read", json!({"q": "x"}), Some("notes"), &x),
+            None,
+            false,
+            Arc::new(|| false),
+        )
+    };
+    let history = |text: &str| match js_json::wtf16::parse(text).unwrap() {
+        js_json::JValue::Arr(items) => items,
+        _ => panic!("an array"),
+    };
+    let write = |h: Vec<js_json::JValue>| {
+        server_projects::transcript::write(
+            w.dir.path(),
+            A,
+            CHAT,
+            &h,
+            &server_projects::transcript::Base::Any,
+            None,
+        )
+        .unwrap();
+    };
+    // A clean transcript: answered here.
+    write(history(r#"[{"role":"user","content":"hi"}]"#));
+    assert!(tool_runner::run(ask(&w)).await.is_some());
+    assert_eq!(stub.calls.load(Ordering::SeqCst), 1);
+    // The same chat after a Diary tool ran in it: core's, and the server is not called.
+    write(history(
+        r#"[{"role":"user","content":"hi"},{"role":"assistant","content":"x","toolCalls":[{"name":"diary_search","status":"done"}]}]"#,
+    ));
+    assert!(tool_runner::run(ask(&w)).await.is_none());
+    assert_eq!(stub.calls.load(Ordering::SeqCst), 1);
+}
+
+/// noevia#4159: the sticky mark's file name (diary-scope.cjs `markFile`): the sha256 of the chat's safe id. The same two
+/// vectors are pinned in core/server/diary-egress-4159.test.cjs.
+const MARK_CHAT_1: &str = "eaeb9111b1c6744278e803977dbf25fbdac6a9b6d32244ec91fc0c8266a7f65b";
+const MARK_DIARY_ABC: &str = "025e3dad63095dfa7d5dac40926e16025e9d74c9ba879bfb27fe848e0b00add8";
+
+fn history(text: &str) -> Vec<js_json::JValue> {
+    match js_json::wtf16::parse(text).unwrap() {
+        js_json::JValue::Arr(items) => items,
+        _ => panic!("an array"),
+    }
+}
+
+fn save_transcript(w: &McpWorld, chat: &str, text: &str) {
+    server_projects::transcript::write(
+        w.dir.path(),
+        A,
+        chat,
+        &history(text),
+        &server_projects::transcript::Base::Any,
+        None,
+    )
+    .unwrap();
+}
+
+fn user_dir(w: &McpWorld) -> std::path::PathBuf {
+    server_projects::store::user_dir(w.dir.path(), A).unwrap()
+}
+
+fn mark(w: &McpWorld, name: &str) {
+    let dir = user_dir(w).join("diary-touched");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(name), "").unwrap();
+}
+
+const CLEAN: &str = r#"[{"role":"user","content":"hi"}]"#;
+const DIARY: &str = r#"[{"role":"user","content":"hi"},{"role":"assistant","content":"x","toolCalls":[{"name":"diary_search","status":"done"}]}]"#;
+
+/// A call of `tool`, as chat `chat` with project `project`, before and after the Diary got in: `Some` runs here, `None` is core's.
+async fn ran_here(
+    w: &McpWorld,
+    tool: &str,
+    chat: Option<&str>,
+    project: Option<&str>,
+    diary_turn: bool,
+) -> bool {
+    let x = w.exchange();
+    let mut run = w.tool(tool, json!({"q": "x", "fileId": "f1"}), None, &x);
+    run.routes = if tool.starts_with("drive_") {
+        vec![]
+    } else {
+        vec![(tool.to_owned(), "notes".to_owned())]
+    };
+    run.chat_key = chat.map(str::to_owned);
+    run.project_id = project.map(str::to_owned);
+    let mut call = w.call(A, run, None, false, Arc::new(|| false));
+    call.diary_turn = diary_turn;
+    tool_runner::run(call).await.is_some()
+}
+
+/// noevia#4159: an MCP or Drive call goes to core (which refuses what leaves this server) when the Diary is in play:
+/// the turn already asked for a Diary tool, the chat is marked or its transcript says so, the chat is a Diary scope, or
+/// the call names no chat. A clean chat's call is still answered here.
+#[tokio::test]
+async fn mcp_and_drive_calls_go_to_core_when_the_diary_is_in_play() {
+    let stub = start_stub_mcp(
+        vec![tool_def("qa_note_read", None)],
+        Arc::new(|_name, _args, _hdrs, id| {
+            StubReply::json_result(id, json!({"content": [{"type": "text", "text": "read"}]}))
+        }),
+    )
+    .await;
+    let w = McpWorld::new(
+        &format!("notes|{}|none", stub.url),
+        &[("NOEVIA_RUST_DRIVE_TOOLS", "1")],
+    )
+    .await;
+    for tool in ["qa_note_read", "drive_read_file"] {
+        let t = |label: &str| format!("{tool}: {label}");
+        // Controls: a clean chat is answered here, whatever its project.
+        save_transcript(&w, CHAT, CLEAN);
+        assert!(
+            ran_here(&w, tool, Some(CHAT), None, false).await,
+            "{}",
+            t("clean")
+        );
+        assert!(
+            ran_here(&w, tool, Some(CHAT), Some("p1"), false).await,
+            "{}",
+            t("project")
+        );
+        // The turn asked for a Diary tool before this call (the transcript is saved after the turn).
+        assert!(
+            !ran_here(&w, tool, Some(CHAT), None, true).await,
+            "{}",
+            t("same turn")
+        );
+        // The stored transcript.
+        save_transcript(&w, CHAT, DIARY);
+        assert!(
+            !ran_here(&w, tool, Some(CHAT), None, false).await,
+            "{}",
+            t("transcript")
+        );
+        // The sticky mark alone: the transcript is clean (the message that held the Diary call was deleted).
+        save_transcript(&w, CHAT, CLEAN);
+        mark(&w, MARK_CHAT_1);
+        save_transcript(&w, "chat-2", CLEAN);
+        assert!(
+            ran_here(&w, tool, Some("chat-2"), None, false).await,
+            "{}",
+            t("another chat")
+        );
+        save_transcript(&w, "chat-1", CLEAN);
+        assert!(
+            !ran_here(&w, tool, Some("chat-1"), None, false).await,
+            "{}",
+            t("mark only")
+        );
+        std::fs::remove_dir_all(user_dir(&w).join("diary-touched")).unwrap();
+        assert!(
+            ran_here(&w, tool, Some("chat-1"), None, false).await,
+            "{}",
+            t("mark gone")
+        );
+        // A mark that cannot be read counts as set: the folder is a file.
+        std::fs::write(user_dir(&w).join("diary-touched"), "").unwrap();
+        assert!(
+            !ran_here(&w, tool, Some("chat-1"), None, false).await,
+            "{}",
+            t("unreadable mark")
+        );
+        std::fs::remove_file(user_dir(&w).join("diary-touched")).unwrap();
+        // A Diary scope: the chat key, the Diary extras project, a Diary chat's context project; no chat at all.
+        for chat in ["diary-abc", "Diary", "DIARY-x"] {
+            assert!(
+                !ran_here(&w, tool, Some(chat), None, false).await,
+                "{}",
+                t(chat)
+            );
+        }
+        for project in [
+            "cowork-diary-extras",
+            "cowork-chat-context-diary-x",
+            "cowork-chat-context-DIARY_y",
+        ] {
+            assert!(
+                !ran_here(&w, tool, Some(CHAT), Some(project), false).await,
+                "{}",
+                t(project)
+            );
+        }
+        assert!(
+            ran_here(
+                &w,
+                tool,
+                Some(CHAT),
+                Some("cowork-chat-context-diaryx"),
+                false
+            )
+            .await,
+            "{}",
+            t("not a Diary project")
+        );
+        assert!(
+            !ran_here(&w, tool, None, None, false).await,
+            "{}",
+            t("no chat")
+        );
+        assert!(
+            !ran_here(&w, tool, Some(""), None, false).await,
+            "{}",
+            t("empty chat")
+        );
+    }
+    // The name of a mark is the sha256 of the safe chat id (the vectors the Node side pins as well).
+    save_transcript(&w, "diary-abc", CLEAN);
+    mark(&w, MARK_DIARY_ABC);
+    assert!(!ran_here(&w, "qa_note_read", Some("diary-abc"), None, false).await);
+}
+
 #[tokio::test]
 async fn write_fence_grants_tenant_isolation_and_switch_off() {
     let stub = start_stub_mcp(
@@ -718,9 +949,13 @@ async fn write_fence_grants_tenant_isolation_and_switch_off() {
         let x = w.exchange();
         let mut run = w.tool("qa_note_write", json!({"text": label}), Some("notes"), &x);
         run.chat_key = chat_key.map(str::to_owned);
-        let ended = tool_runner::run(w.call(A, run, f, false, Arc::new(move || stop_now)))
-            .await
-            .unwrap();
+        let ended = tool_runner::run(w.call(A, run, f, false, Arc::new(move || stop_now))).await;
+        // noevia#4159: a call that names no chat is core's, which runs it under its own fence rules.
+        if chat_key.is_none() {
+            assert!(ended.is_none(), "{label} is core's");
+            continue;
+        }
+        let ended = ended.unwrap();
         assert!(!ended.count, "{label} must not be counted: {ended:?}");
     }
     assert_eq!(stub.calls.load(Ordering::SeqCst), 1);
@@ -1138,9 +1373,15 @@ async fn property_only_fenced_mcp_writes_execute_and_counts_match() {
                 false,
             ),
         };
-        let ended = tool_runner::run(w.call(A, run, fence, false, Arc::new(move || stop_now)))
-            .await
-            .unwrap();
+        let no_chat = run.chat_key.is_none();
+        let ended =
+            tool_runner::run(w.call(A, run, fence, false, Arc::new(move || stop_now))).await;
+        // noevia#4159: a call that names no chat is core's, which runs it under its own fence rules.
+        if no_chat {
+            assert!(ended.is_none(), "round {i} (mode {mode}) is core's");
+            continue;
+        }
+        let ended = ended.unwrap();
         if should_run {
             expected_calls += 1;
             assert!(
@@ -1376,6 +1617,7 @@ async fn rs425_inprocess_fence_child() {
         held: false,
         local_turn: None,
         stopped: Arc::new(|| false),
+        diary_turn: false,
     })
     .await
     .unwrap();
@@ -1425,6 +1667,7 @@ async fn rs425_inprocess_fence_child() {
         held: false,
         local_turn: None,
         stopped: close_on_second_check(),
+        diary_turn: false,
     })
     .await
     .unwrap();
@@ -1479,6 +1722,7 @@ async fn rs425_inprocess_fence_child() {
         held: false,
         local_turn: None,
         stopped: Arc::new(|| false),
+        diary_turn: false,
     })
     .await
     .unwrap();
@@ -1527,6 +1771,7 @@ async fn rs425_inprocess_fence_child() {
         held: false,
         local_turn: None,
         stopped: close_on_second_check(),
+        diary_turn: false,
     })
     .await
     .unwrap();

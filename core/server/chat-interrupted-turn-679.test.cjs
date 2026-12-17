@@ -705,7 +705,7 @@ test('S9: a revoke during executor setup is stopped, never declined or audited a
   const gate = createApprovalRegistry({ approvals: async op => ({ status:200, body: op === 'granted'
     ? { granted:true, ticket:'synthetic-ticket' }
     : { redeemed:true, protocol:REGISTRY_PROTOCOL, window_ms:2000 } }) });
-  const tools = require('./toolboxes.cjs').createToolboxes({
+  const tools = require('./toolboxes.cjs').createToolboxes({ serverRemote: () => false,
     scope: new (require('node:async_hooks').AsyncLocalStorage)(),
     mcpTools: () => new Map([['synthetic_append', {}]]),
     executeMcp: async () => {
