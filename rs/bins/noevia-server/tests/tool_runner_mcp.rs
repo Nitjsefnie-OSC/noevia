@@ -772,36 +772,99 @@ async fn mcp_and_drive_calls_go_to_core_when_the_diary_is_in_play() {
         let t = |label: &str| format!("{tool}: {label}");
         // Controls: a clean chat is answered here, whatever its project.
         save_transcript(&w, CHAT, CLEAN);
-        assert!(ran_here(&w, tool, Some(CHAT), None, false).await, "{}", t("clean"));
-        assert!(ran_here(&w, tool, Some(CHAT), Some("p1"), false).await, "{}", t("project"));
+        assert!(
+            ran_here(&w, tool, Some(CHAT), None, false).await,
+            "{}",
+            t("clean")
+        );
+        assert!(
+            ran_here(&w, tool, Some(CHAT), Some("p1"), false).await,
+            "{}",
+            t("project")
+        );
         // The turn asked for a Diary tool before this call (the transcript is saved after the turn).
-        assert!(!ran_here(&w, tool, Some(CHAT), None, true).await, "{}", t("same turn"));
+        assert!(
+            !ran_here(&w, tool, Some(CHAT), None, true).await,
+            "{}",
+            t("same turn")
+        );
         // The stored transcript.
         save_transcript(&w, CHAT, DIARY);
-        assert!(!ran_here(&w, tool, Some(CHAT), None, false).await, "{}", t("transcript"));
+        assert!(
+            !ran_here(&w, tool, Some(CHAT), None, false).await,
+            "{}",
+            t("transcript")
+        );
         // The sticky mark alone: the transcript is clean (the message that held the Diary call was deleted).
         save_transcript(&w, CHAT, CLEAN);
         mark(&w, MARK_CHAT_1);
         save_transcript(&w, "chat-2", CLEAN);
-        assert!(ran_here(&w, tool, Some("chat-2"), None, false).await, "{}", t("another chat"));
+        assert!(
+            ran_here(&w, tool, Some("chat-2"), None, false).await,
+            "{}",
+            t("another chat")
+        );
         save_transcript(&w, "chat-1", CLEAN);
-        assert!(!ran_here(&w, tool, Some("chat-1"), None, false).await, "{}", t("mark only"));
+        assert!(
+            !ran_here(&w, tool, Some("chat-1"), None, false).await,
+            "{}",
+            t("mark only")
+        );
         std::fs::remove_dir_all(user_dir(&w).join("diary-touched")).unwrap();
-        assert!(ran_here(&w, tool, Some("chat-1"), None, false).await, "{}", t("mark gone"));
+        assert!(
+            ran_here(&w, tool, Some("chat-1"), None, false).await,
+            "{}",
+            t("mark gone")
+        );
         // A mark that cannot be read counts as set: the folder is a file.
         std::fs::write(user_dir(&w).join("diary-touched"), "").unwrap();
-        assert!(!ran_here(&w, tool, Some("chat-1"), None, false).await, "{}", t("unreadable mark"));
+        assert!(
+            !ran_here(&w, tool, Some("chat-1"), None, false).await,
+            "{}",
+            t("unreadable mark")
+        );
         std::fs::remove_file(user_dir(&w).join("diary-touched")).unwrap();
         // A Diary scope: the chat key, the Diary extras project, a Diary chat's context project; no chat at all.
         for chat in ["diary-abc", "Diary", "DIARY-x"] {
-            assert!(!ran_here(&w, tool, Some(chat), None, false).await, "{}", t(chat));
+            assert!(
+                !ran_here(&w, tool, Some(chat), None, false).await,
+                "{}",
+                t(chat)
+            );
         }
-        for project in ["cowork-diary-extras", "cowork-chat-context-diary-x", "cowork-chat-context-DIARY_y"] {
-            assert!(!ran_here(&w, tool, Some(CHAT), Some(project), false).await, "{}", t(project));
+        for project in [
+            "cowork-diary-extras",
+            "cowork-chat-context-diary-x",
+            "cowork-chat-context-DIARY_y",
+        ] {
+            assert!(
+                !ran_here(&w, tool, Some(CHAT), Some(project), false).await,
+                "{}",
+                t(project)
+            );
         }
-        assert!(ran_here(&w, tool, Some(CHAT), Some("cowork-chat-context-diaryx"), false).await, "{}", t("not a Diary project"));
-        assert!(!ran_here(&w, tool, None, None, false).await, "{}", t("no chat"));
-        assert!(!ran_here(&w, tool, Some(""), None, false).await, "{}", t("empty chat"));
+        assert!(
+            ran_here(
+                &w,
+                tool,
+                Some(CHAT),
+                Some("cowork-chat-context-diaryx"),
+                false
+            )
+            .await,
+            "{}",
+            t("not a Diary project")
+        );
+        assert!(
+            !ran_here(&w, tool, None, None, false).await,
+            "{}",
+            t("no chat")
+        );
+        assert!(
+            !ran_here(&w, tool, Some(""), None, false).await,
+            "{}",
+            t("empty chat")
+        );
     }
     // The name of a mark is the sha256 of the safe chat id (the vectors the Node side pins as well).
     save_transcript(&w, "diary-abc", CLEAN);
@@ -1311,7 +1374,8 @@ async fn property_only_fenced_mcp_writes_execute_and_counts_match() {
             ),
         };
         let no_chat = run.chat_key.is_none();
-        let ended = tool_runner::run(w.call(A, run, fence, false, Arc::new(move || stop_now))).await;
+        let ended =
+            tool_runner::run(w.call(A, run, fence, false, Arc::new(move || stop_now))).await;
         // noevia#4159: a call that names no chat is core's, which runs it under its own fence rules.
         if no_chat {
             assert!(ended.is_none(), "round {i} (mode {mode}) is core's");

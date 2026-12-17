@@ -339,7 +339,10 @@ fn diary_marked(user_dir: &Path, chat: &str) -> bool {
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
         .collect();
-    let name = format!("{:x}", Sha256::digest(if safe.is_empty() { chat } else { &safe }.as_bytes()));
+    let name = format!(
+        "{:x}",
+        Sha256::digest(if safe.is_empty() { chat } else { &safe }.as_bytes())
+    );
     match std::fs::metadata(user_dir.join("diary-touched").join(name)) {
         Ok(_) => true,
         Err(e) => e.kind() != std::io::ErrorKind::NotFound,
