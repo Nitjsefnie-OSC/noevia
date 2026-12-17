@@ -385,9 +385,9 @@ fn is_repetition_error(e: &JValue) -> bool {
 
 #[test]
 fn content_repetition_loop_stops_early_as_error_skips_title_and_trims_record() {
-    let row = "Alice,12,north\nBob,18,south\nCarol,25,east\n"; // 42 chars -> trips at 98 copies (4116 chars)
+    let row = "Alice,12,north\nBob,18,south\nCarol,25,east\n"; // 42 chars -> raw CSV structured bar trips at 391 copies (~16.4 KB)
     let mut stream = vec![sse_content("CSV summary:\n")];
-    for _ in 0..150 {
+    for _ in 0..460 {
         stream.push(sse_content(row));
     }
     stream.push("data: [DONE]\n\n".to_owned());
@@ -400,7 +400,7 @@ fn content_repetition_loop_stops_early_as_error_skips_title_and_trims_record() {
     let ended = block_on(native::run(&host, &Process::default(), &helpers(), &p));
     assert_eq!(ended, Ended::Error);
     assert!(
-        host.read_count() < 115,
+        host.read_count() < 420,
         "must stop the looping stream early, got {} reads",
         host.read_count()
     );
@@ -482,7 +482,7 @@ fn short_two_to_five_char_repetition_loops_stop_early() {
 fn user_requested_repetition_is_not_cut() {
     let row = "Alice,12,north\nBob,18,south\nCarol,25,east\n";
     let mut stream = Vec::new();
-    for _ in 0..130 {
+    for _ in 0..450 {
         stream.push(sse_content(row));
     }
     stream.push(sse_finish("stop"));
@@ -503,7 +503,7 @@ fn user_requested_repetition_is_not_cut() {
 fn cloud_provider_skips_repetition_guard_by_default() {
     let row = "Alice,12,north\nBob,18,south\nCarol,25,east\n";
     let mut stream = Vec::new();
-    for _ in 0..130 {
+    for _ in 0..450 {
         stream.push(sse_content(row));
     }
     stream.push(sse_finish("stop"));
@@ -639,7 +639,7 @@ fn repetition_stop_never_executes_streamed_tool_calls_or_starts_another_round() 
         "tavily_search",
         r#"{"query":"sqlite"}"#,
     )];
-    for _ in 0..130 {
+    for _ in 0..460 {
         stream.push(sse_content(row));
     }
     stream.push("data: [DONE]\n\n".to_owned());
@@ -698,7 +698,7 @@ fn repetition_stop_never_executes_streamed_tool_calls_or_starts_another_round() 
 fn coalesced_single_chunk_sse_frames_still_trip_repetition_guard() {
     let row = "Alice,12,north\nBob,18,south\nCarol,25,east\n";
     let mut coalesced = String::new();
-    for _ in 0..130 {
+    for _ in 0..460 {
         coalesced.push_str(&sse_content(row));
     }
     coalesced.push_str("data: [DONE]\n\n");

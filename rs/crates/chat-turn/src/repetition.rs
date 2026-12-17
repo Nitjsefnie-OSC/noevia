@@ -5,11 +5,13 @@
 //! - **Reasoning (`<think>`):** `768` chars, `>= 30` short copies (`2..32`), `>= 8` long copies (`32..=2048`).
 //! - **Answer text (prose):** `4096` chars, `>= 32` copies for `< 256`-char units, and `max(4, ceil(4096 / p))`
 //!   copies for `256..=2048`-char units (so long 600–2048-char prose loops trip cleanly at 4–7 copies).
-//! - **Structured answer text** (fenced code blocks OR unfenced whole-line JSON/XML/HTML/SVG/CSS):
-//!   `16_384` chars (16 KB), because local models frequently emit JSON logs, SVG elements, or CSS
-//!   rules without Markdown fences.
-//! - **Markdown tables** (`| ... |` rows): `24_576` chars (24 KB), so 200-row narrow/medium/wide
-//!   placeholder tables pass untouched while infinite runaway table loops still stop.
+//! - **Structured answer text** (fenced code blocks OR unfenced non-prose whole-line data/markup
+//!   such as JSON/JSONL, XML/HTML/SVG, CSS, CSV, SQL, YAML, indented/asm code, or wrapped base64):
+//!   `16_384` chars (16 KB) upper limit. Identical structured output up to ~16 KB passes untouched;
+//!   runaway structured loops trip by <= 17 KB (identical structured payloads > 16 KB hit this ceiling).
+//! - **Markdown tables** (`| ... |` rows): `24_576` chars (24 KB) upper limit. Identical table rows
+//!   up to ~24 KB (e.g. 200-row narrow/medium tables or 400-row tables ~18–20 KB) pass untouched;
+//!   runaway table loops trip by <= 25 KB (identical tables > 24 KB hit this ceiling).
 
 /// Maximum characters retained in the rolling tail window.
 /// Covers `CONTENT_TABLE_MIN_TOTAL_CHARS + MAX_LONG_PERIOD` (`24_576 + 2048 = 26_624 < 28_672`)
@@ -283,12 +285,14 @@ impl RepetitionGuard {
         self.frames = self.frames.saturating_add(1);
         self.update_fence_state(text);
         self.tail.extend(text.chars());
-        if self.tail.len() > WINDOW_CHARS {
+        if self.tail.len() > WINDOW_CHARS + 4096 {
             let excess = self.tail.len() - WINDOW_CHARS;
             self.tail.drain(..excess);
         }
+        let window_start = self.tail.len().saturating_sub(WINDOW_CHARS);
+        let window = self.tail.get(window_start..).unwrap_or(&self.tail);
         if self.frames >= MIN_FRAMES
-            && detect_tail_loop_span(&self.tail, self.config, self.fence.is_some()).is_some()
+            && detect_tail_loop_span(window, self.config, self.fence.is_some()).is_some()
         {
             self.tripped = true;
         }
@@ -352,7 +356,13 @@ fn is_zero_literal_unit(unit: &[char]) -> bool {
             saw_zero = true;
             continue;
         }
-        if (c == 'x' || c == 'X') && idx > 0 && unit.get(idx - 1) == Some(&'0') {
+        // Check predecessor cyclically so mid-token rotations (e.g. `"x00, 0"`) stay exempt (#4151 LOW1).
+        let prev = if idx > 0 {
+            unit.get(idx - 1)
+        } else {
+            unit.last()
+        };
+        if (c == 'x' || c == 'X') && prev == Some(&'0') {
             continue;
         }
         return false;
@@ -366,9 +376,64 @@ enum StructuredUnit {
     Data,
 }
 
+/// True when `lines` look like natural-language prose rather than structured data/code (#4151 MED2):
+/// - sentence punctuation (`". "`, `"? "`, `"! "` followed by an alphabetic char, or CJK `。`/`？`/`！`),
+/// - a line with >= 3 whitespace-separated words ending in sentence punctuation (`.`, `?`, `!`), or
+/// - Markdown inline link syntax (`](`).
+fn has_sentence_prose(lines: &[&str]) -> bool {
+    for &line in lines {
+        if line.contains("](") || line.contains('。') || line.contains('？') || line.contains('！')
+        {
+            return true;
+        }
+        let chars: Vec<char> = line.chars().collect();
+        for w in chars.windows(3) {
+            if let [p, ' ', next] = *w {
+                if matches!(p, '.' | '?' | '!') && next.is_alphabetic() {
+                    return true;
+                }
+            }
+        }
+        if (line.ends_with('.') || line.ends_with('?') || line.ends_with('!'))
+            && line.split_whitespace().count() >= 3
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// True when a single non-empty line (with no sentence prose) belongs to a structured data/code
+/// class: CSV/TSV delimited rows, YAML key-value or `- ` list lines, `;`-terminated statements
+/// (SQL/code), indented code/assembly lines, dot-prefixed directives (`.byte`), or dense wrapped
+/// base64/hex lines (>= 32 chars with no whitespace). Bare unindented short words like `"ok"` return
+/// `false` so short prose/token loops stay at the 4 KB bar (#4151 MED2).
+fn is_non_prose_structured_line(raw: &str, trimmed: &str) -> bool {
+    if raw.starts_with("  ") || raw.starts_with('\t') {
+        return true;
+    }
+    if trimmed.ends_with(';') {
+        return true;
+    }
+    if trimmed.starts_with("- ") || trimmed.contains(": ") || trimmed.ends_with(':') {
+        return true;
+    }
+    if trimmed.bytes().filter(|&b| b == b',').count() >= 2
+        || trimmed.bytes().filter(|&b| b == b'\t').count() >= 2
+    {
+        return true;
+    }
+    if let Some(rest) = trimmed.strip_prefix('.') {
+        if rest.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) {
+            return true;
+        }
+    }
+    trimmed.len() >= 32 && !trimmed.chars().any(char::is_whitespace)
+}
+
 /// Classifies `unit` (using newline- or delimiter-aligned cyclic rotation so mid-line chunk
-/// boundaries never break detection) as a Markdown table or unfenced structured data/markup
-/// (JSON/JSONL, XML/HTML/SVG tags, or CSS rule blocks) for the higher content thresholds (#4151).
+/// boundaries never break detection) as a Markdown table (24 KB bar) or unfenced structured
+/// data/markup/code (16 KB bar) (#4151 MED2, LOW2).
 fn classify_structured_unit(unit: &[char]) -> Option<StructuredUnit> {
     if let Some(nl_pos) = unit.iter().position(|&c| c == '\n') {
         let mut rotated = String::with_capacity(unit.len());
@@ -378,14 +443,11 @@ fn classify_structured_unit(unit: &[char]) -> Option<StructuredUnit> {
         if let Some(before) = unit.get(..=nl_pos) {
             rotated.extend(before);
         }
-        let lines: Vec<&str> = rotated
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .collect();
-        if lines.is_empty() {
+        let raw_lines: Vec<&str> = rotated.lines().filter(|l| !l.trim().is_empty()).collect();
+        if raw_lines.is_empty() {
             return None;
         }
+        let lines: Vec<&str> = raw_lines.iter().map(|l| l.trim()).collect();
         // 1) Markdown table rows (`| ... |` with at least 2 pipes on every line).
         if lines.iter().all(|l| {
             l.starts_with('|') && l.ends_with('|') && l.chars().filter(|&c| c == '|').count() >= 2
@@ -396,14 +458,20 @@ fn classify_structured_unit(unit: &[char]) -> Option<StructuredUnit> {
         if lines.iter().all(|l| l.starts_with('<') && l.ends_with('>')) {
             return Some(StructuredUnit::Data);
         }
-        // 3) JSON / JSONL lines or multi-line JSON objects/arrays.
+        // 3) JSON / JSONL lines or multi-line JSON objects/arrays (#4151 LOW2: lines starting with
+        //    `[` count as JSON only when they carry `":` or close with `]`/`],`/`},` or are bare `[`).
         let has_json_delim = rotated.contains('{') || rotated.contains('[');
         if has_json_delim
             && lines.iter().all(|l| {
                 l.starts_with('{')
                     || l.starts_with('}')
-                    || l.starts_with('[')
                     || l.starts_with(']')
+                    || (l.starts_with('[')
+                        && (*l == "["
+                            || l.contains("\":")
+                            || l.ends_with(']')
+                            || l.ends_with("],")
+                            || l.ends_with("},")))
                     || (l.starts_with('"') && l.contains("\":"))
             })
         {
@@ -418,6 +486,16 @@ fn classify_structured_unit(unit: &[char]) -> Option<StructuredUnit> {
                     || *l == "}"
                     || (l.contains(':') && l.ends_with(';') && !l.contains(". "))
             })
+        {
+            return Some(StructuredUnit::Data);
+        }
+        // 5) General non-prose whole-line structured class (#4151 MED2): CSV, SQL, YAML, asm/code,
+        //    wrapped base64 — anything made of whole structured lines with no sentence prose.
+        if !has_sentence_prose(&lines)
+            && raw_lines
+                .iter()
+                .zip(lines.iter())
+                .all(|(&raw, &trimmed)| is_non_prose_structured_line(raw, trimmed))
         {
             return Some(StructuredUnit::Data);
         }
@@ -537,7 +615,31 @@ fn detect_tail_loop_span(
     }
     let raises_structured = config.structured_min_total_chars > config.min_total_chars
         || config.table_min_total_chars > config.min_total_chars;
+    // Periods that hold across the entire trailing `max_period` slice: any multiple `q <= max_period`
+    // of such a period is mathematically guaranteed non-primitive (`is_primitive_period == false`),
+    // so skipping `q % fp == 0` is 100% equivalent and avoids O(max_period^2) scans on zero arrays
+    // and large structured tables.
+    let mut full_periods = [0usize; 4];
+    let mut full_period_count = 0usize;
+    let record_if_full = |period: usize, fps: &mut [usize; 4], count: &mut usize| {
+        if *count >= fps.len() || period >= max_period {
+            return;
+        }
+        let span_start = len - max_period;
+        if tail.get(span_start..len - period) == tail.get(span_start + period..len) {
+            if let Some(slot) = fps.get_mut(*count) {
+                *slot = period;
+                *count += 1;
+            }
+        }
+    };
     for period in start_period..=max_period {
+        if full_periods
+            .get(..full_period_count)
+            .is_some_and(|fps| fps.iter().any(|&fp| period.is_multiple_of(fp)))
+        {
+            continue;
+        }
         let min_repeats = if period < config.min_long_period {
             config.short_repeats
         } else {
@@ -561,6 +663,7 @@ fn detect_tail_loop_span(
             continue;
         }
         if !unit_has_real_content(unit) {
+            record_if_full(period, &mut full_periods, &mut full_period_count);
             continue;
         }
         if raises_structured {
@@ -572,6 +675,7 @@ fn detect_tail_loop_span(
                 if raised > base_min_total {
                     repeats = min_repeats.max(raised.div_ceil(period));
                     if len < period.saturating_mul(repeats) {
+                        record_if_full(period, &mut full_periods, &mut full_period_count);
                         continue;
                     }
                 }
@@ -1087,6 +1191,163 @@ mod tests {
         assert!(
             !feed_tokens(&mut g, &table),
             "256-entry hex LUT must never trip repetition guard"
+        );
+    }
+
+    /// #4151 MED1/MED2/LOW1/LOW2/LOW5: pins structured (16 KB) & table (24 KB) bars from both
+    /// sides, cyclic zero-literal rotations, single-line minified JSON (`},`), 2-pipe tables,
+    /// CSS `. ` prose rejection, `[1]`/`[link]` prose rejection, and `CONTENT_LONG_REPEATS == 4`.
+    #[test]
+    fn pins_structured_table_bars_and_reviewer_mutants_4151() {
+        // M1 (16K->8K) & M3 (16K->32K): ~12 KB JSONL/SVG/CSV pass; runaway trips <= 17 KB.
+        let jlog = "{\"ts\":\"2026-01-01T00:00:00Z\",\"level\":\"info\",\"service\":\"api\",\"msg\":\"health ok\",\"status\":200}\n";
+        let mut g_jl_12k = RepetitionGuard::for_content(true);
+        assert!(
+            feed_tokens_offset(&mut g_jl_12k, &jlog.repeat(130)).is_none(),
+            "~12 KB JSONL must pass under 16 KB structured bar"
+        );
+        let mut g_jl_loop = RepetitionGuard::for_content(true);
+        let jl_off = feed_tokens_offset(&mut g_jl_loop, &jlog.repeat(300));
+        assert!(
+            jl_off.is_some_and(|v| v <= 17_000),
+            "JSONL loop must trip <= 17 KB, got {jl_off:?}"
+        );
+
+        let csv_row = "2026-01-01,widget,0,0.00,pending,warehouse-a\n";
+        let mut g_csv_12k = RepetitionGuard::for_content(true);
+        assert!(
+            feed_tokens_offset(&mut g_csv_12k, &csv_row.repeat(280)).is_none(),
+            "~12.6 KB raw CSV must pass under 16 KB structured bar"
+        );
+        let mut g_csv_loop = RepetitionGuard::for_content(true);
+        let csv_off = feed_tokens_offset(&mut g_csv_loop, &csv_row.repeat(500));
+        assert!(
+            csv_off.is_some_and(|v| v <= 17_000),
+            "CSV loop must trip <= 17 KB, got {csv_off:?}"
+        );
+
+        let svg_line = "  <path d=\"M10 10 L20 20 L30 10 Z\" stroke=\"#000\" fill=\"none\"/>\n";
+        let mut g_svg_12k = RepetitionGuard::for_content(true);
+        assert!(
+            feed_tokens_offset(&mut g_svg_12k, &svg_line.repeat(185)).is_none(),
+            "~12 KB raw SVG must pass under 16 KB structured bar"
+        );
+
+        // M2 (24K->16K), M4 (2-pipe table), & M8 (Table->Data): ~20 KB 2-pipe table passes; runaway trips <= 25 KB.
+        let one_col_row = "| Placeholder cell value |\n"; // 26 chars, exactly 2 pipes
+        let mut g_tbl_20k = RepetitionGuard::for_content(true);
+        assert!(
+            feed_tokens_offset(&mut g_tbl_20k, &one_col_row.repeat(780)).is_none(),
+            "~20.3 KB 2-pipe Markdown table must pass under 24 KB table bar"
+        );
+        let mut g_tbl_loop = RepetitionGuard::for_content(true);
+        let tbl_off = feed_tokens_offset(&mut g_tbl_loop, &one_col_row.repeat(1200));
+        assert!(
+            tbl_off.is_some_and(|v| v <= 25_000),
+            "table loop must trip <= 25 KB, got {tbl_off:?}"
+        );
+
+        // M6 (single-line minified JSON `},`): ~12 KB single-line JSON passes; runaway trips <= 17 KB.
+        let min_obj = "{\"id\":0,\"name\":\"\",\"tags\":[],\"active\":false},";
+        let min_12k = format!(
+            "[{}{}]",
+            min_obj.repeat(270),
+            "{\"id\":0,\"name\":\"\",\"tags\":[],\"active\":false}"
+        );
+        let mut g_min = RepetitionGuard::for_content(true);
+        assert!(
+            feed_tokens_offset(&mut g_min, &min_12k).is_none(),
+            "~12 KB single-line minified JSON must pass under 16 KB structured bar"
+        );
+        let mut g_min_loop = RepetitionGuard::for_content(true);
+        let min_off = feed_tokens_offset(&mut g_min_loop, &format!("[{}", min_obj.repeat(500)));
+        assert!(
+            min_off.is_some_and(|v| v <= 17_000),
+            "minified JSON loop must trip <= 17 KB, got {min_off:?}"
+        );
+
+        // M7 (CSS drop `. ` check): prose with `{`, `}`, `:`, `. `, `;` must stay at 4 KB prose bar.
+        let css_like_prose = "{\n  Note: check this value. Verify the result again;\n}\n";
+        let mut g_css_prose = RepetitionGuard::for_content(true);
+        let css_p_off = feed_tokens_offset(&mut g_css_prose, &css_like_prose.repeat(150));
+        assert!(
+            css_p_off.is_some_and(|v| v <= 5_000),
+            "prose inside braces with `. ` must trip at 4 KB bar, got {css_p_off:?}"
+        );
+
+        // LOW1: cyclic zero-literal rotation across 4096 entries with unaligned chunking.
+        let zero_4096 = format!(
+            "static const uint8_t buf[4096] = {{\n{}}};\n",
+            "0x00, ".repeat(4096)
+        );
+        let mut g_z = RepetitionGuard::for_content(true);
+        assert!(
+            feed_tokens_offset(&mut g_z, &zero_4096).is_none(),
+            "4096-entry zero array must pass on any chunk alignment"
+        );
+
+        // LOW2: `[1] ...` citations and `[text](url)` markdown links trip at 4 KB prose bar.
+        let cite =
+            "[1] See the official documentation at https://example.com/docs for more details.\n";
+        let mut g_cite = RepetitionGuard::for_content(true);
+        let cite_off = feed_tokens_offset(&mut g_cite, &cite.repeat(100));
+        assert!(
+            cite_off.is_some_and(|v| v <= 5_000),
+            "citation loop must trip at 4 KB bar, got {cite_off:?}"
+        );
+
+        let md_link = "[Read the full guide here](https://example.com/guide)\n";
+        let mut g_link = RepetitionGuard::for_content(true);
+        let link_off = feed_tokens_offset(&mut g_link, &md_link.repeat(150));
+        assert!(
+            link_off.is_some_and(|v| v <= 5_000),
+            "markdown link loop must trip at 4 KB bar, got {link_off:?}"
+        );
+
+        // LOW5 / M10 (CONTENT_LONG_REPEATS 4->5): 1500-char x5 MUST trip at copy 4 (<= 6020).
+        let words = [
+            "the",
+            "model",
+            "reviews",
+            "quarterly",
+            "figures",
+            "carefully",
+            "before",
+            "drafting",
+            "a",
+            "summary",
+            "for",
+            "stakeholders",
+            "who",
+            "expect",
+            "clear",
+            "numbers",
+            "and",
+            "honest",
+            "caveats",
+            "about",
+            "risk",
+            "timing",
+            "budget",
+            "scope",
+        ];
+        let mut p1500 = String::from("Q");
+        let mut k = 7usize;
+        while p1500.chars().count() < 1500 {
+            k = (k * 31 + 17) % 9973;
+            p1500.push(' ');
+            p1500.push_str(words.get(k % words.len()).copied().unwrap_or("the"));
+            if k.is_multiple_of(11) {
+                p1500.push('.');
+            }
+        }
+        let p1500: String = p1500.chars().take(1499).collect::<String>() + "\n";
+        assert_eq!(p1500.chars().count(), 1500);
+        let mut g_1500 = RepetitionGuard::for_content(true);
+        let off_1500 = feed_tokens_offset(&mut g_1500, &p1500.repeat(5));
+        assert!(
+            off_1500.is_some_and(|v| v <= 6020),
+            "1500-char x5 must trip at copy 4 (<= 6020 chars, pinning CONTENT_LONG_REPEATS=4), got {off_1500:?}"
         );
     }
 }
