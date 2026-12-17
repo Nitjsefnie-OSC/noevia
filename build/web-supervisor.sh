@@ -228,6 +228,50 @@ esac
 unset NOEVIA_RUST_AUTH_CONFIRMED NOEVIA_RUST_PROJECTS_CONFIRMED NOEVIA_RUST_PROJECT_CHATS_CONFIRMED NOEVIA_RUST_FREE_CHATS_CONFIRMED NOEVIA_RUST_USAGE_CONFIRMED NOEVIA_RUST_SAMPLING_SETTINGS_CONFIRMED NOEVIA_RUST_REASONING_SETTINGS_CONFIRMED NOEVIA_RUST_ROUTING_MODE_CONFIRMED NOEVIA_RUST_ROUTING_DEFAULT_CONFIRMED NOEVIA_RUST_STATS_CONFIRMED NOEVIA_RUST_EXPORT_CONFIRMED NOEVIA_RUST_STORAGE_READS_CONFIRMED NOEVIA_RUST_STORAGE_BROWSE_CONFIRMED NOEVIA_RUST_CHATGPT_STATUS_CONFIRMED NOEVIA_RUST_PROJECT_WRITES_CONFIRMED NOEVIA_RUST_PROJECT_STORE_CONFIRMED NOEVIA_PROJECT_STORE_PORT NOEVIA_PROJECT_STORE_TOKEN NOEVIA_PROJECT_STORE_TOKEN_FD NOEVIA_PROJECT_STORE_TOKEN_FILE NOEVIA_FRONT_CLIENT_IP NOEVIA_LEGACY_CLAIM_BIN NOEVIA_START_ID
 # NOEVIA_FRONT_ONLY (noevia-rs#712) is the native supervisor's to set, for a front it starts without Node.
 unset NOEVIA_FRONT_ONLY
+
+# sbstndalton/noevia#4204 (F1/F2): hardening of what holds or can reach the per-start store secret.
+# Same checks and the same refusal text as the native supervisor (rs/bins/web-supervisor).
+#  - No core files: `ulimit -c 0` here, before the secret is made, is inherited by Core and the front.
+#  - Core is started with --disable-sigusr1 (below): without it any same-uid process can `kill -USR1` Node
+#    and open the inspector on 127.0.0.1:9229, which runs code inside Core. None of the flags that open
+#    the inspector, write a heap snapshot or a diagnostic report may come in through NODE_OPTIONS or
+#    Core's argv either.
+# What a shell cannot do (tracked in sbstndalton/noevia#4205, the cutover to the Rust supervisor): bash
+# cannot make itself non-dumpable (no prctl, and execve resets it), so a same-uid process can still read
+# this supervisor's /proc/<pid>/mem and environ; and it cannot wipe the secret from memory (`unset` frees
+# the variable, it does not overwrite it). The secret is therefore made as late as possible, never
+# exported, and unset the moment both pipes are written; full protection waits for the Rust supervisor.
+if ! ulimit -c 0 2>/dev/null || [ "$(ulimit -c)" != 0 ]; then
+  echo "web-supervisor: cannot set the core file limit to 0; refusing to start" >&2
+  exit 2
+fi
+forbidden_node_flag() { # text -> prints the first forbidden Node flag (as Node reads it), returns 0; 1 if none
+  local -a words
+  local raw tok name
+  read -r -a words <<<"$1"
+  for raw in ${words[@]+"${words[@]}"}; do
+    tok="$raw"
+    while [[ "$tok" == [\"\']* ]]; do tok="${tok#?}"; done
+    while [[ "$tok" == *[\"\'] ]]; do tok="${tok%?}"; done
+    name="${tok%%=*}"
+    name="${name//_/-}"
+    case "$name" in
+      --inspect*|--debug-port*|--heapsnapshot*|--report-*|--diagnostic-dir*) printf '%s' "$name"; return 0 ;;
+    esac
+  done
+  return 1
+}
+node_args=(--disable-sigusr1 server/index.cjs)
+node_flag_what=""
+if node_flag="$(forbidden_node_flag "${NODE_OPTIONS-}")"; then
+  node_flag_what="NODE_OPTIONS"
+elif node_flag="$(forbidden_node_flag "${node_args[*]}")"; then
+  node_flag_what="Core's arguments"
+fi
+if [ -n "$node_flag_what" ]; then
+  echo "web-supervisor: $node_flag_what carries $node_flag: the inspector, heap snapshots and diagnostic reports open a way into Core's memory; refusing to start" >&2
+  exit 2
+fi
 FRONT_ROUTE_FEATURES="rust-chatgpt-status rust-storage-reads rust-storage-browse rust-export rust-free-chats rust-usage rust-stats rust-routing-default rust-sampling-settings rust-reasoning-settings rust-routing-mode rust-projects rust-project-chats rust-project-writes project-store"
 # Their old switches only earn a warning now (noevia-server says the same), and neither process
 # gets them (each would only warn again).
@@ -1087,11 +1131,7 @@ if [ "$store_port" -gt 65535 ]; then
   echo "web-supervisor: UI_PORT '$port' leaves no room for the project store port UI_PORT+2000" >&2
   exit 2
 fi
-store_token="$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')"
-if [ "${#store_token}" -ne 64 ]; then
-  echo "web-supervisor: could not make the project store secret" >&2
-  exit 2
-fi
+# (The secret itself is made just before the two pipes are opened, below.)
 
 # The start id (sbstndalton/noevia#1071): one random id per container start, made here and handed
 # to both processes (never taken from the environment). Node writes it into a running reply's
@@ -1172,36 +1212,40 @@ trap 'signalled=1; stop' TERM INT
 
 # sbstndalton/noevia#4174: pass the per-start store secret over a private read-only kernel pipe fd
 # (here-string, zero temp files on bash >= 5.1 and unlinked 0600 fd on older bash) instead of an
-# environment variable, so /proc/<pid>/environ never contains it. Each child gets its own fd 7 and
-# the supervisor closes its copy immediately after spawning each child.
-open_secret_fd() {
-  exec 7<<<"$store_token"
+# environment variable, so /proc/<pid>/environ never contains it. Each child gets its own pipe as fd 7.
+# sbstndalton/noevia#4204: both pipes are written up front (fd 7 for Core, fd 8 for the front) and the
+# variable is unset straight after, so the supervisor holds the secret in a variable only for these few
+# lines and never exports it. Each child is started with the other child's pipe closed (`8<&-` for Core;
+# `7<&8 8<&-` for the front, which finds its own pipe as fd 7), and the supervisor closes both copies
+# once both children are running. (bash cannot zeroize or become non-dumpable: see the note above.)
+store_token="$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')"
+if [ "${#store_token}" -ne 64 ]; then
+  unset store_token
+  echo "web-supervisor: could not make the project store secret" >&2
+  exit 2
+fi
+open_secret_fds() {
+  exec 7<<<"$store_token" && exec 8<<<"$store_token"
 }
-
-if ! open_secret_fd; then
+if ! open_secret_fds; then
+  unset store_token
+  exec 7<&- 8<&-
   echo "web-supervisor: could not prepare the project store secret fd" >&2
   exit 2
 fi
+unset store_token
 UI_HOST="$node_host" UI_PORT="$legacy" \
   NOEVIA_FRONT_CLIENT_IP="$client_ip_confirmed" \
   NOEVIA_LEGACY_CLAIM_BIN="$legacy_claim_bin" \
   NOEVIA_PROJECT_STORE_PORT="$store_port" NOEVIA_PROJECT_STORE_TOKEN_FD=7 \
   NOEVIA_START_ID="$start_id" \
-  node server/index.cjs &
+  node "${node_args[@]}" 8<&- &
 node_pid=$!
-exec 7<&-
 
-if ! open_secret_fd; then
-  echo "web-supervisor: could not prepare the project store secret fd" >&2
-  stop
-  wait "$node_pid" 2>/dev/null
-  exit 2
-fi
 NOEVIA_PROJECT_STORE_PORT="$store_port" NOEVIA_PROJECT_STORE_TOKEN_FD=7 \
-  NOEVIA_START_ID="$start_id" NOEVIA_LEGACY_UPSTREAM="http://127.0.0.1:$legacy" "$bin" &
+  NOEVIA_START_ID="$start_id" NOEVIA_LEGACY_UPSTREAM="http://127.0.0.1:$legacy" "$bin" 7<&8 8<&- &
 front_pid=$!
-exec 7<&-
-unset store_token
+exec 7<&- 8<&-
 
 # Whichever exits first (or a signal) ends the wait.
 wait -n "$node_pid" "$front_pid"
