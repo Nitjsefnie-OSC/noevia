@@ -4548,8 +4548,8 @@ if [ -f "$tree/rs/contracts/http/routes.toml" ]; then
     if ! move_capability "$tree/rs/bins/noevia-server/src/lib.rs" FEATURES store-token-fd features; then
       die "this release's build/web-supervisor.sh passes NOEVIA_PROJECT_STORE_TOKEN_FD, but noevia-rs at $rs_ref lacks store-token-fd in FEATURES; update the paired image / rs pin (sbstndalton/noevia#4174)"
     fi
-    if ! grep -q 'takeTokenFromEnv' "$tree/core/server/project-store-client.cjs" 2>/dev/null; then
-      die "this release's build/web-supervisor.sh passes NOEVIA_PROJECT_STORE_TOKEN_FD, but noevia-core at $(lock_value NOEVIA_CORE_REF) does not read NOEVIA_PROJECT_STORE_TOKEN_FD (missing takeTokenFromEnv in server/project-store-client.cjs); update the paired image / core pin (sbstndalton/noevia#4174)"
+    if ! grep -q 'NOEVIA_PROJECT_STORE_TOKEN_FD' "$tree/core/server/project-store-client.cjs" 2>/dev/null; then
+      die "this release's build/web-supervisor.sh passes NOEVIA_PROJECT_STORE_TOKEN_FD, but noevia-core at $(lock_value NOEVIA_CORE_REF) does not read NOEVIA_PROJECT_STORE_TOKEN_FD in server/project-store-client.cjs; update the paired image / core pin (sbstndalton/noevia#4174)"
     fi
   fi
   # sbstndalton/noevia#1071 slice 2: a front that answers GET /api/chats/{chatId}/history tells a

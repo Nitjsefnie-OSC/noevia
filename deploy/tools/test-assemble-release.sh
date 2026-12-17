@@ -356,9 +356,9 @@ rsum="$( (sha256sum "$work/rs.tgz" 2>/dev/null || shasum -a 256 "$work/rs.tgz") 
 printf 'NOEVIA_RS_REF=%s\nNOEVIA_RS_SHA256=%s\nNOEVIA_WEB_REF=self\nNOEVIA_CORE_REF=self\n' "$rref" "$rsum" > "$repo/release/versions.lock"
 g commit -qam rs-store-token-fd-missing-core; pfd2="$(g rev-parse --short HEAD)"
 PATH="$work/bin:$PATH" bash "$repo/deploy/tools/assemble-release.sh" "$pfd2" "$out" >/dev/null 2>"$work/err"; rc=$?
-check "#4174: supervisor passing NOEVIA_PROJECT_STORE_TOKEN_FD refuses core lacking takeTokenFromEnv" \
-  '[ $rc -ne 0 ] && grep -q "missing takeTokenFromEnv" "$work/err" && [ ! -f "$out/noevia-release-$pfd2.tar.gz" ]'
-printf '%s\n' 'function takeTokenFromEnv() {} module.exports = { takeTokenFromEnv };' > "$w/server/project-store-client.cjs"
+check "#4174: supervisor passing NOEVIA_PROJECT_STORE_TOKEN_FD refuses core lacking NOEVIA_PROJECT_STORE_TOKEN_FD" \
+  '[ $rc -ne 0 ] && grep -q "does not read NOEVIA_PROJECT_STORE_TOKEN_FD" "$work/err" && [ ! -f "$out/noevia-release-$pfd2.tar.gz" ]'
+printf '%s\n' 'function takeTokenFromEnv(env) { return env.NOEVIA_PROJECT_STORE_TOKEN_FD; } module.exports = { takeTokenFromEnv };' > "$w/server/project-store-client.cjs"
 g add -A && g commit -qm rs-store-token-fd-matched; pfd3="$(g rev-parse --short HEAD)"
 PATH="$work/bin:$PATH" bash "$repo/deploy/tools/assemble-release.sh" "$pfd3" "$out" >/dev/null 2>"$work/err"; rc=$?
 check "#4174: matched supervisor + store-token-fd front + takeTokenFromEnv core assembles" \
@@ -1207,7 +1207,7 @@ JS
 printf '%s\n' "    if (require('./rust-web-address.cjs').refuseOwnedRead(req, res, p, json)) return;" >> "$w/server/index.cjs"
 mkdir -p "$rz/bins/noevia-server/src" "$repo/build"
 printf '%s\n' 'pub const FEATURES: &[&str] = &["rust-web-address-read", "store-token-fd"];' > "$rz/bins/noevia-server/src/lib.rs"
-printf '%s\n' 'function takeTokenFromEnv() {} module.exports = { takeTokenFromEnv };' > "$w/server/project-store-client.cjs"
+printf '%s\n' 'function takeTokenFromEnv(env) { return env.NOEVIA_PROJECT_STORE_TOKEN_FD; } module.exports = { takeTokenFromEnv };' > "$w/server/project-store-client.cjs"
 cp "$here/../../build/web-supervisor.sh" "$repo/build/web-supervisor.sh"
 try_routes web-core-only </dev/null
 check "#1071 web-address: core refusal without Rust GETs is refused" 'refused "web-address ownership pairing"'
@@ -1484,7 +1484,7 @@ echo 'pub const FEATURES: &[&str] = &["start-id", "store-token-fd"];' > "$rz/bin
 echo 'fn route() { let op = "/v1/changes/read"; }' > "$rz/bins/noevia-server/src/main.rs"
 cat > "$w/server/project-store-client.cjs" <<'JS'
 const CHAT_MOVE_CLIENT_MARKER = 'noevia-chat-move-client/1';
-function takeTokenFromEnv() {}
+function takeTokenFromEnv(env) { return env.NOEVIA_PROJECT_STORE_TOKEN_FD; }
 module.exports = { CHAT_MOVE_CLIENT_MARKER, takeTokenFromEnv };
 JS
 cat > "$w/server/chat.cjs" <<'JS'
@@ -1533,7 +1533,7 @@ cp "$rz/bins/noevia-server/src/lib.rs" "$work/source-move-features.saved"
 cat > "$w/server/project-store-client.cjs" <<'JS'
 const CHAT_MOVE_CLIENT_MARKER = 'noevia-chat-move-client/1';
 const SOURCE_JOBS_CLIENT_MARKER = 'noevia-source-jobs-client/1';
-function takeTokenFromEnv() {}
+function takeTokenFromEnv(env) { return env.NOEVIA_PROJECT_STORE_TOKEN_FD; }
 function sourceJobsFor(user) { return { user }; }
 module.exports = { CHAT_MOVE_CLIENT_MARKER, SOURCE_JOBS_CLIENT_MARKER, sourceJobsFor };
 JS

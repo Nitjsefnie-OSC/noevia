@@ -209,3 +209,117 @@ fn server_refuses_code_spawn_mode_when_store_secret_exists() {
         "{stderr}"
     );
 }
+
+#[test]
+fn budget_watch_core_bridge_receives_fd_delivered_store_secret() {
+    use std::io::Read;
+
+    let dir = tempfile::tempdir().unwrap_or_else(|e| unreachable!("{e}"));
+    let data_dir = dir.path().join("data");
+    std::fs::create_dir_all(&data_dir).unwrap_or_else(|e| unreachable!("{e}"));
+    for flag in ["--ensure-schema", "--ensure-secrets-key"] {
+        let status = Command::new(env!("CARGO_BIN_EXE_noevia-server"))
+            .arg(flag)
+            .env_clear()
+            .env("UI_DATA_DIR", &data_dir)
+            .status()
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        assert!(status.success(), "{flag} failed: {status}");
+    }
+
+    // Synthetic Core listener on NOEVIA_LEGACY_UPSTREAM: captures the first /internal/models/facts
+    // call from budget_watch's NodeBridge and verifies it carries x-noevia-store-token: <SECRET>.
+    let core_listener =
+        std::net::TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| unreachable!("{e}"));
+    let legacy_port = core_listener
+        .local_addr()
+        .unwrap_or_else(|e| unreachable!("{e}"))
+        .port();
+    core_listener
+        .set_nonblocking(true)
+        .unwrap_or_else(|e| unreachable!("{e}"));
+
+    // Synthetic llama.cpp router listener (only needs a reachable URL so maint.router is Some).
+    let router_listener =
+        std::net::TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| unreachable!("{e}"));
+    let router_port = router_listener
+        .local_addr()
+        .unwrap_or_else(|e| unreachable!("{e}"))
+        .port();
+
+    let ui_port = free_port();
+    let store_port = free_port();
+    let secret_fd = open_secret_pipe(SECRET);
+    let raw_fd = secret_fd.as_raw_fd();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_noevia-server"))
+        .env_clear()
+        .env("UI_HOST", "127.0.0.1")
+        .env("UI_PORT", ui_port.to_string())
+        .env("UI_DATA_DIR", &data_dir)
+        .env(
+            "NOEVIA_LEGACY_UPSTREAM",
+            format!("http://127.0.0.1:{legacy_port}"),
+        )
+        .env("NOEVIA_PROJECT_STORE_PORT", store_port.to_string())
+        .env("NOEVIA_PROJECT_STORE_TOKEN_FD", raw_fd.to_string())
+        .env("NOEVIA_START_ID", START_ID)
+        .env("MODEL_MANAGER_KIND", "llamacpp")
+        .env(
+            "INFERENCE_BASE_URL",
+            format!("http://127.0.0.1:{router_port}"),
+        )
+        .env("INFERENCE_BUDGET_WATCH", "1")
+        .env("INFERENCE_BUDGET_WATCH_INTERVAL_MS", "2000")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    drop(secret_fd);
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut captured_facts_req: Option<String> = None;
+    while Instant::now() < deadline {
+        if let Ok(Some(status)) = child.try_wait() {
+            let out = child
+                .wait_with_output()
+                .unwrap_or_else(|e| unreachable!("{e}"));
+            unreachable!(
+                "noevia-server exited early ({status}): {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        match core_listener.accept() {
+            Ok((mut stream, _)) => {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(buf.get(..n).unwrap_or(&[])).into_owned();
+                let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 14\r\nConnection: close\r\n\r\n{\"budget\":64}\n";
+                let _ = stream.write_all(resp.as_bytes());
+                if req.starts_with("POST /internal/models/facts ") {
+                    captured_facts_req = Some(req);
+                    break;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) => unreachable!("core_listener accept: {e}"),
+        }
+    }
+
+    let _ = child.kill();
+    let _ = child.wait();
+    drop(router_listener);
+
+    let req = captured_facts_req.unwrap_or_else(|| {
+        unreachable!("budget_watch did not call POST /internal/models/facts within 10 s")
+    });
+    let lower = req.to_ascii_lowercase();
+    assert!(
+        lower.contains(&format!("x-noevia-store-token: {SECRET}")),
+        "budget_watch Core bridge request must carry the FD-delivered store secret:\n{req}"
+    );
+}

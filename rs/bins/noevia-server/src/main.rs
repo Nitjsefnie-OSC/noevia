@@ -281,9 +281,21 @@ fn main() -> ExitCode {
 }
 
 async fn server_main(preloaded_store_token: Option<zeroize::Zeroizing<String>>) -> ExitCode {
+    // sbstndalton/noevia#4174: hand every post-boot subsystem (config, budget_watch, etc.) the
+    // preloaded store token via this wrapper rather than raw std::env::var (the env var is never
+    // set under the FD supervisor and was removed above).
+    let env_lookup = |k: &str| {
+        if k == noevia_server::store_token::STORE_TOKEN_ENV {
+            preloaded_store_token
+                .as_ref()
+                .map(|t| t.as_str().to_owned())
+        } else {
+            std::env::var(k).ok()
+        }
+    };
     let config = match Config::from_lookup_with_preloaded(
         |k| std::env::var(k).ok(),
-        preloaded_store_token,
+        preloaded_store_token.clone(),
     ) {
         Ok(c) => c,
         Err(e) => {
@@ -476,9 +488,12 @@ async fn server_main(preloaded_store_token: Option<zeroize::Zeroizing<String>>) 
         println!("{}", noevia_server::chat_grants::STARTUP_LOG);
     }
     // NOEVIA_RUST_CODE_RELAY=1: the Code engine relay's listener (code_relay.rs); never stops the start.
-    let get = |k: &str| std::env::var(k).ok();
-    noevia_server::code_relay::boot(&app, &get, noevia_server::code_relay::interface_addresses)
-        .await;
+    noevia_server::code_relay::boot(
+        &app,
+        &env_lookup,
+        noevia_server::code_relay::interface_addresses,
+    )
+    .await;
     if app.config.browser.refuse {
         println!("{}", noevia_server::browser_routes::REFUSE_STARTUP_LOG);
     }
@@ -514,7 +529,7 @@ async fn server_main(preloaded_store_token: Option<zeroize::Zeroizing<String>>) 
     // rust-budget-watch). Its first reading is one interval from now; it stops with the server.
     let budget_watch = noevia_server::model_maint::budget_watch::spawn(
         &app.config.maint,
-        &|k: &str| std::env::var(k).ok(),
+        &env_lookup,
         stop_rx.clone(),
     );
     let mut stop_wait = stop_rx.clone();
@@ -584,14 +599,13 @@ async fn server_main(preloaded_store_token: Option<zeroize::Zeroizing<String>>) 
     noevia_server::mcp_discovery_backend::warm(&app);
     #[cfg(feature = "rust-storage-reads")]
     let storage_metadata = std::sync::Arc::clone(&app.storage_metadata);
-    let embedding_background =
-        match noevia_server::embedding_background::start(&app, |key| std::env::var(key).ok()) {
-            Ok(worker) => worker,
-            Err(error) => {
-                eprintln!("noevia-server: optional embedding background idle: {error}");
-                None
-            }
-        };
+    let embedding_background = match noevia_server::embedding_background::start(&app, &env_lookup) {
+        Ok(worker) => worker,
+        Err(error) => {
+            eprintln!("noevia-server: optional embedding background idle: {error}");
+            None
+        }
+    };
     // `rust-chat-mirror-v1`: the change-journal consumer and the mirror schedule.
     if let Some(mirror) = noevia_server::chat_mirror::ChatMirror::start(
         std::sync::Arc::clone(&app.config.research),

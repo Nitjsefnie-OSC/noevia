@@ -1073,6 +1073,13 @@ FRONT
     " "$p4174/node-report.json" "$p4174/front-report.txt" "$p4174/front-token.txt"
   '
   rm -rf "$p4174"
+else
+  if [ -n "${CI:-}" ]; then
+    fails=$((fails+1))
+    echo "FAIL - production path (#4174): /proc/self/environ must be readable under CI"
+  else
+    echo "skip - production path (#4174): no readable /proc/self/environ"
+  fi
 fi
 
 echo "passed $passes, failed $fails"
