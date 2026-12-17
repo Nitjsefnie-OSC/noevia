@@ -1,0 +1,55 @@
+r3-01-step1-grid 1280x720 {"sideways":false,"past":[],"nav":{"scrolls":true,"client":542,"full":1041,"bottom":687},"cut":[],"hash":"#/settings/providers"}
+step1 1280x720 {"step":"1","w":392,"cut":[],"cols":2,"tile0":"192x60","sideways":false}
+r3-02-step2-identity 1280x720 {"sideways":false,"past":[],"nav":{"scrolls":true,"client":542,"full":1041,"bottom":687},"cut":[],"hash":"#/settings/providers"}
+step2 1280x720 {"step":"2","w":392,"cut":[],"cols":0,"sideways":false}
+r3-03-step3-manual-ollama 1280x720 {"sideways":false,"past":[],"nav":{"scrolls":true,"client":542,"full":1041,"bottom":687},"cut":[],"hash":"#/settings/providers"}
+step3-manual 1280x720 {"step":"3","w":392,"cut":[],"cols":0,"sideways":false}
+r3-04-step2-gemini 1280x720 {"sideways":false,"past":[],"nav":{"scrolls":true,"client":542,"full":1041,"bottom":687},"cut":[],"hash":"#/settings/providers"}
+r3-05-step3-gemini-choice 1280x720 {"sideways":false,"past":[],"nav":{"scrolls":true,"client":542,"full":1041,"bottom":687},"cut":[],"hash":"#/settings/providers"}
+step3-choice 1280x720 {"step":"3","w":392,"cut":[],"cols":0,"sideways":false}
+r3-06-step3-gemini-manual 1280x720 {"sideways":false,"past":[],"nav":{"scrolls":true,"client":542,"full":1041,"bottom":687},"cut":[],"hash":"#/settings/providers"}
+step3-gemini-manual 1280x720 {"step":"3","w":392,"cut":[],"cols":0,"sideways":false}
+r3-07-step3-claude-signed-in 1280x720 {"sideways":false,"past":[],"nav":{"scrolls":true,"client":542,"full":1041,"bottom":687},"cut":[],"hash":"#/settings/providers"}
+r3-08-step3-custom-connect 1280x720 {"sideways":false,"past":[],"nav":{"scrolls":true,"client":542,"full":1041,"bottom":687},"cut":[],"hash":"#/settings/providers"}
+step3-custom 1280x720 null
+r3-09-signin-started 1280x720 {"sideways":false,"past":[],"nav":{"scrolls":true,"client":542,"full":1041,"bottom":687},"cut":[],"hash":"#/settings/providers"}
+r3-90-light-step1 1280x720 {"sideways":false,"past":[],"nav":{"scrolls":true,"client":542,"full":1041,"bottom":687},"cut":[],"hash":"#/settings/providers"}
+r3-91-light-step3 1280x720 {"sideways":false,"past":[],"nav":{"scrolls":true,"client":542,"full":1041,"bottom":687},"cut":[],"hash":"#/settings/providers"}
+r3-01-step1-grid 1440x900 {"sideways":false,"past":[],"nav":{"scrolls":true,"client":722,"full":1041,"bottom":867},"cut":[],"hash":"#/settings/providers"}
+step1 1440x900 {"step":"1","w":392,"cut":[],"cols":2,"tile0":"192x60","sideways":false}
+r3-02-step2-identity 1440x900 {"sideways":false,"past":[],"nav":{"scrolls":true,"client":722,"full":1041,"bottom":867},"cut":[],"hash":"#/settings/providers"}
+step2 1440x900 {"step":"2","w":392,"cut":[],"cols":0,"sideways":false}
+r3-03-step3-manual-ollama 1440x900 {"sideways":false,"past":[],"nav":{"scrolls":true,"client":722,"full":1041,"bottom":867},"cut":[],"hash":"#/settings/providers"}
+step3-manual 1440x900 {"step":"3","w":392,"cut":[],"cols":0,"sideways":false}
+r3-04-step2-gemini 1440x900 {"sideways":false,"past":[],"nav":{"scrolls":true,"client":722,"full":1041,"bottom":867},"cut":[],"hash":"#/settings/providers"}
+r3-05-step3-gemini-choice 1440x900 {"sideways":false,"past":[],"nav":{"scrolls":true,"client":722,"full":1041,"bottom":867},"cut":[],"hash":"#/settings/providers"}
+step3-choice 1440x900 {"step":"3","w":392,"cut":[],"cols":0,"sideways":false}
+r3-06-step3-gemini-manual 1440x900 {"sideways":false,"past":[],"nav":{"scrolls":true,"client":722,"full":1041,"bottom":867},"cut":[],"hash":"#/settings/providers"}
+step3-gemini-manual 1440x900 {"step":"3","w":392,"cut":[],"cols":0,"sideways":false}
+r3-07-step3-claude-signed-in 1440x900 {"sideways":false,"past":[],"nav":{"scrolls":true,"client":722,"full":1041,"bottom":867},"cut":[],"hash":"#/settings/providers"}
+r3-08-step3-custom-connect 1440x900 {"sideways":false,"past":[],"nav":{"scrolls":true,"client":722,"full":1041,"bottom":867},"cut":[],"hash":"#/settings/providers"}
+step3-custom 1440x900 null
+r3-09-signin-started 1440x900 {"sideways":false,"past":[],"nav":{"scrolls":true,"client":722,"full":1041,"bottom":867},"cut":[],"hash":"#/settings/providers"}
+r3-90-light-step1 1440x900 {"sideways":false,"past":[],"nav":{"scrolls":true,"client":722,"full":1041,"bottom":867},"cut":[],"hash":"#/settings/providers"}
+r3-91-light-step3 1440x900 {"sideways":false,"past":[],"nav":{"scrolls":true,"client":722,"full":1041,"bottom":867},"cut":[],"hash":"#/settings/providers"}
+wizard 390x844 SKIPPED locator.click: Timeout 3000ms exceeded.
+light 390x844 SKIPPED locator.click: Timeout 3000ms exceeded.
+wizard 568x320 SKIPPED locator.click: Timeout 3000ms exceeded.
+light 568x320 SKIPPED locator.click: Timeout 3000ms exceeded.
+r3-01-step1-grid 820x1180 {"sideways":false,"past":[],"nav":{"scrolls":true,"client":886,"full":1341,"bottom":1009},"cut":[],"hash":"#/settings/providers"}
+step1 820x1180 {"step":"1","w":396,"cut":[],"cols":2,"tile0":"194x60","sideways":false}
+r3-02-step2-identity 820x1180 {"sideways":false,"past":[],"nav":{"scrolls":true,"client":886,"full":1341,"bottom":1009},"cut":[],"hash":"#/settings/providers"}
+step2 820x1180 {"step":"2","w":396,"cut":[],"cols":0,"sideways":false}
+r3-03-step3-manual-ollama 820x1180 {"sideways":false,"past":[],"nav":{"scrolls":true,"client":886,"full":1341,"bottom":1069},"cut":[],"hash":"#/settings/providers"}
+step3-manual 820x1180 {"step":"3","w":396,"cut":[],"cols":0,"sideways":false}
+r3-04-step2-gemini 820x1180 {"sideways":false,"past":[],"nav":{"scrolls":true,"client":886,"full":1341,"bottom":1009},"cut":[],"hash":"#/settings/providers"}
+r3-05-step3-gemini-choice 820x1180 {"sideways":false,"past":[],"nav":{"scrolls":true,"client":886,"full":1341,"bottom":1009},"cut":[],"hash":"#/settings/providers"}
+step3-choice 820x1180 {"step":"3","w":396,"cut":[],"cols":0,"sideways":false}
+r3-06-step3-gemini-manual 820x1180 {"sideways":false,"past":[],"nav":{"scrolls":true,"client":886,"full":1341,"bottom":1089},"cut":[],"hash":"#/settings/providers"}
+step3-gemini-manual 820x1180 {"step":"3","w":396,"cut":[],"cols":0,"sideways":false}
+r3-07-step3-claude-signed-in 820x1180 {"sideways":false,"past":[],"nav":{"scrolls":true,"client":886,"full":1341,"bottom":1009},"cut":[],"hash":"#/settings/providers"}
+r3-08-step3-custom-connect 820x1180 {"sideways":false,"past":[],"nav":{"scrolls":true,"client":886,"full":1341,"bottom":1009},"cut":[],"hash":"#/settings/providers"}
+step3-custom 820x1180 null
+r3-09-signin-started 820x1180 {"sideways":false,"past":[],"nav":{"scrolls":true,"client":886,"full":1341,"bottom":1009},"cut":[],"hash":"#/settings/providers"}
+r3-90-light-step1 820x1180 {"sideways":false,"past":[],"nav":{"scrolls":true,"client":886,"full":1341,"bottom":1009},"cut":[],"hash":"#/settings/providers"}
+r3-91-light-step3 820x1180 {"sideways":false,"past":[],"nav":{"scrolls":true,"client":886,"full":1341,"bottom":1089},"cut":[],"hash":"#/settings/providers"}
