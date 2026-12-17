@@ -27,7 +27,7 @@ import '../i18n/projects';
 import { useT } from '../i18n';
 
 const BOX = 'min-h-20 max-h-60 overflow-y-auto rounded-md px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-brand bg-field';
-const SELECT = 'h-control w-full min-w-0 rounded-md bg-field px-2 text-sm text-fg focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50';
+const SELECT = 'h-control max-md:min-h-touch w-full min-w-0 rounded-md bg-field px-2.5 text-sm text-fg focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50';
 
 /** One task as a card: what it is doing, who must answer, the pipeline's evidence, and what it did. The same card the chat shows, in full. */
 /** `onDecide` and `onStop` are absent for an account that may only read: the answer buttons and Stop are then not rendered at all. */
@@ -123,6 +123,8 @@ export function CodeTab({ project, initial, canAct }: { project: Project; initia
   const offered = offeredPreparations(state.promptPreparation);
   const prep = effectivePreparationId(offered, preparation);
   const noRepositories = state.repositories.length === 0;
+  const noHarnesses = state.harnesses.length === 0;
+  const effectiveHarness = state.harnesses.some((h) => h.id === harness) ? harness : (state.harnesses[0]?.id ?? '');
   const toggle = (a: CodeAction) => setCapabilities((list) => (list.includes(a) ? list.filter((x) => x !== a) : [...list, a]));
   const decide = (task: CodeTask, decision: 'approve' | 'approve_all' | 'deny', approvalId: string) => {
     // The click carries the card that was on screen; if the task has moved on to another question, refresh instead of answering the wrong one.
@@ -131,8 +133,8 @@ export function CodeTab({ project, initial, canAct }: { project: Project; initia
     if (isDecisionStale(current, approvalId)) { setActionError(staleDecision()); void load(); return; }
     void act(`decide:${task.id}`, () => decideTask(project.id, task.id, approvalId, decision), () => decisionFailed());
   };
-  const start = () => !canAct ? Promise.resolve() : act('start', () => startTask(project.id, {
-    repository, prompt, capabilities: capabilities.filter((a) => online || !needsNetwork(a)), harness, promptPreparation: prep,
+  const start = () => (!canAct || noHarnesses || !effectiveHarness) ? Promise.resolve() : act('start', () => startTask(project.id, {
+    repository, prompt, capabilities: capabilities.filter((a) => online || !needsNetwork(a)), harness: effectiveHarness, promptPreparation: prep,
     ...(prep === PLANNER_PREPARATION && reviewPlan ? { approvePlan: true } : {}), domains: domainList(domains),
   }), startFailure, () => setPrompt(''));
   const stop = (task: CodeTask) => { setStopping(null); void act(`cancel:${task.id}`, () => cancelTask(project.id, task.id), (e) => plainError(e, cancelFailed())); };
@@ -146,6 +148,12 @@ export function CodeTab({ project, initial, canAct }: { project: Project; initia
         <CardHeader><CardTitle>{t('projects.code.title')}</CardTitle></CardHeader>
         {canAct && <p className="text-sm text-fg-muted">{t('projects.code.intro')}</p>}
         {noRepositories && <p role="status" className="text-sm text-fg-muted">{t('projects.code.noRepos')} <span className="text-xs text-fg-subtle">{t('projects.code.technical')} <code>CODE_REPOS</code></span></p>}
+        {noHarnesses && (
+          <p role="status" className="text-sm text-fg-muted">
+            {t('projects.code.noHarnessHint')}{' '}
+            <a href="#/settings/agent-providers" className="underline underline-offset-2 text-fg hover:text-brand">{t('projects.code.openSettings')}</a>
+          </p>
+        )}
         {error && <p role="alert" className="text-sm text-danger">{error}</p>}
         {!canAct && !noRepositories && <p className="text-sm"><span className="text-fg-muted">{t('projects.code.repository')}</span> {state.repositories.map((r) => r.id).join(', ')}</p>}
         {!canAct && <p className="text-sm text-fg-muted">{t('projects.code.onlyAdminActs')}</p>}
@@ -156,23 +164,26 @@ export function CodeTab({ project, initial, canAct }: { project: Project; initia
           </select>
         </label>
         <div className="grid min-w-0 gap-3 sm:grid-cols-2">
-          {state.harnesses.length > 1
-            ? <label className="flex min-w-0 flex-col gap-1 text-sm">{t('projects.code.assistant')}
-                <select value={harness} disabled={running || !!busy} onChange={(e) => setHarness(e.target.value)} aria-label={t('projects.code.assistant')} className={SELECT}>{state.harnesses.map((h) => <option key={h.id} value={h.id}>{harnessLabel(h)}</option>)}</select>
-              </label>
-            : (() => {
-                const single = state.harnesses[0] ? harnessLabel(state.harnesses[0]) : '';
-                if (single && single === t('projects.code.assistant')) return <p className="text-sm text-fg-subtle">{single}</p>;
-                return <p className="text-sm"><span className="text-fg-subtle">{t('projects.code.assistantColon')} </span>{single || t('projects.code.noHarness')}</p>;
-              })()}
+          {noHarnesses ? (
+            <div className="flex min-w-0 flex-col gap-1 text-sm">
+              <span>{t('projects.code.assistant')}</span>
+              <p role="status" data-no-harness="" className="flex h-control max-md:min-h-touch items-center rounded-md bg-field px-2.5 text-sm text-fg-muted">{t('projects.code.noHarness')}</p>
+            </div>
+          ) : (
+            <label className="flex min-w-0 flex-col gap-1 text-sm">{t('projects.code.assistant')}
+              <select value={effectiveHarness} disabled={running || !!busy} onChange={(e) => setHarness(e.target.value)} aria-label={t('projects.code.assistant')} className={SELECT}>
+                {state.harnesses.map((h) => <option key={h.id} value={h.id}>{harnessLabel(h)}</option>)}
+              </select>
+            </label>
+          )}
           {offered.length > 0 && (
             <div className="flex min-w-0 flex-col gap-1 text-sm">
               <label className="flex min-w-0 flex-col gap-1">{t('projects.code.prepares')}
-                <select value={prep} disabled={running || !!busy} onChange={(e) => setPreparation(e.target.value)} aria-label={t('projects.code.prepares')} className={SELECT}>{offered.map((m) => <option key={m.id} value={m.id}>{prepWords(m).label}</option>)}</select>
+                <select value={prep} disabled={noHarnesses || running || !!busy} onChange={(e) => setPreparation(e.target.value)} aria-label={t('projects.code.prepares')} className={SELECT}>{offered.map((m) => <option key={m.id} value={m.id}>{prepWords(m).label}</option>)}</select>
               </label>
               <p className="text-xs text-fg-subtle">{prepWords(state.promptPreparation.find((m) => m.id === prep)).reason}</p>
               {prep === PLANNER_PREPARATION && (
-                <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={reviewPlan} disabled={running || !!busy} onChange={(e) => setReviewPlan(e.target.checked)} className="size-4 accent-brand" /> {t('projects.code.readPlan')}</label>
+                <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={reviewPlan} disabled={noHarnesses || running || !!busy} onChange={(e) => setReviewPlan(e.target.checked)} className="size-4 accent-brand" /> {t('projects.code.readPlan')}</label>
               )}
             </div>
           )}
@@ -182,7 +193,7 @@ export function CodeTab({ project, initial, canAct }: { project: Project; initia
           {!state.sandboxed && <> <span className="text-fg-subtle">{t('projects.code.technical')} <code>CODE_HARNESS_ENDPOINT</code></span></>}
         </p>
         <label className="flex flex-col gap-1 text-sm">{t('projects.code.whatShould')}
-          <Textarea value={prompt} maxLength={8000} rows={3} disabled={noRepositories || running || !!busy} onChange={(e) => setPrompt(e.target.value)} aria-label={t('projects.code.whatAria')} className={BOX} placeholder={t('projects.code.whatPlaceholder')} />
+          <Textarea value={prompt} maxLength={8000} rows={3} disabled={noRepositories || noHarnesses || running || !!busy} onChange={(e) => setPrompt(e.target.value)} aria-label={t('projects.code.whatAria')} className={BOX} placeholder={t('projects.code.whatPlaceholder')} />
         </label>
         <fieldset className="flex flex-col gap-1.5 rounded-md p-3 bg-field">
           <legend className="px-1 text-sm font-medium">{t('projects.code.mayDo')}</legend>
@@ -192,7 +203,7 @@ export function CodeTab({ project, initial, canAct }: { project: Project; initia
               const unavailable = !online && needsNetwork(a);
               return (
                 <label key={a} className={`flex min-w-0 items-center gap-2 text-sm ${unavailable ? 'text-fg-subtle' : ''}`}>
-                  <input type="checkbox" className="size-4 accent-brand" checked={!unavailable && capabilities.includes(a)} disabled={unavailable || running || !!busy} onChange={() => toggle(a)} />
+                  <input type="checkbox" className="size-4 accent-brand" checked={!unavailable && capabilities.includes(a)} disabled={unavailable || noHarnesses || running || !!busy} onChange={() => toggle(a)} />
                   <span className="min-w-0 break-words">{KNOWN_ACTIONS.has(a) ? actionLabel(a) : actionName(a)}</span>
                 </label>
               );
@@ -202,12 +213,12 @@ export function CodeTab({ project, initial, canAct }: { project: Project; initia
         </fieldset>
         {needsDomains(state, capabilities) && (
           <label className="flex flex-col gap-1 text-sm">{t('projects.code.sites')}
-            <Input value={domains} disabled={running || !!busy} onChange={(e) => setDomains(e.target.value)} placeholder="registry.npmjs.org, pypi.org" aria-label={t('projects.code.sites')} />
+            <Input value={domains} disabled={noHarnesses || running || !!busy} onChange={(e) => setDomains(e.target.value)} placeholder="registry.npmjs.org, pypi.org" aria-label={t('projects.code.sites')} />
             <span className="text-xs text-fg-subtle">{t('projects.code.sitesHint')}</span>
           </label>
         )}
         <div className="flex flex-wrap gap-2">
-          <Button variant="brand" disabled={!prompt.trim() || !repository || running || !!busy} onClick={() => void start()}>{busy === 'start' ? t('projects.code.starting') : t('projects.code.startTask')}</Button>
+          <Button variant="brand" disabled={!prompt.trim() || !repository || noHarnesses || !effectiveHarness || running || !!busy} onClick={() => void start()}>{busy === 'start' ? t('projects.code.starting') : t('projects.code.startTask')}</Button>
         </div>
         {running && <p role="status" className="text-xs text-fg-subtle">{t('projects.code.onePerProject')}</p>}
         </>}

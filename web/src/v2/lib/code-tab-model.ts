@@ -86,7 +86,14 @@ export function prepWords(mode: Pick<PreparationMode, 'id' | 'label' | 'reason'>
   if (mode.id === 'planner') return { label: t('projects.code.prepPlanner'), reason: t('projects.code.prepPlannerWhy') };
   return { label: plainError(new Error(mode.label), mode.id), reason: plainError(new Error(mode.reason), '') };
 }
-export const harnessLabel = (h: { id: string; label: string }): string => (h.id === 'pi' ? t('projects.code.assistant') : plainError(new Error(h.label), t('projects.code.assistant')));
+const SAFE_HARNESS_LABEL = /^[^\r\n\t]{1,80}$/;
+export function harnessLabel(h: { id: string; label?: string }): string {
+  if (h.id === 'pi') return t('projects.code.assistantDefault');
+  const raw = (h.label ?? '').trim();
+  if (raw && SAFE_HARNESS_LABEL.test(raw) && !/\/api\/|^HTTP \d|^\w*Error:/i.test(raw)) return raw;
+  const id = (h.id ?? '').trim();
+  return id && SAFE_HARNESS_LABEL.test(id) ? id : t('projects.code.assistantDefault');
+}
 
 export const startFailed = (): string => t('projects.code.startFailed');
 export const readFailed = (): string => t('projects.code.readFailed');
