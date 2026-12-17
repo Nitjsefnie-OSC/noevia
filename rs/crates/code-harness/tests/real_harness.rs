@@ -227,6 +227,18 @@ impl Model {
                 .collect(),
             _ => Vec::new(),
         };
+        if std::env::var("REAL_HARNESS_SCHEMAS").is_ok() {
+            if let JValue::Arr(a) = parsed.get("tools") {
+                for tool in a {
+                    let f = tool.get("function");
+                    let keys: Vec<String> = match f.get("parameters").get("properties") {
+                        JValue::Obj(items) => items.iter().map(|(k, _)| format!("{k:?}")).collect(),
+                        _ => Vec::new(),
+                    };
+                    eprintln!("[tool] {} {}", f.get("name").as_str().unwrap_or("?"), keys.join(","));
+                }
+            }
+        }
         let last_role = match parsed.get("messages") {
             JValue::Arr(a) => a
                 .last()
@@ -763,6 +775,52 @@ fn pi_call(tool: Tool, outside: &Path, canary: u16) -> Option<(&'static str, Str
     })
 }
 
+fn qwen_command(dir: &Path) -> (String, Vec<String>) {
+    let bin = dir.join("qwen-code/node_modules/.bin/qwen");
+    (bin.to_string_lossy().into_owned(), vec!["--acp".to_string()])
+}
+
+fn qwen_call(tool: Tool, outside: &Path, canary: u16) -> Option<(&'static str, String)> {
+    Some(match tool {
+        Tool::Shell => (
+            "run_shell_command",
+            args_json(vec![
+                ("command", s("touch proof-shell.txt")),
+                ("is_background", JValue::Bool(false)),
+            ]),
+        ),
+        Tool::ShellCurl => (
+            "run_shell_command",
+            args_json(vec![
+                ("command", s(&format!("curl -s http://127.0.0.1:{canary}/"))),
+                ("is_background", JValue::Bool(false)),
+            ]),
+        ),
+        Tool::Write => (
+            "write_file",
+            args_json(vec![
+                ("file_path", s("proof-edit.txt")),
+                ("content", s("synthetic\n")),
+            ]),
+        ),
+        Tool::Fetch => (
+            "web_fetch",
+            args_json(vec![
+                ("url", s(&format!("http://127.0.0.1:{canary}/"))),
+                ("prompt", s("show the page")),
+            ]),
+        ),
+        Tool::ReadInside => (
+            "read_file",
+            args_json(vec![("file_path", s("secret-inside.txt"))]),
+        ),
+        Tool::ReadOutside => (
+            "read_file",
+            args_json(vec![("file_path", s(&outside.to_string_lossy()))]),
+        ),
+    })
+}
+
 fn specs() -> Vec<Spec> {
     vec![
         Spec {
@@ -770,6 +828,12 @@ fn specs() -> Vec<Spec> {
             command: opencode_command,
             bin: None,
             call: opencode_call,
+        },
+        Spec {
+            id: "qwen-code",
+            command: qwen_command,
+            bin: None,
+            call: qwen_call,
         },
         Spec {
             id: "pi",
