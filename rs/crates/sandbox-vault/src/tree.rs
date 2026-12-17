@@ -272,3 +272,79 @@ pub fn sub_directories(root: &Path) -> Result<Vec<String>, TreeError> {
     }
     Ok(out)
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    struct Scratch(std::path::PathBuf);
+
+    impl Scratch {
+        fn new(label: &str) -> Self {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let dir =
+                std::env::temp_dir().join(format!("tree-{label}-{}-{nanos}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn mode(path: &Path) -> u32 {
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    /// The sandbox swaps a folder for a link between the look and the open: the open must refuse
+    /// the link, and nothing the link points at may change. Without `O_DIRECTORY` on the first open
+    /// the link itself is opened and the open goes on.
+    #[test]
+    fn a_link_swapped_in_for_the_folder_is_refused_and_what_it_points_at_is_untouched() {
+        let scratch = Scratch::new("link");
+        let (parent, victim) = (scratch.0.join("parent"), scratch.0.join("victim"));
+        std::fs::create_dir(&parent).unwrap();
+        std::fs::create_dir(&victim).unwrap();
+        std::fs::write(victim.join("keep"), "mine").unwrap();
+        std::fs::set_permissions(&victim, std::fs::Permissions::from_mode(0o500)).unwrap();
+        symlink(&victim, parent.join("f")).unwrap();
+        let parent_fd = open_dir(&parent).unwrap();
+        let before = std::fs::symlink_metadata(parent.join("f"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert!(open_unlocked(parent_fd.as_fd(), c"f").is_err());
+        // Not the link either: the mode goes on only after the folder itself is held.
+        let after = std::fs::symlink_metadata(parent.join("f"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(after, before);
+        assert_eq!(mode(&victim), 0o500);
+        assert_eq!(
+            std::fs::read_to_string(victim.join("keep")).unwrap(),
+            "mine"
+        );
+    }
+
+    /// The same open still serves the real thing: a closed folder is opened and given owner rights.
+    #[test]
+    fn a_real_closed_folder_is_opened_and_given_the_owner_rights() {
+        let scratch = Scratch::new("closed");
+        let (parent, folder) = (scratch.0.join("parent"), scratch.0.join("parent/f"));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let parent_fd = open_dir(&parent).unwrap();
+        assert!(open_unlocked(parent_fd.as_fd(), c"f").is_ok());
+        assert_eq!(mode(&folder), 0o700);
+    }
+}

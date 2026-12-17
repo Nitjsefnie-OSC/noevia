@@ -780,7 +780,14 @@ impl Vault {
         if !matches!(same, Ok(true)) {
             // The names the other way round, so the agent's folder is again the one moved aside.
             let (aside, park) = (self.beside("old", tool)?, self.beside("new", tool)?);
-            exchange(&target, spare, &aside, &park)?;
+            if let Err(error) = exchange(&target, spare, &aside, &park) {
+                // The agent's folder is still under the spare name. Keep it in the vault now, not
+                // at the keeper's next start; if that fails too it stays where it is.
+                if let Some(name) = spare.file_name().and_then(|n| n.to_str()) {
+                    let _ = self.set_aside(name, spare);
+                }
+                return Err(error);
+            }
         }
         let _ = tree::remove(spare);
         same
@@ -1369,6 +1376,39 @@ mod tests {
         assert_eq!(names(&dir.0.join("tools")), ["t"]);
         assert_eq!(names(&dir.0.join("tools/t")), ["b"]);
         assert_eq!(mode(&dir.0.join("tools/t")), 0o750);
+    }
+
+    #[test]
+    fn a_swap_back_that_fails_keeps_the_agents_folder_in_the_vault() {
+        let (dir, vault, tree) = saved("swapback");
+        let tools = dir.0.join("tools");
+        let source = dir.0.join("source");
+        folder(&source, "b", "new");
+        // The agent edits after the caller compared, so the swap has to be undone, and the undo
+        // (three renames, forced here) fails after the agent's folder was moved out of the way.
+        fs::write(tools.join("t/a"), "mine").unwrap();
+        let target = tools.join("t");
+        hook(move |point, at| match point {
+            "exchange" => at == target,
+            "first-move" => {
+                let _ = tree::remove(&target);
+                false
+            }
+            _ => false,
+        });
+        assert!(vault.replace("t", &source, &tree).is_err());
+        assert!(
+            names(&tools).iter().all(|n| !n.starts_with(LEFTOVER)),
+            "{:?}",
+            names(&tools)
+        );
+        let kept = dir.0.join("vault/leftovers");
+        let entries = names(&kept);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            fs::read_to_string(kept.join(&entries[0]).join("a")).unwrap(),
+            "mine"
+        );
     }
 
     #[test]
