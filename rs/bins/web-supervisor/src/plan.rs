@@ -13,14 +13,54 @@ pub struct ChildSpec {
 }
 
 /// The per-start project store secret (#4174): passed to each child over a private read-only
-/// file descriptor (never an environment variable), and redacted in Debug output.
-#[derive(Clone, PartialEq, Eq)]
+/// file descriptor (never an environment variable), and redacted in Debug output. It is wiped from
+/// memory when dropped (`supervise` takes it out of the `Launch`, writes both pipes and drops it), so
+/// the long-lived supervisor holds no copy once the children have been handed theirs.
+#[derive(PartialEq, Eq)]
 pub struct StoreToken(String);
 
 impl StoreToken {
+    pub(crate) fn new(token: String) -> Self {
+        Self(token)
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+impl Drop for StoreToken {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.0);
+    }
+}
+
+/// What Core (Node) is always started with. `--disable-sigusr1`: without it any same-uid process can
+/// `kill -USR1` Core, Node then opens the inspector on 127.0.0.1:9229, and `Runtime.evaluate` runs
+/// arbitrary code inside Core (its secrets, its tools). With it, Node installs no SIGUSR1 handler.
+/// Needs Node 22.14 or newer (the image pins 22.x).
+pub const NODE_HARDENING_ARGS: &[&str] = &["--disable-sigusr1"];
+
+/// Flags (as prefixes, after `_` is read as `-`, as Node reads them) that open a way into Core's memory
+/// or write it to disk: the inspector, heap snapshots, diagnostic reports and their directory.
+const FORBIDDEN_NODE_FLAGS: &[&str] = &[
+    "--inspect",
+    "--debug-port",
+    "--heapsnapshot",
+    "--report-",
+    "--diagnostic-dir",
+];
+
+/// The first forbidden Node flag in `text` (a `NODE_OPTIONS` value or an argv joined by spaces).
+pub fn forbidden_node_flag(text: &str) -> Option<String> {
+    for raw in text.split_whitespace() {
+        let token = raw.trim_matches(|c| c == '"' || c == '\'');
+        let name = token.split('=').next().unwrap_or_default().replace('_', "-");
+        if FORBIDDEN_NODE_FLAGS.iter().any(|p| name.starts_with(p)) {
+            return Some(name);
+        }
+    }
+    None
 }
 
 impl std::fmt::Debug for StoreToken {
@@ -29,15 +69,16 @@ impl std::fmt::Debug for StoreToken {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Launch {
     pub node: ChildSpec,
     pub front: ChildSpec,
     pub legacy_port: u32,
     pub store_port: u32,
     /// Per-start project store secret handed to each child over NOEVIA_PROJECT_STORE_TOKEN_FD
-    /// instead of the environment (#4174).
-    pub store_token: StoreToken,
+    /// instead of the environment (#4174). `supervise` takes it out (leaving `None`) and wipes it as
+    /// soon as both pipes are written.
+    pub store_token: Option<StoreToken>,
     /// Notes printed before the launch (stderr).
     pub warnings: Vec<String>,
 }
@@ -80,6 +121,23 @@ pub fn plan(
     store_token: &[u8],
     start_id: &[u8],
 ) -> Result<Launch, Refusal> {
+    // Core must not be started with a way into its own memory (see NODE_HARDENING_ARGS): the flags may
+    // not arrive through NODE_OPTIONS (the supervisor passes the environment on) or Core's argv.
+    let node_args: Vec<String> = NODE_HARDENING_ARGS
+        .iter()
+        .map(|a| (*a).to_owned())
+        .chain(std::iter::once("server/index.cjs".to_owned()))
+        .collect();
+    for (what, text) in [
+        ("NODE_OPTIONS", env.get("NODE_OPTIONS").to_owned()),
+        ("Core's arguments", node_args.join(" ")),
+    ] {
+        if let Some(flag) = forbidden_node_flag(&text) {
+            return Err(Refusal(format!(
+                "web-supervisor: {what} carries {flag}: the inspector, heap snapshots and diagnostic reports open a way into Core's memory; refusing to start"
+            )));
+        }
+    }
     let (_, port) = ui_port(env)?;
     let legacy = port + 1000;
     // The project store (#1264): permanent, at UI_PORT+2000, with a secret for this start.
@@ -181,7 +239,7 @@ pub fn plan(
     Ok(Launch {
         node: ChildSpec {
             program: "node".to_owned(),
-            args: vec!["server/index.cjs".to_owned()],
+            args: node_args,
             set: node_set,
         },
         front: ChildSpec {
@@ -191,7 +249,7 @@ pub fn plan(
         },
         legacy_port: legacy,
         store_port,
-        store_token: StoreToken(token),
+        store_token: Some(StoreToken::new(token)),
         warnings,
     })
 }
@@ -247,14 +305,15 @@ mod tests {
             None,
             "the store secret must never be placed in child env"
         );
-        assert_eq!(l.store_token.as_str().len(), 64);
-        assert!(!format!("{l:?}").contains(l.store_token.as_str()));
+        let token = l.store_token.as_ref().unwrap().as_str().to_owned();
+        assert_eq!(token.len(), 64);
+        assert!(!format!("{l:?}").contains(&token));
         assert_eq!(
             get(&l.node.set, "NOEVIA_START_ID"),
             Some("01010101010101010101010101010101")
         );
         assert!(l.warnings.is_empty());
-        assert_eq!(l.node.args, vec!["server/index.cjs"]);
+        assert_eq!(l.node.args, vec!["--disable-sigusr1", "server/index.cjs"]);
     }
 
     #[test]
@@ -396,5 +455,47 @@ mod tests {
             err.contains("NOEVIA_ALLOW_UNSAFE_CODE_SPAWN must be"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn core_starts_with_sigusr1_disabled_and_no_flag_can_reopen_a_way_in() {
+        let l = plan(&Env::default(), "/bin/front", &paired(), &[0xab; 32], &[0x01; 16]).unwrap();
+        assert_eq!(l.node.args.first().map(String::as_str), Some("--disable-sigusr1"));
+        assert_eq!(l.node.args.last().map(String::as_str), Some("server/index.cjs"));
+        for bad in [
+            "--inspect",
+            "--inspect=0.0.0.0:9229",
+            "--inspect-brk=9230",
+            "--inspect_port=9231",
+            "--debug-port=9229",
+            "--heapsnapshot-signal=SIGUSR2",
+            "--heapsnapshot-near-heap-limit=3",
+            "--report-on-signal",
+            "--report-signal=SIGUSR2",
+            "--report-uncaught-exception",
+            "--report_dir=/tmp",
+            "--diagnostic-dir=/tmp/d",
+            "--max-old-space-size=100 --inspect",
+            "\"--inspect=0\"",
+        ] {
+            let env = Env::from_pairs([("NODE_OPTIONS", bad)]);
+            let err = plan(&env, "/bin/front", &paired(), &[0xab; 32], &[0x01; 16]).unwrap_err().0;
+            assert!(err.contains("NODE_OPTIONS carries --"), "{bad}: {err}");
+            assert!(err.contains("refusing to start"), "{err}");
+        }
+        for fine in ["", "--max-old-space-size=4096", "--no-warnings --enable-source-maps", "--require=./x.cjs"] {
+            let env = Env::from_pairs([("NODE_OPTIONS", fine)]);
+            assert!(plan(&env, "/bin/front", &paired(), &[0xab; 32], &[0x01; 16]).is_ok(), "{fine}");
+        }
+        assert_eq!(forbidden_node_flag("--reporter=x --heap-prof"), None);
+        assert_eq!(forbidden_node_flag("--max-old-space-size=1 --report-dir=/x").as_deref(), Some("--report-dir"));
+    }
+
+    #[test]
+    fn the_token_is_wiped_when_the_token_is_dropped() {
+        let mut token = StoreToken::new("aa".repeat(32));
+        assert_eq!(token.as_str().len(), 64);
+        zeroize::Zeroize::zeroize(&mut token.0);
+        assert!(token.as_str().is_empty(), "the same wipe Drop runs");
     }
 }

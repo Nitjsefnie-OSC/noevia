@@ -17,6 +17,13 @@ fn write_exec(path: &Path, body: &str) {
 
 /// A Core directory with stub `node` (on PATH) and front; each child logs its environment and
 /// lives until its die file appears or it is signalled.
+/// True when this test process is root (root with CAP_SYS_PTRACE is not refused by a non-dumpable target).
+#[cfg(target_os = "linux")]
+fn running_as_root() -> bool {
+    use std::os::unix::fs::MetadataExt;
+    fs::metadata("/proc/self").map(|m| m.uid() == 0).unwrap_or(false)
+}
+
 fn work() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap_or_else(|e| unreachable!("{e}"));
     let d = dir.path();
@@ -31,7 +38,7 @@ if [ -n "${{NOEVIA_PROJECT_STORE_TOKEN_FD:-}}" ]; then
   IFS= read -r -u "$NOEVIA_PROJECT_STORE_TOKEN_FD" stok || true
   exec {{NOEVIA_PROJECT_STORE_TOKEN_FD}}<&- 2>/dev/null || true
 fi
-echo "{name} UI_HOST=${{UI_HOST:-}} UI_PORT=${{UI_PORT:-}} UPSTREAM=${{NOEVIA_LEGACY_UPSTREAM:-}} SPORT=${{NOEVIA_PROJECT_STORE_PORT:-}} TOKENV=${{NOEVIA_PROJECT_STORE_TOKEN-unset}} TOK=${{#stok}} START=${{#NOEVIA_START_ID}} KCONF=${{NOEVIA_FRONT_CLIENT_IP-unset}} RETIRED=${{NOEVIA_RUST_AUTH-unset}}" >> "{log}"
+echo "{name} UI_HOST=${{UI_HOST:-}} UI_PORT=${{UI_PORT:-}} UPSTREAM=${{NOEVIA_LEGACY_UPSTREAM:-}} SPORT=${{NOEVIA_PROJECT_STORE_PORT:-}} TOKENV=${{NOEVIA_PROJECT_STORE_TOKEN-unset}} TOK=${{#stok}} START=${{#NOEVIA_START_ID}} KCONF=${{NOEVIA_FRONT_CLIENT_IP-unset}} RETIRED=${{NOEVIA_RUST_AUTH-unset}} PCORE=$(awk '/Max core file size/{{print $5"/"$6}}' /proc/$PPID/limits 2>/dev/null) CCORE=$(ulimit -c) PENV=$([ -r /proc/$PPID/environ ] && echo readable || echo denied) NODEARGS=${{*:-}}" >> "{log}"
 trap 'echo "{name} TERM" >> "{log}"; exit 0' TERM
 for _ in $(seq 1 400); do [ -f "{die}" ] && exit 3; sleep 0.05; done
 "#,
@@ -92,8 +99,12 @@ fn check_prints_the_plan_without_secrets_and_starts_nothing() {
     );
     assert!(stdout.contains("pair ok"));
     assert!(stdout.contains(
-        "node node server/index.cjs UI_HOST=127.0.0.1 UI_PORT=9021 NOEVIA_FRONT_CLIENT_IP=1"
+        "node node --disable-sigusr1 server/index.cjs UI_HOST=127.0.0.1 UI_PORT=9021 NOEVIA_FRONT_CLIENT_IP=1"
     ));
+    // The kernel's own answer, read back by --check, not an assumption.
+    assert!(stdout.contains("web-supervisor: memory: RLIMIT_CORE=0/0"), "{stdout}");
+    #[cfg(target_os = "linux")]
+    assert!(stdout.contains("dumpable=0"), "{stdout}");
     assert!(stdout.contains("NOEVIA_LEGACY_UPSTREAM=http://127.0.0.1:9021"));
     assert!(stdout.contains("NOEVIA_PROJECT_STORE_PORT=10021"));
     assert!(
@@ -127,6 +138,26 @@ fn refusals_exit_2_before_anything_starts() {
             "lacks the front route feature(s): rust-chatgpt-status",
         ),
         ("UI_PORT", "64536", "leaves no room for the legacy port"),
+        (
+            "NODE_OPTIONS",
+            "--max-old-space-size=100 --inspect=0.0.0.0:9229",
+            "NODE_OPTIONS carries --inspect",
+        ),
+        (
+            "NODE_OPTIONS",
+            "--report-on-signal",
+            "NODE_OPTIONS carries --report-on-signal",
+        ),
+        (
+            "NODE_OPTIONS",
+            "--heapsnapshot-signal=SIGUSR2",
+            "NODE_OPTIONS carries --heapsnapshot-signal",
+        ),
+        (
+            "NODE_OPTIONS",
+            "--diagnostic-dir=/tmp/d",
+            "NODE_OPTIONS carries --diagnostic-dir",
+        ),
         (
             "STUB_FEATURES",
             "code-net-guard rust-auth client-address-header rust-chatgpt-status rust-storage-reads rust-storage-browse rust-export rust-free-chats rust-usage rust-stats rust-routing-default rust-sampling-settings rust-reasoning-settings rust-routing-mode rust-projects rust-project-chats rust-project-writes project-store",
@@ -353,11 +384,20 @@ printf '%s' "$stok" > "{tok}"
         "parent /proc/<pid>/environ must be readable and contain sentinel:
 {probe}"
     );
-    assert!(
-        sup_sec.contains("NOEVIA_TEST_SENTINEL=sentinel-4174-readable"),
-        "supervisor /proc/<pid>/environ must be readable and contain sentinel:
+    // The supervisor itself is not dumpable (it holds the secrets longest), so a same-uid reader is refused its
+    // `/proc/<pid>/environ`. Root with CAP_SYS_PTRACE is not refused, so the refusal is only asserted when the
+    // test does not run as root (the parent section above stays the non-vacuous proof that environ is readable
+    // for a dumpable process).
+    #[cfg(target_os = "linux")]
+    if !running_as_root() {
+        assert!(
+            !sup_sec.contains("NOEVIA_TEST_SENTINEL"),
+            "a non-dumpable supervisor must refuse a same-uid read of /proc/<pid>/environ:
 {probe}"
-    );
+        );
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = sup_sec;
     assert!(
         !probe.contains(&front_tok),
         "store secret must never be readable by child process via env, /proc/*/environ, or /proc/*/fd:\n{probe}"
@@ -374,4 +414,59 @@ printf '%s' "$stok" > "{tok}"
         !probe.contains("NOEVIA_PROJECT_STORE_TOKEN="),
         "NOEVIA_PROJECT_STORE_TOKEN env var must not exist anywhere in /proc/*/environ:\n{probe}"
     );
+}
+
+/// The supervisor is the longest-lived holder of the secrets it hands out. Read from a child (a same-uid
+/// process, as any Code or helper process would be): its core limit is 0, it is not dumpable (a same-uid reader
+/// is refused `/proc/<pid>/environ`), and Core's limit is inherited. Linux only (needs /proc).
+#[cfg(target_os = "linux")]
+#[test]
+fn the_supervisor_is_not_dumpable_has_no_core_limit_and_core_inherits_the_limit() {
+    let w = work();
+    let child = supervisor(w.path())
+        .spawn()
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    assert!(
+        wait_for(w.path(), "front UI_HOST") && wait_for(w.path(), "node UI_HOST"),
+        "{}",
+        log(w.path())
+    );
+    let l = log(w.path());
+    for who in ["node", "front"] {
+        let line = l
+            .lines()
+            .find(|line| line.starts_with(&format!("{who} UI_HOST")))
+            .unwrap_or_else(|| unreachable!("{who}: {l}"));
+        assert!(line.contains(" PCORE=0/0 "), "the supervisor's limit, read from /proc by {who}: {line}");
+        assert!(line.contains(" CCORE=0 "), "{who} inherits RLIMIT_CORE 0: {line}");
+        if !running_as_root() {
+            assert!(line.contains(" PENV=denied "), "a same-uid {who} cannot read the supervisor's environ: {line}");
+        }
+    }
+    fs::write(w.path().join("die-front"), "").unwrap_or_else(|e| unreachable!("{e}"));
+    let _ = child.wait_with_output();
+}
+
+/// Core is started with --disable-sigusr1 first and its script last, and with nothing from the environment
+/// added to its arguments.
+#[test]
+fn core_is_started_with_sigusr1_disabled() {
+    let w = work();
+    let child = supervisor(w.path())
+        .env("NODE_OPTIONS", "--max-old-space-size=4096")
+        .spawn()
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    assert!(
+        wait_for(w.path(), "front UI_HOST") && wait_for(w.path(), "node UI_HOST"),
+        "{}",
+        log(w.path())
+    );
+    let l = log(w.path());
+    let node = l
+        .lines()
+        .find(|line| line.starts_with("node UI_HOST"))
+        .unwrap_or_else(|| unreachable!("{l}"));
+    assert!(node.ends_with("NODEARGS=--disable-sigusr1 server/index.cjs"), "{node}");
+    fs::write(w.path().join("die-front"), "").unwrap_or_else(|e| unreachable!("{e}"));
+    let _ = child.wait_with_output();
 }

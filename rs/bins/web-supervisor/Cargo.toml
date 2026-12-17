@@ -15,7 +15,8 @@ name = "noevia-web-supervisor"
 path = "src/main.rs"
 
 [dependencies]
-nix = { version = "0.30", features = ["signal", "process", "fs"] }
+nix = { version = "0.30", features = ["signal", "process", "fs", "resource"] }
+zeroize = { version = "=1.9.1", default-features = false, features = ["alloc"] }
 tokio = { version = "1", features = ["rt", "process", "signal", "time", "macros"] }
 
 [dev-dependencies]

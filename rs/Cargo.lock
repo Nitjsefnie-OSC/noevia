@@ -5311,6 +5311,7 @@ dependencies = [
  "nix",
  "tempfile",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]

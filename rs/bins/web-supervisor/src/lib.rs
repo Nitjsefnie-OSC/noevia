@@ -122,6 +122,34 @@ pub fn executable(path: &Path) -> bool {
     nix::unistd::access(path, nix::unistd::AccessFlags::X_OK).is_ok()
 }
 
+/// Hardens this process against core dumps and same-uid memory inspection before any secret is made
+/// (same two calls as noevia-server's `harden_process_memory`, #4190, which the front already makes):
+/// `RLIMIT_CORE` 0/0 so a crash writes no core file, and `PR_SET_DUMPABLE=0` so `/proc/<pid>/{mem,environ,fd}`
+/// and `ptrace`/`process_vm_readv` of this process are refused to a same-uid process. The core limit is
+/// inherited by both children (Core included); the dumpable flag is not (`execve` resets it).
+/// Fails closed: the caller exits 2.
+pub fn harden_process_memory() -> Result<(), String> {
+    nix::sys::resource::setrlimit(nix::sys::resource::Resource::RLIMIT_CORE, 0, 0)
+        .map_err(|e| format!("cannot disable core dumps (RLIMIT_CORE=0): {e}"))?;
+    #[cfg(target_os = "linux")]
+    nix::sys::prctl::set_dumpable(false).map_err(|e| format!("cannot set PR_SET_DUMPABLE=0: {e}"))?;
+    Ok(())
+}
+
+/// What the kernel says about this process now (read back, not assumed), for `--check` and the tests.
+pub fn memory_hardening_state() -> String {
+    let core = nix::sys::resource::getrlimit(nix::sys::resource::Resource::RLIMIT_CORE)
+        .map_or_else(|e| format!("unknown ({e})"), |(soft, hard)| format!("{soft}/{hard}"));
+    #[cfg(target_os = "linux")]
+    let dumpable = nix::sys::prctl::get_dumpable().map_or_else(
+        |e| format!("unknown ({e})"),
+        |d| if d { "1" } else { "0" }.to_owned(),
+    );
+    #[cfg(not(target_os = "linux"))]
+    let dumpable = "n/a".to_owned();
+    format!("RLIMIT_CORE={core} dumpable={dumpable}")
+}
+
 fn random(n: usize) -> Vec<u8> {
     let mut buf = vec![0u8; n];
     match std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut buf)) {
@@ -160,7 +188,9 @@ pub fn prepare(
         env,
     };
     let paired = pairing::check(env, &bin, &features, &core, warn)?;
-    let launch = plan::plan(env, &bin, &paired, &random(32), &random(16))?;
+    // The secret's raw bytes are wiped when this scope ends; the hex form lives in the Launch's StoreToken.
+    let token_bytes = zeroize::Zeroizing::new(random(32));
+    let launch = plan::plan(env, &bin, &paired, &token_bytes, &random(16))?;
     for w in &launch.warnings {
         warn(w.clone());
     }
@@ -190,6 +220,11 @@ pub fn describe(launch: &plan::Launch) -> String {
 /// check, prints the plan and exits (0 paired, 2 refused) without taking the lock or starting
 /// anything; any other argument is ignored, as the script ignored its arguments.
 pub fn run() -> i32 {
+    // First, before the environment is read or any secret exists. Fail closed.
+    if let Err(msg) = harden_process_memory() {
+        eprintln!("web-supervisor: {msg}; refusing to start");
+        return 2;
+    }
     let check_only = std::env::args_os().skip(1).any(|a| a == "--check");
     let mut env = Env::from_process();
     let Ok(cwd) = std::env::current_dir() else {
@@ -197,7 +232,7 @@ pub fn run() -> i32 {
         return 2;
     };
     let mut warn = |w: String| eprintln!("{w}");
-    let launch = match prepare(&mut env, &cwd, &mut warn) {
+    let mut launch = match prepare(&mut env, &cwd, &mut warn) {
         Ok(launch) => launch,
         Err(Refusal(msg)) => {
             eprintln!("{msg}");
@@ -206,11 +241,12 @@ pub fn run() -> i32 {
     };
     if check_only {
         print!("{}", describe(&launch));
+        println!("web-supervisor: memory: {}", memory_hardening_state());
         return 0;
     }
     let data = match env.get("UI_DATA_DIR") {
         "" => cwd.join("server/ui-data"),
         dir => PathBuf::from(dir),
     };
-    supervise::supervise(&env, &data, &launch)
+    supervise::supervise(&env, &data, &mut launch)
 }
