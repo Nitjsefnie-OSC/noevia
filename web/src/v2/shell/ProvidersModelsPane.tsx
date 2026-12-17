@@ -417,19 +417,21 @@ export function ProvidersModelsPane({ targetSection = null, targetNonce = 0 }: {
                     status={readyAgents === null ? t('settings.accountsAi.agentsDefault') : readyAgents === 0 ? t('settings.accountsAi.agentsNone') : t.plural('settings.accountsAi.agentsReady', readyAgents)}
                   />
                 </Group>
-                <button
-                  type="button"
-                  data-add-service=""
-                  data-pm-row="add"
-                  aria-pressed={effective === 'add'}
-                  onClick={() => choose('add')}
-                  className={cn('mt-2 flex min-h-touch cursor-pointer items-center gap-3 px-3 py-2.5 text-left text-sm font-medium text-fg outline-none transition-colors duration-instant hover:bg-hover focus-visible:bg-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand', effective === 'add' && 'bg-selected')}
-                >
-                  <Mark><Plus strokeWidth={1.75} className="size-4" /></Mark>
-                  {t('ai.providers.addButton')}
-                </button>
               </div>
             </ScrollArea>
+            <div className="border-t border-border">
+              <button
+                type="button"
+                data-add-service=""
+                data-pm-row="add"
+                aria-pressed={effective === 'add'}
+                onClick={() => choose('add')}
+                className={cn('flex min-h-touch w-full cursor-pointer items-center gap-3 px-3 py-2.5 text-left text-sm font-medium text-fg outline-none transition-colors duration-instant hover:bg-hover focus-visible:bg-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand', effective === 'add' && 'bg-selected')}
+              >
+                <Mark><Plus strokeWidth={1.75} className="size-4" /></Mark>
+                {t('ai.providers.addButton')}
+                </button>
+            </div>
           </div>
           <div ref={detailRef} data-provider-detail="" className="ai-providers-detail min-w-0">
             <ScrollArea className="ai-providers-detail-scroll">

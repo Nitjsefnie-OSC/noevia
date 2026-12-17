@@ -754,8 +754,8 @@
       display: grid;
       grid-template-columns: 17rem minmax(0, 1fr);
       /* One scroll region: the grid takes the window's height left under the page heading, so the list and the details scroll on their own and the page does not. */
-      height: min(44rem, calc(100dvh - 17rem));
-      min-height: 22rem;
+      height: min(44rem, calc(100dvh - 22.5rem));
+      min-height: 20rem;
     }
     .ai-providers-list {
       display: flex;
