@@ -21,7 +21,7 @@ check() { if eval "$2"; then passes=$((passes+1)); echo "ok - $1"; else fails=$(
 
 # The features build/web-supervisor.sh requires (FRONT_ROUTE_FEATURES), and a front that has them.
 ROUTE_FEATURES="rust-chatgpt-status rust-storage-reads rust-storage-browse rust-export rust-free-chats rust-usage rust-stats rust-routing-default rust-sampling-settings rust-reasoning-settings rust-routing-mode rust-projects rust-project-chats rust-project-writes project-store"
-BASE_FEATURES="code-net-guard rust-auth $ROUTE_FEATURES"
+BASE_FEATURES="code-net-guard rust-auth $ROUTE_FEATURES store-token-fd"
 RETIRED="NOEVIA_RUST_AUTH NOEVIA_RUST_USAGE NOEVIA_RUST_SAMPLING_SETTINGS NOEVIA_RUST_REASONING_SETTINGS NOEVIA_RUST_ROUTING_MODE NOEVIA_RUST_ROUTING_DEFAULT NOEVIA_RUST_STATS NOEVIA_RUST_EXPORT NOEVIA_RUST_CHATGPT_STATUS NOEVIA_RUST_STORAGE_READS NOEVIA_RUST_STORAGE_BROWSE NOEVIA_RUST_PROJECT_WRITES NOEVIA_RUST_PROJECTS NOEVIA_RUST_PROJECT_CHATS NOEVIA_RUST_FREE_CHATS NOEVIA_RUST_PROJECT_STORE"
 
 real_node="$(command -v node)"
@@ -952,6 +952,11 @@ check "turn fence: the switch reaches both processes" 'grep -q "^node TFENCE=1$"
 check "turn fence: one Node per pair, and Node's exit stops the front (no overlapping Node)" '[ "$(grep -c "^node PID=" "$work/log")" = 1 ] && [ "$(grep -c "^front PID=" "$work/log")" = 1 ] && grep -q "^front TERM" "$work/log" && [ "$(cat "$work/rc")" = 3 ]'
 
 
+# sbstndalton/noevia#4174: a front lacking store-token-fd in --features is refused before either process starts.
+reset
+run STUB_FEATURES="$(without store-token-fd)" >/dev/null 2>"$work/err"; rc=$?
+check "front lacking store-token-fd refuses with update the paired image (#4174)" '[ $rc -eq 2 ] && grep -q "store-token-fd" "$work/err" && grep -q "update the paired image" "$work/err" && [ ! -s "$work/log" ]'
+
 # sbstndalton/noevia#4174: store secret arrives via fd (never env) and Code spawn mode is refused without opt-in.
 reset; touch "$work/die-front"
 run UI_PORT=8021 NOEVIA_PROJECT_STORE_TOKEN=inherited-secret-0123456789abcdef0123456789 NOEVIA_PROJECT_STORE_TOKEN_FD=99 NOEVIA_PROJECT_STORE_TOKEN_FILE=/tmp/inherited >/dev/null 2>"$work/err"; rc=$?
@@ -972,6 +977,103 @@ check "NOEVIA_ALLOW_UNSAFE_CODE_SPAWN=1 allows spawn mode with a warning (#4174)
 reset
 run UI_PORT=8021 NOEVIA_ALLOW_UNSAFE_CODE_SPAWN=yes >/dev/null 2>"$work/err"; rc=$?
 check "invalid NOEVIA_ALLOW_UNSAFE_CODE_SPAWN is refused (#4174)" '[ $rc -eq 2 ] && grep -q "NOEVIA_ALLOW_UNSAFE_CODE_SPAWN must be" "$work/err" && [ ! -s "$work/log" ]'
+
+
+# sbstndalton/noevia#4174 (r2): production-path test — real bash web-supervisor.sh driving real Node
+# (running core/server/project-store-client.cjs takeTokenFromEnv) + a front stub that inspects
+# /proc before reading its own fd 7:
+#   - /proc/<sup_pid>/environ and /proc/<node_pid>/environ are genuinely readable (contain sentinel)
+#     and hold ZERO bytes of the store secret;
+#   - supervisor's own fd 7 is closed after spawning both children;
+#   - front cannot see Node's pipe in /proc/<node_pid>/fd (and gets its own distinct pipe inode);
+#   - real Node's spawned child cannot read the secret from env, /proc/$PPID/environ, or /proc/*/fd.
+if [ -r /proc/self/environ ]; then
+  p4174="$(mktemp -d "${TMPDIR:-/tmp}/web-sup-prod-4174.XXXXXX")"
+  mkdir -p "$p4174/server/ui-data" "$p4174/bin"
+  cat > "$p4174/server/index.cjs" <<'NODEJS'
+'use strict';
+const fs = require('node:fs');
+const cp = require('node:child_process');
+const path = require('node:path');
+const psc = require(path.join(process.env.PROD_HERE, '../../core/server/project-store-client.cjs'));
+const origFd = process.env.NOEVIA_PROJECT_STORE_TOKEN_FD;
+const secret = psc.takeTokenFromEnv(process.env);
+let fdClosed = false;
+try { fs.fstatSync(Number(origFd)); } catch (e) { fdClosed = e && e.code === 'EBADF'; }
+const childEnv = cp.execFileSync('/usr/bin/env', ['bash', '-c', [
+  'tr "\\0" "\\n" < "/proc/$PPID/environ"',
+  'if [ -e "/proc/self/fd/$1" ]; then echo "CHILD_FD=OPEN"; else echo "CHILD_FD=CLOSED"; fi',
+].join('\n'), '_', String(origFd)], { encoding: 'utf8' });
+fs.writeFileSync(path.join(process.env.PROD_DIR, 'node-report.json'), JSON.stringify({
+  pid: process.pid,
+  secret,
+  fdClosed,
+  envFdAfter: process.env.NOEVIA_PROJECT_STORE_TOKEN_FD ?? null,
+  childEnv,
+}));
+process.on('SIGTERM', () => process.exit(0));
+setInterval(() => {}, 1000);
+NODEJS
+  cat > "$p4174/front" <<'FRONT'
+#!/usr/bin/env bash
+set -u
+if [ "${1:-}" = --features ]; then printf '%s\n' $PROD_FEATURES; exit 0; fi
+# Wait for real Node to finish takeTokenFromEnv and write its report, BEFORE front reads its own fd 7.
+for _ in $(seq 1 200); do [ -s "$PROD_DIR/node-report.json" ] && break; sleep 0.05; done
+node_pid="$(sed -nE 's/.*"pid":([0-9]+).*/\1/p' "$PROD_DIR/node-report.json")"
+sup_pid="$PPID"
+{
+  echo "SUP_FD7=$([ -e "/proc/$sup_pid/fd/7" ] && readlink "/proc/$sup_pid/fd/7" || echo CLOSED)"
+  echo "FRONT_FD7_BEFORE=$(readlink "/proc/$$/fd/7" 2>/dev/null || echo MISSING)"
+  echo "NODE_FD7=$([ -e "/proc/$node_pid/fd/7" ] && readlink "/proc/$node_pid/fd/7" || echo CLOSED)"
+  echo "NODE_FDS=$(ls -l "/proc/$node_pid/fd" 2>/dev/null | tr '\n' ' ')"
+  echo "=== SUP_ENVIRON ==="
+  tr '\0' '\n' < "/proc/$sup_pid/environ"
+  echo "=== NODE_ENVIRON ==="
+  tr '\0' '\n' < "/proc/$node_pid/environ"
+  echo "=== END_PROC ==="
+} > "$PROD_DIR/front-report.txt"
+# Now read front's own fd 7 and verify it still works after Node closed its own pipe.
+IFS= read -r -u 7 ftok || true
+exec 7<&-
+printf '%s' "$ftok" > "$PROD_DIR/front-token.txt"
+exit 3
+FRONT
+  chmod +x "$p4174/front"
+  real_path="${PATH#"$work/bin:"}"
+  (cd "$p4174" && env PATH="$real_path" PROD_HERE="$here" PROD_DIR="$p4174" PROD_FEATURES="$BASE_FEATURES" NOEVIA_FRONT=rust NOEVIA_SERVER_BIN="$p4174/front" UI_PORT=8021 NOEVIA_TEST_SENTINEL=prod-sentinel-4174 bash "$sup") >/dev/null 2>"$p4174/err"; rc=$?
+  check "production path (#4174): bash supervisor + real Node + front isolate store secret, close supervisor fd 7, and separate pipes" '
+    [ $rc -eq 3 ] &&
+    [ -s "$p4174/node-report.json" ] &&
+    [ -s "$p4174/front-report.txt" ] &&
+    [ -s "$p4174/front-token.txt" ] &&
+    PATH="$real_path" node -e "
+      const fs = require(\"node:fs\");
+      const nr = JSON.parse(fs.readFileSync(process.argv[1], \"utf8\"));
+      const fr = fs.readFileSync(process.argv[2], \"utf8\");
+      const ft = fs.readFileSync(process.argv[3], \"utf8\");
+      if (!/^[0-9a-f]{64}$/.test(nr.secret)) process.exit(11);
+      if (nr.secret !== ft) process.exit(12);
+      if (!nr.fdClosed || nr.envFdAfter !== null) process.exit(13);
+      if (!nr.childEnv.includes(\"NOEVIA_TEST_SENTINEL=prod-sentinel-4174\")) process.exit(14);
+      if (nr.childEnv.includes(nr.secret) || nr.childEnv.includes(\"NOEVIA_PROJECT_STORE_TOKEN=\")) process.exit(15);
+      if (!nr.childEnv.includes(\"CHILD_FD=CLOSED\")) process.exit(16);
+      if (!fr.includes(\"SUP_FD7=CLOSED\")) process.exit(17);
+      const m = fr.match(/^FRONT_FD7_BEFORE=(pipe:\\[[0-9]+\\])$/m);
+      if (!m) process.exit(18);
+      if (fr.includes(\"NODE_FD7=\" + m[1])) process.exit(19);
+      const nodeFds = (fr.match(/^NODE_FDS=(.*)$/m) || [\"\", \"\"])[1];
+      if (nodeFds.includes(m[1])) process.exit(24);
+      const supEnv = fr.split(\"=== SUP_ENVIRON ===\")[1].split(\"=== NODE_ENVIRON ===\")[0];
+      const nodeEnv = fr.split(\"=== NODE_ENVIRON ===\")[1].split(\"=== END_PROC ===\")[0];
+      if (!supEnv.includes(\"NOEVIA_TEST_SENTINEL=prod-sentinel-4174\")) process.exit(20);
+      if (!nodeEnv.includes(\"NOEVIA_TEST_SENTINEL=prod-sentinel-4174\")) process.exit(21);
+      if (supEnv.includes(nr.secret) || nodeEnv.includes(nr.secret)) process.exit(22);
+      if (supEnv.includes(\"NOEVIA_PROJECT_STORE_TOKEN=\") || nodeEnv.includes(\"NOEVIA_PROJECT_STORE_TOKEN=\")) process.exit(23);
+    " "$p4174/node-report.json" "$p4174/front-report.txt" "$p4174/front-token.txt"
+  '
+  rm -rf "$p4174"
+fi
 
 echo "passed $passes, failed $fails"
 [ "$fails" -eq 0 ]

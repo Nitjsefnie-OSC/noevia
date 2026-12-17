@@ -8,7 +8,7 @@
 use std::path::Path;
 use std::process::Command;
 
-const SUITE_CHECKS: u32 = 369;
+const SUITE_CHECKS: u32 = 370;
 
 fn have(program: &str) -> bool {
     Command::new(program)

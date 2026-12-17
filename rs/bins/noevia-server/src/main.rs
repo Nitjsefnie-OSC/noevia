@@ -250,11 +250,29 @@ fn main() -> ExitCode {
     if command.as_deref() == Some(OsStr::new("--ensure-schema")) {
         return ensure_schema_cli(|k| std::env::var(k).ok(), &mut io::stderr().lock());
     }
+    // build/web-supervisor.sh asks before choosing this front (sbstndalton/noevia#1246).
+    if command.as_deref() == Some(OsStr::new("--features")) {
+        return feature_probe(&mut io::stdout().lock());
+    }
+    // sbstndalton/noevia#4174: consume and close NOEVIA_PROJECT_STORE_TOKEN_FD (or _FILE) at
+    // process start before spawning any Tokio worker threads or child processes, and remove all
+    // store-token env keys while single-threaded so no child process inherits NOEVIA_PROJECT_STORE_TOKEN_FD.
+    let preloaded_store_token =
+        match noevia_server::store_token::resolve_store_token(&|k| std::env::var(k).ok()) {
+            Ok(token) => token,
+            Err(e) => {
+                eprintln!("noevia-server: {e}");
+                return ExitCode::from(2);
+            }
+        };
+    std::env::remove_var(noevia_server::store_token::STORE_TOKEN_FD_ENV);
+    std::env::remove_var(noevia_server::store_token::STORE_TOKEN_FILE_ENV);
+    std::env::remove_var(noevia_server::store_token::STORE_TOKEN_ENV);
     match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
     {
-        Ok(runtime) => runtime.block_on(server_main()),
+        Ok(runtime) => runtime.block_on(server_main(preloaded_store_token)),
         Err(e) => {
             eprintln!("noevia-server: runtime: {e}");
             ExitCode::FAILURE
@@ -262,12 +280,11 @@ fn main() -> ExitCode {
     }
 }
 
-async fn server_main() -> ExitCode {
-    // build/web-supervisor.sh asks before choosing this front (sbstndalton/noevia#1246).
-    if std::env::args().nth(1).as_deref() == Some("--features") {
-        return feature_probe(&mut io::stdout().lock());
-    }
-    let config = match Config::from_lookup(|k| std::env::var(k).ok()) {
+async fn server_main(preloaded_store_token: Option<zeroize::Zeroizing<String>>) -> ExitCode {
+    let config = match Config::from_lookup_with_preloaded(
+        |k| std::env::var(k).ok(),
+        preloaded_store_token,
+    ) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("noevia-server: {e}");

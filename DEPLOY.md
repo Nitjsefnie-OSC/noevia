@@ -399,3 +399,9 @@ closed immediately on startup) instead of environment variables, so
 supervisor and `noevia-server` refuse spawn mode (`CODE_HARNESS_COMMAND` without
 `CODE_HARNESS_ENDPOINT`) whenever a store secret exists unless
 `NOEVIA_ALLOW_UNSAFE_CODE_SPAWN=1` is explicitly opted in for local development.
+
+**Upgrade note:** Any leftover `CODE_HARNESS_COMMAND` set on `web` without
+`CODE_HARNESS_ENDPOINT` now refuses `web` startup (exit 2) even when
+`NOEVIA_FEATURE_CODE_HARNESS` is off. Remove `CODE_HARNESS_COMMAND` from `web`
+(keep it only on the `code-sandbox` service) or configure
+`CODE_HARNESS_ENDPOINT=code-sandbox:8030`.

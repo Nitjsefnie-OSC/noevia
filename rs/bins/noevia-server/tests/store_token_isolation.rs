@@ -115,6 +115,11 @@ fn server_reads_store_secret_from_fd_closes_it_and_leaves_proc_environ_clean() {
         let environ = std::fs::read(format!("/proc/{pid}/environ"))
             .unwrap_or_else(|e| unreachable!("read /proc/{pid}/environ: {e}"));
         let env_text = String::from_utf8_lossy(&environ);
+        // Non-vacuous check: prove /proc/<pid>/environ was genuinely read.
+        assert!(
+            env_text.contains(&format!("NOEVIA_PROJECT_STORE_PORT={store_port}")),
+            "/proc/{pid}/environ must contain known sentinel var"
+        );
         assert!(
             !env_text.contains(SECRET),
             "store secret must never appear in /proc/{pid}/environ"

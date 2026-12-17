@@ -511,7 +511,7 @@ test('takeTokenFromEnv reads from NOEVIA_PROJECT_STORE_TOKEN_FD, closes it, and 
     const pscPath = path.join(__dirname, 'project-store-client.cjs');
     const bashProbe = [
       'echo "ENV_HAS_TOK=${NOEVIA_PROJECT_STORE_TOKEN-unset}"',
-      "tr '\\0' '\\n' < /proc/$PPID/environ 2>/dev/null || true",
+      "tr '\\0' '\\n' < /proc/$PPID/environ",
       'if [ -e "/proc/self/fd/$1" ]; then echo "CHILD_FD=OPEN"; else echo "CHILD_FD=CLOSED"; fi',
       'echo "PARENT_FD_LINK=$(readlink "/proc/$PPID/fd/$1" 2>/dev/null || echo CLOSED)"',
     ].join('\n');
@@ -539,6 +539,8 @@ test('takeTokenFromEnv reads from NOEVIA_PROJECT_STORE_TOKEN_FD, closes it, and 
     const res = JSON.parse(out);
     assert.equal(res.secret, TOKEN);
     assert.equal(res.envAfter, null);
+    // Non-vacuous check: prove /proc/$PPID/environ was actually read by the child.
+    assert.ok(res.probe.includes('NOEVIA_PROJECT_STORE_PORT=19021'), `expected readable /proc/$PPID/environ sentinel:\n${res.probe}`);
     assert.ok(!res.probe.includes(TOKEN), `child must never see store token in /proc environ or fds:\n${res.probe}`);
     assert.ok(!res.probe.includes('NOEVIA_PROJECT_STORE_TOKEN='), res.probe);
     assert.ok(res.probe.includes('CHILD_FD=CLOSED'), res.probe);

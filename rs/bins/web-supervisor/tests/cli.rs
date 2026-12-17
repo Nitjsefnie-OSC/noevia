@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-const FEATURES: &str = "code-net-guard rust-auth client-address-header rust-chatgpt-status rust-storage-reads rust-storage-browse rust-export rust-free-chats rust-usage rust-stats rust-routing-default rust-sampling-settings rust-reasoning-settings rust-routing-mode rust-projects rust-project-chats rust-project-writes project-store";
+const FEATURES: &str = "code-net-guard rust-auth client-address-header rust-chatgpt-status rust-storage-reads rust-storage-browse rust-export rust-free-chats rust-usage rust-stats rust-routing-default rust-sampling-settings rust-reasoning-settings rust-routing-mode rust-projects rust-project-chats rust-project-writes project-store store-token-fd";
 
 fn write_exec(path: &Path, body: &str) {
     use std::os::unix::fs::PermissionsExt;
@@ -127,6 +127,11 @@ fn refusals_exit_2_before_anything_starts() {
             "lacks the front route feature(s): rust-chatgpt-status",
         ),
         ("UI_PORT", "64536", "leaves no room for the legacy port"),
+        (
+            "STUB_FEATURES",
+            "code-net-guard rust-auth client-address-header rust-chatgpt-status rust-storage-reads rust-storage-browse rust-export rust-free-chats rust-usage rust-stats rust-routing-default rust-sampling-settings rust-reasoning-settings rust-routing-mode rust-projects rust-project-chats rust-project-writes project-store",
+            "update the paired image",
+        ),
     ] {
         let out = supervisor(w.path())
             .env(key, value)
@@ -252,9 +257,9 @@ orig_fd="$3"
   echo "=== CHILD_ENV ==="
   env
   echo "=== PARENT_ENVIRON ==="
-  tr '\0' '\n' < "/proc/$parent_pid/environ" 2>/dev/null || echo "UNREADABLE"
+  tr '\0' '\n' < "/proc/$parent_pid/environ"
   echo "=== SUP_ENVIRON ==="
-  tr '\0' '\n' < "/proc/$sup_pid/environ" 2>/dev/null || echo "UNREADABLE"
+  tr '\0' '\n' < "/proc/$sup_pid/environ"
   echo "=== CHILD_ORIG_FD ==="
   if [ -e "/proc/self/fd/$orig_fd" ]; then
     cat "/proc/self/fd/$orig_fd" 2>&1 || echo "FD_READ_ERR"
@@ -307,6 +312,7 @@ printf '%s' "$stok" > "{tok}"
     write_exec(&d.join("noevia-server"), &stub("front", true));
 
     let out = supervisor(d)
+        .env("NOEVIA_TEST_SENTINEL", "sentinel-4174-readable")
         .output()
         .unwrap_or_else(|e| unreachable!("{e}"));
     assert_eq!(
@@ -330,6 +336,27 @@ printf '%s' "$stok" > "{tok}"
     assert!(
         probe.contains("=== DONE ==="),
         "probe ran to completion: {probe}"
+    );
+    // Non-vacuous check: prove /proc/<pid>/environ was genuinely readable for both parent and supervisor.
+    let parent_sec = probe
+        .split("=== PARENT_ENVIRON ===")
+        .nth(1)
+        .and_then(|s| s.split("=== SUP_ENVIRON ===").next())
+        .unwrap_or("");
+    let sup_sec = probe
+        .split("=== SUP_ENVIRON ===")
+        .nth(1)
+        .and_then(|s| s.split("=== CHILD_ORIG_FD ===").next())
+        .unwrap_or("");
+    assert!(
+        parent_sec.contains("NOEVIA_TEST_SENTINEL=sentinel-4174-readable"),
+        "parent /proc/<pid>/environ must be readable and contain sentinel:
+{probe}"
+    );
+    assert!(
+        sup_sec.contains("NOEVIA_TEST_SENTINEL=sentinel-4174-readable"),
+        "supervisor /proc/<pid>/environ must be readable and contain sentinel:
+{probe}"
     );
     assert!(
         !probe.contains(&front_tok),

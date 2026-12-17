@@ -151,6 +151,13 @@ if [ -n "$missing" ]; then
   echo "web-supervisor: this noevia-server lacks the front route feature(s):$missing; Node no longer answers those routes (sbstndalton/noevia#1071), so update the image" >&2
   exit 2
 fi
+# sbstndalton/noevia#4174: this supervisor passes the per-start store secret via
+# NOEVIA_PROJECT_STORE_TOKEN_FD (never in the environment). Refuse an older front before
+# starting either process so a mismatched image never restart-loops.
+if ! grep -qx 'store-token-fd' <<<"$rust_features"; then
+  echo "web-supervisor: this noevia-server lacks store-token-fd (--features); update the paired image" >&2
+  exit 2
+fi
 # The native supervisor's run (NOEVIA_RUST_SUPERVISOR=1, block above). The checks so far read only the
 # front's --features; the Core/front pairing checks below need Node and a Core tree, and they guard
 # one thing: that two processes never both own a job or a file. With no Node process there is no second

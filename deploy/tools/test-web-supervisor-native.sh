@@ -16,7 +16,7 @@ trap 'rm -rf "$work"' EXIT
 fails=0; passes=0
 check() { if eval "$2"; then passes=$((passes+1)); echo "ok - $1"; else fails=$((fails+1)); echo "FAIL - $1"; fi; }
 ROUTE_FEATURES="rust-chatgpt-status rust-storage-reads rust-storage-browse rust-export rust-free-chats rust-usage rust-stats rust-routing-default rust-sampling-settings rust-reasoning-settings rust-routing-mode rust-projects rust-project-chats rust-project-writes project-store"
-BASE_FEATURES="code-net-guard rust-auth $ROUTE_FEATURES"
+BASE_FEATURES="code-net-guard rust-auth $ROUTE_FEATURES store-token-fd"
 
 # A PATH with the tools the script uses and no node at all.
 mkdir -p "$work/bin" "$work/nonode"

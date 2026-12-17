@@ -25,7 +25,7 @@ epoch_us() { local LC_ALL=C; printf '%s\n' "${EPOCHREALTIME/./}"; }
 
 # The features build/web-supervisor.sh requires (FRONT_ROUTE_FEATURES), and a front that has them.
 ROUTE_FEATURES="rust-chatgpt-status rust-storage-reads rust-storage-browse rust-export rust-free-chats rust-usage rust-stats rust-routing-default rust-sampling-settings rust-reasoning-settings rust-routing-mode rust-projects rust-project-chats rust-project-writes project-store"
-BASE_FEATURES="code-net-guard rust-auth $ROUTE_FEATURES"
+BASE_FEATURES="code-net-guard rust-auth $ROUTE_FEATURES store-token-fd"
 RETIRED="NOEVIA_RUST_AUTH NOEVIA_RUST_USAGE NOEVIA_RUST_SAMPLING_SETTINGS NOEVIA_RUST_REASONING_SETTINGS NOEVIA_RUST_ROUTING_MODE NOEVIA_RUST_ROUTING_DEFAULT NOEVIA_RUST_STATS NOEVIA_RUST_EXPORT NOEVIA_RUST_CHATGPT_STATUS NOEVIA_RUST_STORAGE_READS NOEVIA_RUST_STORAGE_BROWSE NOEVIA_RUST_PROJECT_WRITES NOEVIA_RUST_PROJECTS NOEVIA_RUST_PROJECT_CHATS NOEVIA_RUST_FREE_CHATS NOEVIA_RUST_PROJECT_STORE"
 
 real_node="$(command -v node)"
@@ -942,6 +942,11 @@ reset
 run STUB_FEATURES="$BASE_FEATURES rust-dav-listener-v1" >/dev/null 2>"$work/err"; rc=$?
 check "native DAV front refuses an old Core listener" '[ $rc -eq 2 ] && grep -q "DAV listener ownership mismatch" "$work/err" && [ ! -s "$work/log" ]'
 
+
+# sbstndalton/noevia#4174: a front lacking store-token-fd in --features is refused before either process starts.
+reset
+run STUB_FEATURES="$(without store-token-fd)" >/dev/null 2>"$work/err"; rc=$?
+check "front lacking store-token-fd refuses with update the paired image (#4174)" '[ $rc -eq 2 ] && grep -q "store-token-fd" "$work/err" && grep -q "update the paired image" "$work/err" && [ ! -s "$work/log" ]'
 
 # sbstndalton/noevia#4174: store secret arrives via fd (never env) and Code spawn mode is refused without opt-in.
 reset; touch "$work/die-front"

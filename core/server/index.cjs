@@ -1,3 +1,6 @@
+// sbstndalton/noevia#2210, #2218, #4174: read and close NOEVIA_PROJECT_STORE_TOKEN_FD (or _FILE/env)
+// on line 1 before any other module loads so no child spawned during require() can inherit the fd.
+const FRONT_SECRET = require('./project-store-client.cjs').takeTokenFromEnv(process.env);
 const reasoningEffort = require('./reasoning-effort.cjs');
 const diaryExtras = require('./diary-extras.cjs');
 // Cowork UI proxy server — zero-dependency Node http server.
@@ -99,9 +102,6 @@ const rustAuth = require('./rust-auth.cjs').createRustAuthGuard();
 require('./rust-projects.cjs').warnRetired(process.env);
 // sbstndalton/noevia#1264: both files are written through the Rust front's internal store, never by
 // Node itself, so without the store (its port and secret, from the web supervisor) nothing starts.
-// sbstndalton/noevia#2210, #2218, #4174: kept in this closure only — read once from
-// NOEVIA_PROJECT_STORE_TOKEN_FD (closing the fd immediately), a mode-0600 _FILE, or legacy env.
-const FRONT_SECRET = require('./project-store-client.cjs').takeTokenFromEnv(process.env);
 if (!require('./project-store-client.cjs').enabledFrom(process.env, undefined, FRONT_SECRET)) {
   console.error('FATAL: the Rust project store is required (NOEVIA_PROJECT_STORE_PORT and NOEVIA_PROJECT_STORE_TOKEN_FD / _FILE / NOEVIA_PROJECT_STORE_TOKEN, set by the web supervisor): Node writes projects.json and free-chats.json only through it (sbstndalton/noevia#1071).');
   process.exit(2);

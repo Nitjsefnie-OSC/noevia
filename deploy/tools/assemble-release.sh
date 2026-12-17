@@ -4541,6 +4541,17 @@ if [ -f "$tree/rs/contracts/http/routes.toml" ]; then
      && [ "$(grep -c 'NOEVIA_START_ID="\$start_id"' "$tree/noevia/build/web-supervisor.sh" 2>/dev/null)" -lt 2 ]; then
     die "noevia-rs at $rs_ref needs NOEVIA_START_ID, but this release's build/web-supervisor.sh does not hand it to both processes (sbstndalton/noevia#1071)"
   fi
+  # sbstndalton/noevia#4174: a web supervisor that hands out NOEVIA_PROJECT_STORE_TOKEN_FD
+  # needs a pinned noevia-rs front advertising `store-token-fd` in FEATURES and a core whose
+  # server/project-store-client.cjs reads it (`takeTokenFromEnv`), or web restart-loops.
+  if grep -q 'NOEVIA_PROJECT_STORE_TOKEN_FD=' "$tree/noevia/build/web-supervisor.sh" 2>/dev/null; then
+    if ! move_capability "$tree/rs/bins/noevia-server/src/lib.rs" FEATURES store-token-fd features; then
+      die "this release's build/web-supervisor.sh passes NOEVIA_PROJECT_STORE_TOKEN_FD, but noevia-rs at $rs_ref lacks store-token-fd in FEATURES; update the paired image / rs pin (sbstndalton/noevia#4174)"
+    fi
+    if ! grep -q 'takeTokenFromEnv' "$tree/core/server/project-store-client.cjs" 2>/dev/null; then
+      die "this release's build/web-supervisor.sh passes NOEVIA_PROJECT_STORE_TOKEN_FD, but noevia-core at $(lock_value NOEVIA_CORE_REF) does not read NOEVIA_PROJECT_STORE_TOKEN_FD (missing takeTokenFromEnv in server/project-store-client.cjs); update the paired image / core pin (sbstndalton/noevia#4174)"
+    fi
+  fi
   # sbstndalton/noevia#1071 slice 2: a front that answers GET /api/chats/{chatId}/history tells a
   # running reply's partial from an interrupted one only by the `running: { start }` marker the
   # pinned core writes into every save (noevia-core#245), and needs that core to take the marker

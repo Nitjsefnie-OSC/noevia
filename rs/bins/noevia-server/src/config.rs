@@ -581,11 +581,22 @@ impl Config {
         // inherited descriptor is read and closed immediately and every internal subsystem sees the
         // same secret without ever placing it into the process environment.
         let resolved_store_token = crate::store_token::resolve_store_token(&raw_get)?;
-        let has_resolved_token = resolved_store_token.is_some();
+        Self::from_lookup_with_preloaded(raw_get, resolved_store_token)
+    }
+
+    /// Variant of [`Self::from_lookup`] taking a store token already read and closed at process
+    /// start (`main.rs` before Tokio spawns worker threads, #4174).
+    pub fn from_lookup_with_preloaded(
+        raw_get: impl Fn(&str) -> Option<String>,
+        preloaded_store_token: Option<zeroize::Zeroizing<String>>,
+    ) -> Result<Self, String> {
+        let has_resolved_token = preloaded_store_token.is_some();
         Self::from_lookup_with_token(
             |k| {
                 if k == crate::store_token::STORE_TOKEN_ENV {
-                    resolved_store_token.as_ref().map(|t| t.as_str().to_owned())
+                    preloaded_store_token
+                        .as_ref()
+                        .map(|t| t.as_str().to_owned())
                 } else {
                     raw_get(k)
                 }

@@ -69,6 +69,9 @@ pub fn read_token_from_fd(raw_fd: &str) -> Result<Zeroizing<String>, String> {
             "{STORE_TOKEN_FD_ENV}: must be a file descriptor number >= 3"
         ));
     }
+    // Workspace lints forbid `unsafe_code`, so `File::from_raw_fd` is unavailable; opening
+    // `/proc/self/fd/{fd}` yields a safe `File` without `unsafe`, and `nix::unistd::close(fd)`
+    // unconditionally closes the original inherited descriptor below.
     #[cfg(target_os = "linux")]
     let fd_path = format!("/proc/self/fd/{fd}");
     #[cfg(not(target_os = "linux"))]

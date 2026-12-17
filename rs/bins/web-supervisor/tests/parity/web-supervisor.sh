@@ -87,6 +87,13 @@ if [ -n "$missing" ]; then
   echo "web-supervisor: this noevia-server lacks the front route feature(s):$missing; Node no longer answers those routes (sbstndalton/noevia#1071), so update the image" >&2
   exit 2
 fi
+# sbstndalton/noevia#4174: this supervisor passes the per-start store secret via
+# NOEVIA_PROJECT_STORE_TOKEN_FD (never in the environment). Refuse an older front before
+# starting either process so a mismatched image never restart-loops.
+if ! grep -qx 'store-token-fd' <<<"$rust_features"; then
+  echo "web-supervisor: this noevia-server lacks store-token-fd (--features); update the paired image" >&2
+  exit 2
+fi
 # Compare the baked Core entrypoint with the actual selected binary, independently of
 # environment switches. Old/old images remain usable for rollback; mixed owners do not.
 feature_core_owner=""
