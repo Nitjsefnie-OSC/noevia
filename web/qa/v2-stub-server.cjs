@@ -2276,12 +2276,14 @@ http.createServer(async (req, res) => {
   // UI PR4 harness registry and Always / Ask / Never profile (QA_HARNESSES=1; plan 2026-12-03-9slot-autorouter §3.1 and §3.3).
   if (HARNESSES_ON && p === '/api/code/harnesses' && req.method === 'GET') return json({ harnesses: QA_HARNESSES });
   if (HARNESSES_ON && p === '/api/code/policy') {
-    state.policy = state.policy || Object.fromEntries(POLICY_CATS.map((c) => [c, 'ask']));
+    // As the server answers with nothing saved (#4089): reading is allowed, everything else asks.
+    state.policy = state.policy || Object.fromEntries(POLICY_CATS.map((c) => [c, c === 'read_workspace' || c === 'read_outside_workspace' ? 'always' : 'ask']));
     if (req.method === 'PUT') {
       const next = b && b.policy;
-      const bad = !next || typeof next !== 'object' || POLICY_CATS.some((c) => !['always', 'ask', 'never'].includes(next[c])) || POLICY_CATS.some((c) => POLICY_WRITES.has(c) && next[c] === 'always');
-      if (bad) return json({ error: 'invalid policy', code: 'policy_invalid' }, 400);
-      state.policy = Object.fromEntries(POLICY_CATS.map((c) => [c, next[c]]));
+      // The server's rules: a body that is not a profile, or a write category asked to be always, is refused (400); a missing or unknown value is stored as ask.
+      const bad = !next || typeof next !== 'object' || Array.isArray(next) || POLICY_CATS.some((c) => POLICY_WRITES.has(c) && next[c] === 'always');
+      if (bad) return json({ error: 'Writes always ask first, so they cannot be set to Always.' }, 400);
+      state.policy = Object.fromEntries(POLICY_CATS.map((c) => [c, ['always', 'ask', 'never'].includes(next[c]) ? next[c] : 'ask']));
     }
     return json({ policy: state.policy });
   }

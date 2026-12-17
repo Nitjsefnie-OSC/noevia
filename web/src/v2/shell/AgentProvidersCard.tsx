@@ -5,7 +5,7 @@
 import { useEffect, useRef } from 'react';
 import { Terminal } from 'lucide-react';
 import { Button } from '../components/ui/button';
-import { harnessReasonText, useHarnesses } from '../surfaces/AgentHarnesses';
+import { HarnessPolicy, harnessReasonText, useHarnesses } from '../surfaces/AgentHarnesses';
 import type { Harness, HarnessAuthMode } from '../../shared/harnesses-api';
 import { useT } from '../i18n';
 import type { V2Key } from '../i18n/keys';
@@ -86,6 +86,10 @@ export function AgentProvidersCard({ refresh, onReady }: { refresh: number; onRe
         )}
         {state.kind === 'ready' && state.harnesses.map((h) => <AgentProviderRow key={h.id} h={h} />)}
       </SettingCard>
+      {/* #4089: what the coding agents may do without asking. Shown wherever Code mode is on; its own route answers 404 when it is not. */}
+      {(state.kind === 'ready' || state.kind === 'error') && (
+        <div data-agent-policy="" className="px-1 pt-3"><HarnessPolicy /></div>
+      )}
     </div>
   );
 }
