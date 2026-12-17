@@ -170,3 +170,13 @@ test('coding agents: no permission panel when Code mode is off, and a server wit
     assert.equal(d.q('[data-policy-row="network"] [data-policy-mode="ask"]').getAttribute('aria-checked'), 'true', 'the old choice is back');
   });
 });
+
+test('settings search: "permissions" and "always ask never" lead to the page that holds the coding agents\' panel', async () => {
+  await withDom(server, { handler: handlerFor() }, async (d) => {
+    const m = await d.ssr('/src/v2/lib/settings-search.ts');
+    for (const word of ['permissions', 'always ask never', 'coding agents']) {
+      const hits = m.searchSettings(['General', 'Providers', 'Models'], word);
+      assert.ok(hits.some((h) => h.id === 'Providers'), `"${word}" finds Providers`);
+    }
+  });
+});
