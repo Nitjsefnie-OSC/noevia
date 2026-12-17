@@ -60,4 +60,14 @@ async function diaryTouched({ workspace, chatId, spaceId, history }) {
   try { return diaryToolIn((await workspace.transcripts.read(String(chatId))).history); } catch { return true; }
 }
 
-module.exports = { isDiaryScope, isDiaryTool, diaryToolIn, markDiaryTouched, diaryMarked, diaryTouched, markKey };
+/** A tool call that sends what it is given off this server: an MCP server that is not noevia's own (`internal`) or the
+ *  owner's Nextcloud (`nextcloud`, where the Diary itself lives). That takes the web search and crawl boxes, the
+ *  public-registry servers and any other remote one; a server the list does not know counts as remote. */
+function remoteServer(server) {
+  return !server || (server.auth !== 'internal' && server.auth !== 'nextcloud');
+}
+
+/** The fixed answer to a remote tool call in a chat that has used the Diary. It names nothing the call held. */
+const REMOTE_TOOL_TEXT = 'ERROR: This chat has used your Diary, so a tool that sends its request off this server was not run. Nothing was sent. Use a source on this server, or start a new chat.';
+
+module.exports = { remoteServer, REMOTE_TOOL_TEXT, isDiaryScope, isDiaryTool, diaryToolIn, markDiaryTouched, diaryMarked, diaryTouched, markKey };

@@ -641,6 +641,56 @@ async fn oracle_parity_against_recorded_node_mcp_calls() {
     assert_eq!(nc.calls.load(Ordering::SeqCst), 1);
 }
 
+/// noevia#4159: a chat whose transcript holds a Diary tool call has its MCP calls run by core, which refuses the ones that
+/// send their request off this server; a clean chat's call is still answered here.
+#[tokio::test]
+async fn a_chat_that_used_the_diary_has_its_mcp_calls_run_by_core() {
+    let stub = start_stub_mcp(
+        vec![tool_def("qa_note_read", None)],
+        Arc::new(|_name, _args, _hdrs, id| {
+            StubReply::json_result(id, json!({"content": [{"type": "text", "text": "read"}]}))
+        }),
+    )
+    .await;
+    let spec = format!("notes|{}|none", stub.url);
+    let w = McpWorld::new(&spec, &[]).await;
+    let ask = |w: &McpWorld| {
+        let x = w.exchange();
+        w.call(
+            A,
+            w.tool("qa_note_read", json!({"q": "x"}), Some("notes"), &x),
+            None,
+            false,
+            Arc::new(|| false),
+        )
+    };
+    let history = |text: &str| match js_json::wtf16::parse(text).unwrap() {
+        js_json::JValue::Arr(items) => items,
+        _ => panic!("an array"),
+    };
+    let write = |h: Vec<js_json::JValue>| {
+        server_projects::transcript::write(
+            w.dir.path(),
+            A,
+            CHAT,
+            &h,
+            &server_projects::transcript::Base::Any,
+            None,
+        )
+        .unwrap();
+    };
+    // A clean transcript: answered here.
+    write(history(r#"[{"role":"user","content":"hi"}]"#));
+    assert!(tool_runner::run(ask(&w)).await.is_some());
+    assert_eq!(stub.calls.load(Ordering::SeqCst), 1);
+    // The same chat after a Diary tool ran in it: core's, and the server is not called.
+    write(history(
+        r#"[{"role":"user","content":"hi"},{"role":"assistant","content":"x","toolCalls":[{"name":"diary_search","status":"done"}]}]"#,
+    ));
+    assert!(tool_runner::run(ask(&w)).await.is_none());
+    assert_eq!(stub.calls.load(Ordering::SeqCst), 1);
+}
+
 #[tokio::test]
 async fn write_fence_grants_tenant_isolation_and_switch_off() {
     let stub = start_stub_mcp(
