@@ -580,3 +580,35 @@ async fn a_hold_preempts_background_work_first_and_changes_nothing_else() {
     assert!(matches!(refused, HoldError::NodeUnavailable), "{refused:?}");
     assert!(late.is_preempted());
 }
+
+#[tokio::test]
+async fn a_refused_reservation_or_a_front_with_no_gate_preempts_no_background_work() {
+    // noevia#4179 review r1: background work stops only for a hold that is really being asked for.
+    let (port, _seen) = fake_node().await;
+    let mut m = lookup(port, &[]).unwrap();
+    let registry = engine_admission::background::Registry::new();
+    m.background = registry.clone();
+    let first = registry.register("loop");
+    let hold = m.acquire("QA reload", LONG, false).await.unwrap();
+    assert!(first.is_preempted());
+    // A second hold while the first is held is Busy at the reservation: nothing registered after is told.
+    let late = registry.register("loop");
+    let busy = m.acquire("QA reload", LONG, false).await.unwrap_err();
+    assert!(matches!(busy, HoldError::Busy), "{busy:?}");
+    let busy_run = m
+        .acquire_for_run("QA run", Duration::from_secs(60))
+        .await
+        .unwrap_err();
+    assert!(matches!(busy_run, HoldRefusal::Busy), "{busy_run:?}");
+    assert!(!late.is_preempted(), "a refused reservation asked nothing");
+    hold.release().await;
+
+    // A front with no gate cannot hold: NeedsGate, and nobody is told.
+    let mut nogate = lookup(port, &[]).unwrap();
+    nogate.gate = None;
+    nogate.background = registry.clone();
+    let still = registry.register("loop");
+    let refused = nogate.acquire("QA reload", LONG, false).await.unwrap_err();
+    assert!(matches!(refused, HoldError::NeedsGate), "{refused:?}");
+    assert!(!still.is_preempted());
+}

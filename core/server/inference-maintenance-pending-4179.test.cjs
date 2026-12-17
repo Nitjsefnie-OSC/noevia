@@ -160,3 +160,132 @@ test('a recovery that closes the gate refuses a background entry', () => {
   lift();
   gate.enterBackground().leave();
 });
+
+// ---- r2 (review r1 of #4181) ----
+
+test('a hold that is granted ends the demand: no false refusal after the release, and the next cycle has its edge', () => {
+  const c = clock(), gate = createMaintenanceGate({ now: c.now, pendingMs: 15000 });
+  const edges = [];
+  gate.onHoldPending(() => edges.push(c.now()));
+  const leave = gate.enter();
+  assert.throws(() => gate.hold('Calibrate'), (e) => e.chatActive === true);
+  assert.equal(gate.holdPending(), true);
+  leave();
+  const release = gate.hold('Calibrate');
+  assert.equal(gate.holdPending(), false, 'the maintenance it asked for is running');
+  release();
+  assert.equal(gate.holdPending(), false, 'no false pending after the release');
+  gate.enterBackground().leave();
+  // A second cycle moments later still has its rising edge.
+  c.advance(10);
+  const again = gate.enter();
+  assert.throws(() => gate.hold('Calibrate'));
+  assert.equal(edges.length, 2);
+  again();
+});
+
+test('a hold granted through holdLocal clears the demand too', () => {
+  const gate = createMaintenanceGate(), leave = gate.enter();
+  assert.throws(() => gate.holdLocal('Lease'));
+  leave();
+  const release = gate.holdLocal('Lease');
+  assert.equal(gate.holdPending(), false);
+  release();
+  assert.equal(gate.holdPending(), false);
+});
+
+test('a hold granted through the gate (remote) clears the demand', async () => {
+  const remote = {
+    holdMaintenance: async () => ({ token: 't1', idleTtlMs: 60000 }),
+    releaseMaintenance: async () => true, renewMaintenance: async () => true,
+  };
+  const gate = createMaintenanceGate({ remote });
+  const leave = gate.enter();
+  assert.throws(() => gate.holdLocal('x'));
+  leave();
+  assert.equal(gate.holdPending(), true);
+  const release = await gate.hold('Calibrate');
+  assert.equal(gate.holdPending(), false);
+  release();
+});
+
+test('enterBackground during a hold answers inferenceMaintenance, not maintenancePending', () => {
+  const gate = createMaintenanceGate(), leave = gate.enter();
+  assert.throws(() => gate.hold('Tune'));
+  leave();
+  const release = gate.hold('Tune');
+  assert.throws(() => gate.enterBackground(), (e) => e.code === 'inferenceMaintenance' && /Tune/.test(e.message));
+  release();
+  gate.enterBackground().leave();
+});
+
+test('a clock that goes backwards neither sticks pending nor resurrects it without an edge', () => {
+  const c = clock(100000), gate = createMaintenanceGate({ now: c.now, pendingMs: 1000 });
+  const edges = [];
+  gate.onHoldPending(() => edges.push(1));
+  const leave = gate.enter();
+  assert.throws(() => gate.hold('x'));
+  assert.equal(gate.holdPending(), true);
+  c.advance(-50000);
+  assert.equal(gate.holdPending(), false, 'a negative age ends the demand');
+  c.advance(50000);
+  assert.equal(gate.holdPending(), false, 'and it does not come back by itself');
+  assert.throws(() => gate.hold('x'));
+  assert.equal(edges.length, 2, 'a new demand is a new edge');
+  leave();
+});
+
+test('holdWhenIdle validates before it tells anyone: invalid timeout, bad options and a pre-aborted signal ask nothing', async () => {
+  const gate = createMaintenanceGate(), bg = gate.enterBackground();
+  await assert.rejects(gate.holdWhenIdle('x', { timeoutMs: -1 }), /Invalid idle wait timeout/);
+  await assert.rejects(gate.holdWhenIdle('x', { timeoutMs: NaN }), /Invalid idle wait timeout/);
+  const done = new AbortController();
+  done.abort();
+  await assert.rejects(gate.holdWhenIdle('x', { signal: done.signal }), (e) => e.cancelled === true);
+  assert.equal(bg.signal.aborted, false);
+  assert.equal(gate.holdPending(), false);
+  bg.leave();
+});
+
+test('holdWhenIdle that is granted at once (idle, no gate) tells nobody and leaves no pending state', async () => {
+  const gate = createMaintenanceGate(), seen = [];
+  gate.onHoldPending(() => seen.push(1));
+  const release = await gate.holdWhenIdle('Tune');
+  assert.deepEqual(seen, []);
+  assert.equal(gate.holdPending(), false);
+  release();
+  const release2 = await gate.holdWhenIdle('Tune', null);
+  release2();
+});
+
+test('a background consumer is told once, however often maintenance asks', () => {
+  const gate = createMaintenanceGate(), bg = gate.enterBackground();
+  let aborts = 0;
+  bg.signal.addEventListener('abort', () => { aborts++; });
+  assert.throws(() => gate.hold('x'));
+  assert.throws(() => gate.hold('x'));
+  assert.throws(() => gate.holdLocal('x'));
+  assert.equal(aborts, 1);
+  bg.leave();
+});
+
+test('a listener that unsubscribes another during a notification stops that one being called', () => {
+  const gate = createMaintenanceGate(), calls = [];
+  let offB = () => {};
+  gate.onHoldPending(() => { calls.push('a'); offB(); });
+  offB = gate.onHoldPending(() => calls.push('b'));
+  const leave = gate.enter();
+  assert.throws(() => gate.hold('x'));
+  assert.deepEqual(calls, ['a']);
+  leave();
+});
+
+test('a malformed signal enters nothing and leaves nothing behind', () => {
+  const gate = createMaintenanceGate();
+  assert.throws(() => gate.enterBackground({ signal: {} }), TypeError);
+  assert.throws(() => gate.enterBackground({ signal: 'nope' }), TypeError);
+  const throwing = { aborted: false, addEventListener() { throw new Error('boom'); }, removeEventListener() {} };
+  assert.throws(() => gate.enterBackground({ signal: throwing }), /boom/);
+  assert.equal(gate.active(), 0, 'the gate is not left counted busy');
+  gate.hold('x')();
+});

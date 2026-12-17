@@ -62,8 +62,22 @@ function createMaintenanceGate({ remote = null, log = (line) => console.log(line
   // recent (pendingMs). Nothing here changes enter(), hold() or holdWhenIdle() for a caller that does not ask.
   let idleWaiters=0,demandAt=null;
   const pendingListeners=new Set();
-  const pending=()=>idleWaiters>0||(demandAt!==null&&now()-demandAt<pendingMs);
-  const notifyPending=()=>{for(const fn of [...pendingListeners]){try{fn();}catch{/* a listener must not break maintenance */}}};
+  // A turned-away hold is a demand for pendingMs. A clock that went backwards ends it (never sticks it), and a hold
+  // that is granted ends it at once: the maintenance it asked for is running, so it is no longer waiting.
+  const demandActive=()=>{
+    if(demandAt===null)return false;
+    const age=now()-demandAt;
+    if(age>=0&&age<pendingMs)return true;
+    demandAt=null;return false;
+  };
+  const pending=()=>idleWaiters>0||demandActive();
+  const notifyPending=()=>{
+    if(!pendingListeners.size)return;
+    for(const fn of [...pendingListeners]){
+      if(!pendingListeners.has(fn))continue; // unsubscribed by an earlier listener of this same call
+      try{fn();}catch{/* a listener must not break maintenance */}
+    }
+  };
   const turnedAway=()=>{const was=pending();demandAt=now();if(!was)notifyPending();};
   const closed=()=>maintenance||bootFenced||barriers>0||recoveries.size>0;
   const coverageError=why=>Object.assign(Error(`The maintenance lease ${why}, so this work stopped before changing anything else.`),{status:503,code:'maintenanceCoverageLost',coverageLost:true});
@@ -78,7 +92,7 @@ function createMaintenanceGate({ remote = null, log = (line) => console.log(line
   // step (assertCovered, the release's signal), while this process keeps its local exclusion until the work
   // releases, so nothing of this process runs beside a step still in flight.
   function nativeHolding(message, granted) {
-    maintenance=true;reason=message||'';holdToken=granted.token;holdHeader=false;
+    maintenance=true;reason=message||'';holdToken=granted.token;holdHeader=false;demandAt=null;
     foreignHeld=false;generation++;
     const state={lost:false,why:'',confirmedAt:granted.askedAt,hardAt:granted.askedAt+granted.hardMs,ttl:granted.ttlMs,controller:new AbortController()};
     coverage=state;
@@ -131,7 +145,7 @@ function createMaintenanceGate({ remote = null, log = (line) => console.log(line
   const grantedHold=(message,granted)=>(granted?.native?nativeHolding(message,granted):holding(message,granted));
   // The release of a hold that is now this process's (the gate's token, when there is one).
   function holding(message, granted) {
-    maintenance=true;reason=message||'';holdToken=granted?.token||null;holdHeader=granted?.header!==false;
+    maintenance=true;reason=message||'';holdToken=granted?.token||null;holdHeader=granted?.header!==false;demandAt=null;
     // The hold at the gate (if any) is ours now, and an answer asked before this is about someone else's.
     foreignHeld=false;generation++;
     let released=false,timer=null,renewing=false;
@@ -202,11 +216,19 @@ function createMaintenanceGate({ remote = null, log = (line) => console.log(line
     return holding(message,null);
   }
   async function holdWhenIdle(message,options) {
-    const was=pending();idleWaiters++;if(!was)notifyPending();
-    try{return await holdWhenIdleLoop(message,options);}finally{idleWaiters--;}
-  }
-  async function holdWhenIdleLoop(message,{timeoutMs=300000,signal}={}) {
+    // Validated first: an invalid or already-cancelled call tells nobody to step aside.
+    const {timeoutMs=300000,signal}=options||{};
     if(!Number.isFinite(timeoutMs)||timeoutMs<0)throw Error('Invalid idle wait timeout.');
+    if(signal?.aborted)throw Object.assign(Error('Cancelled'),{cancelled:true});
+    // Idle already, with nothing to ask: granted at once, so nobody is told to step aside for it.
+    if(!maintenance&&!active&&!recoveries.size&&!recoveryBarriers&&absent())return holding(message,null);
+    const was=pending();idleWaiters++;
+    try{
+      if(!was)notifyPending();
+      return await holdWhenIdleLoop(message,{timeoutMs,signal});
+    }finally{idleWaiters--;}
+  }
+  async function holdWhenIdleLoop(message,{timeoutMs,signal}) {
     const deadline=Date.now()+timeoutMs;
     for(;;) {
       if(signal?.aborted)throw Object.assign(Error('Cancelled'),{cancelled:true});
@@ -324,15 +346,19 @@ function createMaintenanceGate({ remote = null, log = (line) => console.log(line
     // maintenance starts waiting or the caller's own signal aborts; the caller then closes its model request and calls
     // leave(), which is idempotent. A caller that does not leave keeps the gate counted as busy.
     enterBackground({ signal } = {}) {
+      if(signal!==undefined&&signal!==null&&typeof signal.addEventListener!=='function')throw new TypeError('enterBackground: signal must be an AbortSignal.');
       if(signal?.aborted)throw Object.assign(new Error('Cancelled'),{cancelled:true});
-      if(pending())throw Object.assign(new Error('Maintenance is waiting for inference to end; background work steps aside.'),{status:503,code:'maintenancePending',retryable:true});
+      // A closed gate answers with its own message and code first; pending only matters to an open one.
+      if(!closed()&&pending())throw Object.assign(new Error('Maintenance is waiting for inference to end; background work steps aside.'),{status:503,code:'maintenancePending',retryable:true});
       let leaveGate;
       try{leaveGate=gate.enter();}catch(e){throw Object.assign(e,{code:e.code||'inferenceMaintenance',retryable:true});}
       const controller=new AbortController();
       const stop=()=>controller.abort(Object.assign(new Error('Maintenance is waiting; background work stopped.'),{code:'maintenancePending',retryable:true}));
       const onAbort=()=>controller.abort(signal.reason);
+      try{
+        signal?.addEventListener('abort',onAbort,{once:true});
+      }catch(e){leaveGate();throw e;}
       pendingListeners.add(stop);
-      signal?.addEventListener('abort',onAbort,{once:true});
       let left=false;
       return {signal:controller.signal,leave(){if(left)return;left=true;pendingListeners.delete(stop);signal?.removeEventListener('abort',onAbort);leaveGate();}};
     },

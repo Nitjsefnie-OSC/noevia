@@ -575,8 +575,15 @@ impl Maint {
         lease_for: Option<Duration>,
         recovery: bool,
     ) -> Result<Hold, HoldRefusal> {
-        // noevia#4179: background model work in flight (none registers yet) stops now, so this hold
-        // neither waits for it nor finds the engine busy because of it.
+        // noevia#4179: a front with no gate cannot hold at all (and a caller that never got its
+        // reservation never reaches here), so neither of those stops background work for nothing.
+        if self.gate.is_none() {
+            return Err(HoldRefusal::NeedsGate);
+        }
+        // Background model work in flight (none registers yet) stops now, so this hold neither waits
+        // for it nor finds the engine busy because of it. A lease longer than node_lease::MAX_LEASE is
+        // refused only once the gate has answered that it has no hold of its own, and that answer is
+        // the very request background work would make busy, so this ask comes first.
         self.background.preempt();
         let hold = self
             .acquire_untracked(reason, max, need_gate, lease_for, recovery)

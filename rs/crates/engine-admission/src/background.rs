@@ -209,6 +209,24 @@ mod tests {
         assert!(r.pending_within(Duration::from_secs(60)));
     }
 
+    #[tokio::test]
+    async fn preempted_is_cancel_safe_and_can_be_awaited_again() {
+        let r = Registry::new();
+        let bg = r.register("loop");
+        // A wait that is dropped (a select arm that lost, a timeout) leaves the request still running.
+        let dropped = tokio::time::timeout(Duration::from_millis(20), bg.preempted()).await;
+        assert!(dropped.is_err());
+        assert!(!bg.is_preempted());
+        r.preempt();
+        tokio::time::timeout(Duration::from_secs(1), bg.preempted())
+            .await
+            .unwrap();
+        // And again: once asked, every later wait resolves at once.
+        tokio::time::timeout(Duration::from_secs(1), bg.preempted())
+            .await
+            .unwrap();
+    }
+
     #[test]
     fn the_global_registry_is_one_table() {
         assert!(std::ptr::eq(global(), global()));
