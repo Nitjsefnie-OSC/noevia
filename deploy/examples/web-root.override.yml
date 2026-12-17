@@ -16,8 +16,7 @@ services:
     security_opt: !reset []
     command: !reset null
     tmpfs: !reset []
-    depends_on: !override
-      diary:
-        condition: service_healthy
+    depends_on:
+      web-init: !reset null
   web-init:
     profiles: ["web-init-off"]

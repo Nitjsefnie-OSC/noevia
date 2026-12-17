@@ -176,6 +176,10 @@ COPY web-supervisor.sh /app/web-supervisor.sh
 RUN getent group 10001 >/dev/null || groupadd --gid 10001 noevia; getent passwd 10001 >/dev/null || useradd --uid 10001 --gid 10001 --no-create-home --home-dir /srv/noevia-home --shell /usr/sbin/nologin noevia
 DOCKER
 docker build -q -t "cowork-web:$NEW" "$work" >/dev/null
+# #4183: the image that was just built must really carry what the hardened compose depends on: the uid 10001 user and a
+# supervisor that knows --require-hardened (an old one ignores it and starts unchecked). Not deploying otherwise.
+docker run --rm --entrypoint sh "cowork-web:$NEW" -c 'test "$(id -u noevia)" = 10001 && grep -q -- --require-hardened /app/web-supervisor.sh' >/dev/null 2>&1 \
+  || { echo "cowork-web:$NEW lacks the uid 10001 user or a supervisor with --require-hardened; not deploying" >&2; exit 1; }
 
 cp -p "$config" "$config.bak.before-$NEW"
 cd "$manager"
