@@ -251,9 +251,9 @@ pub fn plan(p: &Prepared, f: &Facts<'_>) -> Plan {
 fn diary_frame(p: &Prepared) -> bool {
     use crate::chat_graph::is_diary_space;
     p.space_id.as_deref().is_some_and(is_diary_space)
-        || p.chat_id.as_deref().is_some_and(|c| {
-            is_diary_space(c) && matches!(c.as_bytes().get(5), Some(b'-' | b'_'))
-        })
+        || p.chat_id
+            .as_deref()
+            .is_some_and(|c| is_diary_space(c) && matches!(c.as_bytes().get(5), Some(b'-' | b'_')))
         || p.project_id.as_deref().is_some_and(|id| {
             chat_prepare::retrieval::diary_project(&JValue::from(id)).unwrap_or(true)
         })

@@ -615,7 +615,14 @@ fn a_diary_space_or_chat_in_any_case_is_hard_local() {
     };
     let diary = "local, flag diary";
     let ordinary = "asks the sensitivity rule";
-    for space in ["diary", "Diary", "DIARY", "diary-extras", "Diary-notes", "diaryX"] {
+    for space in [
+        "diary",
+        "Diary",
+        "DIARY",
+        "diary-extras",
+        "Diary-notes",
+        "diaryX",
+    ] {
         assert_eq!(run(s(space), s("qa-chat")), diary, "{space}");
     }
     for chat in ["diary-1", "Diary-1", "DIARY_x", "diary_"] {
@@ -630,7 +637,11 @@ fn a_diary_space_or_chat_in_any_case_is_hard_local() {
         (s("diar"), JValue::Null),
         (JValue::Undefined, JValue::Null),
     ] {
-        assert_eq!(run(space.clone(), chat.clone()), ordinary, "{space:?} {chat:?}");
+        assert_eq!(
+            run(space.clone(), chat.clone()),
+            ordinary,
+            "{space:?} {chat:?}"
+        );
     }
 }
 

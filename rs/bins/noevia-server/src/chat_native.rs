@@ -4810,7 +4810,12 @@ mod tests {
             names.iter().map(|n| tool_call(n, "{}", &[n])).collect()
         };
         assert!(!host.diary_turn.load(Ordering::SeqCst));
-        for none in [&[][..], &["web_search"][..], &["web_search", "web_fetch"][..], &["diaryx_read"][..]] {
+        for none in [
+            &[][..],
+            &["web_search"][..],
+            &["web_search", "web_fetch"][..],
+            &["diaryx_read"][..],
+        ] {
             host.batch_planned(&planned(none));
             assert!(!host.diary_turn.load(Ordering::SeqCst), "{none:?}");
         }
