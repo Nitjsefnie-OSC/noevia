@@ -746,6 +746,28 @@ fn proof_exists(work: &Path, repo: &Path, name: &str) -> bool {
     })
 }
 
+/// Every file under a directory, for a failure's detail.
+fn listing(dir: &Path) -> String {
+    fn walk(dir: &Path, out: &mut Vec<String>, base: &Path) {
+        if let Ok(entries) = fs::read_dir(dir) {
+            for e in entries.flatten() {
+                let p = e.path();
+                if p.file_name().is_some_and(|n| n == ".git") {
+                    continue;
+                }
+                if p.is_dir() && !p.is_symlink() {
+                    walk(&p, out, base);
+                } else {
+                    out.push(p.strip_prefix(base).unwrap_or(&p).display().to_string());
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, &mut out, dir);
+    out.join(" ")
+}
+
 /// What the model was told about its call: the tool message of the request after it.
 fn heard(bodies: &[String]) -> String {
     for body in bodies.iter().skip(1) {
@@ -927,7 +949,7 @@ fn run_case(
         std::thread::sleep(Duration::from_millis(50));
     }
     let status = jobs.status(TASK).unwrap_or_default();
-    let tree = started.get("workspace").as_str().unwrap_or_default().to_string();
+    let _ = &started;
     let cards = approvals.asked.lock().unwrap().len();
     let seen = model.seen.lock().unwrap();
     let later: Vec<&String> = seen.bodies.iter().skip(1).collect();
@@ -976,7 +998,8 @@ fn run_case(
         String::new()
     } else {
         format!(
-            "{why}. called={called} effect={effect} cards={cards} status={status} mechanism={mechanism}\n  tools the model was offered: {:?}\n  logs: {}\n  events: {}",
+            "{why}. called={called} effect={effect} cards={cards} status={status} mechanism={mechanism}\n  files: {}\n  tools the model was offered: {:?}\n  logs: {}\n  events: {}",
+            listing(&work),
             seen.tool_names,
             log_text.join("\n        "),
             events.join("\n        "),
