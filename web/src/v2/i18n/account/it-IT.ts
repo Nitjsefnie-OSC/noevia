@@ -461,6 +461,7 @@ export const IT_IT_ACCOUNT: Record<AccountKey, string> = {
   "account.conn.provFail.connect": "Noevia non è riuscita a collegarsi a quel servizio. Controlla l’indirizzo web e la chiave, poi riprova.",
   "account.conn.provFail.save": "Non è stato possibile salvare le modifiche. Controlla i dati e riprova.",
   "account.conn.provFail.remove": "Non è stato possibile rimuovere il servizio. Riprova.",
+  "account.conn.provFail.kept": "È stato salvato, ma il test non è riuscito e non è stato possibile rimuoverlo. Rimuovilo dall’elenco e riprova.",
   "account.conn.provFail.load": "Al momento non è stato possibile caricare i tuoi servizi IA. Riprova.",
   "account.conn.gptFail.start": "Non è stato possibile avviare l’accesso a ChatGPT. Riprova.",
   "account.conn.gptFail.expired": "Il codice di accesso è scaduto. Ricomincia.",

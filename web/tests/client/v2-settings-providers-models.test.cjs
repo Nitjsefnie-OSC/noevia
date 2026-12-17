@@ -84,7 +84,7 @@ function makeHandler(calls, opts = {}) {
     if (rel === '/api/providers') return { providers: [{ id: 'builtin-local', label: 'Local', baseUrl: 'http://127.0.0.1:8000/v1', enabled: true, isDefault: true }, ...svc.map((r) => ({ ...r }))] };
     const one = /^\/api\/providers\/(\w+)$/.exec(rel);
     if (one && method === 'PUT') { calls.push(`${method} ${rel} ${JSON.stringify(parsed)}`); const row = svc.find((r) => r.id === one[1]); Object.assign(row, parsed); return { ...row }; }
-    if (one && method === 'DELETE') { calls.push(`${method} ${rel}`); svc.splice(svc.findIndex((r) => r.id === one[1]), 1); return { ok: true }; }
+    if (one && method === 'DELETE') { calls.push(`${method} ${rel}`); if (opts.failDelete) return new Response('gateway', { status: 502 }); svc.splice(svc.findIndex((r) => r.id === one[1]), 1); return { ok: true }; }
     if (rel.startsWith('/api/models/machines')) {
       if (method === 'POST') {
         calls.push(`${method} ${rel} ${JSON.stringify(parsed)}`);
@@ -428,6 +428,36 @@ test('a service that does not answer is taken out of the list again; the error s
     assert.equal(button(d, /^Connect this service$/).disabled, false, 'Connect works again');
     assert.equal(button(d, /^Connect this service$/).hasAttribute('aria-disabled'), false);
     assert.equal(keyBox(d).value, 'sk-keep-me', 'the key stays so it can be tried again');
+  });
+});
+
+test('a failed test whose removal also fails says the service was saved, and the list reloads so it shows (no silent orphan, no duplicate on retry)', async () => {
+  const calls = [];
+  await withDom(server, { role: 'admin', hash: '#/settings/providers', handler: makeHandler(calls, { failDelete: true }) }, async (d) => {
+    await mount(d);
+    await toConfig(d, 'custom', 'Dead end');
+    await d.setValue(field(d, /Web address/), 'https://unreachable.example/v1');
+    await d.setValue(keyBox(d), 'sk-keep-me');
+    await d.click(button(d, /^Connect this service$/));
+    await d.waitFor(() => d.q('[data-add-wizard] [role="alert"]'), { what: 'the error' });
+    assert.match(d.q('[data-add-wizard] [role="alert"]').textContent, /It was saved, but the test failed and it could not be taken out again\. Remove it from the list/);
+    await d.waitFor(() => rowIds(d).includes('api:new2'), { what: 'the saved row shows in the list, to remove by hand' });
+    assert.equal(calls.filter((c) => c === 'POST /api/providers' || c.startsWith('POST /api/providers {')).length, 1, 'saved once');
+    assert.equal(keyBox(d).value, 'sk-keep-me', 'the key stays so nothing has to be typed again');
+  });
+});
+
+test('Escape after a refused Connect goes back a step and leaves Settings open', async () => {
+  await withDom(server, { role: 'member', hash: '#/settings/providers', handler: makeHandler([], { role: 'member', approved: [] }) }, async (d) => {
+    await mount(d);
+    await toConfig(d, 'openrouter');
+    await d.click(button(d, /^Connect this service$/));
+    await d.waitFor(() => d.q('[data-add-wizard] [role="alert"]'), { what: 'the refusal' });
+    assert.equal(button(d, /^Connect this service$/).disabled, false, 'Connect works again, so the cursor is not dropped to the page');
+    await pressEscape(d, d.q('[data-add-wizard] input'));
+    await d.waitFor(() => step(d) === '2', { what: 'Escape went back a step' });
+    assert.ok(d.q('[data-providers-models]'), 'the page is still there');
+    assert.equal(d.q('[data-add-wizard] [role="alert"]'), null, 'and the refusal is cleared');
   });
 });
 

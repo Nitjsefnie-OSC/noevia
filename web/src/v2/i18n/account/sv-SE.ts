@@ -461,6 +461,7 @@ export const SV_SE_ACCOUNT: Record<AccountKey, string> = {
   "account.conn.provFail.connect": "Noevia kunde inte ansluta till den tjänsten. Kontrollera webbadressen och nyckeln och försök igen.",
   "account.conn.provFail.save": "Ändringarna kunde inte sparas. Kontrollera uppgifterna och försök igen.",
   "account.conn.provFail.remove": "Tjänsten kunde inte tas bort. Försök igen.",
+  "account.conn.provFail.kept": "Den sparades, men testet misslyckades och den kunde inte tas bort igen. Ta bort den från listan och försök igen.",
   "account.conn.provFail.load": "Dina AI-tjänster kunde inte läsas in just nu. Försök igen.",
   "account.conn.gptFail.start": "Inloggningen till ChatGPT kunde inte startas. Försök igen.",
   "account.conn.gptFail.expired": "Inloggningskoden gick ut. Börja om.",
