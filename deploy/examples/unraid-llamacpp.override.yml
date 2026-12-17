@@ -104,11 +104,10 @@ services:
       LLAMA_CONTAINERS: ${MODEL_LOADER_LLAMA_CONTAINERS:-}
       GPU_VRAM: ${MODEL_LOADER_GPU_VRAM:-}
       HOST_RAM_RESERVE_GB: ${MODEL_LOADER_HOST_RAM_RESERVE_GB:-8}
-      # #697: prompt-cache (--cache-ram, MiB) cap written by autoconfig and new sections, and the
-      # hard maximum any saved value is clamped to. Keep >= the highest tuned cache-ram in
-      # models.ini: the startup cache-ram migration (#2010) clamps live sections to the hard max
-      # on every model-loader restart.
-      LLAMACPP_AUTOCONFIG_CACHE_RAM_MAX_MIB: ${LLAMACPP_AUTOCONFIG_CACHE_RAM_MAX_MIB:-12288}
+      # #697: autoconfig default stays low on purpose (1024 MiB) so new sections stay safe on
+      # shared-memory hosts; the hard max must be >= the highest tuned cache-ram (#2010) so the
+      # startup migration does not clamp tuned presets on model-loader restart.
+      LLAMACPP_AUTOCONFIG_CACHE_RAM_MAX_MIB: ${LLAMACPP_AUTOCONFIG_CACHE_RAM_MAX_MIB:-1024}
       LLAMACPP_CACHE_RAM_HARD_MAX_MIB: ${LLAMACPP_CACHE_RAM_HARD_MAX_MIB:-12288}
       # Required: this service holds the Docker socket; only web knows this secret.
       MODEL_LOADER_TOKEN: ${MODEL_LOADER_TOKEN:?Set a random MODEL_LOADER_TOKEN (e.g. openssl rand -hex 32)}
@@ -177,9 +176,9 @@ services:
       # INFERENCE_MEMORY_BUDGET_GIB is only the initial value; administrators change it under
       # Settings → Models & routing. Loads whose estimate exceeds it are refused.
       INFERENCE_MEMORY_BUDGET_GIB: ${INFERENCE_MEMORY_BUDGET_GIB:-16}
-      # Keep aligned with model-loader above so startup migration (#2010) never clamps live
-      # tuned cache-ram presets down on restart.
-      LLAMACPP_AUTOCONFIG_CACHE_RAM_MAX_MIB: ${LLAMACPP_AUTOCONFIG_CACHE_RAM_MAX_MIB:-12288}
+      # #697: autoconfig default stays low on purpose (1024 MiB); the hard max must be >= the
+      # highest tuned cache-ram (#2010) and aligned with model-loader above.
+      LLAMACPP_AUTOCONFIG_CACHE_RAM_MAX_MIB: ${LLAMACPP_AUTOCONFIG_CACHE_RAM_MAX_MIB:-1024}
       LLAMACPP_CACHE_RAM_HARD_MAX_MIB: ${LLAMACPP_CACHE_RAM_HARD_MAX_MIB:-12288}
       # Runtime safety net: unload when GPU memory in use (sysfs GTT + VRAM, read-only from the
       # container's /sys) plus the engine container's memory stays above the budget by more than
