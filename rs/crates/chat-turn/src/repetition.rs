@@ -1,30 +1,40 @@
-//! Streaming repetition-loop guard (#4031, #4145).
+//! Streaming repetition-loop guard (#4031, #4145, #4151).
 //!
 //! Local models without a repetition penalty can get stuck repeating a phrase, line, or multi-line
-//! block indefinitely (in reasoning or answer text). This guard uses separate thresholds for
-//! reasoning (`768` chars) and answer text (`4096` chars, `>= 32` copies for units under 256 chars,
-//! and `8192` chars inside fenced code blocks or Markdown table rows) so legitimate repeated output
-//! (HTML grids, JSON arrays, CSV rows, table rows, punishment lines) passes untouched while
-//! runaway loops—including long paragraph loops up to `2048` chars—still stop early.
+//! block indefinitely (in reasoning or answer text). This guard uses separate thresholds for:
+//! - **Reasoning (`<think>`):** `768` chars, `>= 30` short copies (`2..32`), `>= 8` long copies (`32..=2048`).
+//! - **Answer text (prose):** `4096` chars, `>= 32` copies for `< 256`-char units, and `max(4, ceil(4096 / p))`
+//!   copies for `256..=2048`-char units (so long 600–2048-char prose loops trip cleanly at 4–7 copies).
+//! - **Structured answer text** (fenced code blocks OR unfenced whole-line JSON/XML/HTML/SVG/CSS):
+//!   `16_384` chars (16 KB), because local models frequently emit JSON logs, SVG elements, or CSS
+//!   rules without Markdown fences.
+//! - **Markdown tables** (`| ... |` rows): `24_576` chars (24 KB), so 200-row narrow/medium/wide
+//!   placeholder tables pass untouched while infinite runaway table loops still stop.
 
-/// Maximum characters retained in the rolling tail window (`MAX_LONG_PERIOD * LONG_REPEATS`).
-const WINDOW_CHARS: usize = 16_384;
+/// Maximum characters retained in the rolling tail window.
+/// Covers `CONTENT_TABLE_MIN_TOTAL_CHARS + MAX_LONG_PERIOD` (`24_576 + 2048 = 26_624 < 28_672`)
+/// so every period `2..=2048` fits cleanly with zero blind spots.
+const WINDOW_CHARS: usize = 28_672;
 /// Minimum total repeated characters at the tail for reasoning (`<think>`) streams.
 const REASONING_MIN_TOTAL_CHARS: usize = 768;
-/// Minimum total repeated characters at the tail for answer text (content) streams (#4145).
+/// Minimum total repeated characters at the tail for prose answer text streams (#4145).
 const CONTENT_MIN_TOTAL_CHARS: usize = 4096;
-/// Higher threshold for structured answer text (fenced code blocks and Markdown table rows, #4145).
-const CONTENT_STRUCTURED_MIN_TOTAL_CHARS: usize = 8192;
+/// Higher bar for structured answer text (fenced code blocks and unfenced JSON/XML/HTML/SVG/CSS, #4151).
+const CONTENT_STRUCTURED_MIN_TOTAL_CHARS: usize = 16_384;
+/// Higher bar for Markdown table rows (`| ... |`) so wide 200-row placeholder tables pass (#4151).
+const CONTENT_TABLE_MIN_TOTAL_CHARS: usize = 24_576;
 /// Reasoning period bounds.
 const REASONING_MIN_LONG_PERIOD: usize = 32;
 const REASONING_SHORT_REPEATS: usize = 30;
-/// Content period bounds (#4145): units below `CONTENT_MIN_LONG_PERIOD` require both
-/// `>= CONTENT_MIN_TOTAL_CHARS` (4 KB) and `>= CONTENT_SHORT_REPEATS` (32 copies).
+const REASONING_LONG_REPEATS: usize = 8;
+/// Content period bounds (#4145, #4151): units below `CONTENT_MIN_LONG_PERIOD` require both
+/// `>= CONTENT_MIN_TOTAL_CHARS` (4 KB) and `>= CONTENT_SHORT_REPEATS` (32 copies); units
+/// `>= 256` require `max(CONTENT_LONG_REPEATS, ceil(min_total / period))` copies.
 const CONTENT_MIN_LONG_PERIOD: usize = 256;
 const CONTENT_SHORT_REPEATS: usize = 32;
-/// Shared long-period cap and repeat count (`2048 * 8 == WINDOW_CHARS`).
+const CONTENT_LONG_REPEATS: usize = 4;
+/// Shared long-period cap (catches 600–2048-char paragraph loops).
 const MAX_LONG_PERIOD: usize = 2048;
-const LONG_REPEATS: usize = 8;
 /// Minimum short period (catches 2–5 char token loops like `"yes, "`, `"ok! "`, `"好的呀！"`).
 const MIN_SHORT_PERIOD: usize = 2;
 /// Minimum alphanumeric characters inside the repeated unit for periods >= 6.
@@ -36,23 +46,29 @@ const MIN_FRAMES: usize = 4;
 struct GuardConfig {
     min_total_chars: usize,
     structured_min_total_chars: usize,
+    table_min_total_chars: usize,
     min_long_period: usize,
     short_repeats: usize,
+    long_repeats: usize,
 }
 
 impl GuardConfig {
     const REASONING: Self = Self {
         min_total_chars: REASONING_MIN_TOTAL_CHARS,
         structured_min_total_chars: REASONING_MIN_TOTAL_CHARS,
+        table_min_total_chars: REASONING_MIN_TOTAL_CHARS,
         min_long_period: REASONING_MIN_LONG_PERIOD,
         short_repeats: REASONING_SHORT_REPEATS,
+        long_repeats: REASONING_LONG_REPEATS,
     };
 
     const CONTENT: Self = Self {
         min_total_chars: CONTENT_MIN_TOTAL_CHARS,
         structured_min_total_chars: CONTENT_STRUCTURED_MIN_TOTAL_CHARS,
+        table_min_total_chars: CONTENT_TABLE_MIN_TOTAL_CHARS,
         min_long_period: CONTENT_MIN_LONG_PERIOD,
         short_repeats: CONTENT_SHORT_REPEATS,
+        long_repeats: CONTENT_LONG_REPEATS,
     };
 }
 
@@ -89,7 +105,6 @@ fn has_count_multiplier(lower: &str) -> bool {
             i += 1;
             continue;
         }
-        // Require non-alphanumeric boundary before the number.
         if i > 0 && chars.get(i - 1).is_some_and(|p| p.is_ascii_alphanumeric()) {
             i += 1;
             continue;
@@ -181,8 +196,7 @@ impl RepetitionGuard {
         Self::with_config(enabled, GuardConfig::REASONING)
     }
 
-    /// Guard configured for answer text streams (#4145: 4 KB & >=32 copies for short/medium units,
-    /// 8 KB inside fenced code blocks or Markdown table rows, 8 copies for 256..=2048-char loops).
+    /// Guard configured for answer text streams (#4145, #4151).
     pub fn for_content(enabled: bool) -> Self {
         Self::with_config(enabled, GuardConfig::CONTENT)
     }
@@ -290,7 +304,9 @@ pub fn trim_repeated_tail(text: &str) -> String {
     let Some(window) = chars.get(window_start..) else {
         return text.to_owned();
     };
-    let Some((period, _)) = detect_tail_loop_span(window, GuardConfig::REASONING, false) else {
+    let Some((period, _)) = detect_tail_loop_span(window, GuardConfig::REASONING, false)
+        .or_else(|| detect_tail_loop_span(window, GuardConfig::CONTENT, false))
+    else {
         return text.to_owned();
     };
     let len = chars.len();
@@ -307,8 +323,6 @@ pub fn trim_repeated_tail(text: &str) -> String {
 }
 
 /// True when `unit` is NOT an exact integer multiple of any smaller non-empty sub-period `d | len`.
-/// Prevents short phrases (e.g. `| None ` of len 7) from aliasing onto `2×period`, `5×period`, etc.
-/// and slipping past `short_repeats` into `LONG_REPEATS`.
 fn is_primitive_period(unit: &[char]) -> bool {
     let p = unit.len();
     let mut d = 1usize;
@@ -346,12 +360,16 @@ fn is_zero_literal_unit(unit: &[char]) -> bool {
     saw_zero
 }
 
-/// True when `unit` (or its newline-aligned cyclic rotation on mid-line chunks) consists solely of
-/// Markdown table rows (`| ... |`), so legitimate placeholder tables get the higher structured bar.
-fn is_markdown_table_unit(unit: &[char]) -> bool {
-    if !unit.contains(&'|') {
-        return false;
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StructuredUnit {
+    Table,
+    Data,
+}
+
+/// Classifies `unit` (using newline- or delimiter-aligned cyclic rotation so mid-line chunk
+/// boundaries never break detection) as a Markdown table or unfenced structured data/markup
+/// (JSON/JSONL, XML/HTML/SVG tags, or CSS rule blocks) for the higher content thresholds (#4151).
+fn classify_structured_unit(unit: &[char]) -> Option<StructuredUnit> {
     if let Some(nl_pos) = unit.iter().position(|&c| c == '\n') {
         let mut rotated = String::with_capacity(unit.len());
         if let Some(after) = unit.get(nl_pos + 1..) {
@@ -360,21 +378,85 @@ fn is_markdown_table_unit(unit: &[char]) -> bool {
         if let Some(before) = unit.get(..=nl_pos) {
             rotated.extend(before);
         }
-        let mut saw_line = false;
-        for line in rotated.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            saw_line = true;
-            let pipes = trimmed.chars().filter(|&c| c == '|').count();
-            if !(trimmed.starts_with('|') && trimmed.ends_with('|') && pipes >= 2) {
-                return false;
-            }
+        let lines: Vec<&str> = rotated
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect();
+        if lines.is_empty() {
+            return None;
         }
-        return saw_line;
+        // 1) Markdown table rows (`| ... |` with at least 2 pipes on every line).
+        if lines.iter().all(|l| {
+            l.starts_with('|') && l.ends_with('|') && l.chars().filter(|&c| c == '|').count() >= 2
+        }) {
+            return Some(StructuredUnit::Table);
+        }
+        // 2) XML / HTML / SVG markup lines (`<...>` on every line).
+        if lines.iter().all(|l| l.starts_with('<') && l.ends_with('>')) {
+            return Some(StructuredUnit::Data);
+        }
+        // 3) JSON / JSONL lines or multi-line JSON objects/arrays.
+        let has_json_delim = rotated.contains('{') || rotated.contains('[');
+        if has_json_delim
+            && lines.iter().all(|l| {
+                l.starts_with('{')
+                    || l.starts_with('}')
+                    || l.starts_with('[')
+                    || l.starts_with(']')
+                    || (l.starts_with('"') && l.contains("\":"))
+            })
+        {
+            return Some(StructuredUnit::Data);
+        }
+        // 4) CSS rule blocks (single-line `sel { prop: val; }` or multi-line blocks).
+        let has_braces = rotated.contains('{') && rotated.contains('}');
+        if has_braces
+            && lines.iter().all(|l| {
+                (l.contains('{') && l.ends_with('}'))
+                    || l.ends_with('{')
+                    || *l == "}"
+                    || (l.contains(':') && l.ends_with(';') && !l.contains(". "))
+            })
+        {
+            return Some(StructuredUnit::Data);
+        }
+        return None;
     }
-    false
+
+    // Single-line (no newline) repeated markup tags (`<path .../>`, `<td>...</td>`) or JSON objects (`{...},`).
+    if let Some(lt) = unit.iter().position(|&c| c == '<') {
+        let mut rotated = String::with_capacity(unit.len());
+        if let Some(after) = unit.get(lt..) {
+            rotated.extend(after);
+        }
+        if let Some(before) = unit.get(..lt) {
+            rotated.extend(before);
+        }
+        let trimmed = rotated.trim();
+        let opens = trimmed.chars().filter(|&c| c == '<').count();
+        let closes = trimmed.chars().filter(|&c| c == '>').count();
+        if trimmed.starts_with('<') && trimmed.ends_with('>') && opens >= 1 && opens == closes {
+            return Some(StructuredUnit::Data);
+        }
+    }
+    if let Some(lb) = unit.iter().position(|&c| c == '{') {
+        let mut rotated = String::with_capacity(unit.len());
+        if let Some(after) = unit.get(lb..) {
+            rotated.extend(after);
+        }
+        if let Some(before) = unit.get(..lb) {
+            rotated.extend(before);
+        }
+        let trimmed = rotated.trim();
+        if trimmed.starts_with('{')
+            && (trimmed.ends_with('}') || trimmed.ends_with("},"))
+            && trimmed.contains("\":")
+        {
+            return Some(StructuredUnit::Data);
+        }
+    }
+    None
 }
 
 fn unit_has_real_content(unit: &[char]) -> bool {
@@ -431,7 +513,7 @@ fn detect_tail_loop_span(
         return None;
     }
     let &last_char = tail.last()?;
-    let max_period = (len / LONG_REPEATS).min(MAX_LONG_PERIOD);
+    let max_period = (len / config.long_repeats).min(MAX_LONG_PERIOD);
     if max_period < MIN_SHORT_PERIOD {
         return None;
     }
@@ -453,11 +535,13 @@ fn detect_tail_loop_span(
     {
         return None;
     }
+    let raises_structured = config.structured_min_total_chars > config.min_total_chars
+        || config.table_min_total_chars > config.min_total_chars;
     for period in start_period..=max_period {
         let min_repeats = if period < config.min_long_period {
             config.short_repeats
         } else {
-            LONG_REPEATS
+            config.long_repeats
         };
         let mut repeats = min_repeats.max(base_min_total.div_ceil(period));
         if len < period.saturating_mul(repeats) {
@@ -479,13 +563,18 @@ fn detect_tail_loop_span(
         if !unit_has_real_content(unit) {
             continue;
         }
-        if !in_fence
-            && config.structured_min_total_chars > base_min_total
-            && is_markdown_table_unit(unit)
-        {
-            repeats = min_repeats.max(config.structured_min_total_chars.div_ceil(period));
-            if len < period.saturating_mul(repeats) {
-                continue;
+        if raises_structured {
+            if let Some(kind) = classify_structured_unit(unit) {
+                let raised = match kind {
+                    StructuredUnit::Table => config.table_min_total_chars,
+                    StructuredUnit::Data => config.structured_min_total_chars,
+                };
+                if raised > base_min_total {
+                    repeats = min_repeats.max(raised.div_ceil(period));
+                    if len < period.saturating_mul(repeats) {
+                        continue;
+                    }
+                }
             }
         }
         let mut all_match = true;
@@ -509,14 +598,20 @@ mod tests {
     use super::*;
 
     fn feed_tokens(guard: &mut RepetitionGuard, text: &str) -> bool {
+        feed_tokens_offset(guard, text).is_some()
+    }
+
+    fn feed_tokens_offset(guard: &mut RepetitionGuard, text: &str) -> Option<usize> {
         let chars: Vec<char> = text.chars().collect();
+        let mut fed = 0usize;
         for chunk in chars.chunks(4) {
             let s: String = chunk.iter().collect();
+            fed += chunk.len();
             if guard.push(&s) {
-                return true;
+                return Some(fed);
             }
         }
-        false
+        None
     }
 
     #[test]
@@ -560,49 +655,73 @@ mod tests {
     }
 
     #[test]
-    fn catches_long_paragraph_loops_up_to_2048_chars_4145() {
+    fn catches_long_paragraph_loops_600_and_1500_chars_4145_4151() {
         let para_600 = "When evaluating the quarterly budget spreadsheet across all three regional offices, we must reconcile every line item against the audited ledger before computing the final variance and rolling forecast. Each department submits its cost center breakdown on the fifth business day, and the finance controller verifies currency conversions, accrual adjustments, and vendor credit memos against the master chart of accounts so that no duplicate invoice or unrecorded rebate distorts the consolidated operating margin reported to leadership at the close of the fiscal period.\n\n";
         assert!(
             para_600.chars().count() >= 550 && para_600.chars().count() <= 700,
             "paragraph length should be ~600 chars, got {}",
             para_600.chars().count()
         );
-        // 7 copies (below LONG_REPEATS = 8) must NOT trip in either mode (kills LONG_REPEATS=4).
+        // Reasoning still pins REASONING_LONG_REPEATS = 8 (7 copies must NOT trip; 8 copies MUST trip).
         let mut gr7 = RepetitionGuard::for_reasoning(true);
         assert!(
             !feed_tokens(&mut gr7, &para_600.repeat(7)),
             "7 copies of 600-char paragraph must not trip reasoning guard"
         );
-        let mut gc7 = RepetitionGuard::for_content(true);
-        assert!(
-            !feed_tokens(&mut gc7, &para_600.repeat(7)),
-            "7 copies of 600-char paragraph must not trip content guard"
-        );
-        // 8 copies (LONG_REPEATS = 8, ~4.8 KB >= 4 KB) MUST trip in both reasoning and content.
         let mut gr8 = RepetitionGuard::for_reasoning(true);
         assert!(
             feed_tokens(&mut gr8, &para_600.repeat(8)),
             "8 copies of 600-char paragraph must trip reasoning guard"
         );
-        let mut gc8 = RepetitionGuard::for_content(true);
+        // Content uses max(4, ceil(4096 / p)): 600-char paragraph trips at 7 copies (~4200 chars), not 6.
+        let mut gc6 = RepetitionGuard::for_content(true);
         assert!(
-            feed_tokens(&mut gc8, &para_600.repeat(8)),
-            "8 copies of 600-char paragraph must trip content guard"
+            !feed_tokens(&mut gc6, &para_600.repeat(6)),
+            "6 copies of ~600-char paragraph (< 4096) must not trip content guard"
         );
-        // Trimming collapses a 600-char paragraph loop back to a single copy.
-        let full = format!("Summary:\n{}", para_600.repeat(10));
-        let trimmed = trim_repeated_tail(&full);
-        assert!(trimmed.starts_with("Summary:\n"));
+        let mut gc10 = RepetitionGuard::for_content(true);
+        let off_600 = feed_tokens_offset(&mut gc10, &para_600.repeat(10));
         assert!(
-            trimmed.chars().count() < para_600.chars().count() + 30,
-            "600-char paragraph loop should trim to 1 copy, got len {}",
-            trimmed.chars().count()
+            off_600.is_some(),
+            "600-char paragraph x10 must trip content guard"
         );
+
+        // 1500-char paragraph: pins CONTENT_LONG_REPEATS = 4 (3 copies = 4500 chars must NOT trip;
+        // 5 copies MUST trip at copy 4 ~6000 chars).
+        let para_1500 = format!(
+            "{} {} {}",
+            "In the first section of the quarterly engineering retrospective, the platform team reviewed latency percentiles across regional clusters, cache eviction behavior under burst loads, and cold-start timings observed during scheduled maintenance windows across every node.",
+            "In the second section of the quarterly engineering retrospective, the reliability engineers documented incident timelines, failover verification results, queue depth spikes during peak traffic hours, and automated recovery thresholds validated in staging environments.",
+            "In the third section of the quarterly engineering retrospective, the storage maintainers summarized compaction throughput, write-amplification ratios, backup verification checksums, disk headroom projections for the next two quarters, and schema migration steps that keep online reads responsive while background indexing completes without stalling interactive requests or triggering alert fatigue across on-call rotations during weekend releases. Furthermore, every service owner audited timeout budgets, retry backoff caps, circuit-breaker recovery intervals, telemetry cardinality limits, structured log retention windows, and dependency version pins across the build graph so reproducible artifacts can be promoted cleanly from staging into production without manual overrides or undocumented configuration drift. Finally, the release coordinator confirmed canary rollback procedures, alert routing tables, and post-deploy verification checklists.\n\n"
+        );
+        assert!(
+            para_1500.chars().count() >= 1400 && para_1500.chars().count() <= 1600,
+            "paragraph length should be ~1500 chars, got {}",
+            para_1500.chars().count()
+        );
+        let mut gc1500_3 = RepetitionGuard::for_content(true);
+        assert!(
+            !feed_tokens(&mut gc1500_3, &para_1500.repeat(3)),
+            "3 copies (< CONTENT_LONG_REPEATS=4) of 1500-char paragraph must not trip content guard"
+        );
+        let mut gc1500_5 = RepetitionGuard::for_content(true);
+        let off_1500 = feed_tokens_offset(&mut gc1500_5, &para_1500.repeat(5));
+        assert!(
+            off_1500.is_some(),
+            "1500-char paragraph x5 must trip content guard at copy 4 (~6000 chars)"
+        );
+        // Trimming collapses both 600-char and 1500-char x5 loops back to 1 copy.
+        let trimmed_600 = trim_repeated_tail(&format!("Summary:\n{}", para_600.repeat(10)));
+        assert!(trimmed_600.starts_with("Summary:\n"));
+        assert!(trimmed_600.chars().count() < para_600.chars().count() + 30);
+        let trimmed_1500 = trim_repeated_tail(&format!("Intro:\n{}", para_1500.repeat(5)));
+        assert!(trimmed_1500.starts_with("Intro:\n"));
+        assert!(trimmed_1500.chars().count() < para_1500.chars().count() + 30);
     }
 
     #[test]
     fn pins_long_repeats_short_repeats_and_min_unit_alnum_mutants_4145() {
-        // 1) Pin LONG_REPEATS = 8 in reasoning with a 200-char unit (7*200=1400 >= 768).
+        // 1) Pin REASONING_LONG_REPEATS = 8 with a 200-char unit (7*200=1400 >= 768).
         let unit_200 = format!(
             "Checking intermediate ledger balance across accounts A, B, and C with reconciliation checkpoint {}. ",
             "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmno"
@@ -611,12 +730,12 @@ mod tests {
         let mut g_long7 = RepetitionGuard::for_reasoning(true);
         assert!(
             !feed_tokens(&mut g_long7, &unit_200.repeat(7)),
-            "7 copies (< LONG_REPEATS=8) must not trip even when total >= 768"
+            "7 copies (< REASONING_LONG_REPEATS=8) must not trip even when total >= 768"
         );
         let mut g_long8 = RepetitionGuard::for_reasoning(true);
         assert!(
             feed_tokens(&mut g_long8, &unit_200.repeat(8)),
-            "8 copies (== LONG_REPEATS=8) must trip"
+            "8 copies (== REASONING_LONG_REPEATS=8) must trip"
         );
 
         // 2) Pin REASONING_SHORT_REPEATS = 30 with a 30-char unit (29*30=870 >= 768).
@@ -669,77 +788,165 @@ mod tests {
         );
     }
 
+    /// #4151: full Opus T2 false-positive corpus + real-loop corpus regression test.
     #[test]
-    fn content_guard_allows_all_4145_legitimate_repeated_outputs() {
-        // 1) 8x8 HTML grid
+    fn opus_t2_full_legitimate_and_real_loop_corpus_4151() {
+        // --- Legitimate cases: ZERO trips ---
         let html_row = format!("<tr>{}</tr>\n", "<td>cell</td>".repeat(8));
         let html_grid = format!("<table>\n{}</table>\n", html_row.repeat(8));
-        let mut g_html = RepetitionGuard::for_content(true);
-        assert!(
-            !feed_tokens(&mut g_html, &html_grid),
-            "8x8 HTML grid must pass untouched"
-        );
 
-        // 2) 40 identical JSON objects (raw and fenced)
         let json_obj = "  {\"id\": 0, \"status\": \"pending\", \"active\": false},\n";
-        let json_raw = format!("[\n{}]\n", json_obj.repeat(40));
-        let mut g_json = RepetitionGuard::for_content(true);
-        assert!(
-            !feed_tokens(&mut g_json, &json_raw),
-            "40 identical JSON objects must pass untouched"
-        );
-        let json_wide = "  {\"id\": 0, \"status\": \"pending\", \"owner\": \"unassigned\", \"priority\": \"normal\", \"tags\": [\"default\"], \"active\": false},\n";
-        let json_fenced = format!("```json\n[\n{}]\n```\n", json_wide.repeat(40));
-        let mut g_json_fenced = RepetitionGuard::for_content(true);
-        assert!(
-            !feed_tokens(&mut g_json_fenced, &json_fenced),
-            "40 wide fenced JSON objects must pass untouched"
-        );
+        let json_40 = format!("[\n{}]\n", json_obj.repeat(40));
 
-        // 3) 100 default CSV rows (raw and fenced)
         let csv_row = "default,0,pending,false\n";
-        let csv_raw = format!("name,count,status,active\n{}", csv_row.repeat(100));
-        let mut g_csv = RepetitionGuard::for_content(true);
-        assert!(
-            !feed_tokens(&mut g_csv, &csv_raw),
-            "100 default CSV rows must pass untouched"
-        );
-        let csv_wide = "default_item,0,pending,unassigned,normal,false\n";
-        let csv_fenced = format!("```csv\nheader\n{}```\n", csv_wide.repeat(100));
-        let mut g_csv_fenced = RepetitionGuard::for_content(true);
-        assert!(
-            !feed_tokens(&mut g_csv_fenced, &csv_fenced),
-            "100 wide fenced CSV rows must pass untouched"
-        );
+        let csv_100 = format!("name,count,status,active\n{}", csv_row.repeat(100));
 
-        // 4) 40 `| N/A |` Markdown table rows (normal and wide)
-        let na_row = "| N/A | N/A | N/A | N/A |\n";
-        let na_table = format!(
+        let na_40 = format!(
             "| A | B | C | D |\n|---|---|---|---|\n{}",
-            na_row.repeat(40)
+            "| N/A | N/A | N/A | N/A |\n".repeat(40)
         );
-        let mut g_na = RepetitionGuard::for_content(true);
-        assert!(
-            !feed_tokens(&mut g_na, &na_table),
-            "40 | N/A | table rows must pass untouched"
-        );
-        let wide_na_row = "| N/A | Not Applicable | Pending Review | Unassigned Owner | No Notes Recorded Yet | Default Status Value |\n";
-        let wide_na_table = format!(
-            "| A | B | C | D | E | F |\n|---|---|---|---|---|---|\n{}",
-            wide_na_row.repeat(45)
-        );
-        let mut g_na_wide = RepetitionGuard::for_content(true);
-        assert!(
-            !feed_tokens(&mut g_na_wide, &wide_na_table),
-            "45 wide Markdown | N/A | table rows (>4KB) must pass untouched"
+        let class_100 = "I will not talk in class.\n".repeat(100);
+        let c_array = format!(
+            "static const uint8_t buf[256] = {{\n{}}};\n",
+            "  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,\n".repeat(32)
         );
 
-        // 5) "I will not talk in class." x100 (without prompt exemption)
-        let lines_100 = "I will not talk in class.\n".repeat(100);
-        let mut g_lines = RepetitionGuard::for_content(true);
+        let table_200_narrow = format!(
+            "| Col1 | Col2 |\n|---|---|\n{}",
+            "| N/A | -- |\n".repeat(200)
+        );
+        let table_200_medium = format!(
+            "| Col1 | Col2 | Col3 | Col4 |\n|---|---|---|---|\n{}",
+            "| N/A | Pending | Unassigned | -- |\n".repeat(200)
+        );
+        let wide_row = "| N/A      | Pending Review | Unassigned  | Default Value   |\n";
+        assert!(wide_row.chars().count() >= 62);
+        let table_200_wide = format!(
+            "| Col1 | Col2 | Col3 | Col4 |\n|---|---|---|---|\n{}",
+            wide_row.repeat(200)
+        );
+
+        let json_log_line = "{\"ts\":\"2026-12-16T00:00:00Z\",\"level\":\"info\",\"service\":\"worker\",\"msg\":\"heartbeat\"}\n";
+        let json_logs_raw = json_log_line.repeat(60);
+        assert!(json_logs_raw.chars().count() > 4500);
+        let json_logs_fenced = format!("```jsonl\n{json_logs_raw}```\n");
+
+        let mut base64_body = String::from("-----BEGIN CERTIFICATE-----\n");
+        let b64_alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        for row in 0..80usize {
+            for col in 0..76usize {
+                let idx = (row * 13 + col * 7 + (row ^ col)) % b64_alphabet.len();
+                base64_body.push(b64_alphabet.get(idx).copied().unwrap_or(b'A') as char);
+            }
+            base64_body.push('\n');
+        }
+        base64_body.push_str("-----END CERTIFICATE-----\n");
+
+        let svg_path = "<path d=\"M0 0 L10 10 L20 0 Z\" fill=\"none\" stroke=\"#333333\" />\n";
+        let svg_100_raw = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\">\n{}</svg>\n",
+            svg_path.repeat(100)
+        );
+        assert!(svg_100_raw.chars().count() > 5000);
+        let svg_100_fenced = format!("```svg\n{svg_100_raw}```\n");
+
+        let css_rule = ".card {\n  display: flex;\n  padding: 12px;\n  border: 1px solid #cccccc;\n  border-radius: 6px;\n}\n";
+        let css_50_raw = css_rule.repeat(50);
+        assert!(css_50_raw.chars().count() > 4500);
+        let css_50_fenced = format!("```css\n{css_50_raw}```\n");
+
+        let mut numbered_list = String::new();
+        for i in 1..=100 {
+            numbered_list.push_str(&format!(
+                "{i}. Verify checklist entry {i} before release.\n"
+            ));
+        }
+        let poem_chorus = "Carry the lantern over the quiet ridge tonight,\nHold to the harbor lamp until the morning light.\n\n".repeat(6);
+        let mut index_tests = String::new();
+        for i in 0..40 {
+            index_tests.push_str(&format!("assert_eq!(rows[{i}].status, Status::Ready);\n"));
+        }
+        let cjk_30 = "这是一段用于验证重复检测守卫不会误伤正常中文回复的测试文本。\n".repeat(30);
+
+        let legit_cases: [(&str, String); 19] = [
+            ("8x8 HTML grid", html_grid),
+            ("40 JSON objects", json_40),
+            ("100 CSV rows", csv_100),
+            ("40 | N/A | table rows", na_40),
+            ("class lines x100", class_100),
+            ("C array", c_array),
+            ("200-row table narrow", table_200_narrow),
+            ("200-row table medium", table_200_medium),
+            ("200-row table wide (12.8KB)", table_200_wide),
+            ("60 JSON logs raw", json_logs_raw),
+            ("60 JSON logs fenced", json_logs_fenced),
+            ("base64 certificate", base64_body),
+            ("SVG 100 paths raw", svg_100_raw),
+            ("SVG 100 paths fenced", svg_100_fenced),
+            ("CSS 50 rules raw", css_50_raw),
+            ("CSS 50 rules fenced", css_50_fenced),
+            ("numbered list 1..100", numbered_list),
+            ("poem chorus x6", poem_chorus),
+            ("index tests", index_tests),
+        ];
+        for (name, sample) in legit_cases {
+            let mut g = RepetitionGuard::for_content(true);
+            let tripped_at = feed_tokens_offset(&mut g, &sample);
+            assert!(
+                tripped_at.is_none(),
+                "legitimate case {name:?} (len={}) must NOT trip, but tripped at {tripped_at:?}",
+                sample.chars().count()
+            );
+        }
+        let mut g_cjk = RepetitionGuard::for_content(true);
         assert!(
-            !feed_tokens(&mut g_lines, &lines_100),
-            "100 copies of punishment line must pass untouched in content guard"
+            feed_tokens_offset(&mut g_cjk, &cjk_30).is_none(),
+            "CJK x30 must NOT trip"
+        );
+
+        // --- Real loops: MUST trip ---
+        // 1) "ok\n" x 2000 (content)
+        let mut g_ok = RepetitionGuard::for_content(true);
+        let off_ok = feed_tokens_offset(&mut g_ok, &"ok\n".repeat(2000));
+        assert!(off_ok.is_some(), "ok\\n x2000 must trip content guard");
+
+        // 2) 600-char x 10 (content)
+        let para_600 = "When evaluating the quarterly budget spreadsheet across all three regional offices, we must reconcile every line item against the audited ledger before computing the final variance and rolling forecast. Each department submits its cost center breakdown on the fifth business day, and the finance controller verifies currency conversions, accrual adjustments, and vendor credit memos against the master chart of accounts so that no duplicate invoice or unrecorded rebate distorts the consolidated operating margin reported to leadership at the close of the fiscal period.\n\n";
+        let mut g_600 = RepetitionGuard::for_content(true);
+        let off_600 = feed_tokens_offset(&mut g_600, &para_600.repeat(10));
+        assert!(off_600.is_some(), "600-char x10 must trip content guard");
+
+        // 3) 1500-char x 5 (content)
+        let para_1500 = format!(
+            "{} {} {}",
+            "In the first section of the quarterly engineering retrospective, the platform team reviewed latency percentiles across regional clusters, cache eviction behavior under burst loads, and cold-start timings observed during scheduled maintenance windows across every node.",
+            "In the second section of the quarterly engineering retrospective, the reliability engineers documented incident timelines, failover verification results, queue depth spikes during peak traffic hours, and automated recovery thresholds validated in staging environments.",
+            "In the third section of the quarterly engineering retrospective, the storage maintainers summarized compaction throughput, write-amplification ratios, backup verification checksums, disk headroom projections for the next two quarters, and schema migration steps that keep online reads responsive while background indexing completes without stalling interactive requests or triggering alert fatigue across on-call rotations during weekend releases. Furthermore, every service owner audited timeout budgets, retry backoff caps, circuit-breaker recovery intervals, telemetry cardinality limits, structured log retention windows, and dependency version pins across the build graph so reproducible artifacts can be promoted cleanly from staging into production without manual overrides or undocumented configuration drift. Finally, the release coordinator confirmed canary rollback procedures, alert routing tables, and post-deploy verification checklists.\n\n"
+        );
+        let mut g_1500 = RepetitionGuard::for_content(true);
+        let off_1500 = feed_tokens_offset(&mut g_1500, &para_1500.repeat(5));
+        assert!(off_1500.is_some(), "1500-char x5 must trip content guard");
+
+        // 4) 200-char x 20 (reasoning)
+        let thought_200 = format!(
+            "Re-checking the intermediate subtotal and currency conversion across all three spreadsheet columns before writing the reply {}. ",
+            "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456"
+        );
+        let mut g_200r = RepetitionGuard::for_reasoning(true);
+        let off_200r = feed_tokens_offset(&mut g_200r, &thought_200.repeat(20));
+        assert!(off_200r.is_some(), "200-char x20 must trip reasoning guard");
+
+        // 5) alternating x 100 (content)
+        let alt_pair = "First let me recheck the first branch carefully.\nSecond let me recheck the second branch carefully.\n";
+        let mut g_alt = RepetitionGuard::for_content(true);
+        let off_alt = feed_tokens_offset(&mut g_alt, &alt_pair.repeat(100));
+        assert!(
+            off_alt.is_some(),
+            "alternating x100 must trip content guard"
+        );
+        println!(
+            "OFFSETS: ok_2000={:?} para_600x10={:?} para_1500x5={:?} thought_200x20={:?} alt_100={:?}",
+            off_ok, off_600, off_1500, off_200r, off_alt
         );
     }
 
@@ -861,13 +1068,10 @@ mod tests {
         // Zero-filled byte arrays ("0x00, " x 256) must never trip the guard.
         let zero_arr = format!("const ZEROS: [u8; 256] = [{}];", "0x00, ".repeat(256));
         let mut gz = RepetitionGuard::for_content(true);
-        for chunk in zero_arr.as_bytes().chunks(8) {
-            let s = std::str::from_utf8(chunk).unwrap();
-            assert!(
-                !gz.push(s),
-                "zero-filled 256-entry array must not trip guard"
-            );
-        }
+        assert!(
+            !feed_tokens(&mut gz, &zero_arr),
+            "zero-filled 256-entry array must not trip guard"
+        );
         // A 256-entry varying hex lookup table must never trip the guard.
         let mut table = String::from("const LUT: [u8; 256] = [\n");
         for row in 0..16u16 {
@@ -880,12 +1084,9 @@ mod tests {
         }
         table.push_str("];\n");
         let mut g = RepetitionGuard::for_content(true);
-        for chunk in table.as_bytes().chunks(8) {
-            let s = std::str::from_utf8(chunk).unwrap();
-            assert!(
-                !g.push(s),
-                "256-entry hex LUT must never trip repetition guard"
-            );
-        }
+        assert!(
+            !feed_tokens(&mut g, &table),
+            "256-entry hex LUT must never trip repetition guard"
+        );
     }
 }

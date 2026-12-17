@@ -884,3 +884,31 @@ fn long_600_char_paragraph_loop_trips_in_content_and_reasoning_4145() {
     assert_eq!(ended2, Ended::Done);
     assert_eq!(host2.requests().len(), 2);
 }
+
+/// #4151 LOW2: if a round has already emitted partial content before reasoning starts looping,
+/// it must stop immediately with `Ended::Error` after 1 request (never issuing a forced answer
+/// that would discard/duplicate already-streamed content; also pins `!round.has_content`).
+#[test]
+fn partial_content_before_reasoning_loop_stops_without_forced_answer_4151() {
+    let thought = "Wait, let me re-read the 3 CSV rows carefully.\n";
+    let mut stream = vec![sse_content("Partial answer prefix. ")];
+    for _ in 0..30 {
+        stream.push(sse_reasoning(thought));
+    }
+    let unreachable_forced = vec![
+        sse_content("Should never be reached."),
+        sse_finish("stop"),
+        "data: [DONE]\n\n".to_owned(),
+    ];
+
+    let host = ScriptHost::new(vec![stream, unreachable_forced]);
+    let p = prepared_for("Qwen4-35B-A3B-Q8_0");
+    let ended = block_on(native::run(&host, &Process::default(), &helpers(), &p));
+    assert_eq!(ended, Ended::Error);
+    assert_eq!(
+        host.requests().len(),
+        1,
+        "partial content before reasoning loop must not issue a forced-answer request"
+    );
+    assert!(host.events().iter().any(is_repetition_error));
+}

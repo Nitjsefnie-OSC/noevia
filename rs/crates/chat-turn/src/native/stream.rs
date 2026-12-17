@@ -379,7 +379,9 @@ impl<H: Host> Turn<'_, H> {
                 return StreamEnd::EndTurn;
             }
             rep_reasoning.reset();
-            rep_content.reset();
+            // Both thinking-cap (`!cap.answered`) and reasoning-loop (`!round.has_content`) cuts
+            // require zero non-empty content deltas prior to the cut, so `rep_content` is already fresh.
+            debug_assert!(!round.has_content && !rep_content.tripped());
             started = false;
             let forced = effort::forced_answer_body(&built.request, &self.p.provider);
             // #4108: forced_answer_body strips `tools` from the request (disabling the engine's
