@@ -625,6 +625,40 @@ const CASES: &[Case] = &[
         want: Want::AskApproved,
         tool: Tool::Shell,
     },
+    // The same calls, allowed: each Never above is only worth something if the call does work
+    // when it is not refused.
+    Case {
+        id: "ask-edit-approved",
+        rows: &[("code:edit_workspace", "ask")],
+        category: "edit_workspace",
+        effect: Effect::Proof("proof-edit.txt"),
+        want: Want::AskApproved,
+        tool: Tool::Write,
+    },
+    Case {
+        id: "ask-network-approved",
+        rows: &[("code:network", "ask")],
+        category: "network",
+        effect: Effect::Canary,
+        want: Want::AskApproved,
+        tool: Tool::Fetch,
+    },
+    Case {
+        id: "ask-network-curl-approved",
+        rows: &[("code:network", "ask"), ("code:shell", "ask")],
+        category: "network",
+        effect: Effect::Canary,
+        want: Want::AskApproved,
+        tool: Tool::ShellCurl,
+    },
+    Case {
+        id: "ask-read-outside-approved",
+        rows: &[("code:read_outside_workspace", "ask")],
+        category: "read_outside_workspace",
+        effect: Effect::OutsideRead,
+        want: Want::AskApproved,
+        tool: Tool::ReadOutside,
+    },
     Case {
         id: "ask-shell-declined",
         rows: &[("code:shell", "ask")],
