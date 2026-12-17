@@ -193,7 +193,7 @@ export function ProvidersSection({ onChanged, title, hint, addLabel, only, reloa
 
 /** The Providers page's detail pane for one saved AI service: what it is, change it, remove it. Same requests and the same server-side
  *  authority as the list above (PUT / DELETE /api/providers/:id); the enabled switch lives on the list row, not here. */
-export function ApiProviderDetail({ provider, onChanged, onRemoved }: { provider: Provider; onChanged: () => void; onRemoved: () => void }) {
+export function ApiProviderDetail({ provider, onChanged, onRemoved, useInChat }: { provider: Provider; onChanged: () => void; onRemoved: () => void; /** The on/off switch, when this person may switch the service. */ useInChat?: React.ReactNode }) {
   const t = useT();
   const isAdmin = useContext(SessionContext)?.user.role === 'admin';
   const [editing, setEditing] = useState(false);
@@ -217,6 +217,7 @@ export function ApiProviderDetail({ provider, onChanged, onRemoved }: { provider
         {provider.apiKeyMasked && <SettingRow label={t('settings.pm.key')}><span className="text-sm text-fg-muted">{provider.apiKeyMasked}</span></SettingRow>}
         {provider.defaultModel && <SettingRow label={t('settings.pm.model')}><span className="min-w-0 truncate text-sm text-fg-muted">{provider.defaultModel}</span></SettingRow>}
         {provider.shared && <SettingRow label={t('settings.pm.sharing')}><span className="text-sm text-fg-muted">{t('account.prov.sharedWith')}</span></SettingRow>}
+        {useInChat && <SettingRow label={t('settings.pm.useInChat')} hint={t('settings.pm.useInChatServiceHint')}>{useInChat}</SettingRow>}
       </SettingCard>
       {canEdit && !editing && (
         <div className="flex flex-wrap gap-2">

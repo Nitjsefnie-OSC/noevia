@@ -265,8 +265,8 @@ function SignInsSection({ checkedAt, onRecheck }: { checkedAt: number; onRecheck
 }
 
 /** The sidebar's Providers page (S4b): one two-pane Providers & Models page. A phone keeps the Accounts & AI page below. */
-export function ProvidersPagePane() {
-  return <Later><ProvidersModelsPane /></Later>;
+export function ProvidersPagePane({ targetSection = null, targetNonce = 0 }: { targetSection?: string | null; targetNonce?: number }) {
+  return <Later><ProvidersModelsPane targetSection={targetSection} targetNonce={targetNonce} /></Later>;
 }
 
 /** The sidebar's Engine page. */

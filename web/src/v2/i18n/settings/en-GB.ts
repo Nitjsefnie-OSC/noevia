@@ -531,7 +531,6 @@ export const EN_GB_SETTINGS = {
   "settings.accountsAi.quickNotInstalled": "{provider} is not installed on this server.",
   "settings.accountsAi.quickChecking": "Checking {provider}…",
   "settings.accountsAi.quickUnavailable": "{provider} sign-in is unavailable right now.",
-  "settings.pm.title": "Providers & models",
   "settings.pm.changeAccount": "Change account",
   "settings.pm.changeAccountNamed": "Change {provider} account",
   "settings.pm.connected": "Connected",
@@ -551,10 +550,10 @@ export const EN_GB_SETTINGS = {
   "settings.pm.machineSub": "Runs models for this server",
   "settings.pm.useForModels": "Use for models",
   "settings.pm.useForModelsHint": "Turn off to stop sending work to this machine. Nothing is deleted.",
-  "settings.pm.manageMachine": "Manage in Engine",
+  "settings.pm.manageMachine": "Manage in Models",
   "settings.pm.pickOne": "Pick a provider to see its details.",
   "settings.pm.addTitle": "Add a provider",
-  "settings.pm.agentsSub": "Coding tasks",
   "settings.pm.machineOffNote": "While this machine is off, the chat roles assigned to it are answered here, on the local engine. Nothing is deleted or moved.",
+  "settings.pm.useInChatServiceHint": "Turn off to stop using this service in chats. Its address and key stay saved.",
 };
 export type SettingsKey = keyof typeof EN_GB_SETTINGS;

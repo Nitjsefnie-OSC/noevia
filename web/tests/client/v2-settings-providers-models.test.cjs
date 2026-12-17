@@ -3,10 +3,23 @@
 // call the S4a switch routes (never a sign-out, a delete or a key change), and a member sees no administrator request.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { startServer, withDom, json } = require('./v2-dom-harness.cjs');
+const path = require('node:path');
+const { withDom, json } = require('./v2-dom-harness.cjs');
 
 let server;
-test.before(async () => { server = await startServer(); });
+test.before(async () => {
+  const { createServer } = require('./vite-ssr-server.cjs');
+  const fake = path.join(__dirname, 'fakes', 'xterm.js');
+  server = await createServer({
+    configFile: false, root: path.join(__dirname, '..', '..'), server: { middlewareMode: true }, appType: 'custom',
+    plugins: [(await import('@vitejs/plugin-react')).default()],
+    resolve: { alias: [
+      { find: /^@xterm\/xterm\/css\/xterm\.css$/, replacement: path.join(__dirname, 'fakes', 'empty.css') },
+      { find: /^@xterm\/xterm$/, replacement: fake },
+      { find: /^@xterm\/addon-fit$/, replacement: fake },
+    ] },
+  });
+});
 test.after(async () => { await server.close(); });
 
 const CLI = [
@@ -16,9 +29,13 @@ const CLI = [
   { cli: 'freebuff', title: 'Freebuff', via: 'terminal only', installed: false, version: null, state: 'not_installed', plan: null, email: null, checkedAt: null, canSignIn: false, enabled: true, loginId: null },
 ];
 
-function makeHandler(calls) {
+function makeHandler(calls, opts = {}) {
   const cli = CLI.map((p) => ({ ...p }));
   const off = new Set();
+  const svc = [
+    { id: 'p1', label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', apiKeyMasked: 'sk-…abcd', defaultModel: 'gpt-x', enabled: true },
+    { id: 'p2', label: 'House service', baseUrl: 'http://machine-a:9000/v1', defaultModel: 'house-1', enabled: true },
+  ];
   const machines = () => ({
     machines: [
       { id: 'local', builtIn: true, name: null, address: null, services: [] },
@@ -28,21 +45,28 @@ function makeHandler(calls) {
     health: { services: {}, machines: { local: 'up', 'm-1': 'up' } },
   });
   return (rel, method, body) => {
-    if (rel === '/api/features') return { flags: { aiPane: true, aiProviders: true, cliSignIn: true } };
+    if (rel === '/api/features') return { flags: { aiPane: true, aiProviders: true, cliSignIn: true, agents: true, codeHarness: true } };
     if (rel === '/api/cli-providers') return { providers: cli };
     const parsed = typeof body === 'string' ? JSON.parse(body || 'null') : body;
     const sw = /^\/api\/cli-providers\/(\w+)\/enabled$/.exec(rel);
     if (sw && method === 'PUT') {
       calls.push(`${method} ${rel} ${JSON.stringify(parsed)}`);
+      if (opts.failCli === sw[1]) return new Response('gateway', { status: 502 });
       const row = cli.find((p) => p.cli === sw[1]);
       row.enabled = parsed.enabled;
       return { cli: row.cli, enabled: row.enabled };
     }
-    if (rel === '/api/providers') return { providers: [
-      { id: 'builtin-local', label: 'Local', baseUrl: 'http://127.0.0.1:8000/v1', enabled: true, isDefault: true },
-      { id: 'p1', label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', apiKeyMasked: 'sk-…abcd', defaultModel: 'gpt-x', enabled: true },
-    ] };
-    if (/^\/api\/providers\/p1$/.test(rel) && method === 'PUT') { calls.push(`${method} ${rel} ${JSON.stringify(parsed)}`); return { id: 'p1', label: 'OpenAI', enabled: parsed.enabled }; }
+    if (rel === '/api/providers/test' && method === 'POST') { calls.push(`${method} ${rel}`); return { ok: true }; }
+    if (rel === '/api/providers' && method === 'POST') {
+      calls.push(`${method} ${rel} ${JSON.stringify(parsed)}`);
+      const row = { id: `new${svc.length}`, label: parsed.label, baseUrl: parsed.baseUrl, defaultModel: parsed.defaultModel, enabled: true };
+      svc.push(row);
+      return row;
+    }
+    if (rel === '/api/providers') return { providers: [{ id: 'builtin-local', label: 'Local', baseUrl: 'http://127.0.0.1:8000/v1', enabled: true, isDefault: true }, ...svc.map((r) => ({ ...r }))] };
+    const one = /^\/api\/providers\/(\w+)$/.exec(rel);
+    if (one && method === 'PUT') { calls.push(`${method} ${rel} ${JSON.stringify(parsed)}`); const row = svc.find((r) => r.id === one[1]); Object.assign(row, parsed); return { ...row }; }
+    if (one && method === 'DELETE') { calls.push(`${method} ${rel}`); svc.splice(svc.findIndex((r) => r.id === one[1]), 1); return { ok: true }; }
     if (rel.startsWith('/api/models/machines')) {
       if (method === 'POST') {
         calls.push(`${method} ${rel} ${JSON.stringify(parsed)}`);
@@ -51,7 +75,7 @@ function makeHandler(calls) {
       }
       return machines();
     }
-    if (rel.startsWith('/api/code/harnesses')) return { harnesses: [] };
+    if (rel.startsWith('/api/code/harnesses')) return { harnesses: [{ id: 'h1', label: 'Coder', available: true, signedIn: true, localEndpoint: false, authModes: ['cli_login'], reason: null }] };
     return undefined;
   };
 }
@@ -73,9 +97,9 @@ test('the list holds the local engine, each sign-in, each saved service, each ad
   await withDom(server, { role: 'admin', hash: '#/settings/providers', handler: makeHandler([]) }, async (d) => {
     await mount(d);
     await d.waitFor(() => rowIds(d).includes('machine:m-1'), { what: 'every row' });
-    assert.deepEqual(rowIds(d), ['local', 'cli:claude', 'cli:agy', 'cli:codex', 'cli:freebuff', 'api:p1', 'machine:m-1', 'agents', 'add']);
+    assert.deepEqual(rowIds(d), ['local', 'cli:claude', 'cli:agy', 'cli:codex', 'cli:freebuff', 'api:p1', 'api:p2', 'machine:m-1', 'agents', 'add']);
     // Switches sit on the rows that can be switched; Freebuff, the local engine, the agents and Add provider have none.
-    assert.deepEqual(d.qa('[data-pm-row] [data-pm-switch]').map((s) => s.getAttribute('data-pm-switch')), ['cli:claude', 'cli:agy', 'cli:codex', 'api:p1', 'machine:m-1']);
+    assert.deepEqual(d.qa('[data-pm-row] [data-pm-switch]').map((s) => s.getAttribute('data-pm-switch')), ['cli:claude', 'cli:agy', 'cli:codex', 'api:p1', 'api:p2', 'machine:m-1']);
     assert.ok(d.q('[data-pm-detail="cli:claude"] [data-cli-signout]'), 'the first signed-in account is open, with Sign out');
     assert.ok(d.q('[data-pm-detail="cli:claude"] [data-cli-change]'), 'and Change account');
     assert.equal(d.q('[data-add-service]') !== null, true, 'Add provider is the one entry to the add form');
@@ -121,7 +145,102 @@ test('a member sees their own sign-ins and services but no machines and sends no
     await mount(d);
     await d.waitFor(() => rowIds(d).includes('cli:claude'), { what: 'the sign-ins' });
     assert.ok(!rowIds(d).some((r) => r.startsWith('machine:')));
-    assert.ok(!d.qa('[data-pm-row] [data-pm-switch]').some((s) => /^(api|machine):/.test(s.getAttribute('data-pm-switch'))), 'no administrator switches');
+    assert.ok(!d.qa('[data-pm-row] [data-pm-switch]').some((s) => /^machine:/.test(s.getAttribute('data-pm-switch'))), 'no machine switches');
+    assert.ok(d.q('[data-pm-row="api:p1"] [data-pm-switch]'), 'their own service can be switched');
     assert.deepEqual(d.requests.filter((r) => /^\/api\/(admin\/|models\/machines)/.test(r.url)), []);
+  });
+});
+
+const rowPressed = (d, id) => d.q(`[data-pm-row="${id}"] button`)?.getAttribute('aria-pressed');
+const harnessCalls = (d) => d.requests.filter((r) => r.url.startsWith('/api/code/harnesses')).length;
+
+test('a switch that fails on a row that is not open says so in a banner that stays until that row is switched again', async () => {
+  const calls = [];
+  await withDom(server, { role: 'admin', hash: '#/settings/providers', handler: makeHandler(calls, { failCli: 'agy' }) }, async (d) => {
+    await mount(d);
+    await d.click(await d.waitFor(() => d.q('[data-pm-row="cli:agy"] [data-pm-switch]'), { what: 'the Gemini switch' }));
+    const alert = await d.waitFor(() => d.q('[data-pm-error][role="alert"]'), { what: 'the banner' });
+    assert.match(alert.textContent, /Gemini/);
+    assert.equal(rowPressed(d, 'cli:claude'), 'true', 'the failing row is not the open one');
+    await d.click(d.q('[data-pm-row="local"] button'));
+    await d.settle(100);
+    assert.ok(d.q('[data-pm-error]'), 'picking another row does not wipe it');
+    assert.equal(d.q('[data-pm-row="cli:agy"] [data-pm-switch]').getAttribute('aria-checked'), 'true', 'the failed switch did not change the row');
+  });
+});
+
+test('the Local engine page has no second way to add providers, and a machines request that fails is said out loud', async () => {
+  const handler = makeHandler([]);
+  await withDom(server, { role: 'admin', hash: '#/settings/providers', handler: (rel, method, body) => (rel.startsWith('/api/models/machines') ? new Response('gateway', { status: 502 }) : handler(rel, method, body)) }, async (d) => {
+    await mount(d);
+    await d.click(await d.waitFor(() => d.q('[data-pm-row="local"] button'), { what: 'the Local engine row' }));
+    await d.waitFor(() => d.q('[data-pm-load-failed]'), { what: 'the load-failed line' });
+    assert.ok(!/Add or change providers/.test(d.q('[data-providers-models]').textContent), 'the Add provider row is the one way in');
+  });
+});
+
+test('a service can be changed and removed, a new one is listed at once, and the open service does not leak into the next', async () => {
+  const calls = [];
+  await withDom(server, { role: 'admin', hash: '#/settings/providers', handler: makeHandler(calls) }, async (d) => {
+    await mount(d);
+    await d.click(await d.waitFor(() => d.q('[data-pm-row="api:p1"] button'), { what: 'the first service' }));
+    await d.click(await d.waitFor(() => d.q('[data-api-provider-edit]'), { what: 'Edit' }));
+    const form = await d.waitFor(() => d.q('[data-api-provider-detail="p1"] form'), { what: 'the edit form' });
+    await d.click(d.q('[data-pm-row="api:p2"] button'));
+    await d.waitFor(() => d.q('[data-api-provider-detail="p2"]'), { what: 'the second service' });
+    assert.equal(d.q('[data-api-provider-detail="p2"] form'), null, 'edit mode did not follow the selection');
+    assert.equal(form.isConnected, false);
+    await d.click(d.q('[data-api-provider-edit]'));
+    const name = await d.waitFor(() => d.q('[data-api-provider-detail="p2"] form input'), { what: 'the name box' });
+    await d.setValue(name, 'House service 2');
+    await d.click(d.qa('[data-api-provider-detail="p2"] form button').find((b) => /Save changes/.test(b.textContent)));
+    await d.waitFor(() => calls.some((c) => c.startsWith('PUT /api/providers/p2 ')), { what: 'the save' });
+    assert.match(calls.find((c) => c.startsWith('PUT /api/providers/p2 ')), /"label":"House service 2"/);
+    await d.click(await d.waitFor(() => d.q('[data-api-provider-remove]'), { what: 'Remove' }));
+    await d.click(await d.waitFor(() => d.qa('[role="alertdialog"] button').find((b) => /^Remove$/.test(b.textContent.trim())), { what: 'the confirmation' }));
+    await d.waitFor(() => calls.includes('DELETE /api/providers/p2'), { what: 'the removal' });
+    await d.waitFor(() => !rowIds(d).includes('api:p2'), { what: 'the row gone' });
+    // Add: the new service is in the list and open the moment it is saved.
+    await d.click(d.q('[data-add-service]'));
+    const add = await d.waitFor(() => d.q('form[aria-label="Add an AI service"]'), { what: 'the add form' });
+    const boxes = [...add.querySelectorAll('input')].filter((i) => i.type === 'text' || i.type === '' || i.type === 'url');
+    await d.setValue(boxes[0], 'Brand new');
+    await d.setValue(boxes[1], 'http://machine-a:7000/v1');
+    await d.click([...add.querySelectorAll('button')].find((b) => /Connect this service/.test(b.textContent)));
+    await d.waitFor(() => d.q('[data-pm-row="api:new1"]'), { what: 'the new row' });
+    assert.equal(rowPressed(d, 'api:new1'), 'true');
+  });
+});
+
+test('Check again reads the coding agents again too', async () => {
+  await withDom(server, { role: 'admin', hash: '#/settings/providers', handler: makeHandler([]) }, async (d) => {
+    await mount(d);
+    await d.waitFor(() => harnessCalls(d) > 0, { what: 'the first read of the coding agents' });
+    const before = harnessCalls(d);
+    await d.click(d.qa('[data-providers-models] button').find((b) => /Check again/.test(b.textContent)));
+    await d.waitFor(() => harnessCalls(d) > before, { what: 'a second read' });
+  });
+});
+
+test('Change account opens the sign-in sheet for that account, and the "used next" line goes while the account is off', async () => {
+  await withDom(server, { role: 'admin', hash: '#/settings/providers', handler: makeHandler([]) }, async (d) => {
+    await mount(d);
+    await d.waitFor(() => d.q('[data-pm-detail="cli:claude"] [data-cli-change]'), { what: 'Change account' });
+    assert.ok(d.q('[data-pm-detail="cli:claude"] [data-cli-use-next]'), 'the line is there while it is on');
+    await d.click(d.q('[data-pm-row="cli:claude"] [data-pm-switch]'));
+    await d.waitFor(() => !d.q('[data-pm-detail="cli:claude"] [data-cli-use-next]'), { what: 'the line gone while the account is off' });
+    await d.click(d.q('[data-pm-detail="cli:claude"] [data-cli-change]'));
+    await d.waitFor(() => d.requests.some((r) => r.method === 'POST' && r.url === '/api/cli-providers/claude/login'), { what: 'the sign-in starting' });
+  });
+});
+
+test('the old section links land on the matching row: the coding agents, or the first saved service', async () => {
+  await withDom(server, { role: 'admin', hash: '#/settings/agent-providers', handler: makeHandler([]) }, async (d) => {
+    await mount(d);
+    await d.waitFor(() => rowPressed(d, 'agents') === 'true', { what: 'the coding agents row open' });
+  });
+  await withDom(server, { role: 'admin', hash: '#/settings/api-providers', handler: makeHandler([]) }, async (d) => {
+    await mount(d);
+    await d.waitFor(() => rowPressed(d, 'api:p1') === 'true', { what: 'the first saved service open' });
   });
 });
