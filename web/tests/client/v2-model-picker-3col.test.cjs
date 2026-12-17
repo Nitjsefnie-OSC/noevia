@@ -1243,6 +1243,8 @@ test('r2 HIGH #1: per-account favorites isolation on one browser, one-shot owner
     await d.click(d.q('[data-star-toggle="Synth-Plain-8B"]'));
     await d.settle(50);
     // Unmount and remount for acct-a -> both favorites persist
+    await d.mount(null);
+    await d.settle(50);
     await openPicker(d, { userId: 'acct-a' });
     assert.equal(d.q('[data-star-toggle="Synth-Think-35B"]').getAttribute('data-starred'), 'true', 'favorite persists across remount');
     assert.equal(d.q('[data-star-toggle="Synth-Plain-8B"]').getAttribute('data-starred'), 'true', 'newly starred favorite persists across remount');
@@ -1252,6 +1254,8 @@ test('r2 HIGH #1: per-account favorites isolation on one browser, one-shot owner
     dev.claimDeviceState('acct-b');
     assert.equal(d.w.localStorage.getItem(fav.FAVORITE_MODELS_KEY), null, 'legacy key deleted on account switch');
     assert.deepEqual(fav.readFavoriteModels('acct-b'), [], 'account B sees zero favorites from account A');
+    await d.mount(null);
+    await d.settle(50);
     await openPicker(d, { userId: 'acct-b' });
     assert.equal(d.q('[data-star-toggle="Synth-Think-35B"]').getAttribute('data-starred'), 'false', 'DOM confirms zero cross-account leak');
 
