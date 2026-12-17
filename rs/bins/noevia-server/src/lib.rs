@@ -89,7 +89,6 @@ pub mod embedding_admin_routes;
 pub mod embedding_background;
 pub mod engine_architectures;
 pub mod engine_devices_routes;
-pub mod missions_routes;
 pub mod export_routes;
 pub mod extraction;
 pub mod feature_context;
@@ -145,6 +144,7 @@ pub mod mcp_manifest;
 pub mod mcp_routes;
 #[cfg(feature = "rust-storage-reads")]
 pub mod mcp_tools;
+pub mod missions_routes;
 pub mod model_assignments;
 pub mod model_assignments_native;
 pub mod model_decider;

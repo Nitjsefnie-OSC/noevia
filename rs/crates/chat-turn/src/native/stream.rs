@@ -267,10 +267,10 @@ impl<H: Host> Turn<'_, H> {
         let mut started = false;
         let mut forced_used = built.answer_directly;
         let rep_on = crate::repetition::guard_enabled(self.p.provider.local_engine);
-        let mut rep_content = RepetitionGuard::with_enabled(
+        let mut rep_content = RepetitionGuard::for_content(
             rep_on && !crate::repetition::user_requests_repetition(&self.p.message),
         );
-        let mut rep_reasoning = RepetitionGuard::with_enabled(rep_on);
+        let mut rep_reasoning = RepetitionGuard::for_reasoning(rep_on);
         let mut current = Some(body);
         loop {
             let Some(b) = current.as_mut() else {
@@ -379,7 +379,9 @@ impl<H: Host> Turn<'_, H> {
                 return StreamEnd::EndTurn;
             }
             rep_reasoning.reset();
-            rep_content.reset();
+            // Both thinking-cap (`!cap.answered`) and reasoning-loop (`!round.has_content`) cuts
+            // require zero non-empty content deltas prior to the cut, so `rep_content` is already fresh.
+            debug_assert!(!round.has_content && !rep_content.tripped());
             started = false;
             let forced = effort::forced_answer_body(&built.request, &self.p.provider);
             // #4108: forced_answer_body strips `tools` from the request (disabling the engine's

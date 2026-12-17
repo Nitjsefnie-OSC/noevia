@@ -649,3 +649,53 @@ fn fold_tool_exchanges_preserves_multimodal_alternation_and_no_dup_note_4117() {
         "FINAL_ANSWER_NOTE duplicated in folded retry: {serialized}"
     );
 }
+
+/// #4146: when a round-0 thinking-cap forced answer emits raw `<tool_call>` markup before any tool
+/// has executed, the single no-tools retry must NOT use `FINAL_ANSWER_NOTE` ("using the tool
+/// results above. Cite the source links..."). It uses `PLAIN_FINAL_ANSWER_NOTE` instead.
+#[test]
+fn round_zero_forced_answer_markup_cut_omits_tool_results_and_citations_4146() {
+    let p = prepared_with_search("Qwen3.8-Flash-Next-GSQ-RCO-abliterated", "low");
+    let huge_thinking = "Evaluating the user prompt step by step. ".repeat(1500);
+    let host = ScriptHost::new(vec![
+        vec![
+            sse_delta("reasoning_content", &huge_thinking),
+            "data: [DONE]\n\n".to_owned(),
+        ],
+        vec![
+            sse_delta("content", "<tool_call>\n<function=tavily_search>\n"),
+            sse_delta(
+                "content",
+                "<parameter=query>sqlite</parameter>\n</function>\n</tool_call>",
+            ),
+            "data: [DONE]\n\n".to_owned(),
+        ],
+        vec![
+            sse_delta("content", "SQLite is an embedded SQL database library."),
+            "data: [DONE]\n\n".to_owned(),
+        ],
+    ]);
+
+    let ended = block_on(native::run(&host, &Process::default(), &helpers(), &p));
+    assert!(matches!(ended, Ended::Done));
+
+    let reqs = host.requests();
+    assert_eq!(reqs.len(), 3, "initial + forced answer + clean retry");
+    let JValue::Arr(messages) = reqs[2].get("messages") else {
+        panic!("messages array");
+    };
+    let last_user = messages.last().unwrap().get("content").as_str().unwrap();
+    let last_lower = last_user.to_ascii_lowercase();
+    assert!(
+        last_user.contains(chat_turn::native::text::PLAIN_FINAL_ANSWER_NOTE),
+        "round-0 forced-answer markup retry must use PLAIN_FINAL_ANSWER_NOTE: {last_user:?}"
+    );
+    assert!(
+        !last_lower.contains("tool results"),
+        "round-0 retry must not claim tool results exist: {last_user:?}"
+    );
+    assert!(
+        !last_lower.contains("cite") && !last_lower.contains("source links"),
+        "round-0 retry must not request citations when no tool ran: {last_user:?}"
+    );
+}
