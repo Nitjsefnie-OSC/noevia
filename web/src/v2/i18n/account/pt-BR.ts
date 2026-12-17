@@ -461,6 +461,7 @@ export const PT_BR_ACCOUNT: Record<AccountKey, string> = {
   "account.conn.provFail.connect": "O Noevia não conseguiu se conectar a esse serviço. Confira o endereço web e a chave e tente de novo.",
   "account.conn.provFail.save": "Não foi possível salvar as alterações. Confira os dados e tente de novo.",
   "account.conn.provFail.remove": "Não foi possível remover o serviço. Tente de novo.",
+  "account.conn.provFail.kept": "Ele foi salvo, mas o teste falhou e não foi possível removê-lo. Remova-o da lista e tente de novo.",
   "account.conn.provFail.load": "Não foi possível carregar seus serviços de IA agora. Tente de novo.",
   "account.conn.gptFail.start": "Não foi possível iniciar o login no ChatGPT. Tente de novo.",
   "account.conn.gptFail.expired": "O código de login expirou. Comece de novo.",

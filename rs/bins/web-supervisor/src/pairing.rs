@@ -468,6 +468,14 @@ pub fn check(
             "this noevia-server lacks the front route feature(s):{list}; Node no longer answers those routes (sbstndalton/noevia#1071), so update the image"
         ));
     }
+    // sbstndalton/noevia#4174: this supervisor passes the per-start store secret via
+    // NOEVIA_PROJECT_STORE_TOKEN_FD (never in the environment). Refuse an older front before
+    // starting either process so a mismatched image never restart-loops.
+    if !features.has("store-token-fd") {
+        return refuse(
+            "this noevia-server lacks store-token-fd (--features); update the paired image",
+        );
+    }
     pair(
         contains(core, INDEX, ".createReadOnlyFeatures("),
         features.has("rust-feature-owner"),
@@ -772,7 +780,7 @@ mod tests {
         }
     }
 
-    const BASE: &str = "code-net-guard rust-auth client-address-header rust-chatgpt-status rust-storage-reads rust-storage-browse rust-export rust-free-chats rust-usage rust-stats rust-routing-default rust-sampling-settings rust-reasoning-settings rust-routing-mode rust-projects rust-project-chats rust-project-writes project-store";
+    const BASE: &str = "code-net-guard rust-auth client-address-header rust-chatgpt-status rust-storage-reads rust-storage-browse rust-export rust-free-chats rust-usage rust-stats rust-routing-default rust-sampling-settings rust-reasoning-settings rust-routing-mode rust-projects rust-project-chats rust-project-writes project-store store-token-fd";
 
     fn features(extra: &str) -> Features {
         Features::parse(
@@ -1162,5 +1170,19 @@ mod tests {
         .unwrap()
         .0;
         assert!(err.contains("requires an absolute NOEVIA_SERVER_BIN"));
+    }
+
+    #[test]
+    fn missing_store_token_fd_refuses_with_update_paired_image() {
+        let without = Features::parse(
+            &BASE
+                .split_whitespace()
+                .filter(|f| *f != "store-token-fd")
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+        let err = refusal(&Fake::default(), &without);
+        assert!(err.contains("store-token-fd"), "{err}");
+        assert!(err.contains("update the paired image"), "{err}");
     }
 }

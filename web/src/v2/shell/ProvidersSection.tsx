@@ -46,14 +46,21 @@ export async function connectProvider({ label, baseUrl, apiKey, model, context, 
   try {
     await testProvider({ baseUrl: url, apiKey: key || undefined, providerId: created.id });
   } catch (e) {
-    // A service that does not answer is not left in the list. If it cannot be taken away now, it shows on the next reload to remove by hand.
-    await deleteProvider(created.id).catch(() => undefined);
-    throw e;
+    // A service that does not answer is not left in the list. If it cannot be taken away either, it stays saved: say so, and the caller
+    // reloads the list so the row shows (to remove by hand) and a second try cannot quietly make a duplicate.
+    let gone = true;
+    await deleteProvider(created.id).catch(() => { gone = false; });
+    throw gone ? e : new ProviderKept(created);
   }
   return created;
 }
 
-export function ProviderForm({ provider, allowShared, onSaved, onCancel }: { provider?: Provider; allowShared: boolean; onSaved: (p: Provider) => void; onCancel: () => void }) {
+/** A service was saved, its test failed, and taking it out again failed too: it is still in the list. */
+export class ProviderKept extends Error {
+  constructor(readonly provider: Provider) { super(providerFailure('kept')); this.name = 'ProviderKept'; }
+}
+
+export function ProviderForm({ provider, allowShared, onSaved, onCancel, onLeftBehind }: { provider?: Provider; allowShared: boolean; onSaved: (p: Provider) => void; onCancel: () => void; /** A new service was saved, failed its test and could not be taken out again: reload the list so it shows. */ onLeftBehind?: () => void }) {
   const t = useT();
   const presets = providerPresets();
   const editing = !!provider;
@@ -92,7 +99,10 @@ export function ProviderForm({ provider, allowShared, onSaved, onCancel }: { pro
         setApiKey('');
         onSaved(created);
       }
-    } catch (e) { setError(plainError(e, editing ? providerFailure('save') : providerFailure('connect'))); }
+    } catch (e) {
+      if (e instanceof ProviderKept) { setError(providerFailure('kept')); onLeftBehind?.(); }
+      else setError(plainError(e, editing ? providerFailure('save') : providerFailure('connect')));
+    }
     finally { setBusy(false); }
   };
   return (
@@ -191,7 +201,7 @@ export function ProvidersSection({ onChanged, title, hint, addLabel, only, reloa
         </div>
       ))}
       {adding
-        ? <div ref={addBox} className="scroll-mt-4"><ProviderForm allowShared={isAdmin} onCancel={() => setAdding(false)} onSaved={(created) => { setAdding(false); setStatus(t('account.prov.connected', { name: created.label })); onChanged?.(); refresh(); }} /></div>
+        ? <div ref={addBox} className="scroll-mt-4"><ProviderForm allowShared={isAdmin} onCancel={() => setAdding(false)} onSaved={(created) => { setAdding(false); setStatus(t('account.prov.connected', { name: created.label })); onChanged?.(); refresh(); }} onLeftBehind={() => { onChanged?.(); refresh(); }} /></div>
         : <Button variant="secondary" className="self-start" onClick={() => setAdding(true)}><Plus /> {addLabel ?? t('account.prov.add')}</Button>}
       {status && <p role="status" className="text-xs text-fg-muted">{status}</p>}
       <AlertDialog open={!!removing} onOpenChange={(o) => { if (!o) setRemoving(null); }}>

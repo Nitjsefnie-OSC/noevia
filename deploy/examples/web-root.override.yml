@@ -1,0 +1,23 @@
+# sbstndalton/noevia#4183 rollback profile: web back as root with Docker's default capabilities, as before the change.
+#
+#   docker compose -f compose.yaml -f deploy/examples/web-root.override.yml up -d web
+#   (Compose Manager: add this file as an override beside the compose file; the live project has its own override
+#   file, so the same lines go in it. See deploy/examples/web-nonroot.md.)
+#
+# Needs Docker Compose 2.24 or newer (`!reset`, `!override`); check `docker compose version` first.
+#
+# Nothing has to be changed back on disk: root reads files uid 10001 owns, and `web-init` hands any root-owned file back
+# to uid 10001 on the next hardened start. web-init and web's wait for it are switched off here, so an image from before
+# this change (whose script has no `--chown-state`) cannot hang the start. The old image's own default start runs again.
+services:
+  web:
+    user: "0:0"
+    cap_drop: !reset []
+    security_opt: !reset []
+    command: !reset null
+    tmpfs: !reset []
+    depends_on: !override
+      diary:
+        condition: service_healthy
+  web-init:
+    profiles: ["web-init-off"]

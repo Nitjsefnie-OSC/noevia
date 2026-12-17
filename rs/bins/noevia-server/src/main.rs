@@ -250,11 +250,29 @@ fn main() -> ExitCode {
     if command.as_deref() == Some(OsStr::new("--ensure-schema")) {
         return ensure_schema_cli(|k| std::env::var(k).ok(), &mut io::stderr().lock());
     }
+    // build/web-supervisor.sh asks before choosing this front (sbstndalton/noevia#1246).
+    if command.as_deref() == Some(OsStr::new("--features")) {
+        return feature_probe(&mut io::stdout().lock());
+    }
+    // sbstndalton/noevia#4174: consume and close NOEVIA_PROJECT_STORE_TOKEN_FD (or _FILE) at
+    // process start before spawning any Tokio worker threads or child processes, and remove all
+    // store-token env keys while single-threaded so no child process inherits NOEVIA_PROJECT_STORE_TOKEN_FD.
+    let preloaded_store_token =
+        match noevia_server::store_token::resolve_store_token(&|k| std::env::var(k).ok()) {
+            Ok(token) => token,
+            Err(e) => {
+                eprintln!("noevia-server: {e}");
+                return ExitCode::from(2);
+            }
+        };
+    std::env::remove_var(noevia_server::store_token::STORE_TOKEN_FD_ENV);
+    std::env::remove_var(noevia_server::store_token::STORE_TOKEN_FILE_ENV);
+    std::env::remove_var(noevia_server::store_token::STORE_TOKEN_ENV);
     match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
     {
-        Ok(runtime) => runtime.block_on(server_main()),
+        Ok(runtime) => runtime.block_on(server_main(preloaded_store_token)),
         Err(e) => {
             eprintln!("noevia-server: runtime: {e}");
             ExitCode::FAILURE
@@ -262,12 +280,23 @@ fn main() -> ExitCode {
     }
 }
 
-async fn server_main() -> ExitCode {
-    // build/web-supervisor.sh asks before choosing this front (sbstndalton/noevia#1246).
-    if std::env::args().nth(1).as_deref() == Some("--features") {
-        return feature_probe(&mut io::stdout().lock());
-    }
-    let config = match Config::from_lookup(|k| std::env::var(k).ok()) {
+async fn server_main(preloaded_store_token: Option<zeroize::Zeroizing<String>>) -> ExitCode {
+    // sbstndalton/noevia#4174: hand every post-boot subsystem (config, budget_watch, etc.) the
+    // preloaded store token via this wrapper rather than raw std::env::var (the env var is never
+    // set under the FD supervisor and was removed above).
+    let env_lookup = |k: &str| {
+        if k == noevia_server::store_token::STORE_TOKEN_ENV {
+            preloaded_store_token
+                .as_ref()
+                .map(|t| t.as_str().to_owned())
+        } else {
+            std::env::var(k).ok()
+        }
+    };
+    let config = match Config::from_lookup_with_preloaded(
+        |k| std::env::var(k).ok(),
+        preloaded_store_token.clone(),
+    ) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("noevia-server: {e}");
@@ -459,9 +488,12 @@ async fn server_main() -> ExitCode {
         println!("{}", noevia_server::chat_grants::STARTUP_LOG);
     }
     // NOEVIA_RUST_CODE_RELAY=1: the Code engine relay's listener (code_relay.rs); never stops the start.
-    let get = |k: &str| std::env::var(k).ok();
-    noevia_server::code_relay::boot(&app, &get, noevia_server::code_relay::interface_addresses)
-        .await;
+    noevia_server::code_relay::boot(
+        &app,
+        &env_lookup,
+        noevia_server::code_relay::interface_addresses,
+    )
+    .await;
     if app.config.browser.refuse {
         println!("{}", noevia_server::browser_routes::REFUSE_STARTUP_LOG);
     }
@@ -497,7 +529,7 @@ async fn server_main() -> ExitCode {
     // rust-budget-watch). Its first reading is one interval from now; it stops with the server.
     let budget_watch = noevia_server::model_maint::budget_watch::spawn(
         &app.config.maint,
-        &|k: &str| std::env::var(k).ok(),
+        &env_lookup,
         stop_rx.clone(),
     );
     let mut stop_wait = stop_rx.clone();
@@ -567,14 +599,13 @@ async fn server_main() -> ExitCode {
     noevia_server::mcp_discovery_backend::warm(&app);
     #[cfg(feature = "rust-storage-reads")]
     let storage_metadata = std::sync::Arc::clone(&app.storage_metadata);
-    let embedding_background =
-        match noevia_server::embedding_background::start(&app, |key| std::env::var(key).ok()) {
-            Ok(worker) => worker,
-            Err(error) => {
-                eprintln!("noevia-server: optional embedding background idle: {error}");
-                None
-            }
-        };
+    let embedding_background = match noevia_server::embedding_background::start(&app, &env_lookup) {
+        Ok(worker) => worker,
+        Err(error) => {
+            eprintln!("noevia-server: optional embedding background idle: {error}");
+            None
+        }
+    };
     // `rust-chat-mirror-v1`: the change-journal consumer and the mirror schedule.
     if let Some(mirror) = noevia_server::chat_mirror::ChatMirror::start(
         std::sync::Arc::clone(&app.config.research),

@@ -40,6 +40,11 @@ function providerRow(id) {
   return { id, kind: id, label: row.label, baseUrl: baseUrlFor(id), apiKey: '', defaultModel: '', shared: false, external: true };
 }
 
+let configured = null;
+function configure(opts) {
+  configured = opts ? { port: Number(opts.port), token: String(opts.token || '') } : null;
+}
+
 function errorResponse(status, message) {
   return new Response(JSON.stringify({ error: { message } }), { status, headers: { 'content-type': 'application/json' } });
 }
@@ -128,8 +133,9 @@ function fetchFor(ownerId, { providerId = PROVIDER_ID, prompt, cookie = '', env 
     if (!body || typeof body !== 'object') return errorResponse(400, 'The chat request was not valid JSON.');
     if (typeof prompt !== 'string' || !prompt.trim()) return errorResponse(400, `Type a message for ${row.name}.`);
     if (used) return errorResponse(409, `This message already went to ${row.name}. Send a new message to ask again.`);
-    const port = Number(env.NOEVIA_PROJECT_STORE_PORT);
-    const token = String(env.NOEVIA_PROJECT_STORE_TOKEN || '');
+    const useConfigured = env === process.env && configured;
+    const port = useConfigured ? configured.port : Number(env.NOEVIA_PROJECT_STORE_PORT);
+    const token = useConfigured ? configured.token : String(env.NOEVIA_PROJECT_STORE_TOKEN || '');
     if (!ownerId || !Number.isInteger(port) || port < 1 || port > 65535 || token.length < 32) return errorResponse(503, REFUSALS[503]);
     used = true;
     let r;
@@ -185,4 +191,4 @@ function fetchFor(ownerId, { providerId = PROVIDER_ID, prompt, cookie = '', env 
   };
 }
 
-module.exports = { PROVIDER_ID, CODEX_PROVIDER_ID, GEMINI_PROVIDER_ID, BASE_URL, cliTurnId, isCliTurnProvider, subscriptionName, providerRow, fetchFor };
+module.exports = { PROVIDER_ID, CODEX_PROVIDER_ID, GEMINI_PROVIDER_ID, BASE_URL, configure, cliTurnId, isCliTurnProvider, subscriptionName, providerRow, fetchFor };

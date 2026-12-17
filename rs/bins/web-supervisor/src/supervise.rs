@@ -1,7 +1,9 @@
 //! The pair's lifetime: the pair lock, both children, the first exit or a stop signal, and the
 //! ordered stop (the front joined first, bounded, then Core).
 
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
+use std::io::Write;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::Path;
 use std::process::{Command, ExitStatus};
 use std::time::Duration;
@@ -10,7 +12,7 @@ use tokio::process::Child;
 
 use nix::fcntl::{fcntl, FcntlArg, FdFlag, Flock, FlockArg};
 use nix::sys::signal::{kill, Signal};
-use nix::unistd::Pid;
+use nix::unistd::{pipe, Pid};
 
 use crate::env::Env;
 use crate::plan::{ChildSpec, Launch};
@@ -65,14 +67,36 @@ pub fn take_pair_lock(data: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn command(spec: &ChildSpec, env: &Env) -> tokio::process::Command {
+/// Creates a one-shot anonymous kernel pipe holding `secret` and returns its inheritable read end.
+/// The write end is closed before returning so the child reads EOF immediately after the secret;
+/// the supervisor drops the read end immediately after spawning that child so neither the other
+/// child nor the supervisor retains the fd (#4174).
+fn open_secret_pipe(secret: &str) -> Result<OwnedFd, String> {
+    let (read_fd, write_fd) =
+        pipe().map_err(|e| format!("web-supervisor: cannot create store secret pipe: {e}"))?;
+    {
+        let mut writer = File::from(write_fd);
+        writer
+            .write_all(secret.as_bytes())
+            .map_err(|e| format!("web-supervisor: cannot write store secret pipe: {e}"))?;
+    }
+    fcntl(&read_fd, FcntlArg::F_SETFD(FdFlag::empty()))
+        .map_err(|e| format!("web-supervisor: cannot share store secret pipe: {e}"))?;
+    Ok(read_fd)
+}
+
+fn command(spec: &ChildSpec, env: &Env, secret_fd: &OwnedFd) -> tokio::process::Command {
     let mut cmd = Command::new(&spec.program);
     // stdin from /dev/null, as bash gives its background jobs.
     cmd.args(&spec.args)
         .stdin(std::process::Stdio::null())
         .env_clear()
         .envs(env.vars())
-        .envs(spec.set.iter().map(|(k, v)| (k, v)));
+        .envs(spec.set.iter().map(|(k, v)| (k, v)))
+        .env(
+            "NOEVIA_PROJECT_STORE_TOKEN_FD",
+            secret_fd.as_raw_fd().to_string(),
+        );
     tokio::process::Command::from(cmd)
 }
 
@@ -132,7 +156,17 @@ async fn run_pair(env: &Env, launch: &Launch) -> i32 {
             return 2;
         }
     };
-    let mut node = match command(&launch.node, env).spawn() {
+    let node_secret_fd = match open_secret_pipe(launch.store_token.as_str()) {
+        Ok(fd) => fd,
+        Err(msg) => {
+            eprintln!("{msg}");
+            return 2;
+        }
+    };
+    let node_spawn = command(&launch.node, env, &node_secret_fd).spawn();
+    // Drop the supervisor's copy before starting the front so the front never inherits Node's fd.
+    drop(node_secret_fd);
+    let mut node = match node_spawn {
         Ok(child) => child,
         Err(e) => {
             // The script's `node … &` would exit 127 at once and stop the front it started next.
@@ -141,7 +175,20 @@ async fn run_pair(env: &Env, launch: &Launch) -> i32 {
             return 127;
         }
     };
-    let mut front = match command(&launch.front, env).spawn() {
+    let front_secret_fd = match open_secret_pipe(launch.store_token.as_str()) {
+        Ok(fd) => fd,
+        Err(msg) => {
+            eprintln!("{msg}");
+            if let Some(pid) = pid_of(&node) {
+                signal(pid, Signal::SIGTERM);
+            }
+            let _ = node.wait().await;
+            return 2;
+        }
+    };
+    let front_spawn = command(&launch.front, env, &front_secret_fd).spawn();
+    drop(front_secret_fd);
+    let mut front = match front_spawn {
         Ok(child) => child,
         Err(e) => {
             let code = spawn_failure_code(&e);

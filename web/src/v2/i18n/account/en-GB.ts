@@ -460,6 +460,7 @@ export const EN_GB_ACCOUNT = {
   "account.conn.provFail.connect": "Noevia could not connect to that service. Check the web address and the key, then try again.",
   "account.conn.provFail.save": "The changes could not be saved. Check the details and try again.",
   "account.conn.provFail.remove": "The service could not be removed. Try again.",
+  "account.conn.provFail.kept": "It was saved, but the test failed and it could not be taken out again. Remove it from the list, then try again.",
   "account.conn.provFail.load": "Your AI services could not be loaded right now. Try again.",
   "account.conn.gptFail.start": "The ChatGPT sign-in could not start. Try again.",
   "account.conn.gptFail.expired": "The sign-in code ran out of time. Start again.",

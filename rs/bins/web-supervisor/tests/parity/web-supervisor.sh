@@ -19,7 +19,7 @@ set -uo pipefail
 # Only this script may hand out the project store (below);
 # never trust a value from the environment. (The retired confirmations, rust-auth's, the projects'
 # and the front routes', are scrubbed too, so an inherited value can never reach a Node of either age.)
-unset NOEVIA_RUST_AUTH_CONFIRMED NOEVIA_RUST_PROJECTS_CONFIRMED NOEVIA_RUST_PROJECT_CHATS_CONFIRMED NOEVIA_RUST_FREE_CHATS_CONFIRMED NOEVIA_RUST_USAGE_CONFIRMED NOEVIA_RUST_SAMPLING_SETTINGS_CONFIRMED NOEVIA_RUST_REASONING_SETTINGS_CONFIRMED NOEVIA_RUST_ROUTING_MODE_CONFIRMED NOEVIA_RUST_ROUTING_DEFAULT_CONFIRMED NOEVIA_RUST_STATS_CONFIRMED NOEVIA_RUST_EXPORT_CONFIRMED NOEVIA_RUST_STORAGE_READS_CONFIRMED NOEVIA_RUST_STORAGE_BROWSE_CONFIRMED NOEVIA_RUST_CHATGPT_STATUS_CONFIRMED NOEVIA_RUST_PROJECT_WRITES_CONFIRMED NOEVIA_RUST_PROJECT_STORE_CONFIRMED NOEVIA_PROJECT_STORE_PORT NOEVIA_PROJECT_STORE_TOKEN NOEVIA_FRONT_CLIENT_IP NOEVIA_LEGACY_CLAIM_BIN NOEVIA_START_ID
+unset NOEVIA_RUST_AUTH_CONFIRMED NOEVIA_RUST_PROJECTS_CONFIRMED NOEVIA_RUST_PROJECT_CHATS_CONFIRMED NOEVIA_RUST_FREE_CHATS_CONFIRMED NOEVIA_RUST_USAGE_CONFIRMED NOEVIA_RUST_SAMPLING_SETTINGS_CONFIRMED NOEVIA_RUST_REASONING_SETTINGS_CONFIRMED NOEVIA_RUST_ROUTING_MODE_CONFIRMED NOEVIA_RUST_ROUTING_DEFAULT_CONFIRMED NOEVIA_RUST_STATS_CONFIRMED NOEVIA_RUST_EXPORT_CONFIRMED NOEVIA_RUST_STORAGE_READS_CONFIRMED NOEVIA_RUST_STORAGE_BROWSE_CONFIRMED NOEVIA_RUST_CHATGPT_STATUS_CONFIRMED NOEVIA_RUST_PROJECT_WRITES_CONFIRMED NOEVIA_RUST_PROJECT_STORE_CONFIRMED NOEVIA_PROJECT_STORE_PORT NOEVIA_PROJECT_STORE_TOKEN NOEVIA_PROJECT_STORE_TOKEN_FD NOEVIA_PROJECT_STORE_TOKEN_FILE NOEVIA_FRONT_CLIENT_IP NOEVIA_LEGACY_CLAIM_BIN NOEVIA_START_ID
 FRONT_ROUTE_FEATURES="rust-chatgpt-status rust-storage-reads rust-storage-browse rust-export rust-free-chats rust-usage rust-stats rust-routing-default rust-sampling-settings rust-reasoning-settings rust-routing-mode rust-projects rust-project-chats rust-project-writes project-store"
 # Their old switches only earn a warning now (noevia-server says the same), and neither process
 # gets them (each would only warn again).
@@ -85,6 +85,13 @@ for feature in $FRONT_ROUTE_FEATURES; do
 done
 if [ -n "$missing" ]; then
   echo "web-supervisor: this noevia-server lacks the front route feature(s):$missing; Node no longer answers those routes (sbstndalton/noevia#1071), so update the image" >&2
+  exit 2
+fi
+# sbstndalton/noevia#4174: this supervisor passes the per-start store secret via
+# NOEVIA_PROJECT_STORE_TOKEN_FD (never in the environment). Refuse an older front before
+# starting either process so a mismatched image never restart-loops.
+if ! grep -qx 'store-token-fd' <<<"$rust_features"; then
+  echo "web-supervisor: this noevia-server lacks store-token-fd (--features); update the paired image" >&2
   exit 2
 fi
 # Compare the baked Core entrypoint with the actual selected binary, independently of
@@ -641,6 +648,26 @@ if ! [[ "$start_id" =~ ^[0-9a-f]{32}$ ]]; then
   exit 2
 fi
 
+# sbstndalton/noevia#4174: Code spawn mode (CODE_HARNESS_COMMAND without CODE_HARNESS_ENDPOINT)
+# runs the coding agent inside the web container alongside the store secret. Prefer socket mode
+# (CODE_HARNESS_ENDPOINT) in production and refuse spawn mode unless explicitly opted in.
+case "${NOEVIA_ALLOW_UNSAFE_CODE_SPAWN-}" in
+  ''|0) allow_unsafe_code_spawn=0 ;;
+  1) allow_unsafe_code_spawn=1 ;;
+  *)
+    echo "web-supervisor: NOEVIA_ALLOW_UNSAFE_CODE_SPAWN must be unset, empty, 0 or 1; refusing to start" >&2
+    exit 2
+    ;;
+esac
+if [[ "${CODE_HARNESS_COMMAND:-}" =~ [^[:space:]] ]] && ! [[ "${CODE_HARNESS_ENDPOINT:-}" =~ [^[:space:]] ]]; then
+  if [ "$allow_unsafe_code_spawn" = 1 ]; then
+    echo "web-supervisor: WARNING: NOEVIA_ALLOW_UNSAFE_CODE_SPAWN=1 allows Code spawn mode (CODE_HARNESS_COMMAND) inside the web container; use CODE_HARNESS_ENDPOINT (socket mode) in production" >&2
+  else
+    echo "web-supervisor: CODE_HARNESS_COMMAND without CODE_HARNESS_ENDPOINT runs Code mode in spawn mode inside the web container alongside the store secret; configure CODE_HARNESS_ENDPOINT (socket mode) for production, or set NOEVIA_ALLOW_UNSAFE_CODE_SPAWN=1 for local development only" >&2
+    exit 2
+  fi
+fi
+
 # A native sharing pair binds DAV in the front using the original environment.
 # Only rollback pairs with the old listener need Node on UI_HOST; the native
 # pair keeps the legacy listener loopback-only even with sharing configured.
@@ -691,16 +718,38 @@ stop() {
 }
 trap 'signalled=1; stop' TERM INT
 
+# sbstndalton/noevia#4174: pass the per-start store secret over a private read-only kernel pipe fd
+# (here-string, zero temp files on bash >= 5.1 and unlinked 0600 fd on older bash) instead of an
+# environment variable, so /proc/<pid>/environ never contains it. Each child gets its own fd 7 and
+# the supervisor closes its copy immediately after spawning each child.
+open_secret_fd() {
+  exec 7<<<"$store_token"
+}
+
+if ! open_secret_fd; then
+  echo "web-supervisor: could not prepare the project store secret fd" >&2
+  exit 2
+fi
 UI_HOST="$node_host" UI_PORT="$legacy" \
   NOEVIA_FRONT_CLIENT_IP="$client_ip_confirmed" \
   NOEVIA_LEGACY_CLAIM_BIN="$legacy_claim_bin" \
-  NOEVIA_PROJECT_STORE_PORT="$store_port" NOEVIA_PROJECT_STORE_TOKEN="$store_token" \
+  NOEVIA_PROJECT_STORE_PORT="$store_port" NOEVIA_PROJECT_STORE_TOKEN_FD=7 \
   NOEVIA_START_ID="$start_id" \
   node server/index.cjs &
 node_pid=$!
-NOEVIA_PROJECT_STORE_PORT="$store_port" NOEVIA_PROJECT_STORE_TOKEN="$store_token" \
+exec 7<&-
+
+if ! open_secret_fd; then
+  echo "web-supervisor: could not prepare the project store secret fd" >&2
+  stop
+  wait "$node_pid" 2>/dev/null
+  exit 2
+fi
+NOEVIA_PROJECT_STORE_PORT="$store_port" NOEVIA_PROJECT_STORE_TOKEN_FD=7 \
   NOEVIA_START_ID="$start_id" NOEVIA_LEGACY_UPSTREAM="http://127.0.0.1:$legacy" "$bin" &
 front_pid=$!
+exec 7<&-
+unset store_token
 
 # Whichever exits first (or a signal) ends the wait.
 wait -n "$node_pid" "$front_pid"

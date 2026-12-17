@@ -22,7 +22,7 @@ import { plainError } from '../lib/errors';
 import { providerPresets } from '../lib/setup-model';
 import { cn } from '../lib/utils';
 import { ProviderMark } from '../surfaces/CliProviders';
-import { connectProvider } from './ProvidersSection';
+import { connectProvider, ProviderKept } from './ProvidersSection';
 
 type Step = 1 | 2 | 3;
 type Choice = 'manual';
@@ -60,13 +60,15 @@ function TileIcon({ tile }: { tile: Tile }) {
   return <span aria-hidden className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-field text-fg-muted"><Icon strokeWidth={1.75} className="size-5" /></span>;
 }
 
-export function AddProviderWizard({ allowShared, cliProviders, signInsOn, onCancel, onConnected, onSignIn }: {
+export function AddProviderWizard({ allowShared, cliProviders, signInsOn, onCancel, onConnected, onLeftBehind, onSignIn }: {
   allowShared: boolean;
   cliProviders: CliProvider[];
   /** Whether this server offers subscription sign-ins at all; off, the Claude, ChatGPT and Gemini tiles are key-only. */
   signInsOn: boolean;
   onCancel: () => void;
   onConnected: (created: Provider) => void;
+  /** The service was saved, failed its test and could not be taken out again: the list must reload so it shows. */
+  onLeftBehind?: () => void;
   /** Opens that account's own sign-in (or its card, when it is already signed in). */
   onSignIn: (cli: CliName) => void;
 }) {
@@ -139,7 +141,10 @@ export function AddProviderWizard({ allowShared, cliProviders, signInsOn, onCanc
       const created = await connectProvider({ label: name, baseUrl, apiKey, model, context, shared: allowShared && shared });
       setApiKey('');
       onConnected(created);
-    } catch (e) { setError(plainError(e, providerFailure('connect'))); }
+    } catch (e) {
+      if (e instanceof ProviderKept) { setError(providerFailure('kept')); onLeftBehind?.(); }
+      else setError(plainError(e, providerFailure('connect')));
+    }
     finally { sending.current = false; setBusy(false); }
   };
 

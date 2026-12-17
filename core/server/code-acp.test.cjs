@@ -271,3 +271,26 @@ test('the agent env pins curl and wget away from rc files in its HOME (#224)', (
   assert.equal(env.WGETRC, '/dev/null');
   assert.equal(env.CURL_HOME, '/nonexistent');
 });
+
+
+test('createAcpTransport refuses spawn mode alongside store secret unless NOEVIA_ALLOW_UNSAFE_CODE_SPAWN=1 (#4174)', () => {
+  assert.throws(
+    () => createAcpTransport({ command: 'opencode', endpoint: null, env: { NOEVIA_PROJECT_STORE_PORT: '10021' } }),
+    /CODE_HARNESS_ENDPOINT/,
+  );
+  // Socket mode wins even when command and store port are both set.
+  assert.doesNotThrow(
+    () => createAcpTransport({ command: 'opencode', endpoint: 'code-sandbox:8030', env: { NOEVIA_PROJECT_STORE_PORT: '10021' } }),
+  );
+  // Explicit local-dev opt-in succeeds and emits a warning event.
+  const events = [];
+  assert.doesNotThrow(
+    () => createAcpTransport({
+      command: 'opencode',
+      endpoint: null,
+      env: { NOEVIA_PROJECT_STORE_PORT: '10021', NOEVIA_ALLOW_UNSAFE_CODE_SPAWN: '1' },
+      log: (e) => events.push(e),
+    }),
+  );
+  assert.ok(events.some((e) => e.event === 'code.harness.unsafe_spawn_warning'));
+});
