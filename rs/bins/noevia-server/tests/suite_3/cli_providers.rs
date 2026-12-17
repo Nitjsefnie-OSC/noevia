@@ -1916,3 +1916,119 @@ async fn an_unreadable_switch_file_fails_closed_and_is_kept() {
     assert_eq!(r.json()["code"], "switches_unreadable");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "not json");
 }
+
+// ---- the harness registry's `signedIn` (GET /api/code/harnesses) ----
+
+/// Code mode on, by the admin setting (the boot facts these fronts register know no environment switch).
+fn code_mode_on(w: &World) {
+    let db = Connection::open(w.data.join("cowork.db")).unwrap();
+    db.execute(
+        "INSERT OR REPLACE INTO settings VALUES('feature:codeHarness','true')",
+        [],
+    )
+    .unwrap();
+}
+
+async fn harness_rows(addr: std::net::SocketAddr, cookie: &str) -> Vec<Value> {
+    let r = call(addr, "GET", "/api/code/harnesses", cookie, "").await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    r.json()["harnesses"].as_array().unwrap().clone()
+}
+
+fn signed_in_of(rows: &[Value], id: &str) -> Value {
+    rows.iter().find(|h| h["id"] == id).unwrap()["signedIn"].clone()
+}
+
+/// `signedIn` is the account's own, from the runner's status for the harness's CLI; nobody else's, and
+/// nothing without the sign-in flag.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_harness_registry_says_signed_in_only_for_the_accounts_own_cli_login() {
+    let w = World::new();
+    let _runner = w.runner().await;
+    code_mode_on(&w);
+    let addr = front_env(&w, true, false, &[]).await;
+    let rows = harness_rows(addr, MEMBER).await;
+    assert_eq!(signed_in_of(&rows, "claude-code"), false);
+    signed_in_to_claude(addr).await;
+    let mine = harness_rows(addr, MEMBER).await;
+    assert_eq!(signed_in_of(&mine, "claude-code"), true, "{mine:?}");
+    for other in ["opencode", "qwen-code", "pi", "deepseek", "codex"] {
+        assert_eq!(signed_in_of(&mine, other), false, "{other}");
+    }
+    // Another account has its own state.
+    let theirs = harness_rows(addr, ADMIN).await;
+    assert_eq!(signed_in_of(&theirs, "claude-code"), false);
+    // The answer carries nothing the runner knows about the login.
+    let text = call(addr, "GET", "/api/code/harnesses", MEMBER, "")
+        .await
+        .body;
+    for private in ["example.com", "token", "canary", "plan", "email"] {
+        assert!(!text.to_lowercase().contains(private), "{private}: {text}");
+    }
+}
+
+/// The account's per-CLI switch: a switched-off login is `signedIn: false` (the sign-in itself stays), and
+/// switching back on needs no new sign-in. Another account's switch is its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_harness_registry_does_not_show_a_switched_off_login_as_signed_in() {
+    let w = World::new();
+    let _runner = w.runner().await;
+    code_mode_on(&w);
+    let addr = front_env(&w, true, false, &[]).await;
+    signed_in_to_claude(addr).await;
+    assert_eq!(
+        signed_in_of(&harness_rows(addr, MEMBER).await, "claude-code"),
+        true
+    );
+    assert_eq!(
+        call(addr, "PUT", SWITCH, MEMBER, r#"{"enabled":false}"#)
+            .await
+            .status,
+        200
+    );
+    assert_eq!(
+        signed_in_of(&harness_rows(addr, MEMBER).await, "claude-code"),
+        false
+    );
+    // Still signed in underneath: the list of sign-ins says so.
+    let list = cli_list(addr, MEMBER).await;
+    assert_eq!(switch_of(&list, "claude"), false);
+    assert_eq!(
+        call(addr, "PUT", SWITCH, MEMBER, r#"{"enabled":true}"#)
+            .await
+            .status,
+        200
+    );
+    assert_eq!(
+        signed_in_of(&harness_rows(addr, MEMBER).await, "claude-code"),
+        true
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_harness_registry_shows_no_sign_in_while_the_sign_in_flag_is_off() {
+    let w = World::new();
+    let _runner = w.runner().await;
+    code_mode_on(&w);
+    let on = front_env(&w, true, false, &[]).await;
+    signed_in_to_claude(on).await;
+    assert_eq!(
+        signed_in_of(&harness_rows(on, MEMBER).await, "claude-code"),
+        true
+    );
+    let off = front_env(&w, false, false, &[]).await;
+    assert_eq!(
+        signed_in_of(&harness_rows(off, MEMBER).await, "claude-code"),
+        false
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_down_runner_leaves_the_registry_readable_with_nobody_signed_in() {
+    let w = World::new();
+    code_mode_on(&w);
+    let down = front_env(&w, true, false, &[]).await;
+    let rows = harness_rows(down, MEMBER).await;
+    assert!(rows.iter().all(|h| h["signedIn"] == false), "{rows:?}");
+    assert_eq!(rows.len(), 6);
+}
