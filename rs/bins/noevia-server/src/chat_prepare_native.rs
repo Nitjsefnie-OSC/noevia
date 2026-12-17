@@ -3520,6 +3520,19 @@ async fn serve(
         }
         if let Some(r) = role_str {
             meta.push(("route".to_string(), JValue::Str(r.to_owned())));
+            // The role is on a machine an administrator switched off: this turn answered on the local engine.
+            if let Some(off) = crate::inference_machines::switched_off_for(&machines_state, r) {
+                meta.push((
+                    "machineOff".to_string(),
+                    JValue::obj([
+                        ("role", JValue::Str(r.to_owned())),
+                        (
+                            "machine",
+                            JValue::Str(off["name"].as_str().unwrap_or_default().to_owned()),
+                        ),
+                    ]),
+                ));
+            }
         }
         // chat.cjs: `routing: { route, reason, detail? }` (a route kept local; a cloud route is core's).
         if let Some(t) = &route_target {

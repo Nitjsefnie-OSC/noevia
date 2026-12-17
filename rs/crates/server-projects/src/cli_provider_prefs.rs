@@ -8,7 +8,12 @@
 //!
 //! Reads fail closed: a file that exists but cannot be read as this shape (or at all) turns every sign-in off
 //! for that read, so a damaged file can never quietly turn a switched-off sign-in back on. A write refuses such a
-//! file and never replaces it.
+//! file and never replaces it for a switch-on. The one way out of a damaged file is to turn a sign-in off: that
+//! rewrites the file with every sign-in off, which is exactly what the damaged file already meant, so nothing is
+//! ever turned on by it. The account then turns back on what it wants, one at a time.
+//!
+//! A turn already running when a sign-in is switched off finishes: the switch is read when a turn starts, and it
+//! never signs out or stops a program that is already answering.
 
 use crate::lock;
 use crate::store::{self, StoreError};
@@ -86,13 +91,24 @@ pub fn set_enabled(
     store::existing(dir)?;
     let file = dir.join(FILE);
     let _held = lock::acquire(&file).map_err(|e| store::gone_if_missing(StoreError::from(e)))?;
-    let mut off = match std::fs::metadata(&file) {
-        Ok(_) => match store::read_json(&file)? {
-            Some(doc) => off_of(&doc).ok_or(StoreError::Corrupt)?,
-            None => return Err(StoreError::Corrupt),
+    let found = match std::fs::metadata(&file) {
+        Ok(_) => match store::read_json(&file) {
+            Ok(Some(doc)) => off_of(&doc),
+            Ok(None) | Err(StoreError::Corrupt | StoreError::Unsupported) => None,
+            Err(e) => return Err(e),
         },
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Vec::new()),
         Err(e) => return Err(StoreError::Io(e)),
+    };
+    let Some(mut off) = found else {
+        // Damaged: only a switch-off may replace it, and then with everything off (what it already meant).
+        if enabled {
+            return Err(StoreError::Corrupt);
+        }
+        let all: Vec<String> = SWITCHABLE.iter().map(|n| (*n).to_owned()).collect();
+        server_store::json::write_shared_projects(dir, FILE, &serialise(&all), switch)
+            .map_err(|e| store::gone_if_missing(StoreError::Write(e)))?;
+        return Ok(all);
     };
     let was_off = off.iter().any(|n| n == cli);
     if enabled != was_off {
@@ -172,6 +188,30 @@ mod tests {
             ));
             assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
         }
+    }
+
+    #[test]
+    fn a_damaged_file_is_reset_to_everything_off_by_a_switch_off_and_never_by_a_switch_on() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let file = dir.join(FILE);
+        std::fs::write(&file, "not json").unwrap();
+        assert!(matches!(
+            set_enabled(dir, on(), "claude", true),
+            Err(StoreError::Corrupt)
+        ));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "not json");
+        let off = set_enabled(dir, on(), "codex", false).unwrap();
+        assert_eq!(
+            off.len(),
+            SWITCHABLE.len(),
+            "nothing was turned on by the reset"
+        );
+        let read = read_user(dir);
+        assert!(SWITCHABLE.iter().all(|n| read.is_off(n)));
+        set_enabled(dir, on(), "claude", true).unwrap();
+        let read = read_user(dir);
+        assert!(!read.is_off("claude") && read.is_off("codex") && read.is_off("agy"));
     }
 
     #[test]

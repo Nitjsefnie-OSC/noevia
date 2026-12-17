@@ -144,7 +144,15 @@ function fetchFor(ownerId, { providerId = PROVIDER_ID, prompt, cookie = '', env 
       if (init.signal?.aborted) throw e;
       return errorResponse(503, REFUSALS[503]);
     }
-    if (!r.ok || !r.body) return errorResponse(r.status >= 400 ? r.status : 502, REFUSALS[r.status] || `${row.name} did not answer.`);
+    if (!r.ok || !r.body) {
+      // A 409 is "not installed" unless the front says the account switched this sign-in off (Settings > Providers).
+      if (r.status === 409) {
+        let code = '';
+        try { code = String((await r.json())?.code || ''); } catch { /* an empty or odd body is the old 409 */ }
+        if (code === 'provider_disabled') return errorResponse(409, `${row.name} is turned off in Settings. Turn it on in Settings > Providers, or choose another provider in the model popup.`);
+      }
+      return errorResponse(r.status >= 400 ? r.status : 502, REFUSALS[r.status] || `${row.name} did not answer.`);
+    }
     const model = typeof body.model === 'string' && body.model ? body.model.slice(0, 80) : providerId;
     const id = `chatcmpl-cli-${Date.now().toString(36)}`;
     const parts = turnParts(r.body, row);

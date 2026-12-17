@@ -1559,3 +1559,58 @@ fn array_coercion_exception_refuses_at_the_qualified_http_boundary() {
         },
     )
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn node_gets_no_url_for_a_machine_an_administrator_switched_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seed(dir.path());
+    let row = |off: bool| {
+        let mut machine = json!({"id":"m1","name":"Rock","address":"http://machine-a"});
+        if off {
+            machine["enabled"] = false.into();
+        }
+        json!({"version":1,"machines":[machine],"assignments":{
+            "ocr":{"machine":"m1","port":9},
+            "documents":{"machine":"m1","port":10},
+            "decision":{"machine":"m1","port":8040},
+            "reranker":{"machine":"m1","port":7,"protocol":"tei"}}})
+        .to_string()
+    };
+    let set = |off: bool| {
+        db.execute(
+            "INSERT OR REPLACE INTO settings(key,value) VALUES('inference:machines',?1)",
+            [row(off)],
+        )
+        .unwrap();
+    };
+    let owner = upstream().await;
+    owner.set(|_| reply("200 OK", r#"{"ok":true}"#));
+    let front = front_env(
+        dir.path(),
+        true,
+        &[
+            ("NOEVIA_LEGACY_UPSTREAM", owner.base()),
+            ("NOEVIA_PROJECT_STORE_TOKEN", STORE_TOKEN.into()),
+        ],
+    )
+    .await;
+    assert_eq!(private(&front, json!({"op":"session"})).await.0, 200);
+    set(false);
+    for (service, url) in [
+        ("ocr", "http://machine-a:9"),
+        ("documents", "http://machine-a:10"),
+        ("decision", "http://machine-a:8040"),
+    ] {
+        let (status, body) = private(&front, json!({"op":"urlFor","service":service})).await;
+        assert_eq!((status, body), (200, json!(url)), "{service} while on");
+    }
+    let (_, body) = private(&front, json!({"op":"rerankTarget"})).await;
+    assert_eq!(body["url"], "http://machine-a:7");
+    set(true);
+    for service in ["ocr", "documents", "decision", "sensitivity"] {
+        let (status, body) = private(&front, json!({"op":"urlFor","service":service})).await;
+        assert_eq!((status, body), (200, Value::Null), "{service} while off");
+    }
+    let (status, body) = private(&front, json!({"op":"rerankTarget"})).await;
+    assert_eq!((status, body), (200, Value::Null), "rerankTarget while off");
+}
